@@ -4,7 +4,7 @@ import type {
   RuntimeSupport,
   WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
-import type { ProgramPackage } from '@waffle-os/runtime/programs'
+import type { ProgramHandle, ProgramPackage } from '@waffle-os/runtime/programs'
 import { Session } from '../../src/session/session'
 import { Refusal } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
@@ -57,6 +57,7 @@ export function fixture() {
     filesystem: fs,
     programs: {
       path: ['/bin', '/usr/bin'],
+      status: (): readonly ProgramHandle[] => [],
       async onDemand(...packages: ProgramPackage[]) {
         events.push('register ' + packages.map((pkg) => pkg.name).join(' '))
       },

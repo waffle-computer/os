@@ -1,11 +1,10 @@
 import { expect } from '@playwright/test'
-import { current, test } from './workspace'
+import { current, halted, reset, test } from './workspace'
 import { command, screen, start, submit } from './console'
 
 test('Ghostty edits the prompt and runs a program on a PTY', async ({ page }) => {
   await start(page)
-  await page.getByRole('button', { name: 'Reset home' }).click()
-  await page.getByRole('button', { name: 'Cancel' }).click()
+  await reset(page, false)
   await command(page, 'pwd', '/home/user')
   await submit(page, 'touch note')
   await expect.poll(() => screen(page)).toContain('~ $ touch note\n~ $')
@@ -60,14 +59,13 @@ test('interrupt, idle keys, history and prompt reset use the real editor', async
   await page.keyboard.press('ArrowUp')
   await expect.poll(() => screen(page)).toMatch(/~ \$ pwd$/)
   await page.keyboard.press('Control+c')
-  await submit(page, 'reset')
-  await page.getByRole('button', { name: 'Delete home' }).click()
+  await reset(page)
   await expect(page.getByRole('status')).toContainText('Home reset.')
-  await expect.poll(() => screen(page)).toMatch(/or help\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/Welcome to Waffle OS \(wasm32-wasi\)\n~ \$$/)
   await page.keyboard.press('ArrowUp')
   await command(page, 'echo fresh', 'fresh')
   await page.keyboard.press('Control+d')
-  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible()
+  await halted(page)
 })
 
 async function countBrightPixels(data: string) {
@@ -101,11 +99,12 @@ test('without WebGPU the fallback paints the terminal and accepts commands', asy
     .toBeGreaterThan(500)
 })
 
-test('Reopen clears a failed terminal launch notice', async ({ page }) => {
+test('Enter retries a terminal panic and clears the fallback', async ({ page }) => {
   await page.route('**/ghostty-vt-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
-  await page.goto('/')
-  await expect(page.locator('#notice')).not.toBeEmpty()
-  await page.getByRole('button', { name: 'Reopen' }).click()
+  await page.goto('/?preload=0')
+  await expect(page.locator('#panic')).toContainText('Kernel panic')
+  await expect(page.locator('#panic')).toBeVisible()
+  await page.keyboard.press('Enter')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-  await expect(page.locator('#notice')).toBeEmpty()
+  await expect(page.locator('#panic')).toBeHidden()
 })

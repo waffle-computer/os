@@ -11,7 +11,7 @@ const files = {
   'python-stdlib.json': 'application/json',
   'cat.wasm': 'application/wasm',
   'mono.woff2': 'font/woff2',
-  'notice.txt': 'text/plain',
+  'notices/notice.txt': 'text/plain',
   'logo.svg': 'image/svg+xml',
   'python-blobs/abcd': 'application/octet-stream',
 }
@@ -22,6 +22,7 @@ let server: ReturnType<typeof preview>
 beforeAll(async () => {
   await mkdir(join(root, 'assets'), { recursive: true })
   await mkdir(join(root, 'python-blobs'))
+  await mkdir(join(root, 'notices'))
   for (const name of Object.keys(files)) await writeFile(join(root, name), name)
   await writeFile(join(dir, 'dist-private'), 'outside')
   await symlink('../dist-private', join(root, 'escape'))
@@ -46,10 +47,15 @@ test('the staged site isolates documents, workers, fonts and guest payloads', as
     const path = file === 'index.html' ? '/' : file
     const response = await request(path)
     expect(response.status).toBe(200)
+    const hashed = /^(assets|python-blobs)\//.test(file)
+    const cache = hashed ? 'public, max-age=31536000, immutable' : 'no-cache'
+    expect(response.headers.get('Cache-Control')).toBe(cache)
     expect(response.headers.get('Content-Type')?.split(';')[0]).toBe(type)
     expect(await response.text()).toBe(file)
     const headers = { 'If-None-Match': response.headers.get('ETag')! }
-    expect((await request(path, { headers })).status).toBe(304)
+    const fresh = await request(path, { headers })
+    expect(fresh.status).toBe(304)
+    expect(fresh.headers.get('Cache-Control')).toBe(cache)
   }
   expect(await (await request('/', { method: 'HEAD' })).text()).toBe('')
 })

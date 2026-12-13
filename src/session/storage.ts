@@ -8,7 +8,7 @@ const HOME_PARENT = '/home'
 const HOME_ENTRY = 'home/user'
 export const DIRECTORY = 'dir'
 export const HOME = `/${HOME_ENTRY}`
-const PROGRAM_TREES = ['/bin', '/usr', '/Lib', '/cross-build']
+export const PROGRAM_TREES = ['/bin', '/usr', '/Lib', '/cross-build']
 const TEMPORARY = 'tmpfs'
 const ROOT_OPTIONS = { symlinks: 'reject' } as const
 const DURABLE = 'durable'
@@ -42,7 +42,7 @@ export async function storageInfo(storage?: StorageManager) {
 }
 
 export async function prepare(runtime: Runtime, signal: AbortSignal) {
-  const { filesystem, mounts } = runtime
+  const { filesystem } = runtime
   await filesystem.ready()
   signal.throwIfAborted()
   if (filesystem.vfs.storage !== OPFS)
@@ -54,6 +54,9 @@ export async function prepare(runtime: Runtime, signal: AbortSignal) {
     if (entry && entry.kind !== DIRECTORY) throw new Error(`Expected a directory at ${path}.`)
   }
   await filesystem.mkdirp(HOME)
+}
+
+export async function mountPrograms({ mounts }: Runtime, signal: AbortSignal) {
   for (const at of PROGRAM_TREES) {
     signal.throwIfAborted()
     await mounts.mount({ at, type: TEMPORARY, createMountPoint: true })

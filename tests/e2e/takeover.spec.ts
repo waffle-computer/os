@@ -1,17 +1,18 @@
 import { expect, type Page } from '@playwright/test'
-import { current, open, ready, reset, test } from './workspace'
+import { current, open, ready, screen, test } from './workspace'
 
-const busy = 'Workspace busy'
+const busy = 'held by another tab'
 async function contender(owner: Page) {
   await open(owner)
   const other = await owner.context().newPage()
-  await other.goto('/')
+  await other.goto('/?preload=0')
   await expect(other.getByRole('status')).toContainText(busy)
   return other
 }
 
 async function take(page: Page) {
-  await page.getByRole('button', { name: 'Take over' }).click()
+  await expect.poll(() => screen(page)).toContain('Take over or retry? [t/r]')
+  await page.keyboard.press('t')
 }
 
 test('idle handoff checkpoints and closes the old owner', async ({ page }) => {
@@ -20,12 +21,17 @@ test('idle handoff checkpoints and closes the old owner', async ({ page }) => {
   await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'handoff'))
   await take(other)
   await ready(other)
-  await expect(page.getByRole('status')).toContainText('lost ownership')
-  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible()
+  await expect
+    .poll(() => screen(page))
+    .toContain('Another tab took over /home/user. Session paused.')
+  await expect.poll(() => screen(page)).toContain('Press Enter to reopen:')
   const successor = await current(other)
   expect(await successor.evaluate((s) => s.runtime.filesystem.readText('/home/user/note'))).toBe(
     'handoff',
   )
+  await other.close()
+  await page.keyboard.press('Enter')
+  await ready(page)
 })
 
 test('running work declines takeover, then reset cancels and joins it', async ({ page }) => {
@@ -39,11 +45,11 @@ test('running work declines takeover, then reset cancels and joins it', async ({
         }),
     ),
   )
-  await expect(page.locator('#phase')).toHaveText('Running')
+  await expect.poll(() => owner.evaluate((s) => s.state.phase)).toBe('running')
   await take(other)
   await expect(other.getByRole('status')).toContainText('declined')
-  await expect(page.locator('#phase')).toHaveText('Running')
-  await reset(page)
+  await expect.poll(() => owner.evaluate((s) => s.state.phase)).toBe('running')
+  await owner.evaluate((s) => s.resetHome())
   await work
   await expect(page.getByRole('status')).toContainText('Home reset.')
 })
@@ -99,6 +105,6 @@ test('an unresponsive writer keeps the lease through one immediate open', async 
   } finally {
     await release.evaluate((stop) => stop())
   }
-  await other.getByRole('button', { name: 'Retry' }).click()
+  await other.keyboard.press('r')
   await ready(other)
 })

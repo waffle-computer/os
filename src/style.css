@@ -2,232 +2,59 @@
   color-scheme: dark;
   background: #11131a;
   color: #dcdfea;
-  font:
-    15px/1.5 system-ui,
-    sans-serif;
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   --gold: #ffc53d;
-  --muted: #adb6cc;
-  --line: #343948;
-  --edge: clamp(10px, 2vw, 22px);
+  --left: max(10px, env(safe-area-inset-left));
+  --right: max(10px, env(safe-area-inset-right));
 }
 html,
 body {
   overscroll-behavior: none;
   margin: 0;
 }
-main {
+main,
+#panic {
   position: fixed;
   inset: 0 0 auto;
   box-sizing: border-box;
+  width: 100vw;
   height: 100dvh;
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  grid-template-columns: minmax(0, 1fr);
 }
-header {
+main {
   display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 4px var(--edge);
-  border-bottom: 1px solid var(--line);
-}
-h1,
-h2,
-p {
-  margin: 0;
-}
-h1,
-h2 {
-  font-size: 1rem;
-  font-weight: 650;
-  letter-spacing: -0.02em;
-}
-h1 {
-  white-space: nowrap;
-}
-h1::before {
-  display: inline-block;
-  vertical-align: -2px;
-  margin-right: 9px;
-  content: '';
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  background:
-    repeating-linear-gradient(90deg, transparent 0 4px, #11131a 4px 6px),
-    repeating-linear-gradient(transparent 0 4px, #11131a 4px 6px), var(--gold);
-}
-section {
-  flex: 1;
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-.active section {
-  font-size: 13px;
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 12px;
-}
-span:empty,
-p:empty {
-  display: none;
-}
-strong {
-  color: var(--gold);
-  font-weight: 500;
-}
-nav,
-.actions,
-form {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-button {
-  font: inherit;
-  font-size: 14px;
-  font-weight: 500;
-  color: inherit;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: #1c202b;
-  padding: 6px 12px;
-  min-height: 34px;
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-  touch-action: manipulation;
-}
-button:disabled {
-  cursor: default;
-  color: var(--muted);
-}
-button:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-}
-#reset {
-  background: transparent;
-  border-color: transparent;
-  color: #c2c9db;
-}
-#error,
-#notice,
-.danger,
-#install-error {
-  color: #ffaaa2;
-}
-main:not(.active) {
-  display: flex;
-  overflow: auto;
-}
-main:not(.active) header {
-  margin: auto;
-  max-width: 48ch;
-  padding: 24px;
-  border: none;
   flex-direction: column;
-  align-items: flex-start;
 }
-main:not(.active) span {
-  margin-top: 6px;
-}
-main:not(.active) span:not(:empty) {
-  display: block;
-}
-main:not(.active) h1,
-h2 {
-  font-size: 1.2rem;
+#terminal,
+#panic {
+  padding: max(8px, env(safe-area-inset-top)) var(--right) max(8px, env(safe-area-inset-bottom))
+    var(--left);
 }
 #terminal {
-  min-width: 0;
+  flex: 1;
   min-height: 0;
-  margin: 14px var(--edge) 6px;
   overflow: hidden;
 }
-dialog {
-  background: #191d28;
-  color: inherit;
-  border: 1px solid #404758;
-  padding: 20px;
-  border-radius: 12px;
-  width: min(380px, calc(100% - 64px));
-  max-height: 75dvh;
-  overscroll-behavior: contain;
-  box-shadow: 0 15px 50px #0006;
-}
-dialog::backdrop {
-  background: #06080e99;
-}
-form {
-  justify-content: flex-end;
-}
-form h2 {
-  margin-right: auto;
-}
-dialog p {
-  margin: 14px 0;
-  color: var(--muted);
+#panic {
+  margin: 0;
+  overflow: auto;
+  background: #11131a;
+  font: 16px/1.5 monospace;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-ul {
-  list-style: none;
-  padding: 0;
-  margin: 16px 0 0;
-}
-li {
-  display: grid;
-  grid-template-columns: 1fr 1fr 80px;
-  align-items: center;
-  border-top: 1px solid var(--line);
-  min-height: 46px;
-  font-size: 13px;
-  color: var(--muted);
-}
-code {
-  font:
-    14px 'JetBrains Mono Variable',
-    monospace;
-  color: #e5e9f6;
-}
-@media (max-width: 560px) {
-  header {
-    gap: 6px;
-  }
-  h1 {
-    font-size: 14px;
-  }
-  .active section {
-    min-width: 0;
-    font-size: 12px;
-    display: grid;
-    gap: 0;
-  }
-  nav {
-    gap: 0;
-  }
-  button {
-    font-size: 13px;
-    padding-inline: 7px;
-  }
-  .active #phase {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .active #storage {
-    font-size: 11px;
-  }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 #keys {
   display: none;
   gap: 6px;
-  padding: 6px var(--edge);
-  border-top: 1px solid var(--line);
+  padding: 6px var(--right) max(6px, env(safe-area-inset-bottom)) var(--left);
+  border-top: 1px solid #343948;
   overflow-x: auto;
   overscroll-behavior: contain;
   touch-action: pan-x;
@@ -238,46 +65,46 @@ code {
 #keys button {
   flex: 1 0 auto;
   min-width: 44px;
+  min-height: 44px;
   white-space: nowrap;
+  font:
+    500 14px system-ui,
+    sans-serif;
+  color: inherit;
+  border: 1px solid #343948;
+  border-radius: 7px;
+  background: #1c202b;
+  padding: 6px 10px;
+  cursor: pointer;
+  touch-action: manipulation;
 }
-#keys [aria-pressed='true'] {
+#keys button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+#keys button[aria-pressed='true'] {
   background: var(--gold);
   color: #11131a;
 }
 @media (any-pointer: coarse) {
-  .active #keys {
+  #terminal {
+    padding-bottom: 0;
+  }
+  #keys {
     display: flex;
-  }
-  button {
-    min-height: 44px;
-  }
-  li {
-    min-height: 54px;
   }
 }
 @media (hover: hover) and (pointer: fine) {
-  button:enabled:hover,
-  #reset:hover {
+  #keys button:hover {
     background: #303746;
     color: white;
   }
 }
-button:enabled:active {
+#keys button:active {
   background: #383d4a;
 }
 @media (prefers-reduced-motion: no-preference) {
-  button:active:not(:focus-visible) {
+  #keys button:active:not(:focus-visible) {
     transform: scale(0.97);
-  }
-  dialog.pointer[open] {
-    animation: appear 150ms ease-out;
-  }
-}
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }

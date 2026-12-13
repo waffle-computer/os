@@ -11,6 +11,12 @@ const Status = { Missing: 404, NotModified: 304, Unsupported: 405, Error: 500 } 
 const DEFAULT_PORT = 4173
 const missing = () => new Response(null, { status: Status.Missing, headers: isolation })
 
+export function cacheControl(path: string) {
+  return path.startsWith('/assets/') || path.startsWith('/python-blobs/')
+    ? 'public, max-age=31536000, immutable'
+    : 'no-cache'
+}
+
 async function serveFile(root: string, request: Request) {
   if (request.method !== 'GET' && request.method !== 'HEAD')
     return new Response(null, { status: Status.Unsupported, headers: isolation })
@@ -23,7 +29,7 @@ async function serveFile(root: string, request: Request) {
     if (!info.isFile()) return missing()
 
     const etag = `W/"${info.size}-${info.mtimeMs}"`
-    const headers = { ...isolation, ETag: etag }
+    const headers = { ...isolation, ETag: etag, 'Cache-Control': cacheControl(path) }
     if (request.headers.get('If-None-Match') === etag)
       return new Response(null, { status: Status.NotModified, headers })
     const body = Bun.file(file)

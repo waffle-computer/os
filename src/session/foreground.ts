@@ -108,6 +108,10 @@ export class Foreground {
   private input?: Input
   output?: (bytes: Uint8Array) => void | Promise<void>
 
+  get geometry() {
+    return { ...this.grid }
+  }
+
   get attached() {
     return this.input !== undefined && !this.input.signal.aborted
   }

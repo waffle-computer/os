@@ -97,7 +97,7 @@ test('reset commits home while a Python fetch is still held and reopens after di
     await expect
       .poll(() => events.jsonValue())
       .toEqual(['unlink home/user true', 'durable', 'dispose'])
-    await expect(page.locator('#phase')).toHaveText('Resetting home…')
+    await expect(page.getByRole('status')).toHaveText('Resetting home')
   } finally {
     release.resolve()
   }

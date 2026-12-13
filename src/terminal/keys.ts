@@ -66,6 +66,7 @@ export function connectKeys(terminal: Terminal, changed: (armed: boolean) => voi
     return Decision.Claim
   })
   return {
+    reset: () => set(false),
     toggleControl: () => set(!armed),
     press: (code: string, control?: boolean) => terminal.key(stroke(code, control)),
     dispose() {

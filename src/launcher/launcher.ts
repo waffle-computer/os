@@ -6,18 +6,25 @@ const Read = { Submit: 'submit', Interrupt: 'interrupt', End: 'end' } as const
 const PackageAction = { List: 'list', Install: 'install' } as const
 const PWD = 'PWD'
 const NAME = /^[a-zA-Z_][a-zA-Z_0-9]*$/
-const GREETING = "Waffle OS  ·  Command launcher\r\nTry ls, python3 -c 'print(6 * 7)' or help"
+const GREETING = 'Welcome to Waffle OS (wasm32-wasi)'
 const HELP = [
   'Run one command at a time. Quote spaces or escape them with a backslash.',
   'No pipes, redirection, expansions or background jobs.',
   'Try touch note, ls, find . -name note or clear.',
   'cd [path]   pwd   export [NAME=value ...]   unset NAME ...',
-  'pkg list   pkg install NAME   reset   exit',
+  'pkg list   pkg install NAME   status   save   reset   reboot   poweroff   exit',
 ].join('\r\n')
 
 type LaunchSession = Pick<
   Session,
-  'state' | 'resolveDirectory' | 'listPrograms' | 'installProgram' | 'runForeground' | 'close'
+  | 'state'
+  | 'resolveDirectory'
+  | 'listPrograms'
+  | 'installProgram'
+  | 'runForeground'
+  | 'close'
+  | 'status'
+  | 'checkpoint'
 >
 type Answer =
   | { kind: typeof Read.Submit; text: string }
@@ -27,6 +34,24 @@ interface Ports {
   prompt: (prompt: string, signal?: AbortSignal) => Promise<Answer>
   output: (text: string) => void
   reset: () => Promise<void>
+  reboot: () => Promise<void>
+}
+
+export async function confirmReset(prompt: Ports['prompt'], signal?: AbortSignal) {
+  const answer = await prompt('Delete everything in /home/user and reboot? [y/N] ', signal)
+  return !signal?.aborted && answer.kind === Read.Submit && /^(y|yes)$/i.test(answer.text)
+}
+
+async function status(session: LaunchSession) {
+  const { backend, loaded, total, cols, rows, storage } = await session.status()
+  const { usage, quota } = storage.estimate ?? {}
+  return [
+    `/home/user on ${backend.toUpperCase()}`,
+    `Storage: ${usage ?? 'unknown'} bytes used, ${quota ?? 'unknown'} bytes quota`,
+    `Persisted: ${storage.persisted ?? 'unknown'}`,
+    `Programs: ${loaded}/${total} loaded`,
+    `Terminal: ${cols}x${rows}`,
+  ].join('\r\n')
 }
 
 function noArgs(args: string[]) {
@@ -62,7 +87,7 @@ function changes() {
 
 export async function runLauncher(
   session: LaunchSession,
-  { prompt, output, reset, signal }: Ports,
+  { prompt, output, reset, reboot, signal }: Ports,
 ) {
   const defaults = session.state.defaults!
   const vars = changes()
@@ -108,9 +133,23 @@ export async function runLauncher(
       case Builtin.Help:
         noArgs(args)
         return print(HELP)
+      case Builtin.Exit:
+      case Builtin.Poweroff:
+        noArgs(args)
+        return () => session.close()
+      case Builtin.Reboot:
+        noArgs(args)
+        return reboot
       case Builtin.Reset:
         noArgs(args)
-        return reset()
+        return (await confirmReset(prompt, signal)) ? reset : undefined
+      case Builtin.Status:
+        noArgs(args)
+        return print(await status(session))
+      case Builtin.Save:
+        noArgs(args)
+        await session.checkpoint()
+        return print(session.state.saveError ?? 'Synced /home/user to OPFS')
     }
     const result = await session.runForeground(name, args, {
       cwd,
@@ -128,20 +167,19 @@ export async function runLauncher(
   print(GREETING)
   while (!signal?.aborted) {
     const location = cwd === defaults.cwd ? '~' : cwd
-    const read = await prompt(`${location} $ `, signal).catch((error) => {
-      if (!signal?.aborted) throw error
-    })
+    const read = await prompt(`\x1b[36m${location}\x1b[0m \x1b[90m$\x1b[0m `, signal).catch(
+      (error) => {
+        if (!signal?.aborted) throw error
+      },
+    )
     if (!read || signal?.aborted) return
     if (read.kind === Read.End) return session.close()
     if (read.kind !== Read.Submit) continue
     try {
       const command = parseLine(read.text)
       if (!command) continue
-      if (command.name === Builtin.Exit) {
-        noArgs(command.args)
-        return session.close()
-      }
-      await execute(command.name, command.args)
+      const action = await execute(command.name, command.args)
+      if (action && !signal?.aborted) return action()
     } catch (error) {
       print(error instanceof Error ? error.message : String(error))
     }

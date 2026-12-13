@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { closeSession, ready, reset, test } from './workspace'
+import { current, halted, ready, test } from './workspace'
 import { cat, command, screen, start, submit } from './console'
 
 test('Ctrl-D deletes forward on a nonempty line and closes an empty prompt', async ({ page }) => {
@@ -11,7 +11,7 @@ test('Ctrl-D deletes forward on a nonempty line and closes an empty prompt', asy
   await submit(page, '')
   await expect.poll(() => screen(page)).toMatch(/~ \$ pwd\n\/home\/user\n~ \$$/)
   await page.keyboard.press('Control+d')
-  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible()
+  await halted(page)
 })
 
 test('cat releases buffered bytes without newline, then reads EOF at an empty line', async ({
@@ -49,14 +49,16 @@ test('reset and close both interrupt blocked reads and allow another session', a
   await cat(page)
   await submit(page, 'before reset')
   await expect.poll(() => screen(page)).toContain('before reset\nbefore reset')
-  await reset(page)
+  const owner = await current(page)
+  await owner.evaluate((s) => s.resetHome())
   await expect(page.getByRole('status')).toContainText('Home reset.')
-  await expect.poll(() => screen(page)).toMatch(/or help\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/Welcome to Waffle OS \(wasm32-wasi\)\n~ \$$/)
   await cat(page)
   await submit(page, 'before close')
   await expect.poll(() => screen(page)).toContain('before close\nbefore close')
-  await closeSession(page)
-  await page.getByRole('button', { name: 'Reopen' }).click()
-  await expect.poll(() => screen(page)).toMatch(/or help\n~ \$$/)
+  await owner.evaluate((s) => s.close())
+  await halted(page)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toMatch(/Welcome to Waffle OS \(wasm32-wasi\)\n~ \$$/)
   await command(page, 'pwd', '/home/user')
 })

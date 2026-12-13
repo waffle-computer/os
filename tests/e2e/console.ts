@@ -1,25 +1,11 @@
 import { expect, type Page } from '@playwright/test'
-import { current, open } from './workspace'
+import { current, open, screen } from './workspace'
 
-export async function screen(page: Page) {
-  return page.evaluate(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) return ''
-    const { visibleLines } = (await import(url)) as { visibleLines(): readonly string[] }
-    return visibleLines()
-      .map((line) => line.trimEnd())
-      .join('\n')
-      .trimEnd()
-  })
-}
+export { screen }
 
 export async function start(page: Page) {
   await open(page)
-  await expect
-    .poll(() => screen(page))
-    .toContain("Waffle OS  ·  Command launcher\nTry ls, python3 -c 'print(6 * 7)' or help\n~ $")
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
 }
 
 export async function submit(page: Page, line: string) {
