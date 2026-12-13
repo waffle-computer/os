@@ -5,10 +5,14 @@ import type {
   WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
-import { registerPrograms, type CaptureOptions, type ProgramImage } from './programs'
+import { bootImage } from './boot'
+import { preload, LOADED, type PreloadOptions } from './preload'
+import type { CaptureOptions, ProgramImage } from './programs'
 import { Foreground, type LaunchOptions } from './foreground'
 import { monitorHandoff } from './handoff'
 import {
+  Stage,
+  type BootEvent,
   BUSY_POLICY,
   Consent,
   Phase,
@@ -23,7 +27,6 @@ import {
   describe,
   NO_GRACE,
   OPFS,
-  prepare,
   RELOAD_GRACE_MS,
   replaceHome,
   storageInfo,
@@ -36,7 +39,7 @@ interface Platform {
   requestTakeover: WorkspacesApi['requestTakeover']
 }
 
-const BUSY_MESSAGE = 'Another tab owns this workspace.'
+const BUSY_MESSAGE = '/home/user is held by another tab'
 
 export class Session {
   private readonly foreground = new Foreground()
@@ -49,6 +52,8 @@ export class Session {
   private readonly loads = new Map<Promise<void>, string>()
   private saving: Promise<void> = Promise.resolve()
   private snapshot: State = { phase: Phase.Closed }
+  private preloads = new AbortController()
+  onBoot?: (event: BootEvent) => void
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
 
@@ -67,20 +72,20 @@ export class Session {
     this.publish({ ...this.state, ...fields })
   }
 
-  open() {
-    return this.start(false)
+  open(options?: PreloadOptions) {
+    return this.start(false, options)
   }
 
-  takeOver() {
+  takeOver(options?: PreloadOptions) {
     if (this.state.phase !== Phase.Busy) return Promise.resolve()
-    return this.start(true)
+    return this.start(true, options)
   }
 
-  private start(takeover: boolean) {
+  private start(takeover: boolean, options?: PreloadOptions) {
     if (this.closing || this.transition || this.runtime)
       return this.closing ?? this.transition ?? Promise.resolve()
     this.lifetime = new AbortController()
-    return this.begin(Phase.Booting, () => this.boot(takeover))
+    return this.begin(Phase.Booting, () => this.boot(takeover, options))
   }
 
   private begin(phase: Phase, action: () => Promise<void>) {
@@ -108,26 +113,32 @@ export class Session {
     return undefined
   }
 
-  private async boot(takeover: boolean, message?: string) {
+  private async boot(takeover: boolean, options?: PreloadOptions, message?: string) {
     const { signal } = this.lifetime
     try {
       signal.throwIfAborted()
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
+      this.onBoot?.({ stage: Stage.Preflight })
       const reloadGraceMs = await this.grace(takeover)
       if (signal.aborted || reloadGraceMs === undefined) return
       const runtime = this.create(reloadGraceMs, signal)
-      await prepare(runtime, signal)
-      this.image = await registerPrograms(runtime)
+      const { image, storage, progress, skipped } = await bootImage(
+        runtime,
+        signal,
+        this.onBoot,
+        options,
+      )
       if (signal.aborted) return
+      this.image = image
+      this.preloads = new AbortController()
+      this.onBoot?.({ stage: Stage.Ready, progress, skipped })
       this.publish({
         phase: Phase.Ready,
         backend: runtime.filesystem.vfs.storage,
-        defaults: this.image.defaults,
+        defaults: image.defaults,
+        storage,
         message,
-      })
-      void storageInfo(globalThis.navigator?.storage).then((storage) => {
-        if (this.runtime === runtime && !signal.aborted) this.update({ storage })
       })
     } catch (error) {
       await this.bootFailed(error, signal)
@@ -250,6 +261,23 @@ export class Session {
     return this.image?.list() ?? []
   }
 
+  async preloadDefaults(options: PreloadOptions = {}) {
+    this.requireReady()
+    return preload(this.runtime!.programs.status(), this.preloads.signal, options)
+  }
+
+  async status() {
+    this.requireReady()
+    const handles = this.runtime!.programs.status()
+    return {
+      ...this.foreground.geometry,
+      backend: this.state.backend!,
+      loaded: handles.filter((handle) => handle.state.kind === LOADED).length,
+      total: handles.length,
+      storage: await storageInfo(globalThis.navigator?.storage),
+    }
+  }
+
   async installProgram(name: string, effectivePath?: string) {
     // Preloads belong to the runtime. Reset must sync home before disposal joins them.
     const image = this.requireReady()
@@ -303,17 +331,18 @@ export class Session {
     await this.saving
   }
 
-  resetHome() {
+  resetHome(options?: PreloadOptions) {
     if (this.closing) return this.closing
     if (this.transition) return this.transition
     const { phase, releasing, resetFailed } = this.state
     if (!this.runtime || releasing) return Promise.resolve()
     if (phase !== Phase.Ready && phase !== Phase.Running && !resetFailed) return Promise.resolve()
     const runtime = this.runtime
-    return this.begin(Phase.Resetting, () => this.reset(runtime))
+    this.preloads.abort()
+    return this.begin(Phase.Resetting, () => this.reset(runtime, options))
   }
 
-  private async reset(runtime: Runtime) {
+  private async reset(runtime: Runtime, options?: PreloadOptions) {
     const { signal } = this.lifetime
     await this.join()
     if (signal.aborted) return
@@ -324,14 +353,14 @@ export class Session {
       this.publish({
         phase: Phase.Failed,
         resetFailed: true,
-        message: `Home may be partially removed. ${describe(error)} Retry Reset home.`,
+        message: `Home may be partially removed. ${describe(error)} Confirm reset to retry.`,
       })
       return
     }
     const failure = await this.dispose()
     if (signal.aborted) return
     if (failure) return this.publish({ phase: Phase.Failed, message: failure })
-    await this.boot(false, 'Home reset.')
+    await this.boot(false, options, 'Home reset.')
   }
 
   close() {
@@ -354,9 +383,12 @@ export class Session {
       this.publish({
         phase: Phase.Closed,
         message: failure ?? loss,
+        ownershipLost: Boolean(loss),
+        synced: flush && !this.state.saveError,
         saveError: this.state.saveError,
       })
     })
+    this.preloads.abort()
     this.lifetime.abort()
     this.publish({ phase: Phase.Closed, closing: true, saveError: this.state.saveError })
     return this.closing

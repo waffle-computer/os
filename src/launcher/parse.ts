@@ -9,6 +9,10 @@ export const Builtin = {
   Packages: 'pkg',
   Reset: 'reset',
   Exit: 'exit',
+  Reboot: 'reboot',
+  Poweroff: 'poweroff',
+  Status: 'status',
+  Save: 'save',
 } as const
 const Node = {
   Command: 'Command',

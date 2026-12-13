@@ -1,4 +1,4 @@
-import type { openTerminal } from '../terminal/terminal'
+import type { View } from '../terminal/terminal'
 
 const keys = [
   ['Esc', 'Escape'],
@@ -11,7 +11,6 @@ const keys = [
   ['←', 'ArrowLeft'],
   ['→', 'ArrowRight'],
 ] as const
-type View = Awaited<ReturnType<typeof openTerminal>>
 
 export function accessory(view: () => View | undefined) {
   const row = document.querySelector('#keys')!

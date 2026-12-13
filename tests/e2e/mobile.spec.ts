@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { command, paste, screen, submit } from './console'
 import { raw } from './raw'
-import { open, test } from './workspace'
+import { halted, open, test } from './workspace'
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
@@ -23,6 +23,14 @@ test.beforeEach(async ({ page }) => {
 test('touch keys fit a scrollable row and send application cursor codes to the guest', async ({
   page,
 }) => {
+  const row = await keys(page).boundingBox()
+  expect(await page.locator('#terminal').boundingBox()).toEqual({
+    x: 0,
+    y: 0,
+    width: 390,
+    height: row!.y,
+  })
+  expect(row!.y + row!.height).toBe(844)
   const sizes = await keys(page)
     .getByRole('button')
     .evaluateAll((items) =>
@@ -79,7 +87,7 @@ test('Ctrl consumes one letter, preserving IME composition and clipboard content
   await expect.poll(() => screen(page)).toMatch(/user\n\^C\n~ \$$/)
   await command(page, 'echo c', 'c')
   await button(page, 'Ctrl-D').tap()
-  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible()
+  await halted(page)
 })
 
 test('the row follows the visible keyboard edge without tracking pinch zoom', async ({ page }) => {
@@ -110,4 +118,14 @@ test('the row follows the visible keyboard edge without tracking pinch zoom', as
   expect(await bounds()).toEqual({ top: 50, height: 400 })
   await resize(844, 0, 1)
   expect(await bounds()).toEqual({ top: 0, height: 844 })
+})
+
+test('the touch interrupt cancels a pending reset and returns to editing', async ({ page }) => {
+  await command(page, 'touch safe')
+  await submit(page, 'reset')
+  await expect.poll(() => screen(page)).toMatch(/\[y\/N\]$/)
+  await page.keyboard.type('y')
+  await tap(page, 'Ctrl-C')
+  await expect.poll(() => screen(page)).toMatch(/\^C\n~ \$$/)
+  await command(page, 'ls', 'safe')
 })

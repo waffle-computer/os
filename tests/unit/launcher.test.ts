@@ -82,6 +82,7 @@ test('interrupt reprompts and builtin output precedes the next read', async () =
     },
     output: (text) => lines.push(text),
     reset: async () => {},
+    reboot: async () => {},
   })
   expect(lines.slice(1)).toEqual(['~ $ ', '~ $ ', '/home/user\r\n', '~ $ '])
   expect(session.state.phase).toBe('closed')
@@ -100,6 +101,7 @@ test('abort joins an outstanding prompt without closing a new session', async ()
     prompt,
     output: () => {},
     reset: async () => {},
+    reboot: async () => {},
     signal: controller.signal,
   })
   expect(prompt).toHaveBeenCalledTimes(1)
@@ -122,7 +124,7 @@ test('cd checks the directory, exports update atomically and clear runs as a gue
     'pkg install ls',
     'clear',
     'reset',
-    'exit',
+    'yes',
   ]
   const runForeground = mock(async () => ({ kind: 'exited', code: 1, status: 1 }) as const)
   const installProgram = mock(async () => {})
@@ -136,11 +138,14 @@ test('cd checks the directory, exports update atomically and clear runs as a gue
       installProgram,
       listPrograms: () => [],
       close: () => session.close(),
+      checkpoint: () => session.checkpoint(),
+      status: () => session.status(),
     },
     {
       prompt: async () => ({ kind: 'submit', text: commands.shift()! }),
       output: (text) => lines.push(text.trim()),
       reset,
+      reboot: async () => {},
     },
   )
   expect(lines).toContain('/home/user/docs')
@@ -157,3 +162,47 @@ test('cd checks the directory, exports update atomically and clear runs as a gue
   })
   expect(reset).toHaveBeenCalledTimes(1)
 })
+
+test('status uses live geometry and poweroff flushes and releases home', async () => {
+  const { session, events } = fixture()
+  await session.open()
+  session.resize(93, 31)
+  const lines: string[] = []
+  const commands = ['status', 'save', 'poweroff']
+  await runLauncher(session, {
+    prompt: async () => ({ kind: 'submit', text: commands.shift()! }),
+    output: (text) => lines.push(text),
+    reset: async () => {},
+    reboot: async () => {},
+  })
+  expect(lines.join('')).toContain('/home/user on OPFS')
+  expect(lines.join('')).toContain('Programs: 0/0 loaded\r\nTerminal: 93x31')
+  expect(events.slice(-3)).toEqual(['flush', 'flush', 'dispose'])
+})
+
+for (const answer of ['interrupt', '', 'n', 'yes please', 'y', 'YeS']) {
+  test(`reset confirmation with ${JSON.stringify(answer)} only accepts explicit consent`, async () => {
+    const { session } = fixture()
+    await session.open()
+    const reset = mock(async () => {})
+    const reboot = mock(async () => {})
+    const prompts: string[] = []
+    const commands = ['reset', answer, 'reboot']
+    await runLauncher(session, {
+      prompt: async (label) => {
+        prompts.push(label)
+        const text = commands.shift()!
+        if (text === 'interrupt') return { kind: 'interrupt' }
+        return { kind: 'submit', text }
+      },
+      output: () => {},
+      reset,
+      reboot,
+    })
+    expect(prompts[1]).toBe('Delete everything in /home/user and reboot? [y/N] ')
+    const consent = answer === 'y' || answer === 'YeS'
+    expect(reset).toHaveBeenCalledTimes(Number(consent))
+    expect(reboot).toHaveBeenCalledTimes(Number(!consent))
+    await session.close()
+  })
+}

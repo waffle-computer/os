@@ -1,3 +1,4 @@
+import type { Progress } from './preload'
 import type { ProgramImage } from './programs'
 import type { storageInfo } from './storage'
 
@@ -21,6 +22,8 @@ export interface State {
   readonly storage?: Awaited<ReturnType<typeof storageInfo>>
   readonly saveError?: string
   readonly defaults?: ProgramImage['defaults']
+  readonly ownershipLost?: boolean
+  readonly synced?: boolean
   readonly closing?: boolean
   readonly releasing?: boolean
   readonly resetFailed?: boolean
@@ -35,3 +38,20 @@ export const Refusal = {
 } as const
 export const WORKSPACE_BUSY = 'WORKSPACE_BUSY'
 export const BUSY_POLICY = 'error'
+
+export const Stage = {
+  Preflight: 'preflight',
+  Storage: 'storage',
+  Mounts: 'mounts',
+  Programs: 'programs',
+  Preload: 'preload',
+  Ready: 'ready',
+} as const
+
+export type BootEvent =
+  | { stage: typeof Stage.Preflight }
+  | { stage: typeof Stage.Storage; storage: Awaited<ReturnType<typeof storageInfo>> }
+  | { stage: typeof Stage.Mounts; paths: readonly string[] }
+  | { stage: typeof Stage.Programs; total: number }
+  | { stage: typeof Stage.Preload; progress: Progress }
+  | { stage: typeof Stage.Ready; progress?: Progress; skipped: boolean }

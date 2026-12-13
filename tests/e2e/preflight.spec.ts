@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { ready, test } from './workspace'
+import { ready, screen, test } from './workspace'
 
 test('no isolation refuses startup with recovery instructions', async ({ page }) => {
   await page.route('/', async (route) => {
@@ -11,7 +11,7 @@ test('no isolation refuses startup with recovery instructions', async ({ page })
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('Cross-origin isolation')
   await expect(page.getByRole('status')).toContainText('HTTPS')
-  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*Press Enter to retry:/s)
 })
 
 test('the live support probe requires shared memory', async ({ page }) => {
@@ -20,7 +20,7 @@ test('the live support probe requires shared memory', async ({ page }) => {
   )
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('SharedArrayBuffer')
-  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*Press Enter to retry:/s)
 })
 
 test('blocked OPFS reports failure and Retry opens the same workspace', async ({
@@ -38,11 +38,11 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
       body: deny + ';\n' + (await response.text()),
     })
   })
-  await page.goto('/')
+  await page.goto('/?preload=0')
   await expect(page.getByRole('status')).toContainText('OPFS blocked')
   await expect(page.getByRole('status')).toContainText('storage enabled')
-  await expect(page.getByRole('button', { name: 'Reset home' })).toBeHidden()
+  await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*OPFS blocked.*Press Enter to retry:/s)
   await context.unroute(opfs)
-  await page.getByRole('button', { name: 'Retry' }).click()
+  await page.keyboard.press('Enter')
   await ready(page)
 })

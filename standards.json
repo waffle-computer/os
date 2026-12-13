@@ -18,7 +18,7 @@
       {
         "files": ["src/session/**/*.ts"],
         "rules": {
-          "no-restricted-globals": ["error", "window", "document"],
+          "no-restricted-globals": ["error", "window", "document", "top"],
           "no-restricted-imports": [
             "error",
             {
@@ -34,15 +34,20 @@
       },
       {
         "files": ["src/**/*.ts"],
-        "excludeFiles": ["src/session/**/*.ts"],
+        "excludeFiles": ["src/session/**/*.ts", "src/terminal/**/*.ts", "src/launcher/**/*.ts"],
         "rules": {
           "no-restricted-imports": [
             "error",
             {
               "patterns": [
                 {
-                  "group": ["@waffle-os/**"],
-                  "message": "Use the session API."
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**"
+                  ],
+                  "message": "Use the session and terminal APIs."
                 }
               ]
             }
@@ -71,7 +76,7 @@
               ]
             }
           ],
-          "no-restricted-globals": ["error", "window", "document"]
+          "no-restricted-globals": ["error", "window", "document", "top"]
         }
       },
       {

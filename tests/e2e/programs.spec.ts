@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import { command, screen, submit } from './console'
 import { readdirSync } from 'node:fs'
 import { current, open, test, type Fixture } from './workspace'
 
@@ -110,19 +111,18 @@ test('raw Preview 1 bytes in home need execute permission', async ({ page }) => 
   })
 })
 
-test('package controls retry the same registered handle after a failed request', async ({
-  page,
-}) => {
+test('pkg install retries the same registered handle after a failed request', async ({ page }) => {
   await open(page)
   await page.route('**/assets/jq-*.wasm', (route) => route.fulfill({ status: 404 }), { times: 1 })
-  await page.getByRole('button', { name: 'Packages' }).click()
-  const row = page.getByRole('listitem').filter({ hasText: 'jq' })
-  await row.getByRole('button', { name: 'Install' }).click()
-  await expect(row).toContainText('error')
-  await row.getByRole('button', { name: 'Retry' }).click()
-  await expect(row).toContainText('loaded')
-  await page.getByRole('button', { name: 'Done' }).click()
-  await expect(page.getByRole('dialog')).toBeHidden()
+  const owner = await current(page)
+  const handle = await owner.evaluateHandle((s) => s.runtime.programs.get('jq')!)
+  await submit(page, 'pkg install jq')
+  await expect.poll(() => handle.evaluate((h) => h.state.kind)).toBe('error')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await submit(page, 'pkg list')
+  await expect.poll(() => screen(page)).toContain('jq  error')
+  await command(page, 'pkg install jq', 'jq ready')
+  expect(await handle.evaluate((h) => h.state.kind)).toBe('loaded')
 })
 
 test('captured streams preserve exact search, filter and xargs bytes', async ({ page }) => {
