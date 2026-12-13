@@ -49,9 +49,9 @@ export const Stage = {
 } as const
 
 export type BootEvent =
-  | { stage: typeof Stage.Preflight }
+  | { stage: typeof Stage.Preflight; startedAt: number }
   | { stage: typeof Stage.Storage; storage: Awaited<ReturnType<typeof storageInfo>> }
   | { stage: typeof Stage.Mounts; paths: readonly string[] }
   | { stage: typeof Stage.Programs; total: number }
   | { stage: typeof Stage.Preload; progress: Progress }
-  | { stage: typeof Stage.Ready; progress?: Progress; skipped: boolean }
+  | { stage: typeof Stage.Ready; progress?: Progress; skipped: boolean; message?: string }

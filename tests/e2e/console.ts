@@ -5,7 +5,7 @@ export { screen }
 
 export async function start(page: Page) {
   await open(page)
-  await expect.poll(() => screen(page)).toContain('Waffle OS · Type help for commands\n~ $')
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
 }
 
 export async function submit(page: Page, line: string) {

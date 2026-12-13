@@ -39,7 +39,7 @@ Use Bun's file responses and HTTP server for the staged build. Vite preview rema
 
 ## Console boot
 
-The session reports completed checks, storage details, mounted paths, program counts, preload progress and readiness. The UI timestamps these events and writes them to the same terminal that will run the initial program. Remove the toolbar, dialogs and their event handlers. Use a plain text panic screen only if the terminal cannot open.
+The session reports completed checks, storage details, mounted paths, program counts, preload progress and readiness. The UI measures each stage with a monotonic clock. It prints the durations and a five-row waffle beside the boot summary in the same terminal that runs the initial program. Remove the toolbar, dialogs and their event handlers. Use a plain text panic screen only if the terminal cannot open.
 
 Waffle already registers each program on demand. Feed those handles to four concurrent consumers, starting with common commands and ending with Python. Count loaded handles separately from failures. A cached handle was already loaded when the pass reached it. Only the browser knows whether a fetch hit its HTTP cache. Give hashed files a year of immutable caching and revalidate everything else.
 

@@ -117,9 +117,10 @@ export class Session {
     const { signal } = this.lifetime
     try {
       signal.throwIfAborted()
+      const startedAt = performance.now()
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
-      this.onBoot?.({ stage: Stage.Preflight })
+      this.onBoot?.({ stage: Stage.Preflight, startedAt })
       const reloadGraceMs = await this.grace(takeover)
       if (signal.aborted || reloadGraceMs === undefined) return
       const runtime = this.create(reloadGraceMs, signal)
@@ -132,7 +133,7 @@ export class Session {
       if (signal.aborted) return
       this.image = image
       this.preloads = new AbortController()
-      this.onBoot?.({ stage: Stage.Ready, progress, skipped })
+      this.onBoot?.({ stage: Stage.Ready, progress, skipped, message })
       this.publish({
         phase: Phase.Ready,
         backend: runtime.filesystem.vfs.storage,

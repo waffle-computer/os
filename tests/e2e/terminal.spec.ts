@@ -61,7 +61,7 @@ test('interrupt, idle keys, history and prompt reset use the real editor', async
   await page.keyboard.press('Control+c')
   await reset(page)
   await expect(page.getByRole('status')).toContainText('Home reset.')
-  await expect.poll(() => screen(page)).toMatch(/for commands\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/Welcome to Waffle OS \(wasm32-wasi\)\n~ \$$/)
   await page.keyboard.press('ArrowUp')
   await command(page, 'echo fresh', 'fresh')
   await page.keyboard.press('Control+d')

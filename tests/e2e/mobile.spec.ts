@@ -23,6 +23,10 @@ test.beforeEach(async ({ page }) => {
 test('touch keys fit a scrollable row and send application cursor codes to the guest', async ({
   page,
 }) => {
+  const log = await screen(page)
+  expect(log.match(/^[▀▄█]{10}/gm)).toHaveLength(5)
+  expect(log).toContain('waffle-computer/os')
+  expect(log).toContain('Welcome to Waffle OS (wasm32-wasi)')
   const row = await keys(page).boundingBox()
   expect(await page.locator('#terminal').boundingBox()).toEqual({
     x: 0,

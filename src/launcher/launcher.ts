@@ -6,7 +6,7 @@ const Read = { Submit: 'submit', Interrupt: 'interrupt', End: 'end' } as const
 const PackageAction = { List: 'list', Install: 'install' } as const
 const PWD = 'PWD'
 const NAME = /^[a-zA-Z_][a-zA-Z_0-9]*$/
-const GREETING = 'Waffle OS · Type help for commands'
+const GREETING = 'Welcome to Waffle OS (wasm32-wasi)'
 const HELP = [
   'Run one command at a time. Quote spaces or escape them with a backslash.',
   'No pipes, redirection, expansions or background jobs.',
@@ -167,9 +167,11 @@ export async function runLauncher(
   print(GREETING)
   while (!signal?.aborted) {
     const location = cwd === defaults.cwd ? '~' : cwd
-    const read = await prompt(`${location} $ `, signal).catch((error) => {
-      if (!signal?.aborted) throw error
-    })
+    const read = await prompt(`\x1b[36m${location}\x1b[0m \x1b[90m$\x1b[0m `, signal).catch(
+      (error) => {
+        if (!signal?.aborted) throw error
+      },
+    )
     if (!read || signal?.aborted) return
     if (read.kind === Read.End) return session.close()
     if (read.kind !== Read.Submit) continue

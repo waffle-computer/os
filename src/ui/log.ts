@@ -1,31 +1,64 @@
 import { Phase, Stage, type BootEvent, type State } from '../session/state'
 import type { Progress } from '../session/preload'
 import type { View } from '../terminal/terminal'
+import { bold, dim, Reset, summary } from './summary'
 
 const Label = {
-  Ok: '\x1b[32m[  OK  ]',
-  Warn: '\x1b[33m[ WARN ]',
-  Failed: '\x1b[31m[FAILED]',
+  Ok: '  \x1b[32mOK  ',
+  Warn: ' \x1b[33mWARN ',
+  Failed: '\x1b[31mFAILED',
 } as const
 const CLEAR_LINE = '\r\x1b[2K'
-const RESET = '\x1b[0m'
+const MIB = 1024 * 1024
 const CELLS = 16
+const INDENT = '         '
 
-function meter({ completed, total, current, failed }: Progress, width: number, time: string) {
-  const filled = Math.floor(((completed + failed) / total) * CELLS)
-  const bar = '█'.repeat(filled) + '░'.repeat(CELLS - filled)
+export function formatDuration(ms: number) {
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  return `${(ms / 1000).toFixed(2)} s`
+}
+
+function meter({ completed, total, current, failed }: Progress, width: number) {
+  const bar = (cells: number) => {
+    const filled = Math.floor(((completed + failed) / total) * cells)
+    return '█'.repeat(filled) + '░'.repeat(cells - filled)
+  }
   const count = `${completed}/${total}  ${current}`
   const tail = `${count} (Ctrl-C to skip)`
-  const full = `Preloading system image [${bar}] ${tail}`
-  if (width > full.length + 20) return `${time}          ${full}`
+  const full = `Preloading system image [${bar(CELLS)}] ${tail}`
+  if (width > full.length + INDENT.length) return INDENT + full
   if (width > full.length) return full
-  if (width > tail.length + 11) return `Preloading ${tail}`
+  const compact = Math.min(CELLS, width - tail.length - 4)
+  if (compact > 0) return `[${bar(compact)}] ${tail}`
   return tail.slice(0, Math.max(0, width - 1))
+}
+
+function stageText(text: string, ms: number, columns: number) {
+  const duration = `(${formatDuration(ms)})`
+  const available = columns - INDENT.length
+  if (text.length + duration.length + 1 <= available) return text + ' ' + dim(duration)
+  const words = text.split(' ')
+  const rows: string[] = []
+  let row = ''
+  for (const word of words) {
+    if (row && row.length + word.length + 1 > available) {
+      rows.push(row)
+      row = ''
+    }
+    row += (row ? ' ' : '') + word
+  }
+  if (row.length + duration.length + 1 > available) {
+    rows.push(row)
+    row = ''
+  }
+  rows.push(row + (row ? ' ' : '') + dim(duration))
+  return rows.join('\r\n' + INDENT)
 }
 
 export function bootLog(view: View) {
   const live = document.querySelector('[role=status]')!
   let start = performance.now()
+  let previous = start
   const announce = (text: string) => {
     live.textContent = text
   }
@@ -33,42 +66,62 @@ export function bootLog(view: View) {
     view.output(text)
     live.textContent += ' ' + text
   }
-  const time = () => {
-    const seconds = ((performance.now() - start) / 1000).toFixed(3).padStart(7)
-    return `\x1b[2m[${seconds}]${RESET}`
-  }
-  function line(label: string, message: string) {
-    view.output(`${time()} ${label}${RESET} ${message}\r\n`)
+  function line(label: string, message: string, elapsed?: number) {
+    const text =
+      elapsed === undefined ? message : stageText(message, elapsed, view.geometry().columns)
+    view.output(`[${label}${Reset}] ${text}\r\n`)
     announce(message)
   }
   const ok = (text: string) => line(Label.Ok, text)
   const warn = (text: string) => line(Label.Warn, text)
   const fail = (text: string) => line(Label.Failed, text)
 
+  function step(text: string, label: string = Label.Ok) {
+    const now = performance.now()
+    line(label, text, now - previous)
+    previous = now
+  }
+
   function finish({ completed, total, failed }: Progress, skipped: boolean) {
     view.output(CLEAR_LINE)
     const count = `${completed}/${total}`
-    if (skipped) return warn(`Skipped remaining predownload (${count} ready; rest load on demand)`)
+    if (skipped)
+      return step(`Skipped remaining predownload (${count} ready; rest load on demand)`, Label.Warn)
     if (failed)
-      return warn(`Preloaded ${count} programs (${failed} failed; use pkg install NAME to retry)`)
-    ok(`Preloaded ${count} system programs (base, diffutils, jq, tar, python)`)
+      return step(
+        `Preloaded ${count} programs (${failed} failed; use pkg install NAME to retry)`,
+        Label.Warn,
+      )
+    step(`Preloaded ${count} system programs`)
   }
 
   function stage(event: BootEvent) {
     switch (event.stage) {
       case Stage.Preflight:
-        return ok('Verified cross-origin isolation and SharedArrayBuffer')
-      case Stage.Storage:
-        return ok('Mounted OPFS root filesystem at /home/user')
+        previous = event.startedAt
+        return step('Checked browser features')
+      case Stage.Storage: {
+        const usage = event.storage.estimate?.usage
+        const size = usage === undefined ? '' : ` (${(usage / MIB).toFixed(1)} MiB used)`
+        return step('Mounted OPFS workspace /home/user' + size)
+      }
       case Stage.Mounts:
-        return ok(`Mounted tmpfs on ${event.paths.join(', ')}`)
+        return step(`Mounted tmpfs on ${event.paths.join(', ')}`)
       case Stage.Programs:
-        return ok(`Registered ${event.total} system programs`)
+        return step(`Registered ${event.total} system programs`)
       case Stage.Preload:
-        view.output(CLEAR_LINE + meter(event.progress, view.geometry().columns, time()))
+        view.output(CLEAR_LINE + meter(event.progress, view.geometry().columns))
         return
       case Stage.Ready:
         if (event.progress) finish(event.progress, event.skipped)
+        if (event.message) ok(event.message)
+        view.output(
+          summary(
+            performance.now() - start,
+            navigator.hardwareConcurrency,
+            view.geometry().columns,
+          ),
+        )
     }
   }
 
@@ -83,7 +136,7 @@ export function bootLog(view: View) {
   function begin() {
     start = performance.now()
     view.clear()
-    view.output('Waffle OS 0.1 (wasm32-wasi) tty1\r\n\r\n')
+    view.output(bold('Waffle OS') + dim(' · POSIX on WebAssembly') + '\r\n\r\n')
     announce('Booting Waffle OS')
   }
   return { stage, begin, activity, announce, prompt, warn, fail, ok }

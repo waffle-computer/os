@@ -84,7 +84,8 @@ test('interrupt reprompts and builtin output precedes the next read', async () =
     reset: async () => {},
     reboot: async () => {},
   })
-  expect(lines.slice(1)).toEqual(['~ $ ', '~ $ ', '/home/user\r\n', '~ $ '])
+  const label = '\x1b[36m~\x1b[0m \x1b[90m$\x1b[0m '
+  expect(lines.slice(1)).toEqual([label, label, '/home/user\r\n', label])
   expect(session.state.phase).toBe('closed')
 })
 

@@ -184,7 +184,6 @@ function connect(
     if (state.phase !== Phase.Ready && state.phase !== Phase.Running) return recover(state)
     if (state.saveError && saveError !== state.saveError) terminal.notice(state.saveError)
     saveError = state.saveError
-    if (!launcher && state.message) log.ok(state.message)
     log.activity(state)
     if (launcher) return
     launcher = new AbortController()
