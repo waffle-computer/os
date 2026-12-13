@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { current, open, ready, test } from './workspace'
+import { current, open, ready, reset, test } from './workspace'
 
 const busy = 'Workspace busy'
 async function contender(owner: Page) {
@@ -43,8 +43,7 @@ test('running work declines takeover, then reset cancels and joins it', async ({
   await take(other)
   await expect(other.getByRole('status')).toContainText('declined')
   await expect(page.locator('#phase')).toHaveText('Running')
-  page.once('dialog', (dialog) => void dialog.accept())
-  await page.getByRole('button', { name: 'Reset home' }).click()
+  await reset(page)
   await work
   await expect(page.getByRole('status')).toContainText('Home reset.')
 })

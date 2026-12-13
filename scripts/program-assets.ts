@@ -44,6 +44,16 @@ function programAssets() {
   for (const name of globSync(notices, { cwd: packages })) {
     assets.set(`notices/${name}`, readFileSync(join(packages, name)))
   }
+  const terminalNotices = [
+    'ghostty-webgpu/LICENSE',
+    'ghostty-webgpu/THIRD_PARTY_NOTICES.md',
+    '@ghostty-webgpu/line-editor/LICENSE',
+    '@fontsource-variable/jetbrains-mono/LICENSE',
+    'unbash/LICENSE',
+  ]
+  for (const name of terminalNotices) {
+    assets.set(`notices/${name}.txt`, readFileSync(join('node_modules', name)))
+  }
   return assets
 }
 

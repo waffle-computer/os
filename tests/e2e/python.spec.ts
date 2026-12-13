@@ -78,15 +78,13 @@ test('reset commits home while a Python fetch is still held and reopens after di
   const events = await owner.evaluateHandle(observeReset)
   const started = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  await page.route(
-    blobs,
-    async (route) => {
-      started.resolve()
-      await release.promise
-      await route.continue()
-    },
-    { times: 1 },
-  )
+  // Keep interception active for the whole parallel batch. A one-shot route
+  // can release the stalled request as sibling requests continue in Chromium.
+  await page.route(blobs, async (route) => {
+    started.resolve()
+    await release.promise
+    await route.continue()
+  })
   const preload = owner.evaluate((s) =>
     s.installProgram('python').then(
       () => true,

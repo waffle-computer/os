@@ -5,10 +5,15 @@
     "**/dist/**",
     "**/test-results/**",
     "**/playwright-report/**",
-    { "paths": ["**/bun.lock"], "tools": ["oxfmt"] }
+    {
+      "paths": ["**/bun.lock"],
+      "tools": ["oxfmt"]
+    }
   ],
   "oxlint": {
-    "rules": { "max-depth": ["error", 3] },
+    "rules": {
+      "max-depth": ["error", 3]
+    },
     "overrides": [
       {
         "files": ["src/session/**/*.ts"],
@@ -33,7 +38,55 @@
         "rules": {
           "no-restricted-imports": [
             "error",
-            { "patterns": [{ "group": ["@waffle-os/**"], "message": "Use the session API." }] }
+            {
+              "patterns": [
+                {
+                  "group": ["@waffle-os/**"],
+                  "message": "Use the session API."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/launcher/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "../ui/**",
+                    "../terminal/**",
+                    "../main",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**"
+                  ],
+                  "message": "Use narrow ports at the launcher boundary."
+                }
+              ]
+            }
+          ],
+          "no-restricted-globals": ["error", "window", "document"]
+        }
+      },
+      {
+        "files": ["src/terminal/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": ["@waffle-os/**", "../**", "unbash"],
+                  "message": "Use narrow ports at the terminal boundary."
+                }
+              ]
+            }
           ]
         }
       }

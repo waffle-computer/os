@@ -1,5 +1,5 @@
 import { Phase, type State } from './session/state'
-import { checkContext, describe, HOME } from './session/storage'
+import { checkContext, describe } from './session/storage'
 import type { Session } from './session/session'
 
 const labels = {
@@ -14,9 +14,10 @@ const labels = {
 const retry = document.querySelector<HTMLButtonElement>('#retry')!
 const take = document.querySelector<HTMLButtonElement>('#take')!
 const close = document.querySelector<HTMLButtonElement>('#close')!
-const save = document.querySelector<HTMLButtonElement>('#save')!
+const packages = document.querySelector<HTMLButtonElement>('#packages')!
 const reset = document.querySelector<HTMLButtonElement>('#reset')!
 let session: Session | undefined
+let update: (() => void) | undefined
 
 function storageText({ backend, defaults, storage }: State) {
   if (!backend || !defaults) return ''
@@ -29,9 +30,11 @@ function storageText({ backend, defaults, storage }: State) {
   return details.join(' · ')
 }
 
-function phaseText({ closing, releasing, phase }: State) {
+function phaseText({ closing, releasing, phase, running, loading }: State) {
   if (closing) return 'Closing workspace…'
   if (releasing) return 'Releasing workspace…'
+  if (running) return `Running ${running}`
+  if (loading) return `Loading ${loading}`
   return labels[phase]
 }
 
@@ -39,7 +42,9 @@ function render(state: State) {
   const { phase, releasing, resetFailed } = state
   document.querySelector('#phase')!.textContent = phaseText(state)
   document.querySelector('#message')!.textContent = state.message ?? ''
-  document.querySelector('#storage')!.textContent = storageText(state)
+  const detail = storageText(state)
+  document.querySelector('#usage')!.textContent = detail
+  document.querySelector('#storage')!.textContent = state.backend?.toUpperCase() ?? ''
   document.querySelector('#error')!.textContent = state.saveError ?? ''
   const open = phase === Phase.Ready || phase === Phase.Running
   retry.hidden =
@@ -48,17 +53,20 @@ function render(state: State) {
     (phase !== Phase.Closed && phase !== Phase.Busy && phase !== Phase.Failed)
   retry.textContent = phase === Phase.Closed ? 'Reopen' : 'Retry'
   take.hidden = phase !== Phase.Busy
-  close.hidden = Boolean(releasing) || (!open && !resetFailed)
-  reset.hidden = close.hidden
-  save.hidden = Boolean(releasing) || !open
+  document.querySelector('main')!.classList.toggle('active', open)
+  close.hidden = !resetFailed
+  reset.hidden = Boolean(releasing) || (!open && !resetFailed)
+  packages.hidden = Boolean(releasing) || !open
+  update?.()
 }
 
 async function boot() {
   render({ phase: Phase.Booting })
   try {
     checkContext(globalThis.isSecureContext, globalThis.crossOriginIsolated, self === top)
-    const app = await import('./session/browser')
+    const [app, ui] = await Promise.all([import('./session/browser'), import('./ui/desktop')])
     session = app.session
+    update ??= ui.desktop(session)
     session.onChange = render
     await session.open()
   } catch (error) {
@@ -71,11 +79,6 @@ async function boot() {
 
 retry.onclick = () => void boot()
 take.onclick = () => void session?.takeOver()
-close.onclick = () => void session?.close()
-save.onclick = () => void session?.checkpoint()
-reset.onclick = () => {
-  if (confirm(`Delete everything in ${HOME}? This cannot be undone.`)) void session?.resetHome()
-}
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) void session?.checkpoint()
 })

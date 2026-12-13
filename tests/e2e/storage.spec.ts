@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { test, current, open, ready, reset, type Fixture } from './workspace'
+import { test, closeSession, current, open, ready, reset, type Fixture } from './workspace'
 
 test('checkpoints home across reload and discards program mounts', async ({ page }) => {
   await open(page)
@@ -39,7 +39,7 @@ test('cancel keeps files, confirmed reset removes only home and reopens', async 
   expect(await owner.evaluate((s) => s.runtime.filesystem.lookup('/home/user/note'))).toBeFalsy()
   expect(await owner.evaluate((s) => s.runtime.filesystem.readText('/keep.txt'))).toBe('outside')
   await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/new', 'fresh'))
-  await page.getByRole('button', { name: 'Close' }).click()
+  await closeSession(page)
   await page.getByRole('button', { name: 'Reopen' }).click()
   await ready(page)
   expect(await owner.evaluate((s) => s.runtime.filesystem.readText('/home/user/new'))).toBe('fresh')
@@ -68,7 +68,7 @@ test('failed rooted sync reports partial removal and allows a confirmed retry', 
 }) => {
   await open(page)
   const owner = await current(page)
-  await page.getByRole('button', { name: 'Close' }).click()
+  await closeSession(page)
   await owner.evaluate(failNextSync)
   await page.getByRole('button', { name: 'Reopen' }).click()
   await ready(page)

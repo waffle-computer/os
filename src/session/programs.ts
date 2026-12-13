@@ -6,6 +6,7 @@ import type { Runtime, SpawnCommandOptions } from '@waffle-os/runtime'
 import type { ProgramPackage } from '@waffle-os/runtime/programs'
 import { tar } from '@waffle-os/tar'
 import { PYTHON_MANIFEST } from './assets'
+import { awaitResult } from './foreground'
 import { HOME } from './storage'
 
 const SEPARATOR = ':'
@@ -13,33 +14,14 @@ const FILE = 'file'
 
 export type CaptureOptions = Pick<SpawnCommandOptions, 'stdin' | 'deadlineMs'>
 
-function candidates(name: string, path: string, cwd: string) {
+function candidates(name: string, path: string | undefined, cwd: string) {
   if (name.startsWith('/')) return [name]
   if (name.includes('/')) return [`${cwd}/${name}`]
+  if (path === undefined) return []
   return path.split(SEPARATOR).map((directory) => {
     const prefix = directory.startsWith('/') ? directory : `${cwd}/${directory}`
     return `${prefix.replace(/\/+$/, '')}/${name}`
   })
-}
-
-async function spawnCaptured(
-  runtime: Runtime,
-  path: string,
-  args: readonly string[],
-  options: SpawnCommandOptions,
-  signal: AbortSignal,
-) {
-  const command = runtime.spawn(path, args, options)
-  const stop = () => {
-    void command.kill()
-  }
-  signal.addEventListener('abort', stop, { once: true })
-  if (signal.aborted) stop()
-  try {
-    return await command.result
-  } finally {
-    signal.removeEventListener('abort', stop)
-  }
 }
 
 export async function registerPrograms(runtime: Runtime) {
@@ -81,21 +63,26 @@ export async function registerPrograms(runtime: Runtime) {
     throw new Error(`Unknown package or program: ${name}`)
   }
 
+  async function resolve(name: string, search: string | undefined, cwd: string) {
+    for (const path of candidates(name, search, cwd)) {
+      if (name.includes('/') || (await runtime.filesystem.resolvePath(path))?.kind === FILE)
+        return path
+    }
+    return undefined
+  }
+
   async function run(
     name: string,
     args: readonly string[],
     options: CaptureOptions,
     signal: AbortSignal,
   ) {
-    for (const path of candidates(name, defaults.env.PATH, defaults.cwd)) {
-      if (!name.includes('/') && (await runtime.filesystem.resolvePath(path))?.kind !== FILE)
-        continue
-      signal.throwIfAborted()
-      return spawnCaptured(runtime, path, args, { ...defaults, ...options }, signal)
-    }
-    throw new Error(`Command not found: ${name}`)
+    const path = await resolve(name, defaults.env.PATH, defaults.cwd)
+    signal.throwIfAborted()
+    if (!path) throw new Error(`Command not found: ${name}`)
+    return awaitResult(runtime.spawn(path, args, { ...defaults, ...options }), signal)
   }
 
-  return { defaults, list, install, run }
+  return { defaults, list, install, run, resolve }
 }
 export type ProgramImage = Awaited<ReturnType<typeof registerPrograms>>

@@ -13,20 +13,45 @@
   </head>
   <body>
     <main>
-      <h1>Waffle OS</h1>
-      <section role="status">
-        <strong id="phase">Opening workspace…</strong>
-        <p id="message"></p>
-        <p id="storage"></p>
-        <p id="error"></p>
-      </section>
-      <div>
-        <button id="retry" hidden>Retry</button>
-        <button id="take" hidden>Take over</button>
-        <button id="save" hidden>Save</button>
-        <button id="close" hidden>Close</button>
-        <button id="reset" hidden>Reset home</button>
-      </div>
+      <header>
+        <h1>Waffle OS</h1>
+        <section role="status" aria-live="polite">
+          <strong id="phase">Opening workspace…</strong>
+          <span id="storage"></span>
+          <span id="message"></span>
+          <span id="error"></span>
+          <span id="notice"></span>
+        </section>
+        <nav>
+          <button id="retry" hidden>Retry</button>
+          <button id="take" hidden>Take over</button>
+          <button id="packages" aria-haspopup="dialog" hidden>Packages</button>
+          <button id="reset" aria-haspopup="dialog" hidden>Reset home</button>
+          <button id="close" hidden>Close</button>
+        </nav>
+      </header>
+      <div id="terminal" hidden></div>
     </main>
+    <dialog id="catalog" aria-labelledby="catalog-title">
+      <form method="dialog">
+        <h2 id="catalog-title">Packages</h2>
+        <button>Done</button>
+      </form>
+      <p id="usage"></p>
+      <div class="actions">
+        <button id="save">Save</button><button id="end">Close session</button>
+      </div>
+      <p role="alert" id="install-error"></p>
+      <ul></ul>
+    </dialog>
+    <dialog id="confirm" aria-labelledby="reset-title">
+      <h2 id="reset-title">Reset home?</h2>
+      <p>
+        Delete everything in <code>/home/user</code> and restart the session? This cannot be undone.
+      </p>
+      <form method="dialog">
+        <button autofocus>Cancel</button><button class="danger" value="delete">Delete home</button>
+      </form>
+    </dialog>
   </body>
 </html>

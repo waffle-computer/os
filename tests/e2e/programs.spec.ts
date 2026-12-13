@@ -4,7 +4,7 @@ import { current, open, test, type Fixture } from './workspace'
 
 const exited = { kind: 'exited', code: 0 }
 
-async function capture(session: Fixture, argv: string[]) {
+async function capture(session: Fixture, argv: readonly string[]) {
   const result = await session.runCaptured(argv[0]!, argv.slice(1))
   const decoder = new TextDecoder()
   return {
@@ -21,6 +21,7 @@ test('boot registers guests and first exec fetches only the requested programs',
   const assets: string[] = []
   page.on('request', (request) => {
     const path = new URL(request.url()).pathname
+    if (/^\/assets\/(ghostty-vt|bridge|canvas-compose(-scalar)?)-.*\.wasm$/.test(path)) return
     if (/\.wasm$|python-stdlib|python-blobs/.test(path)) assets.push(path)
   })
   await open(page)
@@ -106,5 +107,49 @@ test('raw Preview 1 bytes in home need execute permission', async ({ page }) => 
     exit: exited,
     stdout: 'raw guest\n',
     stderr: '',
+  })
+})
+
+test('package controls retry the same registered handle after a failed request', async ({
+  page,
+}) => {
+  await open(page)
+  await page.route('**/assets/jq-*.wasm', (route) => route.fulfill({ status: 404 }), { times: 1 })
+  await page.getByRole('button', { name: 'Packages' }).click()
+  const row = page.getByRole('listitem').filter({ hasText: 'jq' })
+  await row.getByRole('button', { name: 'Install' }).click()
+  await expect(row).toContainText('error')
+  await row.getByRole('button', { name: 'Retry' }).click()
+  await expect(row).toContainText('loaded')
+  await page.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+})
+
+test('captured streams preserve exact search, filter and xargs bytes', async ({ page }) => {
+  await open(page)
+  const owner = await current(page)
+  await owner.evaluate(async ({ runtime: { filesystem } }) => {
+    await filesystem.writeFile('/home/user/data', 'alpha\nbeta\n')
+    await filesystem.writeFile('/home/user/json', '{"n":42}')
+  })
+  for (const [args, stdout] of [
+    [['rg', 'alpha', 'data'], 'alpha\n'],
+    [['grep', 'beta', 'data'], 'beta\n'],
+    [['sed', 's/beta/gamma/', 'data'], 'alpha\ngamma\n'],
+    [['jq', '.n', 'json'], '42\n'],
+    [['diff', 'data', 'data'], ''],
+  ] as const) {
+    const result = await owner.evaluate(capture, args)
+    expect(result).toMatchObject({ exit: exited, stdout, stderr: '' })
+  }
+  const result = await owner.evaluate(async (s) => {
+    const stdin = new TextEncoder().encode('maple    syrup\n')
+    const { exit, stdout, stderr } = await s.runCaptured('xargs', [], { stdin })
+    return { exit, stdout: Array.from(stdout.bytes), stderr: Array.from(stderr.bytes) }
+  })
+  expect(result).toMatchObject({
+    exit: exited,
+    stdout: Array.from(new TextEncoder().encode('maple syrup\n')),
+    stderr: [],
   })
 })
