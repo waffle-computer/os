@@ -6,7 +6,7 @@ import type {
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
 import { bootImage } from './boot'
-import { preload, LOADED, type PreloadOptions } from './preload'
+import { preload, LOADED, type PreloadOptions, type Progress } from './preload'
 import type { CaptureOptions, ProgramImage } from './programs'
 import { Foreground, type LaunchOptions } from './foreground'
 import { monitorHandoff } from './handoff'
@@ -39,6 +39,10 @@ interface Platform {
   requestTakeover: WorkspacesApi['requestTakeover']
 }
 
+interface BootOptions {
+  preload?: boolean
+}
+
 const BUSY_MESSAGE = '/home/user is held by another tab'
 
 export class Session {
@@ -53,6 +57,9 @@ export class Session {
   private saving: Promise<void> = Promise.resolve()
   private snapshot: State = { phase: Phase.Closed }
   private preloads = new AbortController()
+  private warming?: Promise<Progress>
+  private preloadFailures = 0
+  onSaveError?: (message: string) => void
   onBoot?: (event: BootEvent) => void
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
@@ -72,16 +79,16 @@ export class Session {
     this.publish({ ...this.state, ...fields })
   }
 
-  open(options?: PreloadOptions) {
+  open(options?: BootOptions) {
     return this.start(false, options)
   }
 
-  takeOver(options?: PreloadOptions) {
+  takeOver(options?: BootOptions) {
     if (this.state.phase !== Phase.Busy) return Promise.resolve()
     return this.start(true, options)
   }
 
-  private start(takeover: boolean, options?: PreloadOptions) {
+  private start(takeover: boolean, options?: BootOptions) {
     if (this.closing || this.transition || this.runtime)
       return this.closing ?? this.transition ?? Promise.resolve()
     this.lifetime = new AbortController()
@@ -113,7 +120,7 @@ export class Session {
     return undefined
   }
 
-  private async boot(takeover: boolean, options?: PreloadOptions, message?: string) {
+  private async boot(takeover: boolean, options?: BootOptions, message?: string) {
     const { signal } = this.lifetime
     try {
       signal.throwIfAborted()
@@ -124,16 +131,12 @@ export class Session {
       const reloadGraceMs = await this.grace(takeover)
       if (signal.aborted || reloadGraceMs === undefined) return
       const runtime = this.create(reloadGraceMs, signal)
-      const { image, storage, progress, skipped } = await bootImage(
-        runtime,
-        signal,
-        this.onBoot,
-        options,
-      )
+      const { image, storage } = await bootImage(runtime, signal, this.onBoot)
       if (signal.aborted) return
       this.image = image
       this.preloads = new AbortController()
-      this.onBoot?.({ stage: Stage.Ready, progress, skipped, message })
+      this.preloadFailures = 0
+      this.onBoot?.({ stage: Stage.Ready, message })
       this.publish({
         phase: Phase.Ready,
         backend: runtime.filesystem.vfs.storage,
@@ -141,6 +144,7 @@ export class Session {
         storage,
         message,
       })
+      if (options?.preload !== false && !signal.aborted) void this.warm(runtime, {}).catch(() => {})
     } catch (error) {
       await this.bootFailed(error, signal)
     }
@@ -198,7 +202,9 @@ export class Session {
         await runtime.filesystem.flush()
         this.update({ saveError: undefined })
       } catch (error) {
-        this.update({ saveError: `Could not save. ${describe(error)}` })
+        const saveError = `Could not save. ${describe(error)}`
+        this.update({ saveError })
+        if (this.state.phase !== Phase.Closed) this.onSaveError?.(saveError)
       }
     })
     return this.saving
@@ -264,10 +270,28 @@ export class Session {
 
   async preloadDefaults(options: PreloadOptions = {}) {
     this.requireReady()
-    return preload(this.runtime!.programs.status(), this.preloads.signal, options)
+    return this.warm(this.runtime!, options)
+  }
+
+  private async warm(runtime: Runtime, options: PreloadOptions) {
+    if (this.warming) return this.warming
+    const { signal } = this.preloads
+    const handles = runtime.programs.status()
+    // A progress listener can join the pass as soon as the first worker starts.
+    const pass = Promise.withResolvers<Progress>()
+    this.warming = pass.promise
+    try {
+      pass.resolve(preload(handles, signal, options))
+      const progress = await pass.promise
+      if (!signal.aborted) this.preloadFailures = progress.failed
+      return progress
+    } finally {
+      if (this.warming === pass.promise) this.warming = undefined
+    }
   }
 
   async status() {
+    const storage = await storageInfo(globalThis.navigator?.storage)
     this.requireReady()
     const handles = this.runtime!.programs.status()
     return {
@@ -275,12 +299,13 @@ export class Session {
       backend: this.state.backend!,
       loaded: handles.filter((handle) => handle.state.kind === LOADED).length,
       total: handles.length,
-      storage: await storageInfo(globalThis.navigator?.storage),
+      preloading: Boolean(this.warming),
+      preloadFailures: this.preloadFailures,
+      storage,
     }
   }
 
   async installProgram(name: string, effectivePath?: string) {
-    // Preloads belong to the runtime. Reset must sync home before disposal joins them.
     const image = this.requireReady()
     const pending = image.install(name, effectivePath)
     this.loads.set(pending, name)
@@ -332,7 +357,7 @@ export class Session {
     await this.saving
   }
 
-  resetHome(options?: PreloadOptions) {
+  resetHome(options?: BootOptions) {
     if (this.closing) return this.closing
     if (this.transition) return this.transition
     const { phase, releasing, resetFailed } = this.state
@@ -343,7 +368,7 @@ export class Session {
     return this.begin(Phase.Resetting, () => this.reset(runtime, options))
   }
 
-  private async reset(runtime: Runtime, options?: PreloadOptions) {
+  private async reset(runtime: Runtime, options?: BootOptions) {
     const { signal } = this.lifetime
     await this.join()
     if (signal.aborted) return
@@ -396,12 +421,16 @@ export class Session {
   }
 
   private async dispose() {
-    const runtime = this.runtime
+    const { runtime, image } = this
     this.runtime = undefined
     this.image = undefined
     this.loads.clear()
+    this.warming = undefined
     try {
-      await runtime?.dispose()
+      const results = await Promise.allSettled([runtime?.dispose(), image?.cancelDownloads()])
+      for (const result of results) {
+        if (result.status === 'rejected') throw result.reason
+      }
     } catch (error) {
       return `Could not close the workspace. ${describe(error)}`
     }

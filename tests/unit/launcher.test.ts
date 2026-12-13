@@ -181,6 +181,25 @@ test('status uses live geometry and poweroff flushes and releases home', async (
   expect(events.slice(-3)).toEqual(['flush', 'flush', 'dispose'])
 })
 
+test('each failed save produces one notice and no success line', async () => {
+  const { session, fs } = fixture()
+  await session.open()
+  const lines: string[] = []
+  const output = (line: string) => lines.push(line.trim())
+  session.onSaveError = output
+  fs.flush = async () => {
+    throw new Error('quota')
+  }
+  const commands = ['save', 'save', 'poweroff']
+  await runLauncher(session, {
+    prompt: async () => ({ kind: 'submit', text: commands.shift()! }),
+    output,
+    reset: async () => {},
+    reboot: async () => {},
+  })
+  expect(lines.slice(1)).toEqual(['Could not save. quota', 'Could not save. quota'])
+})
+
 for (const answer of ['interrupt', '', 'n', 'yes please', 'y', 'YeS']) {
   test(`reset confirmation with ${JSON.stringify(answer)} only accepts explicit consent`, async () => {
     const { session } = fixture()

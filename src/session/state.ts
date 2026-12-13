@@ -1,4 +1,3 @@
-import type { Progress } from './preload'
 import type { ProgramImage } from './programs'
 import type { storageInfo } from './storage'
 
@@ -44,7 +43,6 @@ export const Stage = {
   Storage: 'storage',
   Mounts: 'mounts',
   Programs: 'programs',
-  Preload: 'preload',
   Ready: 'ready',
 } as const
 
@@ -53,5 +51,4 @@ export type BootEvent =
   | { stage: typeof Stage.Storage; storage: Awaited<ReturnType<typeof storageInfo>> }
   | { stage: typeof Stage.Mounts; paths: readonly string[] }
   | { stage: typeof Stage.Programs; total: number }
-  | { stage: typeof Stage.Preload; progress: Progress }
-  | { stage: typeof Stage.Ready; progress?: Progress; skipped: boolean; message?: string }
+  | { stage: typeof Stage.Ready; message?: string }

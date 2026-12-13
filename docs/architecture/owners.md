@@ -39,16 +39,16 @@ Use Bun's file responses and HTTP server for the staged build. Vite preview rema
 
 ## Console boot
 
-The session reports completed checks, storage details, mounted paths, program counts, preload progress and readiness. The UI measures each stage with a monotonic clock. It prints the durations and a five-row waffle beside the boot summary in the same terminal that runs the initial program. Remove the toolbar, dialogs and their event handlers. Use a plain text panic screen only if the terminal cannot open.
+Boot used to wait for every program download. Finish boot when Waffle has mounted the workspace and registered the programs. The UI times the four completed steps and prints the waffle and prompt. Remove the progress row and its interrupt handler. Only `status` prints the loaded count and whether a pass is running.
 
-Waffle already registers each program on demand. Feed those handles to four concurrent consumers, starting with common commands and ending with Python. Count loaded handles separately from failures. A cached handle was already loaded when the pass reached it. Only the browser knows whether a fetch hit its HTTP cache. Give hashed files a year of immutable caching and revalidate everything else.
+The session starts one optional warmup after publishing readiness. Explicit preload calls join that pass or start one with their own options when idle. Four workers visit common commands first and Python last. Foreground commands go straight to Waffle, which shares a load across callers and aliases. Keep the browser cache for hashed files and revalidate the shell. Missing assets must return an uncached error.
 
 ### Threat model and non-goals
 
-A stalled request must not hold the prompt after an interrupt. Stop scheduling work and ignore late results. Waffle owns in-flight loads and disposal. A missing payload leaves the same handle available for retry. Keep the existing durable reset barrier and require explicit confirmation for each attempt. Report failed saves and revoked leases separately from a clean halt. Offline boot, a second package cache and shell evaluation are out of scope.
+A stalled or failed payload must leave unrelated commands, saving and handoff available. Stop scheduling loads on reset, close or ownership loss. Waffle cancels ordinary Wasm requests at disposal. Use the Python package's source option for a cancellable interpreter request and its disposal hook to stop standard library downloads before the runtime waits for them. Ignore late results from a retired image and keep Waffle's disposal and durable reset barriers. Failed handles remain available for retry. Offline boot, a second cache and changes to shell syntax are out of scope.
 
 ### Prior art, slices and verification
 
-[WebVM](https://github.com/leaningtech/webvm/blob/main/src/lib/WebVM.svelte) initializes its terminal on mount. Keep Ghostty and its editor here. Use the browser cache and AbortSignal with Waffle's existing loader. Follow [v86's reboot test](https://github.com/copy/v86/blob/master/tests/api/reboot.js) by checking console output across boots.
+[WebVM](https://github.com/leaningtech/webvm/blob/main/src/lib/WebVM.svelte) opens its terminal on mount. Keep Ghostty and use Waffle's program handles with AbortSignal. Follow [v86's reboot test](https://github.com/copy/v86/blob/master/tests/api/reboot.js) by checking the prompt and command output across boots.
 
-First exercise stage ordering, concurrency and cancellation at the session boundary. Then replace controls with terminal prompts and test the built site in Chromium, Firefox and WebKit. Check cache headers on both previews, verify command execution after preload makes no new payload requests and compare cold transfer through the first prompt and total build size with main.
+First test session readiness, shared loads and cancellation. Then test the built console with a held download in Chromium, Firefox and WebKit. Verify lazy startup, retries, cache headers and command execution after warmup without new payload requests. Compare cold transfer through readiness and total build size with main.
