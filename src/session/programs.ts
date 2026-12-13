@@ -22,6 +22,26 @@ function candidates(name: string, path: string, cwd: string) {
   })
 }
 
+async function spawnCaptured(
+  runtime: Runtime,
+  path: string,
+  args: readonly string[],
+  options: SpawnCommandOptions,
+  signal: AbortSignal,
+) {
+  const command = runtime.spawn(path, args, options)
+  const stop = () => {
+    void command.kill()
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  if (signal.aborted) stop()
+  try {
+    return await command.result
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
 export async function registerPrograms(runtime: Runtime) {
   const python = createPythonPackage(runtime, { payloadUrl: `/${PYTHON_MANIFEST}` })
   const roots: ProgramPackage[] = [base, diffutils, jq, tar, python]
@@ -71,7 +91,7 @@ export async function registerPrograms(runtime: Runtime) {
       if (!name.includes('/') && (await runtime.filesystem.resolvePath(path))?.kind !== FILE)
         continue
       signal.throwIfAborted()
-      return runtime.run(path, args, { ...defaults, ...options })
+      return spawnCaptured(runtime, path, args, { ...defaults, ...options }, signal)
     }
     throw new Error(`Command not found: ${name}`)
   }

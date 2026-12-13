@@ -14,6 +14,12 @@ function sha256(bytes: Buffer) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
+function contentType(name: string) {
+  if (name.endsWith('.json')) return 'application/json'
+  if (name.endsWith('.txt')) return 'text/plain; charset=utf-8'
+  return 'application/octet-stream'
+}
+
 function programAssets() {
   const source = readFileSync(join(python, PYTHON_MANIFEST))
   assert.equal(sha256(source), MANIFEST_SHA256, PYTHON_MANIFEST)
@@ -70,10 +76,7 @@ export function programImage(): Plugin {
         const name = request.url?.split('?')[0]?.slice(1) ?? ''
         const bytes = assets.get(name)
         if (!bytes) return next()
-        response.setHeader(
-          'Content-Type',
-          name.endsWith('.json') ? 'application/json' : 'application/octet-stream',
-        )
+        response.setHeader('Content-Type', contentType(name))
         response.end(bytes)
       })
     },

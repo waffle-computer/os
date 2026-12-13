@@ -36,7 +36,7 @@ export function fixture() {
       if (!fs.onOwnershipLost) throw new Error('Missing loss handler')
       events.push('ready')
     },
-    async resolvePath() {
+    async resolvePath(_path: string): Promise<{ kind: string } | undefined> {
       return undefined
     },
     async mkdirp(path: string) {

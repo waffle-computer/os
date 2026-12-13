@@ -97,3 +97,43 @@ test('failed registration disposes the incomplete image before retry', async () 
   expect(session.state.phase).toBe(Phase.Ready)
   await session.close()
 })
+
+test('resetHome and close kill and join an active runCaptured guest', async () => {
+  const { runtime, fs, session, events } = fixture()
+  fs.resolvePath = async (path: string) => (path === '/bin/loop' ? { kind: 'file' } : undefined)
+  const active = () => {
+    const started = Promise.withResolvers<void>()
+    const settled = Promise.withResolvers<unknown>()
+    ;(runtime as unknown as { spawn: unknown }).spawn = () => {
+      started.resolve()
+      return {
+        result: settled.promise,
+        kill() {
+          events.push('kill')
+          settled.resolve({ status: 'signaled', signal: 9 })
+        },
+      }
+    }
+    return started.promise
+  }
+
+  await session.open()
+  const firstStarted = active()
+  const firstRun = session.runCaptured('loop', [])
+  await firstStarted
+  await session.resetHome()
+  await firstRun
+  expect(events.indexOf('kill')).toBeGreaterThan(-1)
+  expect(events.indexOf('kill')).toBeLessThan(events.indexOf('unlink home/user true'))
+  expect(session.state.phase).toBe(Phase.Ready)
+
+  events.length = 0
+  const secondStarted = active()
+  const secondRun = session.runCaptured('loop', [])
+  await secondStarted
+  await session.close()
+  await secondRun
+  expect(events.indexOf('kill')).toBeGreaterThan(-1)
+  expect(events.indexOf('kill')).toBeLessThan(events.indexOf('dispose'))
+  expect(session.state.phase).toBe(Phase.Closed)
+})
