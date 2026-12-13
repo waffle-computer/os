@@ -42,16 +42,16 @@ export interface PreloadOptions {
 export async function preload(
   handles: readonly ProgramHandle[],
   lifetime: AbortSignal,
-  { concurrency = CONCURRENCY, onProgress, signal = lifetime }: PreloadOptions,
+  { concurrency = CONCURRENCY, onProgress, signal }: PreloadOptions,
 ) {
   if (!Number.isSafeInteger(concurrency) || concurrency < 1)
     throw new RangeError('Concurrency must be a positive integer.')
-  const stop = AbortSignal.any([lifetime, signal])
+  const stop = signal ? AbortSignal.any([lifetime, signal]) : lifetime
   const queue = handles.toSorted((a, b) => rank(a) - rank(b)).values()
   const total = handles.length
   let progress: Progress = { completed: 0, total, current: '', failed: 0, cached: 0 }
-  const skipped = Promise.withResolvers<void>()
-  const cancel = () => skipped.resolve()
+  const cancelled = Promise.withResolvers<void>()
+  const cancel = () => cancelled.resolve()
 
   const active = new Set<string>()
   async function load(handle: ProgramHandle) {
@@ -90,7 +90,7 @@ export async function preload(
   stop.addEventListener('abort', cancel, { once: true })
   try {
     const workers = Array.from({ length: Math.min(total, concurrency) }, worker)
-    await Promise.race([Promise.all(workers), skipped.promise])
+    await Promise.race([Promise.all(workers), cancelled.promise])
     return progress
   } finally {
     stop.removeEventListener('abort', cancel)

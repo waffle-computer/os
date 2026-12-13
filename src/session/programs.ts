@@ -27,8 +27,19 @@ function candidates(name: string, path: string | undefined, cwd: string) {
     })
 }
 
+async function interpreter(signal: AbortSignal) {
+  const url = new URL('../../node_modules/@waffle-os/python/assets/python.wasm', import.meta.url)
+  const response = await fetch(url, { signal })
+  if (!response.ok) throw new Error(`Python interpreter fetch failed (${response.status})`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 export async function registerPrograms(runtime: Runtime) {
-  const python = createPythonPackage(runtime, { payloadUrl: `/${PYTHON_MANIFEST}` })
+  const downloads = new AbortController()
+  const python = createPythonPackage(runtime, {
+    payloadUrl: `/${PYTHON_MANIFEST}`,
+    source: () => interpreter(downloads.signal),
+  })
   const roots: ProgramPackage[] = [base, diffutils, jq, tar, python]
   const { programs } = runtime
   await programs.onDemand(...roots)
@@ -86,6 +97,13 @@ export async function registerPrograms(runtime: Runtime) {
     return awaitResult(runtime.spawn(path, args, { ...defaults, ...options }), signal)
   }
 
-  return { defaults, list, install, run, resolve }
+  // Waffle cancels URL loads itself. Python owns a custom source and its stdlib
+  // fetches. Start their cancellation when disposal begins, before Waffle joins loads.
+  function cancelDownloads() {
+    downloads.abort()
+    return python.dispose?.()
+  }
+
+  return { defaults, list, install, run, resolve, cancelDownloads }
 }
 export type ProgramImage = Awaited<ReturnType<typeof registerPrograms>>

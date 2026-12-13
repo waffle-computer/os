@@ -1,29 +1,33 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { command, submit } from './console'
 import { closeSession, current, halted, open, ready, screen, test } from './workspace'
 
-test('the full viewport boots into a hot system image', async ({ page }) => {
+test('boot prints four timed steps and warming finishes without disturbing the prompt', async ({
+  page,
+}) => {
   test.setTimeout(180_000)
-  await page.goto('/')
+  await open(page, '/')
   await expect(page.locator('header, nav, dialog')).toHaveCount(0)
   const { width, height } = page.viewportSize()!
   await expect(page.locator('#keys')).toBeHidden()
   expect(await page.locator('#terminal').boundingBox()).toEqual({ x: 0, y: 0, width, height })
-  await expect.poll(() => screen(page), { timeout: 120_000 }).toMatch(/~ \$$/)
   const log = await screen(page)
   expect(log).toContain('Waffle OS · POSIX on WebAssembly\n\n')
   expect(log).toContain('[  OK  ] Checked browser features')
   expect(log).toMatch(/\[  OK  \] Mounted OPFS workspace \/home\/user \(\d+\.\d MiB used\)/)
   expect(log).toContain('[  OK  ] Mounted tmpfs on /bin, /usr, /Lib, /cross-build')
   expect(log).toContain('[  OK  ] Registered 40 system programs')
-  expect(log).toContain('[  OK  ] Preloaded 40/40 system programs')
-  expect(log.match(/^\[  OK  \].+ \(\d+(?: ms|\.\d{2} s)\)$/gm)).toHaveLength(5)
+  expect(log.match(/^\[  OK  \].+ \(\d+(?: ms|\.\d{2} s)\)$/gm)).toHaveLength(4)
   expect(log.match(/^ ?[▀▄█]{10,12}/gm)).toHaveLength(5)
   expect(log).toMatch(/Booted in \d+\.\d{2} s on \d+ CPUs/)
   expect(log).toContain('Source  github.com/waffle-computer/os')
   expect(log).toContain('Help    type help, pkg list, status, or reset')
   expect(log).toContain('\n\nWelcome to Waffle OS (wasm32-wasi)\n~ $')
-  expect(log).not.toContain('Ctrl-C to skip')
+  const session = await current(page)
+  await expect
+    .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
+    .toMatchObject({ loaded: 40, total: 40, preloading: false, preloadFailures: 0 })
+  expect(await screen(page)).toBe(log)
   const requests: string[] = []
   page.on('request', (request) => {
     if (/\.wasm$|python-stdlib|python-blobs/.test(request.url())) requests.push(request.url())
@@ -39,43 +43,74 @@ test('the full viewport boots into a hot system image', async ({ page }) => {
     )
 })
 
-test('Ctrl-C skips stalled downloads and leaves other commands on demand', async ({ page }) => {
+async function hold(page: Page, pattern: string) {
   const release = Promise.withResolvers<void>()
   const requests: string[] = []
-  await page.route('**/assets/{ls,cat,echo,touch}-*.wasm', async (route) => {
+  await page.route(pattern, async (route) => {
     requests.push(route.request().url())
     await release.promise
     await route.continue()
   })
+  return { requests, release: release.resolve }
+}
+
+test('pwd and echo work while ls is held, then ls joins its one download', async ({ page }) => {
+  const { requests, release } = await hold(page, '**/assets/ls-*.wasm')
   try {
-    await page.goto('/')
-    await expect.poll(() => requests.length).toBe(4)
-    await expect.poll(() => screen(page)).toMatch(/Preloading system image .*0\/40.*Ctrl-C to skip/)
-    await page.keyboard.press('Control+c')
-    await ready(page)
-    expect(await screen(page)).toContain('[ WARN ] Skipped remaining predownload (0/40 ready')
+    await open(page, '/')
+    await expect.poll(() => requests.length).toBe(1)
+    await command(page, 'pwd', '/home/user')
+    await command(page, 'echo here', 'here')
+    await submit(page, 'status')
+    await expect
+      .poll(() => screen(page))
+      .toMatch(/Programs: \d+\/40 loaded \(warming in background\)\nTerminal: \d+x\d+\n~ \$$/)
     const session = await current(page)
-    expect(await session.evaluate((s) => s.runtime.programs.get('mkdir')?.state.kind)).toBe(
-      'registered',
-    )
-    await command(page, 'mkdir docs')
-    expect(await session.evaluate((s) => s.runtime.programs.get('mkdir')?.state.kind)).toBe(
-      'loaded',
-    )
+    await submit(page, 'ls')
+    await expect.poll(() => session.evaluate((s) => s.attached)).toBe(true)
   } finally {
-    release.resolve()
+    release()
   }
-  await command(page, 'ls', 'docs')
+  await expect.poll(() => screen(page)).toMatch(/~ \$ ls\n~ \$$/)
+  expect(requests).toHaveLength(1)
+  await closeSession(page)
+})
+
+test('reload and shutdown work with the Python interpreter and manifest held', async ({ page }) => {
+  const { requests, release } = await hold(page, '**/{assets/python-*.wasm,python-stdlib.json}')
+  try {
+    await open(page, '/')
+    await expect.poll(() => requests.length).toBe(2)
+    await page.reload()
+    await ready(page)
+    await expect.poll(() => requests.length).toBe(4)
+    await closeSession(page)
+  } finally {
+    release()
+  }
+})
+
+test('preload=0 leaves programs on demand', async ({ page }) => {
+  await open(page, '/?preload=0')
+  const session = await current(page)
+  expect(await session.evaluate((s) => s.status())).toMatchObject({
+    loaded: 0,
+    total: 40,
+    preloading: false,
+  })
+  await command(page, 'echo lazy', 'lazy')
+  expect(await session.evaluate((s) => s.status())).toMatchObject({ loaded: 1, preloading: false })
 })
 
 test('a failed preload still boots and pkg install retries it', async ({ page }) => {
   test.setTimeout(180_000)
   await page.route('**/assets/jq-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
-  await page.goto('/')
-  await expect.poll(() => screen(page), { timeout: 120_000 }).toMatch(/~ \$$/)
-  expect(await screen(page)).toContain(
-    '[ WARN ] Preloaded 39/40 programs (1 failed; use pkg install NAME to retry)',
-  )
+  await open(page, '/')
+  const session = await current(page)
+  await expect
+    .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
+    .toMatchObject({ loaded: 39, total: 40, preloading: false, preloadFailures: 1 })
+  expect(await screen(page)).not.toContain('[ WARN ]')
   await command(page, 'pkg install jq', 'jq ready')
   await command(page, 'jq -n 42', '42')
 })
@@ -99,6 +134,9 @@ test('reboot clears the screen and exit and poweroff wait for Enter after sync',
 })
 
 test('Vite preview revalidates the shell and caches hashed payloads', async ({ request }) => {
+  const missing = await request.get('/assets/does-not-exist.js')
+  expect(missing.status()).toBe(404)
+  expect(missing.headers()['cache-control'] ?? '').not.toContain('immutable')
   const manifest = await request.get('/python-stdlib.json')
   const { files } = await manifest.json()
   const index = await request.get('/')

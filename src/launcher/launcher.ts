@@ -43,13 +43,13 @@ export async function confirmReset(prompt: Ports['prompt'], signal?: AbortSignal
 }
 
 async function status(session: LaunchSession) {
-  const { backend, loaded, total, cols, rows, storage } = await session.status()
+  const { backend, loaded, total, preloading, cols, rows, storage } = await session.status()
   const { usage, quota } = storage.estimate ?? {}
   return [
     `/home/user on ${backend.toUpperCase()}`,
     `Storage: ${usage ?? 'unknown'} bytes used, ${quota ?? 'unknown'} bytes quota`,
     `Persisted: ${storage.persisted ?? 'unknown'}`,
-    `Programs: ${loaded}/${total} loaded`,
+    `Programs: ${loaded}/${total} loaded${preloading ? ' (warming in background)' : ''}`,
     `Terminal: ${cols}x${rows}`,
   ].join('\r\n')
 }
@@ -149,7 +149,8 @@ export async function runLauncher(
       case Builtin.Save:
         noArgs(args)
         await session.checkpoint()
-        return print(session.state.saveError ?? 'Synced /home/user to OPFS')
+        if (!session.state.saveError) print('Synced /home/user to OPFS')
+        return
     }
     const result = await session.runForeground(name, args, {
       cwd,

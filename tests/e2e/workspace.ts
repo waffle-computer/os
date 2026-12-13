@@ -37,6 +37,7 @@ export interface Fixture extends Pick<
   | 'run'
   | 'checkpoint'
   | 'runCaptured'
+  | 'status'
   | 'listPrograms'
   | 'installProgram'
 > {

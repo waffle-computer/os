@@ -1,6 +1,6 @@
 import { confirmReset, runLauncher } from '../launcher/launcher'
 import type { Session } from '../session/session'
-import { Phase, Stage, type State } from '../session/state'
+import { Phase, type State } from '../session/state'
 import { checkContext, describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
 import { accessory } from './accessory'
@@ -8,7 +8,7 @@ import { bootLog } from './log'
 import { fitViewport } from './viewport'
 
 const container = document.querySelector<HTMLElement>('#terminal')!
-const Key = { Interrupt: '\x03', Enter: '\r', Take: 't', Retry: 'r' } as const
+const Key = { Enter: '\r', Take: 't', Retry: 'r' } as const
 const decoder = new TextDecoder()
 let view: View | undefined
 export const visibleLines = () => view?.visibleLines() ?? []
@@ -75,21 +75,15 @@ function connect(
   ask: (text: string, answer: Listener) => void,
   listen: (listener?: Listener) => void,
 ) {
-  const lazy = new URLSearchParams(location.search).get('preload') === '0'
-  let skip = new AbortController()
+  const options = { preload: new URLSearchParams(location.search).get('preload') !== '0' }
   let launcher: AbortController | undefined
   let restarting = false
-  let saveError: string | undefined
 
-  function options() {
-    listen()
-    skip = new AbortController()
-    return lazy ? undefined : { signal: skip.signal }
-  }
-  const reset = () => session.resetHome(options())
+  const reset = () => session.resetHome(options)
   function reopen() {
+    listen()
     log.begin()
-    return session.open(options())
+    return session.open(options)
   }
   const reboot = async () => {
     restarting = true
@@ -143,8 +137,9 @@ function connect(
   function busyKey(key: string) {
     if (key === Key.Retry) return void reopen()
     if (key !== Key.Take) return
+    listen()
     log.begin()
-    void session.takeOver(options())
+    void session.takeOver(options)
   }
 
   function recover(state: State) {
@@ -159,14 +154,8 @@ function connect(
     void retryReset(launcher.signal)
   }
 
-  const interrupt = (key: string) => {
-    if (key === Key.Interrupt) skip.abort()
-  }
-  session.onBoot = (event) => {
-    if (event.stage === Stage.Preload) listen(interrupt)
-    if (event.stage === Stage.Ready) listen()
-    log.stage(event)
-  }
+  session.onBoot = log.stage
+  session.onSaveError = terminal.notice
   session.onStopping = async () => {
     launcher?.abort()
     launcher = undefined
@@ -182,12 +171,10 @@ function connect(
       return
     }
     if (state.phase !== Phase.Ready && state.phase !== Phase.Running) return recover(state)
-    if (state.saveError && saveError !== state.saveError) terminal.notice(state.saveError)
-    saveError = state.saveError
     log.activity(state)
     if (launcher) return
     launcher = new AbortController()
     void launch(launcher.signal)
   }
-  void session.open(options())
+  void session.open(options)
 }
