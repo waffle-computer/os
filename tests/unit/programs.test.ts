@@ -137,3 +137,32 @@ test('resetHome and close kill and join an active runCaptured guest', async () =
   expect(events.indexOf('kill')).toBeLessThan(events.indexOf('dispose'))
   expect(session.state.phase).toBe(Phase.Closed)
 })
+
+test('empty PATH segments never search the working directory', async () => {
+  const { session, fs, runtime } = fixture()
+  await session.open()
+  const lookup = spyOn(fs, 'resolvePath')
+  const get = spyOn(runtime.programs, 'get')
+  await session.runForeground('local', [], { env: { PATH: '' } })
+  expect(lookup).not.toHaveBeenCalled()
+  await expect(session.installProgram('local', ':/bin::')).rejects.toThrow('Unknown')
+  expect(get.mock.calls).toEqual([['/bin/local']])
+  await session.close()
+})
+
+test('a later preload settling leaves the earlier load visible, including duplicate names', async () => {
+  const { session, runtime } = fixture()
+  await session.open()
+  const first = Promise.withResolvers<void>()
+  runtime.programs.preload = () => first.promise
+  const active = session.installProgram('base')
+  runtime.programs.preload = async () => {}
+  await session.installProgram('python')
+  expect(session.state.loading).toBe('base')
+  await session.installProgram('base')
+  expect(session.state.loading).toBe('base')
+  first.resolve()
+  await active
+  expect(session.state.loading).toBeUndefined()
+  await session.close()
+})

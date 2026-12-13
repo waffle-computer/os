@@ -46,6 +46,7 @@ export class Session {
   private transition?: Promise<void>
   private closing?: Promise<void>
   private active?: { abort: AbortController; done: Promise<unknown> }
+  private readonly loads = new Map<Promise<void>, string>()
   private saving: Promise<void> = Promise.resolve()
   private snapshot: State = { phase: Phase.Closed }
   onChange?: (state: State) => void
@@ -253,11 +254,14 @@ export class Session {
     // Preloads belong to the runtime. Reset must sync home before disposal joins them.
     const image = this.requireReady()
     const pending = image.install(name, effectivePath)
+    this.loads.set(pending, name)
     this.update({ loading: name })
     try {
       await pending
     } finally {
-      if (this.image === image && this.state.loading === name) this.update({ loading: undefined })
+      this.loads.delete(pending)
+      if (this.image === image && this.state.loading === name)
+        this.update({ loading: this.loads.values().next().value })
     }
   }
 
@@ -362,6 +366,7 @@ export class Session {
     const runtime = this.runtime
     this.runtime = undefined
     this.image = undefined
+    this.loads.clear()
     try {
       await runtime?.dispose()
     } catch (error) {

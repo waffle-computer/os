@@ -18,10 +18,13 @@ function candidates(name: string, path: string | undefined, cwd: string) {
   if (name.startsWith('/')) return [name]
   if (name.includes('/')) return [`${cwd}/${name}`]
   if (path === undefined) return []
-  return path.split(SEPARATOR).map((directory) => {
-    const prefix = directory.startsWith('/') ? directory : `${cwd}/${directory}`
-    return `${prefix.replace(/\/+$/, '')}/${name}`
-  })
+  return path
+    .split(SEPARATOR)
+    .filter(Boolean)
+    .map((directory) => {
+      const prefix = directory.startsWith('/') ? directory : `${cwd}/${directory}`
+      return `${prefix.replace(/\/+$/, '')}/${name}`
+    })
 }
 
 export async function registerPrograms(runtime: Runtime) {

@@ -1,37 +1,6 @@
-import { expect, type Page } from '@playwright/test'
-import { current, open, test } from './workspace'
-
-async function screen(page: Page) {
-  return page.evaluate(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) return ''
-    const { visibleLines } = (await import(url)) as { visibleLines(): readonly string[] }
-    return visibleLines()
-      .map((line) => line.trimEnd())
-      .join('\n')
-      .trimEnd()
-  })
-}
-
-async function start(page: Page) {
-  await open(page)
-  await expect
-    .poll(() => screen(page))
-    .toContain("Waffle OS  ·  Command launcher\nTry ls, python3 -c 'print(6 * 7)' or help\n~ $")
-}
-
-async function submit(page: Page, line: string) {
-  await page.keyboard.type(line)
-  await page.keyboard.press('Enter')
-}
-
-async function command(page: Page, line: string, output = '') {
-  await submit(page, line)
-  const ending = ['~ $ ' + line, output, '~ $'].filter(Boolean).join('\n')
-  await expect.poll(() => screen(page), { timeout: 120_000 }).toContain(ending)
-}
+import { expect } from '@playwright/test'
+import { current, test } from './workspace'
+import { command, screen, start, submit } from './console'
 
 test('Ghostty edits the prompt and runs a program on a PTY', async ({ page }) => {
   await start(page)
@@ -99,4 +68,44 @@ test('interrupt, idle keys, history and prompt reset use the real editor', async
   await command(page, 'echo fresh', 'fresh')
   await page.keyboard.press('Control+d')
   await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible()
+})
+
+async function countBrightPixels(data: string) {
+  const img = new Image()
+  img.src = 'data:image/png;base64,' + data
+  await img.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = img.width
+  canvas.height = img.height
+  const ctx = canvas.getContext('2d')!
+  ctx.drawImage(img, 0, 0)
+  const pixels = ctx.getImageData(0, 0, img.width, img.height).data
+  let bright = 0
+  for (let i = 0; i < pixels.length; i += 4) if (pixels[i]! > 128) bright++
+  return bright
+}
+
+test('without WebGPU the fallback paints the terminal and accepts commands', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'gpu', { value: undefined }))
+  await start(page)
+  await expect(page.getByRole('group', { name: 'Terminal keys' })).toBeHidden()
+  await command(page, 'pwd', '/home/user')
+  const terminal = page.locator('#terminal')
+  await expect(terminal).toBeVisible()
+  // Check the rendered greeting and output, independently of Ghostty's VT buffer.
+  await expect
+    .poll(async () => {
+      const image = await terminal.screenshot()
+      return page.evaluate(countBrightPixels, image.toString('base64'))
+    })
+    .toBeGreaterThan(500)
+})
+
+test('Reopen clears a failed terminal launch notice', async ({ page }) => {
+  await page.route('**/ghostty-vt-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await page.goto('/')
+  await expect(page.locator('#notice')).not.toBeEmpty()
+  await page.getByRole('button', { name: 'Reopen' }).click()
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect(page.locator('#notice')).toBeEmpty()
 })

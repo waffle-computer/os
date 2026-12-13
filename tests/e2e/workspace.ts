@@ -46,9 +46,13 @@ export async function closeSession(page: Page) {
 
 // Ephemeral WebKit contexts deny OPFS. Playwright removes the fresh profile on close.
 export const test = base.extend({
-  context: async ({ browserName, playwright, baseURL, context }, use) => {
+  context: async ({ browserName, playwright, baseURL, context, hasTouch, viewport }, use) => {
     if (browserName !== 'webkit') return use(context)
-    const persistent = await playwright.webkit.launchPersistentContext('', { baseURL })
+    const persistent = await playwright.webkit.launchPersistentContext('', {
+      baseURL,
+      hasTouch,
+      viewport,
+    })
     try {
       await use(persistent)
     } finally {
