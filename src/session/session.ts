@@ -5,6 +5,7 @@ import type {
   WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
+import { registerPrograms, type CaptureOptions, type ProgramImage } from './programs'
 import { monitorHandoff } from './handoff'
 import {
   BUSY_POLICY,
@@ -37,10 +38,11 @@ const BUSY_MESSAGE = 'Another tab owns this workspace.'
 
 export class Session {
   private runtime?: Runtime
+  private image?: ProgramImage
   private lifetime = new AbortController()
   private transition?: Promise<void>
   private closing?: Promise<void>
-  private active?: { abort: AbortController; done: Promise<void> }
+  private active?: { abort: AbortController; done: Promise<unknown> }
   private saving: Promise<void> = Promise.resolve()
   private snapshot: State = { phase: Phase.Closed }
   onChange?: (state: State) => void
@@ -110,12 +112,13 @@ export class Session {
       const reloadGraceMs = await this.grace(takeover)
       if (signal.aborted || reloadGraceMs === undefined) return
       const runtime = this.create(reloadGraceMs, signal)
-      const defaults = await prepare(runtime, signal)
+      await prepare(runtime, signal)
+      this.image = await registerPrograms(runtime)
       if (signal.aborted) return
       this.publish({
         phase: Phase.Ready,
         backend: runtime.filesystem.vfs.storage,
-        defaults,
+        defaults: this.image.defaults,
         message,
       })
       void storageInfo(globalThis.navigator?.storage).then((storage) => {
@@ -206,15 +209,33 @@ export class Session {
     return Consent.Release
   }
 
-  async run(work: (signal: AbortSignal) => Promise<void>) {
-    if (this.state.phase !== Phase.Ready || this.state.releasing || this.closing)
+  listPrograms() {
+    return this.image?.list() ?? []
+  }
+
+  async installProgram(name: string, effectivePath?: string) {
+    // Preloads belong to the runtime. Reset must sync home before disposal joins them.
+    return this.requireReady().install(name, effectivePath)
+  }
+
+  runCaptured(executable: string, args: readonly string[], options: CaptureOptions = {}) {
+    return this.run((signal) => this.image!.run(executable, args, options, signal))
+  }
+
+  private requireReady() {
+    if (!this.image || this.state.phase !== Phase.Ready || this.state.releasing || this.closing)
       throw new Error('Session unavailable.')
+    return this.image
+  }
+
+  async run<T>(work: (signal: AbortSignal) => Promise<T>) {
+    this.requireReady()
     const abort = new AbortController()
     const done = Promise.resolve().then(() => work(abort.signal))
     this.active = { abort, done }
     this.update({ phase: Phase.Running })
     try {
-      await done
+      return await done
     } finally {
       this.active = undefined
       if (!abort.signal.aborted) await this.finishWork()
@@ -294,6 +315,7 @@ export class Session {
   private async dispose() {
     const runtime = this.runtime
     this.runtime = undefined
+    this.image = undefined
     try {
       await runtime?.dispose()
     } catch (error) {

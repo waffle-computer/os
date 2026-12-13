@@ -1,0 +1,98 @@
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { dependencies } from '../package.json'
+
+const RELEASE = 'https://packages.waffleos.dev/v1/program-releases/programs-v0.0.30'
+const CATALOG_SHA256 = '274fdc54138c71c8db1cf0d1a789fec4f7f6c1194334dc55b178413b22b035a4'
+const HOST = 6
+const RUNTIME = '@waffle-os/runtime'
+const SCOPE = '@waffle-os/'
+const PROGRAMS = [
+  'base',
+  'coreutils',
+  'findutils',
+  'grep',
+  'ripgrep',
+  'sed',
+  'diffutils',
+  'jq',
+  'tar',
+  'python',
+]
+const runtimeEntry = Bun.resolveSync(RUNTIME, process.cwd())
+const names = PROGRAMS.map((name) => SCOPE + name)
+
+interface Archive {
+  name: string
+  version: string
+  url: string
+  sha256: string
+  waffleHostInterface: number
+}
+interface Family extends Archive {
+  closureDependencies: Record<string, string>
+  artifacts: { path: string; sha256: string }[]
+}
+interface Catalog {
+  runtime: Archive
+  packages: Family[]
+}
+type Lock = { packages: Record<string, [string, ...unknown[]]> }
+
+async function verified(url: string, sha256: string) {
+  const response = await fetch(url, { redirect: 'error' })
+  assert(response.ok, `${url} returned ${response.status}`)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, url)
+  return bytes
+}
+
+async function verifyArchive(archive: Archive, lock: Lock, spec: string) {
+  const { name, version, url, sha256 } = archive
+  const installed = await Bun.file(join('node_modules', name, 'package.json')).json()
+  assert.equal(installed.name, name)
+  assert.equal(installed.version, version, name)
+  assert.equal(installed.waffleHostInterface, HOST, name)
+  assert.equal(archive.waffleHostInterface, HOST, name)
+  const entry = lock.packages[name]
+  assert.equal(entry?.[0], `${name}@${spec}`)
+  const bytes = await verified(url, sha256)
+  assert.equal(entry?.at(-1), 'sha512-' + createHash('sha512').update(bytes).digest('base64'), name)
+}
+
+async function verifyFamily(family: Family, lock: Lock, pins: Record<string, string>) {
+  const { name, url, artifacts } = family
+  assert.equal(Bun.resolveSync(RUNTIME, resolve('node_modules', name)), runtimeEntry, name)
+  assert.equal(pins[name], url, name)
+  assert(url.startsWith(RELEASE + '/') && url.endsWith('.tgz'), url)
+  await verifyArchive(family, lock, url)
+  for (const artifact of artifacts) {
+    const path = join('node_modules', name, artifact.path)
+    const hash = createHash('sha256').update(readFileSync(path)).digest('hex')
+    assert.equal(hash, artifact.sha256, path)
+  }
+}
+
+const catalog: Catalog = JSON.parse(
+  (await verified(`${RELEASE}/catalog.json`, CATALOG_SHA256)).toString(),
+)
+const lock = Bun.JSONC.parse(await Bun.file('bun.lock').text()) as Lock
+const resolved = Object.keys(lock.packages).filter((key) => key.includes(SCOPE))
+assert.deepEqual(resolved.toSorted(), names.concat(RUNTIME).toSorted())
+assert.equal(catalog.runtime.name, RUNTIME)
+assert.equal(catalog.runtime.version, dependencies[RUNTIME])
+const families = catalog.packages.filter(({ name }) => names.includes(name))
+assert.deepEqual(families.map(({ name }) => name).toSorted(), names.toSorted())
+const base = families.find(({ name }) => name === '@waffle-os/base')
+assert(base)
+const pins = { ...dependencies, ...base.closureDependencies }
+await Promise.all(
+  families
+    .map((family) => verifyFamily(family, lock, pins))
+    .concat(verifyArchive(catalog.runtime, lock, dependencies[RUNTIME])),
+)
+console.log(
+  `Verified ${families.length} guest families and runtime ${catalog.runtime.version} on host interface ${HOST}.`,
+)
