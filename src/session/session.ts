@@ -6,7 +6,15 @@ import type {
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
 import { monitorHandoff } from './handoff'
-import { BUSY_POLICY, Consent, Phase, Refusal, WORKSPACE_BUSY, type State } from './state'
+import {
+  BUSY_POLICY,
+  Consent,
+  Phase,
+  Refusal,
+  TakeoverStatus,
+  WORKSPACE_BUSY,
+  type State,
+} from './state'
 import {
   checkSupport,
   describe,
@@ -81,8 +89,8 @@ export class Session {
 
   private async grace(takeover: boolean) {
     if (!takeover) return RELOAD_GRACE_MS
-    const result = await this.platform.requestTakeover(WORKSPACE)
-    if (result.status !== Phase.Busy) return RELOAD_GRACE_MS
+    const result = await this.platform.requestTakeover(WORKSPACE, { signal: this.lifetime.signal })
+    if (result.status !== TakeoverStatus.Busy) return RELOAD_GRACE_MS
     // 0.0.179 probes IndexedDB for a free OPFS root. Try the real lock exactly once.
     if (result.reason === Refusal.Unresponsive) return NO_GRACE
     const message =
@@ -262,7 +270,10 @@ export class Session {
   private stop(loss?: string) {
     if (this.closing) return this.closing
     if (this.state.phase === Phase.Closed) return Promise.resolve()
-    const flush = !loss && (this.state.phase === Phase.Ready || this.state.phase === Phase.Running)
+    const flush =
+      !loss &&
+      !this.state.releasing &&
+      (this.state.phase === Phase.Ready || this.state.phase === Phase.Running)
     this.closing = Promise.resolve().then(async () => {
       await this.transition
       await this.join()

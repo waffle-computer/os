@@ -24,6 +24,7 @@ export interface State {
 }
 
 export const Consent = { Release: 'release', Decline: 'decline' } as const
+export const TakeoverStatus = { Busy: 'busy' } as const
 export const Refusal = {
   Unresponsive: 'unresponsive',
   FlushFailed: 'flush-failed',

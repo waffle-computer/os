@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,5 +24,22 @@ jobs:
       - run: bun run typecheck
       - run: bun run check
       - run: bun run test
-      - run: bun run playwright install --with-deps chromium firefox webkit
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+      - name: Install Playwright browsers and system packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run playwright install chromium firefox webkit
+          probe_config=$(mktemp "$RUNNER_TEMP/playwright-apt.XXXXXX")
+          trap 'rm -f "$probe_config"' EXIT
+          echo 'APT::Get::Upgrade "false";' > "$probe_config"
+          sudo apt-get update || echo "::warning::apt-get update left some indexes stale; installing from the ones it loaded"
+          mapfile -t missing < <(APT_CONFIG="$probe_config" bun run playwright install-deps --dry-run chromium firefox webkit | sed -n 's/^  \([^ ]\+\)$/\1/p')
+          if ((${#missing[@]})); then
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade --no-install-recommends "${missing[@]}"
+          fi
+          APT_CONFIG="$probe_config" bun run playwright install-deps --dry-run chromium firefox webkit
       - run: bun run e2e

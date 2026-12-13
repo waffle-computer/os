@@ -5,5 +5,5 @@ import { Session } from './session'
 export const session = new Session({
   createRuntime,
   probeRuntimeSupport,
-  requestTakeover: (id) => workspaces.requestTakeover(id),
+  requestTakeover: (id, options) => workspaces.requestTakeover(id, options),
 })
