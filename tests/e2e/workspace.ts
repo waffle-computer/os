@@ -4,7 +4,7 @@ import type { Session } from '../../src/session/session'
 
 export async function ready(page: Page) {
   await expect(page.getByRole('status')).toContainText('Ready')
-  await expect(page.locator('#storage')).toContainText('/home/user · OPFS')
+  await expect(page.locator('#usage')).toContainText('/home/user · OPFS')
 }
 
 export async function open(page: Page) {
@@ -15,7 +15,7 @@ export async function open(page: Page) {
 // Read the live module from the production page. No test globals or debug routes ship.
 export interface Fixture extends Pick<
   Session,
-  'run' | 'checkpoint' | 'runCaptured' | 'listPrograms' | 'installProgram'
+  'attached' | 'run' | 'checkpoint' | 'runCaptured' | 'listPrograms' | 'installProgram'
 > {
   runtime: Runtime
   platform: ConstructorParameters<typeof Session>[0]
@@ -33,12 +33,15 @@ export function current(page: Page) {
 }
 
 export async function reset(page: Page, confirm = true) {
-  page.once('dialog', (dialog) => {
-    expect(dialog.message()).toContain('/home/user')
-    if (confirm) void dialog.accept()
-    else void dialog.dismiss()
-  })
   await page.getByRole('button', { name: 'Reset home' }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('/home/user')
+  await dialog.getByRole('button', { name: confirm ? 'Delete home' : 'Cancel' }).click()
+}
+
+export async function closeSession(page: Page) {
+  await page.getByRole('button', { name: 'Packages' }).click()
+  await page.getByRole('button', { name: 'Close session' }).click()
 }
 
 // Ephemeral WebKit contexts deny OPFS. Playwright removes the fresh profile on close.

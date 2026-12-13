@@ -6,6 +6,7 @@ import type {
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
 import { registerPrograms, type CaptureOptions, type ProgramImage } from './programs'
+import { Foreground, type LaunchOptions } from './foreground'
 import { monitorHandoff } from './handoff'
 import {
   BUSY_POLICY,
@@ -18,6 +19,7 @@ import {
 } from './state'
 import {
   checkSupport,
+  DIRECTORY,
   describe,
   NO_GRACE,
   OPFS,
@@ -37,6 +39,7 @@ interface Platform {
 const BUSY_MESSAGE = 'Another tab owns this workspace.'
 
 export class Session {
+  private readonly foreground = new Foreground()
   private runtime?: Runtime
   private image?: ProgramImage
   private lifetime = new AbortController()
@@ -46,6 +49,7 @@ export class Session {
   private saving: Promise<void> = Promise.resolve()
   private snapshot: State = { phase: Phase.Closed }
   onChange?: (state: State) => void
+  onStopping?: () => Promise<void>
 
   constructor(private readonly platform: Platform) {}
 
@@ -209,13 +213,52 @@ export class Session {
     return Consent.Release
   }
 
+  set output(sink: Foreground['output']) {
+    this.foreground.output = sink
+  }
+
+  get attached() {
+    return this.foreground.attached
+  }
+
+  resize(cols: number, rows: number) {
+    this.foreground.resize(cols, rows)
+  }
+
+  writeInput(bytes: Uint8Array) {
+    return this.foreground.send(bytes)
+  }
+
+  runForeground(executable: string, args: readonly string[] = [], options: LaunchOptions = {}) {
+    return this.run(
+      (signal) =>
+        this.foreground.run(this.runtime!, this.image!, executable, args, options, signal),
+      executable,
+    )
+  }
+
+  async resolveDirectory(path: string, fromCwd?: string) {
+    const defaults = this.requireReady().defaults
+    const absolute = path.startsWith('/') ? path : `${fromCwd ?? defaults.cwd}/${path}`
+    const entry = await this.runtime!.filesystem.resolvePath(absolute)
+    if (!path || entry?.kind !== DIRECTORY) throw new Error(`Not a directory: ${path}`)
+    return entry.path
+  }
+
   listPrograms() {
     return this.image?.list() ?? []
   }
 
   async installProgram(name: string, effectivePath?: string) {
     // Preloads belong to the runtime. Reset must sync home before disposal joins them.
-    return this.requireReady().install(name, effectivePath)
+    const image = this.requireReady()
+    const pending = image.install(name, effectivePath)
+    this.update({ loading: name })
+    try {
+      await pending
+    } finally {
+      if (this.image === image && this.state.loading === name) this.update({ loading: undefined })
+    }
   }
 
   runCaptured(executable: string, args: readonly string[], options: CaptureOptions = {}) {
@@ -228,12 +271,12 @@ export class Session {
     return this.image
   }
 
-  async run<T>(work: (signal: AbortSignal) => Promise<T>) {
+  async run<T>(work: (signal: AbortSignal) => Promise<T>, running?: string) {
     this.requireReady()
     const abort = new AbortController()
     const done = Promise.resolve().then(() => work(abort.signal))
     this.active = { abort, done }
-    this.update({ phase: Phase.Running })
+    this.update({ phase: Phase.Running, running })
     try {
       return await done
     } finally {
@@ -244,11 +287,14 @@ export class Session {
 
   private async finishWork() {
     await this.save()
-    if (this.state.phase === Phase.Running && !this.closing) this.update({ phase: Phase.Ready })
+    if (this.state.phase === Phase.Running && !this.closing)
+      this.update({ phase: Phase.Ready, running: undefined })
   }
 
   private async join() {
+    const stopping = this.onStopping?.()
     this.active?.abort.abort()
+    await stopping
     await this.active?.done.catch(() => {})
     await this.saving
   }

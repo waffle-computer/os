@@ -44,3 +44,22 @@ test('the interpreter and Python notices ship unchanged', () => {
     ).toBe(true)
   }
 })
+
+test('Ghostty and both canvas compositors ship as intact same-origin Wasm assets', () => {
+  const files = readdirSync('dist/assets')
+  for (const name of ['ghostty-vt', 'bridge', 'canvas-compose', 'canvas-compose-scalar']) {
+    const expected = readFileSync(join('node_modules/ghostty-webgpu', name + '.wasm'))
+    expect(
+      files.some(
+        (file) =>
+          file.startsWith(name + '-') &&
+          file.endsWith('.wasm') &&
+          readFileSync(join('dist/assets', file)).equals(expected),
+      ),
+      name,
+    ).toBe(true)
+  }
+  expect(
+    files.some((file) => file.startsWith('jetbrains-mono-latin-') && file.endsWith('.woff2')),
+  ).toBe(true)
+})

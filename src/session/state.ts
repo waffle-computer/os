@@ -14,6 +14,8 @@ export type Phase = (typeof Phase)[keyof typeof Phase]
 
 export interface State {
   readonly phase: Phase
+  readonly running?: string
+  readonly loading?: string
   readonly message?: string
   readonly backend?: string
   readonly storage?: Awaited<ReturnType<typeof storageInfo>>
