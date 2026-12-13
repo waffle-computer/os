@@ -1,0 +1,28 @@
+{
+  "name": "waffle-os",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "format:check": "standards oxfmt --check",
+    "lint": "standards oxlint",
+    "typecheck": "standards tsc",
+    "check": "standards doctor && standards structure && standards source && standards suppressions && standards dupes",
+    "test": "bun test",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@waffle-os/runtime": "0.0.179"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@shaulavo/standards": "0.2.20",
+    "@types/bun": "1.4.4",
+    "get-port": "7.1.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2"
+  },
+  "packageManager": "bun@1.4.4"
+}

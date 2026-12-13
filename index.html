@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#11131a" />
+    <title>Waffle OS</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Waffle OS</h1>
+      <section role="status">
+        <strong id="phase">Opening workspace…</strong>
+        <p id="message"></p>
+        <p id="storage"></p>
+        <p id="error"></p>
+      </section>
+      <div>
+        <button id="retry" hidden>Retry</button>
+        <button id="take" hidden>Take over</button>
+        <button id="save" hidden>Save</button>
+        <button id="close" hidden>Close</button>
+        <button id="reset" hidden>Reset home</button>
+      </div>
+    </main>
+  </body>
+</html>
