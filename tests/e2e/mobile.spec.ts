@@ -1,0 +1,113 @@
+import { expect, type Page } from '@playwright/test'
+import { command, paste, screen, submit } from './console'
+import { raw } from './raw'
+import { open, test } from './workspace'
+
+test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+const keys = (page: Page) => page.getByRole('group', { name: 'Terminal keys' })
+const button = (page: Page, name: string) => keys(page).getByRole('button', { name, exact: true })
+const input = (page: Page) => page.getByLabel('Waffle OS terminal', { exact: true })
+
+async function tap(page: Page, name: string) {
+  await button(page, name).tap()
+  await expect(input(page)).toBeFocused()
+}
+
+test.beforeEach(async ({ page }) => {
+  await open(page)
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect(keys(page)).toBeVisible()
+})
+
+test('touch keys fit a scrollable row and send application cursor codes to the guest', async ({
+  page,
+}) => {
+  const sizes = await keys(page)
+    .getByRole('button')
+    .evaluateAll((items) =>
+      items.map((item) => {
+        const { width, height } = item.getBoundingClientRect()
+        return Math.min(width, height)
+      }),
+    )
+  expect(sizes).toHaveLength(9)
+  expect(Math.min(...sizes)).toBeGreaterThanOrEqual(44)
+  expect(await keys(page).evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(true)
+  await raw(page)
+  for (const key of ['Esc', 'Tab', '↑', '↓', '←', '→', 'Ctrl-C', 'Ctrl-D']) await tap(page, key)
+  const expected = '\x1b\t\x1bOA\x1bOB\x1bOD\x1bOC\x03\x04'
+  const decimal = Array.from(expected, (char) => String(char.charCodeAt(0)).padStart(3, '0'))
+  await expect.poll(async () => (await screen(page)).replace(/\s/g, '')).toContain(decimal.join(''))
+  await page.keyboard.press('q')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+})
+
+test('Ctrl consumes one letter, preserving IME composition and clipboard contents', async ({
+  page,
+}) => {
+  await page.keyboard.type('echo ')
+  await tap(page, 'Ctrl')
+  const ctrl = button(page, 'Ctrl')
+  await expect(ctrl).toHaveAttribute('aria-pressed', 'true')
+  await input(page).evaluate((element) => {
+    element.dispatchEvent(new CompositionEvent('compositionstart'))
+    element.dispatchEvent(
+      new InputEvent('input', { data: 'c', isComposing: true, inputType: 'insertCompositionText' }),
+    )
+    element.dispatchEvent(new CompositionEvent('compositionend', { data: 'c' }))
+  })
+  await paste(page, 'd')
+  await expect.poll(() => screen(page)).toMatch(/echo cd$/)
+  await expect(ctrl).toHaveAttribute('aria-pressed', 'true')
+  await input(page).evaluate((element) => {
+    const edit = { data: 'c', inputType: 'insertText' }
+    element.dispatchEvent(new InputEvent('beforeinput', edit))
+    element.dispatchEvent(new InputEvent('input', edit))
+  })
+  await expect(ctrl).toHaveAttribute('aria-pressed', 'false')
+  await expect.poll(() => screen(page)).toMatch(/\^C\n~ \$$/)
+  await page.keyboard.type('wd')
+  await tap(page, 'Ctrl')
+  await page.keyboard.press('a')
+  await expect(ctrl).toHaveAttribute('aria-pressed', 'false')
+  await submit(page, 'p')
+  await expect.poll(() => screen(page)).toContain('pwd\n/home/user\n~ $')
+  await tap(page, '↑')
+  await expect.poll(() => screen(page)).toMatch(/pwd$/)
+  await tap(page, 'Ctrl-C')
+  await expect.poll(() => screen(page)).toMatch(/user\n\^C\n~ \$$/)
+  await command(page, 'echo c', 'c')
+  await button(page, 'Ctrl-D').tap()
+  await expect(page.getByRole('button', { name: 'Reopen' })).toBeVisible()
+})
+
+test('the row follows the visible keyboard edge without tracking pinch zoom', async ({ page }) => {
+  const bounds = () =>
+    page.locator('main').evaluate((main) => {
+      const { top, height } = main.getBoundingClientRect()
+      return { top, height }
+    })
+  const resize = (height: number, offsetTop: number, scale: number) =>
+    page.evaluate(
+      ({ height, offsetTop, scale }) => {
+        const viewport = window.visualViewport!
+        Object.defineProperties(viewport, {
+          height: { value: height, configurable: true },
+          offsetTop: { value: offsetTop, configurable: true },
+          scale: { value: scale, configurable: true },
+        })
+        viewport.dispatchEvent(new Event(offsetTop ? 'scroll' : 'resize'))
+      },
+      { height, offsetTop, scale },
+    )
+  await resize(400, 0, 1)
+  expect(await bounds()).toEqual({ top: 0, height: 400 })
+  await resize(400, 50, 1)
+  expect(await bounds()).toEqual({ top: 50, height: 400 })
+  expect(await keys(page).evaluate((row) => row.getBoundingClientRect().bottom)).toBe(450)
+  await resize(240, 100, 2)
+  expect(await bounds()).toEqual({ top: 50, height: 400 })
+  await resize(844, 0, 1)
+  expect(await bounds()).toEqual({ top: 0, height: 844 })
+})

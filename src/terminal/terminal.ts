@@ -1,6 +1,7 @@
 import '@fontsource-variable/jetbrains-mono'
 import { readline, type ReadResult } from '@ghostty-webgpu/line-editor'
 import { Terminal } from 'ghostty-webgpu'
+import { connectKeys } from './keys'
 import { routeInput, type InputPort } from './input'
 
 const font = {
@@ -48,6 +49,7 @@ function theme(terminal: Terminal) {
 }
 
 interface Callbacks extends InputPort {
+  controlChanged(armed: boolean): void
   resize(cols: number, rows: number): void
 }
 
@@ -57,8 +59,10 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
   const size = terminal.onResize((event) => callbacks.resize(event.cols, event.rows))
   const data = terminal.onData(routeInput(callbacks))
   const editor = terminal.use(readline({ onError: callbacks.report }))
+  const keys = connectKeys(terminal, callbacks.controlChanged)
   let pending: Promise<ReadResult> | undefined
   return {
+    keys,
     prompt(prompt: string, signal?: AbortSignal) {
       pending = editor.api.read({ prompt, signal })
       return pending
@@ -76,6 +80,7 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
     focus: () => terminal.focus(),
     visibleLines: () => terminal.visibleLines(),
     dispose() {
+      keys.dispose()
       data.dispose()
       size.dispose()
       editor.dispose()

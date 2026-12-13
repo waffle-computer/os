@@ -3,6 +3,8 @@ import type { Session } from '../session/session'
 import { Phase } from '../session/state'
 import { describe } from '../session/storage'
 import { openTerminal } from '../terminal/terminal'
+import { accessory } from './accessory'
+import { fitViewport } from './viewport'
 import { controls } from './controls'
 
 const container = document.querySelector<HTMLElement>('#terminal')!
@@ -11,6 +13,8 @@ let view: Awaited<ReturnType<typeof openTerminal>> | undefined
 export const visibleLines = () => view?.visibleLines() ?? []
 
 export function desktop(session: Session) {
+  fitViewport()
+  const controlChanged = accessory(() => view)
   const { reset, update } = controls(session, () => view?.focus())
   let lifetime: AbortController | undefined
   let opening: Promise<void> | undefined
@@ -23,6 +27,7 @@ export function desktop(session: Session) {
       resize: (cols, rows) => session.resize(cols, rows),
       attached: () => !signal.aborted && session.state.phase === Phase.Running && session.attached,
       writeInput: (bytes) => session.writeInput(bytes),
+      controlChanged,
       report,
     })
     if (signal.aborted) return terminal.dispose()
@@ -50,6 +55,7 @@ export function desktop(session: Session) {
   return () => {
     const { phase, closing } = session.state
     const active = phase === Phase.Ready || phase === Phase.Running
+    if (phase === Phase.Booting) notice.textContent = ''
     update(active)
     container.hidden = !active
     if (closing || phase === Phase.Resetting) return
