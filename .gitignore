@@ -4,3 +4,7 @@ dist/
 .wrangler/
 .env
 .env.*
+test-results/
+playwright-report/
+/.oxlintrc.json
+/.oxfmtrc.json

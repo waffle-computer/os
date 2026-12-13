@@ -1,0 +1,85 @@
+:root {
+  color-scheme: dark;
+  background: #11131a;
+  color: #dcdfea;
+  font:
+    16px/1.6 ui-monospace,
+    monospace;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  margin: 0;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+main {
+  margin: auto;
+  max-width: 62ch;
+  padding: clamp(20px, 6vw, 64px) 20px;
+  overflow-wrap: anywhere;
+}
+
+h1 {
+  font-size: 1.25rem;
+  margin: 0 0 2rem;
+  border-bottom: 1px solid #383d4a;
+  padding-bottom: 1rem;
+}
+
+strong,
+button:focus-visible {
+  color: #ffc53d;
+}
+#error,
+#reset {
+  color: #ffaaa2;
+}
+p:empty {
+  display: none;
+}
+#storage {
+  color: #b3b8c8;
+}
+
+div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 2rem;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid #555c70;
+  border-radius: 5px;
+  background: transparent;
+  padding: 8px 14px;
+  min-height: 44px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+@media (hover: hover) and (pointer: fine) {
+  button:hover {
+    background: #252934;
+  }
+}
+button:active {
+  background: #383d4a;
+}
+@media (prefers-reduced-motion: no-preference) {
+  button {
+    transition: transform 120ms ease-out;
+  }
+  button:active {
+    transform: scale(0.97);
+  }
+}

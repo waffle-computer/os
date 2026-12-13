@@ -1,0 +1,42 @@
+{
+  "$schema": "./node_modules/@shaulavo/standards/config/standards.schema.json",
+  "minVersion": "0.2.20",
+  "exclude": [
+    "**/dist/**",
+    "**/test-results/**",
+    "**/playwright-report/**",
+    { "paths": ["**/bun.lock"], "tools": ["oxfmt"] }
+  ],
+  "oxlint": {
+    "rules": { "max-depth": ["error", 3] },
+    "overrides": [
+      {
+        "files": ["src/session/**/*.ts"],
+        "rules": {
+          "no-restricted-globals": ["error", "window", "document"],
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": ["../**", "ghostty-webgpu", "ghostty-webgpu/**", "@ghostty-webgpu/**"],
+                  "message": "Session code owns the runtime independently of the view."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/**/*.ts"],
+        "excludeFiles": ["src/session/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            { "patterns": [{ "group": ["@waffle-os/**"], "message": "Use the session API." }] }
+          ]
+        }
+      }
+    ]
+  }
+}

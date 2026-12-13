@@ -1,0 +1,304 @@
+import type {
+  Runtime,
+  RuntimeOptions,
+  RuntimeSupport,
+  WorkspaceReleaseRequest,
+} from '@waffle-os/runtime'
+import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
+import { monitorHandoff } from './handoff'
+import {
+  BUSY_POLICY,
+  Consent,
+  Phase,
+  Refusal,
+  TakeoverStatus,
+  WORKSPACE_BUSY,
+  type State,
+} from './state'
+import {
+  checkSupport,
+  describe,
+  NO_GRACE,
+  OPFS,
+  prepare,
+  RELOAD_GRACE_MS,
+  replaceHome,
+  storageInfo,
+  WORKSPACE,
+} from './storage'
+
+interface Platform {
+  createRuntime(options: RuntimeOptions): Runtime
+  probeRuntimeSupport(): Promise<RuntimeSupport>
+  requestTakeover: WorkspacesApi['requestTakeover']
+}
+
+const BUSY_MESSAGE = 'Another tab owns this workspace.'
+
+export class Session {
+  private runtime?: Runtime
+  private lifetime = new AbortController()
+  private transition?: Promise<void>
+  private closing?: Promise<void>
+  private active?: { abort: AbortController; done: Promise<void> }
+  private saving: Promise<void> = Promise.resolve()
+  private snapshot: State = { phase: Phase.Closed }
+  onChange?: (state: State) => void
+
+  constructor(private readonly platform: Platform) {}
+
+  get state() {
+    return this.snapshot
+  }
+
+  private publish(state: State) {
+    this.snapshot = state
+    this.onChange?.(state)
+  }
+
+  private update(fields: Partial<State>) {
+    this.publish({ ...this.state, ...fields })
+  }
+
+  open() {
+    return this.start(false)
+  }
+
+  takeOver() {
+    if (this.state.phase !== Phase.Busy) return Promise.resolve()
+    return this.start(true)
+  }
+
+  private start(takeover: boolean) {
+    if (this.closing || this.transition || this.runtime)
+      return this.closing ?? this.transition ?? Promise.resolve()
+    this.lifetime = new AbortController()
+    return this.begin(Phase.Booting, () => this.boot(takeover))
+  }
+
+  private begin(phase: Phase, action: () => Promise<void>) {
+    const pending = Promise.resolve()
+      .then(action)
+      .finally(() => {
+        this.transition = undefined
+      })
+    this.transition = pending
+    this.publish({ phase })
+    return pending
+  }
+
+  private async grace(takeover: boolean) {
+    if (!takeover) return RELOAD_GRACE_MS
+    const result = await this.platform.requestTakeover(WORKSPACE, { signal: this.lifetime.signal })
+    if (result.status !== TakeoverStatus.Busy) return RELOAD_GRACE_MS
+    // 0.0.179 probes IndexedDB for a free OPFS root. Try the real lock exactly once.
+    if (result.reason === Refusal.Unresponsive) return NO_GRACE
+    const message =
+      result.reason === Refusal.FlushFailed
+        ? 'The other tab could not save. Retry there first.'
+        : 'The other tab declined. Finish work or retry saving there first.'
+    if (!this.lifetime.signal.aborted) this.publish({ phase: Phase.Busy, message })
+    return undefined
+  }
+
+  private async boot(takeover: boolean, message?: string) {
+    const { signal } = this.lifetime
+    try {
+      signal.throwIfAborted()
+      checkSupport(await this.platform.probeRuntimeSupport())
+      signal.throwIfAborted()
+      const reloadGraceMs = await this.grace(takeover)
+      if (signal.aborted || reloadGraceMs === undefined) return
+      const runtime = this.create(reloadGraceMs, signal)
+      const defaults = await prepare(runtime, signal)
+      if (signal.aborted) return
+      this.publish({
+        phase: Phase.Ready,
+        backend: runtime.filesystem.vfs.storage,
+        defaults,
+        message,
+      })
+      void storageInfo(globalThis.navigator?.storage).then((storage) => {
+        if (this.runtime === runtime && !signal.aborted) this.update({ storage })
+      })
+    } catch (error) {
+      await this.bootFailed(error, signal)
+    }
+  }
+
+  private create(reloadGraceMs: number, signal: AbortSignal) {
+    const runtime: Runtime = this.platform.createRuntime({
+      filesystem: {
+        name: WORKSPACE,
+        storage: OPFS,
+        onBusy: BUSY_POLICY,
+        onStateChange: ({ error }) => {
+          if (error && !signal.aborted && this.runtime === runtime)
+            this.update({ message: describe(error) })
+        },
+      },
+      workspaceOwnership: {
+        reloadGraceMs,
+        signal,
+        onReleaseRequest: (request) => this.release(runtime, request),
+      },
+    })
+    runtime.filesystem.onOwnershipLost = () => {
+      if (this.runtime === runtime) void this.stop('This tab lost ownership of the workspace.')
+    }
+    this.runtime = runtime
+    return runtime
+  }
+
+  private async bootFailed(error: unknown, signal: AbortSignal) {
+    const failure = await this.dispose()
+    if (signal.aborted) return
+    if (!failure && error instanceof Error && 'code' in error && error.code === WORKSPACE_BUSY) {
+      this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
+      return
+    }
+    const detail = failure ?? describe(error)
+    this.publish({
+      phase: Phase.Failed,
+      message: `${detail} Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.`,
+    })
+  }
+
+  checkpoint() {
+    const { phase, releasing } = this.state
+    if (releasing || (phase !== Phase.Ready && phase !== Phase.Running)) return Promise.resolve()
+    return this.save()
+  }
+
+  private save() {
+    const runtime = this.runtime
+    if (!runtime) return this.saving
+    this.saving = this.saving.then(async () => {
+      try {
+        await runtime.filesystem.flush()
+        this.update({ saveError: undefined })
+      } catch (error) {
+        this.update({ saveError: `Could not save. ${describe(error)}` })
+      }
+    })
+    return this.saving
+  }
+
+  private async release(runtime: Runtime, { signal }: WorkspaceReleaseRequest) {
+    if (this.runtime !== runtime || signal.aborted || this.state.saveError) return Consent.Decline
+    if (this.state.phase !== Phase.Ready || this.state.releasing || this.closing)
+      return Consent.Decline
+    const ended = AbortSignal.any([signal, this.lifetime.signal])
+    const resume = () => {
+      ended.removeEventListener('abort', resume)
+      if (this.runtime !== runtime || this.closing || runtime.filesystem.ownershipLost) return
+      this.update({ releasing: false })
+    }
+    ended.addEventListener('abort', resume, { once: true })
+    this.update({ releasing: true })
+    await this.save()
+    if (ended.aborted) return Consent.Decline
+    if (this.state.saveError) {
+      resume()
+      return Consent.Decline
+    }
+    monitorHandoff(runtime.filesystem, ended, resume)
+    return Consent.Release
+  }
+
+  async run(work: (signal: AbortSignal) => Promise<void>) {
+    if (this.state.phase !== Phase.Ready || this.state.releasing || this.closing)
+      throw new Error('Session unavailable.')
+    const abort = new AbortController()
+    const done = Promise.resolve().then(() => work(abort.signal))
+    this.active = { abort, done }
+    this.update({ phase: Phase.Running })
+    try {
+      await done
+    } finally {
+      this.active = undefined
+      if (!abort.signal.aborted) await this.finishWork()
+    }
+  }
+
+  private async finishWork() {
+    await this.save()
+    if (this.state.phase === Phase.Running && !this.closing) this.update({ phase: Phase.Ready })
+  }
+
+  private async join() {
+    this.active?.abort.abort()
+    await this.active?.done.catch(() => {})
+    await this.saving
+  }
+
+  resetHome() {
+    if (this.closing) return this.closing
+    if (this.transition) return this.transition
+    const { phase, releasing, resetFailed } = this.state
+    if (!this.runtime || releasing) return Promise.resolve()
+    if (phase !== Phase.Ready && phase !== Phase.Running && !resetFailed) return Promise.resolve()
+    const runtime = this.runtime
+    return this.begin(Phase.Resetting, () => this.reset(runtime))
+  }
+
+  private async reset(runtime: Runtime) {
+    const { signal } = this.lifetime
+    await this.join()
+    if (signal.aborted) return
+    try {
+      await replaceHome(runtime.filesystem, signal)
+    } catch (error) {
+      if (signal.aborted) return
+      this.publish({
+        phase: Phase.Failed,
+        resetFailed: true,
+        message: `Home may be partially removed. ${describe(error)} Retry Reset home.`,
+      })
+      return
+    }
+    const failure = await this.dispose()
+    if (signal.aborted) return
+    if (failure) return this.publish({ phase: Phase.Failed, message: failure })
+    await this.boot(false, 'Home reset.')
+  }
+
+  close() {
+    return this.stop()
+  }
+
+  private stop(loss?: string) {
+    if (this.closing) return this.closing
+    if (this.state.phase === Phase.Closed) return Promise.resolve()
+    const flush =
+      !loss &&
+      !this.state.releasing &&
+      (this.state.phase === Phase.Ready || this.state.phase === Phase.Running)
+    this.closing = Promise.resolve().then(async () => {
+      await this.transition
+      await this.join()
+      if (flush) await this.save()
+      const failure = await this.dispose()
+      this.closing = undefined
+      this.publish({
+        phase: Phase.Closed,
+        message: failure ?? loss,
+        saveError: this.state.saveError,
+      })
+    })
+    this.lifetime.abort()
+    this.publish({ phase: Phase.Closed, closing: true, saveError: this.state.saveError })
+    return this.closing
+  }
+
+  private async dispose() {
+    const runtime = this.runtime
+    this.runtime = undefined
+    try {
+      await runtime?.dispose()
+    } catch (error) {
+      return `Could not close the workspace. ${describe(error)}`
+    }
+    return undefined
+  }
+}

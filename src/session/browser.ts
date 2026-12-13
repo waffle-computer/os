@@ -1,0 +1,9 @@
+import { createRuntime, probeRuntimeSupport } from '@waffle-os/runtime'
+import { workspaces } from '@waffle-os/runtime/workspaces'
+import { Session } from './session'
+
+export const session = new Session({
+  createRuntime,
+  probeRuntimeSupport,
+  requestTakeover: (id, options) => workspaces.requestTakeover(id, options),
+})

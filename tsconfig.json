@@ -1,0 +1,7 @@
+{
+  "extends": "@shaulavo/standards/config/tsconfig/dom.json",
+  "compilerOptions": {
+    "types": ["bun", "vite/client"]
+  },
+  "include": ["src", "tests", "*.config.ts"]
+}
