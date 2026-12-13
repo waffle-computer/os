@@ -18,7 +18,7 @@ test('the full viewport boots into a hot system image', async ({ page }) => {
   expect(log).toContain('[  OK  ] Registered 40 system programs')
   expect(log).toContain('[  OK  ] Preloaded 40/40 system programs')
   expect(log.match(/^\[  OK  \].+ \(\d+(?: ms|\.\d{2} s)\)$/gm)).toHaveLength(5)
-  expect(log.match(/^[▀▄█]{10}/gm)).toHaveLength(5)
+  expect(log.match(/^ ?[▀▄█]{10,12}/gm)).toHaveLength(5)
   expect(log).toMatch(/Booted in \d+\.\d{2} s on \d+ CPUs/)
   expect(log).toContain('Source  github.com/waffle-computer/os')
   expect(log).toContain('Help    type help, pkg list, status, or reset')

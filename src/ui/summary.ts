@@ -2,26 +2,43 @@ export const Reset = '\x1b[0m'
 export const dim = (text: string) => `\x1b[2m${text}${Reset}`
 export const bold = (text: string) => `\x1b[1;97m${text}${Reset}`
 
-const crust = '176;86;21'
-const toasted = '214;130;26'
-const gold = '255;197;61'
-const light = '255;221;132'
-const half = (upper: string, lower: string) => `\x1b[38;2;${upper};48;2;${lower}m▀`
-const edge = (color: string, shape: string) => `${Reset}\x1b[38;2;${color}m${shape}`
-const pockets = (top: string, bottom: string, ridge: string) => {
-  const pair = half(top, bottom).repeat(2)
-  return pair + ridge + pair + ridge + pair
+// Two pixels per cell. The lit rim faces up and left, the toasted edge down and right.
+const palette: Record<string, string> = {
+  h: '255;233;163',
+  y: '255;218;109',
+  g: '255;197;61',
+  t: '228;150;38',
+  c: '190;102;24',
+  s: '150;66;22',
 }
-const left = half(light, light)
-const rim = half(crust, crust)
-const waffle = [
-  edge(light, '▄') + pockets(light, toasted, half(light, crust)) + edge(crust, '▄'),
-  left + pockets(gold, crust, rim) + rim,
-  left + pockets(toasted, gold, rim) + rim,
-  left + pockets(crust, toasted, rim) + rim,
-  edge(toasted, '▀') + pockets(gold, crust, half(toasted, crust)) + edge(crust, '▀'),
+const pixels = [
+  '  hhhhyyyy  ',
+  ' hscyscyscg ',
+  'hyctyctyctgt',
+  'hyyyyyyyyygt',
+  'hgscyscyscgt',
+  'ygctyctyctgc',
+  'yggggggggggc',
+  'ygscgscgscgc',
+  ' gctgctgctt ',
+  '  tccccccc  ',
 ]
-const WIDTH = 10
+const WIDTH = pixels[0]!.length
+
+function cell(upper: string, lower: string) {
+  const top = palette[upper]
+  const bottom = palette[lower]
+  if (!top && !bottom) return Reset + ' '
+  if (!top) return `${Reset}\x1b[38;2;${bottom}m▄`
+  if (!bottom) return `${Reset}\x1b[38;2;${top}m▀`
+  return `\x1b[38;2;${top};48;2;${bottom}m▀`
+}
+
+const waffle = Array.from({ length: pixels.length / 2 }, (_, row) => {
+  const top = pixels[row * 2]!
+  const bottom = pixels[row * 2 + 1]!
+  return Array.from(top, (pixel, col) => cell(pixel, bottom[col]!)).join('')
+})
 const GAP = '  '
 const repo = 'waffle-computer/os'
 const help = 'type help, pkg list, status, or reset'

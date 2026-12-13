@@ -16,7 +16,8 @@ test('the summary keeps the waffle intact and breaks long labels on narrow grids
     expect(block).toContain('255;197;61')
     const lines = Bun.stripANSI(block).split('\r\n')
     expect(lines.every((line) => line.length <= columns)).toBe(true)
-    expect(lines.filter((line) => /^[▀▄█]{10}/.test(line))).toHaveLength(5)
+    const widths = lines.flatMap((line) => line.trimStart().match(/^[▀▄█]+/)?.[0].length ?? [])
+    expect(widths).toEqual([10, 12, 12, 12, 10])
     const content = lines.join('').replace(/\s|[▀▄█]/g, '')
     expect(content).toBe(
       'Bootedin1.84son8CPUsSourcegithub.com/waffle-computer/osHelptypehelp,pkglist,status,orreset',
