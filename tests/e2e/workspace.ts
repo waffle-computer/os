@@ -13,10 +13,11 @@ export async function open(page: Page) {
 }
 
 // Read the live module from the production page. No test globals or debug routes ship.
-export interface Fixture {
+export interface Fixture extends Pick<
+  Session,
+  'run' | 'checkpoint' | 'runCaptured' | 'listPrograms' | 'installProgram'
+> {
   runtime: Runtime
-  run: Session['run']
-  checkpoint: Session['checkpoint']
   platform: ConstructorParameters<typeof Session>[0]
 }
 

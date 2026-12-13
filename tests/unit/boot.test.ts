@@ -45,6 +45,7 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
     'mount /usr',
     'mount /Lib',
     'mount /cross-build',
+    'register base diffutils jq tar python',
   ])
   const close = session.close()
   expect(session.close()).toBe(close)

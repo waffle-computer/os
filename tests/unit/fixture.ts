@@ -4,6 +4,7 @@ import type {
   RuntimeSupport,
   WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
+import type { ProgramPackage } from '@waffle-os/runtime/programs'
 import { Session } from '../../src/session/session'
 import { Refusal } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
@@ -54,7 +55,18 @@ export function fixture() {
   }
   const runtime = {
     filesystem: fs,
-    programs: { path: ['/bin', '/usr/bin'] },
+    programs: {
+      path: ['/bin', '/usr/bin'],
+      async onDemand(...packages: ProgramPackage[]) {
+        events.push('register ' + packages.map((pkg) => pkg.name).join(' '))
+      },
+      async preload(pkg: ProgramPackage) {
+        events.push('preload ' + pkg.name)
+      },
+      get(_path: string): { preload(): Promise<void> } | undefined {
+        return undefined
+      },
+    },
     mounts: {
       async mount({ at }: { at: string }) {
         events.push(`mount ${at}`)

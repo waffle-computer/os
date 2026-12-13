@@ -1,4 +1,5 @@
-import type { prepare, storageInfo } from './storage'
+import type { ProgramImage } from './programs'
+import type { storageInfo } from './storage'
 
 export const Phase = {
   Booting: 'booting',
@@ -17,7 +18,7 @@ export interface State {
   readonly backend?: string
   readonly storage?: Awaited<ReturnType<typeof storageInfo>>
   readonly saveError?: string
-  readonly defaults?: Awaited<ReturnType<typeof prepare>>
+  readonly defaults?: ProgramImage['defaults']
   readonly closing?: boolean
   readonly releasing?: boolean
   readonly resetFailed?: boolean

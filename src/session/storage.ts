@@ -58,10 +58,7 @@ export async function prepare(runtime: Runtime, signal: AbortSignal) {
     signal.throwIfAborted()
     await mounts.mount({ at, type: TEMPORARY, createMountPoint: true })
   }
-  return {
-    cwd: HOME,
-    env: { HOME, TERM: 'xterm-256color', PATH: runtime.programs.path.join(':') },
-  }
+  signal.throwIfAborted()
 }
 
 export async function replaceHome(filesystem: RuntimeFilesystem, signal: AbortSignal) {
