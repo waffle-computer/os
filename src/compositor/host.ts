@@ -12,6 +12,7 @@ import {
   IDENTITY_AFFINE,
   KeyForwardResult,
   KeyboardStateTracker,
+  mapKeyboardCodeToEvdev,
   WindowKind,
   WindowTree,
   type KeyForwardResultValue,
@@ -436,7 +437,13 @@ export class CompositorHost {
       return KeyForwardResult.Ignored
     }
     const result = this.#keyboard.onKeyDown(event)
-    if (!result) return KeyForwardResult.Ignored
+    if (!result) {
+      if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
+      this.#ime.noteKeyForwarded()
+      const keepDefault =
+        (event.ctrlKey || event.metaKey) && BROWSER_DEFAULT_CHORD_CODES.has(event.code)
+      return keepDefault ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
+    }
     this.#ime.noteKeyForwarded()
     this.#flushPendingPasteKey()
     const connectionGen = this.#focusedWayland.connectionGen

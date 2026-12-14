@@ -83,11 +83,16 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   // Verify zwp_text_input_v3 enabled and focused the persistent IME textarea.
   await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().imeEnabled)).toBe(true)
 
-  // Regression P1-3: pressing a real physical printable key ('x') delivers wl_keyboard.key ONLY
-  // (no duplicate zwp_text_input_v3.commit_string("x")).
-  await page.keyboard.press('x')
+  // Regression P1-3: pressing and holding a real physical printable key ('x') through repeats
+  // delivers a single wl_keyboard.key press and zero zwp_text_input_v3.commit_string("x") commits.
+  await page.keyboard.down('x')
+  await page.keyboard.down('x')
+  await page.keyboard.down('x')
+  await page.keyboard.up('x')
   await expect.poll(() => screen(page)).toContain('KEY_EVDEV_45')
-  expect(await screen(page)).not.toContain('IME_COMMIT:x')
+  const afterPhysicalKey = await screen(page)
+  expect(afterPhysicalKey.split('KEY_EVDEV_45').length - 1).toBe(1)
+  expect(afterPhysicalKey).not.toContain('IME_COMMIT:x')
 
   // Record exact DOM identities before swapping WMs during active IME composition + resize.
   await page.evaluate(() => {
