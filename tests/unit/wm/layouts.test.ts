@@ -51,6 +51,21 @@ describe('Window manager layouts', () => {
     expect(state.getZOrder()).toEqual(['w1'])
   })
 
+  test('FloatingLayoutState sizes a window the same when it is added and when it follows its client', () => {
+    const state = new FloatingLayoutState()
+    // A 64x64 client with a title bar is smaller than the default minimum.
+    const preferred = { width: 64, height: 97 }
+    const added = state.ensureWindow('wl', WORK, DEFAULT_CONSTRAINTS, preferred)
+    state.followPreferred('wl', preferred, DEFAULT_CONSTRAINTS)
+    expect(state.getRect('wl')).toEqual(added)
+    expect(added).toMatchObject({ width: 160, height: 120 })
+
+    state.followPreferred('wl', { width: 300, height: 233 }, DEFAULT_CONSTRAINTS)
+    expect(state.getRect('wl')).toEqual({ x: added.x, y: added.y, width: 300, height: 233 })
+    state.followPreferred('missing', preferred, DEFAULT_CONSTRAINTS)
+    expect(state.getRect('missing')).toBeUndefined()
+  })
+
   test('computeScrollingColumns arranges horizontal columns and centers focused column', () => {
     const fractions = new Map([
       ['t1', 0.5],

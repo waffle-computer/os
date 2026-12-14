@@ -1,43 +1,11 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
+import { canvasDigest } from './desktop'
 import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
 import { test } from './workspace'
 
 const GPU_REPLAY_CHUNK_RE = /\/assets\/service-(?!worker-|pipes-)[^/]+\.js$|\/gpu\/replay/
-
-async function snapshotCanvasDigest(
-  page: Page,
-  selector: string,
-): Promise<{
-  width: number
-  height: number
-  nonBlack: number
-  hash: number
-}> {
-  return page.evaluate((sel) => {
-    const canvas = document.querySelector<HTMLCanvasElement>(sel)
-    if (!canvas || canvas.width === 0 || canvas.height === 0) {
-      return { width: 0, height: 0, nonBlack: 0, hash: 0 }
-    }
-    const probe = document.createElement('canvas')
-    probe.width = canvas.width
-    probe.height = canvas.height
-    const ctx = probe.getContext('2d')!
-    ctx.drawImage(canvas, 0, 0)
-    const data = ctx.getImageData(0, 0, probe.width, probe.height).data
-    let nonBlack = 0
-    let hash = 2166136261
-    for (let i = 0; i < data.length; i += 16) {
-      const r = data[i]!
-      const g = data[i + 1]!
-      const b = data[i + 2]!
-      if (r > 0 || g > 0 || b > 0) nonBlack++
-      hash = Math.imul(hash ^ ((r << 16) | (g << 8) | b), 16777619) >>> 0
-    }
-    return { width: probe.width, height: probe.height, nonBlack, hash }
-  }, selector)
-}
 
 function trackGpuReplayRequests(page: Page): () => boolean {
   const urls: string[] = []
@@ -108,16 +76,14 @@ test('unmodified weston-simple-shm animates live frames beside Ghostty and clean
   await expect(win.locator('.wayland-title')).toHaveText('simple-shm')
 
   await expect
-    .poll(
-      async () => (await snapshotCanvasDigest(page, '.wayland-window .wayland-canvas')).nonBlack,
-    )
+    .poll(async () => (await canvasDigest(page, '.wayland-window .wayland-canvas')).nonBlack)
     .toBeGreaterThan(100)
-  const firstFrame = await snapshotCanvasDigest(page, '.wayland-window .wayland-canvas')
+  const firstFrame = await canvasDigest(page, '.wayland-window .wayland-canvas')
   expect(firstFrame.width).toBe(256)
   expect(firstFrame.height).toBe(256)
 
   await expect
-    .poll(async () => (await snapshotCanvasDigest(page, '.wayland-window .wayland-canvas')).hash)
+    .poll(async () => (await canvasDigest(page, '.wayland-window .wayland-canvas')).hash)
     .not.toBe(firstFrame.hash)
 
   expect(fetchedGpuReplay()).toBe(false)

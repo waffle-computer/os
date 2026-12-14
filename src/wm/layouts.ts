@@ -109,6 +109,21 @@ export class FloatingLayoutState {
     return rect
   }
 
+  /**
+   * Resizes a window to a new preferred size in place, clamped like `ensureWindow`, so a frame
+   * keeps one size however it is recomputed.
+   */
+  followPreferred(
+    id: string,
+    preferred: { readonly width: number; readonly height: number },
+    constraints: WindowConstraints,
+  ): void {
+    const existing = this.#rects.get(id)
+    if (!existing) return
+    const size = clampSizeToConstraints(preferred.width, preferred.height, constraints)
+    this.#rects.set(id, { x: existing.x, y: existing.y, width: size.width, height: size.height })
+  }
+
   setRect(id: string, rect: WindowRect): void {
     this.#rects.set(id, rect)
     if (!this.#zOrder.includes(id)) this.#zOrder.push(id)

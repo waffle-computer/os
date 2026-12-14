@@ -40,6 +40,8 @@ interface DesktopController {
     readonly cursorHotspot: { readonly x: number; readonly y: number } | null
     readonly imeEnabled: boolean
     readonly popupCount: number
+    readonly waylandSurfaces: number
+    readonly gpuBindings: number
   }
 }
 
@@ -179,6 +181,8 @@ export async function desktop() {
         cursorHotspot: cursor ? { x: cursor.hotspotX, y: cursor.hotspotY } : null,
         imeEnabled: Boolean(compositor && compositor.imeElement === document.activeElement),
         popupCount: compositor?.popupCount ?? 0,
+        waylandSurfaces: compositor?.surfaceCount ?? 0,
+        gpuBindings: compositor?.gpuBindingCount ?? 0,
       }
     },
   }

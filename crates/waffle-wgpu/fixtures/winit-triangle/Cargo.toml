@@ -1,0 +1,19 @@
+[package]
+name = "winit-triangle"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Minimal unmodified winit-wayland + waffle-wgpu client fixture for integrated compositor verification"
+
+[dependencies]
+waffle-wgpu = { path = "../../waffle-wgpu" }
+wgpu = { version = "31.0.1", default-features = false, features = ["custom", "wgsl"] }
+raw-window-handle = "0.6.2"
+winit-core = "0.31.0-beta.5"
+winit-wayland = { version = "0.31.0-beta.5", default-features = false }
+dpi = "0.1.2"
+
+# Match waffle-wgpu: wgpu uses std locks off Wasm and stays single-threaded on Wasm.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["std"] }

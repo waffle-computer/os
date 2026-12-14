@@ -57,6 +57,11 @@ export class GpuHost {
     signal.addEventListener('abort', revoke, { once: true })
   }
 
+  /** Live and pending WebGPU bindings across all clients. */
+  get bindingCount(): number {
+    return this.#reservations.size
+  }
+
   bind(target: GpuTarget): void {
     const { peer } = target
     const client = this.#clients.get(peer.pid)?.client

@@ -530,15 +530,14 @@ export function createFloatingWindowManager(): WindowManagerModule<HTMLElement> 
         entry.preferredWidth > 0 &&
         entry.preferredHeight > 0
       ) {
-        const existing = floating.getRect(entry.id)
-        if (existing) {
-          floating.setRect(entry.id, {
-            x: existing.x,
-            y: existing.y,
+        floating.followPreferred(
+          entry.id,
+          {
             width: entry.preferredWidth,
             height: entry.preferredHeight + LayoutConst.TitleBarHeightPx,
-          })
-        }
+          },
+          entry.constraints,
+        )
       }
     },
     onRemove(id) {
