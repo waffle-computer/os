@@ -1,0 +1,8 @@
+[package]
+name = "wayland-codegen"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+quick-xml = "0.42"

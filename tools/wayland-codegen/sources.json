@@ -1,0 +1,24 @@
+{
+  "wayland": {
+    "repo": "https://gitlab.freedesktop.org/wayland/wayland",
+    "commit": "f2ecaa61a3a82944ae069de5413104ab7ba2109f",
+    "url": "https://gitlab.freedesktop.org/wayland/wayland/-/archive/f2ecaa61a3a82944ae069de5413104ab7ba2109f/wayland-f2ecaa61a3a82944ae069de5413104ab7ba2109f.tar.gz",
+    "sha256": "6e6a6fb5093d5f6e2527cf715d459c4c0d567b1f1e9a61e08fc99ab44b8df95f",
+    "files": {
+      "protocol/wayland.xml": "4831fd1cdbca6319037660bec5da0f3c5636fd81573cb61e01e4709570dac294"
+    }
+  },
+  "waylandProtocols": {
+    "repo": "https://gitlab.freedesktop.org/wayland/wayland-protocols",
+    "commit": "18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95",
+    "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95/wayland-protocols-18c75ca1ac8eb1aaa5f9ef0bb0ceaf01bf4fec95.tar.gz",
+    "sha256": "f579224d97615aed243eb51fef0894f1a94bab280901917eaf9b9a98fdb47ccc",
+    "files": {
+      "stable/xdg-shell/xdg-shell.xml": "281e75f758fdd4c0f1c9a329d8a8eae370ab2306519b95166425d9f5a703b8b9",
+      "stable/viewporter/viewporter.xml": "dcb12279a03746301fe490aaed4b38a403485a925abfce2ccfceb644e104fe71",
+      "staging/fractional-scale/fractional-scale-v1.xml": "42945a10487cebe2f16c2f0284f263957d78325748409bfa8bcada385b65f86a",
+      "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml": "68753c4a85a28659e3aa1fe0f138329a8bf3dff0b4789f4663a2c7fedbfecf2f",
+      "unstable/text-input/text-input-unstable-v3.xml": "ea0548232f12abea2160955200fddbada44c5fdd404"
+    }
+  }
+}

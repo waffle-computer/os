@@ -1,0 +1,63 @@
+export { WaylandConnection, type ConnectionContext, type GlobalSpec } from './connection'
+export {
+  boundingRect,
+  clipRect,
+  geometriesCompatible,
+  isSwappedTransform,
+  logicalSurfaceSize,
+  mapSurfaceDamageToBuffer,
+  resolveBufferDamage,
+  type BufferGeometry,
+} from './damage'
+export {
+  FrameRevisionLatch,
+  RevisionPhase,
+  type RevisionPhaseValue,
+  type StagedRevision,
+} from './frame-latch'
+export { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
+export {
+  DEFAULT_COMPOSITOR_QUOTAS,
+  DEFAULT_OUTPUT_CONFIG,
+  FdKind,
+  type ClientTransport,
+  type CommittedBufferSnapshot,
+  type CompositorQuotas,
+  type CompositorSink,
+  type CursorUpdateEvent,
+  type FdKindValue,
+  type OutputConfig,
+  type PopupStateSnapshot,
+  type Rect,
+  type SelectionOfferEvent,
+  type SubsurfaceSnapshot,
+  type SurfaceCommitEvent,
+  type ToplevelStateSnapshot,
+  type TransferredFd,
+  type ViewportSnapshot,
+} from './ports'
+export * from './protocol/enums'
+export {
+  ArgKind,
+  PROTOCOL_INTERFACES,
+  type ArgKindValue,
+  type InterfaceSpec,
+  type MessageSpec,
+} from './protocol/tables'
+export { DEFAULT_ADVERTISED_GLOBALS, WaylandServer, type WaylandServerOptions } from './server'
+export { isSupportedShmFormat, ShmManager, type ShmBuffer, type ShmPool } from './shm'
+export { SurfaceRole, type SurfaceRoleValue, type SurfaceState } from './surface'
+export {
+  align4,
+  encodeMessage,
+  fixedToFloat,
+  floatToFixed,
+  InboundQueue,
+  ProtocolError,
+  WireConst,
+  type DecodedArg,
+  type EncodeArg,
+  type UntypedNewId,
+  type WireHeader,
+} from './wire'
+export { computePopupGeometry, type XdgPositionerState } from './xdg'

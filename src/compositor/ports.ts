@@ -1,0 +1,179 @@
+export const FdKind = {
+  File: 'file',
+  PipeRead: 'pipe-read',
+  PipeWrite: 'pipe-write',
+} as const
+
+export type FdKindValue = (typeof FdKind)[keyof typeof FdKind]
+
+export interface TransferredFd {
+  readonly handle: number
+  readonly kind: FdKindValue
+}
+
+export interface ClientTransport {
+  readonly peerUid?: number
+  readonly peerPid?: number
+  readonly peerGid?: number
+  send(bytes: Uint8Array, fds?: readonly number[]): void | Promise<void>
+  close(): void
+}
+
+export interface CompositorQuotas {
+  readonly maxObjectsPerClient: number
+  readonly maxInboundBytes: number
+  readonly maxInboundFds: number
+  readonly maxOutboundBytes: number
+  readonly maxMessageBytes: number
+  readonly maxMessagesPerTurn: number
+  readonly maxShmPoolsPerClient: number
+  readonly maxBuffersPerClient: number
+  readonly maxSurfacesPerClient: number
+  readonly maxFrameCallbacksPerSurface: number
+}
+
+export const DEFAULT_COMPOSITOR_QUOTAS: CompositorQuotas = {
+  maxObjectsPerClient: 4096,
+  maxInboundBytes: 1024 * 1024,
+  maxInboundFds: 256,
+  maxOutboundBytes: 2 * 1024 * 1024,
+  maxMessageBytes: 65_536,
+  maxMessagesPerTurn: 64,
+  maxShmPoolsPerClient: 64,
+  maxBuffersPerClient: 512,
+  maxSurfacesPerClient: 128,
+  maxFrameCallbacksPerSurface: 64,
+}
+
+export interface Rect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+export interface CommittedBufferSnapshot {
+  readonly bufferId: number
+  readonly fdHandle: number
+  readonly offset: number
+  readonly width: number
+  readonly height: number
+  readonly stride: number
+  readonly format: number
+}
+
+export interface SubsurfaceSnapshot {
+  readonly surfaceId: number
+  readonly incarnation: number
+  readonly x: number
+  readonly y: number
+  readonly synchronized: boolean
+}
+
+export interface ViewportSnapshot {
+  readonly srcX: number
+  readonly srcY: number
+  readonly srcWidth: number
+  readonly srcHeight: number
+  readonly dstWidth: number
+  readonly dstHeight: number
+}
+
+export interface SurfaceCommitEvent {
+  readonly connectionGen: number
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+  readonly commitSeq: number
+  readonly buffer: CommittedBufferSnapshot | null
+  readonly bufferChanged: boolean
+  readonly surfaceDamage: readonly Rect[]
+  readonly bufferDamage: readonly Rect[]
+  readonly bufferScale: number
+  readonly bufferTransform: number
+  readonly offsetX: number
+  readonly offsetY: number
+  readonly opaqueRegion: readonly Rect[] | null
+  readonly inputRegion: readonly Rect[] | null
+  readonly viewport: ViewportSnapshot | null
+  readonly windowGeometry: Rect | null
+  readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
+  readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
+  readonly hasFrameCallbacks: boolean
+}
+
+export interface ToplevelStateSnapshot {
+  readonly connectionGen: number
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+  readonly toplevelId: number
+  readonly title: string
+  readonly appId: string
+  readonly parentToplevelId: number | null
+  readonly minWidth: number
+  readonly minHeight: number
+  readonly maxWidth: number
+  readonly maxHeight: number
+}
+
+export interface PopupStateSnapshot {
+  readonly connectionGen: number
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+  readonly popupId: number
+  readonly parentSurfaceId: number | null
+  readonly geometry: Rect
+  readonly grabbed: boolean
+}
+
+export interface CursorUpdateEvent {
+  readonly connectionGen: number
+  readonly serial: number
+  readonly surfaceId: number | null
+  readonly surfaceIncarnation: number | null
+  readonly hotspotX: number
+  readonly hotspotY: number
+}
+
+export interface SelectionOfferEvent {
+  readonly connectionGen: number
+  readonly sourceId: number | null
+  readonly mimeTypes: readonly string[]
+}
+
+export interface CompositorSink {
+  closeFd(handle: number): void
+  onSurfaceCommitted?(event: SurfaceCommitEvent): void
+  onToplevelRegistered?(snapshot: ToplevelStateSnapshot): void
+  onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void
+  onToplevelUnmapped?(connectionGen: number, toplevelId: number): void
+  onToplevelMoveRequested?(connectionGen: number, toplevelId: number, serial: number): void
+  onToplevelResizeRequested?(
+    connectionGen: number,
+    toplevelId: number,
+    serial: number,
+    edges: number,
+  ): void
+  onPopupRegistered?(snapshot: PopupStateSnapshot): void
+  onPopupUnmapped?(connectionGen: number, popupId: number): void
+  onCursorUpdated?(event: CursorUpdateEvent): void
+  onSelectionChanged?(event: SelectionOfferEvent): void
+  onClientDisconnected?(connectionGen: number): void
+}
+
+export interface OutputConfig {
+  readonly width: number
+  readonly height: number
+  readonly refreshMilliHz: number
+  readonly scale: number
+  readonly name: string
+  readonly description: string
+}
+
+export const DEFAULT_OUTPUT_CONFIG: OutputConfig = {
+  width: 1280,
+  height: 720,
+  refreshMilliHz: 60_000,
+  scale: 1,
+  name: 'WAFFLE-1',
+  description: 'Waffle Browser Display',
+}
