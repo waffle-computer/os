@@ -9,7 +9,7 @@ import {
   type Image,
   type Manifest,
 } from './catalog'
-import { conflict, DURABLE, encode, rooted, sync, write } from './disk'
+import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
 import { dirs, inspect } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import type { Payload } from './download'
@@ -117,7 +117,7 @@ async function switchImage(
     const committed = await rooted(fs, async (fresh) => {
       const { id } = await selection(fresh)
       const result = await fresh.reconcile(operation)
-      if (id === plan.previous?.generation && result.status !== 'committed') return false
+      if (id === plan.previous?.generation && result.status !== COMMITTED) return false
       await pin(fresh, record)
       await sync(fresh)
       return true
@@ -151,10 +151,9 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
       await switchImage(fs, root, record, plan)
       return record
     } catch (error) {
-      if (!signal.aborted && !fs.ownershipLost && !(error instanceof Uncertain)) {
-        await pin(root, previous)
-        await recover(root, prior, signal)
-      }
+      if (signal.aborted || fs.ownershipLost || error instanceof Uncertain) throw error
+      await pin(root, previous)
+      await recover(root, prior, signal)
       throw error
     }
   })

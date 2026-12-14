@@ -1,6 +1,17 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
 import { CONTROL, CURRENT, IMAGES, imagePath, Mode, TREES, type Manifest } from './catalog'
-import { conflict, directory, Kind, link, names, owned, removeTree, stat, sync } from './disk'
+import {
+  COMMITTED,
+  conflict,
+  directory,
+  Kind,
+  link,
+  names,
+  owned,
+  removeTree,
+  stat,
+  sync,
+} from './disk'
 import { generationPattern, inspect, readManifest } from './inventory'
 
 const PENDING = CONTROL + '/pending'
@@ -109,7 +120,7 @@ export async function recover(
   const { id, prior } = pending
   signal.throwIfAborted()
   const result = await root.reconcile(id)
-  if (result.status === 'committed' && selected !== id) throw conflict(CURRENT)
+  if (result.status === COMMITTED && selected !== id) throw conflict(CURRENT)
   signal.throwIfAborted()
   if (selected === id) {
     await sync(root)

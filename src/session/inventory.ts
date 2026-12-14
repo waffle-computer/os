@@ -16,19 +16,21 @@ import { conflict, decode, digest, Kind, names, owned, stat } from './disk'
 export const generationPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
 const safe = (path: string) =>
+  typeof path === 'string' &&
   /^\/(usr|bin|Lib|cross-build)\//.test(path) &&
   path
     .slice(1)
     .split('/')
     .every((part) => part && part !== '.' && part !== '..' && !part.includes('\0'))
 const validFile = (file: FileRecord) =>
+  file !== null &&
   safe(file.path) &&
   HASH.test(file.sha256) &&
   Number.isSafeInteger(file.bytes) &&
   file.bytes >= 0 &&
   (file.mode === Mode.Data || file.mode === Mode.Executable)
 const validLink = (link: Alias) =>
-  safe(link.path) && safe(link.target) && Object.values(Link).includes(link.kind)
+  link !== null && safe(link.path) && safe(link.target) && Object.values(Link).includes(link.kind)
 export function dirs(files: FileRecord[]) {
   const set = new Set(DIRECTORIES.map((path) => '/' + path))
   for (const file of files) {
@@ -51,9 +53,19 @@ export async function readManifest(root: RootedFilesystem, id: string) {
   )
     throw conflict(path)
   if (!owned(await stat(root, path), Kind.File, Mode.Data)) throw conflict(path)
-  const value: Manifest = JSON.parse(decode((await root.readFile(path)).bytes))
+  const { bytes } = await root.readFile(path)
+  let value: Manifest
+  try {
+    value = JSON.parse(decode(bytes))
+  } catch {
+    throw conflict(path)
+  }
   if (
+    typeof value !== 'object' ||
+    value === null ||
     value.generation !== id ||
+    !Array.isArray(value.files) ||
+    !Array.isArray(value.links) ||
     !HASH.test(value.image) ||
     !Array.isArray(value.installed) ||
     !value.installed.every((name) => typeof name === 'string')

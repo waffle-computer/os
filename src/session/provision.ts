@@ -73,10 +73,12 @@ export class Provisioner {
     if (!this.automatic) return
     this.controller = new AbortController()
     const { signal } = this.controller
+    // A wait during recovery can retry a failure and take it out of the failure map.
+    const missing = this.missing()
     const recovery = this.exclusive(async () => {
       signal.throwIfAborted()
       await settle(this.fs, this.record, signal)
-      if (!signal.aborted) this.scheduleMissing()
+      if (!signal.aborted) this.scheduleMissing(missing)
     })
     this.track(
       recovery.catch((error) => {
@@ -90,12 +92,13 @@ export class Provisioner {
   start() {
     if (this.stopped || this.automatic) return
     this.automatic = true
-    this.scheduleMissing()
+    this.scheduleMissing(this.missing())
   }
-  private scheduleMissing() {
-    this.queue = this.image.units.filter(
-      (unit) => !this.installed(unit) && !this.failures.has(unit.name),
-    )
+  private missing() {
+    return this.image.units.filter((unit) => !this.installed(unit) && !this.failures.has(unit.name))
+  }
+  private scheduleMissing(missing: Unit[]) {
+    this.queue = this.queue.concat(missing)
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
     this.schedule()

@@ -43,6 +43,7 @@ test('an upgrade keeps system edits across reboot until confirmed retirement', a
   expect(requests).toEqual([expect.stringMatching(/\/echo-.+\.wasm$/)])
   await command(page, 'echo upgraded', 'upgraded')
   await submit(page, 'reboot')
+  await expect.poll(() => screen(page)).not.toContain('echo upgraded')
   await expect.poll(() => screen(page)).toContain('Saved system edits')
   await ready(page)
   await submit(page, 'pkg clean')

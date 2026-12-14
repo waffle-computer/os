@@ -1,4 +1,7 @@
 import { test, expect } from 'bun:test'
+import { imagePath, STAMP } from '../../src/session/catalog'
+import { encode, rooted } from '../../src/session/disk'
+import { readManifest } from '../../src/session/inventory'
 import { Phase, Refusal } from '../../src/session/state'
 import { checkContext } from '../../src/session/storage'
 import { fixture, busy, support } from './fixture'
@@ -95,3 +98,30 @@ for (const reason of Object.values(Refusal)) {
     expect(options).toHaveLength(1)
   })
 }
+
+test('malformed system inventories report the conflicting manifest path', async () => {
+  const { session, disk } = fixture()
+  await session.open()
+  const { generation } = await session.status()
+  await session.close()
+  const path = imagePath(generation) + '/' + STAMP
+  const record = await rooted(await disk, (root) => readManifest(root, generation))
+  const invalid = [
+    'truncated{',
+    'null',
+    'false',
+    JSON.stringify({ ...record, files: undefined }),
+    JSON.stringify({ ...record, links: {} }),
+    JSON.stringify({ ...record, files: [null] }),
+    JSON.stringify({ ...record, links: [null] }),
+  ]
+  for (const value of invalid) {
+    const read = await rooted(await disk, async (root) => {
+      const file = await root.open(path, { access: 'write', truncate: true })
+      await file.write(encode(value))
+      await file.close()
+      return readManifest(root, generation)
+    }).catch((error: unknown) => error)
+    expect(read).toEqual(new Error('Unexpected workspace entry at /' + path))
+  }
+})

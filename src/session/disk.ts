@@ -3,6 +3,7 @@ import { Mode } from './catalog'
 
 export const Kind = { Directory: 'directory', File: 'file', Link: 'symlink' } as const
 export const DURABLE = 'durable'
+export const COMMITTED = 'committed'
 export const ROOT_OPTIONS = { symlinks: 'reject' } as const
 const ROOT_UID = 0
 const WRITE = 'write'

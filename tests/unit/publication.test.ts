@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { readFileSync } from 'node:fs'
 import { manifest } from '../../scripts/manifest'
@@ -6,7 +6,7 @@ import { CURRENT, imagePath } from '../../src/session/catalog'
 import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
-import { Phase, Stage } from '../../src/session/state'
+import { Consent, Phase, Stage } from '../../src/session/state'
 import { fixture } from './fixture'
 
 const catalog = manifest()
@@ -274,4 +274,25 @@ test('an uncertain first install closes admission and reopens the selected image
   await session.open()
   expect((await session.status()).installed).toBe(1)
   await session.close()
+})
+
+test('retrying a failed download during resume fetches it only once', async () => {
+  const image = release('e', ['echo'])
+  const url = image.urls.echo!
+  image.urls.echo = 'data:,short'
+  const { session, release: request } = fixture(image)
+  await session.open()
+  await expect(session.installProgram('echo')).rejects.toThrow('Download length mismatch')
+  const controller = new AbortController()
+  expect(await request(controller.signal)).toBe(Consent.Release)
+  image.urls.echo = url
+  const downloads = spyOn(globalThis, 'fetch')
+  try {
+    controller.abort()
+    await session.installProgram('echo')
+    expect(downloads).toHaveBeenCalledTimes(1)
+  } finally {
+    downloads.mockRestore()
+    await session.close()
+  }
 })
