@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use waffle_gpu_sys::{CompletionBody, WireHandle, WireWriter, enums, object_kind, op};
+use waffle_gpu_sys::{
+    CompletionBody, CompletionRecord, WireHandle, WireWriter, enums, object_kind, op,
+};
 use wgpu::custom::{
     AdapterInterface, BoxDeviceLostCallback, BoxSubmittedWorkDoneCallback, DeviceInterface,
     DispatchBindGroup, DispatchBindGroupLayout, DispatchBlas, DispatchBuffer,
@@ -32,7 +34,7 @@ use wgpu::{
     UncapturedErrorHandler,
 };
 
-use crate::connection::{GpuConnection, OwnedGpuHandle};
+use crate::connection::{ConnectionDriver, GpuConnection, OwnedGpuHandle};
 use crate::convert;
 use crate::encoder::{WaffleCommandEncoder, WaffleRenderBundleEncoder};
 use crate::resources::{
@@ -83,30 +85,34 @@ pub struct WaffleAdapter {
     info: AdapterInfo,
     features: Features,
     limits: Limits,
+    driver: ConnectionDriver,
 }
 
 impl WaffleAdapter {
-    pub(crate) fn new(conn: Arc<GpuConnection>, handle: WireHandle) -> Self {
-        let info = query_bytes(&conn, op::ADAPTER_GET_INFO, handle)
+    pub(crate) fn new(driver: ConnectionDriver, handle: WireHandle) -> Self {
+        let conn = driver.conn();
+        let info = query_bytes(conn, op::ADAPTER_GET_INFO, handle)
             .and_then(|b| convert::decode_adapter_info_payload(&b).ok())
             .unwrap_or_else(default_adapter_info);
-        let features = query_bytes(&conn, op::ADAPTER_GET_FEATURES, handle)
+        let features = query_bytes(conn, op::ADAPTER_GET_FEATURES, handle)
             .and_then(|b| convert::decode_features_payload(&b).ok())
             .unwrap_or_else(Features::empty);
-        let limits = query_bytes(&conn, op::ADAPTER_GET_LIMITS, handle)
+        let limits = query_bytes(conn, op::ADAPTER_GET_LIMITS, handle)
             .and_then(|b| convert::decode_limits_payload(&b).ok())
             .unwrap_or_else(Limits::downlevel_webgl2_defaults);
         Self {
-            inner: OwnedGpuHandle::new(conn, object_kind::ADAPTER, handle),
+            inner: OwnedGpuHandle::new(conn.clone(), object_kind::ADAPTER, handle),
             info,
             features,
             limits,
+            driver,
         }
     }
 }
 
 impl AdapterInterface for WaffleAdapter {
     fn request_device(&self, desc: &DeviceDescriptor<'_>) -> Pin<Box<dyn RequestDeviceFuture>> {
+        let driver = self.driver.clone();
         let conn = self.inner.conn.clone();
         let adapter_handle = self.inner.handle;
         let label = desc.label.map(str::to_string);
@@ -177,6 +183,7 @@ impl AdapterInterface for WaffleAdapter {
             let queue = Arc::new(WaffleQueue {
                 inner: OwnedGpuHandle::new(conn.clone(), object_kind::QUEUE, queue_handle),
                 submissions: Arc::default(),
+                _driver: driver.clone(),
             });
             let device = WaffleDevice {
                 inner: OwnedGpuHandle::new(conn, object_kind::DEVICE, returned_dev),
@@ -185,6 +192,7 @@ impl AdapterInterface for WaffleAdapter {
                 features: dev_features,
                 limits: dev_limits,
                 error_scope_depth: AtomicU32::new(0),
+                _driver: driver,
             };
             Ok((
                 DispatchDevice::custom(device),
@@ -252,6 +260,13 @@ pub struct WaffleDevice {
     features: Features,
     limits: Limits,
     error_scope_depth: AtomicU32,
+    _driver: ConnectionDriver,
+}
+
+impl Drop for WaffleDevice {
+    fn drop(&mut self) {
+        self.inner.conn.clear_device_handlers(self.inner.handle);
+    }
 }
 
 impl WaffleDevice {
@@ -1056,6 +1071,9 @@ impl DeviceInterface for WaffleDevice {
         self.pump(Duration::ZERO)?;
         loop {
             let progress = self.queue.progress();
+            if progress.failed_at(target) {
+                return Err(PollError::CantWait);
+            }
             let maps_in_flight = self.inner.conn.maps_in_flight();
             let target_done =
                 progress.completed >= target && (submission_index.is_some() || maps_in_flight == 0);
@@ -1108,16 +1126,42 @@ fn decode_gpu_error(error_type: u32, message: String) -> Error {
     }
 }
 
-/// Submission indices the queue handed out and the highest one the runtime finished.
+/// Submission indices the queue handed out, the highest one the runtime finished, and the
+/// earliest one that failed (if any).
 #[derive(Debug, Default, Clone, Copy)]
 struct Submissions {
     submitted: u64,
     completed: u64,
+    failed_from: Option<u64>,
 }
 
 impl Submissions {
     fn is_idle(self) -> bool {
         self.completed >= self.submitted
+    }
+
+    fn record_failure(&mut self, index: u64) {
+        self.failed_from = Some(match self.failed_from {
+            Some(prev) => prev.min(index),
+            None => index,
+        });
+    }
+
+    fn failed_at(self, target: u64) -> bool {
+        self.failed_from.is_some_and(|first| target >= first)
+    }
+}
+
+fn is_work_done_success(record: &CompletionRecord) -> bool {
+    if record.header.status != 0 {
+        return false;
+    }
+    match record.body {
+        CompletionBody::WorkDone => true,
+        CompletionBody::QueueWorkResult { status, .. } => {
+            status == enums::QUEUE_WORK_DONE_STATUS_SUCCESS
+        }
+        _ => false,
     }
 }
 
@@ -1125,6 +1169,7 @@ impl Submissions {
 struct WaffleQueue {
     inner: OwnedGpuHandle,
     submissions: Arc<Mutex<Submissions>>,
+    _driver: ConnectionDriver,
 }
 
 impl WaffleQueue {
@@ -1132,37 +1177,38 @@ impl WaffleQueue {
         *self.submissions.lock().unwrap()
     }
 
-    /// Records a new submission and asks the runtime to report when its work is done. The
-    /// runtime finishes submissions in order, so that reply completes every earlier index too.
-    fn track_submission(&self) -> u64 {
+    fn fail_submission(&self, index: u64) {
+        self.submissions.lock().unwrap().record_failure(index);
+    }
+
+    /// Asks the runtime to report when the submission finishes and records its index only if the
+    /// tracking request was queued. The internal callback runs in Phase 1 before user callbacks.
+    fn begin_submission(&self) -> Option<u64> {
+        let conn = &self.inner.conn;
+        let token = conn.alloc_token().ok()?;
+        conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+            w.write_token(token);
+            w.write_handle(self.inner.handle);
+        })
+        .ok()?;
         let index = {
             let mut submissions = self.submissions.lock().unwrap();
             submissions.submitted += 1;
             submissions.submitted
         };
-        let conn = &self.inner.conn;
-        let Ok(token) = conn.alloc_token() else {
-            return index;
-        };
-        let sent = conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
-            w.write_token(token);
-            w.write_handle(self.inner.handle);
-        });
-        if sent.is_err() {
-            return index;
-        }
         let submissions = self.submissions.clone();
-        conn.register_token_callback(
+        conn.register_internal_token_callback(
             token,
             Box::new(move |record| {
-                if record.is_none() {
-                    return;
-                }
                 let mut submissions = submissions.lock().unwrap();
-                submissions.completed = submissions.completed.max(index);
+                if record.as_ref().is_some_and(is_work_done_success) {
+                    submissions.completed = submissions.completed.max(index);
+                } else {
+                    submissions.record_failure(index);
+                }
             }),
         );
-        index
+        Some(index)
     }
 }
 
@@ -1267,7 +1313,7 @@ impl QueueInterface for WaffleQueueRef {
                     .handle()
             })
             .collect();
-        let _ = self.queue.inner.conn.write_command(op::QUEUE_SUBMIT, |w| {
+        let submit_res = self.queue.inner.conn.write_command(op::QUEUE_SUBMIT, |w| {
             w.write_handle(self.queue.inner.handle);
             w.write_u32(handles.len() as u32);
             for h in &handles {
@@ -1275,8 +1321,17 @@ impl QueueInterface for WaffleQueueRef {
             }
         });
         drop(buffers);
-        let index = self.queue.track_submission();
-        let _ = self.queue.inner.conn.flush();
+        if submit_res.is_err() {
+            return None;
+        }
+        let Some(index) = self.queue.begin_submission() else {
+            let _ = self.queue.inner.conn.flush();
+            return None;
+        };
+        if self.queue.inner.conn.flush().is_err() {
+            self.queue.fail_submission(index);
+            return None;
+        }
         Some(index)
     }
 

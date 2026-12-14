@@ -14,7 +14,7 @@ use wgpu::{
     TextureDimension, TextureFormat, TextureUsages,
 };
 
-use crate::connection::{GpuConnection, OwnedGpuHandle};
+use crate::connection::{ConnectionDriver, OwnedGpuHandle};
 use crate::convert;
 use crate::device::WaffleDevice;
 use crate::resources::WaffleTexture;
@@ -37,20 +37,22 @@ pub struct WaffleSurface {
     awaiting_credit: AtomicBool,
     /// Set when a presentation failed. The surface reports `Lost` until it is recreated.
     present_failed: Arc<AtomicBool>,
+    driver: ConnectionDriver,
 }
 
 impl WaffleSurface {
     pub(crate) fn new(
-        conn: Arc<GpuConnection>,
+        driver: ConnectionDriver,
         handle: WireHandle,
         wayland: Option<Arc<dyn WaylandSurfaceBridge>>,
     ) -> Self {
         Self {
-            inner: OwnedGpuHandle::new(conn, object_kind::SURFACE, handle),
+            inner: OwnedGpuHandle::new(driver.conn().clone(), object_kind::SURFACE, handle),
             wayland,
             config: Mutex::new(None),
             awaiting_credit: AtomicBool::new(false),
             present_failed: Arc::new(AtomicBool::new(false)),
+            driver,
         }
     }
 
@@ -58,11 +60,19 @@ impl WaffleSurface {
         self.inner.handle
     }
 
-    /// Returns true once a `queue.present` call failed to present or commit a frame on this
-    /// surface. Callers that pace frames with `wl_surface.frame` can inspect this after
-    /// `queue.present` so they do not wait on an uncommitted callback.
+    /// Returns true once a `queue.present` call failed synchronously or an asynchronous
+    /// `PRESENT_FAILED` completion arrived for this surface. Callers that pace frames with
+    /// `wl_surface.frame` can inspect this after `queue.present` so they do not wait on an
+    /// uncommitted callback.
     pub fn present_failed(&self) -> bool {
         self.present_failed.load(Ordering::Acquire)
+            || self.inner.conn.is_surface_present_failed(self.inner.handle)
+    }
+
+    fn is_lost(&self) -> bool {
+        self.present_failed()
+            || self.inner.conn.is_surface_lost(self.inner.handle)
+            || self.inner.conn.is_closed()
     }
 
     fn configured_snapshot(&self) -> Option<SurfaceConfigSnapshot> {
@@ -149,15 +159,10 @@ impl SurfaceInterface for WaffleSurface {
                 return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
             }
         }
-        if self.present_failed.load(Ordering::Acquire)
-            || self.inner.conn.is_surface_lost(self.inner.handle)
-        {
+        if self.inner.conn.poll(0).is_err() || self.is_lost() {
             return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
         }
         if !self.ready_to_acquire() {
-            if self.inner.conn.is_surface_lost(self.inner.handle) || self.inner.conn.is_closed() {
-                return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
-            }
             return (None, SurfaceStatus::Timeout, self.empty_detail(0, 0));
         }
         self.acquire(&cfg)
@@ -171,7 +176,6 @@ impl WaffleSurface {
         if !self.awaiting_credit.load(Ordering::Acquire) {
             return true;
         }
-        let _ = self.inner.conn.poll(0);
         if !self.inner.conn.take_frame_credit(self.inner.handle) {
             return false;
         }
@@ -197,7 +201,7 @@ impl WaffleSurface {
                 .release_handle(object_kind::TEXTURE, tex_handle)
         };
         let Ok(token) = self.inner.conn.alloc_token() else {
-            release();
+            self.inner.conn.reclaim_unpublished_handle(tex_handle);
             return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
         };
         self.inner.conn.reset_frame_credits(self.inner.handle);
@@ -210,7 +214,7 @@ impl WaffleSurface {
                 w.write_handle(self.inner.handle);
             });
         if sent.is_err() {
-            release();
+            self.inner.conn.reclaim_unpublished_handle(tex_handle);
             return lost();
         }
         let Ok(reply) = self.inner.conn.wait_for_token(token) else {
@@ -272,7 +276,7 @@ impl WaffleSurface {
 
     fn empty_detail(&self, width: u32, height: u32) -> DispatchSurfaceOutputDetail {
         DispatchSurfaceOutputDetail::custom(WaffleSurfaceOutputDetail {
-            conn: self.inner.conn.clone(),
+            driver: self.driver.clone(),
             surface_handle: self.inner.handle,
             wayland: self.wayland.clone(),
             width,
@@ -295,7 +299,6 @@ fn success_status(raw: u32) -> Option<SurfaceStatus> {
 
 #[derive(Debug)]
 pub struct WaffleSurfaceOutputDetail {
-    conn: Arc<GpuConnection>,
     surface_handle: WireHandle,
     wayland: Option<Arc<dyn WaylandSurfaceBridge>>,
     width: u32,
@@ -303,6 +306,7 @@ pub struct WaffleSurfaceOutputDetail {
     presented: AtomicBool,
     /// Shared with the surface, so a failed presentation reports `Lost` on the next acquire.
     failed: Arc<AtomicBool>,
+    driver: ConnectionDriver,
 }
 
 impl WaffleSurfaceOutputDetail {
@@ -318,17 +322,18 @@ impl WaffleSurfaceOutputDetail {
     }
 
     fn try_present(&self) -> bool {
-        let Ok(token) = self.conn.alloc_token() else {
+        let conn = self.driver.conn();
+        let Ok(token) = conn.alloc_token() else {
             return false;
         };
-        let sent = self.conn.write_command(op::SURFACE_PRESENT, |w| {
+        let sent = conn.write_command(op::SURFACE_PRESENT, |w| {
             w.write_token(token);
             w.write_handle(self.surface_handle);
         });
         if sent.is_err() {
             return false;
         }
-        let Ok(reply) = self.conn.wait_for_token(token) else {
+        let Ok(reply) = conn.wait_for_token(token) else {
             return false;
         };
         let CompletionBody::Present { status, ticket } = reply.body else {

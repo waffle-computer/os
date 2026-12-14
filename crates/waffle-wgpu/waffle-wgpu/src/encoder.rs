@@ -102,21 +102,23 @@ impl Recording {
         self.kept.push(Box::new(resource));
     }
 
-    /// Writes the recorded commands as one record and returns the kept resources so the caller
-    /// can drop them after releasing the recording lock. Their releases follow that record on
-    /// the stream.
+    /// Writes the recorded commands as one record and returns whether the record was written along
+    /// with the kept resources so the caller can drop them after releasing the recording lock.
+    /// Their releases follow that record on the stream.
     fn emit(
         &mut self,
         conn: &GpuConnection,
         opcode: u16,
         encoder: WireHandle,
-    ) -> Vec<Box<dyn Kept>> {
+    ) -> (bool, Vec<Box<dyn Kept>>) {
         let blob = self.writer.take();
-        let _ = conn.write_command(opcode, |w| {
-            w.write_handle(encoder);
-            w.write_bytes(&blob);
-        });
-        core::mem::take(&mut self.kept)
+        let written = conn
+            .write_command(opcode, |w| {
+                w.write_handle(encoder);
+                w.write_bytes(&blob);
+            })
+            .is_ok();
+        (written, core::mem::take(&mut self.kept))
     }
 }
 
@@ -305,7 +307,9 @@ fn write_pass_label(nested: &Mutex<Recording>, opcode: u16, label: &str) {
 pub struct WaffleCommandEncoder {
     inner: OwnedGpuHandle,
     nested: Arc<Mutex<Recording>>,
-    pass_handles: Mutex<Vec<OwnedGpuHandle>>,
+    /// Pass handles created in the deferred stream. They only become known to the host when
+    /// `OP_ENCODE` is written; if the encoder drops unfinished, they are reclaimed locally.
+    pass_handles: Mutex<Vec<(u32, WireHandle)>>,
 }
 
 impl WaffleCommandEncoder {
@@ -337,11 +341,16 @@ impl WaffleCommandEncoder {
     }
 
     fn track_pass_handle(&self, kind: u32, handle: WireHandle) {
-        self.pass_handles.lock().unwrap().push(OwnedGpuHandle::new(
-            self.inner.conn.clone(),
-            kind,
-            handle,
-        ));
+        self.pass_handles.lock().unwrap().push((kind, handle));
+    }
+}
+
+impl Drop for WaffleCommandEncoder {
+    fn drop(&mut self) {
+        let unpublished = core::mem::take(&mut *self.pass_handles.lock().unwrap());
+        for (_, handle) in unpublished {
+            self.inner.conn.reclaim_unpublished_handle(handle);
+        }
     }
 }
 
@@ -598,12 +607,20 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             w.write_handle(cmd_buf_handle);
             w.write_u32(0);
         });
-        let kept =
+        let (written, kept) =
             self.nested
                 .lock()
                 .unwrap()
                 .emit(&self.inner.conn, op::ENCODE, self.inner.handle);
         drop(kept);
+        let pass_handles = core::mem::take(&mut *self.pass_handles.lock().unwrap());
+        for (kind, handle) in pass_handles {
+            if written {
+                self.inner.conn.release_handle(kind, handle);
+            } else {
+                self.inner.conn.reclaim_unpublished_handle(handle);
+            }
+        }
         DispatchCommandBuffer::custom(WaffleCommandBuffer::new(
             self.inner.conn.clone(),
             object_kind::COMMAND_BUFFER,
@@ -1036,7 +1053,7 @@ impl RenderBundleEncoderInterface for WaffleRenderBundleEncoder {
                 None => w.write_u32(0),
             }
         });
-        let kept = self.nested.lock().unwrap().emit(
+        let (_, kept) = self.nested.lock().unwrap().emit(
             &self.inner.conn,
             op::RENDER_BUNDLE,
             self.inner.handle,

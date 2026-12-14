@@ -16,7 +16,7 @@ use wgpu::{
     RequestAdapterOptions, SurfaceTargetUnsafe,
 };
 
-use crate::connection::GpuConnection;
+use crate::connection::{ConnectionDriver, GpuConnection};
 use crate::convert;
 use crate::device::WaffleAdapter;
 use crate::surface::WaffleSurface;
@@ -45,7 +45,7 @@ impl std::error::Error for WaffleSurfaceError {}
 /// Root `wgpu::custom::InstanceInterface` implementation for Waffle.
 #[derive(Debug)]
 pub struct WaffleInstance {
-    conn: Arc<GpuConnection>,
+    driver: ConnectionDriver,
     wayland_factory: Arc<dyn WaylandBridgeFactory>,
 }
 
@@ -53,7 +53,7 @@ impl WaffleInstance {
     /// Creates an instance backed by the production `runtime_gpu` imports and `libwayland-client`.
     pub fn new_default() -> Self {
         Self {
-            conn: GpuConnection::new_default(),
+            driver: GpuConnection::new_default().driver(),
             wayland_factory: Arc::new(LibWaylandBridgeFactory),
         }
     }
@@ -64,9 +64,13 @@ impl WaffleInstance {
         wayland_factory: Arc<dyn WaylandBridgeFactory>,
     ) -> Self {
         Self {
-            conn: GpuConnection::with_transport(transport),
+            driver: GpuConnection::with_transport(transport).driver(),
             wayland_factory,
         }
+    }
+
+    fn conn(&self) -> &Arc<GpuConnection> {
+        self.driver.conn()
     }
 
     /// Validates raw Wayland handles, binds `waffle_webgpu_v1` on a private queue, and creates
@@ -93,7 +97,8 @@ impl WaffleInstance {
         };
 
         // The compositor binds surfaces only for a process with an open GPU connection.
-        self.conn.open().map_err(|e| WaffleSurfaceError {
+        let conn = self.conn();
+        conn.open().map_err(|e| WaffleSurfaceError {
             message: e.to_string(),
         })?;
         let bridge = unsafe { self.wayland_factory.bind_surface(display, surface) }
@@ -105,33 +110,32 @@ impl WaffleInstance {
             });
         }
 
-        let surf_handle = self.conn.alloc_handle().map_err(|e| WaffleSurfaceError {
+        let surf_handle = conn.alloc_handle().map_err(|e| WaffleSurfaceError {
             message: e.to_string(),
         })?;
-        self.conn
-            .write_command(op::INSTANCE_CREATE_SURFACE, |w| {
-                w.write_handle(surf_handle);
-                w.write_handle(WireHandle::ROOT_INSTANCE);
-                w.write_u32(1); // chain count
-                w.write_u32(SURFACE_SOURCE_WAFFLE);
-                w.write_u32(binding_id);
-                w.write_string("");
-            })
-            .map_err(|e| {
-                self.conn.release_handle(object_kind::SURFACE, surf_handle);
-                WaffleSurfaceError {
-                    message: e.to_string(),
-                }
-            })?;
-        self.conn.flush().map_err(|e| {
-            self.conn.release_handle(object_kind::SURFACE, surf_handle);
+        conn.write_command(op::INSTANCE_CREATE_SURFACE, |w| {
+            w.write_handle(surf_handle);
+            w.write_handle(WireHandle::ROOT_INSTANCE);
+            w.write_u32(1); // chain count
+            w.write_u32(SURFACE_SOURCE_WAFFLE);
+            w.write_u32(binding_id);
+            w.write_string("");
+        })
+        .map_err(|e| {
+            conn.reclaim_unpublished_handle(surf_handle);
+            WaffleSurfaceError {
+                message: e.to_string(),
+            }
+        })?;
+        conn.flush().map_err(|e| {
+            conn.release_handle(object_kind::SURFACE, surf_handle);
             WaffleSurfaceError {
                 message: e.to_string(),
             }
         })?;
 
         Ok(WaffleSurface::new(
-            self.conn.clone(),
+            self.driver.clone(),
             surf_handle,
             Some(bridge),
         ))
@@ -141,8 +145,12 @@ impl WaffleInstance {
         &self,
         options: &RequestAdapterOptions<'_, '_>,
     ) -> Result<DispatchAdapter, RequestAdapterError> {
-        let adapter_handle = self.conn.alloc_handle().map_err(|_| not_found_error())?;
-        let token = self.conn.alloc_token().map_err(|_| not_found_error())?;
+        let conn = self.conn();
+        let adapter_handle = conn.alloc_handle().map_err(|_| not_found_error())?;
+        let token = conn.alloc_token().map_err(|_| {
+            conn.reclaim_unpublished_handle(adapter_handle);
+            not_found_error()
+        })?;
 
         let compat_surface = options
             .compatible_surface
@@ -150,7 +158,7 @@ impl WaffleInstance {
             .map(WaffleSurface::handle)
             .unwrap_or(WireHandle::NULL);
 
-        let write_res = self.conn.write_command(op::INSTANCE_REQUEST_ADAPTER, |w| {
+        let write_res = conn.write_command(op::INSTANCE_REQUEST_ADAPTER, |w| {
             w.write_handle(adapter_handle);
             w.write_token(token);
             w.write_handle(WireHandle::ROOT_INSTANCE);
@@ -163,14 +171,12 @@ impl WaffleInstance {
             w.write_handle(compat_surface);
         });
         if write_res.is_err() {
-            self.conn
-                .release_handle(object_kind::ADAPTER, adapter_handle);
+            conn.reclaim_unpublished_handle(adapter_handle);
             return Err(not_found_error());
         }
 
-        let Ok(reply) = self.conn.wait_for_token(token) else {
-            self.conn
-                .release_handle(object_kind::ADAPTER, adapter_handle);
+        let Ok(reply) = conn.wait_for_token(token) else {
+            conn.release_handle(object_kind::ADAPTER, adapter_handle);
             return Err(not_found_error());
         };
         let (status, returned_adapter) = match reply.body {
@@ -178,18 +184,16 @@ impl WaffleInstance {
                 status, adapter, ..
             } => (status, adapter),
             _ => {
-                self.conn
-                    .release_handle(object_kind::ADAPTER, adapter_handle);
+                conn.release_handle(object_kind::ADAPTER, adapter_handle);
                 return Err(not_found_error());
             }
         };
         if status != enums::REQUEST_ADAPTER_STATUS_SUCCESS || returned_adapter.is_null() {
-            self.conn
-                .release_handle(object_kind::ADAPTER, adapter_handle);
+            conn.release_handle(object_kind::ADAPTER, adapter_handle);
             return Err(not_found_error());
         }
         Ok(DispatchAdapter::custom(WaffleAdapter::new(
-            self.conn.clone(),
+            self.driver.clone(),
             returned_adapter,
         )))
     }
@@ -233,7 +237,7 @@ impl InstanceInterface for WaffleInstance {
 
     fn poll_all_devices(&self, force_wait: bool) -> bool {
         let timeout_ns = if force_wait { -1 } else { 0 };
-        self.conn.poll(timeout_ns).unwrap_or(true)
+        self.conn().poll(timeout_ns).unwrap_or(true)
     }
 
     fn wgsl_language_features(&self) -> wgpu::WgslLanguageFeatures {

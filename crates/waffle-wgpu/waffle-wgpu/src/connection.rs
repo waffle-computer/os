@@ -1,6 +1,6 @@
 //! Connection state, generational handle allocator, command batching, and completion pump.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -68,7 +68,9 @@ pub type DeviceLostCallback = Box<dyn FnOnce(u32, String) + Send + 'static>;
 pub type DeviceLostCallback = Box<dyn FnOnce(u32, String) + 'static>;
 
 struct HandleSlot {
-    generation: u32,
+    /// Generation the host expects the next time this slot ID is allocated. Advances only when a
+    /// handle published to the host is released; reclaiming an unpublished handle keeps it intact.
+    next_generation: u32,
     in_use: bool,
 }
 
@@ -82,11 +84,18 @@ struct ConnectionInner {
     pending_commands: WireWriter,
     completion_buf: Vec<u8>,
     ready_replies: HashMap<u32, CompletionRecord>,
+    /// Internal state updates (submission watermarks, etc.) that run before any user callback.
+    internal_callbacks: HashMap<u32, TokenCallback>,
+    /// User-visible async callbacks awaiting their completion record.
     token_callbacks: HashMap<u32, TokenCallback>,
+    /// Cleanup callbacks for cancelled tokens (e.g. freeing a late copy-once map payload).
     cancelled_callbacks: HashMap<u32, TokenCallback>,
+    /// User callbacks whose completion has arrived, queued so earlier callbacks can cancel later
+    /// ones or re-enter `poll()` without deadlocking.
+    ready_user_callbacks: VecDeque<DeferredCallback>,
     frame_credits: HashMap<WireHandle, u32>,
-    lost_surfaces: HashMap<WireHandle, bool>,
-    present_failures: VecDeque<(WireHandle, String)>,
+    lost_surfaces: HashSet<WireHandle>,
+    failed_surfaces: HashSet<WireHandle>,
     uncaptured_handlers: HashMap<WireHandle, UncapturedErrorCallback>,
     device_lost_handlers: HashMap<WireHandle, DeviceLostCallback>,
 }
@@ -103,11 +112,13 @@ impl ConnectionInner {
             pending_commands: WireWriter::with_capacity(4096),
             completion_buf: vec![0u8; INITIAL_COMPLETION_BUF_BYTES],
             ready_replies: HashMap::new(),
+            internal_callbacks: HashMap::new(),
             token_callbacks: HashMap::new(),
             cancelled_callbacks: HashMap::new(),
+            ready_user_callbacks: VecDeque::new(),
             frame_credits: HashMap::new(),
-            lost_surfaces: HashMap::new(),
-            present_failures: VecDeque::new(),
+            lost_surfaces: HashSet::new(),
+            failed_surfaces: HashSet::new(),
             uncaptured_handlers: HashMap::new(),
             device_lost_handlers: HashMap::new(),
         }
@@ -116,9 +127,8 @@ impl ConnectionInner {
     fn alloc_handle(&mut self) -> Result<WireHandle, ConnectionError> {
         if let Some(id) = self.free_ids.pop_front() {
             let slot = &mut self.slots[(id - 2) as usize];
-            slot.generation = slot.generation.wrapping_add(1).max(1);
             slot.in_use = true;
-            return Ok(WireHandle::new(id, slot.generation));
+            return Ok(WireHandle::new(id, slot.next_generation));
         }
         if self.next_id > MAX_HANDLES {
             return Err(ConnectionError::HandleTableExhausted);
@@ -126,32 +136,47 @@ impl ConnectionInner {
         let id = self.next_id;
         self.next_id += 1;
         self.slots.push(HandleSlot {
-            generation: 1,
+            next_generation: 1,
             in_use: true,
         });
         Ok(WireHandle::new(id, 1))
     }
 
     fn release_handle(&mut self, object_kind: u32, handle: WireHandle) {
-        if handle.id < 2 || handle.is_null() {
+        if !self.free_slot(handle, true) {
             return;
         }
-        let idx = (handle.id - 2) as usize;
-        let Some(slot) = self.slots.get_mut(idx) else {
-            return;
-        };
-        if !slot.in_use || slot.generation != handle.generation {
-            return;
-        }
-        slot.in_use = false;
-        self.free_ids.push_back(handle.id);
-
         if self.conn_id.is_some() && self.closed_reason.is_none() {
             let start = self.pending_commands.begin_record(op::RELEASE);
             self.pending_commands.write_u32(object_kind);
             self.pending_commands.write_handle(handle);
             self.pending_commands.end_record(start);
         }
+    }
+
+    /// Reclaims a handle that was never published to the host without emitting `OP_RELEASE` or
+    /// advancing the generation the host expects for that slot.
+    fn reclaim_unpublished_handle(&mut self, handle: WireHandle) {
+        let _ = self.free_slot(handle, false);
+    }
+
+    fn free_slot(&mut self, handle: WireHandle, advance_generation: bool) -> bool {
+        if handle.id < 2 || handle.is_null() {
+            return false;
+        }
+        let idx = (handle.id - 2) as usize;
+        let Some(slot) = self.slots.get_mut(idx) else {
+            return false;
+        };
+        if !slot.in_use || slot.next_generation != handle.generation {
+            return false;
+        }
+        slot.in_use = false;
+        if advance_generation {
+            slot.next_generation = slot.next_generation.wrapping_add(1).max(1);
+        }
+        self.free_ids.push_back(handle.id);
+        true
     }
 
     fn alloc_token(&mut self) -> Result<u32, ConnectionError> {
@@ -208,23 +233,27 @@ impl ConnectionInner {
             return Ok(Vec::new());
         }
         let records = decode_completions(&self.completion_buf[..written])?;
-        let mut callbacks = Vec::new();
+        let mut internal = Vec::new();
         for record in records {
-            self.route_record(record, &mut callbacks);
+            self.route_record(record, &mut internal);
         }
-        Ok(callbacks)
+        Ok(internal)
     }
 
-    fn route_record(&mut self, record: CompletionRecord, callbacks: &mut Vec<DeferredCallback>) {
-        if record.header.token != 0 {
+    fn route_record(&mut self, record: CompletionRecord, internal: &mut Vec<DeferredCallback>) {
+        let token = record.header.token;
+        if token != 0 {
             if let Some(cb) = self
-                .token_callbacks
-                .remove(&record.header.token)
-                .or_else(|| self.cancelled_callbacks.remove(&record.header.token))
+                .internal_callbacks
+                .remove(&token)
+                .or_else(|| self.cancelled_callbacks.remove(&token))
             {
-                callbacks.push(DeferredCallback::Token(cb, record));
+                internal.push(DeferredCallback::Token { token, cb, record });
+            } else if let Some(cb) = self.token_callbacks.remove(&token) {
+                self.ready_user_callbacks
+                    .push_back(DeferredCallback::Token { token, cb, record });
             } else {
-                self.ready_replies.insert(record.header.token, record);
+                self.ready_replies.insert(token, record);
             }
             return;
         }
@@ -234,10 +263,10 @@ impl ConnectionInner {
                 *entry = entry.saturating_add(1);
             }
             CompletionBody::SurfaceLost { surface } => {
-                self.lost_surfaces.insert(surface, true);
+                self.lost_surfaces.insert(surface);
             }
-            CompletionBody::PresentFailed { surface, message } => {
-                self.present_failures.push_back((surface, message));
+            CompletionBody::PresentFailed { surface, .. } => {
+                self.failed_surfaces.insert(surface);
             }
             CompletionBody::UncapturedError {
                 device,
@@ -245,7 +274,8 @@ impl ConnectionInner {
                 message,
             } => {
                 if let Some(handler) = self.uncaptured_handlers.get(&device).cloned() {
-                    callbacks.push(DeferredCallback::Uncaptured(handler, error_type, message));
+                    self.ready_user_callbacks
+                        .push_back(DeferredCallback::Uncaptured(handler, error_type, message));
                 }
             }
             CompletionBody::DeviceLost {
@@ -254,45 +284,113 @@ impl ConnectionInner {
                 message,
             } => {
                 if let Some(cb) = self.device_lost_handlers.remove(&device) {
-                    callbacks.push(DeferredCallback::DeviceLost(cb, reason, message));
+                    self.ready_user_callbacks
+                        .push_back(DeferredCallback::DeviceLost(cb, reason, message));
                 }
             }
             CompletionBody::Closed { reason } => {
-                self.closed_reason = Some(reason);
-                // No reply arrives after close, so settle every pending callback now.
-                callbacks.extend(self.settle_token_callbacks());
+                internal.extend(self.fail_connection(reason));
             }
             _ => {}
         }
     }
-}
 
-impl ConnectionInner {
-    fn settle_token_callbacks(&mut self) -> Vec<DeferredCallback> {
-        self.token_callbacks
+    fn settle_internal_callbacks(&mut self) -> Vec<DeferredCallback> {
+        self.internal_callbacks
             .drain()
             .chain(self.cancelled_callbacks.drain())
             .map(|(_, cb)| DeferredCallback::Settled(cb))
             .collect()
     }
+
+    fn enqueue_settled_user_callbacks(&mut self) {
+        let settled = self
+            .token_callbacks
+            .drain()
+            .map(|(_, cb)| DeferredCallback::Settled(cb));
+        self.ready_user_callbacks.extend(settled);
+    }
+
+    /// Marks the connection closed/failed and stages every pending internal and user callback to
+    /// settle outside the lock.
+    fn fail_connection(&mut self, reason: u32) -> Vec<DeferredCallback> {
+        if self.closed_reason.is_none() {
+            self.closed_reason = Some(reason);
+        }
+        let _ = self.pending_commands.take();
+        self.enqueue_settled_user_callbacks();
+        self.settle_internal_callbacks()
+    }
+
+    fn remove_ready_token(&mut self, token: u32) -> Option<(TokenCallback, CompletionRecord)> {
+        let pos = self.ready_user_callbacks.iter().position(|item| {
+            matches!(item, DeferredCallback::Token { token: queued, .. } if *queued == token)
+        })?;
+        match self.ready_user_callbacks.remove(pos)? {
+            DeferredCallback::Token { cb, record, .. } => Some((cb, record)),
+            _ => None,
+        }
+    }
+
+    fn has_pending_waiters(&self) -> bool {
+        !self.token_callbacks.is_empty() || !self.internal_callbacks.is_empty()
+    }
 }
 
 enum DeferredCallback {
-    Token(TokenCallback, CompletionRecord),
+    Token {
+        token: u32,
+        cb: TokenCallback,
+        record: CompletionRecord,
+    },
     Settled(TokenCallback),
     Uncaptured(UncapturedErrorCallback, u32, String),
     DeviceLost(DeviceLostCallback, u32, String),
 }
 
+fn run_callback(item: DeferredCallback) {
+    match item {
+        DeferredCallback::Token { cb, record, .. } => cb(Some(record)),
+        DeferredCallback::Settled(cb) => cb(None),
+        DeferredCallback::Uncaptured(handler, error_type, message) => handler(error_type, message),
+        DeferredCallback::DeviceLost(cb, reason, message) => cb(reason, message),
+    }
+}
+
 fn run_callbacks(callbacks: Vec<DeferredCallback>) {
     for item in callbacks {
-        match item {
-            DeferredCallback::Token(cb, record) => cb(Some(record)),
-            DeferredCallback::Settled(cb) => cb(None),
-            DeferredCallback::Uncaptured(handler, error_type, message) => {
-                handler(error_type, message);
-            }
-            DeferredCallback::DeviceLost(cb, reason, message) => cb(reason, message),
+        run_callback(item);
+    }
+}
+
+/// Counts external handles that can drive polling (`Instance`, `Adapter`, `Device`, `Queue`,
+/// `Surface`). When the last driver drops, no code can poll anymore, so `shutdown()` settles and
+/// releases all pending callbacks (breaking cycles through user-captured resources) and closes the
+/// transport.
+#[derive(Debug)]
+pub struct ConnectionDriver {
+    conn: Arc<GpuConnection>,
+}
+
+impl ConnectionDriver {
+    pub fn conn(&self) -> &Arc<GpuConnection> {
+        &self.conn
+    }
+}
+
+impl Clone for ConnectionDriver {
+    fn clone(&self) -> Self {
+        self.conn.drivers.fetch_add(1, Ordering::AcqRel);
+        Self {
+            conn: self.conn.clone(),
+        }
+    }
+}
+
+impl Drop for ConnectionDriver {
+    fn drop(&mut self) {
+        if self.conn.drivers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.conn.shutdown();
         }
     }
 }
@@ -303,6 +401,8 @@ pub struct GpuConnection {
     inner: Mutex<ConnectionInner>,
     /// Buffer maps whose callbacks have not run yet. A device wait covers them too.
     maps_in_flight: AtomicUsize,
+    /// Active poller-capable handles (`ConnectionDriver`).
+    drivers: AtomicUsize,
 }
 
 impl std::fmt::Debug for GpuConnection {
@@ -323,7 +423,13 @@ impl GpuConnection {
             transport,
             inner: Mutex::new(ConnectionInner::new()),
             maps_in_flight: AtomicUsize::new(0),
+            drivers: AtomicUsize::new(0),
         })
+    }
+
+    pub fn driver(self: &Arc<Self>) -> ConnectionDriver {
+        self.drivers.fetch_add(1, Ordering::AcqRel);
+        ConnectionDriver { conn: self.clone() }
     }
 
     /// Opens the `runtime_gpu` connection now instead of on the first command.
@@ -359,28 +465,58 @@ impl GpuConnection {
             .release_handle(object_kind, handle);
     }
 
+    pub fn reclaim_unpublished_handle(&self, handle: WireHandle) {
+        self.inner
+            .lock()
+            .unwrap()
+            .reclaim_unpublished_handle(handle);
+    }
+
+    fn run_locked_or_fail<F>(&self, f: F) -> Result<(), ConnectionError>
+    where
+        F: FnOnce(&mut ConnectionInner, &dyn RuntimeGpuTransport) -> Result<(), ConnectionError>,
+    {
+        let failed = {
+            let mut inner = self.inner.lock().unwrap();
+            match f(&mut inner, self.transport.as_ref()) {
+                Ok(()) => return Ok(()),
+                Err(err) => (err, inner.fail_connection(1)),
+            }
+        };
+        self.finish_failure(failed.0, failed.1)
+    }
+
     /// Encodes a command into the batch buffer, flushing automatically if > 1 MiB.
     pub fn write_command<F>(&self, opcode: u16, f: F) -> Result<(), ConnectionError>
     where
         F: FnOnce(&mut WireWriter),
     {
-        let mut inner = self.inner.lock().unwrap();
-        let _ = inner.ensure_open(self.transport.as_ref())?;
-        let start = inner.pending_commands.begin_record(opcode);
-        f(&mut inner.pending_commands);
-        inner.pending_commands.end_record(start);
-        if inner.pending_commands.len() >= AUTO_FLUSH_THRESHOLD_BYTES {
-            inner.flush(self.transport.as_ref())?;
-        }
-        Ok(())
+        self.run_locked_or_fail(|inner, transport| {
+            let _ = inner.ensure_open(transport)?;
+            let start = inner.pending_commands.begin_record(opcode);
+            f(&mut inner.pending_commands);
+            inner.pending_commands.end_record(start);
+            if inner.pending_commands.len() >= AUTO_FLUSH_THRESHOLD_BYTES {
+                inner.flush(transport)?;
+            }
+            Ok(())
+        })
     }
 
     pub fn flush(&self) -> Result<(), ConnectionError> {
-        let mut inner = self.inner.lock().unwrap();
-        inner.flush(self.transport.as_ref())
+        self.run_locked_or_fail(|inner, transport| inner.flush(transport))
     }
 
     pub fn register_token_callback(&self, token: u32, callback: TokenCallback) {
+        self.register_callback(token, callback, false);
+    }
+
+    /// Registers an internal state callback that runs in Phase 1 before any user callback.
+    pub fn register_internal_token_callback(&self, token: u32, callback: TokenCallback) {
+        self.register_callback(token, callback, true);
+    }
+
+    fn register_callback(&self, token: u32, callback: TokenCallback, internal: bool) {
         let ready = {
             let mut inner = self.inner.lock().unwrap();
             if inner.closed_reason.is_some() {
@@ -388,24 +524,36 @@ impl GpuConnection {
             } else if let Some(record) = inner.ready_replies.remove(&token) {
                 Some(record)
             } else {
-                inner.token_callbacks.insert(token, callback);
+                let map = if internal {
+                    &mut inner.internal_callbacks
+                } else {
+                    &mut inner.token_callbacks
+                };
+                map.insert(token, callback);
                 return;
             }
         };
         callback(ready);
     }
 
-    /// Settles the callback for `token` with `None` now and routes its late reply to `on_late`,
-    /// which can release what the reply carries. Returns false when nothing was pending.
+    /// Settles the callback for `token` with `None` now (whether still awaiting a reply or already
+    /// queued for user delivery) and routes its reply to `on_late` so any payload handle is freed.
+    /// Returns false when nothing was pending.
     pub fn cancel_token_callback(&self, token: u32, on_late: TokenCallback) -> bool {
-        let pending = {
+        let (pending, late_record) = {
             let mut inner = self.inner.lock().unwrap();
-            let pending = inner.token_callbacks.remove(&token);
-            if pending.is_some() {
+            if let Some(cb) = inner.token_callbacks.remove(&token) {
                 inner.cancelled_callbacks.insert(token, on_late);
+                (Some(cb), None)
+            } else if let Some((cb, record)) = inner.remove_ready_token(token) {
+                (Some(cb), Some((on_late, record)))
+            } else {
+                (None, None)
             }
-            pending
         };
+        if let Some((on_late, record)) = late_record {
+            on_late(Some(record));
+        }
         let Some(callback) = pending else {
             return false;
         };
@@ -433,39 +581,79 @@ impl GpuConnection {
             .insert(device, callback);
     }
 
-    /// Flushes queued commands and pumps completions once. It waits up to `timeout_ns` (or
-    /// indefinitely when negative) only while a callback awaits a reply; with none outstanding,
-    /// nothing guarantees a completion, so it does not wait. Returns whether none remain.
-    pub fn poll(&self, timeout_ns: i64) -> Result<bool, ConnectionError> {
-        let callbacks = {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.conn_id.is_none() {
-                return Ok(true);
-            }
-            let timeout_ns = if inner.token_callbacks.is_empty() {
-                0
-            } else {
-                timeout_ns
+    pub fn clear_device_handlers(&self, device: WireHandle) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.uncaptured_handlers.remove(&device);
+        inner.device_lost_handlers.remove(&device);
+    }
+
+    fn drain_ready_user_callbacks(&self) {
+        loop {
+            let next = self.inner.lock().unwrap().ready_user_callbacks.pop_front();
+            let Some(item) = next else {
+                break;
             };
-            inner.flush(self.transport.as_ref())?;
-            inner.drain_completions(self.transport.as_ref(), timeout_ns)?
+            run_callback(item);
+        }
+    }
+
+    fn finish_failure<T>(
+        &self,
+        err: ConnectionError,
+        internal: Vec<DeferredCallback>,
+    ) -> Result<T, ConnectionError> {
+        run_callbacks(internal);
+        self.drain_ready_user_callbacks();
+        Err(err)
+    }
+
+    fn pump_locked<F>(&self, choose_timeout: F) -> Result<(), ConnectionError>
+    where
+        F: FnOnce(&ConnectionInner) -> Result<Option<i64>, ConnectionError>,
+    {
+        let res = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(timeout_ns) = choose_timeout(&inner)? else {
+                return Ok(());
+            };
+            match inner
+                .flush(self.transport.as_ref())
+                .and_then(|()| inner.drain_completions(self.transport.as_ref(), timeout_ns))
+            {
+                Ok(internal) => Ok(internal),
+                Err(err) => Err((err, inner.fail_connection(1))),
+            }
         };
-        run_callbacks(callbacks);
+        let internal = match res {
+            Ok(internal) => internal,
+            Err((err, internal)) => return self.finish_failure(err, internal),
+        };
+        run_callbacks(internal);
+        self.drain_ready_user_callbacks();
+        Ok(())
+    }
+
+    /// Flushes queued commands and pumps completions once. Phase 1 applies all internal state
+    /// updates before Phase 2 invokes user callbacks, so re-entrant waits see current state.
+    pub fn poll(&self, timeout_ns: i64) -> Result<bool, ConnectionError> {
+        self.pump_locked(|inner| {
+            if inner.conn_id.is_none() {
+                return Ok(None);
+            }
+            let can_block = inner.has_pending_waiters() && inner.ready_user_callbacks.is_empty();
+            Ok(Some(if can_block { timeout_ns } else { 0 }))
+        })?;
         let inner = self.inner.lock().unwrap();
-        Ok(inner.token_callbacks.is_empty())
+        Ok(!inner.has_pending_waiters() && inner.ready_user_callbacks.is_empty())
     }
 
     fn pump_blocking_once(&self) -> Result<(), ConnectionError> {
-        let callbacks = {
-            let mut inner = self.inner.lock().unwrap();
+        self.pump_locked(|inner| {
             if let Some(reason) = inner.closed_reason {
                 return Err(ConnectionError::Closed(reason));
             }
-            inner.flush(self.transport.as_ref())?;
-            inner.drain_completions(self.transport.as_ref(), -1)?
-        };
-        run_callbacks(callbacks);
-        Ok(())
+            Ok(Some(-1))
+        })
     }
 
     /// Flushes queued commands and waits synchronously until the reply for `token` arrives.
@@ -501,19 +689,22 @@ impl GpuConnection {
     }
 
     pub fn is_surface_lost(&self, surface: WireHandle) -> bool {
+        self.inner.lock().unwrap().lost_surfaces.contains(&surface)
+    }
+
+    pub fn is_surface_present_failed(&self, surface: WireHandle) -> bool {
         self.inner
             .lock()
             .unwrap()
-            .lost_surfaces
-            .get(&surface)
-            .copied()
-            .unwrap_or(false)
+            .failed_surfaces
+            .contains(&surface)
     }
 
     pub fn clear_surface_state(&self, surface: WireHandle) {
         let mut inner = self.inner.lock().unwrap();
         inner.frame_credits.remove(&surface);
         inner.lost_surfaces.remove(&surface);
+        inner.failed_surfaces.remove(&surface);
     }
 
     /// Copy-once read of a payload arena handle returned in a completion record.
@@ -534,23 +725,39 @@ impl GpuConnection {
             .payload(conn_id, &handle.to_le_bytes(), &mut buf)?;
         Ok(buf)
     }
+
+    /// Settles all pending callbacks, drops stored handlers, flushes final commands if still open,
+    /// and closes the underlying transport. Idempotent.
+    pub fn shutdown(&self) {
+        let internal = {
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            let was_open = inner.closed_reason.is_none();
+            if was_open {
+                inner.closed_reason = Some(0);
+            }
+            if let Some(conn_id) = inner.conn_id.take() {
+                if was_open && !inner.pending_commands.is_empty() {
+                    let bytes = inner.pending_commands.take();
+                    let _ = self.transport.append(conn_id, &bytes);
+                }
+                let _ = self.transport.close(conn_id);
+            }
+            let _ = inner.pending_commands.take();
+            inner.uncaptured_handlers.clear();
+            inner.device_lost_handlers.clear();
+            inner.enqueue_settled_user_callbacks();
+            inner.settle_internal_callbacks()
+        };
+        run_callbacks(internal);
+        self.drain_ready_user_callbacks();
+    }
 }
 
 impl Drop for GpuConnection {
     fn drop(&mut self) {
-        let Ok(mut inner) = self.inner.lock() else {
-            return;
-        };
-        let pending = inner.settle_token_callbacks();
-        if let Some(conn_id) = inner.conn_id.take() {
-            if !inner.pending_commands.is_empty() && inner.closed_reason.is_none() {
-                let bytes = inner.pending_commands.take();
-                let _ = self.transport.append(conn_id, &bytes);
-            }
-            let _ = self.transport.close(conn_id);
-        }
-        drop(inner);
-        run_callbacks(pending);
+        self.shutdown();
     }
 }
 

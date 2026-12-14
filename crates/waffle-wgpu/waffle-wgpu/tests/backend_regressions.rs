@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use waffle_gpu_sys::{object_kind, op};
+use waffle_gpu_sys::{WireHandle, enums, object_kind, op};
 use waffle_wgpu::{WaffleSurface, WaylandRevokeReason, create_instance_with_ports};
 
 // Each test file uses part of the shared mock.
@@ -28,21 +28,25 @@ fn configured_surface(
     surface
 }
 
-fn present_one(surface: &wgpu::Surface<'_>, device: &wgpu::Device, queue: &wgpu::Queue) {
-    let wgpu::CurrentSurfaceTexture::Success(frame) = surface.get_current_texture() else {
-        panic!("expected a texture");
-    };
-    let view = frame.texture.create_view(&Default::default());
-    let mut encoder = device.create_command_encoder(&Default::default());
+fn run_empty_render_pass(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
     drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &view,
+            view,
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations::default(),
         })],
         ..Default::default()
     }));
+}
+
+fn present_one(surface: &wgpu::Surface<'_>, device: &wgpu::Device, queue: &wgpu::Queue) {
+    let wgpu::CurrentSurfaceTexture::Success(frame) = surface.get_current_texture() else {
+        panic!("expected a texture");
+    };
+    let view = frame.texture.create_view(&Default::default());
+    let mut encoder = device.create_command_encoder(&Default::default());
+    run_empty_render_pass(&mut encoder, &view);
     queue.submit(Some(encoder.finish()));
     queue.present(frame);
 }
@@ -219,22 +223,23 @@ fn recorded_commands_keep_resources_alive_until_their_encode_record() {
     );
 }
 
-#[test]
-fn dropping_everything_during_a_pending_map_closes_the_connection() {
-    let gpu = MockRuntimeGpu::new();
-    let (_wl, factory) = make_mock_wayland(8, 1, false);
-    let outcome = MapOutcome::default();
-    {
-        let instance = create_instance_with_ports(Arc::new(gpu.clone()), factory);
-        let (_adapter, device, _queue) = mock_device(&instance);
-        let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
-        start_map(&buffer, wgpu::MapMode::Read, &outcome);
-    }
-    let state = gpu.state.lock().unwrap();
-    assert_eq!(state.closed, 1, "a pending map kept the connection alive");
+fn assert_closed_and_failed(gpu: &MockRuntimeGpu, outcome: &MapOutcome, msg: &str) {
+    assert_eq!(gpu.state.lock().unwrap().closed, 1, "{msg}");
     let results = outcome.lock().unwrap();
     assert_eq!(results.len(), 1);
     assert!(results[0].is_err());
+}
+
+#[test]
+fn dropping_everything_during_a_pending_map_closes_the_connection() {
+    let outcome = MapOutcome::default();
+    let gpu = {
+        let (gpu, _instance, _adapter, device, _queue) = setup_mock(8);
+        let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+        start_map(&buffer, wgpu::MapMode::Read, &outcome);
+        gpu
+    };
+    assert_closed_and_failed(&gpu, &outcome, "a pending map kept the connection alive");
 }
 
 fn writable_buffer_setup(
@@ -348,6 +353,335 @@ fn waits_follow_their_submission_index_through_unrelated_completions() {
     assert!(matches!(wait(&second), Err(wgpu::PollError::Timeout)));
     gpu.release_work_done();
     assert!(matches!(wait(&second), Ok(wgpu::PollStatus::QueueEmpty)));
+}
+
+fn setup_mock(
+    binding_id: u32,
+) -> (
+    MockRuntimeGpu,
+    wgpu::Instance,
+    wgpu::Adapter,
+    wgpu::Device,
+    wgpu::Queue,
+) {
+    let gpu = MockRuntimeGpu::new();
+    let (_wl, factory) = make_mock_wayland(binding_id, 1, false);
+    let instance = create_instance_with_ports(Arc::new(gpu.clone()), factory);
+    let (adapter, device, queue) = mock_device(&instance);
+    (gpu, instance, adapter, device, queue)
+}
+
+fn first_handle_of(body: &[u8]) -> WireHandle {
+    let id = u32::from_le_bytes(body[0..4].try_into().unwrap());
+    let generation = u32::from_le_bytes(body[4..8].try_into().unwrap());
+    WireHandle::new(id, generation)
+}
+
+fn created_buffer_handles(commands: &[(u16, Vec<u8>)]) -> Vec<WireHandle> {
+    commands
+        .iter()
+        .filter(|(code, _)| *code == op::DEVICE_CREATE_BUFFER)
+        .map(|(_, body)| first_handle_of(body))
+        .collect()
+}
+
+#[test]
+fn dropping_unfinished_passes_reclaims_handles_without_release_or_generation_bump() {
+    let (gpu, _instance, _adapter, device, _queue) = setup_mock(15);
+
+    // Begin and drop a compute pass on an unfinished encoder, then verify slot reuse.
+    let mut enc = device.create_command_encoder(&Default::default());
+    drop(enc.begin_compute_pass(&Default::default()));
+    drop(enc);
+    // Flush releases; the encoder handle is released, the compute pass handle is reclaimed locally.
+    device.poll(wgpu::PollType::Poll).unwrap();
+    let (encoder_handle, compute_reused) = {
+        let state = gpu.state.lock().unwrap();
+        assert!(
+            !state
+                .released
+                .iter()
+                .any(|(kind, _)| *kind == object_kind::COMPUTE_PASS_ENCODER),
+            "unpublished compute pass emitted OP_RELEASE"
+        );
+        let enc_h = state
+            .released
+            .iter()
+            .find(|(kind, _)| *kind == object_kind::COMMAND_ENCODER)
+            .map(|(_, h)| *h)
+            .expect("encoder release");
+        // The compute pass took id = enc_h.id + 1 at generation 1 and reclaimed it locally.
+        (enc_h, WireHandle::new(enc_h.id + 1, 1))
+    };
+
+    // `WaffleCommandEncoder::drop` reclaims the compute-pass slot first (generation 1 unchanged),
+    // then `OwnedGpuHandle::drop` releases the encoder slot (generation + 1).
+    let b1 = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+    let b2 = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+    device.poll(wgpu::PollType::Poll).unwrap();
+    {
+        let state = gpu.state.lock().unwrap();
+        let handles = created_buffer_handles(&state.commands);
+        assert_eq!(handles[0], compute_reused);
+        assert_eq!(
+            handles[1],
+            WireHandle::new(encoder_handle.id, encoder_handle.generation + 1)
+        );
+    }
+    drop(b1);
+    drop(b2);
+
+    // Repeat with a render pass on an unfinished encoder.
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = tex.create_view(&Default::default());
+    let mut enc2 = device.create_command_encoder(&Default::default());
+    run_empty_render_pass(&mut enc2, &view);
+    drop(enc2);
+    device.poll(wgpu::PollType::Poll).unwrap();
+    let render_pass_expected = {
+        let state = gpu.state.lock().unwrap();
+        assert!(
+            !state
+                .released
+                .iter()
+                .any(|(kind, _)| *kind == object_kind::RENDER_PASS_ENCODER),
+            "unpublished render pass emitted OP_RELEASE"
+        );
+        // The render pass took the highest freshly allocated id (or reclaimed slot); verify the
+        // next two allocations include its exact unpublished (id, gen) without any gap.
+        let enc2_h = state
+            .released
+            .iter()
+            .rev()
+            .find(|(kind, _)| *kind == object_kind::COMMAND_ENCODER)
+            .map(|(_, h)| *h)
+            .expect("second encoder release");
+        WireHandle::new(enc2_h.id + 1, 1)
+    };
+    let b3 = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+    let b4 = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+    device.poll(wgpu::PollType::Poll).unwrap();
+    let state = gpu.state.lock().unwrap();
+    let handles = created_buffer_handles(&state.commands);
+    assert!(
+        handles[2..].contains(&render_pass_expected),
+        "expected reclaimed render pass handle {render_pass_expected:?} in {:?}",
+        &handles[2..]
+    );
+    drop((b3, b4));
+}
+
+#[test]
+fn nested_device_wait_inside_map_callback_sees_batched_work_done() {
+    let (_gpu, _instance, _adapter, device, queue) = setup_mock(16);
+    let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let nested_results: Arc<Mutex<Vec<Result<wgpu::PollStatus, wgpu::PollError>>>> = Arc::default();
+    let sub_slot: Arc<Mutex<Option<wgpu::SubmissionIndex>>> = Arc::default();
+
+    // Start the map BEFORE submitting so pending_completions holds [MAP_RESULT, QUEUE_WORK_RESULT]
+    // in that exact order in one batch.
+    let dev_clone = device.clone();
+    let results_clone = nested_results.clone();
+    let sub_cb = sub_slot.clone();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        assert!(res.is_ok());
+        let sub = sub_cb.lock().unwrap().clone().expect("submission index");
+        let first = dev_clone.poll(wgpu::PollType::Wait {
+            submission_index: Some(sub),
+            timeout: Some(Duration::from_millis(50)),
+        });
+        let second = dev_clone.poll(wgpu::PollType::wait_indefinitely());
+        let mut guard = results_clone.lock().unwrap();
+        guard.push(first);
+        guard.push(second);
+    });
+    *sub_slot.lock().unwrap() = Some(queue.submit([]).expect("submission index"));
+    assert!(
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap()
+            .is_queue_empty()
+    );
+    let results = nested_results.lock().unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(matches!(results[0], Ok(wgpu::PollStatus::QueueEmpty)));
+    assert!(matches!(results[1], Ok(wgpu::PollStatus::QueueEmpty)));
+}
+
+#[test]
+fn earlier_map_callback_unmapping_sibling_cancels_batched_map() {
+    let (gpu, _instance, _adapter, device, _queue) = setup_mock(17);
+    let first = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let second = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let first_outcome = MapOutcome::default();
+    let second_outcome = MapOutcome::default();
+
+    let first_out = first_outcome.clone();
+    let second_for_cb = second.clone();
+    first.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        first_out.lock().unwrap().push(res);
+        second_for_cb.unmap();
+    });
+    start_map(&second, wgpu::MapMode::Read, &second_outcome);
+
+    assert!(
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap()
+            .is_queue_empty()
+    );
+    assert_eq!(first_outcome.lock().unwrap().len(), 1);
+    assert!(first_outcome.lock().unwrap()[0].is_ok());
+    let second_res = second_outcome.lock().unwrap();
+    assert_eq!(second_res.len(), 1);
+    assert!(second_res[0].is_err(), "cancelled sibling map must fail");
+    drop(second_res);
+    assert!(
+        !second
+            .as_custom::<waffle_wgpu::resources::WaffleBuffer>()
+            .unwrap()
+            .is_mapped(),
+        "cancelled sibling map must not restore mapped state"
+    );
+    assert!(
+        gpu.state.lock().unwrap().payloads.is_empty(),
+        "cancelled sibling map payload must still be consumed"
+    );
+    // And `second` can be cleanly mapped again now that it is unmapped.
+    let retry = MapOutcome::default();
+    start_map(&second, wgpu::MapMode::Read, &retry);
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    assert_eq!(retry.lock().unwrap().len(), 1);
+    assert!(retry.lock().unwrap()[0].is_ok());
+}
+
+#[test]
+fn map_callback_capturing_cloned_buffer_still_closes_transport_on_drop() {
+    let outcome = MapOutcome::default();
+    let gpu = {
+        let (gpu, _instance, _adapter, device, _queue) = setup_mock(18);
+        let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+        let captured = buffer.clone();
+        let outcome_cb = outcome.clone();
+        buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+            let ok = res.is_ok();
+            outcome_cb.lock().unwrap().push(res);
+            if ok {
+                let _ = captured.slice(..).get_mapped_range();
+                captured.unmap();
+            }
+        });
+        gpu
+    };
+    assert_closed_and_failed(
+        &gpu,
+        &outcome,
+        "captured buffer in pending map callback leaked the connection",
+    );
+}
+
+#[test]
+fn terminal_transport_error_settles_pending_maps_and_loses_timed_out_surface() {
+    // (a) EPIPE from completions settles pending map callbacks outside the lock.
+    let (gpu, _instance, _adapter, device, _queue) = setup_mock(19);
+    let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let outcome = MapOutcome::default();
+    start_map(&buffer, wgpu::MapMode::Read, &outcome);
+    gpu.state.lock().unwrap().fail_completions = true;
+    assert!(device.poll(wgpu::PollType::wait_indefinitely()).is_err());
+    let results = outcome.lock().unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0].is_err(),
+        "EPIPE must settle pending map callback"
+    );
+    drop(results);
+
+    // (b) EPIPE after a credit timeout reports Lost instead of another Timeout.
+    let (gpu2, instance2, adapter2, device2, _queue2) = setup_mock(20);
+    gpu2.state.lock().unwrap().withhold_first_surface = true;
+    let surface = configured_surface(&instance2, &adapter2, &device2);
+    assert!(matches!(
+        surface.get_current_texture(),
+        wgpu::CurrentSurfaceTexture::Timeout
+    ));
+    gpu2.state.lock().unwrap().fail_completions = true;
+    assert!(matches!(
+        surface.get_current_texture(),
+        wgpu::CurrentSurfaceTexture::Lost
+    ));
+}
+
+#[test]
+fn failed_queue_work_result_and_submit_flush_failure_propagate_errors() {
+    // (a) QUEUE_WORK_RESULT with QUEUE_WORK_DONE_STATUS_ERROR must fail waits.
+    let (gpu, _instance, _adapter, device, queue) = setup_mock(21);
+    gpu.state.lock().unwrap().work_done_status = Some(enums::QUEUE_WORK_DONE_STATUS_ERROR);
+    let failed = queue.submit([]).expect("submission index");
+    assert!(matches!(
+        device.poll(wgpu::PollType::Wait {
+            submission_index: Some(failed),
+            timeout: Some(Duration::from_millis(50)),
+        }),
+        Err(wgpu::PollError::CantWait)
+    ));
+    assert!(matches!(
+        device.poll(wgpu::PollType::wait_indefinitely()),
+        Err(wgpu::PollError::CantWait)
+    ));
+
+    // (b) Transport failure during submit flush returns None instead of an uncompletable index.
+    let (gpu2, _instance2, _adapter2, device2, queue2) = setup_mock(22);
+    gpu2.state.lock().unwrap().fail_append = true;
+    assert!(queue2.submit([]).is_none());
+    assert!(device2.poll(wgpu::PollType::wait_indefinitely()).is_err());
+}
+
+#[test]
+fn async_present_failed_marks_surface_lost_and_retires_on_drop() {
+    let (gpu, instance, adapter, device, queue) = setup_mock(23);
+    let surface = configured_surface(&instance, &adapter, &device);
+    present_one(&surface, &device, &queue);
+    assert!(
+        !surface
+            .as_custom::<WaffleSurface>()
+            .unwrap()
+            .present_failed()
+    );
+    let surface_handle = gpu.state.lock().unwrap().acquires[0];
+
+    gpu.inject_present_failed(surface_handle, "async validation failure");
+    device.poll(wgpu::PollType::Poll).unwrap();
+    assert!(
+        surface
+            .as_custom::<WaffleSurface>()
+            .unwrap()
+            .present_failed()
+    );
+    assert!(matches!(
+        surface.get_current_texture(),
+        wgpu::CurrentSurfaceTexture::Lost
+    ));
+
+    // Dropping retires per-surface state; a fresh surface works cleanly.
+    drop(surface);
+    let fresh = configured_surface(&instance, &adapter, &device);
+    assert!(!fresh.as_custom::<WaffleSurface>().unwrap().present_failed());
+    present_one(&fresh, &device, &queue);
 }
 
 #[test]

@@ -42,7 +42,10 @@ pub struct MockGpuState {
     /// Work-done replies wait here until the test releases them.
     pub hold_work_done: bool,
     pub held_work_done: VecDeque<Vec<u8>>,
+    /// Overrides the `QUEUE_WORK_RESULT` body status when set.
+    pub work_done_status: Option<u32>,
     pub fail_present: bool,
+    pub fail_append: bool,
     pub fail_completions: bool,
     /// Ranges of each `buffer-unmap-writes` record.
     pub unmap_writes: Vec<Vec<(u64, Vec<u8>)>>,
@@ -85,6 +88,18 @@ impl MockRuntimeGpu {
         s.pending_completions
             .push_back(encode_completion(reply::FRAME_CREDIT, 0, 0, |w| {
                 w.write_handle(surface)
+            }));
+    }
+
+    /// Enqueues an asynchronous token-zero `PRESENT_FAILED` completion for `surface`.
+    pub fn inject_present_failed(&self, surface: WireHandle, message: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .pending_completions
+            .push_back(encode_completion(reply::PRESENT_FAILED, 0, 0, |w| {
+                w.write_handle(surface);
+                w.write_string(message);
             }));
     }
 
@@ -276,8 +291,11 @@ impl MockRuntimeGpu {
             }
             op::QUEUE_ON_SUBMITTED_WORK_DONE => {
                 let token = r.read_u32().unwrap();
+                let status = state
+                    .work_done_status
+                    .unwrap_or(enums::QUEUE_WORK_DONE_STATUS_SUCCESS);
                 let record = encode_completion(reply::QUEUE_WORK_RESULT, token, 0, |w| {
-                    w.write_u32(enums::STATUS_SUCCESS);
+                    w.write_u32(status);
                     w.write_string("");
                 });
                 if state.hold_work_done {
@@ -319,6 +337,9 @@ impl RuntimeGpuTransport for MockRuntimeGpu {
 
     fn append(&self, _conn_id: u32, mut bytes: &[u8]) -> Result<(), TransportError> {
         let mut s = self.state.lock().unwrap();
+        if s.fail_append {
+            return Err(TransportError::new(errno::EPIPE));
+        }
         s.raw_stream.extend_from_slice(bytes);
         while !bytes.is_empty() {
             let opcode = u16::from_le_bytes(bytes[0..2].try_into().unwrap());

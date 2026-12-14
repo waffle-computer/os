@@ -286,6 +286,32 @@ impl BufferMappingState {
         }
     }
 
+    /// Copies `sub_range` out of the mapped image without holding the mutex across error paths.
+    fn slice_copy(
+        &self,
+        sub_range: Range<BufferAddress>,
+    ) -> Result<(usize, bool, Vec<u8>), &'static str> {
+        if !self.mapped {
+            return Err("buffer is not mapped");
+        }
+        let rel_start = sub_range
+            .start
+            .checked_sub(self.range_offset)
+            .ok_or("sub_range starts before mapped range")? as usize;
+        let rel_end = sub_range
+            .end
+            .checked_sub(self.range_offset)
+            .ok_or("sub_range ends before mapped range")? as usize;
+        if rel_end > self.data.len() || rel_start > rel_end {
+            return Err("sub_range exceeds mapped buffer bounds");
+        }
+        Ok((
+            rel_start,
+            self.writable,
+            self.data[rel_start..rel_end].to_vec(),
+        ))
+    }
+
     /// Sorted, non-overlapping, non-adjacent written ranges with their final bytes, as the
     /// runtime's write-back record requires.
     fn take_writes(&mut self) -> Vec<(u64, &[u8])> {
@@ -337,6 +363,10 @@ impl WaffleBuffer {
 
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
+    }
+
+    pub fn is_mapped(&self) -> bool {
+        self.mapping.lock().unwrap().mapped
     }
 
     /// Settles a map that is still waiting with an error. Its late reply only releases the
@@ -425,7 +455,8 @@ impl BufferInterface for WaffleBuffer {
             token,
             Box::new(move |record| {
                 let mut state = mapping.lock().unwrap();
-                if state.pending_map == Some(token) {
+                let still_pending = state.pending_map == Some(token);
+                if still_pending {
                     state.pending_map = None;
                 }
                 let conn = conn.upgrade();
@@ -435,6 +466,11 @@ impl BufferInterface for WaffleBuffer {
                 let bytes = record.zip(conn).and_then(|(record, conn)| {
                     read_map_reply(&conn, record).filter(|bytes| bytes.len() as u64 == size)
                 });
+                if !still_pending {
+                    drop(state);
+                    callback(Err(BufferAsyncError));
+                    return;
+                }
                 let Some(bytes) = bytes else {
                     drop(state);
                     callback(Err(BufferAsyncError));
@@ -451,31 +487,14 @@ impl BufferInterface for WaffleBuffer {
         &self,
         sub_range: Range<BufferAddress>,
     ) -> Result<DispatchBufferMappedRange, MapRangeError> {
-        let state = self.mapping.lock().unwrap();
-        if !state.mapped {
-            return Err(make_map_range_error("buffer is not mapped".to_string()));
-        }
-        let rel_start = sub_range
-            .start
-            .checked_sub(state.range_offset)
-            .ok_or_else(|| make_map_range_error("sub_range starts before mapped range".into()))?
-            as usize;
-        let rel_end = sub_range
-            .end
-            .checked_sub(state.range_offset)
-            .ok_or_else(|| make_map_range_error("sub_range ends before mapped range".into()))?
-            as usize;
-        if rel_end > state.data.len() || rel_start > rel_end {
-            return Err(make_map_range_error(
-                "sub_range exceeds mapped buffer bounds".into(),
-            ));
-        }
-        let data = state.data[rel_start..rel_end].to_vec();
-        let writable = state.writable;
-        drop(state);
+        let range = self.mapping.lock().unwrap().slice_copy(sub_range);
+        let (start, writable, data) = match range {
+            Ok(parts) => parts,
+            Err(msg) => return Err(make_map_range_error(msg.to_string())),
+        };
         Ok(DispatchBufferMappedRange::custom(WaffleBufferMappedRange {
             mapping: self.mapping.clone(),
-            start: rel_start,
+            start,
             writable,
             dirty: false,
             data,
