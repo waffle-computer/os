@@ -92,8 +92,7 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   // Verify malformed client is cleanly rejected without hurting the compositor or terminal.
   const badWasm = await buildMalformedWaylandGuestWasm()
   await installBinary(page, '/home/user/wl-bad', badWasm)
-  await submit(page, './wl-bad')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await command(page, './wl-bad', '')
 
   // Now run the full real SHM guest over AF_UNIX + memfd + SCM_RIGHTS.
   const goodWasm = await buildWaylandShmGuestWasm()

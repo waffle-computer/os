@@ -30,6 +30,7 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
       y: number,
       expectedWidth?: number,
       expectedHeight?: number,
+      expectNonZeroAlpha = true,
     ): Promise<number[]> => {
       const deadline = performance.now() + 2000
       for (;;) {
@@ -37,21 +38,19 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         )
         const bmp = await createImageBitmap(canvas)
-        const matched =
-          (expectedWidth === undefined || bmp.width === expectedWidth) &&
-          (expectedHeight === undefined || bmp.height === expectedHeight)
-        if (!matched && performance.now() < deadline) {
-          bmp.close()
-          continue
-        }
         try {
+          const dimsMatch =
+            (expectedWidth === undefined || bmp.width === expectedWidth) &&
+            (expectedHeight === undefined || bmp.height === expectedHeight)
           const probe = document.createElement('canvas')
           probe.width = expectedWidth ?? bmp.width
           probe.height = expectedHeight ?? bmp.height
           const ctx = probe.getContext('2d')!
           ctx.clearRect(0, 0, probe.width, probe.height)
           ctx.drawImage(bmp, 0, 0, probe.width, probe.height)
-          return Array.from(ctx.getImageData(x, y, 1, 1).data)
+          const px = Array.from(ctx.getImageData(x, y, 1, 1).data)
+          const ready = dimsMatch && (!expectNonZeroAlpha || px[3]! > 0)
+          if (ready || performance.now() >= deadline) return px
         } finally {
           bmp.close()
         }
@@ -89,8 +88,8 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
         pixels: rampBuf,
         stride: 16,
       })
-      const argbPx0 = await sample(argbCanvas, 0, 0)
       const argbPx1 = await sample(argbCanvas, 1, 0)
+      const argbPx0 = await sample(argbCanvas, 0, 0, undefined, undefined, false)
       const argbPx2 = await sample(argbCanvas, 2, 0)
       const argbPx3 = await sample(argbCanvas, 3, 0)
 
