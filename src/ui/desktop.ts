@@ -123,6 +123,9 @@ export async function desktop() {
     onNewTerminal: () => {
       void openExtraTerminal()
     },
+    onConfirmClipboard: () => {
+      void compositor?.confirmPendingClipboardExport()
+    },
     onKeyDown: (event) => compositor?.handleKeyDown(event) ?? false,
     onKeyUp: (event) => compositor?.handleKeyUp(event) ?? false,
   })
@@ -158,9 +161,8 @@ export async function desktop() {
     importClipboard: (text) => compositor?.importHostClipboardText(text),
     snapshot: () => {
       const snap = wmShell.tree.snapshot()
-      const focusedWl = compositor?.focusedWindowId
-      const connGen = focusedWl ? Number(focusedWl.split('-')[1]) : 1
-      const cursor = compositor?.getAppliedCursor(connGen)
+      const connGen = compositor?.focusedConnectionGen ?? null
+      const cursor = connGen !== null ? compositor?.getAppliedCursor(connGen) : undefined
       return {
         layout: wmShell.mode,
         focusedId: snap.focusedId,
@@ -235,6 +237,7 @@ function connect(
   let compositor: CompositorHost | undefined
   let compositorGeneration = 0
   let restarting = false
+  let primaryClosedByUser = false
 
   function stopCompositor() {
     compositorGeneration++
@@ -255,6 +258,8 @@ function connect(
         windowTree: wmShell.tree,
         wayland,
         onWindowCountChange: (count) => {
+          const { phase } = session.state
+          if (phase !== Phase.Ready && phase !== Phase.Running) return
           if (count === 0 && wmShell.tree.snapshot().windows.length === 0) {
             void session.close()
             return
@@ -265,6 +270,7 @@ function connect(
           }
         },
         onClipboardStatus: (message) => primary.view.notice(message),
+        onClipboardPending: (hasPending) => wmShell.setPendingClipboard(hasPending),
         onError: (message) => primary.view.notice(message),
       })
       setCompositor(compositor)
@@ -276,6 +282,7 @@ function connect(
   const reset = () => session.resetHome()
   function reopen() {
     listen()
+    primaryClosedByUser = false
     ensurePrimaryMounted()
     log.begin()
     return session.open()
@@ -312,12 +319,14 @@ function connect(
     term.launcher?.abort()
     term.launcher = undefined
     wmShell.tree.removeWindow(id)
-    if (!term.primary) {
-      term.channel?.dispose()
-      term.view.dispose()
-      term.mount.remove()
-      terminals.delete(id)
+    if (term.primary) {
+      primaryClosedByUser = true
+      return
     }
+    term.channel?.dispose()
+    term.view.dispose()
+    term.mount.remove()
+    terminals.delete(id)
   }
 
   function launchTerminal(term: ManagedTerminal) {
@@ -427,6 +436,7 @@ function connect(
   function closed(state: State) {
     const restart = restarting
     restarting = false
+    primaryClosedByUser = false
     ensurePrimaryMounted()
     if (state.ownershipLost) {
       log.warn('Another tab took over /home/user. Session paused.')
@@ -462,6 +472,7 @@ function connect(
   }
 
   function recover(state: State) {
+    primaryClosedByUser = false
     ensurePrimaryMounted()
     if (state.phase === Phase.Closed) return closed(state)
     if (state.phase === Phase.Busy) {
@@ -481,6 +492,7 @@ function connect(
     await disposeSecondaryTerminals()
     primary.launcher?.abort()
     primary.launcher = undefined
+    primaryClosedByUser = false
     listen()
     await primary.view.joinRead()
   }
@@ -488,6 +500,7 @@ function connect(
     if (state.closing) return
     if (state.phase === Phase.Booting) return
     if (state.phase === Phase.Resetting) {
+      primaryClosedByUser = false
       ensurePrimaryMounted()
       log.begin()
       log.announce('Resetting home')
@@ -499,7 +512,7 @@ function connect(
     }
     log.activity(state)
     if (!compositor) void startCompositor()
-    if (primary.launcher) return
+    if (primary.launcher || primaryClosedByUser) return
     ensurePrimaryMounted()
     launchTerminal(primary)
   }

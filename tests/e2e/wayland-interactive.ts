@@ -167,8 +167,10 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
     WlDataDeviceRequest.SetSelection,
     [25, 0],
   )
-  const batchSetSelection = concatWaylandBytes([createSourcePart, setSelPart])
+  const grabPopupPart = encodeWaylandReq(24, InterfaceName.XdgPopup, XdgPopupRequest.Grab, [6, 0])
+  const batchSetSelection = concatWaylandBytes([createSourcePart, setSelPart, grabPopupPart])
   const setSelSerialOff = createSourcePart.byteLength + 12
+  const grabSerialOff = createSourcePart.byteLength + setSelPart.byteLength + 12
 
   // Popup destroy on popup_done
   const batchDestroyPopup = concatWaylandBytes([
@@ -197,6 +199,7 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
   (data (i32.const 0x00a0) "IME_COMMIT:")
   (data (i32.const 0x00b0) "\\0a")
   (data (i32.const 0x00c0) "GUEST_CLIP_PAYLOAD")
+  (data (i32.const 0x00e0) "KEY_EVDEV_45\\0a")
 
   (data (i32.const 0x0200) "${toWatHex(batch1)}")
   (data (i32.const 0x0500) "${toWatHex(createPoolMsg)}")
@@ -366,15 +369,27 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
               )
             )
 
-            ;; 5) wl_keyboard(14).enter(op 1): publish selection source once
+            ;; 5) wl_keyboard(14).enter(op 1): publish selection source and grab popup once
             (if (i32.and (i32.eq (local.get $obj) (i32.const 14)) (i32.eq (local.get $op) (i32.const 1)))
               (then
                 (if (i32.eqz (i32.load (i32.const 0x0118)))
                   (then
                     (i32.store (i32.const 0x0118) (i32.const 1))
                     (i32.store (i32.const ${0x0b00 + setSelSerialOff}) (i32.load (i32.add (i32.const 0x1008) (local.get $off))))
+                    (i32.store (i32.const ${0x0b00 + grabSerialOff}) (i32.load (i32.add (i32.const 0x1008) (local.get $off))))
                     (call $send_all (local.get $sock) (i32.const 0x0b00) (i32.const ${batchSetSelection.byteLength}) (i32.const 0) (i32.const 0))
                   )
+                )
+              )
+            )
+
+            ;; 5b) wl_keyboard(14).key(op 3): log KEY_EVDEV_45 when evdev key 45 (x) is pressed (state 1)
+            (if (i32.and (i32.eq (local.get $obj) (i32.const 14)) (i32.eq (local.get $op) (i32.const 3)))
+              (then
+                (if (i32.and
+                      (i32.eq (i32.load (i32.add (i32.const 0x1010) (local.get $off))) (i32.const 45))
+                      (i32.eq (i32.load (i32.add (i32.const 0x1014) (local.get $off))) (i32.const 1)))
+                  (then (call $write_fd (i32.const 1) (i32.const 0x00e0) (i32.const 13)))
                 )
               )
             )

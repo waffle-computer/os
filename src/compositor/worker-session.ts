@@ -27,6 +27,7 @@ import {
 const BYTES_PER_PIXEL = 4
 const MAX_RECV_BYTES = 65_536
 const MAX_RECV_FDS = 16
+const MAX_CURSOR_LOGICAL_PX = 128
 
 interface TrackedFd {
   readonly transferId: string
@@ -553,6 +554,25 @@ export class CompositorWorkerSession {
     const surface = conn.surfaces.get(cursor.surfaceId)
     const buf = surface?.committedBuffer
     if (!surface || !buf || buf.destroyed) return
+    const scale = surface.committedScale > 0 ? surface.committedScale : 1
+    if (buf.width / scale > MAX_CURSOR_LOGICAL_PX || buf.height / scale > MAX_CURSOR_LOGICAL_PX) {
+      conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
+      this.#emit({
+        type: WorkerOutType.CursorUpdated,
+        cursor: {
+          connectionGen,
+          hidden: false,
+          hotspotX: cursor.hotspotX,
+          hotspotY: cursor.hotspotY,
+          width: buf.width,
+          height: buf.height,
+          scale,
+          format: toPixelFormatName(buf.format),
+          pixels: null,
+        },
+      })
+      return
+    }
     const pin = conn.retainShmBuffer(buf.id)
     if (!pin) return
     try {

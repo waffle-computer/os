@@ -48,6 +48,7 @@ import {
   setPositionerAnchorRect,
   setPositionerSize,
   setXdgWindowGeometry,
+  snapshotPopup,
   snapshotToplevel,
   validatePositionerComplete,
   type XdgPopupState,
@@ -387,6 +388,9 @@ function handleXdgPopup(
       return
     }
     popup.grabbed = true
+    if (popup.xdgSurface.initialConfigureSent) {
+      conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, popup))
+    }
     return
   }
   if (opcode === XdgPopupRequest.Reposition) {

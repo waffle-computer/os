@@ -26,7 +26,9 @@ export interface TextInputState {
   surroundingText: string
   pendingSurroundingText: string
   surroundingCursor: number
+  pendingSurroundingCursor: number
   surroundingAnchor: number
+  pendingSurroundingAnchor: number
   commitSerial: number
 }
 
@@ -44,7 +46,9 @@ export function createTextInputState(id: number, version: number, seatId: number
     surroundingText: '',
     pendingSurroundingText: '',
     surroundingCursor: 0,
+    pendingSurroundingCursor: 0,
     surroundingAnchor: 0,
+    pendingSurroundingAnchor: 0,
     commitSerial: 0,
   }
 }
@@ -102,7 +106,12 @@ export function handleTextInput(
     return
   }
   if (opcode === ZwpTextInputV3Request.Enable) {
+    // Per zwp_text_input_v3 spec, enable resets all pending double-buffered state.
     ti.pendingEnabled = true
+    ti.pendingCursorRect = EMPTY_RECT
+    ti.pendingSurroundingText = ''
+    ti.pendingSurroundingCursor = 0
+    ti.pendingSurroundingAnchor = 0
     return
   }
   if (opcode === ZwpTextInputV3Request.Disable) {
@@ -111,8 +120,8 @@ export function handleTextInput(
   }
   if (opcode === ZwpTextInputV3Request.SetSurroundingText) {
     ti.pendingSurroundingText = asString(args[0])
-    ti.surroundingCursor = asInt(args[1])
-    ti.surroundingAnchor = asInt(args[2])
+    ti.pendingSurroundingCursor = asInt(args[1])
+    ti.pendingSurroundingAnchor = asInt(args[2])
     return
   }
   if (opcode === ZwpTextInputV3Request.SetCursorRectangle) {
@@ -138,6 +147,8 @@ export function handleTextInput(
     ti.enabled = ti.pendingEnabled && ti.enteredSurfaceId !== null
     ti.cursorRect = ti.pendingCursorRect
     ti.surroundingText = ti.pendingSurroundingText
+    ti.surroundingCursor = ti.pendingSurroundingCursor
+    ti.surroundingAnchor = ti.pendingSurroundingAnchor
     conn.sink.onTextInputStateChanged?.({
       connectionGen: conn.connectionGen,
       surfaceId: ti.enteredSurfaceId,

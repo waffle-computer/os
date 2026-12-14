@@ -166,16 +166,24 @@ describe('Input routing, hit-testing, IME UTF-8 mapping, and cursors', () => {
     expect(blur.masks.depressed).toBe(0)
     expect(tracker.heldKeycodes).toEqual([])
 
-    // Capture-phase WM chords match Alt chords outside composition and leave Ctrl browser shortcuts alone
-    expect(matchWmChord(makeKeyEvent({ code: 'Enter', altKey: true }))).toBe(
+    // Capture-phase WM chords match Alt+Shift chords outside composition & repeat,
+    // leaving browser Ctrl/Meta, Alt+Arrow navigation, and readline Alt bindings alone
+    expect(matchWmChord(makeKeyEvent({ code: 'Enter', altKey: true, shiftKey: true }))).toBe(
       WmChordAction.NewTerminal,
     )
     expect(matchWmChord(makeKeyEvent({ code: 'Space', altKey: true, shiftKey: true }))).toBe(
       WmChordAction.CycleLayout,
     )
     expect(
-      matchWmChord(makeKeyEvent({ code: 'Enter', altKey: true, isComposing: true })),
+      matchWmChord(makeKeyEvent({ code: 'Enter', altKey: true, shiftKey: true, repeat: true })),
     ).toBeNull()
+    expect(
+      matchWmChord(
+        makeKeyEvent({ code: 'Enter', altKey: true, shiftKey: true, isComposing: true }),
+      ),
+    ).toBeNull()
+    expect(matchWmChord(makeKeyEvent({ code: 'ArrowLeft', altKey: true }))).toBeNull()
+    expect(matchWmChord(makeKeyEvent({ code: 'KeyL', altKey: true }))).toBeNull()
     expect(matchWmChord(makeKeyEvent({ code: 'KeyT', ctrlKey: true }))).toBeNull()
     expect(matchWmChord(makeKeyEvent({ code: 'KeyW', ctrlKey: true }))).toBeNull()
   })

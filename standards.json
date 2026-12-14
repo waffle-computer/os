@@ -94,6 +94,32 @@
             }
           ]
         }
+      },
+      {
+        "files": ["src/wm/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../session/**",
+                    "../compositor/**",
+                    "../terminal/**",
+                    "../launcher/**",
+                    "../ui/**"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
       }
     ]
   }

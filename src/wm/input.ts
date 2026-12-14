@@ -272,23 +272,26 @@ export const WmChordAction = {
 export type WmChordActionValue = (typeof WmChordAction)[keyof typeof WmChordAction]
 
 /**
- * Matches only explicit Alt-based WM chords outside IME composition, leaving standard
- * browser Ctrl/Meta shortcuts untouched.
+ * Matches only explicit Alt+Shift WM chords outside IME composition and key repeat,
+ * leaving browser Ctrl/Meta shortcuts, Alt+Arrow navigation, and readline Alt bindings untouched.
  */
 export function matchWmChord(event: KeyEventLike): WmChordActionValue | null {
-  if (event.isComposing || !event.altKey || event.ctrlKey || event.metaKey) {
+  if (
+    event.isComposing ||
+    event.repeat ||
+    !event.altKey ||
+    !event.shiftKey ||
+    event.ctrlKey ||
+    event.metaKey
+  ) {
     return null
   }
-  if (!event.shiftKey && event.code === 'Enter') return WmChordAction.NewTerminal
-  if (event.shiftKey && event.code === 'KeyQ') return WmChordAction.CloseFocused
-  if (!event.shiftKey && (event.code === 'KeyH' || event.code === 'ArrowLeft')) {
-    return WmChordAction.FocusPrev
-  }
-  if (!event.shiftKey && (event.code === 'KeyL' || event.code === 'ArrowRight')) {
-    return WmChordAction.FocusNext
-  }
-  if (event.shiftKey && event.code === 'Space') return WmChordAction.CycleLayout
-  if (!event.shiftKey && event.code === 'KeyM') return WmChordAction.ToggleMaximize
+  if (event.code === 'Enter') return WmChordAction.NewTerminal
+  if (event.code === 'KeyQ') return WmChordAction.CloseFocused
+  if (event.code === 'KeyH') return WmChordAction.FocusPrev
+  if (event.code === 'KeyL') return WmChordAction.FocusNext
+  if (event.code === 'Space') return WmChordAction.CycleLayout
+  if (event.code === 'KeyM') return WmChordAction.ToggleMaximize
   return null
 }
 

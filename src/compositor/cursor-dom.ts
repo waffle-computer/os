@@ -40,17 +40,33 @@ function rgbaToDataOrBlobUrl(
   rgba: Uint8ClampedArray,
   width: number,
   height: number,
+  scale: number,
 ): Promise<string | null> {
-  const canvas = document.createElement('canvas')
-  canvas.width = width
-  canvas.height = height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) return Promise.resolve(null)
-  const imageData = ctx.createImageData(width, height)
+  const srcCanvas = document.createElement('canvas')
+  srcCanvas.width = width
+  srcCanvas.height = height
+  const srcCtx = srcCanvas.getContext('2d')
+  if (!srcCtx) return Promise.resolve(null)
+  const imageData = srcCtx.createImageData(width, height)
   imageData.data.set(rgba)
-  ctx.putImageData(imageData, 0, 0)
+  srcCtx.putImageData(imageData, 0, 0)
+
+  let outCanvas = srcCanvas
+  if (scale > 1) {
+    const logicalW = Math.max(1, Math.round(width / scale))
+    const logicalH = Math.max(1, Math.round(height / scale))
+    outCanvas = document.createElement('canvas')
+    outCanvas.width = logicalW
+    outCanvas.height = logicalH
+    const outCtx = outCanvas.getContext('2d')
+    if (outCtx) {
+      outCtx.drawImage(srcCanvas, 0, 0, logicalW, logicalH)
+    } else {
+      outCanvas = srcCanvas
+    }
+  }
   return new Promise<string | null>((resolve) => {
-    canvas.toBlob((blob) => {
+    outCanvas.toBlob((blob) => {
       if (!blob) {
         resolve(null)
         return
@@ -85,16 +101,22 @@ export class CursorDomController {
       onApplied(payload.connectionGen, applied)
       return
     }
+    const scale = payload.scale > 0 ? payload.scale : 1
     const rgba = pixelsToRgba(payload)
-    if (!rgba) return
-    const url = await rgbaToDataOrBlobUrl(rgba, payload.width, payload.height)
+    if (!rgba) {
+      manager.replace(null)
+      const applied: AppliedCursor = { css: 'auto', hotspotX: 0, hotspotY: 0, hidden: false }
+      this.#applied.set(payload.connectionGen, applied)
+      onApplied(payload.connectionGen, applied)
+      return
+    }
+    const url = await rgbaToDataOrBlobUrl(rgba, payload.width, payload.height, scale)
     if (this.#disposed || this.#generations.get(payload.connectionGen) !== gen) {
       if (url) URL.revokeObjectURL(url)
       return
     }
     if (!url) return
     manager.replace(url)
-    const scale = payload.scale > 0 ? payload.scale : 1
     const css = buildCursorCssValue({
       url,
       width: payload.width,

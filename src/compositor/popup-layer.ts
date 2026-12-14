@@ -22,7 +22,8 @@ export class PopupLayer {
   readonly #popups = new Map<string, MountedPopup>()
   readonly #bySurface = new Map<string, MountedPopup>()
   readonly #abort = new AbortController()
-  readonly #onDismiss: (connectionGen?: number) => void
+  readonly #onDismiss: (connectionGen: number) => void
+  readonly #getFocusedConnectionGen: () => number | null
   readonly #resolveParentOrigin: (
     connectionGen: number,
     surfaceId: number | null,
@@ -34,38 +35,60 @@ export class PopupLayer {
       connectionGen: number,
       surfaceId: number | null,
     ) => { x: number; y: number },
-    onDismiss: (connectionGen?: number) => void,
+    getFocusedConnectionGen: () => number | null,
+    onDismiss: (connectionGen: number) => void,
   ) {
     this.#resolveParentOrigin = resolveParentOrigin
+    this.#getFocusedConnectionGen = getFocusedConnectionGen
     this.#onDismiss = onDismiss
     const overlay = hostRoot.ownerDocument.createElement('div')
     overlay.className = 'wos-popup-layer'
     hostRoot.append(overlay)
     this.#overlay = overlay
 
-    hostRoot.ownerDocument.addEventListener(
+    const doc = hostRoot.ownerDocument
+    doc.addEventListener(
       'pointerdown',
       (event) => {
-        if (this.#popups.size === 0) return
+        const grabbedGen = this.#activeGrabbedConnection()
+        if (grabbedGen === null) return
         const target = event.target as Node | null
         if (target && this.#overlay.contains(target)) return
-        this.#onDismiss()
+        this.#onDismiss(grabbedGen)
       },
       { signal: this.#abort.signal, capture: true },
     )
-    hostRoot.ownerDocument.addEventListener(
+    doc.addEventListener(
       'keydown',
       (event) => {
-        if (this.#popups.size === 0 || event.key !== 'Escape') return
+        if (event.key !== 'Escape') return
+        const grabbedGen = this.#activeGrabbedConnection()
+        if (grabbedGen === null) return
         event.preventDefault()
-        this.#onDismiss()
+        event.stopPropagation()
+        this.#onDismiss(grabbedGen)
       },
       { signal: this.#abort.signal, capture: true },
+    )
+    doc.addEventListener(
+      'scroll',
+      () => {
+        if (this.#popups.size > 0) this.repositionAll()
+      },
+      { signal: this.#abort.signal, capture: true, passive: true },
     )
   }
 
   get count(): number {
     return this.#popups.size
+  }
+
+  applyCursor(connectionGen: number, css: string): void {
+    for (const popup of this.#popups.values()) {
+      if (popup.connectionGen === connectionGen) {
+        popup.root.style.cursor = css
+      }
+    }
   }
 
   register(snapshot: PopupStateSnapshot): MountedPopup {
@@ -147,6 +170,15 @@ export class PopupLayer {
     this.#popups.clear()
     this.#bySurface.clear()
     this.#overlay.remove()
+  }
+
+  #activeGrabbedConnection(): number | null {
+    const focusedGen = this.#getFocusedConnectionGen()
+    if (focusedGen === null) return null
+    for (const popup of this.#popups.values()) {
+      if (popup.connectionGen === focusedGen && popup.grabbed) return focusedGen
+    }
+    return null
   }
 
   #positionPopup(popup: MountedPopup): void {

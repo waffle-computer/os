@@ -408,12 +408,20 @@ export class WaylandConnection {
     )
   }
 
-  dismissTopmostPopup(): boolean {
-    const popup = this.popupStack.pop()
-    if (!popup || popup.destroyed) return false
-    popup.grabbed = false
-    this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
-    return true
+  dismissTopmostPopup(grabbedOnly = false): boolean {
+    while (this.popupStack.length > 0) {
+      const popup = this.popupStack[this.popupStack.length - 1]!
+      if (popup.destroyed) {
+        this.popupStack.pop()
+        continue
+      }
+      if (grabbedOnly && !popup.grabbed) return false
+      this.popupStack.pop()
+      popup.grabbed = false
+      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
+      return true
+    }
+    return false
   }
 
   sendPing(wmBase: XdgWmBaseState): number {

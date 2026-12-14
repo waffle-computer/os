@@ -101,7 +101,7 @@ test('logical cwd follows public directories and survives switches', async ({ pa
   await submit(page, 'pwd')
   await expect.poll(() => screen(page)).toMatch(/pwd\n\/usr\/bin\n\/usr\/bin \$$/)
   await submit(page, 'env')
-  await expect.poll(() => screen(page)).toContain('PWD=/usr/bin')
+  await expect.poll(() => screen(page)).toMatch(/PWD=\/usr\/bin[\s\S]*\n\/usr\/bin \$$/)
   for (const path of ['/bin', '/Lib', '/cross-build']) await cd(path, path)
   await cd('/usr/bin/..', '/usr')
   await cd('..', '/')

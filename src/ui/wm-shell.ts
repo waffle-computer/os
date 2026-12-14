@@ -13,6 +13,7 @@ import {
   type WindowManagerModule,
   type WindowPlacementReport,
   type WindowStateFlagValue,
+  type WmChordActionValue,
 } from '../wm'
 
 const LAYOUT_ORDER: readonly LayoutModeValue[] = [
@@ -38,6 +39,7 @@ export interface WmShellCallbacks {
   onCloseRequested(id: string): void
   onLayoutReported(placements: readonly WindowPlacementReport[]): void
   onNewTerminal(): void
+  onConfirmClipboard?(): void
   onKeyDown?(event: KeyboardEvent): boolean
   onKeyUp?(event: KeyboardEvent): boolean
 }
@@ -46,6 +48,7 @@ export class WmShell {
   readonly tree: WindowTree<HTMLElement>
   readonly #stage: HTMLElement
   readonly #toolbar: HTMLElement
+  readonly #copyReadyBtn: HTMLButtonElement
   readonly #layoutButtons = new Map<LayoutModeValue, HTMLButtonElement>()
   readonly #callbacks: WmShellCallbacks
   readonly #abort = new AbortController()
@@ -73,9 +76,15 @@ export class WmShell {
       this.#measureViewport(),
     )
 
-    this.#toolbar = this.#buildToolbar(overlayRoot)
+    const built = this.#buildToolbar(overlayRoot)
+    this.#toolbar = built.bar
+    this.#copyReadyBtn = built.copyReadyBtn
     this.setLayout(LayoutMode.Floating)
     this.#bindChords(stage.ownerDocument)
+  }
+
+  setPendingClipboard(hasPending: boolean): void {
+    this.#copyReadyBtn.hidden = !hasPending
   }
 
   get mode(): LayoutModeValue {
@@ -147,7 +156,10 @@ export class WmShell {
     }
   }
 
-  #buildToolbar(overlayRoot: HTMLElement): HTMLElement {
+  #buildToolbar(overlayRoot: HTMLElement): {
+    readonly bar: HTMLElement
+    readonly copyReadyBtn: HTMLButtonElement
+  } {
     const doc = overlayRoot.ownerDocument
     const bar = doc.createElement('div')
     bar.className = 'wos-wm-toolbar'
@@ -185,8 +197,23 @@ export class WmShell {
       { signal: this.#abort.signal },
     )
     bar.append(newTerm)
+
+    const copyReadyBtn = doc.createElement('button')
+    copyReadyBtn.type = 'button'
+    copyReadyBtn.className = 'wos-wm-btn wos-wm-copy-ready'
+    copyReadyBtn.dataset.action = 'confirm-clipboard'
+    copyReadyBtn.textContent = 'Copy ready'
+    copyReadyBtn.hidden = true
+    copyReadyBtn.addEventListener(
+      'click',
+      () => {
+        this.#callbacks.onConfirmClipboard?.()
+      },
+      { signal: this.#abort.signal },
+    )
+    bar.append(copyReadyBtn)
     overlayRoot.append(bar)
-    return bar
+    return { bar, copyReadyBtn }
   }
 
   #syncToolbar(): void {
@@ -218,8 +245,9 @@ export class WmShell {
           return
         }
         const focused = this.tree.focusedId ? this.tree.getEntry(this.tree.focusedId) : undefined
-        if (focused?.kind === WindowKind.Wayland) {
-          this.#callbacks.onKeyDown?.(event)
+        if (focused?.kind === WindowKind.Wayland && this.#callbacks.onKeyDown?.(event)) {
+          event.preventDefault()
+          event.stopPropagation()
         }
       },
       { signal, capture: true },
@@ -233,15 +261,16 @@ export class WmShell {
           return
         }
         const focused = this.tree.focusedId ? this.tree.getEntry(this.tree.focusedId) : undefined
-        if (focused?.kind === WindowKind.Wayland) {
-          this.#callbacks.onKeyUp?.(event)
+        if (focused?.kind === WindowKind.Wayland && this.#callbacks.onKeyUp?.(event)) {
+          event.preventDefault()
+          event.stopPropagation()
         }
       },
       { signal, capture: true },
     )
   }
 
-  #runChord(action: string): void {
+  #runChord(action: WmChordActionValue): void {
     switch (action) {
       case WmChordAction.NewTerminal:
         this.#callbacks.onNewTerminal()

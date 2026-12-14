@@ -140,19 +140,12 @@ export class ImeBridge {
     this.#textarea.addEventListener(
       'input',
       (event) => {
-        if (!this.#enabled || this.#composing || this.#activeConnectionGen === null) return
         const inputEvent = event as InputEvent
-        if (inputEvent.isComposing) return
-        if (inputEvent.inputType === 'deleteContentBackward') {
-          const commit = this.#session.emitCommit(this.#focusGen, '', 1, 0)
-          if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
-          return
+        // Non-composed physical keystrokes go exclusively through wl_keyboard.key;
+        // clear the hidden textarea so it never accumulates stale text or duplicates input.
+        if (!this.#composing && !inputEvent.isComposing) {
+          this.#textarea.value = ''
         }
-        const text = inputEvent.data ?? this.#textarea.value
-        this.#textarea.value = ''
-        if (!text) return
-        const commit = this.#session.emitCommit(this.#focusGen, text)
-        if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
       },
       { signal },
     )

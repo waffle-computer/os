@@ -83,6 +83,12 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   // Verify zwp_text_input_v3 enabled and focused the persistent IME textarea.
   await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().imeEnabled)).toBe(true)
 
+  // Regression P1-3: pressing a real physical printable key ('x') delivers wl_keyboard.key ONLY
+  // (no duplicate zwp_text_input_v3.commit_string("x")).
+  await page.keyboard.press('x')
+  await expect.poll(() => screen(page)).toContain('KEY_EVDEV_45')
+  expect(await screen(page)).not.toContain('IME_COMMIT:x')
+
   // Record exact DOM identities before swapping WMs during active IME composition + resize.
   await page.evaluate(() => {
     const ime = document.querySelector<HTMLTextAreaElement>('.wos-ime-input')!
@@ -142,6 +148,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
     }),
   )
   expect(deniedResult).toMatchObject({ ok: false, denied: true, text: 'GUEST_CLIP_PAYLOAD' })
+  await expect(page.locator('.wos-wm-copy-ready')).toBeVisible()
 
   const okResult = await desktopApi.evaluate(async (d) => {
     let captured = ''
@@ -152,6 +159,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   })
   expect(okResult.res).toMatchObject({ ok: true, text: 'GUEST_CLIP_PAYLOAD' })
   expect(okResult.captured).toBe('GUEST_CLIP_PAYLOAD')
+  await expect(page.locator('.wos-wm-copy-ready')).toBeHidden()
 
   // Close Wayland window and assert terminal scrollback and grid remain intact.
   await win.locator('.wayland-close').click()
@@ -170,24 +178,57 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   const desktopApi = await loadDesktopModule(page)
   await command(page, 'echo TERM1_MARKER', 'TERM1_MARKER')
 
-  // Open a second terminal via Alt+Enter WM chord (independent PTY).
-  await page.keyboard.press('Alt+Enter')
+  // Open a second terminal via Alt+Shift+Enter WM chord (independent PTY).
+  await page.keyboard.press('Alt+Shift+Enter')
   await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(2)
   await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
 
   await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
 
-  // Ctrl-D (EOF) in tty2 must close ONLY tty2, leaving tty1 alive with its grid intact.
+  // Regression P1-1: focus tty1 via Alt+Shift+H, exit tty1 while tty2 is alive, then run a job
+  // in tty2 and assert tty1 does NOT respawn or steal focus.
+  await page.keyboard.press('Alt+Shift+H')
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
+    .toBe('terminal-1')
+  await submit(page, 'exit')
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
+    .toEqual(['terminal-2'])
+  await command(page, 'echo AFTER_TTY1_EXIT', 'AFTER_TTY1_EXIT')
+  expect(await desktopApi.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual(['terminal-2'])
+
+  // Open a third terminal (tty3) and verify Ctrl-D (EOF) closes ONLY tty3, leaving tty2 alive.
+  await desktopApi.evaluate((d) => d.openNewTerminal())
+  await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(2)
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
   await page.keyboard.press('Control+d')
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
-    .toEqual(['terminal-1'])
-  expect(await screen(page)).toContain('TERM1_MARKER')
-  await command(page, 'pwd', '/home/user')
+    .toEqual(['terminal-2'])
+  expect(await screen(page)).toContain('AFTER_TTY1_EXIT')
 
-  // Launch a Wayland client in tty1 AND open tty2 concurrently; explicit poweroff halts everything.
+  // Regression P1-2: launch wl-shm (no text-input) and verify typing + paste do NOT leak into tty2.
   const shmBytes = await buildWaylandShmGuestWasm()
   await installBinary(page, '/home/user/wl-shm', shmBytes)
+  await submit(page, './wl-shm')
+  await expect(page.locator('.wayland-window').first()).toBeVisible()
+  await page.keyboard.type('zqzq')
+  await page.evaluate(() => {
+    const data = new DataTransfer()
+    data.setData('text/plain', 'LEAK_PASTE_TEST')
+    const ev = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'clipboardData', { value: data })
+    document.activeElement?.dispatchEvent(ev)
+  })
+  await page.locator('.wayland-window .wayland-close').click()
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  const afterWlClose = await screen(page)
+  expect(afterWlClose).not.toContain('zqzq')
+  expect(afterWlClose).not.toContain('LEAK_PASTE_TEST')
+
+  // Launch wl-shm + sibling terminal concurrently; explicit poweroff halts everything.
   await submit(page, './wl-shm')
   await expect(page.locator('.wayland-window').first()).toBeVisible()
 
@@ -229,6 +270,20 @@ test.describe('mobile multi-window switcher', () => {
     await expect
       .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
       .toEqual([0xff, 0x20, 0x10, 0xff])
+
+    // Assert pinch-zoom immunity: visualViewport scale > 1.01 leaves <main> bounds unchanged.
+    const beforeZoom = await page.locator('main').boundingBox()
+    await page.evaluate(() => {
+      const vp = window.visualViewport
+      if (!vp) return
+      Object.defineProperties(vp, {
+        height: { value: 320, configurable: true },
+        offsetTop: { value: 90, configurable: true },
+        scale: { value: 2, configurable: true },
+      })
+      vp.dispatchEvent(new Event('resize'))
+    })
+    expect(await page.locator('main').boundingBox()).toEqual(beforeZoom)
 
     // Close Wayland window -> switcher hides and tty1 returns full screen.
     await page.locator('.wayland-window .wayland-close').click()

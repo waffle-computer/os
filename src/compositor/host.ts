@@ -61,6 +61,15 @@ const FULL_REFRESH_CODE = 'full-refresh-required'
 const WHEEL_LINE_PX = 16
 const WHEEL_PAGE_PX = 120
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
+const BROWSER_PRESERVED_CHORD_CODES = new Set([
+  'KeyC',
+  'KeyV',
+  'KeyT',
+  'KeyW',
+  'KeyR',
+  'KeyL',
+  'KeyN',
+])
 
 export interface WorkerPort {
   onmessage: ((event: MessageEvent<WorkerOutMessage>) => void) | null
@@ -78,6 +87,7 @@ export interface CompositorHostOptions {
   readonly createWorker?: () => WorkerPort
   readonly onWindowCountChange?: (count: number) => void
   readonly onClipboardStatus?: (message: string) => void
+  readonly onClipboardPending?: (hasPending: boolean) => void
   readonly onError?: (message: string) => void
 }
 
@@ -194,6 +204,7 @@ export class CompositorHost {
   readonly #ownsTree: boolean
   readonly #onWindowCountChange?: (count: number) => void
   readonly #onClipboardStatus?: (message: string) => void
+  readonly #onClipboardPending?: (hasPending: boolean) => void
   readonly #onError?: (message: string) => void
   readonly #windows = new Map<string, MountedWindow>()
   readonly #windowById = new Map<string, MountedWindow>()
@@ -214,6 +225,7 @@ export class CompositorHost {
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
   #focusedWayland: MountedWindow | null = null
+  #pendingClipboardText: string | null = null
   #lastPointerX = 0
   #lastPointerY = 0
   #nextSelectionReqId = 1
@@ -225,6 +237,7 @@ export class CompositorHost {
     this.#wayland = options.wayland
     this.#onWindowCountChange = options.onWindowCountChange
     this.#onClipboardStatus = options.onClipboardStatus
+    this.#onClipboardPending = options.onClipboardPending
     this.#onError = options.onError
 
     if (options.windowTree) {
@@ -252,6 +265,7 @@ export class CompositorHost {
     this.#popups = new PopupLayer(
       overlayRoot,
       (connectionGen, surfaceId) => this.#resolveSurfaceOrigin(connectionGen, surfaceId),
+      () => this.#focusedWayland?.connectionGen ?? null,
       (connectionGen) => {
         if (this.#disposed) return
         this.#worker.postMessage({ type: WorkerInType.DismissPopups, connectionGen })
@@ -314,6 +328,14 @@ export class CompositorHost {
     return this.#focusedWayland?.windowId ?? null
   }
 
+  get focusedConnectionGen(): number | null {
+    return this.#focusedWayland?.connectionGen ?? null
+  }
+
+  get hasPendingClipboardExport(): boolean {
+    return this.#pendingClipboardText !== null
+  }
+
   getAppliedCursor(connectionGen: number): AppliedCursor | undefined {
     return this.#cursors.getApplied(connectionGen)
   }
@@ -373,6 +395,10 @@ export class CompositorHost {
     if (tiState && tiState.enabled) {
       this.#ime.updateState(tiState, true)
       this.#syncImeOrigin(next)
+      return
+    }
+    if (next.surfaceHost.ownerDocument.activeElement !== next.surfaceHost) {
+      next.surfaceHost.focus({ preventScroll: true })
     }
   }
 
@@ -390,7 +416,10 @@ export class CompositorHost {
 
   handleKeyDown(event: KeyboardEvent): boolean {
     if (this.#disposed || !this.#focusedWayland) return false
-    if (event.isComposing || this.#ime.composing) return false
+    if (event.isComposing || this.#ime.composing || event.key === 'Process') return false
+    if ((event.ctrlKey || event.metaKey) && BROWSER_PRESERVED_CHORD_CODES.has(event.code)) {
+      return false
+    }
     const result = this.#keyboard.onKeyDown(event)
     if (!result) return false
     const connectionGen = this.#focusedWayland.connectionGen
@@ -470,15 +499,45 @@ export class CompositorHost {
       })
     try {
       await writer(read.text)
+      this.#pendingClipboardText = null
+      this.#onClipboardPending?.(false)
       this.#onClipboardStatus?.('Copied Wayland selection to clipboard.')
       return { ok: true, text: read.text }
     } catch (error) {
       const denied = isGestureDenial(error)
       const detail = error instanceof Error ? error.message : String(error)
       if (denied) {
+        this.#pendingClipboardText = read.text
+        this.#onClipboardPending?.(true)
         this.#onClipboardStatus?.('Clipboard write denied without a user gesture.')
       }
       return { ok: false, denied, text: read.text, error: detail }
+    }
+  }
+
+  async confirmPendingClipboardExport(
+    writeClipboard?: (text: string) => Promise<void>,
+  ): Promise<ClipboardExportResult> {
+    const text = this.#pendingClipboardText
+    if (text === null) return { ok: false, error: 'No pending clipboard export' }
+    const writer =
+      writeClipboard ??
+      (async (value: string) => {
+        if (!navigator.clipboard?.writeText) {
+          throw new DOMException('Clipboard API unavailable', 'NotAllowedError')
+        }
+        await navigator.clipboard.writeText(value)
+      })
+    try {
+      await writer(text)
+      this.#pendingClipboardText = null
+      this.#onClipboardPending?.(false)
+      this.#onClipboardStatus?.('Copied Wayland selection to clipboard.')
+      return { ok: true, text }
+    } catch (error) {
+      const denied = isGestureDenial(error)
+      const detail = error instanceof Error ? error.message : String(error)
+      return { ok: false, denied, text, error: detail }
     }
   }
 
@@ -519,11 +578,12 @@ export class CompositorHost {
     this.#presentChains.clear()
     this.#textInputStates.clear()
     this.#focusedWayland = null
+    this.#pendingClipboardText = null
+    this.#onClipboardPending?.(false)
     this.#cursors.dispose()
     this.#ime.dispose()
     this.#popups.dispose()
     if (this.#ownsTree) this.#tree.dispose()
-    this.#onWindowCountChange?.(0)
   }
 
   #bindGlobalListeners(doc: Document): void {
@@ -673,6 +733,7 @@ export class CompositorHost {
           win.surfaceHost.style.cursor = applied.css
         }
       }
+      this.#popups.applyCursor(connectionGen, applied.css)
     })
   }
 
@@ -714,6 +775,7 @@ export class CompositorHost {
     const windowId = windowIdFor(snapshot.connectionGen, snapshot.toplevelId)
     const surfaceHost = document.createElement('div')
     surfaceHost.className = 'wayland-surface-host'
+    surfaceHost.tabIndex = -1
     surfaceHost.dataset.connection = String(snapshot.connectionGen)
     surfaceHost.dataset.toplevel = String(snapshot.toplevelId)
     surfaceHost.dataset.surface = String(snapshot.surfaceId)

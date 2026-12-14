@@ -128,6 +128,7 @@ main {
   position: relative;
   isolation: isolate;
   line-height: 0;
+  outline: none;
 }
 .wayland-canvas {
   display: block;
@@ -209,4 +210,11 @@ main {
   border-left: 1px solid #343948;
   border-radius: 0 5px 5px 0;
   padding-left: 10px;
+}
+.wos-wm-copy-ready {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.wos-wm-copy-ready[hidden] {
+  display: none;
 }

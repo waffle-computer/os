@@ -89,8 +89,8 @@ export class SelectionPipeBridge {
       sendWriteEnd(pipe.write)
       while (!op.cancelled) {
         const remaining = MAX_CLIPBOARD_BYTES - totalBytes
-        if (remaining <= 0) break
-        const tracked = listener.startReadPipe(pipe.read, Math.min(PIPE_CHUNK_BYTES, remaining))
+        const readSize = remaining > 0 ? Math.min(PIPE_CHUNK_BYTES, remaining) : 1
+        const tracked = listener.startReadPipe(pipe.read, readSize)
         op.requestId = tracked.requestId
         const reply = await tracked.promise
         op.requestId = 0
@@ -101,6 +101,9 @@ export class SelectionPipeBridge {
           return { ok: false, error: `Selection pipe read failed (errno ${reply.errno})` }
         }
         if (!reply.data || reply.data.byteLength === 0) break
+        if (remaining <= 0) {
+          return { ok: false, error: 'Selection exceeds 1 MiB clipboard limit' }
+        }
         chunks.push(reply.data)
         totalBytes += reply.data.byteLength
       }
