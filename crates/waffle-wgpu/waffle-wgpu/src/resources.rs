@@ -369,28 +369,51 @@ impl WaffleBuffer {
         self.mapping.lock().unwrap().mapped
     }
 
-    /// Settles a map that is still waiting with an error. Its late reply only releases the
-    /// payload it carries. Returns whether a map was pending.
-    fn cancel_pending_map(&self) -> bool {
-        let Some(token) = self.mapping.lock().unwrap().pending_map.take() else {
-            return false;
-        };
+    /// Detaches a pending or queued map callback for `token` and consumes any copy-once payload
+    /// without invoking user code yet.
+    fn detach_pending_map(&self, token: u32) -> Option<crate::connection::TokenCallback> {
         let conn = Arc::downgrade(&self.inner.conn);
-        self.inner.conn.cancel_token_callback(
+        self.inner.conn.detach_token_callback(
             token,
             Box::new(move |record| {
                 if let (Some(record), Some(conn)) = (record, conn.upgrade()) {
                     let _ = read_map_reply(&conn, record);
                 }
             }),
-        );
-        true
+        )
+    }
+
+    fn cancel_pending_map(&self) {
+        let pending = self.mapping.lock().unwrap().pending_map.take();
+        if let Some(callback) = pending.and_then(|token| self.detach_pending_map(token)) {
+            callback(None);
+        }
+    }
+
+    /// Encodes either `BUFFER_UNMAP` or `BUFFER_UNMAP_WRITES` (which also unmaps) from an owned
+    /// snapshot of the mapping state, with no mutex held.
+    fn write_unmap_records(&self, prev: &mut BufferMappingState) {
+        let writes = prev.take_writes();
+        if writes.is_empty() {
+            let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
+                w.write_handle(self.inner.handle);
+            });
+            return;
+        }
+        let _ = self.inner.conn.write_command(op::BUFFER_UNMAP_WRITES, |w| {
+            w.write_handle(self.inner.handle);
+            w.write_u32(writes.len() as u32);
+            for (offset, bytes) in &writes {
+                w.write_u64(*offset);
+                w.write_bytes(bytes);
+            }
+        });
     }
 }
 
 impl Drop for WaffleBuffer {
     fn drop(&mut self) {
-        let _ = self.cancel_pending_map();
+        self.cancel_pending_map();
     }
 }
 
@@ -431,7 +454,7 @@ impl BufferInterface for WaffleBuffer {
             MapMode::Read => bitflags::MAP_MODE_READ,
             MapMode::Write => bitflags::MAP_MODE_WRITE,
         };
-        let _ = self.cancel_pending_map();
+        self.cancel_pending_map();
         let size = range.end.saturating_sub(range.start);
         let sent = self.inner.conn.write_command(op::BUFFER_MAP_ASYNC, |w| {
             w.write_token(token);
@@ -454,31 +477,34 @@ impl BufferInterface for WaffleBuffer {
         self.inner.conn.register_token_callback(
             token,
             Box::new(move |record| {
-                let mut state = mapping.lock().unwrap();
-                let still_pending = state.pending_map == Some(token);
-                if still_pending {
-                    state.pending_map = None;
-                }
+                // Consume the copy-once payload before locking `mapping` so a terminal payload
+                // error can settle other callbacks cleanly without holding this buffer's lock.
                 let conn = conn.upgrade();
+                let bytes = record.zip(conn.as_ref()).and_then(|(record, conn)| {
+                    read_map_reply(conn, record).filter(|bytes| bytes.len() as u64 == size)
+                });
                 if let Some(conn) = &conn {
                     conn.map_settled();
                 }
-                let bytes = record.zip(conn).and_then(|(record, conn)| {
-                    read_map_reply(&conn, record).filter(|bytes| bytes.len() as u64 == size)
-                });
-                if !still_pending {
-                    drop(state);
-                    callback(Err(BufferAsyncError));
-                    return;
-                }
-                let Some(bytes) = bytes else {
-                    drop(state);
-                    callback(Err(BufferAsyncError));
-                    return;
+                let mapped_ok = {
+                    let mut state = mapping.lock().unwrap();
+                    let still_pending = state.pending_map == Some(token);
+                    if still_pending {
+                        state.pending_map = None;
+                    }
+                    match bytes {
+                        Some(bytes) if still_pending => {
+                            *state = BufferMappingState::mapped(writable, start, bytes);
+                            true
+                        }
+                        _ => false,
+                    }
                 };
-                *state = BufferMappingState::mapped(writable, start, bytes);
-                drop(state);
-                callback(Ok(()));
+                if mapped_ok {
+                    callback(Ok(()));
+                } else {
+                    callback(Err(BufferAsyncError));
+                }
             }),
         );
     }
@@ -502,43 +528,41 @@ impl BufferInterface for WaffleBuffer {
     }
 
     fn unmap(&self) {
-        let cancelled = self.cancel_pending_map();
-        let mut state = self.mapping.lock().unwrap();
-        if !state.mapped {
-            drop(state);
-            // The runtime answers a map it still holds with an aborted reply.
-            if cancelled {
-                let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
-                    w.write_handle(self.inner.handle);
-                });
-            }
-            return;
-        }
-        let writes = state.take_writes();
-        // The write-back record also unmaps the buffer.
-        let _ = if writes.is_empty() {
-            self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
-                w.write_handle(self.inner.handle);
-            })
-        } else {
-            self.inner.conn.write_command(op::BUFFER_UNMAP_WRITES, |w| {
-                w.write_handle(self.inner.handle);
-                w.write_u32(writes.len() as u32);
-                for (offset, bytes) in &writes {
-                    w.write_u64(*offset);
-                    w.write_bytes(bytes);
-                }
-            })
+        // Take state and pending token out of the mutex first so neither `write_command`
+        // auto-flush failures nor cancelled callbacks can deadlock re-entering this buffer.
+        let (pending_token, mut prev) = {
+            let mut state = self.mapping.lock().unwrap();
+            (state.pending_map.take(), core::mem::take(&mut *state))
         };
-        *state = BufferMappingState::default();
+        let detached = pending_token.and_then(|token| self.detach_pending_map(token));
+        // Emit UNMAP / UNMAP_WRITES before invoking the cancelled user callback so any retry
+        // `map_async` from that callback lands on the wire strictly after UNMAP.
+        if prev.mapped {
+            self.write_unmap_records(&mut prev);
+        } else if detached.is_some() {
+            let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
+                w.write_handle(self.inner.handle);
+            });
+        }
+        if let Some(callback) = detached {
+            callback(None);
+        }
     }
 
     fn destroy(&self) {
-        let _ = self.cancel_pending_map();
-        *self.mapping.lock().unwrap() = BufferMappingState::default();
+        let pending_token = {
+            let mut state = self.mapping.lock().unwrap();
+            let token = state.pending_map.take();
+            *state = BufferMappingState::default();
+            token
+        };
+        let detached = pending_token.and_then(|token| self.detach_pending_map(token));
         let _ = self.inner.conn.write_command(op::BUFFER_DESTROY, |w| {
             w.write_handle(self.inner.handle);
         });
+        if let Some(callback) = detached {
+            callback(None);
+        }
     }
 
     fn size(&self) -> BufferAddress {

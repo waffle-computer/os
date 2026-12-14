@@ -332,9 +332,82 @@ impl ConnectionInner {
         }
     }
 
+    fn register_or_take(
+        &mut self,
+        token: u32,
+        callback: TokenCallback,
+        internal: bool,
+    ) -> Option<(TokenCallback, Option<CompletionRecord>)> {
+        if self.closed_reason.is_some() {
+            return Some((callback, None));
+        }
+        if let Some(record) = self.ready_replies.remove(&token) {
+            return Some((callback, Some(record)));
+        }
+        let table = if internal {
+            &mut self.internal_callbacks
+        } else {
+            &mut self.token_callbacks
+        };
+        let replaced = table.insert(token, callback);
+        debug_assert!(replaced.is_none(), "duplicate token callback registration");
+        None
+    }
+
+    fn detach_token(
+        &mut self,
+        token: u32,
+        on_late: TokenCallback,
+    ) -> (
+        Option<TokenCallback>,
+        Option<(TokenCallback, CompletionRecord)>,
+    ) {
+        if let Some(cb) = self.token_callbacks.remove(&token) {
+            let replaced = self.cancelled_callbacks.insert(token, on_late);
+            debug_assert!(replaced.is_none(), "duplicate cancelled token");
+            return (Some(cb), None);
+        }
+        if let Some((cb, record)) = self.remove_ready_token(token) {
+            return (Some(cb), Some((on_late, record)));
+        }
+        (None, None)
+    }
+
+    fn close_transport(&mut self, transport: &dyn RuntimeGpuTransport, flush_pending: bool) {
+        let Some(conn_id) = self.conn_id.take() else {
+            return;
+        };
+        if flush_pending && !self.pending_commands.is_empty() {
+            let bytes = self.pending_commands.take();
+            let _ = transport.append(conn_id, &bytes);
+        }
+        let _ = transport.close(conn_id);
+    }
+
+    fn take_shutdown_state(&mut self, transport: &dyn RuntimeGpuTransport) -> ShutdownState {
+        let was_open = self.closed_reason.is_none();
+        if was_open {
+            self.closed_reason = Some(0);
+        }
+        self.close_transport(transport, was_open);
+        let _ = self.pending_commands.take();
+        self.enqueue_settled_user_callbacks();
+        ShutdownState {
+            internal: self.settle_internal_callbacks(),
+            _uncaptured: core::mem::take(&mut self.uncaptured_handlers),
+            _device_lost: core::mem::take(&mut self.device_lost_handlers),
+        }
+    }
+
     fn has_pending_waiters(&self) -> bool {
         !self.token_callbacks.is_empty() || !self.internal_callbacks.is_empty()
     }
+}
+
+struct ShutdownState {
+    internal: Vec<DeferredCallback>,
+    _uncaptured: HashMap<WireHandle, UncapturedErrorCallback>,
+    _device_lost: HashMap<WireHandle, DeviceLostCallback>,
 }
 
 enum DeferredCallback {
@@ -517,48 +590,30 @@ impl GpuConnection {
     }
 
     fn register_callback(&self, token: u32, callback: TokenCallback, internal: bool) {
-        let ready = {
-            let mut inner = self.inner.lock().unwrap();
-            if inner.closed_reason.is_some() {
-                None
-            } else if let Some(record) = inner.ready_replies.remove(&token) {
-                Some(record)
-            } else {
-                let map = if internal {
-                    &mut inner.internal_callbacks
-                } else {
-                    &mut inner.token_callbacks
-                };
-                map.insert(token, callback);
-                return;
-            }
-        };
-        callback(ready);
+        let immediate = self
+            .inner
+            .lock()
+            .unwrap()
+            .register_or_take(token, callback, internal);
+        if let Some((cb, record)) = immediate {
+            cb(record);
+        }
     }
 
-    /// Settles the callback for `token` with `None` now (whether still awaiting a reply or already
-    /// queued for user delivery) and routes its reply to `on_late` so any payload handle is freed.
-    /// Returns false when nothing was pending.
-    pub fn cancel_token_callback(&self, token: u32, on_late: TokenCallback) -> bool {
-        let (pending, late_record) = {
-            let mut inner = self.inner.lock().unwrap();
-            if let Some(cb) = inner.token_callbacks.remove(&token) {
-                inner.cancelled_callbacks.insert(token, on_late);
-                (Some(cb), None)
-            } else if let Some((cb, record)) = inner.remove_ready_token(token) {
-                (Some(cb), Some((on_late, record)))
-            } else {
-                (None, None)
-            }
-        };
+    /// Detaches the callback for `token` (whether still awaiting a reply or already queued for
+    /// user delivery) and routes its reply to `on_late` so any copy-once payload handle is freed.
+    /// Returns the detached callback so the caller can emit wire records (such as `BUFFER_UNMAP`)
+    /// before invoking user code.
+    pub fn detach_token_callback(
+        &self,
+        token: u32,
+        on_late: TokenCallback,
+    ) -> Option<TokenCallback> {
+        let (pending, late_record) = self.inner.lock().unwrap().detach_token(token, on_late);
         if let Some((on_late, record)) = late_record {
             on_late(Some(record));
         }
-        let Some(callback) = pending else {
-            return false;
-        };
-        callback(None);
-        true
+        pending
     }
 
     pub fn set_uncaptured_error_handler(
@@ -566,25 +621,34 @@ impl GpuConnection {
         device: WireHandle,
         handler: UncapturedErrorCallback,
     ) {
-        self.inner
+        let replaced = self
+            .inner
             .lock()
             .unwrap()
             .uncaptured_handlers
             .insert(device, handler);
+        drop(replaced);
     }
 
     pub fn set_device_lost_callback(&self, device: WireHandle, callback: DeviceLostCallback) {
-        self.inner
+        let replaced = self
+            .inner
             .lock()
             .unwrap()
             .device_lost_handlers
             .insert(device, callback);
+        drop(replaced);
     }
 
     pub fn clear_device_handlers(&self, device: WireHandle) {
-        let mut inner = self.inner.lock().unwrap();
-        inner.uncaptured_handlers.remove(&device);
-        inner.device_lost_handlers.remove(&device);
+        let removed = {
+            let mut inner = self.inner.lock().unwrap();
+            (
+                inner.uncaptured_handlers.remove(&device),
+                inner.device_lost_handlers.remove(&device),
+            )
+        };
+        drop(removed);
     }
 
     fn drain_ready_user_callbacks(&self) {
@@ -630,6 +694,9 @@ impl GpuConnection {
         };
         run_callbacks(internal);
         self.drain_ready_user_callbacks();
+        if let Some(reason) = self.inner.lock().unwrap().closed_reason {
+            return Err(ConnectionError::Closed(reason));
+        }
         Ok(())
     }
 
@@ -707,7 +774,8 @@ impl GpuConnection {
         inner.failed_surfaces.remove(&surface);
     }
 
-    /// Copy-once read of a payload arena handle returned in a completion record.
+    /// Copy-once read of a payload arena handle returned in a completion record. A terminal
+    /// transport error fails the connection and settles all outstanding callbacks outside locks.
     pub fn read_payload(
         &self,
         handle: WireHandle,
@@ -718,40 +786,38 @@ impl GpuConnection {
         }
         let conn_id = {
             let mut inner = self.inner.lock().unwrap();
-            inner.ensure_open(self.transport.as_ref())?
+            match inner.ensure_open(self.transport.as_ref()) {
+                Ok(id) => id,
+                Err(err) => {
+                    let internal = inner.fail_connection(1);
+                    drop(inner);
+                    return self.finish_failure(err, internal);
+                }
+            }
         };
         let mut buf = vec![0u8; length as usize];
-        self.transport
-            .payload(conn_id, &handle.to_le_bytes(), &mut buf)?;
+        if let Err(err) = self
+            .transport
+            .payload(conn_id, &handle.to_le_bytes(), &mut buf)
+        {
+            let internal = self.inner.lock().unwrap().fail_connection(1);
+            return self.finish_failure(ConnectionError::Transport(err), internal);
+        }
         Ok(buf)
     }
 
-    /// Settles all pending callbacks, drops stored handlers, flushes final commands if still open,
-    /// and closes the underlying transport. Idempotent.
+    /// Settles all pending callbacks, drops stored handlers outside the lock, flushes final
+    /// commands if still open, and closes the underlying transport. Idempotent.
     pub fn shutdown(&self) {
-        let internal = {
+        let state = {
             let Ok(mut inner) = self.inner.lock() else {
                 return;
             };
-            let was_open = inner.closed_reason.is_none();
-            if was_open {
-                inner.closed_reason = Some(0);
-            }
-            if let Some(conn_id) = inner.conn_id.take() {
-                if was_open && !inner.pending_commands.is_empty() {
-                    let bytes = inner.pending_commands.take();
-                    let _ = self.transport.append(conn_id, &bytes);
-                }
-                let _ = self.transport.close(conn_id);
-            }
-            let _ = inner.pending_commands.take();
-            inner.uncaptured_handlers.clear();
-            inner.device_lost_handlers.clear();
-            inner.enqueue_settled_user_callbacks();
-            inner.settle_internal_callbacks()
+            inner.take_shutdown_state(self.transport.as_ref())
         };
-        run_callbacks(internal);
+        run_callbacks(state.internal);
         self.drain_ready_user_callbacks();
+        drop((state._uncaptured, state._device_lost));
     }
 }
 

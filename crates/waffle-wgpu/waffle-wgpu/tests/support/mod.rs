@@ -47,6 +47,10 @@ pub struct MockGpuState {
     pub fail_present: bool,
     pub fail_append: bool,
     pub fail_completions: bool,
+    pub fail_payload: bool,
+    /// When set, the next `SURFACE_GET_CURRENT_TEXTURE` enqueues a token-zero `PRESENT_FAILED`
+    /// right before its `SURFACE_TEXTURE(SUCCESS_OPTIMAL)` reply in the same completion batch.
+    pub prepend_present_failed_on_next_acquire: bool,
     /// Ranges of each `buffer-unmap-writes` record.
     pub unmap_writes: Vec<Vec<(u64, Vec<u8>)>>,
 }
@@ -228,6 +232,18 @@ impl MockRuntimeGpu {
                         |w| w.write_handle(surface),
                     ));
                 } else {
+                    if state.prepend_present_failed_on_next_acquire {
+                        state.prepend_present_failed_on_next_acquire = false;
+                        state.pending_completions.push_back(encode_completion(
+                            reply::PRESENT_FAILED,
+                            0,
+                            0,
+                            |w| {
+                                w.write_handle(surface);
+                                w.write_string("batched present failure");
+                            },
+                        ));
+                    }
                     state.pending_completions.push_back(encode_completion(
                         reply::SURFACE_TEXTURE,
                         token,
@@ -396,6 +412,9 @@ impl RuntimeGpuTransport for MockRuntimeGpu {
         out: &mut [u8],
     ) -> Result<(), TransportError> {
         let mut s = self.state.lock().unwrap();
+        if s.fail_payload {
+            return Err(TransportError::new(errno::EPIPE));
+        }
         let data = s
             .payloads
             .remove(handle_bytes)

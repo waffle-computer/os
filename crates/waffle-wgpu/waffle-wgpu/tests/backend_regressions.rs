@@ -718,3 +718,188 @@ fn a_failed_transport_fails_the_wait() {
     gpu.state.lock().unwrap().fail_completions = true;
     assert!(device.poll(wgpu::PollType::wait_indefinitely()).is_err());
 }
+
+#[test]
+fn dropping_device_with_resource_capturing_handlers_does_not_deadlock() {
+    let gpu = {
+        let (gpu, _instance, _adapter, device, _queue) = setup_mock(24);
+        let lost_buf = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+        let replaced_err_buf = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+        let final_err_buf = map_buffer(&device, wgpu::BufferUsages::COPY_DST, false);
+
+        device.set_device_lost_callback(move |_, _| lost_buf.destroy());
+        device.on_uncaptured_error(Arc::new(move |_| replaced_err_buf.destroy()));
+        // Replacing a handler drops the previous capture outside the connection lock.
+        device.on_uncaptured_error(Arc::new(move |_| final_err_buf.destroy()));
+        gpu
+    };
+    assert_eq!(gpu.state.lock().unwrap().closed, 1);
+}
+
+#[test]
+fn auto_flush_failure_during_unmap_does_not_deadlock_on_reentrant_destroy() {
+    let (gpu, _instance, _adapter, device, _queue) = setup_mock(25);
+    let large = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 1024 * 1024,
+        usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: true,
+    });
+    let mut view = large.slice(..).get_mapped_range_mut().unwrap();
+    view.slice(0..4).copy_from_slice(&[1, 2, 3, 4]);
+    drop(view);
+
+    let other = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let outcome = MapOutcome::default();
+    let outcome_cb = outcome.clone();
+    let large_for_cb = large.clone();
+    other.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        outcome_cb.lock().unwrap().push(res);
+        large_for_cb.destroy();
+    });
+
+    // Unmapping `large` exceeds the 1 MiB auto-flush threshold, hits EPIPE, and synchronously
+    // settles `other`'s map callback, which re-enters `large.destroy()`.
+    gpu.state.lock().unwrap().fail_append = true;
+    large.unmap();
+
+    let results = outcome.lock().unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_err());
+}
+
+#[test]
+fn terminal_payload_error_fails_connection_and_settles_held_work_done() {
+    let (gpu, _instance, _adapter, device, queue) = setup_mock(26);
+    gpu.state.lock().unwrap().hold_work_done = true;
+    let sub = queue.submit([]).expect("submission index");
+    let work_done_called = Arc::new(Mutex::new(0usize));
+    let wd_cb = work_done_called.clone();
+    queue.on_submitted_work_done(move || *wd_cb.lock().unwrap() += 1);
+
+    let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let outcome = MapOutcome::default();
+    start_map(&buffer, wgpu::MapMode::Read, &outcome);
+    gpu.state.lock().unwrap().fail_payload = true;
+
+    assert!(matches!(
+        device.poll(wgpu::PollType::Poll),
+        Err(wgpu::PollError::CantWait)
+    ));
+    assert!(matches!(
+        device.poll(wgpu::PollType::Wait {
+            submission_index: Some(sub),
+            timeout: Some(Duration::from_millis(50)),
+        }),
+        Err(wgpu::PollError::CantWait)
+    ));
+    let results = outcome.lock().unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(results[0].is_err());
+    assert_eq!(*work_done_called.lock().unwrap(), 1);
+}
+
+#[test]
+fn retrying_map_from_cancelled_sibling_callback_emits_unmap_before_retry_map() {
+    let (gpu, _instance, _adapter, device, _queue) = setup_mock(27);
+    let first = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let second = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let second_events = MapOutcome::default();
+
+    let second_for_first = second.clone();
+    first.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        assert!(res.is_ok());
+        second_for_first.unmap();
+    });
+    let second_for_retry = second.clone();
+    let events_cb = second_events.clone();
+    second.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        let err = res.is_err();
+        events_cb.lock().unwrap().push(res);
+        if err {
+            let events_retry = events_cb.clone();
+            second_for_retry
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |retry_res| {
+                    events_retry.lock().unwrap().push(retry_res);
+                });
+        }
+    });
+
+    // First poll delivers [MAP_RESULT(A), MAP_RESULT(B)], triggers unmap(B) + retry map(B).
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    // Second poll completes the retried map(B).
+    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+
+    let events = second_events.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert!(events[0].is_err(), "cancelled initial map must fail");
+    assert!(events[1].is_ok(), "retried map after unmap must succeed");
+    assert!(
+        second
+            .as_custom::<waffle_wgpu::resources::WaffleBuffer>()
+            .unwrap()
+            .is_mapped()
+    );
+
+    let state = gpu.state.lock().unwrap();
+    let first_handle = created_buffer_handles(&state.commands)[0];
+    let second_handle = created_buffer_handles(&state.commands)[1];
+    let map_unmap_ops: Vec<(u16, WireHandle)> = state
+        .commands
+        .iter()
+        .filter_map(|(code, body)| match *code {
+            op::BUFFER_MAP_ASYNC => Some((*code, first_handle_of(&body[8..16]))),
+            op::BUFFER_UNMAP => Some((*code, first_handle_of(&body[0..8]))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        map_unmap_ops,
+        vec![
+            (op::BUFFER_MAP_ASYNC, first_handle),
+            (op::BUFFER_MAP_ASYNC, second_handle),
+            (op::BUFFER_UNMAP, second_handle),
+            (op::BUFFER_MAP_ASYNC, second_handle),
+        ]
+    );
+}
+
+#[test]
+fn present_failed_in_same_batch_as_surface_texture_returns_lost_and_releases_once() {
+    let (gpu, instance, adapter, device, queue) = setup_mock(28);
+    let surface = configured_surface(&instance, &adapter, &device);
+    present_one(&surface, &device, &queue);
+    device.poll(wgpu::PollType::Poll).unwrap();
+    let count_texture_releases = |gpu: &MockRuntimeGpu| {
+        gpu.state
+            .lock()
+            .unwrap()
+            .released
+            .iter()
+            .filter(|(kind, _)| *kind == object_kind::TEXTURE)
+            .count()
+    };
+    let before = count_texture_releases(&gpu);
+
+    gpu.state
+        .lock()
+        .unwrap()
+        .prepend_present_failed_on_next_acquire = true;
+    assert!(matches!(
+        surface.get_current_texture(),
+        wgpu::CurrentSurfaceTexture::Lost
+    ));
+    assert!(
+        surface
+            .as_custom::<WaffleSurface>()
+            .unwrap()
+            .present_failed()
+    );
+    device.poll(wgpu::PollType::Poll).unwrap();
+    assert_eq!(
+        count_texture_releases(&gpu),
+        before + 1,
+        "reserved texture handle must be released exactly once"
+    );
+}

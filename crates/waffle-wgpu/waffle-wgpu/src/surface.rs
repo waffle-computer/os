@@ -229,6 +229,24 @@ impl WaffleSurface {
             release();
             return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
         };
+        if let Some(wl) = &self.wayland {
+            wl.poll_private_queue();
+        }
+        let revoked = self
+            .wayland
+            .as_ref()
+            .is_some_and(|wl| wl.revoke_reason().is_some());
+        if self.is_lost() || revoked {
+            // `wait_for_token` may have routed a token-zero `PRESENT_FAILED`/`SURFACE_LOST` in
+            // the same batch as this reply; release the reserved handle once and report `Lost`.
+            let handle = if texture.is_null() {
+                tex_handle
+            } else {
+                texture
+            };
+            self.inner.conn.release_handle(object_kind::TEXTURE, handle);
+            return lost();
+        }
         if let Some(status) = success_status(status_raw) {
             return self.acquired(cfg, texture, status);
         }
