@@ -99,8 +99,16 @@ function buildWindowFrame(
       const handle = doc.createElement('div')
       handle.className = `wos-resize-handle ${cls}`
       handle.addEventListener(
+        'mousedown',
+        (ev) => {
+          ev.preventDefault()
+        },
+        { signal },
+      )
+      handle.addEventListener(
         'pointerdown',
         (ev) => {
+          ev.preventDefault()
           ev.stopPropagation()
           onStartResize(edge, ev)
         },
@@ -118,9 +126,21 @@ function buildWindowFrame(
     { signal, capture: true },
   )
 
-  if (onStartDrag) {
-    bar.addEventListener('pointerdown', onStartDrag, { signal })
-  }
+  bar.addEventListener(
+    'mousedown',
+    (ev) => {
+      ev.preventDefault()
+    },
+    { signal },
+  )
+  bar.addEventListener(
+    'pointerdown',
+    (ev) => {
+      ev.preventDefault()
+      onStartDrag?.(ev)
+    },
+    { signal },
+  )
 
   return { frame, bar, titleEl, body, mount: entry.mount, kind: entry.kind }
 }

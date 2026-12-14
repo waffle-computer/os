@@ -260,6 +260,20 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
 
   await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
 
+  // Clicking the title bar of an already-focused terminal (and of an unfocused terminal) must
+  // keep keyboard focus on the terminal rather than blurring it to document.body.
+  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await command(page, 'echo TITLEBAR_SAME_FOCUS', 'TITLEBAR_SAME_FOCUS')
+  await page.locator('.wos-win[data-window-id="terminal-1"] .wos-win-title').click()
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
+    .toBe('terminal-1')
+  await command(page, 'echo TITLEBAR_SWITCH_FOCUS', 'TITLEBAR_SWITCH_FOCUS')
+  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
+    .toBe('terminal-2')
+
   // Regression P1-1: focus tty1 via Alt+Shift+H, exit tty1 while tty2 is alive, then run a job
   // in tty2 and assert tty1 does NOT respawn or steal focus.
   await page.keyboard.press('Alt+Shift+H')
