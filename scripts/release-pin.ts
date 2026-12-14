@@ -98,11 +98,7 @@ export async function readBoundedBytes(
       const part = await reader.read()
       if (part.done) break
       total += part.value.byteLength
-      if (total > maxBytes) {
-        const overflow = new Error(`${label} exceeded ${maxBytes} bytes`)
-        await reader.cancel(overflow).catch(() => {})
-        throw overflow
-      }
+      if (total > maxBytes) throw new Error(`${label} exceeded ${maxBytes} bytes`)
       chunks.push(part.value)
     }
   } catch (error) {

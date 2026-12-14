@@ -112,7 +112,7 @@ test('fetchVerifiedCatalog rejects an altered catalog pin or altered payload', a
 })
 
 test('readBoundedBytes cancels the underlying stream when a response crosses maxBytes', async () => {
-  let cancelled = false
+  let cancelCount = 0
   let pulls = 0
   const stream = new ReadableStream<Uint8Array>({
     pull(controller) {
@@ -120,14 +120,14 @@ test('readBoundedBytes cancels the underlying stream when a response crosses max
       controller.enqueue(new Uint8Array(64))
     },
     cancel() {
-      cancelled = true
+      cancelCount += 1
     },
   })
   const response = new Response(stream, { status: 200 })
   await expect(readBoundedBytes(response, 100, 'oversized-stream')).rejects.toThrow(
     'oversized-stream exceeded 100 bytes',
   )
-  expect(cancelled).toBe(true)
+  expect(cancelCount).toBe(1)
   expect(pulls).toBe(2)
 })
 
