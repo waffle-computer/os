@@ -31,6 +31,14 @@ test('Python notices ship verified against the pinned release catalog', async ()
   }
 })
 
+test('installed @waffle-os/runtime LICENSE ships unchanged in dist/notices', () => {
+  expect(
+    readFileSync('dist/notices/runtime/LICENSE').equals(
+      readFileSync('node_modules/@waffle-os/runtime/LICENSE'),
+    ),
+  ).toBe(true)
+})
+
 test('Ghostty and both canvas compositors ship as intact same-origin Wasm assets', () => {
   const files = readdirSync('dist/assets')
   for (const name of APP_WASM) {

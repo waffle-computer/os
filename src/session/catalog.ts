@@ -32,7 +32,6 @@ export interface Unit {
   receipt: PreparedReceipt
 }
 export interface ArchiveDescriptor {
-  url: string
   cpython: string
   argv0: string
   sha256: string
@@ -47,6 +46,7 @@ export interface Image {
   host: number
   units: Unit[]
   archive: ArchiveDescriptor
+  archiveUrl: string
   urls: Record<string, string>
 }
 export interface Manifest {

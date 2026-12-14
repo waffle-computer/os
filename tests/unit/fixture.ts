@@ -27,8 +27,8 @@ export function fixture(
     host: 8,
     release: 'test',
     urls: {},
+    archiveUrl: 'https://packages.waffleos.dev/v1/program-releases/test/python-stdlib.tgz',
     archive: {
-      url: 'https://packages.waffleos.dev/v1/program-releases/test/python-stdlib.tgz',
       cpython: '0'.repeat(40),
       argv0: '/cross-build/wasm32-wasip1/python.wasm',
       sha256: '0'.repeat(64),

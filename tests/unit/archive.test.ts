@@ -1,11 +1,12 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
+import { buildImage } from '../../scripts/manifest.ts'
 import {
   CATALOG_SHA256,
   CATALOG_URL,
   fetchVerifiedCatalog,
-  RELEASE_BASE,
+  readBoundedBytes,
 } from '../../scripts/release-pin.ts'
 import { readPythonStdlib } from '../../src/session/archive.ts'
 import type { ArchiveDescriptor } from '../../src/session/catalog.ts'
@@ -51,7 +52,6 @@ function buildTar(entries: readonly (readonly [string, string])[]): {
   return {
     compressed,
     descriptor: {
-      url: `${RELEASE_BASE}python-stdlib.tgz`,
       cpython: '5e58eaad7c58df58dfa8ea549c87996e01dd1077',
       argv0: '/cross-build/wasm32-wasip1/python.wasm',
       sha256,
@@ -109,4 +109,37 @@ test('fetchVerifiedCatalog rejects an altered catalog pin or altered payload', a
   await expect(fetchVerifiedCatalog({ url: CATALOG_URL, sha256: '0'.repeat(64) })).rejects.toThrow(
     'SHA-256 mismatch',
   )
+})
+
+test('readBoundedBytes cancels the underlying stream when a response crosses maxBytes', async () => {
+  let cancelled = false
+  let pulls = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1
+      controller.enqueue(new Uint8Array(64))
+    },
+    cancel() {
+      cancelled = true
+    },
+  })
+  const response = new Response(stream, { status: 200 })
+  await expect(readBoundedBytes(response, 100, 'oversized-stream')).rejects.toThrow(
+    'oversized-stream exceeded 100 bytes',
+  )
+  expect(cancelled).toBe(true)
+  expect(pulls).toBe(2)
+})
+
+test('changing only catalog assetBase changes delivery URLs without changing image identity', async () => {
+  const catalog = await fetchVerifiedCatalog()
+  const mirrorBase = 'https://mirror.example/v1/program-releases/programs-v0.0.34/'
+  const primary = buildImage(catalog)
+  const mirrored = buildImage({ ...catalog, assetBase: mirrorBase })
+  expect(mirrored.id).toBe(primary.id)
+  expect(mirrored.archive).toEqual(primary.archive)
+  expect(mirrored.archiveUrl).not.toBe(primary.archiveUrl)
+  expect(mirrored.archiveUrl.startsWith(mirrorBase)).toBe(true)
+  expect(mirrored.urls['ls']).not.toBe(primary.urls['ls'])
+  expect(mirrored.urls['ls']?.startsWith(mirrorBase)).toBe(true)
 })

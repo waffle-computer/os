@@ -8,7 +8,6 @@ const files = {
   'index.html': 'text/html',
   'assets/worker.js': 'text/javascript',
   'site.css': 'text/css',
-  'assets/python-stdlib-abcd.tgz': 'application/octet-stream',
   'cat.wasm': 'application/wasm',
   'mono.woff2': 'font/woff2',
   'notices/notice.txt': 'text/plain',

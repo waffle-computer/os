@@ -44,7 +44,7 @@ async function download(url: string | URL, length: number, stop: AbortSignal) {
 }
 
 async function library(image: Image, signal: AbortSignal) {
-  const archive = await download(image.archive.url, image.archive.compressedBytes, signal)
+  const archive = await download(image.archiveUrl, image.archive.compressedBytes, signal)
   const members = await readPythonStdlib(archive, image.archive, signal)
   const library: FileRecord[] = []
   for (const [name, bytes] of members) {

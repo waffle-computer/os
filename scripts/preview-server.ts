@@ -34,7 +34,7 @@ async function serveFile(root: string, request: Request) {
     return new Response(body, {
       headers: {
         ...headers,
-        'Content-Type': path.endsWith('.tgz') ? 'application/octet-stream' : body.type,
+        'Content-Type': body.type,
       },
     })
   } catch {

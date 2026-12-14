@@ -18,7 +18,12 @@ function requireArtifact(family: CatalogFamily, filename: string): CatalogArtifa
 function buildPythonUnit(
   catalog: ProgramReleaseCatalog,
   family: CatalogFamily,
-): { readonly unit: Unit; readonly url: string; readonly archive: Image['archive'] } {
+): {
+  readonly unit: Unit
+  readonly url: string
+  readonly archive: Image['archive']
+  readonly archiveUrl: string
+} {
   assert(family.python, 'Catalog python family missing python descriptor')
   assert.equal(family.programs.length, 1, 'Expected exactly one python program')
   const program = family.programs[0]!
@@ -37,7 +42,6 @@ function buildPythonUnit(
     unit: { name: PYTHON, family: PYTHON, base: false, file, links, receipt: program.prepared },
     url: catalog.assetBase + program.wasm,
     archive: {
-      url: catalog.assetBase + family.python.stdlib,
       cpython: descriptor.revision,
       argv0: descriptor.argv0,
       sha256: descriptor.compressedSha256,
@@ -46,6 +50,7 @@ function buildPythonUnit(
       payloadFiles: descriptor.payloadCount,
       payloadBytes: descriptor.payloadBytes,
     },
+    archiveUrl: catalog.assetBase + family.python.stdlib,
   }
 }
 
@@ -54,12 +59,14 @@ export function buildImage(catalog: ProgramReleaseCatalog): Image {
   const urls: Record<string, string> = {}
   const baseSet = new Set(catalog.baseFamilies)
   let archive: Image['archive'] | undefined
+  let archiveUrl: string | undefined
   for (const family of selectFamilies(catalog)) {
     if (family.name === PYTHON) {
       const python = buildPythonUnit(catalog, family)
       units.push(python.unit)
       urls[PYTHON] = python.url
       archive = python.archive
+      archiveUrl = python.archiveUrl
       continue
     }
     for (const program of family.programs) {
@@ -82,7 +89,7 @@ export function buildImage(catalog: ProgramReleaseCatalog): Image {
       urls[program.id] = catalog.assetBase + program.wasm
     }
   }
-  assert(archive, 'Catalog missing python family')
+  assert(archive && archiveUrl, 'Catalog missing python family')
   assert.equal(Object.keys(urls).length, units.length)
   const content = {
     release: catalog.tag,
@@ -92,7 +99,7 @@ export function buildImage(catalog: ProgramReleaseCatalog): Image {
     directories: DIRECTORIES,
     dataMode: Mode.Data,
   }
-  return { ...content, id: sha256Hex(JSON.stringify(content)), urls }
+  return { ...content, id: sha256Hex(JSON.stringify(content)), archiveUrl, urls }
 }
 
 export async function manifest(): Promise<Image> {

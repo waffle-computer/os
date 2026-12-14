@@ -6,7 +6,7 @@ test('the release origin serves verified compressed Python stdlib bytes without 
   request,
 }) => {
   const image = await manifest()
-  const response = await request.get(image.archive.url, {
+  const response = await request.get(image.archiveUrl, {
     headers: { origin: 'https://os.waffleos.dev', 'accept-encoding': 'identity' },
   })
   expect(response.status()).toBe(200)

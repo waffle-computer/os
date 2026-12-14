@@ -5,12 +5,12 @@ import { dependencies } from '../package.json'
 import { buildImage } from './manifest.ts'
 import {
   CATALOG_URL,
+  fetchVerifiedBytes,
   fetchVerifiedCatalog,
   HOST_INTERFACE,
   RELEASE_BASE,
   RELEASE_TAG,
   selectFamilies,
-  sha256Hex,
   type CatalogRuntime,
 } from './release-pin.ts'
 
@@ -45,11 +45,7 @@ async function verifiedRuntimeArchive(
   assert.equal(installed.waffleHostInterface, HOST_INTERFACE, RUNTIME)
   const entry = lock.packages[RUNTIME]
   assert.equal(entry?.[0], `${RUNTIME}@${spec}`)
-  const response = await fetch(runtime.url, { redirect: 'error' })
-  assert(response.ok, `${runtime.url} returned ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  assert(bytes.byteLength <= RUNTIME_MAX_BYTES, `${runtime.url} exceeded byte limit`)
-  assert.equal(sha256Hex(bytes), runtime.sha256, runtime.url)
+  const bytes = await fetchVerifiedBytes(runtime.url, runtime.sha256, RUNTIME_MAX_BYTES)
   assert.equal(
     entry?.at(-1),
     'sha512-' + createHash('sha512').update(bytes).digest('base64'),
@@ -103,10 +99,10 @@ await verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])
 const image = buildImage(catalog)
 assert.equal(image.host, HOST_INTERFACE)
 assert.equal(image.release, RELEASE_TAG)
-assert.equal(image.archive.url, `${RELEASE_BASE}python-stdlib.tgz`)
+assert.equal(image.archiveUrl, `${RELEASE_BASE}python-stdlib.tgz`)
 
 const probes: Promise<void>[] = [
-  verifyLiveHead(image.archive.url, image.archive.compressedBytes, 'application/gzip'),
+  verifyLiveHead(image.archiveUrl, image.archive.compressedBytes, 'application/gzip'),
 ]
 for (const unit of image.units) {
   const url = image.urls[unit.name]
