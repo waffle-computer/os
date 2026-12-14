@@ -1,6 +1,6 @@
 //! Connection state, generational handle allocator, command batching, and completion pump.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -86,8 +86,9 @@ struct ConnectionInner {
     ready_replies: HashMap<u32, CompletionRecord>,
     /// Internal state updates (submission watermarks, etc.) that run before any user callback.
     internal_callbacks: HashMap<u32, TokenCallback>,
-    /// User-visible async callbacks awaiting their completion record.
-    token_callbacks: HashMap<u32, TokenCallback>,
+    /// User-visible async callbacks awaiting their completion record, ordered by token so
+    /// terminal settlement preserves submission callback order (maps before work-done).
+    token_callbacks: BTreeMap<u32, TokenCallback>,
     /// Cleanup callbacks for cancelled tokens (e.g. freeing a late copy-once map payload).
     cancelled_callbacks: HashMap<u32, TokenCallback>,
     /// User callbacks whose completion has arrived, queued so earlier callbacks can cancel later
@@ -117,7 +118,7 @@ impl ConnectionInner {
             completion_buf: vec![0u8; INITIAL_COMPLETION_BUF_BYTES],
             ready_replies: HashMap::new(),
             internal_callbacks: HashMap::new(),
-            token_callbacks: HashMap::new(),
+            token_callbacks: BTreeMap::new(),
             cancelled_callbacks: HashMap::new(),
             ready_user_callbacks: VecDeque::new(),
             active_drain: None,
@@ -309,10 +310,9 @@ impl ConnectionInner {
     }
 
     fn enqueue_settled_user_callbacks(&mut self) {
-        let settled = self
-            .token_callbacks
-            .drain()
-            .map(|(_, cb)| DeferredCallback::Settled(cb));
+        let settled = core::mem::take(&mut self.token_callbacks)
+            .into_values()
+            .map(DeferredCallback::Settled);
         self.ready_user_callbacks.extend(settled);
     }
 

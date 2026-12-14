@@ -46,6 +46,7 @@ pub struct MockGpuState {
     pub work_done_status: Option<u32>,
     pub fail_present: bool,
     pub fail_append: bool,
+    pub fail_append_after_submit: bool,
     pub fail_completions: bool,
     pub fail_payload: bool,
     /// When set, the next `SURFACE_GET_CURRENT_TEXTURE` enqueues a token-zero `PRESENT_FAILED`
@@ -345,6 +346,11 @@ impl MockRuntimeGpu {
                     })
                     .collect();
                 state.unmap_writes.push(ranges);
+            }
+            op::QUEUE_SUBMIT => {
+                if state.fail_append_after_submit {
+                    state.fail_append = true;
+                }
             }
             op::QUEUE_ON_SUBMITTED_WORK_DONE => {
                 let token = r.read_u32().unwrap();

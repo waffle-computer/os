@@ -1295,3 +1295,18 @@ fn late_registration_on_closed_connection_respects_active_drain() {
         vec!["first", "late_queue", "late_token"]
     );
 }
+
+#[test]
+fn failed_work_done_flush_settles_map_before_work_done_in_order() {
+    for round in 0..50 {
+        let (gpu, _instance, _adapter, device, queue) = setup_mock(100 + round);
+        gpu.state.lock().unwrap().fail_append_after_submit = true;
+        let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+        let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+        submit_map_and_work_done(&device, &queue, &buffer, &events);
+
+        assert_eq!(*events.lock().unwrap(), vec!["map_error", "work_done"]);
+        let _ = device.poll(wgpu::PollType::Poll);
+        assert_eq!(*events.lock().unwrap(), vec!["map_error", "work_done"]);
+    }
+}
