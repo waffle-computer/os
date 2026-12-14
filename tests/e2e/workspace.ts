@@ -22,7 +22,7 @@ export async function ready(page: Page) {
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
-export async function open(page: Page, url = '/?preload=0') {
+export async function open(page: Page, url = '/') {
   await page.goto(url)
   await ready(page)
 }
@@ -77,11 +77,10 @@ export async function closeSession(page: Page) {
   await halted(page)
 }
 
-// Ephemeral WebKit contexts deny OPFS. Playwright removes the fresh profile on close.
+// Exercise each engine’s disk-backed OPFS. Playwright deletes the profile on close.
 export const test = base.extend({
-  context: async ({ browserName, playwright, baseURL, context, hasTouch, viewport }, use) => {
-    if (browserName !== 'webkit') return use(context)
-    const persistent = await playwright.webkit.launchPersistentContext('', {
+  context: async ({ browserName, playwright, baseURL, hasTouch, viewport }, use) => {
+    const persistent = await playwright[browserName].launchPersistentContext('', {
       baseURL,
       hasTouch,
       viewport,

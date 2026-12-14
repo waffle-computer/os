@@ -1,4 +1,7 @@
 import { test, expect } from 'bun:test'
+import { imagePath, STAMP } from '../../src/session/catalog'
+import { encode, rooted } from '../../src/session/disk'
+import { readManifest } from '../../src/session/inventory'
 import { Phase, Refusal } from '../../src/session/state'
 import { checkContext } from '../../src/session/storage'
 import { fixture, busy, support } from './fixture'
@@ -30,7 +33,7 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
   expect(session.state.phase).toBe(Phase.Ready)
   expect(session.state.defaults).toEqual({
     cwd: '/home/user',
-    env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/bin:/usr/bin' },
+    env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/usr/bin:/bin' },
   })
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
@@ -38,15 +41,8 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
     onBusy: 'error',
   })
   expect(options[0]?.workspaceOwnership?.reloadGraceMs).toBe(1200)
-  expect(events).toEqual([
-    'ready',
-    'mkdir /home/user',
-    'mount /bin',
-    'mount /usr',
-    'mount /Lib',
-    'mount /cross-build',
-    'register base diffutils jq tar python',
-  ])
+  expect(events).toEqual(['ready', 'mkdir /home/user'])
+  expect(options[0]?.preparedReceipts).toEqual([])
   const close = session.close()
   expect(session.close()).toBe(close)
   await close
@@ -86,7 +82,7 @@ test('close abandons startup and joins failed setup exactly once', async () => {
 })
 
 for (const reason of Object.values(Refusal)) {
-  test(`busy / ${reason} only probes an unresponsive owner`, async () => {
+  test(`busy / ${reason} keeps the session busy without opening a second runtime`, async () => {
     const { session, fs, platform, options } = fixture()
     fs.ready = async () => {
       throw busy
@@ -99,7 +95,33 @@ for (const reason of Object.values(Refusal)) {
     expect(session.state.phase).toBe(Phase.Busy)
     await session.takeOver()
     expect(session.state.phase).toBe(Phase.Busy)
-    const probes = options.map((config) => config.workspaceOwnership?.reloadGraceMs)
-    expect(probes).toEqual(reason === Refusal.Unresponsive ? [1200, 0] : [1200])
+    expect(options).toHaveLength(1)
   })
 }
+
+test('malformed system inventories report the conflicting manifest path', async () => {
+  const { session, disk } = fixture()
+  await session.open()
+  const { generation } = await session.status()
+  await session.close()
+  const path = imagePath(generation) + '/' + STAMP
+  const record = await rooted(await disk, (root) => readManifest(root, generation))
+  const invalid = [
+    'truncated{',
+    'null',
+    'false',
+    JSON.stringify({ ...record, files: undefined }),
+    JSON.stringify({ ...record, links: {} }),
+    JSON.stringify({ ...record, files: [null] }),
+    JSON.stringify({ ...record, links: [null] }),
+  ]
+  for (const value of invalid) {
+    const read = await rooted(await disk, async (root) => {
+      const file = await root.open(path, { access: 'write', truncate: true })
+      await file.write(encode(value))
+      await file.close()
+      return readManifest(root, generation)
+    }).catch((error: unknown) => error)
+    expect(read).toEqual(new Error('Unexpected workspace entry at /' + path))
+  }
+})

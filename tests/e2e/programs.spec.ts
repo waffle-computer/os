@@ -1,5 +1,4 @@
 import { expect } from '@playwright/test'
-import { command, screen, submit } from './console'
 import { readdirSync } from 'node:fs'
 import { current, open, test, type Fixture } from './workspace'
 
@@ -15,82 +14,27 @@ async function capture(session: Fixture, argv: readonly string[]) {
   }
 }
 
-test('boot registers guests and first exec fetches only the requested programs', async ({
-  page,
-}) => {
-  test.setTimeout(180_000)
-  const assets: string[] = []
-  page.on('request', (request) => {
-    const path = new URL(request.url()).pathname
-    if (/^\/assets\/(ghostty-vt|bridge|canvas-compose(-scalar)?)-.*\.wasm$/.test(path)) return
-    if (/\.wasm$|python-stdlib|python-blobs/.test(path)) assets.push(path)
-  })
+test('base, family and alias requests join committed installs', async ({ page }) => {
   await open(page)
   const owner = await current(page)
-  const list = await owner.evaluate((s) => s.listPrograms())
-  expect(list).toHaveLength(40)
-  expect(list.every((entry) => entry.state.kind === 'registered')).toBe(true)
-  expect(list.find((entry) => entry.name === 'python')).toMatchObject({
-    package: 'python',
-    aliases: ['/usr/bin/python3', '/bin/python3'],
-  })
-  expect(assets).toEqual([])
-  await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'hi'))
-  expect(await owner.evaluate(capture, ['ls'])).toMatchObject({
-    exit: exited,
-    stdout: 'note\n',
-    stderr: '',
-  })
-  expect(assets).toEqual([expect.stringMatching(/^\/assets\/ls-.*\.wasm$/)])
-
-  const command = ['python3', '-c', 'import json; print(json.dumps({"ok": 42}))']
-  expect(await owner.evaluate(capture, command)).toMatchObject({
-    exit: exited,
-    stdout: '{"ok": 42}\n',
-    stderr: '',
-  })
-  expect(assets).toContain('/python-stdlib.json')
-  expect(assets.some((url) => url.startsWith('/python-blobs/'))).toBe(true)
-  expect(assets.filter((url) => /python-.*\.wasm$/.test(url))).toHaveLength(1)
-  const before = assets.length
   await owner.evaluate(async (s) => {
-    await s.installProgram('python3', '/bin')
-    await s.installProgram('python3', '/usr/bin')
-    await s.installProgram('python')
+    await Promise.all(
+      ['base', 'diffutils', '/bin/python3', 'python3'].map((name) => s.installProgram(name)),
+    )
   })
-  expect(assets).toHaveLength(before)
+  const list = await owner.evaluate((s) => s.listPrograms())
+  expect(list.find((unit) => unit.name === 'python')?.aliases).toEqual([
+    '/usr/bin/python3',
+    '/bin/python3',
+  ])
   expect(
-    await owner.evaluate(({ runtime: { programs } }) =>
-      ['/bin/python3', '/usr/bin/python3'].every(
-        (alias) => programs.get(alias) === programs.get('/usr/bin/python'),
-      ),
-    ),
+    list
+      .filter((unit) => ['diffutils', 'coreutils', 'python'].includes(unit.package))
+      .every((unit) => unit.state.kind === 'installed'),
   ).toBe(true)
 })
 
-test('diff warms one executable and diffutils warms the whole package', async ({ page }) => {
-  await open(page)
-  const owner = await current(page)
-  const states = () =>
-    owner.evaluate((s) =>
-      s
-        .listPrograms()
-        .filter((entry) => entry.package === 'diffutils')
-        .map((entry) => [entry.name, entry.state.kind]),
-    )
-  await owner.evaluate((s) => s.installProgram('diff'))
-  expect(await states()).toEqual([
-    ['diff', 'loaded'],
-    ['cmp', 'registered'],
-  ])
-  await owner.evaluate((s) => s.installProgram('diffutils'))
-  expect(await states()).toEqual([
-    ['diff', 'loaded'],
-    ['cmp', 'loaded'],
-  ])
-})
-
-test('raw Preview 1 bytes in home need execute permission', async ({ page }) => {
+test('prepared bytes in home need execute permission', async ({ page }) => {
   await open(page)
   const owner = await current(page)
   const echo = readdirSync('dist/assets').find((file) => /^echo-.*\.wasm$/.test(file))
@@ -109,20 +53,6 @@ test('raw Preview 1 bytes in home need execute permission', async ({ page }) => 
     stdout: 'raw guest\n',
     stderr: '',
   })
-})
-
-test('pkg install retries the same registered handle after a failed request', async ({ page }) => {
-  await open(page)
-  await page.route('**/assets/jq-*.wasm', (route) => route.fulfill({ status: 404 }), { times: 1 })
-  const owner = await current(page)
-  const handle = await owner.evaluateHandle((s) => s.runtime.programs.get('jq')!)
-  await submit(page, 'pkg install jq')
-  await expect.poll(() => handle.evaluate((h) => h.state.kind)).toBe('error')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-  await submit(page, 'pkg list')
-  await expect.poll(() => screen(page)).toContain('jq  error')
-  await command(page, 'pkg install jq', 'jq ready')
-  expect(await handle.evaluate((h) => h.state.kind)).toBe('loaded')
 })
 
 test('captured streams preserve exact search, filter and xargs bytes', async ({ page }) => {

@@ -8,7 +8,7 @@ import { bootLog } from './log'
 import { fitViewport } from './viewport'
 
 const container = document.querySelector<HTMLElement>('#terminal')!
-const Key = { Enter: '\r', Take: 't', Retry: 'r' } as const
+const Key = { Enter: '\r', Take: 't', Retry: 'r', Interrupt: '\x03' } as const
 const decoder = new TextDecoder()
 let view: View | undefined
 export const visibleLines = () => view?.visibleLines() ?? []
@@ -24,7 +24,10 @@ export async function desktop() {
     attached: () => session?.state.phase === Phase.Running && session.attached,
     writeInput: (bytes) => session!.writeInput(bytes),
     idleInput: (bytes) => {
-      if (bytes.length === 1) input?.(decoder.decode(bytes).toLowerCase())
+      if (bytes.length !== 1) return
+      const key = decoder.decode(bytes).toLowerCase()
+      if (key === Key.Interrupt) session?.cancelLaunch()
+      input?.(key)
     },
     controlChanged: (armed) => controlChanged(armed),
     report,
@@ -75,15 +78,14 @@ function connect(
   ask: (text: string, answer: Listener) => void,
   listen: (listener?: Listener) => void,
 ) {
-  const options = { preload: new URLSearchParams(location.search).get('preload') !== '0' }
   let launcher: AbortController | undefined
   let restarting = false
 
-  const reset = () => session.resetHome(options)
+  const reset = () => session.resetHome()
   function reopen() {
     listen()
     log.begin()
-    return session.open(options)
+    return session.open()
   }
   const reboot = async () => {
     restarting = true
@@ -139,7 +141,7 @@ function connect(
     if (key !== Key.Take) return
     listen()
     log.begin()
-    void session.takeOver(options)
+    void session.takeOver()
   }
 
   function recover(state: State) {
@@ -176,5 +178,5 @@ function connect(
     launcher = new AbortController()
     void launch(launcher.signal)
   }
-  void session.open(options)
+  void session.open()
 }

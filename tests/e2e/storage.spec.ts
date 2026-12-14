@@ -1,13 +1,13 @@
 import { expect } from '@playwright/test'
 import { test, closeSession, current, open, ready, reset, type Fixture } from './workspace'
 
-test('checkpoints home across reload and discards program mounts', async ({ page }) => {
+test('checkpoints home across reload and keeps the installed image', async ({ page }) => {
   await open(page)
   const owner = await current(page)
   await owner.evaluate(async (session) => {
     const fs = session.runtime.filesystem
     await fs.writeFile('/home/user/note', 'keep me')
-    await fs.writeFile('/bin/transient', 'discard')
+    await session.installProgram('ls')
     await session.checkpoint()
   })
   await page.reload()
@@ -17,8 +17,8 @@ test('checkpoints home across reload and discards program mounts', async ({ page
     await fresh.evaluate((session) => session.runtime.filesystem.readText('/home/user/note')),
   ).toBe('keep me')
   expect(
-    await fresh.evaluate((session) => session.runtime.filesystem.lookup('/bin/transient')),
-  ).toBeFalsy()
+    await fresh.evaluate((session) => session.runtime.filesystem.stat('/bin/ls', { follow: true })),
+  ).toBeTruthy()
 })
 
 test('cancel keeps files, confirmed reset removes only home and reopens', async ({ page }) => {
@@ -93,8 +93,12 @@ function failNextSync({ platform }: Fixture) {
     let fail = true
     const root: typeof fs.root = async (...args) => {
       const handle = await fs.root(...args)
-      if (fail) handle.sync = refuse
-      fail = false
+      const unlink = handle.unlink.bind(handle)
+      handle.unlink = async (path, opts) => {
+        if (fail && path === 'home/user') handle.sync = refuse
+        if (path === 'home/user') fail = false
+        return unlink(path, opts)
+      }
       return handle
     }
     const filesystem = Object.create(fs, { root: { value: root } })

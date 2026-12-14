@@ -1,5 +1,4 @@
 import type { Runtime, RuntimeTerminal, RunningCommand } from '@waffle-os/runtime'
-import type { ProgramImage } from './programs'
 
 export interface LaunchOptions {
   cwd?: string
@@ -13,7 +12,7 @@ export const Exit = {
   Signaled: 'signaled',
   Exited: 'exited',
 } as const
-const cancelled = { kind: Exit.Cancelled } as const
+export const cancelled = { kind: Exit.Cancelled } as const
 const MAX_DIMENSION = 0xffff
 const INPUT_CAPACITY = 1024 * 1024
 
@@ -128,20 +127,15 @@ export class Foreground {
 
   async run(
     runtime: Runtime,
-    image: ProgramImage,
-    name: string,
+    path: string,
     args: readonly string[],
-    options: LaunchOptions,
+    options: { cwd: string; env: Record<string, string> },
     stop: AbortSignal,
   ) {
-    const cwd = options.cwd ?? image.defaults.cwd
-    const env = environment(image.defaults.env, options)
+    const { cwd, env } = options
     const failed = new AbortController()
-    const signal = AbortSignal.any([stop, options.signal ?? stop, failed.signal])
+    const signal = AbortSignal.any([stop, failed.signal])
     if (signal.aborted) return cancelled
-    const path = await image.resolve(name, env.PATH, cwd)
-    if (signal.aborted) return cancelled
-    if (!path) return { kind: Exit.Failed, error: 'Command not found' } as const
     const tty = runtime.openTerminal(this.grid)
     const input = new Input(tty, signal)
     const reader = readOutput(tty, this.output ?? (() => {})).catch((error) => failed.abort(error))

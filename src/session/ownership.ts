@@ -1,0 +1,200 @@
+import type { RootedFilesystem } from '@waffle-os/runtime'
+import { CONTROL, CURRENT, IMAGES, imagePath, Mode, TREES, type Manifest } from './catalog'
+import {
+  COMMITTED,
+  conflict,
+  directory,
+  Kind,
+  link,
+  names,
+  owned,
+  removeTree,
+  stat,
+  sync,
+} from './disk'
+import { generationPattern, inspect, readManifest } from './inventory'
+
+const PENDING = CONTROL + '/pending'
+const HOLD = 'hold-'
+const RETIRING = 'retiring-'
+const retiring = (id: string) => CONTROL + '/' + RETIRING + id
+const DRAFT = 'draft-'
+const EMPTY = '-'
+const holdPath = (id: string) => CONTROL + '/' + HOLD + id
+export const draftPath = (id: string) => CONTROL + '/' + DRAFT + id
+export const target = (id: string) => 'images/' + id
+const pointer = (name: string) => '/' + CURRENT + '/' + name
+
+async function fixed(root: RootedFilesystem, path: string, create: boolean) {
+  const entry = await stat(root, path)
+  if (entry?.kind === Kind.Link) {
+    if ((await link(root, path))?.target !== pointer(path)) throw conflict(path)
+    return
+  }
+  if (!create || (entry && (entry.kind !== Kind.Directory || (await names(root, path)).length)))
+    throw conflict(path)
+  if (entry) await root.rmdir(path)
+  await root.symlink(pointer(path), path)
+}
+
+export async function selection(root: RootedFilesystem, bootstrap = false) {
+  await directory(root, CONTROL, bootstrap)
+  await directory(root, IMAGES, bootstrap)
+  const current = await link(root, CURRENT)
+  const id = current?.target.split('/').at(-1)
+  if (current && (!id || !generationPattern.test(id) || current.target !== target(id)))
+    throw conflict(CURRENT)
+  for (const path of TREES) await fixed(root, path, bootstrap && !current)
+  return { id, version: current?.version }
+}
+
+export async function pin(root: RootedFilesystem, record?: Manifest) {
+  const current = await selection(root)
+  if (current.id !== record?.generation) throw conflict(CURRENT)
+  if (current.id && JSON.stringify(await readManifest(root, current.id)) !== JSON.stringify(record))
+    throw conflict(CURRENT)
+  return current
+}
+
+async function journal(root: RootedFilesystem) {
+  const pending = await link(root, PENDING)
+  if (!pending) return
+  const [id, prior, ...extra] = pending.target.split('/')
+  if (
+    !id ||
+    !generationPattern.test(id) ||
+    !prior ||
+    extra.length ||
+    prior === id ||
+    (prior !== EMPTY && !generationPattern.test(prior))
+  )
+    throw conflict(PENDING)
+  return { id, prior: prior === EMPTY ? undefined : prior }
+}
+
+export async function reserve(
+  root: RootedFilesystem,
+  id: string,
+  signal: AbortSignal,
+  prior?: string,
+) {
+  if ((await stat(root, draftPath(id))) || (await stat(root, imagePath(id))))
+    throw conflict(imagePath(id))
+  signal.throwIfAborted()
+  await root.symlink(id + '/' + (prior ?? EMPTY), PENDING)
+  await sync(root)
+  signal.throwIfAborted()
+  await root.mkdir(draftPath(id), { mode: Mode.Private })
+}
+
+export async function hold(root: RootedFilesystem, id: string) {
+  await root.symlink(target(id), holdPath(id))
+  await sync(root)
+}
+
+async function identify(root: RootedFilesystem, id: string) {
+  if (!generationPattern.test(id) || (await link(root, holdPath(id)))?.target !== target(id))
+    throw conflict(holdPath(id))
+}
+
+async function reap(root: RootedFilesystem, path: string, signal: AbortSignal) {
+  const entry = await stat(root, path)
+  if (!entry) return
+  if (!owned(entry, Kind.Directory)) throw conflict(path)
+  try {
+    await removeTree(root, path, signal)
+    await sync(root)
+  } catch (error) {
+    throw new Error('Failed to reclaim /' + path, { cause: error })
+  }
+}
+
+// Only the durable intent can authorize deletion. Keep it until the deletion itself is durable.
+export async function recover(
+  root: RootedFilesystem,
+  selected: string | undefined,
+  signal: AbortSignal,
+) {
+  const pending = await journal(root)
+  if (!pending) return
+  const { id, prior } = pending
+  signal.throwIfAborted()
+  const result = await root.reconcile(id)
+  if (result.status === COMMITTED && selected !== id) throw conflict(CURRENT)
+  signal.throwIfAborted()
+  if (selected === id) {
+    await sync(root)
+    await readManifest(root, id)
+    if (prior && !(await link(root, holdPath(prior)))) await reap(root, imagePath(prior), signal)
+  } else {
+    if (selected !== prior) throw conflict(CURRENT)
+    await reap(root, draftPath(id), signal)
+    await reap(root, imagePath(id), signal)
+    if (prior && (await link(root, holdPath(prior)))) {
+      await identify(root, prior)
+      await root.unlink(holdPath(prior))
+    }
+  }
+  signal.throwIfAborted()
+  await root.unlink(PENDING)
+  try {
+    await sync(root)
+  } catch (cause) {
+    throw new Error('Could not sync removal of /' + PENDING, { cause })
+  }
+}
+
+export async function management(root: RootedFilesystem, selected: string | undefined) {
+  const held: string[] = []
+  for (const name of await names(root, CONTROL)) {
+    if (CONTROL + '/' + name === CURRENT || CONTROL + '/' + name === IMAGES) continue
+    if (name.startsWith(RETIRING)) {
+      await identify(root, name.slice(RETIRING.length))
+      continue
+    }
+    if (!name.startsWith(HOLD)) throw conflict(CONTROL + '/' + name)
+    const id = name.slice(HOLD.length)
+    await identify(root, id)
+    if (id === selected) throw conflict(holdPath(id))
+    held.push(id)
+  }
+  for (const id of await names(root, IMAGES)) {
+    if (id !== selected && !held.includes(id)) throw conflict(imagePath(id))
+  }
+  return held
+}
+
+export type Confirmation = (paths: string[]) => Promise<boolean>
+export async function retire(
+  root: RootedFilesystem,
+  record: Manifest,
+  id: string,
+  signal: AbortSignal,
+  confirm: Confirmation,
+) {
+  await pin(root, record)
+  if (id === record.generation) throw conflict(CURRENT)
+  await identify(root, id)
+  if (!(await stat(root, imagePath(id)))) return finishRetirement(root, id, signal)
+  const previous = await readManifest(root, id)
+  const scan = await inspect(root, previous, signal)
+  if (scan.paths.length && !(await confirm(scan.paths.map((path) => '/' + imagePath(id) + path))))
+    return false
+  signal.throwIfAborted()
+  await pin(root, record)
+  await identify(root, id)
+  const recheck = await inspect(root, await readManifest(root, id), signal)
+  if (scan.fingerprint !== recheck.fingerprint) throw new Error('Files changed. Review them again.')
+  signal.throwIfAborted()
+  await root.rename(imagePath(id), retiring(id), { noReplace: true })
+  await sync(root)
+  return finishRetirement(root, id, signal)
+}
+
+async function finishRetirement(root: RootedFilesystem, id: string, signal: AbortSignal) {
+  await reap(root, retiring(id), signal)
+  await sync(root)
+  await root.unlink(holdPath(id))
+  await sync(root)
+  return true
+}

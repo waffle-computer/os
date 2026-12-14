@@ -1,10 +1,13 @@
 import type {
   Runtime,
+  RootedFilesystem,
   RuntimeOptions,
   RuntimeSupport,
   WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
-import type { ProgramHandle, ProgramPackage } from '@waffle-os/runtime/programs'
+import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
+import { afterEach } from 'bun:test'
+import type { Image } from '../../src/session/catalog'
 import { Session } from '../../src/session/session'
 import { Refusal } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
@@ -12,7 +15,23 @@ import { WORKSPACE } from '../../src/session/storage'
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = Object.assign(new Error('Workspace busy'), { code: 'WORKSPACE_BUSY' })
 
-export function fixture() {
+const disks = new Set<ReturnType<typeof createTestFilesystem>>()
+afterEach(async () => {
+  for (const disk of disks) await (await disk).dispose()
+  disks.clear()
+})
+export function fixture(
+  image: Image = {
+    units: [],
+    id: '0'.repeat(64),
+    host: 8,
+    release: 'test',
+    urls: {},
+    archive: { sha256: '', compressedBytes: 0, payloadFiles: 0 },
+  },
+) {
+  const disk = createTestFilesystem({ storage: 'disk' })
+  disks.add(disk)
   const events: string[] = []
   const options: RuntimeOptions[] = []
   const root = {
@@ -36,15 +55,41 @@ export function fixture() {
       if (!fs.onOwnershipLost) throw new Error('Missing loss handler')
       events.push('ready')
     },
-    async resolvePath(_path: string): Promise<{ kind: string } | undefined> {
-      return undefined
+    async stat(_path: string): Promise<{ kind: string } | undefined> {
+      return { kind: 'file' }
     },
     async mkdirp(path: string) {
       events.push(`mkdir ${path}`)
+      const handle = await (await disk).root('/')
+      try {
+        await handle.mkdir(path.slice(1), { recursive: true })
+      } finally {
+        await handle.close()
+      }
     },
     async root(path: string, { symlinks }: { symlinks: string }) {
-      events.push(`root ${path} ${symlinks}`)
-      return root
+      const handle = await (await disk).root(path, { symlinks: symlinks as 'reject' })
+      const unlink = handle.unlink.bind(handle)
+      const sync = handle.sync.bind(handle)
+      const close = handle.close.bind(handle)
+      let reset = false
+      handle.unlink = async (name, opts) => {
+        if (name === 'home/user') {
+          reset = true
+          events.push('root / reject')
+          await root.unlink(name, { recursive: Boolean(opts?.recursive) })
+        }
+        return unlink(name, opts)
+      }
+      handle.sync = async () => {
+        if (reset && (await root.sync()).kind !== 'durable') throw new Error('volatile')
+        return sync()
+      }
+      handle.close = async () => {
+        if (reset) await root.close()
+        return close()
+      }
+      return handle as RootedFilesystem
     },
     async flush() {
       events.push('flush')
@@ -55,29 +100,12 @@ export function fixture() {
   }
   const runtime = {
     filesystem: fs,
-    programs: {
-      path: ['/bin', '/usr/bin'],
-      status: (): readonly ProgramHandle[] => [],
-      async onDemand(...packages: ProgramPackage[]) {
-        events.push('register ' + packages.map((pkg) => pkg.name).join(' '))
-      },
-      async preload(pkg: ProgramPackage) {
-        events.push('preload ' + pkg.name)
-      },
-      get(_path: string): { preload(): Promise<void> } | undefined {
-        return undefined
-      },
-    },
-    mounts: {
-      async mount({ at }: { at: string }) {
-        events.push(`mount ${at}`)
-      },
-    },
     async dispose() {
       events.push('dispose')
     },
   }
   const platform: ConstructorParameters<typeof Session>[0] = {
+    image,
     createRuntime(config) {
       options.push(config)
       return runtime as unknown as Runtime
@@ -94,5 +122,5 @@ export function fixture() {
     const request: WorkspaceReleaseRequest = { workspace: WORKSPACE, signal }
     return options.at(-1)!.workspaceOwnership!.onReleaseRequest!(request)
   }
-  return { session, platform, runtime, options, fs, root, events, release }
+  return { disk, session, platform, runtime, options, fs, root, events, release }
 }

@@ -1,18 +1,20 @@
-import type { Runtime, RuntimeFilesystem, RuntimeSupport } from '@waffle-os/runtime'
+import { Kind, rooted, stat, sync } from './disk'
+import { pin } from './ownership'
+import type { Manifest } from './catalog'
+import type {
+  Runtime,
+  RuntimeFilesystem,
+  RuntimeSupport,
+  RootedFilesystem,
+} from '@waffle-os/runtime'
 
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
 export const RELOAD_GRACE_MS = 1_200
-export const NO_GRACE = 0
-const HOME_PARENT = '/home'
+const HOME_PARENT = 'home'
 const HOME_ENTRY = 'home/user'
 export const DIRECTORY = 'dir'
 export const HOME = `/${HOME_ENTRY}`
-export const PROGRAM_TREES = ['/bin', '/usr', '/Lib', '/cross-build']
-const TEMPORARY = 'tmpfs'
-const ROOT_OPTIONS = { symlinks: 'reject' } as const
-const DURABLE = 'durable'
-
 export function checkContext(secure: boolean, isolated: boolean, topLevel: boolean) {
   if (!secure) throw new Error('A secure context is required.')
   if (!topLevel) throw new Error('Embedded pages cannot open this workspace.')
@@ -47,32 +49,32 @@ export async function prepare(runtime: Runtime, signal: AbortSignal) {
   signal.throwIfAborted()
   if (filesystem.vfs.storage !== OPFS)
     throw new Error(`Unexpected storage backend ${filesystem.vfs.storage}.`)
-  // Public rooted handles create as root. mkdirp creates a guest-owned home.
-  // Before admission, no guest can replace either component between checks.
-  for (const path of [HOME_PARENT, HOME]) {
-    const entry = await filesystem.resolvePath(path)
-    if (entry && entry.kind !== DIRECTORY) throw new Error(`Expected a directory at ${path}.`)
-  }
-  await filesystem.mkdirp(HOME)
-}
-
-export async function mountPrograms({ mounts }: Runtime, signal: AbortSignal) {
-  for (const at of PROGRAM_TREES) {
-    signal.throwIfAborted()
-    await mounts.mount({ at, type: TEMPORARY, createMountPoint: true })
-  }
+  const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()
+  if (!exists) await filesystem.mkdirp(HOME)
 }
 
-export async function replaceHome(filesystem: RuntimeFilesystem, signal: AbortSignal) {
-  const root = await filesystem.root('/', ROOT_OPTIONS)
-  try {
-    signal.throwIfAborted()
-    await root.unlink(HOME_ENTRY, { recursive: true })
-    await filesystem.mkdirp(HOME)
-    const receipt = await root.sync()
-    if (receipt.kind !== DURABLE) throw new Error('Storage did not confirm a durable save.')
-  } finally {
-    await root.close()
+async function checkHome(root: RootedFilesystem) {
+  for (const path of [HOME_PARENT, HOME_ENTRY]) {
+    const entry = await stat(root, path)
+    if (entry && entry.kind !== Kind.Directory) throw new Error('Expected a directory at /' + path)
+    if (!entry) return false
   }
+  return true
+}
+
+export async function replaceHome(
+  filesystem: RuntimeFilesystem,
+  signal: AbortSignal,
+  record: Manifest,
+) {
+  await rooted(filesystem, async (root) => {
+    await pin(root, record)
+    await checkHome(root)
+    signal.throwIfAborted()
+    if (await stat(root, HOME_ENTRY)) await root.unlink(HOME_ENTRY, { recursive: true })
+    signal.throwIfAborted()
+    await filesystem.mkdirp(HOME)
+    await sync(root)
+  })
 }

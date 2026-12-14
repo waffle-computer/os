@@ -9,8 +9,10 @@ bun run dev
 
 Open the local URL in its own tab. Remote hosts need HTTPS and cross-origin isolation. Files live in this browser's origin-private storage. Clearing site data removes them.
 
-You can start typing while 40 programs, including Python, load in the background. Open `/?preload=0` to load commands on first use. Type `help` for commands or `status` for storage, program and terminal details.
+The first boot installs commands in the background. Try `ls` or `python3 -c 'print(42)'`. A command waits for its files. Ctrl+C cancels the wait. Later boots reuse installed files from OPFS.
 
-Only one tab can write at a time. Press `t` to ask the idle tab to save and release the workspace or `r` to retry. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation.
+Use `pkg list` to see what is installed and `pkg install NAME` to retry a download. After an upgrade, `status` shows where to find any saved system edits. Copy what you want into home before running `pkg clean`.
+
+Only one tab can write at a time. Press `t` to ask the idle tab to save and release the workspace or `r` to retry. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
 
 See the [ownership map](docs/architecture/owners.md) and [verification commands](AGENTS.md).

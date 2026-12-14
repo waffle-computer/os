@@ -1,13 +1,13 @@
 # Waffle OS ownership
 
-| Boundary        | Responsibility                                                                                                                                                                                                                                                     |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/session/`  | Owns one runtime, its workspace lease, program collection, launch directory and base environment. Keeps the last valid terminal grid and at most one foreground command, PTY and reader. Handles launch, byte I/O, resize, package operations, reset and disposal. |
-| `src/launcher/` | Runs the temporary prompt and parses literal arguments. Passes only directory and environment changes from `cd`, `export` and `unset` to `session.runForeground`.                                                                                                  |
-| `src/terminal/` | Owns one Ghostty instance, font, theme, focus, prompt extension and subscriptions. Routes bytes to console prompts or the attached guest. Has no runtime handle.                                                                                                   |
-| `src/ui/`       | Owns the viewport, boot log, recovery prompts and touch keys. Selects `initialProgram`.                                                                                                                                                                            |
-| Waffle          | Manages files, writer exclusion, launch permissions, processes, signals, termios and the program cache.                                                                                                                                                            |
-| Ghostty         | Parses VT sequences, encodes keys, fits the grid and paints the terminal.                                                                                                                                                                                          |
+| Boundary        | Responsibility                                                                                                                                                                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/session/`  | Owns one runtime, its workspace lease, installed image, launch directory and base environment. Keeps the last valid terminal grid and at most one foreground command, PTY and reader. Handles launch, byte I/O, resize, package operations, reset and disposal. |
+| `src/launcher/` | Runs the temporary prompt and parses literal arguments. Passes only directory and environment changes from `cd`, `export` and `unset` to `session.runForeground`.                                                                                               |
+| `src/terminal/` | Owns one Ghostty instance, font, theme, focus, prompt extension and subscriptions. Routes bytes to console prompts or the attached guest. Has no runtime handle.                                                                                                |
+| `src/ui/`       | Owns the viewport, boot log, recovery prompts and touch keys. Selects `initialProgram`.                                                                                                                                                                         |
+| Waffle          | Manages files, writer exclusion, launch permissions, processes, signals, termios and the program cache.                                                                                                                                                         |
+| Ghostty         | Parses VT sequences, encodes keys, fits the grid and paints the terminal.                                                                                                                                                                                       |
 
 ## Terminal design
 
@@ -17,7 +17,7 @@ The UI selects the initial program. When a shell ships, select `session.runForeg
 
 ### Threat model and non-goals
 
-Treat input, files and guest output as untrusted. Parse literal arguments with unbash, send output to Ghostty and keep clipboard writes disabled. Require confirmation to reset home. The launcher has no shell evaluation or job control. The runtime owns process groups and signals. Runtime 0.0.179 can drop unread PTY output at exit.
+Treat input, files and guest output as untrusted. Parse literal arguments with unbash, send output to Ghostty and keep clipboard writes disabled. Require confirmation to reset home. The launcher has no shell evaluation or job control. The runtime owns process groups and signals. Use captured streams to check exact bytes when a guest exits.
 
 ### Prior art and verification
 
@@ -37,18 +37,22 @@ The preview trusts a fixed build tree and serves regular files inside its canoni
 
 Use Bun's file responses and HTTP server for the staged build. Vite preview remains the local development command. Follow the [Waffle PTY fixtures](https://github.com/waffle-computer/kernel/blob/6e3bce3a6b5ba618e651fb43f22bf5d6c4fbcf8b/packages/waffle/tests/fixtures/tty-guests.ts) and assemble a test guest with WABT. Verify signal delivery and terminal dimensions in the guest, then check echo and interrupts on its successor. Compare the production build and cold transfer with the previous terminal.
 
-## Console boot
+## System image
 
-Boot used to wait for every program download. Finish boot when Waffle has mounted the workspace and registered the programs. The UI times the four completed steps and prints the waffle and prompt. Remove the progress row and its interrupt handler. Only `status` prints the loaded count and whether a pass is running.
+The build reads the package descriptors, checks the Wasm and archive digests, and hashes the layout and receipts independently of asset URLs. Only the bundled receipts authorize prepared execution. Waffle follows the chosen command path, checks permissions and runs its bytes.
 
-The session starts one optional warmup after publishing readiness. Explicit preload calls join that pass or start one with their own options when idle. Four workers visit common commands first and Python last. Foreground commands go straight to Waffle, which shares a load across callers and aliases. Keep the browser cache for hashed files and revalidate the shell. Missing assets must return an uncached error.
+The session publishes an empty image before the first prompt. Four downloads can run at once. Common commands come first. Python and its library publish together after the other downloads settle. A command can wait for an exact catalog path without occupying a PTY or the guest slot.
+
+Each generation under `/.waffle/images` has a completion manifest. The fixed links for `/usr`, `/bin`, `/Lib` and `/cross-build` all pass through `/.waffle/current`. The session syncs the draft and its final name before switching that link. A matching boot reads the manifest and resumes only missing commands. The launcher keeps logical paths across switches.
 
 ### Threat model and non-goals
 
-A stalled or failed payload must leave unrelated commands, saving and handoff available. Stop scheduling loads on reset, close or ownership loss. Waffle cancels ordinary Wasm requests at disposal. Use the Python package's source option for a cancellable interpreter request and its disposal hook to stop standard library downloads before the runtime waits for them. Ignore late results from a retired image and keep Waffle's disposal and durable reset barriers. Failed handles remain available for retry. Offline boot, a second cache and changes to shell syntax are out of scope.
+Trust the build, Waffle's exclusive lease and durable receipts. Treat downloads, guest edits and interrupted writes as fallible. Use rooted handles that reject traversal through symlinks. A durable intent identifies unfinished work. Reconcile an uncertain switch before reclaiming space. Preserve unknown entries and stop on unexpected anchors.
 
-### Prior art, slices and verification
+An upgrade verifies the previous inventory and hardlinks matching files. Keep edited generations until the user has copied their changes and confirmed removal. Reset validates the selected generation and home ancestors, replaces only `/home/user` and reopens the same image. Neither operation promises offline delivery of the web application.
 
-[WebVM](https://github.com/leaningtech/webvm/blob/main/src/lib/WebVM.svelte) opens its terminal on mount. Keep Ghostty and use Waffle's program handles with AbortSignal. Follow [v86's reboot test](https://github.com/copy/v86/blob/master/tests/api/reboot.js) by checking the prompt and command output across boots.
+### Prior art and verification
 
-First test session readiness, shared loads and cancellation. Then test the built console with a held download in Chromium, Firefox and WebKit. Verify lazy startup, retries, cache headers and command execution after warmup without new payload requests. Compare cold transfer through readiness and total build size with main.
+[OSTree](https://ostreedev.github.io/ostree/atomic-upgrades/) publishes deployments as complete trees. [Nix profiles](https://nix.dev/manual/nix/stable/package-management/profiles.html) switch generations through links. Waffle supplies the durable switch and disk recovery. The Python package verifies and expands its own archive.
+
+Test closed-tab remounts with payload requests blocked, cancelled waits, executable copies, logical directories, interrupted upgrades, quota failures, edit retention and takeover during extraction. Compare cold and warm boots on the same engines.

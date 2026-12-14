@@ -1,4 +1,4 @@
-import type { ProgramImage } from './programs'
+import type { defaults } from './programs'
 import type { storageInfo } from './storage'
 
 export const Phase = {
@@ -15,12 +15,11 @@ export type Phase = (typeof Phase)[keyof typeof Phase]
 export interface State {
   readonly phase: Phase
   readonly running?: string
-  readonly loading?: string
   readonly message?: string
   readonly backend?: string
   readonly storage?: Awaited<ReturnType<typeof storageInfo>>
   readonly saveError?: string
-  readonly defaults?: ProgramImage['defaults']
+  readonly defaults?: typeof defaults
   readonly ownershipLost?: boolean
   readonly synced?: boolean
   readonly closing?: boolean
@@ -41,14 +40,14 @@ export const BUSY_POLICY = 'error'
 export const Stage = {
   Preflight: 'preflight',
   Storage: 'storage',
-  Mounts: 'mounts',
-  Programs: 'programs',
+  Image: 'image',
+  Upgrade: 'upgrade',
   Ready: 'ready',
 } as const
 
 export type BootEvent =
   | { stage: typeof Stage.Preflight; startedAt: number }
   | { stage: typeof Stage.Storage; storage: Awaited<ReturnType<typeof storageInfo>> }
-  | { stage: typeof Stage.Mounts; paths: readonly string[] }
-  | { stage: typeof Stage.Programs; total: number }
+  | { stage: typeof Stage.Image; installed: number; total: number; held: string[] }
+  | { stage: typeof Stage.Upgrade; release: string; detail: string }
   | { stage: typeof Stage.Ready; message?: string }

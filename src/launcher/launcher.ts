@@ -3,7 +3,7 @@ import { environment, Exit } from '../session/foreground'
 import { Builtin, parseLine } from './parse'
 
 const Read = { Submit: 'submit', Interrupt: 'interrupt', End: 'end' } as const
-const PackageAction = { List: 'list', Install: 'install' } as const
+const PackageAction = { List: 'list', Install: 'install', Clean: 'clean' } as const
 const PWD = 'PWD'
 const NAME = /^[a-zA-Z_][a-zA-Z_0-9]*$/
 const GREETING = 'Welcome to Waffle OS (wasm32-wasi)'
@@ -12,7 +12,7 @@ const HELP = [
   'No pipes, redirection, expansions or background jobs.',
   'Try touch note, ls, find . -name note or clear.',
   'cd [path]   pwd   export [NAME=value ...]   unset NAME ...',
-  'pkg list   pkg install NAME   status   save   reset   reboot   poweroff   exit',
+  'pkg list   pkg install NAME   pkg clean   status   save   reset   reboot   poweroff   exit',
 ].join('\r\n')
 
 type LaunchSession = Pick<
@@ -21,6 +21,7 @@ type LaunchSession = Pick<
   | 'resolveDirectory'
   | 'listPrograms'
   | 'installProgram'
+  | 'cleanImages'
   | 'runForeground'
   | 'close'
   | 'status'
@@ -43,13 +44,18 @@ export async function confirmReset(prompt: Ports['prompt'], signal?: AbortSignal
 }
 
 async function status(session: LaunchSession) {
-  const { backend, loaded, total, preloading, cols, rows, storage } = await session.status()
+  const { backend, installed, total, pending, failed, image, held, cols, rows, storage } =
+    await session.status()
   const { usage, quota } = storage.estimate ?? {}
   return [
     `/home/user on ${backend.toUpperCase()}`,
     `Storage: ${usage ?? 'unknown'} bytes used, ${quota ?? 'unknown'} bytes quota`,
     `Persisted: ${storage.persisted ?? 'unknown'}`,
-    `Programs: ${loaded}/${total} loaded${preloading ? ' (warming in background)' : ''}`,
+    `Programs: ${installed}/${total} installed, ${pending} pending, ${failed} failed`,
+    'Image: ' + image,
+    ...held.map(
+      (id) => 'Saved edits in /.waffle/images/' + id + ' (copy files, then run pkg clean)',
+    ),
     `Terminal: ${cols}x${rows}`,
   ].join('\r\n')
 }
@@ -103,9 +109,19 @@ export async function runLauncher(
       for (const entry of session.listPrograms()) print(`${entry.name}  ${entry.state.kind}`)
       return
     }
+    if (action === PackageAction.Clean && args.length === 1) {
+      return session.cleanImages(async (paths) => {
+        for (const path of paths) print(path)
+        const answer = await prompt(
+          'Discard these originals after copying your edits? [y/N] ',
+          signal,
+        )
+        return !signal?.aborted && answer.kind === Read.Submit && /^(y|yes)$/i.test(answer.text)
+      })
+    }
     if (action !== PackageAction.Install || !name || args.length !== 2)
-      throw new Error('Use pkg list or pkg install NAME')
-    await session.installProgram(name, effective().PATH ?? '')
+      throw new Error('Use pkg list, pkg install NAME or pkg clean')
+    await session.installProgram(name)
     print(`${name} ready`)
   }
 

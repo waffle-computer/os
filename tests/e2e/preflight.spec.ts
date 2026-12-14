@@ -38,7 +38,7 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
       body: deny + ';\n' + (await response.text()),
     })
   })
-  await page.goto('/?preload=0')
+  await page.goto('/')
   await expect(page.getByRole('status')).toContainText('OPFS blocked')
   await expect(page.getByRole('status')).toContainText('storage enabled')
   await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*OPFS blocked.*Press Enter to retry:/s)

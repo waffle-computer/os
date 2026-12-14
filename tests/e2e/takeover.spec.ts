@@ -5,7 +5,7 @@ const busy = 'held by another tab'
 async function contender(owner: Page) {
   await open(owner)
   const other = await owner.context().newPage()
-  await other.goto('/?preload=0')
+  await other.goto('/')
   await expect(other.getByRole('status')).toContainText(busy)
   return other
 }
@@ -70,16 +70,16 @@ async function watchBoots(page: Page) {
   })
 }
 
-test('owner closes before takeover, one immediate OPFS open succeeds', async ({ page }) => {
+test('takeover of an idle OPFS root opens once with normal reload grace', async ({ page }) => {
   const other = await contender(page)
   const calls = await watchBoots(other)
   await page.close()
   await take(other)
   await ready(other)
-  expect(await calls.jsonValue()).toEqual([{ grace: 0, policy: 'error' }])
+  expect(await calls.jsonValue()).toEqual([{ grace: 1200, policy: 'error' }])
 })
 
-test('an unresponsive writer keeps the lease through one immediate open', async ({ page }) => {
+test('an unresponsive writer keeps the lease without another open attempt', async ({ page }) => {
   const other = await contender(page)
   const calls = await watchBoots(other)
   await page.close()
@@ -99,9 +99,8 @@ test('an unresponsive writer keeps the lease through one immediate open', async 
   })
   try {
     await take(other)
-    await expect.poll(() => calls.jsonValue()).toEqual([{ grace: 0, policy: 'error' }])
-    await expect(other.getByRole('status')).toContainText(busy)
-    expect(await calls.jsonValue()).toHaveLength(1)
+    await expect(other.getByRole('status')).toContainText('did not respond')
+    expect(await calls.jsonValue()).toEqual([])
   } finally {
     await release.evaluate((stop) => stop())
   }

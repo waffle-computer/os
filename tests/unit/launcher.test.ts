@@ -112,7 +112,7 @@ test('abort joins an outstanding prompt without closing a new session', async ()
 
 test('cd checks the directory, exports update atomically and clear runs as a guest', async () => {
   const { session, fs } = fixture()
-  fs.resolvePath = async (path) => (path === '/home/user/docs' ? { kind: 'dir', path } : undefined)
+  fs.stat = async (path) => (path === '/home/user/docs' ? { kind: 'dir', path } : undefined)
   await session.open()
   const commands = [
     'cd docs',
@@ -137,6 +137,7 @@ test('cd checks the directory, exports update atomically and clear runs as a gue
       resolveDirectory: session.resolveDirectory.bind(session),
       runForeground,
       installProgram,
+      cleanImages: async () => {},
       listPrograms: () => [],
       close: () => session.close(),
       checkpoint: () => session.checkpoint(),
@@ -154,7 +155,7 @@ test('cd checks the directory, exports update atomically and clear runs as a gue
   expect(lines).toContain('MSG=a b')
   expect(lines.some((line) => line.startsWith('TERM='))).toBe(false)
   expect(lines).toContain('clear exited with status 1')
-  expect(installProgram).toHaveBeenCalledWith('ls', '/usr/bin')
+  expect(installProgram).toHaveBeenCalledWith('ls')
   expect(runForeground).toHaveBeenCalledWith('clear', [], {
     cwd: '/home/user/docs',
     env: { PATH: '/usr/bin', PWD: '/home/user/docs', MSG: 'a b' },
@@ -177,7 +178,8 @@ test('status uses live geometry and poweroff flushes and releases home', async (
     reboot: async () => {},
   })
   expect(lines.join('')).toContain('/home/user on OPFS')
-  expect(lines.join('')).toContain('Programs: 0/0 loaded\r\nTerminal: 93x31')
+  expect(lines.join('')).toContain('Programs: 0/0 installed, 0 pending, 0 failed')
+  expect(lines.join('')).toContain('Terminal: 93x31')
   expect(events.slice(-3)).toEqual(['flush', 'flush', 'dispose'])
 })
 
