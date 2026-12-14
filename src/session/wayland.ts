@@ -1,4 +1,6 @@
 import type {
+  DisplayGpuClient,
+  GraphicsSession,
   DisplayPackedRect,
   DisplayPixelFormat,
   DisplayRect,
@@ -79,7 +81,29 @@ export interface DisplayHost {
   ): Promise<DisplayHostRevisionCommit>
 }
 
+export interface DisplayHostGpuBinding {
+  readonly id: number
+  readonly resizeGeneration: number
+  commit(ticket: number): Promise<void>
+  abandon(ticket: number): Promise<void>
+  dispose(): Promise<void>
+}
+
+export interface DisplayHostGpuClient {
+  readonly signal: AbortSignal
+  readonly pid: number
+  readonly generation: number
+  bind(surface: DisplayHostSurface, resizeGeneration: number): Promise<DisplayHostGpuBinding>
+}
+
+type GpuListener = (client: DisplayHostGpuClient) => void
+
+interface WaylandOwner extends WaylandRuntimePort {
+  graphics(): Promise<GraphicsSession | undefined>
+}
+
 export interface WaylandRuntimePort {
+  onGpuClientOpen(listener: GpuListener): () => void
   readonly listenerPort: MessagePort
   readonly readRectsPort: MessagePort
   readonly keymapHandle: string | null
@@ -100,9 +124,10 @@ function toRuntimeFrame(frame: DisplayHostShmFrame): DisplayShmFrame {
   }
 }
 
-function wrapDisplay(display: RuntimeDisplay): DisplayHost {
-  const rawByWrapped = new WeakMap<DisplayHostSurface, DisplaySurface>()
-
+function wrapDisplay(
+  display: RuntimeDisplay,
+  rawByWrapped: WeakMap<DisplayHostSurface, DisplaySurface>,
+): DisplayHost {
   return {
     createSurface(canvas, options) {
       const surface = display.createSurface(canvas, options)
@@ -144,7 +169,7 @@ async function ensureRuntimeDirectory(runtime: Runtime): Promise<void> {
 export async function openWaylandRuntime(
   runtime: Runtime,
   signal: AbortSignal,
-): Promise<WaylandRuntimePort> {
+): Promise<WaylandOwner> {
   signal.throwIfAborted()
   await ensureRuntimeDirectory(runtime)
   signal.throwIfAborted()
@@ -188,7 +213,26 @@ export async function openWaylandRuntime(
 
   let closed = false
   let closing: Promise<void> | undefined
+  let raw: Promise<RuntimeDisplay> | undefined
   let displayPromise: Promise<DisplayHost> | undefined
+  let policy: GraphicsSession | undefined
+  const surfaces = new WeakMap<DisplayHostSurface, DisplaySurface>()
+  const listeners = new Set<GpuListener>()
+  const display = () => (raw ??= runtime.display())
+  const opened = (client: DisplayGpuClient) => {
+    if (closed) return
+    const wrapped: DisplayHostGpuClient = {
+      signal: client.signal,
+      pid: client.pid,
+      generation: client.generation,
+      async bind(surface, generation) {
+        const original = surfaces.get(surface)
+        if (closed || !original) throw new Error('Display surface unavailable')
+        return client.bind(original, generation)
+      },
+    }
+    for (const listener of listeners) listener(wrapped)
+  }
 
   const activeListener = listener
   const activeReadRectsPort = readRectsPort
@@ -198,14 +242,26 @@ export async function openWaylandRuntime(
     readRectsPort: activeReadRectsPort,
     keymapHandle,
     keymapSize,
+    onGpuClientOpen(listener) {
+      if (!closed) listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    async graphics() {
+      if (closed) return
+      const owner = await display()
+      if (closed || signal.aborted) return
+      return (policy ??= owner.createGraphicsSession(opened))
+    },
     openDisplay() {
       if (closed) return Promise.reject(new Error('Wayland runtime is closed'))
-      displayPromise ??= runtime.display().then(wrapDisplay)
+      displayPromise ??= display().then((owner) => wrapDisplay(owner, surfaces))
       return displayPromise
     },
     close() {
       if (closing) return closing
       closed = true
+      listeners.clear()
+      policy?.revoke()
       closing = Promise.resolve()
         .then(async () => {
           try {

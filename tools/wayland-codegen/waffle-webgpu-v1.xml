@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="waffle_webgpu_v1">
+  <interface name="waffle_webgpu_manager_v1" version="1">
+    <enum name="error">
+      <entry name="already_constructed" value="0"/>
+      <entry name="ineligible" value="1"/>
+      <entry name="invalid_surface" value="2"/>
+      <entry name="invalid_ticket" value="3"/>
+      <entry name="stale_generation" value="4"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="get_surface">
+      <description summary="bind a Wayland surface to this process image">
+        The compositor sends bound or revoked before completing a later
+        wl_display.sync. Wait for bound before using the binding ID.
+      </description>
+      <arg name="id" type="new_id" interface="waffle_webgpu_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="waffle_webgpu_surface_v1" version="1">
+    <description summary="a revocable source of single-use buffers">
+      The binding belongs to one wl_surface and one resize generation.
+      Acknowledging a configure that changes the size revokes the binding.
+      Request a new binding for the new size.
+    </description>
+    <enum name="revoke_reason">
+      <entry name="surface_lost" value="0"/>
+      <entry name="grant_revoked" value="1"/>
+      <entry name="resized" value="2"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="redeem_ticket">
+      <description summary="turn a present ticket into a single-use wl_buffer">
+        Present issues increasing nonzero tickets per binding. Redeem or
+        abandon each new ticket in increasing order. Attach the buffer only
+        to its original surface. A successful commit releases the buffer
+        after the display publishes the frame.
+      </description>
+      <arg name="buffer" type="new_id" interface="wl_buffer"/>
+      <arg name="ticket" type="uint"/>
+      <arg name="resize_generation" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+
+    <request name="abandon_ticket">
+      <description summary="cancel a ticket before commit">
+        Abandoning a new ticket also retires all lower unredeemed numbers.
+        A redeemed buffer may be abandoned until it is committed.
+      </description>
+      <arg name="ticket" type="uint"/>
+      <arg name="resize_generation" type="uint"/>
+    </request>
+
+    <event name="bound">
+      <arg name="binding_id" type="uint"/>
+      <arg name="resize_generation" type="uint"/>
+    </event>
+
+    <event name="revoked">
+      <description summary="the binding is inert until destroyed">
+        Destroy this object after revocation. Late redeem requests still
+        create wl_buffer objects. Committing or replacing such an attachment
+        releases it without changing the displayed content. Late abandon
+        requests have no effect. Outstanding frames on a live surface finish
+        with buffer release and callback done even if publication was canceled.
+      </description>
+      <arg name="reason" type="uint"/>
+    </event>
+  </interface>
+</protocol>

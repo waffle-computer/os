@@ -4,14 +4,15 @@ import {
   LocalListenerClient,
   LocalSocketTransport,
   ReadRectsPortClient,
-  type PeerCredentials,
+  type AcceptedSocket,
   type ReceivedHandleInfo,
 } from './local-port'
-import type { CursorUpdateEvent, KeymapSpec, OutputConfig, Rect, SurfaceCommitEvent } from './ports'
+import type { CursorUpdateEvent, KeymapSpec, Rect, SurfaceCommitEvent } from './ports'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
+import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
 import {
   PixelFormatName,
@@ -139,14 +140,25 @@ export class CompositorWorkerSession {
   handleMessage(msg: WorkerInMessage): void {
     if (this.#disposed) return
     switch (msg.type) {
+      case WorkerInType.GpuBound:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.webGpu.acknowledge(msg.bindingKey, msg.resizeGeneration, msg.bindingId)
+        this.#runDispatchTurn()
+        return
+      case WorkerInType.GpuRevoked:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.webGpu.revokeBinding(msg.bindingKey, msg.reason)
+        this.#runDispatchTurn()
+        return
+      case WorkerInType.GpuPublished:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.webGpu.published(msg.bindingKey, msg.resizeGeneration, msg.ticket, msg.timestampMs)
+        return
       case WorkerInType.Init:
-        this.#init(
-          msg.listenerPort,
-          msg.readRectsPort,
-          msg.output,
-          msg.keymapHandle,
-          msg.keymapSize,
-        )
+        this.#init(msg)
         return
       case WorkerInType.FrameTick:
         this.#server?.tickFrame(msg.timestampMs)
@@ -272,21 +284,36 @@ export class CompositorWorkerSession {
     this.#dispatchScheduled = false
   }
 
-  #init(
-    listenerPort: MessagePort,
-    readRectsPort: MessagePort,
-    output: OutputConfig,
-    keymapHandle?: string | null,
-    keymapSize?: number,
-  ): void {
+  #init({
+    listenerPort,
+    readRectsPort,
+    output,
+    keymapHandle,
+    keymapSize,
+    webGpuCapable,
+  }: Extract<WorkerInMessage, { type: typeof WorkerInType.Init }>): void {
     if (this.#server) return
     this.#readRects = new ReadRectsPortClient(readRectsPort)
     const keymap = this.#registerKeymap(keymapHandle, keymapSize)
     this.#server = new WaylandServer({
+      webGpuCapable,
       output,
       keymap,
       sink: {
         closeFd: (handle) => this.#closeFd(handle),
+        onWebGpuBind: (target) => this.#emit({ type: WorkerOutType.GpuBind, ...target }),
+        onWebGpuAbandonTicket: (connectionGen, bindingKey, resizeGeneration, ticket) => {
+          this.#emit({
+            type: WorkerOutType.GpuAbandon,
+            connectionGen,
+            bindingKey,
+            resizeGeneration,
+            ticket,
+          })
+        },
+        onWebGpuUnbind: (connectionGen, bindingKey, resizeGeneration) => {
+          this.#emit({ type: WorkerOutType.GpuUnbind, connectionGen, bindingKey, resizeGeneration })
+        },
         onSurfaceCommitted: (event) => {
           this.#turnCommits.push(event)
         },
@@ -346,9 +373,7 @@ export class CompositorWorkerSession {
       this.#runDispatchTurn()
     }
     this.#dispatchTurns.port1.start()
-    this.#listener = new LocalListenerClient(listenerPort, (clientId, credentials) => {
-      this.#acceptClient(clientId, credentials)
-    })
+    this.#listener = new LocalListenerClient(listenerPort, (socket) => this.#acceptClient(socket))
     this.#emit({ type: WorkerOutType.Ready })
   }
 
@@ -382,16 +407,14 @@ export class CompositorWorkerSession {
     this.#dispatchTurns.port2.postMessage(null)
   }
 
-  #acceptClient(clientId: number, credentials: PeerCredentials): void {
+  #acceptClient(socket: AcceptedSocket): void {
     if (this.#disposed || !this.#listener || !this.#server) return
     const transport = new LocalSocketTransport(
       this.#listener,
-      clientId,
-      credentials,
+      socket,
       (fd) => this.#fds.get(fd)?.transferId,
     )
-    const conn = this.#server.accept(transport)
-    void this.#pumpClient(clientId, conn)
+    void this.#pumpClient(socket.client, this.#server.accept(transport))
   }
 
   async #pumpClient(clientId: number, conn: WaylandConnection): Promise<void> {
@@ -553,7 +576,7 @@ export class CompositorWorkerSession {
     if (!conn || conn.dead) return
     const surface = conn.surfaces.get(cursor.surfaceId)
     const buf = surface?.committedBuffer
-    if (!surface || !buf || buf.destroyed) return
+    if (!surface || buf?.kind !== BufferKind.Shm || buf.destroyed) return
     const scale = surface.committedScale > 0 ? surface.committedScale : 1
     if (buf.width / scale > MAX_CURSOR_LOGICAL_PX || buf.height / scale > MAX_CURSOR_LOGICAL_PX) {
       conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
@@ -771,6 +794,29 @@ export class CompositorWorkerSession {
     event: SurfaceCommitEvent,
   ): Promise<SurfaceCommitPayload | null> {
     const key = surfaceKey(event.connectionGen, event.surfaceId, event.surfaceIncarnation)
+    if (event.webGpuBuffer) {
+      this.#surfaceStates.delete(key)
+      const { width, height } = event.webGpuBuffer
+      const logical = logicalSurfaceSize({
+        width,
+        height,
+        scale: event.bufferScale,
+        transform: event.bufferTransform,
+        viewport: event.viewport,
+      })
+      return createCommitPayload(event, {
+        gpu: event.bufferChanged ? event.webGpuBuffer : undefined,
+        logicalWidth: logical.width,
+        logicalHeight: logical.height,
+        bufferWidth: width,
+        bufferHeight: height,
+        format: PixelFormatName.Xrgb8888,
+        pixels: null,
+        packedRects: [],
+        fullFrame: false,
+        unmapped: false,
+      })
+    }
     if (!event.buffer) {
       this.#surfaceStates.delete(key)
       return createCommitPayload(event, {

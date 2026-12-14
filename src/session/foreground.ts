@@ -1,4 +1,10 @@
-import type { Runtime, RuntimeTerminal, RunningCommand } from '@waffle-os/runtime'
+import type { GraphicsSession, Runtime, RuntimeTerminal, RunningCommand } from '@waffle-os/runtime'
+
+export interface CommandConfig {
+  cwd: string
+  env: Record<string, string>
+  graphics?: GraphicsSession
+}
 
 export interface LaunchOptions {
   cwd?: string
@@ -129,10 +135,9 @@ export class Foreground {
     runtime: Runtime,
     path: string,
     args: readonly string[],
-    options: { cwd: string; env: Record<string, string> },
+    options: CommandConfig,
     stop: AbortSignal,
   ) {
-    const { cwd, env } = options
     const failed = new AbortController()
     const signal = AbortSignal.any([stop, failed.signal])
     if (signal.aborted) return cancelled
@@ -140,7 +145,7 @@ export class Foreground {
     const input = new Input(tty, signal)
     const reader = readOutput(tty, this.output ?? (() => {})).catch((error) => failed.abort(error))
     try {
-      const command = runtime.spawn(path, args, { cwd, env, terminal: tty })
+      const command = runtime.spawn(path, args, { ...options, terminal: tty })
       this.input = input
       const result = await awaitResult(command, signal)
       if (signal.aborted || !result.exit) return cancelled

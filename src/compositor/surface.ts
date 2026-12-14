@@ -8,7 +8,10 @@ import {
   WpViewporterError,
 } from './protocol/enums'
 import type { ShmBuffer, ShmManager } from './shm'
+import { BufferKind, type WebGpuBuffer, type WebGpuManager } from './webgpu'
 import { fixedToFloat, ProtocolError } from './wire'
+
+export type SurfaceBuffer = ShmBuffer | WebGpuBuffer
 
 export const SurfaceRole = {
   Toplevel: 'xdg_toplevel',
@@ -53,7 +56,7 @@ export interface SubsurfaceState {
 
 export interface PendingSurfaceState {
   attachChanged: boolean
-  pendingBuffer: ShmBuffer | null
+  pendingBuffer: SurfaceBuffer | null
   offsetX: number
   offsetY: number
   surfaceDamage: Rect[]
@@ -91,10 +94,13 @@ export interface SurfaceState {
   destroyed: boolean
   role: SurfaceRoleValue | null
   roleObjectId: number | null
+  resizeGeneration: number
+  configuredSize: { width: number; height: number } | null
+  publishingCallbacks: number
   commitSeq: number
   pending: PendingSurfaceState
-  committedBuffer: ShmBuffer | null
   committedBufferReleased: boolean
+  committedBuffer: SurfaceBuffer | null
   committedScale: number
   committedTransform: number
   committedOpaqueRegion: Rect[] | null
@@ -118,6 +124,9 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     destroyed: false,
     role: null,
     roleObjectId: null,
+    resizeGeneration: 1,
+    configuredSize: null,
+    publishingCallbacks: 0,
     commitSeq: 0,
     pending: emptyPendingState(),
     committedBuffer: null,
@@ -179,10 +188,11 @@ export function isEffectivelySynchronized(surface: SurfaceState): boolean {
 
 export function attachBufferToSurface(
   surface: SurfaceState,
-  buffer: ShmBuffer | null,
+  buffer: SurfaceBuffer | null,
   dx: number,
   dy: number,
   surfaceVersion: number,
+  webGpu: WebGpuManager,
 ): void {
   if (surfaceVersion >= 5 && (dx !== 0 || dy !== 0)) {
     throw new ProtocolError(
@@ -191,6 +201,10 @@ export function attachBufferToSurface(
       'wl_surface.attach dx/dy must be 0 on version >= 5',
     )
   }
+  if (buffer?.kind === BufferKind.WebGpu) webGpu.validateBufferForSurface(buffer, surface)
+  const replaced = surface.pending.pendingBuffer
+  if (replaced?.kind === BufferKind.WebGpu && replaced !== buffer)
+    webGpu.replaceAttachment(replaced)
   surface.pending.attachChanged = true
   surface.pending.pendingBuffer = buffer
   if (dx !== 0 || dy !== 0) {
@@ -244,7 +258,11 @@ export function queueSurfaceFrameCallback(
   callbackId: number,
   maxCallbacks: number,
 ): void {
-  const total = surface.pending.frameCallbacks.length + surface.committedFrameCallbacks.length
+  const total =
+    surface.pending.frameCallbacks.length +
+    surface.committedFrameCallbacks.length +
+    surface.publishingCallbacks +
+    (surface.subsurface?.cachedState?.frameCallbacks.length ?? 0)
   if (total >= maxCallbacks) {
     throw new ProtocolError(
       surface.id,
@@ -463,6 +481,7 @@ function applyStateToSurface(
   surface: SurfaceState,
   pending: PendingSurfaceState,
   shm: ShmManager,
+  webGpu: WebGpuManager,
   windowGeometry: Rect | null,
 ): SurfaceCommitEvent {
   if (surface.pendingBelow !== null) {
@@ -486,10 +505,10 @@ function applyStateToSurface(
   const prevReleased = surface.committedBufferReleased
   if (pending.attachChanged) {
     const nextBuffer = pending.pendingBuffer
-    if (nextBuffer) shm.acquireBuffer(nextBuffer)
+    if (nextBuffer?.kind === BufferKind.Shm) shm.acquireBuffer(nextBuffer)
     surface.committedBuffer = nextBuffer
     surface.committedBufferReleased = false
-    if (prevBuffer && !prevReleased) shm.releaseBuffer(prevBuffer)
+    if (prevBuffer?.kind === BufferKind.Shm && !prevReleased) shm.releaseBuffer(prevBuffer)
   }
   if (pending.bufferScale !== null) surface.committedScale = pending.bufferScale
   if (pending.bufferTransform !== null) surface.committedTransform = pending.bufferTransform
@@ -518,12 +537,17 @@ function applyStateToSurface(
     y: sub.y,
     synchronized: sub.synchronized,
   })
+  const committed = surface.committedBuffer
+  if (committed?.kind === BufferKind.WebGpu) webGpu.commitBuffer(committed, pending.attachChanged)
+  const shmSnap = committed?.kind === BufferKind.Shm ? shm.snapshotBuffer(committed) : null
+  const webGpuSnap = committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null
   return {
     connectionGen,
     surfaceId: surface.id,
     surfaceIncarnation: surface.incarnation,
     commitSeq: surface.commitSeq,
-    buffer: surface.committedBuffer ? shm.snapshotBuffer(surface.committedBuffer) : null,
+    buffer: shmSnap,
+    webGpuBuffer: webGpuSnap,
     bufferChanged: pending.attachChanged,
     bufferNeedsRead: surface.committedBuffer !== null && !surface.committedBufferReleased,
     surfaceDamage: pending.surfaceDamage,
@@ -546,6 +570,7 @@ export function commitSurfaceTree(
   connectionGen: number,
   surface: SurfaceState,
   shm: ShmManager,
+  webGpu: WebGpuManager,
   windowGeometry: Rect | null,
 ): SurfaceCommitEvent[] {
   const pending = takePendingState(surface)
@@ -553,14 +578,21 @@ export function commitSurfaceTree(
     if (surface.subsurface.cachedState === null) {
       surface.subsurface.cachedState = pending
     } else {
+      const cached = surface.subsurface.cachedState.pendingBuffer
+      if (
+        pending.attachChanged &&
+        cached?.kind === BufferKind.WebGpu &&
+        cached !== pending.pendingBuffer
+      )
+        webGpu.replaceAttachment(cached)
       mergePendingIntoCached(surface.subsurface.cachedState, pending)
     }
     return []
   }
 
   const events: SurfaceCommitEvent[] = []
-  events.push(applyStateToSurface(connectionGen, surface, pending, shm, windowGeometry))
-  applyCachedChildren(connectionGen, surface, shm, events)
+  events.push(applyStateToSurface(connectionGen, surface, pending, shm, webGpu, windowGeometry))
+  applyCachedChildren(connectionGen, surface, shm, webGpu, events)
   return events
 }
 
@@ -568,6 +600,7 @@ function applyCachedChildren(
   connectionGen: number,
   parent: SurfaceState,
   shm: ShmManager,
+  webGpu: WebGpuManager,
   out: SurfaceCommitEvent[],
 ): void {
   const children = parent.subsurfacesBelow.concat(parent.subsurfacesAbove)
@@ -576,24 +609,33 @@ function applyCachedChildren(
     const cached = child.cachedState
     if (cached !== null) {
       child.cachedState = null
-      out.push(applyStateToSurface(connectionGen, child.surface, cached, shm, null))
+      out.push(applyStateToSurface(connectionGen, child.surface, cached, shm, webGpu, null))
     }
-    applyCachedChildren(connectionGen, child.surface, shm, out)
+    applyCachedChildren(connectionGen, child.surface, shm, webGpu, out)
   }
 }
 
-export function releaseSurfaceBuffers(surface: SurfaceState, shm: ShmManager): void {
+export function releaseSurfaceBuffers(
+  surface: SurfaceState,
+  shm: ShmManager,
+  webGpu: WebGpuManager,
+): void {
   if (surface.committedBuffer) {
     const buf = surface.committedBuffer
     const alreadyReleased = surface.committedBufferReleased
     surface.committedBuffer = null
     surface.committedBufferReleased = false
-    if (!alreadyReleased) shm.releaseBuffer(buf)
+    if (buf.kind === BufferKind.Shm && !alreadyReleased) shm.releaseBuffer(buf)
+  }
+  if (surface.pending.pendingBuffer?.kind === BufferKind.WebGpu) {
+    webGpu.abandonPendingBuffer(surface.pending.pendingBuffer)
   }
   surface.pending.pendingBuffer = null
   surface.pending.attachChanged = false
   if (surface.subsurface?.cachedState) {
+    if (surface.subsurface.cachedState.pendingBuffer?.kind === BufferKind.WebGpu) {
+      webGpu.abandonPendingBuffer(surface.subsurface.cachedState.pendingBuffer)
+    }
     surface.subsurface.cachedState.pendingBuffer = null
-    surface.subsurface.cachedState.attachChanged = false
   }
 }

@@ -2,6 +2,8 @@ import type { WaylandConnection } from './connection'
 import type { ProtocolObject } from './objects'
 import {
   InterfaceName,
+  WaffleWebgpuManagerV1Request,
+  WaffleWebgpuSurfaceV1Request,
   WlBufferRequest,
   WlCallbackEvent,
   WlCompositorRequest,
@@ -22,7 +24,7 @@ import {
   WpViewporterRequest,
 } from './protocol/enums'
 import { PROTOCOL_INTERFACES } from './protocol/tables'
-import type { ShmBuffer, ShmPool } from './shm'
+import type { ShmPool } from './shm'
 import {
   addSurfaceDamage,
   attachBufferToSurface,
@@ -41,9 +43,11 @@ import {
   setViewportSource,
   type RegionState,
   type SubsurfaceState,
+  type SurfaceBuffer,
   type SurfaceState,
   type ViewportState,
 } from './surface'
+import { BufferKind, type WebGpuBinding } from './webgpu'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import { snapshotPopup, snapshotToplevel, validateXdgCommitBeforeApply } from './xdg'
 
@@ -82,7 +86,13 @@ export function dispatchCoreRequest(
       handleShmPool(conn, obj as ProtocolObject<ShmPool>, opcode, args)
       return true
     case InterfaceName.WlBuffer:
-      handleBuffer(conn, obj as ProtocolObject<ShmBuffer>, opcode)
+      handleBuffer(conn, obj as ProtocolObject<SurfaceBuffer>, opcode)
+      return true
+    case InterfaceName.WaffleWebgpuManagerV1:
+      handleWebGpuManager(conn, obj, opcode, args)
+      return true
+    case InterfaceName.WaffleWebgpuSurfaceV1:
+      handleWebGpuSurface(conn, obj as ProtocolObject<WebGpuBinding>, opcode, args)
       return true
     case InterfaceName.WpViewporter:
       handleViewporter(conn, obj, opcode, args)
@@ -236,7 +246,9 @@ function handleSurface(
   const surface = obj.data
   if (opcode === WlSurfaceRequest.Destroy) {
     surface.destroyed = true
-    releaseSurfaceBuffers(surface, conn.shm)
+    releaseSurfaceBuffers(surface, conn.shm, conn.webGpu)
+    const gpuBinding = conn.webGpu.getBindingForSurface(surface.id)
+    if (gpuBinding) conn.webGpu.revokeBinding(gpuBinding.bindingKey)
     conn.surfaces.delete(surface.id)
     conn.destroyClientObject(surface.id)
     return
@@ -246,8 +258,8 @@ function handleSurface(
     const buffer =
       bufId === 0
         ? null
-        : conn.objects.require<ShmBuffer>(bufId, InterfaceName.WlBuffer, obj.id).data
-    attachBufferToSurface(surface, buffer, asInt(args[1]), asInt(args[2]), obj.version)
+        : conn.objects.require<SurfaceBuffer>(bufId, InterfaceName.WlBuffer, obj.id).data
+    attachBufferToSurface(surface, buffer, asInt(args[1]), asInt(args[2]), obj.version, conn.webGpu)
     return
   }
   if (opcode === WlSurfaceRequest.Damage || opcode === WlSurfaceRequest.DamageBuffer) {
@@ -308,6 +320,9 @@ function handleSurface(
 
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
+  // Geometry for a discarded frame cannot map an empty window or resize the retained image.
+  if (conn.webGpu.discardRevokedAttachment(surface.pending) && xdgSurface)
+    xdgSurface.pendingGeometry = null
   let needsInitialConfigure = false
   let willUnmap = false
   if (xdgSurface && !xdgSurface.destroyed) {
@@ -320,6 +335,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     conn.connectionGen,
     surface,
     conn.shm,
+    conn.webGpu,
     xdgSurface?.committedGeometry ?? null,
   )
   for (const event of events) {
@@ -484,6 +500,12 @@ function handleShm(
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown wl_shm#${opcode}`)
 }
 
+function requireBufferCapacity(conn: WaylandConnection, caller: number): void {
+  if (conn.shm.bufferCount + conn.webGpu.bufferCount >= conn.quotas.maxBuffersPerClient) {
+    throw new ProtocolError(caller, WlDisplayError.NoMemory, 'Buffer quota exceeded')
+  }
+}
+
 function handleShmPool(
   conn: WaylandConnection,
   obj: ProtocolObject<ShmPool>,
@@ -501,6 +523,7 @@ function handleShmPool(
     return
   }
   if (opcode === WlShmPoolRequest.CreateBuffer) {
+    requireBufferCapacity(conn, obj.id)
     const bufId = asUint(args[0])
     const buffer = conn.shm.createBuffer(
       bufId,
@@ -524,15 +547,100 @@ function handleShmPool(
 
 function handleBuffer(
   conn: WaylandConnection,
-  obj: ProtocolObject<ShmBuffer>,
+  obj: ProtocolObject<SurfaceBuffer>,
   opcode: number,
 ): void {
   if (opcode === WlBufferRequest.Destroy) {
-    conn.shm.destroyBuffer(obj.data)
+    if (obj.data.kind === BufferKind.WebGpu) {
+      conn.webGpu.destroyBuffer(obj.data)
+    } else {
+      conn.shm.destroyBuffer(obj.data)
+    }
     conn.destroyClientObject(obj.id)
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown wl_buffer#${opcode}`)
+}
+
+function handleWebGpuManager(
+  conn: WaylandConnection,
+  obj: ProtocolObject,
+  opcode: number,
+  args: readonly DecodedArg[],
+): void {
+  if (opcode === WaffleWebgpuManagerV1Request.Destroy) {
+    conn.destroyClientObject(obj.id)
+    return
+  }
+  if (opcode === WaffleWebgpuManagerV1Request.GetSurface) {
+    const bindingObjId = asUint(args[0])
+    const surface = conn.objects.require<SurfaceState>(
+      asUint(args[1]),
+      InterfaceName.WlSurface,
+      obj.id,
+    ).data
+    const binding = conn.webGpu.createBinding(bindingObjId, surface, obj.id)
+    try {
+      conn.objects.registerClient(
+        bindingObjId,
+        InterfaceName.WaffleWebgpuSurfaceV1,
+        obj.version,
+        binding,
+        obj.id,
+      )
+    } catch (err) {
+      conn.webGpu.destroyBinding(binding)
+      throw err
+    }
+    return
+  }
+  throw new ProtocolError(
+    obj.id,
+    WlDisplayError.InvalidMethod,
+    `unknown waffle_webgpu_manager_v1#${opcode}`,
+  )
+}
+
+function handleWebGpuSurface(
+  conn: WaylandConnection,
+  obj: ProtocolObject<WebGpuBinding>,
+  opcode: number,
+  args: readonly DecodedArg[],
+): void {
+  const binding = obj.data
+  if (opcode === WaffleWebgpuSurfaceV1Request.Destroy) {
+    conn.webGpu.destroyBinding(binding)
+    conn.destroyClientObject(obj.id)
+    return
+  }
+  if (opcode === WaffleWebgpuSurfaceV1Request.RedeemTicket) {
+    requireBufferCapacity(conn, obj.id)
+    const bufferId = asUint(args[0])
+    const buffer = conn.webGpu.redeemTicket(
+      bufferId,
+      binding,
+      asUint(args[1]),
+      asUint(args[2]),
+      asUint(args[3]),
+      asUint(args[4]),
+    )
+    try {
+      conn.objects.registerClient(bufferId, InterfaceName.WlBuffer, 1, buffer, obj.id)
+    } catch (err) {
+      conn.webGpu.destroyBuffer(buffer)
+      throw err
+    }
+    return
+  }
+  if (opcode === WaffleWebgpuSurfaceV1Request.AbandonTicket) {
+    conn.webGpu.abandonExplicitTicket(binding, asUint(args[0]), asUint(args[1]))
+    return
+  }
+  throw new ProtocolError(
+    obj.id,
+    WlDisplayError.InvalidMethod,
+    `unknown waffle_webgpu_surface_v1#${opcode}`,
+  )
 }
 
 function handleViewporter(

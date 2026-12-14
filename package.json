@@ -21,7 +21,7 @@
     "@waffle-os/diffutils": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-diffutils-0.0.31.tgz",
     "@waffle-os/jq": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-jq-0.0.31.tgz",
     "@waffle-os/python": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-python-0.0.31.tgz",
-    "@waffle-os/runtime": "0.0.182",
+    "@waffle-os/runtime": "0.0.183",
     "@waffle-os/tar": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-tar-0.0.31.tgz",
     "ghostty-webgpu": "0.3.39",
     "unbash": "6.0.6"

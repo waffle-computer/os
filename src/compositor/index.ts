@@ -21,7 +21,10 @@ export {
   DEFAULT_OUTPUT_CONFIG,
   FdKind,
   type ClientTransport,
+  type PeerCredentials,
+  type SocketPeer,
   type CommittedBufferSnapshot,
+  type CommittedWebGpuBufferSnapshot,
   type CompositorQuotas,
   type CompositorSink,
   type CursorUpdateEvent,
@@ -46,7 +49,20 @@ export {
 } from './protocol/tables'
 export { DEFAULT_ADVERTISED_GLOBALS, WaylandServer, type WaylandServerOptions } from './server'
 export { isSupportedShmFormat, ShmManager, type ShmBuffer, type ShmPool } from './shm'
-export { SurfaceRole, type SurfaceRoleValue, type SurfaceState } from './surface'
+export {
+  SurfaceRole,
+  type SurfaceBuffer,
+  type SurfaceRoleValue,
+  type SurfaceState,
+} from './surface'
+export {
+  BufferKind,
+  NO_PRESENT_TICKET,
+  WebGpuManager,
+  type WebGpuBinding,
+  type WebGpuBuffer,
+  type WebGpuManagerCallbacks,
+} from './webgpu'
 export {
   align4,
   encodeMessage,
@@ -66,7 +82,6 @@ export {
   LocalSocketTransport,
   ReadRectsPortClient,
   type LocalReply,
-  type PeerCredentials,
   type ReadRectsCall,
   type ReceivedHandleInfo,
 } from './local-port'

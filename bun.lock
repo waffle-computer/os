@@ -11,7 +11,7 @@
         "@waffle-os/diffutils": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-diffutils-0.0.31.tgz",
         "@waffle-os/jq": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-jq-0.0.31.tgz",
         "@waffle-os/python": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-python-0.0.31.tgz",
-        "@waffle-os/runtime": "0.0.182",
+        "@waffle-os/runtime": "0.0.183",
         "@waffle-os/tar": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-tar-0.0.31.tgz",
         "ghostty-webgpu": "0.3.39",
         "unbash": "6.0.6",
@@ -322,7 +322,7 @@
 
     "@waffle-os/ripgrep": ["@waffle-os/ripgrep@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-ripgrep-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-bsXUQWitdlG7JPY8OXJ7C0Jax9nu64O2dBGVuvbK4yzPgAN/A+fuL3zva8HPYWCbWPNKZwH0vWLYLg3QEi5QMw=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.182", "", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"] }, "sha512-F0X2Qf0FNjYkTVZJASFc9U933FJLAWE2330MXu05WwpuKST5tv2ewTEUxNvz7P2J7xCwB9clwjyS0n6H59HTzQ=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.183", "", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"] }, "sha512-kHLThdHt0tbgyRp0OJnAtAXm1RsFXGb4lClbmbwdLBx7u7REePd36qwZDQtOCo/3hgUzmq/Qa7kBzQdfA4LDUw=="],
 
     "@waffle-os/sed": ["@waffle-os/sed@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-sed-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-p/yCw2rF4Pk07VPDTeko1bv7Fja0RbVAySSl3iPv0fWVhuzWjDkzth7pCeKsAJO+c9i5ipeQsheg+Z+vWvsu0w=="],
 

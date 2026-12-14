@@ -41,7 +41,7 @@ function guest() {
   Object.assign(runtime, {
     openTerminal: opened,
     spawn(path: string, args: string[], options: SpawnCommandOptions) {
-      expect(tty.output.locked).toBe(true)
+      expect(tty.output.locked).toBe(options.terminal === tty)
       calls.push({ path, args, options })
       started.resolve()
       return {
@@ -275,3 +275,53 @@ test('a failed output sink cancels the guest and releases the reader', async () 
   expect(events.slice(-3)).toEqual(['kill', 'close', 'flush'])
   await session.close()
 })
+
+test('PTY and captured launches share one lazy desktop policy and Wayland close revokes it', async () => {
+  const h = guest()
+  const policy = { revoke: mock(() => {}) }
+  const createGraphicsSession = mock(() => policy)
+  const display = await h.runtime.display()
+  h.runtime.display = async () => ({ ...display, createGraphicsSession })
+  await h.session.open()
+  h.fs.stat = async (path) => ({ kind: path.startsWith('/run') ? 'dir' : 'file' })
+  const port = await h.session.openWayland()
+  expect(createGraphicsSession).not.toHaveBeenCalled()
+  const foreground = h.session.runForeground('/bin/dash')
+  await h.started
+  h.finish()
+  await foreground
+  await h.session.runCaptured('/bin/pwd', [])
+  expect(h.calls.map((call) => call.options.graphics)).toEqual([policy, policy])
+  expect(createGraphicsSession).toHaveBeenCalledTimes(1)
+  expect(policy.revoke).not.toHaveBeenCalled()
+  await port.close()
+  await h.session.close()
+  expect(policy.revoke).toHaveBeenCalledTimes(1)
+})
+
+for (const failure of ['display', 'policy'] as const) {
+  test(`a failed ${failure} still allows PTY and captured commands without graphics`, async () => {
+    const h = guest()
+    const display = await h.runtime.display()
+    h.runtime.display = async () => {
+      if (failure === 'display') throw new Error('Display unavailable')
+      return {
+        ...display,
+        createGraphicsSession() {
+          throw new Error('Policy unavailable')
+        },
+      }
+    }
+    await h.session.open()
+    h.fs.stat = async (path) => ({ kind: path.startsWith('/run') ? 'dir' : 'file' })
+    await h.session.openWayland()
+    h.finish()
+    try {
+      expect(await h.session.runForeground('/bin/dash')).toMatchObject({ code: 0 })
+      expect((await h.session.runCaptured('/bin/pwd', [])).exit).toMatchObject({ code: 0 })
+      expect(h.calls.map((call) => call.options.graphics)).toEqual([undefined, undefined])
+    } finally {
+      await h.session.close()
+    }
+  })
+}

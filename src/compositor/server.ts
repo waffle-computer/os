@@ -24,6 +24,7 @@ export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
   { name: 9, iface: InterfaceName.WpFractionalScaleManagerV1, version: 1 },
   { name: 10, iface: InterfaceName.ZxdgDecorationManagerV1, version: 1 },
   { name: 11, iface: InterfaceName.ZwpTextInputManagerV3, version: 1 },
+  { name: 12, iface: InterfaceName.WaffleWebgpuManagerV1, version: 1 },
 ]
 
 export type GlobalSelection =
@@ -39,6 +40,7 @@ export type GlobalSelection =
     }
 
 export interface WaylandServerOptions {
+  readonly webGpuCapable?: boolean
   readonly sink: CompositorSink
   readonly quotas?: Partial<CompositorQuotas>
   readonly output?: Partial<OutputConfig>
@@ -50,6 +52,8 @@ export class WaylandServer {
   readonly #sink: CompositorSink
   readonly #quotas: CompositorQuotas
   readonly #globals: readonly GlobalSpec[]
+  readonly #gpuGlobals: readonly GlobalSpec[]
+  readonly #webGpuCapable: boolean
   readonly #keymap: KeymapSpec | null
   readonly #connections = new Map<number, WaylandConnection>()
   readonly #rotationOrder: number[] = []
@@ -66,7 +70,10 @@ export class WaylandServer {
     this.#sink = options.sink
     this.#quotas = { ...DEFAULT_COMPOSITOR_QUOTAS, ...options.quotas }
     this.#outputConfig = { ...DEFAULT_OUTPUT_CONFIG, ...options.output }
-    this.#globals = options.globals ?? DEFAULT_ADVERTISED_GLOBALS
+    const globals = options.globals ?? DEFAULT_ADVERTISED_GLOBALS
+    this.#globals = globals.filter((global) => global.iface !== InterfaceName.WaffleWebgpuManagerV1)
+    this.#webGpuCapable = options.webGpuCapable === true
+    this.#gpuGlobals = globals
     this.#keymap = options.keymap ?? null
   }
 
@@ -84,6 +91,11 @@ export class WaylandServer {
       throw new Error('WaylandServer is disposed')
     }
     const connectionGen = this.#nextConnectionGen++
+    const peer = transport.peer
+    const gpuPeer =
+      this.#webGpuCapable && peer?.graphicsEligible === true && peer.generation !== undefined
+        ? { pid: peer.credentials.pid, generation: peer.generation }
+        : undefined
     const wrappedSink: CompositorSink = {
       ...this.#sink,
       onSelectionChanged: (event) => {
@@ -99,10 +111,11 @@ export class WaylandServer {
       connectionGen,
       quotas: this.#quotas,
       sink: wrappedSink,
-      globals: this.#globals,
+      globals: gpuPeer ? this.#gpuGlobals : this.#globals,
       outputConfig: this.#outputConfig,
       keymap: this.#keymap,
       resolveConnection: (gen) => this.#connections.get(gen),
+      gpuPeer,
       nextSerial: () => this.#allocateSerial(),
       nextIncarnation: () => this.#nextIncarnation++,
     })

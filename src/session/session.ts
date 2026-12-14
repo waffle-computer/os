@@ -16,6 +16,7 @@ import {
   cancelled,
   environment,
   Exit,
+  type CommandConfig,
   type LaunchOptions,
 } from './foreground'
 import { monitorHandoff } from './handoff'
@@ -91,7 +92,7 @@ export class Session {
   private readonly primaryChannel: TerminalChannel
   private runtime?: Runtime
   private image?: Provisioner
-  private waylandPort?: WaylandRuntimePort
+  private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
   private waylandPending?: Promise<WaylandRuntimePort>
   private waiting = new AbortController()
   private slot = Promise.resolve()
@@ -425,17 +426,19 @@ export class Session {
     name: string,
     options: LaunchOptions,
     signal: AbortSignal,
-    work: (
-      path: string,
-      config: { cwd: string; env: Record<string, string> },
-      signal: AbortSignal,
-    ) => Promise<T>,
+    work: (path: string, config: CommandConfig, signal: AbortSignal) => Promise<T>,
   ) {
     const image = this.requireOpen()
     const runtime = this.runtime!
     if (this.waylandPending) await this.waylandPending.catch(() => {})
     signal.throwIfAborted()
-    const config = { cwd: options.cwd ?? defaults.cwd, env: environment(defaults.env, options) }
+    const config: CommandConfig = {
+      cwd: options.cwd ?? defaults.cwd,
+      env: environment(defaults.env, options),
+    }
+    // Display setup is optional for both interactive and captured commands.
+    const graphics = await this.waylandPort?.graphics().catch(() => undefined)
+    if (graphics) config.graphics = graphics
     for (;;) {
       signal.throwIfAborted()
       const { selected, path } = await lookup(
