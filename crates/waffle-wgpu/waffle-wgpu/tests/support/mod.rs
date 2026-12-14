@@ -114,6 +114,74 @@ impl MockRuntimeGpu {
         s.pending_completions.push_back(record);
     }
 
+    fn enqueue_surface_texture(state: &mut MockGpuState, token: u32, tex: WireHandle, status: u32) {
+        state.pending_completions.push_back(encode_completion(
+            reply::SURFACE_TEXTURE,
+            token,
+            0,
+            |w| {
+                w.write_handle(tex);
+                w.write_u32(status);
+            },
+        ));
+    }
+
+    fn enqueue_surface_acquire(
+        state: &mut MockGpuState,
+        surface: WireHandle,
+        tex: WireHandle,
+        token: u32,
+    ) {
+        state.acquires.push(surface);
+        if state.withhold_first_surface {
+            state.withhold_first_surface = false;
+            state.withheld.insert(surface);
+        }
+        if state.withheld.contains(&surface) {
+            Self::enqueue_surface_texture(
+                state,
+                token,
+                tex,
+                enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT,
+            );
+            return;
+        }
+        if state.fail_first_acquire_with_timeout {
+            state.fail_first_acquire_with_timeout = false;
+            Self::enqueue_surface_texture(
+                state,
+                token,
+                tex,
+                enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT,
+            );
+            state.pending_completions.push_back(encode_completion(
+                reply::FRAME_CREDIT,
+                0,
+                0,
+                |w| w.write_handle(surface),
+            ));
+            return;
+        }
+        if state.prepend_present_failed_on_next_acquire {
+            state.prepend_present_failed_on_next_acquire = false;
+            state.pending_completions.push_back(encode_completion(
+                reply::PRESENT_FAILED,
+                0,
+                0,
+                |w| {
+                    w.write_handle(surface);
+                    w.write_string("batched present failure");
+                },
+            ));
+        }
+        Self::enqueue_surface_texture(
+            state,
+            token,
+            tex,
+            enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL,
+        );
+    }
+
     fn enqueue_payload(state: &mut MockGpuState, data: Vec<u8>) -> (WireHandle, u32) {
         assert!(
             state.payloads.len() < PAYLOAD_SLOTS,
@@ -199,61 +267,7 @@ impl MockRuntimeGpu {
                 let token = r.read_u32().unwrap();
                 let _zero = r.read_u32().unwrap();
                 let surface = r.read_handle(false).unwrap();
-                state.acquires.push(surface);
-                if state.withhold_first_surface {
-                    state.withhold_first_surface = false;
-                    state.withheld.insert(surface);
-                }
-                if state.withheld.contains(&surface) {
-                    state.pending_completions.push_back(encode_completion(
-                        reply::SURFACE_TEXTURE,
-                        token,
-                        0,
-                        |w| {
-                            w.write_handle(tex);
-                            w.write_u32(enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT);
-                        },
-                    ));
-                } else if state.fail_first_acquire_with_timeout {
-                    state.fail_first_acquire_with_timeout = false;
-                    state.pending_completions.push_back(encode_completion(
-                        reply::SURFACE_TEXTURE,
-                        token,
-                        0,
-                        |w| {
-                            w.write_handle(tex);
-                            w.write_u32(enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT);
-                        },
-                    ));
-                    state.pending_completions.push_back(encode_completion(
-                        reply::FRAME_CREDIT,
-                        0,
-                        0,
-                        |w| w.write_handle(surface),
-                    ));
-                } else {
-                    if state.prepend_present_failed_on_next_acquire {
-                        state.prepend_present_failed_on_next_acquire = false;
-                        state.pending_completions.push_back(encode_completion(
-                            reply::PRESENT_FAILED,
-                            0,
-                            0,
-                            |w| {
-                                w.write_handle(surface);
-                                w.write_string("batched present failure");
-                            },
-                        ));
-                    }
-                    state.pending_completions.push_back(encode_completion(
-                        reply::SURFACE_TEXTURE,
-                        token,
-                        0,
-                        |w| {
-                            w.write_handle(tex);
-                            w.write_u32(enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL);
-                        },
-                    ));
-                }
+                Self::enqueue_surface_acquire(state, surface, tex, token);
             }
             op::SURFACE_PRESENT => {
                 let token = r.read_u32().unwrap();

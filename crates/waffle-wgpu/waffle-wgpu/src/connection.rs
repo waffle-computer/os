@@ -93,6 +93,9 @@ struct ConnectionInner {
     /// User callbacks whose completion has arrived, queued so earlier callbacks can cancel later
     /// ones or re-enter `poll()` without deadlocking.
     ready_user_callbacks: VecDeque<DeferredCallback>,
+    /// True while an outer `drain_ready_user_callbacks` loop is running, so re-entrant failure
+    /// paths enqueue settled user callbacks instead of overtaking the currently executing one.
+    draining_user_callbacks: bool,
     frame_credits: HashMap<WireHandle, u32>,
     lost_surfaces: HashSet<WireHandle>,
     failed_surfaces: HashSet<WireHandle>,
@@ -116,6 +119,7 @@ impl ConnectionInner {
             token_callbacks: HashMap::new(),
             cancelled_callbacks: HashMap::new(),
             ready_user_callbacks: VecDeque::new(),
+            draining_user_callbacks: false,
             frame_credits: HashMap::new(),
             lost_surfaces: HashSet::new(),
             failed_surfaces: HashSet::new(),
@@ -357,18 +361,20 @@ impl ConnectionInner {
     fn detach_token(
         &mut self,
         token: u32,
-        on_late: TokenCallback,
+        on_late: &mut Option<TokenCallback>,
     ) -> (
         Option<TokenCallback>,
         Option<(TokenCallback, CompletionRecord)>,
     ) {
         if let Some(cb) = self.token_callbacks.remove(&token) {
-            let replaced = self.cancelled_callbacks.insert(token, on_late);
-            debug_assert!(replaced.is_none(), "duplicate cancelled token");
+            if let Some(late) = on_late.take() {
+                let replaced = self.cancelled_callbacks.insert(token, late);
+                debug_assert!(replaced.is_none(), "duplicate cancelled token");
+            }
             return (Some(cb), None);
         }
         if let Some((cb, record)) = self.remove_ready_token(token) {
-            return (Some(cb), Some((on_late, record)));
+            return (Some(cb), on_late.take().map(|late| (late, record)));
         }
         (None, None)
     }
@@ -408,6 +414,17 @@ struct ShutdownState {
     internal: Vec<DeferredCallback>,
     _uncaptured: HashMap<WireHandle, UncapturedErrorCallback>,
     _device_lost: HashMap<WireHandle, DeviceLostCallback>,
+}
+
+/// Resets `draining_user_callbacks` when the outer drain loop exits or unwinds.
+struct DrainGuard<'a>(&'a Mutex<ConnectionInner>);
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut inner) = self.0.lock() {
+            inner.draining_user_callbacks = false;
+        }
+    }
 }
 
 enum DeferredCallback {
@@ -609,7 +626,10 @@ impl GpuConnection {
         token: u32,
         on_late: TokenCallback,
     ) -> Option<TokenCallback> {
-        let (pending, late_record) = self.inner.lock().unwrap().detach_token(token, on_late);
+        let mut on_late = Some(on_late);
+        let (pending, late_record) = self.inner.lock().unwrap().detach_token(token, &mut on_late);
+        // Drop any unused `on_late` closure strictly after releasing the connection mutex.
+        drop(on_late);
         if let Some((on_late, record)) = late_record {
             on_late(Some(record));
         }
@@ -652,6 +672,14 @@ impl GpuConnection {
     }
 
     fn drain_ready_user_callbacks(&self) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.draining_user_callbacks {
+                return;
+            }
+            inner.draining_user_callbacks = true;
+        }
+        let _guard = DrainGuard(&self.inner);
         loop {
             let next = self.inner.lock().unwrap().ready_user_callbacks.pop_front();
             let Some(item) = next else {
@@ -774,6 +802,19 @@ impl GpuConnection {
         inner.failed_surfaces.remove(&surface);
     }
 
+    fn ensure_open_conn(&self) -> Result<u32, ConnectionError> {
+        let res = {
+            let mut inner = self.inner.lock().unwrap();
+            inner
+                .ensure_open(self.transport.as_ref())
+                .map_err(|err| (err, inner.fail_connection(1)))
+        };
+        match res {
+            Ok(id) => Ok(id),
+            Err((err, internal)) => self.finish_failure(err, internal),
+        }
+    }
+
     /// Copy-once read of a payload arena handle returned in a completion record. A terminal
     /// transport error fails the connection and settles all outstanding callbacks outside locks.
     pub fn read_payload(
@@ -784,17 +825,7 @@ impl GpuConnection {
         if handle.is_null() || length == 0 {
             return Ok(Vec::new());
         }
-        let conn_id = {
-            let mut inner = self.inner.lock().unwrap();
-            match inner.ensure_open(self.transport.as_ref()) {
-                Ok(id) => id,
-                Err(err) => {
-                    let internal = inner.fail_connection(1);
-                    drop(inner);
-                    return self.finish_failure(err, internal);
-                }
-            }
-        };
+        let conn_id = self.ensure_open_conn()?;
         let mut buf = vec![0u8; length as usize];
         if let Err(err) = self
             .transport

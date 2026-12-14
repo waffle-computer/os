@@ -286,6 +286,24 @@ impl BufferMappingState {
         }
     }
 
+    fn finish_pending_map(
+        &mut self,
+        token: u32,
+        writable: bool,
+        start: u64,
+        bytes: Option<Vec<u8>>,
+    ) -> bool {
+        if self.pending_map != Some(token) {
+            return false;
+        }
+        self.pending_map = None;
+        let Some(bytes) = bytes else {
+            return false;
+        };
+        *self = Self::mapped(writable, start, bytes);
+        true
+    }
+
     /// Copies `sub_range` out of the mapped image without holding the mutex across error paths.
     fn slice_copy(
         &self,
@@ -486,20 +504,10 @@ impl BufferInterface for WaffleBuffer {
                 if let Some(conn) = &conn {
                     conn.map_settled();
                 }
-                let mapped_ok = {
-                    let mut state = mapping.lock().unwrap();
-                    let still_pending = state.pending_map == Some(token);
-                    if still_pending {
-                        state.pending_map = None;
-                    }
-                    match bytes {
-                        Some(bytes) if still_pending => {
-                            *state = BufferMappingState::mapped(writable, start, bytes);
-                            true
-                        }
-                        _ => false,
-                    }
-                };
+                let mapped_ok = mapping
+                    .lock()
+                    .unwrap()
+                    .finish_pending_map(token, writable, start, bytes);
                 if mapped_ok {
                     callback(Ok(()));
                 } else {

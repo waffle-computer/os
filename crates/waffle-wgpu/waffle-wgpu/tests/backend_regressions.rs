@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use waffle_gpu_sys::{WireHandle, enums, object_kind, op};
-use waffle_wgpu::{WaffleSurface, WaylandRevokeReason, create_instance_with_ports};
+use waffle_wgpu::connection::OwnedGpuHandle;
+use waffle_wgpu::{GpuConnection, WaffleSurface, WaylandRevokeReason, create_instance_with_ports};
 
 // Each test file uses part of the shared mock.
 #[allow(dead_code)]
@@ -901,5 +902,93 @@ fn present_failed_in_same_batch_as_surface_texture_returns_lost_and_releases_onc
         count_texture_releases(&gpu),
         before + 1,
         "reserved texture handle must be released exactly once"
+    );
+}
+
+fn run_map_on_submit_case(
+    binding_id: u32,
+    hold_work_done: bool,
+    fail_payload: bool,
+) -> (Result<wgpu::PollStatus, wgpu::PollError>, Vec<&'static str>) {
+    let (gpu, _instance, _adapter, device, queue) = setup_mock(binding_id);
+    {
+        let mut state = gpu.state.lock().unwrap();
+        state.hold_work_done = hold_work_done;
+        state.fail_payload = fail_payload;
+    }
+    let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let encoder = device.create_command_encoder(&Default::default());
+    let map_events = events.clone();
+    encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Read, .., move |res| {
+        map_events
+            .lock()
+            .unwrap()
+            .push(if res.is_ok() { "map_ok" } else { "map_error" });
+    });
+    let wd_events = events.clone();
+    encoder.on_submitted_work_done(move || {
+        wd_events.lock().unwrap().push("work_done");
+    });
+    let _sub = queue.submit(Some(encoder.finish()));
+    let status = device.poll(wgpu::PollType::wait_indefinitely());
+    let recorded = events.lock().unwrap().clone();
+    (status, recorded)
+}
+
+#[test]
+fn payload_error_preserves_map_before_work_done_order_on_submit() {
+    let (ok_status, ok_events) = run_map_on_submit_case(29, false, false);
+    assert!(matches!(ok_status, Ok(wgpu::PollStatus::QueueEmpty)));
+    assert_eq!(ok_events, vec!["map_ok", "work_done"]);
+
+    let (batched_status, batched_events) = run_map_on_submit_case(30, false, true);
+    assert!(matches!(batched_status, Err(wgpu::PollError::CantWait)));
+    assert_eq!(batched_events, vec!["map_error", "work_done"]);
+
+    let (held_status, held_events) = run_map_on_submit_case(31, true, true);
+    assert!(matches!(held_status, Err(wgpu::PollError::CantWait)));
+    assert_eq!(held_events, vec!["map_error", "work_done"]);
+}
+
+#[test]
+fn detaching_already_delivered_token_drops_on_late_outside_lock() {
+    let gpu = MockRuntimeGpu::new();
+    let conn = GpuConnection::with_transport(Arc::new(gpu.clone()));
+    conn.open().unwrap();
+    let token = conn.alloc_token().unwrap();
+    let delivered = Arc::new(Mutex::new(false));
+    let delivered_cb = delivered.clone();
+    conn.register_token_callback(
+        token,
+        Box::new(move |record| {
+            assert!(record.is_some());
+            *delivered_cb.lock().unwrap() = true;
+        }),
+    );
+    conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+        w.write_token(token);
+        w.write_handle(WireHandle::new(2, 1));
+    })
+    .unwrap();
+    assert!(conn.poll(0).unwrap());
+    assert!(*delivered.lock().unwrap());
+
+    let handle_val = conn.alloc_handle().unwrap();
+    let handle = OwnedGpuHandle::new(conn.clone(), object_kind::BUFFER, handle_val);
+    let detached = conn.detach_token_callback(
+        token,
+        Box::new(move |_| {
+            let _keep = &handle;
+        }),
+    );
+    assert!(detached.is_none());
+    conn.flush().unwrap();
+    assert!(
+        gpu.state
+            .lock()
+            .unwrap()
+            .released
+            .contains(&(object_kind::BUFFER, handle_val))
     );
 }
