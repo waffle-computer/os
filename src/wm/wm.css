@@ -1,0 +1,107 @@
+.wos-wm {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #101216;
+  color: #e6e8ec;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+.wos-wm-scrolling {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+}
+
+.wos-win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #2a303c;
+  border-radius: 8px;
+  background: #171a21;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+  overflow: hidden;
+}
+
+.wos-win.is-focused {
+  border-color: #5c7cfa;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48);
+}
+
+.wos-win-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 10px;
+  background: #1d212b;
+  border-bottom: 1px solid #262c38;
+  user-select: none;
+  touch-action: none;
+}
+
+.wos-win-title {
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wos-win-close {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #9ba3b4;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wos-win-close:hover {
+  background: #303746;
+  color: #ffffff;
+}
+
+.wos-win-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.wos-mobile-switcher {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  display: flex;
+  gap: 6px;
+  padding: 6px 8px;
+  background: #14171f;
+  border-top: 1px solid #262c38;
+  overflow-x: auto;
+  z-index: 100;
+}
+
+.wos-switch-btn {
+  flex: 0 0 auto;
+  padding: 0 12px;
+  border: 1px solid #2a303c;
+  border-radius: 6px;
+  background: #1d212b;
+  color: #c5cbd6;
+  font-size: 12px;
+}
+
+.wos-switch-btn.is-active {
+  border-color: #5c7cfa;
+  background: #27324d;
+  color: #ffffff;
+}
