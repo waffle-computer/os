@@ -441,6 +441,19 @@ export class CompositorHost {
     }
   }
 
+  restoreWindowDomFocus(windowId: string): void {
+    if (this.#disposed) return
+    const win = this.#windowById.get(windowId)
+    if (!win || this.#focusedWayland !== win) return
+    const target =
+      this.#ime.enabled && this.#ime.activeConnectionGen === win.connectionGen
+        ? this.#ime.element
+        : win.surfaceHost
+    if (target.ownerDocument.activeElement !== target) {
+      target.focus({ preventScroll: true })
+    }
+  }
+
   handleWindowCloseRequested(windowId: string): boolean {
     const win = this.#windowById.get(windowId)
     if (!win) return false

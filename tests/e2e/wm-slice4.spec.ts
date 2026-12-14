@@ -260,8 +260,11 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
 
   await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
 
-  // Clicking the title bar of an already-focused terminal (and of an unfocused terminal) must
-  // keep keyboard focus on the terminal rather than blurring it to document.body.
+  // Clicking the title bar of an already-focused terminal (even after DOM focus moved to a
+  // toolbar button) and switching via another terminal's title bar must keep keyboard input live.
+  await page.locator('.wos-wm-btn[data-layout="floating"]').click()
+  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await command(page, 'echo TITLEBAR_AFTER_TOOLBAR', 'TITLEBAR_AFTER_TOOLBAR')
   await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
   await command(page, 'echo TITLEBAR_SAME_FOCUS', 'TITLEBAR_SAME_FOCUS')
   await page.locator('.wos-win[data-window-id="terminal-1"] .wos-win-title').click()
@@ -273,6 +276,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-2')
+  await command(page, 'echo TITLEBAR_BACK_TO_TERM2', 'TITLEBAR_BACK_TO_TERM2')
 
   // Regression P1-1: focus tty1 via Alt+Shift+H, exit tty1 while tty2 is alive, then run a job
   // in tty2 and assert tty1 does NOT respawn or steal focus.

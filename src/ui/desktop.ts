@@ -113,6 +113,14 @@ export async function desktop() {
       const term = terminals.get(focusedId)
       if (term) term.view.focus()
     },
+    onFocusRefreshed: (focusedId) => {
+      const term = terminals.get(focusedId)
+      if (term) {
+        term.view.focus()
+        return
+      }
+      compositor?.restoreWindowDomFocus(focusedId)
+    },
     onCloseRequested: (id) => {
       if (compositor?.handleWindowCloseRequested(id)) return
       if (terminals.has(id)) void closeTerminalById(id)

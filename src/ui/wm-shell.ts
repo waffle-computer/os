@@ -38,6 +38,7 @@ export interface WmShellCallbacks {
     states: readonly WindowStateFlagValue[],
   ): void
   onFocusChanged(focusedId: string | null): void
+  onFocusRefreshed?(focusedId: string): void
   onCloseRequested(id: string): void
   onLayoutReported(placements: readonly WindowPlacementReport[]): void
   onNewTerminal(): void
@@ -68,6 +69,9 @@ export class WmShell {
         onFocusChanged: (id) => {
           this.#callbacks.onFocusChanged(id)
           this.#syncToolbar()
+        },
+        onFocusRefreshed: (id) => {
+          this.#callbacks.onFocusRefreshed?.(id)
         },
         onCloseRequested: (id) => this.#callbacks.onCloseRequested(id),
         onLayoutReported: (placements) => {
