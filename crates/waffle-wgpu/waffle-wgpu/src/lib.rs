@@ -14,6 +14,7 @@ pub use connection::{ConnectionError, GpuConnection};
 pub use instance::{
     WaffleInstance, WaffleSurfaceError, create_instance, create_instance_with_ports,
 };
+pub use surface::WaffleSurface;
 pub use waffle_gpu_sys::{RuntimeGpuTransport, TransportError, WaffleRuntimeGpu};
 pub use wayland::{
     LibWaylandBridgeFactory, WaylandBindingInfo, WaylandBridgeError, WaylandBridgeFactory,

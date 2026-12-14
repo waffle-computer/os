@@ -134,6 +134,12 @@ impl Renderer {
         }
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(texture);
+        if surface
+            .as_custom::<waffle_wgpu::WaffleSurface>()
+            .is_some_and(waffle_wgpu::WaffleSurface::present_failed)
+        {
+            return Frame::Lost;
+        }
         Frame::Presented
     }
 }

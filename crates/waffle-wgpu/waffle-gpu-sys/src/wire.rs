@@ -453,6 +453,7 @@ pub struct CompletionRecord {
 
 /// Encodes one completion record as the host writes it, with a body from `write_body` padded to
 /// the record alignment. [`decode_completions`] reads it back.
+#[doc(hidden)]
 pub fn encode_completion(
     kind: u16,
     token: u32,

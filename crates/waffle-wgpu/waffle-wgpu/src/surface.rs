@@ -1,5 +1,6 @@
 //! Surface presentation, per-surface frame-credit pacing, and `waffle_webgpu_v1` ticket redemption.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use waffle_gpu_sys::{CompletionBody, NO_PRESENT_TICKET, WireHandle, enums, object_kind, op};
@@ -19,8 +20,6 @@ use crate::device::WaffleDevice;
 use crate::resources::WaffleTexture;
 use crate::wayland::WaylandSurfaceBridge;
 
-const MAX_CREDIT_RETRIES: usize = 8;
-
 #[derive(Debug, Clone)]
 struct SurfaceConfigSnapshot {
     width: u32,
@@ -34,6 +33,10 @@ pub struct WaffleSurface {
     pub(crate) inner: OwnedGpuHandle,
     wayland: Option<Arc<dyn WaylandSurfaceBridge>>,
     config: Mutex<Option<SurfaceConfigSnapshot>>,
+    /// Set by a `timeout` acquire. The surface asks again only after a frame credit arrives.
+    awaiting_credit: AtomicBool,
+    /// Set when a presentation failed. The surface reports `Lost` until it is recreated.
+    present_failed: Arc<AtomicBool>,
 }
 
 impl WaffleSurface {
@@ -46,11 +49,20 @@ impl WaffleSurface {
             inner: OwnedGpuHandle::new(conn, object_kind::SURFACE, handle),
             wayland,
             config: Mutex::new(None),
+            awaiting_credit: AtomicBool::new(false),
+            present_failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
+    }
+
+    /// Returns true once a `queue.present` call failed to present or commit a frame on this
+    /// surface. Callers that pace frames with `wl_surface.frame` can inspect this after
+    /// `queue.present` so they do not wait on an uncommitted callback.
+    pub fn present_failed(&self) -> bool {
+        self.present_failed.load(Ordering::Acquire)
     }
 
     fn configured_snapshot(&self) -> Option<SurfaceConfigSnapshot> {
@@ -110,6 +122,7 @@ impl SurfaceInterface for WaffleSurface {
             w.write_u32(convert::present_mode(config.present_mode));
         });
         let _ = self.inner.conn.flush();
+        self.awaiting_credit.store(false, Ordering::Release);
         *self.config.lock().unwrap() = Some(SurfaceConfigSnapshot {
             width: config.width,
             height: config.height,
@@ -136,127 +149,148 @@ impl SurfaceInterface for WaffleSurface {
                 return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
             }
         }
-        if self.inner.conn.is_surface_lost(self.inner.handle) {
+        if self.present_failed.load(Ordering::Acquire)
+            || self.inner.conn.is_surface_lost(self.inner.handle)
+        {
             return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
         }
-
-        for _ in 0..MAX_CREDIT_RETRIES {
-            let Ok(tex_handle) = self.inner.conn.alloc_handle() else {
-                return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
-            };
-            let Ok(token) = self.inner.conn.alloc_token() else {
-                self.inner
-                    .conn
-                    .release_handle(object_kind::TEXTURE, tex_handle);
-                return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
-            };
-            if self
-                .inner
-                .conn
-                .write_command(op::SURFACE_GET_CURRENT_TEXTURE, |w| {
-                    w.write_handle(tex_handle);
-                    w.write_token(token);
-                    w.write_handle(self.inner.handle);
-                })
-                .is_err()
-            {
-                self.inner
-                    .conn
-                    .release_handle(object_kind::TEXTURE, tex_handle);
+        if !self.ready_to_acquire() {
+            if self.inner.conn.is_surface_lost(self.inner.handle) || self.inner.conn.is_closed() {
                 return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
             }
-
-            let Ok(reply) = self.inner.conn.wait_for_token(token) else {
-                self.inner
-                    .conn
-                    .release_handle(object_kind::TEXTURE, tex_handle);
-                return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
-            };
-
-            let (returned_tex, status_raw) = match reply.body {
-                CompletionBody::SurfaceTexture { texture, status } => (texture, status),
-                _ => {
-                    self.inner
-                        .conn
-                        .release_handle(object_kind::TEXTURE, tex_handle);
-                    return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
-                }
-            };
-
-            if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL
-                || status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_SUBOPTIMAL
-            {
-                let status =
-                    if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL {
-                        SurfaceStatus::Good
-                    } else {
-                        SurfaceStatus::Suboptimal
-                    };
-                let tex = WaffleTexture::new(
-                    self.inner.conn.clone(),
-                    returned_tex,
-                    Extent3d {
-                        width: cfg.width,
-                        height: cfg.height,
-                        depth_or_array_layers: 1,
-                    },
-                    1,
-                    1,
-                    TextureDimension::D2,
-                    cfg.format,
-                    cfg.usage,
-                );
-                let detail = DispatchSurfaceOutputDetail::custom(WaffleSurfaceOutputDetail::new(
-                    self.inner.conn.clone(),
-                    self.inner.handle,
-                    self.wayland.clone(),
-                    cfg.width,
-                    cfg.height,
-                ));
-                return (Some(DispatchTexture::custom(tex)), status, detail);
-            }
-
-            // Release the exception handle reserved by the service before retrying or returning.
-            self.inner
-                .conn
-                .release_handle(object_kind::TEXTURE, tex_handle);
-
-            if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT {
-                match self.inner.conn.wait_for_frame_credit(self.inner.handle) {
-                    Ok(true) => continue,
-                    Ok(false) => return (None, SurfaceStatus::Lost, self.empty_detail(0, 0)),
-                    Err(_) => return (None, SurfaceStatus::Lost, self.empty_detail(0, 0)),
-                }
-            }
-            if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_OUTDATED {
-                return (None, SurfaceStatus::Outdated, self.empty_detail(0, 0));
-            }
-            if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_LOST {
-                return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
-            }
-            return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
+            return (None, SurfaceStatus::Timeout, self.empty_detail(0, 0));
         }
-
-        (None, SurfaceStatus::Timeout, self.empty_detail(0, 0))
+        self.acquire(&cfg)
     }
 }
 
 impl WaffleSurface {
-    fn empty_detail(&self, width: u32, height: u32) -> DispatchSurfaceOutputDetail {
-        DispatchSurfaceOutputDetail::custom(WaffleSurfaceOutputDetail::new(
+    /// A surface that timed out acquires again only once its frame credit has arrived, so a
+    /// hidden surface never blocks the guest or its other surfaces.
+    fn ready_to_acquire(&self) -> bool {
+        if !self.awaiting_credit.load(Ordering::Acquire) {
+            return true;
+        }
+        let _ = self.inner.conn.poll(0);
+        if !self.inner.conn.take_frame_credit(self.inner.handle) {
+            return false;
+        }
+        self.awaiting_credit.store(false, Ordering::Release);
+        true
+    }
+
+    fn acquire(
+        &self,
+        cfg: &SurfaceConfigSnapshot,
+    ) -> (
+        Option<DispatchTexture>,
+        SurfaceStatus,
+        DispatchSurfaceOutputDetail,
+    ) {
+        let lost = || (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
+        let Ok(tex_handle) = self.inner.conn.alloc_handle() else {
+            return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
+        };
+        let release = || {
+            self.inner
+                .conn
+                .release_handle(object_kind::TEXTURE, tex_handle)
+        };
+        let Ok(token) = self.inner.conn.alloc_token() else {
+            release();
+            return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
+        };
+        self.inner.conn.reset_frame_credits(self.inner.handle);
+        let sent = self
+            .inner
+            .conn
+            .write_command(op::SURFACE_GET_CURRENT_TEXTURE, |w| {
+                w.write_handle(tex_handle);
+                w.write_token(token);
+                w.write_handle(self.inner.handle);
+            });
+        if sent.is_err() {
+            release();
+            return lost();
+        }
+        let Ok(reply) = self.inner.conn.wait_for_token(token) else {
+            release();
+            return lost();
+        };
+        let CompletionBody::SurfaceTexture {
+            texture,
+            status: status_raw,
+        } = reply.body
+        else {
+            release();
+            return (None, SurfaceStatus::Validation, self.empty_detail(0, 0));
+        };
+        if let Some(status) = success_status(status_raw) {
+            return self.acquired(cfg, texture, status);
+        }
+        // Release the exception handle the service reserved; the result carries no texture.
+        release();
+        let status = match status_raw {
+            enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT => {
+                self.awaiting_credit.store(true, Ordering::Release);
+                SurfaceStatus::Timeout
+            }
+            enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_OUTDATED => SurfaceStatus::Outdated,
+            enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_LOST => SurfaceStatus::Lost,
+            _ => SurfaceStatus::Validation,
+        };
+        (None, status, self.empty_detail(0, 0))
+    }
+
+    fn acquired(
+        &self,
+        cfg: &SurfaceConfigSnapshot,
+        texture: WireHandle,
+        status: SurfaceStatus,
+    ) -> (
+        Option<DispatchTexture>,
+        SurfaceStatus,
+        DispatchSurfaceOutputDetail,
+    ) {
+        let tex = WaffleTexture::new(
             self.inner.conn.clone(),
-            self.inner.handle,
-            self.wayland.clone(),
+            texture,
+            Extent3d {
+                width: cfg.width,
+                height: cfg.height,
+                depth_or_array_layers: 1,
+            },
+            1,
+            1,
+            TextureDimension::D2,
+            cfg.format,
+            cfg.usage,
+        );
+        let detail = self.empty_detail(cfg.width, cfg.height);
+        (Some(DispatchTexture::custom(tex)), status, detail)
+    }
+
+    fn empty_detail(&self, width: u32, height: u32) -> DispatchSurfaceOutputDetail {
+        DispatchSurfaceOutputDetail::custom(WaffleSurfaceOutputDetail {
+            conn: self.inner.conn.clone(),
+            surface_handle: self.inner.handle,
+            wayland: self.wayland.clone(),
             width,
             height,
-        ))
+            presented: AtomicBool::new(false),
+            failed: self.present_failed.clone(),
+        })
     }
 }
 
-#[derive(Debug)]
-struct PresentState {
-    presented: bool,
-    uncommitted_ticket: Option<u32>,
+fn success_status(raw: u32) -> Option<SurfaceStatus> {
+    match raw {
+        enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL => Some(SurfaceStatus::Good),
+        enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_SUBOPTIMAL => {
+            Some(SurfaceStatus::Suboptimal)
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug)]
@@ -266,81 +300,65 @@ pub struct WaffleSurfaceOutputDetail {
     wayland: Option<Arc<dyn WaylandSurfaceBridge>>,
     width: u32,
     height: u32,
-    state: Mutex<PresentState>,
+    presented: AtomicBool,
+    /// Shared with the surface, so a failed presentation reports `Lost` on the next acquire.
+    failed: Arc<AtomicBool>,
 }
 
 impl WaffleSurfaceOutputDetail {
-    pub(crate) fn new(
-        conn: Arc<GpuConnection>,
-        surface_handle: WireHandle,
-        wayland: Option<Arc<dyn WaylandSurfaceBridge>>,
-        width: u32,
-        height: u32,
-    ) -> Self {
-        Self {
-            conn,
-            surface_handle,
-            wayland,
-            width,
-            height,
-            state: Mutex::new(PresentState {
-                presented: false,
-                uncommitted_ticket: None,
-            }),
+    /// Issues `surface.present`, waits for the completion ticket, and redeems it via
+    /// `waffle_webgpu_v1`. A failure marks the surface lost and abandons the ticket, if any.
+    pub(crate) fn present(&self) {
+        if self.presented.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if !self.try_present() {
+            self.failed.store(true, Ordering::Release);
         }
     }
 
-    /// Issues `surface.present`, waits for the completion ticket, and redeems it via `waffle_webgpu_v1`.
-    pub(crate) fn present(&self) {
-        {
-            let mut state = self.state.lock().unwrap();
-            if state.presented {
-                return;
-            }
-            state.presented = true;
-        }
+    fn try_present(&self) -> bool {
         let Ok(token) = self.conn.alloc_token() else {
-            return;
+            return false;
         };
-        if self
-            .conn
-            .write_command(op::SURFACE_PRESENT, |w| {
-                w.write_token(token);
-                w.write_handle(self.surface_handle);
-            })
-            .is_err()
-        {
-            return;
+        let sent = self.conn.write_command(op::SURFACE_PRESENT, |w| {
+            w.write_token(token);
+            w.write_handle(self.surface_handle);
+        });
+        if sent.is_err() {
+            return false;
         }
         let Ok(reply) = self.conn.wait_for_token(token) else {
-            return;
+            return false;
         };
-        let (status, ticket) = match reply.body {
-            CompletionBody::Present { status, ticket } => (status, ticket),
-            _ => return,
+        let CompletionBody::Present { status, ticket } = reply.body else {
+            return false;
         };
-        if status != enums::STATUS_SUCCESS || ticket == NO_PRESENT_TICKET {
-            return;
+        if status != enums::STATUS_SUCCESS {
+            return false;
         }
         let Some(wl) = &self.wayland else {
-            return;
+            return true;
         };
-        if wl
-            .redeem_and_commit(ticket, self.width, self.height)
-            .is_err()
-        {
-            let _ = wl.abandon_ticket(ticket);
+        if ticket == NO_PRESENT_TICKET {
+            return false;
         }
+        wl.poll_private_queue();
+        if wl.revoke_reason().is_none()
+            && wl
+                .redeem_and_commit(ticket, self.width, self.height)
+                .is_ok()
+        {
+            return true;
+        }
+        let _ = wl.abandon_ticket(ticket);
+        false
     }
 }
 
 impl SurfaceOutputDetailInterface for WaffleSurfaceOutputDetail {
-    fn texture_discard(&self) {
-        let ticket = self.state.lock().unwrap().uncommitted_ticket.take();
-        if let (Some(t), Some(wl)) = (ticket, &self.wayland) {
-            let _ = wl.abandon_ticket(t);
-        }
-    }
+    // A discarded texture was never presented, so no ticket exists to abandon.
+    fn texture_discard(&self) {}
 
     fn texture_release(&self) {
         if let Some(wl) = &self.wayland {

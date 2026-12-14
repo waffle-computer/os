@@ -261,13 +261,49 @@ impl QuerySetInterface for WaffleQuerySet {
     }
 }
 
-#[derive(Debug)]
+/// The CPU image of a mapped buffer range. Views copy from it and write back into it, so every
+/// view sees the latest bytes, and unmap sends each written byte once, in order.
+#[derive(Debug, Default)]
 struct BufferMappingState {
     mapped: bool,
     writable: bool,
     range_offset: u64,
     data: Vec<u8>,
-    dirty_writes: Vec<(u64, Vec<u8>)>,
+    /// Written ranges relative to `range_offset`. They may overlap until unmap merges them.
+    dirty: Vec<Range<usize>>,
+    /// Token of a `map_async` still waiting for its reply.
+    pending_map: Option<u32>,
+}
+
+impl BufferMappingState {
+    fn mapped(writable: bool, range_offset: u64, data: Vec<u8>) -> Self {
+        Self {
+            mapped: true,
+            writable,
+            range_offset,
+            data,
+            ..Self::default()
+        }
+    }
+
+    /// Sorted, non-overlapping, non-adjacent written ranges with their final bytes, as the
+    /// runtime's write-back record requires.
+    fn take_writes(&mut self) -> Vec<(u64, &[u8])> {
+        let mut dirty = core::mem::take(&mut self.dirty);
+        dirty.sort_by_key(|range| range.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(dirty.len());
+        for range in dirty {
+            match merged.last_mut() {
+                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                _ => merged.push(range),
+            }
+        }
+        merged
+            .into_iter()
+            .filter(|range| !range.is_empty())
+            .map(|range| (self.range_offset + range.start as u64, &self.data[range]))
+            .collect()
+    }
 }
 
 #[derive(Debug)]
@@ -286,28 +322,68 @@ impl WaffleBuffer {
         usage: BufferUsages,
         mapped_at_creation: bool,
     ) -> Self {
-        let data = if mapped_at_creation {
-            vec![0u8; size as usize]
+        let mapping = if mapped_at_creation {
+            BufferMappingState::mapped(true, 0, vec![0u8; size as usize])
         } else {
-            Vec::new()
+            BufferMappingState::default()
         };
         Self {
             inner: OwnedGpuHandle::new(conn, object_kind::BUFFER, handle),
             size,
             usage,
-            mapping: Arc::new(Mutex::new(BufferMappingState {
-                mapped: mapped_at_creation,
-                writable: mapped_at_creation,
-                range_offset: 0,
-                data,
-                dirty_writes: Vec::new(),
-            })),
+            mapping: Arc::new(Mutex::new(mapping)),
         }
     }
 
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
     }
+
+    /// Settles a map that is still waiting with an error. Its late reply only releases the
+    /// payload it carries. Returns whether a map was pending.
+    fn cancel_pending_map(&self) -> bool {
+        let Some(token) = self.mapping.lock().unwrap().pending_map.take() else {
+            return false;
+        };
+        let conn = Arc::downgrade(&self.inner.conn);
+        self.inner.conn.cancel_token_callback(
+            token,
+            Box::new(move |record| {
+                if let (Some(record), Some(conn)) = (record, conn.upgrade()) {
+                    let _ = read_map_reply(&conn, record);
+                }
+            }),
+        );
+        true
+    }
+}
+
+impl Drop for WaffleBuffer {
+    fn drop(&mut self) {
+        let _ = self.cancel_pending_map();
+    }
+}
+
+/// Reads the bytes a map reply publishes. The runtime publishes a copy-once payload for read
+/// and write maps alike, so reading it also frees its slot.
+fn read_map_reply(
+    conn: &GpuConnection,
+    record: waffle_gpu_sys::CompletionRecord,
+) -> Option<Vec<u8>> {
+    let (payload, length) = match record.body {
+        CompletionBody::MapResult {
+            status,
+            payload,
+            length,
+            ..
+        } => {
+            let bytes = conn.read_payload(payload, length).ok();
+            return bytes.filter(|_| status == enums::MAP_ASYNC_STATUS_SUCCESS);
+        }
+        CompletionBody::Mapped { payload, length } => (payload, length),
+        _ => return None,
+    };
+    conn.read_payload(payload, length).ok()
 }
 
 impl BufferInterface for WaffleBuffer {
@@ -325,60 +401,46 @@ impl BufferInterface for WaffleBuffer {
             MapMode::Read => bitflags::MAP_MODE_READ,
             MapMode::Write => bitflags::MAP_MODE_WRITE,
         };
+        let _ = self.cancel_pending_map();
         let size = range.end.saturating_sub(range.start);
-        if self
-            .inner
-            .conn
-            .write_command(op::BUFFER_MAP_ASYNC, |w| {
-                w.write_token(token);
-                w.write_handle(self.inner.handle);
-                w.write_u64(mode_bits);
-                w.write_u64(range.start);
-                w.write_u64(size);
-            })
-            .is_err()
-        {
+        let sent = self.inner.conn.write_command(op::BUFFER_MAP_ASYNC, |w| {
+            w.write_token(token);
+            w.write_handle(self.inner.handle);
+            w.write_u64(mode_bits);
+            w.write_u64(range.start);
+            w.write_u64(size);
+        });
+        if sent.is_err() {
             callback(Err(BufferAsyncError));
             return;
         }
-        let conn = self.inner.conn.clone();
+        self.mapping.lock().unwrap().pending_map = Some(token);
+        self.inner.conn.map_started();
+        // The callback lives in the connection's table, so it holds the connection weakly.
+        let conn = Arc::downgrade(&self.inner.conn);
         let mapping = self.mapping.clone();
         let start = range.start;
         let writable = mode == MapMode::Write;
         self.inner.conn.register_token_callback(
             token,
             Box::new(move |record| {
-                let (ok, payload, length) = match record.body {
-                    CompletionBody::MapResult {
-                        status,
-                        payload,
-                        length,
-                        ..
-                    } => (status == enums::MAP_ASYNC_STATUS_SUCCESS, payload, length),
-                    CompletionBody::Mapped { payload, length } => (true, payload, length),
-                    _ => (false, WireHandle::NULL, 0),
-                };
-                if !ok {
+                let mut state = mapping.lock().unwrap();
+                if state.pending_map == Some(token) {
+                    state.pending_map = None;
+                }
+                let conn = conn.upgrade();
+                if let Some(conn) = &conn {
+                    conn.map_settled();
+                }
+                let bytes = record.zip(conn).and_then(|(record, conn)| {
+                    read_map_reply(&conn, record).filter(|bytes| bytes.len() as u64 == size)
+                });
+                let Some(bytes) = bytes else {
+                    drop(state);
                     callback(Err(BufferAsyncError));
                     return;
-                }
-                let bytes = if writable {
-                    vec![0u8; size as usize]
-                } else {
-                    match conn.read_payload(payload, length) {
-                        Ok(b) => b,
-                        Err(_) => {
-                            callback(Err(BufferAsyncError));
-                            return;
-                        }
-                    }
                 };
-                let mut state = mapping.lock().unwrap();
-                state.mapped = true;
-                state.writable = writable;
-                state.range_offset = start;
-                state.data = bytes;
-                state.dirty_writes.clear();
+                *state = BufferMappingState::mapped(writable, start, bytes);
                 drop(state);
                 callback(Ok(()));
             }),
@@ -408,43 +470,53 @@ impl BufferInterface for WaffleBuffer {
                 "sub_range exceeds mapped buffer bounds".into(),
             ));
         }
-        let slice_data = state.data[rel_start..rel_end].to_vec();
+        let data = state.data[rel_start..rel_end].to_vec();
         let writable = state.writable;
         drop(state);
         Ok(DispatchBufferMappedRange::custom(WaffleBufferMappedRange {
             mapping: self.mapping.clone(),
-            offset: sub_range.start,
+            start: rel_start,
             writable,
-            data: slice_data,
+            dirty: false,
+            data,
         }))
     }
 
     fn unmap(&self) {
-        let writes = {
-            let mut state = self.mapping.lock().unwrap();
-            if !state.mapped {
-                return;
+        let cancelled = self.cancel_pending_map();
+        let mut state = self.mapping.lock().unwrap();
+        if !state.mapped {
+            drop(state);
+            // The runtime answers a map it still holds with an aborted reply.
+            if cancelled {
+                let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
+                    w.write_handle(self.inner.handle);
+                });
             }
-            state.mapped = false;
-            state.data.clear();
-            core::mem::take(&mut state.dirty_writes)
-        };
-        if !writes.is_empty() {
-            let _ = self.inner.conn.write_command(op::BUFFER_UNMAP_WRITES, |w| {
+            return;
+        }
+        let writes = state.take_writes();
+        // The write-back record also unmaps the buffer.
+        let _ = if writes.is_empty() {
+            self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
+                w.write_handle(self.inner.handle);
+            })
+        } else {
+            self.inner.conn.write_command(op::BUFFER_UNMAP_WRITES, |w| {
                 w.write_handle(self.inner.handle);
                 w.write_u32(writes.len() as u32);
                 for (offset, bytes) in &writes {
                     w.write_u64(*offset);
                     w.write_bytes(bytes);
                 }
-            });
-        }
-        let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
-            w.write_handle(self.inner.handle);
-        });
+            })
+        };
+        *state = BufferMappingState::default();
     }
 
     fn destroy(&self) {
+        let _ = self.cancel_pending_map();
+        *self.mapping.lock().unwrap() = BufferMappingState::default();
         let _ = self.inner.conn.write_command(op::BUFFER_DESTROY, |w| {
             w.write_handle(self.inner.handle);
         });
@@ -459,24 +531,29 @@ impl BufferInterface for WaffleBuffer {
     }
 }
 
+/// A view of a mapped range. Writes land in the buffer's mapped image when the view drops.
 #[derive(Debug)]
 pub struct WaffleBufferMappedRange {
     mapping: Arc<Mutex<BufferMappingState>>,
-    offset: u64,
+    /// Offset of `data` within the mapped image.
+    start: usize,
     writable: bool,
+    dirty: bool,
     data: Vec<u8>,
 }
 
 impl Drop for WaffleBufferMappedRange {
     fn drop(&mut self) {
-        if self.writable && !self.data.is_empty() {
-            let mut state = self.mapping.lock().unwrap();
-            if state.mapped {
-                state
-                    .dirty_writes
-                    .push((self.offset, core::mem::take(&mut self.data)));
-            }
+        if !self.writable || !self.dirty || self.data.is_empty() {
+            return;
         }
+        let mut state = self.mapping.lock().unwrap();
+        let end = self.start + self.data.len();
+        if !state.mapped || end > state.data.len() {
+            return;
+        }
+        state.data[self.start..end].copy_from_slice(&self.data);
+        state.dirty.push(self.start..end);
     }
 }
 
@@ -486,6 +563,7 @@ impl BufferMappedRangeInterface for WaffleBufferMappedRange {
     }
 
     unsafe fn write_slice(&mut self) -> WriteOnly<'_, [u8]> {
+        self.dirty = true;
         WriteOnly::from_mut(&mut *self.data)
     }
 }

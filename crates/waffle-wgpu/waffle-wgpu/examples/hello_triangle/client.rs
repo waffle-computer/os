@@ -18,6 +18,7 @@ const WL_MARSHAL_FLAG_DESTROY: u32 = 1;
 const WL_SEAT_CAPABILITY_POINTER: u32 = 1;
 const WL_POINTER_BUTTON_STATE_PRESSED: u32 = 1;
 
+const WL_DISPLAY_SYNC: u32 = 0;
 const WL_DISPLAY_GET_REGISTRY: u32 = 1;
 const WL_REGISTRY_BIND: u32 = 0;
 const WL_REGISTRY_EVENT_GLOBAL: u32 = 0;
@@ -208,6 +209,79 @@ static XDG_TOPLEVEL_INTERFACE: WlInterface = WlInterface {
     event_count: XDG_TOPLEVEL_EVENTS.len() as c_int,
     events: XDG_TOPLEVEL_EVENTS.as_ptr(),
 };
+
+/// Sentinel for verifying `waffle-wgpu`'s private queue never dispatches the default queue.
+#[derive(Default)]
+struct SyncSentinel {
+    done: Cell<bool>,
+}
+
+unsafe extern "C" fn on_sync_done(
+    data: *const c_void,
+    target: *mut c_void,
+    opcode: u32,
+    _message: *const WlMessage,
+    _args: *mut WlArgument,
+) -> c_int {
+    if opcode != WL_CALLBACK_EVENT_DONE {
+        return 0;
+    }
+    // SAFETY: `data` is the `SyncSentinel` registered in `queue_sync_sentinel`.
+    let sentinel = unsafe { &*data.cast::<SyncSentinel>() };
+    sentinel.done.set(true);
+    unsafe { wl_proxy_destroy(target.cast()) };
+    0
+}
+
+/// Queues a `wl_display.sync` callback on the application's default queue.
+unsafe fn queue_sync_sentinel(
+    connection: &Connection,
+    sentinel: &SyncSentinel,
+) -> Result<(), String> {
+    let interface = &raw const wl_callback_interface;
+    let mut args = [WlArgument { n: 0 }];
+    let callback = unsafe { request(connection.ptr(), WL_DISPLAY_SYNC, interface, &mut args) };
+    let callback = NonNull::new(callback).ok_or("wl_display.sync failed")?;
+    sentinel.done.set(false);
+    unsafe { listen(callback, on_sync_done, sentinel) };
+    Ok(())
+}
+
+/// Verifies `sentinel` stayed queued on the default queue through a `waffle-wgpu` call and then
+/// fires when the application dispatches its own default queue.
+fn verify_sync_sentinel(
+    connection: &Connection,
+    sentinel: &SyncSentinel,
+    phase: &str,
+) -> Result<(), String> {
+    if sentinel.done.get() {
+        return Err(format!(
+            "waffle-wgpu dispatched an application callback on the default queue during {phase}"
+        ));
+    }
+    if unsafe { wl_display_dispatch_pending(connection.ptr()) } < 0 {
+        return Err("wl_display_dispatch_pending failed".into());
+    }
+    if !sentinel.done.get() {
+        return Err(format!(
+            "application callback sentinel was not pending on the default queue after {phase}"
+        ));
+    }
+    Ok(())
+}
+
+/// Rebinds the GPU surface while verifying the private queue does not re-enter default callbacks.
+fn rebind_checked(
+    connection: &Connection,
+    renderer: &mut Renderer,
+    width: u32,
+    height: u32,
+) -> Result<(), String> {
+    let sentinel = SyncSentinel::default();
+    unsafe { queue_sync_sentinel(connection, &sentinel) }?;
+    renderer.rebind(width, height)?;
+    verify_sync_sentinel(connection, &sentinel, "surface rebind")
+}
 
 /// Globals from the registry: (name, version) for each interface the client binds.
 #[derive(Default)]
@@ -660,9 +734,23 @@ pub fn run() -> Result<(), String> {
     }
 
     let (width, height) = window.size.get();
+    let startup_sentinel = SyncSentinel::default();
+    unsafe { queue_sync_sentinel(&connection, &startup_sentinel) }?;
     let mut renderer =
         unsafe { Renderer::new(connection.0.cast(), toplevel.surface.cast(), width, height) }?;
-    let result = frame_loop(&connection, &toplevel, &window, &mut renderer);
+    if startup_sentinel.done.get() {
+        return Err(
+            "waffle-wgpu dispatched an application callback on the default queue during surface bind"
+                .into(),
+        );
+    }
+    let result = frame_loop(
+        &connection,
+        &toplevel,
+        &window,
+        &mut renderer,
+        &startup_sentinel,
+    );
     drop(renderer);
     drop(toplevel);
     release_input(&window);
@@ -692,17 +780,24 @@ fn frame_loop(
     toplevel: &Toplevel,
     window: &Window,
     renderer: &mut Renderer,
+    startup_sentinel: &SyncSentinel,
 ) -> Result<(), String> {
     let mut drawn = window.size.get();
     let mut index = 0u64;
+    let mut verify_startup = true;
     while !window.closed.get() {
         let size = window.size.get();
         if size != drawn {
-            renderer.rebind(size.0, size.1)?;
+            rebind_checked(connection, renderer, size.0, size.1)?;
             drawn = size;
         }
         unsafe { toplevel.request_frame(window) }?;
-        match renderer.draw(index) {
+        let frame = renderer.draw(index);
+        if verify_startup {
+            verify_startup = false;
+            verify_sync_sentinel(connection, startup_sentinel, "first draw and present")?;
+        }
+        match frame {
             Frame::Presented => {
                 index += 1;
                 report_frame(index);
@@ -710,8 +805,16 @@ fn frame_loop(
             // Commit without a buffer so the frame callback still arrives.
             Frame::Skipped => unsafe { toplevel.commit() },
             Frame::Lost => {
-                unsafe { toplevel.commit() };
-                renderer.rebind(size.0, size.1)?;
+                unsafe {
+                    toplevel.commit();
+                    wl_display_dispatch_pending(connection.ptr());
+                }
+                if window.closed.get() {
+                    break;
+                }
+                let current = window.size.get();
+                rebind_checked(connection, renderer, current.0, current.1)?;
+                drawn = current;
             }
         }
         unsafe { wl_display_flush(connection.ptr()) };

@@ -1,8 +1,9 @@
 //! `WaffleAdapter`, `WaffleDevice`, and `WaffleQueue` implementations.
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use waffle_gpu_sys::{CompletionBody, WireHandle, WireWriter, enums, object_kind, op};
 use wgpu::custom::{
@@ -175,6 +176,7 @@ impl AdapterInterface for WaffleAdapter {
 
             let queue = Arc::new(WaffleQueue {
                 inner: OwnedGpuHandle::new(conn.clone(), object_kind::QUEUE, queue_handle),
+                submissions: Arc::default(),
             });
             let device = WaffleDevice {
                 inner: OwnedGpuHandle::new(conn, object_kind::DEVICE, returned_dev),
@@ -253,6 +255,21 @@ pub struct WaffleDevice {
 }
 
 impl WaffleDevice {
+    /// Pumps completions once, waiting up to `timeout`. A connection that can no longer deliver
+    /// completions (closed, or its transport failed) cannot wait either.
+    fn pump(&self, timeout: Duration) -> Result<(), PollError> {
+        let timeout_ns = if timeout == Duration::MAX {
+            -1
+        } else {
+            i64::try_from(timeout.as_nanos()).unwrap_or(i64::MAX)
+        };
+        self.inner
+            .conn
+            .poll(timeout_ns)
+            .map(|_| ())
+            .map_err(|_| PollError::CantWait)
+    }
+
     pub(crate) fn handle(&self) -> WireHandle {
         self.inner.handle
     }
@@ -1015,18 +1032,47 @@ impl DeviceInterface for WaffleDevice {
     unsafe fn stop_graphics_debugger_capture(&self) {}
 
     fn poll(&self, poll_type: wgpu::wgt::PollType<u64>) -> Result<PollStatus, PollError> {
-        let timeout_ns = match poll_type {
-            wgpu::wgt::PollType::Poll => 0,
-            wgpu::wgt::PollType::Wait {
-                timeout: Some(dur), ..
-            } => i64::try_from(dur.as_nanos()).unwrap_or(i64::MAX),
-            wgpu::wgt::PollType::Wait { timeout: None, .. } => -1,
+        let wgpu::wgt::PollType::Wait {
+            submission_index,
+            timeout,
+        } = poll_type
+        else {
+            self.pump(Duration::ZERO)?;
+            let progress = self.queue.progress();
+            let idle = progress.is_idle() && self.inner.conn.maps_in_flight() == 0;
+            return Ok(if idle {
+                PollStatus::QueueEmpty
+            } else {
+                PollStatus::Poll
+            });
         };
-        let idle = self.inner.conn.poll(timeout_ns).unwrap_or(true);
-        if idle {
-            Ok(PollStatus::QueueEmpty)
-        } else {
-            Ok(PollStatus::Poll)
+        let submitted = self.queue.progress().submitted;
+        let target = submission_index.unwrap_or(submitted);
+        if target > submitted {
+            return Err(PollError::WrongSubmissionIndex(target, submitted));
+        }
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        // Deliver what has already arrived before deciding whether to wait.
+        self.pump(Duration::ZERO)?;
+        loop {
+            let progress = self.queue.progress();
+            let maps_in_flight = self.inner.conn.maps_in_flight();
+            let target_done =
+                progress.completed >= target && (submission_index.is_some() || maps_in_flight == 0);
+            if target_done {
+                let idle = progress.is_idle() && maps_in_flight == 0;
+                return Ok(if idle {
+                    PollStatus::QueueEmpty
+                } else {
+                    PollStatus::WaitSucceeded
+                });
+            }
+            // Unrelated completions wake the pump early, so wait again for what remains.
+            let remaining = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            if remaining == Some(Duration::ZERO) {
+                return Err(PollError::Timeout);
+            }
+            self.pump(remaining.unwrap_or(Duration::MAX))?;
         }
     }
 
@@ -1062,9 +1108,62 @@ fn decode_gpu_error(error_type: u32, message: String) -> Error {
     }
 }
 
+/// Submission indices the queue handed out and the highest one the runtime finished.
+#[derive(Debug, Default, Clone, Copy)]
+struct Submissions {
+    submitted: u64,
+    completed: u64,
+}
+
+impl Submissions {
+    fn is_idle(self) -> bool {
+        self.completed >= self.submitted
+    }
+}
+
 #[derive(Debug)]
 struct WaffleQueue {
     inner: OwnedGpuHandle,
+    submissions: Arc<Mutex<Submissions>>,
+}
+
+impl WaffleQueue {
+    fn progress(&self) -> Submissions {
+        *self.submissions.lock().unwrap()
+    }
+
+    /// Records a new submission and asks the runtime to report when its work is done. The
+    /// runtime finishes submissions in order, so that reply completes every earlier index too.
+    fn track_submission(&self) -> u64 {
+        let index = {
+            let mut submissions = self.submissions.lock().unwrap();
+            submissions.submitted += 1;
+            submissions.submitted
+        };
+        let conn = &self.inner.conn;
+        let Ok(token) = conn.alloc_token() else {
+            return index;
+        };
+        let sent = conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+            w.write_token(token);
+            w.write_handle(self.inner.handle);
+        });
+        if sent.is_err() {
+            return index;
+        }
+        let submissions = self.submissions.clone();
+        conn.register_token_callback(
+            token,
+            Box::new(move |record| {
+                if record.is_none() {
+                    return;
+                }
+                let mut submissions = submissions.lock().unwrap();
+                submissions.completed = submissions.completed.max(index);
+            }),
+        );
+        index
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1176,8 +1275,9 @@ impl QueueInterface for WaffleQueueRef {
             }
         });
         drop(buffers);
+        let index = self.queue.track_submission();
         let _ = self.queue.inner.conn.flush();
-        Some(1)
+        Some(index)
     }
 
     fn get_timestamp_period(&self) -> f32 {

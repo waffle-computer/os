@@ -68,14 +68,71 @@ fn handle_of_query_set(qs: &DispatchQuerySet) -> WireHandle {
         .handle()
 }
 
-fn write_nested_record<F>(nested: &Mutex<WireWriter>, opcode: u16, f: F)
+/// A resource a recorded command refers to. Recording keeps it alive until the commands reach
+/// the stream, so its release cannot precede the record that uses it.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) trait Kept: std::any::Any + Send + Sync {}
+#[cfg(not(target_family = "wasm"))]
+impl<T: std::any::Any + Send + Sync> Kept for T {}
+/// A resource a recorded command refers to. Recording keeps it alive until the commands reach
+/// the stream, so its release cannot precede the record that uses it.
+#[cfg(target_family = "wasm")]
+pub(crate) trait Kept: std::any::Any {}
+#[cfg(target_family = "wasm")]
+impl<T: std::any::Any> Kept for T {}
+
+/// Commands recorded by an encoder and its passes, with the resources they refer to.
+#[derive(Default)]
+pub(crate) struct Recording {
+    writer: WireWriter,
+    kept: Vec<Box<dyn Kept>>,
+}
+
+impl std::fmt::Debug for Recording {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recording")
+            .field("bytes", &self.writer.len())
+            .field("kept", &self.kept.len())
+            .finish()
+    }
+}
+
+impl Recording {
+    fn keep(&mut self, resource: impl Kept) {
+        self.kept.push(Box::new(resource));
+    }
+
+    /// Writes the recorded commands as one record and returns the kept resources so the caller
+    /// can drop them after releasing the recording lock. Their releases follow that record on
+    /// the stream.
+    fn emit(
+        &mut self,
+        conn: &GpuConnection,
+        opcode: u16,
+        encoder: WireHandle,
+    ) -> Vec<Box<dyn Kept>> {
+        let blob = self.writer.take();
+        let _ = conn.write_command(opcode, |w| {
+            w.write_handle(encoder);
+            w.write_bytes(&blob);
+        });
+        core::mem::take(&mut self.kept)
+    }
+}
+
+fn write_nested_record<F>(nested: &Mutex<Recording>, opcode: u16, f: F)
 where
     F: FnOnce(&mut WireWriter),
 {
-    let mut w = nested.lock().unwrap();
+    let mut rec = nested.lock().unwrap();
+    let w = &mut rec.writer;
     let start = w.begin_record(opcode);
-    f(&mut w);
+    f(w);
     w.end_record(start);
+}
+
+fn keep(nested: &Mutex<Recording>, resource: impl Kept) {
+    nested.lock().unwrap().keep(resource);
 }
 
 fn write_timestamps_parts(
@@ -117,14 +174,30 @@ fn extract_attachment_ops<T: Copy>(
     }
 }
 
+fn write_pass_render_pipeline(
+    nested: &Mutex<Recording>,
+    opcode: u16,
+    pipeline: &DispatchRenderPipeline,
+) {
+    let p = pipeline
+        .as_custom::<WaffleRenderPipeline>()
+        .expect("foreign render pipeline")
+        .handle();
+    keep(nested, pipeline.clone());
+    write_nested_record(nested, opcode, |w| w.write_handle(p));
+}
+
 fn write_pass_bind_group(
-    nested: &Mutex<WireWriter>,
+    nested: &Mutex<Recording>,
     opcode: u16,
     index: u32,
     bind_group: Option<&DispatchBindGroup>,
     offsets: &[DynamicOffset],
 ) {
     let bg = handle_of_bind_group(bind_group);
+    if let Some(group) = bind_group {
+        keep(nested, group.clone());
+    }
     write_nested_record(nested, opcode, |w| {
         w.write_u32(index);
         w.write_handle(bg);
@@ -136,7 +209,7 @@ fn write_pass_bind_group(
 }
 
 fn write_pass_index_buffer(
-    nested: &Mutex<WireWriter>,
+    nested: &Mutex<Recording>,
     opcode: u16,
     buffer: &DispatchBuffer,
     index_format: IndexFormat,
@@ -144,6 +217,7 @@ fn write_pass_index_buffer(
     size: Option<BufferAddress>,
 ) {
     let buf = handle_of_buffer(buffer);
+    keep(nested, buffer.clone());
     write_nested_record(nested, opcode, |w| {
         w.write_handle(buf);
         w.write_u32(convert::index_format(Some(index_format)));
@@ -153,7 +227,7 @@ fn write_pass_index_buffer(
 }
 
 fn write_pass_vertex_buffer(
-    nested: &Mutex<WireWriter>,
+    nested: &Mutex<Recording>,
     opcode: u16,
     slot: u32,
     buffer: Option<&DispatchBuffer>,
@@ -161,6 +235,9 @@ fn write_pass_vertex_buffer(
     size: Option<BufferAddress>,
 ) {
     let buf = buffer.map(handle_of_buffer).unwrap_or(WireHandle::NULL);
+    if let Some(buffer) = buffer {
+        keep(nested, buffer.clone());
+    }
     write_nested_record(nested, opcode, |w| {
         w.write_u32(slot);
         w.write_handle(buf);
@@ -169,7 +246,7 @@ fn write_pass_vertex_buffer(
     });
 }
 
-fn write_pass_immediates(nested: &Mutex<WireWriter>, opcode: u16, offset: u32, data: &[u8]) {
+fn write_pass_immediates(nested: &Mutex<Recording>, opcode: u16, offset: u32, data: &[u8]) {
     write_nested_record(nested, opcode, |w| {
         w.write_u32(offset);
         w.write_bytes(data);
@@ -177,7 +254,7 @@ fn write_pass_immediates(nested: &Mutex<WireWriter>, opcode: u16, offset: u32, d
 }
 
 fn write_pass_draw(
-    nested: &Mutex<WireWriter>,
+    nested: &Mutex<Recording>,
     opcode: u16,
     vertices: Range<u32>,
     instances: Range<u32>,
@@ -191,7 +268,7 @@ fn write_pass_draw(
 }
 
 fn write_pass_draw_indexed(
-    nested: &Mutex<WireWriter>,
+    nested: &Mutex<Recording>,
     opcode: u16,
     indices: Range<u32>,
     base_vertex: i32,
@@ -207,26 +284,27 @@ fn write_pass_draw_indexed(
 }
 
 fn write_pass_indirect(
-    nested: &Mutex<WireWriter>,
+    nested: &Mutex<Recording>,
     opcode: u16,
     indirect_buffer: &DispatchBuffer,
     indirect_offset: BufferAddress,
 ) {
     let buf = handle_of_buffer(indirect_buffer);
+    keep(nested, indirect_buffer.clone());
     write_nested_record(nested, opcode, |w| {
         w.write_handle(buf);
         w.write_u64(indirect_offset);
     });
 }
 
-fn write_pass_label(nested: &Mutex<WireWriter>, opcode: u16, label: &str) {
+fn write_pass_label(nested: &Mutex<Recording>, opcode: u16, label: &str) {
     write_nested_record(nested, opcode, |w| w.write_string(label));
 }
 
 #[derive(Debug)]
 pub struct WaffleCommandEncoder {
     inner: OwnedGpuHandle,
-    nested: Arc<Mutex<WireWriter>>,
+    nested: Arc<Mutex<Recording>>,
     pass_handles: Mutex<Vec<OwnedGpuHandle>>,
 }
 
@@ -234,8 +312,27 @@ impl WaffleCommandEncoder {
     pub(crate) fn new(conn: Arc<GpuConnection>, handle: WireHandle) -> Self {
         Self {
             inner: OwnedGpuHandle::new(conn, object_kind::COMMAND_ENCODER, handle),
-            nested: Arc::new(Mutex::new(WireWriter::with_capacity(512))),
+            nested: Arc::default(),
             pass_handles: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn keep_render_pass_targets(&self, desc: &RenderPassDescriptor<'_>) {
+        let mut rec = self.nested.lock().unwrap();
+        for att in desc.color_attachments.iter().flatten() {
+            rec.keep(att.view.clone());
+            if let Some(resolve) = att.resolve_target {
+                rec.keep(resolve.clone());
+            }
+        }
+        if let Some(ds) = &desc.depth_stencil_attachment {
+            rec.keep(ds.view.clone());
+        }
+        if let Some(qs) = desc.occlusion_query_set {
+            rec.keep(qs.clone());
+        }
+        if let Some(t) = &desc.timestamp_writes {
+            rec.keep(t.query_set.clone());
         }
     }
 
@@ -259,6 +356,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
     ) {
         let src = source.as_custom::<WaffleBuffer>().expect("foreign buffer");
         let dst = handle_of_buffer(destination);
+        keep(&self.nested, source.clone());
+        keep(&self.nested, destination.clone());
         let size = copy_size.unwrap_or_else(|| src.size().saturating_sub(source_offset));
         write_nested_record(
             &self.nested,
@@ -281,6 +380,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
     ) {
         let src_buf = api_buffer_handle(source.buffer);
         let dst_tex = api_texture_handle(destination.texture);
+        keep(&self.nested, source.buffer.clone());
+        keep(&self.nested, destination.texture.clone());
         write_nested_record(
             &self.nested,
             op::COMMAND_ENCODER_COPY_BUFFER_TO_TEXTURE,
@@ -312,6 +413,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
     ) {
         let src_tex = api_texture_handle(source.texture);
         let dst_buf = api_buffer_handle(destination.buffer);
+        keep(&self.nested, source.texture.clone());
+        keep(&self.nested, destination.buffer.clone());
         write_nested_record(
             &self.nested,
             op::COMMAND_ENCODER_COPY_TEXTURE_TO_BUFFER,
@@ -343,6 +446,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
     ) {
         let src_tex = api_texture_handle(source.texture);
         let dst_tex = api_texture_handle(destination.texture);
+        keep(&self.nested, source.texture.clone());
+        keep(&self.nested, destination.texture.clone());
         write_nested_record(
             &self.nested,
             op::COMMAND_ENCODER_COPY_TEXTURE_TO_TEXTURE,
@@ -372,6 +477,9 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             .conn
             .alloc_handle()
             .expect("GPU handle table exhausted");
+        if let Some(t) = &desc.timestamp_writes {
+            keep(&self.nested, t.query_set.clone());
+        }
         write_nested_record(&self.nested, op::COMMAND_ENCODER_BEGIN_COMPUTE_PASS, |w| {
             w.write_handle(pass_handle);
             w.write_u32(1);
@@ -399,6 +507,7 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             .conn
             .alloc_handle()
             .expect("GPU handle table exhausted");
+        self.keep_render_pass_targets(desc);
         write_nested_record(&self.nested, op::COMMAND_ENCODER_BEGIN_RENDER_PASS, |w| {
             w.write_handle(pass_handle);
             w.write_empty_label_header(desc.label);
@@ -489,11 +598,12 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             w.write_handle(cmd_buf_handle);
             w.write_u32(0);
         });
-        let blob = self.nested.lock().unwrap().take();
-        let _ = self.inner.conn.write_command(op::ENCODE, |w| {
-            w.write_handle(self.inner.handle);
-            w.write_bytes(&blob);
-        });
+        let kept =
+            self.nested
+                .lock()
+                .unwrap()
+                .emit(&self.inner.conn, op::ENCODE, self.inner.handle);
+        drop(kept);
         DispatchCommandBuffer::custom(WaffleCommandBuffer::new(
             self.inner.conn.clone(),
             object_kind::COMMAND_BUFFER,
@@ -515,6 +625,7 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
         size: Option<BufferAddress>,
     ) {
         let buf = handle_of_buffer(buffer);
+        keep(&self.nested, buffer.clone());
         write_nested_record(&self.nested, op::COMMAND_ENCODER_CLEAR_BUFFER, |w| {
             w.write_handle(buf);
             w.write_u64(offset);
@@ -546,6 +657,8 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
     ) {
         let qs = handle_of_query_set(query_set);
         let dst = handle_of_buffer(destination);
+        keep(&self.nested, query_set.clone());
+        keep(&self.nested, destination.clone());
         write_nested_record(&self.nested, op::COMMAND_ENCODER_RESOLVE_QUERY_SET, |w| {
             w.write_handle(qs);
             w.write_u32(first_query);
@@ -647,7 +760,7 @@ macro_rules! impl_render_buffer_and_draw {
 
 #[derive(Debug)]
 pub struct WaffleRenderPass {
-    nested: Arc<Mutex<WireWriter>>,
+    nested: Arc<Mutex<Recording>>,
 }
 
 impl Drop for WaffleRenderPass {
@@ -658,13 +771,7 @@ impl Drop for WaffleRenderPass {
 
 impl RenderPassInterface for WaffleRenderPass {
     fn set_pipeline(&mut self, pipeline: &DispatchRenderPipeline) {
-        let p = pipeline
-            .as_custom::<WaffleRenderPipeline>()
-            .expect("foreign render pipeline")
-            .handle();
-        write_nested_record(&self.nested, op::RENDER_PASS_ENCODER_SET_PIPELINE, |w| {
-            w.write_handle(p);
-        });
+        write_pass_render_pipeline(&self.nested, op::RENDER_PASS_ENCODER_SET_PIPELINE, pipeline);
     }
 
     impl_pass_bind_and_debug!(
@@ -786,13 +893,16 @@ impl RenderPassInterface for WaffleRenderPass {
     fn end_pipeline_statistics_query(&mut self) {}
 
     fn execute_bundles(&mut self, render_bundles: &mut dyn Iterator<Item = &DispatchRenderBundle>) {
-        let handles: Vec<WireHandle> = render_bundles
-            .map(|b| {
-                b.as_custom::<WaffleRenderBundle>()
+        let mut handles = Vec::new();
+        for bundle in render_bundles {
+            handles.push(
+                bundle
+                    .as_custom::<WaffleRenderBundle>()
                     .expect("foreign render bundle")
-                    .handle()
-            })
-            .collect();
+                    .handle(),
+            );
+            keep(&self.nested, bundle.clone());
+        }
         write_nested_record(&self.nested, op::RENDER_PASS_ENCODER_EXECUTE_BUNDLES, |w| {
             w.write_u32(handles.len() as u32);
             for h in handles {
@@ -804,7 +914,7 @@ impl RenderPassInterface for WaffleRenderPass {
 
 #[derive(Debug)]
 pub struct WaffleComputePass {
-    nested: Arc<Mutex<WireWriter>>,
+    nested: Arc<Mutex<Recording>>,
 }
 
 impl Drop for WaffleComputePass {
@@ -819,6 +929,7 @@ impl ComputePassInterface for WaffleComputePass {
             .as_custom::<WaffleComputePipeline>()
             .expect("foreign compute pipeline")
             .handle();
+        keep(&self.nested, pipeline.clone());
         write_nested_record(&self.nested, op::COMPUTE_PASS_ENCODER_SET_PIPELINE, |w| {
             w.write_handle(p);
         });
@@ -872,27 +983,25 @@ impl ComputePassInterface for WaffleComputePass {
 #[derive(Debug)]
 pub struct WaffleRenderBundleEncoder {
     inner: OwnedGpuHandle,
-    nested: Mutex<WireWriter>,
+    nested: Mutex<Recording>,
 }
 
 impl WaffleRenderBundleEncoder {
     pub(crate) fn new(conn: Arc<GpuConnection>, handle: WireHandle) -> Self {
         Self {
             inner: OwnedGpuHandle::new(conn, object_kind::RENDER_BUNDLE_ENCODER, handle),
-            nested: Mutex::new(WireWriter::with_capacity(256)),
+            nested: Mutex::default(),
         }
     }
 }
 
 impl RenderBundleEncoderInterface for WaffleRenderBundleEncoder {
     fn set_pipeline(&mut self, pipeline: &DispatchRenderPipeline) {
-        let p = pipeline
-            .as_custom::<WaffleRenderPipeline>()
-            .expect("foreign render pipeline")
-            .handle();
-        write_nested_record(&self.nested, op::RENDER_BUNDLE_ENCODER_SET_PIPELINE, |w| {
-            w.write_handle(p);
-        });
+        write_pass_render_pipeline(
+            &self.nested,
+            op::RENDER_BUNDLE_ENCODER_SET_PIPELINE,
+            pipeline,
+        );
     }
 
     impl_pass_bind_and_debug!(
@@ -927,11 +1036,12 @@ impl RenderBundleEncoderInterface for WaffleRenderBundleEncoder {
                 None => w.write_u32(0),
             }
         });
-        let blob = self.nested.lock().unwrap().take();
-        let _ = self.inner.conn.write_command(op::RENDER_BUNDLE, |w| {
-            w.write_handle(self.inner.handle);
-            w.write_bytes(&blob);
-        });
+        let kept = self.nested.lock().unwrap().emit(
+            &self.inner.conn,
+            op::RENDER_BUNDLE,
+            self.inner.handle,
+        );
+        drop(kept);
         DispatchRenderBundle::custom(WaffleRenderBundle::new(
             self.inner.conn.clone(),
             object_kind::RENDER_BUNDLE,

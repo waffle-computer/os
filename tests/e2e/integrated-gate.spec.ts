@@ -43,17 +43,22 @@ interface WaylandApp {
   readonly bytes: () => Promise<Uint8Array>
 }
 
-function compiled(path: string | undefined): path is string {
-  return Boolean(path && existsSync(path))
+function resolveCompiledBinary(envName: string, path: string | undefined): string | undefined {
+  if (path === undefined || path === '') return undefined
+  if (!existsSync(path)) {
+    throw new Error(`${envName} points to a missing binary: ${path}`)
+  }
+  return path
 }
 
 function shmApp(): WaylandApp {
-  if (compiled(WESTON_WASM))
+  const wasmPath = resolveCompiledBinary('WESTON_SIMPLE_SHM_WASM', WESTON_WASM)
+  if (wasmPath)
     return {
       path: '/home/user/weston-simple-shm',
       title: 'simple-shm',
       animated: true,
-      bytes: async () => new Uint8Array(readFileSync(WESTON_WASM)),
+      bytes: async () => new Uint8Array(readFileSync(wasmPath)),
     }
   return {
     path: '/home/user/wl-shm',
@@ -66,13 +71,14 @@ function shmApp(): WaylandApp {
 }
 
 function gpuApp(): WaylandApp {
-  if (compiled(TRIANGLE_WASM))
+  const wasmPath = resolveCompiledBinary('WAFFLE_WGPU_TRIANGLE_WASM', TRIANGLE_WASM)
+  if (wasmPath)
     return {
       path: '/home/user/hello-triangle',
       title: 'waffle-wgpu-triangle',
       animated: true,
       mark: { color: TRIANGLE_FILL },
-      bytes: async () => new Uint8Array(readFileSync(TRIANGLE_WASM)),
+      bytes: async () => new Uint8Array(readFileSync(wasmPath)),
     }
   return {
     path: '/home/user/gpu',
@@ -121,21 +127,37 @@ async function markPixel(page: Page, canvas: string, mark: Mark) {
   return centerPixel(page, canvas)
 }
 
+async function nonBlankHash(page: Page, canvas: string) {
+  let hash = 0
+  await expect
+    .poll(async () => {
+      const digest = await canvasDigest(page, canvas)
+      if (digest.nonBlack <= 100) return false
+      hash = digest.hash
+      return true
+    })
+    .toBe(true)
+  return hash
+}
+
 /**
- * Waits for real pixels and the client's mark, then for a frame newer than `previous` from
- * animated clients. Returns the latest frame's hash.
+ * Waits for real pixels and the client's mark, then captures a fresh non-blank baseline hash
+ * and waits for a further non-blank frame change from animated clients.
  */
-async function expectFrames(page: Page, app: WaylandApp, previous?: number) {
+async function expectFrames(page: Page, app: WaylandApp) {
   const canvas = await canvasOf(page, app)
-  const hash = async () => (await canvasDigest(page, canvas)).hash
-  await expect.poll(async () => (await canvasDigest(page, canvas)).nonBlack).toBeGreaterThan(100)
+  await nonBlankHash(page, canvas)
   const mark = app.mark
   if (mark)
     await expect.poll(async () => near(await markPixel(page, canvas, mark), mark.color)).toBe(true)
-  if (!app.animated) return hash()
-  const first = previous ?? (await hash())
-  await expect.poll(hash).not.toBe(first)
-  return hash()
+  if (!app.animated) return
+  const baseline = await nonBlankHash(page, canvas)
+  await expect
+    .poll(async () => {
+      const digest = await canvasDigest(page, canvas)
+      return digest.nonBlack > 100 && digest.hash !== baseline
+    })
+    .toBe(true)
 }
 
 async function swapLayout(page: Page, desktop: Desktop, mode: LayoutModeValue) {
@@ -155,9 +177,15 @@ async function closeWindow(page: Page, app: WaylandApp) {
   await expect(windowOf(page, app)).toHaveCount(0)
 }
 
-async function expectOutput(page: Page, desktop: Desktop, terminal: string, output: string) {
+async function expectOutput(
+  page: Page,
+  desktop: Desktop,
+  terminal: string,
+  output: string,
+  timeout?: number,
+) {
   await focusWindow(page, desktop, terminal)
-  await expect.poll(() => screen(page)).toContain(output)
+  await expect.poll(() => screen(page), timeout ? { timeout } : undefined).toContain(output)
 }
 
 async function expectPrompt(page: Page, desktop: Desktop, terminal: string) {
@@ -184,15 +212,15 @@ test('SHM client and Ghostty run together across floating and scrolling layouts'
   await start(page)
   const desktop = await loadDesktopModule(page)
   await launch(page, shm)
-  let frame = await expectFrames(page, shm)
+  await expectFrames(page, shm)
   const terminal = await openTerminal(page, desktop)
   await command(page, 'echo LIVE_FLOATING', 'LIVE_FLOATING')
 
   await swapLayout(page, desktop, LayoutMode.Scrolling)
-  frame = await expectFrames(page, shm, frame)
+  await expectFrames(page, shm)
   await liveCommand(page, desktop, terminal, 'LIVE_SCROLLING')
   await swapLayout(page, desktop, LayoutMode.Floating)
-  await expectFrames(page, shm, frame)
+  await expectFrames(page, shm)
   await liveCommand(page, desktop, terminal, 'LIVE_FLOATING_AGAIN')
 
   if (shm.animated) {
@@ -245,10 +273,10 @@ async function runThreeWindowGate(page: Page) {
   const gpu = gpuApp()
   const desktop = await loadDesktopModule(page)
   await launch(page, shm)
-  let shmFrame = await expectFrames(page, shm)
+  await expectFrames(page, shm)
   const gpuTerminal = await openTerminal(page, desktop)
   await launch(page, gpu)
-  let gpuFrame = await expectFrames(page, gpu)
+  await expectFrames(page, gpu)
   const shell = await openTerminal(page, desktop)
   await command(page, 'echo LIVE_THREE_FLOATING', 'LIVE_THREE_FLOATING')
 
@@ -267,19 +295,21 @@ async function runThreeWindowGate(page: Page) {
 
   for (const mode of [LayoutMode.Scrolling, LayoutMode.Floating]) {
     await swapLayout(page, desktop, mode)
-    shmFrame = await expectFrames(page, shm, shmFrame)
-    gpuFrame = await expectFrames(page, gpu, gpuFrame)
+    await expectFrames(page, shm)
+    await expectFrames(page, gpu)
     await liveCommand(page, desktop, shell, `LIVE_THREE_${mode.toUpperCase()}`)
   }
 
+  if (gpu.animated) {
+    await expectOutput(page, desktop, gpuTerminal, 'WGPU_TRIANGLE_FRAME 60\n', 60_000)
+  }
   await closeWindow(page, gpu)
   // The SHM client keeps drawing after its sibling closes.
-  shmFrame = await expectFrames(page, shm, shmFrame)
+  await expectFrames(page, shm)
   await closeWindow(page, shm)
   const ended = gpu.animated ? 'WGPU_TRIANGLE_CLOSED' : 'gpu-ended'
   await expectOutput(page, desktop, gpuTerminal, ended)
   await expectPrompt(page, desktop, gpuTerminal)
-  if (gpu.animated) expect(await screen(page)).toContain('WGPU_TRIANGLE_FRAME 60\n')
   await expectPrompt(page, desktop, PRIMARY)
   await expectNoLeaks(page, desktop)
   await liveCommand(page, desktop, shell, 'LIVE_AFTER_CLOSE')

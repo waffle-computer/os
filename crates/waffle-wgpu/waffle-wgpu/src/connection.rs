@@ -1,6 +1,7 @@
 //! Connection state, generational handle allocator, command batching, and completion pump.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use waffle_gpu_sys::{
@@ -45,12 +46,16 @@ impl From<WireError> for ConnectionError {
 // wgpu requires `Send` callbacks only where its handles are `Send`. On Wasm its callbacks carry no
 // `Send` bound, so these aliases follow the same split and accept both kinds.
 
-/// Asynchronous callback invoked when a token completion arrives during polling.
+/// Asynchronous callback invoked when a token completion arrives during polling. It receives
+/// `None` when the reply can no longer arrive: the connection closed or was dropped, or the
+/// caller cancelled the token.
 #[cfg(not(target_family = "wasm"))]
-pub type TokenCallback = Box<dyn FnOnce(CompletionRecord) + Send + 'static>;
-/// Asynchronous callback invoked when a token completion arrives during polling.
+pub type TokenCallback = Box<dyn FnOnce(Option<CompletionRecord>) + Send + 'static>;
+/// Asynchronous callback invoked when a token completion arrives during polling. It receives
+/// `None` when the reply can no longer arrive: the connection closed or was dropped, or the
+/// caller cancelled the token.
 #[cfg(target_family = "wasm")]
-pub type TokenCallback = Box<dyn FnOnce(CompletionRecord) + 'static>;
+pub type TokenCallback = Box<dyn FnOnce(Option<CompletionRecord>) + 'static>;
 
 /// Callback invoked for device-scoped uncaptured errors (`reply::UNCAPTURED_ERROR`).
 pub type UncapturedErrorCallback = Arc<dyn Fn(u32, String) + Send + Sync + 'static>;
@@ -78,6 +83,7 @@ struct ConnectionInner {
     completion_buf: Vec<u8>,
     ready_replies: HashMap<u32, CompletionRecord>,
     token_callbacks: HashMap<u32, TokenCallback>,
+    cancelled_callbacks: HashMap<u32, TokenCallback>,
     frame_credits: HashMap<WireHandle, u32>,
     lost_surfaces: HashMap<WireHandle, bool>,
     present_failures: VecDeque<(WireHandle, String)>,
@@ -98,6 +104,7 @@ impl ConnectionInner {
             completion_buf: vec![0u8; INITIAL_COMPLETION_BUF_BYTES],
             ready_replies: HashMap::new(),
             token_callbacks: HashMap::new(),
+            cancelled_callbacks: HashMap::new(),
             frame_credits: HashMap::new(),
             lost_surfaces: HashMap::new(),
             present_failures: VecDeque::new(),
@@ -210,7 +217,11 @@ impl ConnectionInner {
 
     fn route_record(&mut self, record: CompletionRecord, callbacks: &mut Vec<DeferredCallback>) {
         if record.header.token != 0 {
-            if let Some(cb) = self.token_callbacks.remove(&record.header.token) {
+            if let Some(cb) = self
+                .token_callbacks
+                .remove(&record.header.token)
+                .or_else(|| self.cancelled_callbacks.remove(&record.header.token))
+            {
                 callbacks.push(DeferredCallback::Token(cb, record));
             } else {
                 self.ready_replies.insert(record.header.token, record);
@@ -248,14 +259,27 @@ impl ConnectionInner {
             }
             CompletionBody::Closed { reason } => {
                 self.closed_reason = Some(reason);
+                // No reply arrives after close, so settle every pending callback now.
+                callbacks.extend(self.settle_token_callbacks());
             }
             _ => {}
         }
     }
 }
 
+impl ConnectionInner {
+    fn settle_token_callbacks(&mut self) -> Vec<DeferredCallback> {
+        self.token_callbacks
+            .drain()
+            .chain(self.cancelled_callbacks.drain())
+            .map(|(_, cb)| DeferredCallback::Settled(cb))
+            .collect()
+    }
+}
+
 enum DeferredCallback {
     Token(TokenCallback, CompletionRecord),
+    Settled(TokenCallback),
     Uncaptured(UncapturedErrorCallback, u32, String),
     DeviceLost(DeviceLostCallback, u32, String),
 }
@@ -263,7 +287,8 @@ enum DeferredCallback {
 fn run_callbacks(callbacks: Vec<DeferredCallback>) {
     for item in callbacks {
         match item {
-            DeferredCallback::Token(cb, record) => cb(record),
+            DeferredCallback::Token(cb, record) => cb(Some(record)),
+            DeferredCallback::Settled(cb) => cb(None),
             DeferredCallback::Uncaptured(handler, error_type, message) => {
                 handler(error_type, message);
             }
@@ -276,6 +301,8 @@ fn run_callbacks(callbacks: Vec<DeferredCallback>) {
 pub struct GpuConnection {
     transport: Arc<dyn RuntimeGpuTransport>,
     inner: Mutex<ConnectionInner>,
+    /// Buffer maps whose callbacks have not run yet. A device wait covers them too.
+    maps_in_flight: AtomicUsize,
 }
 
 impl std::fmt::Debug for GpuConnection {
@@ -295,6 +322,7 @@ impl GpuConnection {
         Arc::new(Self {
             transport,
             inner: Mutex::new(ConnectionInner::new()),
+            maps_in_flight: AtomicUsize::new(0),
         })
     }
 
@@ -302,6 +330,18 @@ impl GpuConnection {
     pub fn open(&self) -> Result<(), ConnectionError> {
         let mut inner = self.inner.lock().unwrap();
         inner.ensure_open(self.transport.as_ref()).map(|_| ())
+    }
+
+    pub fn map_started(&self) {
+        self.maps_in_flight.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub fn map_settled(&self) {
+        self.maps_in_flight.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    pub fn maps_in_flight(&self) -> usize {
+        self.maps_in_flight.load(Ordering::Acquire)
     }
 
     pub fn alloc_handle(&self) -> Result<WireHandle, ConnectionError> {
@@ -343,16 +383,34 @@ impl GpuConnection {
     pub fn register_token_callback(&self, token: u32, callback: TokenCallback) {
         let ready = {
             let mut inner = self.inner.lock().unwrap();
-            if let Some(record) = inner.ready_replies.remove(&token) {
+            if inner.closed_reason.is_some() {
+                None
+            } else if let Some(record) = inner.ready_replies.remove(&token) {
                 Some(record)
             } else {
                 inner.token_callbacks.insert(token, callback);
                 return;
             }
         };
-        if let Some(record) = ready {
-            callback(record);
-        }
+        callback(ready);
+    }
+
+    /// Settles the callback for `token` with `None` now and routes its late reply to `on_late`,
+    /// which can release what the reply carries. Returns false when nothing was pending.
+    pub fn cancel_token_callback(&self, token: u32, on_late: TokenCallback) -> bool {
+        let pending = {
+            let mut inner = self.inner.lock().unwrap();
+            let pending = inner.token_callbacks.remove(&token);
+            if pending.is_some() {
+                inner.cancelled_callbacks.insert(token, on_late);
+            }
+            pending
+        };
+        let Some(callback) = pending else {
+            return false;
+        };
+        callback(None);
+        true
     }
 
     pub fn set_uncaptured_error_handler(
@@ -375,13 +433,20 @@ impl GpuConnection {
             .insert(device, callback);
     }
 
-    /// Flushes queued commands and pumps completions once (blocking if `timeout_ns != 0`).
+    /// Flushes queued commands and pumps completions once. It waits up to `timeout_ns` (or
+    /// indefinitely when negative) only while a callback awaits a reply; with none outstanding,
+    /// nothing guarantees a completion, so it does not wait. Returns whether none remain.
     pub fn poll(&self, timeout_ns: i64) -> Result<bool, ConnectionError> {
         let callbacks = {
             let mut inner = self.inner.lock().unwrap();
             if inner.conn_id.is_none() {
                 return Ok(true);
             }
+            let timeout_ns = if inner.token_callbacks.is_empty() {
+                0
+            } else {
+                timeout_ns
+            };
             inner.flush(self.transport.as_ref())?;
             inner.drain_completions(self.transport.as_ref(), timeout_ns)?
         };
@@ -413,23 +478,26 @@ impl GpuConnection {
         }
     }
 
-    /// Consumes a queued frame-credit token for `surface`, or waits until credit or loss arrives.
-    pub fn wait_for_frame_credit(&self, surface: WireHandle) -> Result<bool, ConnectionError> {
-        loop {
-            {
-                let mut inner = self.inner.lock().unwrap();
-                if inner.lost_surfaces.get(&surface).copied().unwrap_or(false) {
-                    return Ok(false);
-                }
-                if let Some(count) = inner.frame_credits.get_mut(&surface)
-                    && *count > 0
-                {
-                    *count -= 1;
-                    return Ok(true);
-                }
+    /// Forgets frame credits counted for `surface`. A credit only matters after a `timeout`
+    /// acquire, and the runtime sends it after that reply, so an acquire starts from zero.
+    pub fn reset_frame_credits(&self, surface: WireHandle) {
+        self.inner.lock().unwrap().frame_credits.remove(&surface);
+    }
+
+    /// Takes one frame credit for `surface` if one has arrived, without waiting.
+    pub fn take_frame_credit(&self, surface: WireHandle) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        match inner.frame_credits.get_mut(&surface) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                true
             }
-            self.pump_blocking_once()?;
+            _ => false,
         }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().unwrap().closed_reason.is_some()
     }
 
     pub fn is_surface_lost(&self, surface: WireHandle) -> bool {
@@ -470,15 +538,19 @@ impl GpuConnection {
 
 impl Drop for GpuConnection {
     fn drop(&mut self) {
-        if let Ok(mut inner) = self.inner.lock()
-            && let Some(conn_id) = inner.conn_id.take()
-        {
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let pending = inner.settle_token_callbacks();
+        if let Some(conn_id) = inner.conn_id.take() {
             if !inner.pending_commands.is_empty() && inner.closed_reason.is_none() {
                 let bytes = inner.pending_commands.take();
                 let _ = self.transport.append(conn_id, &bytes);
             }
             let _ = self.transport.close(conn_id);
         }
+        drop(inner);
+        run_callbacks(pending);
     }
 }
 

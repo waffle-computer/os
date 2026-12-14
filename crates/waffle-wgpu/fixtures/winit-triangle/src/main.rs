@@ -29,7 +29,8 @@ fn fs_main() -> @location(0) vec4<f32> {
 "#;
 
 struct GpuState {
-    surface: wgpu::Surface<'static>,
+    instance: wgpu::Instance,
+    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
@@ -37,30 +38,36 @@ struct GpuState {
     frame_index: u32,
 }
 
+fn create_surface(instance: &wgpu::Instance, window: &dyn Window) -> wgpu::Surface<'static> {
+    let raw_display_handle = Some(window.display_handle().expect("display handle").as_raw());
+    let raw_window_handle = window.window_handle().expect("window handle").as_raw();
+    unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle,
+            raw_window_handle,
+        })
+    }
+    .expect("waffle_webgpu_v1 surface")
+}
+
 impl GpuState {
     fn new(window: &dyn Window, width: u32, height: u32) -> Self {
         let instance =
             waffle_wgpu::create_instance(&wgpu::InstanceDescriptor::new_without_display_handle());
-        let raw_display_handle = Some(window.display_handle().expect("display handle").as_raw());
-        let raw_window_handle = window.window_handle().expect("window handle").as_raw();
-        let surface = unsafe {
-            instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                raw_display_handle,
-                raw_window_handle,
-            })
-        }
-        .expect("waffle_webgpu_v1 surface");
+        let surface = create_surface(&instance, window);
 
-        let adapter = waffle_wgpu::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            compatible_surface: Some(&surface),
-            ..Default::default()
-        }))
-        .expect("GPU adapter");
-        let (device, queue) = waffle_wgpu::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("winit-triangle"),
-            ..Default::default()
-        }))
-        .expect("GPU device");
+        let adapter =
+            waffle_wgpu::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                compatible_surface: Some(&surface),
+                ..Default::default()
+            }))
+            .expect("GPU adapter");
+        let (device, queue) =
+            waffle_wgpu::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("winit-triangle"),
+                ..Default::default()
+            }))
+            .expect("GPU device");
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -112,7 +119,8 @@ impl GpuState {
         });
 
         Self {
-            surface,
+            instance,
+            surface: Some(surface),
             device,
             queue,
             pipeline,
@@ -121,24 +129,33 @@ impl GpuState {
         }
     }
 
-    fn resize(&mut self, width: u32, height: u32) {
+    fn rebind(&mut self, window: &dyn Window, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
         }
+        // The compositor allows one waffle_webgpu_v1 binding per wl_surface; drop the old one first.
+        self.surface = None;
+        let surface = create_surface(&self.instance, window);
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        surface.configure(&self.device, &self.config);
+        self.surface = Some(surface);
     }
 
-    fn render(&mut self) {
-        let frame = match self.surface.get_current_texture() {
+    fn render(&mut self, window: &dyn Window) {
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
+        let frame = match surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex)
             | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
+            wgpu::CurrentSurfaceTexture::Outdated
+            | wgpu::CurrentSurfaceTexture::Lost
+            | wgpu::CurrentSurfaceTexture::Validation => {
+                self.rebind(window, self.config.width, self.config.height);
                 return;
             }
-            _ => return,
         };
         let phase = f64::from(self.frame_index % 60) / 60.0;
         self.frame_index = self.frame_index.wrapping_add(1);
@@ -172,6 +189,12 @@ impl GpuState {
         }
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
+        let failed = surface
+            .as_custom::<waffle_wgpu::WaffleSurface>()
+            .is_some_and(waffle_wgpu::WaffleSurface::present_failed);
+        if failed {
+            self.rebind(window, self.config.width, self.config.height);
+        }
     }
 }
 
@@ -188,7 +211,9 @@ impl ApplicationHandler for TriangleApp {
         let attrs = WindowAttributes::default()
             .with_title("Waffle wgpu Triangle")
             .with_surface_size(LogicalSize::new(320u32, 240u32));
-        let window = event_loop.create_window(attrs).expect("create Wayland window");
+        let window = event_loop
+            .create_window(attrs)
+            .expect("create Wayland window");
         let size = window.surface_size();
         let gpu = GpuState::new(window.as_ref(), size.width, size.height);
         window.request_redraw();
@@ -209,16 +234,15 @@ impl ApplicationHandler for TriangleApp {
                 event_loop.exit();
             }
             WindowEvent::SurfaceResized(size) => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.resize(size.width, size.height);
-                }
-                if let Some(window) = &self.window {
+                if let (Some(gpu), Some(window)) = (&mut self.gpu, &self.window) {
+                    gpu.rebind(window.as_ref(), size.width, size.height);
                     window.request_redraw();
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Some(gpu) = &mut self.gpu {
-                    gpu.render();
+                if let (Some(gpu), Some(window)) = (&mut self.gpu, &self.window) {
+                    gpu.render(window.as_ref());
+                    window.request_redraw();
                 }
             }
             _ => {}
