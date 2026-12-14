@@ -1,5 +1,13 @@
 import type { WindowRect } from './contract'
 
+export const KeyForwardResult = {
+  Ignored: 'ignored',
+  Consumed: 'consumed',
+  KeepDefault: 'keep-default',
+} as const
+
+export type KeyForwardResultValue = (typeof KeyForwardResult)[keyof typeof KeyForwardResult]
+
 export interface Affine2D {
   readonly a: number
   readonly b: number

@@ -161,6 +161,76 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   expect(okResult.captured).toBe('GUEST_CLIP_PAYLOAD')
   await expect(page.locator('.wos-wm-copy-ready')).toBeHidden()
 
+  // Regression P1-B: unmapped soft-keyboard / emoji / dictation text commits once via IME.
+  await page.evaluate(() => {
+    const ime = document.querySelector<HTMLTextAreaElement>('.wos-ime-input')!
+    ime.focus()
+    ime.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Unidentified',
+        code: '',
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    ime.value = '📱'
+    ime.dispatchEvent(
+      new InputEvent('input', { inputType: 'insertText', data: '📱', bubbles: true }),
+    )
+  })
+  await expect.poll(() => screen(page)).toContain('IME_COMMIT:📱')
+  expect((await screen(page)).split('IME_COMMIT:📱').length - 1).toBe(1)
+
+  // Regression P1-A: Ctrl+V keeps browser default (so paste fires), imports host clipboard BEFORE
+  // delivering KeyV to the Wayland guest, and the guest receives both Ctrl+V and the pasted bytes.
+  const ctrlVDefaultPrevented = await page.evaluate(() => {
+    const target = document.activeElement ?? document.body
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Control',
+        code: 'ControlLeft',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    const vDown = new KeyboardEvent('keydown', {
+      key: 'v',
+      code: 'KeyV',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    target.dispatchEvent(vDown)
+    const data = new DataTransfer()
+    data.setData('text/plain', 'PASTED_VIA_CTRL_V')
+    const pasteEv = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(pasteEv, 'clipboardData', { value: data })
+    target.dispatchEvent(pasteEv)
+    target.dispatchEvent(
+      new KeyboardEvent('keyup', {
+        key: 'v',
+        code: 'KeyV',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    target.dispatchEvent(
+      new KeyboardEvent('keyup', {
+        key: 'Control',
+        code: 'ControlLeft',
+        ctrlKey: false,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    return vDown.defaultPrevented
+  })
+  expect(ctrlVDefaultPrevented).toBe(false)
+  await expect.poll(() => screen(page)).toContain('CTRL_V_OK')
+  await expect.poll(() => screen(page)).toContain('PASTE_RX:PASTED_VIA_CTRL_V')
+
   // Close Wayland window and assert terminal scrollback and grid remain intact.
   await win.locator('.wayland-close').click()
   await expect(page.locator('.wayland-window')).toHaveCount(0)

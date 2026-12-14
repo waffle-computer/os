@@ -4,7 +4,7 @@ import type { Session, TerminalChannel } from '../session/session'
 import { Phase, type State } from '../session/state'
 import { checkContext, describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
-import { WindowKind, type LayoutModeValue } from '../wm'
+import { KeyForwardResult, WindowKind, type LayoutModeValue } from '../wm'
 import { accessory } from './accessory'
 import { bootLog } from './log'
 import { fitViewport } from './viewport'
@@ -126,7 +126,7 @@ export async function desktop() {
     onConfirmClipboard: () => {
       void compositor?.confirmPendingClipboardExport()
     },
-    onKeyDown: (event) => compositor?.handleKeyDown(event) ?? false,
+    onKeyDown: (event) => compositor?.handleKeyDown(event) ?? KeyForwardResult.Ignored,
     onKeyUp: (event) => compositor?.handleKeyUp(event) ?? false,
   })
 

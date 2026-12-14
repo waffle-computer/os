@@ -108,11 +108,8 @@
                     "ghostty-webgpu",
                     "ghostty-webgpu/**",
                     "@ghostty-webgpu/**",
-                    "../session/**",
-                    "../compositor/**",
-                    "../terminal/**",
-                    "../launcher/**",
-                    "../ui/**"
+                    "../*",
+                    "../**"
                   ],
                   "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
                 }

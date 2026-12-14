@@ -4,6 +4,7 @@ import {
   WlCompositorRequest,
   WlDataDeviceManagerRequest,
   WlDataDeviceRequest,
+  WlDataOfferRequest,
   WlDataSourceRequest,
   WlPointerRequest,
   WlSeatRequest,
@@ -179,6 +180,14 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
     encodeWaylandReq(18, InterfaceName.WlSurface, WlSurfaceRequest.Destroy),
   ])
 
+  // Template wl_data_offer.receive("text/plain;charset=utf-8", fd) — objectId patched at 0x0c80
+  const receiveTemplate = encodeWaylandReq(
+    0,
+    InterfaceName.WlDataOffer,
+    WlDataOfferRequest.Receive,
+    ['text/plain;charset=utf-8', 0],
+  )
+
   const wat = `
 (module
   (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
@@ -186,7 +195,9 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
   (import "runtime_net" "sendmsg" (func $sendmsg (param i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_net" "recvmsg" (func $recvmsg (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
   (import "runtime_fs" "memfd_create" (func $memfd_create (param i32 i32 i32 i32) (result i32)))
+  (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
@@ -200,6 +211,8 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
   (data (i32.const 0x00b0) "\\0a")
   (data (i32.const 0x00c0) "GUEST_CLIP_PAYLOAD")
   (data (i32.const 0x00e0) "KEY_EVDEV_45\\0a")
+  (data (i32.const 0x00f0) "CTRL_V_OK\\0a")
+  (data (i32.const 0x0190) "PASTE_RX:")
 
   (data (i32.const 0x0200) "${toWatHex(batch1)}")
   (data (i32.const 0x0500) "${toWatHex(createPoolMsg)}")
@@ -209,12 +222,15 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
   (data (i32.const 0x0a80) "${toWatHex(batchEnableIme)}")
   (data (i32.const 0x0b00) "${toWatHex(batchSetSelection)}")
   (data (i32.const 0x0c00) "${toWatHex(batchDestroyPopup)}")
+  (data (i32.const 0x0c80) "${toWatHex(receiveTemplate)}")
 
   ;; 0x0100: sockFd, 0x0104: memfd, 0x0108: outLen, 0x010c: outFlags, 0x0110: outFdCount
   ;; 0x0114: mainMapped, 0x0118: selectionPublished, 0x011c: popupDestroyed
-  ;; 0x0120: iovec { ptr, len }
+  ;; 0x0120: iovec { ptr, len }, 0x0128: depressedMods, 0x012c: currentOfferId
   ;; 0x0140..0x017f: received FDs array (up to 16 i32s)
+  ;; 0x0180: pipeReadFd, 0x0184: pipeWriteFd
   ;; 0x1000..0x2fff: recv buffer
+  ;; 0x3000..0x30ff: paste read buffer
   ;; 0x4000..0x7fff: 64x64 BGRA pixel buffer (16384 bytes)
 
   (func $write_fd (param $fd i32) (param $ptr i32) (param $len i32)
@@ -383,13 +399,58 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
               )
             )
 
-            ;; 5b) wl_keyboard(14).key(op 3): log KEY_EVDEV_45 when evdev key 45 (x) is pressed (state 1)
+            ;; 5a) wl_keyboard(14).modifiers(op 4): store depressed mask at 0x0128
+            (if (i32.and (i32.eq (local.get $obj) (i32.const 14)) (i32.eq (local.get $op) (i32.const 4)))
+              (then
+                (i32.store (i32.const 0x0128) (i32.load (i32.add (i32.const 0x100c) (local.get $off))))
+              )
+            )
+
+            ;; 5b) wl_data_device(15).selection(op 5): store active wl_data_offer id at 0x012c
+            (if (i32.and (i32.eq (local.get $obj) (i32.const 15)) (i32.eq (local.get $op) (i32.const 5)))
+              (then
+                (i32.store (i32.const 0x012c) (i32.load (i32.add (i32.const 0x1008) (local.get $off))))
+              )
+            )
+
+            ;; 5c) wl_keyboard(14).key(op 3): log KEY_EVDEV_45 on x press, or CTRL_V_OK + receive offer on Ctrl+V
             (if (i32.and (i32.eq (local.get $obj) (i32.const 14)) (i32.eq (local.get $op) (i32.const 3)))
               (then
                 (if (i32.and
                       (i32.eq (i32.load (i32.add (i32.const 0x1010) (local.get $off))) (i32.const 45))
                       (i32.eq (i32.load (i32.add (i32.const 0x1014) (local.get $off))) (i32.const 1)))
                   (then (call $write_fd (i32.const 1) (i32.const 0x00e0) (i32.const 13)))
+                )
+                (if (i32.and
+                      (i32.and
+                        (i32.eq (i32.load (i32.add (i32.const 0x1010) (local.get $off))) (i32.const 47))
+                        (i32.eq (i32.load (i32.add (i32.const 0x1014) (local.get $off))) (i32.const 1)))
+                      (i32.ne (i32.and (i32.load (i32.const 0x0128)) (i32.const 4)) (i32.const 0)))
+                  (then
+                    (call $write_fd (i32.const 1) (i32.const 0x00f0) (i32.const 10))
+                    (if (i32.ne (i32.load (i32.const 0x012c)) (i32.const 0))
+                      (then
+                        (if (i32.eqz (call $pipe (i32.const 0x0180)))
+                          (then
+                            (i32.store (i32.const 0x0c80) (i32.load (i32.const 0x012c)))
+                            (call $send_all (local.get $sock) (i32.const 0x0c80) (i32.const ${receiveTemplate.byteLength}) (i32.const 0x0184) (i32.const 1))
+                            (drop (call $fd_close (i32.load (i32.const 0x0184))))
+                            (i32.store (i32.const 0x0120) (i32.const 0x3000))
+                            (i32.store (i32.const 0x0124) (i32.const 128))
+                            (if (i32.eqz (call $fd_read (i32.load (i32.const 0x0180)) (i32.const 0x0120) (i32.const 1) (i32.const 0x0108)))
+                              (then
+                                (local.set $str_len (i32.load (i32.const 0x0108)))
+                                (call $write_fd (i32.const 1) (i32.const 0x0190) (i32.const 9))
+                                (call $write_fd (i32.const 1) (i32.const 0x3000) (local.get $str_len))
+                                (call $write_fd (i32.const 1) (i32.const 0x00b0) (i32.const 1))
+                              )
+                            )
+                            (drop (call $fd_close (i32.load (i32.const 0x0180))))
+                          )
+                        )
+                      )
+                    )
+                  )
                 )
               )
             )

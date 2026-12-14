@@ -3,11 +3,13 @@ import {
   createScrollingWindowManager,
   createTilingWindowManager,
   isMobileViewport,
+  KeyForwardResult,
   LayoutMode,
   matchWmChord,
   WindowKind,
   WindowTree,
   WmChordAction,
+  type KeyForwardResultValue,
   type LayoutModeValue,
   type ViewportMetrics,
   type WindowManagerModule,
@@ -40,7 +42,7 @@ export interface WmShellCallbacks {
   onLayoutReported(placements: readonly WindowPlacementReport[]): void
   onNewTerminal(): void
   onConfirmClipboard?(): void
-  onKeyDown?(event: KeyboardEvent): boolean
+  onKeyDown?(event: KeyboardEvent): KeyForwardResultValue
   onKeyUp?(event: KeyboardEvent): boolean
 }
 
@@ -245,10 +247,11 @@ export class WmShell {
           return
         }
         const focused = this.tree.focusedId ? this.tree.getEntry(this.tree.focusedId) : undefined
-        if (focused?.kind === WindowKind.Wayland && this.#callbacks.onKeyDown?.(event)) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
+        if (focused?.kind !== WindowKind.Wayland) return
+        const forwarded = this.#callbacks.onKeyDown?.(event) ?? KeyForwardResult.Ignored
+        if (forwarded === KeyForwardResult.Ignored) return
+        if (forwarded === KeyForwardResult.Consumed) event.preventDefault()
+        event.stopPropagation()
       },
       { signal, capture: true },
     )

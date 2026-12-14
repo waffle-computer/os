@@ -19,6 +19,8 @@ export class ImeBridge {
   #focusGen = 0
   #enabled = false
   #composing = false
+  #suppressNextInput = false
+  #suppressTimer: ReturnType<typeof setTimeout> | null = null
   #originX = 0
   #originY = 0
   #cursorRect: Rect = { x: 0, y: 0, width: 1, height: 18 }
@@ -83,9 +85,23 @@ export class ImeBridge {
     this.#positionTextarea()
   }
 
+  noteKeyForwarded(): void {
+    this.#suppressNextInput = true
+    if (this.#suppressTimer !== null) clearTimeout(this.#suppressTimer)
+    this.#suppressTimer = setTimeout(() => {
+      this.#suppressNextInput = false
+      this.#suppressTimer = null
+    }, 0)
+  }
+
   deactivate(): void {
     this.#enabled = false
     this.#composing = false
+    this.#suppressNextInput = false
+    if (this.#suppressTimer !== null) {
+      clearTimeout(this.#suppressTimer)
+      this.#suppressTimer = null
+    }
     this.#activeConnectionGen = null
     this.#activeSurfaceId = null
     this.#session.leave()
@@ -141,11 +157,25 @@ export class ImeBridge {
       'input',
       (event) => {
         const inputEvent = event as InputEvent
-        // Non-composed physical keystrokes go exclusively through wl_keyboard.key;
-        // clear the hidden textarea so it never accumulates stale text or duplicates input.
-        if (!this.#composing && !inputEvent.isComposing) {
+        if (this.#composing || inputEvent.isComposing) return
+        if (this.#suppressNextInput) {
+          this.#suppressNextInput = false
+          if (this.#suppressTimer !== null) {
+            clearTimeout(this.#suppressTimer)
+            this.#suppressTimer = null
+          }
           this.#textarea.value = ''
+          return
         }
+        if (inputEvent.inputType === 'insertFromPaste') {
+          this.#textarea.value = ''
+          return
+        }
+        const text = inputEvent.data ?? this.#textarea.value
+        this.#textarea.value = ''
+        if (!this.#enabled || this.#activeConnectionGen === null || text.length === 0) return
+        const commit = this.#session.emitCommit(this.#focusGen, text)
+        if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
       },
       { signal },
     )

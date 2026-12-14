@@ -10,9 +10,11 @@ import {
   createFloatingWindowManager,
   hitTestSurfaces,
   IDENTITY_AFFINE,
+  KeyForwardResult,
   KeyboardStateTracker,
   WindowKind,
   WindowTree,
+  type KeyForwardResultValue,
   type ResizeEdgeValue,
   type WindowStateFlagValue,
 } from '../wm'
@@ -61,15 +63,27 @@ const FULL_REFRESH_CODE = 'full-refresh-required'
 const WHEEL_LINE_PX = 16
 const WHEEL_PAGE_PX = 120
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
-const BROWSER_PRESERVED_CHORD_CODES = new Set([
+const BROWSER_DEFAULT_CHORD_CODES = new Set([
   'KeyC',
   'KeyV',
+  'KeyX',
   'KeyT',
   'KeyW',
   'KeyR',
   'KeyL',
   'KeyN',
 ])
+
+interface PendingPasteKey {
+  readonly connectionGen: number
+  readonly timeMs: number
+  readonly evdev: number
+  readonly depressed: number
+  readonly latched: number
+  readonly locked: number
+  readonly group: number
+  readonly timer: ReturnType<typeof setTimeout>
+}
 
 export interface WorkerPort {
   onmessage: ((event: MessageEvent<WorkerOutMessage>) => void) | null
@@ -226,6 +240,7 @@ export class CompositorHost {
   #display: DisplayHost | null = null
   #focusedWayland: MountedWindow | null = null
   #pendingClipboardText: string | null = null
+  #pendingPasteKey: PendingPasteKey | null = null
   #lastPointerX = 0
   #lastPointerY = 0
   #nextSelectionReqId = 1
@@ -373,6 +388,7 @@ export class CompositorHost {
     if (this.#disposed) return
     const next = focusedId ? (this.#windowById.get(focusedId) ?? null) : null
     if (this.#focusedWayland === next) return
+    this.#clearPendingPasteKey()
     this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
     if (this.#focusedWayland) {
       this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
@@ -414,37 +430,42 @@ export class CompositorHost {
     if (this.#focusedWayland) this.#syncImeOrigin(this.#focusedWayland)
   }
 
-  handleKeyDown(event: KeyboardEvent): boolean {
-    if (this.#disposed || !this.#focusedWayland) return false
-    if (event.isComposing || this.#ime.composing || event.key === 'Process') return false
-    if ((event.ctrlKey || event.metaKey) && BROWSER_PRESERVED_CHORD_CODES.has(event.code)) {
-      return false
+  handleKeyDown(event: KeyboardEvent): KeyForwardResultValue {
+    if (this.#disposed || !this.#focusedWayland) return KeyForwardResult.Ignored
+    if (event.isComposing || this.#ime.composing || event.key === 'Process') {
+      return KeyForwardResult.Ignored
     }
     const result = this.#keyboard.onKeyDown(event)
-    if (!result) return false
+    if (!result) return KeyForwardResult.Ignored
+    this.#ime.noteKeyForwarded()
+    this.#flushPendingPasteKey()
     const connectionGen = this.#focusedWayland.connectionGen
-    this.#worker.postMessage({
-      type: WorkerInType.KeyboardModifiers,
-      connectionGen,
-      depressed: result.masks.depressed,
-      latched: result.masks.latched,
-      locked: result.masks.locked,
-      group: result.masks.group,
-    })
-    this.#worker.postMessage({
-      type: WorkerInType.KeyboardKey,
-      connectionGen,
-      timeMs: Math.round(event.timeStamp),
-      key: result.evdev,
-      state: WlKeyboardKeyState.Pressed,
-    })
-    return true
+    const timeMs = Math.round(event.timeStamp)
+    const isCtrlOrMeta = event.ctrlKey || event.metaKey
+    if (isCtrlOrMeta && !event.altKey && event.code === 'KeyV') {
+      this.#pendingPasteKey = {
+        connectionGen,
+        timeMs,
+        evdev: result.evdev,
+        depressed: result.masks.depressed,
+        latched: result.masks.latched,
+        locked: result.masks.locked,
+        group: result.masks.group,
+        timer: setTimeout(() => this.#flushPendingPasteKey(), 0),
+      }
+      return KeyForwardResult.KeepDefault
+    }
+    this.#postKeyPress(connectionGen, timeMs, result.evdev, result.masks)
+    return isCtrlOrMeta && BROWSER_DEFAULT_CHORD_CODES.has(event.code)
+      ? KeyForwardResult.KeepDefault
+      : KeyForwardResult.Consumed
   }
 
   handleKeyUp(event: KeyboardEvent): boolean {
     if (this.#disposed || !this.#focusedWayland) return false
     const result = this.#keyboard.onKeyUp(event)
     if (!result) return false
+    this.#flushPendingPasteKey()
     const connectionGen = this.#focusedWayland.connectionGen
     this.#worker.postMessage({
       type: WorkerInType.KeyboardKey,
@@ -578,6 +599,7 @@ export class CompositorHost {
     this.#presentChains.clear()
     this.#textInputStates.clear()
     this.#focusedWayland = null
+    this.#clearPendingPasteKey()
     this.#pendingClipboardText = null
     this.#onClipboardPending?.(false)
     this.#cursors.dispose()
@@ -591,6 +613,7 @@ export class CompositorHost {
     window.addEventListener(
       'blur',
       () => {
+        this.#clearPendingPasteKey()
         if (this.#focusedWayland) {
           this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
         }
@@ -606,6 +629,7 @@ export class CompositorHost {
         if (typeof text === 'string') {
           this.importHostClipboardText(text)
         }
+        this.#flushPendingPasteKey()
       },
       { signal },
     )
@@ -625,6 +649,44 @@ export class CompositorHost {
       },
       { signal, capture: true },
     )
+  }
+
+  #postKeyPress(
+    connectionGen: number,
+    timeMs: number,
+    evdev: number,
+    masks: { depressed: number; latched: number; locked: number; group: number },
+  ): void {
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardModifiers,
+      connectionGen,
+      depressed: masks.depressed,
+      latched: masks.latched,
+      locked: masks.locked,
+      group: masks.group,
+    })
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardKey,
+      connectionGen,
+      timeMs,
+      key: evdev,
+      state: WlKeyboardKeyState.Pressed,
+    })
+  }
+
+  #flushPendingPasteKey(): void {
+    const pending = this.#pendingPasteKey
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.#pendingPasteKey = null
+    if (this.#disposed || this.#focusedWayland?.connectionGen !== pending.connectionGen) return
+    this.#postKeyPress(pending.connectionGen, pending.timeMs, pending.evdev, pending)
+  }
+
+  #clearPendingPasteKey(): void {
+    if (!this.#pendingPasteKey) return
+    clearTimeout(this.#pendingPasteKey.timer)
+    this.#pendingPasteKey = null
   }
 
   #releaseHeldKeysOn(connectionGen: number): void {
@@ -683,9 +745,12 @@ export class CompositorHost {
         }
         return
       }
-      case WorkerOutType.PopupRegistered:
-        this.#popups.register(msg.snapshot)
+      case WorkerOutType.PopupRegistered: {
+        const popup = this.#popups.register(msg.snapshot)
+        const activeCursor = this.#cursors.getApplied(msg.snapshot.connectionGen)
+        if (activeCursor) popup.root.style.cursor = activeCursor.css
         return
+      }
       case WorkerOutType.PopupUnmapped: {
         const popup = this.#popups.unmap(msg.connectionGen, msg.popupId)
         if (popup) {
