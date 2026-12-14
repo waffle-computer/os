@@ -1,4 +1,4 @@
-import type { ClientTransport, Rect } from './ports'
+import type { ClientTransport, Rect, SocketPeer } from './ports'
 
 const LocalOp = {
   Send: 'send',
@@ -23,12 +23,6 @@ const ReadRectsMsg = {
 
 const MAX_SEND_CHUNK = 65_536
 
-export interface PeerCredentials {
-  readonly pid: number
-  readonly uid: number
-  readonly gid: number
-}
-
 export interface ReceivedHandleInfo {
   readonly id: string
   readonly readable: boolean
@@ -52,13 +46,12 @@ export interface LocalReply {
   readonly truncated?: boolean
 }
 
-type LocalInboundEvent =
-  | {
-      readonly op: typeof LocalOp.Accepted
-      readonly client: number
-      readonly credentials: PeerCredentials
-    }
-  | LocalReply
+export interface AcceptedSocket extends SocketPeer {
+  readonly op: typeof LocalOp.Accepted
+  readonly client: number
+}
+
+type LocalInboundEvent = AcceptedSocket | LocalReply
 
 export class LocalListenerClient {
   readonly #port: MessagePort
@@ -66,14 +59,11 @@ export class LocalListenerClient {
     number,
     { readonly resolve: (reply: LocalReply) => void; readonly reject: (error: Error) => void }
   >()
-  readonly #onAccepted: (client: number, credentials: PeerCredentials) => void
+  readonly #onAccepted: (socket: AcceptedSocket) => void
   #nextId = 1
   #closed = false
 
-  constructor(
-    port: MessagePort,
-    onAccepted: (client: number, credentials: PeerCredentials) => void,
-  ) {
+  constructor(port: MessagePort, onAccepted: (socket: AcceptedSocket) => void) {
     this.#port = port
     this.#onAccepted = onAccepted
     this.#port.onmessage = (event: MessageEvent<LocalInboundEvent>) => {
@@ -183,7 +173,7 @@ export class LocalListenerClient {
   #handleMessage(msg: LocalInboundEvent | undefined): void {
     if (!msg || this.#closed) return
     if (msg.op === LocalOp.Accepted) {
-      this.#onAccepted(msg.client, msg.credentials)
+      this.#onAccepted(msg)
       return
     }
     if (msg.op !== LocalOp.Reply) return
@@ -291,9 +281,7 @@ interface OutboundFrame {
 }
 
 export class LocalSocketTransport implements ClientTransport {
-  readonly peerPid: number
-  readonly peerUid: number
-  readonly peerGid: number
+  readonly peer: SocketPeer
   readonly #listener: LocalListenerClient
   readonly #clientId: number
   readonly #resolveTransferId: (fd: number) => string | undefined
@@ -304,15 +292,12 @@ export class LocalSocketTransport implements ClientTransport {
 
   constructor(
     listener: LocalListenerClient,
-    clientId: number,
-    credentials: PeerCredentials,
+    socket: AcceptedSocket,
     resolveTransferId: (fd: number) => string | undefined,
   ) {
     this.#listener = listener
-    this.#clientId = clientId
-    this.peerPid = credentials.pid
-    this.peerUid = credentials.uid
-    this.peerGid = credentials.gid
+    this.#clientId = socket.client
+    this.peer = socket
     this.#resolveTransferId = resolveTransferId
   }
 

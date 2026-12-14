@@ -1,13 +1,13 @@
 import { expect, test } from 'bun:test'
+import { WaffleWebgpuSurfaceV1RevokeReason } from '../../../src/compositor/protocol/enums'
 import { GpuHost } from '../../../src/compositor/gpu-host'
-import {
-  WorkerInType,
-  type GpuTarget,
-  type WorkerInMessage,
-} from '../../../src/compositor/worker-protocol'
+import { WorkerInType, type WorkerInMessage } from '../../../src/compositor/worker-protocol'
+import type { GpuTarget } from '../../../src/compositor/ports'
 import type { DisplayHostGpuBinding, DisplayHostSurface } from '../../../src/session/wayland'
 
+const peer = { pid: 23, generation: 7 }
 const target = {
+  peer,
   connectionGen: 3,
   bindingKey: 1,
   resizeGeneration: 2,
@@ -15,7 +15,6 @@ const target = {
   surfaceIncarnation: 14,
 }
 const sibling = { ...target, bindingKey: 2, surfaceId: 11, surfaceIncarnation: 15 }
-const peer = { pid: 23, generation: 7 }
 
 function frame(window: GpuTarget, ticket: number) {
   const { bindingKey, resizeGeneration } = window
@@ -35,6 +34,7 @@ function fixture() {
   const revoked = Promise.withResolvers<void>()
   const bound = Promise.withResolvers<void>()
   const both = Promise.withResolvers<void>()
+  const reconnected = Promise.withResolvers<void>()
   const surface = (id: number): DisplayHostSurface => ({
     id,
     async presentShm() {},
@@ -46,6 +46,7 @@ function fixture() {
       messages.push(message)
       if (message.type === WorkerInType.GpuRevoked) revoked.resolve()
       if (message.type !== WorkerInType.GpuBound) return
+      if (message.connectionGen !== target.connectionGen) reconnected.resolve()
       if (message.bindingKey === target.bindingKey) bound.resolve()
       if (message.bindingKey === sibling.bindingKey) both.resolve()
     },
@@ -71,14 +72,16 @@ function fixture() {
       },
     }
   }
+  const lifetime = new AbortController()
   const client = {
+    signal: lifetime.signal,
     ...peer,
     async bind(s: DisplayHostSurface) {
       return binding(s.id)
     },
   }
-  host.connect(target.connectionGen, peer)
   return {
+    lifetime,
     host,
     messages,
     disposed,
@@ -89,6 +92,7 @@ function fixture() {
     waiting,
     bound,
     both,
+    reconnected,
     binding,
     client,
   }
@@ -128,11 +132,15 @@ test('a hidden window waiting for publication cannot block its sibling', async (
 
 test('a replacement image revokes both windows and cannot take over an inherited socket', async () => {
   const h = await openWindows()
-  h.host.opened({ ...h.client, generation: 8 })
+  h.host.opened({ ...h.client, generation: 8, signal: new AbortController().signal })
   h.host.bind(target)
   expect(h.messages.slice(2).map((m) => m.type)).toEqual(Array(3).fill(WorkerInType.GpuRevoked))
   await h.waiting.promise
   expect(h.disposed).toEqual([10, 11])
+  h.lifetime.abort()
+  h.host.bind({ ...target, connectionGen: 4, peer: { ...peer, generation: 8 } })
+  await h.reconnected.promise
+  expect(h.messages.at(-1)).toMatchObject({ type: WorkerInType.GpuBound, connectionGen: 4 })
   h.host.dispose()
 })
 
@@ -150,7 +158,7 @@ test('disconnect during bind disposes a late acknowledgement without publishing 
   const started = Promise.withResolvers<void>()
   const late = Promise.withResolvers<DisplayHostGpuBinding>()
   h.host.opened({
-    ...peer,
+    ...h.client,
     bind() {
       started.resolve()
       return late.promise
@@ -171,7 +179,7 @@ test('a missing incarnation or rejected display bind sends revoked without a bin
   for (const surfaceIncarnation of [99, 14]) {
     const h = fixture()
     h.host.opened({
-      ...peer,
+      ...h.client,
       async bind() {
         throw new Error('revoked')
       },
@@ -192,4 +200,35 @@ test('a failed publication retires that window without releasing a sibling', asy
   expect(await h.host.commit(frame(sibling, 5))).toBe(true)
   expect(h.disposed).toEqual([10])
   h.host.dispose()
+})
+
+test('client abort immediately revokes every binding and ignores late publication', async () => {
+  const h = await openWindows()
+  const pending = h.host.commit(frame(target, 5))
+  h.lifetime.abort()
+  const expected = {
+    type: WorkerInType.GpuRevoked,
+    reason: WaffleWebgpuSurfaceV1RevokeReason.GrantRevoked,
+  }
+  expect(h.messages.slice(2)).toEqual([
+    { ...target, ...expected },
+    { ...sibling, ...expected },
+  ])
+  h.hidden.resolve()
+  expect(await pending).toBe(false)
+  await h.waiting.promise
+  expect(h.disposed).toEqual([10, 11])
+  h.host.opened(h.client)
+  h.host.bind(target)
+  expect(h.messages.at(-1)).toEqual({ ...target, ...expected })
+  h.host.dispose()
+})
+
+test('disposing the host unsubscribes from grant loss', async () => {
+  const h = await openWindows()
+  h.host.dispose()
+  h.lifetime.abort()
+  await h.waiting.promise
+  expect(h.disposed).toEqual([10, 11])
+  expect(h.messages).toHaveLength(2)
 })

@@ -90,6 +90,7 @@ export interface DisplayHostGpuBinding {
 }
 
 export interface DisplayHostGpuClient {
+  readonly signal: AbortSignal
   readonly pid: number
   readonly generation: number
   bind(surface: DisplayHostSurface, resizeGeneration: number): Promise<DisplayHostGpuBinding>
@@ -221,6 +222,7 @@ export async function openWaylandRuntime(
   const opened = (client: DisplayGpuClient) => {
     if (closed) return
     const wrapped: DisplayHostGpuClient = {
+      signal: client.signal,
       pid: client.pid,
       generation: client.generation,
       async bind(surface, generation) {

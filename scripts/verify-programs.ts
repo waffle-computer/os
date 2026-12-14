@@ -8,8 +8,8 @@ import { dependencies } from '../package.json'
 const RELEASE = 'https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31'
 const CATALOG_SHA256 = '9331cde9754f2bad50cd82a84497b73dc0ae70265e2b6ca62eac622450b4265d'
 const RUNTIME_OVERRIDE = {
-  version: '0.0.182',
-  sha256: '3965d498990893725dcf22a02b52a9ff9aa19e42a58a18d317bd1b350a846d47',
+  version: '0.0.183',
+  sha256: 'ef8e8c7ebc99a562ed86cc5e4e58fc32b90ed3f0dc9bee6c545acf8c33cb3016',
 } as const
 const HOST = 8
 const RUNTIME = '@waffle-os/runtime'

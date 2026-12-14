@@ -21,6 +21,8 @@ export {
   DEFAULT_OUTPUT_CONFIG,
   FdKind,
   type ClientTransport,
+  type PeerCredentials,
+  type SocketPeer,
   type CommittedBufferSnapshot,
   type CommittedWebGpuBufferSnapshot,
   type CompositorQuotas,
@@ -45,12 +47,7 @@ export {
   type InterfaceSpec,
   type MessageSpec,
 } from './protocol/tables'
-export {
-  DEFAULT_ADVERTISED_GLOBALS,
-  WaylandServer,
-  type AcceptClientOptions,
-  type WaylandServerOptions,
-} from './server'
+export { DEFAULT_ADVERTISED_GLOBALS, WaylandServer, type WaylandServerOptions } from './server'
 export { isSupportedShmFormat, ShmManager, type ShmBuffer, type ShmPool } from './shm'
 export {
   SurfaceRole,
@@ -85,7 +82,6 @@ export {
   LocalSocketTransport,
   ReadRectsPortClient,
   type LocalReply,
-  type PeerCredentials,
   type ReadRectsCall,
   type ReceivedHandleInfo,
 } from './local-port'

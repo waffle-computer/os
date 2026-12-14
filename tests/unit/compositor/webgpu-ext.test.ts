@@ -17,28 +17,32 @@ import {
   WlSurfaceRequest as Surface,
   type SurfaceCommitEvent,
 } from '../../../src/compositor'
+import type { GpuTarget } from '../../../src/compositor/ports'
 import { MockWaylandClient } from './mock-client'
 
-function harness(eligible = true, maxBuffersPerClient = 8) {
-  const binds: number[][] = []
+function harness(eligible = true, maxBuffersPerClient = 8, capable = true) {
+  const binds: GpuTarget[] = []
   const unbinds: number[][] = []
   const abandons: number[][] = []
   const commits: SurfaceCommitEvent[] = []
   const server = new WaylandServer({
+    webGpuCapable: capable,
     quotas: { maxBuffersPerClient },
     sink: {
       closeFd() {},
       onSurfaceCommitted: (event) => commits.push(event),
-      onWebGpuBind: (...args) => {
-        binds.push(args)
-        return true
-      },
+      onWebGpuBind: (target) => binds.push(target),
       onWebGpuUnbind: (...args) => unbinds.push(args),
       onWebGpuAbandonTicket: (...args) => abandons.push(args),
     },
   })
   const client = new MockWaylandClient()
-  const conn = server.accept(client.transport, { webGpuEligible: eligible })
+  const peer = {
+    credentials: { pid: 42, uid: 1000, gid: 1000 },
+    generation: 7,
+    graphicsEligible: eligible,
+  }
+  const conn = server.accept({ ...client.transport, peer })
   function request(id: number, opcode: number, args: number[] = []) {
     conn.feed(client.req(id, client.ifaceById.get(id)!, opcode, args).bytes)
     conn.dispatchBatch()
@@ -48,7 +52,7 @@ function harness(eligible = true, maxBuffersPerClient = 8) {
   const global = client
     .drainEvents()
     .find((e) => e.opcode === WlRegistryEvent.Global && e.args[1] === I.WaffleWebgpuManagerV1)
-  expect(Boolean(global)).toBe(eligible)
+  expect(Boolean(global)).toBe(eligible && capable)
   conn.feed(client.bind(1, I.WlCompositor, 6, 10).bytes)
   conn.feed(client.bind(12, I.WaffleWebgpuManagerV1, 1, 15).bytes)
   conn.dispatchBatch()
@@ -78,10 +82,25 @@ test('ineligible peers cannot discover or guess the GPU global', () => {
   h.server.dispose()
 })
 
+test('an eligible peer cannot discover or guess the global on an engine without WebGPU', () => {
+  const h = harness(true, 8, false)
+  expect(h.error()).toBe(WlDisplayError.InvalidObject)
+  h.server.dispose()
+})
+
 test('only publication releases the buffer and completes its frame callbacks', () => {
   const h = harness()
   h.bind(20, 1)
-  expect(h.binds).toEqual([[1, 20, 1, 1, 1]])
+  expect(h.binds).toEqual([
+    {
+      connectionGen: 1,
+      surfaceId: 20,
+      surfaceIncarnation: 1,
+      bindingKey: 1,
+      resizeGeneration: 1,
+      peer: { pid: 42, generation: 7 },
+    },
+  ])
   h.redeem(40, 101)
   h.request(20, Surface.Attach, [40, 0, 0])
   h.client.ifaceById.set(60, I.WlCallback)

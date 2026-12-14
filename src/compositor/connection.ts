@@ -3,6 +3,7 @@ import type {
   ClientTransport,
   CompositorQuotas,
   CompositorSink,
+  GpuPeer,
   KeymapSpec,
   OutputConfig,
   Rect,
@@ -86,7 +87,7 @@ export interface ConnectionContext {
   readonly outputConfig: OutputConfig
   readonly keymap?: KeymapSpec | null
   readonly resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
-  readonly webGpuEligible: boolean
+  readonly gpuPeer?: GpuPeer
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
 }
@@ -96,7 +97,6 @@ export class WaylandConnection {
   readonly quotas: CompositorQuotas
   readonly sink: CompositorSink
   readonly globals: readonly GlobalSpec[]
-  readonly webGpuEligible: boolean
   readonly objects: ObjectRegistry
   readonly shm: ShmManager
   readonly webGpu: WebGpuManager
@@ -125,7 +125,6 @@ export class WaylandConnection {
     this.quotas = ctx.quotas
     this.sink = ctx.sink
     this.globals = ctx.globals
-    this.webGpuEligible = ctx.webGpuEligible
     this.#outputConfig = ctx.outputConfig
     this.#keymap = ctx.keymap ?? null
     this.#resolveConnection = ctx.resolveConnection
@@ -154,16 +153,18 @@ export class WaylandConnection {
       sendBufferRelease,
     })
     this.webGpu = new WebGpuManager(ctx.quotas.maxWebGpuBindingsPerClient, {
-      bindSurface: (surfaceId, incarnation, bindingKey, resizeGeneration) =>
-        this.sink.onWebGpuBind
-          ? this.sink.onWebGpuBind(
-              this.connectionGen,
-              surfaceId,
-              incarnation,
-              bindingKey,
-              resizeGeneration,
-            )
-          : false,
+      bindSurface: (surfaceId, surfaceIncarnation, bindingKey, resizeGeneration) => {
+        if (!ctx.gpuPeer || !this.sink.onWebGpuBind) return false
+        this.sink.onWebGpuBind({
+          connectionGen: this.connectionGen,
+          peer: ctx.gpuPeer,
+          surfaceId,
+          surfaceIncarnation,
+          bindingKey,
+          resizeGeneration,
+        })
+        return true
+      },
       unbindSurface: (bindingKey, resizeGeneration) => {
         this.sink.onWebGpuUnbind?.(this.connectionGen, bindingKey, resizeGeneration)
       },
@@ -366,9 +367,6 @@ export class WaylandConnection {
 
   sendRegistryGlobals(registryId: number): void {
     for (const global of this.globals) {
-      if (global.iface === InterfaceName.WaffleWebgpuManagerV1 && !this.webGpuEligible) {
-        continue
-      }
       this.sendEvent(registryId, InterfaceName.WlRegistry, WlRegistryEvent.Global, [
         global.name,
         global.iface,

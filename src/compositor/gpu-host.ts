@@ -3,18 +3,13 @@ import type {
   DisplayHostGpuClient,
   DisplayHostSurface,
 } from '../session/wayland'
+import type { GpuKey, GpuTarget } from './ports'
 import { WaffleWebgpuSurfaceV1RevokeReason as Reason } from './protocol/enums'
-import {
-  WorkerInType,
-  type GpuKey,
-  type GpuTarget,
-  type WorkerInMessage,
-  type SurfaceCommitPayload,
-} from './worker-protocol'
+import { WorkerInType, type WorkerInMessage, type SurfaceCommitPayload } from './worker-protocol'
 
-interface Peer {
-  readonly pid: number
-  readonly generation: number
+interface OpenClient {
+  readonly client: DisplayHostGpuClient
+  readonly revoke: () => void
 }
 
 interface Reservation {
@@ -36,8 +31,7 @@ function targetKey(target: GpuTarget): string {
 }
 
 export class GpuHost {
-  readonly #peers = new Map<number, Peer>()
-  readonly #clients = new Map<number, DisplayHostGpuClient>()
+  readonly #clients = new Map<number, OpenClient>()
   readonly #reservations = new Map<string, Reservation>()
   readonly #transitions = new Map<string, Promise<void>>()
 
@@ -46,23 +40,27 @@ export class GpuHost {
     private readonly mount: (target: GpuTarget) => Promise<DisplayHostSurface | undefined>,
   ) {}
 
-  connect(connectionGen: number, peer: Peer): void {
-    this.#peers.set(connectionGen, peer)
-  }
-
   opened(client: DisplayHostGpuClient): void {
-    const previous = this.#clients.get(client.pid)
-    if (previous && previous.generation > client.generation) return
-    this.#clients.set(client.pid, client)
-    for (const entry of this.#reservations.values()) {
-      if (entry.client === previous) this.#revoke(entry, Reason.GrantRevoked)
+    const { pid, signal } = client
+    const previous = this.#clients.get(pid)
+    if (signal.aborted || previous?.client === client) return
+    if (previous && previous.client.generation > client.generation) return
+    previous?.revoke()
+    const revoke = () => {
+      signal.removeEventListener('abort', revoke)
+      this.#clients.delete(pid)
+      for (const entry of this.#reservations.values()) {
+        if (entry.client === client) this.#revoke(entry, Reason.GrantRevoked)
+      }
     }
+    this.#clients.set(pid, { client, revoke })
+    signal.addEventListener('abort', revoke, { once: true })
   }
 
   bind(target: GpuTarget): void {
-    const peer = this.#peers.get(target.connectionGen)
-    const client = peer && this.#clients.get(peer.pid)
-    if (!client || client.generation !== peer.generation) {
+    const { peer } = target
+    const client = this.#clients.get(peer.pid)?.client
+    if (!client || client.signal.aborted || client.generation !== peer.generation) {
       this.post({ ...target, type: WorkerInType.GpuRevoked, reason: Reason.GrantRevoked })
       return
     }
@@ -166,7 +164,6 @@ export class GpuHost {
   }
 
   disconnect(connectionGen: number): void {
-    this.#peers.delete(connectionGen)
     for (const { target } of this.#reservations.values()) {
       if (target.connectionGen === connectionGen) this.unbind(target)
     }
@@ -174,7 +171,8 @@ export class GpuHost {
 
   dispose(): void {
     for (const { target } of this.#reservations.values()) this.unbind(target)
-    this.#peers.clear()
+    for (const { client, revoke } of this.#clients.values())
+      client.signal.removeEventListener('abort', revoke)
     this.#clients.clear()
   }
 }

@@ -145,7 +145,7 @@ function handleRegistry(
   const globalName = asUint(args[0])
   const newId = asUntypedNewId(args[1])
   const global = conn.globals.find((g) => g.name === globalName)
-  if (!global || (global.iface === InterfaceName.WaffleWebgpuManagerV1 && !conn.webGpuEligible)) {
+  if (!global) {
     throw new ProtocolError(obj.id, WlDisplayError.InvalidObject, `unknown global ${globalName}`)
   }
   if (newId.interfaceName !== global.iface) {

@@ -4,10 +4,10 @@ import {
   LocalListenerClient,
   LocalSocketTransport,
   ReadRectsPortClient,
-  type PeerCredentials,
+  type AcceptedSocket,
   type ReceivedHandleInfo,
 } from './local-port'
-import type { CursorUpdateEvent, KeymapSpec, OutputConfig, Rect, SurfaceCommitEvent } from './ports'
+import type { CursorUpdateEvent, KeymapSpec, Rect, SurfaceCommitEvent } from './ports'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './selection-pipes'
@@ -25,9 +25,6 @@ import {
   type WorkerOutMessage,
 } from './worker-protocol'
 
-// The local listener exposes POSIX credentials only. Never let an exec successor
-// claim a socket that may have been connected by the original image.
-const FIRST_IMAGE_GENERATION = 1
 const BYTES_PER_PIXEL = 4
 const MAX_RECV_BYTES = 65_536
 const MAX_RECV_FDS = 16
@@ -135,7 +132,6 @@ export class CompositorWorkerSession {
   #nextFdNum = 1
   #nextGroupId = 1
   #disposed = false
-  #webGpuCapable = false
 
   constructor(emit: WorkerEmit) {
     this.#emit = emit
@@ -162,14 +158,7 @@ export class CompositorWorkerSession {
           ?.webGpu.published(msg.bindingKey, msg.resizeGeneration, msg.ticket, msg.timestampMs)
         return
       case WorkerInType.Init:
-        this.#webGpuCapable = msg.webGpuCapable === true
-        this.#init(
-          msg.listenerPort,
-          msg.readRectsPort,
-          msg.output,
-          msg.keymapHandle,
-          msg.keymapSize,
-        )
+        this.#init(msg)
         return
       case WorkerInType.FrameTick:
         this.#server?.tickFrame(msg.timestampMs)
@@ -295,38 +284,24 @@ export class CompositorWorkerSession {
     this.#dispatchScheduled = false
   }
 
-  #init(
-    listenerPort: MessagePort,
-    readRectsPort: MessagePort,
-    output: OutputConfig,
-    keymapHandle?: string | null,
-    keymapSize?: number,
-  ): void {
+  #init({
+    listenerPort,
+    readRectsPort,
+    output,
+    keymapHandle,
+    keymapSize,
+    webGpuCapable,
+  }: Extract<WorkerInMessage, { type: typeof WorkerInType.Init }>): void {
     if (this.#server) return
     this.#readRects = new ReadRectsPortClient(readRectsPort)
     const keymap = this.#registerKeymap(keymapHandle, keymapSize)
     this.#server = new WaylandServer({
+      webGpuCapable,
       output,
       keymap,
       sink: {
         closeFd: (handle) => this.#closeFd(handle),
-        onWebGpuBind: (
-          connectionGen,
-          surfaceId,
-          surfaceIncarnation,
-          bindingKey,
-          resizeGeneration,
-        ) => {
-          this.#emit({
-            type: WorkerOutType.GpuBind,
-            connectionGen,
-            surfaceId,
-            surfaceIncarnation,
-            bindingKey,
-            resizeGeneration,
-          })
-          return true
-        },
+        onWebGpuBind: (target) => this.#emit({ type: WorkerOutType.GpuBind, ...target }),
         onWebGpuAbandonTicket: (connectionGen, bindingKey, resizeGeneration, ticket) => {
           this.#emit({
             type: WorkerOutType.GpuAbandon,
@@ -398,9 +373,7 @@ export class CompositorWorkerSession {
       this.#runDispatchTurn()
     }
     this.#dispatchTurns.port1.start()
-    this.#listener = new LocalListenerClient(listenerPort, (clientId, credentials) => {
-      this.#acceptClient(clientId, credentials)
-    })
+    this.#listener = new LocalListenerClient(listenerPort, (socket) => this.#acceptClient(socket))
     this.#emit({ type: WorkerOutType.Ready })
   }
 
@@ -434,24 +407,14 @@ export class CompositorWorkerSession {
     this.#dispatchTurns.port2.postMessage(null)
   }
 
-  #acceptClient(clientId: number, credentials: PeerCredentials): void {
+  #acceptClient(socket: AcceptedSocket): void {
     if (this.#disposed || !this.#listener || !this.#server) return
     const transport = new LocalSocketTransport(
       this.#listener,
-      clientId,
-      credentials,
+      socket,
       (fd) => this.#fds.get(fd)?.transferId,
     )
-    const webGpuEligible = this.#webGpuCapable && credentials.pid > 0
-    const conn = this.#server.accept(transport, { webGpuEligible })
-    if (webGpuEligible)
-      this.#emit({
-        type: WorkerOutType.GpuPeer,
-        connectionGen: conn.connectionGen,
-        pid: credentials.pid,
-        generation: FIRST_IMAGE_GENERATION,
-      })
-    void this.#pumpClient(clientId, conn)
+    void this.#pumpClient(socket.client, this.#server.accept(transport))
   }
 
   async #pumpClient(clientId: number, conn: WaylandConnection): Promise<void> {

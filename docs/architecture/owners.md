@@ -79,7 +79,9 @@ A redeemed ticket travels with the surface commit through the existing per-windo
 
 #### Threat model and non-goals
 
-Treat object IDs, dimensions, tickets and timing as guest input. Use the listener's credentials and the runtime's live grant. Never accept guest claims of identity. Reject stale replies after reuse, loss or teardown. This slice covers desktop presentation. SDK event queues, Rust toolkit integration and atomic scanout are outside its scope.
+The worker advertises `waffle_webgpu_manager_v1` only on capable engines to connections marked graphics eligible by the runtime. The listener records the PID and image generation at connect time. The page matches both against the live GPU client before binding a canvas. After `exec`, an inherited socket still carries SHM frames. The new image must reconnect for GPU access. When the runtime aborts a client's signal, the page revokes that client's bindings, including outstanding bind requests.
+
+Treat object IDs, dimensions, tickets and timing as guest input. Never accept guest claims of identity. Reject stale replies after reuse, loss or teardown. This slice covers desktop presentation. SDK event queues, Rust toolkit integration and atomic scanout are outside its scope.
 
 #### Prior art and verification
 

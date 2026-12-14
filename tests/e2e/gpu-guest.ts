@@ -3,6 +3,7 @@ import {
   InterfaceName as I,
   WaffleWebgpuManagerV1Request as Manager,
   WaffleWebgpuSurfaceV1Request as Gpu,
+  WaffleWebgpuSurfaceV1RevokeReason as Reason,
   WlSurfaceRequest as Surface,
   XdgSurfaceRequest,
 } from '../../src/compositor'
@@ -12,6 +13,7 @@ import {
   concatWaylandBytes,
   encodeWaylandReq,
 } from '../wayland-helpers'
+import { execWithSocket, inheritedShmFrame, INHERITED_FD } from './gpu-exec'
 import { buildWaylandUnixAddr, toWatHex } from './wayland-client'
 
 // Little-endian runtime_gpu commands. Each record has an opcode and its padded byte length.
@@ -69,7 +71,16 @@ function gpuStream() {
   )
 }
 
-export async function gpuGuest(): Promise<Uint8Array> {
+export const Guest = {
+  Standalone: 'standalone',
+  Registry: 'registry',
+  Exec: 'exec',
+  Successor: 'successor',
+} as const
+
+type GuestKind = (typeof Guest)[keyof typeof Guest]
+
+export async function gpuGuest(kind: GuestKind = Guest.Standalone): Promise<Uint8Array> {
   const address = buildWaylandUnixAddr()
   const setup = buildToplevelSetupBatch('GPU test')
   const bind = concatWaylandBytes([
@@ -93,10 +104,7 @@ export async function gpuGuest(): Promise<Uint8Array> {
  (import "runtime_net" "connect" (func $connect (param i32 i32 i32) (result i32)))
  (import "runtime_net" "sendmsg" (func $send (param i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
  (import "runtime_net" "recvmsg" (func $recv (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
- (import "runtime_gpu" "open" (func $open (param i32 i32) (result i32)))
- (import "runtime_gpu" "append" (func $append (param i32 i32 i32) (result i32)))
- (import "runtime_gpu" "completions" (func $completions (param i32 i32 i32 i64 i32) (result i32)))
- (import "runtime_gpu" "close" (func $close (param i32) (result i32)))
+ ${imports(kind)}
  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
  (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
  (memory (export "memory") 2)
@@ -107,7 +115,7 @@ export async function gpuGuest(): Promise<Uint8Array> {
  (data (i32.const 9500) "no-global\\0a")
  (data (i32.const 9520) "no-device\\0a")
  (data (i32.const 9540) "published\\0a")
- (data (i32.const 9560) "unbound!!\\0a")
+ (data (i32.const 9560) "gpu-ended\\0a")
  (func $report (param $ptr i32)
    (i32.store (i32.const 100) (local.get $ptr))
    (i32.store (i32.const 104) (i32.const 10))
@@ -141,10 +149,49 @@ export async function gpuGuest(): Promise<Uint8Array> {
      (if (local.get $len) (then (call $read (i32.const 136) (local.get $len))))
      (if (i32.and (i32.eq (local.get $object) (i32.const 2)) (i32.eq (i32.load (i32.const 136)) (i32.const 12)))
        (then (global.set $advertised (i32.const 1))))
-     (if (i32.and (i32.eq (local.get $object) (i32.const 16)) (i32.load16_u (i32.const 132)))
-       (then (call $exit (i32.const 91))))
+     (if (i32.eq (local.get $object) (i32.const 16))
+       (then (call $check (i32.ne (i32.load16_u (i32.const 132)) (local.get $op)))))
      (br_if $next (i32.ne (local.get $object) (local.get $id)))
      (br_if $next (i32.ne (i32.load16_u (i32.const 132)) (local.get $op)))))
+ (func $connectSocket
+   (call $check (call $socket (i32.const 3) (i32.const 1) (i32.const 0) (i32.const 96)))
+   (global.set $fd (i32.load (i32.const 96)))
+   (call $check (call $connect (global.get $fd) (i32.const 0) (i32.const ${address.length}))))
+ (func $expectRevoked
+   (call $event (i32.const 16) (i32.const 1))
+   (call $check (i32.ne (i32.load (i32.const 136)) (i32.const ${Reason.GrantRevoked}))))
+ ${entryPoint(kind, setup.length, bind.length, commit.length, destroy.length, commands)}
+ )
+`
+  const module = (await wabt()).parseWat('gpu-guest.wat', wat)
+  try {
+    module.validate()
+    return new Uint8Array(module.toBinary({}).buffer)
+  } finally {
+    module.destroy()
+  }
+}
+
+function entryPoint(
+  kind: GuestKind,
+  setupLength: number,
+  bindLength: number,
+  commitLength: number,
+  destroyLength: number,
+  commands: readonly Uint8Array[],
+) {
+  if (kind === Guest.Exec) return execWithSocket()
+  if (kind === Guest.Registry)
+    return `
+ (func (export "_start")
+   (call $connectSocket)
+   (call $sendAll (i32.const 1024) (i32.const ${setupLength}))
+   (call $event (i32.const 11) (i32.const 0))
+   (call $check (global.get $advertised))
+   (call $report (i32.const 9500)))`
+  const inherited = kind === Guest.Successor
+  return `
+ ${inherited ? inheritedShmFrame() : ''}
  (func $reply (param $kind i32)
    (call $check (call $completions (global.get $gpu) (i32.const 16384) (i32.const 8192) (i64.const -1) (i32.const 124)))
    (if (i32.ne (i32.load (i32.const 16384)) (local.get $kind))
@@ -157,10 +204,8 @@ export async function gpuGuest(): Promise<Uint8Array> {
    (call $check (call $append (global.get $gpu) (local.get $ptr) (local.get $len)))
    (call $reply (local.get $replyKind)))
  (func (export "_start")
-   (call $check (call $socket (i32.const 3) (i32.const 1) (i32.const 0) (i32.const 96)))
-   (global.set $fd (i32.load (i32.const 96)))
-   (call $check (call $connect (global.get $fd) (i32.const 0) (i32.const ${address.length})))
-   (call $sendAll (i32.const 1024) (i32.const ${setup.length}))
+   ${inherited ? `(global.set $fd (i32.const ${INHERITED_FD}))` : '(call $connectSocket)'}
+   (call $sendAll (i32.const 1024) (i32.const ${setupLength}))
    (call $event (i32.const 11) (i32.const 0))
    (i32.store (i32.const 2056) (i32.load (i32.const 136)))
    (if (i32.eqz (global.get $advertised)) (then (call $report (i32.const 9500)) (return)))
@@ -170,29 +215,60 @@ export async function gpuGuest(): Promise<Uint8Array> {
    (if (i32.eq (i32.load (i32.const 16400)) (i32.const 3))
       (then (call $report (i32.const 9520)) (call $check (call $close (global.get $gpu))) (return)))
    (call $submit (i32.const 6144) (i32.const ${commands[1]!.length}) (i32.const 2))
-   (call $sendAll (i32.const 2048) (i32.const ${bind.length}))
+   (call $sendAll (i32.const 2048) (i32.const ${bindLength}))
+   ${
+     inherited
+       ? `
+   (call $expectRevoked)
+   (call $shm)
+   (call $connectSocket)
+   (call $sendAll (i32.const 1024) (i32.const ${setupLength}))
+   (call $event (i32.const 11) (i32.const 0))
+   (i32.store (i32.const 2056) (i32.load (i32.const 136)))
+   (call $sendAll (i32.const 2048) (i32.const ${bindLength}))`
+       : ''
+   }
    (call $event (i32.const 16) (i32.const 0))
    (i32.store (i32.const 7200) (i32.load (i32.const 136)))
    (i32.store (i32.const 3088) (i32.load (i32.const 140)))
    (call $submit (i32.const 7168) (i32.const ${commands[2]!.length}) (i32.const 3))
    (call $submit (i32.const 8192) (i32.const ${commands[3]!.length}) (i32.const 4))
    (i32.store (i32.const 3084) (i32.load (i32.const 16404)))
-   (call $sendAll (i32.const 3072) (i32.const ${commit.length}))
+   (call $sendAll (i32.const 3072) (i32.const ${commitLength}))
    (call $event (i32.const 21) (i32.const 0))
    (call $event (i32.const 30) (i32.const 0))
    (call $reply (i32.const 9))
    (call $report (i32.const 9540))
    (call $event (i32.const 12) (i32.const 1))
-   (call $sendAll (i32.const 4096) (i32.const ${destroy.length}))
+   ${
+     inherited
+       ? `
+   (call $check (call $close (global.get $gpu)))
+   (call $expectRevoked)`
+       : `
+   (call $sendAll (i32.const 4096) (i32.const ${destroyLength}))
    (call $reply (i32.const 11))
-   (call $report (i32.const 9560))
-   (call $check (call $close (global.get $gpu)))))
+   (call $check (call $close (global.get $gpu)))`
+   }
+   (call $report (i32.const 9560)))`
+}
+
+function imports(kind: GuestKind) {
+  if (kind === Guest.Registry) return ''
+  // Importing GPU functions grants eligibility before open. The predecessor never calls them.
+  if (kind === Guest.Exec)
+    return `
+    (import "runtime_proc" "fd_dup" (func $dup (param i32 i32 i32) (result i32)))
+    (import "runtime_gpu" "open" (func $open (param i32 i32) (result i32)))
+    (import "runtime_gpu" "completions" (func (param i32 i32 i32 i64 i32) (result i32)))
+    (import "runtime_proc" "exec" (func $exec (param i32 i32) (result i32)))
+    (import "runtime_fs" "cwd_route" (func (result i32)))
 `
-  const module = (await wabt()).parseWat('gpu-guest.wat', wat)
-  try {
-    module.validate()
-    return new Uint8Array(module.toBinary({}).buffer)
-  } finally {
-    module.destroy()
-  }
+  return `
+ (import "runtime_fs" "memfd_create" (func $memfd (param i32 i32 i32 i32) (result i32)))
+ (import "runtime_gpu" "open" (func $open (param i32 i32) (result i32)))
+ (import "runtime_gpu" "append" (func $append (param i32 i32 i32) (result i32)))
+ (import "runtime_gpu" "completions" (func $completions (param i32 i32 i32 i64 i32) (result i32)))
+ (import "runtime_gpu" "close" (func $close (param i32) (result i32)))
+`
 }

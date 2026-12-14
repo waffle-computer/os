@@ -1,5 +1,7 @@
 import type {
   CommittedWebGpuBufferSnapshot,
+  GpuKey,
+  GpuTarget,
   OutputConfig,
   PopupStateSnapshot,
   Rect,
@@ -43,7 +45,6 @@ export const WorkerInType = {
 
 export const WorkerOutType = {
   Ready: 'ready',
-  GpuPeer: 'gpu-peer',
   GpuBind: 'gpu-bind',
   GpuUnbind: 'gpu-unbind',
   GpuAbandon: 'gpu-abandon',
@@ -74,17 +75,6 @@ export type PixelFormatNameValue = (typeof PixelFormatName)[keyof typeof PixelFo
 export interface PackedDamageRect extends Rect {
   readonly byteOffset: number
   readonly stride: number
-}
-
-export interface GpuKey {
-  readonly connectionGen: number
-  readonly bindingKey: number
-  readonly resizeGeneration: number
-}
-
-export interface GpuTarget extends GpuKey {
-  readonly surfaceId: number
-  readonly surfaceIncarnation: number
 }
 
 export interface SurfaceCommitPayload {
@@ -269,12 +259,6 @@ export type WorkerInMessage =
   | { readonly type: typeof WorkerInType.Dispose }
 
 export type WorkerOutMessage =
-  | {
-      readonly type: typeof WorkerOutType.GpuPeer
-      readonly connectionGen: number
-      readonly pid: number
-      readonly generation: number
-    }
   | (GpuTarget & { readonly type: typeof WorkerOutType.GpuBind })
   | (GpuKey & { readonly type: typeof WorkerOutType.GpuUnbind })
   | (GpuKey & { readonly type: typeof WorkerOutType.GpuAbandon; readonly ticket: number })

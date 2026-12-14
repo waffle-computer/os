@@ -745,9 +745,6 @@ export class CompositorHost {
   #handleWorkerMessage(msg: WorkerOutMessage): void {
     if (this.#disposed) return
     switch (msg.type) {
-      case WorkerOutType.GpuPeer:
-        this.#gpu.connect(msg.connectionGen, msg)
-        return
       case WorkerOutType.GpuBind:
         this.#gpu.bind(msg)
         return

@@ -11,10 +11,37 @@ export interface TransferredFd {
   readonly kind: FdKindValue
 }
 
+export interface PeerCredentials {
+  readonly pid: number
+  readonly uid: number
+  readonly gid: number
+}
+
+export interface SocketPeer {
+  readonly credentials: PeerCredentials
+  readonly generation?: number
+  readonly graphicsEligible?: boolean
+}
+
+export interface GpuPeer {
+  readonly pid: number
+  readonly generation: number
+}
+
+export interface GpuKey {
+  readonly connectionGen: number
+  readonly bindingKey: number
+  readonly resizeGeneration: number
+}
+
+export interface GpuTarget extends GpuKey {
+  readonly peer: GpuPeer
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+}
+
 export interface ClientTransport {
-  readonly peerUid?: number
-  readonly peerPid?: number
-  readonly peerGid?: number
+  readonly peer?: SocketPeer
   send(bytes: Uint8Array, fds?: readonly number[]): void | Promise<void>
   close(): void
 }
@@ -196,13 +223,7 @@ export interface CompositorSink {
   onSelectionChanged?(event: SelectionOfferEvent): void
   onHostSelectionReceive?(connectionGen: number, mimeType: string, fdHandle: number): void
   onTextInputStateChanged?(event: TextInputStateEvent): void
-  onWebGpuBind?(
-    connectionGen: number,
-    surfaceId: number,
-    surfaceIncarnation: number,
-    bindingKey: number,
-    resizeGeneration: number,
-  ): boolean
+  onWebGpuBind?(target: GpuTarget): void
   onWebGpuUnbind?(connectionGen: number, bindingKey: number, resizeGeneration: number): void
   onWebGpuAbandonTicket?(
     connectionGen: number,

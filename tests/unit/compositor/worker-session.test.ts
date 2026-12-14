@@ -6,6 +6,7 @@ import {
   WaffleWebgpuManagerV1Request,
   WaffleWebgpuSurfaceV1Event,
   WaffleWebgpuSurfaceV1Request,
+  WaffleWebgpuSurfaceV1RevokeReason,
   XdgSurfaceRequest,
   WlBufferEvent,
   WlCallbackEvent,
@@ -179,11 +180,15 @@ function createHarness(webGpuCapable = false) {
     output: DEFAULT_OUTPUT_CONFIG,
   })
 
-  function acceptClient(client: number): void {
+  function acceptClient(
+    client: number,
+    image?: { generation?: number; graphicsEligible?: boolean },
+  ): void {
     receiveQueues.set(client, [])
     listenerChannel.port1.postMessage({
       op: 'accepted',
       client,
+      ...image,
       credentials: { pid: 10 + client, uid: 1000, gid: 1000 },
     })
   }
@@ -506,7 +511,7 @@ describe('CompositorWorkerSession', () => {
 test('worker orders bound before sync and waits for GPU publication without reading SHM', async () => {
   const h = createHarness(true)
   try {
-    h.acceptClient(1)
+    h.acceptClient(1, { generation: 7, graphicsEligible: true })
     const gpu = InterfaceName.WaffleWebgpuSurfaceV1
     const manager = InterfaceName.WaffleWebgpuManagerV1
     const key = { connectionGen: 1, bindingKey: 1, resizeGeneration: 1 }
@@ -522,14 +527,9 @@ test('worker orders bound before sync and waits for GPU publication without read
     )
     await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.GpuBind))
     expect(h.emitted).toContainEqual({
-      type: WorkerOutType.GpuPeer,
-      connectionGen: 1,
-      pid: 11,
-      generation: 1,
-    })
-    expect(h.emitted).toContainEqual({
       ...key,
       type: WorkerOutType.GpuBind,
+      peer: { pid: 11, generation: 7 },
       surfaceId: 10,
       surfaceIncarnation: 1,
     })
@@ -571,6 +571,17 @@ test('worker orders bound before sync and waits for GPU publication without read
     expect(events().slice(2)).toEqual([
       { objectId: 21, opcode: WlBufferEvent.Release },
       { objectId: 30, opcode: WlCallbackEvent.Done },
+    ])
+    h.session.handleMessage({
+      ...key,
+      type: WorkerInType.GpuRevoked,
+      reason: WaffleWebgpuSurfaceV1RevokeReason.GrantRevoked,
+    })
+    h.pushClientData(1, encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [31]))
+    await h.waitFor(() => events().length === 6)
+    expect(events().slice(4)).toEqual([
+      { objectId: 16, opcode: WaffleWebgpuSurfaceV1Event.Revoked },
+      { objectId: 31, opcode: WlCallbackEvent.Done },
     ])
     h.pushClientData(1, new Uint8Array())
     await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected))
