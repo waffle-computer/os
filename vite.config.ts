@@ -22,8 +22,9 @@ const previewCache: Connect.NextHandleFunction = (request, response, next) => {
 export default defineConfig({
   assetsInclude: ['**/*.tgz'],
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
+  worker: { format: 'es' },
   plugins: [
-    waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
+    waffle({ singleFileWorkers: false, excludeOptimizeDeps: ['ghostty-webgpu'] }),
     programImage(),
     {
       name: 'waffle-preview-cache',

@@ -4,7 +4,16 @@ import { errno, Kind } from './disk'
 import type { Provisioner } from './provision'
 import { DIRECTORY, HOME } from './storage'
 
-export const defaults = { cwd: HOME, env: { HOME, TERM: 'xterm-256color', PATH: '/usr/bin:/bin' } }
+export const defaults = {
+  cwd: HOME,
+  env: {
+    HOME,
+    TERM: 'xterm-256color',
+    PATH: '/usr/bin:/bin',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+    WAYLAND_DISPLAY: 'wayland-0',
+  },
+}
 const SEPARATOR = ':'
 export type CaptureOptions = Pick<SpawnCommandOptions, 'stdin' | 'deadlineMs'> & {
   signal?: AbortSignal

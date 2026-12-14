@@ -97,9 +97,52 @@ export function fixture(
     async drain() {
       events.push('drain')
     },
+    async chmod(_path: string, _mode: number) {},
+    async directoryHandle(_path: string) {
+      return {
+        handle: 1,
+        release() {},
+      }
+    },
+    async createReadRectsPort() {
+      const channel = new MessageChannel()
+      channel.port1.close()
+      return channel.port2
+    },
   }
   const runtime = {
     filesystem: fs,
+    async network() {
+      return {
+        async listenLocal(_opts: { directory: number; name: string }) {
+          const channel = new MessageChannel()
+          return {
+            port: channel.port2,
+            async close() {
+              channel.port1.close()
+              channel.port2.close()
+            },
+          }
+        },
+      }
+    },
+    async display() {
+      let nextId = 1
+      return {
+        createSurface() {
+          const id = nextId++
+          return {
+            id,
+            async presentShm() {},
+            unmap() {},
+            dispose() {},
+          }
+        },
+        async stageRevision(group: number, revision: number) {
+          return { group, revision, latchedRevision: revision, applied: true }
+        },
+      }
+    },
     async dispose() {
       events.push('dispose')
     },

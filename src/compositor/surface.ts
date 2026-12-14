@@ -94,6 +94,7 @@ export interface SurfaceState {
   commitSeq: number
   pending: PendingSurfaceState
   committedBuffer: ShmBuffer | null
+  committedBufferReleased: boolean
   committedScale: number
   committedTransform: number
   committedOpaqueRegion: Rect[] | null
@@ -120,6 +121,7 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     commitSeq: 0,
     pending: emptyPendingState(),
     committedBuffer: null,
+    committedBufferReleased: false,
     committedScale: 1,
     committedTransform: 0,
     committedOpaqueRegion: null,
@@ -481,11 +483,13 @@ function applyStateToSurface(
   }
 
   const prevBuffer = surface.committedBuffer
+  const prevReleased = surface.committedBufferReleased
   if (pending.attachChanged) {
     const nextBuffer = pending.pendingBuffer
     if (nextBuffer) shm.acquireBuffer(nextBuffer)
     surface.committedBuffer = nextBuffer
-    if (prevBuffer) shm.releaseBuffer(prevBuffer)
+    surface.committedBufferReleased = false
+    if (prevBuffer && !prevReleased) shm.releaseBuffer(prevBuffer)
   }
   if (pending.bufferScale !== null) surface.committedScale = pending.bufferScale
   if (pending.bufferTransform !== null) surface.committedTransform = pending.bufferTransform
@@ -580,8 +584,10 @@ function applyCachedChildren(
 export function releaseSurfaceBuffers(surface: SurfaceState, shm: ShmManager): void {
   if (surface.committedBuffer) {
     const buf = surface.committedBuffer
+    const alreadyReleased = surface.committedBufferReleased
     surface.committedBuffer = null
-    shm.releaseBuffer(buf)
+    surface.committedBufferReleased = false
+    if (!alreadyReleased) shm.releaseBuffer(buf)
   }
   surface.pending.pendingBuffer = null
   surface.pending.attachChanged = false

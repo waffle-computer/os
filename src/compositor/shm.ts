@@ -55,6 +55,10 @@ export class ShmManager {
     return this.#buffers.size
   }
 
+  getBuffer(id: number): ShmBuffer | undefined {
+    return this.#buffers.get(id)
+  }
+
   createPool(id: number, fdHandle: number, size: number, shmObjectId: number): ShmPool {
     if (size <= 0) {
       this.#callbacks.closeFd(fdHandle)

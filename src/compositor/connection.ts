@@ -36,7 +36,7 @@ import {
   type DataSourceState,
   type InputFocusState,
 } from './seat-output'
-import { ShmManager } from './shm'
+import { ShmManager, type ShmBuffer } from './shm'
 import { releaseSurfaceBuffers, type SurfaceState } from './surface'
 import {
   encodeMessage,
@@ -140,6 +140,32 @@ export class WaylandConnection {
 
   get outputConfig(): OutputConfig {
     return this.#outputConfig
+  }
+
+  retainShmBuffer(bufferId: number): ShmBuffer | undefined {
+    const buf = this.shm.getBuffer(bufferId)
+    if (!buf) return undefined
+    this.shm.acquireBuffer(buf)
+    return buf
+  }
+
+  releaseShmBuffer(buffer: ShmBuffer): void {
+    this.shm.releaseBuffer(buffer)
+  }
+
+  releaseCommittedSurfaceBuffer(surfaceId: number, bufferId: number): void {
+    const surface = this.surfaces.get(surfaceId)
+    if (!surface || surface.committedBufferReleased) return
+    const buf = surface.committedBuffer
+    if (!buf || buf.id !== bufferId) return
+    surface.committedBufferReleased = true
+    this.shm.releaseBuffer(buf)
+  }
+
+  getToplevel(toplevelId: number): XdgToplevelState | undefined {
+    const obj = this.objects.get(toplevelId)
+    if (!obj || obj.iface !== InterfaceName.XdgToplevel) return undefined
+    return obj.data as XdgToplevelState
   }
 
   updateOutputConfig(config: OutputConfig): void {

@@ -1,3 +1,4 @@
+import { CompositorHost } from '../compositor/host'
 import { confirmReset, runLauncher } from '../launcher/launcher'
 import type { Session } from '../session/session'
 import { Phase, type State } from '../session/state'
@@ -8,6 +9,7 @@ import { bootLog } from './log'
 import { fitViewport } from './viewport'
 
 const container = document.querySelector<HTMLElement>('#terminal')!
+const compositorLayer = document.querySelector<HTMLElement>('#compositor-layer')!
 const Key = { Enter: '\r', Take: 't', Retry: 'r', Interrupt: '\x03' } as const
 const decoder = new TextDecoder()
 let view: View | undefined
@@ -79,7 +81,42 @@ function connect(
   listen: (listener?: Listener) => void,
 ) {
   let launcher: AbortController | undefined
+  let compositor: CompositorHost | undefined
+  let compositorGeneration = 0
   let restarting = false
+
+  function stopCompositor() {
+    compositorGeneration++
+    compositor?.dispose()
+    compositor = undefined
+  }
+
+  async function startCompositor() {
+    if (compositor) return
+    const generation = ++compositorGeneration
+    try {
+      const wayland = await session.openWayland()
+      if (generation !== compositorGeneration) return
+      compositor = new CompositorHost({
+        container: compositorLayer,
+        wayland,
+        onWindowCountChange: (count) => {
+          if (count === 0) terminal.focus()
+        },
+        onError: (message) => terminal.notice(message),
+      })
+    } catch {
+      // Session closed or aborted before Wayland listener came up.
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    compositor?.updateOutput({
+      width: Math.max(1, Math.round(window.innerWidth)),
+      height: Math.max(1, Math.round(window.innerHeight)),
+      scale: Math.max(1, Math.round(window.devicePixelRatio || 1)),
+    })
+  })
 
   const reset = () => session.resetHome()
   function reopen() {
@@ -159,6 +196,7 @@ function connect(
   session.onBoot = log.stage
   session.onSaveError = terminal.notice
   session.onStopping = async () => {
+    stopCompositor()
     launcher?.abort()
     launcher = undefined
     listen()
@@ -172,8 +210,12 @@ function connect(
       log.announce('Resetting home')
       return
     }
-    if (state.phase !== Phase.Ready && state.phase !== Phase.Running) return recover(state)
+    if (state.phase !== Phase.Ready && state.phase !== Phase.Running) {
+      stopCompositor()
+      return recover(state)
+    }
     log.activity(state)
+    if (!compositor) void startCompositor()
     if (launcher) return
     launcher = new AbortController()
     void launch(launcher.signal)

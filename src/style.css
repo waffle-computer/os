@@ -108,3 +108,74 @@ main {
     transform: scale(0.97);
   }
 }
+#compositor-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+  overflow: hidden;
+}
+.wayland-window {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  background: #181b24;
+  border: 1px solid #343948;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  overflow: hidden;
+}
+.wayland-window[hidden] {
+  display: none;
+}
+.wayland-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  background: #1c202b;
+  border-bottom: 1px solid #343948;
+  font:
+    500 12px/1 system-ui,
+    sans-serif;
+  color: #dcdfea;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.wayland-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wayland-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #dcdfea;
+  font:
+    600 14px/1 system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+.wayland-close:hover {
+  background: #303746;
+}
+.wayland-surface-host {
+  position: relative;
+  line-height: 0;
+}
+.wayland-canvas {
+  display: block;
+}
+.wayland-subsurface-canvas {
+  position: absolute;
+  display: block;
+}

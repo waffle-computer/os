@@ -60,4 +60,25 @@ export {
   type UntypedNewId,
   type WireHeader,
 } from './wire'
+export { CompositorHost, type CompositorHostOptions, type WorkerPort } from './host'
+export {
+  LocalListenerClient,
+  LocalSocketTransport,
+  ReadRectsPortClient,
+  type LocalReply,
+  type PeerCredentials,
+  type ReadRectsCall,
+  type ReceivedHandleInfo,
+} from './local-port'
+export { CompositorWorkerSession, type WorkerEmit } from './worker-session'
+export {
+  PixelFormatName,
+  WorkerInType,
+  WorkerOutType,
+  type PackedDamageRect,
+  type PixelFormatNameValue,
+  type SurfaceCommitPayload,
+  type WorkerInMessage,
+  type WorkerOutMessage,
+} from './worker-protocol'
 export { computePopupGeometry, type XdgPositionerState } from './xdg'
