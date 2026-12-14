@@ -235,6 +235,10 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
 
   focus(id: string): void {
     if (!this.#entries.has(id)) return
+    if (this.#focusedId === id) {
+      this.#callbacks.onFocusRefreshed?.(id)
+      return
+    }
     this.#setFocus(id)
   }
 

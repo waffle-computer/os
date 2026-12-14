@@ -152,6 +152,7 @@ export interface WindowTreeCallbacks {
     states: readonly WindowStateFlagValue[],
   ): void
   onFocusChanged?(focusedId: string | null): void
+  onFocusRefreshed?(focusedId: string): void
   onCloseRequested?(id: string): void
   onForceQuitRequested?(id: string): void
   onLayoutReported?(placements: readonly WindowPlacementReport[]): void
