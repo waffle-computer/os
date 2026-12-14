@@ -436,7 +436,8 @@ export class Session {
       cwd: options.cwd ?? defaults.cwd,
       env: environment(defaults.env, options),
     }
-    const graphics = await this.waylandPort?.graphics()
+    // Display setup is optional for both interactive and captured commands.
+    const graphics = await this.waylandPort?.graphics().catch(() => undefined)
     if (graphics) config.graphics = graphics
     for (;;) {
       signal.throwIfAborted()

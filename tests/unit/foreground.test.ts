@@ -298,3 +298,30 @@ test('PTY and captured launches share one lazy desktop policy and Wayland close 
   await h.session.close()
   expect(policy.revoke).toHaveBeenCalledTimes(1)
 })
+
+for (const failure of ['display', 'policy'] as const) {
+  test(`a failed ${failure} still allows PTY and captured commands without graphics`, async () => {
+    const h = guest()
+    const display = await h.runtime.display()
+    h.runtime.display = async () => {
+      if (failure === 'display') throw new Error('Display unavailable')
+      return {
+        ...display,
+        createGraphicsSession() {
+          throw new Error('Policy unavailable')
+        },
+      }
+    }
+    await h.session.open()
+    h.fs.stat = async (path) => ({ kind: path.startsWith('/run') ? 'dir' : 'file' })
+    await h.session.openWayland()
+    h.finish()
+    try {
+      expect(await h.session.runForeground('/bin/dash')).toMatchObject({ code: 0 })
+      expect((await h.session.runCaptured('/bin/pwd', [])).exit).toMatchObject({ code: 0 })
+      expect(h.calls.map((call) => call.options.graphics)).toEqual([undefined, undefined])
+    } finally {
+      await h.session.close()
+    }
+  })
+}

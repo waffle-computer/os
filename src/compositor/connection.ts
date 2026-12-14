@@ -118,6 +118,7 @@ export class WaylandConnection {
   readonly #transport: ClientTransport
   readonly #inbound: InboundQueue
   #outboundBytes = 0
+  #lastFrameMs = 0
   #dead = false
 
   constructor(transport: ClientTransport, ctx: ConnectionContext) {
@@ -509,11 +510,16 @@ export class WaylandConnection {
   }
 
   #retireCallbacks(callbacks: readonly number[], timestampMs?: number): number {
+    // Revocations use the worker clock. Page frame timestamps can arrive out of order.
+    if (callbacks.length && timestampMs !== undefined)
+      this.#lastFrameMs = Math.max(this.#lastFrameMs, timestampMs)
     let count = 0
     for (const cbId of callbacks) {
       if (this.#dead || !this.objects.get(cbId)) continue
       if (timestampMs !== undefined)
-        this.sendEvent(cbId, InterfaceName.WlCallback, WlCallbackEvent.Done, [timestampMs >>> 0])
+        this.sendEvent(cbId, InterfaceName.WlCallback, WlCallbackEvent.Done, [
+          this.#lastFrameMs >>> 0,
+        ])
       this.destroyClientObject(cbId)
       count++
     }

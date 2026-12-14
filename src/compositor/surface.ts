@@ -204,7 +204,7 @@ export function attachBufferToSurface(
   if (buffer?.kind === BufferKind.WebGpu) webGpu.validateBufferForSurface(buffer, surface)
   const replaced = surface.pending.pendingBuffer
   if (replaced?.kind === BufferKind.WebGpu && replaced !== buffer)
-    webGpu.abandonPendingBuffer(replaced)
+    webGpu.replaceAttachment(replaced)
   surface.pending.attachChanged = true
   surface.pending.pendingBuffer = buffer
   if (dx !== 0 || dy !== 0) {
@@ -584,7 +584,7 @@ export function commitSurfaceTree(
         cached?.kind === BufferKind.WebGpu &&
         cached !== pending.pendingBuffer
       )
-        webGpu.abandonPendingBuffer(cached)
+        webGpu.replaceAttachment(cached)
       mergePendingIntoCached(surface.subsurface.cachedState, pending)
     }
     return []

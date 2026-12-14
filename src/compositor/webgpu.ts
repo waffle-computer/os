@@ -4,7 +4,7 @@ import {
   WaffleWebgpuSurfaceV1RevokeReason,
   WlDisplayError,
 } from './protocol/enums'
-import type { SurfaceState } from './surface'
+import type { PendingSurfaceState, SurfaceState } from './surface'
 import { ProtocolError } from './wire'
 
 export const NO_PRESENT_TICKET = 0
@@ -38,6 +38,7 @@ export interface WebGpuBuffer {
   destroyed: boolean
   committed: boolean
   abandoned: boolean
+  released: boolean
   callbacks: number[]
 }
 
@@ -151,6 +152,35 @@ export class WebGpuManager {
     width: number,
     height: number,
   ): WebGpuBuffer {
+    // A request can cross the server's revoked event. The new ID still belongs to
+    // the client, but the buffer must never reach the display.
+    if (binding.active) this.#acceptTicket(binding, ticket, resizeGeneration, width, height)
+    const buffer: WebGpuBuffer = {
+      kind: BufferKind.WebGpu,
+      id: bufferId,
+      binding,
+      ticket,
+      resizeGeneration,
+      width,
+      height,
+      destroyed: false,
+      committed: false,
+      abandoned: !binding.active,
+      released: false,
+      callbacks: [],
+    }
+    this.#buffers.add(buffer)
+    if (binding.active) binding.liveBuffers.add(buffer)
+    return buffer
+  }
+
+  #acceptTicket(
+    binding: WebGpuBinding,
+    ticket: number,
+    resizeGeneration: number,
+    width: number,
+    height: number,
+  ): void {
     if (ticket === NO_PRESENT_TICKET || width === 0 || height === 0) {
       throw new ProtocolError(
         binding.id,
@@ -158,11 +188,11 @@ export class WebGpuManager {
         `invalid WebGPU ticket ${ticket} or size ${width}x${height}`,
       )
     }
-    if (!binding.active || !binding.bound) {
+    if (!binding.bound) {
       throw new ProtocolError(
         binding.id,
         WaffleWebgpuManagerV1Error.Ineligible,
-        `WebGPU binding ${binding.bindingKey} is no longer active`,
+        `WebGPU binding ${binding.bindingKey} is not bound`,
       )
     }
     if (resizeGeneration !== binding.resizeGeneration) {
@@ -180,22 +210,6 @@ export class WebGpuManager {
       )
     }
     binding.lastTicket = ticket
-    const buffer: WebGpuBuffer = {
-      kind: BufferKind.WebGpu,
-      id: bufferId,
-      binding,
-      ticket,
-      resizeGeneration,
-      width,
-      height,
-      destroyed: false,
-      committed: false,
-      abandoned: false,
-      callbacks: [],
-    }
-    this.#buffers.add(buffer)
-    binding.liveBuffers.add(buffer)
-    return buffer
   }
 
   abandonExplicitTicket(binding: WebGpuBinding, ticket: number, resizeGeneration: number): void {
@@ -259,13 +273,41 @@ export class WebGpuManager {
     const buffer = binding?.publishing.get(ticket)
     if (!binding || !buffer || generation !== binding.resizeGeneration) return
     binding.publishing.delete(ticket)
-    const surface = binding.surface
+    this.#finishPublication(buffer, timestampMs)
+  }
+
+  #finishPublication(buffer: WebGpuBuffer, timestampMs: number): void {
+    const surface = buffer.binding.surface
     surface.publishingCallbacks -= buffer.callbacks.length
     if (surface.committedBuffer === buffer) surface.committedBufferReleased = true
     if (buffer.destroyed) this.#buffers.delete(buffer)
-    else this.#callbacks.sendBufferRelease(buffer.id)
-    this.#callbacks.retire(buffer.callbacks, timestampMs)
+    this.#release(buffer)
+    this.#callbacks.retire(buffer.callbacks, surface.destroyed ? undefined : timestampMs)
     buffer.callbacks = []
+  }
+
+  #release(buffer: WebGpuBuffer): void {
+    if (buffer.released || buffer.destroyed || buffer.binding.surface.destroyed) return
+    buffer.released = true
+    this.#callbacks.sendBufferRelease(buffer.id)
+  }
+
+  discardRevokedAttachment(state: PendingSurfaceState): boolean {
+    const buffer = state.pendingBuffer
+    if (buffer?.kind !== BufferKind.WebGpu || buffer.binding.active) return false
+    state.pendingBuffer = null
+    state.attachChanged = false
+    state.surfaceDamage = []
+    state.bufferDamage = []
+    this.#release(buffer)
+    this.#callbacks.retire(state.frameCallbacks, Math.round(performance.now()))
+    state.frameCallbacks = []
+    return true
+  }
+
+  replaceAttachment(buffer: WebGpuBuffer): void {
+    if (buffer.binding.active) this.abandonPendingBuffer(buffer)
+    else this.#release(buffer)
   }
 
   abandonPendingBuffer(buffer: WebGpuBuffer): void {
@@ -289,7 +331,7 @@ export class WebGpuManager {
     if (!previous || (previous.width === width && previous.height === height)) return
     surface.resizeGeneration++
     const binding = this.#bindingsBySurface.get(surface.id)
-    if (binding) this.revokeBinding(binding.bindingKey)
+    if (binding) this.revokeBinding(binding.bindingKey, WaffleWebgpuSurfaceV1RevokeReason.Resized)
   }
 
   revokeBinding(
@@ -335,22 +377,11 @@ export class WebGpuManager {
     binding.active = false
     this.#bindingsByKey.delete(binding.bindingKey)
     this.#bindingsBySurface.delete(binding.surface.id)
-    for (const buffer of binding.publishing.values()) {
-      if (buffer.destroyed) this.#buffers.delete(buffer)
-      binding.surface.publishingCallbacks -= buffer.callbacks.length
-      this.#callbacks.retire(buffer.callbacks)
-    }
+    const now = Math.round(performance.now())
+    for (const buffer of binding.publishing.values()) this.#finishPublication(buffer, now)
     binding.publishing.clear()
-    const { pending, subsurface } = binding.surface
-    for (const state of [pending, subsurface?.cachedState]) {
-      if (
-        state?.pendingBuffer?.kind !== BufferKind.WebGpu ||
-        state.pendingBuffer.binding !== binding
-      )
-        continue
-      state.pendingBuffer = null
-      state.attachChanged = false
-    }
+    const cached = binding.surface.subsurface?.cachedState
+    if (cached) this.discardRevokedAttachment(cached)
     for (const buf of binding.liveBuffers) {
       this.abandonPendingBuffer(buf)
     }

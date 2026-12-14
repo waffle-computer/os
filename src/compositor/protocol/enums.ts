@@ -956,5 +956,5 @@ export const WaffleWebgpuSurfaceV1Event = {
 export const WaffleWebgpuSurfaceV1RevokeReason = {
   SurfaceLost: 0,
   GrantRevoked: 1,
-  ClientDestroyed: 2,
+  Resized: 2,
 } as const

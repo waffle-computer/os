@@ -5,6 +5,7 @@ import {
   WaffleWebgpuManagerV1Request as Manager,
   WaffleWebgpuSurfaceV1Event as GpuEvent,
   WaffleWebgpuSurfaceV1Request as Gpu,
+  WaffleWebgpuSurfaceV1RevokeReason as Reason,
   WaylandServer,
   WlBufferEvent,
   WlBufferRequest,
@@ -14,7 +15,13 @@ import {
   WlDisplayEvent,
   WlDisplayRequest,
   WlRegistryEvent,
+  WlShmRequest,
+  WlShmPoolRequest,
+  WlShmFormat,
   WlSurfaceRequest as Surface,
+  XdgWmBaseRequest,
+  XdgSurfaceRequest,
+  XdgSurfaceEvent,
   type SurfaceCommitEvent,
 } from '../../../src/compositor'
 import type { GpuTarget } from '../../../src/compositor/ports'
@@ -44,7 +51,8 @@ function harness(eligible = true, maxBuffersPerClient = 8, capable = true) {
   }
   const conn = server.accept({ ...client.transport, peer })
   function request(id: number, opcode: number, args: number[] = []) {
-    conn.feed(client.req(id, client.ifaceById.get(id)!, opcode, args).bytes)
+    const { bytes, fds } = client.req(id, client.ifaceById.get(id)!, opcode, args)
+    conn.feed(bytes, fds)
     conn.dispatchBatch()
   }
   client.ifaceById.set(2, I.WlRegistry)
@@ -150,7 +158,7 @@ test('explicit and replaced tickets are abandoned once, resize retires only one 
   expect(h.client.drainEvents()).toContainEqual({
     objectId: 30,
     opcode: GpuEvent.Revoked,
-    args: [0],
+    args: [Reason.Resized],
   })
   expect(h.conn.dead).toBe(false)
   h.request(31, Gpu.Destroy)
@@ -222,5 +230,137 @@ test('destroy cancels an outstanding bind and a recycled surface cannot receive 
   expect(h.client.drainEvents()).toEqual([])
   h.conn.webGpu.acknowledge(2, 1, 100)
   expect(h.client.drainEvents()).toEqual([{ objectId: 31, opcode: GpuEvent.Bound, args: [100, 1] }])
+  h.server.dispose()
+})
+
+function withShmSibling() {
+  const h = harness()
+  h.bind(20, 1)
+  h.conn.feed(h.client.bind(3, I.WlShm, 1, 11).bytes)
+  h.client.ifaceById.set(21, I.WlSurface)
+  h.client.ifaceById.set(50, I.WlShmPool)
+  h.client.ifaceById.set(51, I.WlBuffer)
+  h.request(10, WlCompositorRequest.CreateSurface, [21])
+  h.request(11, WlShmRequest.CreatePool, [50, 501, 256])
+  h.request(50, WlShmPoolRequest.CreateBuffer, [51, 0, 8, 8, 32, WlShmFormat.Xrgb8888])
+  for (const surface of [20, 21]) {
+    h.request(surface, Surface.Attach, [51, 0, 0])
+    h.request(surface, Surface.Commit)
+  }
+  h.client.drainEvents()
+  return h
+}
+
+for (const stage of ['before redeem', 'before attach', 'before commit'] as const) {
+  test(`revoking ${stage} leaves the buffer inert and sibling SHM usable`, () => {
+    const h = withShmSibling()
+    const revoke = () => h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
+    if (stage === 'before redeem') revoke()
+    h.redeem(40, 5)
+    if (stage === 'before attach') revoke()
+    h.request(20, Surface.Attach, [40, 0, 0])
+    if (stage === 'before commit') revoke()
+    h.request(20, Surface.Commit)
+    h.request(30, Gpu.AbandonTicket, [6, 1])
+    h.request(40, WlBufferRequest.Destroy)
+    h.request(30, Gpu.Destroy)
+    h.request(21, Surface.Commit)
+    const events = h.client.drainEvents()
+    expect(events.filter((e) => e.objectId === 1 && e.opcode === WlDisplayEvent.Error)).toEqual([])
+    expect(h.conn.dead).toBe(false)
+    expect(events.filter((e) => e.objectId === 40)).toEqual([
+      { objectId: 40, opcode: WlBufferEvent.Release, args: [] },
+    ])
+    expect(h.conn.surfaces.get(20)?.committedBuffer?.id).toBe(51)
+    expect(h.commits.at(-1)).toMatchObject({ surfaceId: 21, buffer: { bufferId: 51 } })
+    expect(h.commits.some((event) => event.webGpuBuffer !== null)).toBe(false)
+    expect(h.conn.webGpu.bufferCount).toBe(0)
+    expect(h.abandons.some((args) => args[3] === 6)).toBe(false)
+    h.server.dispose()
+  })
+}
+
+function publishingFrame() {
+  const h = harness()
+  h.bind(20, 1)
+  h.redeem(40, 5)
+  h.request(20, Surface.Attach, [40, 0, 0])
+  for (const callback of [60, 61]) {
+    h.client.ifaceById.set(callback, I.WlCallback)
+    h.request(20, Surface.Frame, [callback])
+    h.request(20, Surface.Commit)
+  }
+  expect(h.client.drainEvents()).toEqual([])
+  return h
+}
+
+for (const cause of ['resize', 'abort'] as const) {
+  test(`${cause} finishes publishing buffers and live frame callbacks once`, () => {
+    const h = publishingFrame()
+    const surface = h.conn.surfaces.get(20)!
+    if (cause === 'resize') h.conn.webGpu.resize(surface, 800, 600)
+    else h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
+    const events = h.client.drainEvents()
+    expect(events.filter((e) => e.objectId === 40)).toEqual([
+      { objectId: 40, opcode: WlBufferEvent.Release, args: [] },
+    ])
+    expect(events.filter((e) => e.objectId >= 60)).toEqual(
+      [60, 61].map((objectId) => ({
+        objectId,
+        opcode: WlCallbackEvent.Done,
+        args: [expect.any(Number)],
+      })),
+    )
+    expect(surface.publishingCallbacks).toBe(0)
+    expect(surface.committedBufferReleased).toBe(true)
+    h.conn.webGpu.published(1, 1, 5, 100)
+    h.conn.tickFrame(101)
+    expect(h.client.drainEvents()).toEqual([])
+    h.server.dispose()
+  })
+}
+
+test('destroyed surfaces retire callbacks without done, and destroyed buffers never release', () => {
+  const h = publishingFrame()
+  h.request(40, WlBufferRequest.Destroy)
+  h.request(20, Surface.Destroy)
+  h.conn.webGpu.published(1, 1, 5, 100)
+  h.conn.tickFrame(101)
+  expect(h.client.drainEvents().filter((e) => e.objectId >= 40)).toEqual([])
+  expect(h.conn.webGpu.bufferCount).toBe(0)
+  h.server.dispose()
+})
+
+test('a revoked first frame discards its geometry and releases replaced and committed buffers', () => {
+  const h = harness()
+  h.bind(20, 1)
+  h.conn.feed(h.client.bind(4, I.XdgWmBase, 6, 12).bytes)
+  h.client.ifaceById.set(22, I.XdgSurface)
+  h.client.ifaceById.set(23, I.XdgToplevel)
+  h.client.ifaceById.set(60, I.WlCallback)
+  h.request(12, XdgWmBaseRequest.GetXdgSurface, [22, 20])
+  h.request(22, XdgSurfaceRequest.GetToplevel, [23])
+  h.request(20, Surface.Commit)
+  const config = h.client
+    .drainEvents()
+    .find((e) => e.objectId === 22 && e.opcode === XdgSurfaceEvent.Configure)!
+  h.request(22, XdgSurfaceRequest.AckConfigure, [config.args[0] as number])
+  h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
+  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [0, 0, 640, 480])
+  for (const id of [40, 41]) {
+    h.redeem(id, id)
+    h.request(20, Surface.Attach, [id, 0, 0])
+  }
+  h.request(20, Surface.Frame, [60])
+  h.request(20, Surface.Commit)
+  expect(h.conn.dead).toBe(false)
+  expect(h.conn.xdgSurfacesBySurface.get(20)?.committedGeometry).toBeNull()
+  const events = h.client.drainEvents().filter((e) => e.objectId >= 40)
+  expect(events).toEqual([
+    { objectId: 40, opcode: WlBufferEvent.Release, args: [] },
+    { objectId: 41, opcode: WlBufferEvent.Release, args: [] },
+    { objectId: 60, opcode: WlCallbackEvent.Done, args: [expect.any(Number)] },
+  ])
+  expect(h.abandons).toEqual([])
   h.server.dispose()
 })

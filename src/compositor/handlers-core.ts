@@ -320,6 +320,9 @@ function handleSurface(
 
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
+  // Geometry for a discarded frame cannot map an empty window or resize the retained image.
+  if (conn.webGpu.discardRevokedAttachment(surface.pending) && xdgSurface)
+    xdgSurface.pendingGeometry = null
   let needsInitialConfigure = false
   let willUnmap = false
   if (xdgSurface && !xdgSurface.destroyed) {
