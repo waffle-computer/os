@@ -263,6 +263,9 @@ export interface XdgToplevelState {
   minHeight: number
   maxWidth: number
   maxHeight: number
+  maximized: boolean
+  fullscreen: boolean
+  minimized: boolean
 }
 
 export interface XdgPopupState {
@@ -337,6 +340,9 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
     minHeight: 0,
     maxWidth: 0,
     maxHeight: 0,
+    maximized: false,
+    fullscreen: false,
+    minimized: false,
   }
   xdgSurface.toplevel = toplevel
   return toplevel
@@ -471,6 +477,9 @@ export function snapshotToplevel(
     minHeight: toplevel.minHeight,
     maxWidth: toplevel.maxWidth,
     maxHeight: toplevel.maxHeight,
+    maximized: toplevel.maximized,
+    fullscreen: toplevel.fullscreen,
+    minimized: toplevel.minimized,
   }
 }
 

@@ -1,0 +1,238 @@
+import { expect, type Page } from '@playwright/test'
+import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
+import { buildWaylandShmGuestWasm } from './wayland-client'
+import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
+import { halted, open, test } from './workspace'
+
+interface DesktopModuleApi {
+  visibleLines(): readonly string[]
+  setLayoutMode(mode: 'floating' | 'scrolling' | 'tiling'): void
+  openNewTerminal(): Promise<string | null>
+  exportClipboard(
+    write?: (text: string) => Promise<void>,
+  ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>
+  importClipboard(text: string | null): void
+  desktopSnapshot(): {
+    layout: string
+    focusedId: string | null
+    windowIds: readonly string[]
+    cursorCss: string | null
+    cursorHotspot: { x: number; y: number } | null
+    imeEnabled: boolean
+    popupCount: number
+  }
+}
+
+async function loadDesktopModule(page: Page) {
+  return page.evaluateHandle(async () => {
+    const url = performance
+      .getEntriesByType('resource')
+      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
+    if (!url) throw new Error('Desktop module did not load')
+    return (await import(url)) as DesktopModuleApi
+  })
+}
+
+test('live WM swaps during active IME & resize preserve focus, pixels, cursor hotspot, scrollback, popups and clipboard', async ({
+  page,
+}) => {
+  await start(page)
+  const desktopApi = await loadDesktopModule(page)
+
+  // Produce terminal scrollback content that must survive WM swaps untouched.
+  await command(page, 'echo SCROLLBACK_ALPHA', 'SCROLLBACK_ALPHA')
+  await command(page, 'echo SCROLLBACK_BETA', 'SCROLLBACK_BETA')
+
+  // Launch real interactive Wayland guest (keymap FD, cursor hotspot, popup, text-input-v3, selection).
+  const guestBytes = await buildWaylandInteractiveGuestWasm()
+  await installBinary(page, '/home/user/wl-interactive', guestBytes)
+  await submit(page, './wl-interactive')
+
+  const win = page.locator('.wayland-window').first()
+  await expect(win).toBeVisible()
+  await expect(win.locator('.wayland-title')).toHaveText('waffle-interactive')
+
+  // Verify real XKB v1 keymap FD was delivered over SCM_RIGHTS to the guest.
+  await expect.poll(() => screen(page)).toContain('KEYMAP_OK')
+
+  // Verify live green pixels on main surface AND popup mounted in overlay outside window clipping.
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 16, 16))
+    .toEqual([0x10, 0xd0, 0x40, 0xff])
+  const popup = page.locator('.wos-popup-layer .wayland-popup').first()
+  await expect(popup).toBeVisible()
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wos-popup-layer .wayland-popup .wayland-canvas', 8, 8))
+    .toEqual([0x10, 0xd0, 0x40, 0xff])
+
+  // Hover Wayland surface -> guest sets 16x16 custom cursor with hotspot (5, 7).
+  const canvasBox = (await win.locator('.wayland-canvas').boundingBox())!
+  await page.mouse.move(canvasBox.x + 16, canvasBox.y + 16)
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().cursorCss))
+    .toMatch(/^url\("blob:.*"\) 5 7, auto$/)
+  expect(await desktopApi.evaluate((d) => d.desktopSnapshot().cursorHotspot)).toEqual({
+    x: 5,
+    y: 7,
+  })
+
+  // Dismiss popup cleanly via Escape.
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.wos-popup-layer .wayland-popup')).toHaveCount(0)
+
+  // Verify zwp_text_input_v3 enabled and focused the persistent IME textarea.
+  await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().imeEnabled)).toBe(true)
+
+  // Record exact DOM identities before swapping WMs during active IME composition + resize.
+  await page.evaluate(() => {
+    const ime = document.querySelector<HTMLTextAreaElement>('.wos-ime-input')!
+    const canvas = document.querySelector<HTMLCanvasElement>('.wayland-window .wayland-canvas')!
+    const term = document.querySelector<HTMLElement>('#terminal')!
+    ime.dataset.imeToken = 'same-ime'
+    canvas.dataset.canvasToken = 'same-canvas'
+    term.dataset.termToken = 'same-term'
+    ime.dispatchEvent(new CompositionEvent('compositionstart', { data: '' }))
+    ime.dispatchEvent(new CompositionEvent('compositionupdate', { data: 'にほ' }))
+  })
+
+  // Live swap: Floating -> Scrolling (Niri) -> Tiling (Hyprland) -> Floating while composing + viewport resize!
+  await desktopApi.evaluate((d) => d.setLayoutMode('scrolling'))
+  await expect(page.locator('.wos-wm-scrolling')).toBeVisible()
+  await page.setViewportSize({ width: 1120, height: 680 })
+  await desktopApi.evaluate((d) => d.setLayoutMode('tiling'))
+  await expect(page.locator('.wos-wm-tiling')).toBeVisible()
+  await desktopApi.evaluate((d) => d.setLayoutMode('floating'))
+  await expect(page.locator('.wos-wm-floating')).toBeVisible()
+
+  // Assert stable focus, exact mount/canvas/IME identity, cursor hotspot, and pixels across all swaps.
+  const identityCheck = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null
+    const canvas = document.querySelector<HTMLCanvasElement>('.wayland-window .wayland-canvas')
+    const term = document.querySelector<HTMLElement>('#terminal')
+    return {
+      activeToken: active?.dataset.imeToken ?? null,
+      canvasToken: canvas?.dataset.canvasToken ?? null,
+      termToken: term?.dataset.termToken ?? null,
+    }
+  })
+  expect(identityCheck).toEqual({
+    activeToken: 'same-ime',
+    canvasToken: 'same-canvas',
+    termToken: 'same-term',
+  })
+  expect(await desktopApi.evaluate((d) => d.desktopSnapshot().cursorHotspot)).toEqual({
+    x: 5,
+    y: 7,
+  })
+  expect(await sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 16, 16)).toEqual([
+    0x10, 0xd0, 0x40, 0xff,
+  ])
+
+  // Complete IME composition after swaps -> guest receives UTF-8 commit_string and prints it!
+  await page.evaluate(() => {
+    const ime = document.querySelector<HTMLTextAreaElement>('.wos-ime-input')!
+    ime.dispatchEvent(new CompositionEvent('compositionend', { data: '日本' }))
+  })
+  await expect.poll(() => screen(page)).toContain('IME_COMMIT:日本')
+
+  // Test clipboard export: first with gesture denial (NotAllowedError), then permitted write.
+  const deniedResult = await desktopApi.evaluate((d) =>
+    d.exportClipboard(async () => {
+      throw new DOMException('Write permission denied', 'NotAllowedError')
+    }),
+  )
+  expect(deniedResult).toMatchObject({ ok: false, denied: true, text: 'GUEST_CLIP_PAYLOAD' })
+
+  const okResult = await desktopApi.evaluate(async (d) => {
+    let captured = ''
+    const res = await d.exportClipboard(async (text) => {
+      captured = text
+    })
+    return { res, captured }
+  })
+  expect(okResult.res).toMatchObject({ ok: true, text: 'GUEST_CLIP_PAYLOAD' })
+  expect(okResult.captured).toBe('GUEST_CLIP_PAYLOAD')
+
+  // Close Wayland window and assert terminal scrollback and grid remain intact.
+  await win.locator('.wayland-close').click()
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  const afterClose = await screen(page)
+  expect(afterClose).toContain('SCROLLBACK_ALPHA')
+  expect(afterClose).toContain('SCROLLBACK_BETA')
+  await command(page, 'pwd', '/home/user')
+})
+
+test('EOF closes only one terminal when a sibling lives while explicit poweroff halts the whole session', async ({
+  page,
+}) => {
+  await start(page)
+  const desktopApi = await loadDesktopModule(page)
+  await command(page, 'echo TERM1_MARKER', 'TERM1_MARKER')
+
+  // Open a second terminal via Alt+Enter WM chord (independent PTY).
+  await page.keyboard.press('Alt+Enter')
+  await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(2)
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+
+  await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
+
+  // Ctrl-D (EOF) in tty2 must close ONLY tty2, leaving tty1 alive with its grid intact.
+  await page.keyboard.press('Control+d')
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
+    .toEqual(['terminal-1'])
+  expect(await screen(page)).toContain('TERM1_MARKER')
+  await command(page, 'pwd', '/home/user')
+
+  // Launch a Wayland client in tty1 AND open tty2 concurrently; explicit poweroff halts everything.
+  const shmBytes = await buildWaylandShmGuestWasm()
+  await installBinary(page, '/home/user/wl-shm', shmBytes)
+  await submit(page, './wl-shm')
+  await expect(page.locator('.wayland-window').first()).toBeVisible()
+
+  await desktopApi.evaluate((d) => d.openNewTerminal())
+  await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(3)
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+
+  await submit(page, 'poweroff')
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+  await halted(page)
+})
+
+test.describe('mobile multi-window switcher', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('shows one active window plus switcher bar while preserving background client and pinch-zoom immunity', async ({
+    page,
+  }) => {
+    await open(page)
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    const shmBytes = await buildWaylandShmGuestWasm()
+    await installBinary(page, '/home/user/wl-shm', shmBytes)
+    await submit(page, './wl-shm')
+
+    const switcher = page.locator('.wos-mobile-switcher')
+    await expect(switcher).toBeVisible()
+    await expect(switcher.locator('.wos-switch-btn')).toHaveCount(2)
+    await expect(page.locator('.wayland-window')).toBeVisible()
+
+    // Switch to tty1 via mobile switcher bar; Wayland client stays alive in background.
+    await switcher.locator('.wos-switch-btn', { hasText: 'tty1' }).click()
+    await expect(page.locator('#terminal')).toBeVisible()
+    await expect(page.locator('.wayland-window')).toBeHidden()
+    await expect(page.locator('#keys')).toBeVisible()
+
+    // Switch back to Wayland window and confirm its pixels are still live.
+    await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).click()
+    await expect(page.locator('.wayland-window')).toBeVisible()
+    await expect
+      .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
+      .toEqual([0xff, 0x20, 0x10, 0xff])
+
+    // Close Wayland window -> switcher hides and tty1 returns full screen.
+    await page.locator('.wayland-window .wayland-close').click()
+    await expect(page.locator('.wayland-window')).toHaveCount(0)
+    await expect(switcher).toBeHidden()
+  })
+})

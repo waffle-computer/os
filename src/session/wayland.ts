@@ -10,10 +10,13 @@ import type {
   RuntimeLocalListener,
 } from '@waffle-os/runtime'
 import { DIRECTORY } from './storage'
+import { buildUsXkbKeymapBytes } from './xkb-keymap'
 
 export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
 export const WAYLAND_SOCKET_NAME = 'wayland-0'
+export const WAYLAND_KEYMAP_NAME = 'keymap.xkb'
 const RUNTIME_DIR_MODE = 0o700
+const KEYMAP_FILE_MODE = 0o444
 const COMPOSITOR_CREDENTIALS = Object.freeze({ pid: 1, uid: 1000, gid: 1000 })
 
 export const DisplayFormat = {
@@ -79,6 +82,8 @@ export interface DisplayHost {
 export interface WaylandRuntimePort {
   readonly listenerPort: MessagePort
   readonly readRectsPort: MessagePort
+  readonly keymapHandle: string | null
+  readonly keymapSize: number
   openDisplay(): Promise<DisplayHost>
   close(): Promise<void>
 }
@@ -147,8 +152,19 @@ export async function openWaylandRuntime(
   const lease = await runtime.filesystem.directoryHandle(WAYLAND_RUNTIME_DIR)
   let listener: RuntimeLocalListener | undefined
   let readRectsPort: MessagePort | undefined
+  let keymapHandle: string | null = null
+  let keymapSize = 0
 
   try {
+    signal.throwIfAborted()
+    const keymapBytes = buildUsXkbKeymapBytes()
+    await runtime.filesystem.writeFile(
+      `${WAYLAND_RUNTIME_DIR}/${WAYLAND_KEYMAP_NAME}`,
+      keymapBytes,
+      {
+        mode: KEYMAP_FILE_MODE,
+      },
+    )
     signal.throwIfAborted()
     const network = await runtime.network()
     signal.throwIfAborted()
@@ -157,6 +173,9 @@ export async function openWaylandRuntime(
       name: WAYLAND_SOCKET_NAME,
       credentials: COMPOSITOR_CREDENTIALS,
     })
+    signal.throwIfAborted()
+    keymapHandle = await listener.openFile(lease.handle, WAYLAND_KEYMAP_NAME)
+    keymapSize = keymapBytes.byteLength
     signal.throwIfAborted()
     readRectsPort = await runtime.filesystem.createReadRectsPort()
     signal.throwIfAborted()
@@ -177,6 +196,8 @@ export async function openWaylandRuntime(
   return {
     listenerPort: activeListener.port,
     readRectsPort: activeReadRectsPort,
+    keymapHandle,
+    keymapSize,
     openDisplay() {
       if (closed) return Promise.reject(new Error('Wayland runtime is closed'))
       displayPromise ??= runtime.display().then(wrapDisplay)

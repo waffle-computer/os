@@ -1,5 +1,13 @@
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
-import type { ClientTransport, CompositorQuotas, CompositorSink, OutputConfig, Rect } from './ports'
+import type {
+  ClientTransport,
+  CompositorQuotas,
+  CompositorSink,
+  KeymapSpec,
+  OutputConfig,
+  Rect,
+  TextInputCommitPayload,
+} from './ports'
 import {
   InterfaceName,
   WlCallbackEvent,
@@ -8,10 +16,12 @@ import {
   WlOutputEvent,
   WlPointerEvent,
   WlKeyboardEvent,
+  WlKeyboardKeymapFormat,
   WlRegistryEvent,
   WlSeatEvent,
   WlShmEvent,
   WlShmFormat,
+  WlTouchEvent,
   WlBufferEvent,
   XdgPopupEvent,
   XdgSurfaceEvent,
@@ -49,6 +59,15 @@ import {
 import type { XdgPopupState, XdgSurfaceState, XdgToplevelState, XdgWmBaseState } from './xdg'
 import { dispatchCoreRequest } from './handlers-core'
 import { dispatchShellRequest } from './handlers-shell'
+import {
+  sendTextInputCommit,
+  sendTextInputEnter,
+  sendTextInputLeave,
+  type TextInputState,
+} from './text-input'
+
+const KEY_REPEAT_RATE_HZ = 25
+const KEY_REPEAT_DELAY_MS = 400
 
 export interface GlobalSpec {
   readonly name: number
@@ -62,6 +81,8 @@ export interface ConnectionContext {
   readonly sink: CompositorSink
   readonly globals: readonly GlobalSpec[]
   readonly outputConfig: OutputConfig
+  readonly keymap?: KeymapSpec | null
+  readonly resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
 }
@@ -79,9 +100,12 @@ export class WaylandConnection {
   readonly outputs = new Map<number, BoundOutput>()
   readonly seats = new Map<number, BoundSeat>()
   readonly dataDevices = new Map<number, DataDeviceState>()
+  readonly textInputs = new Map<number, TextInputState>()
   readonly focus: InputFocusState = createInputFocusState()
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
+  readonly #keymap: KeymapSpec | null
+  readonly #resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
   #activeSelectionSource: DataSourceState | null = null
   #outputConfig: OutputConfig
 
@@ -96,6 +120,8 @@ export class WaylandConnection {
     this.sink = ctx.sink
     this.globals = ctx.globals
     this.#outputConfig = ctx.outputConfig
+    this.#keymap = ctx.keymap ?? null
+    this.#resolveConnection = ctx.resolveConnection
     this.nextSerial = ctx.nextSerial
     this.nextIncarnation = ctx.nextIncarnation
     this.#transport = transport
@@ -226,15 +252,21 @@ export class WaylandConnection {
     iface: string,
     opcode: number,
     args: readonly EncodeArg[] = [],
+    onSettled?: () => void,
   ): void {
-    if (this.#dead) return
+    if (this.#dead) {
+      onSettled?.()
+      return
+    }
     const ifaceSpec = PROTOCOL_INTERFACES[iface]
     const msgSpec = ifaceSpec?.events[opcode]
     if (!msgSpec) {
+      onSettled?.()
       throw new Error(`unknown event ${iface}#${opcode}`)
     }
     const { bytes, fds } = encodeMessage(objectId, opcode, msgSpec, args)
     if (this.#outboundBytes + bytes.byteLength > this.quotas.maxOutboundBytes) {
+      onSettled?.()
       this.dispose()
       return
     }
@@ -245,15 +277,19 @@ export class WaylandConnection {
         void result.then(
           () => {
             this.#outboundBytes = Math.max(0, this.#outboundBytes - bytes.byteLength)
+            onSettled?.()
           },
           () => {
+            onSettled?.()
             this.dispose()
           },
         )
       } else {
         this.#outboundBytes = Math.max(0, this.#outboundBytes - bytes.byteLength)
+        onSettled?.()
       }
     } catch {
+      onSettled?.()
       this.dispose()
     }
   }
@@ -468,6 +504,108 @@ export class WaylandConnection {
     return serial
   }
 
+  sendKeyboardInit(keyboardId: number, version: number): void {
+    if (this.#keymap) {
+      this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.Keymap, [
+        WlKeyboardKeymapFormat.XkbV1,
+        this.#keymap.fdHandle,
+        this.#keymap.size,
+      ])
+    }
+    if (version >= 4) {
+      this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.RepeatInfo, [
+        KEY_REPEAT_RATE_HZ,
+        KEY_REPEAT_DELAY_MS,
+      ])
+    }
+  }
+
+  sendPointerAxis(
+    timeMs: number,
+    axis: number,
+    value: number,
+    discrete: number,
+    source: number,
+  ): void {
+    for (const seat of this.seats.values()) {
+      for (const ptrId of seat.pointers) {
+        const obj = this.objects.get(ptrId)
+        const version = obj?.version ?? 1
+        if (version >= 5) {
+          this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.AxisSource, [source >>> 0])
+        }
+        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Axis, [
+          timeMs >>> 0,
+          axis >>> 0,
+          floatToFixed(value),
+        ])
+        if (discrete !== 0 && version >= 5 && version < 8) {
+          this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.AxisDiscrete, [
+            axis >>> 0,
+            discrete | 0,
+          ])
+        }
+        this.#sendPointerFrame(ptrId)
+      }
+    }
+  }
+
+  sendTouchDown(timeMs: number, surfaceId: number, touchId: number, x: number, y: number): number {
+    const serial = this.nextSerial()
+    recordInputSerial(this.focus, serial)
+    for (const seat of this.seats.values()) {
+      for (const id of seat.touches) {
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Down, [
+          serial,
+          timeMs >>> 0,
+          surfaceId,
+          touchId | 0,
+          floatToFixed(x),
+          floatToFixed(y),
+        ])
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Frame, [])
+      }
+    }
+    return serial
+  }
+
+  sendTouchMotion(timeMs: number, touchId: number, x: number, y: number): void {
+    for (const seat of this.seats.values()) {
+      for (const id of seat.touches) {
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Motion, [
+          timeMs >>> 0,
+          touchId | 0,
+          floatToFixed(x),
+          floatToFixed(y),
+        ])
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Frame, [])
+      }
+    }
+  }
+
+  sendTouchUp(timeMs: number, touchId: number): number {
+    const serial = this.nextSerial()
+    for (const seat of this.seats.values()) {
+      for (const id of seat.touches) {
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Up, [
+          serial,
+          timeMs >>> 0,
+          touchId | 0,
+        ])
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Frame, [])
+      }
+    }
+    return serial
+  }
+
+  sendTouchCancel(): void {
+    for (const seat of this.seats.values()) {
+      for (const id of seat.touches) {
+        this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Cancel, [])
+      }
+    }
+  }
+
   sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = surfaceId
@@ -482,6 +620,25 @@ export class WaylandConnection {
           serial,
           surfaceId,
           keysBytes,
+        ])
+      }
+    }
+    for (const ti of this.textInputs.values()) {
+      sendTextInputEnter(this, ti, surfaceId)
+    }
+    return serial
+  }
+
+  sendKeyboardModifiers(depressed: number, latched: number, locked: number, group: number): number {
+    const serial = this.nextSerial()
+    for (const seat of this.seats.values()) {
+      for (const kbdId of seat.keyboards) {
+        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Modifiers, [
+          serial,
+          depressed >>> 0,
+          latched >>> 0,
+          locked >>> 0,
+          group >>> 0,
         ])
       }
     }
@@ -510,6 +667,9 @@ export class WaylandConnection {
       this.focus.keyboardSurfaceId = null
       this.focus.keyboardEnterSerial = null
     }
+    for (const ti of this.textInputs.values()) {
+      sendTextInputLeave(this, ti, surfaceId)
+    }
     for (const seat of this.seats.values()) {
       for (const kbdId of seat.keyboards) {
         this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Leave, [serial, surfaceId])
@@ -518,10 +678,23 @@ export class WaylandConnection {
     return serial
   }
 
-  publishSelectionOffer(source: DataSourceState | null, mimeTypes: readonly string[]): void {
+  sendTextInputCommit(commit: TextInputCommitPayload): boolean {
+    let delivered = false
+    for (const ti of this.textInputs.values()) {
+      if (sendTextInputCommit(this, ti, commit)) delivered = true
+    }
+    return delivered
+  }
+
+  publishSelectionOffer(
+    source: DataSourceState | null,
+    mimeTypes: readonly string[],
+    sourceConnectionGen: number | null = source ? this.connectionGen : null,
+    hostOwned = false,
+  ): void {
     for (const device of this.dataDevices.values()) {
       if (device.destroyed) continue
-      if (source === null && mimeTypes.length === 0) {
+      if (source === null && !hostOwned && mimeTypes.length === 0) {
         device.activeSelectionOfferId = null
         this.sendEvent(device.id, InterfaceName.WlDataDevice, WlDataDeviceEvent.Selection, [0])
         continue
@@ -530,6 +703,8 @@ export class WaylandConnection {
         id: 0,
         version: device.version,
         source,
+        sourceConnectionGen,
+        hostOwned,
         mimeTypes: mimeTypes.slice(),
         destroyed: false,
         acceptedMime: null,
@@ -546,17 +721,52 @@ export class WaylandConnection {
     }
   }
 
+  handleDataOfferReceive(offer: DataOfferState, mimeType: string, fdHandle: number): void {
+    if (!offer.mimeTypes.includes(mimeType)) {
+      this.sink.closeFd(fdHandle)
+      return
+    }
+    if (offer.hostOwned) {
+      if (this.sink.onHostSelectionReceive) {
+        this.sink.onHostSelectionReceive(this.connectionGen, mimeType, fdHandle)
+      } else {
+        this.sink.closeFd(fdHandle)
+      }
+      return
+    }
+    if (!offer.source || offer.source.destroyed) {
+      this.sink.closeFd(fdHandle)
+      return
+    }
+    const owner =
+      offer.sourceConnectionGen !== null && offer.sourceConnectionGen !== this.connectionGen
+        ? this.#resolveConnection?.(offer.sourceConnectionGen)
+        : this
+    if (!owner || owner.dead) {
+      this.sink.closeFd(fdHandle)
+      return
+    }
+    owner.forwardDataSourceSend(offer.source, mimeType, fdHandle)
+  }
+
+  sendDataSourceCancelled(source: DataSourceState): void {
+    if (this.#dead || source.destroyed) return
+    this.sendEvent(source.id, InterfaceName.WlDataSource, WlDataSourceEvent.Cancelled, [])
+  }
+
   forwardDataSourceSend(source: DataSourceState, mimeType: string, fdHandle: number): void {
     if (source.destroyed) {
       this.sink.closeFd(fdHandle)
       return
     }
-    this.sendEvent(source.id, InterfaceName.WlDataSource, WlDataSourceEvent.Send, [
-      mimeType,
-      fdHandle,
-    ])
-    // Server closes its copy immediately after handing the FD to the transport.
-    this.sink.closeFd(fdHandle)
+    // Wait until the transport finishes transferring the FD before releasing the server's handle.
+    this.sendEvent(
+      source.id,
+      InterfaceName.WlDataSource,
+      WlDataSourceEvent.Send,
+      [mimeType, fdHandle],
+      () => this.sink.closeFd(fdHandle),
+    )
   }
 
   failProtocol(error: ProtocolError): void {
@@ -584,6 +794,7 @@ export class WaylandConnection {
     this.outputs.clear()
     this.seats.clear()
     this.dataDevices.clear()
+    this.textInputs.clear()
     this.#activeSelectionSource = null
     this.shm.disposeAll()
     this.objects.clear()

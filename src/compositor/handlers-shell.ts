@@ -31,6 +31,7 @@ import {
   type DataOfferState,
   type DataSourceState,
 } from './seat-output'
+import { handleTextInput, handleTextInputManager, type TextInputState } from './text-input'
 import { assignSurfaceRole, SurfaceRole, type SurfaceState } from './surface'
 import { asInt, asNullableString, asString, asUint, ProtocolError, type DecodedArg } from './wire'
 import {
@@ -110,6 +111,12 @@ export function dispatchShellRequest(
       return true
     case InterfaceName.ZxdgToplevelDecorationV1:
       handleToplevelDecoration(conn, obj as ProtocolObject<{ mode: number }>, opcode, args)
+      return true
+    case InterfaceName.ZwpTextInputManagerV3:
+      handleTextInputManager(conn, obj, opcode, args)
+      return true
+    case InterfaceName.ZwpTextInputV3:
+      handleTextInput(conn, obj as ProtocolObject<TextInputState>, opcode, args)
       return true
     default:
       return false
@@ -318,14 +325,32 @@ function handleXdgToplevel(
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }
-  if (
-    opcode === XdgToplevelRequest.ShowWindowMenu ||
-    opcode === XdgToplevelRequest.SetMaximized ||
-    opcode === XdgToplevelRequest.UnsetMaximized ||
-    opcode === XdgToplevelRequest.SetFullscreen ||
-    opcode === XdgToplevelRequest.UnsetFullscreen ||
-    opcode === XdgToplevelRequest.SetMinimized
-  ) {
+  if (opcode === XdgToplevelRequest.SetMaximized) {
+    toplevel.maximized = true
+    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    return
+  }
+  if (opcode === XdgToplevelRequest.UnsetMaximized) {
+    toplevel.maximized = false
+    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    return
+  }
+  if (opcode === XdgToplevelRequest.SetFullscreen) {
+    toplevel.fullscreen = true
+    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    return
+  }
+  if (opcode === XdgToplevelRequest.UnsetFullscreen) {
+    toplevel.fullscreen = false
+    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    return
+  }
+  if (opcode === XdgToplevelRequest.SetMinimized) {
+    toplevel.minimized = true
+    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    return
+  }
+  if (opcode === XdgToplevelRequest.ShowWindowMenu) {
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown xdg_toplevel#${opcode}`)
@@ -413,6 +438,7 @@ function handleSeat(
     const id = asUint(args[0])
     conn.objects.registerClient(id, InterfaceName.WlKeyboard, obj.version, seat, obj.id)
     seat.keyboards.add(id)
+    conn.sendKeyboardInit(id, obj.version)
     return
   }
   if (opcode === WlSeatRequest.GetTouch) {
@@ -588,11 +614,7 @@ function handleDataOffer(
   if (opcode === WlDataOfferRequest.Receive) {
     const mimeType = asString(args[0])
     const fdHandle = asUint(args[1])
-    if (!offer.source || offer.source.destroyed || !offer.mimeTypes.includes(mimeType)) {
-      conn.sink.closeFd(fdHandle)
-      return
-    }
-    conn.forwardDataSourceSend(offer.source, mimeType, fdHandle)
+    conn.handleDataOfferReceive(offer, mimeType, fdHandle)
     return
   }
   if (opcode === WlDataOfferRequest.Finish) {

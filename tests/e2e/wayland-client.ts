@@ -7,8 +7,16 @@ import {
   encodeWaylandReq,
 } from '../wayland-helpers'
 
-function toWatHex(bytes: Uint8Array): string {
+export function toWatHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => `\\${b.toString(16).padStart(2, '0')}`).join('')
+}
+
+export function buildWaylandUnixAddr(): Uint8Array {
+  const socketPath = new TextEncoder().encode('/run/user/1000/wayland-0')
+  const addrBytes = new Uint8Array(1 + socketPath.byteLength)
+  addrBytes[0] = 3 // NET_DOMAIN_UNIX
+  addrBytes.set(socketPath, 1)
+  return addrBytes
 }
 
 /**
@@ -18,10 +26,7 @@ function toWatHex(bytes: Uint8Array): string {
  * for `xdg_toplevel.close` and exits cleanly.
  */
 export async function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
-  const socketPath = new TextEncoder().encode('/run/user/1000/wayland-0')
-  const addrBytes = new Uint8Array(1 + socketPath.byteLength)
-  addrBytes[0] = 3 // NET_DOMAIN_UNIX
-  addrBytes.set(socketPath, 1)
+  const addrBytes = buildWaylandUnixAddr()
 
   const batch1 = buildToplevelSetupBatch('waffle-wat-shm')
 

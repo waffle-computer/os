@@ -56,19 +56,49 @@ const REFUSAL_MESSAGE = {
   [Refusal.Declined]: 'The other tab declined. Finish work or retry saving there first.',
 }
 
+export interface TerminalChannel {
+  output?: Foreground['output']
+  readonly attached: boolean
+  readonly geometry: { readonly cols: number; readonly rows: number }
+  resize(cols: number, rows: number): void
+  writeInput(bytes: Uint8Array): Promise<void>
+  cancelLaunch(): void
+  runForeground(
+    name: string,
+    args?: readonly string[],
+    options?: LaunchOptions,
+  ): Promise<
+    | Awaited<ReturnType<Foreground['run']>>
+    | { readonly kind: typeof Exit.Failed; readonly error: string }
+  >
+  dispose(): void
+}
+
+interface ActiveJob {
+  readonly abort: AbortController
+  readonly done: Promise<unknown>
+  readonly running?: string
+}
+
+interface ChannelState {
+  readonly foreground: Foreground
+  pending?: AbortController
+  disposed: boolean
+}
+
 export class Session {
-  private readonly foreground = new Foreground()
+  private readonly channels = new Set<ChannelState>()
+  private readonly primaryChannel: TerminalChannel
   private runtime?: Runtime
   private image?: Provisioner
   private waylandPort?: WaylandRuntimePort
   private waylandPending?: Promise<WaylandRuntimePort>
   private waiting = new AbortController()
-  private pending?: AbortController
   private slot = Promise.resolve()
   private lifetime = new AbortController()
   private transition?: Promise<void>
   private closing?: Promise<void>
-  private active?: { abort: AbortController; done: Promise<unknown> }
+  private readonly jobs = new Set<ActiveJob>()
   private saving: Promise<void> = Promise.resolve()
   private snapshot: State = { phase: Phase.Closed }
   onSaveError?: (message: string) => void
@@ -76,7 +106,9 @@ export class Session {
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
 
-  constructor(private readonly platform: Platform) {}
+  constructor(private readonly platform: Platform) {
+    this.primaryChannel = this.createTerminalChannel()
+  }
 
   get state() {
     return this.snapshot
@@ -241,7 +273,12 @@ export class Session {
 
   private async release(runtime: Runtime, { signal }: WorkspaceReleaseRequest) {
     if (this.runtime !== runtime || signal.aborted || this.state.saveError) return Consent.Decline
-    if (this.state.phase !== Phase.Ready || this.state.releasing || this.closing)
+    if (
+      this.state.phase !== Phase.Ready ||
+      this.jobs.size > 0 ||
+      this.state.releasing ||
+      this.closing
+    )
       return Consent.Decline
     const image = this.image!
     const ended = AbortSignal.any([signal, this.lifetime.signal])
@@ -283,24 +320,66 @@ export class Session {
     return Consent.Release
   }
 
+  get activeJobCount() {
+    return this.jobs.size
+  }
+
+  createTerminalChannel(): TerminalChannel {
+    const state: ChannelState = { foreground: new Foreground(), disposed: false }
+    this.channels.add(state)
+    const runForeground: TerminalChannel['runForeground'] = (name, args = [], options = {}) =>
+      this.runOnChannel(state, name, args, options)
+    return {
+      get output() {
+        return state.foreground.output
+      },
+      set output(sink: Foreground['output']) {
+        state.foreground.output = sink
+      },
+      get attached() {
+        return state.foreground.attached
+      },
+      get geometry() {
+        return state.foreground.geometry
+      },
+      resize(cols: number, rows: number) {
+        state.foreground.resize(cols, rows)
+      },
+      writeInput(bytes: Uint8Array) {
+        return state.foreground.send(bytes)
+      },
+      cancelLaunch() {
+        if (!state.foreground.attached) state.pending?.abort()
+      },
+      runForeground,
+      dispose: () => {
+        if (state.disposed) return
+        state.disposed = true
+        state.pending?.abort()
+        state.foreground.output = undefined
+        this.channels.delete(state)
+      },
+    }
+  }
+
   set output(sink: Foreground['output']) {
-    this.foreground.output = sink
+    this.primaryChannel.output = sink
   }
 
   get attached() {
-    return this.foreground.attached
+    return this.primaryChannel.attached
   }
 
   resize(cols: number, rows: number) {
-    this.foreground.resize(cols, rows)
+    this.primaryChannel.resize(cols, rows)
   }
 
   writeInput(bytes: Uint8Array) {
-    return this.foreground.send(bytes)
+    return this.primaryChannel.writeInput(bytes)
   }
 
   cancelLaunch() {
-    if (!this.attached) this.pending?.abort()
+    this.primaryChannel.cancelLaunch()
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
@@ -352,7 +431,7 @@ export class Session {
       signal: AbortSignal,
     ) => Promise<T>,
   ) {
-    const image = this.requireReady()
+    const image = this.requireOpen()
     const runtime = this.runtime!
     if (this.waylandPending) await this.waylandPending.catch(() => {})
     signal.throwIfAborted()
@@ -369,23 +448,28 @@ export class Session {
       )
       const outcome = await this.exclusive(async () => {
         signal.throwIfAborted()
-        if (this.requireReady() !== image) throw new Error('Session unavailable.')
+        if (this.requireOpen() !== image) throw new Error('Session unavailable.')
         if (image.record !== selected) return
         if (!path) return { missing: true as const }
-        const value = await this.admit(
-          (stop) => work(path, config, AbortSignal.any([stop, signal])),
-          name,
-        )
-        return { value }
+        return {
+          job: this.startJob((stop) => work(path, config, AbortSignal.any([stop, signal])), name),
+        }
       })
-      if (outcome) return outcome
+      if (!outcome) continue
+      if ('missing' in outcome) return { missing: true as const }
+      return { value: await outcome.job }
     }
   }
 
-  async runForeground(name: string, args: readonly string[] = [], options: LaunchOptions = {}) {
-    if (this.pending) throw new Error('Session unavailable.')
+  private async runOnChannel(
+    channel: ChannelState,
+    name: string,
+    args: readonly string[] = [],
+    options: LaunchOptions = {},
+  ) {
+    if (channel.disposed || channel.pending) throw new Error('Session unavailable.')
     const pending = new AbortController()
-    this.pending = pending
+    channel.pending = pending
     const signal = AbortSignal.any([
       this.waiting.signal,
       pending.signal,
@@ -393,7 +477,7 @@ export class Session {
     ])
     try {
       const result = await this.launch(name, options, signal, (path, config, stop) =>
-        this.foreground.run(this.runtime!, path, args, config, stop),
+        channel.foreground.run(this.runtime!, path, args, config, stop),
       )
       if ('missing' in result) return { kind: Exit.Failed, error: 'Command not found' } as const
       return result.value
@@ -401,8 +485,12 @@ export class Session {
       if (signal.aborted) return cancelled
       throw error
     } finally {
-      this.pending = undefined
+      if (channel.pending === pending) channel.pending = undefined
     }
+  }
+
+  runForeground(name: string, args: readonly string[] = [], options: LaunchOptions = {}) {
+    return this.primaryChannel.runForeground(name, args, options)
   }
 
   async runCaptured(
@@ -420,25 +508,25 @@ export class Session {
   }
 
   async resolveDirectory(path: string, fromCwd = defaults.cwd) {
-    this.requireReady()
+    this.requireOpen()
     return directory(this.runtime!.filesystem, path, fromCwd)
   }
   listPrograms() {
     return this.image?.list() ?? []
   }
 
-  async status() {
+  async status(geometry = this.primaryChannel.geometry) {
     const storage = await storageInfo(globalThis.navigator?.storage)
     return {
-      ...this.foreground.geometry,
+      ...geometry,
       backend: this.state.backend!,
-      ...this.requireReady().status(),
+      ...this.requireOpen().status(),
       storage,
     }
   }
 
   async installProgram(name: string) {
-    const image = this.requireReady()
+    const image = this.requireOpen()
     await image.install(name, this.waiting.signal)
   }
   async cleanImages(confirm: Confirmation) {
@@ -446,47 +534,77 @@ export class Session {
     return this.run((signal) => image.cleanup(signal, confirm))
   }
 
+  private requireOpen() {
+    const { phase, releasing } = this.state
+    if (
+      !this.image ||
+      releasing ||
+      this.closing ||
+      (phase !== Phase.Ready && phase !== Phase.Running)
+    )
+      throw new Error('Session unavailable.')
+    return this.image
+  }
+
   private requireReady() {
-    if (!this.image || this.state.phase !== Phase.Ready || this.state.releasing || this.closing)
+    if (
+      !this.image ||
+      this.state.phase !== Phase.Ready ||
+      this.jobs.size > 0 ||
+      this.state.releasing ||
+      this.closing
+    )
       throw new Error('Session unavailable.')
     return this.image
   }
 
   async run<T>(work: (signal: AbortSignal) => Promise<T>, running?: string) {
-    const image = this.requireReady()
-    return this.exclusive(() => {
-      if (this.requireReady() !== image) throw new Error('Session unavailable.')
-      return this.admit(work, running)
+    const image = this.requireOpen()
+    const job = await this.exclusive(async () => {
+      if (this.requireOpen() !== image) throw new Error('Session unavailable.')
+      return this.startJob(work, running)
     })
+    return job
   }
 
-  private async admit<T>(work: (signal: AbortSignal) => Promise<T>, running?: string) {
-    this.requireReady()
+  private startJob<T>(work: (signal: AbortSignal) => Promise<T>, running?: string): Promise<T> {
+    this.requireOpen()
     const abort = new AbortController()
-    const done = Promise.resolve().then(() => work(abort.signal))
-    this.active = { abort, done }
-    this.update({ phase: Phase.Running, running })
-    try {
-      return await done
-    } finally {
-      this.active = undefined
-      if (!abort.signal.aborted) await this.finishWork()
+    const run = async (): Promise<T> => {
+      try {
+        return await work(abort.signal)
+      } finally {
+        this.jobs.delete(job)
+        if (!abort.signal.aborted) await this.finishWork()
+      }
     }
+    const done = Promise.resolve().then(run)
+    const job: ActiveJob = { abort, done, running }
+    this.jobs.add(job)
+    this.update({ phase: Phase.Running, running })
+    return done
   }
 
   private async finishWork() {
     await this.save()
-    if (this.state.phase === Phase.Running && !this.closing)
+    if (this.state.phase !== Phase.Running || this.closing) return
+    if (this.jobs.size === 0) {
       this.update({ phase: Phase.Ready, running: undefined })
+      return
+    }
+    const next = Array.from(this.jobs).at(-1)
+    this.update({ phase: Phase.Running, running: next?.running })
   }
 
   private async join() {
     this.waiting.abort()
+    for (const channel of this.channels) channel.pending?.abort()
     const provision = this.image?.stop()
     const stopping = this.onStopping?.()
-    this.active?.abort.abort()
+    const activeJobs = Array.from(this.jobs)
+    for (const job of activeJobs) job.abort.abort()
     await stopping
-    await this.active?.done.catch(() => {})
+    await Promise.allSettled(activeJobs.map((job) => job.done))
     await provision
     await this.slot
     await this.saving

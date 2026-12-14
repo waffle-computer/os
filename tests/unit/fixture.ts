@@ -98,6 +98,7 @@ export function fixture(
       events.push('drain')
     },
     async chmod(_path: string, _mode: number) {},
+    async writeFile(_path: string, _data: Uint8Array | string, _opts?: { mode?: number }) {},
     async directoryHandle(_path: string) {
       return {
         handle: 1,
@@ -118,6 +119,9 @@ export function fixture(
           const channel = new MessageChannel()
           return {
             port: channel.port2,
+            async openFile(_dir: number, _name: string) {
+              return 'mock-keymap-handle'
+            },
             async close() {
               channel.port1.close()
               channel.port2.close()

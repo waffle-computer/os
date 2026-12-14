@@ -62,26 +62,56 @@ export class FloatingLayoutState {
     return this.#zOrder
   }
 
-  ensureWindow(id: string, workArea: WindowRect, constraints: WindowConstraints): WindowRect {
+  ensureWindow(
+    id: string,
+    workArea: WindowRect,
+    constraints: WindowConstraints,
+    preferred?: {
+      readonly width: number
+      readonly height: number
+      readonly fullWorkArea?: boolean
+    },
+  ): WindowRect {
     const existing = this.#rects.get(id)
     if (existing) return existing
-    const desired = clampSizeToConstraints(
-      Math.min(LayoutConst.DefaultFloatWidthPx, Math.max(240, workArea.width - 48)),
-      Math.min(LayoutConst.DefaultFloatHeightPx, Math.max(200, workArea.height - 48)),
-      constraints,
-    )
+    if (preferred?.fullWorkArea) {
+      const rect: WindowRect = {
+        x: workArea.x,
+        y: workArea.y,
+        width: workArea.width,
+        height: workArea.height,
+      }
+      this.#rects.set(id, rect)
+      this.#zOrder.unshift(id)
+      return rect
+    }
+    const baseW =
+      preferred && preferred.width > 0
+        ? preferred.width
+        : Math.min(LayoutConst.DefaultFloatWidthPx, Math.max(240, workArea.width - 48))
+    const baseH =
+      preferred && preferred.height > 0
+        ? preferred.height
+        : Math.min(LayoutConst.DefaultFloatHeightPx, Math.max(200, workArea.height - 48))
+    const desired = clampSizeToConstraints(baseW, baseH, constraints)
     const offset = (this.#cascadeIndex++ % 8) * LayoutConst.CascadeStepPx
+    const originOffset = 48 + offset
     const maxX = Math.max(workArea.x, workArea.x + workArea.width - desired.width)
     const maxY = Math.max(workArea.y, workArea.y + workArea.height - desired.height)
     const rect: WindowRect = {
-      x: Math.min(workArea.x + 24 + offset, maxX),
-      y: Math.min(workArea.y + 24 + offset, maxY),
+      x: Math.min(workArea.x + originOffset, maxX),
+      y: Math.min(workArea.y + originOffset, maxY),
       width: desired.width,
       height: desired.height,
     }
     this.#rects.set(id, rect)
     this.#zOrder.push(id)
     return rect
+  }
+
+  setRect(id: string, rect: WindowRect): void {
+    this.#rects.set(id, rect)
+    if (!this.#zOrder.includes(id)) this.#zOrder.push(id)
   }
 
   raise(id: string): void {

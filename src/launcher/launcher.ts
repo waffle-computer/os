@@ -36,6 +36,8 @@ interface Ports {
   output: (text: string) => void
   reset: () => Promise<void>
   reboot: () => Promise<void>
+  closeTerminal?: () => Promise<void>
+  geometry?: () => { readonly cols: number; readonly rows: number }
 }
 
 export async function confirmReset(prompt: Ports['prompt'], signal?: AbortSignal) {
@@ -43,9 +45,12 @@ export async function confirmReset(prompt: Ports['prompt'], signal?: AbortSignal
   return !signal?.aborted && answer.kind === Read.Submit && /^(y|yes)$/i.test(answer.text)
 }
 
-async function status(session: LaunchSession) {
+async function status(
+  session: LaunchSession,
+  geometry?: { readonly cols: number; readonly rows: number },
+) {
   const { backend, installed, total, pending, failed, image, held, cols, rows, storage } =
-    await session.status()
+    await session.status(geometry)
   const { usage, quota } = storage.estimate ?? {}
   return [
     `/home/user on ${backend.toUpperCase()}`,
@@ -93,8 +98,9 @@ function changes() {
 
 export async function runLauncher(
   session: LaunchSession,
-  { prompt, output, reset, reboot, signal }: Ports,
+  { prompt, output, reset, reboot, closeTerminal, geometry, signal }: Ports,
 ) {
+  const exitTerminal = closeTerminal ?? (() => session.close())
   const defaults = session.state.defaults!
   const vars = changes()
   let cwd = defaults.cwd
@@ -150,6 +156,8 @@ export async function runLauncher(
         noArgs(args)
         return print(HELP)
       case Builtin.Exit:
+        noArgs(args)
+        return exitTerminal
       case Builtin.Poweroff:
         noArgs(args)
         return () => session.close()
@@ -161,7 +169,7 @@ export async function runLauncher(
         return (await confirmReset(prompt, signal)) ? reset : undefined
       case Builtin.Status:
         noArgs(args)
-        return print(await status(session))
+        return print(await status(session, geometry?.()))
       case Builtin.Save:
         noArgs(args)
         await session.checkpoint()
@@ -190,7 +198,7 @@ export async function runLauncher(
       },
     )
     if (!read || signal?.aborted) return
-    if (read.kind === Read.End) return session.close()
+    if (read.kind === Read.End) return exitTerminal()
     if (read.kind !== Read.Submit) continue
     try {
       const command = parseLine(read.text)

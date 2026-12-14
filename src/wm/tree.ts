@@ -3,6 +3,7 @@ import {
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   WmEventKind,
+  type ResizeEdgeValue,
   type ViewportMetrics,
   type WindowConstraints,
   type WindowEntry,
@@ -25,6 +26,8 @@ export interface AddWindowOptions<TMount> {
   readonly title?: string
   readonly appId?: string
   readonly constraints?: Partial<WindowConstraints>
+  readonly preferredWidth?: number
+  readonly preferredHeight?: number
   readonly requestedState?: Partial<WindowStateSet>
   readonly focus?: boolean
 }
@@ -34,6 +37,8 @@ export interface UpdateWindowOptions {
   readonly title?: string
   readonly appId?: string
   readonly constraints?: Partial<WindowConstraints>
+  readonly preferredWidth?: number
+  readonly preferredHeight?: number
   readonly requestedState?: Partial<WindowStateSet>
   readonly appliedState?: Partial<WindowStateSet>
 }
@@ -52,6 +57,7 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
   #focusedId: string | null = null
   #viewport: ViewportMetrics
   #placements: readonly WindowPlacementReport[] = []
+  #activeManager: WindowManagerModule<TMount> | null = null
   #activeManagerAbort: AbortController | null = null
   #activeManagerName: string | null = null
 
@@ -88,6 +94,8 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
       title: options.title ?? '',
       appId: options.appId ?? '',
       constraints: { ...DEFAULT_CONSTRAINTS, ...options.constraints },
+      preferredWidth: options.preferredWidth ?? 0,
+      preferredHeight: options.preferredHeight ?? 0,
       requestedState: { ...DEFAULT_WINDOW_STATE, ...options.requestedState },
       appliedState: { ...DEFAULT_WINDOW_STATE },
       focused: false,
@@ -112,6 +120,8 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
       constraints: patch.constraints
         ? { ...existing.constraints, ...patch.constraints }
         : existing.constraints,
+      preferredWidth: patch.preferredWidth ?? existing.preferredWidth,
+      preferredHeight: patch.preferredHeight ?? existing.preferredHeight,
       requestedState: patch.requestedState
         ? { ...existing.requestedState, ...patch.requestedState }
         : existing.requestedState,
@@ -142,17 +152,40 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
   }
 
   swapManager(manager: WindowManagerModule<TMount>, root: TMount): void {
+    const doc = typeof document !== 'undefined' ? document : null
+    const prevActive =
+      typeof HTMLElement !== 'undefined' && doc?.activeElement instanceof HTMLElement
+        ? doc.activeElement
+        : null
     this.detachManager()
     const controller = new AbortController()
+    this.#activeManager = manager
     this.#activeManagerAbort = controller
     this.#activeManagerName = manager.name
     manager.attach(this, root, controller.signal)
+    if (prevActive && prevActive.isConnected && doc && doc.activeElement !== prevActive) {
+      prevActive.focus({ preventScroll: true })
+    }
+  }
+
+  beginInteractiveMove(id: string, clientX: number, clientY: number): void {
+    this.#activeManager?.beginMove?.(id, clientX, clientY)
+  }
+
+  beginInteractiveResize(
+    id: string,
+    edge: ResizeEdgeValue,
+    clientX: number,
+    clientY: number,
+  ): void {
+    this.#activeManager?.beginResize?.(id, edge, clientX, clientY)
   }
 
   detachManager(): void {
     if (this.#activeManagerAbort) {
       this.#activeManagerAbort.abort()
       this.#activeManagerAbort = null
+      this.#activeManager = null
       this.#activeManagerName = null
     }
   }

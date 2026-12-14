@@ -79,6 +79,11 @@ export interface ViewportSnapshot {
   readonly dstHeight: number
 }
 
+export interface KeymapSpec {
+  readonly fdHandle: number
+  readonly size: number
+}
+
 export interface SurfaceCommitEvent {
   readonly connectionGen: number
   readonly surfaceId: number
@@ -86,7 +91,7 @@ export interface SurfaceCommitEvent {
   readonly commitSeq: number
   readonly buffer: CommittedBufferSnapshot | null
   readonly bufferChanged: boolean
-  readonly bufferNeedsRead?: boolean
+  readonly bufferNeedsRead: boolean
   readonly surfaceDamage: readonly Rect[]
   readonly bufferDamage: readonly Rect[]
   readonly bufferScale: number
@@ -114,6 +119,9 @@ export interface ToplevelStateSnapshot {
   readonly minHeight: number
   readonly maxWidth: number
   readonly maxHeight: number
+  readonly maximized: boolean
+  readonly fullscreen: boolean
+  readonly minimized: boolean
 }
 
 export interface PopupStateSnapshot {
@@ -141,6 +149,22 @@ export interface SelectionOfferEvent {
   readonly mimeTypes: readonly string[]
 }
 
+export interface TextInputStateEvent {
+  readonly connectionGen: number
+  readonly surfaceId: number | null
+  readonly enabled: boolean
+  readonly cursorRect: Rect
+}
+
+export interface TextInputCommitPayload {
+  readonly preeditText: string | null
+  readonly preeditBeginByte: number
+  readonly preeditEndByte: number
+  readonly commitText: string | null
+  readonly deleteBeforeBytes: number
+  readonly deleteAfterBytes: number
+}
+
 export interface CompositorSink {
   closeFd(handle: number): void
   onSurfaceCommitted?(event: SurfaceCommitEvent): void
@@ -158,6 +182,8 @@ export interface CompositorSink {
   onPopupUnmapped?(connectionGen: number, popupId: number): void
   onCursorUpdated?(event: CursorUpdateEvent): void
   onSelectionChanged?(event: SelectionOfferEvent): void
+  onHostSelectionReceive?(connectionGen: number, mimeType: string, fdHandle: number): void
+  onTextInputStateChanged?(event: TextInputStateEvent): void
   onClientDisconnected?(connectionGen: number): void
 }
 

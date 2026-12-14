@@ -1,3 +1,5 @@
+@import './wm/wm.css';
+
 :root {
   color-scheme: dark;
   background: #11131a;
@@ -25,13 +27,26 @@ main {
   display: flex;
   flex-direction: column;
 }
+#desktop-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
 #terminal,
+.wos-terminal-mount,
 #panic {
+  box-sizing: border-box;
   padding: max(8px, env(safe-area-inset-top)) var(--right) max(8px, env(safe-area-inset-bottom))
     var(--left);
 }
-#terminal {
+#terminal,
+.wos-terminal-mount {
   flex: 1;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
   min-height: 0;
   overflow: hidden;
 }
@@ -87,7 +102,8 @@ main {
   color: #11131a;
 }
 @media (any-pointer: coarse) {
-  #terminal {
+  #terminal,
+  .wos-terminal-mount {
     padding-bottom: 0;
   }
   #keys {
@@ -108,66 +124,6 @@ main {
     transform: scale(0.97);
   }
 }
-#compositor-layer {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 10;
-  overflow: hidden;
-}
-.wayland-window {
-  position: absolute;
-  pointer-events: auto;
-  display: flex;
-  flex-direction: column;
-  background: #181b24;
-  border: 1px solid #343948;
-  border-radius: 8px;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
-  overflow: hidden;
-}
-.wayland-window[hidden] {
-  display: none;
-}
-.wayland-titlebar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  height: 28px;
-  padding: 0 8px 0 10px;
-  background: #1c202b;
-  border-bottom: 1px solid #343948;
-  font:
-    500 12px/1 system-ui,
-    sans-serif;
-  color: #dcdfea;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.wayland-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wayland-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: #dcdfea;
-  font:
-    600 14px/1 system-ui,
-    sans-serif;
-  cursor: pointer;
-}
-.wayland-close:hover {
-  background: #303746;
-}
 .wayland-surface-host {
   position: relative;
   isolation: isolate;
@@ -179,4 +135,78 @@ main {
 .wayland-subsurface-canvas {
   position: absolute;
   display: block;
+}
+.wos-popup-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 200;
+}
+.wayland-popup {
+  position: absolute;
+  pointer-events: auto;
+  background: #181b24;
+  border: 1px solid #343948;
+  border-radius: 6px;
+  box-shadow: 0 12px 28px rgb(0 0 0 / 50%);
+  overflow: hidden;
+}
+.wayland-popup[hidden] {
+  display: none;
+}
+.wos-ime-input {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 210;
+  resize: none;
+}
+.wos-wm-toolbar {
+  position: fixed;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 180;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid #343948;
+  border-radius: 8px;
+  background: rgb(20 23 31 / 92%);
+  backdrop-filter: blur(8px);
+}
+.wos-wm-toolbar[hidden] {
+  display: none;
+}
+.wos-wm-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #dcdfea;
+  font:
+    500 12px/1 system-ui,
+    sans-serif;
+  cursor: pointer;
+}
+.wos-wm-btn:hover {
+  background: #272d3c;
+}
+.wos-wm-btn.is-active {
+  border-color: var(--gold);
+  background: #27324d;
+  color: #ffffff;
+}
+.wos-wm-new-term {
+  border-left: 1px solid #343948;
+  border-radius: 0 5px 5px 0;
+  padding-left: 10px;
 }

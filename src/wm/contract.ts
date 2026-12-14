@@ -83,6 +83,8 @@ export interface WindowEntry<TMount = HTMLElement> {
   readonly title: string
   readonly appId: string
   readonly constraints: WindowConstraints
+  readonly preferredWidth: number
+  readonly preferredHeight: number
   readonly requestedState: WindowStateSet
   readonly appliedState: WindowStateSet
   readonly focused: boolean
@@ -138,6 +140,8 @@ export interface WmHost<TMount = HTMLElement> {
 export interface WindowManagerModule<TMount = HTMLElement> {
   readonly name: LayoutModeValue
   attach(host: WmHost<TMount>, root: TMount, signal: AbortSignal): void
+  beginMove?(id: string, clientX: number, clientY: number): void
+  beginResize?(id: string, edge: ResizeEdgeValue, clientX: number, clientY: number): void
 }
 
 export interface WindowTreeCallbacks {
