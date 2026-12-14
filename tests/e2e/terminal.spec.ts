@@ -101,7 +101,7 @@ test('without WebGPU the fallback paints the terminal and accepts commands', asy
 
 test('Enter retries a terminal panic and clears the fallback', async ({ page }) => {
   await page.route('**/ghostty-vt-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
-  await page.goto('/?preload=0')
+  await page.goto('/')
   await expect(page.locator('#panic')).toContainText('Kernel panic')
   await expect(page.locator('#panic')).toBeVisible()
   await page.keyboard.press('Enter')

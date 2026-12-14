@@ -5,7 +5,7 @@ const busy = 'held by another tab'
 async function contender(owner: Page) {
   await open(owner)
   const other = await owner.context().newPage()
-  await other.goto('/?preload=0')
+  await other.goto('/')
   await expect(other.getByRole('status')).toContainText(busy)
   return other
 }

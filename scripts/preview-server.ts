@@ -12,9 +12,7 @@ const DEFAULT_PORT = 4173
 const missing = () => new Response(null, { status: Status.Missing, headers: isolation })
 
 export function cacheControl(path: string) {
-  return path.startsWith('/assets/') || path.startsWith('/python-blobs/')
-    ? 'public, max-age=31536000, immutable'
-    : 'no-cache'
+  return path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
 }
 
 async function serveFile(root: string, request: Request) {
@@ -33,7 +31,12 @@ async function serveFile(root: string, request: Request) {
     if (request.headers.get('If-None-Match') === etag)
       return new Response(null, { status: Status.NotModified, headers })
     const body = Bun.file(file)
-    return new Response(body, { headers: { ...headers, 'Content-Type': body.type } })
+    return new Response(body, {
+      headers: {
+        ...headers,
+        'Content-Type': path.endsWith('.tgz') ? 'application/octet-stream' : body.type,
+      },
+    })
   } catch {
     return missing()
   }

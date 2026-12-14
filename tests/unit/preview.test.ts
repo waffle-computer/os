@@ -8,12 +8,11 @@ const files = {
   'index.html': 'text/html',
   'assets/worker.js': 'text/javascript',
   'site.css': 'text/css',
-  'python-stdlib.json': 'application/json',
+  'assets/python-stdlib-abcd.tgz': 'application/octet-stream',
   'cat.wasm': 'application/wasm',
   'mono.woff2': 'font/woff2',
   'notices/notice.txt': 'text/plain',
   'logo.svg': 'image/svg+xml',
-  'python-blobs/abcd': 'application/octet-stream',
 }
 const dir = await mkdtemp(join(tmpdir(), 'waffle-preview-'))
 const root = join(dir, 'dist')
@@ -21,7 +20,7 @@ let server: ReturnType<typeof preview>
 
 beforeAll(async () => {
   await mkdir(join(root, 'assets'), { recursive: true })
-  await mkdir(join(root, 'python-blobs'))
+
   await mkdir(join(root, 'notices'))
   for (const name of Object.keys(files)) await writeFile(join(root, name), name)
   await writeFile(join(dir, 'dist-private'), 'outside')
@@ -47,7 +46,7 @@ test('the staged site isolates documents, workers, fonts and guest payloads', as
     const path = file === 'index.html' ? '/' : file
     const response = await request(path)
     expect(response.status).toBe(200)
-    const hashed = /^(assets|python-blobs)\//.test(file)
+    const hashed = file.startsWith('assets/')
     const cache = hashed ? 'public, max-age=31536000, immutable' : 'no-cache'
     expect(response.headers.get('Cache-Control')).toBe(cache)
     expect(response.headers.get('Content-Type')?.split(';')[0]).toBe(type)
@@ -79,4 +78,25 @@ test('shutdown releases the listening port', async () => {
   await first.stop(true)
   const second = preview(root, port)
   await second.stop(true)
+})
+
+test('the staged preview preserves the packaged archive digest without content coding', async () => {
+  const { PYTHON_STDLIB } = await import('@waffle-os/python/archive')
+  const { readdir } = await import('node:fs/promises')
+  const { createHash } = await import('node:crypto')
+  const name = (await readdir('dist/assets')).find((name) => name.endsWith('.tgz'))!
+  const stage = preview('dist', 0)
+  try {
+    const response = await fetch(new URL('assets/' + name, stage.url))
+    expect(response.headers.get('content-encoding')).toBeNull()
+    expect(response.headers.get('content-type')).toBe('application/octet-stream')
+    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(
+      createHash('sha256')
+        .update(await response.bytes())
+        .digest('hex'),
+    ).toBe(PYTHON_STDLIB.sha256)
+  } finally {
+    await stage.stop(true)
+  }
 })

@@ -1,33 +1,16 @@
-import { parsePythonPayloadManifest } from '@waffle-os/python/payload'
+import { PYTHON_STDLIB } from '@waffle-os/python/archive'
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const python = 'node_modules/@waffle-os/python/assets'
-const output = 'dist'
-const manifest = 'python-stdlib.json'
-
-function readManifest(directory: string) {
-  return parsePythonPayloadManifest(JSON.parse(readFileSync(join(directory, manifest), 'utf8')))
-}
-
-test('the build changes only stdlib URLs and emits one verified file per digest', () => {
-  const original = readManifest(python)
-  const staged = readManifest(output)
-  expect(staged.files).toHaveLength(2650)
-  expect(staged).toEqual({
-    ...original,
-    files: original.files.map((file) => ({ ...file, url: `python-blobs/${file.sha256}` })),
-  })
-  const names = readdirSync(join(output, 'python-blobs'))
-  expect(names).toHaveLength(2572)
-  expect(names.every((name) => /^[0-9a-f]{64}$/.test(name))).toBe(true)
-  for (const file of staged.files) {
-    const bytes = readFileSync(join(output, file.url))
-    expect(bytes.length).toBe(file.bytes)
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe(file.sha256)
-  }
+test('one hashed archive preserves the packaged bytes', () => {
+  const names = readdirSync('dist/assets').filter((name) => /^python-stdlib-.*\.tgz$/.test(name))
+  expect(names).toHaveLength(1)
+  const bytes = readFileSync(join('dist/assets', names[0]!))
+  expect(bytes.length).toBe(PYTHON_STDLIB.compressedBytes)
+  expect(createHash('sha256').update(bytes).digest('hex')).toBe(PYTHON_STDLIB.sha256)
 })
 
 test('the interpreter and Python notices ship unchanged', () => {

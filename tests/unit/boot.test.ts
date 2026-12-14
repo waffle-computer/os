@@ -30,7 +30,7 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
   expect(session.state.phase).toBe(Phase.Ready)
   expect(session.state.defaults).toEqual({
     cwd: '/home/user',
-    env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/bin:/usr/bin' },
+    env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/usr/bin:/bin' },
   })
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
@@ -38,15 +38,8 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
     onBusy: 'error',
   })
   expect(options[0]?.workspaceOwnership?.reloadGraceMs).toBe(1200)
-  expect(events).toEqual([
-    'ready',
-    'mkdir /home/user',
-    'mount /bin',
-    'mount /usr',
-    'mount /Lib',
-    'mount /cross-build',
-    'register base diffutils jq tar python',
-  ])
+  expect(events).toEqual(['ready', 'mkdir /home/user'])
+  expect(options[0]?.preparedReceipts).toEqual([])
   const close = session.close()
   expect(session.close()).toBe(close)
   await close

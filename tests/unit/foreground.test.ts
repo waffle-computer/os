@@ -84,7 +84,7 @@ test('default interactive launch attaches all descriptors and tracks the last va
       args: ['-i'],
       options: {
         cwd: '/home/user',
-        env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/bin:/usr/bin' },
+        env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/usr/bin:/bin' },
         terminal: tty,
       },
     },
@@ -102,7 +102,7 @@ test('default interactive launch attaches all descriptors and tracks the last va
 
 test('PATH, cwd and explicit removals apply only to the requested launch', async () => {
   const { session, calls, finish, started, fs } = guest()
-  fs.resolvePath = async (path) => (path === '/work/tools/run' ? { kind: 'file' } : undefined)
+  fs.stat = async (path) => (path === '/work/tools/run' ? { kind: 'file' } : undefined)
   await session.open()
   const result = session.runForeground('run', [], {
     cwd: '/work',

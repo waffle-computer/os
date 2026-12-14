@@ -1,0 +1,53 @@
+import type { PreparedReceipt } from '@waffle-os/runtime/programs'
+
+export const PYTHON = 'python'
+export const BASE = 'base'
+export const Mode = { Executable: 0o755, Data: 0o644, Private: 0o700, Permissions: 0o7777 } as const
+export const Link = { Hard: 'hard', Symbolic: 'symbolic' } as const
+export const TREES = ['usr', 'bin', 'Lib', 'cross-build']
+export const DIRECTORIES = TREES.concat('usr/bin')
+export const CONTROL = '.waffle'
+export const IMAGES = CONTROL + '/images'
+export const CURRENT = CONTROL + '/current'
+export const STAMP = 'manifest.json'
+export const imagePath = (id: string) => IMAGES + '/' + id
+
+export interface FileRecord {
+  path: string
+  mode: number
+  bytes: number
+  sha256: string
+}
+export interface Alias {
+  path: string
+  target: string
+  kind: (typeof Link)[keyof typeof Link]
+}
+export interface Unit {
+  name: string
+  family: string
+  base: boolean
+  file: FileRecord
+  links: Alias[]
+  receipt: PreparedReceipt
+}
+export interface Image {
+  id: string
+  release: string
+  host: number
+  units: Unit[]
+  archive: { sha256: string; compressedBytes: number; payloadFiles: number }
+  urls: Record<string, string>
+}
+export interface Manifest {
+  generation: string
+  image: string
+  installed: string[]
+  files: FileRecord[]
+  links: Alias[]
+  archive?: string
+}
+
+export function member(unit: Unit, path: string) {
+  return unit.file.path === path || unit.links.some((link) => link.path === path)
+}

@@ -74,10 +74,11 @@ export function bootLog(view: View) {
         const size = usage === undefined ? '' : ` (${(usage / MIB).toFixed(1)} MiB used)`
         return step('Mounted OPFS workspace /home/user' + size)
       }
-      case Stage.Mounts:
-        return step(`Mounted tmpfs on ${event.paths.join(', ')}`)
-      case Stage.Programs:
-        return step(`Registered ${event.total} system programs`)
+      case Stage.Upgrade:
+        return step(event.release + ' · ' + event.detail)
+      case Stage.Image:
+        if (event.held.length) warn('Saved system edits. Run status to see the paths.')
+        return step(`Installed ${event.installed}/${event.total} system programs on OPFS`)
       case Stage.Ready:
         if (event.message) ok(event.message)
         view.output(
@@ -93,7 +94,6 @@ export function bootLog(view: View) {
   function activity(state: State) {
     if (state.releasing) return announce('Releasing workspace')
     if (state.phase === Phase.Running) return announce(`Running ${state.running ?? ''}`)
-    if (state.loading) return announce(`Loading ${state.loading}`)
     const detail = state.saveError ?? state.message ?? ''
     announce(`Ready · ${state.defaults?.cwd} · ${state.backend?.toUpperCase()} ${detail}`)
   }

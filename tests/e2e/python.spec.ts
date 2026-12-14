@@ -1,26 +1,16 @@
 import { expect } from '@playwright/test'
-import { current, open, ready, reset, test, type Fixture } from './workspace'
+import { current, open, ready, reset, test } from './workspace'
 
-const blobs = '**/python-blobs/*'
+const archive = '**/assets/python-stdlib-*.tgz'
 
-test('a missing stdlib blob leaves no payload and the same handle can retry', async ({ page }) => {
+test('bad archive bytes never publish Python and can be retried', async ({ page }) => {
   test.setTimeout(180_000)
+  await page.route(archive, (route) => route.fulfill({ body: 'broken' }), { times: 1 })
   await open(page)
   const owner = await current(page)
-  await page.route(blobs, (route) => route.fulfill({ status: 404 }), { times: 1 })
-  const before = await owner.evaluateHandle((s) => s.runtime.programs.get('/usr/bin/python')!)
-  const failure = await owner.evaluate(async (s) => {
-    try {
-      await s.installProgram('python')
-    } catch (error) {
-      // Sibling fetch cancellations can accompany the first failure on WebKit.
-      const cause = error instanceof AggregateError ? error.errors[0] : error
-      return cause instanceof Error ? cause.message : undefined
-    }
-    return undefined
-  })
-  expect(failure).toMatch(/Python payload fetch failed.*404/)
-  expect(await before.evaluate((handle) => handle.state.kind)).toBe('error')
+  const state = () =>
+    owner.evaluate((s) => s.listPrograms().find((unit) => unit.name === 'python')?.state.kind)
+  await expect.poll(state).toBe('failed')
   const payload = () =>
     owner.evaluate(async ({ runtime: { filesystem } }) => {
       const paths = [
@@ -32,79 +22,35 @@ test('a missing stdlib blob leaves no payload and the same handle can retry', as
     })
   expect(await payload()).toEqual([false, false, false])
   await owner.evaluate((s) => s.installProgram('python3'))
-  expect(await before.evaluate((handle) => handle.state.kind)).toBe('loaded')
+  expect(await state()).toBe('installed')
   expect(await payload()).toEqual([true, true, true])
 })
 
-// Record real filesystem completions, including the receipt, before entering disposal.
-function observeReset(session: Fixture) {
-  const events: string[] = []
-  const { runtime } = session
-  const fs = runtime.filesystem
-  const root: typeof fs.root = async (...args) => {
-    const handle = await fs.root(...args)
-    const unlink = handle.unlink.bind(handle)
-    const sync = handle.sync.bind(handle)
-    handle.unlink = async (...params) => {
-      const removed = await unlink(...params)
-      events.push(`unlink ${params[0]} ${removed}`)
-      return removed
-    }
-    handle.sync = async (...params) => {
-      const receipt = await sync(...params)
-      events.push(receipt.kind)
-      return receipt
-    }
-    return handle
-  }
-  const filesystem = Object.create(fs, { root: { value: root } })
-  const dispose = () => {
-    events.push('dispose')
-    return runtime.dispose()
-  }
-  session.runtime = Object.create(runtime, {
-    filesystem: { value: filesystem },
-    dispose: { value: dispose },
-  })
-  return events
-}
-
-test('reset commits home while a Python fetch is still held and reopens after disposal', async ({
-  page,
-}) => {
-  await open(page)
-  const owner = await current(page)
-  await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'old'))
-  const events = await owner.evaluateHandle(observeReset)
-  const started = Promise.withResolvers<void>()
+test('reset cancels a stalled archive and preserves the selected generation', async ({ page }) => {
   const release = Promise.withResolvers<void>()
-  // Keep interception active for the whole parallel batch. A one-shot route
-  // can release the stalled request as sibling requests continue in Chromium.
-  await page.route(blobs, async (route) => {
-    started.resolve()
+  let requests = 0
+  await page.route(archive, async (route) => {
+    requests++
     await release.promise
     await route.continue()
   })
-  const preload = owner.evaluate((s) =>
-    s.installProgram('python').then(
-      () => true,
-      () => false,
-    ),
-  )
   try {
-    await started.promise
+    await open(page)
+    const owner = await current(page)
+    await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'old'))
+    const status = () => owner.evaluate((s) => s.status())
+    await expect.poll(status).toMatchObject({ pending: 1, installed: 40 })
+    const before = await status()
     await reset(page)
-    await expect
-      .poll(() => events.jsonValue())
-      .toEqual(['unlink home/user true', 'durable', 'dispose'])
+    await expect(page.getByRole('status')).toContainText('Home reset.')
     await ready(page)
-    expect(await preload).toBe(false)
+    expect(await status()).toMatchObject({
+      generation: before.generation,
+      installed: before.installed,
+    })
+    expect(await owner.evaluate((s) => s.runtime.filesystem.lookup('/home/user/note'))).toBeFalsy()
+    expect(requests).toBe(1)
   } finally {
     release.resolve()
   }
-  await expect(page.getByRole('status')).toContainText('Home reset.')
-  expect(await owner.evaluate((s) => s.runtime.filesystem.lookup('/home/user/note'))).toBeFalsy()
-  expect(await owner.evaluate((s) => s.runtime.programs.get('/usr/bin/python')?.state.kind)).toBe(
-    'registered',
-  )
 })
