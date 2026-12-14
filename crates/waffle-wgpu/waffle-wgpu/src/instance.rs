@@ -22,14 +22,10 @@ use crate::device::WaffleAdapter;
 use crate::surface::WaffleSurface;
 use crate::wayland::{LibWaylandBridgeFactory, WaylandBridgeFactory};
 
-#[cfg(any(target_os = "waffle", feature = "wgpu-custom-errors"))]
+// wgpu 31 gives custom backends no public `CreateSurfaceError` constructor. Callers that need a typed
+// failure use `WaffleInstance::create_surface_checked`.
 fn make_create_surface_error(msg: String) -> CreateSurfaceError {
-    CreateSurfaceError::from_message(msg)
-}
-
-#[cfg(not(any(target_os = "waffle", feature = "wgpu-custom-errors")))]
-fn make_create_surface_error(msg: String) -> CreateSurfaceError {
-    panic!("CreateSurfaceError on unmodified host wgpu: {msg}")
+    panic!("waffle-wgpu surface creation failed: {msg}")
 }
 
 /// Typed surface creation error exposed by [`WaffleInstance::create_surface_checked`].
@@ -96,11 +92,12 @@ impl WaffleInstance {
             }
         };
 
-        let bridge = unsafe { self.wayland_factory.bind_surface(display, surface) }.map_err(
-            |e| WaffleSurfaceError {
-                message: e.message,
-            },
-        )?;
+        // The compositor binds surfaces only for a process with an open GPU connection.
+        self.conn.open().map_err(|e| WaffleSurfaceError {
+            message: e.to_string(),
+        })?;
+        let bridge = unsafe { self.wayland_factory.bind_surface(display, surface) }
+            .map_err(|e| WaffleSurfaceError { message: e.message })?;
         let binding_id = bridge.binding_info().binding_id;
         if binding_id == 0 {
             return Err(WaffleSurfaceError {

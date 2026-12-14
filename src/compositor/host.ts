@@ -354,6 +354,10 @@ export class CompositorHost {
     return this.#surfaces.size
   }
 
+  get gpuBindingCount(): number {
+    return this.#gpu.bindingCount
+  }
+
   get popupCount(): number {
     return this.#popups.count
   }

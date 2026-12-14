@@ -1,0 +1,118 @@
+import { expect, type Page } from '@playwright/test'
+import { WindowKind, type LayoutModeValue } from '../../src/wm'
+
+export interface DesktopModuleApi {
+  visibleLines(): readonly string[]
+  setLayoutMode(mode: LayoutModeValue): void
+  openNewTerminal(): Promise<string | null>
+  exportClipboard(
+    write?: (text: string) => Promise<void>,
+  ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>
+  importClipboard(text: string | null): void
+  desktopSnapshot(): {
+    layout: string
+    focusedId: string | null
+    windowIds: readonly string[]
+    cursorCss: string | null
+    cursorHotspot: { x: number; y: number } | null
+    imeEnabled: boolean
+    popupCount: number
+    waylandSurfaces: number
+    gpuBindings: number
+  }
+}
+
+// Read the live desktop module from the production page. No test globals ship.
+export async function loadDesktopModule(page: Page) {
+  return page.evaluateHandle(async () => {
+    const url = performance
+      .getEntriesByType('resource')
+      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
+    if (!url) throw new Error('Desktop module did not load')
+    return (await import(url)) as DesktopModuleApi
+  })
+}
+
+export interface CanvasDigest {
+  width: number
+  height: number
+  nonBlack: number
+  hash: number
+}
+
+/** Counts non-black pixels on a sparse grid and hashes them, so frames can be told apart. */
+export async function canvasDigest(page: Page, selector: string): Promise<CanvasDigest> {
+  return page.evaluate((sel) => {
+    const canvas = document.querySelector<HTMLCanvasElement>(sel)
+    if (!canvas || canvas.width === 0 || canvas.height === 0) {
+      return { width: 0, height: 0, nonBlack: 0, hash: 0 }
+    }
+    const probe = document.createElement('canvas')
+    probe.width = canvas.width
+    probe.height = canvas.height
+    const ctx = probe.getContext('2d')!
+    ctx.drawImage(canvas, 0, 0)
+    const data = ctx.getImageData(0, 0, probe.width, probe.height).data
+    let nonBlack = 0
+    let hash = 2166136261
+    for (let i = 0; i < data.length; i += 16) {
+      const r = data[i]!
+      const g = data[i + 1]!
+      const b = data[i + 2]!
+      if (r > 0 || g > 0 || b > 0) nonBlack++
+      hash = Math.imul(hash ^ ((r << 16) | (g << 8) | b), 16777619) >>> 0
+    }
+    return { width: probe.width, height: probe.height, nonBlack, hash }
+  }, selector)
+}
+
+/**
+ * Clicks the first uncovered point of `selector`, scanning a coarse grid. Floating windows overlap
+ * and the primary terminal stays below them, so a fixed point can land on another window.
+ */
+export async function clickUncovered(page: Page, selector: string) {
+  const point = await uncoveredPoint(page, selector)
+  if (!point) throw new Error(`${selector} is fully covered`)
+  await page.mouse.click(point.x, point.y)
+}
+
+async function uncoveredPoint(page: Page, selector: string) {
+  await page.locator(selector).scrollIntoViewIfNeeded()
+  return page.evaluate((sel) => {
+    // A hit counts inside the target, but not on a control within it, such as a title's close button.
+    const hits = (target: Element, hit: Element | null) => {
+      const control = hit?.closest('button')
+      return Boolean(hit && target.contains(hit) && (!control || control.contains(target)))
+    }
+    const target = document.querySelector(sel)
+    if (!target) return null
+    const box = target.getBoundingClientRect()
+    const steps = 8
+    for (let row = 1; row < steps; row++) {
+      for (let col = 1; col < steps; col++) {
+        const x = box.left + (box.width * col) / steps
+        const y = box.top + (box.height * row) / steps
+        if (hits(target, document.elementFromPoint(x, y))) return { x, y }
+      }
+    }
+    return null
+  }, selector)
+}
+
+/**
+ * Focuses a window as a user would: click into a terminal to type in it, or on a Wayland title
+ * bar so the client sees no pointer press. A terminal under other windows is raised by its title.
+ */
+export async function focusWindow(
+  page: Page,
+  desktop: Awaited<ReturnType<typeof loadDesktopModule>>,
+  id: string,
+) {
+  const frame = `.wos-win[data-window-id="${id}"]`
+  const terminal =
+    (await page.locator(frame).getAttribute('data-window-kind')) === WindowKind.Terminal
+  const body = terminal ? await uncoveredPoint(page, `${frame} .wos-win-body`) : null
+  if (body) await page.mouse.click(body.x, body.y)
+  else await clickUncovered(page, `${frame} .wos-win-title`)
+  await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(id)
+}

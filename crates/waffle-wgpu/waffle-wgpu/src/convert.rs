@@ -4,7 +4,8 @@ use waffle_gpu_sys::{WireError, WireHandle, WireReader, WireWriter, bitflags, en
 use wgpu::{
     AdapterInfo, AddressMode, Backend, BlendComponent, BlendFactor, BlendOperation, BlendState,
     BufferUsages, Color, ColorWrites, CompareFunction, CompositeAlphaMode, DepthStencilState,
-    DeviceType, ErrorFilter, Extent3d, Face, Features, FilterMode, FrontFace, IndexFormat, Limits, LoadOp, MipmapFilterMode, MultisampleState, Origin3d, PipelineCompilationOptions,
+    DeviceType, ErrorFilter, Extent3d, Face, Features, FilterMode, FrontFace, IndexFormat, Limits,
+    LoadOp, MipmapFilterMode, MultisampleState, Origin3d, PipelineCompilationOptions,
     PowerPreference, PresentMode, PrimitiveState, PrimitiveTopology, ShaderStages,
     StencilFaceState, StencilOperation, StoreOp, TextureAspect, TextureDimension, TextureFormat,
     TextureUsages, TextureViewDimension, VertexFormat, VertexStepMode,

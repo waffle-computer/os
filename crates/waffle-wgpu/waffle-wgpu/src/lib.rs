@@ -17,7 +17,7 @@ pub use instance::{
 pub use waffle_gpu_sys::{RuntimeGpuTransport, TransportError, WaffleRuntimeGpu};
 pub use wayland::{
     LibWaylandBridgeFactory, WaylandBindingInfo, WaylandBridgeError, WaylandBridgeFactory,
-    WaylandSurfaceBridge,
+    WaylandRevokeReason, WaylandSurfaceBridge,
 };
 
 /// Polls an immediately-settling `waffle-wgpu` future to completion without an async runtime.

@@ -71,6 +71,16 @@ function gpuStream() {
   )
 }
 
+/** Chromium flags for SwiftShader's software WebGPU adapter, which also serves Workers. */
+export const SOFTWARE_WEBGPU_ARGS = [
+  '--enable-unsafe-webgpu',
+  '--enable-features=Vulkan',
+  '--use-vulkan=swiftshader',
+  '--use-webgpu-adapter=swiftshader',
+  '--use-angle=swiftshader',
+  '--disable-vulkan-surface',
+]
+
 export const Guest = {
   Standalone: 'standalone',
   Registry: 'registry',

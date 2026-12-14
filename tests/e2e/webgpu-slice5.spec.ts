@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
 import { SUCCESSOR } from './gpu-exec'
-import { Guest, gpuGuest } from './gpu-guest'
+import { Guest, gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { current, test } from './workspace'
 
@@ -74,14 +74,7 @@ test.describe('Chromium software WebGPU', () => {
   }) => {
     const context = await playwright.chromium.launchPersistentContext('', {
       baseURL,
-      args: [
-        '--enable-unsafe-webgpu',
-        '--enable-features=Vulkan',
-        '--use-vulkan=swiftshader',
-        '--use-webgpu-adapter=swiftshader',
-        '--use-angle=swiftshader',
-        '--disable-vulkan-surface',
-      ],
+      args: SOFTWARE_WEBGPU_ARGS,
     })
     try {
       const page = await context.newPage()

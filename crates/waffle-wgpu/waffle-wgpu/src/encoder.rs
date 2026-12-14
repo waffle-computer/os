@@ -91,7 +91,10 @@ fn write_timestamps_parts(
     }
 }
 
-fn extract_attachment_ops<T: Copy>(ops: Option<&Operations<T>>, default_clear: T) -> (u32, u32, T, bool) {
+fn extract_attachment_ops<T: Copy>(
+    ops: Option<&Operations<T>>,
+    default_clear: T,
+) -> (u32, u32, T, bool) {
     match ops {
         Some(o) => {
             let clear = match o.load {
@@ -237,10 +240,11 @@ impl WaffleCommandEncoder {
     }
 
     fn track_pass_handle(&self, kind: u32, handle: WireHandle) {
-        self.pass_handles
-            .lock()
-            .unwrap()
-            .push(OwnedGpuHandle::new(self.inner.conn.clone(), kind, handle));
+        self.pass_handles.lock().unwrap().push(OwnedGpuHandle::new(
+            self.inner.conn.clone(),
+            kind,
+            handle,
+        ));
     }
 }
 
@@ -256,13 +260,17 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
         let src = source.as_custom::<WaffleBuffer>().expect("foreign buffer");
         let dst = handle_of_buffer(destination);
         let size = copy_size.unwrap_or_else(|| src.size().saturating_sub(source_offset));
-        write_nested_record(&self.nested, op::COMMAND_ENCODER_COPY_BUFFER_TO_BUFFER, |w| {
-            w.write_handle(src.handle());
-            w.write_u64(source_offset);
-            w.write_handle(dst);
-            w.write_u64(destination_offset);
-            w.write_u64(size);
-        });
+        write_nested_record(
+            &self.nested,
+            op::COMMAND_ENCODER_COPY_BUFFER_TO_BUFFER,
+            |w| {
+                w.write_handle(src.handle());
+                w.write_u64(source_offset);
+                w.write_handle(dst);
+                w.write_u64(destination_offset);
+                w.write_u64(size);
+            },
+        );
     }
 
     fn copy_buffer_to_texture(
@@ -371,7 +379,11 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             write_timestamps_parts(
                 w,
                 desc.timestamp_writes.as_ref().map(|t| {
-                    (t.query_set, t.beginning_of_pass_write_index, t.end_of_pass_write_index)
+                    (
+                        t.query_set,
+                        t.beginning_of_pass_write_index,
+                        t.end_of_pass_write_index,
+                    )
                 }),
             );
         });
@@ -446,7 +458,11 @@ impl CommandEncoderInterface for WaffleCommandEncoder {
             write_timestamps_parts(
                 w,
                 desc.timestamp_writes.as_ref().map(|t| {
-                    (t.query_set, t.beginning_of_pass_write_index, t.end_of_pass_write_index)
+                    (
+                        t.query_set,
+                        t.beginning_of_pass_write_index,
+                        t.end_of_pass_write_index,
+                    )
                 }),
             );
         });
@@ -612,7 +628,11 @@ macro_rules! impl_render_buffer_and_draw {
         fn draw_indexed(&mut self, indices: Range<u32>, base_vertex: i32, instances: Range<u32>) {
             write_pass_draw_indexed(&self.nested, $draw_idx_op, indices, base_vertex, instances);
         }
-        fn draw_indirect(&mut self, indirect_buffer: &DispatchBuffer, indirect_offset: BufferAddress) {
+        fn draw_indirect(
+            &mut self,
+            indirect_buffer: &DispatchBuffer,
+            indirect_offset: BufferAddress,
+        ) {
             write_pass_indirect(&self.nested, $ind_op, indirect_buffer, indirect_offset);
         }
         fn draw_indexed_indirect(
@@ -773,16 +793,12 @@ impl RenderPassInterface for WaffleRenderPass {
                     .handle()
             })
             .collect();
-        write_nested_record(
-            &self.nested,
-            op::RENDER_PASS_ENCODER_EXECUTE_BUNDLES,
-            |w| {
-                w.write_u32(handles.len() as u32);
-                for h in handles {
-                    w.write_handle(h);
-                }
-            },
-        );
+        write_nested_record(&self.nested, op::RENDER_PASS_ENCODER_EXECUTE_BUNDLES, |w| {
+            w.write_u32(handles.len() as u32);
+            for h in handles {
+                w.write_handle(h);
+            }
+        });
     }
 }
 
@@ -923,10 +939,7 @@ impl RenderBundleEncoderInterface for WaffleRenderBundleEncoder {
         ))
     }
 
-    fn finish_boxed(
-        self: Box<Self>,
-        desc: &RenderBundleDescriptor<'_>,
-    ) -> DispatchRenderBundle {
+    fn finish_boxed(self: Box<Self>, desc: &RenderBundleDescriptor<'_>) -> DispatchRenderBundle {
         (*self).finish(desc)
     }
 }

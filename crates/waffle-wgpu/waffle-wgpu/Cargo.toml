@@ -8,13 +8,17 @@ description = "Consumer-agnostic wgpu 31 custom backend for Waffle over runtime_
 [features]
 default = []
 naga = ["dep:naga", "wgpu/naga-ir"]
-wgpu-custom-errors = []
 
 [dependencies]
 waffle-gpu-sys = { path = "../waffle-gpu-sys" }
-wgpu = { version = "31.0.1", default-features = false, features = ["std", "custom", "wgsl"] }
+wgpu = { version = "31.0.1", default-features = false, features = ["custom", "wgsl"] }
 raw-window-handle = "0.6.2"
 naga = { version = "31.0.1", default-features = false, features = ["wgsl-out"], optional = true }
+
+# wgpu makes its handles Send + Sync off the web, which requires its std locks. Waffle guests are
+# Wasm, where wgpu keeps handles single-threaded and never pulls parking_lot.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+wgpu = { version = "31.0.1", default-features = false, features = ["std"] }
 
 [lints]
 workspace = true

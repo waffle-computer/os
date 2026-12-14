@@ -4,9 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use waffle_gpu_sys::{
-    CompletionBody, WireHandle, WireWriter, enums, object_kind, op,
-};
+use waffle_gpu_sys::{CompletionBody, WireHandle, WireWriter, enums, object_kind, op};
 use wgpu::custom::{
     AdapterInterface, BoxDeviceLostCallback, BoxSubmittedWorkDoneCallback, DeviceInterface,
     DispatchBindGroup, DispatchBindGroupLayout, DispatchBlas, DispatchBuffer,
@@ -24,8 +22,8 @@ use wgpu::{
     CreateBlasDescriptor, CreateTlasDescriptor, DeviceDescriptor, DeviceLostReason, DeviceType,
     DownlevelCapabilities, Error, ErrorFilter, ExternalTextureDescriptor, Features,
     InternalCounters, Limits, MeshPipelineDescriptor, PipelineCacheDescriptor,
-    PipelineLayoutDescriptor, PollError, PollStatus, PresentationTimestamp,
-    QuerySetDescriptor, QueryType, RayTracingPipelineDescriptor, RenderBundleEncoderDescriptor,
+    PipelineLayoutDescriptor, PollError, PollStatus, PresentationTimestamp, QuerySetDescriptor,
+    QueryType, RayTracingPipelineDescriptor, RenderBundleEncoderDescriptor,
     RenderPipelineDescriptor, RequestDeviceError, SamplerBindingType, SamplerDescriptor,
     ShaderModuleDescriptor, ShaderModuleDescriptorPassthrough, ShaderRuntimeChecks, ShaderSource,
     StorageTextureAccess, TexelCopyTextureInfo, TextureDescriptor, TextureFormat,
@@ -39,9 +37,9 @@ use crate::encoder::{WaffleCommandEncoder, WaffleRenderBundleEncoder};
 use crate::resources::{
     UnsupportedBlas, UnsupportedExternalTexture, UnsupportedPipelineCache,
     UnsupportedRayTracingPipeline, UnsupportedTlas, WaffleBindGroup, WaffleBindGroupLayout,
-    WaffleBuffer, WaffleCommandBuffer, WaffleComputePipeline, WafflePipelineLayout,
-    WaffleQuerySet, WaffleQueueWriteBuffer, WaffleRenderPipeline, WaffleSampler,
-    WaffleShaderModule, WaffleTexture, WaffleTextureView,
+    WaffleBuffer, WaffleCommandBuffer, WaffleComputePipeline, WafflePipelineLayout, WaffleQuerySet,
+    WaffleQueueWriteBuffer, WaffleRenderPipeline, WaffleSampler, WaffleShaderModule, WaffleTexture,
+    WaffleTextureView,
 };
 use crate::surface::WaffleSurfaceOutputDetail;
 
@@ -62,11 +60,7 @@ fn default_adapter_info() -> AdapterInfo {
     }
 }
 
-fn query_bytes(
-    conn: &GpuConnection,
-    opcode: u16,
-    receiver: WireHandle,
-) -> Option<Vec<u8>> {
+fn query_bytes(conn: &GpuConnection, opcode: u16, receiver: WireHandle) -> Option<Vec<u8>> {
     let token = conn.alloc_token().ok()?;
     conn.write_command(opcode, |w| {
         w.write_token(token);
@@ -243,9 +237,7 @@ impl AdapterInterface for WaffleAdapter {
         Vec::new()
     }
 
-    fn ray_tracing_invocation_reorder_mode(
-        &self,
-    ) -> wgpu::wgt::RayTracingInvocationReorderMode {
+    fn ray_tracing_invocation_reorder_mode(&self) -> wgpu::wgt::RayTracingInvocationReorderMode {
         wgpu::wgt::RayTracingInvocationReorderMode::None
     }
 }
@@ -315,14 +307,12 @@ fn shader_source_to_wgsl(source: ShaderSource<'_>) -> String {
             let info = validator
                 .validate(&module)
                 .expect("naga shader validation failed");
-            naga::back::wgsl::write_string(
-                &module,
-                &info,
-                naga::back::wgsl::WriterFlags::empty(),
-            )
-            .expect("naga WGSL emission failed")
+            naga::back::wgsl::write_string(&module, &info, naga::back::wgsl::WriterFlags::empty())
+                .expect("naga WGSL emission failed")
         }
-        _ => panic!("unsupported ShaderSource variant on waffle-wgpu (enable `naga` feature for non-WGSL)"),
+        _ => panic!(
+            "unsupported ShaderSource variant on waffle-wgpu (enable `naga` feature for non-WGSL)"
+        ),
     }
 }
 
@@ -383,9 +373,7 @@ fn write_bind_group_layout_entry(w: &mut WireWriter, entry: &wgpu::BindGroupLayo
             multisampled,
         } => {
             let st = match sample_type {
-                TextureSampleType::Float { filterable: true } => {
-                    enums::TEXTURE_SAMPLE_TYPE_FLOAT
-                }
+                TextureSampleType::Float { filterable: true } => enums::TEXTURE_SAMPLE_TYPE_FLOAT,
                 TextureSampleType::Float { filterable: false } => {
                     enums::TEXTURE_SAMPLE_TYPE_UNFILTERABLE_FLOAT
                 }
@@ -740,10 +728,7 @@ impl DeviceInterface for WaffleDevice {
                 w.write_nullable_string(desc.entry_point);
                 convert::write_constants(w, &desc.compilation_options);
             });
-        DispatchComputePipeline::custom(WaffleComputePipeline::new(
-            self.inner.conn.clone(),
-            handle,
-        ))
+        DispatchComputePipeline::custom(WaffleComputePipeline::new(self.inner.conn.clone(), handle))
     }
 
     fn create_ray_tracing_pipeline(
@@ -1183,17 +1168,13 @@ impl QueueInterface for WaffleQueueRef {
                     .handle()
             })
             .collect();
-        let _ = self
-            .queue
-            .inner
-            .conn
-            .write_command(op::QUEUE_SUBMIT, |w| {
-                w.write_handle(self.queue.inner.handle);
-                w.write_u32(handles.len() as u32);
-                for h in &handles {
-                    w.write_handle(*h);
-                }
-            });
+        let _ = self.queue.inner.conn.write_command(op::QUEUE_SUBMIT, |w| {
+            w.write_handle(self.queue.inner.handle);
+            w.write_u32(handles.len() as u32);
+            for h in &handles {
+                w.write_handle(*h);
+            }
+        });
         drop(buffers);
         let _ = self.queue.inner.conn.flush();
         Some(1)

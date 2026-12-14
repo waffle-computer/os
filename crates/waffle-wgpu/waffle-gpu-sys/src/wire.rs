@@ -451,6 +451,28 @@ pub struct CompletionRecord {
     pub body: CompletionBody,
 }
 
+/// Encodes one completion record as the host writes it, with a body from `write_body` padded to
+/// the record alignment. [`decode_completions`] reads it back.
+pub fn encode_completion(
+    kind: u16,
+    token: u32,
+    status: i32,
+    write_body: impl FnOnce(&mut WireWriter),
+) -> Vec<u8> {
+    let mut body = WireWriter::new();
+    write_body(&mut body);
+    body.align(RECORD_ALIGN);
+    let length = COMPLETION_HEADER_SIZE + body.len();
+    let mut out = Vec::with_capacity(length);
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(length as u32).to_le_bytes());
+    out.extend_from_slice(&token.to_le_bytes());
+    out.extend_from_slice(&status.to_le_bytes());
+    out.extend_from_slice(body.as_bytes());
+    out
+}
+
 /// Decodes a batch of concatenated completion records returned by `runtime_gpu.completions`.
 pub fn decode_completions(mut slice: &[u8]) -> Result<Vec<CompletionRecord>, WireError> {
     let mut records = Vec::new();
@@ -466,7 +488,7 @@ pub fn decode_completions(mut slice: &[u8]) -> Result<Vec<CompletionRecord>, Wir
             status: i32::from_le_bytes(slice[12..16].try_into().unwrap()),
         };
         let len = header.length as usize;
-        if len < COMPLETION_HEADER_SIZE || len % RECORD_ALIGN != 0 || len > slice.len() {
+        if len < COMPLETION_HEADER_SIZE || !len.is_multiple_of(RECORD_ALIGN) || len > slice.len() {
             return Err(WireError::InvalidLength(header.length));
         }
         let payload = &slice[COMPLETION_HEADER_SIZE..len];

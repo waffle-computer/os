@@ -42,14 +42,25 @@ impl From<WireError> for ConnectionError {
     }
 }
 
+// wgpu requires `Send` callbacks only where its handles are `Send`. On Wasm its callbacks carry no
+// `Send` bound, so these aliases follow the same split and accept both kinds.
+
 /// Asynchronous callback invoked when a token completion arrives during polling.
+#[cfg(not(target_family = "wasm"))]
 pub type TokenCallback = Box<dyn FnOnce(CompletionRecord) + Send + 'static>;
+/// Asynchronous callback invoked when a token completion arrives during polling.
+#[cfg(target_family = "wasm")]
+pub type TokenCallback = Box<dyn FnOnce(CompletionRecord) + 'static>;
 
 /// Callback invoked for device-scoped uncaptured errors (`reply::UNCAPTURED_ERROR`).
 pub type UncapturedErrorCallback = Arc<dyn Fn(u32, String) + Send + Sync + 'static>;
 
 /// Callback invoked for device loss (`reply::DEVICE_LOST`).
+#[cfg(not(target_family = "wasm"))]
 pub type DeviceLostCallback = Box<dyn FnOnce(u32, String) + Send + 'static>;
+/// Callback invoked for device loss (`reply::DEVICE_LOST`).
+#[cfg(target_family = "wasm")]
+pub type DeviceLostCallback = Box<dyn FnOnce(u32, String) + 'static>;
 
 struct HandleSlot {
     generation: u32,
@@ -285,6 +296,12 @@ impl GpuConnection {
             transport,
             inner: Mutex::new(ConnectionInner::new()),
         })
+    }
+
+    /// Opens the `runtime_gpu` connection now instead of on the first command.
+    pub fn open(&self) -> Result<(), ConnectionError> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.ensure_open(self.transport.as_ref()).map(|_| ())
     }
 
     pub fn alloc_handle(&self) -> Result<WireHandle, ConnectionError> {

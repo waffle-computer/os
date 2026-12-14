@@ -8,5 +8,5 @@ pub use ffi::{RuntimeGpuTransport, TransportError, WaffleRuntimeGpu, errno};
 pub use generated::*;
 pub use wire::{
     CompletionBody, CompletionHeader, CompletionRecord, NULL_STRING_LEN, WireError, WireHandle,
-    WireReader, WireWriter, decode_completions,
+    WireReader, WireWriter, decode_completions, encode_completion,
 };

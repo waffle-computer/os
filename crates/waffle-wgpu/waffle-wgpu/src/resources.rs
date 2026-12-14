@@ -4,17 +4,15 @@ use std::ops::Range;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use waffle_gpu_sys::{
-    CompletionBody, WireHandle, WireReader, bitflags, enums, object_kind, op,
-};
+use waffle_gpu_sys::{CompletionBody, WireHandle, WireReader, bitflags, enums, object_kind, op};
 use wgpu::custom::{
     BindGroupInterface, BindGroupLayoutInterface, BlasInterface, BufferInterface,
     BufferMappedRangeInterface, CommandBufferInterface, ComputePipelineInterface,
     DispatchBindGroupLayout, DispatchBufferMappedRange, DispatchTextureView,
-    ExternalTextureInterface, PipelineCacheInterface, PipelineLayoutInterface,
-    QuerySetInterface, QueueWriteBufferInterface, RayTracingPipelineInterface,
-    RenderBundleInterface, RenderPipelineInterface, SamplerInterface, ShaderModuleInterface,
-    TextureInterface, TextureViewInterface, TlasInterface,
+    ExternalTextureInterface, PipelineCacheInterface, PipelineLayoutInterface, QuerySetInterface,
+    QueueWriteBufferInterface, RayTracingPipelineInterface, RenderBundleInterface,
+    RenderPipelineInterface, SamplerInterface, ShaderModuleInterface, TextureInterface,
+    TextureViewInterface, TlasInterface,
 };
 use wgpu::{
     BlasAsyncError, BufferAddress, BufferAsyncError, BufferUsages, CompilationInfo,
@@ -26,14 +24,10 @@ use wgpu::{
 use crate::connection::{GpuConnection, OwnedGpuHandle};
 use crate::convert;
 
-#[cfg(any(target_os = "waffle", feature = "wgpu-custom-errors"))]
+// wgpu 31 gives custom backends no public `MapRangeError` constructor. wgpu validates mapped ranges
+// before dispatching here, so these failures are broken invariants.
 pub(crate) fn make_map_range_error(msg: String) -> MapRangeError {
-    MapRangeError::from_message(msg)
-}
-
-#[cfg(not(any(target_os = "waffle", feature = "wgpu-custom-errors")))]
-pub(crate) fn make_map_range_error(msg: String) -> MapRangeError {
-    panic!("MapRangeError on unmodified host wgpu: {msg}")
+    panic!("waffle-wgpu mapped range invariant broken: {msg}")
 }
 
 macro_rules! simple_resource {
@@ -85,9 +79,7 @@ impl WaffleShaderModule {
 }
 
 impl ShaderModuleInterface for WaffleShaderModule {
-    fn get_compilation_info(
-        &self,
-    ) -> Pin<Box<dyn wgpu::custom::ShaderCompilationInfoFuture>> {
+    fn get_compilation_info(&self) -> Pin<Box<dyn wgpu::custom::ShaderCompilationInfoFuture>> {
         let conn = self.inner.conn.clone();
         let handle = self.inner.handle;
         let info = query_compilation_info(&conn, handle).unwrap_or(CompilationInfo {
@@ -97,10 +89,7 @@ impl ShaderModuleInterface for WaffleShaderModule {
     }
 }
 
-fn query_compilation_info(
-    conn: &GpuConnection,
-    module: WireHandle,
-) -> Option<CompilationInfo> {
+fn query_compilation_info(conn: &GpuConnection, module: WireHandle) -> Option<CompilationInfo> {
     let token = conn.alloc_token().ok()?;
     conn.write_command(op::SHADER_MODULE_GET_COMPILATION_INFO, |w| {
         w.write_token(token);
@@ -441,17 +430,14 @@ impl BufferInterface for WaffleBuffer {
             core::mem::take(&mut state.dirty_writes)
         };
         if !writes.is_empty() {
-            let _ = self
-                .inner
-                .conn
-                .write_command(op::BUFFER_UNMAP_WRITES, |w| {
-                    w.write_handle(self.inner.handle);
-                    w.write_u32(writes.len() as u32);
-                    for (offset, bytes) in &writes {
-                        w.write_u64(*offset);
-                        w.write_bytes(bytes);
-                    }
-                });
+            let _ = self.inner.conn.write_command(op::BUFFER_UNMAP_WRITES, |w| {
+                w.write_handle(self.inner.handle);
+                w.write_u32(writes.len() as u32);
+                for (offset, bytes) in &writes {
+                    w.write_u64(*offset);
+                    w.write_bytes(bytes);
+                }
+            });
         }
         let _ = self.inner.conn.write_command(op::BUFFER_UNMAP, |w| {
             w.write_handle(self.inner.handle);
@@ -581,11 +567,7 @@ impl TextureInterface for WaffleTexture {
             w.write_u32(desc.base_array_layer);
             w.write_u32(desc.array_layer_count.unwrap_or(u32::MAX));
             w.write_u32(convert::texture_aspect(desc.aspect));
-            w.write_u64(
-                desc.usage
-                    .map(convert::texture_usage)
-                    .unwrap_or(0),
-            );
+            w.write_u64(desc.usage.map(convert::texture_usage).unwrap_or(0));
         });
         DispatchTextureView::custom(WaffleTextureView::new(
             self.inner.conn.clone(),

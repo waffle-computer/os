@@ -54,7 +54,10 @@ fn parse_yaml_scalar(raw: &str) -> String {
     if let Some(stripped) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         return stripped.to_string();
     }
-    if let Some(stripped) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+    if let Some(stripped) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
         return stripped.to_string();
     }
     trimmed.to_string()
@@ -181,9 +184,9 @@ fn eval_entries(group: &YamlEnumGroup, bitflag: bool) -> Result<Vec<(String, u64
         } else {
             let mut acc = 0u64;
             for part in &entry.combination {
-                let bits = by_name
-                    .get(part)
-                    .ok_or_else(|| format!("unknown combo part {part} in {}.{}", group.name, name))?;
+                let bits = by_name.get(part).ok_or_else(|| {
+                    format!("unknown combo part {part} in {}.{}", group.name, name)
+                })?;
                 acc |= *bits;
             }
             acc
@@ -217,7 +220,11 @@ fn generate(stream: &Value, yml: &str) -> Result<String, String> {
         "// Generated from Waffle packages/waffle/browser/gpu/stream.json and webgpu.yml ({rev})."
     )
     .unwrap();
-    writeln!(out, "// Do not edit by hand; regenerate via waffle-gpu-gen-stream.").unwrap();
+    writeln!(
+        out,
+        "// Do not edit by hand; regenerate via waffle-gpu-gen-stream."
+    )
+    .unwrap();
     writeln!(out, "#![allow(dead_code)]\n").unwrap();
 
     let root = stream.get("root").ok_or("missing root")?;

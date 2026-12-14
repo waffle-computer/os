@@ -8,33 +8,13 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
 use waffle_gpu_sys::{
-    COMPLETION_HEADER_SIZE, RuntimeGpuTransport, TransportError, WireHandle, WireReader,
-    WireWriter, enums, errno, object_kind, op, reply,
+    RuntimeGpuTransport, TransportError, WireHandle, WireReader, WireWriter, encode_completion,
+    enums, errno, object_kind, op, reply,
 };
 use waffle_wgpu::{
     WaffleInstance, WaylandBindingInfo, WaylandBridgeError, WaylandBridgeFactory,
-    WaylandSurfaceBridge, block_on, create_instance_with_ports,
+    WaylandRevokeReason, WaylandSurfaceBridge, block_on, create_instance_with_ports,
 };
-
-fn completion_record(
-    kind: u16,
-    token: u32,
-    status: i32,
-    body_fn: impl FnOnce(&mut WireWriter),
-) -> Vec<u8> {
-    let mut body = WireWriter::new();
-    body_fn(&mut body);
-    body.align(8);
-    let total = (COMPLETION_HEADER_SIZE + body.len()) as u32;
-    let mut out = Vec::with_capacity(total as usize);
-    out.extend_from_slice(&kind.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&total.to_le_bytes());
-    out.extend_from_slice(&token.to_le_bytes());
-    out.extend_from_slice(&status.to_le_bytes());
-    out.extend_from_slice(body.as_bytes());
-    out
-}
 
 #[derive(Debug, Default)]
 struct MockGpuState {
@@ -69,7 +49,7 @@ impl MockRuntimeGpu {
 
     fn enqueue_query_reply(state: &mut MockGpuState, opcode: u16, token: u32, data: Vec<u8>) {
         let (ph, len) = Self::enqueue_payload(state, data);
-        state.pending_completions.push_back(completion_record(
+        state.pending_completions.push_back(encode_completion(
             reply::QUERY_RESULT,
             token,
             0,
@@ -97,25 +77,31 @@ impl MockRuntimeGpu {
                 let adapter = r.read_handle(false).unwrap();
                 let token = r.read_u32().unwrap();
                 let _zero = r.read_u32().unwrap();
-                state
-                    .pending_completions
-                    .push_back(completion_record(reply::ADAPTER, token, 0, |w| {
+                state.pending_completions.push_back(encode_completion(
+                    reply::ADAPTER,
+                    token,
+                    0,
+                    |w| {
                         w.write_u32(enums::REQUEST_ADAPTER_STATUS_SUCCESS);
                         w.write_handle(adapter);
                         w.write_string("");
-                    }));
+                    },
+                ));
             }
             op::ADAPTER_REQUEST_DEVICE => {
                 let device = r.read_handle(false).unwrap();
                 let token = r.read_u32().unwrap();
                 let _zero = r.read_u32().unwrap();
-                state
-                    .pending_completions
-                    .push_back(completion_record(reply::DEVICE, token, 0, |w| {
+                state.pending_completions.push_back(encode_completion(
+                    reply::DEVICE,
+                    token,
+                    0,
+                    |w| {
                         w.write_u32(enums::REQUEST_DEVICE_STATUS_SUCCESS);
                         w.write_handle(device);
                         w.write_string("");
-                    }));
+                    },
+                ));
             }
             op::ADAPTER_GET_INFO => {
                 let token = r.read_u32().unwrap();
@@ -145,7 +131,10 @@ impl MockRuntimeGpu {
                 let token = r.read_u32().unwrap();
                 let mut p = WireWriter::new();
                 p.write_u32(enums::STATUS_SUCCESS);
-                waffle_wgpu::convert::write_limits(&mut p, &wgpu::Limits::downlevel_webgl2_defaults());
+                waffle_wgpu::convert::write_limits(
+                    &mut p,
+                    &wgpu::Limits::downlevel_webgl2_defaults(),
+                );
                 Self::enqueue_query_reply(state, opcode, token, p.take());
             }
             op::SURFACE_GET_CURRENT_TEXTURE => {
@@ -155,7 +144,7 @@ impl MockRuntimeGpu {
                 let surface = r.read_handle(false).unwrap();
                 if state.fail_first_acquire_with_timeout {
                     state.fail_first_acquire_with_timeout = false;
-                    state.pending_completions.push_back(completion_record(
+                    state.pending_completions.push_back(encode_completion(
                         reply::SURFACE_TEXTURE,
                         token,
                         0,
@@ -164,14 +153,14 @@ impl MockRuntimeGpu {
                             w.write_u32(enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_TIMEOUT);
                         },
                     ));
-                    state.pending_completions.push_back(completion_record(
+                    state.pending_completions.push_back(encode_completion(
                         reply::FRAME_CREDIT,
                         0,
                         0,
                         |w| w.write_handle(surface),
                     ));
                 } else {
-                    state.pending_completions.push_back(completion_record(
+                    state.pending_completions.push_back(encode_completion(
                         reply::SURFACE_TEXTURE,
                         token,
                         0,
@@ -186,7 +175,7 @@ impl MockRuntimeGpu {
                 let token = r.read_u32().unwrap();
                 let ticket = state.next_ticket;
                 state.next_ticket += 1;
-                state.pending_completions.push_back(completion_record(
+                state.pending_completions.push_back(encode_completion(
                     reply::PRESENT,
                     token,
                     0,
@@ -198,7 +187,7 @@ impl MockRuntimeGpu {
             }
             op::DEVICE_POP_ERROR_SCOPE => {
                 let token = r.read_u32().unwrap();
-                state.pending_completions.push_back(completion_record(
+                state.pending_completions.push_back(encode_completion(
                     reply::ERROR_SCOPE,
                     token,
                     0,
@@ -300,7 +289,7 @@ struct MockWaylandSurface {
     redeemed: Mutex<Vec<(u32, u32, u32)>>,
     abandoned: Mutex<Vec<u32>>,
     fail_redeem: AtomicBool,
-    revoked: AtomicBool,
+    revoked: Mutex<Option<WaylandRevokeReason>>,
 }
 
 impl WaylandSurfaceBridge for MockWaylandSurface {
@@ -328,8 +317,8 @@ impl WaylandSurfaceBridge for MockWaylandSurface {
 
     fn poll_private_queue(&self) {}
 
-    fn is_revoked(&self) -> bool {
-        self.revoked.load(Ordering::Relaxed)
+    fn revoke_reason(&self) -> Option<WaylandRevokeReason> {
+        *self.revoked.lock().unwrap()
     }
 }
 
@@ -337,6 +326,9 @@ impl WaylandSurfaceBridge for MockWaylandSurface {
 struct MockWaylandFactory {
     bound_surface: Arc<MockWaylandSurface>,
     bind_count: Mutex<u32>,
+    /// When set, records how many GPU connections were open at each bind.
+    gpu: Option<Arc<Mutex<MockGpuState>>>,
+    opened_at_bind: Mutex<Vec<u32>>,
 }
 
 impl WaylandBridgeFactory for MockWaylandFactory {
@@ -346,6 +338,10 @@ impl WaylandBridgeFactory for MockWaylandFactory {
         _surface: *mut c_void,
     ) -> Result<Arc<dyn WaylandSurfaceBridge>, WaylandBridgeError> {
         *self.bind_count.lock().unwrap() += 1;
+        if let Some(gpu) = &self.gpu {
+            let opened = gpu.lock().unwrap().opened;
+            self.opened_at_bind.lock().unwrap().push(opened);
+        }
         Ok(self.bound_surface.clone())
     }
 }
@@ -372,11 +368,13 @@ fn make_mock_wayland(
         redeemed: Mutex::new(Vec::new()),
         abandoned: Mutex::new(Vec::new()),
         fail_redeem: AtomicBool::new(fail_redeem),
-        revoked: AtomicBool::new(false),
+        revoked: Mutex::new(None),
     });
     let factory = Arc::new(MockWaylandFactory {
         bound_surface: surface.clone(),
         bind_count: Mutex::new(0),
+        gpu: None,
+        opened_at_bind: Mutex::new(Vec::new()),
     });
     (surface, factory)
 }
@@ -530,7 +528,7 @@ fn full_triangle_frame_credit_ticket_redeem_and_handle_release() {
 }
 
 #[test]
-fn redeem_failure_abandons_ticket_and_revoked_surface_reports_lost() {
+fn redeem_failure_abandons_ticket_and_every_revocation_loses_the_surface() {
     let gpu = MockRuntimeGpu::new();
     let (wl_surface, wl_factory) = make_mock_wayland(9, 1, true);
 
@@ -548,9 +546,29 @@ fn redeem_failure_abandons_ticket_and_revoked_surface_reports_lost() {
     queue.present(frame);
     assert_eq!(*wl_surface.abandoned.lock().unwrap(), vec![1]);
 
-    wl_surface.revoked.store(true, Ordering::Relaxed);
-    let err = surface.get_current_texture();
-    assert!(matches!(err, wgpu::CurrentSurfaceTexture::Lost));
+    *wl_surface.revoked.lock().unwrap() = Some(WaylandRevokeReason::Resized);
+    let resized = surface.get_current_texture();
+    assert!(matches!(resized, wgpu::CurrentSurfaceTexture::Lost));
+
+    *wl_surface.revoked.lock().unwrap() = Some(WaylandRevokeReason::GrantRevoked);
+    let lost = surface.get_current_texture();
+    assert!(matches!(lost, wgpu::CurrentSurfaceTexture::Lost));
+    assert_eq!(
+        WaylandRevokeReason::from_wire(0),
+        WaylandRevokeReason::SurfaceLost
+    );
+    assert_eq!(
+        WaylandRevokeReason::from_wire(1),
+        WaylandRevokeReason::GrantRevoked
+    );
+    assert_eq!(
+        WaylandRevokeReason::from_wire(2),
+        WaylandRevokeReason::Resized
+    );
+    assert_eq!(
+        WaylandRevokeReason::from_wire(99),
+        WaylandRevokeReason::SurfaceLost
+    );
 }
 
 #[test]
@@ -567,4 +585,21 @@ fn rejects_non_wayland_surface_target() {
         })
     };
     assert!(res.is_err());
+}
+
+#[test]
+fn opens_the_gpu_connection_before_binding_a_wayland_surface() {
+    // The compositor binds only for a process whose runtime_gpu connection is open.
+    let gpu = MockRuntimeGpu::new();
+    let (wl_surface, _) = make_mock_wayland(4, 1, false);
+    let factory = Arc::new(MockWaylandFactory {
+        bound_surface: wl_surface,
+        bind_count: Mutex::new(0),
+        gpu: Some(gpu.state.clone()),
+        opened_at_bind: Mutex::new(Vec::new()),
+    });
+    let instance = create_instance_with_ports(Arc::new(gpu), factory.clone());
+    let surface = unsafe { instance.create_surface_unsafe(fake_wayland_target()) };
+    assert!(surface.is_ok());
+    assert_eq!(*factory.opened_at_bind.lock().unwrap(), vec![1]);
 }

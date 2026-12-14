@@ -15,6 +15,26 @@ pub struct WaylandBindingInfo {
     pub resize_generation: u32,
 }
 
+/// `waffle_webgpu_surface_v1.revoke_reason`: why the compositor revoked a binding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum WaylandRevokeReason {
+    SurfaceLost = 0,
+    GrantRevoked = 1,
+    Resized = 2,
+}
+
+impl WaylandRevokeReason {
+    /// Decodes the wire value. Unknown reasons mean the surface is lost.
+    pub fn from_wire(value: u32) -> Self {
+        match value {
+            v if v == Self::GrantRevoked as u32 => Self::GrantRevoked,
+            v if v == Self::Resized as u32 => Self::Resized,
+            _ => Self::SurfaceLost,
+        }
+    }
+}
+
 /// Failure while binding or presenting through `waffle_webgpu_v1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaylandBridgeError {
@@ -43,8 +63,12 @@ pub trait WaylandSurfaceBridge: fmt::Debug + Send + Sync + 'static {
 
     /// Redeems a positive GPU present ticket into a `wl_buffer`, attaches it to
     /// `wl_surface`, marks full buffer damage, commits, and flushes the display.
-    fn redeem_and_commit(&self, ticket: u32, width: u32, height: u32)
-        -> Result<(), WaylandBridgeError>;
+    fn redeem_and_commit(
+        &self,
+        ticket: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), WaylandBridgeError>;
 
     /// Abandons a ticket that was presented on the GPU side but not committed.
     fn abandon_ticket(&self, ticket: u32) -> Result<(), WaylandBridgeError>;
@@ -52,8 +76,8 @@ pub trait WaylandSurfaceBridge: fmt::Debug + Send + Sync + 'static {
     /// Drains any pending events (`wl_buffer.release`, `revoked`) on the private queue.
     fn poll_private_queue(&self);
 
-    /// Returns true if the compositor sent `waffle_webgpu_surface_v1.revoked`.
-    fn is_revoked(&self) -> bool;
+    /// Returns the reason from `waffle_webgpu_surface_v1.revoked`, if the compositor sent it.
+    fn revoke_reason(&self) -> Option<WaylandRevokeReason>;
 }
 
 /// Factory that creates a private-queue `waffle_webgpu_v1` binding from raw Wayland pointers.
@@ -319,7 +343,7 @@ mod sys {
 
     struct SurfaceEventsState {
         bound: Option<WaylandBindingInfo>,
-        revoked: bool,
+        revoked: Option<WaylandRevokeReason>,
         live_buffers: Vec<*mut WlProxy>,
     }
 
@@ -344,7 +368,8 @@ mod sys {
                 resize_generation,
             });
         } else if opcode == WAFFLE_WEBGPU_SURFACE_EVENT_REVOKED {
-            state.revoked = true;
+            let reason = unsafe { (*args.add(0)).u };
+            state.revoked = Some(WaylandRevokeReason::from_wire(reason));
         }
         0
     }
@@ -543,7 +568,7 @@ mod sys {
 
             let events = Box::new(Mutex::new(SurfaceEventsState {
                 bound: None,
-                revoked: false,
+                revoked: None,
                 live_buffers: Vec::new(),
             }));
             unsafe {
@@ -607,7 +632,7 @@ mod sys {
             let _guard = self.op_lock.lock().unwrap();
             unsafe { wl_display_dispatch_queue_pending(self.display, self.queue) };
             let info = self.binding_info();
-            if self.is_revoked() || info.binding_id == 0 {
+            if self.revoke_reason().is_some() || info.binding_id == 0 {
                 return Err(WaylandBridgeError::new("waffle_webgpu_surface_v1 revoked"));
             }
 
@@ -726,7 +751,7 @@ mod sys {
             unsafe { wl_display_dispatch_queue_pending(self.display, self.queue) };
         }
 
-        fn is_revoked(&self) -> bool {
+        fn revoke_reason(&self) -> Option<WaylandRevokeReason> {
             self.events.lock().unwrap().revoked
         }
     }

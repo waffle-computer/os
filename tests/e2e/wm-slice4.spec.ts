@@ -1,37 +1,9 @@
-import { expect, type Page } from '@playwright/test'
+import { expect } from '@playwright/test'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
 import { buildWaylandShmGuestWasm } from './wayland-client'
+import { loadDesktopModule } from './desktop'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { halted, open, test } from './workspace'
-
-interface DesktopModuleApi {
-  visibleLines(): readonly string[]
-  setLayoutMode(mode: 'floating' | 'scrolling' | 'tiling'): void
-  openNewTerminal(): Promise<string | null>
-  exportClipboard(
-    write?: (text: string) => Promise<void>,
-  ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>
-  importClipboard(text: string | null): void
-  desktopSnapshot(): {
-    layout: string
-    focusedId: string | null
-    windowIds: readonly string[]
-    cursorCss: string | null
-    cursorHotspot: { x: number; y: number } | null
-    imeEnabled: boolean
-    popupCount: number
-  }
-}
-
-async function loadDesktopModule(page: Page) {
-  return page.evaluateHandle(async () => {
-    const url = performance
-      .getEntriesByType('resource')
-      .find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-    if (!url) throw new Error('Desktop module did not load')
-    return (await import(url)) as DesktopModuleApi
-  })
-}
 
 test('live WM swaps during active IME & resize preserve focus, pixels, cursor hotspot, scrollback, popups and clipboard', async ({
   page,

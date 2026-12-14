@@ -2,9 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use waffle_gpu_sys::{
-    CompletionBody, NO_PRESENT_TICKET, WireHandle, enums, object_kind, op,
-};
+use waffle_gpu_sys::{CompletionBody, NO_PRESENT_TICKET, WireHandle, enums, object_kind, op};
 use wgpu::custom::{
     DispatchAdapter, DispatchDevice, DispatchSurfaceOutputDetail, DispatchTexture,
     SurfaceInterface, SurfaceOutputDetailInterface,
@@ -133,7 +131,8 @@ impl SurfaceInterface for WaffleSurface {
         };
         if let Some(wl) = &self.wayland {
             wl.poll_private_queue();
-            if wl.is_revoked() {
+            // A revoked binding stays inert, even after a resize. Recreating the surface binds anew.
+            if wl.revoke_reason().is_some() {
                 return (None, SurfaceStatus::Lost, self.empty_detail(0, 0));
             }
         }
@@ -187,13 +186,12 @@ impl SurfaceInterface for WaffleSurface {
             if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL
                 || status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_SUBOPTIMAL
             {
-                let status = if status_raw
-                    == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL
-                {
-                    SurfaceStatus::Good
-                } else {
-                    SurfaceStatus::Suboptimal
-                };
+                let status =
+                    if status_raw == enums::SURFACE_GET_CURRENT_TEXTURE_STATUS_SUCCESS_OPTIMAL {
+                        SurfaceStatus::Good
+                    } else {
+                        SurfaceStatus::Suboptimal
+                    };
                 let tex = WaffleTexture::new(
                     self.inner.conn.clone(),
                     returned_tex,
@@ -327,7 +325,10 @@ impl WaffleSurfaceOutputDetail {
         let Some(wl) = &self.wayland else {
             return;
         };
-        if wl.redeem_and_commit(ticket, self.width, self.height).is_err() {
+        if wl
+            .redeem_and_commit(ticket, self.width, self.height)
+            .is_err()
+        {
             let _ = wl.abandon_ticket(ticket);
         }
     }
