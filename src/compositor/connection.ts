@@ -602,7 +602,7 @@ export class WaylandConnection {
     const obj = this.objects.get(objectId)
     if (!obj) {
       if (this.objects.isZombie(objectId)) {
-        // Consume and discard messages to server-destroyed zombie IDs? Unknown spec: drop is unsafe without schema.
+        // Requests targeting destroyed object IDs are protocol errors.
         throw new ProtocolError(
           ObjectIdRange.DisplayId,
           WlDisplayError.InvalidObject,

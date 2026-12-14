@@ -525,6 +525,7 @@ function applyStateToSurface(
     commitSeq: surface.commitSeq,
     buffer: surface.committedBuffer ? shm.snapshotBuffer(surface.committedBuffer) : null,
     bufferChanged: pending.attachChanged,
+    bufferNeedsRead: surface.committedBuffer !== null && !surface.committedBufferReleased,
     surfaceDamage: pending.surfaceDamage,
     bufferDamage: pending.bufferDamage,
     bufferScale: surface.committedScale,

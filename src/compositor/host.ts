@@ -16,10 +16,20 @@ import {
   type WorkerOutMessage,
 } from './worker-protocol'
 
+const BrowserButton = {
+  Primary: 0,
+  Auxiliary: 1,
+  Secondary: 2,
+  Back: 3,
+  Forward: 4,
+} as const
+
 const LinuxButton = {
   Left: 0x110,
   Right: 0x111,
   Middle: 0x112,
+  Side: 0x113,
+  Extra: 0x114,
 } as const
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
@@ -73,10 +83,21 @@ function toplevelKey(connectionGen: number, toplevelId: number): string {
   return `${connectionGen}:${toplevelId}`
 }
 
-function mapPointerButton(button: number): number {
-  if (button === 1) return LinuxButton.Middle
-  if (button === 2) return LinuxButton.Right
-  return LinuxButton.Left
+function mapPointerButton(button: number): number | null {
+  switch (button) {
+    case BrowserButton.Primary:
+      return LinuxButton.Left
+    case BrowserButton.Auxiliary:
+      return LinuxButton.Middle
+    case BrowserButton.Secondary:
+      return LinuxButton.Right
+    case BrowserButton.Back:
+      return LinuxButton.Side
+    case BrowserButton.Forward:
+      return LinuxButton.Extra
+    default:
+      return null
+  }
 }
 
 function toShmFrame(payload: SurfaceCommitPayload): DisplayHostShmFrame | null {
@@ -378,16 +399,7 @@ export class CompositorHost {
     try {
       await surface.displaySurface.presentShm(frame)
     } catch (error) {
-      if (isFullRefreshError(error)) {
-        this.#worker.postMessage({
-          type: WorkerInType.SurfaceFullRefresh,
-          connectionGen: payload.connectionGen,
-          surfaceId: payload.surfaceId,
-          surfaceIncarnation: payload.surfaceIncarnation,
-        })
-        return
-      }
-      this.#onError?.(error instanceof Error ? error.message : String(error))
+      this.#handlePresentError(error, [payload], payload.hasFrameCallbacks)
       return
     }
     if (win && !win.mapped) {
@@ -436,12 +448,37 @@ export class CompositorHost {
       this.#layoutSubsurfaces(win, rootPayload)
     }
     if (groupUpdates.length > 0) {
-      await display.stageRevision(group, revision, groupUpdates)
+      try {
+        await display.stageRevision(group, revision, groupUpdates)
+      } catch (error) {
+        this.#handlePresentError(error, updates, wantsFrame)
+        return
+      }
       if (win && !win.mapped) {
         win.mapped = true
         win.root.hidden = false
         this.#onWindowCountChange?.(this.windowCount)
       }
+    }
+    if (wantsFrame) this.#scheduleFrameTick()
+  }
+
+  #handlePresentError(
+    error: unknown,
+    payloads: readonly SurfaceCommitPayload[],
+    wantsFrame: boolean,
+  ): void {
+    if (!isFullRefreshError(error)) {
+      this.#onError?.(error instanceof Error ? error.message : String(error))
+      return
+    }
+    for (const payload of payloads) {
+      this.#worker.postMessage({
+        type: WorkerInType.SurfaceFullRefresh,
+        connectionGen: payload.connectionGen,
+        surfaceId: payload.surfaceId,
+        surfaceIncarnation: payload.surfaceIncarnation,
+      })
     }
     if (wantsFrame) this.#scheduleFrameTick()
   }
@@ -576,11 +613,13 @@ export class CompositorHost {
       })
     })
     const sendButton = (event: PointerEvent, state: number) => {
+      const button = mapPointerButton(event.button)
+      if (button === null) return
       this.#worker.postMessage({
         type: WorkerInType.PointerButton,
         connectionGen,
         timeMs: Math.round(event.timeStamp),
-        button: mapPointerButton(event.button),
+        button,
         state,
       })
     }

@@ -170,6 +170,7 @@ main {
 }
 .wayland-surface-host {
   position: relative;
+  isolation: isolate;
   line-height: 0;
 }
 .wayland-canvas {

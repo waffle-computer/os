@@ -8,6 +8,7 @@ import {
   type ReceivedHandleInfo,
 } from './local-port'
 import type { OutputConfig, Rect, SurfaceCommitEvent } from './ports'
+import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { WaylandServer } from './server'
 import { ProtocolError } from './wire'
@@ -111,6 +112,8 @@ export class CompositorWorkerSession {
   #listener: LocalListenerClient | null = null
   #readRects: ReadRectsPortClient | null = null
   #server: WaylandServer | null = null
+  #dispatchTurns: MessageChannel | null = null
+  #dispatchScheduled = false
   #nextFdNum = 1
   #nextGroupId = 1
   #disposed = false
@@ -195,6 +198,13 @@ export class CompositorWorkerSession {
     this.#listener = null
     this.#readRects?.close()
     this.#readRects = null
+    if (this.#dispatchTurns) {
+      this.#dispatchTurns.port1.onmessage = null
+      this.#dispatchTurns.port1.close()
+      this.#dispatchTurns.port2.close()
+      this.#dispatchTurns = null
+    }
+    this.#dispatchScheduled = false
   }
 
   #init(listenerPort: MessagePort, readRectsPort: MessagePort, output: OutputConfig): void {
@@ -225,10 +235,31 @@ export class CompositorWorkerSession {
         },
       },
     })
+    this.#dispatchTurns = new MessageChannel()
+    this.#dispatchTurns.port1.onmessage = () => {
+      this.#dispatchScheduled = false
+      this.#runDispatchTurn()
+    }
+    this.#dispatchTurns.port1.start()
     this.#listener = new LocalListenerClient(listenerPort, (clientId, credentials) => {
       this.#acceptClient(clientId, credentials)
     })
     this.#emit({ type: WorkerOutType.Ready })
+  }
+
+  #runDispatchTurn(): void {
+    if (this.#disposed || !this.#server) return
+    this.#server.dispatchTurn()
+    this.#flushTurnCommits()
+    if (this.#server.hasPendingMessages()) {
+      this.#scheduleDispatch()
+    }
+  }
+
+  #scheduleDispatch(): void {
+    if (this.#disposed || this.#dispatchScheduled || !this.#dispatchTurns) return
+    this.#dispatchScheduled = true
+    this.#dispatchTurns.port2.postMessage(null)
   }
 
   #acceptClient(clientId: number, credentials: PeerCredentials): void {
@@ -259,14 +290,17 @@ export class CompositorWorkerSession {
       if (reply.truncated) {
         this.#releaseRawHandles(reply.handles)
         conn.failProtocol(
-          new ProtocolError(1, WlDisplayError.NoMemory, 'control message truncated'),
+          new ProtocolError(
+            ObjectIdRange.DisplayId,
+            WlDisplayError.NoMemory,
+            'control message truncated',
+          ),
         )
         break
       }
       const fdNums = this.#registerHandles(reply.handles)
       conn.feed(reply.data, fdNums)
-      this.#server.dispatchTurn()
-      this.#flushTurnCommits()
+      this.#runDispatchTurn()
     }
     if (!conn.dead) conn.dispose()
   }
@@ -362,9 +396,10 @@ export class CompositorWorkerSession {
   #enqueueCommitGroup(root: SurfaceCommitEvent, events: readonly SurfaceCommitEvent[]): void {
     const conn = this.#server?.getConnection(root.connectionGen)
     if (!conn || conn.dead) return
-    const pinned = events.map((event) =>
-      event.buffer ? (conn.retainShmBuffer(event.buffer.bufferId) ?? null) : null,
-    )
+    const pinned = events.map((event) => {
+      const shouldRead = Boolean(event.buffer && (event.bufferNeedsRead ?? event.bufferChanged))
+      return shouldRead ? (conn.retainShmBuffer(event.buffer!.bufferId) ?? null) : null
+    })
     const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
     const prev = this.#chains.get(key) ?? Promise.resolve()
     const next = prev
@@ -405,7 +440,8 @@ export class CompositorWorkerSession {
     } finally {
       for (let i = 0; i < events.length; i++) {
         const pin = pinned[i]
-        if (pin) conn.releaseShmBuffer(pin)
+        if (!pin) continue
+        conn.releaseShmBuffer(pin)
         const buf = events[i]!.buffer
         if (buf) conn.releaseCommittedSurfaceBuffer(events[i]!.surfaceId, buf.bufferId)
       }
@@ -441,15 +477,18 @@ export class CompositorWorkerSession {
       viewport: event.viewport,
     }
     const logical = logicalSurfaceSize(nextGeom)
-    const state = this.#ensureSurfaceState(key)
-    const rects = resolveBufferDamage(
-      state.prevGeom,
-      nextGeom,
-      event.surfaceDamage,
-      event.bufferDamage,
-      state.carriedDamage,
-    )
     const format = toPixelFormatName(buf.format)
+    const state = this.#ensureSurfaceState(key)
+    const rects =
+      (event.bufferNeedsRead ?? event.bufferChanged)
+        ? resolveBufferDamage(
+            state.prevGeom,
+            nextGeom,
+            event.surfaceDamage,
+            event.bufferDamage,
+            state.carriedDamage,
+          )
+        : []
     if (rects.length === 0) {
       return createCommitPayload(event, {
         logicalWidth: logical.width,

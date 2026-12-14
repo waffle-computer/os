@@ -86,6 +86,7 @@ export interface SurfaceCommitEvent {
   readonly commitSeq: number
   readonly buffer: CommittedBufferSnapshot | null
   readonly bufferChanged: boolean
+  readonly bufferNeedsRead?: boolean
   readonly surfaceDamage: readonly Rect[]
   readonly bufferDamage: readonly Rect[]
   readonly bufferScale: number

@@ -88,6 +88,14 @@ export class WaylandServer {
     return this.#connections.get(connectionGen)
   }
 
+  hasPendingMessages(): boolean {
+    if (this.#disposed) return false
+    for (const conn of this.#connections.values()) {
+      if (!conn.dead && conn.hasPendingMessage()) return true
+    }
+    return false
+  }
+
   dispatchTurn(maxMessagesPerClient: number = this.#quotas.maxMessagesPerTurn): number {
     if (this.#disposed || this.#rotationOrder.length === 0) return 0
     const count = this.#rotationOrder.length

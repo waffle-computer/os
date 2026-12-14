@@ -422,4 +422,77 @@ describe('CompositorWorkerSession', () => {
       h.dispose()
     }
   })
+
+  test('drains more than 64 requests sent in one chunk across fair turns without stalling', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      const syncs: Uint8Array[] = []
+      for (let i = 0; i < 100; i++) {
+        syncs.push(encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [2 + i]))
+      }
+      h.pushClientData(1, concatWaylandBytes(syncs))
+
+      await h.waitFor(() => {
+        const done = h
+          .decodeClientEvents(1)
+          .filter((e) => e.opcode === WlCallbackEvent.Done && e.objectId >= 2 && e.objectId <= 101)
+        return done.length === 100
+      })
+      const doneIds = h
+        .decodeClientEvents(1)
+        .filter((e) => e.opcode === WlCallbackEvent.Done && e.objectId >= 2 && e.objectId <= 101)
+        .map((e) => e.objectId)
+      expect(doneIds.length).toBe(100)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('bare commits without a new attach do not re-read released buffers or emit duplicate releases', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(1, buildSimpleShmCommit(16, WlShmFormat.Xrgb8888), [
+        { id: 'memfd-once', readable: true, pipe: false },
+      ])
+      await h.waitFor(() =>
+        h
+          .decodeClientEvents(1)
+          .some((e) => e.objectId === 21 && e.opcode === WlBufferEvent.Release),
+      )
+      expect(h.readRectCalls.length).toBe(1)
+
+      // Two bare commits (one with damage + frame callback, one empty) with no new attach.
+      h.pushClientData(
+        1,
+        concatWaylandBytes([
+          encodeWaylandReq(
+            10,
+            InterfaceName.WlSurface,
+            WlSurfaceRequest.DamageBuffer,
+            [0, 0, 8, 8],
+          ),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Frame, [40]),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+        ]),
+      )
+      await h.waitFor(
+        () => h.emitted.filter((m) => m.type === WorkerOutType.SurfaceCommit).length >= 3,
+      )
+      const releases = h
+        .decodeClientEvents(1)
+        .filter((e) => e.objectId === 21 && e.opcode === WlBufferEvent.Release)
+      expect(releases.length).toBe(1)
+      expect(h.readRectCalls.length).toBe(1)
+      const commits = h.emitted.filter(
+        (m): m is Extract<WorkerOutMessage, { type: typeof WorkerOutType.SurfaceCommit }> =>
+          m.type === WorkerOutType.SurfaceCommit,
+      )
+      expect(commits.every((c) => !c.payload.unmapped)).toBe(true)
+    } finally {
+      h.dispose()
+    }
+  })
 })
