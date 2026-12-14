@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { current, open, ready, reset, test } from './workspace'
 
-const archive = '**/assets/python-stdlib-*.tgz'
+const archive = '**/python-stdlib.tgz'
 
 test('bad archive bytes never publish Python and can be retried', async ({ page }) => {
   test.setTimeout(180_000)
@@ -39,7 +39,7 @@ test('reset cancels a stalled archive and preserves the selected generation', as
     const owner = await current(page)
     await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'old'))
     const status = () => owner.evaluate((s) => s.status())
-    await expect.poll(status).toMatchObject({ pending: 1, installed: 40 })
+    await expect.poll(status).toMatchObject({ pending: 1, installed: 41 })
     const before = await status()
     await reset(page)
     await expect(page.getByRole('status')).toContainText('Home reset.')

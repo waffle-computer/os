@@ -79,24 +79,3 @@ test('shutdown releases the listening port', async () => {
   const second = preview(root, port)
   await second.stop(true)
 })
-
-test('the staged preview preserves the packaged archive digest without content coding', async () => {
-  const { PYTHON_STDLIB } = await import('@waffle-os/python/archive')
-  const { readdir } = await import('node:fs/promises')
-  const { createHash } = await import('node:crypto')
-  const name = (await readdir('dist/assets')).find((name) => name.endsWith('.tgz'))!
-  const stage = preview('dist', 0)
-  try {
-    const response = await fetch(new URL('assets/' + name, stage.url))
-    expect(response.headers.get('content-encoding')).toBeNull()
-    expect(response.headers.get('content-type')).toBe('application/octet-stream')
-    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
-    expect(
-      createHash('sha256')
-        .update(await response.bytes())
-        .digest('hex'),
-    ).toBe(PYTHON_STDLIB.sha256)
-  } finally {
-    await stage.stop(true)
-  }
-})

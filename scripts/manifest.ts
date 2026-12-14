@@ -1,69 +1,102 @@
-import { basePackages } from '@waffle-os/base'
-import { diffutils } from '@waffle-os/diffutils'
-import { jq } from '@waffle-os/jq'
-import { PYTHON_PATH, PYTHON_PREPARED, pythonWasmUrl } from '@waffle-os/python'
-import { PYTHON_STDLIB, pythonStdlibUrl } from '@waffle-os/python/archive'
-import { tar } from '@waffle-os/tar'
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { relative } from 'node:path'
 import { Link, Mode, PYTHON, DIRECTORIES, type Image, type Unit } from '../src/session/catalog.ts'
+import {
+  fetchVerifiedCatalog,
+  selectFamilies,
+  sha256Hex,
+  type CatalogArtifact,
+  type CatalogFamily,
+  type ProgramReleaseCatalog,
+} from './release-pin.ts'
 
-function digest(bytes: Uint8Array | string) {
-  return createHash('sha256').update(bytes).digest('hex')
+function requireArtifact(family: CatalogFamily, filename: string): CatalogArtifact {
+  const entry = family.artifacts.find((artifact) => artifact.filename === filename)
+  assert(entry, `${family.name}: missing artifact ${filename}`)
+  return entry
 }
 
-function artifact(url: URL, length: number, sha256: string) {
-  const bytes = readFileSync(url)
-  assert.equal(bytes.length, length, url.href)
-  assert.equal(digest(bytes), sha256, url.href)
-  return '/' + relative(process.cwd(), fileURLToPath(url))
+function buildPythonUnit(
+  catalog: ProgramReleaseCatalog,
+  family: CatalogFamily,
+): { readonly unit: Unit; readonly url: string; readonly archive: Image['archive'] } {
+  assert(family.python, 'Catalog python family missing python descriptor')
+  assert.equal(family.programs.length, 1, 'Expected exactly one python program')
+  const program = family.programs[0]!
+  const wasm = requireArtifact(family, program.wasm)
+  const stdlib = requireArtifact(family, family.python.stdlib)
+  const { descriptor } = family.python
+  assert.equal(wasm.bytes, program.prepared.output.bytes, 'python.wasm byte mismatch')
+  assert.equal(wasm.sha256, program.prepared.output.sha256, 'python.wasm sha256 mismatch')
+  assert.equal(stdlib.bytes, descriptor.compressedBytes, 'python-stdlib byte mismatch')
+  assert.equal(stdlib.sha256, descriptor.compressedSha256, 'python-stdlib sha256 mismatch')
+  const file = { path: descriptor.argv0, mode: Mode.Executable, ...program.prepared.output }
+  const links = [program.path]
+    .concat(program.aliases)
+    .map((path) => ({ path, kind: Link.Symbolic, target: file.path }))
+  return {
+    unit: { name: PYTHON, family: PYTHON, base: false, file, links, receipt: program.prepared },
+    url: catalog.assetBase + program.wasm,
+    archive: {
+      url: catalog.assetBase + family.python.stdlib,
+      cpython: descriptor.revision,
+      argv0: descriptor.argv0,
+      sha256: descriptor.compressedSha256,
+      compressedBytes: descriptor.compressedBytes,
+      tarBytes: descriptor.tarBytes,
+      payloadFiles: descriptor.payloadCount,
+      payloadBytes: descriptor.payloadBytes,
+    },
+  }
 }
 
-export function manifest(): Image {
+export function buildImage(catalog: ProgramReleaseCatalog): Image {
   const units: Unit[] = []
   const urls: Record<string, string> = {}
-  const families = Array.from(basePackages, (pkg) => pkg.name)
-  for (const pkg of [...basePackages, diffutils, jq, tar]) {
-    for (const { path, aliases, wasm, prepared } of pkg.programs) {
-      assert(wasm && prepared, path)
-      const name = path.split('/').at(-1)!
-      const links = (aliases ?? []).map((alias) => ({ path: alias, kind: Link.Hard, target: path }))
+  const baseSet = new Set(catalog.baseFamilies)
+  let archive: Image['archive'] | undefined
+  for (const family of selectFamilies(catalog)) {
+    if (family.name === PYTHON) {
+      const python = buildPythonUnit(catalog, family)
+      units.push(python.unit)
+      urls[PYTHON] = python.url
+      archive = python.archive
+      continue
+    }
+    for (const program of family.programs) {
+      const wasm = requireArtifact(family, program.wasm)
+      assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
+      assert.equal(wasm.sha256, program.prepared.output.sha256, `${program.id}: sha256 mismatch`)
+      const links = program.aliases.map((alias) => ({
+        path: alias,
+        kind: Link.Hard,
+        target: program.path,
+      }))
       units.push({
-        name,
-        family: pkg.name,
-        base: families.includes(pkg.name),
-        file: { path, mode: Mode.Executable, ...prepared.output },
+        name: program.id,
+        family: family.name,
+        base: baseSet.has(family.name),
+        file: { path: program.path, mode: Mode.Executable, ...program.prepared.output },
         links,
-        receipt: prepared,
+        receipt: program.prepared,
       })
-      urls[name] = artifact(wasm, prepared.output.bytes, prepared.output.sha256)
+      urls[program.id] = catalog.assetBase + program.wasm
     }
   }
-  const archive = PYTHON_STDLIB
-  artifact(pythonStdlibUrl(), archive.compressedBytes, archive.sha256)
-  const file = { path: archive.argv0, mode: Mode.Executable, ...PYTHON_PREPARED.output }
-  const links = [PYTHON_PATH, '/usr/bin/python3', '/bin/python3'].map((path) => ({
-    path,
-    kind: Link.Symbolic,
-    target: file.path,
-  }))
-  units.push({ name: PYTHON, family: PYTHON, base: false, file, links, receipt: PYTHON_PREPARED })
-  urls[PYTHON] = artifact(pythonWasmUrl(), file.bytes, file.sha256)
+  assert(archive, 'Catalog missing python family')
   assert.equal(Object.keys(urls).length, units.length)
-  const { version, waffleHostInterface: host } = JSON.parse(
-    readFileSync('node_modules/@waffle-os/base/package.json', 'utf8'),
-  )
   const content = {
-    release: 'programs-v' + version,
-    host,
+    release: catalog.tag,
+    host: catalog.runtime.waffleHostInterface,
     units,
     archive,
     directories: DIRECTORIES,
     dataMode: Mode.Data,
   }
-  return { ...content, id: digest(JSON.stringify(content)), urls }
+  return { ...content, id: sha256Hex(JSON.stringify(content)), urls }
 }
-if (import.meta.main) console.log(JSON.stringify(manifest()))
+
+export async function manifest(): Promise<Image> {
+  return buildImage(await fetchVerifiedCatalog())
+}
+
+if (import.meta.main) console.log(JSON.stringify(await manifest()))

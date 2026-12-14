@@ -1,4 +1,4 @@
-import { readPythonStdlib, pythonStdlibUrl } from '@waffle-os/python/archive'
+import { readPythonStdlib } from './archive'
 import { Mode, PYTHON, type Image, type Unit, type FileRecord } from './catalog'
 import { digest } from './disk'
 
@@ -29,6 +29,7 @@ async function download(url: string | URL, length: number, stop: AbortSignal) {
       const part = await reader.read()
       signal.throwIfAborted()
       if (part.done) break
+      if (part.value.length > length - offset) throw new Error('Download length mismatch: ' + url)
       bytes.set(part.value, offset)
       offset += part.value.length
       clearTimeout(timer)
@@ -43,8 +44,8 @@ async function download(url: string | URL, length: number, stop: AbortSignal) {
 }
 
 async function library(image: Image, signal: AbortSignal) {
-  const archive = await download(pythonStdlibUrl(), image.archive.compressedBytes, signal)
-  const members = await readPythonStdlib({ archive, signal })
+  const archive = await download(image.archive.url, image.archive.compressedBytes, signal)
+  const members = await readPythonStdlib(archive, image.archive, signal)
   const library: FileRecord[] = []
   for (const [name, bytes] of members) {
     signal.throwIfAborted()

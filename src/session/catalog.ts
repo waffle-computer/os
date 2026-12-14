@@ -31,12 +31,22 @@ export interface Unit {
   links: Alias[]
   receipt: PreparedReceipt
 }
+export interface ArchiveDescriptor {
+  url: string
+  cpython: string
+  argv0: string
+  sha256: string
+  compressedBytes: number
+  tarBytes: number
+  payloadFiles: number
+  payloadBytes: number
+}
 export interface Image {
   id: string
   release: string
   host: number
   units: Unit[]
-  archive: { sha256: string; compressedBytes: number; payloadFiles: number }
+  archive: ArchiveDescriptor
   urls: Record<string, string>
 }
 export interface Manifest {

@@ -1,5 +1,4 @@
 import { expect } from '@playwright/test'
-import { readdirSync } from 'node:fs'
 import { current, open, test, type Fixture } from './workspace'
 
 const exited = { kind: 'exited', code: 0 }
@@ -37,13 +36,12 @@ test('base, family and alias requests join committed installs', async ({ page })
 test('prepared bytes in home need execute permission', async ({ page }) => {
   await open(page)
   const owner = await current(page)
-  const echo = readdirSync('dist/assets').find((file) => /^echo-.*\.wasm$/.test(file))
-  expect(echo).toBeDefined()
-  await owner.evaluate(async ({ runtime }, file) => {
-    const response = await fetch(`/assets/${file}`)
+  await owner.evaluate(async ({ platform, runtime }) => {
+    const echoUrl = platform.image.urls['echo']!
+    const response = await fetch(echoUrl)
     const bytes = new Uint8Array(await response.arrayBuffer())
     await runtime.filesystem.writeFile('/home/user/raw', bytes, { mode: 0o644 })
-  }, echo)
+  })
   expect(await owner.evaluate(capture, ['./raw'])).toMatchObject({
     exit: { kind: 'start-failed', error: 'EACCES' },
   })

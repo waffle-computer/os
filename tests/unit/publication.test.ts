@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
-import { readFileSync } from 'node:fs'
 import { manifest } from '../../scripts/manifest'
+import { fetchVerifiedBytes } from '../../scripts/release-pin'
 import { CURRENT, imagePath } from '../../src/session/catalog'
 import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
@@ -9,13 +9,24 @@ import { selection } from '../../src/session/ownership'
 import { Consent, Phase, Stage } from '../../src/session/state'
 import { fixture } from './fixture'
 
-const catalog = manifest()
-function release(revision: string, names: string[]) {
+const catalog = await manifest()
+const dataUrlCache = new Map<string, string>()
+
+async function release(revision: string, names: string[]) {
   const units = catalog.units.filter((unit) => names.includes(unit.name))
   const urls: Record<string, string> = {}
   for (const unit of units) {
-    const bytes = readFileSync(catalog.urls[unit.name]!.slice(1))
-    urls[unit.name] = 'data:application/wasm;base64,' + bytes.toString('base64')
+    let encoded = dataUrlCache.get(unit.name)
+    if (!encoded) {
+      const bytes = await fetchVerifiedBytes(
+        catalog.urls[unit.name]!,
+        unit.file.sha256,
+        unit.file.bytes,
+      )
+      encoded = 'data:application/wasm;base64,' + Buffer.from(bytes).toString('base64')
+      dataUrlCache.set(unit.name, encoded)
+    }
+    urls[unit.name] = encoded
   }
   return { ...catalog, id: revision.repeat(64), units, urls }
 }
@@ -28,12 +39,12 @@ function intercept(fs: ReturnType<typeof fixture>['fs'], wrap: (root: RootedFile
   }
 }
 async function original() {
-  const app = fixture(release('a', ['echo', 'clear']))
+  const app = fixture(await release('a', ['echo', 'clear']))
   await app.session.open()
   await app.session.installProgram('base')
   const { generation } = await app.session.status()
   await app.session.close()
-  app.platform.image = release('b', ['clear', 'cat'])
+  app.platform.image = await release('b', ['clear', 'cat'])
   return { ...app, generation }
 }
 
@@ -105,7 +116,7 @@ test('a dropped durable reply reconciles to the complete new generation', async 
   expect(switches).toBe(1)
   await rooted(await disk, async (root) => {
     expect(await stat(root, imagePath(generation))).toBeUndefined()
-    expect((await readManifest(root, next.generation)).installed).toEqual(['clear', 'cat'])
+    expect((await readManifest(root, next.generation)).installed).toEqual(['cat', 'clear'])
   })
   await session.close()
 })
@@ -187,7 +198,7 @@ test('a closed tab leaves a renamed draft for recovery before publication', asyn
 })
 
 test('release aborts outside the slot, closes the writer before save and resumes once after decline', async () => {
-  const { session, fs, release: request, events } = fixture(release('c', ['echo']))
+  const { session, fs, release: request, events } = fixture(await release('c', ['echo']))
   const writing = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
   let opens = 0
@@ -247,7 +258,7 @@ test('fixed links and the selected manifest must still match before home deletio
 })
 
 test('an uncertain first install closes admission and reopens the selected image without claiming takeover', async () => {
-  const { session, fs } = fixture(release('d', ['echo']))
+  const { session, fs } = fixture(await release('d', ['echo']))
   const closed = Promise.withResolvers<void>()
   session.onChange = (state) => {
     if (state.phase === Phase.Closed && !state.closing) closed.resolve()
@@ -277,7 +288,7 @@ test('an uncertain first install closes admission and reopens the selected image
 })
 
 test('retrying a failed download during resume fetches it only once', async () => {
-  const image = release('e', ['echo'])
+  const image = await release('e', ['echo'])
   const url = image.urls.echo!
   image.urls.echo = 'data:,short'
   const { session, release: request } = fixture(image)

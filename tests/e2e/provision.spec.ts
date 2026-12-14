@@ -7,7 +7,7 @@ test('a second owner can take over during library writes and finish the same ins
 }) => {
   test.setTimeout(180_000)
   const permit = Promise.withResolvers<void>()
-  await page.route('**/assets/python-stdlib-*.tgz', async (route) => {
+  await page.route('**/python-stdlib.tgz', async (route) => {
     await permit.promise
     await route.continue()
   })

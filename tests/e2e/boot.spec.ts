@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import { command, submit } from './console'
 import { closeSession, current, halted, open, ready, screen, test } from './workspace'
@@ -17,7 +16,7 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   expect(log).toContain('Waffle OS · POSIX on WebAssembly\n\n')
   expect(log).toContain('[  OK  ] Checked browser features')
   expect(log).toMatch(/\[  OK  \] Mounted OPFS workspace \/home\/user \(\d+\.\d MiB used\)/)
-  expect(log).toContain('[  OK  ] Installed 0/41 system programs on OPFS')
+  expect(log).toContain('[  OK  ] Installed 0/42 system programs on OPFS')
   expect(log.match(/^\[  OK  \].+ \(\d+(?: ms|\.\d{2} s)\)$/gm)).toHaveLength(3)
   expect(log.match(/^ ?[▀▄█]{10,12}/gm)).toHaveLength(5)
   expect(log).toMatch(/Booted in \d+\.\d{2} s on \d+ CPUs/)
@@ -27,7 +26,7 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: 41, total: 41, pending: 0, failed: 0 })
+    .toMatchObject({ installed: 42, total: 42, pending: 0, failed: 0 })
   expect(await screen(page)).toBe(log)
   const requests: string[] = []
   page.on('request', (request) => {
@@ -40,7 +39,7 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   await expect
     .poll(() => screen(page))
     .toMatch(
-      /\/home\/user on OPFS\nStorage: \d+ bytes used, \d+ bytes quota\nPersisted: (true|false|unknown)\nPrograms: 41\/41 installed, 0 pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
+      /\/home\/user on OPFS\nStorage: \d+ bytes used, \d+ bytes quota\nPersisted: (true|false|unknown)\nPrograms: 42\/42 installed, 0 pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
     )
 })
 
@@ -56,7 +55,7 @@ async function hold(page: Page, pattern: string) {
 }
 
 test('pwd and echo work while ls is held, then ls joins its one download', async ({ page }) => {
-  const { requests, release } = await hold(page, '**/assets/ls-*.wasm')
+  const { requests, release } = await hold(page, '**/ls.wasm')
   try {
     await open(page, '/')
     await expect.poll(() => requests.length).toBe(1)
@@ -66,7 +65,7 @@ test('pwd and echo work while ls is held, then ls joins its one download', async
     await expect
       .poll(() => screen(page))
       .toMatch(
-        /Programs: \d+\/41 installed, \d+ pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
+        /Programs: \d+\/42 installed, \d+ pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
       )
     const session = await current(page)
     await submit(page, 'ls')
@@ -86,7 +85,7 @@ test('pwd and echo work while ls is held, then ls joins its one download', async
 })
 
 test('reload and shutdown work with the Python archive held', async ({ page }) => {
-  const { requests, release } = await hold(page, '**/assets/python-stdlib-*.tgz')
+  const { requests, release } = await hold(page, '**/python-stdlib.tgz')
   try {
     await open(page, '/')
     await expect.poll(() => requests.length).toBe(1)
@@ -117,12 +116,12 @@ test('reload and shutdown work with the Python archive held', async ({ page }) =
 
 test('a failed install still boots and pkg install retries it', async ({ page }) => {
   test.setTimeout(180_000)
-  await page.route('**/assets/jq-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await page.route('**/jq.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
   await open(page, '/')
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: 40, total: 41, pending: 0, failed: 1 })
+    .toMatchObject({ installed: 41, total: 42, pending: 0, failed: 1 })
   expect(await screen(page)).not.toContain('[ WARN ]')
   await command(page, 'pkg install jq', 'jq ready')
   await command(page, 'jq -n 42', '42')
@@ -152,25 +151,16 @@ test('Vite preview revalidates the shell and caches hashed payloads', async ({ r
   expect(missing.headers()['cache-control'] ?? '').not.toContain('immutable')
   const index = await request.get('/')
   expect(index.headers()['cache-control']).toBe('no-cache')
-  const archive = readdirSync('dist/assets').find((file) => file.endsWith('.tgz'))!
-  const response = await request.get('/assets/' + archive)
+  const asset = readdirSync('dist/assets').find((file) => /^ghostty-vt-.*\.wasm$/.test(file))!
+  const response = await request.get('/assets/' + asset)
+  expect(response.status()).toBe(200)
   expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
-  expect(response.headers()['content-encoding']).toBeUndefined()
-  expect(
-    createHash('sha256')
-      .update(await response.body())
-      .digest('hex'),
-  ).toBe(
-    createHash('sha256')
-      .update(readFileSync('node_modules/@waffle-os/python/assets/python-stdlib.tgz'))
-      .digest('hex'),
-  )
 })
 
 test('captured alias waits without a PTY and cancellation detaches just one waiter', async ({
   page,
 }) => {
-  const { requests, release } = await hold(page, '**/assets/ls-*.wasm')
+  const { requests, release } = await hold(page, '**/ls.wasm')
   try {
     await open(page)
     const owner = await current(page)
@@ -204,7 +194,7 @@ test('a user executable wins while a stalled tool holds Python for the last swit
   page,
 }) => {
   test.setTimeout(120_000)
-  const { requests, release } = await hold(page, '**/assets/ls-*.wasm')
+  const { requests, release } = await hold(page, '**/ls.wasm')
   try {
     await open(page)
     const owner = await current(page)

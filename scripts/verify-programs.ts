@@ -1,96 +1,67 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { manifest } from './manifest.ts'
+import { join } from 'node:path'
 import { dependencies } from '../package.json'
+import { buildImage } from './manifest.ts'
+import {
+  CATALOG_URL,
+  fetchVerifiedCatalog,
+  HOST_INTERFACE,
+  RELEASE_BASE,
+  RELEASE_TAG,
+  selectFamilies,
+  sha256Hex,
+  type CatalogRuntime,
+} from './release-pin.ts'
 
-const RELEASE = 'https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31'
-const CATALOG_SHA256 = '9331cde9754f2bad50cd82a84497b73dc0ae70265e2b6ca62eac622450b4265d'
 const RUNTIME_OVERRIDE = {
   version: '0.0.183',
   sha256: 'ef8e8c7ebc99a562ed86cc5e4e58fc32b90ed3f0dc9bee6c545acf8c33cb3016',
 } as const
-const HOST = 8
 const RUNTIME = '@waffle-os/runtime'
 const SCOPE = '@waffle-os/'
-const PROGRAMS = [
-  'base',
-  'coreutils',
-  'findutils',
-  'grep',
-  'ripgrep',
-  'sed',
-  'diffutils',
-  'jq',
-  'tar',
-  'python',
-]
-const runtimeEntry = Bun.resolveSync(RUNTIME, process.cwd())
-const names = PROGRAMS.map((name) => SCOPE + name)
+const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
+const RUNTIME_MAX_BYTES = 64 * 1024 * 1024
 
-interface Archive {
-  name: string
-  version: string
-  url: string
-  sha256: string
-  waffleHostInterface: number
-}
-interface Family extends Archive {
-  closureDependencies: Record<string, string>
-  artifacts: { path: string; sha256: string }[]
-}
-interface Catalog {
-  runtime: Archive
-  packages: Family[]
-}
 type Lock = { packages: Record<string, [string, ...unknown[]]> }
-
-async function verified(url: string, sha256: string) {
-  const response = await fetch(url, { redirect: 'error' })
-  assert(response.ok, `${url} returned ${response.status}`)
-  const bytes = Buffer.from(await response.arrayBuffer())
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), sha256, url)
-  return bytes
-}
-
-async function verifyArchive(archive: Archive, lock: Lock, spec: string) {
-  const { name, version, url, sha256 } = archive
-  const installed = await Bun.file(join('node_modules', name, 'package.json')).json()
-  assert.equal(installed.name, name)
-  assert.equal(installed.version, version, name)
-  assert.equal(installed.waffleHostInterface, HOST, name)
-  assert.equal(archive.waffleHostInterface, HOST, name)
-  const entry = lock.packages[name]
-  assert.equal(entry?.[0], `${name}@${spec}`)
-  const bytes = await verified(url, sha256)
-  assert.equal(entry?.at(-1), 'sha512-' + createHash('sha512').update(bytes).digest('base64'), name)
-}
-
-async function verifyFamily(family: Family, lock: Lock, pins: Record<string, string>) {
-  const { name, url, artifacts } = family
-  assert.equal(Bun.resolveSync(RUNTIME, resolve('node_modules', name)), runtimeEntry, name)
-  assert.equal(pins[name], url, name)
-  assert(url.startsWith(RELEASE + '/') && url.endsWith('.tgz'), url)
-  await verifyArchive(family, lock, url)
-  for (const artifact of artifacts) {
-    const path = join('node_modules', name, artifact.path)
-    const hash = createHash('sha256').update(readFileSync(path)).digest('hex')
-    assert.equal(hash, artifact.sha256, path)
-  }
-}
 
 function parseSemver(version: string): readonly [number, number, number] {
   const parts = version.split('.').map(Number)
   assert.equal(parts.length, 3, `Invalid semver: ${version}`)
-  for (const part of parts)
+  for (const part of parts) {
     assert(Number.isInteger(part) && part >= 0, `Invalid semver: ${version}`)
+  }
   return [parts[0]!, parts[1]!, parts[2]!]
 }
 
-async function verifyRuntime(catalogRuntime: Archive, lock: Lock, spec: string) {
+async function verifiedRuntimeArchive(
+  runtime: { readonly version: string; readonly url: string; readonly sha256: string },
+  lock: Lock,
+  spec: string,
+): Promise<void> {
+  const installed = await Bun.file(join('node_modules', RUNTIME, 'package.json')).json()
+  assert.equal(installed.name, RUNTIME)
+  assert.equal(installed.version, runtime.version, RUNTIME)
+  assert.equal(installed.waffleHostInterface, HOST_INTERFACE, RUNTIME)
+  const entry = lock.packages[RUNTIME]
+  assert.equal(entry?.[0], `${RUNTIME}@${spec}`)
+  const response = await fetch(runtime.url, { redirect: 'error' })
+  assert(response.ok, `${runtime.url} returned ${response.status}`)
+  const bytes = Buffer.from(await response.arrayBuffer())
+  assert(bytes.byteLength <= RUNTIME_MAX_BYTES, `${runtime.url} exceeded byte limit`)
+  assert.equal(sha256Hex(bytes), runtime.sha256, runtime.url)
+  assert.equal(
+    entry?.at(-1),
+    'sha512-' + createHash('sha512').update(bytes).digest('base64'),
+    RUNTIME,
+  )
+}
+
+async function verifyRuntime(catalogRuntime: CatalogRuntime, lock: Lock, spec: string) {
+  assert.equal(catalogRuntime.name, RUNTIME)
+  assert.equal(catalogRuntime.waffleHostInterface, HOST_INTERFACE, RUNTIME)
   if (spec === catalogRuntime.version) {
-    await verifyArchive(catalogRuntime, lock, spec)
+    await verifiedRuntimeArchive(catalogRuntime, lock, spec)
     return
   }
   assert.equal(spec, RUNTIME_OVERRIDE.version, RUNTIME)
@@ -99,41 +70,54 @@ async function verifyRuntime(catalogRuntime: Archive, lock: Lock, spec: string) 
   assert.equal(specMaj, catMaj, RUNTIME)
   assert.equal(specMin, catMin, RUNTIME)
   assert(specPatch >= catPatch, `${RUNTIME}@${spec} older than catalog ${catalogRuntime.version}`)
-  assert.equal(catalogRuntime.waffleHostInterface, HOST, RUNTIME)
   const url = `https://registry.npmjs.org/${RUNTIME}/-/runtime-${spec}.tgz`
-  await verifyArchive(
-    {
-      name: RUNTIME,
-      version: spec,
-      url,
-      sha256: RUNTIME_OVERRIDE.sha256,
-      waffleHostInterface: HOST,
-    },
-    lock,
-    spec,
-  )
+  await verifiedRuntimeArchive({ version: spec, url, sha256: RUNTIME_OVERRIDE.sha256 }, lock, spec)
 }
 
-const catalog: Catalog = JSON.parse(
-  (await verified(`${RELEASE}/program-release.json`, CATALOG_SHA256)).toString(),
-)
+async function verifyLiveHead(url: string, bytes: number, mediaType: string): Promise<void> {
+  const response = await fetch(url, {
+    method: 'HEAD',
+    headers: { origin: 'https://os.waffleos.dev', 'accept-encoding': 'identity' },
+    redirect: 'error',
+  })
+  assert.equal(response.status, 200, `HEAD ${url} returned ${response.status}`)
+  assert.equal(response.headers.get('content-type'), mediaType, `${url}: content-type`)
+  assert.equal(response.headers.get('cache-control'), IMMUTABLE_CACHE, `${url}: cache-control`)
+  assert.equal(response.headers.get('content-encoding'), null, `${url}: stored content-encoding`)
+  assert.equal(response.headers.get('access-control-allow-origin'), '*', `${url}: ACAO`)
+  assert.equal(response.headers.get('cross-origin-resource-policy'), 'cross-origin', `${url}: CORP`)
+  assert.equal(Number(response.headers.get('content-length')), bytes, `${url}: content-length`)
+}
+
+const packageDeps = Object.keys(dependencies).filter((name) => name.startsWith(SCOPE))
+assert.deepEqual(packageDeps, [RUNTIME], 'Only @waffle-os/runtime may be an npm dependency')
+
 const lock = Bun.JSONC.parse(await Bun.file('bun.lock').text()) as Lock
 const resolved = Object.keys(lock.packages).filter((key) => key.includes(SCOPE))
-assert.deepEqual(resolved.toSorted(), names.concat(RUNTIME).toSorted())
-assert.equal(catalog.runtime.name, RUNTIME)
-const families = catalog.packages.filter(({ name }) => names.includes(name))
-assert.deepEqual(families.map(({ name }) => name).toSorted(), names.toSorted())
-const base = families.find(({ name }) => name === '@waffle-os/base')
-assert(base)
-const pins = { ...dependencies, ...base.closureDependencies }
-await Promise.all(
-  families
-    .map((family) => verifyFamily(family, lock, pins))
-    .concat(verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])),
-)
-const image = manifest()
-assert.equal(image.host, HOST)
-assert.equal(image.release, RELEASE.split('/').at(-1))
+assert.deepEqual(resolved, [RUNTIME], 'bun.lock must not contain @waffle-os program tarballs')
+
+const catalog = await fetchVerifiedCatalog()
+const families = selectFamilies(catalog)
+await verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])
+
+const image = buildImage(catalog)
+assert.equal(image.host, HOST_INTERFACE)
+assert.equal(image.release, RELEASE_TAG)
+assert.equal(image.archive.url, `${RELEASE_BASE}python-stdlib.tgz`)
+
+const probes: Promise<void>[] = [
+  verifyLiveHead(image.archive.url, image.archive.compressedBytes, 'application/gzip'),
+]
+for (const unit of image.units) {
+  const url = image.urls[unit.name]
+  assert(
+    typeof url === 'string' && url.startsWith(RELEASE_BASE) && url.endsWith('.wasm'),
+    `Invalid unit URL: ${url}`,
+  )
+  probes.push(verifyLiveHead(url, unit.file.bytes, 'application/wasm'))
+}
+await Promise.all(probes)
+
 console.log(
-  `Verified ${families.length} guest families and runtime ${dependencies[RUNTIME]} on host interface ${HOST}.`,
+  `Verified ${families.length} live families (${image.units.length} programs) from ${CATALOG_URL} and runtime ${dependencies[RUNTIME]} on host interface ${HOST_INTERFACE}.`,
 )

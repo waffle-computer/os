@@ -40,7 +40,7 @@ test('an upgrade keeps system edits across reboot until confirmed retirement', a
   const after = await owner.evaluate((s) => s.status())
   expect(after.held).toEqual([before.generation])
   expect(after.generation).not.toEqual(before.generation)
-  expect(requests).toEqual([expect.stringMatching(/\/echo-.+\.wasm$/)])
+  expect(requests).toEqual([expect.stringMatching(/\/echo\.wasm$/)])
   await command(page, 'echo upgraded', 'upgraded')
   await submit(page, 'reboot')
   await expect.poll(() => screen(page)).not.toContain('echo upgraded')
