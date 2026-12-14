@@ -465,7 +465,9 @@ impl BufferInterface for WaffleBuffer {
         callback: wgpu::custom::BufferMapCallback,
     ) {
         let Ok(token) = self.inner.conn.alloc_token() else {
-            callback(Err(BufferAsyncError));
+            self.inner
+                .conn
+                .enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
             return;
         };
         let mode_bits = match mode {
@@ -482,7 +484,9 @@ impl BufferInterface for WaffleBuffer {
             w.write_u64(size);
         });
         if sent.is_err() {
-            callback(Err(BufferAsyncError));
+            self.inner
+                .conn
+                .enqueue_user_callback(Box::new(move |_| callback(Err(BufferAsyncError))));
             return;
         }
         self.mapping.lock().unwrap().pending_map = Some(token);

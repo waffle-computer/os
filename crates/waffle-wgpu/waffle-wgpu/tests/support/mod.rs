@@ -55,7 +55,30 @@ pub struct MockGpuState {
     pub unmap_writes: Vec<Vec<(u64, Vec<u8>)>>,
 }
 
-pub type PayloadPause = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
+/// Disconnect-aware rendezvous that pauses `MockRuntimeGpu::payload` before it locks mock state.
+#[derive(Debug)]
+pub struct PayloadPause {
+    pub entered: std::sync::mpsc::Sender<()>,
+    pub release: std::sync::mpsc::Receiver<()>,
+}
+
+/// Pair of channels coordinating a paused `payload` call without hanging if either thread panics.
+pub fn payload_pause_pair() -> (
+    PayloadPause,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    (
+        PayloadPause {
+            entered: entered_tx,
+            release: release_rx,
+        },
+        entered_rx,
+        release_tx,
+    )
+}
 
 #[derive(Debug, Clone)]
 pub struct MockRuntimeGpu {
@@ -429,9 +452,11 @@ impl RuntimeGpuTransport for MockRuntimeGpu {
         handle_bytes: &[u8; 8],
         out: &mut [u8],
     ) -> Result<(), TransportError> {
-        if let Some((entered, release)) = self.payload_pause.lock().unwrap().take() {
-            entered.wait();
-            release.wait();
+        if let Some(pause) = self.payload_pause.lock().unwrap().take() {
+            let _ = pause.entered.send(());
+            let _ = pause
+                .release
+                .recv_timeout(std::time::Duration::from_secs(10));
         }
         let mut s = self.state.lock().unwrap();
         if s.fail_payload {

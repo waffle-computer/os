@@ -69,6 +69,11 @@ impl WaffleInstance {
         }
     }
 
+    /// Returns the shared `runtime_gpu` connection backing this instance.
+    pub fn connection(&self) -> &Arc<GpuConnection> {
+        self.driver.conn()
+    }
+
     fn conn(&self) -> &Arc<GpuConnection> {
         self.driver.conn()
     }

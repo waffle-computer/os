@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use waffle_gpu_sys::{WireHandle, enums, object_kind, op};
 use waffle_wgpu::connection::OwnedGpuHandle;
-use waffle_wgpu::{GpuConnection, WaffleSurface, WaylandRevokeReason, create_instance_with_ports};
+use waffle_wgpu::{
+    GpuConnection, WaffleInstance, WaffleSurface, WaylandRevokeReason, create_instance_with_ports,
+};
 
 // Each test file uses part of the shared mock.
 #[allow(dead_code)]
@@ -13,7 +15,7 @@ mod support;
 
 use support::{
     MockRuntimeGpu, PAYLOAD_SLOTS, fake_wayland_target, find_command_pos, find_release_pos,
-    make_mock_wayland, mock_device,
+    make_mock_wayland, mock_device, payload_pause_pair,
 };
 
 type MapOutcome = Arc<Mutex<Vec<Result<(), wgpu::BufferAsyncError>>>>;
@@ -1044,18 +1046,15 @@ fn concurrent_failure_during_drain_handoff_never_strands_settled_callbacks() {
     // Token 1 triggers a user callback; Token 2 stays pending until Thread B fails the connection.
     let token1 = conn.alloc_token().unwrap();
     let token2 = conn.alloc_token().unwrap();
-    let entered_cb1 = Arc::new(std::sync::Barrier::new(2));
-    let allow_cb1_exit = Arc::new(std::sync::Barrier::new(2));
+    let (pause, entered_rx, release_tx) = payload_pause_pair();
     let cb2_settled = Arc::new(Mutex::new(0u32));
 
-    let entered_clone = entered_cb1.clone();
-    let exit_clone = allow_cb1_exit.clone();
     conn.register_token_callback(
         token1,
         Box::new(move |rec| {
+            let _ = pause.entered.send(());
+            let _ = pause.release.recv_timeout(Duration::from_secs(10));
             assert!(rec.is_some());
-            entered_clone.wait();
-            exit_clone.wait();
         }),
     );
     let cb2_clone = cb2_settled.clone();
@@ -1075,11 +1074,13 @@ fn concurrent_failure_during_drain_handoff_never_strands_settled_callbacks() {
     let conn_b = conn.clone();
     let gpu_b = gpu.clone();
     let helper = std::thread::spawn(move || {
-        entered_cb1.wait();
+        entered_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("callback 1 entered");
         gpu_b.state.lock().unwrap().fail_completions = true;
         // Fails connection while Thread A is inside drain_ready_user_callbacks.
         let _ = conn_b.poll(0);
-        allow_cb1_exit.wait();
+        let _ = release_tx.send(());
     });
 
     let _ = conn.poll(0);
@@ -1091,43 +1092,75 @@ fn concurrent_failure_during_drain_handoff_never_strands_settled_callbacks() {
     );
 }
 
+fn assert_payload_order_outcome(
+    owner_status: Result<wgpu::PollStatus, wgpu::PollError>,
+    events: &[&'static str],
+    fail_payload: bool,
+) {
+    if fail_payload {
+        assert!(matches!(owner_status, Err(wgpu::PollError::CantWait)));
+        assert_eq!(events, ["map_error", "work_done"]);
+    } else {
+        assert!(matches!(owner_status, Ok(wgpu::PollStatus::QueueEmpty)));
+        assert_eq!(events, ["map_ok", "work_done"]);
+    }
+}
+
+fn run_while_payload_paused<T, F>(
+    gpu: &MockRuntimeGpu,
+    device: &wgpu::Device,
+    events: &Arc<Mutex<Vec<&'static str>>>,
+    fail_payload: bool,
+    action: F,
+) -> (
+    Result<wgpu::PollStatus, wgpu::PollError>,
+    Vec<&'static str>,
+    T,
+)
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    gpu.state.lock().unwrap().fail_payload = fail_payload;
+    let (pause, entered_rx, release_tx) = payload_pause_pair();
+    *gpu.payload_pause.lock().unwrap() = Some(pause);
+
+    let other_events = events.clone();
+    let contender = std::thread::spawn(move || {
+        let entered = entered_rx.recv_timeout(Duration::from_secs(10));
+        let value = action();
+        let observed = other_events.lock().unwrap().clone();
+        let _ = release_tx.send(());
+        (entered, observed, value)
+    });
+
+    let owner_status = device.poll(wgpu::PollType::Poll);
+    let (entered, observed, value) = contender.join().unwrap();
+    entered.expect("payload read entered");
+    (owner_status, observed, value)
+}
+
 fn run_concurrent_poll_during_payload_read(fail_payload: bool) {
     let (gpu, _instance, _adapter, device, queue) = setup_mock(33);
     let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
     let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
     submit_map_and_work_done(&device, &queue, &buffer, &events);
 
-    gpu.state.lock().unwrap().fail_payload = fail_payload;
-    let entered = Arc::new(std::sync::Barrier::new(2));
-    let release = Arc::new(std::sync::Barrier::new(2));
-    *gpu.payload_pause.lock().unwrap() = Some((entered.clone(), release.clone()));
-
     let device_other = device.clone();
-    let other_events = events.clone();
-    let contender = std::thread::spawn(move || {
-        entered.wait();
-        let other_status = device_other.poll(wgpu::PollType::Poll);
-        assert!(
-            matches!(other_status, Ok(wgpu::PollStatus::Poll)),
-            "competing poll must defer while owner is draining: {other_status:?}"
-        );
-        assert!(
-            other_events.lock().unwrap().is_empty(),
-            "competing poll must not deliver work_done before map completes"
-        );
-        release.wait();
-    });
+    let (owner_status, observed, other_status) =
+        run_while_payload_paused(&gpu, &device, &events, fail_payload, move || {
+            device_other.poll(wgpu::PollType::Poll)
+        });
 
-    let owner_status = device.poll(wgpu::PollType::Poll);
-    contender.join().unwrap();
-
-    if fail_payload {
-        assert!(matches!(owner_status, Err(wgpu::PollError::CantWait)));
-        assert_eq!(*events.lock().unwrap(), vec!["map_error", "work_done"]);
-    } else {
-        assert!(matches!(owner_status, Ok(wgpu::PollStatus::QueueEmpty)));
-        assert_eq!(*events.lock().unwrap(), vec!["map_ok", "work_done"]);
-    }
+    assert!(
+        matches!(other_status, Ok(wgpu::PollStatus::Poll)),
+        "competing poll must defer while owner is draining: {other_status:?}"
+    );
+    assert!(
+        observed.is_empty(),
+        "competing poll must not deliver work_done before map completes: {observed:?}"
+    );
+    assert_payload_order_outcome(owner_status, &events.lock().unwrap(), fail_payload);
 }
 
 #[test]
@@ -1138,4 +1171,127 @@ fn concurrent_poll_does_not_overtake_map_payload_read_on_success() {
 #[test]
 fn concurrent_poll_does_not_overtake_map_payload_read_on_failure() {
     run_concurrent_poll_during_payload_read(true);
+}
+
+fn run_late_registration_during_payload_read(fail_payload: bool) {
+    let (gpu, instance, _adapter, device, _queue) = setup_mock(34);
+    let conn = instance
+        .as_custom::<WaffleInstance>()
+        .unwrap()
+        .connection()
+        .clone();
+    let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+
+    let map_events = events.clone();
+    buffer.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        map_events
+            .lock()
+            .unwrap()
+            .push(if res.is_ok() { "map_ok" } else { "map_error" });
+    });
+
+    // Flush a work-done token before its callback is registered so the poll collects both replies,
+    // leaving the work-done reply in `ready_replies` when the second thread registers its callback.
+    let wd_token = conn.alloc_token().unwrap();
+    conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+        w.write_token(wd_token);
+        w.write_handle(WireHandle::new(2, 1));
+    })
+    .unwrap();
+    conn.flush().unwrap();
+
+    let conn_other = conn.clone();
+    let wd_events = events.clone();
+    let (owner_status, observed, ()) =
+        run_while_payload_paused(&gpu, &device, &events, fail_payload, move || {
+            conn_other.register_token_callback(
+                wd_token,
+                Box::new(move |_| {
+                    wd_events.lock().unwrap().push("work_done");
+                }),
+            );
+        });
+
+    assert!(
+        observed.is_empty(),
+        "late registration must defer to active drain instead of overtaking map: {observed:?}"
+    );
+    assert_payload_order_outcome(owner_status, &events.lock().unwrap(), fail_payload);
+}
+
+#[test]
+fn late_registration_does_not_overtake_map_payload_read_on_success() {
+    run_late_registration_during_payload_read(false);
+}
+
+#[test]
+fn late_registration_does_not_overtake_map_payload_read_on_failure() {
+    run_late_registration_during_payload_read(true);
+}
+
+#[test]
+fn late_registration_on_closed_connection_respects_active_drain() {
+    let (gpu, instance, _adapter, device, queue) = setup_mock(35);
+    let conn = instance
+        .as_custom::<WaffleInstance>()
+        .unwrap()
+        .connection()
+        .clone();
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let (pause, entered_rx, release_tx) = payload_pause_pair();
+
+    let token1 = conn.alloc_token().unwrap();
+    let cb1_events = events.clone();
+    conn.register_token_callback(
+        token1,
+        Box::new(move |_| {
+            let _ = pause.entered.send(());
+            let _ = pause.release.recv_timeout(Duration::from_secs(10));
+            cb1_events.lock().unwrap().push("first");
+        }),
+    );
+    conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+        w.write_token(token1);
+        w.write_handle(WireHandle::new(2, 1));
+    })
+    .unwrap();
+
+    let late_token = conn.alloc_token().unwrap();
+    let conn_b = conn.clone();
+    let gpu_b = gpu.clone();
+    let events_b = events.clone();
+    let contender = std::thread::spawn(move || {
+        let entered = entered_rx.recv_timeout(Duration::from_secs(10));
+        gpu_b.state.lock().unwrap().fail_completions = true;
+        let _ = conn_b.poll(0);
+
+        let q_events = events_b.clone();
+        queue.on_submitted_work_done(move || {
+            q_events.lock().unwrap().push("late_queue");
+        });
+        let reg_events = events_b.clone();
+        conn_b.register_token_callback(
+            late_token,
+            Box::new(move |_| {
+                reg_events.lock().unwrap().push("late_token");
+            }),
+        );
+        let observed = events_b.lock().unwrap().clone();
+        let _ = release_tx.send(());
+        (entered, observed)
+    });
+
+    let _ = device.poll(wgpu::PollType::Poll);
+    let (entered, observed) = contender.join().unwrap();
+
+    entered.expect("first callback entered");
+    assert!(
+        observed.is_empty(),
+        "closed-connection registrations must defer to active drain: {observed:?}"
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["first", "late_queue", "late_token"]
+    );
 }

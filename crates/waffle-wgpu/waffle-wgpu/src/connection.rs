@@ -337,11 +337,10 @@ impl ConnectionInner {
         }
     }
 
-    fn register_or_take(
+    fn register_internal_or_take(
         &mut self,
         token: u32,
         callback: TokenCallback,
-        internal: bool,
     ) -> Option<(TokenCallback, Option<CompletionRecord>)> {
         if self.closed_reason.is_some() {
             return Some((callback, None));
@@ -349,14 +348,29 @@ impl ConnectionInner {
         if let Some(record) = self.ready_replies.remove(&token) {
             return Some((callback, Some(record)));
         }
-        let table = if internal {
-            &mut self.internal_callbacks
-        } else {
-            &mut self.token_callbacks
-        };
-        let replaced = table.insert(token, callback);
-        debug_assert!(replaced.is_none(), "duplicate token callback registration");
+        let replaced = self.internal_callbacks.insert(token, callback);
+        debug_assert!(replaced.is_none(), "duplicate internal callback");
         None
+    }
+
+    fn register_user_callback(&mut self, token: u32, callback: TokenCallback) -> bool {
+        if self.closed_reason.is_some() {
+            self.ready_user_callbacks
+                .push_back(DeferredCallback::Settled(callback));
+            return true;
+        }
+        if let Some(record) = self.ready_replies.remove(&token) {
+            self.ready_user_callbacks
+                .push_back(DeferredCallback::Token {
+                    token,
+                    cb: callback,
+                    record,
+                });
+            return true;
+        }
+        let replaced = self.token_callbacks.insert(token, callback);
+        debug_assert!(replaced.is_none(), "duplicate token callback registration");
+        false
     }
 
     fn detach_token(
@@ -656,21 +670,36 @@ impl GpuConnection {
         self.run_locked_or_fail(|inner, transport| inner.flush(transport))
     }
 
+    /// Registers a user callback for `token`. Already-arrived replies and closed-connection
+    /// settlements enter `ready_user_callbacks` so they respect FIFO ordering and `active_drain`.
     pub fn register_token_callback(&self, token: u32, callback: TokenCallback) {
-        self.register_callback(token, callback, false);
+        let ready = self
+            .inner
+            .lock()
+            .unwrap()
+            .register_user_callback(token, callback);
+        if ready {
+            self.drain_ready_user_callbacks(false);
+        }
+    }
+
+    /// Enqueues an immediately settled user callback through the same FIFO and drain owner.
+    pub fn enqueue_user_callback(&self, callback: TokenCallback) {
+        self.inner
+            .lock()
+            .unwrap()
+            .ready_user_callbacks
+            .push_back(DeferredCallback::Settled(callback));
+        self.drain_ready_user_callbacks(false);
     }
 
     /// Registers an internal state callback that runs in Phase 1 before any user callback.
     pub fn register_internal_token_callback(&self, token: u32, callback: TokenCallback) {
-        self.register_callback(token, callback, true);
-    }
-
-    fn register_callback(&self, token: u32, callback: TokenCallback, internal: bool) {
         let immediate = self
             .inner
             .lock()
             .unwrap()
-            .register_or_take(token, callback, internal);
+            .register_internal_or_take(token, callback);
         if let Some((cb, record)) = immediate {
             cb(record);
         }

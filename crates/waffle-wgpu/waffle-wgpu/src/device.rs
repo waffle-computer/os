@@ -1340,28 +1340,23 @@ impl QueueInterface for WaffleQueueRef {
     }
 
     fn on_submitted_work_done(&self, callback: BoxSubmittedWorkDoneCallback) {
-        let Ok(token) = self.queue.inner.conn.alloc_token() else {
-            callback();
+        let conn = &self.queue.inner.conn;
+        let Ok(token) = conn.alloc_token() else {
+            conn.enqueue_user_callback(Box::new(move |_| callback()));
             return;
         };
-        if self
-            .queue
-            .inner
-            .conn
+        if conn
             .write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
                 w.write_token(token);
                 w.write_handle(self.queue.inner.handle);
             })
             .is_err()
         {
-            callback();
+            conn.enqueue_user_callback(Box::new(move |_| callback()));
             return;
         }
-        let _ = self.queue.inner.conn.flush();
-        self.queue
-            .inner
-            .conn
-            .register_token_callback(token, Box::new(move |_| callback()));
+        conn.register_token_callback(token, Box::new(move |_| callback()));
+        let _ = conn.flush();
     }
 
     fn compact_blas(&self, _blas: &DispatchBlas) -> (Option<u64>, DispatchBlas) {
