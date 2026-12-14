@@ -93,9 +93,10 @@ struct ConnectionInner {
     /// User callbacks whose completion has arrived, queued so earlier callbacks can cancel later
     /// ones or re-enter `poll()` without deadlocking.
     ready_user_callbacks: VecDeque<DeferredCallback>,
-    /// True while an outer `drain_ready_user_callbacks` loop is running, so re-entrant failure
-    /// paths enqueue settled user callbacks instead of overtaking the currently executing one.
-    user_callback_depth: usize,
+    /// Tracks the thread currently draining `ready_user_callbacks` and its reentrant nesting
+    /// depth, so competing threads and re-entrant failure paths defer to the active owner while
+    /// same-thread nested polls still make progress.
+    active_drain: Option<CallbackDrain>,
     frame_credits: HashMap<WireHandle, u32>,
     lost_surfaces: HashSet<WireHandle>,
     failed_surfaces: HashSet<WireHandle>,
@@ -119,7 +120,7 @@ impl ConnectionInner {
             token_callbacks: HashMap::new(),
             cancelled_callbacks: HashMap::new(),
             ready_user_callbacks: VecDeque::new(),
-            user_callback_depth: 0,
+            active_drain: None,
             frame_credits: HashMap::new(),
             lost_surfaces: HashSet::new(),
             failed_surfaces: HashSet::new(),
@@ -408,6 +409,48 @@ impl ConnectionInner {
     fn has_pending_waiters(&self) -> bool {
         !self.token_callbacks.is_empty() || !self.internal_callbacks.is_empty()
     }
+
+    fn try_enter_user_drain(&mut self, thread: std::thread::ThreadId, allow_reentry: bool) -> bool {
+        match self.active_drain.as_mut() {
+            None => {
+                self.active_drain = Some(CallbackDrain {
+                    owner: thread,
+                    depth: 1,
+                });
+                true
+            }
+            Some(active) if allow_reentry && active.owner == thread => {
+                active.depth += 1;
+                true
+            }
+            Some(_) => false,
+        }
+    }
+
+    fn leave_user_drain(&mut self) {
+        let Some(active) = self.active_drain.as_mut() else {
+            return;
+        };
+        debug_assert_eq!(active.owner, std::thread::current().id());
+        if active.depth <= 1 {
+            self.active_drain = None;
+        } else {
+            active.depth -= 1;
+        }
+    }
+
+    fn pop_ready_user_callback_or_leave(&mut self) -> Option<DeferredCallback> {
+        if let Some(item) = self.ready_user_callbacks.pop_front() {
+            return Some(item);
+        }
+        self.leave_user_drain();
+        None
+    }
+}
+
+struct CallbackDrain {
+    owner: std::thread::ThreadId,
+    depth: usize,
 }
 
 struct ShutdownState {
@@ -416,7 +459,7 @@ struct ShutdownState {
     _device_lost: HashMap<WireHandle, DeviceLostCallback>,
 }
 
-/// Decrements `user_callback_depth` if a user callback unwinds while draining.
+/// Releases one level of `active_drain` if a user callback unwinds while draining.
 struct DrainGuard<'a> {
     inner: &'a Mutex<ConnectionInner>,
     armed: bool,
@@ -438,7 +481,7 @@ impl Drop for DrainGuard<'_> {
             return;
         }
         if let Ok(mut inner) = self.inner.lock() {
-            inner.user_callback_depth = inner.user_callback_depth.saturating_sub(1);
+            inner.leave_user_drain();
         }
     }
 }
@@ -687,30 +730,29 @@ impl GpuConnection {
         drop(removed);
     }
 
-    fn drain_ready_user_callbacks(&self, defer_if_draining: bool) {
+    fn drain_ready_user_callbacks(&self, allow_reentry: bool) {
+        let thread = std::thread::current().id();
+        if !self
+            .inner
+            .lock()
+            .unwrap()
+            .try_enter_user_drain(thread, allow_reentry)
         {
-            let mut inner = self.inner.lock().unwrap();
-            if defer_if_draining && inner.user_callback_depth > 0 {
-                return;
-            }
-            inner.user_callback_depth += 1;
+            return;
         }
         let mut guard = DrainGuard::new(&self.inner);
-        loop {
-            let next = {
-                let mut inner = self.inner.lock().unwrap();
-                let item = inner.ready_user_callbacks.pop_front();
-                if item.is_none() {
-                    inner.user_callback_depth = inner.user_callback_depth.saturating_sub(1);
-                    guard.disarm();
-                }
-                item
-            };
-            let Some(item) = next else {
-                break;
-            };
+        while let Some(item) = self.next_ready_user_callback(&mut guard) {
             run_callback(item);
         }
+    }
+
+    fn next_ready_user_callback(&self, guard: &mut DrainGuard<'_>) -> Option<DeferredCallback> {
+        let mut inner = self.inner.lock().unwrap();
+        let item = inner.pop_ready_user_callback_or_leave();
+        if item.is_none() {
+            guard.disarm();
+        }
+        item
     }
 
     fn finish_failure<T>(
@@ -719,7 +761,7 @@ impl GpuConnection {
         internal: Vec<DeferredCallback>,
     ) -> Result<T, ConnectionError> {
         run_callbacks(internal);
-        self.drain_ready_user_callbacks(true);
+        self.drain_ready_user_callbacks(false);
         Err(err)
     }
 
@@ -745,7 +787,7 @@ impl GpuConnection {
             Err((err, internal)) => return self.finish_failure(err, internal),
         };
         run_callbacks(internal);
-        self.drain_ready_user_callbacks(false);
+        self.drain_ready_user_callbacks(true);
         if let Some(reason) = self.inner.lock().unwrap().closed_reason {
             return Err(ConnectionError::Closed(reason));
         }
@@ -871,7 +913,7 @@ impl GpuConnection {
             inner.take_shutdown_state(self.transport.as_ref())
         };
         run_callbacks(state.internal);
-        self.drain_ready_user_callbacks(true);
+        self.drain_ready_user_callbacks(false);
         drop((state._uncaptured, state._device_lost));
     }
 }

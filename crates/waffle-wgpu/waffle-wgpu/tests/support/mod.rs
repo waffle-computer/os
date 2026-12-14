@@ -55,9 +55,12 @@ pub struct MockGpuState {
     pub unmap_writes: Vec<Vec<(u64, Vec<u8>)>>,
 }
 
+pub type PayloadPause = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
+
 #[derive(Debug, Clone)]
 pub struct MockRuntimeGpu {
     pub state: Arc<Mutex<MockGpuState>>,
+    pub payload_pause: Arc<Mutex<Option<PayloadPause>>>,
 }
 
 impl MockRuntimeGpu {
@@ -68,6 +71,7 @@ impl MockRuntimeGpu {
                 next_ticket: 1,
                 ..Default::default()
             })),
+            payload_pause: Arc::default(),
         }
     }
 
@@ -425,6 +429,10 @@ impl RuntimeGpuTransport for MockRuntimeGpu {
         handle_bytes: &[u8; 8],
         out: &mut [u8],
     ) -> Result<(), TransportError> {
+        if let Some((entered, release)) = self.payload_pause.lock().unwrap().take() {
+            entered.wait();
+            release.wait();
+        }
         let mut s = self.state.lock().unwrap();
         if s.fail_payload {
             return Err(TransportError::new(errno::EPIPE));

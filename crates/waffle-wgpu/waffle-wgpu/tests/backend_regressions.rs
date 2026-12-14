@@ -905,6 +905,27 @@ fn present_failed_in_same_batch_as_surface_texture_returns_lost_and_releases_onc
     );
 }
 
+fn submit_map_and_work_done(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    events: &Arc<Mutex<Vec<&'static str>>>,
+) {
+    let encoder = device.create_command_encoder(&Default::default());
+    let map_events = events.clone();
+    encoder.map_buffer_on_submit(buffer, wgpu::MapMode::Read, .., move |res| {
+        map_events
+            .lock()
+            .unwrap()
+            .push(if res.is_ok() { "map_ok" } else { "map_error" });
+    });
+    let wd_events = events.clone();
+    encoder.on_submitted_work_done(move || {
+        wd_events.lock().unwrap().push("work_done");
+    });
+    let _sub = queue.submit(Some(encoder.finish()));
+}
+
 fn run_map_on_submit_case(
     binding_id: u32,
     hold_work_done: bool,
@@ -918,19 +939,7 @@ fn run_map_on_submit_case(
     }
     let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
     let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
-    let encoder = device.create_command_encoder(&Default::default());
-    let map_events = events.clone();
-    encoder.map_buffer_on_submit(&buffer, wgpu::MapMode::Read, .., move |res| {
-        map_events
-            .lock()
-            .unwrap()
-            .push(if res.is_ok() { "map_ok" } else { "map_error" });
-    });
-    let wd_events = events.clone();
-    encoder.on_submitted_work_done(move || {
-        wd_events.lock().unwrap().push("work_done");
-    });
-    let _sub = queue.submit(Some(encoder.finish()));
+    submit_map_and_work_done(&device, &queue, &buffer, &events);
     let status = device.poll(wgpu::PollType::wait_indefinitely());
     let recorded = events.lock().unwrap().clone();
     (status, recorded)
@@ -1080,4 +1089,53 @@ fn concurrent_failure_during_drain_handoff_never_strands_settled_callbacks() {
         1,
         "settled callback must run exactly once without being stranded"
     );
+}
+
+fn run_concurrent_poll_during_payload_read(fail_payload: bool) {
+    let (gpu, _instance, _adapter, device, queue) = setup_mock(33);
+    let buffer = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let events: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    submit_map_and_work_done(&device, &queue, &buffer, &events);
+
+    gpu.state.lock().unwrap().fail_payload = fail_payload;
+    let entered = Arc::new(std::sync::Barrier::new(2));
+    let release = Arc::new(std::sync::Barrier::new(2));
+    *gpu.payload_pause.lock().unwrap() = Some((entered.clone(), release.clone()));
+
+    let device_other = device.clone();
+    let other_events = events.clone();
+    let contender = std::thread::spawn(move || {
+        entered.wait();
+        let other_status = device_other.poll(wgpu::PollType::Poll);
+        assert!(
+            matches!(other_status, Ok(wgpu::PollStatus::Poll)),
+            "competing poll must defer while owner is draining: {other_status:?}"
+        );
+        assert!(
+            other_events.lock().unwrap().is_empty(),
+            "competing poll must not deliver work_done before map completes"
+        );
+        release.wait();
+    });
+
+    let owner_status = device.poll(wgpu::PollType::Poll);
+    contender.join().unwrap();
+
+    if fail_payload {
+        assert!(matches!(owner_status, Err(wgpu::PollError::CantWait)));
+        assert_eq!(*events.lock().unwrap(), vec!["map_error", "work_done"]);
+    } else {
+        assert!(matches!(owner_status, Ok(wgpu::PollStatus::QueueEmpty)));
+        assert_eq!(*events.lock().unwrap(), vec!["map_ok", "work_done"]);
+    }
+}
+
+#[test]
+fn concurrent_poll_does_not_overtake_map_payload_read_on_success() {
+    run_concurrent_poll_during_payload_read(false);
+}
+
+#[test]
+fn concurrent_poll_does_not_overtake_map_payload_read_on_failure() {
+    run_concurrent_poll_during_payload_read(true);
 }
