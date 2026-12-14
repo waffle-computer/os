@@ -24,6 +24,7 @@ export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
   { name: 9, iface: InterfaceName.WpFractionalScaleManagerV1, version: 1 },
   { name: 10, iface: InterfaceName.ZxdgDecorationManagerV1, version: 1 },
   { name: 11, iface: InterfaceName.ZwpTextInputManagerV3, version: 1 },
+  { name: 12, iface: InterfaceName.WaffleWebgpuManagerV1, version: 1 },
 ]
 
 export type GlobalSelection =
@@ -37,6 +38,10 @@ export type GlobalSelection =
       readonly kind: 'host'
       readonly mimeTypes: readonly string[]
     }
+
+export interface AcceptClientOptions {
+  readonly webGpuEligible?: boolean
+}
 
 export interface WaylandServerOptions {
   readonly sink: CompositorSink
@@ -78,7 +83,7 @@ export class WaylandServer {
     return this.#disposed
   }
 
-  accept(transport: ClientTransport): WaylandConnection {
+  accept(transport: ClientTransport, options: AcceptClientOptions = {}): WaylandConnection {
     if (this.#disposed) {
       transport.close()
       throw new Error('WaylandServer is disposed')
@@ -103,6 +108,7 @@ export class WaylandServer {
       outputConfig: this.#outputConfig,
       keymap: this.#keymap,
       resolveConnection: (gen) => this.#connections.get(gen),
+      webGpuEligible: options.webGpuEligible === true,
       nextSerial: () => this.#allocateSerial(),
       nextIncarnation: () => this.#nextIncarnation++,
     })

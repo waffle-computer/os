@@ -12,6 +12,7 @@ import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
+import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
 import {
   PixelFormatName,
@@ -24,6 +25,9 @@ import {
   type WorkerOutMessage,
 } from './worker-protocol'
 
+// The local listener exposes POSIX credentials only. Never let an exec successor
+// claim a socket that may have been connected by the original image.
+const FIRST_IMAGE_GENERATION = 1
 const BYTES_PER_PIXEL = 4
 const MAX_RECV_BYTES = 65_536
 const MAX_RECV_FDS = 16
@@ -131,6 +135,7 @@ export class CompositorWorkerSession {
   #nextFdNum = 1
   #nextGroupId = 1
   #disposed = false
+  #webGpuCapable = false
 
   constructor(emit: WorkerEmit) {
     this.#emit = emit
@@ -139,7 +144,25 @@ export class CompositorWorkerSession {
   handleMessage(msg: WorkerInMessage): void {
     if (this.#disposed) return
     switch (msg.type) {
+      case WorkerInType.GpuBound:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.webGpu.acknowledge(msg.bindingKey, msg.resizeGeneration, msg.bindingId)
+        this.#runDispatchTurn()
+        return
+      case WorkerInType.GpuRevoked:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.webGpu.revokeBinding(msg.bindingKey, msg.reason)
+        this.#runDispatchTurn()
+        return
+      case WorkerInType.GpuPublished:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.webGpu.published(msg.bindingKey, msg.resizeGeneration, msg.ticket, msg.timestampMs)
+        return
       case WorkerInType.Init:
+        this.#webGpuCapable = msg.webGpuCapable === true
         this.#init(
           msg.listenerPort,
           msg.readRectsPort,
@@ -287,6 +310,35 @@ export class CompositorWorkerSession {
       keymap,
       sink: {
         closeFd: (handle) => this.#closeFd(handle),
+        onWebGpuBind: (
+          connectionGen,
+          surfaceId,
+          surfaceIncarnation,
+          bindingKey,
+          resizeGeneration,
+        ) => {
+          this.#emit({
+            type: WorkerOutType.GpuBind,
+            connectionGen,
+            surfaceId,
+            surfaceIncarnation,
+            bindingKey,
+            resizeGeneration,
+          })
+          return true
+        },
+        onWebGpuAbandonTicket: (connectionGen, bindingKey, resizeGeneration, ticket) => {
+          this.#emit({
+            type: WorkerOutType.GpuAbandon,
+            connectionGen,
+            bindingKey,
+            resizeGeneration,
+            ticket,
+          })
+        },
+        onWebGpuUnbind: (connectionGen, bindingKey, resizeGeneration) => {
+          this.#emit({ type: WorkerOutType.GpuUnbind, connectionGen, bindingKey, resizeGeneration })
+        },
         onSurfaceCommitted: (event) => {
           this.#turnCommits.push(event)
         },
@@ -390,7 +442,15 @@ export class CompositorWorkerSession {
       credentials,
       (fd) => this.#fds.get(fd)?.transferId,
     )
-    const conn = this.#server.accept(transport)
+    const webGpuEligible = this.#webGpuCapable && credentials.pid > 0
+    const conn = this.#server.accept(transport, { webGpuEligible })
+    if (webGpuEligible)
+      this.#emit({
+        type: WorkerOutType.GpuPeer,
+        connectionGen: conn.connectionGen,
+        pid: credentials.pid,
+        generation: FIRST_IMAGE_GENERATION,
+      })
     void this.#pumpClient(clientId, conn)
   }
 
@@ -553,7 +613,7 @@ export class CompositorWorkerSession {
     if (!conn || conn.dead) return
     const surface = conn.surfaces.get(cursor.surfaceId)
     const buf = surface?.committedBuffer
-    if (!surface || !buf || buf.destroyed) return
+    if (!surface || buf?.kind !== BufferKind.Shm || buf.destroyed) return
     const scale = surface.committedScale > 0 ? surface.committedScale : 1
     if (buf.width / scale > MAX_CURSOR_LOGICAL_PX || buf.height / scale > MAX_CURSOR_LOGICAL_PX) {
       conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
@@ -771,6 +831,29 @@ export class CompositorWorkerSession {
     event: SurfaceCommitEvent,
   ): Promise<SurfaceCommitPayload | null> {
     const key = surfaceKey(event.connectionGen, event.surfaceId, event.surfaceIncarnation)
+    if (event.webGpuBuffer) {
+      this.#surfaceStates.delete(key)
+      const { width, height } = event.webGpuBuffer
+      const logical = logicalSurfaceSize({
+        width,
+        height,
+        scale: event.bufferScale,
+        transform: event.bufferTransform,
+        viewport: event.viewport,
+      })
+      return createCommitPayload(event, {
+        gpu: event.bufferChanged ? event.webGpuBuffer : undefined,
+        logicalWidth: logical.width,
+        logicalHeight: logical.height,
+        bufferWidth: width,
+        bufferHeight: height,
+        format: PixelFormatName.Xrgb8888,
+        pixels: null,
+        packedRects: [],
+        fullFrame: false,
+        unmapped: false,
+      })
+    }
     if (!event.buffer) {
       this.#surfaceStates.delete(key)
       return createCommitPayload(event, {

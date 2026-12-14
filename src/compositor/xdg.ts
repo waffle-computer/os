@@ -243,7 +243,7 @@ export interface XdgSurfaceState {
   destroyed: boolean
   toplevel: XdgToplevelState | null
   popup: XdgPopupState | null
-  pendingSerials: number[]
+  pendingConfigures: { serial: number; width: number; height: number }[]
   initialConfigureSent: boolean
   initialAcked: boolean
   lastAckedSerial: number | null
@@ -304,7 +304,7 @@ export function createXdgSurface(
     destroyed: false,
     toplevel: null,
     popup: null,
-    pendingSerials: [],
+    pendingConfigures: [],
     initialConfigureSent: false,
     initialAcked: false,
     lastAckedSerial: null,
@@ -397,8 +397,8 @@ export function setXdgWindowGeometry(
   xdgSurface.pendingGeometry = { x, y, width, height }
 }
 
-export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number): void {
-  const idx = xdgSurface.pendingSerials.indexOf(serial)
+export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
+  const idx = xdgSurface.pendingConfigures.findIndex((configure) => configure.serial === serial)
   if (idx < 0) {
     throw new ProtocolError(
       xdgSurface.wmBase.id,
@@ -406,9 +406,11 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number): vo
       `invalid ack_configure serial ${serial} for xdg_surface ${xdgSurface.id}`,
     )
   }
-  xdgSurface.pendingSerials.splice(0, idx + 1)
+  const accepted = xdgSurface.pendingConfigures[idx]!
+  xdgSurface.pendingConfigures.splice(0, idx + 1)
   xdgSurface.lastAckedSerial = serial
   xdgSurface.initialAcked = true
+  return accepted
 }
 
 export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
@@ -446,7 +448,7 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
     xdgSurface.mapped = false
     xdgSurface.initialConfigureSent = false
     xdgSurface.initialAcked = false
-    xdgSurface.pendingSerials = []
+    xdgSurface.pendingConfigures = []
     return { needsInitialConfigure: false, willUnmap: true }
   }
 

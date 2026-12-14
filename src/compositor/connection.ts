@@ -13,6 +13,7 @@ import {
   WlCallbackEvent,
   WlDisplayError,
   WlDisplayEvent,
+  WlDisplayRequest,
   WlOutputEvent,
   WlPointerEvent,
   WlKeyboardEvent,
@@ -23,6 +24,7 @@ import {
   WlShmFormat,
   WlTouchEvent,
   WlBufferEvent,
+  WaffleWebgpuSurfaceV1Event,
   XdgPopupEvent,
   XdgSurfaceEvent,
   XdgToplevelEvent,
@@ -48,6 +50,7 @@ import {
 } from './seat-output'
 import { ShmManager, type ShmBuffer } from './shm'
 import { releaseSurfaceBuffers, type SurfaceState } from './surface'
+import { BufferKind, WebGpuManager } from './webgpu'
 import {
   encodeMessage,
   floatToFixed,
@@ -83,6 +86,7 @@ export interface ConnectionContext {
   readonly outputConfig: OutputConfig
   readonly keymap?: KeymapSpec | null
   readonly resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
+  readonly webGpuEligible: boolean
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
 }
@@ -92,8 +96,10 @@ export class WaylandConnection {
   readonly quotas: CompositorQuotas
   readonly sink: CompositorSink
   readonly globals: readonly GlobalSpec[]
+  readonly webGpuEligible: boolean
   readonly objects: ObjectRegistry
   readonly shm: ShmManager
+  readonly webGpu: WebGpuManager
   readonly surfaces = new Map<number, SurfaceState>()
   readonly xdgSurfacesBySurface = new Map<number, XdgSurfaceState>()
   readonly popupStack: XdgPopupState[] = []
@@ -119,6 +125,7 @@ export class WaylandConnection {
     this.quotas = ctx.quotas
     this.sink = ctx.sink
     this.globals = ctx.globals
+    this.webGpuEligible = ctx.webGpuEligible
     this.#outputConfig = ctx.outputConfig
     this.#keymap = ctx.keymap ?? null
     this.#resolveConnection = ctx.resolveConnection
@@ -138,11 +145,42 @@ export class WaylandConnection {
       null,
       ObjectIdRange.DisplayId,
     )
-    this.shm = new ShmManager(ctx.quotas.maxShmPoolsPerClient, ctx.quotas.maxBuffersPerClient, {
+    const sendBufferRelease = (bufferId: number) => {
+      if (!this.#dead && this.objects.get(bufferId))
+        this.sendEvent(bufferId, InterfaceName.WlBuffer, WlBufferEvent.Release)
+    }
+    this.shm = new ShmManager(ctx.quotas.maxShmPoolsPerClient, {
       closeFd: (handle) => this.sink.closeFd(handle),
-      sendBufferRelease: (bufferId) => {
-        if (!this.#dead && this.objects.get(bufferId)) {
-          this.sendEvent(bufferId, InterfaceName.WlBuffer, WlBufferEvent.Release, [])
+      sendBufferRelease,
+    })
+    this.webGpu = new WebGpuManager(ctx.quotas.maxWebGpuBindingsPerClient, {
+      bindSurface: (surfaceId, incarnation, bindingKey, resizeGeneration) =>
+        this.sink.onWebGpuBind
+          ? this.sink.onWebGpuBind(
+              this.connectionGen,
+              surfaceId,
+              incarnation,
+              bindingKey,
+              resizeGeneration,
+            )
+          : false,
+      unbindSurface: (bindingKey, resizeGeneration) => {
+        this.sink.onWebGpuUnbind?.(this.connectionGen, bindingKey, resizeGeneration)
+      },
+      bound: (id, bindingId, generation) => this.sendWebGpuBound(id, bindingId, generation),
+      retire: (callbacks, time) => this.#retireCallbacks(callbacks, time),
+      abandonTicket: (bindingKey, resizeGeneration, ticket) => {
+        this.sink.onWebGpuAbandonTicket?.(this.connectionGen, bindingKey, resizeGeneration, ticket)
+      },
+      sendBufferRelease,
+      sendRevoked: (objectId, reason) => {
+        if (!this.#dead && this.objects.get(objectId)) {
+          this.sendEvent(
+            objectId,
+            InterfaceName.WaffleWebgpuSurfaceV1,
+            WaffleWebgpuSurfaceV1Event.Revoked,
+            [reason],
+          )
         }
       },
     })
@@ -183,7 +221,7 @@ export class WaylandConnection {
     const surface = this.surfaces.get(surfaceId)
     if (!surface || surface.committedBufferReleased) return
     const buf = surface.committedBuffer
-    if (!buf || buf.id !== bufferId) return
+    if (buf?.kind !== BufferKind.Shm || buf.id !== bufferId) return
     surface.committedBufferReleased = true
     this.shm.releaseBuffer(buf)
   }
@@ -222,9 +260,22 @@ export class WaylandConnection {
     }
   }
 
+  // A round trip must include the bind reply. Destructors and other windows
+  // can still make progress while the page is attaching the canvas.
+  #dispatchableHeader() {
+    const header = this.#inbound.peekHeader()
+    if (
+      header?.objectId === ObjectIdRange.DisplayId &&
+      header.opcode === WlDisplayRequest.Sync &&
+      this.webGpu.bindingPending
+    )
+      return null
+    return header
+  }
+
   hasPendingMessage(): boolean {
     if (this.#dead) return false
-    const header = this.#inbound.peekHeader()
+    const header = this.#dispatchableHeader()
     if (!header) return false
     return this.#inbound.hasMessage(header.size)
   }
@@ -232,7 +283,7 @@ export class WaylandConnection {
   dispatchBatch(maxMessages: number = this.quotas.maxMessagesPerTurn): number {
     let processed = 0
     while (!this.#dead && processed < maxMessages) {
-      const header = this.#inbound.peekHeader()
+      const header = this.#dispatchableHeader()
       if (!header) break
       try {
         this.#inbound.validateHeader(header)
@@ -304,8 +355,20 @@ export class WaylandConnection {
     return obj
   }
 
+  sendWebGpuBound(objectId: number, bindingId: number, resizeGeneration: number): void {
+    this.sendEvent(
+      objectId,
+      InterfaceName.WaffleWebgpuSurfaceV1,
+      WaffleWebgpuSurfaceV1Event.Bound,
+      [bindingId, resizeGeneration],
+    )
+  }
+
   sendRegistryGlobals(registryId: number): void {
     for (const global of this.globals) {
+      if (global.iface === InterfaceName.WaffleWebgpuManagerV1 && !this.webGpuEligible) {
+        continue
+      }
       this.sendEvent(registryId, InterfaceName.WlRegistry, WlRegistryEvent.Global, [
         global.name,
         global.iface,
@@ -372,7 +435,7 @@ export class WaylandConnection {
       statesBytes,
     ])
     const serial = this.nextSerial()
-    toplevel.xdgSurface.pendingSerials.push(serial)
+    toplevel.xdgSurface.pendingConfigures.push({ serial, width, height })
     this.sendEvent(toplevel.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,
     ])
@@ -392,7 +455,11 @@ export class WaylandConnection {
       popup.geometry.height,
     ])
     const serial = this.nextSerial()
-    popup.xdgSurface.pendingSerials.push(serial)
+    popup.xdgSurface.pendingConfigures.push({
+      serial,
+      width: popup.geometry.width,
+      height: popup.geometry.height,
+    })
     this.sendEvent(popup.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,
     ])
@@ -438,14 +505,21 @@ export class WaylandConnection {
       if (surface.destroyed || surface.committedFrameCallbacks.length === 0) continue
       const callbacks = surface.committedFrameCallbacks
       surface.committedFrameCallbacks = []
-      for (const cbId of callbacks) {
-        if (!this.objects.get(cbId)) continue
-        this.sendEvent(cbId, InterfaceName.WlCallback, WlCallbackEvent.Done, [timestampMs >>> 0])
-        this.destroyClientObject(cbId)
-        delivered++
-      }
+      delivered += this.#retireCallbacks(callbacks, timestampMs)
     }
     return delivered
+  }
+
+  #retireCallbacks(callbacks: readonly number[], timestampMs?: number): number {
+    let count = 0
+    for (const cbId of callbacks) {
+      if (this.#dead || !this.objects.get(cbId)) continue
+      if (timestampMs !== undefined)
+        this.sendEvent(cbId, InterfaceName.WlCallback, WlCallbackEvent.Done, [timestampMs >>> 0])
+      this.destroyClientObject(cbId)
+      count++
+    }
+    return count
   }
 
   sendPointerEnter(surfaceId: number, x: number, y: number): number {
@@ -794,7 +868,7 @@ export class WaylandConnection {
       this.sink.closeFd(fd)
     }
     for (const surface of this.surfaces.values()) {
-      releaseSurfaceBuffers(surface, this.shm)
+      releaseSurfaceBuffers(surface, this.shm, this.webGpu)
     }
     this.surfaces.clear()
     this.xdgSurfacesBySurface.clear()
@@ -804,6 +878,7 @@ export class WaylandConnection {
     this.dataDevices.clear()
     this.textInputs.clear()
     this.#activeSelectionSource = null
+    this.webGpu.disposeAll()
     this.shm.disposeAll()
     this.objects.clear()
     this.#transport.close()

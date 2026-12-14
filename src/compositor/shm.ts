@@ -1,5 +1,6 @@
 import type { CommittedBufferSnapshot } from './ports'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
+import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
 
 const BYTES_PER_PIXEL = 4
@@ -18,6 +19,7 @@ export interface ShmPool {
 }
 
 export interface ShmBuffer {
+  readonly kind: typeof BufferKind.Shm
   readonly id: number
   readonly pool: ShmPool
   readonly offset: number
@@ -36,14 +38,12 @@ export interface ShmHostCallbacks {
 
 export class ShmManager {
   readonly #maxPools: number
-  readonly #maxBuffers: number
   readonly #callbacks: ShmHostCallbacks
   readonly #pools = new Map<number, ShmPool>()
   readonly #buffers = new Map<number, ShmBuffer>()
 
-  constructor(maxPools: number, maxBuffers: number, callbacks: ShmHostCallbacks) {
+  constructor(maxPools: number, callbacks: ShmHostCallbacks) {
     this.#maxPools = maxPools
-    this.#maxBuffers = maxBuffers
     this.#callbacks = callbacks
   }
 
@@ -134,10 +134,8 @@ export class ShmManager {
         `buffer range [${offset}, ${endOffset}) exceeds pool size ${pool.size}`,
       )
     }
-    if (this.#buffers.size >= this.#maxBuffers) {
-      throw new ProtocolError(pool.id, WlDisplayError.NoMemory, 'shm buffer quota exceeded')
-    }
     const buffer: ShmBuffer = {
+      kind: BufferKind.Shm,
       id,
       pool,
       offset,

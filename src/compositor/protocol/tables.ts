@@ -454,4 +454,24 @@ export const PROTOCOL_INTERFACES: Readonly<Record<string, InterfaceSpec>> = {
     ],
     events: [],
   },
+  waffle_webgpu_manager_v1: {
+    version: 1,
+    requests: [
+      ['destroy', 1, '', [], 1],
+      ['get_surface', 1, 'no', ['waffle_webgpu_surface_v1', 'wl_surface']],
+    ],
+    events: [],
+  },
+  waffle_webgpu_surface_v1: {
+    version: 1,
+    requests: [
+      ['destroy', 1, '', [], 1],
+      ['redeem_ticket', 1, 'nuuuu', ['wl_buffer']],
+      ['abandon_ticket', 1, 'uu'],
+    ],
+    events: [
+      ['bound', 1, 'uu'],
+      ['revoked', 1, 'u'],
+    ],
+  },
 }

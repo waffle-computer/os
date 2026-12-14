@@ -37,6 +37,8 @@ export const InterfaceName = {
   ZxdgToplevelDecorationV1: 'zxdg_toplevel_decoration_v1',
   ZwpTextInputV3: 'zwp_text_input_v3',
   ZwpTextInputManagerV3: 'zwp_text_input_manager_v3',
+  WaffleWebgpuManagerV1: 'waffle_webgpu_manager_v1',
+  WaffleWebgpuSurfaceV1: 'waffle_webgpu_surface_v1',
 } as const
 
 export const WlDisplayRequest = {
@@ -925,4 +927,34 @@ export const ZwpTextInputV3PreeditHint = {
 export const ZwpTextInputManagerV3Request = {
   Destroy: 0,
   GetTextInput: 1,
+} as const
+
+export const WaffleWebgpuManagerV1Request = {
+  Destroy: 0,
+  GetSurface: 1,
+} as const
+
+export const WaffleWebgpuManagerV1Error = {
+  AlreadyConstructed: 0,
+  Ineligible: 1,
+  InvalidSurface: 2,
+  InvalidTicket: 3,
+  StaleGeneration: 4,
+} as const
+
+export const WaffleWebgpuSurfaceV1Request = {
+  Destroy: 0,
+  RedeemTicket: 1,
+  AbandonTicket: 2,
+} as const
+
+export const WaffleWebgpuSurfaceV1Event = {
+  Bound: 0,
+  Revoked: 1,
+} as const
+
+export const WaffleWebgpuSurfaceV1RevokeReason = {
+  SurfaceLost: 0,
+  GrantRevoked: 1,
+  ClientDestroyed: 2,
 } as const

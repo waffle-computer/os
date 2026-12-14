@@ -3,6 +3,10 @@ import {
   CompositorWorkerSession,
   DEFAULT_OUTPUT_CONFIG,
   InterfaceName,
+  WaffleWebgpuManagerV1Request,
+  WaffleWebgpuSurfaceV1Event,
+  WaffleWebgpuSurfaceV1Request,
+  XdgSurfaceRequest,
   WlBufferEvent,
   WlCallbackEvent,
   WlDisplayEvent,
@@ -57,7 +61,7 @@ interface QueuedReceive {
   readonly truncated?: boolean
 }
 
-function createHarness() {
+function createHarness(webGpuCapable = false) {
   const listenerChannel = new MessageChannel()
   const readRectsChannel = new MessageChannel()
   const emitted: WorkerOutMessage[] = []
@@ -169,6 +173,7 @@ function createHarness() {
   })
   session.handleMessage({
     type: WorkerInType.Init,
+    webGpuCapable,
     listenerPort: listenerChannel.port2,
     readRectsPort: readRectsChannel.port2,
     output: DEFAULT_OUTPUT_CONFIG,
@@ -231,6 +236,7 @@ function createHarness() {
   return {
     session,
     emitted,
+    sentChunks,
     retainedFiles,
     closedFiles,
     releasedTransfers,
@@ -495,4 +501,81 @@ describe('CompositorWorkerSession', () => {
       h.dispose()
     }
   })
+})
+
+test('worker orders bound before sync and waits for GPU publication without reading SHM', async () => {
+  const h = createHarness(true)
+  try {
+    h.acceptClient(1)
+    const gpu = InterfaceName.WaffleWebgpuSurfaceV1
+    const manager = InterfaceName.WaffleWebgpuManagerV1
+    const key = { connectionGen: 1, bindingKey: 1, resizeGeneration: 1 }
+    h.pushClientData(
+      1,
+      concatWaylandBytes([
+        buildToplevelSetupBatch('gpu'),
+        encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [1]),
+        bindWaylandGlobal(12, manager, 1, 15),
+        encodeWaylandReq(15, manager, WaffleWebgpuManagerV1Request.GetSurface, [16, 10]),
+        encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [17]),
+      ]),
+    )
+    await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.GpuBind))
+    expect(h.emitted).toContainEqual({
+      type: WorkerOutType.GpuPeer,
+      connectionGen: 1,
+      pid: 11,
+      generation: 1,
+    })
+    expect(h.emitted).toContainEqual({
+      ...key,
+      type: WorkerOutType.GpuBind,
+      surfaceId: 10,
+      surfaceIncarnation: 1,
+    })
+    const events = () => h.decodeClientEvents(1).filter((e) => e.objectId >= 16)
+    expect(events()).toEqual([])
+    h.session.handleMessage({ ...key, type: WorkerInType.GpuBound, bindingId: 432 })
+    await h.waitFor(() => events().length === 2)
+    expect(events()).toEqual([
+      { objectId: 16, opcode: WaffleWebgpuSurfaceV1Event.Bound },
+      { objectId: 17, opcode: WlCallbackEvent.Done },
+    ])
+    const bound = h.sentChunks.find(
+      (chunk) => new DataView(chunk.data.buffer, chunk.data.byteOffset).getUint32(0, true) === 16,
+    )!.data
+    expect(new DataView(bound.buffer, bound.byteOffset).getUint32(8, true)).toBe(432)
+    h.pushClientData(
+      1,
+      concatWaylandBytes([
+        encodeWaylandReq(16, gpu, WaffleWebgpuSurfaceV1Request.RedeemTicket, [21, 5, 1, 64, 64]),
+        encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
+        encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Frame, [30]),
+        encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+        encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+      ]),
+    )
+    const commits = () => h.emitted.filter((m) => m.type === WorkerOutType.SurfaceCommit)
+    await h.waitFor(() => commits().length === 3)
+    expect(commits()[1]!.payload).toMatchObject({
+      unmapped: false,
+      gpu: { ticket: 5, bindingKey: 1 },
+      logicalWidth: 64,
+    })
+    expect(commits()[2]!.payload.gpu).toBeUndefined()
+    expect(h.readRectCalls).toEqual([])
+    h.session.handleMessage({ type: WorkerInType.FrameTick, timestampMs: 1 })
+    expect(events()).toHaveLength(2)
+    h.session.handleMessage({ ...key, type: WorkerInType.GpuPublished, ticket: 5, timestampMs: 2 })
+    await h.waitFor(() => events().length === 4)
+    expect(events().slice(2)).toEqual([
+      { objectId: 21, opcode: WlBufferEvent.Release },
+      { objectId: 30, opcode: WlCallbackEvent.Done },
+    ])
+    h.pushClientData(1, new Uint8Array())
+    await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected))
+    expect(h.emitted).toContainEqual({ ...key, type: WorkerOutType.GpuUnbind })
+  } finally {
+    h.dispose()
+  }
 })

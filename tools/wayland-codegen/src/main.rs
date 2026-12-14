@@ -25,25 +25,32 @@ const WAYLAND_XMLS: &[(&str, &str)] = &[
         "wayland-protocols",
         "unstable/text-input/text-input-unstable-v3.xml",
     ),
+    ("local", "waffle-webgpu-v1.xml"),
 ];
 
 fn resolve_xml_path(
     wayland_dir: &Path,
     protocols_dir: &Path,
+    local_dir: &Path,
     source: &str,
     rel: &str,
 ) -> PathBuf {
     match source {
         "wayland" => wayland_dir.join(rel),
+        "local" => local_dir.join(rel),
         _ => protocols_dir.join(rel),
     }
 }
 
-fn load_protocols(wayland_dir: &Path, protocols_dir: &Path) -> Result<Vec<Protocol>, String> {
+fn load_protocols(
+    wayland_dir: &Path,
+    protocols_dir: &Path,
+    local_dir: &Path,
+) -> Result<Vec<Protocol>, String> {
     let mut protocols = Vec::with_capacity(WAYLAND_XMLS.len());
     let mut seen_interfaces = BTreeSet::new();
     for (source, rel) in WAYLAND_XMLS {
-        let path = resolve_xml_path(wayland_dir, protocols_dir, source, rel);
+        let path = resolve_xml_path(wayland_dir, protocols_dir, local_dir, source, rel);
         let xml = fs::read_to_string(&path)
             .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
         let protocol = parser::parse_protocol(&xml)
@@ -128,7 +135,7 @@ fn run() -> Result<(), String> {
             .join("protocol")
     });
 
-    let protocols = load_protocols(&wayland_dir, &protocols_dir)?;
+    let protocols = load_protocols(&wayland_dir, &protocols_dir, &manifest_dir)?;
     let tables = emit::emit_tables(&protocols);
     let enums = emit::emit_enums(&protocols);
 
@@ -262,6 +269,21 @@ mod tests {
         assert!(enums.contains("export const WlDisplayError = {"));
         assert!(enums.contains("Argb8888: 0,"));
         assert!(enums.contains("Xrgb8888: 1,"));
+    }
+
+    #[test]
+    fn parses_local_waffle_webgpu_v1_spec() {
+        let xml = fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("waffle-webgpu-v1.xml"),
+        )
+        .expect("read waffle-webgpu-v1.xml");
+        let proto = parser::parse_protocol(&xml).expect("parse waffle-webgpu-v1.xml");
+        assert_eq!(proto.name, "waffle_webgpu_v1");
+        assert_eq!(proto.interfaces.len(), 2);
+        assert_eq!(proto.interfaces[0].name, "waffle_webgpu_manager_v1");
+        assert_eq!(proto.interfaces[1].name, "waffle_webgpu_surface_v1");
+        assert_eq!(proto.interfaces[1].requests[1].name, "redeem_ticket");
+        assert_eq!(proto.interfaces[1].events[0].name, "bound");
     }
 
     #[test]

@@ -20,6 +20,7 @@ import {
   type WindowStateFlagValue,
 } from '../wm'
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
+import { GpuHost, surfaceKey } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
 import { PopupLayer, type MountedPopup } from './popup-layer'
 import {
@@ -99,6 +100,7 @@ export interface CompositorHostOptions {
   readonly windowTree?: WindowTree<HTMLElement>
   readonly wayland: WaylandRuntimePort
   readonly output?: Partial<OutputConfig>
+  readonly webGpuCapable?: boolean
   readonly createWorker?: () => WorkerPort
   readonly onWindowCountChange?: (count: number) => void
   readonly onClipboardStatus?: (message: string) => void
@@ -138,10 +140,6 @@ export interface ClipboardExportResult {
   readonly denied?: boolean
   readonly text?: string
   readonly error?: string
-}
-
-function surfaceKey(connectionGen: number, surfaceId: number, incarnation: number): string {
-  return `${connectionGen}:${surfaceId}:${incarnation}`
 }
 
 function toplevelKey(connectionGen: number, toplevelId: number): string {
@@ -214,6 +212,7 @@ function isGestureDenial(error: unknown): boolean {
 
 export class CompositorHost {
   readonly #wayland: WaylandRuntimePort
+  readonly #gpu: GpuHost
   readonly #worker: WorkerPort
   readonly #tree: WindowTree<HTMLElement>
   readonly #ownsTree: boolean
@@ -292,6 +291,27 @@ export class CompositorHost {
       options.createWorker ??
       (() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }))
     this.#worker = createWorker()
+    this.#gpu = new GpuHost(
+      (message) => this.#worker.postMessage(message),
+      async (target) => {
+        const key = surfaceKey(target.connectionGen, target.surfaceId, target.surfaceIncarnation)
+        const win = this.#windowBySurface.get(key)
+        const parent = this.#parentWindowBySubsurface.get(key)
+        const popup = this.#popups.getBySurfaceKey(key)
+        if (!win && !parent && !popup) return
+        const mounted = await this.#ensureMountedSurface(
+          { ...target, logicalWidth: 1, logicalHeight: 1, inputRegion: null },
+          win,
+          parent,
+          popup,
+        )
+        return mounted?.displaySurface
+      },
+    )
+    this.#abort.signal.addEventListener(
+      'abort',
+      this.#wayland.onGpuClientOpen((client) => this.#gpu.opened(client)),
+    )
     this.#worker.onmessage = (event) => {
       this.#handleWorkerMessage(event.data)
     }
@@ -309,6 +329,8 @@ export class CompositorHost {
     this.#worker.postMessage(
       {
         type: WorkerInType.Init,
+        webGpuCapable:
+          options.webGpuCapable ?? (typeof navigator !== 'undefined' && 'gpu' in navigator),
         listenerPort: options.wayland.listenerPort,
         readRectsPort: options.wayland.readRectsPort,
         keymapHandle: options.wayland.keymapHandle,
@@ -573,6 +595,7 @@ export class CompositorHost {
     if (this.#disposed) return
     this.#disposed = true
     this.#abort.abort()
+    this.#gpu.dispose()
     if (this.#rafId !== null) {
       cancelAnimationFrame(this.#rafId)
       this.#rafId = null
@@ -722,6 +745,18 @@ export class CompositorHost {
   #handleWorkerMessage(msg: WorkerOutMessage): void {
     if (this.#disposed) return
     switch (msg.type) {
+      case WorkerOutType.GpuPeer:
+        this.#gpu.connect(msg.connectionGen, msg)
+        return
+      case WorkerOutType.GpuBind:
+        this.#gpu.bind(msg)
+        return
+      case WorkerOutType.GpuAbandon:
+        void this.#gpu.abandon(msg, msg.ticket)
+        return
+      case WorkerOutType.GpuUnbind:
+        this.#gpu.unbind(msg)
+        return
       case WorkerOutType.Ready:
         return
       case WorkerOutType.ToplevelRegistered:
@@ -949,6 +984,7 @@ export class CompositorHost {
   }
 
   #cleanupClient(connectionGen: number): void {
+    this.#gpu.disconnect(connectionGen)
     this.#cursors.cleanupConnection(connectionGen)
     this.#textInputStates.delete(connectionGen)
     if (this.#ime.activeConnectionGen === connectionGen) {
@@ -1004,6 +1040,10 @@ export class CompositorHost {
       this.#unmapSurface(key, win, popup)
       return
     }
+    if (payload.gpu) {
+      await this.#publishGpu(payload, win, popup)
+      return
+    }
     if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
     const frame = toShmFrame(payload)
     if (!frame) return
@@ -1020,6 +1060,22 @@ export class CompositorHost {
     if (win) this.#mapWindowInTree(win)
     if (popup) this.#popups.markMapped(popup, true)
     if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
+  }
+
+  async #publishGpu(
+    payload: SurfaceCommitPayload,
+    win?: MountedWindow,
+    popup?: MountedPopup,
+  ): Promise<void> {
+    const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
+    const surface = this.#surfaces.get(key)
+    if (!surface || !(await this.#gpu.commit(payload)) || this.#disposed) return
+    this.#syncSurfaceGeometry(surface, payload, win)
+    if (win) {
+      this.#layoutSubsurfaces(win, payload)
+      this.#mapWindowInTree(win)
+    }
+    if (popup) this.#popups.markMapped(popup, true)
   }
 
   async #applyTreeCommit(
@@ -1046,6 +1102,10 @@ export class CompositorHost {
       const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
       if (payload.unmapped) {
         this.#unmapSurface(key, i === 0 ? win : undefined, undefined)
+        continue
+      }
+      if (payload.gpu) {
+        await this.#publishGpu(payload, i === 0 ? win : undefined)
         continue
       }
       const frame = toShmFrame(payload)
@@ -1117,7 +1177,15 @@ export class CompositorHost {
   }
 
   async #ensureMountedSurface(
-    payload: SurfaceCommitPayload,
+    payload: Pick<
+      SurfaceCommitPayload,
+      | 'connectionGen'
+      | 'surfaceId'
+      | 'surfaceIncarnation'
+      | 'logicalWidth'
+      | 'logicalHeight'
+      | 'inputRegion'
+    >,
     ownerWindow?: MountedWindow,
     parentWindow?: MountedWindow,
     popup?: MountedPopup,
@@ -1129,6 +1197,9 @@ export class CompositorHost {
     if (!mountParent) return null
     const display = await this.#ensureDisplay()
     if (this.#disposed) return null
+    if (ownerWindow && this.#windowBySurface.get(key) !== ownerWindow) return null
+    if (popup && this.#popups.getBySurfaceKey(key) !== popup) return null
+    if (parentWindow && !ownerWindow && !this.#windows.has(parentWindow.key)) return null
     const again = this.#surfaces.get(key)
     if (again) return again
 
@@ -1137,11 +1208,11 @@ export class CompositorHost {
     canvas.dataset.surface = String(payload.surfaceId)
     canvas.style.width = `${Math.max(1, payload.logicalWidth)}px`
     canvas.style.height = `${Math.max(1, payload.logicalHeight)}px`
+    const displaySurface = display.createSurface(canvas, { imageId: payload.connectionGen })
     mountParent.append(canvas)
     if (!ownerWindow && !popup && parentWindow) {
       parentWindow.subCanvases.set(key, canvas)
     }
-    const displaySurface = display.createSurface(canvas, { imageId: payload.connectionGen })
     const mounted: MountedSurface = {
       key,
       connectionGen: payload.connectionGen,
@@ -1354,6 +1425,7 @@ export class CompositorHost {
   }
 
   #disposeSurface(key: string): void {
+    this.#gpu.removeSurface(key)
     const mounted = this.#surfaces.get(key)
     if (!mounted) return
     this.#surfaces.delete(key)

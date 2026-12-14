@@ -1,4 +1,5 @@
 import type {
+  CommittedWebGpuBufferSnapshot,
   OutputConfig,
   PopupStateSnapshot,
   Rect,
@@ -11,6 +12,9 @@ import type {
 
 export const WorkerInType = {
   Init: 'init',
+  GpuBound: 'gpu-bound',
+  GpuPublished: 'gpu-published',
+  GpuRevoked: 'gpu-revoked',
   FrameTick: 'frame-tick',
   ConfigureToplevel: 'configure-toplevel',
   CloseToplevel: 'close-toplevel',
@@ -39,6 +43,10 @@ export const WorkerInType = {
 
 export const WorkerOutType = {
   Ready: 'ready',
+  GpuPeer: 'gpu-peer',
+  GpuBind: 'gpu-bind',
+  GpuUnbind: 'gpu-unbind',
+  GpuAbandon: 'gpu-abandon',
   ToplevelRegistered: 'toplevel-registered',
   ToplevelUpdated: 'toplevel-updated',
   ToplevelUnmapped: 'toplevel-unmapped',
@@ -68,7 +76,19 @@ export interface PackedDamageRect extends Rect {
   readonly stride: number
 }
 
+export interface GpuKey {
+  readonly connectionGen: number
+  readonly bindingKey: number
+  readonly resizeGeneration: number
+}
+
+export interface GpuTarget extends GpuKey {
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+}
+
 export interface SurfaceCommitPayload {
+  readonly gpu?: CommittedWebGpuBufferSnapshot
   readonly connectionGen: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
@@ -102,8 +122,16 @@ export interface CursorImagePayload {
 }
 
 export type WorkerInMessage =
+  | (GpuKey & { readonly type: typeof WorkerInType.GpuBound; readonly bindingId: number })
+  | (GpuKey & { readonly type: typeof WorkerInType.GpuRevoked; readonly reason: number })
+  | (GpuKey & {
+      readonly type: typeof WorkerInType.GpuPublished
+      readonly ticket: number
+      readonly timestampMs: number
+    })
   | {
       readonly type: typeof WorkerInType.Init
+      readonly webGpuCapable?: boolean
       readonly listenerPort: MessagePort
       readonly readRectsPort: MessagePort
       readonly keymapHandle?: string | null
@@ -241,6 +269,15 @@ export type WorkerInMessage =
   | { readonly type: typeof WorkerInType.Dispose }
 
 export type WorkerOutMessage =
+  | {
+      readonly type: typeof WorkerOutType.GpuPeer
+      readonly connectionGen: number
+      readonly pid: number
+      readonly generation: number
+    }
+  | (GpuTarget & { readonly type: typeof WorkerOutType.GpuBind })
+  | (GpuKey & { readonly type: typeof WorkerOutType.GpuUnbind })
+  | (GpuKey & { readonly type: typeof WorkerOutType.GpuAbandon; readonly ticket: number })
   | { readonly type: typeof WorkerOutType.Ready }
   | {
       readonly type: typeof WorkerOutType.ToplevelRegistered

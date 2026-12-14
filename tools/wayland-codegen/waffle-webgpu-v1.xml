@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="waffle_webgpu_v1">
+  <interface name="waffle_webgpu_manager_v1" version="1">
+    <enum name="error">
+      <entry name="already_constructed" value="0"/>
+      <entry name="ineligible" value="1"/>
+      <entry name="invalid_surface" value="2"/>
+      <entry name="invalid_ticket" value="3"/>
+      <entry name="stale_generation" value="4"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="get_surface">
+      <arg name="id" type="new_id" interface="waffle_webgpu_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="waffle_webgpu_surface_v1" version="1">
+    <enum name="revoke_reason">
+      <entry name="surface_lost" value="0"/>
+      <entry name="grant_revoked" value="1"/>
+      <entry name="client_destroyed" value="2"/>
+    </enum>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="redeem_ticket">
+      <arg name="buffer" type="new_id" interface="wl_buffer"/>
+      <arg name="ticket" type="uint"/>
+      <arg name="resize_generation" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+
+    <request name="abandon_ticket">
+      <arg name="ticket" type="uint"/>
+      <arg name="resize_generation" type="uint"/>
+    </request>
+
+    <event name="bound">
+      <arg name="binding_id" type="uint"/>
+      <arg name="resize_generation" type="uint"/>
+    </event>
+
+    <event name="revoked">
+      <arg name="reason" type="uint"/>
+    </event>
+  </interface>
+</protocol>

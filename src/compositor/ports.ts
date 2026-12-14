@@ -30,6 +30,7 @@ export interface CompositorQuotas {
   readonly maxBuffersPerClient: number
   readonly maxSurfacesPerClient: number
   readonly maxFrameCallbacksPerSurface: number
+  readonly maxWebGpuBindingsPerClient: number
 }
 
 export const DEFAULT_COMPOSITOR_QUOTAS: CompositorQuotas = {
@@ -43,6 +44,7 @@ export const DEFAULT_COMPOSITOR_QUOTAS: CompositorQuotas = {
   maxBuffersPerClient: 512,
   maxSurfacesPerClient: 128,
   maxFrameCallbacksPerSurface: 64,
+  maxWebGpuBindingsPerClient: 16,
 }
 
 export interface Rect {
@@ -60,6 +62,15 @@ export interface CommittedBufferSnapshot {
   readonly height: number
   readonly stride: number
   readonly format: number
+}
+
+export interface CommittedWebGpuBufferSnapshot {
+  readonly bufferId: number
+  readonly bindingKey: number
+  readonly ticket: number
+  readonly resizeGeneration: number
+  readonly width: number
+  readonly height: number
 }
 
 export interface SubsurfaceSnapshot {
@@ -90,6 +101,7 @@ export interface SurfaceCommitEvent {
   readonly surfaceIncarnation: number
   readonly commitSeq: number
   readonly buffer: CommittedBufferSnapshot | null
+  readonly webGpuBuffer: CommittedWebGpuBufferSnapshot | null
   readonly bufferChanged: boolean
   readonly bufferNeedsRead: boolean
   readonly surfaceDamage: readonly Rect[]
@@ -184,6 +196,20 @@ export interface CompositorSink {
   onSelectionChanged?(event: SelectionOfferEvent): void
   onHostSelectionReceive?(connectionGen: number, mimeType: string, fdHandle: number): void
   onTextInputStateChanged?(event: TextInputStateEvent): void
+  onWebGpuBind?(
+    connectionGen: number,
+    surfaceId: number,
+    surfaceIncarnation: number,
+    bindingKey: number,
+    resizeGeneration: number,
+  ): boolean
+  onWebGpuUnbind?(connectionGen: number, bindingKey: number, resizeGeneration: number): void
+  onWebGpuAbandonTicket?(
+    connectionGen: number,
+    bindingKey: number,
+    resizeGeneration: number,
+    ticket: number,
+  ): void
   onClientDisconnected?(connectionGen: number): void
 }
 

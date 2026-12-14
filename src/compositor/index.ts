@@ -22,6 +22,7 @@ export {
   FdKind,
   type ClientTransport,
   type CommittedBufferSnapshot,
+  type CommittedWebGpuBufferSnapshot,
   type CompositorQuotas,
   type CompositorSink,
   type CursorUpdateEvent,
@@ -44,9 +45,27 @@ export {
   type InterfaceSpec,
   type MessageSpec,
 } from './protocol/tables'
-export { DEFAULT_ADVERTISED_GLOBALS, WaylandServer, type WaylandServerOptions } from './server'
+export {
+  DEFAULT_ADVERTISED_GLOBALS,
+  WaylandServer,
+  type AcceptClientOptions,
+  type WaylandServerOptions,
+} from './server'
 export { isSupportedShmFormat, ShmManager, type ShmBuffer, type ShmPool } from './shm'
-export { SurfaceRole, type SurfaceRoleValue, type SurfaceState } from './surface'
+export {
+  SurfaceRole,
+  type SurfaceBuffer,
+  type SurfaceRoleValue,
+  type SurfaceState,
+} from './surface'
+export {
+  BufferKind,
+  NO_PRESENT_TICKET,
+  WebGpuManager,
+  type WebGpuBinding,
+  type WebGpuBuffer,
+  type WebGpuManagerCallbacks,
+} from './webgpu'
 export {
   align4,
   encodeMessage,
