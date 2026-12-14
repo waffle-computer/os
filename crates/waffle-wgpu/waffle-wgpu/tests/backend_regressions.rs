@@ -992,3 +992,92 @@ fn detaching_already_delivered_token_drops_on_late_outside_lock() {
             .contains(&(object_kind::BUFFER, handle_val))
     );
 }
+
+#[test]
+fn nested_device_wait_inside_first_map_callback_drains_second_ready_map() {
+    let (_gpu, _instance, _adapter, device, _queue) = setup_mock(32);
+    let first = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let second = map_buffer(&device, wgpu::BufferUsages::MAP_READ, false);
+    let second_calls = Arc::new(Mutex::new(0u32));
+    let nested_result: Arc<Mutex<Option<Result<wgpu::PollStatus, wgpu::PollError>>>> =
+        Arc::default();
+
+    let device_nested = device.clone();
+    let nested_slot = nested_result.clone();
+    first.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        assert!(res.is_ok());
+        let status = device_nested.poll(wgpu::PollType::wait_indefinitely());
+        *nested_slot.lock().unwrap() = Some(status);
+    });
+    let second_cb = second_calls.clone();
+    second.slice(..).map_async(wgpu::MapMode::Read, move |res| {
+        assert!(res.is_ok());
+        *second_cb.lock().unwrap() += 1;
+    });
+
+    assert!(matches!(
+        device.poll(wgpu::PollType::wait_indefinitely()),
+        Ok(wgpu::PollStatus::QueueEmpty)
+    ));
+    assert!(matches!(
+        *nested_result.lock().unwrap(),
+        Some(Ok(wgpu::PollStatus::QueueEmpty))
+    ));
+    assert_eq!(*second_calls.lock().unwrap(), 1);
+}
+
+#[test]
+fn concurrent_failure_during_drain_handoff_never_strands_settled_callbacks() {
+    let gpu = MockRuntimeGpu::new();
+    let conn = GpuConnection::with_transport(Arc::new(gpu.clone()));
+    conn.open().unwrap();
+
+    // Token 1 triggers a user callback; Token 2 stays pending until Thread B fails the connection.
+    let token1 = conn.alloc_token().unwrap();
+    let token2 = conn.alloc_token().unwrap();
+    let entered_cb1 = Arc::new(std::sync::Barrier::new(2));
+    let allow_cb1_exit = Arc::new(std::sync::Barrier::new(2));
+    let cb2_settled = Arc::new(Mutex::new(0u32));
+
+    let entered_clone = entered_cb1.clone();
+    let exit_clone = allow_cb1_exit.clone();
+    conn.register_token_callback(
+        token1,
+        Box::new(move |rec| {
+            assert!(rec.is_some());
+            entered_clone.wait();
+            exit_clone.wait();
+        }),
+    );
+    let cb2_clone = cb2_settled.clone();
+    conn.register_token_callback(
+        token2,
+        Box::new(move |rec| {
+            assert!(rec.is_none());
+            *cb2_clone.lock().unwrap() += 1;
+        }),
+    );
+    conn.write_command(op::QUEUE_ON_SUBMITTED_WORK_DONE, |w| {
+        w.write_token(token1);
+        w.write_handle(WireHandle::new(2, 1));
+    })
+    .unwrap();
+
+    let conn_b = conn.clone();
+    let gpu_b = gpu.clone();
+    let helper = std::thread::spawn(move || {
+        entered_cb1.wait();
+        gpu_b.state.lock().unwrap().fail_completions = true;
+        // Fails connection while Thread A is inside drain_ready_user_callbacks.
+        let _ = conn_b.poll(0);
+        allow_cb1_exit.wait();
+    });
+
+    let _ = conn.poll(0);
+    helper.join().unwrap();
+    assert_eq!(
+        *cb2_settled.lock().unwrap(),
+        1,
+        "settled callback must run exactly once without being stranded"
+    );
+}

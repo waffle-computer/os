@@ -95,7 +95,7 @@ struct ConnectionInner {
     ready_user_callbacks: VecDeque<DeferredCallback>,
     /// True while an outer `drain_ready_user_callbacks` loop is running, so re-entrant failure
     /// paths enqueue settled user callbacks instead of overtaking the currently executing one.
-    draining_user_callbacks: bool,
+    user_callback_depth: usize,
     frame_credits: HashMap<WireHandle, u32>,
     lost_surfaces: HashSet<WireHandle>,
     failed_surfaces: HashSet<WireHandle>,
@@ -119,7 +119,7 @@ impl ConnectionInner {
             token_callbacks: HashMap::new(),
             cancelled_callbacks: HashMap::new(),
             ready_user_callbacks: VecDeque::new(),
-            draining_user_callbacks: false,
+            user_callback_depth: 0,
             frame_credits: HashMap::new(),
             lost_surfaces: HashSet::new(),
             failed_surfaces: HashSet::new(),
@@ -416,13 +416,29 @@ struct ShutdownState {
     _device_lost: HashMap<WireHandle, DeviceLostCallback>,
 }
 
-/// Resets `draining_user_callbacks` when the outer drain loop exits or unwinds.
-struct DrainGuard<'a>(&'a Mutex<ConnectionInner>);
+/// Decrements `user_callback_depth` if a user callback unwinds while draining.
+struct DrainGuard<'a> {
+    inner: &'a Mutex<ConnectionInner>,
+    armed: bool,
+}
+
+impl<'a> DrainGuard<'a> {
+    fn new(inner: &'a Mutex<ConnectionInner>) -> Self {
+        Self { inner, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
 
 impl Drop for DrainGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut inner) = self.0.lock() {
-            inner.draining_user_callbacks = false;
+        if !self.armed {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.user_callback_depth = inner.user_callback_depth.saturating_sub(1);
         }
     }
 }
@@ -671,17 +687,25 @@ impl GpuConnection {
         drop(removed);
     }
 
-    fn drain_ready_user_callbacks(&self) {
+    fn drain_ready_user_callbacks(&self, defer_if_draining: bool) {
         {
             let mut inner = self.inner.lock().unwrap();
-            if inner.draining_user_callbacks {
+            if defer_if_draining && inner.user_callback_depth > 0 {
                 return;
             }
-            inner.draining_user_callbacks = true;
+            inner.user_callback_depth += 1;
         }
-        let _guard = DrainGuard(&self.inner);
+        let mut guard = DrainGuard::new(&self.inner);
         loop {
-            let next = self.inner.lock().unwrap().ready_user_callbacks.pop_front();
+            let next = {
+                let mut inner = self.inner.lock().unwrap();
+                let item = inner.ready_user_callbacks.pop_front();
+                if item.is_none() {
+                    inner.user_callback_depth = inner.user_callback_depth.saturating_sub(1);
+                    guard.disarm();
+                }
+                item
+            };
             let Some(item) = next else {
                 break;
             };
@@ -695,7 +719,7 @@ impl GpuConnection {
         internal: Vec<DeferredCallback>,
     ) -> Result<T, ConnectionError> {
         run_callbacks(internal);
-        self.drain_ready_user_callbacks();
+        self.drain_ready_user_callbacks(true);
         Err(err)
     }
 
@@ -721,7 +745,7 @@ impl GpuConnection {
             Err((err, internal)) => return self.finish_failure(err, internal),
         };
         run_callbacks(internal);
-        self.drain_ready_user_callbacks();
+        self.drain_ready_user_callbacks(false);
         if let Some(reason) = self.inner.lock().unwrap().closed_reason {
             return Err(ConnectionError::Closed(reason));
         }
@@ -847,7 +871,7 @@ impl GpuConnection {
             inner.take_shutdown_state(self.transport.as_ref())
         };
         run_callbacks(state.internal);
-        self.drain_ready_user_callbacks();
+        self.drain_ready_user_callbacks(true);
         drop((state._uncaptured, state._device_lost));
     }
 }
