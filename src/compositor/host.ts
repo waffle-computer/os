@@ -6,11 +6,39 @@ import type {
   DisplayHostSurface,
   WaylandRuntimePort,
 } from '../session/wayland'
-import { DEFAULT_OUTPUT_CONFIG, type OutputConfig, type ToplevelStateSnapshot } from './ports'
-import { WlPointerButtonState } from './protocol/enums'
+import {
+  createFloatingWindowManager,
+  hitTestSurfaces,
+  IDENTITY_AFFINE,
+  KeyForwardResult,
+  KeyboardStateTracker,
+  mapKeyboardCodeToEvdev,
+  WindowKind,
+  WindowTree,
+  type KeyForwardResultValue,
+  type ResizeEdgeValue,
+  type WindowStateFlagValue,
+} from '../wm'
+import { CursorDomController, type AppliedCursor } from './cursor-dom'
+import { ImeBridge } from './ime-bridge'
+import { PopupLayer, type MountedPopup } from './popup-layer'
+import {
+  DEFAULT_OUTPUT_CONFIG,
+  type OutputConfig,
+  type Rect,
+  type TextInputStateEvent,
+  type ToplevelStateSnapshot,
+} from './ports'
+import {
+  WlKeyboardKeyState,
+  WlPointerAxis,
+  WlPointerAxisSource,
+  WlPointerButtonState,
+} from './protocol/enums'
 import {
   WorkerInType,
   WorkerOutType,
+  type CursorImagePayload,
   type SurfaceCommitPayload,
   type WorkerInMessage,
   type WorkerOutMessage,
@@ -33,9 +61,30 @@ const LinuxButton = {
 } as const
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
-const CASCADE_STEP_PX = 28
-const CASCADE_ORIGIN_X = 48
-const CASCADE_ORIGIN_Y = 36
+const WHEEL_LINE_PX = 16
+const WHEEL_PAGE_PX = 120
+const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
+const BROWSER_DEFAULT_CHORD_CODES = new Set([
+  'KeyC',
+  'KeyV',
+  'KeyX',
+  'KeyT',
+  'KeyW',
+  'KeyR',
+  'KeyL',
+  'KeyN',
+])
+
+interface PendingPasteKey {
+  readonly connectionGen: number
+  readonly timeMs: number
+  readonly evdev: number
+  readonly depressed: number
+  readonly latched: number
+  readonly locked: number
+  readonly group: number
+  readonly timer: ReturnType<typeof setTimeout>
+}
 
 export interface WorkerPort {
   onmessage: ((event: MessageEvent<WorkerOutMessage>) => void) | null
@@ -46,10 +95,14 @@ export interface WorkerPort {
 
 export interface CompositorHostOptions {
   readonly container: HTMLElement
+  readonly overlayRoot?: HTMLElement
+  readonly windowTree?: WindowTree<HTMLElement>
   readonly wayland: WaylandRuntimePort
   readonly output?: Partial<OutputConfig>
   readonly createWorker?: () => WorkerPort
   readonly onWindowCountChange?: (count: number) => void
+  readonly onClipboardStatus?: (message: string) => void
+  readonly onClipboardPending?: (hasPending: boolean) => void
   readonly onError?: (message: string) => void
 }
 
@@ -60,19 +113,31 @@ interface MountedSurface {
   readonly surfaceIncarnation: number
   readonly canvas: HTMLCanvasElement
   readonly displaySurface: DisplayHostSurface
+  logicalWidth: number
+  logicalHeight: number
+  inputRegion: readonly Rect[] | null
 }
 
 interface MountedWindow {
   readonly key: string
+  readonly windowId: string
   readonly connectionGen: number
   readonly toplevelId: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
-  readonly root: HTMLElement
-  readonly titleEl: HTMLElement
   readonly surfaceHost: HTMLElement
   readonly subCanvases: Map<string, HTMLElement>
+  snapshot: ToplevelStateSnapshot
+  logicalWidth: number
+  logicalHeight: number
   mapped: boolean
+}
+
+export interface ClipboardExportResult {
+  readonly ok: boolean
+  readonly denied?: boolean
+  readonly text?: string
+  readonly error?: string
 }
 
 function surfaceKey(connectionGen: number, surfaceId: number, incarnation: number): string {
@@ -81,6 +146,10 @@ function surfaceKey(connectionGen: number, surfaceId: number, incarnation: numbe
 
 function toplevelKey(connectionGen: number, toplevelId: number): string {
   return `${connectionGen}:${toplevelId}`
+}
+
+function windowIdFor(connectionGen: number, toplevelId: number): string {
+  return `wl-${connectionGen}-${toplevelId}`
 }
 
 function mapPointerButton(button: number): number | null {
@@ -130,29 +199,95 @@ function isFullRefreshError(error: unknown): boolean {
   )
 }
 
+function normalizeWheelDelta(delta: number, deltaMode: number): number {
+  if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * WHEEL_LINE_PX
+  if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return delta * WHEEL_PAGE_PX
+  return delta
+}
+
+function isGestureDenial(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  return (
+    error.name === 'NotAllowedError' || /denied|permission|gesture|activation/i.test(error.message)
+  )
+}
+
 export class CompositorHost {
-  readonly #container: HTMLElement
   readonly #wayland: WaylandRuntimePort
   readonly #worker: WorkerPort
+  readonly #tree: WindowTree<HTMLElement>
+  readonly #ownsTree: boolean
   readonly #onWindowCountChange?: (count: number) => void
+  readonly #onClipboardStatus?: (message: string) => void
+  readonly #onClipboardPending?: (hasPending: boolean) => void
   readonly #onError?: (message: string) => void
   readonly #windows = new Map<string, MountedWindow>()
+  readonly #windowById = new Map<string, MountedWindow>()
   readonly #windowBySurface = new Map<string, MountedWindow>()
   readonly #parentWindowBySubsurface = new Map<string, MountedWindow>()
   readonly #surfaces = new Map<string, MountedSurface>()
   readonly #presentChains = new Map<string, Promise<void>>()
+  readonly #selectionWaiters = new Map<
+    number,
+    (res: { readonly ok: boolean; readonly text?: string; readonly error?: string }) => void
+  >()
+  readonly #textInputStates = new Map<number, TextInputStateEvent>()
+  readonly #keyboard = new KeyboardStateTracker()
+  readonly #cursors = new CursorDomController()
+  readonly #ime: ImeBridge
+  readonly #popups: PopupLayer
+  readonly #abort = new AbortController()
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
+  #focusedWayland: MountedWindow | null = null
+  #pendingClipboardText: string | null = null
+  #pendingPasteKey: PendingPasteKey | null = null
+  #lastPointerX = 0
+  #lastPointerY = 0
+  #nextSelectionReqId = 1
   #frameNeeded = false
   #rafId: number | null = null
-  #cascadeIndex = 0
   #disposed = false
 
   constructor(options: CompositorHostOptions) {
-    this.#container = options.container
     this.#wayland = options.wayland
     this.#onWindowCountChange = options.onWindowCountChange
+    this.#onClipboardStatus = options.onClipboardStatus
+    this.#onClipboardPending = options.onClipboardPending
     this.#onError = options.onError
+
+    if (options.windowTree) {
+      this.#tree = options.windowTree
+      this.#ownsTree = false
+    } else {
+      this.#ownsTree = true
+      this.#tree = new WindowTree<HTMLElement>({
+        onConfigure: (id, width, height, states) =>
+          this.handleWindowConfigure(id, width, height, states),
+        onFocusChanged: (id) => this.handleWindowFocusChanged(id),
+        onCloseRequested: (id) => this.handleWindowCloseRequested(id),
+        onLayoutReported: () => this.handleLayoutReported(),
+      })
+      this.#tree.swapManager(createFloatingWindowManager(), options.container)
+    }
+
+    const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
+    this.#ime = new ImeBridge(overlayRoot, {
+      onCommit: (connectionGen, commit) => {
+        if (this.#disposed) return
+        this.#worker.postMessage({ type: WorkerInType.TextInputCommit, connectionGen, commit })
+      },
+    })
+    this.#popups = new PopupLayer(
+      overlayRoot,
+      (connectionGen, surfaceId) => this.#resolveSurfaceOrigin(connectionGen, surfaceId),
+      () => this.#focusedWayland?.connectionGen ?? null,
+      (connectionGen) => {
+        if (this.#disposed) return
+        this.#worker.postMessage({ type: WorkerInType.DismissPopups, connectionGen })
+      },
+    )
+
     const createWorker =
       options.createWorker ??
       (() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }))
@@ -163,6 +298,7 @@ export class CompositorHost {
     this.#worker.onerror = (event) => {
       this.#onError?.(event.message || 'Compositor worker error')
     }
+
     const output: OutputConfig = {
       ...DEFAULT_OUTPUT_CONFIG,
       width: Math.max(1, Math.round(options.output?.width ?? window.innerWidth)),
@@ -175,10 +311,13 @@ export class CompositorHost {
         type: WorkerInType.Init,
         listenerPort: options.wayland.listenerPort,
         readRectsPort: options.wayland.readRectsPort,
+        keymapHandle: options.wayland.keymapHandle,
+        keymapSize: options.wayland.keymapSize,
         output,
       },
       [options.wayland.listenerPort, options.wayland.readRectsPort],
     )
+    this.#bindGlobalListeners(options.container.ownerDocument)
   }
 
   get windowCount(): number {
@@ -193,6 +332,30 @@ export class CompositorHost {
     return this.#surfaces.size
   }
 
+  get popupCount(): number {
+    return this.#popups.count
+  }
+
+  get imeElement(): HTMLTextAreaElement {
+    return this.#ime.element
+  }
+
+  get focusedWindowId(): string | null {
+    return this.#focusedWayland?.windowId ?? null
+  }
+
+  get focusedConnectionGen(): number | null {
+    return this.#focusedWayland?.connectionGen ?? null
+  }
+
+  get hasPendingClipboardExport(): boolean {
+    return this.#pendingClipboardText !== null
+  }
+
+  getAppliedCursor(connectionGen: number): AppliedCursor | undefined {
+    return this.#cursors.getApplied(connectionGen)
+  }
+
   updateOutput(output: Partial<OutputConfig>): void {
     if (this.#disposed) return
     this.#worker.postMessage({ type: WorkerInType.OutputUpdate, output })
@@ -203,14 +366,222 @@ export class CompositorHost {
     this.#worker.postMessage({ type: WorkerInType.CloseToplevel, connectionGen, toplevelId })
   }
 
+  handleWindowConfigure(
+    windowId: string,
+    width: number,
+    height: number,
+    states: readonly WindowStateFlagValue[],
+  ): void {
+    if (this.#disposed) return
+    const win = this.#windowById.get(windowId)
+    if (!win) return
+    this.#worker.postMessage({
+      type: WorkerInType.ConfigureToplevel,
+      connectionGen: win.connectionGen,
+      toplevelId: win.toplevelId,
+      width,
+      height,
+      states,
+    })
+  }
+
+  handleWindowFocusChanged(focusedId: string | null): void {
+    if (this.#disposed) return
+    const next = focusedId ? (this.#windowById.get(focusedId) ?? null) : null
+    if (this.#focusedWayland === next) return
+    this.#clearPendingPasteKey()
+    this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
+    if (this.#focusedWayland) {
+      this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
+      this.#worker.postMessage({
+        type: WorkerInType.KeyboardLeave,
+        connectionGen: this.#focusedWayland.connectionGen,
+        surfaceId: this.#focusedWayland.surfaceId,
+      })
+      this.#ime.deactivate()
+    }
+    this.#focusedWayland = next
+    if (!next) return
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardEnter,
+      connectionGen: next.connectionGen,
+      surfaceId: next.surfaceId,
+      keys: this.#keyboard.heldKeycodes,
+    })
+    const tiState = this.#textInputStates.get(next.connectionGen)
+    if (tiState && tiState.enabled) {
+      this.#ime.updateState(tiState, true)
+      this.#syncImeOrigin(next)
+      return
+    }
+    if (next.surfaceHost.ownerDocument.activeElement !== next.surfaceHost) {
+      next.surfaceHost.focus({ preventScroll: true })
+    }
+  }
+
+  handleWindowCloseRequested(windowId: string): boolean {
+    const win = this.#windowById.get(windowId)
+    if (!win) return false
+    this.closeToplevel(win.connectionGen, win.toplevelId)
+    return true
+  }
+
+  handleLayoutReported(): void {
+    this.#popups.repositionAll()
+    if (this.#focusedWayland) this.#syncImeOrigin(this.#focusedWayland)
+  }
+
+  handleKeyDown(event: KeyboardEvent): KeyForwardResultValue {
+    if (this.#disposed || !this.#focusedWayland) return KeyForwardResult.Ignored
+    if (event.isComposing || this.#ime.composing || event.key === 'Process') {
+      return KeyForwardResult.Ignored
+    }
+    const result = this.#keyboard.onKeyDown(event)
+    if (!result) {
+      if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
+      this.#ime.noteKeyForwarded()
+      const keepDefault =
+        (event.ctrlKey || event.metaKey) && BROWSER_DEFAULT_CHORD_CODES.has(event.code)
+      return keepDefault ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
+    }
+    this.#ime.noteKeyForwarded()
+    this.#flushPendingPasteKey()
+    const connectionGen = this.#focusedWayland.connectionGen
+    const timeMs = Math.round(event.timeStamp)
+    const isCtrlOrMeta = event.ctrlKey || event.metaKey
+    if (isCtrlOrMeta && !event.altKey && event.code === 'KeyV') {
+      this.#pendingPasteKey = {
+        connectionGen,
+        timeMs,
+        evdev: result.evdev,
+        depressed: result.masks.depressed,
+        latched: result.masks.latched,
+        locked: result.masks.locked,
+        group: result.masks.group,
+        timer: setTimeout(() => this.#flushPendingPasteKey(), 0),
+      }
+      return KeyForwardResult.KeepDefault
+    }
+    this.#postKeyPress(connectionGen, timeMs, result.evdev, result.masks)
+    return isCtrlOrMeta && BROWSER_DEFAULT_CHORD_CODES.has(event.code)
+      ? KeyForwardResult.KeepDefault
+      : KeyForwardResult.Consumed
+  }
+
+  handleKeyUp(event: KeyboardEvent): boolean {
+    if (this.#disposed || !this.#focusedWayland) return false
+    const result = this.#keyboard.onKeyUp(event)
+    if (!result) return false
+    this.#flushPendingPasteKey()
+    const connectionGen = this.#focusedWayland.connectionGen
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardKey,
+      connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      key: result.evdev,
+      state: WlKeyboardKeyState.Released,
+    })
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardModifiers,
+      connectionGen,
+      depressed: result.masks.depressed,
+      latched: result.masks.latched,
+      locked: result.masks.locked,
+      group: result.masks.group,
+    })
+    return true
+  }
+
+  importHostClipboardText(text: string | null): void {
+    if (this.#disposed) return
+    this.#worker.postMessage({ type: WorkerInType.SetHostSelection, text })
+  }
+
+  readActiveSelectionText(
+    mimeType: string = DEFAULT_CLIPBOARD_MIME,
+  ): Promise<{ readonly ok: boolean; readonly text?: string; readonly error?: string }> {
+    if (this.#disposed) {
+      return Promise.resolve({ ok: false, error: 'Compositor disposed' })
+    }
+    const requestId = this.#nextSelectionReqId++
+    return new Promise((resolve) => {
+      this.#selectionWaiters.set(requestId, resolve)
+      this.#worker.postMessage({ type: WorkerInType.ReadSelection, requestId, mimeType })
+    })
+  }
+
+  async exportSelectionToHostClipboard(
+    writeClipboard?: (text: string) => Promise<void>,
+  ): Promise<ClipboardExportResult> {
+    const read = await this.readActiveSelectionText(DEFAULT_CLIPBOARD_MIME)
+    if (!read.ok || read.text === undefined) {
+      return { ok: false, error: read.error ?? 'No active selection' }
+    }
+    const writer =
+      writeClipboard ??
+      (async (text: string) => {
+        if (!navigator.clipboard?.writeText) {
+          throw new DOMException('Clipboard API unavailable', 'NotAllowedError')
+        }
+        await navigator.clipboard.writeText(text)
+      })
+    try {
+      await writer(read.text)
+      this.#pendingClipboardText = null
+      this.#onClipboardPending?.(false)
+      this.#onClipboardStatus?.('Copied Wayland selection to clipboard.')
+      return { ok: true, text: read.text }
+    } catch (error) {
+      const denied = isGestureDenial(error)
+      const detail = error instanceof Error ? error.message : String(error)
+      if (denied) {
+        this.#pendingClipboardText = read.text
+        this.#onClipboardPending?.(true)
+        this.#onClipboardStatus?.('Clipboard write denied without a user gesture.')
+      }
+      return { ok: false, denied, text: read.text, error: detail }
+    }
+  }
+
+  async confirmPendingClipboardExport(
+    writeClipboard?: (text: string) => Promise<void>,
+  ): Promise<ClipboardExportResult> {
+    const text = this.#pendingClipboardText
+    if (text === null) return { ok: false, error: 'No pending clipboard export' }
+    const writer =
+      writeClipboard ??
+      (async (value: string) => {
+        if (!navigator.clipboard?.writeText) {
+          throw new DOMException('Clipboard API unavailable', 'NotAllowedError')
+        }
+        await navigator.clipboard.writeText(value)
+      })
+    try {
+      await writer(text)
+      this.#pendingClipboardText = null
+      this.#onClipboardPending?.(false)
+      this.#onClipboardStatus?.('Copied Wayland selection to clipboard.')
+      return { ok: true, text }
+    } catch (error) {
+      const denied = isGestureDenial(error)
+      const detail = error instanceof Error ? error.message : String(error)
+      return { ok: false, denied, text, error: detail }
+    }
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
+    this.#abort.abort()
     if (this.#rafId !== null) {
       cancelAnimationFrame(this.#rafId)
       this.#rafId = null
     }
     this.#frameNeeded = false
+    for (const waiter of this.#selectionWaiters.values()) {
+      waiter({ ok: false, error: 'Compositor disposed' })
+    }
+    this.#selectionWaiters.clear()
     try {
       this.#worker.postMessage({ type: WorkerInType.Dispose })
     } catch {
@@ -225,13 +596,127 @@ export class CompositorHost {
     }
     this.#surfaces.clear()
     for (const win of this.#windows.values()) {
-      win.root.remove()
+      this.#tree.removeWindow(win.windowId)
+      win.surfaceHost.remove()
     }
     this.#windows.clear()
+    this.#windowById.clear()
     this.#windowBySurface.clear()
     this.#parentWindowBySubsurface.clear()
     this.#presentChains.clear()
-    this.#onWindowCountChange?.(0)
+    this.#textInputStates.clear()
+    this.#focusedWayland = null
+    this.#clearPendingPasteKey()
+    this.#pendingClipboardText = null
+    this.#onClipboardPending?.(false)
+    this.#cursors.dispose()
+    this.#ime.dispose()
+    this.#popups.dispose()
+    if (this.#ownsTree) this.#tree.dispose()
+  }
+
+  #bindGlobalListeners(doc: Document): void {
+    const signal = this.#abort.signal
+    window.addEventListener(
+      'blur',
+      () => {
+        this.#clearPendingPasteKey()
+        if (this.#focusedWayland) {
+          this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
+        }
+        this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
+      },
+      { signal },
+    )
+    doc.addEventListener(
+      'paste',
+      (event) => {
+        if (!this.#focusedWayland) return
+        const text = event.clipboardData?.getData('text/plain')
+        if (typeof text === 'string') {
+          this.importHostClipboardText(text)
+        }
+        this.#flushPendingPasteKey()
+      },
+      { signal },
+    )
+    doc.addEventListener(
+      'copy',
+      () => {
+        if (!this.#focusedWayland) return
+        void this.exportSelectionToHostClipboard()
+      },
+      { signal },
+    )
+    doc.addEventListener(
+      'pointermove',
+      (event) => {
+        this.#lastPointerX = event.clientX
+        this.#lastPointerY = event.clientY
+      },
+      { signal, capture: true },
+    )
+  }
+
+  #postKeyPress(
+    connectionGen: number,
+    timeMs: number,
+    evdev: number,
+    masks: { depressed: number; latched: number; locked: number; group: number },
+  ): void {
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardModifiers,
+      connectionGen,
+      depressed: masks.depressed,
+      latched: masks.latched,
+      locked: masks.locked,
+      group: masks.group,
+    })
+    this.#worker.postMessage({
+      type: WorkerInType.KeyboardKey,
+      connectionGen,
+      timeMs,
+      key: evdev,
+      state: WlKeyboardKeyState.Pressed,
+    })
+  }
+
+  #flushPendingPasteKey(): void {
+    const pending = this.#pendingPasteKey
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.#pendingPasteKey = null
+    if (this.#disposed || this.#focusedWayland?.connectionGen !== pending.connectionGen) return
+    this.#postKeyPress(pending.connectionGen, pending.timeMs, pending.evdev, pending)
+  }
+
+  #clearPendingPasteKey(): void {
+    if (!this.#pendingPasteKey) return
+    clearTimeout(this.#pendingPasteKey.timer)
+    this.#pendingPasteKey = null
+  }
+
+  #releaseHeldKeysOn(connectionGen: number): void {
+    const released = this.#keyboard.releaseAll()
+    for (const key of released.releasedKeycodes) {
+      this.#worker.postMessage({
+        type: WorkerInType.KeyboardKey,
+        connectionGen,
+        timeMs: Math.round(performance.now()),
+        key,
+        state: WlKeyboardKeyState.Released,
+      })
+    }
+    if (released.releasedKeycodes.length > 0) {
+      this.#worker.postMessage({
+        type: WorkerInType.KeyboardModifiers,
+        connectionGen,
+        depressed: 0,
+        latched: 0,
+        locked: 0,
+        group: 0,
+      })
+    }
   }
 
   #handleWorkerMessage(msg: WorkerOutMessage): void {
@@ -248,6 +733,40 @@ export class CompositorHost {
       case WorkerOutType.ToplevelUnmapped:
         this.#unmapToplevel(msg.connectionGen, msg.toplevelId)
         return
+      case WorkerOutType.ToplevelMoveRequested: {
+        const win = this.#windows.get(toplevelKey(msg.connectionGen, msg.toplevelId))
+        if (win && win.mapped) {
+          this.#tree.beginInteractiveMove(win.windowId, this.#lastPointerX, this.#lastPointerY)
+        }
+        return
+      }
+      case WorkerOutType.ToplevelResizeRequested: {
+        const win = this.#windows.get(toplevelKey(msg.connectionGen, msg.toplevelId))
+        if (win && win.mapped) {
+          this.#tree.beginInteractiveResize(
+            win.windowId,
+            msg.edges as ResizeEdgeValue,
+            this.#lastPointerX,
+            this.#lastPointerY,
+          )
+        }
+        return
+      }
+      case WorkerOutType.PopupRegistered: {
+        const popup = this.#popups.register(msg.snapshot)
+        const activeCursor = this.#cursors.getApplied(msg.snapshot.connectionGen)
+        if (activeCursor) popup.root.style.cursor = activeCursor.css
+        return
+      }
+      case WorkerOutType.PopupUnmapped: {
+        const popup = this.#popups.unmap(msg.connectionGen, msg.popupId)
+        if (popup) {
+          this.#disposeSurface(
+            surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation),
+          )
+        }
+        return
+      }
       case WorkerOutType.SurfaceCommit:
         this.#enqueueSurfaceCommit(msg.payload)
         return
@@ -255,7 +774,21 @@ export class CompositorHost {
         this.#enqueueTreeCommit(msg.group, msg.revision, msg.updates)
         return
       case WorkerOutType.CursorUpdated:
+        this.#applyCursor(msg.cursor)
         return
+      case WorkerOutType.TextInputState:
+        this.#handleTextInputState(msg.event)
+        return
+      case WorkerOutType.SelectionChanged:
+        return
+      case WorkerOutType.SelectionReadResult: {
+        const waiter = this.#selectionWaiters.get(msg.requestId)
+        if (waiter) {
+          this.#selectionWaiters.delete(msg.requestId)
+          waiter({ ok: msg.ok, text: msg.text, error: msg.error })
+        }
+        return
+      }
       case WorkerOutType.ClientDisconnected:
         this.#cleanupClient(msg.connectionGen)
         return
@@ -265,66 +798,132 @@ export class CompositorHost {
     }
   }
 
+  #applyCursor(payload: CursorImagePayload): void {
+    void this.#cursors.apply(payload, (connectionGen, applied) => {
+      for (const win of this.#windows.values()) {
+        if (win.connectionGen === connectionGen) {
+          win.surfaceHost.style.cursor = applied.css
+        }
+      }
+      this.#popups.applyCursor(connectionGen, applied.css)
+    })
+  }
+
+  #handleTextInputState(event: TextInputStateEvent): void {
+    this.#textInputStates.set(event.connectionGen, event)
+    const isFocused = this.#focusedWayland?.connectionGen === event.connectionGen
+    this.#ime.updateState(event, isFocused)
+    if (isFocused && this.#focusedWayland) {
+      this.#syncImeOrigin(this.#focusedWayland)
+    }
+  }
+
+  #syncImeOrigin(win: MountedWindow): void {
+    const rect = win.surfaceHost.getBoundingClientRect()
+    this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
+  }
+
+  #resolveSurfaceOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
+    if (surfaceId !== null) {
+      for (const surf of this.#surfaces.values()) {
+        if (surf.connectionGen === connectionGen && surf.surfaceId === surfaceId) {
+          const rect = surf.canvas.getBoundingClientRect()
+          return { x: rect.left, y: rect.top }
+        }
+      }
+      for (const win of this.#windows.values()) {
+        if (win.connectionGen === connectionGen && win.surfaceId === surfaceId) {
+          const rect = win.surfaceHost.getBoundingClientRect()
+          return { x: rect.left, y: rect.top }
+        }
+      }
+    }
+    return { x: 0, y: 0 }
+  }
+
   #registerToplevel(snapshot: ToplevelStateSnapshot): void {
     const key = toplevelKey(snapshot.connectionGen, snapshot.toplevelId)
     if (this.#windows.has(key)) return
-    const root = document.createElement('section')
-    root.className = 'wayland-window'
-    root.dataset.connection = String(snapshot.connectionGen)
-    root.dataset.toplevel = String(snapshot.toplevelId)
-    root.dataset.surface = String(snapshot.surfaceId)
-    if (snapshot.appId) root.dataset.appId = snapshot.appId
-    root.hidden = true
-    const offset = (this.#cascadeIndex++ % 8) * CASCADE_STEP_PX
-    root.style.left = `${CASCADE_ORIGIN_X + offset}px`
-    root.style.top = `${CASCADE_ORIGIN_Y + offset}px`
-
-    const bar = document.createElement('header')
-    bar.className = 'wayland-titlebar'
-    const titleEl = document.createElement('span')
-    titleEl.className = 'wayland-title'
-    titleEl.textContent = snapshot.title || snapshot.appId || 'Wayland Window'
-    const closeBtn = document.createElement('button')
-    closeBtn.type = 'button'
-    closeBtn.className = 'wayland-close'
-    closeBtn.setAttribute('aria-label', 'Close window')
-    closeBtn.textContent = '×'
-    closeBtn.addEventListener('click', () => {
-      this.closeToplevel(snapshot.connectionGen, snapshot.toplevelId)
-    })
-    bar.append(titleEl, closeBtn)
-
+    const windowId = windowIdFor(snapshot.connectionGen, snapshot.toplevelId)
     const surfaceHost = document.createElement('div')
     surfaceHost.className = 'wayland-surface-host'
-    root.append(bar, surfaceHost)
-    this.#container.append(root)
+    surfaceHost.tabIndex = -1
+    surfaceHost.dataset.connection = String(snapshot.connectionGen)
+    surfaceHost.dataset.toplevel = String(snapshot.toplevelId)
+    surfaceHost.dataset.surface = String(snapshot.surfaceId)
 
     const win: MountedWindow = {
       key,
+      windowId,
       connectionGen: snapshot.connectionGen,
       toplevelId: snapshot.toplevelId,
       surfaceId: snapshot.surfaceId,
       surfaceIncarnation: snapshot.surfaceIncarnation,
-      root,
-      titleEl,
       surfaceHost,
       subCanvases: new Map(),
+      snapshot,
+      logicalWidth: 0,
+      logicalHeight: 0,
       mapped: false,
     }
     this.#windows.set(key, win)
-    const surfKey = surfaceKey(
-      snapshot.connectionGen,
-      snapshot.surfaceId,
-      snapshot.surfaceIncarnation,
+    this.#windowById.set(windowId, win)
+    this.#windowBySurface.set(
+      surfaceKey(snapshot.connectionGen, snapshot.surfaceId, snapshot.surfaceIncarnation),
+      win,
     )
-    this.#windowBySurface.set(surfKey, win)
   }
 
   #updateToplevel(snapshot: ToplevelStateSnapshot): void {
     const win = this.#windows.get(toplevelKey(snapshot.connectionGen, snapshot.toplevelId))
     if (!win) return
-    win.titleEl.textContent = snapshot.title || snapshot.appId || 'Wayland Window'
-    if (snapshot.appId) win.root.dataset.appId = snapshot.appId
+    win.snapshot = snapshot
+    if (!win.mapped) return
+    this.#tree.updateWindow(win.windowId, {
+      title: snapshot.title || snapshot.appId || 'Wayland Window',
+      appId: snapshot.appId,
+      constraints: {
+        minWidth: snapshot.minWidth || 160,
+        minHeight: snapshot.minHeight || 120,
+        maxWidth: snapshot.maxWidth,
+        maxHeight: snapshot.maxHeight,
+      },
+      requestedState: {
+        maximized: snapshot.maximized,
+        fullscreen: snapshot.fullscreen,
+        minimized: snapshot.minimized,
+      },
+    })
+  }
+
+  #mapWindowInTree(win: MountedWindow): void {
+    if (win.mapped) return
+    win.mapped = true
+    const snap = win.snapshot
+    const cursor = this.#cursors.getApplied(win.connectionGen)
+    if (cursor) win.surfaceHost.style.cursor = cursor.css
+    this.#tree.addWindow({
+      id: win.windowId,
+      kind: WindowKind.Wayland,
+      title: snap.title || snap.appId || 'Wayland Window',
+      appId: snap.appId,
+      mount: win.surfaceHost,
+      constraints: {
+        minWidth: snap.minWidth || 160,
+        minHeight: snap.minHeight || 120,
+        maxWidth: snap.maxWidth,
+        maxHeight: snap.maxHeight,
+      },
+      preferredWidth: win.logicalWidth,
+      preferredHeight: win.logicalHeight,
+      requestedState: {
+        maximized: snap.maximized,
+        fullscreen: snap.fullscreen,
+        minimized: snap.minimized,
+      },
+      focus: true,
+    })
+    this.#onWindowCountChange?.(this.windowCount)
   }
 
   #unmapToplevel(connectionGen: number, toplevelId: number): void {
@@ -338,13 +937,28 @@ export class CompositorHost {
       this.#parentWindowBySubsurface.delete(subKey)
     }
     win.subCanvases.clear()
-    win.root.remove()
     this.#windows.delete(key)
+    this.#windowById.delete(win.windowId)
     this.#windowBySurface.delete(surfKey)
+    if (win.mapped) {
+      win.mapped = false
+      this.#tree.removeWindow(win.windowId)
+    }
+    win.surfaceHost.remove()
     this.#onWindowCountChange?.(this.windowCount)
   }
 
   #cleanupClient(connectionGen: number): void {
+    this.#cursors.cleanupConnection(connectionGen)
+    this.#textInputStates.delete(connectionGen)
+    if (this.#ime.activeConnectionGen === connectionGen) {
+      this.#ime.deactivate()
+    }
+    for (const popup of this.#popups.cleanupConnection(connectionGen)) {
+      this.#disposeSurface(
+        surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation),
+      )
+    }
     for (const win of Array.from(this.#windows.values())) {
       if (win.connectionGen === connectionGen) {
         this.#unmapToplevel(win.connectionGen, win.toplevelId)
@@ -383,16 +997,17 @@ export class CompositorHost {
     if (this.#disposed) return
     const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
     const win = this.#windowBySurface.get(key)
-    const parentWin = win ? undefined : this.#parentWindowBySubsurface.get(key)
+    const popup = win ? undefined : this.#popups.getBySurfaceKey(key)
+    const parentWin = win || popup ? undefined : this.#parentWindowBySubsurface.get(key)
     if (win) this.#trackSubsurfaces(win, payload)
     if (payload.unmapped) {
-      this.#unmapSurface(key, win)
+      this.#unmapSurface(key, win, popup)
       return
     }
     if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
     const frame = toShmFrame(payload)
     if (!frame) return
-    const surface = await this.#ensureMountedSurface(payload, win, parentWin)
+    const surface = await this.#ensureMountedSurface(payload, win, parentWin, popup)
     if (!surface || this.#disposed) return
     this.#syncSurfaceGeometry(surface, payload, win)
     if (win) this.#layoutSubsurfaces(win, payload)
@@ -402,11 +1017,8 @@ export class CompositorHost {
       this.#handlePresentError(error, [payload], payload.hasFrameCallbacks)
       return
     }
-    if (win && !win.mapped) {
-      win.mapped = true
-      win.root.hidden = false
-      this.#onWindowCountChange?.(this.windowCount)
-    }
+    if (win) this.#mapWindowInTree(win)
+    if (popup) this.#popups.markMapped(popup, true)
     if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
   }
 
@@ -433,12 +1045,17 @@ export class CompositorHost {
       if (payload.hasFrameCallbacks) wantsFrame = true
       const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
       if (payload.unmapped) {
-        this.#unmapSurface(key, i === 0 ? win : undefined)
+        this.#unmapSurface(key, i === 0 ? win : undefined, undefined)
         continue
       }
       const frame = toShmFrame(payload)
       if (!frame) continue
-      const surface = await this.#ensureMountedSurface(payload, i === 0 ? win : undefined, win)
+      const surface = await this.#ensureMountedSurface(
+        payload,
+        i === 0 ? win : undefined,
+        win,
+        undefined,
+      )
       if (!surface || this.#disposed) return
       this.#syncSurfaceGeometry(surface, payload, i === 0 ? win : undefined)
       groupUpdates.push({ surface: surface.displaySurface, frame })
@@ -454,11 +1071,7 @@ export class CompositorHost {
         this.#handlePresentError(error, updates, wantsFrame)
         return
       }
-      if (win && !win.mapped) {
-        win.mapped = true
-        win.root.hidden = false
-        this.#onWindowCountChange?.(this.windowCount)
-      }
+      if (win) this.#mapWindowInTree(win)
     }
     if (wantsFrame) this.#scheduleFrameTick()
   }
@@ -483,12 +1096,13 @@ export class CompositorHost {
     if (wantsFrame) this.#scheduleFrameTick()
   }
 
-  #unmapSurface(key: string, win?: MountedWindow): void {
+  #unmapSurface(key: string, win?: MountedWindow, popup?: MountedPopup): void {
     const mounted = this.#surfaces.get(key)
     if (mounted) mounted.displaySurface.unmap()
+    if (popup) this.#popups.markMapped(popup, false)
     if (win && win.mapped) {
       win.mapped = false
-      win.root.hidden = true
+      this.#tree.removeWindow(win.windowId)
       this.#onWindowCountChange?.(this.windowCount)
     }
   }
@@ -506,29 +1120,27 @@ export class CompositorHost {
     payload: SurfaceCommitPayload,
     ownerWindow?: MountedWindow,
     parentWindow?: MountedWindow,
+    popup?: MountedPopup,
   ): Promise<MountedSurface | null> {
     const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
     const existing = this.#surfaces.get(key)
     if (existing) return existing
-    const hostWindow = ownerWindow ?? parentWindow
-    if (!hostWindow) return null
+    const mountParent = ownerWindow?.surfaceHost ?? popup?.root ?? parentWindow?.surfaceHost
+    if (!mountParent) return null
     const display = await this.#ensureDisplay()
     if (this.#disposed) return null
     const again = this.#surfaces.get(key)
     if (again) return again
 
     const canvas = document.createElement('canvas')
-    canvas.className = ownerWindow ? 'wayland-canvas' : 'wayland-subsurface-canvas'
+    canvas.className = ownerWindow || popup ? 'wayland-canvas' : 'wayland-subsurface-canvas'
     canvas.dataset.surface = String(payload.surfaceId)
     canvas.style.width = `${Math.max(1, payload.logicalWidth)}px`
     canvas.style.height = `${Math.max(1, payload.logicalHeight)}px`
-    if (ownerWindow) {
-      hostWindow.surfaceHost.append(canvas)
-    } else {
-      hostWindow.surfaceHost.append(canvas)
-      hostWindow.subCanvases.set(key, canvas)
+    mountParent.append(canvas)
+    if (!ownerWindow && !popup && parentWindow) {
+      parentWindow.subCanvases.set(key, canvas)
     }
-    this.#bindPointerEvents(canvas, payload.connectionGen, payload.surfaceId)
     const displaySurface = display.createSurface(canvas, { imageId: payload.connectionGen })
     const mounted: MountedSurface = {
       key,
@@ -537,8 +1149,12 @@ export class CompositorHost {
       surfaceIncarnation: payload.surfaceIncarnation,
       canvas,
       displaySurface,
+      logicalWidth: Math.max(1, payload.logicalWidth),
+      logicalHeight: Math.max(1, payload.logicalHeight),
+      inputRegion: payload.inputRegion,
     }
     this.#surfaces.set(key, mounted)
+    this.#bindSurfaceInput(mounted)
     return mounted
   }
 
@@ -549,11 +1165,22 @@ export class CompositorHost {
   ): void {
     const width = Math.max(1, payload.logicalWidth)
     const height = Math.max(1, payload.logicalHeight)
+    mounted.logicalWidth = width
+    mounted.logicalHeight = height
+    mounted.inputRegion = payload.inputRegion
     mounted.canvas.style.width = `${width}px`
     mounted.canvas.style.height = `${height}px`
     if (ownerWindow) {
+      ownerWindow.logicalWidth = width
+      ownerWindow.logicalHeight = height
       ownerWindow.surfaceHost.style.width = `${width}px`
       ownerWindow.surfaceHost.style.height = `${height}px`
+      if (ownerWindow.mapped) {
+        this.#tree.updateWindow(ownerWindow.windowId, {
+          preferredWidth: width,
+          preferredHeight: height,
+        })
+      }
     }
   }
 
@@ -587,13 +1214,32 @@ export class CompositorHost {
     place(rootPayload.subsurfacesAbove, 1, 1)
   }
 
-  #bindPointerEvents(canvas: HTMLCanvasElement, connectionGen: number, surfaceId: number): void {
-    const coords = (event: PointerEvent) => {
+  #bindSurfaceInput(mounted: MountedSurface): void {
+    const { canvas, connectionGen, surfaceId } = mounted
+    const coords = (clientX: number, clientY: number) => {
       const rect = canvas.getBoundingClientRect()
-      return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+      const localX = clientX - rect.left
+      const localY = clientY - rect.top
+      const hit = hitTestSurfaces(
+        [
+          {
+            id: mounted.key,
+            width: mounted.logicalWidth,
+            height: mounted.logicalHeight,
+            transform: IDENTITY_AFFINE,
+            inputRegion: mounted.inputRegion,
+          },
+        ],
+        localX,
+        localY,
+      )
+      return hit ? { x: hit.localX, y: hit.localY } : null
     }
+
     canvas.addEventListener('pointerenter', (event) => {
-      const pos = coords(event)
+      if (event.pointerType === 'touch') return
+      const pos = coords(event.clientX, event.clientY)
+      if (!pos) return
       this.#worker.postMessage({
         type: WorkerInType.PointerEnter,
         connectionGen,
@@ -603,7 +1249,21 @@ export class CompositorHost {
       })
     })
     canvas.addEventListener('pointermove', (event) => {
-      const pos = coords(event)
+      if (event.pointerType === 'touch') {
+        const pos = coords(event.clientX, event.clientY)
+        if (!pos) return
+        this.#worker.postMessage({
+          type: WorkerInType.TouchMotion,
+          connectionGen,
+          timeMs: Math.round(event.timeStamp),
+          touchId: event.pointerId,
+          x: pos.x,
+          y: pos.y,
+        })
+        return
+      }
+      const pos = coords(event.clientX, event.clientY)
+      if (!pos) return
       this.#worker.postMessage({
         type: WorkerInType.PointerMotion,
         connectionGen,
@@ -624,14 +1284,73 @@ export class CompositorHost {
       })
     }
     canvas.addEventListener('pointerdown', (event) => {
+      const pos = coords(event.clientX, event.clientY)
+      if (!pos) return
+      if (event.pointerType === 'touch') {
+        this.#worker.postMessage({
+          type: WorkerInType.TouchDown,
+          connectionGen,
+          timeMs: Math.round(event.timeStamp),
+          surfaceId,
+          touchId: event.pointerId,
+          x: pos.x,
+          y: pos.y,
+        })
+        return
+      }
       sendButton(event, WlPointerButtonState.Pressed)
     })
     canvas.addEventListener('pointerup', (event) => {
+      if (event.pointerType === 'touch') {
+        this.#worker.postMessage({
+          type: WorkerInType.TouchUp,
+          connectionGen,
+          timeMs: Math.round(event.timeStamp),
+          touchId: event.pointerId,
+        })
+        return
+      }
       sendButton(event, WlPointerButtonState.Released)
     })
-    canvas.addEventListener('pointerleave', () => {
+    canvas.addEventListener('pointercancel', (event) => {
+      if (event.pointerType !== 'touch') return
+      this.#worker.postMessage({ type: WorkerInType.TouchCancel, connectionGen })
+    })
+    canvas.addEventListener('pointerleave', (event) => {
+      if (event.pointerType === 'touch') return
       this.#worker.postMessage({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
     })
+    canvas.addEventListener(
+      'wheel',
+      (event) => {
+        const timeMs = Math.round(event.timeStamp)
+        const dx = normalizeWheelDelta(event.deltaX, event.deltaMode)
+        const dy = normalizeWheelDelta(event.deltaY, event.deltaMode)
+        if (dy !== 0) {
+          this.#worker.postMessage({
+            type: WorkerInType.PointerAxis,
+            connectionGen,
+            timeMs,
+            axis: WlPointerAxis.VerticalScroll,
+            value: dy,
+            discrete: Math.sign(dy),
+            source: WlPointerAxisSource.Wheel,
+          })
+        }
+        if (dx !== 0) {
+          this.#worker.postMessage({
+            type: WorkerInType.PointerAxis,
+            connectionGen,
+            timeMs,
+            axis: WlPointerAxis.HorizontalScroll,
+            value: dx,
+            discrete: Math.sign(dx),
+            source: WlPointerAxisSource.Wheel,
+          })
+        }
+      },
+      { passive: true },
+    )
   }
 
   #disposeSurface(key: string): void {

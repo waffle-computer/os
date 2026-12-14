@@ -1,8 +1,11 @@
 import type {
-  CursorUpdateEvent,
   OutputConfig,
+  PopupStateSnapshot,
   Rect,
+  SelectionOfferEvent,
   SubsurfaceSnapshot,
+  TextInputCommitPayload,
+  TextInputStateEvent,
   ToplevelStateSnapshot,
 } from './ports'
 
@@ -11,13 +14,24 @@ export const WorkerInType = {
   FrameTick: 'frame-tick',
   ConfigureToplevel: 'configure-toplevel',
   CloseToplevel: 'close-toplevel',
+  DismissPopups: 'dismiss-popups',
   PointerEnter: 'pointer-enter',
   PointerMotion: 'pointer-motion',
   PointerButton: 'pointer-button',
+  PointerAxis: 'pointer-axis',
   PointerLeave: 'pointer-leave',
+  TouchDown: 'touch-down',
+  TouchMotion: 'touch-motion',
+  TouchUp: 'touch-up',
+  TouchCancel: 'touch-cancel',
   KeyboardEnter: 'keyboard-enter',
+  KeyboardModifiers: 'keyboard-modifiers',
   KeyboardKey: 'keyboard-key',
   KeyboardLeave: 'keyboard-leave',
+  TextInputCommit: 'text-input-commit',
+  SetHostSelection: 'set-host-selection',
+  ReadSelection: 'read-selection',
+  CancelSelectionTransfers: 'cancel-selection-transfers',
   OutputUpdate: 'output-update',
   SurfaceFullRefresh: 'surface-full-refresh',
   Dispose: 'dispose',
@@ -28,9 +42,16 @@ export const WorkerOutType = {
   ToplevelRegistered: 'toplevel-registered',
   ToplevelUpdated: 'toplevel-updated',
   ToplevelUnmapped: 'toplevel-unmapped',
+  ToplevelMoveRequested: 'toplevel-move-requested',
+  ToplevelResizeRequested: 'toplevel-resize-requested',
+  PopupRegistered: 'popup-registered',
+  PopupUnmapped: 'popup-unmapped',
   SurfaceCommit: 'surface-commit',
   SurfaceTreeCommit: 'surface-tree-commit',
   CursorUpdated: 'cursor-updated',
+  TextInputState: 'text-input-state',
+  SelectionChanged: 'selection-changed',
+  SelectionReadResult: 'selection-read-result',
   ClientDisconnected: 'client-disconnected',
   Error: 'error',
 } as const
@@ -61,10 +82,23 @@ export interface SurfaceCommitPayload {
   readonly packedRects: readonly PackedDamageRect[]
   readonly fullFrame: boolean
   readonly unmapped: boolean
+  readonly inputRegion: readonly Rect[] | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   readonly windowGeometry: Rect | null
   readonly hasFrameCallbacks: boolean
+}
+
+export interface CursorImagePayload {
+  readonly connectionGen: number
+  readonly hidden: boolean
+  readonly hotspotX: number
+  readonly hotspotY: number
+  readonly width: number
+  readonly height: number
+  readonly scale: number
+  readonly format: PixelFormatNameValue
+  readonly pixels: ArrayBuffer | null
 }
 
 export type WorkerInMessage =
@@ -72,6 +106,8 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.Init
       readonly listenerPort: MessagePort
       readonly readRectsPort: MessagePort
+      readonly keymapHandle?: string | null
+      readonly keymapSize?: number
       readonly output: OutputConfig
     }
   | { readonly type: typeof WorkerInType.FrameTick; readonly timestampMs: number }
@@ -88,6 +124,7 @@ export type WorkerInMessage =
       readonly connectionGen: number
       readonly toplevelId: number
     }
+  | { readonly type: typeof WorkerInType.DismissPopups; readonly connectionGen?: number }
   | {
       readonly type: typeof WorkerInType.PointerEnter
       readonly connectionGen: number
@@ -110,15 +147,59 @@ export type WorkerInMessage =
       readonly state: number
     }
   | {
+      readonly type: typeof WorkerInType.PointerAxis
+      readonly connectionGen: number
+      readonly timeMs: number
+      readonly axis: number
+      readonly value: number
+      readonly discrete: number
+      readonly source: number
+    }
+  | {
       readonly type: typeof WorkerInType.PointerLeave
       readonly connectionGen: number
       readonly surfaceId: number
+    }
+  | {
+      readonly type: typeof WorkerInType.TouchDown
+      readonly connectionGen: number
+      readonly timeMs: number
+      readonly surfaceId: number
+      readonly touchId: number
+      readonly x: number
+      readonly y: number
+    }
+  | {
+      readonly type: typeof WorkerInType.TouchMotion
+      readonly connectionGen: number
+      readonly timeMs: number
+      readonly touchId: number
+      readonly x: number
+      readonly y: number
+    }
+  | {
+      readonly type: typeof WorkerInType.TouchUp
+      readonly connectionGen: number
+      readonly timeMs: number
+      readonly touchId: number
+    }
+  | {
+      readonly type: typeof WorkerInType.TouchCancel
+      readonly connectionGen: number
     }
   | {
       readonly type: typeof WorkerInType.KeyboardEnter
       readonly connectionGen: number
       readonly surfaceId: number
       readonly keys: readonly number[]
+    }
+  | {
+      readonly type: typeof WorkerInType.KeyboardModifiers
+      readonly connectionGen: number
+      readonly depressed: number
+      readonly latched: number
+      readonly locked: number
+      readonly group: number
     }
   | {
       readonly type: typeof WorkerInType.KeyboardKey
@@ -132,6 +213,21 @@ export type WorkerInMessage =
       readonly connectionGen: number
       readonly surfaceId: number
     }
+  | {
+      readonly type: typeof WorkerInType.TextInputCommit
+      readonly connectionGen: number
+      readonly commit: TextInputCommitPayload
+    }
+  | {
+      readonly type: typeof WorkerInType.SetHostSelection
+      readonly text: string | null
+    }
+  | {
+      readonly type: typeof WorkerInType.ReadSelection
+      readonly requestId: number
+      readonly mimeType: string
+    }
+  | { readonly type: typeof WorkerInType.CancelSelectionTransfers }
   | {
       readonly type: typeof WorkerInType.OutputUpdate
       readonly output: Partial<OutputConfig>
@@ -160,6 +256,28 @@ export type WorkerOutMessage =
       readonly toplevelId: number
     }
   | {
+      readonly type: typeof WorkerOutType.ToplevelMoveRequested
+      readonly connectionGen: number
+      readonly toplevelId: number
+      readonly serial: number
+    }
+  | {
+      readonly type: typeof WorkerOutType.ToplevelResizeRequested
+      readonly connectionGen: number
+      readonly toplevelId: number
+      readonly serial: number
+      readonly edges: number
+    }
+  | {
+      readonly type: typeof WorkerOutType.PopupRegistered
+      readonly snapshot: PopupStateSnapshot
+    }
+  | {
+      readonly type: typeof WorkerOutType.PopupUnmapped
+      readonly connectionGen: number
+      readonly popupId: number
+    }
+  | {
       readonly type: typeof WorkerOutType.SurfaceCommit
       readonly payload: SurfaceCommitPayload
     }
@@ -171,7 +289,22 @@ export type WorkerOutMessage =
     }
   | {
       readonly type: typeof WorkerOutType.CursorUpdated
-      readonly event: CursorUpdateEvent
+      readonly cursor: CursorImagePayload
+    }
+  | {
+      readonly type: typeof WorkerOutType.TextInputState
+      readonly event: TextInputStateEvent
+    }
+  | {
+      readonly type: typeof WorkerOutType.SelectionChanged
+      readonly event: SelectionOfferEvent
+    }
+  | {
+      readonly type: typeof WorkerOutType.SelectionReadResult
+      readonly requestId: number
+      readonly ok: boolean
+      readonly text?: string
+      readonly error?: string
     }
   | {
       readonly type: typeof WorkerOutType.ClientDisconnected

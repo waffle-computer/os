@@ -7,9 +7,10 @@ import {
   type PeerCredentials,
   type ReceivedHandleInfo,
 } from './local-port'
-import type { OutputConfig, Rect, SurfaceCommitEvent } from './ports'
+import type { CursorUpdateEvent, KeymapSpec, OutputConfig, Rect, SurfaceCommitEvent } from './ports'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
+import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
 import { ProtocolError } from './wire'
 import {
@@ -26,11 +27,13 @@ import {
 const BYTES_PER_PIXEL = 4
 const MAX_RECV_BYTES = 65_536
 const MAX_RECV_FDS = 16
+const MAX_CURSOR_LOGICAL_PX = 128
 
 interface TrackedFd {
   readonly transferId: string
   readonly readable: boolean
   readonly pipe: boolean
+  readonly shared: boolean
   readFileHandle: number | null
   retainPromise: Promise<number> | null
   closed: boolean
@@ -39,6 +42,13 @@ interface TrackedFd {
 interface SurfaceReadState {
   prevGeom: BufferGeometry | null
   carriedDamage: Rect[]
+}
+
+interface ActiveCursorState {
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+  readonly hotspotX: number
+  readonly hotspotY: number
 }
 
 export type WorkerEmit = (message: WorkerOutMessage, transfer?: Transferable[]) => void
@@ -76,6 +86,7 @@ function createCommitPayload(
     | 'surfaceId'
     | 'surfaceIncarnation'
     | 'commitSeq'
+    | 'inputRegion'
     | 'subsurfacesBelow'
     | 'subsurfacesAbove'
     | 'windowGeometry'
@@ -87,6 +98,7 @@ function createCommitPayload(
     surfaceId: event.surfaceId,
     surfaceIncarnation: event.surfaceIncarnation,
     commitSeq: event.commitSeq,
+    inputRegion: event.inputRegion,
     subsurfacesBelow: event.subsurfacesBelow,
     subsurfacesAbove: event.subsurfacesAbove,
     windowGeometry: event.windowGeometry,
@@ -108,6 +120,8 @@ export class CompositorWorkerSession {
   readonly #chains = new Map<string, Promise<void>>()
   readonly #groupIds = new Map<string, number>()
   readonly #groupRevisions = new Map<number, number>()
+  readonly #activeCursors = new Map<number, ActiveCursorState>()
+  readonly #selectionPipes = new SelectionPipeBridge()
   readonly #turnCommits: SurfaceCommitEvent[] = []
   #listener: LocalListenerClient | null = null
   #readRects: ReadRectsPortClient | null = null
@@ -126,7 +140,13 @@ export class CompositorWorkerSession {
     if (this.#disposed) return
     switch (msg.type) {
       case WorkerInType.Init:
-        this.#init(msg.listenerPort, msg.readRectsPort, msg.output)
+        this.#init(
+          msg.listenerPort,
+          msg.readRectsPort,
+          msg.output,
+          msg.keymapHandle,
+          msg.keymapSize,
+        )
         return
       case WorkerInType.FrameTick:
         this.#server?.tickFrame(msg.timestampMs)
@@ -143,6 +163,9 @@ export class CompositorWorkerSession {
       case WorkerInType.CloseToplevel:
         this.#closeToplevel(msg.connectionGen, msg.toplevelId)
         return
+      case WorkerInType.DismissPopups:
+        this.#dismissPopups(msg.connectionGen)
+        return
       case WorkerInType.PointerEnter:
         this.#server
           ?.getConnection(msg.connectionGen)
@@ -156,11 +179,38 @@ export class CompositorWorkerSession {
           ?.getConnection(msg.connectionGen)
           ?.sendPointerButton(msg.timeMs, msg.button, msg.state)
         return
+      case WorkerInType.PointerAxis:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.sendPointerAxis(msg.timeMs, msg.axis, msg.value, msg.discrete, msg.source)
+        return
       case WorkerInType.PointerLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendPointerLeave(msg.surfaceId)
         return
+      case WorkerInType.TouchDown:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
+        return
+      case WorkerInType.TouchMotion:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.sendTouchMotion(msg.timeMs, msg.touchId, msg.x, msg.y)
+        return
+      case WorkerInType.TouchUp:
+        this.#server?.getConnection(msg.connectionGen)?.sendTouchUp(msg.timeMs, msg.touchId)
+        return
+      case WorkerInType.TouchCancel:
+        this.#server?.getConnection(msg.connectionGen)?.sendTouchCancel()
+        return
       case WorkerInType.KeyboardEnter:
         this.#server?.getConnection(msg.connectionGen)?.sendKeyboardEnter(msg.surfaceId, msg.keys)
+        this.#server?.notifyKeyboardFocus(msg.connectionGen)
+        return
+      case WorkerInType.KeyboardModifiers:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.sendKeyboardModifiers(msg.depressed, msg.latched, msg.locked, msg.group)
         return
       case WorkerInType.KeyboardKey:
         this.#server
@@ -169,6 +219,19 @@ export class CompositorWorkerSession {
         return
       case WorkerInType.KeyboardLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendKeyboardLeave(msg.surfaceId)
+        this.#server?.notifyKeyboardFocus(null)
+        return
+      case WorkerInType.TextInputCommit:
+        this.#server?.getConnection(msg.connectionGen)?.sendTextInputCommit(msg.commit)
+        return
+      case WorkerInType.SetHostSelection:
+        this.#setHostSelection(msg.text)
+        return
+      case WorkerInType.ReadSelection:
+        void this.#readActiveSelection(msg.requestId, msg.mimeType)
+        return
+      case WorkerInType.CancelSelectionTransfers:
+        this.#selectionPipes.cancelAll(this.#listener)
         return
       case WorkerInType.OutputUpdate:
         this.#server?.updateOutput(msg.output)
@@ -185,15 +248,17 @@ export class CompositorWorkerSession {
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
+    this.#selectionPipes.cancelAll(this.#listener)
     this.#server?.dispose()
     this.#server = null
     for (const fdNum of Array.from(this.#fds.keys())) {
-      this.#closeFd(fdNum)
+      this.#closeFd(fdNum, true)
     }
     this.#surfaceStates.clear()
     this.#chains.clear()
     this.#groupIds.clear()
     this.#groupRevisions.clear()
+    this.#activeCursors.clear()
     this.#listener?.close()
     this.#listener = null
     this.#readRects?.close()
@@ -207,11 +272,19 @@ export class CompositorWorkerSession {
     this.#dispatchScheduled = false
   }
 
-  #init(listenerPort: MessagePort, readRectsPort: MessagePort, output: OutputConfig): void {
+  #init(
+    listenerPort: MessagePort,
+    readRectsPort: MessagePort,
+    output: OutputConfig,
+    keymapHandle?: string | null,
+    keymapSize?: number,
+  ): void {
     if (this.#server) return
     this.#readRects = new ReadRectsPortClient(readRectsPort)
+    const keymap = this.#registerKeymap(keymapHandle, keymapSize)
     this.#server = new WaylandServer({
       output,
+      keymap,
       sink: {
         closeFd: (handle) => this.#closeFd(handle),
         onSurfaceCommitted: (event) => {
@@ -226,8 +299,40 @@ export class CompositorWorkerSession {
         onToplevelUnmapped: (connectionGen, toplevelId) => {
           this.#emit({ type: WorkerOutType.ToplevelUnmapped, connectionGen, toplevelId })
         },
+        onToplevelMoveRequested: (connectionGen, toplevelId, serial) => {
+          this.#emit({
+            type: WorkerOutType.ToplevelMoveRequested,
+            connectionGen,
+            toplevelId,
+            serial,
+          })
+        },
+        onToplevelResizeRequested: (connectionGen, toplevelId, serial, edges) => {
+          this.#emit({
+            type: WorkerOutType.ToplevelResizeRequested,
+            connectionGen,
+            toplevelId,
+            serial,
+            edges,
+          })
+        },
+        onPopupRegistered: (snapshot) => {
+          this.#emit({ type: WorkerOutType.PopupRegistered, snapshot })
+        },
+        onPopupUnmapped: (connectionGen, popupId) => {
+          this.#emit({ type: WorkerOutType.PopupUnmapped, connectionGen, popupId })
+        },
         onCursorUpdated: (event) => {
-          this.#emit({ type: WorkerOutType.CursorUpdated, event })
+          void this.#handleCursorUpdated(event)
+        },
+        onSelectionChanged: (event) => {
+          this.#emit({ type: WorkerOutType.SelectionChanged, event })
+        },
+        onHostSelectionReceive: (_connectionGen, _mimeType, fdHandle) => {
+          this.#serveHostSelection(fdHandle)
+        },
+        onTextInputStateChanged: (event) => {
+          this.#emit({ type: WorkerOutType.TextInputState, event })
         },
         onClientDisconnected: (connectionGen) => {
           this.#cleanupConnection(connectionGen)
@@ -245,6 +350,21 @@ export class CompositorWorkerSession {
       this.#acceptClient(clientId, credentials)
     })
     this.#emit({ type: WorkerOutType.Ready })
+  }
+
+  #registerKeymap(handle?: string | null, size?: number): KeymapSpec | null {
+    if (!handle || !size || size <= 0) return null
+    const fdNum = this.#nextFdNum++
+    this.#fds.set(fdNum, {
+      transferId: handle,
+      readable: true,
+      pipe: false,
+      shared: true,
+      readFileHandle: null,
+      retainPromise: null,
+      closed: false,
+    })
+    return { fdHandle: fdNum, size }
   }
 
   #runDispatchTurn(): void {
@@ -314,6 +434,7 @@ export class CompositorWorkerSession {
         transferId: handle.id,
         readable: handle.readable,
         pipe: handle.pipe,
+        shared: false,
         readFileHandle: null,
         retainPromise: null,
         closed: false,
@@ -323,6 +444,20 @@ export class CompositorWorkerSession {
     return out
   }
 
+  #registerSingleTransfer(transferId: string, pipe: boolean): number {
+    const fdNum = this.#nextFdNum++
+    this.#fds.set(fdNum, {
+      transferId,
+      readable: false,
+      pipe,
+      shared: false,
+      readFileHandle: null,
+      retainPromise: null,
+      closed: false,
+    })
+    return fdNum
+  }
+
   #releaseRawHandles(handles?: readonly ReceivedHandleInfo[]): void {
     if (!handles || !this.#listener) return
     for (const handle of handles) {
@@ -330,9 +465,10 @@ export class CompositorWorkerSession {
     }
   }
 
-  #closeFd(fdNum: number): void {
+  #closeFd(fdNum: number, forceShared = false): void {
     const entry = this.#fds.get(fdNum)
     if (!entry || entry.closed) return
+    if (entry.shared && !forceShared) return
     entry.closed = true
     this.#fds.delete(fdNum)
     const listener = this.#listener
@@ -355,6 +491,7 @@ export class CompositorWorkerSession {
     for (let i = 0; i < batch.length; i++) {
       if (consumed.has(i)) continue
       const root = batch[i]!
+      if (this.#tryEmitCursorCommit(root)) continue
       const childIndices = this.#collectTreeChildren(batch, root, i + 1, consumed)
       if (childIndices.length === 0) {
         this.#enqueueCommitGroup(root, [root])
@@ -367,6 +504,187 @@ export class CompositorWorkerSession {
       }
       this.#enqueueCommitGroup(root, groupEvents)
     }
+  }
+
+  #tryEmitCursorCommit(event: SurfaceCommitEvent): boolean {
+    const active = this.#activeCursors.get(event.connectionGen)
+    if (
+      !active ||
+      active.surfaceId !== event.surfaceId ||
+      active.surfaceIncarnation !== event.surfaceIncarnation
+    ) {
+      return false
+    }
+    void this.#emitCursorSurfacePixels(event.connectionGen, active)
+    return true
+  }
+
+  async #handleCursorUpdated(event: CursorUpdateEvent): Promise<void> {
+    if (event.surfaceId === null || event.surfaceIncarnation === null) {
+      this.#activeCursors.delete(event.connectionGen)
+      this.#emit({
+        type: WorkerOutType.CursorUpdated,
+        cursor: {
+          connectionGen: event.connectionGen,
+          hidden: true,
+          hotspotX: 0,
+          hotspotY: 0,
+          width: 0,
+          height: 0,
+          scale: 1,
+          format: PixelFormatName.Argb8888,
+          pixels: null,
+        },
+      })
+      return
+    }
+    const active: ActiveCursorState = {
+      surfaceId: event.surfaceId,
+      surfaceIncarnation: event.surfaceIncarnation,
+      hotspotX: event.hotspotX,
+      hotspotY: event.hotspotY,
+    }
+    this.#activeCursors.set(event.connectionGen, active)
+    await this.#emitCursorSurfacePixels(event.connectionGen, active)
+  }
+
+  async #emitCursorSurfacePixels(connectionGen: number, cursor: ActiveCursorState): Promise<void> {
+    const conn = this.#server?.getConnection(connectionGen)
+    if (!conn || conn.dead) return
+    const surface = conn.surfaces.get(cursor.surfaceId)
+    const buf = surface?.committedBuffer
+    if (!surface || !buf || buf.destroyed) return
+    const scale = surface.committedScale > 0 ? surface.committedScale : 1
+    if (buf.width / scale > MAX_CURSOR_LOGICAL_PX || buf.height / scale > MAX_CURSOR_LOGICAL_PX) {
+      conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
+      this.#emit({
+        type: WorkerOutType.CursorUpdated,
+        cursor: {
+          connectionGen,
+          hidden: false,
+          hotspotX: cursor.hotspotX,
+          hotspotY: cursor.hotspotY,
+          width: buf.width,
+          height: buf.height,
+          scale,
+          format: toPixelFormatName(buf.format),
+          pixels: null,
+        },
+      })
+      return
+    }
+    const pin = conn.retainShmBuffer(buf.id)
+    if (!pin) return
+    try {
+      const readHandle = await this.#ensureReadFileHandle(buf.pool.fdHandle)
+      if (!this.#readRects || this.#disposed || conn.dead) return
+      const pixels = await this.#readRects.readRects({
+        handle: readHandle,
+        offset: buf.offset,
+        width: buf.width,
+        height: buf.height,
+        stride: buf.stride,
+        bytesPerPixel: BYTES_PER_PIXEL,
+        rects: [{ x: 0, y: 0, width: buf.width, height: buf.height }],
+      })
+      if (this.#disposed || conn.dead) return
+      this.#emit(
+        {
+          type: WorkerOutType.CursorUpdated,
+          cursor: {
+            connectionGen,
+            hidden: false,
+            hotspotX: cursor.hotspotX,
+            hotspotY: cursor.hotspotY,
+            width: buf.width,
+            height: buf.height,
+            scale: surface.committedScale,
+            format: toPixelFormatName(buf.format),
+            pixels,
+          },
+        },
+        [pixels],
+      )
+    } catch {
+      // Invalid cursor backing falls back to native browser cursor.
+    } finally {
+      conn.releaseShmBuffer(pin)
+      conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
+    }
+  }
+
+  #setHostSelection(text: string | null): void {
+    const mimes = this.#selectionPipes.setHostClipboardText(text)
+    this.#server?.setHostSelection(mimes)
+  }
+
+  #serveHostSelection(fdHandle: number): void {
+    const entry = this.#fds.get(fdHandle)
+    if (!entry || entry.closed || !this.#listener) {
+      this.#closeFd(fdHandle)
+      return
+    }
+    void this.#selectionPipes.writeHostClipboardToPipe(this.#listener, entry.transferId, () => {
+      this.#closeFd(fdHandle)
+    })
+  }
+
+  async #readActiveSelection(requestId: number, mimeType: string): Promise<void> {
+    const selection = this.#server?.activeSelection
+    if (!this.#listener || !selection || selection.kind !== 'client') {
+      this.#emit({
+        type: WorkerOutType.SelectionReadResult,
+        requestId,
+        ok: false,
+        error: 'No active Wayland client selection',
+      })
+      return
+    }
+    const owner = this.#server?.getConnection(selection.connectionGen)
+    if (!owner || owner.dead || selection.source.destroyed) {
+      this.#emit({
+        type: WorkerOutType.SelectionReadResult,
+        requestId,
+        ok: false,
+        error: 'Selection owner disconnected',
+      })
+      return
+    }
+    const chosenMime = selection.mimeTypes.includes(mimeType)
+      ? mimeType
+      : (selection.mimeTypes.find((m) => m.startsWith('text/plain')) ?? selection.mimeTypes[0])
+    if (!chosenMime) {
+      this.#emit({
+        type: WorkerOutType.SelectionReadResult,
+        requestId,
+        ok: false,
+        error: 'Selection has no text MIME type',
+      })
+      return
+    }
+    const result = await this.#selectionPipes.readSelectionFromPipe(
+      this.#listener,
+      (writeTransferId) => {
+        const writeFd = this.#registerSingleTransfer(writeTransferId, true)
+        owner.forwardDataSourceSend(selection.source, chosenMime, writeFd)
+      },
+    )
+    if (this.#disposed) return
+    if (result.ok) {
+      this.#emit({
+        type: WorkerOutType.SelectionReadResult,
+        requestId,
+        ok: true,
+        text: result.text,
+      })
+      return
+    }
+    this.#emit({
+      type: WorkerOutType.SelectionReadResult,
+      requestId,
+      ok: false,
+      error: result.error,
+    })
   }
 
   #collectTreeChildren(
@@ -397,7 +715,7 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(root.connectionGen)
     if (!conn || conn.dead) return
     const pinned = events.map((event) => {
-      const shouldRead = Boolean(event.buffer && (event.bufferNeedsRead ?? event.bufferChanged))
+      const shouldRead = Boolean(event.buffer && event.bufferNeedsRead)
       return shouldRead ? (conn.retainShmBuffer(event.buffer!.bufferId) ?? null) : null
     })
     const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
@@ -479,16 +797,15 @@ export class CompositorWorkerSession {
     const logical = logicalSurfaceSize(nextGeom)
     const format = toPixelFormatName(buf.format)
     const state = this.#ensureSurfaceState(key)
-    const rects =
-      (event.bufferNeedsRead ?? event.bufferChanged)
-        ? resolveBufferDamage(
-            state.prevGeom,
-            nextGeom,
-            event.surfaceDamage,
-            event.bufferDamage,
-            state.carriedDamage,
-          )
-        : []
+    const rects = event.bufferNeedsRead
+      ? resolveBufferDamage(
+          state.prevGeom,
+          nextGeom,
+          event.surfaceDamage,
+          event.bufferDamage,
+          state.carriedDamage,
+        )
+      : []
     if (rects.length === 0) {
       return createCommitPayload(event, {
         logicalWidth: logical.width,
@@ -576,6 +893,10 @@ export class CompositorWorkerSession {
     conn.sendToplevelClose(toplevel)
   }
 
+  #dismissPopups(connectionGen?: number): void {
+    this.#server?.dismissPopups(connectionGen)
+  }
+
   #clearSurfaceGeom(connectionGen: number, surfaceId: number, incarnation: number): void {
     const state = this.#surfaceStates.get(surfaceKey(connectionGen, surfaceId, incarnation))
     if (state) state.prevGeom = null
@@ -600,6 +921,7 @@ export class CompositorWorkerSession {
   }
 
   #cleanupConnection(connectionGen: number): void {
+    this.#activeCursors.delete(connectionGen)
     const prefix = `${connectionGen}:`
     for (const key of Array.from(this.#surfaceStates.keys())) {
       if (key.startsWith(prefix)) this.#surfaceStates.delete(key)

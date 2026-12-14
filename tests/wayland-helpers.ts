@@ -1,5 +1,6 @@
 import {
   encodeMessage,
+  InboundQueue,
   InterfaceName,
   PROTOCOL_INTERFACES,
   WlCompositorRequest,
@@ -11,8 +12,62 @@ import {
   XdgSurfaceRequest,
   XdgToplevelRequest,
   XdgWmBaseRequest,
+  type ClientTransport,
+  type DecodedArg,
   type EncodeArg,
 } from '../src/compositor/index'
+
+export interface DecodedWireEvent {
+  readonly objectId: number
+  readonly opcode: number
+  readonly args: readonly DecodedArg[]
+}
+
+export class RecordingTransport implements ClientTransport {
+  readonly sentBytes: Uint8Array[] = []
+  readonly sentFds: number[] = []
+  closed = false
+
+  send(bytes: Uint8Array, fds?: readonly number[]): void {
+    this.sentBytes.push(bytes.slice())
+    if (fds) this.sentFds.push(...fds)
+  }
+
+  close(): void {
+    this.closed = true
+  }
+
+  drainBytes(): Uint8Array {
+    return concatWaylandBytes(this.sentBytes.splice(0, this.sentBytes.length))
+  }
+
+  drainFds(): number[] {
+    return this.sentFds.splice(0, this.sentFds.length)
+  }
+}
+
+export function decodeWaylandEvents(
+  bytes: Uint8Array,
+  ifacesByObjectId: Readonly<Record<number, string>>,
+  fds: readonly number[] = [],
+): DecodedWireEvent[] {
+  const queue = new InboundQueue(1024 * 1024, 256, 65_536)
+  queue.push(bytes, fds)
+  const out: DecodedWireEvent[] = []
+  for (;;) {
+    const header = queue.peekHeader()
+    if (!header || !queue.hasMessage(header.size)) break
+    const iface = ifacesByObjectId[header.objectId]
+    const spec = iface ? PROTOCOL_INTERFACES[iface]?.events[header.opcode] : undefined
+    if (!spec) {
+      queue.consumeAndDecode(header, ['unknown', 1, ''])
+      continue
+    }
+    const args = queue.consumeAndDecode(header, spec)
+    out.push({ objectId: header.objectId, opcode: header.opcode, args })
+  }
+  return out
+}
 
 export function encodeWaylandReq(
   objectId: number,

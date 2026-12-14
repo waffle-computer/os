@@ -1,0 +1,183 @@
+import { TextInputSession } from '../wm/input'
+import type { Rect, TextInputCommitPayload, TextInputStateEvent } from './ports'
+
+export interface ImeBridgeCallbacks {
+  readonly onCommit: (connectionGen: number, commit: TextInputCommitPayload) => void
+}
+
+/**
+ * Persistent off-WM composition textarea so live WM swaps never detach or blur
+ * an active browser IME session.
+ */
+export class ImeBridge {
+  readonly #callbacks: ImeBridgeCallbacks
+  readonly #session = new TextInputSession()
+  readonly #textarea: HTMLTextAreaElement
+  readonly #abort = new AbortController()
+  #activeConnectionGen: number | null = null
+  #activeSurfaceId: number | null = null
+  #focusGen = 0
+  #enabled = false
+  #composing = false
+  #suppressNextInput = false
+  #suppressTimer: ReturnType<typeof setTimeout> | null = null
+  #originX = 0
+  #originY = 0
+  #cursorRect: Rect = { x: 0, y: 0, width: 1, height: 18 }
+
+  constructor(hostRoot: HTMLElement, callbacks: ImeBridgeCallbacks) {
+    this.#callbacks = callbacks
+    const textarea = hostRoot.ownerDocument.createElement('textarea')
+    textarea.className = 'wos-ime-input'
+    textarea.setAttribute('aria-label', 'Wayland text input')
+    textarea.setAttribute('autocomplete', 'off')
+    textarea.setAttribute('autocorrect', 'off')
+    textarea.setAttribute('autocapitalize', 'off')
+    textarea.setAttribute('spellcheck', 'false')
+    textarea.tabIndex = -1
+    hostRoot.append(textarea)
+    this.#textarea = textarea
+    this.#bindListeners(this.#abort.signal)
+  }
+
+  get element(): HTMLTextAreaElement {
+    return this.#textarea
+  }
+
+  get enabled(): boolean {
+    return this.#enabled
+  }
+
+  get composing(): boolean {
+    return this.#composing
+  }
+
+  get activeConnectionGen(): number | null {
+    return this.#activeConnectionGen
+  }
+
+  updateState(event: TextInputStateEvent, isWindowFocused: boolean): void {
+    if (!event.enabled || event.surfaceId === null) {
+      if (this.#activeConnectionGen === event.connectionGen) {
+        this.deactivate()
+      }
+      return
+    }
+    this.#cursorRect = event.cursorRect
+    if (!isWindowFocused) return
+    const windowKey = `${event.connectionGen}:${event.surfaceId}`
+    if (this.#session.activeWindowId !== windowKey) {
+      this.#focusGen = this.#session.enter(windowKey)
+    }
+    this.#activeConnectionGen = event.connectionGen
+    this.#activeSurfaceId = event.surfaceId
+    this.#enabled = true
+    this.#positionTextarea()
+    if (this.#textarea.ownerDocument.activeElement !== this.#textarea) {
+      this.#textarea.focus({ preventScroll: true })
+    }
+  }
+
+  updateSurfaceOrigin(connectionGen: number, surfaceId: number, x: number, y: number): void {
+    if (this.#activeConnectionGen !== connectionGen || this.#activeSurfaceId !== surfaceId) return
+    this.#originX = x
+    this.#originY = y
+    this.#positionTextarea()
+  }
+
+  noteKeyForwarded(): void {
+    this.#suppressNextInput = true
+    if (this.#suppressTimer !== null) clearTimeout(this.#suppressTimer)
+    this.#suppressTimer = setTimeout(() => {
+      this.#suppressNextInput = false
+      this.#suppressTimer = null
+    }, 0)
+  }
+
+  deactivate(): void {
+    this.#enabled = false
+    this.#composing = false
+    this.#suppressNextInput = false
+    if (this.#suppressTimer !== null) {
+      clearTimeout(this.#suppressTimer)
+      this.#suppressTimer = null
+    }
+    this.#activeConnectionGen = null
+    this.#activeSurfaceId = null
+    this.#session.leave()
+    this.#textarea.value = ''
+  }
+
+  dispose(): void {
+    this.deactivate()
+    this.#abort.abort()
+    this.#textarea.remove()
+  }
+
+  #positionTextarea(): void {
+    const left = Math.max(0, Math.round(this.#originX + this.#cursorRect.x))
+    const top = Math.max(0, Math.round(this.#originY + this.#cursorRect.y))
+    this.#textarea.style.left = `${left}px`
+    this.#textarea.style.top = `${top}px`
+  }
+
+  #bindListeners(signal: AbortSignal): void {
+    this.#textarea.addEventListener(
+      'compositionstart',
+      () => {
+        if (!this.#enabled) return
+        this.#composing = true
+      },
+      { signal },
+    )
+    this.#textarea.addEventListener(
+      'compositionupdate',
+      (event) => {
+        if (!this.#enabled || this.#activeConnectionGen === null) return
+        this.#composing = true
+        const text = event.data ?? this.#textarea.value
+        const commit = this.#session.emitPreedit(this.#focusGen, text, text.length)
+        if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
+      },
+      { signal },
+    )
+    this.#textarea.addEventListener(
+      'compositionend',
+      (event) => {
+        this.#composing = false
+        if (!this.#enabled || this.#activeConnectionGen === null) return
+        const text = event.data ?? this.#textarea.value
+        this.#textarea.value = ''
+        const commit = this.#session.emitCommit(this.#focusGen, text)
+        if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
+      },
+      { signal },
+    )
+    this.#textarea.addEventListener(
+      'input',
+      (event) => {
+        const inputEvent = event as InputEvent
+        if (this.#composing || inputEvent.isComposing) return
+        if (this.#suppressNextInput) {
+          this.#suppressNextInput = false
+          if (this.#suppressTimer !== null) {
+            clearTimeout(this.#suppressTimer)
+            this.#suppressTimer = null
+          }
+          this.#textarea.value = ''
+          return
+        }
+        if (inputEvent.inputType === 'insertFromPaste') {
+          this.#textarea.value = ''
+          return
+        }
+        const text = inputEvent.data ?? this.#textarea.value
+        this.#textarea.value = ''
+        if (!this.#enabled || this.#activeConnectionGen === null || text.length === 0) return
+        const commit = this.#session.emitCommit(this.#focusGen, text)
+        if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
+      },
+      { signal },
+    )
+  }
+}

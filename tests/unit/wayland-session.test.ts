@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test'
-import { WAYLAND_RUNTIME_DIR, WAYLAND_SOCKET_NAME } from '../../src/session/wayland'
+import {
+  WAYLAND_KEYMAP_NAME,
+  WAYLAND_RUNTIME_DIR,
+  WAYLAND_SOCKET_NAME,
+} from '../../src/session/wayland'
 import { fixture } from './fixture'
 
 test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display lazy, and tears down on close', async () => {
@@ -16,6 +20,9 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   fs.chmod = async (path, mode) => {
     calls.push(`chmod:${path}:${mode.toString(8)}`)
   }
+  fs.writeFile = async (path, data, opts?: { mode?: number }) => {
+    calls.push(`writeFile:${path}:${(data as Uint8Array).byteLength}:${opts?.mode?.toString(8)}`)
+  }
   fs.directoryHandle = async (path) => {
     calls.push(`dirHandle:${path}`)
     return {
@@ -31,6 +38,10 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
       const channel = new MessageChannel()
       return {
         port: channel.port2,
+        async openFile(dir: number, name: string) {
+          calls.push(`openFile:${dir}:${name}`)
+          return 'keymap-transfer-1'
+        },
         async close() {
           listenerClosed = true
           channel.port1.close()
@@ -60,6 +71,9 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   expect(calls).toContain(`chmod:${WAYLAND_RUNTIME_DIR}:700`)
   expect(calls).toContain(`dirHandle:${WAYLAND_RUNTIME_DIR}`)
   expect(calls).toContain(`listen:7:${WAYLAND_SOCKET_NAME}`)
+  expect(calls).toContain(`openFile:7:${WAYLAND_KEYMAP_NAME}`)
+  expect(port.keymapHandle).toBe('keymap-transfer-1')
+  expect(port.keymapSize).toBeGreaterThan(100)
   // Display must stay lazy until first mapped surface calls openDisplay().
   expect(displayOpened).toBe(false)
 

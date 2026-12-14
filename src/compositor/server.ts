@@ -5,9 +5,12 @@ import {
   type ClientTransport,
   type CompositorQuotas,
   type CompositorSink,
+  type KeymapSpec,
   type OutputConfig,
+  type SelectionOfferEvent,
 } from './ports'
 import { InterfaceName } from './protocol/enums'
+import type { DataSourceState } from './seat-output'
 
 export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
   { name: 1, iface: InterfaceName.WlCompositor, version: 6 },
@@ -20,22 +23,39 @@ export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
   { name: 8, iface: InterfaceName.WpViewporter, version: 1 },
   { name: 9, iface: InterfaceName.WpFractionalScaleManagerV1, version: 1 },
   { name: 10, iface: InterfaceName.ZxdgDecorationManagerV1, version: 1 },
+  { name: 11, iface: InterfaceName.ZwpTextInputManagerV3, version: 1 },
 ]
+
+export type GlobalSelection =
+  | {
+      readonly kind: 'client'
+      readonly connectionGen: number
+      readonly source: DataSourceState
+      readonly mimeTypes: readonly string[]
+    }
+  | {
+      readonly kind: 'host'
+      readonly mimeTypes: readonly string[]
+    }
 
 export interface WaylandServerOptions {
   readonly sink: CompositorSink
   readonly quotas?: Partial<CompositorQuotas>
   readonly output?: Partial<OutputConfig>
   readonly globals?: readonly GlobalSpec[]
+  readonly keymap?: KeymapSpec | null
 }
 
 export class WaylandServer {
   readonly #sink: CompositorSink
   readonly #quotas: CompositorQuotas
   readonly #globals: readonly GlobalSpec[]
+  readonly #keymap: KeymapSpec | null
   readonly #connections = new Map<number, WaylandConnection>()
   readonly #rotationOrder: number[] = []
   #outputConfig: OutputConfig
+  #selection: GlobalSelection | null = null
+  #focusedConnectionGen: number | null = null
   #nextConnectionGen = 1
   #nextSerial = 1
   #nextIncarnation = 1
@@ -47,6 +67,7 @@ export class WaylandServer {
     this.#quotas = { ...DEFAULT_COMPOSITOR_QUOTAS, ...options.quotas }
     this.#outputConfig = { ...DEFAULT_OUTPUT_CONFIG, ...options.output }
     this.#globals = options.globals ?? DEFAULT_ADVERTISED_GLOBALS
+    this.#keymap = options.keymap ?? null
   }
 
   get connectionCount(): number {
@@ -65,6 +86,10 @@ export class WaylandServer {
     const connectionGen = this.#nextConnectionGen++
     const wrappedSink: CompositorSink = {
       ...this.#sink,
+      onSelectionChanged: (event) => {
+        this.#handleClientSelectionChanged(event)
+        this.#sink.onSelectionChanged?.(event)
+      },
       onClientDisconnected: (gen) => {
         this.#removeConnection(gen)
         this.#sink.onClientDisconnected?.(gen)
@@ -76,6 +101,8 @@ export class WaylandServer {
       sink: wrappedSink,
       globals: this.#globals,
       outputConfig: this.#outputConfig,
+      keymap: this.#keymap,
+      resolveConnection: (gen) => this.#connections.get(gen),
       nextSerial: () => this.#allocateSerial(),
       nextIncarnation: () => this.#nextIncarnation++,
     })
@@ -148,9 +175,115 @@ export class WaylandServer {
     return next
   }
 
+  get activeSelection(): GlobalSelection | null {
+    return this.#selection
+  }
+
+  setHostSelection(mimeTypes: readonly string[]): void {
+    this.#cancelPreviousClientSelection(null, null)
+    this.#selection = mimeTypes.length > 0 ? { kind: 'host', mimeTypes: mimeTypes.slice() } : null
+    if (this.#focusedConnectionGen !== null) {
+      this.#deliverSelectionToConnection(this.#focusedConnectionGen)
+    }
+  }
+
+  notifyKeyboardFocus(connectionGen: number | null): void {
+    this.#focusedConnectionGen = connectionGen
+    if (connectionGen !== null) {
+      this.#deliverSelectionToConnection(connectionGen)
+    }
+  }
+
+  dismissPopups(connectionGen?: number): void {
+    if (connectionGen !== undefined) {
+      const conn = this.#connections.get(connectionGen)
+      if (!conn || conn.dead) return
+      while (conn.dismissTopmostPopup(true)) {
+        // Dismiss topmost grabbed popup first.
+      }
+      return
+    }
+    for (const conn of this.#connections.values()) {
+      if (conn.dead) continue
+      while (conn.dismissTopmostPopup(true)) {
+        // Dismiss topmost grabbed popup first.
+      }
+    }
+  }
+
+  #handleClientSelectionChanged(event: SelectionOfferEvent): void {
+    const conn = this.#connections.get(event.connectionGen)
+    if (!conn || conn.dead) return
+    const source = conn.activeSelectionSource
+    if (!source || event.sourceId === null) {
+      if (
+        this.#selection?.kind === 'client' &&
+        this.#selection.connectionGen === event.connectionGen
+      ) {
+        this.#selection = null
+        if (this.#focusedConnectionGen !== null) {
+          this.#deliverSelectionToConnection(this.#focusedConnectionGen)
+        }
+      }
+      return
+    }
+    this.#cancelPreviousClientSelection(event.connectionGen, source.id)
+    this.#selection = {
+      kind: 'client',
+      connectionGen: event.connectionGen,
+      source,
+      mimeTypes: event.mimeTypes.slice(),
+    }
+    if (this.#focusedConnectionGen !== null) {
+      this.#deliverSelectionToConnection(this.#focusedConnectionGen)
+    }
+  }
+
+  #cancelPreviousClientSelection(nextGen: number | null, nextSourceId: number | null): void {
+    if (this.#selection?.kind !== 'client') return
+    if (this.#selection.connectionGen === nextGen && this.#selection.source.id === nextSourceId) {
+      return
+    }
+    const prevConn = this.#connections.get(this.#selection.connectionGen)
+    if (prevConn && !prevConn.dead) {
+      prevConn.sendDataSourceCancelled(this.#selection.source)
+      if (prevConn.activeSelectionSource === this.#selection.source) {
+        prevConn.setActiveSelectionSource(null)
+      }
+    }
+  }
+
+  #deliverSelectionToConnection(connectionGen: number): void {
+    const target = this.#connections.get(connectionGen)
+    if (!target || target.dead) return
+    if (!this.#selection) {
+      target.publishSelectionOffer(null, [], null, false)
+      return
+    }
+    if (this.#selection.kind === 'host') {
+      target.publishSelectionOffer(null, this.#selection.mimeTypes, null, true)
+      return
+    }
+    target.publishSelectionOffer(
+      this.#selection.source,
+      this.#selection.mimeTypes,
+      this.#selection.connectionGen,
+      false,
+    )
+  }
+
   #removeConnection(connectionGen: number): void {
     this.#connections.delete(connectionGen)
     const idx = this.#rotationOrder.indexOf(connectionGen)
     if (idx >= 0) this.#rotationOrder.splice(idx, 1)
+    if (this.#focusedConnectionGen === connectionGen) {
+      this.#focusedConnectionGen = null
+    }
+    if (this.#selection?.kind === 'client' && this.#selection.connectionGen === connectionGen) {
+      this.#selection = null
+      if (this.#focusedConnectionGen !== null) {
+        this.#deliverSelectionToConnection(this.#focusedConnectionGen)
+      }
+    }
   }
 }

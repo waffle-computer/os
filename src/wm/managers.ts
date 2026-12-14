@@ -1,0 +1,631 @@
+import {
+  LayoutMode,
+  ResizeEdge,
+  WindowKind,
+  WindowStateFlag,
+  WmEventKind,
+  type LayoutModeValue,
+  type ResizeEdgeValue,
+  type WindowEntry,
+  type WindowManagerModule,
+  type WindowPlacementReport,
+  type WindowRect,
+  type WindowStateFlagValue,
+  type WmHost,
+  type WmSnapshot,
+} from './contract'
+import {
+  computeMobileLayout,
+  computeScrollingColumns,
+  computeWorkArea,
+  FloatingLayoutState,
+  isMobileViewport,
+  LayoutConst,
+  SCROLL_WIDTH_PRESETS,
+  TilingSplitTree,
+} from './layouts'
+
+interface FrameNodes {
+  readonly frame: HTMLElement
+  readonly bar: HTMLElement
+  readonly titleEl: HTMLElement
+  readonly body: HTMLElement
+  readonly mount: HTMLElement
+  readonly kind: WindowEntry<HTMLElement>['kind']
+}
+
+const RESIZE_HANDLES: readonly (readonly [string, ResizeEdgeValue])[] = [
+  ['wos-resize-e', ResizeEdge.Right],
+  ['wos-resize-s', ResizeEdge.Bottom],
+  ['wos-resize-se', ResizeEdge.BottomRight],
+  ['wos-resize-w', ResizeEdge.Left],
+  ['wos-resize-n', ResizeEdge.Top],
+  ['wos-resize-sw', ResizeEdge.BottomLeft],
+  ['wos-resize-ne', ResizeEdge.TopRight],
+  ['wos-resize-nw', ResizeEdge.TopLeft],
+]
+
+function buildWindowFrame(
+  doc: Document,
+  entry: WindowEntry<HTMLElement>,
+  host: WmHost<HTMLElement>,
+  signal: AbortSignal,
+  onStartDrag?: (event: PointerEvent) => void,
+  onStartResize?: (edge: ResizeEdgeValue, event: PointerEvent) => void,
+): FrameNodes {
+  const isWayland = entry.kind === WindowKind.Wayland
+  const frame = doc.createElement('section')
+  frame.className = isWayland ? 'wos-win wayland-window' : 'wos-win wos-terminal-window'
+  frame.dataset.windowId = entry.id
+  frame.dataset.windowKind = entry.kind
+  if (entry.appId) frame.dataset.appId = entry.appId
+
+  const bar = doc.createElement('div')
+  bar.className = isWayland ? 'wos-win-bar wayland-titlebar' : 'wos-win-bar'
+  const titleEl = doc.createElement('span')
+  titleEl.className = isWayland ? 'wos-win-title wayland-title' : 'wos-win-title'
+  titleEl.textContent = entry.title || entry.appId || entry.id
+
+  const closeBtn = doc.createElement('button')
+  closeBtn.type = 'button'
+  closeBtn.className = isWayland ? 'wos-win-close wayland-close' : 'wos-win-close'
+  closeBtn.textContent = '×'
+  closeBtn.setAttribute('aria-label', 'Close window')
+  closeBtn.addEventListener(
+    'pointerdown',
+    (ev) => {
+      ev.preventDefault()
+      ev.stopPropagation()
+    },
+    { signal },
+  )
+  closeBtn.addEventListener(
+    'click',
+    (ev) => {
+      ev.stopPropagation()
+      host.close(entry.id)
+    },
+    { signal },
+  )
+
+  bar.append(titleEl, closeBtn)
+  const body = doc.createElement('div')
+  body.className = 'wos-win-body'
+  body.append(entry.mount)
+  frame.append(bar, body)
+
+  if (onStartResize) {
+    for (const [cls, edge] of RESIZE_HANDLES) {
+      const handle = doc.createElement('div')
+      handle.className = `wos-resize-handle ${cls}`
+      handle.addEventListener(
+        'pointerdown',
+        (ev) => {
+          ev.stopPropagation()
+          onStartResize(edge, ev)
+        },
+        { signal },
+      )
+      frame.append(handle)
+    }
+  }
+
+  frame.addEventListener(
+    'pointerdown',
+    () => {
+      host.focus(entry.id)
+    },
+    { signal, capture: true },
+  )
+
+  if (onStartDrag) {
+    bar.addEventListener('pointerdown', onStartDrag, { signal })
+  }
+
+  return { frame, bar, titleEl, body, mount: entry.mount, kind: entry.kind }
+}
+
+function applyFrameRect(
+  nodes: FrameNodes,
+  rect: WindowRect,
+  zIndex: number,
+  visible: boolean,
+  borderless: boolean,
+): void {
+  nodes.frame.style.left = `${rect.x}px`
+  nodes.frame.style.top = `${rect.y}px`
+  nodes.frame.style.width = `${rect.width}px`
+  nodes.frame.style.height = `${rect.height}px`
+  nodes.frame.style.zIndex = String(zIndex)
+  nodes.frame.hidden = !visible
+  nodes.frame.classList.toggle('is-borderless', borderless)
+  nodes.bar.hidden = borderless
+}
+
+function detachAllFrames(frames: Map<string, FrameNodes>, container: HTMLElement): void {
+  for (const nodes of frames.values()) {
+    if (nodes.mount.parentElement === nodes.body) {
+      nodes.mount.remove()
+    }
+    nodes.frame.remove()
+  }
+  frames.clear()
+  container.remove()
+}
+
+function updateMobileSwitcher(
+  doc: Document,
+  bar: HTMLElement,
+  snapshot: WmSnapshot<HTMLElement>,
+  activeId: string | null,
+  host: WmHost<HTMLElement>,
+): void {
+  bar.replaceChildren()
+  if (snapshot.windows.length <= 1) {
+    bar.hidden = true
+    return
+  }
+  bar.hidden = false
+  for (const win of snapshot.windows) {
+    const btn = doc.createElement('button')
+    btn.type = 'button'
+    btn.className = win.id === activeId ? 'wos-switch-btn is-active' : 'wos-switch-btn'
+    btn.textContent = win.title || win.appId || win.id
+    btn.addEventListener('click', () => host.focus(win.id))
+    bar.append(btn)
+  }
+}
+
+function configureStatesFor(
+  entry: WindowEntry<HTMLElement>,
+  baseStates: readonly WindowStateFlagValue[],
+  resizing: boolean,
+): WindowStateFlagValue[] {
+  const states = baseStates.slice()
+  if (entry.focused) states.push(WindowStateFlag.Activated)
+  if (entry.requestedState.maximized && !states.includes(WindowStateFlag.Maximized)) {
+    states.push(WindowStateFlag.Maximized)
+  }
+  if (entry.requestedState.fullscreen && !states.includes(WindowStateFlag.Fullscreen)) {
+    states.push(WindowStateFlag.Fullscreen)
+  }
+  if (resizing) states.push(WindowStateFlag.Resizing)
+  return states
+}
+
+interface ManagerStrategy {
+  readonly className: string
+  readonly allowBorderlessSingleTerminal?: boolean
+  onAdd?(entry: WindowEntry<HTMLElement>, snap: WmSnapshot<HTMLElement>): void
+  onChange?(entry: WindowEntry<HTMLElement>, snap: WmSnapshot<HTMLElement>): void
+  onRemove?(id: string): void
+  onFocus?(id: string | null): void
+  computeDesktop(snap: WmSnapshot<HTMLElement>): {
+    rects: ReadonlyMap<string, WindowRect>
+    zOrder: readonly string[]
+    states: readonly WindowStateFlagValue[]
+    borderlessIds?: ReadonlySet<string>
+    resizingId?: string | null
+    scrollLeft?: number
+    totalWidth?: number
+  }
+  createDragHandler?(
+    id: string,
+    host: WmHost<HTMLElement>,
+    rerender: () => void,
+    signal: AbortSignal,
+  ): ((event: PointerEvent) => void) | undefined
+  createResizeHandler?(
+    id: string,
+    host: WmHost<HTMLElement>,
+    rerender: () => void,
+    signal: AbortSignal,
+  ): ((edge: ResizeEdgeValue, event: PointerEvent) => void) | undefined
+  beginMove?(
+    id: string,
+    clientX: number,
+    clientY: number,
+    host: WmHost<HTMLElement>,
+    rerender: () => void,
+    signal: AbortSignal,
+  ): void
+  beginResize?(
+    id: string,
+    edge: ResizeEdgeValue,
+    clientX: number,
+    clientY: number,
+    host: WmHost<HTMLElement>,
+    rerender: () => void,
+    signal: AbortSignal,
+  ): void
+}
+
+function createBaseManager(
+  name: LayoutModeValue,
+  strategy: ManagerStrategy,
+): WindowManagerModule<HTMLElement> {
+  let boundHost: WmHost<HTMLElement> | null = null
+  let boundRender: (() => void) | null = null
+  let boundSignal: AbortSignal | null = null
+
+  return {
+    name,
+    attach(host, root, signal) {
+      boundHost = host
+      boundSignal = signal
+      const doc = root.ownerDocument
+      const layer = doc.createElement('div')
+      layer.className = `wos-wm ${strategy.className}`
+      layer.dataset.wmMode = name
+      const switcher = doc.createElement('div')
+      switcher.className = 'wos-mobile-switcher'
+      switcher.setAttribute('role', 'tablist')
+      switcher.setAttribute('aria-label', 'Open windows')
+      switcher.hidden = true
+      layer.append(switcher)
+      root.append(layer)
+
+      const frames = new Map<string, FrameNodes>()
+
+      const ensureFrames = (snap: WmSnapshot<HTMLElement>) => {
+        const liveIds = new Set<string>()
+        for (const win of snap.windows) {
+          liveIds.add(win.id)
+          const existing = frames.get(win.id)
+          if (existing) {
+            existing.titleEl.textContent = win.title || win.appId || win.id
+            if (win.appId) existing.frame.dataset.appId = win.appId
+            existing.frame.classList.toggle('is-focused', win.focused)
+            strategy.onChange?.(win, snap)
+            continue
+          }
+          strategy.onAdd?.(win, snap)
+          const drag = strategy.createDragHandler?.(win.id, host, render, signal)
+          const resize = strategy.createResizeHandler?.(win.id, host, render, signal)
+          const nodes = buildWindowFrame(doc, win, host, signal, drag, resize)
+          nodes.frame.classList.toggle('is-focused', win.focused)
+          frames.set(win.id, nodes)
+          layer.insertBefore(nodes.frame, switcher)
+        }
+        for (const [id, nodes] of Array.from(frames.entries())) {
+          if (liveIds.has(id)) continue
+          strategy.onRemove?.(id)
+          if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
+          nodes.frame.remove()
+          frames.delete(id)
+        }
+      }
+
+      const render = () => {
+        const snap = host.snapshot()
+        ensureFrames(snap)
+        const placements: WindowPlacementReport[] = []
+
+        const singleBorderlessTerminal =
+          Boolean(strategy.allowBorderlessSingleTerminal) &&
+          snap.windows.length === 1 &&
+          snap.windows[0]!.kind === WindowKind.Terminal
+
+        if (singleBorderlessTerminal) {
+          const win = snap.windows[0]!
+          const nodes = frames.get(win.id)
+          const work = computeWorkArea(snap.viewport)
+          switcher.hidden = true
+          if (nodes) {
+            applyFrameRect(nodes, work, 1, true, true)
+            placements.push({ id: win.id, rect: work, zIndex: 1, visible: true })
+            host.configure(win.id, work.width, work.height, configureStatesFor(win, [], false))
+          }
+          host.reportLayout(placements)
+          return
+        }
+
+        if (isMobileViewport(snap.viewport)) {
+          const mobile = computeMobileLayout(
+            snap.windows.map((w) => w.id),
+            snap.focusedId,
+            snap.viewport,
+          )
+          updateMobileSwitcher(doc, switcher, snap, mobile.activeId, host)
+          for (const win of snap.windows) {
+            const nodes = frames.get(win.id)
+            if (!nodes) continue
+            const visible = win.id === mobile.activeId
+            const borderless = snap.windows.length === 1 && win.kind === WindowKind.Terminal
+            applyFrameRect(nodes, mobile.contentRect, visible ? 2 : 1, visible, borderless)
+            placements.push({
+              id: win.id,
+              rect: mobile.contentRect,
+              zIndex: visible ? 2 : 1,
+              visible,
+            })
+            const chromeH = borderless ? 0 : LayoutConst.TitleBarHeightPx
+            const innerH = Math.max(1, mobile.contentRect.height - chromeH)
+            host.configure(
+              win.id,
+              mobile.contentRect.width,
+              innerH,
+              configureStatesFor(win, [WindowStateFlag.Maximized], false),
+            )
+          }
+          host.reportLayout(placements)
+          return
+        }
+
+        switcher.hidden = true
+        const layout = strategy.computeDesktop(snap)
+        for (let i = 0; i < layout.zOrder.length; i++) {
+          const id = layout.zOrder[i]!
+          const win = snap.windows.find((w) => w.id === id)
+          const nodes = frames.get(id)
+          const rect = layout.rects.get(id)
+          if (!win || !nodes || !rect) continue
+          const borderless = Boolean(layout.borderlessIds?.has(id))
+          const zIndex = i + 1
+          applyFrameRect(nodes, rect, zIndex, true, borderless)
+          placements.push({ id, rect, zIndex, visible: true })
+          const chromeH = borderless ? 0 : LayoutConst.TitleBarHeightPx
+          const innerH = Math.max(1, rect.height - chromeH)
+          const resizing = layout.resizingId === id
+          host.configure(
+            win.id,
+            rect.width,
+            innerH,
+            configureStatesFor(win, layout.states, resizing),
+          )
+        }
+        if (layout.scrollLeft !== undefined) {
+          layer.scrollLeft = layout.scrollLeft
+        }
+        host.reportLayout(placements)
+      }
+
+      boundRender = render
+
+      host.subscribe((event) => {
+        if (event.kind === WmEventKind.Remove) strategy.onRemove?.(event.id)
+        if (event.kind === WmEventKind.Focus) strategy.onFocus?.(event.focusedId)
+        render()
+      }, signal)
+
+      signal.addEventListener(
+        'abort',
+        () => {
+          boundHost = null
+          boundRender = null
+          boundSignal = null
+          detachAllFrames(frames, layer)
+        },
+        { once: true },
+      )
+
+      render()
+    },
+    beginMove(id, clientX, clientY) {
+      if (!boundHost || !boundRender || !boundSignal) return
+      strategy.beginMove?.(id, clientX, clientY, boundHost, boundRender, boundSignal)
+    },
+    beginResize(id, edge, clientX, clientY) {
+      if (!boundHost || !boundRender || !boundSignal) return
+      strategy.beginResize?.(id, edge, clientX, clientY, boundHost, boundRender, boundSignal)
+    },
+  }
+}
+
+export function createFloatingWindowManager(): WindowManagerModule<HTMLElement> {
+  const floating = new FloatingLayoutState()
+  const userPositioned = new Set<string>()
+  const primaryTerminalId = 'terminal-1'
+  let resizingId: string | null = null
+
+  const startMoveSession = (
+    id: string,
+    startX: number,
+    startY: number,
+    host: WmHost<HTMLElement>,
+    rerender: () => void,
+    signal: AbortSignal,
+  ) => {
+    let lastX = startX
+    let lastY = startY
+    userPositioned.add(id)
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - lastX
+      const dy = moveEvent.clientY - lastY
+      lastX = moveEvent.clientX
+      lastY = moveEvent.clientY
+      floating.move(id, dx, dy, computeWorkArea(host.snapshot().viewport))
+      rerender()
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+    }
+    window.addEventListener('pointermove', onMove, { signal })
+    window.addEventListener('pointerup', onUp, { signal })
+  }
+
+  const startResizeSession = (
+    id: string,
+    edge: ResizeEdgeValue,
+    startX: number,
+    startY: number,
+    host: WmHost<HTMLElement>,
+    rerender: () => void,
+    signal: AbortSignal,
+  ) => {
+    let lastX = startX
+    let lastY = startY
+    resizingId = id
+    userPositioned.add(id)
+    rerender()
+    const onMove = (moveEvent: PointerEvent) => {
+      const dx = moveEvent.clientX - lastX
+      const dy = moveEvent.clientY - lastY
+      lastX = moveEvent.clientX
+      lastY = moveEvent.clientY
+      const entry = host.snapshot().windows.find((w) => w.id === id)
+      if (!entry) return
+      floating.resize(id, edge, dx, dy, entry.constraints)
+      rerender()
+    }
+    const onUp = () => {
+      resizingId = null
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      rerender()
+    }
+    window.addEventListener('pointermove', onMove, { signal })
+    window.addEventListener('pointerup', onUp, { signal })
+  }
+
+  const preferredFor = (entry: WindowEntry<HTMLElement>) => {
+    if (entry.id === primaryTerminalId) {
+      return { width: 0, height: 0, fullWorkArea: true }
+    }
+    if (entry.preferredWidth > 0 && entry.preferredHeight > 0) {
+      return {
+        width: entry.preferredWidth,
+        height: entry.preferredHeight + LayoutConst.TitleBarHeightPx,
+      }
+    }
+    return undefined
+  }
+
+  return createBaseManager(LayoutMode.Floating, {
+    className: 'wos-wm-floating',
+    allowBorderlessSingleTerminal: true,
+    onAdd(entry, snap) {
+      floating.ensureWindow(
+        entry.id,
+        computeWorkArea(snap.viewport),
+        entry.constraints,
+        preferredFor(entry),
+      )
+    },
+    onChange(entry) {
+      if (
+        entry.kind === WindowKind.Wayland &&
+        !userPositioned.has(entry.id) &&
+        entry.preferredWidth > 0 &&
+        entry.preferredHeight > 0
+      ) {
+        const existing = floating.getRect(entry.id)
+        if (existing) {
+          floating.setRect(entry.id, {
+            x: existing.x,
+            y: existing.y,
+            width: entry.preferredWidth,
+            height: entry.preferredHeight + LayoutConst.TitleBarHeightPx,
+          })
+        }
+      }
+    },
+    onRemove(id) {
+      floating.remove(id)
+      userPositioned.delete(id)
+      if (resizingId === id) resizingId = null
+    },
+    onFocus(id) {
+      if (id && id !== primaryTerminalId) floating.raise(id)
+    },
+    computeDesktop(snap) {
+      const work = computeWorkArea(snap.viewport)
+      const rects = new Map<string, WindowRect>()
+      const borderlessIds = new Set<string>()
+      const hasWayland = snap.windows.some((w) => w.kind === WindowKind.Wayland)
+      const terminalCount = snap.windows.filter((w) => w.kind === WindowKind.Terminal).length
+
+      for (const win of snap.windows) {
+        if (win.requestedState.maximized || win.requestedState.fullscreen) {
+          rects.set(win.id, work)
+          if (win.requestedState.fullscreen) borderlessIds.add(win.id)
+          continue
+        }
+        if (win.id === primaryTerminalId && !userPositioned.has(win.id)) {
+          floating.setRect(win.id, work)
+          rects.set(win.id, work)
+          // Keep primary terminal borderless behind floating Wayland windows so (10,10) stays directly clickable.
+          if (hasWayland && terminalCount === 1) borderlessIds.add(win.id)
+          continue
+        }
+        rects.set(win.id, floating.ensureWindow(win.id, work, win.constraints, preferredFor(win)))
+      }
+      return { rects, zOrder: floating.getZOrder(), states: [], borderlessIds, resizingId }
+    },
+    createDragHandler(id, host, rerender, signal) {
+      return (startEvent: PointerEvent) => {
+        if (startEvent.button !== 0) return
+        startMoveSession(id, startEvent.clientX, startEvent.clientY, host, rerender, signal)
+      }
+    },
+    createResizeHandler(id, host, rerender, signal) {
+      return (edge, startEvent) => {
+        if (startEvent.button !== 0) return
+        startResizeSession(id, edge, startEvent.clientX, startEvent.clientY, host, rerender, signal)
+      }
+    },
+    beginMove: startMoveSession,
+    beginResize: startResizeSession,
+  })
+}
+
+export function createScrollingWindowManager(): WindowManagerModule<HTMLElement> {
+  const widthFractions = new Map<string, number>()
+  return createBaseManager(LayoutMode.Scrolling, {
+    className: 'wos-wm-scrolling',
+    onAdd(entry) {
+      if (!widthFractions.has(entry.id)) {
+        widthFractions.set(entry.id, SCROLL_WIDTH_PRESETS[1])
+      }
+    },
+    onRemove(id) {
+      widthFractions.delete(id)
+    },
+    computeDesktop(snap) {
+      const ids = snap.windows.map((w) => w.id)
+      const result = computeScrollingColumns(
+        ids,
+        snap.focusedId,
+        computeWorkArea(snap.viewport),
+        widthFractions,
+      )
+      return {
+        rects: result.rects,
+        zOrder: ids,
+        states: [WindowStateFlag.TiledTop, WindowStateFlag.TiledBottom],
+        scrollLeft: result.scrollLeftForFocus,
+        totalWidth: result.totalWidth,
+      }
+    },
+  })
+}
+
+export function createTilingWindowManager(): WindowManagerModule<HTMLElement> {
+  const tree = new TilingSplitTree()
+  return createBaseManager(LayoutMode.Tiling, {
+    className: 'wos-wm-tiling',
+    onAdd(entry, snap) {
+      tree.insert(entry.id, snap.focusedId, computeWorkArea(snap.viewport))
+    },
+    onRemove(id) {
+      tree.remove(id)
+    },
+    computeDesktop(snap) {
+      const work = computeWorkArea(snap.viewport)
+      for (const win of snap.windows) {
+        if (!tree.contains(win.id)) tree.insert(win.id, snap.focusedId, work)
+      }
+      return {
+        rects: tree.computeRects(work),
+        zOrder: snap.windows.map((w) => w.id),
+        states: [
+          WindowStateFlag.TiledLeft,
+          WindowStateFlag.TiledRight,
+          WindowStateFlag.TiledTop,
+          WindowStateFlag.TiledBottom,
+        ],
+      }
+    },
+  })
+}

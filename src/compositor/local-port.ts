@@ -7,6 +7,10 @@ const LocalOp = {
   Release: 'release',
   RetainFile: 'retainReadFileHandle',
   CloseFile: 'closeReadFileHandle',
+  CreatePipe: 'createPipe',
+  ReadPipe: 'readPipe',
+  WritePipe: 'writePipe',
+  CancelPipe: 'cancelPipe',
   Accepted: 'accepted',
   Reply: 'reply',
 } as const
@@ -31,12 +35,18 @@ export interface ReceivedHandleInfo {
   readonly pipe: boolean
 }
 
+export interface TransferPipePair {
+  readonly read: string
+  readonly write: string
+}
+
 export interface LocalReply {
   readonly op: typeof LocalOp.Reply
   readonly id: number
   readonly errno: number
   readonly data?: Uint8Array
   readonly file?: number
+  readonly pipe?: TransferPipePair
   readonly count?: number
   readonly handles?: readonly ReceivedHandleInfo[]
   readonly truncated?: boolean
@@ -105,6 +115,33 @@ export class LocalListenerClient {
     return this.#request({ op: LocalOp.Release, handle }).then(() => undefined)
   }
 
+  createPipe(): Promise<TransferPipePair> {
+    return this.#request({ op: LocalOp.CreatePipe }).then((reply) => {
+      if (reply.errno !== 0 || !reply.pipe) {
+        throw new Error(`createPipe failed (errno ${reply.errno})`)
+      }
+      return reply.pipe
+    })
+  }
+
+  startReadPipe(
+    handle: string,
+    maxBytes: number,
+  ): { readonly requestId: number; readonly promise: Promise<LocalReply> } {
+    return this.#requestTracked({ op: LocalOp.ReadPipe, handle, maxBytes })
+  }
+
+  startWritePipe(
+    handle: string,
+    data: Uint8Array,
+  ): { readonly requestId: number; readonly promise: Promise<LocalReply> } {
+    return this.#requestTracked({ op: LocalOp.WritePipe, handle, data })
+  }
+
+  cancelPipe(request: number): Promise<void> {
+    return this.#request({ op: LocalOp.CancelPipe, request }).then(() => undefined)
+  }
+
   close(): void {
     if (this.#closed) return
     this.#closed = true
@@ -120,9 +157,18 @@ export class LocalListenerClient {
   }
 
   #request(payload: Record<string, unknown>): Promise<LocalReply> {
-    if (this.#closed) return Promise.reject(new Error('Local listener port closed'))
+    return this.#requestTracked(payload).promise
+  }
+
+  #requestTracked(payload: Record<string, unknown>): {
+    readonly requestId: number
+    readonly promise: Promise<LocalReply>
+  } {
+    if (this.#closed) {
+      return { requestId: 0, promise: Promise.reject(new Error('Local listener port closed')) }
+    }
     const id = this.#nextId++
-    return new Promise<LocalReply>((resolve, reject) => {
+    const promise = new Promise<LocalReply>((resolve, reject) => {
       this.#pending.set(id, { resolve, reject })
       try {
         this.#port.postMessage({ id, ...payload })
@@ -131,6 +177,7 @@ export class LocalListenerClient {
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
+    return { requestId: id, promise }
   }
 
   #handleMessage(msg: LocalInboundEvent | undefined): void {

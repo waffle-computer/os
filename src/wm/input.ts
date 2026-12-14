@@ -1,0 +1,407 @@
+import type { WindowRect } from './contract'
+
+export const KeyForwardResult = {
+  Ignored: 'ignored',
+  Consumed: 'consumed',
+  KeepDefault: 'keep-default',
+} as const
+
+export type KeyForwardResultValue = (typeof KeyForwardResult)[keyof typeof KeyForwardResult]
+
+export interface Affine2D {
+  readonly a: number
+  readonly b: number
+  readonly c: number
+  readonly d: number
+  readonly e: number
+  readonly f: number
+}
+
+export const IDENTITY_AFFINE: Affine2D = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }
+
+export interface HitTestableSurface {
+  readonly id: string
+  readonly width: number
+  readonly height: number
+  readonly transform: Affine2D
+  readonly inputRegion: readonly WindowRect[] | null
+}
+
+export interface HitTestResult {
+  readonly id: string
+  readonly localX: number
+  readonly localY: number
+}
+
+export function invertAffinePoint(
+  matrix: Affine2D,
+  pageX: number,
+  pageY: number,
+): { x: number; y: number } | null {
+  const det = matrix.a * matrix.d - matrix.b * matrix.c
+  if (Math.abs(det) < 1e-9) return null
+  const tx = pageX - matrix.e
+  const ty = pageY - matrix.f
+  return {
+    x: (matrix.d * tx - matrix.c * ty) / det,
+    y: (-matrix.b * tx + matrix.a * ty) / det,
+  }
+}
+
+function pointInRect(x: number, y: number, r: WindowRect): boolean {
+  return x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height
+}
+
+function pointInInputRegion(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  region: readonly WindowRect[] | null,
+): boolean {
+  if (x < 0 || y < 0 || x >= width || y >= height) return false
+  if (region === null) return true
+  for (const rect of region) {
+    if (pointInRect(x, y, rect)) return true
+  }
+  return false
+}
+
+/**
+ * Hit tests surfaces ordered bottom-to-top, returning the topmost surface whose
+ * inverse-transformed local coordinates fall within its committed input region.
+ */
+export function hitTestSurfaces(
+  surfacesBottomToTop: readonly HitTestableSurface[],
+  pageX: number,
+  pageY: number,
+): HitTestResult | null {
+  for (let i = surfacesBottomToTop.length - 1; i >= 0; i--) {
+    const surface = surfacesBottomToTop[i]!
+    const local = invertAffinePoint(surface.transform, pageX, pageY)
+    if (!local) continue
+    if (pointInInputRegion(local.x, local.y, surface.width, surface.height, surface.inputRegion)) {
+      return { id: surface.id, localX: local.x, localY: local.y }
+    }
+  }
+  return null
+}
+
+// Standard Linux evdev keycodes (input-event-codes.h) for DOM KeyboardEvent.code.
+export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
+  Escape: 1,
+  Digit1: 2,
+  Digit2: 3,
+  Digit3: 4,
+  Digit4: 5,
+  Digit5: 6,
+  Digit6: 7,
+  Digit7: 8,
+  Digit8: 9,
+  Digit9: 10,
+  Digit0: 11,
+  Minus: 12,
+  Equal: 13,
+  Backspace: 14,
+  Tab: 15,
+  KeyQ: 16,
+  KeyW: 17,
+  KeyE: 18,
+  KeyR: 19,
+  KeyT: 20,
+  KeyY: 21,
+  KeyU: 22,
+  KeyI: 23,
+  KeyO: 24,
+  KeyP: 25,
+  BracketLeft: 26,
+  BracketRight: 27,
+  Enter: 28,
+  ControlLeft: 29,
+  KeyA: 30,
+  KeyS: 31,
+  KeyD: 32,
+  KeyF: 33,
+  KeyG: 34,
+  KeyH: 35,
+  KeyJ: 36,
+  KeyK: 37,
+  KeyL: 38,
+  Semicolon: 39,
+  Quote: 40,
+  Backquote: 41,
+  ShiftLeft: 42,
+  Backslash: 43,
+  KeyZ: 44,
+  KeyX: 45,
+  KeyC: 46,
+  KeyV: 47,
+  KeyB: 48,
+  KeyN: 49,
+  KeyM: 50,
+  Comma: 51,
+  Period: 52,
+  Slash: 53,
+  ShiftRight: 54,
+  NumpadMultiply: 55,
+  AltLeft: 56,
+  Space: 57,
+  CapsLock: 58,
+  F1: 59,
+  F2: 60,
+  F3: 61,
+  F4: 62,
+  F5: 63,
+  F6: 64,
+  F7: 65,
+  F8: 66,
+  F9: 67,
+  F10: 68,
+  NumLock: 69,
+  ScrollLock: 70,
+  F11: 87,
+  F12: 88,
+  NumpadEnter: 96,
+  ControlRight: 97,
+  NumpadDivide: 98,
+  AltRight: 100,
+  Home: 102,
+  ArrowUp: 103,
+  PageUp: 104,
+  ArrowLeft: 105,
+  ArrowRight: 106,
+  End: 107,
+  ArrowDown: 108,
+  PageDown: 109,
+  Insert: 110,
+  Delete: 111,
+  MetaLeft: 125,
+  MetaRight: 126,
+}
+
+export function mapKeyboardCodeToEvdev(code: string): number | null {
+  return DOM_CODE_TO_EVDEV[code] ?? null
+}
+
+export const XkbModBit = {
+  Shift: 1 << 0,
+  Lock: 1 << 1,
+  Control: 1 << 2,
+  Mod1: 1 << 3,
+  Mod2: 1 << 4,
+  Mod4: 1 << 6,
+} as const
+
+export interface KeyEventLike {
+  readonly code: string
+  readonly key: string
+  readonly repeat: boolean
+  readonly isComposing: boolean
+  readonly altKey: boolean
+  readonly ctrlKey: boolean
+  readonly shiftKey: boolean
+  readonly metaKey: boolean
+  getModifierState(modifier: string): boolean
+}
+
+export interface ModifierMasks {
+  readonly depressed: number
+  readonly latched: number
+  readonly locked: number
+  readonly group: number
+}
+
+export class KeyboardStateTracker {
+  readonly #heldCodes = new Map<string, number>()
+
+  get heldKeycodes(): number[] {
+    return Array.from(this.#heldCodes.values())
+  }
+
+  onKeyDown(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
+    if (event.repeat) return null
+    const evdev = mapKeyboardCodeToEvdev(event.code)
+    if (evdev === null || this.#heldCodes.has(event.code)) return null
+    this.#heldCodes.set(event.code, evdev)
+    return { evdev, masks: this.deriveModifiers(event) }
+  }
+
+  onKeyUp(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
+    const evdev = this.#heldCodes.get(event.code)
+    if (evdev === undefined) return null
+    this.#heldCodes.delete(event.code)
+    return { evdev, masks: this.deriveModifiers(event) }
+  }
+
+  releaseAll(): { releasedKeycodes: number[]; masks: ModifierMasks } {
+    const releasedKeycodes = Array.from(this.#heldCodes.values())
+    this.#heldCodes.clear()
+    return {
+      releasedKeycodes,
+      masks: { depressed: 0, latched: 0, locked: 0, group: 0 },
+    }
+  }
+
+  deriveModifiers(event: KeyEventLike): ModifierMasks {
+    let depressed = 0
+    if (event.shiftKey || this.#heldCodes.has('ShiftLeft') || this.#heldCodes.has('ShiftRight')) {
+      depressed |= XkbModBit.Shift
+    }
+    if (
+      event.ctrlKey ||
+      this.#heldCodes.has('ControlLeft') ||
+      this.#heldCodes.has('ControlRight')
+    ) {
+      depressed |= XkbModBit.Control
+    }
+    if (event.altKey || this.#heldCodes.has('AltLeft') || this.#heldCodes.has('AltRight')) {
+      depressed |= XkbModBit.Mod1
+    }
+    if (event.metaKey || this.#heldCodes.has('MetaLeft') || this.#heldCodes.has('MetaRight')) {
+      depressed |= XkbModBit.Mod4
+    }
+
+    let locked = 0
+    if (event.getModifierState('CapsLock')) locked |= XkbModBit.Lock
+    if (event.getModifierState('NumLock')) locked |= XkbModBit.Mod2
+    return { depressed, latched: 0, locked, group: 0 }
+  }
+}
+
+export const WmChordAction = {
+  NewTerminal: 'new-terminal',
+  CloseFocused: 'close-focused',
+  FocusPrev: 'focus-prev',
+  FocusNext: 'focus-next',
+  CycleLayout: 'cycle-layout',
+  ToggleMaximize: 'toggle-maximize',
+} as const
+
+export type WmChordActionValue = (typeof WmChordAction)[keyof typeof WmChordAction]
+
+/**
+ * Matches only explicit Alt+Shift WM chords outside IME composition and key repeat,
+ * leaving browser Ctrl/Meta shortcuts, Alt+Arrow navigation, and readline Alt bindings untouched.
+ */
+export function matchWmChord(event: KeyEventLike): WmChordActionValue | null {
+  if (
+    event.isComposing ||
+    event.repeat ||
+    !event.altKey ||
+    !event.shiftKey ||
+    event.ctrlKey ||
+    event.metaKey
+  ) {
+    return null
+  }
+  if (event.code === 'Enter') return WmChordAction.NewTerminal
+  if (event.code === 'KeyQ') return WmChordAction.CloseFocused
+  if (event.code === 'KeyH') return WmChordAction.FocusPrev
+  if (event.code === 'KeyL') return WmChordAction.FocusNext
+  if (event.code === 'Space') return WmChordAction.CycleLayout
+  if (event.code === 'KeyM') return WmChordAction.ToggleMaximize
+  return null
+}
+
+const utf8Encoder = new TextEncoder()
+
+export function utf16OffsetToUtf8Bytes(text: string, utf16Offset: number): number {
+  const clamped = Math.max(0, Math.min(text.length, utf16Offset))
+  return utf8Encoder.encode(text.slice(0, clamped)).byteLength
+}
+
+export function utf8BytesToUtf16Offset(text: string, targetBytes: number): number {
+  if (targetBytes <= 0) return 0
+  let bytes = 0
+  let utf16 = 0
+  for (const ch of text) {
+    const chBytes = utf8Encoder.encode(ch).byteLength
+    if (bytes + chBytes > targetBytes) break
+    bytes += chBytes
+    utf16 += ch.length
+  }
+  return utf16
+}
+
+export function utf16RangeToUtf8(
+  text: string,
+  startUtf16: number,
+  endUtf16: number,
+): { startByte: number; endByte: number } {
+  const start = Math.max(0, Math.min(text.length, startUtf16))
+  const end = Math.max(start, Math.min(text.length, endUtf16))
+  return {
+    startByte: utf16OffsetToUtf8Bytes(text, start),
+    endByte: utf16OffsetToUtf8Bytes(text, end),
+  }
+}
+
+export interface TextInputCommit {
+  readonly serial: number
+  readonly preeditText: string | null
+  readonly preeditBeginByte: number
+  readonly preeditEndByte: number
+  readonly commitText: string | null
+  readonly deleteBeforeBytes: number
+  readonly deleteAfterBytes: number
+}
+
+/**
+ * Guards IME composition state against late DOM events after focus changes.
+ */
+export class TextInputSession {
+  #focusGeneration = 0
+  #activeWindowId: string | null = null
+  #serial = 0
+
+  get activeWindowId(): string | null {
+    return this.#activeWindowId
+  }
+
+  get focusGeneration(): number {
+    return this.#focusGeneration
+  }
+
+  enter(windowId: string): number {
+    this.#focusGeneration++
+    this.#activeWindowId = windowId
+    return this.#focusGeneration
+  }
+
+  leave(): void {
+    this.#focusGeneration++
+    this.#activeWindowId = null
+  }
+
+  emitPreedit(generation: number, text: string, cursorUtf16: number): TextInputCommit | null {
+    if (generation !== this.#focusGeneration || this.#activeWindowId === null) return null
+    const bytePos = utf16OffsetToUtf8Bytes(text, cursorUtf16)
+    return {
+      serial: ++this.#serial,
+      preeditText: text,
+      preeditBeginByte: bytePos,
+      preeditEndByte: bytePos,
+      commitText: null,
+      deleteBeforeBytes: 0,
+      deleteAfterBytes: 0,
+    }
+  }
+
+  emitCommit(
+    generation: number,
+    commitText: string,
+    deleteBeforeBytes = 0,
+    deleteAfterBytes = 0,
+  ): TextInputCommit | null {
+    if (generation !== this.#focusGeneration || this.#activeWindowId === null) return null
+    return {
+      serial: ++this.#serial,
+      preeditText: null,
+      preeditBeginByte: 0,
+      preeditEndByte: 0,
+      commitText,
+      deleteBeforeBytes,
+      deleteAfterBytes,
+    }
+  }
+}

@@ -35,6 +35,8 @@ export interface DataOfferState {
   readonly id: number
   readonly version: number
   readonly source: DataSourceState | null
+  readonly sourceConnectionGen: number | null
+  readonly hostOwned: boolean
   readonly mimeTypes: readonly string[]
   destroyed: boolean
   acceptedMime: string | null
