@@ -1,6 +1,6 @@
 import type { RuntimeFilesystem } from '@waffle-os/runtime'
 
-// In 0.0.179 a failed commit after consent resumes the kernel silently. While
+// A failed commit after consent resumes the kernel silently. While
 // retirement is in progress the kernel rejects drain. Only resume on a live reply.
 const RECHECK_MS = 1_500
 export function monitorHandoff(

@@ -79,7 +79,7 @@ test('close abandons startup and joins failed setup exactly once', async () => {
 })
 
 for (const reason of Object.values(Refusal)) {
-  test(`busy / ${reason} only probes an unresponsive owner`, async () => {
+  test(`busy / ${reason} keeps the session busy without opening a second runtime`, async () => {
     const { session, fs, platform, options } = fixture()
     fs.ready = async () => {
       throw busy
@@ -92,7 +92,6 @@ for (const reason of Object.values(Refusal)) {
     expect(session.state.phase).toBe(Phase.Busy)
     await session.takeOver()
     expect(session.state.phase).toBe(Phase.Busy)
-    const probes = options.map((config) => config.workspaceOwnership?.reloadGraceMs)
-    expect(probes).toEqual(reason === Refusal.Unresponsive ? [1200, 0] : [1200])
+    expect(options).toHaveLength(1)
   })
 }

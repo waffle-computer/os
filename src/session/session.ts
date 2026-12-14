@@ -33,7 +33,6 @@ import {
 import {
   checkSupport,
   describe,
-  NO_GRACE,
   OPFS,
   RELOAD_GRACE_MS,
   replaceHome,
@@ -49,6 +48,12 @@ interface Platform {
 }
 
 const BUSY_MESSAGE = '/home/user is held by another tab'
+
+const REFUSAL_MESSAGE = {
+  [Refusal.Unresponsive]: 'The other tab did not respond. Close it or retry.',
+  [Refusal.FlushFailed]: 'The other tab could not save. Retry there first.',
+  [Refusal.Declined]: 'The other tab declined. Finish work or retry saving there first.',
+}
 
 export class Session {
   private readonly foreground = new Foreground()
@@ -110,18 +115,12 @@ export class Session {
     return pending
   }
 
-  private async grace(takeover: boolean) {
-    if (!takeover) return RELOAD_GRACE_MS
-    const result = await this.platform.requestTakeover(WORKSPACE, { signal: this.lifetime.signal })
-    if (result.status !== TakeoverStatus.Busy) return RELOAD_GRACE_MS
-    // 0.0.179 probes IndexedDB for a free OPFS root. Try the real lock exactly once.
-    if (result.reason === Refusal.Unresponsive) return NO_GRACE
-    const message =
-      result.reason === Refusal.FlushFailed
-        ? 'The other tab could not save. Retry there first.'
-        : 'The other tab declined. Finish work or retry saving there first.'
-    if (!this.lifetime.signal.aborted) this.publish({ phase: Phase.Busy, message })
-    return undefined
+  private async requestRelease(signal: AbortSignal) {
+    const result = await this.platform.requestTakeover(WORKSPACE, { signal })
+    if (result.status !== TakeoverStatus.Busy) return true
+    if (!signal.aborted)
+      this.publish({ phase: Phase.Busy, message: REFUSAL_MESSAGE[result.reason] })
+    return false
   }
 
   private async boot(takeover: boolean, pinned?: Manifest, message?: string) {
@@ -132,9 +131,9 @@ export class Session {
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
       this.onBoot?.({ stage: Stage.Preflight, startedAt })
-      const reloadGraceMs = await this.grace(takeover)
-      if (signal.aborted || reloadGraceMs === undefined) return
-      const runtime = this.create(reloadGraceMs, signal)
+      if (takeover && !(await this.requestRelease(signal))) return
+      if (signal.aborted) return
+      const runtime = this.create(signal)
       const { record, held, storage } = await bootImage(
         runtime,
         this.platform.image,
@@ -166,7 +165,7 @@ export class Session {
     }
   }
 
-  private create(reloadGraceMs: number, signal: AbortSignal) {
+  private create(signal: AbortSignal) {
     const runtime: Runtime = this.platform.createRuntime({
       preparedReceipts: this.platform.image.units.map((unit) => unit.receipt),
       filesystem: {
@@ -179,7 +178,7 @@ export class Session {
         },
       },
       workspaceOwnership: {
-        reloadGraceMs,
+        reloadGraceMs: RELOAD_GRACE_MS,
         signal,
         onReleaseRequest: (request) => this.release(runtime, request),
       },

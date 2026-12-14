@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path'
 import { manifest } from './manifest.ts'
 import { dependencies } from '../package.json'
 
-const RELEASE = 'https://packages.waffleos.dev/v1/program-releases/programs-v0.0.30'
-const CATALOG_SHA256 = '274fdc54138c71c8db1cf0d1a789fec4f7f6c1194334dc55b178413b22b035a4'
+const RELEASE = 'https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31'
+const CATALOG_SHA256 = '9331cde9754f2bad50cd82a84497b73dc0ae70265e2b6ca62eac622450b4265d'
 const HOST = 8
 const RUNTIME = '@waffle-os/runtime'
 const SCOPE = '@waffle-os/'
@@ -77,7 +77,7 @@ async function verifyFamily(family: Family, lock: Lock, pins: Record<string, str
 }
 
 const catalog: Catalog = JSON.parse(
-  (await verified(`${RELEASE}/catalog.json`, CATALOG_SHA256)).toString(),
+  (await verified(`${RELEASE}/program-release.json`, CATALOG_SHA256)).toString(),
 )
 const lock = Bun.JSONC.parse(await Bun.file('bun.lock').text()) as Lock
 const resolved = Object.keys(lock.packages).filter((key) => key.includes(SCOPE))

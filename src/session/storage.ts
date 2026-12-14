@@ -11,7 +11,6 @@ import type {
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
 export const RELOAD_GRACE_MS = 1_200
-export const NO_GRACE = 0
 const HOME_PARENT = 'home'
 const HOME_ENTRY = 'home/user'
 export const DIRECTORY = 'dir'
