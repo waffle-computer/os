@@ -1,0 +1,9 @@
+[package]
+name = "waffle-gpu-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Consumer-agnostic low-level runtime_gpu FFI and wire codec for Waffle"
+
+[lints]
+workspace = true

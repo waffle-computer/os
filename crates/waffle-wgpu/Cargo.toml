@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = ["waffle-gpu-sys", "waffle-wgpu", "tools/gen-stream"]
+exclude = ["fixtures/winit-triangle"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("waffle"))'] }
