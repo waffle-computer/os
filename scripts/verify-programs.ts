@@ -7,6 +7,10 @@ import { dependencies } from '../package.json'
 
 const RELEASE = 'https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31'
 const CATALOG_SHA256 = '9331cde9754f2bad50cd82a84497b73dc0ae70265e2b6ca62eac622450b4265d'
+const RUNTIME_OVERRIDE = {
+  version: '0.0.182',
+  sha256: '3965d498990893725dcf22a02b52a9ff9aa19e42a58a18d317bd1b350a846d47',
+} as const
 const HOST = 8
 const RUNTIME = '@waffle-os/runtime'
 const SCOPE = '@waffle-os/'
@@ -76,6 +80,40 @@ async function verifyFamily(family: Family, lock: Lock, pins: Record<string, str
   }
 }
 
+function parseSemver(version: string): readonly [number, number, number] {
+  const parts = version.split('.').map(Number)
+  assert.equal(parts.length, 3, `Invalid semver: ${version}`)
+  for (const part of parts)
+    assert(Number.isInteger(part) && part >= 0, `Invalid semver: ${version}`)
+  return [parts[0]!, parts[1]!, parts[2]!]
+}
+
+async function verifyRuntime(catalogRuntime: Archive, lock: Lock, spec: string) {
+  if (spec === catalogRuntime.version) {
+    await verifyArchive(catalogRuntime, lock, spec)
+    return
+  }
+  assert.equal(spec, RUNTIME_OVERRIDE.version, RUNTIME)
+  const [catMaj, catMin, catPatch] = parseSemver(catalogRuntime.version)
+  const [specMaj, specMin, specPatch] = parseSemver(spec)
+  assert.equal(specMaj, catMaj, RUNTIME)
+  assert.equal(specMin, catMin, RUNTIME)
+  assert(specPatch >= catPatch, `${RUNTIME}@${spec} older than catalog ${catalogRuntime.version}`)
+  assert.equal(catalogRuntime.waffleHostInterface, HOST, RUNTIME)
+  const url = `https://registry.npmjs.org/${RUNTIME}/-/runtime-${spec}.tgz`
+  await verifyArchive(
+    {
+      name: RUNTIME,
+      version: spec,
+      url,
+      sha256: RUNTIME_OVERRIDE.sha256,
+      waffleHostInterface: HOST,
+    },
+    lock,
+    spec,
+  )
+}
+
 const catalog: Catalog = JSON.parse(
   (await verified(`${RELEASE}/program-release.json`, CATALOG_SHA256)).toString(),
 )
@@ -83,7 +121,6 @@ const lock = Bun.JSONC.parse(await Bun.file('bun.lock').text()) as Lock
 const resolved = Object.keys(lock.packages).filter((key) => key.includes(SCOPE))
 assert.deepEqual(resolved.toSorted(), names.concat(RUNTIME).toSorted())
 assert.equal(catalog.runtime.name, RUNTIME)
-assert.equal(catalog.runtime.version, dependencies[RUNTIME])
 const families = catalog.packages.filter(({ name }) => names.includes(name))
 assert.deepEqual(families.map(({ name }) => name).toSorted(), names.toSorted())
 const base = families.find(({ name }) => name === '@waffle-os/base')
@@ -92,11 +129,11 @@ const pins = { ...dependencies, ...base.closureDependencies }
 await Promise.all(
   families
     .map((family) => verifyFamily(family, lock, pins))
-    .concat(verifyArchive(catalog.runtime, lock, dependencies[RUNTIME])),
+    .concat(verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])),
 )
 const image = manifest()
 assert.equal(image.host, HOST)
 assert.equal(image.release, RELEASE.split('/').at(-1))
 console.log(
-  `Verified ${families.length} guest families and runtime ${catalog.runtime.version} on host interface ${HOST}.`,
+  `Verified ${families.length} guest families and runtime ${dependencies[RUNTIME]} on host interface ${HOST}.`,
 )

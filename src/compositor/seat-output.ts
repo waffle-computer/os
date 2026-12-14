@@ -1,0 +1,122 @@
+import type { OutputConfig } from './ports'
+import {
+  WlDataDeviceManagerDndAction,
+  WlDataSourceError,
+  WlOutputMode,
+  WlOutputSubpixel,
+  WlOutputTransform,
+  WlSeatCapability,
+} from './protocol/enums'
+import { ProtocolError } from './wire'
+
+export interface BoundOutput {
+  readonly id: number
+  readonly version: number
+}
+
+export interface BoundSeat {
+  readonly id: number
+  readonly version: number
+  readonly pointers: Set<number>
+  readonly keyboards: Set<number>
+  readonly touches: Set<number>
+}
+
+export interface DataSourceState {
+  readonly id: number
+  readonly version: number
+  destroyed: boolean
+  readonly mimeTypes: string[]
+  dndActions: number
+  actionsSet: boolean
+}
+
+export interface DataOfferState {
+  readonly id: number
+  readonly version: number
+  readonly source: DataSourceState | null
+  readonly mimeTypes: readonly string[]
+  destroyed: boolean
+  acceptedMime: string | null
+  finished: boolean
+}
+
+export interface DataDeviceState {
+  readonly id: number
+  readonly version: number
+  readonly seatId: number
+  destroyed: boolean
+  activeSelectionOfferId: number | null
+}
+
+export interface InputFocusState {
+  pointerSurfaceId: number | null
+  pointerEnterSerial: number | null
+  keyboardSurfaceId: number | null
+  keyboardEnterSerial: number | null
+  validInputSerials: Set<number>
+}
+
+export function createInputFocusState(): InputFocusState {
+  return {
+    pointerSurfaceId: null,
+    pointerEnterSerial: null,
+    keyboardSurfaceId: null,
+    keyboardEnterSerial: null,
+    validInputSerials: new Set(),
+  }
+}
+
+export function recordInputSerial(focus: InputFocusState, serial: number): void {
+  focus.validInputSerials.add(serial)
+  if (focus.validInputSerials.size > 64) {
+    const oldest = focus.validInputSerials.values().next().value
+    if (oldest !== undefined) focus.validInputSerials.delete(oldest)
+  }
+}
+
+export function hasValidInputSerial(focus: InputFocusState, serial: number): boolean {
+  return focus.validInputSerials.has(serial)
+}
+
+export const DEFAULT_SEAT_CAPABILITIES =
+  WlSeatCapability.Pointer | WlSeatCapability.Keyboard | WlSeatCapability.Touch
+
+export const OUTPUT_DEFAULTS = {
+  PhysicalWidthMm: 340,
+  PhysicalHeightMm: 190,
+  Subpixel: WlOutputSubpixel.Unknown,
+  Make: 'Waffle',
+  Model: 'Browser Display',
+  Transform: WlOutputTransform.Normal,
+  ModeFlags: WlOutputMode.Current | WlOutputMode.Preferred,
+} as const
+
+export function setDataSourceActions(source: DataSourceState, dndActions: number): void {
+  if (source.actionsSet) {
+    throw new ProtocolError(
+      source.id,
+      WlDataSourceError.InvalidActionMask,
+      'wl_data_source.set_actions already called',
+    )
+  }
+  const validMask =
+    WlDataDeviceManagerDndAction.Copy |
+    WlDataDeviceManagerDndAction.Move |
+    WlDataDeviceManagerDndAction.Ask
+  if ((dndActions & ~validMask) !== 0) {
+    throw new ProtocolError(
+      source.id,
+      WlDataSourceError.InvalidActionMask,
+      `invalid dnd action mask ${dndActions}`,
+    )
+  }
+  source.actionsSet = true
+  source.dndActions = dndActions
+}
+
+export function formatOutputModeArgs(
+  config: OutputConfig,
+): readonly [number, number, number, number] {
+  return [OUTPUT_DEFAULTS.ModeFlags, config.width, config.height, config.refreshMilliHz]
+}

@@ -33,7 +33,13 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
   expect(session.state.phase).toBe(Phase.Ready)
   expect(session.state.defaults).toEqual({
     cwd: '/home/user',
-    env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/usr/bin:/bin' },
+    env: {
+      HOME: '/home/user',
+      TERM: 'xterm-256color',
+      PATH: '/usr/bin:/bin',
+      XDG_RUNTIME_DIR: '/run/user/1000',
+      WAYLAND_DISPLAY: 'wayland-0',
+    },
   })
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',

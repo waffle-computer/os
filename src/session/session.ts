@@ -39,6 +39,7 @@ import {
   storageInfo,
   WORKSPACE,
 } from './storage'
+import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
 
 interface Platform {
   image: Image
@@ -59,6 +60,8 @@ export class Session {
   private readonly foreground = new Foreground()
   private runtime?: Runtime
   private image?: Provisioner
+  private waylandPort?: WaylandRuntimePort
+  private waylandPending?: Promise<WaylandRuntimePort>
   private waiting = new AbortController()
   private pending?: AbortController
   private slot = Promise.resolve()
@@ -300,6 +303,36 @@ export class Session {
     if (!this.attached) this.pending?.abort()
   }
 
+  openWayland(): Promise<WaylandRuntimePort> {
+    if (this.waylandPending) return this.waylandPending
+    const runtime = this.runtime
+    if (
+      !runtime ||
+      this.closing ||
+      this.state.releasing ||
+      (this.state.phase !== Phase.Ready && this.state.phase !== Phase.Running)
+    ) {
+      return Promise.reject(new Error('Session unavailable.'))
+    }
+    const signal = this.lifetime.signal
+    const opening = openWaylandRuntime(runtime, signal).then(
+      async (port) => {
+        if (this.runtime !== runtime || signal.aborted || this.closing) {
+          await port.close()
+          throw new Error('Session closed while opening Wayland runtime.')
+        }
+        this.waylandPort = port
+        return port
+      },
+      (error) => {
+        if (this.waylandPending === opening) this.waylandPending = undefined
+        throw error
+      },
+    )
+    this.waylandPending = opening
+    return opening
+  }
+
   private exclusive<T>(work: () => Promise<T>) {
     const result = this.slot.then(work)
     this.slot = result.then(
@@ -321,6 +354,8 @@ export class Session {
   ) {
     const image = this.requireReady()
     const runtime = this.runtime!
+    if (this.waylandPending) await this.waylandPending.catch(() => {})
+    signal.throwIfAborted()
     const config = { cwd: options.cwd ?? defaults.cwd, env: environment(defaults.env, options) }
     for (;;) {
       signal.throwIfAborted()
@@ -522,9 +557,17 @@ export class Session {
   }
 
   private async dispose() {
-    const { runtime } = this
+    const { runtime, waylandPort, waylandPending } = this
     this.runtime = undefined
     this.image = undefined
+    this.waylandPort = undefined
+    this.waylandPending = undefined
+    if (waylandPort) {
+      await waylandPort.close().catch(() => {})
+    } else if (waylandPending) {
+      const late = await waylandPending.catch(() => undefined)
+      await late?.close().catch(() => {})
+    }
     try {
       await runtime?.dispose()
     } catch (error) {

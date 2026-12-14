@@ -84,7 +84,13 @@ test('default interactive launch attaches all descriptors and tracks the last va
       args: ['-i'],
       options: {
         cwd: '/home/user',
-        env: { HOME: '/home/user', TERM: 'xterm-256color', PATH: '/usr/bin:/bin' },
+        env: {
+          HOME: '/home/user',
+          TERM: 'xterm-256color',
+          PATH: '/usr/bin:/bin',
+          XDG_RUNTIME_DIR: '/run/user/1000',
+          WAYLAND_DISPLAY: 'wayland-0',
+        },
         terminal: tty,
       },
     },
@@ -111,7 +117,12 @@ test('PATH, cwd and explicit removals apply only to the requested launch', async
   })
   await started
   expect(calls[0]?.path).toBe('/work/tools/run')
-  expect(calls[0]?.options.env).toEqual({ PATH: 'tools:/bin', NEW: 'ok' })
+  expect(calls[0]?.options.env).toEqual({
+    PATH: 'tools:/bin',
+    NEW: 'ok',
+    XDG_RUNTIME_DIR: '/run/user/1000',
+    WAYLAND_DISPLAY: 'wayland-0',
+  })
   finish()
   await result
   expect(await session.runForeground('run', [], { unset: ['PATH'] })).toMatchObject({

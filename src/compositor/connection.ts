@@ -1,0 +1,658 @@
+import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
+import type { ClientTransport, CompositorQuotas, CompositorSink, OutputConfig, Rect } from './ports'
+import {
+  InterfaceName,
+  WlCallbackEvent,
+  WlDisplayError,
+  WlDisplayEvent,
+  WlOutputEvent,
+  WlPointerEvent,
+  WlKeyboardEvent,
+  WlRegistryEvent,
+  WlSeatEvent,
+  WlShmEvent,
+  WlShmFormat,
+  WlBufferEvent,
+  XdgPopupEvent,
+  XdgSurfaceEvent,
+  XdgToplevelEvent,
+  XdgWmBaseEvent,
+  WlDataDeviceEvent,
+  WlDataOfferEvent,
+  WlDataSourceEvent,
+  ZxdgToplevelDecorationV1Event,
+} from './protocol/enums'
+import { PROTOCOL_INTERFACES } from './protocol/tables'
+import {
+  createInputFocusState,
+  DEFAULT_SEAT_CAPABILITIES,
+  formatOutputModeArgs,
+  OUTPUT_DEFAULTS,
+  recordInputSerial,
+  type BoundOutput,
+  type BoundSeat,
+  type DataDeviceState,
+  type DataOfferState,
+  type DataSourceState,
+  type InputFocusState,
+} from './seat-output'
+import { ShmManager, type ShmBuffer } from './shm'
+import { releaseSurfaceBuffers, type SurfaceState } from './surface'
+import {
+  encodeMessage,
+  floatToFixed,
+  InboundQueue,
+  ProtocolError,
+  type DecodedArg,
+  type EncodeArg,
+} from './wire'
+import type { XdgPopupState, XdgSurfaceState, XdgToplevelState, XdgWmBaseState } from './xdg'
+import { dispatchCoreRequest } from './handlers-core'
+import { dispatchShellRequest } from './handlers-shell'
+
+export interface GlobalSpec {
+  readonly name: number
+  readonly iface: string
+  readonly version: number
+}
+
+export interface ConnectionContext {
+  readonly connectionGen: number
+  readonly quotas: CompositorQuotas
+  readonly sink: CompositorSink
+  readonly globals: readonly GlobalSpec[]
+  readonly outputConfig: OutputConfig
+  readonly nextSerial: () => number
+  readonly nextIncarnation: () => number
+}
+
+export class WaylandConnection {
+  readonly connectionGen: number
+  readonly quotas: CompositorQuotas
+  readonly sink: CompositorSink
+  readonly globals: readonly GlobalSpec[]
+  readonly objects: ObjectRegistry
+  readonly shm: ShmManager
+  readonly surfaces = new Map<number, SurfaceState>()
+  readonly xdgSurfacesBySurface = new Map<number, XdgSurfaceState>()
+  readonly popupStack: XdgPopupState[] = []
+  readonly outputs = new Map<number, BoundOutput>()
+  readonly seats = new Map<number, BoundSeat>()
+  readonly dataDevices = new Map<number, DataDeviceState>()
+  readonly focus: InputFocusState = createInputFocusState()
+  readonly nextSerial: () => number
+  readonly nextIncarnation: () => number
+  #activeSelectionSource: DataSourceState | null = null
+  #outputConfig: OutputConfig
+
+  readonly #transport: ClientTransport
+  readonly #inbound: InboundQueue
+  #outboundBytes = 0
+  #dead = false
+
+  constructor(transport: ClientTransport, ctx: ConnectionContext) {
+    this.connectionGen = ctx.connectionGen
+    this.quotas = ctx.quotas
+    this.sink = ctx.sink
+    this.globals = ctx.globals
+    this.#outputConfig = ctx.outputConfig
+    this.nextSerial = ctx.nextSerial
+    this.nextIncarnation = ctx.nextIncarnation
+    this.#transport = transport
+    this.#inbound = new InboundQueue(
+      ctx.quotas.maxInboundBytes,
+      ctx.quotas.maxInboundFds,
+      ctx.quotas.maxMessageBytes,
+    )
+    this.objects = new ObjectRegistry(ctx.quotas.maxObjectsPerClient)
+    this.objects.registerClient(
+      ObjectIdRange.DisplayId,
+      InterfaceName.WlDisplay,
+      1,
+      null,
+      ObjectIdRange.DisplayId,
+    )
+    this.shm = new ShmManager(ctx.quotas.maxShmPoolsPerClient, ctx.quotas.maxBuffersPerClient, {
+      closeFd: (handle) => this.sink.closeFd(handle),
+      sendBufferRelease: (bufferId) => {
+        if (!this.#dead && this.objects.get(bufferId)) {
+          this.sendEvent(bufferId, InterfaceName.WlBuffer, WlBufferEvent.Release, [])
+        }
+      },
+    })
+  }
+
+  get dead(): boolean {
+    return this.#dead
+  }
+
+  get pendingInboundBytes(): number {
+    return this.#inbound.byteLength
+  }
+
+  get activeSelectionSource(): DataSourceState | null {
+    return this.#activeSelectionSource
+  }
+
+  setActiveSelectionSource(source: DataSourceState | null): void {
+    this.#activeSelectionSource = source
+  }
+
+  get outputConfig(): OutputConfig {
+    return this.#outputConfig
+  }
+
+  retainShmBuffer(bufferId: number): ShmBuffer | undefined {
+    const buf = this.shm.getBuffer(bufferId)
+    if (!buf) return undefined
+    this.shm.acquireBuffer(buf)
+    return buf
+  }
+
+  releaseShmBuffer(buffer: ShmBuffer): void {
+    this.shm.releaseBuffer(buffer)
+  }
+
+  releaseCommittedSurfaceBuffer(surfaceId: number, bufferId: number): void {
+    const surface = this.surfaces.get(surfaceId)
+    if (!surface || surface.committedBufferReleased) return
+    const buf = surface.committedBuffer
+    if (!buf || buf.id !== bufferId) return
+    surface.committedBufferReleased = true
+    this.shm.releaseBuffer(buf)
+  }
+
+  getToplevel(toplevelId: number): XdgToplevelState | undefined {
+    const obj = this.objects.get(toplevelId)
+    if (!obj || obj.iface !== InterfaceName.XdgToplevel) return undefined
+    return obj.data as XdgToplevelState
+  }
+
+  updateOutputConfig(config: OutputConfig): void {
+    this.#outputConfig = config
+    for (const output of this.outputs.values()) {
+      this.sendOutputInfo(output)
+    }
+  }
+
+  get workArea(): Rect {
+    return { x: 0, y: 0, width: this.#outputConfig.width, height: this.#outputConfig.height }
+  }
+
+  feed(bytes: Uint8Array, fds: readonly number[] = []): void {
+    if (this.#dead) {
+      for (const fd of fds) this.sink.closeFd(fd)
+      return
+    }
+    if (!this.#inbound.push(bytes, fds)) {
+      for (const fd of fds) this.sink.closeFd(fd)
+      this.failProtocol(
+        new ProtocolError(
+          ObjectIdRange.DisplayId,
+          WlDisplayError.NoMemory,
+          'inbound buffer or fd quota exceeded',
+        ),
+      )
+    }
+  }
+
+  hasPendingMessage(): boolean {
+    if (this.#dead) return false
+    const header = this.#inbound.peekHeader()
+    if (!header) return false
+    return this.#inbound.hasMessage(header.size)
+  }
+
+  dispatchBatch(maxMessages: number = this.quotas.maxMessagesPerTurn): number {
+    let processed = 0
+    while (!this.#dead && processed < maxMessages) {
+      const header = this.#inbound.peekHeader()
+      if (!header) break
+      try {
+        this.#inbound.validateHeader(header)
+        if (!this.#inbound.hasMessage(header.size)) break
+        this.#dispatchOne(header.objectId, header.opcode, header.size)
+        processed++
+      } catch (err) {
+        this.#handleError(err)
+        break
+      }
+    }
+    return processed
+  }
+
+  sendEvent(
+    objectId: number,
+    iface: string,
+    opcode: number,
+    args: readonly EncodeArg[] = [],
+  ): void {
+    if (this.#dead) return
+    const ifaceSpec = PROTOCOL_INTERFACES[iface]
+    const msgSpec = ifaceSpec?.events[opcode]
+    if (!msgSpec) {
+      throw new Error(`unknown event ${iface}#${opcode}`)
+    }
+    const { bytes, fds } = encodeMessage(objectId, opcode, msgSpec, args)
+    if (this.#outboundBytes + bytes.byteLength > this.quotas.maxOutboundBytes) {
+      this.dispose()
+      return
+    }
+    this.#outboundBytes += bytes.byteLength
+    try {
+      const result = this.#transport.send(bytes, fds.length > 0 ? fds : undefined)
+      if (result instanceof Promise) {
+        void result.then(
+          () => {
+            this.#outboundBytes = Math.max(0, this.#outboundBytes - bytes.byteLength)
+          },
+          () => {
+            this.dispose()
+          },
+        )
+      } else {
+        this.#outboundBytes = Math.max(0, this.#outboundBytes - bytes.byteLength)
+      }
+    } catch {
+      this.dispose()
+    }
+  }
+
+  destroyClientObject(id: number): ProtocolObject | undefined {
+    const obj = this.objects.destroy(id)
+    if (obj && this.objects.isClientId(id)) {
+      this.sendEvent(ObjectIdRange.DisplayId, InterfaceName.WlDisplay, WlDisplayEvent.DeleteId, [
+        id,
+      ])
+    }
+    return obj
+  }
+
+  sendRegistryGlobals(registryId: number): void {
+    for (const global of this.globals) {
+      this.sendEvent(registryId, InterfaceName.WlRegistry, WlRegistryEvent.Global, [
+        global.name,
+        global.iface,
+        global.version,
+      ])
+    }
+  }
+
+  sendShmFormats(shmId: number): void {
+    this.sendEvent(shmId, InterfaceName.WlShm, WlShmEvent.Format, [WlShmFormat.Argb8888])
+    this.sendEvent(shmId, InterfaceName.WlShm, WlShmEvent.Format, [WlShmFormat.Xrgb8888])
+  }
+
+  sendOutputInfo(output: BoundOutput): void {
+    const cfg = this.outputConfig
+    this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Geometry, [
+      0,
+      0,
+      OUTPUT_DEFAULTS.PhysicalWidthMm,
+      OUTPUT_DEFAULTS.PhysicalHeightMm,
+      OUTPUT_DEFAULTS.Subpixel,
+      OUTPUT_DEFAULTS.Make,
+      OUTPUT_DEFAULTS.Model,
+      OUTPUT_DEFAULTS.Transform,
+    ])
+    this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Mode, formatOutputModeArgs(cfg))
+    if (output.version >= 2) {
+      this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Scale, [cfg.scale])
+    }
+    if (output.version >= 4) {
+      this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Name, [cfg.name])
+      this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Description, [
+        cfg.description,
+      ])
+    }
+    if (output.version >= 2) {
+      this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Done, [])
+    }
+  }
+
+  sendSeatInfo(seat: BoundSeat): void {
+    this.sendEvent(seat.id, InterfaceName.WlSeat, WlSeatEvent.Capabilities, [
+      DEFAULT_SEAT_CAPABILITIES,
+    ])
+    if (seat.version >= 2) {
+      this.sendEvent(seat.id, InterfaceName.WlSeat, WlSeatEvent.Name, ['seat0'])
+    }
+  }
+
+  sendToplevelConfigure(
+    toplevel: XdgToplevelState,
+    width: number,
+    height: number,
+    states: readonly number[],
+  ): number {
+    const statesBytes = new Uint8Array(states.length * 4)
+    const view = new DataView(statesBytes.buffer)
+    for (let i = 0; i < states.length; i++) {
+      view.setUint32(i * 4, states[i]!, true)
+    }
+    this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Configure, [
+      width,
+      height,
+      statesBytes,
+    ])
+    const serial = this.nextSerial()
+    toplevel.xdgSurface.pendingSerials.push(serial)
+    this.sendEvent(toplevel.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
+      serial,
+    ])
+    return serial
+  }
+
+  sendToplevelClose(toplevel: XdgToplevelState): void {
+    if (toplevel.destroyed) return
+    this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Close, [])
+  }
+
+  sendPopupConfigure(popup: XdgPopupState): number {
+    this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Configure, [
+      popup.geometry.x,
+      popup.geometry.y,
+      popup.geometry.width,
+      popup.geometry.height,
+    ])
+    const serial = this.nextSerial()
+    popup.xdgSurface.pendingSerials.push(serial)
+    this.sendEvent(popup.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
+      serial,
+    ])
+    return serial
+  }
+
+  sendDecorationConfigure(decorationId: number, mode: number): void {
+    this.sendEvent(
+      decorationId,
+      InterfaceName.ZxdgToplevelDecorationV1,
+      ZxdgToplevelDecorationV1Event.Configure,
+      [mode],
+    )
+  }
+
+  dismissTopmostPopup(): boolean {
+    const popup = this.popupStack.pop()
+    if (!popup || popup.destroyed) return false
+    popup.grabbed = false
+    this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
+    return true
+  }
+
+  sendPing(wmBase: XdgWmBaseState): number {
+    const serial = this.nextSerial()
+    wmBase.pendingPings.add(serial)
+    this.sendEvent(wmBase.id, InterfaceName.XdgWmBase, XdgWmBaseEvent.Ping, [serial])
+    return serial
+  }
+
+  tickFrame(timestampMs: number): number {
+    if (this.#dead) return 0
+    let delivered = 0
+    for (const surface of this.surfaces.values()) {
+      if (surface.destroyed || surface.committedFrameCallbacks.length === 0) continue
+      const callbacks = surface.committedFrameCallbacks
+      surface.committedFrameCallbacks = []
+      for (const cbId of callbacks) {
+        if (!this.objects.get(cbId)) continue
+        this.sendEvent(cbId, InterfaceName.WlCallback, WlCallbackEvent.Done, [timestampMs >>> 0])
+        this.destroyClientObject(cbId)
+        delivered++
+      }
+    }
+    return delivered
+  }
+
+  sendPointerEnter(surfaceId: number, x: number, y: number): number {
+    const serial = this.nextSerial()
+    this.focus.pointerSurfaceId = surfaceId
+    this.focus.pointerEnterSerial = serial
+    recordInputSerial(this.focus, serial)
+    for (const seat of this.seats.values()) {
+      for (const ptrId of seat.pointers) {
+        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Enter, [
+          serial,
+          surfaceId,
+          floatToFixed(x),
+          floatToFixed(y),
+        ])
+        this.#sendPointerFrame(ptrId)
+      }
+    }
+    return serial
+  }
+
+  sendPointerMotion(timeMs: number, x: number, y: number): void {
+    for (const seat of this.seats.values()) {
+      for (const ptrId of seat.pointers) {
+        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Motion, [
+          timeMs >>> 0,
+          floatToFixed(x),
+          floatToFixed(y),
+        ])
+        this.#sendPointerFrame(ptrId)
+      }
+    }
+  }
+
+  sendPointerButton(timeMs: number, button: number, state: number): number {
+    const serial = this.nextSerial()
+    recordInputSerial(this.focus, serial)
+    for (const seat of this.seats.values()) {
+      for (const ptrId of seat.pointers) {
+        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Button, [
+          serial,
+          timeMs >>> 0,
+          button >>> 0,
+          state >>> 0,
+        ])
+        this.#sendPointerFrame(ptrId)
+      }
+    }
+    return serial
+  }
+
+  sendPointerLeave(surfaceId: number): number {
+    const serial = this.nextSerial()
+    if (this.focus.pointerSurfaceId === surfaceId) {
+      this.focus.pointerSurfaceId = null
+      this.focus.pointerEnterSerial = null
+    }
+    for (const seat of this.seats.values()) {
+      for (const ptrId of seat.pointers) {
+        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Leave, [serial, surfaceId])
+        this.#sendPointerFrame(ptrId)
+      }
+    }
+    return serial
+  }
+
+  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number {
+    const serial = this.nextSerial()
+    this.focus.keyboardSurfaceId = surfaceId
+    this.focus.keyboardEnterSerial = serial
+    recordInputSerial(this.focus, serial)
+    const keysBytes = new Uint8Array(keys.length * 4)
+    const view = new DataView(keysBytes.buffer)
+    for (let i = 0; i < keys.length; i++) view.setUint32(i * 4, keys[i]!, true)
+    for (const seat of this.seats.values()) {
+      for (const kbdId of seat.keyboards) {
+        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Enter, [
+          serial,
+          surfaceId,
+          keysBytes,
+        ])
+      }
+    }
+    return serial
+  }
+
+  sendKeyboardKey(timeMs: number, key: number, state: number): number {
+    const serial = this.nextSerial()
+    recordInputSerial(this.focus, serial)
+    for (const seat of this.seats.values()) {
+      for (const kbdId of seat.keyboards) {
+        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Key, [
+          serial,
+          timeMs >>> 0,
+          key >>> 0,
+          state >>> 0,
+        ])
+      }
+    }
+    return serial
+  }
+
+  sendKeyboardLeave(surfaceId: number): number {
+    const serial = this.nextSerial()
+    if (this.focus.keyboardSurfaceId === surfaceId) {
+      this.focus.keyboardSurfaceId = null
+      this.focus.keyboardEnterSerial = null
+    }
+    for (const seat of this.seats.values()) {
+      for (const kbdId of seat.keyboards) {
+        this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Leave, [serial, surfaceId])
+      }
+    }
+    return serial
+  }
+
+  publishSelectionOffer(source: DataSourceState | null, mimeTypes: readonly string[]): void {
+    for (const device of this.dataDevices.values()) {
+      if (device.destroyed) continue
+      if (source === null && mimeTypes.length === 0) {
+        device.activeSelectionOfferId = null
+        this.sendEvent(device.id, InterfaceName.WlDataDevice, WlDataDeviceEvent.Selection, [0])
+        continue
+      }
+      const offerState: DataOfferState = {
+        id: 0,
+        version: device.version,
+        source,
+        mimeTypes: mimeTypes.slice(),
+        destroyed: false,
+        acceptedMime: null,
+        finished: false,
+      }
+      const obj = this.objects.allocateServer(InterfaceName.WlDataOffer, device.version, offerState)
+      ;(offerState as { id: number }).id = obj.id
+      this.sendEvent(device.id, InterfaceName.WlDataDevice, WlDataDeviceEvent.DataOffer, [obj.id])
+      for (const mime of mimeTypes) {
+        this.sendEvent(obj.id, InterfaceName.WlDataOffer, WlDataOfferEvent.Offer, [mime])
+      }
+      device.activeSelectionOfferId = obj.id
+      this.sendEvent(device.id, InterfaceName.WlDataDevice, WlDataDeviceEvent.Selection, [obj.id])
+    }
+  }
+
+  forwardDataSourceSend(source: DataSourceState, mimeType: string, fdHandle: number): void {
+    if (source.destroyed) {
+      this.sink.closeFd(fdHandle)
+      return
+    }
+    this.sendEvent(source.id, InterfaceName.WlDataSource, WlDataSourceEvent.Send, [
+      mimeType,
+      fdHandle,
+    ])
+    // Server closes its copy immediately after handing the FD to the transport.
+    this.sink.closeFd(fdHandle)
+  }
+
+  failProtocol(error: ProtocolError): void {
+    if (this.#dead) return
+    this.sendEvent(ObjectIdRange.DisplayId, InterfaceName.WlDisplay, WlDisplayEvent.Error, [
+      error.objectId,
+      error.code,
+      error.message,
+    ])
+    this.dispose()
+  }
+
+  dispose(): void {
+    if (this.#dead) return
+    this.#dead = true
+    for (const fd of this.#inbound.drainRemainingFds()) {
+      this.sink.closeFd(fd)
+    }
+    for (const surface of this.surfaces.values()) {
+      releaseSurfaceBuffers(surface, this.shm)
+    }
+    this.surfaces.clear()
+    this.xdgSurfacesBySurface.clear()
+    this.popupStack.length = 0
+    this.outputs.clear()
+    this.seats.clear()
+    this.dataDevices.clear()
+    this.#activeSelectionSource = null
+    this.shm.disposeAll()
+    this.objects.clear()
+    this.#transport.close()
+    this.sink.onClientDisconnected?.(this.connectionGen)
+  }
+
+  #sendPointerFrame(ptrId: number): void {
+    const obj = this.objects.get(ptrId)
+    if (obj && obj.version >= 5) {
+      this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Frame, [])
+    }
+  }
+
+  #dispatchOne(objectId: number, opcode: number, size: number): void {
+    const obj = this.objects.get(objectId)
+    if (!obj) {
+      if (this.objects.isZombie(objectId)) {
+        // Requests targeting destroyed object IDs are protocol errors.
+        throw new ProtocolError(
+          ObjectIdRange.DisplayId,
+          WlDisplayError.InvalidObject,
+          `request sent to destroyed object ${objectId}`,
+        )
+      }
+      throw new ProtocolError(
+        ObjectIdRange.DisplayId,
+        WlDisplayError.InvalidObject,
+        `unknown object id ${objectId}`,
+      )
+    }
+    const ifaceSpec = PROTOCOL_INTERFACES[obj.iface]
+    const msgSpec = ifaceSpec?.requests[opcode]
+    if (!msgSpec) {
+      throw new ProtocolError(
+        objectId,
+        WlDisplayError.InvalidMethod,
+        `invalid opcode ${opcode} for ${obj.iface}`,
+      )
+    }
+    if (msgSpec[1] > obj.version) {
+      throw new ProtocolError(
+        objectId,
+        WlDisplayError.InvalidMethod,
+        `${obj.iface}.${msgSpec[0]} requires version ${msgSpec[1]}, bound at ${obj.version}`,
+      )
+    }
+    const args = this.#inbound.consumeAndDecode({ objectId, opcode, size }, msgSpec)
+    this.#routeRequest(obj, opcode, args)
+  }
+
+  #routeRequest(obj: ProtocolObject, opcode: number, args: readonly DecodedArg[]): void {
+    if (dispatchCoreRequest(this, obj, opcode, args)) return
+    if (dispatchShellRequest(this, obj, opcode, args)) return
+    throw new ProtocolError(
+      obj.id,
+      WlDisplayError.InvalidMethod,
+      `unhandled request ${obj.iface}#${opcode}`,
+    )
+  }
+
+  #handleError(err: unknown): void {
+    if (err instanceof ProtocolError) {
+      this.failProtocol(err)
+      return
+    }
+    const msg = err instanceof Error ? err.message : String(err)
+    this.failProtocol(
+      new ProtocolError(ObjectIdRange.DisplayId, WlDisplayError.Implementation, msg),
+    )
+  }
+}

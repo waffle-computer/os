@@ -1,0 +1,498 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  CompositorWorkerSession,
+  DEFAULT_OUTPUT_CONFIG,
+  InterfaceName,
+  WlBufferEvent,
+  WlCallbackEvent,
+  WlDisplayEvent,
+  WlDisplayRequest,
+  WlShmError,
+  WlShmFormat,
+  WlShmPoolRequest,
+  WlShmRequest,
+  WlSubcompositorRequest,
+  WlSubsurfaceRequest,
+  WlSurfaceRequest,
+  WorkerInType,
+  WorkerOutType,
+  XdgToplevelEvent,
+  type WorkerOutMessage,
+} from '../../../src/compositor/index'
+import {
+  bindWaylandGlobal,
+  buildCoreGlobalsBatch,
+  buildShmFrameBatch,
+  buildToplevelSetupBatch,
+  concatWaylandBytes,
+  encodeWaylandReq,
+} from '../../wayland-helpers'
+
+function buildSimpleShmCommit(size: number, format: number): Uint8Array {
+  return buildCoreGlobalsBatch([
+    encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [10]),
+    encodeWaylandReq(4, InterfaceName.WlShm, WlShmRequest.CreatePool, [20, 0, size * size * 4]),
+    encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+      21,
+      0,
+      size,
+      size,
+      size * 4,
+      format,
+    ]),
+    encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
+    encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+  ])
+}
+
+interface MockHandle {
+  readonly id: string
+  readonly readable: boolean
+  readonly pipe: boolean
+}
+
+interface QueuedReceive {
+  readonly data: Uint8Array
+  readonly handles?: readonly MockHandle[]
+  readonly truncated?: boolean
+}
+
+function createHarness() {
+  const listenerChannel = new MessageChannel()
+  const readRectsChannel = new MessageChannel()
+  const emitted: WorkerOutMessage[] = []
+  const sentChunks: { client: number; data: Uint8Array }[] = []
+  const retainedFiles = new Map<number, string>()
+  const closedFiles: number[] = []
+  const releasedTransfers: string[] = []
+  const readRectCalls: {
+    handle: number
+    width: number
+    height: number
+    rects: readonly { x: number; y: number; width: number; height: number }[]
+  }[] = []
+  const receiveQueues = new Map<number, QueuedReceive[]>()
+  const pendingReceives = new Map<number, number>()
+  let nextReadHandle = 100
+  let failReadRects = false
+
+  function flushReceive(client: number): void {
+    const reqId = pendingReceives.get(client)
+    const queue = receiveQueues.get(client)
+    if (reqId === undefined || !queue || queue.length === 0) return
+    pendingReceives.delete(client)
+    const next = queue.shift()!
+    listenerChannel.port1.postMessage({
+      op: 'reply',
+      id: reqId,
+      errno: 0,
+      data: next.data,
+      handles: next.handles,
+      truncated: next.truncated,
+    })
+  }
+
+  listenerChannel.port1.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+    const req = event.data
+    const id = req.id as number
+    switch (req.op) {
+      case 'receive': {
+        const client = req.client as number
+        pendingReceives.set(client, id)
+        flushReceive(client)
+        return
+      }
+      case 'send': {
+        const data = req.data as Uint8Array
+        sentChunks.push({ client: req.client as number, data: data.slice() })
+        listenerChannel.port1.postMessage({ op: 'reply', id, errno: 0, count: data.byteLength })
+        return
+      }
+      case 'close':
+        listenerChannel.port1.postMessage({ op: 'reply', id, errno: 0 })
+        return
+      case 'retainReadFileHandle': {
+        const file = nextReadHandle++
+        retainedFiles.set(file, req.handle as string)
+        listenerChannel.port1.postMessage({ op: 'reply', id, errno: 0, file })
+        return
+      }
+      case 'closeReadFileHandle':
+        closedFiles.push(req.file as number)
+        listenerChannel.port1.postMessage({ op: 'reply', id, errno: 0 })
+        return
+      case 'release':
+        releasedTransfers.push(req.handle as string)
+        listenerChannel.port1.postMessage({ op: 'reply', id, errno: 0 })
+        return
+    }
+  }
+  listenerChannel.port1.start()
+
+  readRectsChannel.port1.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+    const msg = event.data
+    if (msg.type !== 'readRects') return
+    const id = msg.id as number
+    const req = msg.request as {
+      handle: number
+      width: number
+      height: number
+      bytesPerPixel: number
+      rects: readonly { x: number; y: number; width: number; height: number }[]
+    }
+    readRectCalls.push({
+      handle: req.handle,
+      width: req.width,
+      height: req.height,
+      rects: req.rects,
+    })
+    if (failReadRects) {
+      readRectsChannel.port1.postMessage({
+        type: 'readRectsReply',
+        id,
+        ok: false,
+        errno: 22,
+        message: 'truncated memfd',
+      })
+      return
+    }
+    let total = 0
+    for (const r of req.rects) total += r.width * r.height * req.bytesPerPixel
+    const buf = new ArrayBuffer(total)
+    new Uint8Array(buf).fill(0xab)
+    readRectsChannel.port1.postMessage({ type: 'readRectsReply', id, ok: true, buffer: buf }, [buf])
+  }
+  readRectsChannel.port1.start()
+
+  const session = new CompositorWorkerSession((msg) => {
+    emitted.push(msg)
+  })
+  session.handleMessage({
+    type: WorkerInType.Init,
+    listenerPort: listenerChannel.port2,
+    readRectsPort: readRectsChannel.port2,
+    output: DEFAULT_OUTPUT_CONFIG,
+  })
+
+  function acceptClient(client: number): void {
+    receiveQueues.set(client, [])
+    listenerChannel.port1.postMessage({
+      op: 'accepted',
+      client,
+      credentials: { pid: 10 + client, uid: 1000, gid: 1000 },
+    })
+  }
+
+  function pushClientData(
+    client: number,
+    data: Uint8Array,
+    handles?: readonly MockHandle[],
+    truncated?: boolean,
+  ): void {
+    const queue = receiveQueues.get(client) ?? []
+    receiveQueues.set(client, queue)
+    queue.push({ data, handles, truncated })
+    flushReceive(client)
+  }
+
+  async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+    const deadline = Date.now() + timeoutMs
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error('Timed out waiting for compositor condition')
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+  }
+
+  function decodeClientEvents(client: number): { objectId: number; opcode: number }[] {
+    const combined = concatWaylandBytes(
+      sentChunks.filter((c) => c.client === client).map((c) => c.data),
+    )
+    const view = new DataView(combined.buffer, combined.byteOffset, combined.byteLength)
+    const out: { objectId: number; opcode: number }[] = []
+    let off = 0
+    while (off + 8 <= combined.byteLength) {
+      const objectId = view.getUint32(off, true)
+      const word = view.getUint32(off + 4, true)
+      const opcode = word & 0xffff
+      const size = word >>> 16
+      if (size < 8 || off + size > combined.byteLength) break
+      out.push({ objectId, opcode })
+      off += size
+    }
+    return out
+  }
+
+  function dispose(): void {
+    session.dispose()
+    listenerChannel.port1.close()
+    readRectsChannel.port1.close()
+  }
+
+  return {
+    session,
+    emitted,
+    retainedFiles,
+    closedFiles,
+    releasedTransfers,
+    readRectCalls,
+    acceptClient,
+    pushClientData,
+    waitFor,
+    decodeClientEvents,
+    setFailReadRects: (v: boolean) => {
+      failReadRects = v
+    },
+    dispose,
+  }
+}
+
+describe('CompositorWorkerSession', () => {
+  test('reads full then partial damage via readRects, releases buffer immediately, and cleans FDs on close', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(1, buildToplevelSetupBatch('demo'))
+
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ToplevelRegistered))
+
+      // Ack initial configure (serial 1), create SHM pool with FD handle, commit frame 1 (64x64)
+      h.pushClientData(
+        1,
+        buildShmFrameBatch(
+          1,
+          64,
+          [4, 4, 10, 10],
+          [encodeWaylandReq(4, InterfaceName.WlShm, WlShmRequest.CreatePool, [20, 0, 64 * 64 * 4])],
+        ),
+        [{ id: 'memfd-1', readable: true, pipe: false }],
+      )
+
+      const pixelCommits = () =>
+        h.emitted.filter(
+          (m): m is Extract<WorkerOutMessage, { type: typeof WorkerOutType.SurfaceCommit }> =>
+            m.type === WorkerOutType.SurfaceCommit && m.payload.pixels !== null,
+        )
+      await h.waitFor(() => pixelCommits().length >= 1)
+      const first = pixelCommits()[0]!
+      expect(first.payload.fullFrame).toBe(true)
+      expect(first.payload.packedRects).toEqual([
+        { x: 0, y: 0, width: 64, height: 64, byteOffset: 0, stride: 64 * 4 },
+      ])
+      expect(first.payload.pixels?.byteLength).toBe(64 * 64 * 4)
+
+      // Buffer release must already be sent after pixel copy so single-buffered clients can reuse!
+      await h.waitFor(() =>
+        h
+          .decodeClientEvents(1)
+          .some((e) => e.objectId === 21 && e.opcode === WlBufferEvent.Release),
+      )
+
+      // Frame tick delivers wl_callback.done
+      h.session.handleMessage({ type: WorkerInType.FrameTick, timestampMs: 1234 })
+      await h.waitFor(() =>
+        h.decodeClientEvents(1).some((e) => e.objectId === 30 && e.opcode === WlCallbackEvent.Done),
+      )
+
+      // Commit frame 2 with partial damage: must read ONLY damaged rect!
+      h.pushClientData(
+        1,
+        concatWaylandBytes([
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
+          encodeWaylandReq(
+            10,
+            InterfaceName.WlSurface,
+            WlSurfaceRequest.DamageBuffer,
+            [10, 12, 8, 6],
+          ),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+        ]),
+      )
+      await h.waitFor(() => pixelCommits().length >= 2)
+      const second = pixelCommits()[1]!
+      expect(second.payload.fullFrame).toBe(false)
+      expect(second.payload.packedRects).toEqual([
+        { x: 10, y: 12, width: 8, height: 6, byteOffset: 0, stride: 8 * 4 },
+      ])
+      expect(second.payload.pixels?.byteLength).toBe(8 * 6 * 4)
+
+      // Close toplevel sends xdg_toplevel.close
+      h.session.handleMessage({
+        type: WorkerInType.CloseToplevel,
+        connectionGen: 1,
+        toplevelId: 12,
+      })
+      await h.waitFor(() =>
+        h
+          .decodeClientEvents(1)
+          .some((e) => e.objectId === 12 && e.opcode === XdgToplevelEvent.Close),
+      )
+
+      // Disconnect client via EOF -> releases retained readFileHandle and transfer handle
+      h.pushClientData(1, new Uint8Array(0))
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected))
+      expect(h.closedFiles).toEqual([100])
+      expect(h.releasedTransfers).toEqual(['memfd-1'])
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('batches parent and synchronized subsurface commits into one atomic SurfaceTreeCommit', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(
+        1,
+        concatWaylandBytes([
+          encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.GetRegistry, [2]),
+          bindWaylandGlobal(1, InterfaceName.WlCompositor, 6, 3),
+          bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, 4),
+          bindWaylandGlobal(3, InterfaceName.WlShm, 1, 5),
+          encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [10]),
+          encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [11]),
+          encodeWaylandReq(
+            4,
+            InterfaceName.WlSubcompositor,
+            WlSubcompositorRequest.GetSubsurface,
+            [12, 11, 10],
+          ),
+          encodeWaylandReq(
+            12,
+            InterfaceName.WlSubsurface,
+            WlSubsurfaceRequest.SetPosition,
+            [8, 12],
+          ),
+          encodeWaylandReq(5, InterfaceName.WlShm, WlShmRequest.CreatePool, [20, 0, 16 * 16 * 4]),
+          encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+            21,
+            0,
+            16,
+            16,
+            16 * 4,
+            WlShmFormat.Argb8888,
+          ]),
+          encodeWaylandReq(11, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
+          encodeWaylandReq(11, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+        ]),
+        [{ id: 'memfd-tree', readable: true, pipe: false }],
+      )
+
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.SurfaceTreeCommit))
+      const tree = h.emitted.find((m) => m.type === WorkerOutType.SurfaceTreeCommit)!
+      expect(tree.group).toBe(1)
+      expect(tree.revision).toBe(1)
+      expect(tree.updates.map((u) => u.surfaceId)).toEqual([10, 11])
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('fails invalid pipe shm fd and readRects truncation without harming sibling clients', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.acceptClient(2)
+
+      // Client 1 passes a pipe FD to wl_shm.create_pool
+      h.pushClientData(1, buildSimpleShmCommit(16, WlShmFormat.Xrgb8888), [
+        { id: 'pipe-bad', readable: true, pipe: true },
+      ])
+
+      await h.waitFor(() =>
+        h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected && m.connectionGen === 1),
+      )
+      expect(
+        h.decodeClientEvents(1).some((e) => e.objectId === 1 && e.opcode === WlDisplayEvent.Error),
+      ).toBe(true)
+      expect(h.releasedTransfers).toContain('pipe-bad')
+
+      // Client 2 fails on truncated readRects
+      h.setFailReadRects(true)
+      h.pushClientData(2, buildSimpleShmCommit(16, WlShmFormat.Xrgb8888), [
+        { id: 'memfd-trunc', readable: true, pipe: false },
+      ])
+      await h.waitFor(() =>
+        h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected && m.connectionGen === 2),
+      )
+      expect(h.releasedTransfers).toContain('memfd-trunc')
+      expect(WlShmError.InvalidFd).toBe(2)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('drains more than 64 requests sent in one chunk across fair turns without stalling', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      const syncs: Uint8Array[] = []
+      for (let i = 0; i < 100; i++) {
+        syncs.push(encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [2 + i]))
+      }
+      h.pushClientData(1, concatWaylandBytes(syncs))
+
+      await h.waitFor(() => {
+        const done = h
+          .decodeClientEvents(1)
+          .filter((e) => e.opcode === WlCallbackEvent.Done && e.objectId >= 2 && e.objectId <= 101)
+        return done.length === 100
+      })
+      const doneIds = h
+        .decodeClientEvents(1)
+        .filter((e) => e.opcode === WlCallbackEvent.Done && e.objectId >= 2 && e.objectId <= 101)
+        .map((e) => e.objectId)
+      expect(doneIds.length).toBe(100)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('bare commits without a new attach do not re-read released buffers or emit duplicate releases', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(1, buildSimpleShmCommit(16, WlShmFormat.Xrgb8888), [
+        { id: 'memfd-once', readable: true, pipe: false },
+      ])
+      await h.waitFor(() =>
+        h
+          .decodeClientEvents(1)
+          .some((e) => e.objectId === 21 && e.opcode === WlBufferEvent.Release),
+      )
+      expect(h.readRectCalls.length).toBe(1)
+
+      // Two bare commits (one with damage + frame callback, one empty) with no new attach.
+      h.pushClientData(
+        1,
+        concatWaylandBytes([
+          encodeWaylandReq(
+            10,
+            InterfaceName.WlSurface,
+            WlSurfaceRequest.DamageBuffer,
+            [0, 0, 8, 8],
+          ),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Frame, [40]),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+          encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
+        ]),
+      )
+      await h.waitFor(
+        () => h.emitted.filter((m) => m.type === WorkerOutType.SurfaceCommit).length >= 3,
+      )
+      const releases = h
+        .decodeClientEvents(1)
+        .filter((e) => e.objectId === 21 && e.opcode === WlBufferEvent.Release)
+      expect(releases.length).toBe(1)
+      expect(h.readRectCalls.length).toBe(1)
+      const commits = h.emitted.filter(
+        (m): m is Extract<WorkerOutMessage, { type: typeof WorkerOutType.SurfaceCommit }> =>
+          m.type === WorkerOutType.SurfaceCommit,
+      )
+      expect(commits.every((c) => !c.payload.unmapped)).toBe(true)
+    } finally {
+      h.dispose()
+    }
+  })
+})

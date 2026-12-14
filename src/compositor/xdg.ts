@@ -1,0 +1,533 @@
+import type { PopupStateSnapshot, Rect, ToplevelStateSnapshot } from './ports'
+import {
+  XdgPositionerAnchor,
+  XdgPositionerConstraintAdjustment,
+  XdgPositionerError,
+  XdgPositionerGravity,
+  XdgSurfaceError,
+  XdgWmBaseError,
+} from './protocol/enums'
+import {
+  assignSurfaceRole,
+  clearSurfaceRoleObject,
+  SurfaceRole,
+  type SurfaceState,
+} from './surface'
+import { ProtocolError } from './wire'
+
+export interface XdgPositionerState {
+  readonly id: number
+  width: number
+  height: number
+  anchorX: number
+  anchorY: number
+  anchorWidth: number
+  anchorHeight: number
+  anchor: number
+  gravity: number
+  constraintAdjustment: number
+  offsetX: number
+  offsetY: number
+  reactive: boolean
+}
+
+export function createPositionerState(id: number): XdgPositionerState {
+  return {
+    id,
+    width: 0,
+    height: 0,
+    anchorX: 0,
+    anchorY: 0,
+    anchorWidth: 0,
+    anchorHeight: 0,
+    anchor: XdgPositionerAnchor.None,
+    gravity: XdgPositionerGravity.None,
+    constraintAdjustment: XdgPositionerConstraintAdjustment.None,
+    offsetX: 0,
+    offsetY: 0,
+    reactive: false,
+  }
+}
+
+export function validatePositionerComplete(pos: XdgPositionerState, callerId: number): void {
+  if (pos.width <= 0 || pos.height <= 0) {
+    throw new ProtocolError(
+      callerId,
+      XdgWmBaseError.InvalidPositioner,
+      'xdg_positioner missing valid size',
+    )
+  }
+  if (pos.anchorWidth < 0 || pos.anchorHeight < 0) {
+    throw new ProtocolError(
+      callerId,
+      XdgWmBaseError.InvalidPositioner,
+      'xdg_positioner has negative anchor rect dimensions',
+    )
+  }
+}
+
+export function setPositionerSize(pos: XdgPositionerState, width: number, height: number): void {
+  if (width <= 0 || height <= 0) {
+    throw new ProtocolError(pos.id, XdgPositionerError.InvalidInput, 'positioner size must be > 0')
+  }
+  pos.width = width
+  pos.height = height
+}
+
+export function setPositionerAnchorRect(
+  pos: XdgPositionerState,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
+  if (width < 0 || height < 0) {
+    throw new ProtocolError(
+      pos.id,
+      XdgPositionerError.InvalidInput,
+      'positioner anchor rect dimensions must be >= 0',
+    )
+  }
+  pos.anchorX = x
+  pos.anchorY = y
+  pos.anchorWidth = width
+  pos.anchorHeight = height
+}
+
+function anchorPointX(pos: XdgPositionerState): number {
+  const a = pos.anchor
+  if (
+    a === XdgPositionerAnchor.Left ||
+    a === XdgPositionerAnchor.TopLeft ||
+    a === XdgPositionerAnchor.BottomLeft
+  ) {
+    return pos.anchorX
+  }
+  if (
+    a === XdgPositionerAnchor.Right ||
+    a === XdgPositionerAnchor.TopRight ||
+    a === XdgPositionerAnchor.BottomRight
+  ) {
+    return pos.anchorX + pos.anchorWidth
+  }
+  return pos.anchorX + Math.trunc(pos.anchorWidth / 2)
+}
+
+function anchorPointY(pos: XdgPositionerState): number {
+  const a = pos.anchor
+  if (
+    a === XdgPositionerAnchor.Top ||
+    a === XdgPositionerAnchor.TopLeft ||
+    a === XdgPositionerAnchor.TopRight
+  ) {
+    return pos.anchorY
+  }
+  if (
+    a === XdgPositionerAnchor.Bottom ||
+    a === XdgPositionerAnchor.BottomLeft ||
+    a === XdgPositionerAnchor.BottomRight
+  ) {
+    return pos.anchorY + pos.anchorHeight
+  }
+  return pos.anchorY + Math.trunc(pos.anchorHeight / 2)
+}
+
+function applyGravityX(x: number, width: number, gravity: number): number {
+  if (
+    gravity === XdgPositionerGravity.Left ||
+    gravity === XdgPositionerGravity.TopLeft ||
+    gravity === XdgPositionerGravity.BottomLeft
+  ) {
+    return x - width
+  }
+  if (
+    gravity === XdgPositionerGravity.Right ||
+    gravity === XdgPositionerGravity.TopRight ||
+    gravity === XdgPositionerGravity.BottomRight
+  ) {
+    return x
+  }
+  return x - Math.trunc(width / 2)
+}
+
+function applyGravityY(y: number, height: number, gravity: number): number {
+  if (
+    gravity === XdgPositionerGravity.Top ||
+    gravity === XdgPositionerGravity.TopLeft ||
+    gravity === XdgPositionerGravity.TopRight
+  ) {
+    return y - height
+  }
+  if (
+    gravity === XdgPositionerGravity.Bottom ||
+    gravity === XdgPositionerGravity.BottomLeft ||
+    gravity === XdgPositionerGravity.BottomRight
+  ) {
+    return y
+  }
+  return y - Math.trunc(height / 2)
+}
+
+function clampAxis(
+  pos: number,
+  size: number,
+  minBound: number,
+  maxBound: number,
+  allowSlide: boolean,
+  allowResize: boolean,
+): { pos: number; size: number } {
+  let nextPos = pos
+  let nextSize = size
+  if (allowSlide) {
+    if (nextPos + nextSize > maxBound) nextPos = maxBound - nextSize
+    if (nextPos < minBound) nextPos = minBound
+  }
+  if (allowResize) {
+    if (nextPos < minBound) {
+      nextSize -= minBound - nextPos
+      nextPos = minBound
+    }
+    if (nextPos + nextSize > maxBound) {
+      nextSize = maxBound - nextPos
+    }
+    if (nextSize < 1) nextSize = 1
+  }
+  return { pos: nextPos, size: nextSize }
+}
+
+export function computePopupGeometry(
+  pos: XdgPositionerState,
+  parentOriginX: number,
+  parentOriginY: number,
+  workArea: Rect,
+): Rect {
+  const rawX = applyGravityX(anchorPointX(pos), pos.width, pos.gravity) + pos.offsetX
+  const rawY = applyGravityY(anchorPointY(pos), pos.height, pos.gravity) + pos.offsetY
+  const adj = pos.constraintAdjustment
+  const minRelX = workArea.x - parentOriginX
+  const maxRelX = workArea.x + workArea.width - parentOriginX
+  const minRelY = workArea.y - parentOriginY
+  const maxRelY = workArea.y + workArea.height - parentOriginY
+
+  const horiz = clampAxis(
+    rawX,
+    pos.width,
+    minRelX,
+    maxRelX,
+    (adj & XdgPositionerConstraintAdjustment.SlideX) !== 0,
+    (adj & XdgPositionerConstraintAdjustment.ResizeX) !== 0,
+  )
+  const vert = clampAxis(
+    rawY,
+    pos.height,
+    minRelY,
+    maxRelY,
+    (adj & XdgPositionerConstraintAdjustment.SlideY) !== 0,
+    (adj & XdgPositionerConstraintAdjustment.ResizeY) !== 0,
+  )
+  return { x: horiz.pos, y: vert.pos, width: horiz.size, height: vert.size }
+}
+
+export interface XdgWmBaseState {
+  readonly id: number
+  readonly version: number
+  destroyed: boolean
+  liveSurfaces: number
+  pendingPings: Set<number>
+}
+
+export interface XdgSurfaceState {
+  readonly id: number
+  readonly wmBase: XdgWmBaseState
+  readonly surface: SurfaceState
+  destroyed: boolean
+  toplevel: XdgToplevelState | null
+  popup: XdgPopupState | null
+  pendingSerials: number[]
+  initialConfigureSent: boolean
+  initialAcked: boolean
+  lastAckedSerial: number | null
+  pendingGeometry: Rect | null
+  committedGeometry: Rect | null
+  mapped: boolean
+}
+
+export interface XdgToplevelState {
+  readonly id: number
+  readonly xdgSurface: XdgSurfaceState
+  destroyed: boolean
+  title: string
+  appId: string
+  parentToplevelId: number | null
+  minWidth: number
+  minHeight: number
+  maxWidth: number
+  maxHeight: number
+}
+
+export interface XdgPopupState {
+  readonly id: number
+  readonly xdgSurface: XdgSurfaceState
+  readonly parent: XdgSurfaceState | null
+  destroyed: boolean
+  geometry: Rect
+  grabbed: boolean
+}
+
+export function createXdgSurface(
+  id: number,
+  wmBase: XdgWmBaseState,
+  surface: SurfaceState,
+): XdgSurfaceState {
+  if (surface.role !== null) {
+    throw new ProtocolError(
+      wmBase.id,
+      XdgWmBaseError.Role,
+      `surface ${surface.id} already has role ${surface.role}`,
+    )
+  }
+  if (surface.committedBuffer !== null || surface.pending.pendingBuffer !== null) {
+    throw new ProtocolError(
+      id,
+      XdgSurfaceError.UnconfiguredBuffer,
+      `surface ${surface.id} already has a buffer attached before xdg_surface creation`,
+    )
+  }
+  wmBase.liveSurfaces++
+  return {
+    id,
+    wmBase,
+    surface,
+    destroyed: false,
+    toplevel: null,
+    popup: null,
+    pendingSerials: [],
+    initialConfigureSent: false,
+    initialAcked: false,
+    lastAckedSerial: null,
+    pendingGeometry: null,
+    committedGeometry: null,
+    mapped: false,
+  }
+}
+
+export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgToplevelState {
+  if (xdgSurface.toplevel || xdgSurface.popup) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.AlreadyConstructed,
+      `xdg_surface ${xdgSurface.id} already has a role object`,
+    )
+  }
+  assignSurfaceRole(
+    xdgSurface.surface,
+    SurfaceRole.Toplevel,
+    id,
+    xdgSurface.wmBase.id,
+    XdgWmBaseError.Role,
+  )
+  const toplevel: XdgToplevelState = {
+    id,
+    xdgSurface,
+    destroyed: false,
+    title: '',
+    appId: '',
+    parentToplevelId: null,
+    minWidth: 0,
+    minHeight: 0,
+    maxWidth: 0,
+    maxHeight: 0,
+  }
+  xdgSurface.toplevel = toplevel
+  return toplevel
+}
+
+export function createXdgPopup(
+  id: number,
+  xdgSurface: XdgSurfaceState,
+  parent: XdgSurfaceState | null,
+  geometry: Rect,
+): XdgPopupState {
+  if (xdgSurface.toplevel || xdgSurface.popup) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.AlreadyConstructed,
+      `xdg_surface ${xdgSurface.id} already has a role object`,
+    )
+  }
+  assignSurfaceRole(
+    xdgSurface.surface,
+    SurfaceRole.Popup,
+    id,
+    xdgSurface.wmBase.id,
+    XdgWmBaseError.Role,
+  )
+  const popup: XdgPopupState = {
+    id,
+    xdgSurface,
+    parent,
+    destroyed: false,
+    geometry,
+    grabbed: false,
+  }
+  xdgSurface.popup = popup
+  return popup
+}
+
+export function setXdgWindowGeometry(
+  xdgSurface: XdgSurfaceState,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
+  if (width <= 0 || height <= 0) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.InvalidSize,
+      `invalid xdg_surface window geometry ${width}x${height}`,
+    )
+  }
+  xdgSurface.pendingGeometry = { x, y, width, height }
+}
+
+export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number): void {
+  const idx = xdgSurface.pendingSerials.indexOf(serial)
+  if (idx < 0) {
+    throw new ProtocolError(
+      xdgSurface.wmBase.id,
+      XdgWmBaseError.InvalidSurfaceState,
+      `invalid ack_configure serial ${serial} for xdg_surface ${xdgSurface.id}`,
+    )
+  }
+  xdgSurface.pendingSerials.splice(0, idx + 1)
+  xdgSurface.lastAckedSerial = serial
+  xdgSurface.initialAcked = true
+}
+
+export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
+  needsInitialConfigure: boolean
+  willUnmap: boolean
+} {
+  const surface = xdgSurface.surface
+  const hasNewBuffer = surface.pending.attachChanged && surface.pending.pendingBuffer !== null
+  const willHaveBuffer = surface.pending.attachChanged
+    ? surface.pending.pendingBuffer !== null
+    : surface.committedBuffer !== null
+  const explicitNull = surface.pending.attachChanged && surface.pending.pendingBuffer === null
+
+  if (!xdgSurface.initialAcked && hasNewBuffer) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.UnconfiguredBuffer,
+      `buffer attached to xdg_surface ${xdgSurface.id} before initial ack_configure`,
+    )
+  }
+
+  if (xdgSurface.pendingGeometry !== null) {
+    if (!willHaveBuffer && !xdgSurface.mapped) {
+      throw new ProtocolError(
+        xdgSurface.id,
+        XdgSurfaceError.InvalidSize,
+        'set_window_geometry committed without buffer',
+      )
+    }
+    xdgSurface.committedGeometry = xdgSurface.pendingGeometry
+    xdgSurface.pendingGeometry = null
+  }
+
+  if (explicitNull && xdgSurface.mapped) {
+    xdgSurface.mapped = false
+    xdgSurface.initialConfigureSent = false
+    xdgSurface.initialAcked = false
+    xdgSurface.pendingSerials = []
+    return { needsInitialConfigure: false, willUnmap: true }
+  }
+
+  if (!xdgSurface.initialConfigureSent && !willHaveBuffer) {
+    xdgSurface.initialConfigureSent = true
+    return { needsInitialConfigure: true, willUnmap: false }
+  }
+
+  if (willHaveBuffer && xdgSurface.initialAcked) {
+    xdgSurface.mapped = true
+  }
+  return { needsInitialConfigure: false, willUnmap: false }
+}
+
+export function snapshotToplevel(
+  connectionGen: number,
+  toplevel: XdgToplevelState,
+): ToplevelStateSnapshot {
+  return {
+    connectionGen,
+    surfaceId: toplevel.xdgSurface.surface.id,
+    surfaceIncarnation: toplevel.xdgSurface.surface.incarnation,
+    toplevelId: toplevel.id,
+    title: toplevel.title,
+    appId: toplevel.appId,
+    parentToplevelId: toplevel.parentToplevelId,
+    minWidth: toplevel.minWidth,
+    minHeight: toplevel.minHeight,
+    maxWidth: toplevel.maxWidth,
+    maxHeight: toplevel.maxHeight,
+  }
+}
+
+export function snapshotPopup(connectionGen: number, popup: XdgPopupState): PopupStateSnapshot {
+  return {
+    connectionGen,
+    surfaceId: popup.xdgSurface.surface.id,
+    surfaceIncarnation: popup.xdgSurface.surface.incarnation,
+    popupId: popup.id,
+    parentSurfaceId: popup.parent ? popup.parent.surface.id : null,
+    geometry: popup.geometry,
+    grabbed: popup.grabbed,
+  }
+}
+
+export function destroyXdgToplevel(toplevel: XdgToplevelState): void {
+  if (toplevel.destroyed) return
+  toplevel.destroyed = true
+  toplevel.xdgSurface.toplevel = null
+  clearSurfaceRoleObject(toplevel.xdgSurface.surface, toplevel.id)
+}
+
+export function destroyXdgPopup(popup: XdgPopupState): void {
+  if (popup.destroyed) return
+  popup.destroyed = true
+  popup.xdgSurface.popup = null
+  clearSurfaceRoleObject(popup.xdgSurface.surface, popup.id)
+}
+
+export function destroyXdgSurface(xdgSurface: XdgSurfaceState): void {
+  if (xdgSurface.destroyed) return
+  if (xdgSurface.toplevel && !xdgSurface.toplevel.destroyed) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.NotConstructed,
+      'xdg_surface destroyed before its xdg_toplevel',
+    )
+  }
+  if (xdgSurface.popup && !xdgSurface.popup.destroyed) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.NotConstructed,
+      'xdg_surface destroyed before its xdg_popup',
+    )
+  }
+  xdgSurface.destroyed = true
+  if (xdgSurface.wmBase.liveSurfaces > 0) xdgSurface.wmBase.liveSurfaces--
+}
+
+export function destroyXdgWmBase(wmBase: XdgWmBaseState): void {
+  if (wmBase.destroyed) return
+  if (wmBase.liveSurfaces > 0) {
+    throw new ProtocolError(
+      wmBase.id,
+      XdgWmBaseError.DefunctSurfaces,
+      `xdg_wm_base ${wmBase.id} destroyed with ${wmBase.liveSurfaces} live xdg_surfaces`,
+    )
+  }
+  wmBase.destroyed = true
+}
