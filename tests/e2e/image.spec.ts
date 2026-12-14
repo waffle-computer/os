@@ -2,7 +2,7 @@ import { expect } from '@playwright/test'
 import { open, current, test, closeSession } from './workspace'
 import { command, screen, submit } from './console'
 
-const payload = /\/assets\/(?!ghostty-vt-|bridge-|canvas-compose-).+\.(wasm|tgz)$/
+const payload = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/.+\.(wasm|tgz)$/
 test('warm OPFS remount needs no guest requests, even after clearing caches', async ({
   page,
   context,
@@ -21,7 +21,7 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
   })
   expect(initial.installed).toBe(initial.total)
   expect(new Set(requests).size).toBe(requests.length)
-  expect(requests.filter((url) => url.includes('/python-'))).toHaveLength(2)
+  expect(requests.filter((url) => /\/python(?:\.wasm|-stdlib\.tgz)$/.test(url))).toHaveLength(2)
   await closeSession(page)
   await page.evaluate(async () => {
     for (const key of await caches.keys()) await caches.delete(key)

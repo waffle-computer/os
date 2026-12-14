@@ -27,7 +27,16 @@ export function fixture(
     host: 8,
     release: 'test',
     urls: {},
-    archive: { sha256: '', compressedBytes: 0, payloadFiles: 0 },
+    archiveUrl: 'https://packages.waffleos.dev/v1/program-releases/test/python-stdlib.tgz',
+    archive: {
+      cpython: '0'.repeat(40),
+      argv0: '/cross-build/wasm32-wasip1/python.wasm',
+      sha256: '0'.repeat(64),
+      compressedBytes: 0,
+      tarBytes: 0,
+      payloadFiles: 0,
+      payloadBytes: 0,
+    },
   },
 ) {
   const disk = createTestFilesystem({ storage: 'disk' })

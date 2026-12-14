@@ -7,12 +7,7 @@
       "dependencies": {
         "@fontsource-variable/jetbrains-mono": "5.3.1",
         "@ghostty-webgpu/line-editor": "0.0.5",
-        "@waffle-os/base": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-base-0.0.31.tgz",
-        "@waffle-os/diffutils": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-diffutils-0.0.31.tgz",
-        "@waffle-os/jq": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-jq-0.0.31.tgz",
-        "@waffle-os/python": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-python-0.0.31.tgz",
         "@waffle-os/runtime": "0.0.183",
-        "@waffle-os/tar": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-tar-0.0.31.tgz",
         "ghostty-webgpu": "0.3.39",
         "unbash": "6.0.6",
       },
@@ -306,27 +301,7 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
-    "@waffle-os/base": ["@waffle-os/base@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-base-0.0.31.tgz", { "dependencies": { "@waffle-os/coreutils": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-coreutils-0.0.31.tgz", "@waffle-os/findutils": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-findutils-0.0.31.tgz", "@waffle-os/grep": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-grep-0.0.31.tgz", "@waffle-os/ripgrep": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-ripgrep-0.0.31.tgz", "@waffle-os/sed": "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-sed-0.0.31.tgz" }, "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-RBSrXkheTQyWh8vwkco6z+6DBDNH83UoxkmWxpGLQUzus2Y+fdle1NFzryVDeU3TkIfLrPbot3GToEFLfFsVbw=="],
-
-    "@waffle-os/coreutils": ["@waffle-os/coreutils@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-coreutils-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-tDGVVhUXmkucNlmJIgcJpc4RtZCv8/388gLJJ80WIW3pYrB6SOYCyLhnKKqVM07u4+9EVyi68xFLO9stUr4Wnw=="],
-
-    "@waffle-os/diffutils": ["@waffle-os/diffutils@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-diffutils-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-6lFqaxmu0wyECZ1dqpAINxzUIN/2ND8Ksf0oZIOcVU5cpGaRXYm1tiPg6ZxdfcCWX5zZv2lptnEuF+/e9L/ldg=="],
-
-    "@waffle-os/findutils": ["@waffle-os/findutils@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-findutils-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-Iv3SHsdEkgqTB5WgE7xVxeq2WhbDyZX+kgYtL4DATK9IU+SXdhhnlS1yAYkfZAYXGjeb/RBTNww2eZuxdTxmDQ=="],
-
-    "@waffle-os/grep": ["@waffle-os/grep@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-grep-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-nQ9GaSrMM57eDyMx1PIPSAv6+B0GS7/1F9YlSTnT6AlgOQJDDKXKysIxBfQegvDt+XIaUQliVyxFHbd+ygxWyA=="],
-
-    "@waffle-os/jq": ["@waffle-os/jq@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-jq-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-cv9sisRbUoUA08pus6ETsJbipkbM+87Va9qy0CVHr2dLQqKKmMWQj7YC+30xNJkLFupiyJwL4NVZKhqtTxUobQ=="],
-
-    "@waffle-os/python": ["@waffle-os/python@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-python-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-u08XcFwyCrAQOvxIqlKRE0lWMSODBA3PohV6joFewXVytqSpD0t/rezmXj8klLE64oTyXZqVGeWWsDXD3Ool5A=="],
-
-    "@waffle-os/ripgrep": ["@waffle-os/ripgrep@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-ripgrep-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-bsXUQWitdlG7JPY8OXJ7C0Jax9nu64O2dBGVuvbK4yzPgAN/A+fuL3zva8HPYWCbWPNKZwH0vWLYLg3QEi5QMw=="],
-
     "@waffle-os/runtime": ["@waffle-os/runtime@0.0.183", "", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"] }, "sha512-kHLThdHt0tbgyRp0OJnAtAXm1RsFXGb4lClbmbwdLBx7u7REePd36qwZDQtOCo/3hgUzmq/Qa7kBzQdfA4LDUw=="],
-
-    "@waffle-os/sed": ["@waffle-os/sed@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-sed-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-p/yCw2rF4Pk07VPDTeko1bv7Fja0RbVAySSl3iPv0fWVhuzWjDkzth7pCeKsAJO+c9i5ipeQsheg+Z+vWvsu0w=="],
-
-    "@waffle-os/tar": ["@waffle-os/tar@https://packages.waffleos.dev/v1/program-releases/programs-v0.0.31/waffle-os-tar-0.0.31.tgz", { "peerDependencies": { "@waffle-os/runtime": "*" } }, "sha512-gADjtER2O8UJ4vum1KDO57fpVIv8/1RIomECiLbX9RqnweAgL3r+IiF91Uo8w5aT787a3JjdMxy9P7x1Mbcpmw=="],
 
     "@webgpu/types": ["@webgpu/types@0.1.74", "", {}, "sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA=="],
 

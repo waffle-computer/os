@@ -1,36 +1,47 @@
-import { PYTHON_STDLIB } from '@waffle-os/python/archive'
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fetchVerifiedCatalog, selectFamilies } from '../../scripts/release-pin.ts'
 
-const python = 'node_modules/@waffle-os/python/assets'
-test('one hashed archive preserves the packaged bytes', () => {
-  const names = readdirSync('dist/assets').filter((name) => /^python-stdlib-.*\.tgz$/.test(name))
-  expect(names).toHaveLength(1)
-  const bytes = readFileSync(join('dist/assets', names[0]!))
-  expect(bytes.length).toBe(PYTHON_STDLIB.compressedBytes)
-  expect(createHash('sha256').update(bytes).digest('hex')).toBe(PYTHON_STDLIB.sha256)
+const APP_WASM = new Set(['ghostty-vt', 'bridge', 'canvas-compose', 'canvas-compose-scalar'])
+const RUNTIME_WASM = new Set(['wafflify'])
+
+test('guest payloads stay on the release origin instead of bundling into dist/assets', () => {
+  const files = readdirSync('dist/assets')
+  expect(files.filter((name) => name.endsWith('.tgz'))).toEqual([])
+  const allowed = Array.from(APP_WASM).concat(Array.from(RUNTIME_WASM))
+  const guestWasms = files.filter(
+    (name) => name.endsWith('.wasm') && !allowed.some((prefix) => name.startsWith(prefix + '-')),
+  )
+  expect(guestWasms).toEqual([])
 })
 
-test('the interpreter and Python notices ship unchanged', () => {
-  const wasm = readdirSync('dist/assets').filter((name) => /^python-.*\.wasm$/.test(name))
-  expect(wasm).toHaveLength(1)
-  expect(
-    readFileSync(join('dist/assets', wasm[0]!)).equals(readFileSync(join(python, 'python.wasm'))),
-  ).toBe(true)
-  for (const file of ['python.NOTICES.txt', 'wasi-libc.NOTICES.txt', 'python-licenses.json']) {
-    expect(
-      readFileSync(join('dist/notices/python/assets', file)).equals(
-        readFileSync(join(python, file)),
-      ),
-    ).toBe(true)
+test('Python notices ship verified against the pinned release catalog', async () => {
+  const catalog = await fetchVerifiedCatalog()
+  const python = selectFamilies(catalog).find((family) => family.name === 'python')!
+  const notices = python.artifacts.filter((artifact) =>
+    /(?:-NOTICES\.txt|-license-[A-Za-z0-9._+-]+\.txt)$/.test(artifact.filename),
+  )
+  expect(notices.length).toBeGreaterThanOrEqual(3)
+  for (const notice of notices) {
+    const bytes = readFileSync(join('dist/notices/python', notice.filename))
+    expect(bytes.byteLength).toBe(notice.bytes)
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(notice.sha256)
   }
+})
+
+test('installed @waffle-os/runtime LICENSE ships unchanged in dist/notices', () => {
+  expect(
+    readFileSync('dist/notices/runtime/LICENSE').equals(
+      readFileSync('node_modules/@waffle-os/runtime/LICENSE'),
+    ),
+  ).toBe(true)
 })
 
 test('Ghostty and both canvas compositors ship as intact same-origin Wasm assets', () => {
   const files = readdirSync('dist/assets')
-  for (const name of ['ghostty-vt', 'bridge', 'canvas-compose', 'canvas-compose-scalar']) {
+  for (const name of APP_WASM) {
     const expected = readFileSync(join('node_modules/ghostty-webgpu', name + '.wasm'))
     expect(
       files.some(

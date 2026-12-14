@@ -1,60 +1,75 @@
-import { execFileSync } from 'node:child_process'
-import { globSync, readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Plugin } from 'vite'
-import type { Image } from '../src/session/catalog.ts'
+import { buildImage } from './manifest.ts'
+import {
+  fetchVerifiedBytes,
+  fetchVerifiedCatalog,
+  selectFamilies,
+  type CatalogArtifact,
+  type ProgramReleaseCatalog,
+} from './release-pin.ts'
 
-const packages = 'node_modules/@waffle-os'
 const MODULE = 'virtual:waffle-image'
+const NOTICE_PATTERN = /(?:-NOTICES\.txt|-license-[A-Za-z0-9._+-]+\.txt)$/
 
-function programAssets() {
-  const assets = new Map<string, Buffer>()
-  const notices = [
-    '*/dist/*NOTICES.txt',
-    'python/assets/*NOTICES.txt',
-    'python/assets/python-licenses.json',
-    '*/LICENSE',
-    '*/LICENSE.*',
-  ]
-  for (const name of globSync(notices, { cwd: packages })) {
-    assets.set(`notices/${name}`, readFileSync(join(packages, name)))
+const RUNTIME_NOTICES = [['@waffle-os/runtime/LICENSE', 'notices/runtime/LICENSE']] as const
+
+const TERMINAL_NOTICES = [
+  'ghostty-webgpu/LICENSE',
+  'ghostty-webgpu/THIRD_PARTY_NOTICES.md',
+  '@ghostty-webgpu/line-editor/LICENSE',
+  '@fontsource-variable/jetbrains-mono/LICENSE',
+  'unbash/LICENSE',
+] as const
+
+async function fetchVerifiedNotice(
+  assetBase: string,
+  familyName: string,
+  artifact: CatalogArtifact,
+): Promise<readonly [string, Uint8Array]> {
+  const url = assetBase + artifact.filename
+  const bytes = await fetchVerifiedBytes(url, artifact.sha256, artifact.bytes)
+  assert.equal(bytes.byteLength, artifact.bytes, `Byte length mismatch for ${url}`)
+  return [`notices/${familyName}/${artifact.filename}`, bytes]
+}
+
+async function programAssets(catalog: ProgramReleaseCatalog): Promise<Map<string, Uint8Array>> {
+  const jobs: Promise<readonly [string, Uint8Array]>[] = []
+  for (const family of selectFamilies(catalog)) {
+    for (const artifact of family.artifacts) {
+      if (!NOTICE_PATTERN.test(artifact.filename)) continue
+      jobs.push(fetchVerifiedNotice(catalog.assetBase, family.name, artifact))
+    }
   }
-  const terminalNotices = [
-    'ghostty-webgpu/LICENSE',
-    'ghostty-webgpu/THIRD_PARTY_NOTICES.md',
-    '@ghostty-webgpu/line-editor/LICENSE',
-    '@fontsource-variable/jetbrains-mono/LICENSE',
-    'unbash/LICENSE',
-  ]
-  for (const name of terminalNotices) {
+  const assets = new Map<string, Uint8Array>(await Promise.all(jobs))
+  for (const [sourcePath, fileName] of RUNTIME_NOTICES) {
+    assets.set(fileName, readFileSync(join('node_modules', sourcePath)))
+  }
+  for (const name of TERMINAL_NOTICES) {
     assets.set(`notices/${name}.txt`, readFileSync(join('node_modules', name)))
   }
   return assets
 }
 
 export function programImage(): Plugin {
+  let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
+  const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
   return {
     name: 'waffle-program-image',
     resolveId(id) {
       if (id === MODULE) return '\0' + MODULE
     },
-    load(id) {
+    async load(id) {
       if (id !== '\0' + MODULE) return
-      // Read the TypeScript package exports in Bun. Vite owns all asset URLs.
-      const image: Image = JSON.parse(
-        execFileSync('bun', ['scripts/manifest.ts'], { encoding: 'utf8' }),
-      )
-      const assets = Object.entries(image.urls)
-      return (
-        assets
-          .map(([, path], i) => `import url${i} from ${JSON.stringify(path + '?url')}`)
-          .join('\n') +
-        `\nexport default {...${JSON.stringify({ ...image, urls: undefined })},urls:{${assets.map(([key], i) => JSON.stringify(key) + ':url' + i).join(',')}}}`
-      )
+      const image = buildImage(await getCatalog())
+      return `export default ${JSON.stringify(image)}`
     },
-    generateBundle() {
-      for (const [fileName, source] of programAssets())
+    async generateBundle() {
+      for (const [fileName, source] of await programAssets(await getCatalog())) {
         this.emitFile({ type: 'asset', fileName, source })
+      }
     },
   }
 }
