@@ -106,6 +106,7 @@ export interface SurfaceState {
   committedOpaqueRegion: Rect[] | null
   committedInputRegion: Rect[] | null
   committedFrameCallbacks: number[]
+  committedViewport: ViewportSnapshot | null
   viewport: ViewportState | null
   fractionalScaleId: number | null
   subsurface: SubsurfaceState | null
@@ -136,6 +137,7 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     committedOpaqueRegion: null,
     committedInputRegion: null,
     committedFrameCallbacks: [],
+    committedViewport: null,
     viewport: null,
     fractionalScaleId: null,
     subsurface: null,
@@ -528,6 +530,7 @@ function applyStateToSurface(
     }
     surface.viewport.committed = viewport
   }
+  surface.committedViewport = viewport
 
   surface.commitSeq++
   const toSubSnap = (sub: SubsurfaceState): SubsurfaceSnapshot => ({

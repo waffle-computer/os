@@ -154,7 +154,7 @@ export async function desktop() {
     compositor?.updateOutput({
       width: Math.max(1, Math.round(window.innerWidth)),
       height: Math.max(1, Math.round(window.innerHeight)),
-      scale: Math.max(1, Math.round(window.devicePixelRatio || 1)),
+      scale: Math.max(1, window.devicePixelRatio || 1),
     })
   })
 

@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
-import { isGpuReplayUrl } from './desktop'
+import { expectNoWaylandLeaks, isGpuReplayUrl, loadDesktopModule } from './desktop'
 import { SUCCESSOR } from './gpu-exec'
 import { Guest, gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -97,6 +97,57 @@ test.describe('Chromium software WebGPU', () => {
       await page.locator('.wayland-window .wayland-close').last().click()
       await expect.poll(() => screen(page)).toContain('~ $ ./inherit\npublished\ngpu-ended\n~ $')
       await expect(page.locator('.wayland-window')).toHaveCount(0)
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('maps HiDPI scale=2 WebGPU windows without revoking on post-map configure', async ({
+    playwright,
+    baseURL,
+  }) => {
+    const context = await playwright.chromium.launchPersistentContext('', {
+      baseURL,
+      viewport: { width: 1280, height: 800 },
+      deviceScaleFactor: 2,
+      args: SOFTWARE_WEBGPU_ARGS,
+    })
+    try {
+      const page = await context.newPage()
+      const pageErrors: string[] = []
+      page.on('pageerror', (error) => pageErrors.push(error.message))
+      await start(page)
+      expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2)
+
+      await installBinary(page, '/home/user/hidpi-gpu', await gpuGuest(Guest.HiDpi))
+      await submit(page, './hidpi-gpu')
+      await expect.poll(() => screen(page)).toContain('published\nframe2-ok')
+
+      const canvas = '.wayland-window .wayland-canvas'
+      const geometry = await page.evaluate((sel) => {
+        const el = document.querySelector<HTMLCanvasElement>(sel)
+        if (!el) return null
+        const rect = el.getBoundingClientRect()
+        return {
+          bufferWidth: el.width,
+          bufferHeight: el.height,
+          cssWidth: Math.round(rect.width),
+          cssHeight: Math.round(rect.height),
+        }
+      }, canvas)
+      expect(geometry).toEqual({
+        bufferWidth: 400,
+        bufferHeight: 320,
+        cssWidth: 200,
+        cssHeight: 160,
+      })
+      await expect.poll(() => sampleCanvasPixel(page, canvas, 200, 160)).toEqual([0, 0, 255, 255])
+
+      await page.locator('.wayland-window .wayland-close').first().click()
+      await expect.poll(() => screen(page)).toContain('published\nframe2-ok\ngpu-ended\n~ $')
+      const desktop = await loadDesktopModule(page)
+      await expectNoWaylandLeaks(page, desktop)
+      expect(pageErrors).toEqual([])
     } finally {
       await context.close()
     }

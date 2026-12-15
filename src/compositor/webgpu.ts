@@ -1,3 +1,4 @@
+import { logicalSurfaceSize } from './damage'
 import type { CommittedWebGpuBufferSnapshot } from './ports'
 import {
   WaffleWebgpuManagerV1Error,
@@ -55,6 +56,19 @@ export interface WebGpuManagerCallbacks {
   abandonTicket(bindingKey: number, resizeGeneration: number, ticket: number): void
   sendBufferRelease(bufferId: number): void
   sendRevoked(objectId: number, reason: number): void
+}
+
+function previousLogicalSize(surface: SurfaceState): { width: number; height: number } | null {
+  if (surface.configuredSize) return surface.configuredSize
+  const committed = surface.committedBuffer
+  if (!committed) return null
+  return logicalSurfaceSize({
+    width: committed.width,
+    height: committed.height,
+    scale: surface.committedScale,
+    transform: surface.committedTransform,
+    viewport: surface.committedViewport,
+  })
 }
 
 export class WebGpuManager {
@@ -326,7 +340,7 @@ export class WebGpuManager {
 
   resize(surface: SurfaceState, width: number, height: number): void {
     if (width <= 0 || height <= 0) return
-    const previous = surface.configuredSize ?? surface.committedBuffer
+    const previous = previousLogicalSize(surface)
     surface.configuredSize = { width, height }
     if (!previous || (previous.width === width && previous.height === height)) return
     surface.resizeGeneration++

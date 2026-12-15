@@ -54,6 +54,10 @@ const WindowTitle = {
 } as const
 
 const STUDIO_VIEWPORT = { width: 1280, height: 800 } as const
+const RETINA_VIEWPORT = { width: 1440, height: 900 } as const
+const RETINA_SCALE_FACTOR = 2
+const RETINA_STUDIO_VIEWPORT_PX = { width: 640, height: 480 } as const
+const RETINA_STUDIO_MONITOR_PX = { width: 480, height: 480 } as const
 const SERVER_START_TIMEOUT_MS = 15_000
 const FRAME_POLL_TIMEOUT_MS = 60_000
 const OUTPUT_POLL_TIMEOUT_MS = 60_000
@@ -705,6 +709,121 @@ async function runRealOpenGlMultiWindowGate(
   expect(pageErrors).toEqual([])
 }
 
+async function verifyRetinaStudio(page: Page, desktop: Desktop): Promise<void> {
+  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await launchStudioWindows(page)
+  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'SDL3_READY')
+  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'scale=2.00')
+
+  const win1Canvas = await canvasSelectorOf(page, WindowTitle.StudioViewport)
+  const win2Canvas = await canvasSelectorOf(page, WindowTitle.StudioMonitor)
+  const win1Digest = await waitNonBlankDigest(page, win1Canvas)
+  const win2Digest = await waitNonBlankDigest(page, win2Canvas)
+  expect({ width: win1Digest.width, height: win1Digest.height }).toEqual(RETINA_STUDIO_VIEWPORT_PX)
+  expect({ width: win2Digest.width, height: win2Digest.height }).toEqual(RETINA_STUDIO_MONITOR_PX)
+
+  await expectAnimatedAdvance(page, win1Canvas)
+  await expectAnimatedAdvance(page, win2Canvas)
+  for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
+    await switchDesktopLayout(page, desktop, mode)
+    await expectAnimatedAdvance(page, win1Canvas)
+    await expectAnimatedAdvance(page, win2Canvas)
+  }
+
+  await exerciseStudioInput(page, desktop, win1Canvas)
+  await closeWaylandByTitle(page, WindowTitle.StudioViewport, desktop)
+  await closeWaylandByTitle(page, WindowTitle.StudioMonitor, desktop)
+  await waitTerminalContains(
+    page,
+    desktop,
+    PRIMARY_TERMINAL,
+    'SDL3_STUDIO_OK webgpu_errors=0 device_lost=0',
+  )
+  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await expectNoWaylandLeaks(page, desktop)
+}
+
+async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
+  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await submit(page, DemoCommand.WinkGears)
+  await expect(waylandWindow(page, WindowTitle.WinkGears)).toBeVisible({
+    timeout: FRAME_POLL_TIMEOUT_MS,
+  })
+  const gearsCanvas = await canvasSelectorOf(page, WindowTitle.WinkGears)
+  const initial = await waitNonBlankDigest(page, gearsCanvas)
+  await switchDesktopLayout(page, desktop, LayoutMode.Scrolling)
+  const scrolling = await waitResizedNonBlankDigest(page, gearsCanvas, initial)
+  await switchDesktopLayout(page, desktop, LayoutMode.Tiling)
+  await waitResizedNonBlankDigest(page, gearsCanvas, scrolling)
+  await switchDesktopLayout(page, desktop, LayoutMode.Floating)
+  await waitNonBlankDigest(page, gearsCanvas)
+
+  await closeWaylandByTitle(page, WindowTitle.WinkGears, desktop)
+  await focusByChord(page, desktop, PRIMARY_TERMINAL)
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toContain('GEARS_OK')
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toContain('webgpu_errors=0 device_lost=0')
+  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await expectNoWaylandLeaks(page, desktop)
+}
+
+async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
+  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await submit(page, DemoCommand.WinkScene)
+  await expect(waylandWindow(page, WindowTitle.WinkScene)).toBeVisible({
+    timeout: FRAME_POLL_TIMEOUT_MS,
+  })
+  const sceneCanvas = await canvasSelectorOf(page, WindowTitle.WinkScene)
+  await waitNonBlankDigest(page, sceneCanvas)
+  await waitTerminalContains(
+    page,
+    desktop,
+    PRIMARY_TERMINAL,
+    'SCENE_PICK_OK obj1=101 obj2=202 bg=0',
+  )
+  await markCanvasTokens(page, [sceneCanvas])
+  for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
+    await switchDesktopLayout(page, desktop, mode)
+    await waitNonBlankDigest(page, sceneCanvas)
+  }
+  expect(await readCanvasTokens(page, [sceneCanvas])).toEqual(['canvas-0'])
+
+  await closeWaylandByTitle(page, WindowTitle.WinkScene, desktop)
+  await focusByChord(page, desktop, PRIMARY_TERMINAL)
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkScene), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toContain('SCENE_OK webgpu_errors=0 device_lost=0')
+  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await expectNoWaylandLeaks(page, desktop)
+}
+
+async function runRetinaOpenGlGate(
+  page: Page,
+  binaries: { readonly scene?: string },
+): Promise<void> {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  expect(await page.evaluate(() => window.devicePixelRatio)).toBe(RETINA_SCALE_FACTOR)
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
+
+  const desktop = await loadDesktopModule(page)
+  await verifyRetinaStudio(page, desktop)
+  await verifyRetinaGears(page, desktop)
+  if (binaries.scene) await verifyRetinaScene(page, desktop)
+  expect(pageErrors).toEqual([])
+}
+
 test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
   test.skip(
     ({ browserName }) => browserName !== 'chromium',
@@ -741,6 +860,37 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
         scene,
         weston,
       })
+    } finally {
+      await context?.close()
+      await staged.close()
+    }
+  })
+
+  test('runs sdl3-gl-studio, wink-gears, and wink-gl33-scene cleanly at Retina deviceScaleFactor=2', async ({
+    playwright,
+  }) => {
+    const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
+    const gears = optionalBinaryPath(ENV_WINK_GEARS)
+    test.skip(
+      !studio || !gears,
+      `Set ${ENV_SDL3_STUDIO} and ${ENV_WINK_GEARS} to run the real OpenGL/SDL3 browser gate`,
+    )
+    const scene = optionalBinaryPath(ENV_WINK_GL33_SCENE)
+
+    test.setTimeout(360_000)
+    const demos = await collectStagedDemos({ studio: studio!, gears: gears!, scene })
+    const staged = await startStagedPreview(demos)
+    let context: BrowserContext | undefined
+    try {
+      context = await playwright.chromium.launchPersistentContext('', {
+        baseURL: staged.url,
+        viewport: RETINA_VIEWPORT,
+        deviceScaleFactor: RETINA_SCALE_FACTOR,
+        args: SOFTWARE_WEBGPU_ARGS,
+      })
+      const page = await context.newPage()
+      await open(page, staged.url)
+      await runRetinaOpenGlGate(page, { scene })
     } finally {
       await context?.close()
       await staged.close()
