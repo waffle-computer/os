@@ -123,14 +123,13 @@ async function startCapturedShells(owner: Awaited<ReturnType<typeof current>>) {
   return owner.evaluateHandle(
     (s, cmds) => {
       let settledCount = 0
-      const track = (run: ReturnType<typeof s.runCaptured>) => {
-        void run.finally(() => {
-          settledCount++
-        })
-        return run
+      const markSettled = () => {
+        settledCount++
       }
-      const dashRun = track(s.runCaptured(cmds.dash, ['-c', 'echo hello | grep hello']))
-      const shRun = track(s.runCaptured(cmds.sh, ['-c', 'echo ok | grep ok']))
+      const dashRun = s.runCaptured(cmds.dash, ['-c', 'echo hello | grep hello'])
+      const shRun = s.runCaptured(cmds.sh, ['-c', 'echo ok | grep ok'])
+      void dashRun.finally(markSettled)
+      void shRun.finally(markSettled)
       return { dashRun, shRun, settled: () => settledCount > 0 }
     },
     { dash: Shell.Dash, sh: Shell.BinSh },
@@ -347,8 +346,18 @@ test('orphan background teardown stops SIGHUP-ignoring children on dash/bash exi
   })
 
   const cases = [
-    { cmd: Shell.Dash, prompt: Prompt.Dash, sentinel: '/home/user/bg-dash' },
-    { cmd: Shell.Bash, prompt: Prompt.Bash, sentinel: '/home/user/bg-bash' },
+    {
+      cmd: Shell.Dash,
+      prompt: Prompt.Dash,
+      sentinel: '/home/user/bg-dash',
+      exitOutput: 'exit-drain-dash\n',
+    },
+    {
+      cmd: Shell.Bash,
+      prompt: Prompt.Bash,
+      sentinel: '/home/user/bg-bash',
+      exitOutput: 'exit-drain-bash\nexit\n',
+    },
   ] as const
 
   for (const entry of cases) {
@@ -379,7 +388,7 @@ test('orphan background teardown stops SIGHUP-ignoring children on dash/bash exi
           ),
         { timeout: POLL_TIMEOUT_MS },
       )
-      .toContain(`exit-drain-${entry.cmd}`)
+      .toBe(entry.exitOutput)
     expect(await owner.evaluate((s) => s.attached)).toBe(false)
     await command(page, `echo after-${entry.cmd}`, `after-${entry.cmd}`)
   }
