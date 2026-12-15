@@ -20,7 +20,10 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   fs.chmod = async (path, mode) => {
     calls.push(`chmod:${path}:${mode.toString(8)}`)
   }
+  let writeFileCalls = 0
+  let createdMemfdBytes: Uint8Array | undefined
   fs.writeFile = async (path, data, opts?: { mode?: number }) => {
+    writeFileCalls++
     calls.push(`writeFile:${path}:${(data as Uint8Array).byteLength}:${opts?.mode?.toString(8)}`)
   }
   fs.directoryHandle = async (path) => {
@@ -38,8 +41,9 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
       const channel = new MessageChannel()
       return {
         port: channel.port2,
-        async openFile(dir: number, name: string) {
-          calls.push(`openFile:${dir}:${name}`)
+        async createMemfd(bytes: Uint8Array, options?: { readonly name?: string }) {
+          createdMemfdBytes = bytes
+          calls.push(`createMemfd:${options?.name ?? ''}:${bytes.byteLength}`)
           return 'keymap-transfer-1'
         },
         async close() {
@@ -71,8 +75,12 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   expect(calls).toContain(`chmod:${WAYLAND_RUNTIME_DIR}:700`)
   expect(calls).toContain(`dirHandle:${WAYLAND_RUNTIME_DIR}`)
   expect(calls).toContain(`listen:7:${WAYLAND_SOCKET_NAME}`)
-  expect(calls).toContain(`openFile:7:${WAYLAND_KEYMAP_NAME}`)
+  expect(writeFileCalls).toBe(0)
+  expect(createdMemfdBytes).toBeDefined()
+  expect(createdMemfdBytes![createdMemfdBytes!.byteLength - 1]).toBe(0)
+  expect(calls).toContain(`createMemfd:${WAYLAND_KEYMAP_NAME}:${createdMemfdBytes!.byteLength}`)
   expect(port.keymapHandle).toBe('keymap-transfer-1')
+  expect(port.keymapSize).toBe(createdMemfdBytes!.byteLength)
   expect(port.keymapSize).toBeGreaterThan(100)
   // Display must stay lazy until first mapped surface calls openDisplay().
   expect(displayOpened).toBe(false)
