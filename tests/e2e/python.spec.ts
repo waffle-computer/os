@@ -39,7 +39,7 @@ test('reset cancels a stalled archive and preserves the selected generation', as
     const owner = await current(page)
     await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'old'))
     const status = () => owner.evaluate((s) => s.status())
-    await expect.poll(status).toMatchObject({ pending: 1, installed: 41 })
+    await expect.poll(status).toMatchObject({ pending: 1, installed: 43 })
     const before = await status()
     await reset(page)
     await expect(page.getByRole('status')).toContainText('Home reset.')

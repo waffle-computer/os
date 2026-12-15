@@ -17,17 +17,20 @@ test('guest payloads stay on the release origin instead of bundling into dist/as
   expect(guestWasms).toEqual([])
 })
 
-test('Python notices ship verified against the pinned release catalog', async () => {
+test('Python, dash, and bash notices ship verified against the pinned release catalog', async () => {
   const catalog = await fetchVerifiedCatalog()
-  const python = selectFamilies(catalog).find((family) => family.name === 'python')!
-  const notices = python.artifacts.filter((artifact) =>
-    /(?:-NOTICES\.txt|-license-[A-Za-z0-9._+-]+\.txt)$/.test(artifact.filename),
-  )
-  expect(notices.length).toBeGreaterThanOrEqual(3)
-  for (const notice of notices) {
-    const bytes = readFileSync(join('dist/notices/python', notice.filename))
-    expect(bytes.byteLength).toBe(notice.bytes)
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe(notice.sha256)
+  const families = selectFamilies(catalog)
+  for (const name of ['python', 'dash', 'bash'] as const) {
+    const family = families.find((entry) => entry.name === name)!
+    const notices = family.artifacts.filter((artifact) =>
+      /(?:-NOTICES\.txt|-license-[A-Za-z0-9._+-]+\.txt)$/.test(artifact.filename),
+    )
+    expect(notices.length).toBeGreaterThanOrEqual(3)
+    for (const notice of notices) {
+      const bytes = readFileSync(join('dist/notices', name, notice.filename))
+      expect(bytes.byteLength).toBe(notice.bytes)
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(notice.sha256)
+    }
   }
 })
 

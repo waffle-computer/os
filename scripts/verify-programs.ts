@@ -14,25 +14,12 @@ import {
   type CatalogRuntime,
 } from './release-pin.ts'
 
-const RUNTIME_OVERRIDE = {
-  version: '0.0.183',
-  sha256: 'ef8e8c7ebc99a562ed86cc5e4e58fc32b90ed3f0dc9bee6c545acf8c33cb3016',
-} as const
 const RUNTIME = '@waffle-os/runtime'
 const SCOPE = '@waffle-os/'
 const IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
 const RUNTIME_MAX_BYTES = 64 * 1024 * 1024
 
 type Lock = { packages: Record<string, [string, ...unknown[]]> }
-
-function parseSemver(version: string): readonly [number, number, number] {
-  const parts = version.split('.').map(Number)
-  assert.equal(parts.length, 3, `Invalid semver: ${version}`)
-  for (const part of parts) {
-    assert(Number.isInteger(part) && part >= 0, `Invalid semver: ${version}`)
-  }
-  return [parts[0]!, parts[1]!, parts[2]!]
-}
 
 async function verifiedRuntimeArchive(
   runtime: { readonly version: string; readonly url: string; readonly sha256: string },
@@ -56,18 +43,8 @@ async function verifiedRuntimeArchive(
 async function verifyRuntime(catalogRuntime: CatalogRuntime, lock: Lock, spec: string) {
   assert.equal(catalogRuntime.name, RUNTIME)
   assert.equal(catalogRuntime.waffleHostInterface, HOST_INTERFACE, RUNTIME)
-  if (spec === catalogRuntime.version) {
-    await verifiedRuntimeArchive(catalogRuntime, lock, spec)
-    return
-  }
-  assert.equal(spec, RUNTIME_OVERRIDE.version, RUNTIME)
-  const [catMaj, catMin, catPatch] = parseSemver(catalogRuntime.version)
-  const [specMaj, specMin, specPatch] = parseSemver(spec)
-  assert.equal(specMaj, catMaj, RUNTIME)
-  assert.equal(specMin, catMin, RUNTIME)
-  assert(specPatch >= catPatch, `${RUNTIME}@${spec} older than catalog ${catalogRuntime.version}`)
-  const url = `https://registry.npmjs.org/${RUNTIME}/-/runtime-${spec}.tgz`
-  await verifiedRuntimeArchive({ version: spec, url, sha256: RUNTIME_OVERRIDE.sha256 }, lock, spec)
+  assert.equal(spec, catalogRuntime.version, RUNTIME)
+  await verifiedRuntimeArchive(catalogRuntime, lock, spec)
 }
 
 async function verifyLiveHead(url: string, bytes: number, mediaType: string): Promise<void> {

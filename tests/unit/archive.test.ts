@@ -5,6 +5,7 @@ import { buildImage } from '../../scripts/manifest.ts'
 import {
   CATALOG_SHA256,
   CATALOG_URL,
+  RELEASE_TAG,
   fetchVerifiedCatalog,
   readBoundedBytes,
 } from '../../scripts/release-pin.ts'
@@ -133,7 +134,7 @@ test('readBoundedBytes cancels the underlying stream when a response crosses max
 
 test('changing only catalog assetBase changes delivery URLs without changing image identity', async () => {
   const catalog = await fetchVerifiedCatalog()
-  const mirrorBase = 'https://mirror.example/v1/program-releases/programs-v0.0.34/'
+  const mirrorBase = `https://mirror.example/v1/program-releases/${RELEASE_TAG}/`
   const primary = buildImage(catalog)
   const mirrored = buildImage({ ...catalog, assetBase: mirrorBase })
   expect(mirrored.id).toBe(primary.id)
