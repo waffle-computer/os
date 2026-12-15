@@ -1,23 +1,217 @@
 import { realpath, stat } from 'node:fs/promises'
 import { realpathSync } from 'node:fs'
-import { join, sep } from 'node:path'
+import { extname, join, sep } from 'node:path'
 
 const isolation = {
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cross-Origin-Resource-Policy': 'same-origin',
 }
-const Status = { Missing: 404, NotModified: 304, Unsupported: 405, Error: 500 } as const
+const Status = {
+  Ok: 200,
+  NotModified: 304,
+  Missing: 404,
+  Unsupported: 405,
+  NotAcceptable: 406,
+  Error: 500,
+} as const
+const HttpMethod = { Get: 'GET', Head: 'HEAD' } as const
+const Header = {
+  AcceptEncoding: 'Accept-Encoding',
+  CacheControl: 'Cache-Control',
+  ContentEncoding: 'Content-Encoding',
+  ContentLength: 'Content-Length',
+  ContentType: 'Content-Type',
+  ETag: 'ETag',
+  IfNoneMatch: 'If-None-Match',
+  Vary: 'Vary',
+} as const
+const Encoding = {
+  Br: 'br',
+  Gzip: 'gzip',
+  XGzip: 'x-gzip',
+  Wildcard: '*',
+  Identity: 'identity',
+} as const
+type CompressedEncoding = typeof Encoding.Br | typeof Encoding.Gzip
+type ServedEncoding = CompressedEncoding | typeof Encoding.Identity
+
+const SIDECAR_EXTENSION: Record<CompressedEncoding, string> = {
+  [Encoding.Br]: '.br',
+  [Encoding.Gzip]: '.gz',
+}
+const ETAG_SUFFIX: Record<ServedEncoding, string> = {
+  [Encoding.Br]: '-br',
+  [Encoding.Gzip]: '-gz',
+  [Encoding.Identity]: '',
+}
+const COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.wasm',
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.html',
+  '.svg',
+  '.txt',
+  '.xml',
+  '.map',
+])
 const DEFAULT_PORT = 4173
+export const PREVIEW_IDLE_TIMEOUT_SECONDS = 120
+const QUALITY_MAX = 1
+const QUALITY_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/
+
 const missing = () => new Response(null, { status: Status.Missing, headers: isolation })
 
-export function cacheControl(path: string) {
+export function isCompressiblePath(filePath: string): boolean {
+  return COMPRESSIBLE_EXTENSIONS.has(extname(filePath).toLowerCase())
+}
+
+export function cacheControl(path: string): string {
   return path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
 }
 
-async function serveFile(root: string, request: Request) {
-  if (request.method !== 'GET' && request.method !== 'HEAD')
+function parseEncodingItem(rawItem: string): { readonly token: string; readonly q: number } | null {
+  const parts = rawItem.split(';')
+  const token = parts[0]?.trim().toLowerCase() ?? ''
+  if (!token) return null
+  let q = QUALITY_MAX
+  for (let i = 1; i < parts.length; i++) {
+    const param = parts[i]!.trim()
+    const eq = param.indexOf('=')
+    if (eq < 0) continue
+    const key = param.slice(0, eq).trim().toLowerCase()
+    if (key !== 'q') continue
+    const rawValue = param.slice(eq + 1).trim()
+    if (!QUALITY_PATTERN.test(rawValue)) return null
+    q = Number(rawValue)
+    break
+  }
+  return { token, q }
+}
+
+export interface EncodingNegotiation {
+  readonly compressed: readonly CompressedEncoding[]
+  readonly identityAllowed: boolean
+}
+
+export function negotiateEncodings(header: string | null): CompressedEncoding[] {
+  return evaluateAcceptEncoding(header).compressed.slice()
+}
+
+export function evaluateAcceptEncoding(header: string | null): EncodingNegotiation {
+  if (!header) return { compressed: [], identityAllowed: true }
+  let brQ: number | undefined
+  let gzipQ: number | undefined
+  let identityQ: number | undefined
+  let wildcardQ: number | undefined
+  for (const part of header.split(',')) {
+    const parsed = parseEncodingItem(part)
+    if (!parsed) continue
+    if (parsed.token === Encoding.Br) {
+      brQ = parsed.q
+    } else if (parsed.token === Encoding.Gzip || parsed.token === Encoding.XGzip) {
+      gzipQ = parsed.q
+    } else if (parsed.token === Encoding.Identity) {
+      identityQ = parsed.q
+    } else if (parsed.token === Encoding.Wildcard) {
+      wildcardQ = parsed.q
+    }
+  }
+  const effectiveBr = brQ ?? wildcardQ ?? 0
+  const effectiveGzip = gzipQ ?? wildcardQ ?? 0
+  const effectiveIdentity = identityQ ?? (wildcardQ === 0 ? 0 : QUALITY_MAX)
+  const candidates: { readonly encoding: CompressedEncoding; readonly q: number }[] = []
+  if (effectiveBr > 0) candidates.push({ encoding: Encoding.Br, q: effectiveBr })
+  if (effectiveGzip > 0) candidates.push({ encoding: Encoding.Gzip, q: effectiveGzip })
+  candidates.sort((left, right) => right.q - left.q)
+  return {
+    compressed: candidates.map((entry) => entry.encoding),
+    identityAllowed: effectiveIdentity > 0,
+  }
+}
+
+type SidecarResult =
+  | { readonly kind: 'ok'; readonly path: string; readonly size: number; readonly mtimeMs: number }
+  | { readonly kind: 'missing' }
+  | { readonly kind: 'escape' }
+
+async function resolveSidecar(
+  root: string,
+  file: string,
+  encoding: CompressedEncoding,
+): Promise<SidecarResult> {
+  const candidate = file + SIDECAR_EXTENSION[encoding]
+  let resolved: string
+  try {
+    resolved = await realpath(candidate)
+  } catch {
+    return { kind: 'missing' }
+  }
+  if (!resolved.startsWith(root + sep)) return { kind: 'escape' }
+  const info = await stat(resolved)
+  if (!info.isFile()) return { kind: 'missing' }
+  return { kind: 'ok', path: resolved, size: info.size, mtimeMs: info.mtimeMs }
+}
+
+type Representation =
+  | {
+      readonly kind: 'ok'
+      readonly path: string
+      readonly size: number
+      readonly mtimeMs: number
+      readonly encoding: ServedEncoding
+    }
+  | { readonly kind: 'escape' }
+  | { readonly kind: 'not-acceptable' }
+
+async function selectRepresentation(
+  root: string,
+  file: string,
+  info: { readonly size: number; readonly mtimeMs: number },
+  compressible: boolean,
+  acceptEncoding: string | null,
+): Promise<Representation> {
+  const negotiation = evaluateAcceptEncoding(acceptEncoding)
+  const identity: Representation = {
+    kind: 'ok',
+    path: file,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    encoding: Encoding.Identity,
+  }
+  if (!compressible) {
+    return negotiation.identityAllowed ? identity : { kind: 'not-acceptable' }
+  }
+  for (const encoding of negotiation.compressed) {
+    const sidecar = await resolveSidecar(root, file, encoding)
+    if (sidecar.kind === 'escape') return { kind: 'escape' }
+    if (sidecar.kind !== 'ok') continue
+    return {
+      kind: 'ok',
+      path: sidecar.path,
+      size: sidecar.size,
+      mtimeMs: sidecar.mtimeMs,
+      encoding,
+    }
+  }
+  return negotiation.identityAllowed ? identity : { kind: 'not-acceptable' }
+}
+
+function matchesIfNoneMatch(header: string | null, etag: string): boolean {
+  if (!header) return false
+  if (header.trim() === Encoding.Wildcard) return true
+  for (const candidate of header.split(',')) {
+    if (candidate.trim() === etag) return true
+  }
+  return false
+}
+
+async function serveFile(root: string, request: Request): Promise<Response> {
+  if (request.method !== HttpMethod.Get && request.method !== HttpMethod.Head) {
     return new Response(null, { status: Status.Unsupported, headers: isolation })
+  }
   try {
     const path = decodeURIComponent(new URL(request.url).pathname)
     if (path.includes('\\') || path.split('/').includes('..')) return missing()
@@ -26,17 +220,42 @@ async function serveFile(root: string, request: Request) {
     const info = await stat(file)
     if (!info.isFile()) return missing()
 
-    const etag = `W/"${info.size}-${info.mtimeMs}"`
-    const headers = { ...isolation, ETag: etag, 'Cache-Control': cacheControl(path) }
-    if (request.headers.get('If-None-Match') === etag)
+    const compressible = isCompressiblePath(file)
+    const rep = await selectRepresentation(
+      root,
+      file,
+      info,
+      compressible,
+      request.headers.get(Header.AcceptEncoding),
+    )
+    if (rep.kind === 'escape') return missing()
+    if (rep.kind === 'not-acceptable') {
+      return new Response(null, {
+        status: Status.NotAcceptable,
+        headers: { ...isolation, [Header.Vary]: Header.AcceptEncoding },
+      })
+    }
+
+    const etag = `W/"${rep.size}-${rep.mtimeMs}${ETAG_SUFFIX[rep.encoding]}"`
+    const headers: Record<string, string> = {
+      ...isolation,
+      [Header.ETag]: etag,
+      [Header.CacheControl]: cacheControl(path),
+    }
+    if (compressible) headers[Header.Vary] = Header.AcceptEncoding
+    if (matchesIfNoneMatch(request.headers.get(Header.IfNoneMatch), etag)) {
       return new Response(null, { status: Status.NotModified, headers })
-    const body = Bun.file(file)
-    return new Response(body, {
-      headers: {
-        ...headers,
-        'Content-Type': body.type,
-      },
-    })
+    }
+
+    headers[Header.ContentType] = Bun.file(file).type
+    headers[Header.ContentLength] = String(rep.size)
+    if (rep.encoding !== Encoding.Identity) {
+      headers[Header.ContentEncoding] = rep.encoding
+    }
+    if (request.method === HttpMethod.Head) {
+      return new Response(null, { status: Status.Ok, headers })
+    }
+    return new Response(Bun.file(rep.path), { status: Status.Ok, headers })
   } catch {
     return missing()
   }
@@ -47,6 +266,7 @@ export function preview(directory: string, port = Number(process.env.PORT ?? DEF
   return Bun.serve({
     hostname: process.env.HOST ?? '127.0.0.1',
     port,
+    idleTimeout: PREVIEW_IDLE_TIMEOUT_SECONDS,
     fetch: (request) => serveFile(root, request),
     error: () => new Response(null, { status: Status.Error, headers: isolation }),
   })

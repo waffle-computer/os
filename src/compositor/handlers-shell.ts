@@ -260,6 +260,9 @@ function handleXdgSurface(
   if (opcode === XdgSurfaceRequest.AckConfigure) {
     const { width, height } = ackXdgConfigure(xdgSurface, asUint(args[0]))
     conn.webGpu.resize(xdgSurface.surface, width, height)
+    if (xdgSurface.pendingConfigures.length === 0 && xdgSurface.toplevel) {
+      conn.flushCoalescedToplevelConfigure(xdgSurface.toplevel)
+    }
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown xdg_surface#${opcode}`)

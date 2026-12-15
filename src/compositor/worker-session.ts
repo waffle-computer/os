@@ -929,7 +929,7 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(connectionGen)
     const toplevel = conn?.getToplevel(toplevelId)
     if (!conn || !toplevel || toplevel.destroyed) return
-    conn.sendToplevelConfigure(toplevel, width, height, states)
+    conn.requestToplevelConfigure(toplevel, width, height, states)
   }
 
   #closeToplevel(connectionGen: number, toplevelId: number): void {

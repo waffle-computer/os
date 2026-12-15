@@ -513,6 +513,118 @@ function createBaseManager(
   }
 }
 
+interface FrameScheduler {
+  readonly request: (callback: () => void) => number
+  readonly cancel: (id: number) => void
+}
+
+function resolveFrameScheduler(): FrameScheduler | null {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    return {
+      request: (cb) => window.requestAnimationFrame(cb),
+      cancel: (id) => window.cancelAnimationFrame(id),
+    }
+  }
+  if (
+    typeof globalThis.requestAnimationFrame === 'function' &&
+    typeof globalThis.cancelAnimationFrame === 'function'
+  ) {
+    return {
+      request: (cb) => globalThis.requestAnimationFrame(cb),
+      cancel: (id) => globalThis.cancelAnimationFrame(id),
+    }
+  }
+  return null
+}
+
+function startCoalescedPointerSession(options: {
+  readonly startX: number
+  readonly startY: number
+  readonly signal: AbortSignal
+  readonly onFrame: (dx: number, dy: number) => void
+  readonly onFinish: (dx: number, dy: number) => void
+  readonly onAbort?: () => void
+}): void {
+  const { signal, onFrame, onFinish, onAbort } = options
+  if (signal.aborted) return
+  const scheduler = resolveFrameScheduler()
+  let lastX = options.startX
+  let lastY = options.startY
+  let pendingDx = 0
+  let pendingDy = 0
+  let rafId: number | null = null
+  let ended = false
+
+  const cancelPendingFrame = () => {
+    if (rafId === null) return
+    scheduler?.cancel(rafId)
+    rafId = null
+  }
+
+  const detach = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', handleAbort)
+    signal.removeEventListener('abort', handleAbort)
+  }
+
+  const flushFrame = () => {
+    rafId = null
+    if (ended || signal.aborted) return
+    if (pendingDx === 0 && pendingDy === 0) return
+    const dx = pendingDx
+    const dy = pendingDy
+    pendingDx = 0
+    pendingDy = 0
+    onFrame(dx, dy)
+  }
+
+  const onMove = (moveEvent: PointerEvent) => {
+    if (ended || signal.aborted) return
+    pendingDx += moveEvent.clientX - lastX
+    pendingDy += moveEvent.clientY - lastY
+    lastX = moveEvent.clientX
+    lastY = moveEvent.clientY
+    if (!scheduler) {
+      flushFrame()
+      return
+    }
+    if (rafId !== null) return
+    rafId = scheduler.request(flushFrame)
+  }
+
+  const onUp = () => {
+    if (ended) return
+    ended = true
+    cancelPendingFrame()
+    detach()
+    const dx = pendingDx
+    const dy = pendingDy
+    pendingDx = 0
+    pendingDy = 0
+    onFinish(dx, dy)
+  }
+
+  const handleAbort = () => {
+    if (ended) return
+    ended = true
+    cancelPendingFrame()
+    pendingDx = 0
+    pendingDy = 0
+    detach()
+    onAbort?.()
+  }
+
+  window.addEventListener('pointermove', onMove, { signal })
+  window.addEventListener('pointerup', onUp, { signal })
+  window.addEventListener('pointercancel', handleAbort, { signal })
+  signal.addEventListener('abort', handleAbort, { once: true })
+}
+
 export function createFloatingWindowManager(): WindowManagerModule<HTMLElement> {
   const floating = new FloatingLayoutState()
   const userPositioned = new Set<string>()
@@ -527,23 +639,20 @@ export function createFloatingWindowManager(): WindowManagerModule<HTMLElement> 
     rerender: () => void,
     signal: AbortSignal,
   ) => {
-    let lastX = startX
-    let lastY = startY
     userPositioned.add(id)
-    const onMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - lastX
-      const dy = moveEvent.clientY - lastY
-      lastX = moveEvent.clientX
-      lastY = moveEvent.clientY
+    const applyMove = (dx: number, dy: number) => {
       floating.move(id, dx, dy, computeWorkArea(host.snapshot().viewport))
       rerender()
     }
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-    }
-    window.addEventListener('pointermove', onMove, { signal })
-    window.addEventListener('pointerup', onUp, { signal })
+    startCoalescedPointerSession({
+      startX,
+      startY,
+      signal,
+      onFrame: applyMove,
+      onFinish: (dx, dy) => {
+        if (dx !== 0 || dy !== 0) applyMove(dx, dy)
+      },
+    })
   }
 
   const startResizeSession = (
@@ -555,29 +664,33 @@ export function createFloatingWindowManager(): WindowManagerModule<HTMLElement> 
     rerender: () => void,
     signal: AbortSignal,
   ) => {
-    let lastX = startX
-    let lastY = startY
     resizingId = id
     userPositioned.add(id)
     rerender()
-    const onMove = (moveEvent: PointerEvent) => {
-      const dx = moveEvent.clientX - lastX
-      const dy = moveEvent.clientY - lastY
-      lastX = moveEvent.clientX
-      lastY = moveEvent.clientY
+    const applyResize = (dx: number, dy: number) => {
       const entry = host.snapshot().windows.find((w) => w.id === id)
-      if (!entry) return
+      if (!entry) return false
       floating.resize(id, edge, dx, dy, entry.constraints)
-      rerender()
+      return true
     }
-    const onUp = () => {
-      resizingId = null
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      rerender()
-    }
-    window.addEventListener('pointermove', onMove, { signal })
-    window.addEventListener('pointerup', onUp, { signal })
+    startCoalescedPointerSession({
+      startX,
+      startY,
+      signal,
+      onFrame: (dx, dy) => {
+        if (applyResize(dx, dy)) rerender()
+      },
+      onFinish: (dx, dy) => {
+        resizingId = null
+        if (dx !== 0 || dy !== 0) applyResize(dx, dy)
+        rerender()
+      },
+      onAbort: () => {
+        if (resizingId !== id) return
+        resizingId = null
+        if (!signal.aborted) rerender()
+      },
+    })
   }
 
   const preferredFor = (entry: WindowEntry<HTMLElement>) => {
