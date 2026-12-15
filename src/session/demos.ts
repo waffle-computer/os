@@ -118,12 +118,12 @@ function parseEntry(raw: unknown, maxWasmBytes: number): PreviewDemoEntry | null
 }
 
 function parseManifest(
-  text: string,
+  bytes: Uint8Array,
   maxWasmBytes: number,
 ): ReadonlyMap<string, PreviewDemoEntry> | null {
   let parsed: unknown
   try {
-    parsed = JSON.parse(text)
+    parsed = JSON.parse(decode(bytes))
   } catch {
     return null
   }
@@ -290,7 +290,8 @@ async function unlinkStaleVersion(
   try {
     await root.unlink(relPath, { ifVersion: version })
   } catch (error) {
-    if (errno(error) === Errno.ENOENT) return
+    const code = errno(error)
+    if (code === Errno.ENOENT || code === Errno.ESTALE) return
     throw error
   }
 }
@@ -379,7 +380,7 @@ export class PreviewDemos {
     } catch {
       return { kind: ManifestFetchKind.Transient }
     }
-    const entries = parseManifest(decode(bytes), this.maxWasmBytes)
+    const entries = parseManifest(bytes, this.maxWasmBytes)
     if (!entries) return { kind: ManifestFetchKind.Absent }
     return { kind: ManifestFetchKind.Loaded, entries }
   }

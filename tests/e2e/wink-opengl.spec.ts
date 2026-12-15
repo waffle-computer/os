@@ -34,7 +34,7 @@ const SHM_RED = [0xff, 0x20, 0x10, 0xff] as const
 const MIN_NON_BLACK_PIXELS = 100
 const DEMO_REQUEST_PATTERN = /\/demos\//
 const WEBGPU_UNAVAILABLE_DIAGNOSTIC =
-  /(?:waffle_webgpu_manager_v1|no WebGPU adapter|adapter request failed|No adapter available|GPU connection unavailable|wink_init failed)/i
+  /(?:wink:\s*adapter request failed:\s*(?:No adapter available|GPU connection (?:unavailable|closed))|wink_init failed:\s*no WebGPU adapter or device|(?:missing|no)\s+waffle_webgpu_manager_v1\s+global|waffle_webgpu_manager_v1\s+(?:global\s+)?(?:missing|unavailable|not advertised))/i
 
 const DemoCommand = {
   Sdl3Studio: 'sdl3-gl-studio',
@@ -86,18 +86,21 @@ function trackRequests(page: Page, match: (url: string) => boolean): string[] {
   return hits
 }
 
+async function isHttpReady(url: string): Promise<boolean> {
+  try {
+    return (await fetch(url)).ok
+  } catch {
+    return false
+  }
+}
+
 async function waitForHttpReady(url: string, child: ChildProcess): Promise<void> {
   const deadline = Date.now() + SERVER_START_TIMEOUT_MS
   while (Date.now() < deadline) {
     if (child.exitCode !== null) {
       throw new Error(`Staged preview server exited early with code ${child.exitCode}`)
     }
-    try {
-      const response = await fetch(url)
-      if (response.ok) return
-    } catch {
-      // Server still binding.
-    }
+    if (await isHttpReady(url)) return
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   throw new Error(`Timed out waiting for staged preview server at ${url}`)
@@ -332,14 +335,16 @@ async function switchDesktopLayout(
   await expect(page.locator(`.wos-wm-${mode}`)).toBeVisible()
 }
 
+function setCanvasTokensInPage(sels: readonly string[]): void {
+  for (let i = 0; i < sels.length; i++) {
+    const el = document.querySelector<HTMLCanvasElement>(sels[i]!)
+    if (!el) throw new Error(`Missing canvas for token: ${sels[i]}`)
+    el.dataset.w4bToken = `canvas-${i}`
+  }
+}
+
 async function markCanvasTokens(page: Page, selectors: readonly string[]): Promise<void> {
-  await page.evaluate((sels) => {
-    for (let i = 0; i < sels.length; i++) {
-      const el = document.querySelector<HTMLCanvasElement>(sels[i]!)
-      if (!el) throw new Error(`Missing canvas for token: ${sels[i]}`)
-      el.dataset.w4bToken = `canvas-${i}`
-    }
-  }, selectors)
+  await page.evaluate(setCanvasTokensInPage, selectors)
 }
 
 async function readCanvasTokens(
@@ -772,6 +777,74 @@ async function expectWebGpuUnavailableExit(
   await expect(page.locator('.wayland-window')).toHaveCount(0)
 }
 
+async function verifyNonWebGpuShmFlow(
+  page: Page,
+  weston: string | undefined,
+  replayRequests: readonly string[],
+): Promise<void> {
+  const shmCommand = weston ? DemoCommand.WestonShm : DemoCommand.StagedShm
+  const shmTitle = weston ? WindowTitle.WestonShm : WindowTitle.BuiltInShm
+  await submit(page, shmCommand)
+  await expect(waylandWindow(page, shmTitle)).toBeVisible()
+  const shmCanvas = await canvasSelectorOf(page, shmTitle)
+  if (weston) {
+    await expectAnimatedAdvance(page, shmCanvas)
+  } else {
+    await expect.poll(() => sampleCanvasPixel(page, shmCanvas, 32, 32)).toEqual([...SHM_RED])
+  }
+  await closeWaylandByTitle(page, shmTitle)
+  await expect.poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS }).toMatch(PROMPT_PATTERN)
+  expect(replayRequests).toEqual([])
+}
+
+async function verifyUnavailableOpenGlDemos(
+  page: Page,
+  hasWebGpu: boolean,
+  binaries: {
+    readonly gears?: string
+    readonly studio?: string
+    readonly scene?: string
+  },
+): Promise<void> {
+  if (hasWebGpu) return
+  if (binaries.gears) {
+    await expectWebGpuUnavailableExit(page, DemoCommand.WinkGears, 'GEARS_FAIL')
+  }
+  if (binaries.studio) {
+    await expectWebGpuUnavailableExit(page, DemoCommand.Sdl3Studio, 'SDL_CreateWindow')
+  }
+  if (binaries.scene) {
+    await expectWebGpuUnavailableExit(page, DemoCommand.WinkScene, 'SCENE_FAIL')
+  }
+}
+
+async function runNonWebGpuBrowserRegression(
+  page: Page,
+  url: string,
+  binaries: {
+    readonly weston?: string
+    readonly gears?: string
+    readonly studio?: string
+    readonly scene?: string
+  },
+): Promise<void> {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+
+  const replayRequests = trackRequests(page, isGpuReplayUrl)
+  await open(page, url)
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  const hasWebGpu = await hasWorkerWebGpuAdapter(page)
+
+  await verifyNonWebGpuShmFlow(page, binaries.weston, replayRequests)
+  await verifyUnavailableOpenGlDemos(page, hasWebGpu, binaries)
+
+  const desktop = await loadDesktopModule(page)
+  await expectNoWaylandLeaks(page, desktop)
+  await command(page, 'echo STILL_USABLE', 'STILL_USABLE')
+  expect(pageErrors).toEqual([])
+}
+
 test.describe('Non-WebGPU browser regression gate', () => {
   test.skip(
     ({ browserName }) => browserName === 'chromium',
@@ -782,42 +855,14 @@ test.describe('Non-WebGPU browser regression gate', () => {
     page,
   }) => {
     test.setTimeout(240_000)
-    const pageErrors: string[] = []
-    page.on('pageerror', (error) => pageErrors.push(error.message))
-
     const weston = optionalBinaryPath(ENV_WESTON_SHM)
     const gears = optionalBinaryPath(ENV_WINK_GEARS)
     const studio = optionalBinaryPath(ENV_SDL3_STUDIO)
-    const demos = await collectStagedDemos({ studio, gears, weston })
+    const scene = optionalBinaryPath(ENV_WINK_GL33_SCENE)
+    const demos = await collectStagedDemos({ studio, gears, scene, weston })
     const staged = await startStagedPreview(demos)
     try {
-      const replayRequests = trackRequests(page, isGpuReplayUrl)
-      await open(page, staged.url)
-      await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
-      const hasWebGpu = await hasWorkerWebGpuAdapter(page)
-
-      const shmCommand = weston ? DemoCommand.WestonShm : DemoCommand.StagedShm
-      const shmTitle = weston ? WindowTitle.WestonShm : WindowTitle.BuiltInShm
-      await submit(page, shmCommand)
-      await expect(waylandWindow(page, shmTitle)).toBeVisible()
-      const shmCanvas = await canvasSelectorOf(page, shmTitle)
-      if (weston) await expectAnimatedAdvance(page, shmCanvas)
-      else await expect.poll(() => sampleCanvasPixel(page, shmCanvas, 32, 32)).toEqual([...SHM_RED])
-      await closeWaylandByTitle(page, shmTitle)
-      await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
-      expect(replayRequests).toEqual([])
-
-      if (!hasWebGpu && gears) {
-        await expectWebGpuUnavailableExit(page, DemoCommand.WinkGears, 'GEARS_FAIL')
-      }
-      if (!hasWebGpu && studio) {
-        await expectWebGpuUnavailableExit(page, DemoCommand.Sdl3Studio)
-      }
-
-      const desktop = await loadDesktopModule(page)
-      await expectNoWaylandLeaks(page, desktop)
-      await command(page, 'echo STILL_USABLE', 'STILL_USABLE')
-      expect(pageErrors).toEqual([])
+      await runNonWebGpuBrowserRegression(page, staged.url, { weston, gears, studio, scene })
     } finally {
       await staged.close()
     }

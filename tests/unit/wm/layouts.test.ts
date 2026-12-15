@@ -17,6 +17,42 @@ import { FakeDocument } from './fake-dom'
 
 const WORK = { x: 0, y: 0, width: 1280, height: 720 }
 
+interface LayoutRect {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+function rectArea(rect: LayoutRect): number {
+  return rect.width * rect.height
+}
+
+function expectLeafSplit(
+  parentBefore: LayoutRect,
+  parentAfter: LayoutRect,
+  childAfter: LayoutRect,
+): void {
+  expect(parentAfter.x).toBe(parentBefore.x)
+  expect(parentAfter.y).toBe(parentBefore.y)
+  expect(childAfter.x).toBeGreaterThanOrEqual(parentBefore.x)
+  expect(childAfter.y).toBeGreaterThanOrEqual(parentBefore.y)
+  expect(childAfter.x + childAfter.width).toBeLessThanOrEqual(parentBefore.x + parentBefore.width)
+  expect(childAfter.y + childAfter.height).toBeLessThanOrEqual(parentBefore.y + parentBefore.height)
+  expect(rectArea(parentAfter)).toBeLessThan(rectArea(parentBefore))
+}
+
+function expectOtherRectsUnchanged(
+  before: ReadonlyMap<string, LayoutRect>,
+  after: ReadonlyMap<string, LayoutRect>,
+  splitId: string,
+): void {
+  for (const [id, rect] of before) {
+    if (id === splitId) continue
+    expect(after.get(id)).toEqual(rect)
+  }
+}
+
 describe('Window manager layouts', () => {
   test('FloatingLayoutState remembers rectangles, cascades, clamps move, and resizes from edges', () => {
     const state = new FloatingLayoutState()
@@ -125,7 +161,7 @@ describe('Window manager layouts', () => {
     }
   })
 
-  test('createTilingWindowManager balances an 8-window initial snapshot with w1 focused and splits the focused leaf on window #9', () => {
+  test('createTilingWindowManager balances an 8-window initial snapshot and splits the focused leaf even when non-first or non-largest', () => {
     const doc = new FakeDocument()
     const root = doc.createElement('div') as unknown as HTMLElement
     const wmTree = new WindowTree<HTMLElement>({}, { width: WORK.width, height: WORK.height })
@@ -144,15 +180,14 @@ describe('Window manager layouts', () => {
 
     // Switching into Tiling with w1 focused must balance all 8 initial leaves instead of crushing w1.
     wmTree.swapManager(createTilingWindowManager(), root)
-    const beforeRects = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
-    expect(beforeRects.size).toBe(8)
-    for (const rect of beforeRects.values()) {
+    const beforeW9 = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
+    expect(beforeW9.size).toBe(8)
+    for (const rect of beforeW9.values()) {
       expect(rect.width).toBeGreaterThanOrEqual(280)
       expect(rect.height).toBeGreaterThanOrEqual(320)
     }
 
-    // Subsequent window #9 must split the currently focused leaf (w1), leaving w2..w8 unchanged.
-    const w1Before = beforeRects.get('w1')!
+    // Window #9 splits the initially focused leaf (w1), leaving w2..w8 unchanged.
     wmTree.addWindow({
       id: 'w9',
       kind: WindowKind.Wayland,
@@ -160,20 +195,40 @@ describe('Window manager layouts', () => {
       mount: doc.createElement('div') as unknown as HTMLElement,
       focus: true,
     })
-    const afterRects = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
-    expect(afterRects.size).toBe(9)
-    for (let i = 2; i <= 8; i++) {
-      expect(afterRects.get(`w${i}`)).toEqual(beforeRects.get(`w${i}`))
-    }
-    const w1After = afterRects.get('w1')!
-    const w9After = afterRects.get('w9')!
-    expect(w1After.x).toBe(w1Before.x)
-    expect(w1After.y).toBe(w1Before.y)
-    expect(w9After.x).toBeGreaterThanOrEqual(w1Before.x)
-    expect(w9After.y).toBeGreaterThanOrEqual(w1Before.y)
-    expect(w9After.x + w9After.width).toBeLessThanOrEqual(w1Before.x + w1Before.width)
-    expect(w9After.y + w9After.height).toBeLessThanOrEqual(w1Before.y + w1Before.height)
-    expect(w1After.width * w1After.height).toBeLessThan(w1Before.width * w1Before.height)
+    const afterW9 = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
+    expect(afterW9.size).toBe(9)
+    expectOtherRectsUnchanged(beforeW9, afterW9, 'w1')
+    expectLeafSplit(beforeW9.get('w1')!, afterW9.get('w1')!, afterW9.get('w9')!)
+
+    // Focusing a different leaf (w5) and inserting w10 must split w5 rather than w1 or the first largest leaf (w2).
+    wmTree.focus('w5')
+    expect(wmTree.focusedId).toBe('w5')
+    wmTree.addWindow({
+      id: 'w10',
+      kind: WindowKind.Wayland,
+      title: 'Window 10',
+      mount: doc.createElement('div') as unknown as HTMLElement,
+      focus: true,
+    })
+    const afterW10 = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
+    expect(afterW10.size).toBe(10)
+    expectOtherRectsUnchanged(afterW9, afterW10, 'w5')
+    expectLeafSplit(afterW9.get('w5')!, afterW10.get('w5')!, afterW10.get('w10')!)
+
+    // w10 is now focused and strictly smaller than full-size leaves like w2; inserting w11 must split w10, not a larger fallback leaf.
+    expect(wmTree.focusedId).toBe('w10')
+    expect(rectArea(afterW10.get('w10')!)).toBeLessThan(rectArea(afterW10.get('w2')!))
+    wmTree.addWindow({
+      id: 'w11',
+      kind: WindowKind.Wayland,
+      title: 'Window 11',
+      mount: doc.createElement('div') as unknown as HTMLElement,
+      focus: true,
+    })
+    const afterW11 = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
+    expect(afterW11.size).toBe(11)
+    expectOtherRectsUnchanged(afterW10, afterW11, 'w10')
+    expectLeafSplit(afterW10.get('w10')!, afterW11.get('w10')!, afterW11.get('w11')!)
 
     wmTree.dispose()
   })

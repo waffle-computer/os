@@ -16,7 +16,7 @@ import {
   PreviewDemos,
   type FetchLike,
 } from '../../src/session/demos'
-import { digest, Kind, names, rooted, stat, write } from '../../src/session/disk'
+import { digest, errno, Kind, names, rooted, stat, write } from '../../src/session/disk'
 import { lookup } from '../../src/session/programs'
 import type { Provisioner } from '../../src/session/provision'
 import { fixture } from './fixture'
@@ -127,6 +127,144 @@ function createDeferred<T>() {
   return { promise, resolve, reject }
 }
 
+function wrapRootMethod<M extends keyof RootedFilesystem>(
+  root: RootedFilesystem,
+  method: M,
+  wrapper: RootedFilesystem[M],
+): RootedFilesystem {
+  return Object.create(root, {
+    [method]: { value: wrapper },
+  }) as RootedFilesystem
+}
+
+function wrapFsRoots(
+  fs: RuntimeFilesystem,
+  decorate: (root: RootedFilesystem) => RootedFilesystem,
+): RuntimeFilesystem {
+  const origRoot = fs.root.bind(fs)
+  return Object.create(fs, {
+    root: {
+      value: async (path: string, options?: Parameters<RuntimeFilesystem['root']>[1]) =>
+        decorate(await origRoot(path, options)),
+    },
+  }) as RuntimeFilesystem
+}
+
+interface MkdirRaceState {
+  readonly targetPath: string
+  injected: boolean
+}
+
+function decorateMkdirRaceRoot(root: RootedFilesystem, state: MkdirRaceState): RootedFilesystem {
+  const origMkdir = root.mkdir.bind(root)
+  const mkdir: RootedFilesystem['mkdir'] = async (target, opts) => {
+    if (state.injected || target !== state.targetPath) return origMkdir(target, opts)
+    state.injected = true
+    await origMkdir(target, opts)
+    throw new VfsErrnoError(Errno.EEXIST, 'Directory already exists')
+  }
+  return wrapRootMethod(root, 'mkdir', mkdir)
+}
+
+function wrapFsWithMkdirEexistRace(fs: RuntimeFilesystem, targetPath: string) {
+  const state: MkdirRaceState = { targetPath, injected: false }
+  const racingFs = wrapFsRoots(fs, (root) => decorateMkdirRaceRoot(root, state))
+  return { racingFs, wasInjected: () => state.injected }
+}
+
+interface ConcurrentRepairState {
+  readonly targetRel: string
+  readonly bothAtUnlink: ReturnType<typeof createDeferred<void>>
+  readonly firstPublished: ReturnType<typeof createDeferred<void>>
+  unlinkCalls: number
+  estaleCount: number
+}
+
+async function runSecondRepairUnlink(
+  origUnlink: RootedFilesystem['unlink'],
+  target: string,
+  opts: Parameters<RootedFilesystem['unlink']>[1],
+  state: ConcurrentRepairState,
+): ReturnType<RootedFilesystem['unlink']> {
+  try {
+    return await origUnlink(target, opts)
+  } catch (error) {
+    if (errno(error) === Errno.ESTALE) state.estaleCount += 1
+    throw error
+  }
+}
+
+async function runCoordinatedRepairUnlink(
+  origUnlink: RootedFilesystem['unlink'],
+  target: string,
+  opts: Parameters<RootedFilesystem['unlink']>[1],
+  state: ConcurrentRepairState,
+): ReturnType<RootedFilesystem['unlink']> {
+  if (target !== state.targetRel || opts?.ifVersion === undefined) return origUnlink(target, opts)
+  state.unlinkCalls += 1
+  if (state.unlinkCalls === 1) {
+    await state.bothAtUnlink.promise
+    return origUnlink(target, opts)
+  }
+  state.bothAtUnlink.resolve()
+  await state.firstPublished.promise
+  return runSecondRepairUnlink(origUnlink, target, opts, state)
+}
+
+async function runCoordinatedRepairRename(
+  origRename: RootedFilesystem['rename'],
+  src: string,
+  dst: string,
+  opts: Parameters<RootedFilesystem['rename']>[2],
+  state: ConcurrentRepairState,
+): Promise<void> {
+  await origRename(src, dst, opts)
+  if (dst === state.targetRel) state.firstPublished.resolve()
+}
+
+function decorateRepairRaceRoot(
+  root: RootedFilesystem,
+  state: ConcurrentRepairState,
+): RootedFilesystem {
+  const origUnlink = root.unlink.bind(root)
+  const origRename = root.rename.bind(root)
+  return Object.create(root, {
+    unlink: {
+      value: (target: string, opts?: Parameters<RootedFilesystem['unlink']>[1]) =>
+        runCoordinatedRepairUnlink(origUnlink, target, opts, state),
+    },
+    rename: {
+      value: (src: string, dst: string, opts?: Parameters<RootedFilesystem['rename']>[2]) =>
+        runCoordinatedRepairRename(origRename, src, dst, opts, state),
+    },
+  }) as RootedFilesystem
+}
+
+function wrapFsWithConcurrentRepairRace(fs: RuntimeFilesystem, targetRel: string) {
+  const state: ConcurrentRepairState = {
+    targetRel,
+    bothAtUnlink: createDeferred<void>(),
+    firstPublished: createDeferred<void>(),
+    unlinkCalls: 0,
+    estaleCount: 0,
+  }
+  const racingFs = wrapFsRoots(fs, (root) => decorateRepairRaceRoot(root, state))
+  return { racingFs, estaleCount: () => state.estaleCount }
+}
+
+function createTransientManifestFetch(manifest: string, wasm: Uint8Array<ArrayBuffer>) {
+  let attempt = 0
+  const fetchImpl = mockFetchOf((url) => {
+    if (url === '/demos/wink-gears.wasm') return new Response(wasm, { status: 200 })
+    if (url !== DEMO_MANIFEST_URL) return new Response(null, { status: 404 })
+    attempt += 1
+    if (attempt === 1) return new Response('unavailable', { status: 503 })
+    if (attempt === 2) return Promise.reject(new TypeError('offline'))
+    return new Response(manifest, { status: 200 })
+  })
+  return { fetchImpl, attempts: () => attempt }
+}
+
 function stubProvisioner(knownNames: readonly string[] = []): Provisioner {
   const units: Unit[] = knownNames.map((name) => ({
     name,
@@ -182,6 +320,22 @@ test('PreviewDemos caches 404 and invalid manifests cleanly after a single fetch
   expect(await demosBadJson.resolve(fs, 'wink-gears', signal)).toBeUndefined()
   expect(await demosBadJson.resolve(fs, 'wink-gears', signal)).toBeUndefined()
   expect(badUrls).toEqual([DEMO_MANIFEST_URL])
+})
+
+test('PreviewDemos treats invalid UTF-8 manifests as absent without caching a rejection', async () => {
+  const fs = await makeFs()
+  const signal = new AbortController().signal
+  const urls: string[] = []
+  const demos = new PreviewDemos({
+    fetchImpl: mockFetchOf((url) => {
+      urls.push(url)
+      return new Response(new Uint8Array([0xff]), { status: 200 })
+    }),
+  })
+
+  expect(await demos.resolve(fs, 'wink-gears', signal)).toBeUndefined()
+  expect(await demos.resolve(fs, 'wink-gears', signal)).toBeUndefined()
+  expect(urls).toEqual([DEMO_MANIFEST_URL])
 })
 
 test('PreviewDemos installs into content-addressed cache, preserves user ~/.local/bin files, and verifies SHA-256 on reuse', async () => {
@@ -311,73 +465,70 @@ test('PreviewDemos isolates concurrent cold callers across independent aborts an
   expect(manifestFetches).toBe(1)
 
   // 2. Transient 503 and network errors clear the in-flight manifest so the next call retries and succeeds.
-  let attempt = 0
-  const retryDemos = new PreviewDemos({
-    fetchImpl: mockFetchOf((url) => {
-      if (url === DEMO_MANIFEST_URL) {
-        attempt++
-        if (attempt === 1) return new Response('unavailable', { status: 503 })
-        if (attempt === 2) return Promise.reject(new TypeError('offline'))
-        return new Response(manifest, { status: 200 })
-      }
-      if (url === '/demos/wink-gears.wasm') return new Response(wasm, { status: 200 })
-      return new Response(null, { status: 404 })
-    }),
-  })
+  const transient = createTransientManifestFetch(manifest, wasm)
+  const retryDemos = new PreviewDemos({ fetchImpl: transient.fetchImpl })
   const signal = new AbortController().signal
   expect(await retryDemos.resolve(fs, 'wink-gears', signal)).toBeUndefined()
   expect(await retryDemos.resolve(fs, 'wink-gears', signal)).toBeUndefined()
   expect(await retryDemos.resolve(fs, 'wink-gears', signal)).toBe(expectedAbs)
-  expect(attempt).toBe(3)
+  expect(transient.attempts()).toBe(3)
 })
+
+async function expectConcurrentDemoPublish(
+  fs: RuntimeFilesystem,
+  racingFs: RuntimeFilesystem,
+  demos: PreviewDemos,
+  name: string,
+  expected: Awaited<ReturnType<typeof makeDemoFixture>>,
+  signal: AbortSignal,
+): Promise<void> {
+  const [a, b] = await Promise.all([
+    demos.resolve(racingFs, name, signal),
+    demos.resolve(racingFs, name, signal),
+  ])
+  expect(a).toBe(expected.expectedAbs)
+  expect(b).toBe(expected.expectedAbs)
+  const dirEntries = await rooted(fs, (root) => names(root, DEMO_CACHE_REL))
+  expect(dirEntries).toEqual([expected.expectedFile])
+  expect(await readRootFile(fs, expected.expectedRel)).toEqual(expected.wasm)
+}
 
 test('PreviewDemos handles concurrent cold mkdir EEXIST and noReplace rename races cleanly', async () => {
   const fs = await makeFs()
-  const { wasm, expectedFile, expectedAbs, file, manifest } = await makeDemoFixture(
-    'wink-gears',
-    55,
-  )
+  const demo = await makeDemoFixture('wink-gears', 55)
 
   // Inject a deterministic EEXIST race on mkdir('var/cache/waffle-demos') by creating the directory first then throwing EEXIST once.
-  let injectedMkdirRace = false
-  const origRoot = fs.root.bind(fs)
-  const racingFs = Object.create(fs, {
-    root: {
-      value: async (path: string, options?: Parameters<RuntimeFilesystem['root']>[1]) => {
-        const root = await origRoot(path, options)
-        const origMkdir = root.mkdir.bind(root)
-        return Object.create(root, {
-          mkdir: {
-            value: async (target: string, opts?: Parameters<RootedFilesystem['mkdir']>[1]) => {
-              if (!injectedMkdirRace && target === DEMO_CACHE_REL) {
-                injectedMkdirRace = true
-                await origMkdir(target, opts)
-                throw new VfsErrnoError(Errno.EEXIST, 'Directory already exists')
-              }
-              return origMkdir(target, opts)
-            },
-          },
-        }) as RootedFilesystem
-      },
-    },
-  }) as RuntimeFilesystem
-
+  const { racingFs, wasInjected } = wrapFsWithMkdirEexistRace(fs, DEMO_CACHE_REL)
   const demos = new PreviewDemos({
-    fetchImpl: demoFetch(manifest, file, wasm),
+    fetchImpl: demoFetch(demo.manifest, demo.file, demo.wasm),
   })
   const signal = new AbortController().signal
 
-  const [a, b] = await Promise.all([
-    demos.resolve(racingFs, 'wink-gears', signal),
-    demos.resolve(racingFs, 'wink-gears', signal),
-  ])
-  expect(a).toBe(expectedAbs)
-  expect(b).toBe(expectedAbs)
-  expect(injectedMkdirRace).toBe(true)
+  await expectConcurrentDemoPublish(fs, racingFs, demos, 'wink-gears', demo, signal)
+  expect(wasInjected()).toBe(true)
+})
 
-  const dirEntries = await rooted(fs, (root) => names(root, DEMO_CACHE_REL))
-  expect(dirEntries).toEqual([expectedFile])
-  expect(await readRootFile(fs, `${DEMO_CACHE_REL}/${expectedFile}`)).toEqual(wasm)
+test('PreviewDemos handles concurrent repairs of a tampered cache file across ESTALE conditional unlink', async () => {
+  const fs = await makeFs()
+  const signal = new AbortController().signal
+  const demo = await makeDemoFixture('wink-gears', 77)
+
+  // Seed the cache with a tampered entry matching the byte length so both concurrent launches inspect the same stale version.
+  const tampered = fakeWasm(88)
+  await rooted(fs, async (root) => {
+    await root.mkdir('var', { mode: Mode.Executable })
+    await root.mkdir('var/cache', { mode: Mode.Executable })
+    await root.mkdir(DEMO_CACHE_REL, { mode: Mode.Executable })
+    await write(root, demo.expectedRel, tampered, Mode.Executable, signal)
+  })
+
+  const { racingFs, estaleCount } = wrapFsWithConcurrentRepairRace(fs, demo.expectedRel)
+  const demos = new PreviewDemos({
+    fetchImpl: demoFetch(demo.manifest, demo.file, demo.wasm),
+  })
+
+  await expectConcurrentDemoPublish(fs, racingFs, demos, 'wink-gears', demo, signal)
+  expect(estaleCount()).toBe(1)
 })
 
 test('lookup never fetches demo manifest for path-qualified commands, PATH hits, or known units', async () => {
