@@ -14,20 +14,32 @@ import {
   WlDisplayError,
   WlDisplayEvent,
   WlDisplayRequest,
+  WlOutputEvent,
+  WlOutputTransform,
   WlRegistryEvent,
   WlShmRequest,
   WlShmPoolRequest,
   WlShmFormat,
   WlSurfaceRequest as Surface,
+  WpFractionalScaleManagerV1Request,
+  WpFractionalScaleV1Event,
+  WpViewportRequest,
+  WpViewporterRequest,
   XdgWmBaseRequest,
   XdgSurfaceRequest,
   XdgSurfaceEvent,
+  type OutputConfig,
   type SurfaceCommitEvent,
 } from '../../../src/compositor'
 import type { GpuTarget } from '../../../src/compositor/ports'
 import { MockWaylandClient } from './mock-client'
 
-function harness(eligible = true, maxBuffersPerClient = 8, capable = true) {
+function harness(
+  eligible = true,
+  maxBuffersPerClient = 8,
+  capable = true,
+  output?: Partial<OutputConfig>,
+) {
   const binds: GpuTarget[] = []
   const unbinds: number[][] = []
   const abandons: number[][] = []
@@ -35,6 +47,7 @@ function harness(eligible = true, maxBuffersPerClient = 8, capable = true) {
   const server = new WaylandServer({
     webGpuCapable: capable,
     quotas: { maxBuffersPerClient },
+    output,
     sink: {
       closeFd() {},
       onSurfaceCommitted: (event) => commits.push(event),
@@ -75,9 +88,9 @@ function harness(eligible = true, maxBuffersPerClient = 8, capable = true) {
       { objectId: id + 10, opcode: GpuEvent.Bound, args: [80 + key, 1] },
     ])
   }
-  function redeem(buffer: number, ticket: number, generation = 1) {
+  function redeem(buffer: number, ticket: number, generation = 1, width = 640, height = 480) {
     client.ifaceById.set(buffer, I.WlBuffer)
-    request(30, Gpu.RedeemTicket, [buffer, ticket, generation, 640, 480])
+    request(30, Gpu.RedeemTicket, [buffer, ticket, generation, width, height])
   }
   const error = () =>
     client.drainEvents().find((e) => e.objectId === 1 && e.opcode === WlDisplayEvent.Error)?.args[1]
@@ -362,5 +375,144 @@ test('a revoked first frame discards its geometry and releases replaced and comm
     { objectId: 60, opcode: WlCallbackEvent.Done, args: [expect.any(Number)] },
   ])
   expect(h.abandons).toEqual([])
+  h.server.dispose()
+})
+
+function setupMappedWebGpuToplevel(options: {
+  readonly bufferWidth: number
+  readonly bufferHeight: number
+  readonly scale?: number
+  readonly transform?: number
+  readonly viewportDestination?: { readonly width: number; readonly height: number }
+}) {
+  const h = harness()
+  h.bind(20, 1)
+  h.conn.feed(h.client.bind(4, I.XdgWmBase, 6, 12).bytes)
+  h.conn.dispatchBatch()
+  h.client.ifaceById.set(22, I.XdgSurface)
+  h.client.ifaceById.set(23, I.XdgToplevel)
+  h.request(12, XdgWmBaseRequest.GetXdgSurface, [22, 20])
+  h.request(22, XdgSurfaceRequest.GetToplevel, [23])
+  h.request(20, Surface.Commit)
+  const initialConfig = h.client
+    .drainEvents()
+    .find((e) => e.objectId === 22 && e.opcode === XdgSurfaceEvent.Configure)!
+  h.request(22, XdgSurfaceRequest.AckConfigure, [initialConfig.args[0] as number])
+
+  if (options.scale !== undefined) {
+    h.request(20, Surface.SetBufferScale, [options.scale])
+  }
+  if (options.transform !== undefined) {
+    h.request(20, Surface.SetBufferTransform, [options.transform])
+  }
+  if (options.viewportDestination) {
+    h.conn.feed(h.client.bind(8, I.WpViewporter, 1, 13).bytes)
+    h.conn.dispatchBatch()
+    h.client.ifaceById.set(24, I.WpViewport)
+    h.request(13, WpViewporterRequest.GetViewport, [24, 20])
+    h.request(24, WpViewportRequest.SetDestination, [
+      options.viewportDestination.width,
+      options.viewportDestination.height,
+    ])
+  }
+
+  h.redeem(40, 101, 1, options.bufferWidth, options.bufferHeight)
+  h.request(20, Surface.Attach, [40, 0, 0])
+  h.request(20, Surface.Commit)
+  h.client.drainEvents()
+
+  function configureAndAck(width: number, height: number) {
+    const toplevel = h.conn.getToplevel(23)!
+    const serial = h.conn.sendToplevelConfigure(toplevel, width, height, [])
+    h.client.drainEvents()
+    h.request(22, XdgSurfaceRequest.AckConfigure, [serial])
+  }
+
+  return { h, configureAndAck }
+}
+
+for (const scenario of [
+  {
+    name: 'HiDPI buffer_scale=2 ack_configure matching logical size preserves binding until real resize',
+    options: { bufferWidth: 640, bufferHeight: 480, scale: 2 },
+    verifyRealResize: true,
+  },
+  {
+    name: 'wp_viewport.set_destination ack_configure matching logical size preserves binding until real resize',
+    options: {
+      bufferWidth: 640,
+      bufferHeight: 480,
+      viewportDestination: { width: 320, height: 240 },
+    },
+    verifyRealResize: true,
+  },
+  {
+    name: 'rotated buffer_transform=90 at scale=2 ack_configure matching logical size preserves binding',
+    options: {
+      bufferWidth: 480,
+      bufferHeight: 640,
+      scale: 2,
+      transform: WlOutputTransform.V90,
+    },
+    verifyRealResize: false,
+  },
+] as const) {
+  test(scenario.name, () => {
+    const { h, configureAndAck } = setupMappedWebGpuToplevel(scenario.options)
+    const surface = h.conn.surfaces.get(20)!
+
+    configureAndAck(320, 240)
+    expect(surface.resizeGeneration).toBe(1)
+    expect(h.unbinds).toEqual([])
+    expect(h.client.drainEvents()).toEqual([])
+
+    if (scenario.verifyRealResize) {
+      configureAndAck(400, 300)
+      expect(surface.resizeGeneration).toBe(2)
+      expect(h.unbinds).toEqual([[1, 1, 1]])
+      expect(h.client.drainEvents()).toContainEqual({
+        objectId: 30,
+        opcode: GpuEvent.Revoked,
+        args: [Reason.Resized],
+      })
+    }
+    h.server.dispose()
+  })
+}
+
+test('wl_output.scale ceils fractional output scale while wp_fractional_scale_v1 sends exact 120ths', () => {
+  const h = harness(true, 8, true, { scale: 1.5 })
+  h.conn.feed(h.client.bind(5, I.WlOutput, 4, 14).bytes)
+  h.conn.feed(h.client.bind(9, I.WpFractionalScaleManagerV1, 1, 16).bytes)
+  h.conn.dispatchBatch()
+  const initialOutputEvents = h.client.drainEvents()
+  expect(initialOutputEvents).toContainEqual({
+    objectId: 14,
+    opcode: WlOutputEvent.Scale,
+    args: [2],
+  })
+
+  h.client.ifaceById.set(20, I.WlSurface)
+  h.client.ifaceById.set(25, I.WpFractionalScaleV1)
+  h.request(10, WlCompositorRequest.CreateSurface, [20])
+  h.request(16, WpFractionalScaleManagerV1Request.GetFractionalScale, [25, 20])
+  expect(h.client.drainEvents()).toContainEqual({
+    objectId: 25,
+    opcode: WpFractionalScaleV1Event.PreferredScale,
+    args: [180],
+  })
+
+  h.server.updateOutput({ scale: 1.25 })
+  const updatedEvents = h.client.drainEvents()
+  expect(updatedEvents).toContainEqual({
+    objectId: 14,
+    opcode: WlOutputEvent.Scale,
+    args: [2],
+  })
+  expect(updatedEvents).toContainEqual({
+    objectId: 25,
+    opcode: WpFractionalScaleV1Event.PreferredScale,
+    args: [150],
+  })
   h.server.dispose()
 })

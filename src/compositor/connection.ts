@@ -26,6 +26,7 @@ import {
   WlTouchEvent,
   WlBufferEvent,
   WaffleWebgpuSurfaceV1Event,
+  WpFractionalScaleV1Event,
   XdgPopupEvent,
   XdgSurfaceEvent,
   XdgToplevelEvent,
@@ -39,6 +40,8 @@ import { PROTOCOL_INTERFACES } from './protocol/tables'
 import {
   createInputFocusState,
   DEFAULT_SEAT_CAPABILITIES,
+  encodeFractionalScale,
+  encodeIntegerOutputScale,
   formatOutputModeArgs,
   OUTPUT_DEFAULTS,
   recordInputSerial,
@@ -235,9 +238,21 @@ export class WaylandConnection {
   }
 
   updateOutputConfig(config: OutputConfig): void {
+    const prevScale120 = encodeFractionalScale(this.#outputConfig.scale)
     this.#outputConfig = config
     for (const output of this.outputs.values()) {
       this.sendOutputInfo(output)
+    }
+    const nextScale120 = encodeFractionalScale(config.scale)
+    if (nextScale120 === prevScale120) return
+    for (const surface of this.surfaces.values()) {
+      if (surface.destroyed || surface.fractionalScaleId === null) continue
+      this.sendEvent(
+        surface.fractionalScaleId,
+        InterfaceName.WpFractionalScaleV1,
+        WpFractionalScaleV1Event.PreferredScale,
+        [nextScale120],
+      )
     }
   }
 
@@ -395,7 +410,9 @@ export class WaylandConnection {
     ])
     this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Mode, formatOutputModeArgs(cfg))
     if (output.version >= 2) {
-      this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Scale, [cfg.scale])
+      this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Scale, [
+        encodeIntegerOutputScale(cfg.scale),
+      ])
     }
     if (output.version >= 4) {
       this.sendEvent(output.id, InterfaceName.WlOutput, WlOutputEvent.Name, [cfg.name])

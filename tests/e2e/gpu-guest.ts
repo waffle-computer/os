@@ -22,24 +22,23 @@ function record(opcode: number, ...words: number[]): number[] {
   if (words.length % 2) words.push(0)
   return [opcode, 8 + words.length * 4].concat(words)
 }
-function gpuStream() {
-  const adapter = record(1, 2, 1, 1, 0, 1, 1, 0)
-  const device = record(2, 3, 1, 2, 0, 2, 1, 1, 0, 0, 0, 0, 0, 0)
-  const acquire = record(3, 4, 1, 1, 1, 1, 4096, 0, 0).concat(
-    record(4, 4, 1, 0, 3, 1, 27, 16, 0, 64, 64, 0, 1, 1),
-    record(7, 5, 1, 3, 1),
-    record(5, 8, 1, 3, 0, 4, 1),
-  )
-  // Clear a BGRA8 attachment to opaque green. The four clear components are doubles.
-  const pass = record(
+function clearPass(
+  passId: number,
+  viewId: number,
+  cmdId: number,
+  green: number,
+  blue: number,
+): number[] {
+  // Clear a BGRA8 attachment to an opaque color. The four clear components are doubles.
+  return record(
     12,
-    11,
+    passId,
     1,
     0,
     0,
     1,
     0,
-    9,
+    viewId,
     1,
     0xffffffff,
     0,
@@ -50,23 +49,59 @@ function gpuStream() {
     0,
     0,
     0,
+    green,
+    0,
+    blue,
+    0,
     0x3ff00000,
     0,
     0,
     0,
-    0x3ff00000,
     0,
-    0,
-    0,
-    0,
-  ).concat(record(15), record(16, 12, 1, 0))
-  const present = record(10, 9, 1, 8, 1, 0).concat(
-    record(11, 10, 1, 3, 1, 0),
-    record(4097, 10, 1, pass.length * 4, ...pass),
-    record(17, 5, 1, 1, 12, 1),
-    record(6, 4, 0, 4, 1),
+  ).concat(record(15), record(16, cmdId, 1, 0))
+}
+
+function presentFrame(
+  ids: {
+    readonly texture: number
+    readonly view: number
+    readonly encoder: number
+    readonly pass: number
+    readonly cmd: number
+    readonly presentToken: number
+  },
+  green: number,
+  blue: number,
+): number[] {
+  const pass = clearPass(ids.pass, ids.view, ids.cmd, green, blue)
+  return record(10, ids.view, 1, ids.texture, 1, 0).concat(
+    record(11, ids.encoder, 1, 3, 1, 0),
+    record(4097, ids.encoder, 1, pass.length * 4, ...pass),
+    record(17, 5, 1, 1, ids.cmd, 1),
+    record(6, ids.presentToken, 0, 4, 1),
   )
-  return [adapter, device, acquire, present].map(
+}
+
+function gpuStream(width: number, height: number) {
+  const adapter = record(1, 2, 1, 1, 0, 1, 1, 0)
+  const device = record(2, 3, 1, 2, 0, 2, 1, 1, 0, 0, 0, 0, 0, 0)
+  const acquire = record(3, 4, 1, 1, 1, 1, 4096, 0, 0).concat(
+    record(4, 4, 1, 0, 3, 1, 27, 16, 0, width, height, 0, 1, 1),
+    record(7, 5, 1, 3, 1),
+    record(5, 8, 1, 3, 0, 4, 1),
+  )
+  const present = presentFrame(
+    { texture: 8, view: 9, encoder: 10, pass: 11, cmd: 12, presentToken: 4 },
+    0x3ff00000,
+    0,
+  )
+  const acquire2 = record(5, 18, 1, 5, 0, 4, 1)
+  const present2 = presentFrame(
+    { texture: 18, view: 19, encoder: 20, pass: 21, cmd: 22, presentToken: 6 },
+    0,
+    0x3ff00000,
+  )
+  return [adapter, device, acquire, present, acquire2, present2].map(
     (words) => new Uint8Array(new Uint32Array(words).buffer),
   )
 }
@@ -86,11 +121,48 @@ export const Guest = {
   Registry: 'registry',
   Exec: 'exec',
   Successor: 'successor',
+  HiDpi: 'hidpi',
 } as const
+
+const HIDPI_BUFFER_WIDTH = 400
+const HIDPI_BUFFER_HEIGHT = 320
+const HIDPI_BUFFER_SCALE = 2
+const DEFAULT_BUFFER_SIZE = 64
 
 type GuestKind = (typeof Guest)[keyof typeof Guest]
 
+function commitBatch(
+  bufferId: number,
+  callbackId: number,
+  width: number,
+  height: number,
+  bufferScale?: number,
+): Uint8Array {
+  const parts: Uint8Array[] = [
+    encodeWaylandReq(16, I.WaffleWebgpuSurfaceV1, Gpu.RedeemTicket, [
+      bufferId,
+      0,
+      0,
+      width,
+      height,
+    ]),
+  ]
+  if (bufferScale !== undefined) {
+    parts.push(encodeWaylandReq(10, I.WlSurface, Surface.SetBufferScale, [bufferScale]))
+  }
+  parts.push(
+    encodeWaylandReq(10, I.WlSurface, Surface.Attach, [bufferId, 0, 0]),
+    encodeWaylandReq(10, I.WlSurface, Surface.DamageBuffer, [0, 0, width, height]),
+    encodeWaylandReq(10, I.WlSurface, Surface.Frame, [callbackId]),
+    encodeWaylandReq(10, I.WlSurface, Surface.Commit),
+  )
+  return concatWaylandBytes(parts)
+}
+
 export async function gpuGuest(kind: GuestKind = Guest.Standalone): Promise<Uint8Array> {
+  const hiDpi = kind === Guest.HiDpi
+  const width = hiDpi ? HIDPI_BUFFER_WIDTH : DEFAULT_BUFFER_SIZE
+  const height = hiDpi ? HIDPI_BUFFER_HEIGHT : DEFAULT_BUFFER_SIZE
   const address = buildWaylandUnixAddr()
   const setup = buildToplevelSetupBatch('GPU test')
   const bind = concatWaylandBytes([
@@ -98,16 +170,20 @@ export async function gpuGuest(kind: GuestKind = Guest.Standalone): Promise<Uint
     bindWaylandGlobal(12, I.WaffleWebgpuManagerV1, 1, 15),
     encodeWaylandReq(15, I.WaffleWebgpuManagerV1, Manager.GetSurface, [16, 10]),
   ])
-  const commit = concatWaylandBytes([
-    encodeWaylandReq(16, I.WaffleWebgpuSurfaceV1, Gpu.RedeemTicket, [21, 0, 0, 64, 64]),
-    encodeWaylandReq(10, I.WlSurface, Surface.Attach, [21, 0, 0]),
-    encodeWaylandReq(10, I.WlSurface, Surface.DamageBuffer, [0, 0, 64, 64]),
-    encodeWaylandReq(10, I.WlSurface, Surface.Frame, [30]),
-    encodeWaylandReq(10, I.WlSurface, Surface.Commit),
-  ])
+  const commit = commitBatch(21, 30, width, height, hiDpi ? HIDPI_BUFFER_SCALE : undefined)
   const destroy = encodeWaylandReq(16, I.WaffleWebgpuSurfaceV1, Gpu.Destroy)
-  const commands = gpuStream()
-  const data = [address, setup, bind, commit, destroy].concat(commands)
+  const commands = gpuStream(width, height)
+  const ack2 = encodeWaylandReq(11, I.XdgSurface, XdgSurfaceRequest.AckConfigure, [0])
+  const commit2 = commitBatch(22, 31, width, height)
+  const data = [address, setup, bind, commit, destroy].concat(commands.slice(0, 4))
+  const extraData = hiDpi
+    ? [
+        { offset: 10240, bytes: ack2 },
+        { offset: 11264, bytes: commit2 },
+        { offset: 12288, bytes: commands[4]! },
+        { offset: 13312, bytes: commands[5]! },
+      ]
+    : []
   const wat = `
 (module
  (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
@@ -122,10 +198,12 @@ export async function gpuGuest(kind: GuestKind = Guest.Standalone): Promise<Uint
  (global $gpu (mut i32) (i32.const 0))
  (global $advertised (mut i32) (i32.const 0))
  ${data.map((bytes, i) => `(data (i32.const ${1024 * i}) "${toWatHex(bytes)}")`).join('\n')}
+ ${extraData.map(({ offset, bytes }) => `(data (i32.const ${offset}) "${toWatHex(bytes)}")`).join('\n')}
  (data (i32.const 9500) "no-global\\0a")
  (data (i32.const 9520) "no-device\\0a")
  (data (i32.const 9540) "published\\0a")
  (data (i32.const 9560) "gpu-ended\\0a")
+ (data (i32.const 9580) "frame2-ok\\0a")
  (func $report (param $ptr i32)
    (i32.store (i32.const 100) (local.get $ptr))
    (i32.store (i32.const 104) (i32.const 10))
@@ -170,7 +248,7 @@ export async function gpuGuest(kind: GuestKind = Guest.Standalone): Promise<Uint
  (func $expectRevoked
    (call $event (i32.const 16) (i32.const 1))
    (call $check (i32.ne (i32.load (i32.const 136)) (i32.const ${Reason.GrantRevoked}))))
- ${entryPoint(kind, setup.length, bind.length, commit.length, destroy.length, commands)}
+ ${entryPoint(kind, setup.length, bind.length, commit.length, destroy.length, commands, ack2.length, commit2.length)}
  )
 `
   const module = (await wabt()).parseWat('gpu-guest.wat', wat)
@@ -189,6 +267,8 @@ function entryPoint(
   commitLength: number,
   destroyLength: number,
   commands: readonly Uint8Array[],
+  ack2Length: number,
+  commit2Length: number,
 ) {
   if (kind === Guest.Exec) return execWithSocket()
   if (kind === Guest.Registry)
@@ -200,6 +280,7 @@ function entryPoint(
    (call $check (global.get $advertised))
    (call $report (i32.const 9500)))`
   const inherited = kind === Guest.Successor
+  const hiDpi = kind === Guest.HiDpi
   return `
  ${inherited ? inheritedShmFrame() : ''}
  (func $reply (param $kind i32)
@@ -241,6 +322,7 @@ function entryPoint(
    (call $event (i32.const 16) (i32.const 0))
    (i32.store (i32.const 7200) (i32.load (i32.const 136)))
    (i32.store (i32.const 3088) (i32.load (i32.const 140)))
+   ${hiDpi ? '(i32.store (i32.const 11280) (i32.load (i32.const 140)))' : ''}
    (call $submit (i32.const 7168) (i32.const ${commands[2]!.length}) (i32.const 3))
    (call $submit (i32.const 8192) (i32.const ${commands[3]!.length}) (i32.const 4))
    (i32.store (i32.const 3084) (i32.load (i32.const 16404)))
@@ -249,6 +331,22 @@ function entryPoint(
    (call $event (i32.const 30) (i32.const 0))
    (call $reply (i32.const 9))
    (call $report (i32.const 9540))
+   ${
+     hiDpi
+       ? `
+   (call $event (i32.const 11) (i32.const 0))
+   (i32.store (i32.const 10248) (i32.load (i32.const 136)))
+   (call $sendAll (i32.const 10240) (i32.const ${ack2Length}))
+   (call $submit (i32.const 12288) (i32.const ${commands[4]!.length}) (i32.const 3))
+   (call $submit (i32.const 13312) (i32.const ${commands[5]!.length}) (i32.const 4))
+   (i32.store (i32.const 11276) (i32.load (i32.const 16404)))
+   (call $sendAll (i32.const 11264) (i32.const ${commit2Length}))
+   (call $event (i32.const 22) (i32.const 0))
+   (call $event (i32.const 31) (i32.const 0))
+   (call $reply (i32.const 9))
+   (call $report (i32.const 9580))`
+       : ''
+   }
    (call $event (i32.const 12) (i32.const 1))
    ${
      inherited

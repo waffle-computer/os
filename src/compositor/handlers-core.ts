@@ -24,6 +24,7 @@ import {
   WpViewporterRequest,
 } from './protocol/enums'
 import { PROTOCOL_INTERFACES } from './protocol/tables'
+import { encodeFractionalScale } from './seat-output'
 import type { ShmPool } from './shm'
 import {
   addSurfaceDamage,
@@ -723,7 +724,7 @@ function handleFractionalScaleManager(
       surface,
       obj.id,
     )
-    const scale120 = Math.max(120, Math.round(conn.outputConfig.scale * 120))
+    const scale120 = encodeFractionalScale(conn.outputConfig.scale)
     conn.sendEvent(
       scaleId,
       InterfaceName.WpFractionalScaleV1,

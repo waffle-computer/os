@@ -117,6 +117,17 @@ export function setDataSourceActions(source: DataSourceState, dndActions: number
   source.dndActions = dndActions
 }
 
+export const FRACTIONAL_SCALE_DENOMINATOR = 120
+const MIN_OUTPUT_SCALE = 1
+
+export function encodeIntegerOutputScale(scale: number): number {
+  return Math.max(MIN_OUTPUT_SCALE, Math.ceil(scale))
+}
+
+export function encodeFractionalScale(scale: number): number {
+  return Math.max(FRACTIONAL_SCALE_DENOMINATOR, Math.round(scale * FRACTIONAL_SCALE_DENOMINATOR))
+}
+
 export function formatOutputModeArgs(
   config: OutputConfig,
 ): readonly [number, number, number, number] {

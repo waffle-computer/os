@@ -323,7 +323,7 @@ export class CompositorHost {
       ...DEFAULT_OUTPUT_CONFIG,
       width: Math.max(1, Math.round(options.output?.width ?? window.innerWidth)),
       height: Math.max(1, Math.round(options.output?.height ?? window.innerHeight)),
-      scale: Math.max(1, Math.round(options.output?.scale ?? window.devicePixelRatio ?? 1)),
+      scale: Math.max(1, options.output?.scale ?? (window.devicePixelRatio || 1)),
       ...options.output,
     }
     this.#worker.postMessage(
