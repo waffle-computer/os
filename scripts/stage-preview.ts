@@ -1,5 +1,7 @@
 import { copyFile, cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { extname, join } from 'node:path'
+import { promisify } from 'node:util'
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib'
 import {
   DEMO_MANIFEST_MAX_BYTES,
   DEMO_MANIFEST_SCHEMA,
@@ -16,6 +18,28 @@ export { DEMO_MANIFEST_MAX_BYTES, DEMO_MANIFEST_SCHEMA, DEMO_MAX_BYTES }
 
 const DEMOS_FLAG = '--demos'
 const USAGE = 'Usage: bun run preview:stage <empty directory> [--demos <dir>]'
+const MIN_COMPRESS_BYTES = 1024
+const BROTLI_QUALITY = 6
+const GZIP_LEVEL = 6
+const COMPRESS_CONCURRENCY = 4
+const SIDECAR_BR = '.br'
+const SIDECAR_GZ = '.gz'
+const COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.wasm',
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.html',
+  '.svg',
+  '.txt',
+  '.xml',
+  '.map',
+])
+const BINARY_COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set(['.wasm'])
+
+const brotliCompressAsync = promisify(brotliCompress)
+const gzipAsync = promisify(gzip)
 
 export type StagedDemoEntry = PreviewDemoEntry
 export type StagedDemoManifest = PreviewDemoManifest
@@ -117,6 +141,57 @@ async function stageDemos(
   return manifest
 }
 
+async function collectCompressibleFiles(dir: string, out: string[]): Promise<void> {
+  const entries = await readdir(dir, { withFileTypes: true })
+  for (const entry of entries) {
+    const fullPath = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      await collectCompressibleFiles(fullPath, out)
+      continue
+    }
+    if (!entry.isFile()) continue
+    if (!COMPRESSIBLE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
+    out.push(fullPath)
+  }
+}
+
+async function compressFile(filePath: string): Promise<void> {
+  const bytes = await readFile(filePath)
+  if (bytes.byteLength < MIN_COMPRESS_BYTES) return
+  const ext = extname(filePath).toLowerCase()
+  const brotliMode = BINARY_COMPRESSIBLE_EXTENSIONS.has(ext)
+    ? zlibConstants.BROTLI_MODE_GENERIC
+    : zlibConstants.BROTLI_MODE_TEXT
+  const [br, gz] = await Promise.all([
+    brotliCompressAsync(bytes, {
+      params: {
+        [zlibConstants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY,
+        [zlibConstants.BROTLI_PARAM_MODE]: brotliMode,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
+      },
+    }),
+    gzipAsync(bytes, { level: GZIP_LEVEL }),
+  ])
+  const writes: Promise<void>[] = []
+  if (br.byteLength < bytes.byteLength) writes.push(writeFile(filePath + SIDECAR_BR, br))
+  if (gz.byteLength < bytes.byteLength) writes.push(writeFile(filePath + SIDECAR_GZ, gz))
+  await Promise.all(writes)
+}
+
+async function precompressTree(distDir: string): Promise<void> {
+  const files: string[] = []
+  await collectCompressibleFiles(distDir, files)
+  if (files.length === 0) return
+  let index = 0
+  const workers = Array.from({ length: Math.min(COMPRESS_CONCURRENCY, files.length) }, async () => {
+    while (index < files.length) {
+      const next = files[index++]!
+      await compressFile(next)
+    }
+  })
+  await Promise.all(workers)
+}
+
 export async function stagePreview(
   options: StagePreviewOptions,
 ): Promise<StagedDemoManifest | undefined> {
@@ -133,8 +208,11 @@ export async function stagePreview(
   const targetDist = join(target, 'dist')
   await cp(sourceDir, targetDist, { recursive: true })
   await copyFile(serverScript, join(target, 'server.ts'))
-  if (!demosDir) return undefined
-  return stageDemos(demosDir, targetDist, maxWasmBytes, maxManifestBytes)
+  const manifest = demosDir
+    ? await stageDemos(demosDir, targetDist, maxWasmBytes, maxManifestBytes)
+    : undefined
+  await precompressTree(targetDist)
+  return manifest
 }
 
 if (import.meta.main) {

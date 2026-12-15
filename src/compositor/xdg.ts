@@ -252,6 +252,12 @@ export interface XdgSurfaceState {
   mapped: boolean
 }
 
+export interface ToplevelConfigureSpec {
+  readonly width: number
+  readonly height: number
+  readonly states: readonly number[]
+}
+
 export interface XdgToplevelState {
   readonly id: number
   readonly xdgSurface: XdgSurfaceState
@@ -266,6 +272,21 @@ export interface XdgToplevelState {
   maximized: boolean
   fullscreen: boolean
   minimized: boolean
+  lastSentConfigure: ToplevelConfigureSpec | null
+  coalescedConfigure: ToplevelConfigureSpec | null
+}
+
+export function sameToplevelConfigure(
+  left: ToplevelConfigureSpec | null,
+  right: ToplevelConfigureSpec,
+): boolean {
+  if (!left) return false
+  if (left.width !== right.width || left.height !== right.height) return false
+  if (left.states.length !== right.states.length) return false
+  for (let i = 0; i < left.states.length; i++) {
+    if (left.states[i] !== right.states[i]) return false
+  }
+  return true
 }
 
 export interface XdgPopupState {
@@ -343,6 +364,8 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
     maximized: false,
     fullscreen: false,
     minimized: false,
+    lastSentConfigure: null,
+    coalescedConfigure: null,
   }
   xdgSurface.toplevel = toplevel
   return toplevel
@@ -449,6 +472,10 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
     xdgSurface.initialConfigureSent = false
     xdgSurface.initialAcked = false
     xdgSurface.pendingConfigures = []
+    if (xdgSurface.toplevel) {
+      xdgSurface.toplevel.coalescedConfigure = null
+      xdgSurface.toplevel.lastSentConfigure = null
+    }
     surface.configuredSize = null
     return { needsInitialConfigure: false, willUnmap: true }
   }
@@ -501,6 +528,8 @@ export function snapshotPopup(connectionGen: number, popup: XdgPopupState): Popu
 export function destroyXdgToplevel(toplevel: XdgToplevelState): void {
   if (toplevel.destroyed) return
   toplevel.destroyed = true
+  toplevel.coalescedConfigure = null
+  toplevel.lastSentConfigure = null
   toplevel.xdgSurface.toplevel = null
   clearSurfaceRoleObject(toplevel.xdgSurface.surface, toplevel.id)
 }

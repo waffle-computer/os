@@ -21,7 +21,9 @@ import {
   WlSurfaceRequest,
   WorkerInType,
   WorkerOutType,
+  XdgSurfaceEvent,
   XdgToplevelEvent,
+  XdgToplevelState,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
 import {
@@ -213,12 +215,20 @@ function createHarness(webGpuCapable = false) {
     }
   }
 
-  function decodeClientEvents(client: number): { objectId: number; opcode: number }[] {
+  function decodeClientFrames(
+    client: number,
+  ): { objectId: number; opcode: number; view: DataView; payloadOffset: number; size: number }[] {
     const combined = concatWaylandBytes(
       sentChunks.filter((c) => c.client === client).map((c) => c.data),
     )
     const view = new DataView(combined.buffer, combined.byteOffset, combined.byteLength)
-    const out: { objectId: number; opcode: number }[] = []
+    const out: {
+      objectId: number
+      opcode: number
+      view: DataView
+      payloadOffset: number
+      size: number
+    }[] = []
     let off = 0
     while (off + 8 <= combined.byteLength) {
       const objectId = view.getUint32(off, true)
@@ -226,10 +236,14 @@ function createHarness(webGpuCapable = false) {
       const opcode = word & 0xffff
       const size = word >>> 16
       if (size < 8 || off + size > combined.byteLength) break
-      out.push({ objectId, opcode })
+      out.push({ objectId, opcode, view, payloadOffset: off + 8, size })
       off += size
     }
     return out
+  }
+
+  function decodeClientEvents(client: number): { objectId: number; opcode: number }[] {
+    return decodeClientFrames(client).map(({ objectId, opcode }) => ({ objectId, opcode }))
   }
 
   function dispose(): void {
@@ -250,6 +264,7 @@ function createHarness(webGpuCapable = false) {
     pushClientData,
     waitFor,
     decodeClientEvents,
+    decodeClientFrames,
     setFailReadRects: (v: boolean) => {
       failReadRects = v
     },
@@ -502,6 +517,76 @@ describe('CompositorWorkerSession', () => {
           m.type === WorkerOutType.SurfaceCommit,
       )
       expect(commits.every((c) => !c.payload.unmapped)).toBe(true)
+    } finally {
+      h.dispose()
+    }
+  })
+  test('coalesces rapid ConfigureToplevel bursts in the worker until ack_configure arrives', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(1, buildToplevelSetupBatch('coalesce'))
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ToplevelRegistered))
+
+      // Ack initial 0x0 configure (serial 1) and sync so pendingConfigures is drained before the burst.
+      h.pushClientData(
+        1,
+        concatWaylandBytes([
+          encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [1]),
+          encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [41]),
+        ]),
+      )
+      await h.waitFor(() =>
+        h.decodeClientEvents(1).some((e) => e.objectId === 41 && e.opcode === WlCallbackEvent.Done),
+      )
+
+      const decodeConfigureSerials = () =>
+        h
+          .decodeClientFrames(1)
+          .filter(
+            (e) => e.objectId === 11 && e.opcode === XdgSurfaceEvent.Configure && e.size >= 12,
+          )
+          .map((e) => e.view.getUint32(e.payloadOffset, true))
+      const beforeCount = decodeConfigureSerials().length
+
+      // Send a burst of 20 WM configures: only the first should be emitted immediately.
+      for (let i = 0; i < 20; i++) {
+        h.session.handleMessage({
+          type: WorkerInType.ConfigureToplevel,
+          connectionGen: 1,
+          toplevelId: 12,
+          width: 400 + i * 10,
+          height: 300 + i * 5,
+          states: [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+        })
+      }
+      await h.waitFor(() => decodeConfigureSerials().length === beforeCount + 1)
+      const firstWmSerial = decodeConfigureSerials()[beforeCount]!
+      expect(decodeConfigureSerials().length).toBe(beforeCount + 1)
+
+      // Ack the first WM configure -> flushes exactly one coalesced configure with final size (590x395).
+      h.pushClientData(
+        1,
+        encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [
+          firstWmSerial,
+        ]),
+      )
+      await h.waitFor(() => decodeConfigureSerials().length === beforeCount + 2)
+      expect(decodeConfigureSerials().length).toBe(beforeCount + 2)
+
+      // Verify the flushed xdg_toplevel.configure payload carries the final 590x395 dimensions.
+      const toplevelSizes = h
+        .decodeClientFrames(1)
+        .filter((e) => e.objectId === 12 && e.opcode === XdgToplevelEvent.Configure && e.size >= 16)
+        .map((e) => ({
+          width: e.view.getInt32(e.payloadOffset, true),
+          height: e.view.getInt32(e.payloadOffset + 4, true),
+        }))
+      expect(toplevelSizes).toEqual([
+        { width: 0, height: 0 },
+        { width: 400, height: 300 },
+        { width: 590, height: 395 },
+      ])
     } finally {
       h.dispose()
     }
