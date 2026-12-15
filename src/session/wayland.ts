@@ -16,9 +16,8 @@ import { buildUsXkbKeymapBytes } from './xkb-keymap'
 
 export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
 export const WAYLAND_SOCKET_NAME = 'wayland-0'
-export const WAYLAND_KEYMAP_NAME = 'keymap.xkb'
+export const WAYLAND_KEYMAP_NAME = 'xkb-keymap'
 const RUNTIME_DIR_MODE = 0o700
-const KEYMAP_FILE_MODE = 0o444
 const COMPOSITOR_CREDENTIALS = Object.freeze({ pid: 1, uid: 1000, gid: 1000 })
 
 export const DisplayFormat = {
@@ -183,14 +182,6 @@ export async function openWaylandRuntime(
   try {
     signal.throwIfAborted()
     const keymapBytes = buildUsXkbKeymapBytes()
-    await runtime.filesystem.writeFile(
-      `${WAYLAND_RUNTIME_DIR}/${WAYLAND_KEYMAP_NAME}`,
-      keymapBytes,
-      {
-        mode: KEYMAP_FILE_MODE,
-      },
-    )
-    signal.throwIfAborted()
     const network = await runtime.network()
     signal.throwIfAborted()
     listener = await network.listenLocal({
@@ -199,7 +190,7 @@ export async function openWaylandRuntime(
       credentials: COMPOSITOR_CREDENTIALS,
     })
     signal.throwIfAborted()
-    keymapHandle = await listener.openFile(lease.handle, WAYLAND_KEYMAP_NAME)
+    keymapHandle = await listener.createMemfd(keymapBytes, { name: WAYLAND_KEYMAP_NAME })
     keymapSize = keymapBytes.byteLength
     signal.throwIfAborted()
     readRectsPort = await runtime.filesystem.createReadRectsPort()

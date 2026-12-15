@@ -128,7 +128,7 @@ export function fixture(
           const channel = new MessageChannel()
           return {
             port: channel.port2,
-            async openFile(_dir: number, _name: string) {
+            async createMemfd(_bytes: Uint8Array, _options?: { readonly name?: string }) {
               return 'mock-keymap-handle'
             },
             async close() {
