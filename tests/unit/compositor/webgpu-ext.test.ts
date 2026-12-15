@@ -516,3 +516,89 @@ test('wl_output.scale ceils fractional output scale while wp_fractional_scale_v1
   })
   h.server.dispose()
 })
+
+for (const mode of ['destroy', 'replace'] as const) {
+  test(`wp_viewport ${mode} before ack preserves committed logical size until commit`, () => {
+    const { h, configureAndAck } = setupMappedWebGpuToplevel({
+      bufferWidth: 480,
+      bufferHeight: 360,
+      viewportDestination: { width: 320, height: 240 },
+    })
+    const surface = h.conn.surfaces.get(20)!
+
+    h.request(24, WpViewportRequest.Destroy)
+    if (mode === 'replace') {
+      h.client.ifaceById.set(26, I.WpViewport)
+      h.request(13, WpViewporterRequest.GetViewport, [26, 20])
+      h.request(26, WpViewportRequest.SetDestination, [400, 300])
+    }
+    h.client.drainEvents()
+
+    configureAndAck(320, 240)
+    expect(surface.resizeGeneration).toBe(1)
+    expect(h.unbinds).toEqual([])
+    expect(h.client.drainEvents()).toEqual([])
+
+    h.request(20, Surface.Commit)
+    if (mode === 'replace') {
+      expect(surface.committedViewport).toMatchObject({ dstWidth: 400, dstHeight: 300 })
+    } else {
+      expect(surface.committedViewport).toBeNull()
+    }
+    h.server.dispose()
+  })
+}
+
+test('unmapping clears configuredSize so remapping at a new logical size preserves fresh binding', () => {
+  const { h, configureAndAck } = setupMappedWebGpuToplevel({
+    bufferWidth: 640,
+    bufferHeight: 480,
+    scale: 2,
+  })
+  const surface = h.conn.surfaces.get(20)!
+  configureAndAck(320, 240)
+  expect(surface.configuredSize).toEqual({ width: 320, height: 240 })
+
+  // Destroy old binding and unmap with a null buffer.
+  h.request(30, Gpu.Destroy)
+  h.request(20, Surface.Attach, [0, 0, 0])
+  h.request(20, Surface.Commit)
+  expect(surface.configuredSize).toBeNull()
+  h.client.drainEvents()
+
+  // Complete new initial 0x0 handshake.
+  h.request(20, Surface.Commit)
+  const remapInit = h.client
+    .drainEvents()
+    .find((e) => e.objectId === 22 && e.opcode === XdgSurfaceEvent.Configure)!
+  h.request(22, XdgSurfaceRequest.AckConfigure, [remapInit.args[0] as number])
+
+  // Create fresh binding and commit 800x600 at scale 2 (400x300 logical).
+  h.client.ifaceById.set(32, I.WaffleWebgpuSurfaceV1)
+  h.request(15, Manager.GetSurface, [32, 20])
+  h.conn.webGpu.acknowledge(2, 1, 82)
+  h.client.drainEvents()
+
+  h.client.ifaceById.set(42, I.WlBuffer)
+  h.request(32, Gpu.RedeemTicket, [42, 201, 1, 800, 600])
+  h.request(20, Surface.Attach, [42, 0, 0])
+  h.request(20, Surface.Commit)
+  h.client.drainEvents()
+
+  // Matching 400x300 configure preserves the fresh binding.
+  configureAndAck(400, 300)
+  expect(surface.resizeGeneration).toBe(1)
+  expect(h.conn.webGpu.activeBindingCount).toBe(1)
+  expect(h.client.drainEvents()).toEqual([])
+
+  // Subsequent genuine resize to 500x350 revokes the fresh binding with Reason.Resized.
+  configureAndAck(500, 350)
+  expect(surface.resizeGeneration).toBe(2)
+  expect(h.conn.webGpu.activeBindingCount).toBe(0)
+  expect(h.client.drainEvents()).toContainEqual({
+    objectId: 32,
+    opcode: GpuEvent.Revoked,
+    args: [Reason.Resized],
+  })
+  h.server.dispose()
+})

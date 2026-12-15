@@ -759,8 +759,17 @@ async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
   await waitNonBlankDigest(page, gearsCanvas)
 
   await closeWaylandByTitle(page, WindowTitle.WinkGears, desktop)
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'GEARS_OK')
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'webgpu_errors=0 device_lost=0')
+  await focusByChord(page, desktop, PRIMARY_TERMINAL)
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toContain('GEARS_OK')
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toContain('webgpu_errors=0 device_lost=0')
   await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }
@@ -787,12 +796,12 @@ async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
   expect(await readCanvasTokens(page, [sceneCanvas])).toEqual(['canvas-0'])
 
   await closeWaylandByTitle(page, WindowTitle.WinkScene, desktop)
-  await waitTerminalContains(
-    page,
-    desktop,
-    PRIMARY_TERMINAL,
-    'SCENE_OK webgpu_errors=0 device_lost=0',
-  )
+  await focusByChord(page, desktop, PRIMARY_TERMINAL)
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkScene), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toContain('SCENE_OK webgpu_errors=0 device_lost=0')
   await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }

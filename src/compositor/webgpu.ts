@@ -62,14 +62,12 @@ function previousLogicalSize(surface: SurfaceState): { width: number; height: nu
   if (surface.configuredSize) return surface.configuredSize
   const committed = surface.committedBuffer
   if (!committed) return null
-  const viewport =
-    surface.viewport && !surface.viewport.destroyed ? surface.viewport.committed : null
   return logicalSurfaceSize({
     width: committed.width,
     height: committed.height,
     scale: surface.committedScale,
     transform: surface.committedTransform,
-    viewport,
+    viewport: surface.committedViewport,
   })
 }
 

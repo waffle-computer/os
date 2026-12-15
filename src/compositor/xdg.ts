@@ -449,6 +449,7 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
     xdgSurface.initialConfigureSent = false
     xdgSurface.initialAcked = false
     xdgSurface.pendingConfigures = []
+    surface.configuredSize = null
     return { needsInitialConfigure: false, willUnmap: true }
   }
 
