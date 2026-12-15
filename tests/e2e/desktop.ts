@@ -1,5 +1,35 @@
 import { expect, type Page } from '@playwright/test'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { WindowKind, type LayoutModeValue } from '../../src/wm'
+
+const ASSETS_DIR = 'dist/assets'
+const GPU_REPLAY_EXPORT_RE =
+  /\bas\s+createGpuService\b|\bexport\s+(?:async\s+)?function\s+createGpuService\b/
+const GPU_REPLAY_PATH_RE = /\/gpu\/replay/
+
+let cachedGpuReplayPaths: readonly string[] | undefined
+
+function gpuReplayAssetPaths(): readonly string[] {
+  if (cachedGpuReplayPaths) return cachedGpuReplayPaths
+  const matches: string[] = []
+  for (const file of readdirSync(ASSETS_DIR)) {
+    if (!file.endsWith('.js')) continue
+    const source = readFileSync(join(ASSETS_DIR, file), 'utf8')
+    if (GPU_REPLAY_EXPORT_RE.test(source)) matches.push(`/assets/${file}`)
+  }
+  if (matches.length === 0) {
+    throw new Error(`No emitted GPU replay chunk exporting createGpuService found in ${ASSETS_DIR}`)
+  }
+  cachedGpuReplayPaths = matches
+  return matches
+}
+
+export function isGpuReplayUrl(url: string): boolean {
+  if (GPU_REPLAY_PATH_RE.test(url)) return true
+  const pathname = url.split(/[?#]/, 1)[0] ?? url
+  return gpuReplayAssetPaths().some((assetPath) => pathname.endsWith(assetPath))
+}
 
 export interface DesktopModuleApi {
   visibleLines(): readonly string[]

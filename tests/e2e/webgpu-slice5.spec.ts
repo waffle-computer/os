@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
+import { isGpuReplayUrl } from './desktop'
 import { SUCCESSOR } from './gpu-exec'
 import { Guest, gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -60,8 +61,7 @@ async function checkGuest(page: Page, replay: string[], requireAdapter = false) 
 function trackReplay(page: Page) {
   const replay: string[] = []
   page.on('request', (request) => {
-    if (/\/assets\/service-(?!worker-|pipes-)[^/]+\.js$|\/gpu\/replay/.test(request.url()))
-      replay.push(request.url())
+    if (isGpuReplayUrl(request.url())) replay.push(request.url())
   })
   return replay
 }

@@ -1,18 +1,16 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
-import { canvasDigest } from './desktop'
+import { canvasDigest, isGpuReplayUrl } from './desktop'
 import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
 import { test } from './workspace'
-
-const GPU_REPLAY_CHUNK_RE = /\/assets\/service-(?!worker-|pipes-)[^/]+\.js$|\/gpu\/replay/
 
 function trackGpuReplayRequests(page: Page): () => boolean {
   const urls: string[] = []
   page.on('request', (request) => {
     urls.push(request.url())
   })
-  return () => urls.some((url) => GPU_REPLAY_CHUNK_RE.test(url))
+  return () => urls.some((url) => isGpuReplayUrl(url))
 }
 
 async function closeWindowAndCheckPrompt(page: Page): Promise<void> {

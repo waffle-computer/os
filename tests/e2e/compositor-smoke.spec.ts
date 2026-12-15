@@ -1,8 +1,7 @@
 import { expect } from '@playwright/test'
 import { command, start } from './console'
+import { isGpuReplayUrl } from './desktop'
 import { current, test } from './workspace'
-
-const GPU_REPLAY_CHUNK_RE = /\/assets\/service-(?!worker-|pipes-)[^/]+\.js$|\/gpu\/replay/
 
 test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, and zero GPU replay fetch', async ({
   page,
@@ -15,7 +14,7 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
   await start(page)
 
   // Before any Wayland surface maps, neither the display worker nor GPU replay chunk should load.
-  expect(requestedUrls.some((url) => GPU_REPLAY_CHUNK_RE.test(url))).toBe(false)
+  expect(requestedUrls.some((url) => isGpuReplayUrl(url))).toBe(false)
 
   const sessionHandle = await current(page)
   const report = await sessionHandle.evaluate(async (session) => {
@@ -280,8 +279,8 @@ test('display SHM smoke: alpha ramps, retained damage, DPR resize, 20 surfaces, 
   const resourceUrls = await page.evaluate(() =>
     performance.getEntriesByType('resource').map((entry) => entry.name),
   )
-  expect(requestedUrls.some((url) => GPU_REPLAY_CHUNK_RE.test(url))).toBe(false)
-  expect(resourceUrls.some((url) => GPU_REPLAY_CHUNK_RE.test(url))).toBe(false)
+  expect(requestedUrls.some((url) => isGpuReplayUrl(url))).toBe(false)
+  expect(resourceUrls.some((url) => isGpuReplayUrl(url))).toBe(false)
 
   // Ghostty stays fully interactive after heavy surface create/teardown.
   await command(page, 'pwd', '/home/user')
