@@ -21,7 +21,8 @@ const BG_SCRIPT_BODY = [
   'import signal, sys, time',
   'signal.signal(signal.SIGHUP, signal.SIG_IGN)',
   'open(sys.argv[1], "w").write("alive")',
-  'time.sleep(60)',
+  'while True:',
+  '  time.sleep(60)',
 ].join('\n')
 
 const Shell = {
@@ -91,10 +92,49 @@ async function waitForPrompt(page: Page, pattern: RegExp) {
   await expect.poll(() => screen(page), { timeout: POLL_TIMEOUT_MS }).toMatch(pattern)
 }
 
+function extractShellOutput(
+  before: string,
+  after: string,
+  line: string,
+  prompt: RegExp,
+): string | undefined {
+  const delta = after.startsWith(before) ? after.slice(before.length) : after
+  const echoIndex = delta.lastIndexOf(line)
+  if (echoIndex < 0) return undefined
+  const afterEcho = delta.slice(echoIndex + line.length)
+  if (!afterEcho.startsWith('\n')) return undefined
+  const body = afterEcho.slice(1)
+  const match = prompt.exec(body)
+  if (!match) return undefined
+  return body.slice(0, match.index)
+}
+
 async function runInShell(page: Page, line: string, expected: string, prompt: RegExp) {
+  const before = await screen(page)
   await submit(page, line)
-  await waitForOutput(page, expected)
-  await waitForPrompt(page, prompt)
+  await expect
+    .poll(async () => extractShellOutput(before, await screen(page), line, prompt), {
+      timeout: POLL_TIMEOUT_MS,
+    })
+    .toContain(expected)
+}
+
+async function startCapturedShells(owner: Awaited<ReturnType<typeof current>>) {
+  return owner.evaluateHandle(
+    (s, cmds) => {
+      let settledCount = 0
+      const track = (run: ReturnType<typeof s.runCaptured>) => {
+        void run.finally(() => {
+          settledCount++
+        })
+        return run
+      }
+      const dashRun = track(s.runCaptured(cmds.dash, ['-c', 'echo hello | grep hello']))
+      const shRun = track(s.runCaptured(cmds.sh, ['-c', 'echo ok | grep ok']))
+      return { dashRun, shRun, settled: () => settledCount > 0 }
+    },
+    { dash: Shell.Dash, sh: Shell.BinSh },
+  )
 }
 
 async function startLiveCat(page: Page, tag: string) {
@@ -184,22 +224,7 @@ test('readiness join: dash, /bin/sh, and bash wait for held grep and python-stdl
     await waitForOutput(page, `${Shell.Dash} cancelled\n~ $`)
     await command(page, 'pwd', '/home/user')
 
-    const captured = await owner.evaluateHandle(
-      (s, cmds) => {
-        const dashRun = s.runCaptured(cmds.dash, ['-c', 'echo hello | grep hello'])
-        const shRun = s.runCaptured(cmds.sh, ['-c', 'echo ok | grep ok'])
-        let dashDone = false
-        let shDone = false
-        void dashRun.finally(() => {
-          dashDone = true
-        })
-        void shRun.finally(() => {
-          shDone = true
-        })
-        return { dashRun, shRun, settled: () => dashDone || shDone }
-      },
-      { dash: Shell.Dash, sh: Shell.BinSh },
-    )
+    const captured = await startCapturedShells(owner)
 
     await submit(page, `${Shell.Bash} -c 'echo hi | grep hi'`)
     await waitForOutput(page, `~ $ ${Shell.Bash} -c 'echo hi | grep hi'`)
@@ -333,13 +358,28 @@ test('orphan background teardown stops SIGHUP-ignoring children on dash/bash exi
     await expect
       .poll(
         () =>
-          owner.evaluate((s, path) => Boolean(s.runtime.filesystem.lookup(path)), entry.sentinel),
+          owner.evaluate(
+            async (s, path) => Boolean(await s.runtime.filesystem.lookup(path)),
+            entry.sentinel,
+          ),
         { timeout: POLL_TIMEOUT_MS },
       )
       .toBe(true)
     await runInShell(page, `echo drain-${entry.cmd}`, `drain-${entry.cmd}`, entry.prompt)
-    await submit(page, 'exit')
-    await waitForPrompt(page, Prompt.Launcher)
+    const beforeExit = await screen(page)
+    await submit(page, `echo exit-drain-${entry.cmd}; exit`)
+    await expect
+      .poll(
+        async () =>
+          extractShellOutput(
+            beforeExit,
+            await screen(page),
+            `echo exit-drain-${entry.cmd}; exit`,
+            Prompt.Launcher,
+          ),
+        { timeout: POLL_TIMEOUT_MS },
+      )
+      .toContain(`exit-drain-${entry.cmd}`)
     expect(await owner.evaluate((s) => s.attached)).toBe(false)
     await command(page, `echo after-${entry.cmd}`, `after-${entry.cmd}`)
   }
@@ -429,7 +469,7 @@ test('interactive bash -i supports env, TERMCAP bracketed paste toggles, resize,
     await page.setViewportSize(ResizedViewport)
     await expect.poll(() => primaryGeometry(owner)).not.toEqual(initialGrid)
     const resizedGrid = await primaryGeometry(owner)
-    await runInShell(page, ':', ':', Prompt.Bash)
+    await runInShell(page, 'echo RESIZE_SYNC', 'RESIZE_SYNC', Prompt.Bash)
     await runInShell(
       page,
       'echo "D2=${COLUMNS}x${LINES}"',

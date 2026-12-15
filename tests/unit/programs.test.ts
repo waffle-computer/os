@@ -17,6 +17,7 @@ import { digest, Kind, stat } from '../../src/session/disk'
 import { Exit, LeaderExit } from '../../src/session/foreground'
 import { selection } from '../../src/session/ownership'
 import { isSystemShellUnit } from '../../src/session/programs'
+import { Provisioner } from '../../src/session/provision'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
@@ -302,6 +303,21 @@ for (const shellCommand of ['dash', '/bin/sh', 'bash'] as const) {
       }
       return servePayload(payloads, url)
     })
+    const waitEntries: Array<ReturnType<typeof Promise.withResolvers<void>>> = []
+    const origWait = Provisioner.prototype.wait
+    const waitSpy = spyOn(Provisioner.prototype, 'wait').mockImplementation(function (
+      this: Provisioner,
+      units,
+      signal,
+    ) {
+      waitEntries.shift()?.resolve()
+      return origWait.call(this, units, signal)
+    })
+    const nextWaitEntered = () => {
+      const entered = Promise.withResolvers<void>()
+      waitEntries.push(entered)
+      return entered.promise
+    }
     try {
       await session.open()
       await grepRequested.promise
@@ -312,8 +328,9 @@ for (const shellCommand of ['dash', '/bin/sh', 'bash'] as const) {
       expect(await fs.stat('/usr/bin/grep')).toBeUndefined()
 
       // Cancel a waiting foreground shell launch before grep publishes: no PTY attached.
+      const fgAbortWait = nextWaitEntered()
       const abortedLaunch = session.runForeground(shellCommand, ['-c', 'echo hi | grep hi'])
-      await Promise.resolve()
+      await fgAbortWait
       expect(session.attached).toBe(false)
       session.cancelLaunch()
       expect(await abortedLaunch).toEqual({ kind: Exit.Cancelled })
@@ -321,18 +338,22 @@ for (const shellCommand of ['dash', '/bin/sh', 'bash'] as const) {
 
       // Cancel a waiting captured shell launch cleanly via caller AbortSignal.
       const controller = new AbortController()
+      const capAbortWait = nextWaitEntered()
       const capturedAbort = session.runCaptured(shellCommand, ['-c', 'echo hi | grep hi'], {
         signal: controller.signal,
       })
-      await Promise.resolve()
+      await capAbortWait
       controller.abort(new Error('caller cancelled'))
       await expectRejection(capturedAbort, 'caller cancelled')
       expect(calls).toHaveLength(0)
 
       // Start foreground + captured shell launches; neither spawns until grep publishes.
+      const fgPendingWait = nextWaitEntered()
       const pendingFg = session.runForeground(shellCommand, ['-c', 'echo hi | grep hi'])
+      await fgPendingWait
+      const capPendingWait = nextWaitEntered()
       const pendingCap = session.runCaptured(shellCommand, ['-c', 'echo hi | grep hi'])
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await capPendingWait
       expect(session.attached).toBe(false)
       expect(calls).toHaveLength(0)
 
@@ -344,6 +365,7 @@ for (const shellCommand of ['dash', '/bin/sh', 'bash'] as const) {
       expect(calls).toHaveLength(2)
     } finally {
       holdGrep.resolve()
+      waitSpy.mockRestore()
       fetchSpy.mockRestore()
       await session.close()
     }
