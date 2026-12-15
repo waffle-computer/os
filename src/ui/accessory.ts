@@ -20,6 +20,7 @@ export function accessory(view: () => View | undefined) {
     const button = code ? document.createElement('button') : ctrl
     button.textContent = label
     button.onpointerdown = (event) => event.preventDefault()
+    button.onmousedown = (event) => event.preventDefault()
     button.onclick = () => {
       const terminal = view()
       if (!terminal) return

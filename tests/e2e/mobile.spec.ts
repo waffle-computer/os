@@ -133,3 +133,104 @@ test('the touch interrupt cancels a pending reset and returns to editing', async
   await expect.poll(() => screen(page)).toMatch(/\^C\n~ \$$/)
   await command(page, 'ls', 'safe')
 })
+
+test('touch tap defers terminal focus to pointerup without premature pointerdown focus or mousedown blur', async ({
+  page,
+}) => {
+  const result = await page.evaluate(() => {
+    const terminal = document.querySelector<HTMLElement>('#terminal')!
+    const canvas = document.querySelector<HTMLCanvasElement>('.ghostty-webgpu-canvas')!
+    const textarea = document.querySelector<HTMLTextAreaElement>('.ghostty-webgpu-input')!
+    const keyButton = document.querySelector<HTMLButtonElement>('#keys button')!
+    const box = canvas.getBoundingClientRect()
+    const x = box.left + box.width / 2
+    const y = box.top + box.height / 2
+
+    const makeTouch = (type: string, clientY: number, pointerId: number) =>
+      new PointerEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        pointerId,
+        pointerType: 'touch',
+        isPrimary: true,
+        buttons: type === 'pointerup' ? 0 : 1,
+        clientX: x,
+        clientY,
+      })
+
+    textarea.blur()
+    let focusEvents = 0
+    const onFocus = () => {
+      focusEvents++
+    }
+    textarea.addEventListener('focus', onFocus)
+
+    try {
+      // Touch pointerdown must NOT steal focus ahead of ghostty-webgpu's pointerup tap handler.
+      canvas.dispatchEvent(makeTouch('pointerdown', y, 11))
+      const activeAfterDown = document.activeElement === textarea
+      const focusAfterDown = focusEvents
+
+      // Completing the tap focuses textarea on pointerup; compatibility mousedown must be prevented.
+      canvas.dispatchEvent(makeTouch('pointerup', y, 11))
+      const activeAfterUp = document.activeElement === textarea
+      const focusAfterUp = focusEvents
+
+      const canvasMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      })
+      canvas.dispatchEvent(canvasMouseDown)
+      const activeAfterCanvasMouseDown = document.activeElement === textarea
+
+      // Compatibility mousedown on terminal padding or accessory buttons must not blur textarea.
+      const padMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      terminal.dispatchEvent(padMouseDown)
+      const keyMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true })
+      keyButton.dispatchEvent(keyMouseDown)
+
+      // A touch scroll pan while blurred must never focus the textarea.
+      textarea.blur()
+      canvas.dispatchEvent(makeTouch('pointerdown', y, 12))
+      canvas.dispatchEvent(makeTouch('pointermove', y - 48, 12))
+      canvas.dispatchEvent(makeTouch('pointerup', y - 48, 12))
+      const activeAfterPan = document.activeElement === textarea
+
+      // Tapping terminal padding focuses via click (after pointerdown/pointerup).
+      terminal.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+      const activeAfterPadClick = document.activeElement === textarea
+
+      return {
+        activeAfterDown,
+        focusAfterDown,
+        activeAfterUp,
+        focusAfterUp,
+        canvasMouseDownPrevented: canvasMouseDown.defaultPrevented,
+        activeAfterCanvasMouseDown,
+        padMouseDownPrevented: padMouseDown.defaultPrevented,
+        keyMouseDownPrevented: keyMouseDown.defaultPrevented,
+        activeAfterPan,
+        activeAfterPadClick,
+      }
+    } finally {
+      textarea.removeEventListener('focus', onFocus)
+    }
+  })
+
+  expect(result).toEqual({
+    activeAfterDown: false,
+    focusAfterDown: 0,
+    activeAfterUp: true,
+    focusAfterUp: 1,
+    canvasMouseDownPrevented: true,
+    activeAfterCanvasMouseDown: true,
+    padMouseDownPrevented: true,
+    keyMouseDownPrevented: true,
+    activeAfterPan: false,
+    activeAfterPadClick: true,
+  })
+  await expect(input(page)).toBeFocused()
+  await command(page, 'echo TOUCH_TAP_OK', 'TOUCH_TAP_OK')
+})

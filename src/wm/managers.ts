@@ -34,6 +34,92 @@ interface FrameNodes {
   readonly kind: WindowEntry<HTMLElement>['kind']
 }
 
+const PointerType = {
+  Touch: 'touch',
+} as const
+
+function isTouchPointer(event: PointerEvent): boolean {
+  return event.pointerType === PointerType.Touch
+}
+
+function isNodeTarget(target: EventTarget | null): target is Node {
+  if (typeof Node !== 'undefined') return target instanceof Node
+  return typeof target === 'object' && target !== null && 'nodeType' in target
+}
+
+function isTargetInside(container: HTMLElement, target: EventTarget | null): boolean {
+  return isNodeTarget(target) && container.contains(target)
+}
+
+function isDirectMountTarget(event: Event, body: HTMLElement, mount: HTMLElement): boolean {
+  return event.target === body || event.target === mount
+}
+
+function bindFrameFocus(
+  frame: HTMLElement,
+  bar: HTMLElement,
+  closeBtn: HTMLElement,
+  body: HTMLElement,
+  entry: WindowEntry<HTMLElement>,
+  host: WmHost<HTMLElement>,
+  signal: AbortSignal,
+): void {
+  const isTerminal = entry.kind === WindowKind.Terminal
+
+  frame.addEventListener(
+    'pointerdown',
+    (ev) => {
+      if (isTargetInside(closeBtn, ev.target)) return
+      // Defer touch focus on terminals so Ghostty owns tap-on-pointerup and touch scrolling.
+      if (isTerminal && isTouchPointer(ev)) return
+      host.focus(entry.id)
+    },
+    { signal, capture: true },
+  )
+
+  frame.addEventListener(
+    'focusin',
+    (ev) => {
+      if (isTargetInside(closeBtn, ev.target)) return
+      if (host.snapshot().focusedId !== entry.id) {
+        host.focus(entry.id)
+      }
+    },
+    { signal },
+  )
+
+  if (!isTerminal) return
+
+  bar.addEventListener(
+    'pointerup',
+    (ev) => {
+      if (!isTouchPointer(ev) || isTargetInside(closeBtn, ev.target)) return
+      host.focus(entry.id)
+    },
+    { signal },
+  )
+
+  body.addEventListener(
+    'mousedown',
+    (ev) => {
+      if (isDirectMountTarget(ev, body, entry.mount)) {
+        ev.preventDefault()
+      }
+    },
+    { signal },
+  )
+
+  body.addEventListener(
+    'click',
+    (ev) => {
+      if (isDirectMountTarget(ev, body, entry.mount)) {
+        host.focus(entry.id)
+      }
+    },
+    { signal },
+  )
+}
+
 const RESIZE_HANDLES: readonly (readonly [string, ResizeEdgeValue])[] = [
   ['wos-resize-e', ResizeEdge.Right],
   ['wos-resize-s', ResizeEdge.Bottom],
@@ -118,13 +204,7 @@ function buildWindowFrame(
     }
   }
 
-  frame.addEventListener(
-    'pointerdown',
-    () => {
-      host.focus(entry.id)
-    },
-    { signal, capture: true },
-  )
+  bindFrameFocus(frame, bar, closeBtn, body, entry, host, signal)
 
   bar.addEventListener(
     'mousedown',
