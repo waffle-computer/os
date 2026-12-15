@@ -107,6 +107,19 @@ describe('Window manager layouts', () => {
     expect(tree.root).toBeNull()
   })
 
+  test('TilingSplitTree balances batch insertion across the largest leaf instead of crushing the first window', () => {
+    const tree = new TilingSplitTree()
+    for (let i = 1; i <= 8; i++) {
+      tree.insert(`w${i}`, null, WORK)
+    }
+    const rects = tree.computeRects(WORK, 12)
+    expect(rects.size).toBe(8)
+    for (const rect of rects.values()) {
+      expect(rect.width).toBeGreaterThanOrEqual(280)
+      expect(rect.height).toBeGreaterThanOrEqual(320)
+    }
+  })
+
   test('computeMobileLayout reserves safe areas, keyboard inset, and switcher bar', () => {
     const phone = {
       width: 390,

@@ -8,7 +8,15 @@ import {
 import { existsSync, readFileSync } from 'node:fs'
 import { LayoutMode, type LayoutModeValue } from '../../src/wm'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
-import { canvasDigest, clickUncovered, focusWindow, loadDesktopModule } from './desktop'
+import {
+  canvasDigest,
+  clickUncovered,
+  expectNoWaylandLeaks,
+  focusWindow,
+  hasWorkerWebGpuAdapter,
+  loadDesktopModule,
+  openTerminalWindow,
+} from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { test } from './workspace'
@@ -115,13 +123,6 @@ async function launch(page: Page, app: WaylandApp) {
   await expect(windowOf(page, app)).toBeVisible()
 }
 
-async function openTerminal(page: Page, desktop: Desktop) {
-  const id = await desktop.evaluate((d) => d.openNewTerminal())
-  expect(id).not.toBeNull()
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
-  return id!
-}
-
 async function markPixel(page: Page, canvas: string, mark: Mark) {
   if (mark.at) return sampleCanvasPixel(page, canvas, mark.at[0], mark.at[1])
   return centerPixel(page, canvas)
@@ -193,17 +194,6 @@ async function expectPrompt(page: Page, desktop: Desktop, terminal: string) {
   await expect.poll(() => screen(page)).toMatch(PROMPT)
 }
 
-/** No Wayland window, surface, canvas or GPU binding survives its client. */
-async function expectNoLeaks(page: Page, desktop: Desktop) {
-  await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect(page.locator('.wayland-canvas, .wayland-subsurface-canvas')).toHaveCount(0)
-  await expect
-    .poll(() => desktop.evaluate((d) => d.desktopSnapshot()))
-    .toMatchObject({ waylandSurfaces: 0, gpuBindings: 0, popupCount: 0 })
-  const ids = await desktop.evaluate((d) => d.desktopSnapshot().windowIds)
-  expect(ids.every((id) => id.startsWith('terminal-'))).toBe(true)
-}
-
 test('SHM client and Ghostty run together across floating and scrolling layouts', async ({
   page,
 }) => {
@@ -213,7 +203,7 @@ test('SHM client and Ghostty run together across floating and scrolling layouts'
   const desktop = await loadDesktopModule(page)
   await launch(page, shm)
   await expectFrames(page, shm)
-  const terminal = await openTerminal(page, desktop)
+  const terminal = await openTerminalWindow(page, desktop)
   await command(page, 'echo LIVE_FLOATING', 'LIVE_FLOATING')
 
   await swapLayout(page, desktop, LayoutMode.Scrolling)
@@ -235,7 +225,7 @@ test('SHM client and Ghostty run together across floating and scrolling layouts'
   }
   await closeWindow(page, shm)
   await expectPrompt(page, desktop, PRIMARY)
-  await expectNoLeaks(page, desktop)
+  await expectNoWaylandLeaks(page, desktop)
   await command(page, 'pwd', '/home/user')
 })
 
@@ -248,36 +238,16 @@ async function launchWebGpuContext(
   return playwright[browserName].launchPersistentContext('', { baseURL, args })
 }
 
-/** The display worker renders WebGPU, so the engine must offer an adapter inside a Worker. */
-async function workerAdapter(page: Page) {
-  return page.evaluate(async () => {
-    const source =
-      'onmessage = async () => postMessage(Boolean(await navigator.gpu?.requestAdapter()))'
-    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
-    const worker = new Worker(url)
-    try {
-      return await new Promise<boolean>((resolve) => {
-        worker.onmessage = (event) => resolve(event.data === true)
-        worker.onerror = () => resolve(false)
-        worker.postMessage(null)
-      })
-    } finally {
-      worker.terminate()
-      URL.revokeObjectURL(url)
-    }
-  })
-}
-
 async function runThreeWindowGate(page: Page) {
   const shm = shmApp()
   const gpu = gpuApp()
   const desktop = await loadDesktopModule(page)
   await launch(page, shm)
   await expectFrames(page, shm)
-  const gpuTerminal = await openTerminal(page, desktop)
+  const gpuTerminal = await openTerminalWindow(page, desktop)
   await launch(page, gpu)
   await expectFrames(page, gpu)
-  const shell = await openTerminal(page, desktop)
+  const shell = await openTerminalWindow(page, desktop)
   await command(page, 'echo LIVE_THREE_FLOATING', 'LIVE_THREE_FLOATING')
 
   // Both Wayland windows show their own pixels at the same time.
@@ -311,7 +281,7 @@ async function runThreeWindowGate(page: Page) {
   await expectOutput(page, desktop, gpuTerminal, ended)
   await expectPrompt(page, desktop, gpuTerminal)
   await expectPrompt(page, desktop, PRIMARY)
-  await expectNoLeaks(page, desktop)
+  await expectNoWaylandLeaks(page, desktop)
   await liveCommand(page, desktop, shell, 'LIVE_AFTER_CLOSE')
 }
 
@@ -326,7 +296,10 @@ test('WebGPU client, SHM client and Ghostty run together across layouts', async 
     context = await launchWebGpuContext(browserName, playwright, baseURL)
     const page = await context.newPage()
     await start(page)
-    test.skip(!(await workerAdapter(page)), `${browserName} offers no WebGPU adapter in Workers`)
+    test.skip(
+      !(await hasWorkerWebGpuAdapter(page)),
+      `${browserName} offers no WebGPU adapter in Workers`,
+    )
     await runThreeWindowGate(page)
   } finally {
     await context?.close()

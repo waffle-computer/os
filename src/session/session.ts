@@ -8,6 +8,7 @@ import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
 import { bootImage } from './boot'
 import type { Image, Manifest } from './catalog'
 import type { Confirmation } from './ownership'
+import { PreviewDemos } from './demos'
 import { defaults, directory, lookup, type CaptureOptions } from './programs'
 import { Provisioner } from './provision'
 import {
@@ -93,6 +94,7 @@ export class Session {
   private readonly primaryChannel: TerminalChannel
   private runtime?: Runtime
   private image?: Provisioner
+  private demos = new PreviewDemos()
   private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
   private waylandPending?: Promise<WaylandRuntimePort>
   private waiting = new AbortController()
@@ -180,6 +182,7 @@ export class Session {
       )
       if (signal.aborted) return
       this.waiting = new AbortController()
+      this.demos = new PreviewDemos()
       this.image = new Provisioner(
         runtime.filesystem,
         this.platform.image,
@@ -454,6 +457,7 @@ export class Session {
         config.env.PATH,
         config.cwd,
         signal,
+        this.demos,
       )
       const outcome = await this.exclusive(async () => {
         signal.throwIfAborted()
@@ -692,6 +696,7 @@ export class Session {
     const { runtime, waylandPort, waylandPending } = this
     this.runtime = undefined
     this.image = undefined
+    this.demos = new PreviewDemos()
     this.waylandPort = undefined
     this.waylandPending = undefined
     if (waylandPort) {

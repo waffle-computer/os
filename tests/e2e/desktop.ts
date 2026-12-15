@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WindowKind, type LayoutModeValue } from '../../src/wm'
+import { screen } from './workspace'
 
 const ASSETS_DIR = 'dist/assets'
 const GPU_REPLAY_EXPORT_RE =
@@ -145,4 +146,48 @@ export async function focusWindow(
   if (body) await page.mouse.click(body.x, body.y)
   else await clickUncovered(page, `${frame} .wos-win-title`)
   await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(id)
+}
+
+export async function openTerminalWindow(
+  page: Page,
+  desktop: Awaited<ReturnType<typeof loadDesktopModule>>,
+): Promise<string> {
+  const id = await desktop.evaluate((d) => d.openNewTerminal())
+  expect(id).not.toBeNull()
+  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  return id!
+}
+
+/** No Wayland window, surface, canvas or GPU binding survives its client. */
+export async function expectNoWaylandLeaks(
+  page: Page,
+  desktop: Awaited<ReturnType<typeof loadDesktopModule>>,
+): Promise<void> {
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+  await expect(page.locator('.wayland-canvas, .wayland-subsurface-canvas')).toHaveCount(0)
+  await expect
+    .poll(() => desktop.evaluate((d) => d.desktopSnapshot()))
+    .toMatchObject({ waylandSurfaces: 0, gpuBindings: 0, popupCount: 0 })
+  const ids = await desktop.evaluate((d) => d.desktopSnapshot().windowIds)
+  expect(ids.every((id) => id.startsWith('terminal-'))).toBe(true)
+}
+
+/** The display worker renders WebGPU, so the engine must offer an adapter inside a Worker. */
+export async function hasWorkerWebGpuAdapter(page: Page): Promise<boolean> {
+  return page.evaluate(async () => {
+    const source =
+      'onmessage = async () => postMessage(Boolean(await navigator.gpu?.requestAdapter()))'
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }))
+    const worker = new Worker(url)
+    try {
+      return await new Promise<boolean>((resolve) => {
+        worker.onmessage = (event) => resolve(event.data === true)
+        worker.onerror = () => resolve(false)
+        worker.postMessage(null)
+      })
+    } finally {
+      worker.terminate()
+      URL.revokeObjectURL(url)
+    }
+  })
 }

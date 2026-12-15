@@ -712,8 +712,11 @@ export function createTilingWindowManager(): WindowManagerModule<HTMLElement> {
     },
     computeDesktop(snap) {
       const work = computeWorkArea(snap.viewport)
+      const initialPopulate = tree.root === null
       for (const win of snap.windows) {
-        if (!tree.contains(win.id)) tree.insert(win.id, snap.focusedId, work)
+        if (!tree.contains(win.id)) {
+          tree.insert(win.id, initialPopulate ? null : snap.focusedId, work)
+        }
       }
       return {
         rects: tree.computeRects(work),
