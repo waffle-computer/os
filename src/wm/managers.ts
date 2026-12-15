@@ -296,7 +296,7 @@ function configureStatesFor(
 interface ManagerStrategy {
   readonly className: string
   readonly allowBorderlessSingleTerminal?: boolean
-  onAdd?(entry: WindowEntry<HTMLElement>, snap: WmSnapshot<HTMLElement>): void
+  onAdd?(entry: WindowEntry<HTMLElement>, snap: WmSnapshot<HTMLElement>, initialSync: boolean): void
   onChange?(entry: WindowEntry<HTMLElement>, snap: WmSnapshot<HTMLElement>): void
   onRemove?(id: string): void
   onFocus?(id: string | null): void
@@ -368,6 +368,7 @@ function createBaseManager(
       const frames = new Map<string, FrameNodes>()
 
       const ensureFrames = (snap: WmSnapshot<HTMLElement>) => {
+        const initialSync = frames.size === 0
         const liveIds = new Set<string>()
         for (const win of snap.windows) {
           liveIds.add(win.id)
@@ -379,7 +380,7 @@ function createBaseManager(
             strategy.onChange?.(win, snap)
             continue
           }
-          strategy.onAdd?.(win, snap)
+          strategy.onAdd?.(win, snap, initialSync)
           const drag = strategy.createDragHandler?.(win.id, host, render, signal)
           const resize = strategy.createResizeHandler?.(win.id, host, render, signal)
           const nodes = buildWindowFrame(doc, win, host, signal, drag, resize)
@@ -704,8 +705,8 @@ export function createTilingWindowManager(): WindowManagerModule<HTMLElement> {
   const tree = new TilingSplitTree()
   return createBaseManager(LayoutMode.Tiling, {
     className: 'wos-wm-tiling',
-    onAdd(entry, snap) {
-      tree.insert(entry.id, snap.focusedId, computeWorkArea(snap.viewport))
+    onAdd(entry, snap, initialSync) {
+      tree.insert(entry.id, initialSync ? null : snap.focusedId, computeWorkArea(snap.viewport))
     },
     onRemove(id) {
       tree.remove(id)

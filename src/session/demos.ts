@@ -1,27 +1,68 @@
-import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
+import { Errno, type RootedFilesystem, type RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
-import { decode, digest, Kind, rooted, stat, write } from './disk'
-import { HOME } from './storage'
+import {
+  DEMO_FILE_PATTERN,
+  DEMO_MANIFEST_MAX_BYTES,
+  DEMO_MANIFEST_SCHEMA,
+  DEMO_MANIFEST_URL,
+  DEMO_MAX_BYTES,
+  DEMO_SHA256_PATTERN,
+  DEMO_URL_PREFIX,
+  DEMO_WASM_EXTENSION,
+  hasWasmMagic,
+  isValidDemoName,
+  WASM_MAGIC,
+  type PreviewDemoEntry,
+} from './demo-contract'
+import { decode, digest, errno, Kind, rooted, stat, write } from './disk'
 
-export const DEMO_MANIFEST_SCHEMA = 'waffle-os-preview-demos/1'
-export const DEMO_MANIFEST_URL = '/demos/manifest.json'
-const DEMO_URL_PREFIX = '/demos/'
-const LOCAL_BIN_ROOT_PARTS = ['home', 'user', '.local', 'bin'] as const
-const LOCAL_BIN_REL = 'home/user/.local/bin'
-const LOCAL_BIN_ABS = `${HOME}/.local/bin`
-const DEMO_MAX_MANIFEST_BYTES = 1 * 1024 * 1024
-const DEMO_MAX_WASM_BYTES = 64 * 1024 * 1024
-const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d] as const
-const DEMO_NAME_PATTERN = /^[A-Za-z0-9._-]+$/
-const DEMO_FILE_PATTERN = /^[A-Za-z0-9._-]+\.wasm$/
-const DEMO_SHA256_PATTERN = /^[0-9a-f]{64}$/
-
-export interface PreviewDemoEntry {
-  readonly name: string
-  readonly file: string
-  readonly bytes: number
-  readonly sha256: string
+export {
+  DEMO_MANIFEST_MAX_BYTES,
+  DEMO_MANIFEST_SCHEMA,
+  DEMO_MANIFEST_URL,
+  DEMO_MAX_BYTES,
+  type PreviewDemoEntry,
 }
+
+export const DEMO_CACHE_DIR = '/var/cache/waffle-demos'
+const DEMO_CACHE_ROOT_PARTS = ['var', 'cache', 'waffle-demos'] as const
+const DEMO_CACHE_REL = 'var/cache/waffle-demos'
+const DEMO_HASH_PREFIX_LEN = 16
+const READ_ACCESS = 'read'
+const READ_CHUNK_BYTES = 512 * 1024
+
+const HttpStatus = {
+  NotFound: 404,
+} as const
+
+const CacheStatus = {
+  Valid: 'valid',
+  Missing: 'missing',
+  Mismatch: 'mismatch',
+  Conflict: 'conflict',
+} as const
+
+const ManifestFetchKind = {
+  Loaded: 'loaded',
+  Absent: 'absent',
+  Transient: 'transient',
+} as const
+
+type EntryVersion = Awaited<ReturnType<RootedFilesystem['stat']>>['version']
+
+type CachedCheck =
+  | { readonly kind: typeof CacheStatus.Valid }
+  | { readonly kind: typeof CacheStatus.Missing }
+  | { readonly kind: typeof CacheStatus.Mismatch; readonly version: EntryVersion }
+  | { readonly kind: typeof CacheStatus.Conflict }
+
+type ManifestFetchResult =
+  | {
+      readonly kind: typeof ManifestFetchKind.Loaded
+      readonly entries: ReadonlyMap<string, PreviewDemoEntry>
+    }
+  | { readonly kind: typeof ManifestFetchKind.Absent }
+  | { readonly kind: typeof ManifestFetchKind.Transient }
 
 export type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
@@ -32,13 +73,36 @@ export interface PreviewDemosOptions {
   readonly maxWasmBytes?: number
 }
 
-function isValidDemoName(name: string): boolean {
-  return name.length > 0 && name !== '.' && name !== '..' && DEMO_NAME_PATTERN.test(name)
+export function demoCacheFileName(entry: Pick<PreviewDemoEntry, 'name' | 'sha256'>): string {
+  return `${entry.name}-${entry.sha256.slice(0, DEMO_HASH_PREFIX_LEN)}${DEMO_WASM_EXTENSION}`
 }
 
-function hasWasmMagic(bytes: Uint8Array): boolean {
-  if (bytes.byteLength < WASM_MAGIC.length) return false
-  return WASM_MAGIC.every((expected, index) => bytes[index] === expected)
+export function demoCachePath(entry: Pick<PreviewDemoEntry, 'name' | 'sha256'>): string {
+  return `${DEMO_CACHE_DIR}/${demoCacheFileName(entry)}`
+}
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted()
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(abortReason(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
 }
 
 function parseEntry(raw: unknown, maxWasmBytes: number): PreviewDemoEntry | null {
@@ -75,83 +139,211 @@ function parseManifest(
   return entries
 }
 
+async function readStreamChunks(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  maxBytes: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<{ readonly parts: readonly Uint8Array[]; readonly total: number }> {
+  const parts: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    signal?.throwIfAborted()
+    const next = signal ? await awaitWithSignal(reader.read(), signal) : await reader.read()
+    if (next.done) break
+    total += next.value.byteLength
+    if (total > maxBytes) throw new Error(`${label} exceeded ${maxBytes} bytes`)
+    parts.push(next.value)
+  }
+  return { parts, total }
+}
+
 async function readBounded(
   response: Response,
   maxBytes: number,
   label: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   if (!response.ok || !response.body) {
     throw new Error(`${label} returned ${response.status}`)
   }
   const reader = response.body.getReader()
-  const parts: Uint8Array[] = []
-  let total = 0
+  let read: { readonly parts: readonly Uint8Array[]; readonly total: number }
   try {
-    for (;;) {
-      signal.throwIfAborted()
-      const next = await reader.read()
-      if (next.done) break
-      total += next.value.byteLength
-      if (total > maxBytes) throw new Error(`${label} exceeded ${maxBytes} bytes`)
-      parts.push(next.value)
-    }
+    read = await readStreamChunks(reader, maxBytes, label, signal)
   } catch (error) {
     await reader.cancel(error).catch(() => {})
     throw error
   } finally {
     reader.releaseLock()
   }
-  const output = new Uint8Array(total)
+  const output = new Uint8Array(read.total)
   let offset = 0
-  for (const part of parts) {
+  for (const part of read.parts) {
     output.set(part, offset)
     offset += part.byteLength
   }
   return output
 }
 
-async function ensureLocalBinDir(root: RootedFilesystem, signal: AbortSignal): Promise<void> {
+async function ensureDirSegment(root: RootedFilesystem, path: string): Promise<void> {
+  const existing = await stat(root, path)
+  if (existing) {
+    if (existing.kind !== Kind.Directory) throw new Error(`Expected directory at /${path}`)
+    return
+  }
+  try {
+    await root.mkdir(path, { mode: Mode.Executable })
+  } catch (error) {
+    if (errno(error) !== Errno.EEXIST) throw error
+    const raced = await stat(root, path)
+    if (raced?.kind !== Kind.Directory) throw new Error(`Expected directory at /${path}`)
+  }
+}
+
+async function ensureDemoCacheDir(root: RootedFilesystem, signal: AbortSignal): Promise<void> {
   let current = ''
-  for (const segment of LOCAL_BIN_ROOT_PARTS) {
+  for (const segment of DEMO_CACHE_ROOT_PARTS) {
     signal.throwIfAborted()
     current = current ? `${current}/${segment}` : segment
-    const entry = await stat(root, current)
-    if (!entry) {
-      await root.mkdir(current, { mode: Mode.Executable })
-      continue
-    }
-    if (entry.kind !== Kind.Directory) throw new Error(`Expected directory at /${current}`)
+    await ensureDirSegment(root, current)
   }
+}
+
+async function readExactBytes(
+  file: Awaited<ReturnType<RootedFilesystem['open']>>,
+  expectedBytes: number,
+  signal: AbortSignal,
+): Promise<Uint8Array | null> {
+  const output = new Uint8Array(expectedBytes)
+  let offset = 0
+  while (offset < expectedBytes) {
+    signal.throwIfAborted()
+    const end = Math.min(offset + READ_CHUNK_BYTES, expectedBytes)
+    const count = await file.read(output.subarray(offset, end))
+    if (count <= 0) return null
+    offset += count
+  }
+  const extra = new Uint8Array(1)
+  if ((await file.read(extra)) !== 0) return null
+  return output
+}
+
+async function openForRead(
+  root: RootedFilesystem,
+  relPath: string,
+): Promise<Awaited<ReturnType<RootedFilesystem['open']>> | undefined> {
+  try {
+    return await root.open(relPath, { access: READ_ACCESS })
+  } catch (error) {
+    if (errno(error) === Errno.ENOENT) return undefined
+    throw error
+  }
+}
+
+async function inspectCachedDemo(
+  root: RootedFilesystem,
+  relPath: string,
+  entry: PreviewDemoEntry,
+  signal: AbortSignal,
+): Promise<CachedCheck> {
+  signal.throwIfAborted()
+  const info = await stat(root, relPath)
+  if (!info) return { kind: CacheStatus.Missing }
+  if (info.kind !== Kind.File) return { kind: CacheStatus.Conflict }
+  if ((info.mode & Mode.Permissions) !== Mode.Executable || info.size !== BigInt(entry.bytes)) {
+    return { kind: CacheStatus.Mismatch, version: info.version }
+  }
+  const file = await openForRead(root, relPath)
+  if (!file) return { kind: CacheStatus.Missing }
+  let bytes: Uint8Array | null
+  try {
+    bytes = await readExactBytes(file, entry.bytes, signal)
+  } finally {
+    await file.close()
+  }
+  if (!bytes || !hasWasmMagic(bytes) || (await digest(bytes)) !== entry.sha256) {
+    return { kind: CacheStatus.Mismatch, version: info.version }
+  }
+  return { kind: CacheStatus.Valid }
+}
+
+async function tryRenameNoReplace(
+  root: RootedFilesystem,
+  tempRel: string,
+  finalRel: string,
+): Promise<boolean> {
+  try {
+    await root.rename(tempRel, finalRel, { noReplace: true })
+    return true
+  } catch (error) {
+    if (errno(error) === Errno.EEXIST) return false
+    throw error
+  }
+}
+
+async function unlinkStaleVersion(
+  root: RootedFilesystem,
+  relPath: string,
+  version: EntryVersion,
+): Promise<void> {
+  try {
+    await root.unlink(relPath, { ifVersion: version })
+  } catch (error) {
+    if (errno(error) === Errno.ENOENT) return
+    throw error
+  }
+}
+
+async function publishVerifiedTemp(
+  root: RootedFilesystem,
+  tempRel: string,
+  finalRel: string,
+  entry: PreviewDemoEntry,
+  signal: AbortSignal,
+): Promise<void> {
+  if (await tryRenameNoReplace(root, tempRel, finalRel)) return
+  const existing = await inspectCachedDemo(root, finalRel, entry, signal)
+  if (existing.kind === CacheStatus.Valid) {
+    await root.unlink(tempRel).catch(() => {})
+    return
+  }
+  if (existing.kind === CacheStatus.Conflict) {
+    throw new Error(`Expected regular file at /${finalRel}`)
+  }
+  if (existing.kind === CacheStatus.Mismatch) {
+    await unlinkStaleVersion(root, finalRel, existing.version)
+  }
+  if (await tryRenameNoReplace(root, tempRel, finalRel)) return
+  const raced = await inspectCachedDemo(root, finalRel, entry, signal)
+  if (raced.kind === CacheStatus.Valid) {
+    await root.unlink(tempRel).catch(() => {})
+    return
+  }
+  throw new Error(`Could not publish verified preview demo at /${finalRel}`)
 }
 
 async function installAtomically(
   fs: RuntimeFilesystem,
-  name: string,
+  entry: PreviewDemoEntry,
   bytes: Uint8Array,
   signal: AbortSignal,
 ): Promise<string> {
-  const finalRel = `${LOCAL_BIN_REL}/${name}`
-  const tempRel = `${LOCAL_BIN_REL}/.${name}.${crypto.randomUUID()}.tmp`
+  const fileName = demoCacheFileName(entry)
+  const finalRel = `${DEMO_CACHE_REL}/${fileName}`
+  const tempRel = `${DEMO_CACHE_REL}/.${entry.name}.${crypto.randomUUID()}.tmp`
   await rooted(fs, async (root) => {
-    await ensureLocalBinDir(root, signal)
+    await ensureDemoCacheDir(root, signal)
     try {
       await write(root, tempRel, bytes, Mode.Executable, signal)
       signal.throwIfAborted()
-      await root.rename(tempRel, finalRel)
+      await publishVerifiedTemp(root, tempRel, finalRel, entry, signal)
     } catch (error) {
       await root.unlink(tempRel).catch(() => {})
       throw error
     }
   })
-  return `${LOCAL_BIN_ABS}/${name}`
-}
-
-async function hasInstalledDemo(fs: RuntimeFilesystem, name: string): Promise<boolean> {
-  return rooted(fs, async (root) => {
-    const entry = await stat(root, `${LOCAL_BIN_REL}/${name}`)
-    return entry?.kind === Kind.File
-  })
+  return `${DEMO_CACHE_DIR}/${fileName}`
 }
 
 export class PreviewDemos {
@@ -160,44 +352,54 @@ export class PreviewDemos {
   private readonly baseUrl: string
   private readonly maxWasmBytes: number
   private manifest?: Promise<ReadonlyMap<string, PreviewDemoEntry> | null>
-  private readonly installed = new Map<string, string>()
 
   constructor(options: PreviewDemosOptions = {}) {
     this.fetchImpl = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init))
     this.manifestUrl = options.manifestUrl ?? DEMO_MANIFEST_URL
     this.baseUrl = options.baseUrl ?? DEMO_URL_PREFIX
-    this.maxWasmBytes = options.maxWasmBytes ?? DEMO_MAX_WASM_BYTES
+    this.maxWasmBytes = options.maxWasmBytes ?? DEMO_MAX_BYTES
   }
 
-  private async fetchManifest(
-    signal: AbortSignal,
-  ): Promise<ReadonlyMap<string, PreviewDemoEntry> | null> {
-    signal.throwIfAborted()
+  private async fetchManifest(): Promise<ManifestFetchResult> {
     let response: Response
     try {
-      response = await this.fetchImpl(this.manifestUrl, { redirect: 'error', signal })
-    } catch (error) {
-      if (signal.aborted) throw error
-      return null
+      response = await this.fetchImpl(this.manifestUrl, { redirect: 'error' })
+    } catch {
+      return { kind: ManifestFetchKind.Transient }
     }
-    if (!response.ok || !response.body) return null
+    if (response.status === HttpStatus.NotFound) {
+      return { kind: ManifestFetchKind.Absent }
+    }
+    if (!response.ok || !response.body) {
+      return { kind: ManifestFetchKind.Transient }
+    }
+    let bytes: Uint8Array
     try {
-      const bytes = await readBounded(response, DEMO_MAX_MANIFEST_BYTES, this.manifestUrl, signal)
-      return parseManifest(decode(bytes), this.maxWasmBytes)
-    } catch (error) {
-      if (signal.aborted) throw error
-      return null
+      bytes = await readBounded(response, DEMO_MANIFEST_MAX_BYTES, this.manifestUrl)
+    } catch {
+      return { kind: ManifestFetchKind.Transient }
     }
+    const entries = parseManifest(decode(bytes), this.maxWasmBytes)
+    if (!entries) return { kind: ManifestFetchKind.Absent }
+    return { kind: ManifestFetchKind.Loaded, entries }
   }
 
-  private loadManifest(signal: AbortSignal): Promise<ReadonlyMap<string, PreviewDemoEntry> | null> {
-    if (this.manifest) return this.manifest
-    const pending = this.fetchManifest(signal).catch((error) => {
-      if (this.manifest === pending) this.manifest = undefined
-      throw error
+  private startManifestFetch(): Promise<ReadonlyMap<string, PreviewDemoEntry> | null> {
+    const pending = this.fetchManifest().then((result) => {
+      if (result.kind === ManifestFetchKind.Loaded) return result.entries
+      if (result.kind === ManifestFetchKind.Transient && this.manifest === pending) {
+        this.manifest = undefined
+      }
+      return null
     })
     this.manifest = pending
     return pending
+  }
+
+  private loadManifest(signal: AbortSignal): Promise<ReadonlyMap<string, PreviewDemoEntry> | null> {
+    signal.throwIfAborted()
+    const pending = this.manifest ?? this.startManifestFetch()
+    return awaitWithSignal(pending, signal)
   }
 
   async resolve(
@@ -211,9 +413,13 @@ export class PreviewDemos {
     const entry = manifest.get(name)
     if (!entry) return undefined
 
-    const installPath = `${LOCAL_BIN_ABS}/${name}`
-    if (this.installed.get(name) === entry.sha256 && (await hasInstalledDemo(fs, name))) {
-      return installPath
+    const fileName = demoCacheFileName(entry)
+    const finalRel = `${DEMO_CACHE_REL}/${fileName}`
+    const finalAbs = `${DEMO_CACHE_DIR}/${fileName}`
+    const cached = await rooted(fs, (root) => inspectCachedDemo(root, finalRel, entry, signal))
+    if (cached.kind === CacheStatus.Valid) return finalAbs
+    if (cached.kind === CacheStatus.Conflict) {
+      throw new Error(`Expected regular file at ${finalAbs}`)
     }
 
     signal.throwIfAborted()
@@ -230,8 +436,6 @@ export class PreviewDemos {
       throw new Error(`Preview demo ${name} SHA-256 mismatch`)
     }
 
-    const installedPath = await installAtomically(fs, name, bytes, signal)
-    this.installed.set(name, entry.sha256)
-    return installedPath
+    return installAtomically(fs, entry, bytes, signal)
   }
 }

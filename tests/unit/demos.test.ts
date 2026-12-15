@@ -1,10 +1,18 @@
 import { afterEach, expect, test } from 'bun:test'
-import type { RuntimeFilesystem } from '@waffle-os/runtime'
+import {
+  Errno,
+  VfsErrnoError,
+  type RootedFilesystem,
+  type RuntimeFilesystem,
+} from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import { Mode, type Image, type Unit } from '../../src/session/catalog'
 import {
+  DEMO_CACHE_DIR,
   DEMO_MANIFEST_SCHEMA,
   DEMO_MANIFEST_URL,
+  demoCacheFileName,
+  demoCachePath,
   PreviewDemos,
   type FetchLike,
 } from '../../src/session/demos'
@@ -14,6 +22,7 @@ import type { Provisioner } from '../../src/session/provision'
 import { fixture } from './fixture'
 
 const disks: Array<Awaited<ReturnType<typeof createTestFilesystem>>> = []
+const DEMO_CACHE_REL = DEMO_CACHE_DIR.slice(1)
 
 afterEach(async () => {
   while (disks.length > 0) {
@@ -38,19 +47,26 @@ async function makeFs() {
   return runtimeFs
 }
 
+async function readOpenFile(
+  file: Awaited<ReturnType<RootedFilesystem['open']>>,
+  size: number,
+): Promise<Uint8Array> {
+  const buffer = new Uint8Array(size)
+  let offset = 0
+  while (offset < buffer.length) {
+    const count = await file.read(buffer.subarray(offset))
+    if (count <= 0) break
+    offset += count
+  }
+  return buffer.subarray(0, offset)
+}
+
 async function readRootFile(fs: RuntimeFilesystem, relPath: string): Promise<Uint8Array> {
   return rooted(fs, async (root) => {
     const file = await root.open(relPath, { access: 'read' })
     try {
       const info = await root.stat(relPath, { follow: false })
-      const buffer = new Uint8Array(Number(info.size))
-      let offset = 0
-      while (offset < buffer.length) {
-        const count = await file.read(buffer.subarray(offset))
-        if (count <= 0) break
-        offset += count
-      }
-      return buffer.subarray(0, offset)
+      return await readOpenFile(file, Number(info.size))
     } finally {
       await file.close()
     }
@@ -67,8 +83,48 @@ function requestUrl(input: string | URL | Request): string {
   return input.url
 }
 
-function mockFetchOf(handler: (url: string) => Response | Promise<Response>): FetchLike {
-  return (input) => Promise.resolve(handler(requestUrl(input)))
+function mockFetchOf(
+  handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
+): FetchLike {
+  return (input, init) => Promise.resolve(handler(requestUrl(input), init))
+}
+
+async function makeDemoFixture(name: string, seed: number) {
+  const wasm = fakeWasm(seed)
+  const sha256 = await digest(wasm)
+  const file = `${name}.wasm`
+  const expectedFile = demoCacheFileName({ name, sha256 })
+  const expectedAbs = demoCachePath({ name, sha256 })
+  const expectedRel = `${DEMO_CACHE_REL}/${expectedFile}`
+  const manifest = JSON.stringify({
+    schema: DEMO_MANIFEST_SCHEMA,
+    commands: [{ name, file, bytes: wasm.byteLength, sha256 }],
+  })
+  return { wasm, sha256, file, expectedFile, expectedAbs, expectedRel, manifest }
+}
+
+function demoFetch(
+  manifest: string,
+  file: string,
+  wasm: Uint8Array<ArrayBuffer>,
+  log?: string[],
+): FetchLike {
+  return mockFetchOf((url) => {
+    log?.push(url)
+    if (url === DEMO_MANIFEST_URL) return new Response(manifest, { status: 200 })
+    if (url === `/demos/${file}`) return new Response(wasm, { status: 200 })
+    return new Response(null, { status: 404 })
+  })
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
 }
 
 function stubProvisioner(knownNames: readonly string[] = []): Provisioner {
@@ -128,42 +184,57 @@ test('PreviewDemos caches 404 and invalid manifests cleanly after a single fetch
   expect(badUrls).toEqual([DEMO_MANIFEST_URL])
 })
 
-test('PreviewDemos verifies SHA-256, installs atomically at 0755, and reuses installed binary', async () => {
+test('PreviewDemos installs into content-addressed cache, preserves user ~/.local/bin files, and verifies SHA-256 on reuse', async () => {
   const fs = await makeFs()
-  const wasm = fakeWasm(42)
-  const sha256 = await digest(wasm)
-  const manifest = JSON.stringify({
-    schema: DEMO_MANIFEST_SCHEMA,
-    commands: [{ name: 'wink-gears', file: 'wink-gears.wasm', bytes: wasm.byteLength, sha256 }],
+  const signal = new AbortController().signal
+  const userTool = new TextEncoder().encode('#!/bin/sh\necho user-owned-script\n')
+  await rooted(fs, async (root) => {
+    await root.mkdir('home/user/.local', { mode: Mode.Executable })
+    await root.mkdir('home/user/.local/bin', { mode: Mode.Executable })
+    await write(root, 'home/user/.local/bin/wink-gears', userTool, Mode.Executable, signal)
   })
+
+  const { wasm, expectedAbs, expectedRel, file, manifest } = await makeDemoFixture('wink-gears', 42)
   const requests: string[] = []
   const demos = new PreviewDemos({
-    fetchImpl: mockFetchOf((url) => {
-      requests.push(url)
-      if (url === DEMO_MANIFEST_URL) return new Response(manifest, { status: 200 })
-      if (url === '/demos/wink-gears.wasm') return new Response(wasm, { status: 200 })
-      return new Response(null, { status: 404 })
-    }),
+    fetchImpl: demoFetch(manifest, file, wasm, requests),
   })
-  const signal = new AbortController().signal
 
   const first = await demos.resolve(fs, 'wink-gears', signal)
-  expect(first).toBe('/home/user/.local/bin/wink-gears')
+  expect(first).toBe(expectedAbs)
   expect(requests).toEqual([DEMO_MANIFEST_URL, '/demos/wink-gears.wasm'])
 
-  const entry = await rooted(fs, (root) => stat(root, 'home/user/.local/bin/wink-gears'))
+  // Pre-existing user file in ~/.local/bin must remain completely untouched.
+  expect(await readRootFile(fs, 'home/user/.local/bin/wink-gears')).toEqual(userTool)
+
+  const entry = await rooted(fs, (root) => stat(root, expectedRel))
   expect(entry?.kind).toBe(Kind.File)
   expect(entry && entry.mode & Mode.Permissions).toBe(Mode.Executable)
-  expect(await readRootFile(fs, 'home/user/.local/bin/wink-gears')).toEqual(wasm)
+  expect(await readRootFile(fs, expectedRel)).toEqual(wasm)
 
-  // Second launch in the same session reuses cached manifest + installed binary with zero fetches.
+  // Second launch verifies SHA-256 on disk and reuses cached binary with zero network fetches.
   const second = await demos.resolve(fs, 'wink-gears', signal)
-  expect(second).toBe('/home/user/.local/bin/wink-gears')
+  expect(second).toBe(expectedAbs)
   expect(requests).toEqual([DEMO_MANIFEST_URL, '/demos/wink-gears.wasm'])
+
+  // Tamper with the cached demo file between launches (same byte length, different content).
+  const tampered = fakeWasm(99)
+  await rooted(fs, async (root) => {
+    await root.unlink(expectedRel)
+    await write(root, expectedRel, tampered, Mode.Executable, signal)
+  })
+  expect(await readRootFile(fs, expectedRel)).toEqual(tampered)
+
+  // Next launch detects SHA-256 mismatch, re-fetches verified bytes, and re-stages cleanly.
+  const repaired = await demos.resolve(fs, 'wink-gears', signal)
+  expect(repaired).toBe(expectedAbs)
+  expect(requests).toEqual([DEMO_MANIFEST_URL, '/demos/wink-gears.wasm', '/demos/wink-gears.wasm'])
+  expect(await readRootFile(fs, expectedRel)).toEqual(wasm)
+  expect(await readRootFile(fs, 'home/user/.local/bin/wink-gears')).toEqual(userTool)
 
   // Unknown commands hit the cached manifest without additional network requests.
   expect(await demos.resolve(fs, 'not-a-demo', signal)).toBeUndefined()
-  expect(requests).toEqual([DEMO_MANIFEST_URL, '/demos/wink-gears.wasm'])
+  expect(requests).toEqual([DEMO_MANIFEST_URL, '/demos/wink-gears.wasm', '/demos/wink-gears.wasm'])
 })
 
 test('PreviewDemos rejects tampered SHA-256 and oversize payloads without leaving files behind', async () => {
@@ -192,8 +263,121 @@ test('PreviewDemos rejects tampered SHA-256 and oversize payloads without leavin
   await expect(demos.resolve(fs, 'tampered', signal)).rejects.toThrow('SHA-256 mismatch')
   await expect(demos.resolve(fs, 'oversize', signal)).rejects.toThrow('exceeded 16 bytes')
 
-  const binEntry = await rooted(fs, (root) => stat(root, 'home/user/.local/bin'))
-  expect(binEntry).toBeUndefined()
+  const cacheEntry = await rooted(fs, (root) => stat(root, DEMO_CACHE_REL))
+  expect(cacheEntry).toBeUndefined()
+})
+
+test('PreviewDemos isolates concurrent cold callers across independent aborts and retries transient 5xx/network failures', async () => {
+  const fs = await makeFs()
+  const { wasm, expectedAbs, manifest } = await makeDemoFixture('wink-gears', 11)
+
+  // 1. Cancelling caller 1 must not abort shared manifest fetch for caller 2; caller 3 cancels promptly.
+  const gate = createDeferred<Response>()
+  let manifestFetches = 0
+  const demos = new PreviewDemos({
+    fetchImpl: mockFetchOf((url, init) => {
+      if (url === DEMO_MANIFEST_URL) {
+        manifestFetches++
+        expect(init?.signal).toBeUndefined()
+        return gate.promise
+      }
+      if (url === '/demos/wink-gears.wasm') return new Response(wasm, { status: 200 })
+      return new Response(null, { status: 404 })
+    }),
+  })
+
+  const ac1 = new AbortController()
+  const ac2 = new AbortController()
+  const ac3 = new AbortController()
+  const p1 = demos.resolve(fs, 'wink-gears', ac1.signal)
+  const p2 = demos.resolve(fs, 'wink-gears', ac2.signal)
+  const p3 = demos.resolve(fs, 'wink-gears', ac3.signal)
+
+  const p1Error = p1.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  const p3Error = p3.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  ac1.abort(new Error('caller-1-cancelled'))
+  ac3.abort(new Error('caller-3-cancelled'))
+  expect(await p1Error).toMatchObject({ message: 'caller-1-cancelled' })
+  expect(await p3Error).toMatchObject({ message: 'caller-3-cancelled' })
+
+  gate.resolve(new Response(manifest, { status: 200 }))
+  expect(await p2).toBe(expectedAbs)
+  expect(manifestFetches).toBe(1)
+
+  // 2. Transient 503 and network errors clear the in-flight manifest so the next call retries and succeeds.
+  let attempt = 0
+  const retryDemos = new PreviewDemos({
+    fetchImpl: mockFetchOf((url) => {
+      if (url === DEMO_MANIFEST_URL) {
+        attempt++
+        if (attempt === 1) return new Response('unavailable', { status: 503 })
+        if (attempt === 2) return Promise.reject(new TypeError('offline'))
+        return new Response(manifest, { status: 200 })
+      }
+      if (url === '/demos/wink-gears.wasm') return new Response(wasm, { status: 200 })
+      return new Response(null, { status: 404 })
+    }),
+  })
+  const signal = new AbortController().signal
+  expect(await retryDemos.resolve(fs, 'wink-gears', signal)).toBeUndefined()
+  expect(await retryDemos.resolve(fs, 'wink-gears', signal)).toBeUndefined()
+  expect(await retryDemos.resolve(fs, 'wink-gears', signal)).toBe(expectedAbs)
+  expect(attempt).toBe(3)
+})
+
+test('PreviewDemos handles concurrent cold mkdir EEXIST and noReplace rename races cleanly', async () => {
+  const fs = await makeFs()
+  const { wasm, expectedFile, expectedAbs, file, manifest } = await makeDemoFixture(
+    'wink-gears',
+    55,
+  )
+
+  // Inject a deterministic EEXIST race on mkdir('var/cache/waffle-demos') by creating the directory first then throwing EEXIST once.
+  let injectedMkdirRace = false
+  const origRoot = fs.root.bind(fs)
+  const racingFs = Object.create(fs, {
+    root: {
+      value: async (path: string, options?: Parameters<RuntimeFilesystem['root']>[1]) => {
+        const root = await origRoot(path, options)
+        const origMkdir = root.mkdir.bind(root)
+        return Object.create(root, {
+          mkdir: {
+            value: async (target: string, opts?: Parameters<RootedFilesystem['mkdir']>[1]) => {
+              if (!injectedMkdirRace && target === DEMO_CACHE_REL) {
+                injectedMkdirRace = true
+                await origMkdir(target, opts)
+                throw new VfsErrnoError(Errno.EEXIST, 'Directory already exists')
+              }
+              return origMkdir(target, opts)
+            },
+          },
+        }) as RootedFilesystem
+      },
+    },
+  }) as RuntimeFilesystem
+
+  const demos = new PreviewDemos({
+    fetchImpl: demoFetch(manifest, file, wasm),
+  })
+  const signal = new AbortController().signal
+
+  const [a, b] = await Promise.all([
+    demos.resolve(racingFs, 'wink-gears', signal),
+    demos.resolve(racingFs, 'wink-gears', signal),
+  ])
+  expect(a).toBe(expectedAbs)
+  expect(b).toBe(expectedAbs)
+  expect(injectedMkdirRace).toBe(true)
+
+  const dirEntries = await rooted(fs, (root) => names(root, DEMO_CACHE_REL))
+  expect(dirEntries).toEqual([expectedFile])
+  expect(await readRootFile(fs, `${DEMO_CACHE_REL}/${expectedFile}`)).toEqual(wasm)
 })
 
 test('lookup never fetches demo manifest for path-qualified commands, PATH hits, or known units', async () => {
@@ -204,27 +388,16 @@ test('lookup never fetches demo manifest for path-qualified commands, PATH hits,
     await root.mkdir('usr/bin', { mode: Mode.Executable })
     await write(root, 'usr/bin/existing', fakeWasm(1), Mode.Executable, signal)
   })
-  const demoBytes = fakeWasm(99)
-  const demoSha = await digest(demoBytes)
-  const manifest = JSON.stringify({
-    schema: DEMO_MANIFEST_SCHEMA,
-    commands: [
-      {
-        name: 'sdl3-gl-studio',
-        file: 'sdl3-gl-studio.wasm',
-        bytes: demoBytes.byteLength,
-        sha256: demoSha,
-      },
-    ],
-  })
+  const {
+    wasm: demoBytes,
+    expectedFile,
+    expectedAbs,
+    file,
+    manifest,
+  } = await makeDemoFixture('sdl3-gl-studio', 99)
   const fetched: string[] = []
   const demos = new PreviewDemos({
-    fetchImpl: mockFetchOf((url) => {
-      fetched.push(url)
-      if (url === DEMO_MANIFEST_URL) return new Response(manifest, { status: 200 })
-      if (url === '/demos/sdl3-gl-studio.wasm') return new Response(demoBytes, { status: 200 })
-      return new Response(null, { status: 404 })
-    }),
+    fetchImpl: demoFetch(manifest, file, demoBytes, fetched),
   })
   const provisioner = stubProvisioner(['grep'])
 
@@ -260,10 +433,10 @@ test('lookup never fetches demo manifest for path-qualified commands, PATH hits,
     demos,
   )
   expect(resolved).toMatchObject({
-    path: '/home/user/.local/bin/sdl3-gl-studio',
+    path: expectedAbs,
     systemShell: false,
   })
   expect(fetched).toEqual([DEMO_MANIFEST_URL, '/demos/sdl3-gl-studio.wasm'])
-  const dirEntries = await rooted(fs, (root) => names(root, 'home/user/.local/bin'))
-  expect(dirEntries).toEqual(['sdl3-gl-studio'])
+  const dirEntries = await rooted(fs, (root) => names(root, DEMO_CACHE_REL))
+  expect(dirEntries).toEqual([expectedFile])
 })

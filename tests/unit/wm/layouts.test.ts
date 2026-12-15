@@ -3,12 +3,17 @@ import {
   computeMobileLayout,
   computeScrollingColumns,
   computeWorkArea,
+  createFloatingWindowManager,
+  createTilingWindowManager,
   DEFAULT_CONSTRAINTS,
   FloatingLayoutState,
   isMobileViewport,
   ResizeEdge,
   TilingSplitTree,
+  WindowKind,
+  WindowTree,
 } from '../../../src/wm'
+import { FakeDocument } from './fake-dom'
 
 const WORK = { x: 0, y: 0, width: 1280, height: 720 }
 
@@ -118,6 +123,59 @@ describe('Window manager layouts', () => {
       expect(rect.width).toBeGreaterThanOrEqual(280)
       expect(rect.height).toBeGreaterThanOrEqual(320)
     }
+  })
+
+  test('createTilingWindowManager balances an 8-window initial snapshot with w1 focused and splits the focused leaf on window #9', () => {
+    const doc = new FakeDocument()
+    const root = doc.createElement('div') as unknown as HTMLElement
+    const wmTree = new WindowTree<HTMLElement>({}, { width: WORK.width, height: WORK.height })
+    wmTree.swapManager(createFloatingWindowManager(), root)
+
+    for (let i = 1; i <= 8; i++) {
+      wmTree.addWindow({
+        id: `w${i}`,
+        kind: WindowKind.Wayland,
+        title: `Window ${i}`,
+        mount: doc.createElement('div') as unknown as HTMLElement,
+        focus: i === 1,
+      })
+    }
+    expect(wmTree.focusedId).toBe('w1')
+
+    // Switching into Tiling with w1 focused must balance all 8 initial leaves instead of crushing w1.
+    wmTree.swapManager(createTilingWindowManager(), root)
+    const beforeRects = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
+    expect(beforeRects.size).toBe(8)
+    for (const rect of beforeRects.values()) {
+      expect(rect.width).toBeGreaterThanOrEqual(280)
+      expect(rect.height).toBeGreaterThanOrEqual(320)
+    }
+
+    // Subsequent window #9 must split the currently focused leaf (w1), leaving w2..w8 unchanged.
+    const w1Before = beforeRects.get('w1')!
+    wmTree.addWindow({
+      id: 'w9',
+      kind: WindowKind.Wayland,
+      title: 'Window 9',
+      mount: doc.createElement('div') as unknown as HTMLElement,
+      focus: true,
+    })
+    const afterRects = new Map(wmTree.placements.map((p) => [p.id, p.rect]))
+    expect(afterRects.size).toBe(9)
+    for (let i = 2; i <= 8; i++) {
+      expect(afterRects.get(`w${i}`)).toEqual(beforeRects.get(`w${i}`))
+    }
+    const w1After = afterRects.get('w1')!
+    const w9After = afterRects.get('w9')!
+    expect(w1After.x).toBe(w1Before.x)
+    expect(w1After.y).toBe(w1Before.y)
+    expect(w9After.x).toBeGreaterThanOrEqual(w1Before.x)
+    expect(w9After.y).toBeGreaterThanOrEqual(w1Before.y)
+    expect(w9After.x + w9After.width).toBeLessThanOrEqual(w1Before.x + w1Before.width)
+    expect(w9After.y + w9After.height).toBeLessThanOrEqual(w1Before.y + w1Before.height)
+    expect(w1After.width * w1After.height).toBeLessThan(w1Before.width * w1Before.height)
+
+    wmTree.dispose()
   })
 
   test('computeMobileLayout reserves safe areas, keyboard inset, and switcher bar', () => {

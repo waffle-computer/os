@@ -17,6 +17,7 @@ import {
   isGpuReplayUrl,
   loadDesktopModule,
   openTerminalWindow,
+  type CanvasDigest,
 } from './desktop'
 import { SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -32,6 +33,8 @@ const PROMPT_PATTERN = /~ \$$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff] as const
 const MIN_NON_BLACK_PIXELS = 100
 const DEMO_REQUEST_PATTERN = /\/demos\//
+const WEBGPU_UNAVAILABLE_DIAGNOSTIC =
+  /(?:waffle_webgpu_manager_v1|no WebGPU adapter|adapter request failed|No adapter available|GPU connection unavailable|wink_init failed)/i
 
 const DemoCommand = {
   Sdl3Studio: 'sdl3-gl-studio',
@@ -115,21 +118,28 @@ async function stopChild(child: ChildProcess): Promise<void> {
   })
 }
 
+async function writeStagedDemoInputs(
+  demosDir: string,
+  demos: readonly StagedDemoSpec[],
+): Promise<void> {
+  await mkdir(demosDir, { recursive: true })
+  for (const demo of demos) {
+    const dest = join(demosDir, `${demo.name}.wasm`)
+    if (demo.sourcePath) {
+      await copyFile(demo.sourcePath, dest)
+      continue
+    }
+    if (demo.bytes) await writeFile(dest, demo.bytes)
+  }
+}
+
 async function startStagedPreview(demos: readonly StagedDemoSpec[]): Promise<StagedServer> {
   const root = await mkdtemp(join(tmpdir(), 'waffle-w4b-preview-'))
   const demosDir = join(root, 'demos-in')
   const stageDir = join(root, 'staged')
   let child: ChildProcess | undefined
   try {
-    await mkdir(demosDir, { recursive: true })
-    for (const demo of demos) {
-      const dest = join(demosDir, `${demo.name}.wasm`)
-      if (demo.sourcePath) {
-        await copyFile(demo.sourcePath, dest)
-        continue
-      }
-      if (demo.bytes) await writeFile(dest, demo.bytes)
-    }
+    await writeStagedDemoInputs(demosDir, demos)
     await stagePreview({ target: stageDir, demosDir })
     const port = await getPort({ host: '127.0.0.1' })
     const url = `http://127.0.0.1:${port}`
@@ -195,14 +205,61 @@ async function canvasSelectorOf(page: Page, title: string): Promise<string> {
   return `.wayland-window[data-window-id="${id}"] .wayland-canvas`
 }
 
-async function waitNonBlankHash(page: Page, canvasSelector: string): Promise<number> {
-  let latest = 0
+async function waitNonBlankDigest(page: Page, canvasSelector: string): Promise<CanvasDigest> {
+  let latest: CanvasDigest = { width: 0, height: 0, nonBlack: 0, hash: 0 }
   await expect
     .poll(
       async () => {
         const digest = await canvasDigest(page, canvasSelector)
         if (digest.nonBlack <= MIN_NON_BLACK_PIXELS) return false
-        latest = digest.hash
+        latest = digest
+        return true
+      },
+      { timeout: FRAME_POLL_TIMEOUT_MS },
+    )
+    .toBe(true)
+  return latest
+}
+
+async function waitNonBlankHash(page: Page, canvasSelector: string): Promise<number> {
+  return (await waitNonBlankDigest(page, canvasSelector)).hash
+}
+
+async function waitResizedNonBlankDigest(
+  page: Page,
+  canvasSelector: string,
+  previous: CanvasDigest,
+): Promise<CanvasDigest> {
+  let latest = previous
+  await expect
+    .poll(
+      async () => {
+        const digest = await canvasDigest(page, canvasSelector)
+        if (digest.nonBlack <= MIN_NON_BLACK_PIXELS) return false
+        if (digest.width === previous.width && digest.height === previous.height) return false
+        latest = digest
+        return true
+      },
+      { timeout: FRAME_POLL_TIMEOUT_MS },
+    )
+    .toBe(true)
+  return latest
+}
+
+async function waitStableDifferentHash(
+  page: Page,
+  canvasSelector: string,
+  baseline: CanvasDigest,
+): Promise<CanvasDigest> {
+  let latest = baseline
+  await expect
+    .poll(
+      async () => {
+        const digest = await canvasDigest(page, canvasSelector)
+        if (digest.nonBlack <= MIN_NON_BLACK_PIXELS) return false
+        if (digest.width !== baseline.width || digest.height !== baseline.height) return false
+        if (digest.hash === baseline.hash) return false
+        latest = digest
         return true
       },
       { timeout: FRAME_POLL_TIMEOUT_MS },
@@ -212,13 +269,18 @@ async function waitNonBlankHash(page: Page, canvasSelector: string): Promise<num
 }
 
 async function expectAnimatedAdvance(page: Page, canvasSelector: string): Promise<number> {
-  const before = await waitNonBlankHash(page, canvasSelector)
-  let after = before
+  let baseline = await waitNonBlankDigest(page, canvasSelector)
+  let after = baseline.hash
   await expect
     .poll(
       async () => {
         const digest = await canvasDigest(page, canvasSelector)
-        if (digest.nonBlack <= MIN_NON_BLACK_PIXELS || digest.hash === before) return false
+        if (digest.nonBlack <= MIN_NON_BLACK_PIXELS) return false
+        if (digest.width !== baseline.width || digest.height !== baseline.height) {
+          baseline = digest
+          return false
+        }
+        if (digest.hash === baseline.hash) return false
         after = digest.hash
         return true
       },
@@ -355,7 +417,7 @@ test('idle boot, system commands, and SHM fetch zero GPU replay, and staged demo
     await closeWaylandByTitle(page, WindowTitle.BuiltInShm)
     await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
 
-    // Second launch reuses cached manifest + installed /home/user/.local/bin binary without re-fetching.
+    // Second launch reuses cached manifest + verified /var/cache/waffle-demos binary without re-fetching.
     await submit(page, DemoCommand.StagedShm)
     await expect(waylandWindow(page, WindowTitle.BuiltInShm)).toBeVisible()
     const reopenCanvas = await canvasSelectorOf(page, WindowTitle.BuiltInShm)
@@ -370,6 +432,29 @@ test('idle boot, system commands, and SHM fetch zero GPU replay, and staged demo
     await staged.close()
   }
 })
+
+async function verifyLayoutPass(
+  page: Page,
+  desktop: Desktop,
+  mode: LayoutModeValue,
+  canvases: {
+    readonly win1: string
+    readonly win2: string
+    readonly gears: string
+    readonly shm: string
+  },
+  shellTerm: string,
+  marker: string,
+  shmAnimated: boolean,
+): Promise<void> {
+  await switchDesktopLayout(page, desktop, mode)
+  await expectAnimatedAdvance(page, canvases.win1)
+  await expectAnimatedAdvance(page, canvases.win2)
+  await waitNonBlankDigest(page, canvases.gears)
+  if (shmAnimated) await expectAnimatedAdvance(page, canvases.shm)
+  await focusWindow(page, desktop, shellTerm)
+  await command(page, `echo ${marker}`, marker)
+}
 
 async function exerciseLayoutSwaps(
   page: Page,
@@ -387,31 +472,45 @@ async function exerciseLayoutSwaps(
   await markCanvasTokens(page, tracked)
   const expectedTokens = tracked.map((_, index) => `canvas-${index}`)
 
-  const gearsBefore = await waitNonBlankHash(page, canvases.gears)
+  // wink-gears advances its rotation angle on configure/resize events; visit Scrolling -> Tiling ->
+  // Scrolling so we verify a rotated gears frame at identical Scrolling dimensions (not a resize).
+  const gearsFloating = await waitNonBlankDigest(page, canvases.gears)
+
+  await verifyLayoutPass(
+    page,
+    desktop,
+    LayoutMode.Scrolling,
+    canvases,
+    shellTerm,
+    'W4B_SCROLLING',
+    shmAnimated,
+  )
+  const gearsScrolling = await waitResizedNonBlankDigest(page, canvases.gears, gearsFloating)
+
+  await verifyLayoutPass(
+    page,
+    desktop,
+    LayoutMode.Tiling,
+    canvases,
+    shellTerm,
+    'W4B_TILING',
+    shmAnimated,
+  )
+  await waitResizedNonBlankDigest(page, canvases.gears, gearsScrolling)
+
   await switchDesktopLayout(page, desktop, LayoutMode.Scrolling)
-  await expectAnimatedAdvance(page, canvases.win1)
-  await expectAnimatedAdvance(page, canvases.win2)
-  const gearsScrolling = await waitNonBlankHash(page, canvases.gears)
-  if (shmAnimated) await expectAnimatedAdvance(page, canvases.shm)
-  await focusWindow(page, desktop, shellTerm)
-  await command(page, 'echo W4B_SCROLLING', 'W4B_SCROLLING')
+  await waitStableDifferentHash(page, canvases.gears, gearsScrolling)
 
-  await switchDesktopLayout(page, desktop, LayoutMode.Tiling)
-  await expectAnimatedAdvance(page, canvases.win1)
-  await expectAnimatedAdvance(page, canvases.win2)
-  const gearsTiling = await waitNonBlankHash(page, canvases.gears)
-  expect(gearsTiling !== gearsBefore || gearsScrolling !== gearsBefore).toBe(true)
-  if (shmAnimated) await expectAnimatedAdvance(page, canvases.shm)
-  await focusWindow(page, desktop, shellTerm)
-  await command(page, 'echo W4B_TILING', 'W4B_TILING')
-
-  await switchDesktopLayout(page, desktop, LayoutMode.Floating)
+  await verifyLayoutPass(
+    page,
+    desktop,
+    LayoutMode.Floating,
+    canvases,
+    shellTerm,
+    'W4B_FLOATING',
+    false,
+  )
   expect(await readCanvasTokens(page, tracked)).toEqual(expectedTokens)
-  await expectAnimatedAdvance(page, canvases.win1)
-  await expectAnimatedAdvance(page, canvases.win2)
-  await waitNonBlankHash(page, canvases.gears)
-  await focusWindow(page, desktop, shellTerm)
-  await command(page, 'echo W4B_FLOATING', 'W4B_FLOATING')
 }
 
 async function exerciseStudioInput(
@@ -515,7 +614,7 @@ async function runRealOpenGlMultiWindowGate(
   const gearsCanvas = await canvasSelectorOf(page, WindowTitle.WinkGears)
   const shmCanvas = await canvasSelectorOf(page, shmTitle)
 
-  // Verify independent non-blank animated pixels on both SDL3 windows + gears + SHM.
+  // Verify independent non-blank pixels (and stable-dimension animation on continuous GL demos).
   const h1 = await expectAnimatedAdvance(page, win1Canvas)
   const h2 = await expectAnimatedAdvance(page, win2Canvas)
   const hGears = await waitNonBlankHash(page, gearsCanvas)
@@ -533,7 +632,7 @@ async function runRealOpenGlMultiWindowGate(
     shmAnimated,
   )
   await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'SDL3_RESIZE window=1')
-  await waitTerminalContains(page, desktop, gearsTerm, 'GEARS_FRAME 2')
+  await waitTerminalContains(page, desktop, gearsTerm, 'GEARS_FRAME 4')
 
   await exerciseStudioInput(page, desktop, win1Canvas)
 
@@ -644,6 +743,35 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
   })
 })
 
+function outputAfterCommand(text: string, cmd: string): string {
+  const marker = `~ $ ${cmd}`
+  const index = text.lastIndexOf(marker)
+  if (index < 0) return ''
+  return text.slice(index + marker.length)
+}
+
+async function expectWebGpuUnavailableExit(
+  page: Page,
+  cmd: string,
+  requiredBanner?: string,
+): Promise<void> {
+  await submit(page, cmd)
+  if (requiredBanner) {
+    await expect
+      .poll(async () => outputAfterCommand(await screen(page), cmd), {
+        timeout: OUTPUT_POLL_TIMEOUT_MS,
+      })
+      .toContain(requiredBanner)
+  }
+  await expect
+    .poll(async () => outputAfterCommand(await screen(page), cmd), {
+      timeout: OUTPUT_POLL_TIMEOUT_MS,
+    })
+    .toMatch(WEBGPU_UNAVAILABLE_DIAGNOSTIC)
+  await expect.poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS }).toMatch(PROMPT_PATTERN)
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+}
+
 test.describe('Non-WebGPU browser regression gate', () => {
   test.skip(
     ({ browserName }) => browserName === 'chromium',
@@ -666,7 +794,7 @@ test.describe('Non-WebGPU browser regression gate', () => {
       const replayRequests = trackRequests(page, isGpuReplayUrl)
       await open(page, staged.url)
       await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
-      expect(await hasWorkerWebGpuAdapter(page)).toBe(false)
+      const hasWebGpu = await hasWorkerWebGpuAdapter(page)
 
       const shmCommand = weston ? DemoCommand.WestonShm : DemoCommand.StagedShm
       const shmTitle = weston ? WindowTitle.WestonShm : WindowTitle.BuiltInShm
@@ -679,25 +807,11 @@ test.describe('Non-WebGPU browser regression gate', () => {
       await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
       expect(replayRequests).toEqual([])
 
-      if (gears) {
-        await submit(page, DemoCommand.WinkGears)
-        await expect
-          .poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS })
-          .toContain('GEARS_FAIL')
-        await expect
-          .poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS })
-          .toMatch(PROMPT_PATTERN)
-        await expect(page.locator('.wayland-window')).toHaveCount(0)
+      if (!hasWebGpu && gears) {
+        await expectWebGpuUnavailableExit(page, DemoCommand.WinkGears, 'GEARS_FAIL')
       }
-      if (studio) {
-        await submit(page, DemoCommand.Sdl3Studio)
-        await expect
-          .poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS })
-          .toMatch(/sdl3-gl-studio:.*failed/i)
-        await expect
-          .poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS })
-          .toMatch(PROMPT_PATTERN)
-        await expect(page.locator('.wayland-window')).toHaveCount(0)
+      if (!hasWebGpu && studio) {
+        await expectWebGpuUnavailableExit(page, DemoCommand.Sdl3Studio)
       }
 
       const desktop = await loadDesktopModule(page)

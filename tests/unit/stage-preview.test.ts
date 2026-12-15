@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sha256Hex } from '../../scripts/release-pin.ts'
 import {
   DEMO_MANIFEST_SCHEMA,
+  DEMO_MAX_BYTES,
   parseStageArgs,
   stagePreview,
   type StagedDemoManifest,
@@ -135,7 +136,7 @@ test('stagePreview with --demos stages valid wasm binaries and writes sorted SHA
   )
 })
 
-test('stagePreview rejects non-wasm binaries, non-file .wasm entries, and empty demo dirs', async () => {
+test('stagePreview rejects non-wasm binaries, non-file .wasm entries, empty demo dirs, and oversized binaries or manifests', async () => {
   const work = await makeTempDir('waffle-stage-reject-')
   const { distDir, serverScript } = await createFakeDist(work)
 
@@ -173,4 +174,36 @@ test('stagePreview rejects non-wasm binaries, non-file .wasm entries, and empty 
       serverScript,
     }),
   ).rejects.toThrow('No .wasm demo files')
+
+  // Oversized .wasm binary (> DEMO_MAX_BYTES) rejected via stat().size before reading into memory.
+  const oversizeWasmDir = join(work, 'oversize-wasm')
+  await mkdir(oversizeWasmDir, { recursive: true })
+  const hugeWasm = join(oversizeWasmDir, 'huge.wasm')
+  await writeFile(hugeWasm, fakeWasm(1))
+  await truncate(hugeWasm, DEMO_MAX_BYTES + 1)
+  await expect(
+    stagePreview({
+      target: join(work, 'out-oversize-wasm'),
+      demosDir: oversizeWasmDir,
+      sourceDir: distDir,
+      serverScript,
+    }),
+  ).rejects.toThrow(`exceeds ${DEMO_MAX_BYTES} bytes`)
+
+  // Oversized serialized manifest rejected before writing manifest.json.
+  const oversizeManifestDir = join(work, 'oversize-manifest')
+  await mkdir(oversizeManifestDir, { recursive: true })
+  await writeFile(join(oversizeManifestDir, 'wink-gears.wasm'), fakeWasm(2))
+  const outManifest = join(work, 'out-oversize-manifest')
+  await expect(
+    stagePreview({
+      target: outManifest,
+      demosDir: oversizeManifestDir,
+      sourceDir: distDir,
+      serverScript,
+      maxManifestBytes: 64,
+    }),
+  ).rejects.toThrow('Demo manifest exceeds 64 bytes')
+  const outDistEntries = (await readdir(join(outManifest, 'dist'))).toSorted()
+  expect(outDistEntries).toEqual(['assets', 'index.html'])
 })
