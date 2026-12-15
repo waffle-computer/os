@@ -1,5 +1,6 @@
 import { Errno, type RuntimeFilesystem, type SpawnCommandOptions } from '@waffle-os/runtime'
 import { IMAGES, ShellFamily, member, type Unit } from './catalog'
+import type { PreviewDemos } from './demos'
 import { errno, Kind } from './disk'
 import type { Provisioner } from './provision'
 import { DIRECTORY, HOME } from './storage'
@@ -72,6 +73,13 @@ function pendingUnits(programs: Provisioner, unit: Unit | undefined, exists: boo
   return [unit]
 }
 
+function isKnownImageCommand(programs: Provisioner, name: string) {
+  return programs.image.units.some(
+    (entry) =>
+      entry.name === name || member(entry, '/usr/bin/' + name) || member(entry, '/bin/' + name),
+  )
+}
+
 export async function lookup(
   fs: RuntimeFilesystem,
   programs: Provisioner,
@@ -79,16 +87,20 @@ export async function lookup(
   path: string | undefined,
   cwd: string,
   signal: AbortSignal,
+  demos?: PreviewDemos,
 ): Promise<LookupResult> {
   const selected = programs.record
-  for (const candidate of candidates(name, path, cwd)) {
+  const searchPaths = candidates(name, path, cwd)
+  let matchedKnownUnit = false
+  for (const candidate of searchPaths) {
     signal.throwIfAborted()
     const exists = (await follow(fs, candidate)) === Kind.File
     const unit = programs.image.units.find((entry) => member(entry, normalizeCandidate(candidate)))
+    if (unit) matchedKnownUnit = true
     const required = pendingUnits(programs, unit, exists)
     if (required) {
       await programs.wait(required, signal)
-      return lookup(fs, programs, name, path, cwd, signal)
+      return lookup(fs, programs, name, path, cwd, signal, demos)
     }
     if (exists)
       return {
@@ -96,6 +108,16 @@ export async function lookup(
         path: candidate,
         systemShell: unit !== undefined && isSystemShellUnit(unit),
       }
+  }
+  const canTryDemo =
+    demos !== undefined &&
+    searchPaths.length > 0 &&
+    !name.includes('/') &&
+    !matchedKnownUnit &&
+    !isKnownImageCommand(programs, name)
+  if (canTryDemo) {
+    const demoPath = await demos.resolve(fs, name, signal)
+    if (demoPath) return { selected, path: demoPath, systemShell: false }
   }
   return { selected, path: undefined, systemShell: false }
 }

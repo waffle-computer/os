@@ -266,8 +266,9 @@ export class TilingSplitTree {
       this.#root = { kind: 'leaf', windowId }
       return
     }
-    const anchor = targetId && this.contains(targetId) ? targetId : firstLeafId(this.#root)
     const rects = this.computeRects(workArea, 0)
+    const anchor =
+      targetId && this.contains(targetId) ? targetId : largestLeafId(rects, firstLeafId(this.#root))
     const anchorRect = rects.get(anchor) ?? workArea
     const axis: SplitAxisValue =
       anchorRect.width >= anchorRect.height ? SplitAxis.Horizontal : SplitAxis.Vertical
@@ -304,6 +305,19 @@ export class TilingSplitTree {
 function firstLeafId(node: SplitNode): string {
   if (node.kind === 'leaf') return node.windowId
   return firstLeafId(node.first)
+}
+
+function largestLeafId(rects: ReadonlyMap<string, WindowRect>, fallback: string): string {
+  let bestId = fallback
+  let bestArea = -1
+  for (const [id, rect] of rects) {
+    const area = rect.width * rect.height
+    if (area > bestArea) {
+      bestArea = area
+      bestId = id
+    }
+  }
+  return bestId
 }
 
 function nodeContains(node: SplitNode, id: string): boolean {
