@@ -136,11 +136,18 @@ async function startCapturedShells(owner: Awaited<ReturnType<typeof current>>) {
   )
 }
 
+async function screenDelta(page: Page, before: string): Promise<string> {
+  const after = await screen(page)
+  return after.startsWith(before) ? after.slice(before.length) : after
+}
+
 async function startLiveCat(page: Page, tag: string) {
+  const before = await screen(page)
   await submit(page, `echo ${tag}_GO; cat`)
-  await waitForOutput(page, `${tag}_GO`)
+  const goLine = new RegExp(`\\n${tag}_GO(?:\\n|$)`)
+  await expect.poll(() => screenDelta(page, before), { timeout: POLL_TIMEOUT_MS }).toMatch(goLine)
   await submit(page, `${tag}_LIVE`)
-  await waitForOutput(page, `${tag}_LIVE\n${tag}_LIVE`)
+  await waitForOutput(page, `\n${tag}_LIVE\n${tag}_LIVE`)
 }
 
 async function primaryGeometry(owner: Awaited<ReturnType<typeof current>>) {
