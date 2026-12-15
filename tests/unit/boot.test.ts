@@ -36,11 +36,14 @@ test('one owner and one teardown, with defaults from the runtime', async () => {
     env: {
       HOME: '/home/user',
       TERM: 'xterm-256color',
+      TERMCAP: 'xterm-256color|xterm:co#80:li#24:am:ce=\\E[K:up=\\E[A:le=^H:cl=\\E[H\\E[2J:',
+      SHELL: '/bin/dash',
       PATH: '/usr/bin:/bin',
       XDG_RUNTIME_DIR: '/run/user/1000',
       WAYLAND_DISPLAY: 'wayland-0',
     },
   })
+  expect('PS1' in (session.state.defaults?.env ?? {})).toBe(false)
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
     name: 'waffle-os',

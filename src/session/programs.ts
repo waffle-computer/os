@@ -1,5 +1,5 @@
 import { Errno, type RuntimeFilesystem, type SpawnCommandOptions } from '@waffle-os/runtime'
-import { IMAGES, member } from './catalog'
+import { IMAGES, ShellFamily, member, type Unit } from './catalog'
 import { errno, Kind } from './disk'
 import type { Provisioner } from './provision'
 import { DIRECTORY, HOME } from './storage'
@@ -9,14 +9,28 @@ export const defaults = {
   env: {
     HOME,
     TERM: 'xterm-256color',
+    TERMCAP: 'xterm-256color|xterm:co#80:li#24:am:ce=\\E[K:up=\\E[A:le=^H:cl=\\E[H\\E[2J:',
+    SHELL: '/bin/dash',
     PATH: '/usr/bin:/bin',
     XDG_RUNTIME_DIR: '/run/user/1000',
     WAYLAND_DISPLAY: 'wayland-0',
   },
 }
 const SEPARATOR = ':'
+export const SHELL_FAMILIES: ReadonlySet<string> = new Set([ShellFamily.Dash, ShellFamily.Bash])
+
+export function isSystemShellUnit(unit: Unit) {
+  return SHELL_FAMILIES.has(unit.family)
+}
+
 export type CaptureOptions = Pick<SpawnCommandOptions, 'stdin' | 'deadlineMs'> & {
   signal?: AbortSignal
+}
+
+export interface LookupResult {
+  readonly selected: Provisioner['record']
+  readonly path?: string
+  readonly systemShell: boolean
 }
 
 function candidates(name: string, path: string | undefined, cwd: string) {
@@ -39,6 +53,25 @@ async function follow(fs: RuntimeFilesystem, path: string) {
     throw error
   }
 }
+
+function normalizeCandidate(candidate: string) {
+  return candidate.replace(/\/+/g, '/').replace(/\/(?:\.\/)+/g, '/')
+}
+
+function allInstalled(programs: Provisioner) {
+  return programs.image.units.every((unit) => programs.installed(unit))
+}
+
+function pendingUnits(programs: Provisioner, unit: Unit | undefined, exists: boolean) {
+  if (!unit) return undefined
+  if (isSystemShellUnit(unit)) {
+    if (!exists && programs.installed(unit)) return undefined
+    return allInstalled(programs) ? undefined : programs.image.units
+  }
+  if (exists || programs.installed(unit)) return undefined
+  return [unit]
+}
+
 export async function lookup(
   fs: RuntimeFilesystem,
   programs: Provisioner,
@@ -46,18 +79,25 @@ export async function lookup(
   path: string | undefined,
   cwd: string,
   signal: AbortSignal,
-): Promise<{ selected: Provisioner['record']; path?: string }> {
+): Promise<LookupResult> {
   const selected = programs.record
   for (const candidate of candidates(name, path, cwd)) {
     signal.throwIfAborted()
-    if ((await follow(fs, candidate)) === Kind.File) return { selected, path: candidate }
-    const logical = candidate.replace(/\/(?:\.\/)+/g, '/').replace(/\/+/g, '/')
-    const unit = programs.image.units.find((unit) => member(unit, logical))
-    if (!unit || programs.installed(unit)) continue
-    await programs.wait([unit], signal)
-    return lookup(fs, programs, name, path, cwd, signal)
+    const exists = (await follow(fs, candidate)) === Kind.File
+    const unit = programs.image.units.find((entry) => member(entry, normalizeCandidate(candidate)))
+    const required = pendingUnits(programs, unit, exists)
+    if (required) {
+      await programs.wait(required, signal)
+      return lookup(fs, programs, name, path, cwd, signal)
+    }
+    if (exists)
+      return {
+        selected,
+        path: candidate,
+        systemShell: unit !== undefined && isSystemShellUnit(unit),
+      }
   }
-  return { selected, path: undefined }
+  return { selected, path: undefined, systemShell: false }
 }
 
 export async function directory(fs: RuntimeFilesystem, path: string, cwd: string) {
