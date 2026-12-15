@@ -274,7 +274,6 @@ export interface XdgToplevelState {
   minimized: boolean
   lastSentConfigure: ToplevelConfigureSpec | null
   coalescedConfigure: ToplevelConfigureSpec | null
-  pendingStateReplies: number
 }
 
 export function sameToplevelConfigure(
@@ -367,7 +366,6 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
     minimized: false,
     lastSentConfigure: null,
     coalescedConfigure: null,
-    pendingStateReplies: 0,
   }
   xdgSurface.toplevel = toplevel
   return toplevel
@@ -477,7 +475,6 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
     if (xdgSurface.toplevel) {
       xdgSurface.toplevel.coalescedConfigure = null
       xdgSurface.toplevel.lastSentConfigure = null
-      xdgSurface.toplevel.pendingStateReplies = 0
     }
     surface.configuredSize = null
     return { needsInitialConfigure: false, willUnmap: true }
@@ -533,7 +530,6 @@ export function destroyXdgToplevel(toplevel: XdgToplevelState): void {
   toplevel.destroyed = true
   toplevel.coalescedConfigure = null
   toplevel.lastSentConfigure = null
-  toplevel.pendingStateReplies = 0
   toplevel.xdgSurface.toplevel = null
   clearSurfaceRoleObject(toplevel.xdgSurface.surface, toplevel.id)
 }

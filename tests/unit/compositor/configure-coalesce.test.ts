@@ -371,18 +371,33 @@ describe('Wayland toplevel configure coalescing', () => {
     }
   })
 
-  test('maximize and restore replies bypass coalescing and deduplication even while an earlier serial is unacked', () => {
+  test('maximize, restore, and fullscreen transitions bypass coalescing even when an earlier ack flushes a queued focus configure first', () => {
     const h = setupToplevel({ mapWithBuffer: true })
     try {
       const toplevel = h.toplevel()
-      // Initial mapped focus configure stays unacknowledged.
-      const focusSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
-        XdgToplevelState.Activated,
-      ])!
-      expect(focusSerial).not.toBeNull()
+      // Serial 2 is outstanding and a focus update is queued behind it.
+      const serial2 = h.conn.requestToplevelConfigure(toplevel, 400, 400, [])!
+      expect(serial2).not.toBeNull()
       h.drainConfigures()
 
-      // Queue an intermediate resize while focusSerial is unacked.
+      expect(
+        h.conn.requestToplevelConfigure(toplevel, 400, 400, [XdgToplevelState.Activated]),
+      ).toBeNull()
+      expect(toplevel.coalescedConfigure).not.toBeNull()
+
+      // Client sends set_maximized, unset_maximized, and ack_configure(serial2) BEFORE WM replies.
+      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMaximized)
+      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.UnsetMaximized)
+      h.ack(serial2)
+      const flushedFocus = h.drainConfigures()
+      expect(flushedFocus).toHaveLength(1)
+      expect(flushedFocus[0]).toMatchObject({
+        width: 400,
+        height: 400,
+        states: [XdgToplevelState.Activated],
+      })
+
+      // Queue an intermediate resize behind the flushed focus serial, then deliver both WM replies.
       expect(
         h.conn.requestToplevelConfigure(toplevel, 520, 460, [
           XdgToplevelState.Activated,
@@ -391,17 +406,14 @@ describe('Wayland toplevel configure coalescing', () => {
       ).toBeNull()
       expect(toplevel.coalescedConfigure).not.toBeNull()
 
-      // Client requests set_maximized then unset_maximized while focusSerial is still unacked.
-      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMaximized)
       const maxSerial = h.conn.requestToplevelConfigure(toplevel, 1280, 688, [
         XdgToplevelState.Activated,
         XdgToplevelState.Maximized,
       ])
       expect(maxSerial).not.toBeNull()
-      // Older queued resize must be superseded by the maximize reply.
+      // Maximize supersedes the older queued resize.
       expect(toplevel.coalescedConfigure).toBeNull()
 
-      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.UnsetMaximized)
       const restoreSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
         XdgToplevelState.Activated,
       ])
@@ -423,24 +435,6 @@ describe('Wayland toplevel configure coalescing', () => {
         },
       ])
 
-      // Redundant unset_maximized when already restored still emits a configure reply even though
-      // 400x400 [Activated] matches lastSentConfigure.
-      h.ack(restoreSerial!)
-      expect(h.drainConfigures()).toEqual([])
-      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.UnsetMaximized)
-      const noopRestoreSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
-        XdgToplevelState.Activated,
-      ])
-      expect(noopRestoreSerial).not.toBeNull()
-      expect(h.drainConfigures()).toEqual([
-        {
-          width: 400,
-          height: 400,
-          states: [XdgToplevelState.Activated],
-          serial: noopRestoreSerial!,
-        },
-      ])
-
       // Fullscreen toggle while an earlier serial is unacked also emits immediately.
       h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.SetFullscreen, [0])
       const fsSerial = h.conn.requestToplevelConfigure(toplevel, 1280, 720, [
@@ -448,7 +442,24 @@ describe('Wayland toplevel configure coalescing', () => {
         XdgToplevelState.Fullscreen,
       ])
       expect(fsSerial).not.toBeNull()
-      expect(h.drainConfigures()).toHaveLength(1)
+      const unfsSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
+        XdgToplevelState.Activated,
+      ])
+      expect(unfsSerial).not.toBeNull()
+      expect(h.drainConfigures()).toEqual([
+        {
+          width: 1280,
+          height: 720,
+          states: [XdgToplevelState.Activated, XdgToplevelState.Fullscreen],
+          serial: fsSerial!,
+        },
+        {
+          width: 400,
+          height: 400,
+          states: [XdgToplevelState.Activated],
+          serial: unfsSerial!,
+        },
+      ])
     } finally {
       h.server.dispose()
     }

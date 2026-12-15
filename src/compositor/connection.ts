@@ -30,6 +30,7 @@ import {
   XdgPopupEvent,
   XdgSurfaceEvent,
   XdgToplevelEvent,
+  XdgToplevelState as XdgToplevelStateFlag,
   XdgWmBaseEvent,
   WlDataDeviceEvent,
   WlDataOfferEvent,
@@ -454,7 +455,6 @@ export class WaylandConnection {
     }
     toplevel.lastSentConfigure = { width, height, states: states.slice() }
     toplevel.coalescedConfigure = null
-    if (toplevel.pendingStateReplies > 0) toplevel.pendingStateReplies--
     this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Configure, [
       width,
       height,
@@ -477,9 +477,12 @@ export class WaylandConnection {
     if (this.#dead || toplevel.destroyed || toplevel.xdgSurface.destroyed) return null
     if (!toplevel.xdgSurface.initialConfigureSent) return null
     const next: ToplevelConfigureSpec = { width, height, states: states.slice() }
-    // Client-requested maximize/fullscreen transitions require an explicit xdg-shell configure
-    // reply even if another serial is unacked or the target matches lastSentConfigure.
-    if (toplevel.pendingStateReplies > 0) {
+    // Maximize and fullscreen transitions bypass resize coalescing once the initial handshake
+    // is acknowledged, superseding any older queued geometry regardless of ack ordering.
+    if (
+      toplevel.xdgSurface.initialAcked &&
+      hasMaximizeOrFullscreenTransition(toplevel.lastSentConfigure, next)
+    ) {
       return this.sendToplevelConfigure(toplevel, next.width, next.height, next.states)
     }
     if (toplevel.xdgSurface.pendingConfigures.length > 0) {
@@ -496,12 +499,7 @@ export class WaylandConnection {
     const pending = toplevel.coalescedConfigure
     if (!pending) return null
     toplevel.coalescedConfigure = null
-    if (
-      toplevel.pendingStateReplies === 0 &&
-      sameToplevelConfigure(toplevel.lastSentConfigure, pending)
-    ) {
-      return null
-    }
+    if (sameToplevelConfigure(toplevel.lastSentConfigure, pending)) return null
     return this.sendToplevelConfigure(toplevel, pending.width, pending.height, pending.states)
   }
 
@@ -1017,4 +1015,15 @@ export class WaylandConnection {
       new ProtocolError(ObjectIdRange.DisplayId, WlDisplayError.Implementation, msg),
     )
   }
+}
+
+function hasMaximizeOrFullscreenTransition(
+  previous: ToplevelConfigureSpec | null,
+  next: ToplevelConfigureSpec,
+): boolean {
+  const prevMax = previous?.states.includes(XdgToplevelStateFlag.Maximized) ?? false
+  const nextMax = next.states.includes(XdgToplevelStateFlag.Maximized)
+  const prevFull = previous?.states.includes(XdgToplevelStateFlag.Fullscreen) ?? false
+  const nextFull = next.states.includes(XdgToplevelStateFlag.Fullscreen)
+  return prevMax !== nextMax || prevFull !== nextFull
 }

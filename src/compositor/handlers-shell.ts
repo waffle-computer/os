@@ -332,25 +332,21 @@ function handleXdgToplevel(
   }
   if (opcode === XdgToplevelRequest.SetMaximized) {
     toplevel.maximized = true
-    toplevel.pendingStateReplies++
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }
   if (opcode === XdgToplevelRequest.UnsetMaximized) {
     toplevel.maximized = false
-    toplevel.pendingStateReplies++
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }
   if (opcode === XdgToplevelRequest.SetFullscreen) {
     toplevel.fullscreen = true
-    toplevel.pendingStateReplies++
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }
   if (opcode === XdgToplevelRequest.UnsetFullscreen) {
     toplevel.fullscreen = false
-    toplevel.pendingStateReplies++
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }
