@@ -16,7 +16,7 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   expect(log).toContain('Waffle OS · POSIX on WebAssembly\n\n')
   expect(log).toContain('[  OK  ] Checked browser features')
   expect(log).toMatch(/\[  OK  \] Mounted OPFS workspace \/home\/user \(\d+\.\d MiB used\)/)
-  expect(log).toContain('[  OK  ] Installed 0/42 system programs on OPFS')
+  expect(log).toContain('[  OK  ] Installed 0/44 system programs on OPFS')
   expect(log.match(/^\[  OK  \].+ \(\d+(?: ms|\.\d{2} s)\)$/gm)).toHaveLength(3)
   expect(log.match(/^ ?[▀▄█]{10,12}/gm)).toHaveLength(5)
   expect(log).toMatch(/Booted in \d+\.\d{2} s on \d+ CPUs/)
@@ -26,7 +26,7 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: 42, total: 42, pending: 0, failed: 0 })
+    .toMatchObject({ installed: 44, total: 44, pending: 0, failed: 0 })
   expect(await screen(page)).toBe(log)
   const requests: string[] = []
   page.on('request', (request) => {
@@ -39,7 +39,7 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   await expect
     .poll(() => screen(page))
     .toMatch(
-      /\/home\/user on OPFS\nStorage: \d+ bytes used, \d+ bytes quota\nPersisted: (true|false|unknown)\nPrograms: 42\/42 installed, 0 pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
+      /\/home\/user on OPFS\nStorage: \d+ bytes used, \d+ bytes quota\nPersisted: (true|false|unknown)\nPrograms: 44\/44 installed, 0 pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
     )
 })
 
@@ -65,7 +65,7 @@ test('pwd and echo work while ls is held, then ls joins its one download', async
     await expect
       .poll(() => screen(page))
       .toMatch(
-        /Programs: \d+\/42 installed, \d+ pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
+        /Programs: \d+\/44 installed, \d+ pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
       )
     const session = await current(page)
     await submit(page, 'ls')
@@ -121,7 +121,7 @@ test('a failed install still boots and pkg install retries it', async ({ page })
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: 41, total: 42, pending: 0, failed: 1 })
+    .toMatchObject({ installed: 43, total: 44, pending: 0, failed: 1 })
   expect(await screen(page)).not.toContain('[ WARN ]')
   await command(page, 'pkg install jq', 'jq ready')
   await command(page, 'jq -n 42', '42')

@@ -12,6 +12,7 @@ import { defaults, directory, lookup, type CaptureOptions } from './programs'
 import { Provisioner } from './provision'
 import {
   Foreground,
+  LeaderExit,
   awaitResult,
   cancelled,
   environment,
@@ -426,7 +427,12 @@ export class Session {
     name: string,
     options: LaunchOptions,
     signal: AbortSignal,
-    work: (path: string, config: CommandConfig, signal: AbortSignal) => Promise<T>,
+    work: (
+      path: string,
+      config: CommandConfig,
+      signal: AbortSignal,
+      systemShell: boolean,
+    ) => Promise<T>,
   ) {
     const image = this.requireOpen()
     const runtime = this.runtime!
@@ -441,7 +447,7 @@ export class Session {
     if (graphics) config.graphics = graphics
     for (;;) {
       signal.throwIfAborted()
-      const { selected, path } = await lookup(
+      const { selected, path, systemShell } = await lookup(
         runtime.filesystem,
         image,
         name,
@@ -455,7 +461,10 @@ export class Session {
         if (image.record !== selected) return
         if (!path) return { missing: true as const }
         return {
-          job: this.startJob((stop) => work(path, config, AbortSignal.any([stop, signal])), name),
+          job: this.startJob(
+            (stop) => work(path, config, AbortSignal.any([stop, signal]), systemShell),
+            name,
+          ),
         }
       })
       if (!outcome) continue
@@ -479,9 +488,11 @@ export class Session {
       options.signal ?? pending.signal,
     ])
     try {
-      const result = await this.launch(name, options, signal, (path, config, stop) =>
-        channel.foreground.run(this.runtime!, path, args, config, stop),
-      )
+      const result = await this.launch(name, options, signal, (path, config, stop, systemShell) => {
+        const leaderExit = options.onLeaderExit ?? (systemShell ? LeaderExit.Stop : undefined)
+        const launchConfig = leaderExit ? { ...config, onLeaderExit: leaderExit } : config
+        return channel.foreground.run(this.runtime!, path, args, launchConfig, stop)
+      })
       if ('missing' in result) return { kind: Exit.Failed, error: 'Command not found' } as const
       return result.value
     } catch (error) {

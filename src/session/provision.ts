@@ -1,11 +1,18 @@
 import type { RuntimeFilesystem } from '@waffle-os/runtime'
-import { BASE, PYTHON, member, type Image, type Manifest, type Unit } from './catalog'
+import { BASE, PYTHON, ShellFamily, member, type Image, type Manifest, type Unit } from './catalog'
 import { fetchUnit, SLOTS, type Payload } from './download'
 import { publish, settle, Uncertain } from './publisher'
 import { rooted } from './disk'
 import { management, retire, type Confirmation } from './ownership'
 
-const PRIORITY = ['ls', 'cat', 'echo', 'clear']
+const PRIORITY: readonly string[] = [
+  'ls',
+  'cat',
+  'echo',
+  'clear',
+  ShellFamily.Dash,
+  ShellFamily.Bash,
+]
 const FIRST = PRIORITY.concat(PYTHON)
 // Coalesce nearby responses, but don't tie publication to a stalled peer.
 const BATCH_WINDOW_MS = 16
@@ -197,31 +204,42 @@ export class Provisioner {
     this.complete = []
     this.controller.abort(error)
   }
-  async wait(units: Unit[], signal: AbortSignal) {
-    signal.throwIfAborted()
-    if (units.every((unit) => this.installed(unit))) return
-    if (this.stopped) throw new Error('Installation paused.')
-    if (!this.automatic) this.start()
-    if (this.controller.signal.aborted) {
-      this.controller = new AbortController()
-      this.priority = false
-    }
+  private promote(units: readonly Unit[]) {
+    const front: Unit[] = []
     for (const unit of units) {
       if (this.installed(unit)) continue
       const index = this.queue.indexOf(unit)
       if (index >= 0) this.queue.splice(index, 1)
-      if (this.failures.delete(unit.name) || index >= 0) this.queue.unshift(unit)
+      if (this.failures.delete(unit.name) || index >= 0) front.push(unit)
     }
+    if (!front.length) return
+    front.sort((a, b) => rank(a) - rank(b))
+    this.queue = front.concat(this.queue)
+    if (this.priority && front.some((unit) => !PRIORITY.includes(unit.name))) this.priority = false
+  }
+  private checkPending(units: readonly Unit[], signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (this.stopped) throw new Error('Installation stopped.')
+    const failed = units.find((unit) => this.failures.has(unit.name))
+    if (failed) throw this.failures.get(failed.name)
+  }
+  async wait(units: readonly Unit[], signal: AbortSignal) {
+    signal.throwIfAborted()
+    if (units.every((unit) => this.installed(unit))) return
+    if (this.stopped) throw new Error('Installation paused.')
+    if (this.controller.signal.aborted) {
+      this.controller = new AbortController()
+      this.priority = false
+    }
+    if (!this.automatic) this.start()
+    this.promote(units)
     this.schedule()
     const cancelled = Promise.withResolvers<void>()
     const stop = () => cancelled.resolve()
     signal.addEventListener('abort', stop, { once: true })
     try {
       while (!units.every((unit) => this.installed(unit))) {
-        signal.throwIfAborted()
-        if (this.stopped) throw new Error('Installation stopped.')
-        const failed = units.find((unit) => this.failures.has(unit.name))
-        if (failed) throw this.failures.get(failed.name)
+        this.checkPending(units, signal)
         await Promise.race([this.changed.promise, cancelled.promise])
       }
     } finally {

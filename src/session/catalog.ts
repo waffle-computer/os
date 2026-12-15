@@ -2,6 +2,7 @@ import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
 export const PYTHON = 'python'
 export const BASE = 'base'
+export const ShellFamily = { Dash: 'dash', Bash: 'bash' } as const
 export const Mode = { Executable: 0o755, Data: 0o644, Private: 0o700, Permissions: 0o7777 } as const
 export const Link = { Hard: 'hard', Symbolic: 'symbolic' } as const
 export const TREES = ['usr', 'bin', 'Lib', 'cross-build']

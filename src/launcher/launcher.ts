@@ -10,6 +10,7 @@ const GREETING = 'Welcome to Waffle OS (wasm32-wasi)'
 const HELP = [
   'Run one command at a time. Quote spaces or escape them with a backslash.',
   'No pipes, redirection, expansions or background jobs.',
+  'Run dash or bash for a full POSIX shell (pipes, redirection, jobs).',
   'Try touch note, ls, find . -name note or clear.',
   'cd [path]   pwd   export [NAME=value ...]   unset NAME ...',
   'pkg list   pkg install NAME   pkg clean   status   save   reset   reboot   poweroff   exit',

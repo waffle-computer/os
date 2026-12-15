@@ -1,9 +1,21 @@
-import type { GraphicsSession, Runtime, RuntimeTerminal, RunningCommand } from '@waffle-os/runtime'
+import type {
+  CommandLeaderExit,
+  GraphicsSession,
+  Runtime,
+  RuntimeTerminal,
+  RunningCommand,
+} from '@waffle-os/runtime'
+
+export const LeaderExit = {
+  Join: 'join',
+  Stop: 'stop',
+} as const satisfies Record<string, CommandLeaderExit>
 
 export interface CommandConfig {
   cwd: string
   env: Record<string, string>
   graphics?: GraphicsSession
+  onLeaderExit?: CommandLeaderExit
 }
 
 export interface LaunchOptions {
@@ -11,6 +23,7 @@ export interface LaunchOptions {
   env?: Readonly<Record<string, string>>
   unset?: Iterable<string>
   signal?: AbortSignal
+  onLeaderExit?: CommandLeaderExit
 }
 export const Exit = {
   Cancelled: 'cancelled',
@@ -145,7 +158,14 @@ export class Foreground {
     const input = new Input(tty, signal)
     const reader = readOutput(tty, this.output ?? (() => {})).catch((error) => failed.abort(error))
     try {
-      const command = runtime.spawn(path, args, { ...options, terminal: tty })
+      const { cwd, env, graphics, onLeaderExit } = options
+      const command = runtime.spawn(path, args, {
+        cwd,
+        env,
+        ...(graphics ? { graphics } : {}),
+        ...(onLeaderExit ? { onLeaderExit } : {}),
+        terminal: tty,
+      })
       this.input = input
       const result = await awaitResult(command, signal)
       if (signal.aborted || !result.exit) return cancelled

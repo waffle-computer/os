@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'bun:test'
-import type { RuntimeTerminal, SpawnCommandOptions } from '@waffle-os/runtime'
+import type { Runtime, RuntimeTerminal, SpawnCommandOptions } from '@waffle-os/runtime'
+import { Foreground, LeaderExit } from '../../src/session/foreground'
 import { fixture } from './fixture'
 
 function guest() {
@@ -87,6 +88,8 @@ test('default interactive launch attaches all descriptors and tracks the last va
         env: {
           HOME: '/home/user',
           TERM: 'xterm-256color',
+          TERMCAP: 'xterm-256color|xterm:co#80:li#24:am:ce=\\E[K:up=\\E[A:le=^H:cl=\\E[H\\E[2J:',
+          SHELL: '/bin/dash',
           PATH: '/usr/bin:/bin',
           XDG_RUNTIME_DIR: '/run/user/1000',
           WAYLAND_DISPLAY: 'wayland-0',
@@ -118,6 +121,8 @@ test('PATH, cwd and explicit removals apply only to the requested launch', async
   await started
   expect(calls[0]?.path).toBe('/work/tools/run')
   expect(calls[0]?.options.env).toEqual({
+    TERMCAP: 'xterm-256color|xterm:co#80:li#24:am:ce=\\E[K:up=\\E[A:le=^H:cl=\\E[H\\E[2J:',
+    SHELL: '/bin/dash',
     PATH: 'tools:/bin',
     NEW: 'ok',
     XDG_RUNTIME_DIR: '/run/user/1000',
@@ -325,3 +330,31 @@ for (const failure of ['display', 'policy'] as const) {
     }
   })
 }
+
+test('Foreground.run forwards onLeaderExit when requested and omits it otherwise', async () => {
+  const stop = new AbortController().signal
+  const withPolicy = guest()
+  withPolicy.finish()
+  await new Foreground().run(
+    withPolicy.runtime as unknown as Runtime,
+    '/usr/bin/dash',
+    ['-i'],
+    { cwd: '/home/user', env: { HOME: '/home/user' }, onLeaderExit: LeaderExit.Stop },
+    stop,
+  )
+
+  const defaultPolicy = guest()
+  defaultPolicy.finish()
+  await new Foreground().run(
+    defaultPolicy.runtime as unknown as Runtime,
+    '/usr/bin/ls',
+    [],
+    { cwd: '/home/user', env: { HOME: '/home/user' } },
+    stop,
+  )
+
+  expect(withPolicy.calls).toHaveLength(1)
+  expect(withPolicy.calls[0]?.options.onLeaderExit).toBe(LeaderExit.Stop)
+  expect(defaultPolicy.calls).toHaveLength(1)
+  expect('onLeaderExit' in defaultPolicy.calls[0]!.options).toBe(false)
+})
