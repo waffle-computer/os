@@ -144,6 +144,7 @@ function expectSessionCleanedUp(fakeWin: FakeWindowHarness): void {
   expect(fakeWin.cancelledIds.length).toBe(1)
   expect(fakeWin.listenerCount('pointermove')).toBe(0)
   expect(fakeWin.listenerCount('pointerup')).toBe(0)
+  expect(fakeWin.listenerCount('pointercancel')).toBe(0)
 }
 
 describe('Floating window manager pointer rAF coalescing', () => {
@@ -252,20 +253,49 @@ describe('Floating window manager pointer rAF coalescing', () => {
     h.tree.dispose()
   })
 
-  test('aborting the WM signal cancels any pending rAF and prevents post-teardown renders', () => {
+  const startPendingResizeBurst = (count: number, stepX: number, stepY: number) => {
     const h = createWmHarness()
     h.seHandle.dispatchEvent(
       new FakeEvent('pointerdown', { pointerType: 'mouse', button: 0, clientX: 500, clientY: 400 }),
     )
     h.configures.length = 0
-
-    dispatchPointerBurst(fakeWin, 500, 400, 20, 5, 5)
+    dispatchPointerBurst(fakeWin, 500, 400, count, stepX, stepY)
     expect(fakeWin.pendingRafCount()).toBe(1)
+    return h
+  }
+
+  test('aborting the WM signal cancels any pending rAF and prevents post-teardown renders', () => {
+    const h = startPendingResizeBurst(20, 5, 5)
 
     // Dispose triggers AbortController.abort() on the attached WM signal.
     h.tree.dispose()
     expectSessionCleanedUp(fakeWin)
     expect(fakeWin.flushRaf()).toBe(0)
     expect(h.configures).toEqual([])
+  })
+
+  test('pointercancel drops pending rAF, detaches listeners, and clears live resizing state', () => {
+    const h = startPendingResizeBurst(6, 10, 5)
+
+    fakeWin.dispatch(new FakeEvent('pointercancel'))
+    expectSessionCleanedUp(fakeWin)
+    expect(fakeWin.flushRaf()).toBe(0)
+    // Clearing resizingId emits a non-Resizing configure at the pre-cancel geometry (400x300).
+    expect(h.configures).toEqual([
+      {
+        id: 'wl-1',
+        width: 400,
+        height: 300,
+        states: [WindowStateFlag.Activated],
+      },
+    ])
+    h.configures.length = 0
+
+    // Subsequent unrelated pointer moves and pointerup must not touch the window.
+    dispatchPointerBurst(fakeWin, 560, 430, 5, 20, 20)
+    fakeWin.dispatch(new FakeEvent('pointerup'))
+    expect(fakeWin.pendingRafCount()).toBe(0)
+    expect(h.configures).toEqual([])
+    h.tree.dispose()
   })
 })

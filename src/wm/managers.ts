@@ -568,6 +568,7 @@ function startCoalescedPointerSession(options: {
   const detach = () => {
     window.removeEventListener('pointermove', onMove)
     window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', handleAbort)
     signal.removeEventListener('abort', handleAbort)
   }
 
@@ -620,6 +621,7 @@ function startCoalescedPointerSession(options: {
 
   window.addEventListener('pointermove', onMove, { signal })
   window.addEventListener('pointerup', onUp, { signal })
+  window.addEventListener('pointercancel', handleAbort, { signal })
   signal.addEventListener('abort', handleAbort, { once: true })
 }
 
@@ -684,7 +686,9 @@ export function createFloatingWindowManager(): WindowManagerModule<HTMLElement> 
         rerender()
       },
       onAbort: () => {
-        if (resizingId === id) resizingId = null
+        if (resizingId !== id) return
+        resizingId = null
+        if (!signal.aborted) rerender()
       },
     })
   }

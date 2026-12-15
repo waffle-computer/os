@@ -7,7 +7,14 @@ const isolation = {
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cross-Origin-Resource-Policy': 'same-origin',
 }
-const Status = { Ok: 200, NotModified: 304, Missing: 404, Unsupported: 405, Error: 500 } as const
+const Status = {
+  Ok: 200,
+  NotModified: 304,
+  Missing: 404,
+  Unsupported: 405,
+  NotAcceptable: 406,
+  Error: 500,
+} as const
 const HttpMethod = { Get: 'GET', Head: 'HEAD' } as const
 const Header = {
   AcceptEncoding: 'Accept-Encoding',
@@ -57,6 +64,10 @@ const QUALITY_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/
 
 const missing = () => new Response(null, { status: Status.Missing, headers: isolation })
 
+export function isCompressiblePath(filePath: string): boolean {
+  return COMPRESSIBLE_EXTENSIONS.has(extname(filePath).toLowerCase())
+}
+
 export function cacheControl(path: string): string {
   return path.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache'
 }
@@ -80,10 +91,20 @@ function parseEncodingItem(rawItem: string): { readonly token: string; readonly 
   return { token, q }
 }
 
+export interface EncodingNegotiation {
+  readonly compressed: readonly CompressedEncoding[]
+  readonly identityAllowed: boolean
+}
+
 export function negotiateEncodings(header: string | null): CompressedEncoding[] {
-  if (!header) return []
+  return evaluateAcceptEncoding(header).compressed.slice()
+}
+
+export function evaluateAcceptEncoding(header: string | null): EncodingNegotiation {
+  if (!header) return { compressed: [], identityAllowed: true }
   let brQ: number | undefined
   let gzipQ: number | undefined
+  let identityQ: number | undefined
   let wildcardQ: number | undefined
   for (const part of header.split(',')) {
     const parsed = parseEncodingItem(part)
@@ -92,17 +113,23 @@ export function negotiateEncodings(header: string | null): CompressedEncoding[] 
       brQ = parsed.q
     } else if (parsed.token === Encoding.Gzip || parsed.token === Encoding.XGzip) {
       gzipQ = parsed.q
+    } else if (parsed.token === Encoding.Identity) {
+      identityQ = parsed.q
     } else if (parsed.token === Encoding.Wildcard) {
       wildcardQ = parsed.q
     }
   }
   const effectiveBr = brQ ?? wildcardQ ?? 0
   const effectiveGzip = gzipQ ?? wildcardQ ?? 0
+  const effectiveIdentity = identityQ ?? (wildcardQ === 0 ? 0 : QUALITY_MAX)
   const candidates: { readonly encoding: CompressedEncoding; readonly q: number }[] = []
   if (effectiveBr > 0) candidates.push({ encoding: Encoding.Br, q: effectiveBr })
   if (effectiveGzip > 0) candidates.push({ encoding: Encoding.Gzip, q: effectiveGzip })
   candidates.sort((left, right) => right.q - left.q)
-  return candidates.map((entry) => entry.encoding)
+  return {
+    compressed: candidates.map((entry) => entry.encoding),
+    identityAllowed: effectiveIdentity > 0,
+  }
 }
 
 type SidecarResult =
@@ -137,6 +164,7 @@ type Representation =
       readonly encoding: ServedEncoding
     }
   | { readonly kind: 'escape' }
+  | { readonly kind: 'not-acceptable' }
 
 async function selectRepresentation(
   root: string,
@@ -145,6 +173,7 @@ async function selectRepresentation(
   compressible: boolean,
   acceptEncoding: string | null,
 ): Promise<Representation> {
+  const negotiation = evaluateAcceptEncoding(acceptEncoding)
   const identity: Representation = {
     kind: 'ok',
     path: file,
@@ -152,8 +181,10 @@ async function selectRepresentation(
     mtimeMs: info.mtimeMs,
     encoding: Encoding.Identity,
   }
-  if (!compressible) return identity
-  for (const encoding of negotiateEncodings(acceptEncoding)) {
+  if (!compressible) {
+    return negotiation.identityAllowed ? identity : { kind: 'not-acceptable' }
+  }
+  for (const encoding of negotiation.compressed) {
     const sidecar = await resolveSidecar(root, file, encoding)
     if (sidecar.kind === 'escape') return { kind: 'escape' }
     if (sidecar.kind !== 'ok') continue
@@ -165,7 +196,7 @@ async function selectRepresentation(
       encoding,
     }
   }
-  return identity
+  return negotiation.identityAllowed ? identity : { kind: 'not-acceptable' }
 }
 
 function matchesIfNoneMatch(header: string | null, etag: string): boolean {
@@ -189,7 +220,7 @@ async function serveFile(root: string, request: Request): Promise<Response> {
     const info = await stat(file)
     if (!info.isFile()) return missing()
 
-    const compressible = COMPRESSIBLE_EXTENSIONS.has(extname(file).toLowerCase())
+    const compressible = isCompressiblePath(file)
     const rep = await selectRepresentation(
       root,
       file,
@@ -198,6 +229,12 @@ async function serveFile(root: string, request: Request): Promise<Response> {
       request.headers.get(Header.AcceptEncoding),
     )
     if (rep.kind === 'escape') return missing()
+    if (rep.kind === 'not-acceptable') {
+      return new Response(null, {
+        status: Status.NotAcceptable,
+        headers: { ...isolation, [Header.Vary]: Header.AcceptEncoding },
+      })
+    }
 
     const etag = `W/"${rep.size}-${rep.mtimeMs}${ETAG_SUFFIX[rep.encoding]}"`
     const headers: Record<string, string> = {

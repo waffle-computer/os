@@ -230,6 +230,22 @@ test('serves pre-compressed br and gzip sidecars with accurate headers, Vary, HE
   const id304 = await rawHttpRequest('/app.wasm', 'GET', { 'If-None-Match': identityEtag })
   expect(id304.status).toBe(304)
   expect(id304.headers['vary']).toBe('Accept-Encoding')
+
+  // Explicit identity;q=0 or *;q=0 without a matching sidecar returns 406 with isolation + Vary
+  const notAcceptableIndex = await rawHttpRequest('/', 'GET', {
+    'Accept-Encoding': 'br, identity;q=0',
+  })
+  expect(notAcceptableIndex.status).toBe(406)
+  expect(notAcceptableIndex.headers['cross-origin-opener-policy']).toBe('same-origin')
+  expect(notAcceptableIndex.headers['cross-origin-embedder-policy']).toBe('require-corp')
+  expect(notAcceptableIndex.headers['cross-origin-resource-policy']).toBe('same-origin')
+  expect(notAcceptableIndex.headers['vary']).toBe('Accept-Encoding')
+
+  const notAcceptableWildcard = await rawHttpRequest('/app.wasm', 'GET', {
+    'Accept-Encoding': '*;q=0',
+  })
+  expect(notAcceptableWildcard.status).toBe(406)
+  expect(notAcceptableWildcard.headers['vary']).toBe('Accept-Encoding')
 })
 
 test('missing files, malformed escapes, sidecar symlink escapes and out-of-tree paths stay isolated', async () => {

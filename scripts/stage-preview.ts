@@ -12,6 +12,7 @@ import {
   type PreviewDemoEntry,
   type PreviewDemoManifest,
 } from '../src/session/demo-contract.ts'
+import { isCompressiblePath } from './preview-server.ts'
 import { sha256Hex } from './release-pin.ts'
 
 export { DEMO_MANIFEST_MAX_BYTES, DEMO_MANIFEST_SCHEMA, DEMO_MAX_BYTES }
@@ -24,18 +25,6 @@ const GZIP_LEVEL = 6
 const COMPRESS_CONCURRENCY = 4
 const SIDECAR_BR = '.br'
 const SIDECAR_GZ = '.gz'
-const COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set([
-  '.wasm',
-  '.js',
-  '.mjs',
-  '.css',
-  '.json',
-  '.html',
-  '.svg',
-  '.txt',
-  '.xml',
-  '.map',
-])
 const BINARY_COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set(['.wasm'])
 
 const brotliCompressAsync = promisify(brotliCompress)
@@ -150,7 +139,7 @@ async function collectCompressibleFiles(dir: string, out: string[]): Promise<voi
       continue
     }
     if (!entry.isFile()) continue
-    if (!COMPRESSIBLE_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
+    if (!isCompressiblePath(entry.name)) continue
     out.push(fullPath)
   }
 }

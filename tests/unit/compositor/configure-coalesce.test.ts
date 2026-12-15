@@ -370,4 +370,87 @@ describe('Wayland toplevel configure coalescing', () => {
       h2.server.dispose()
     }
   })
+
+  test('maximize and restore replies bypass coalescing and deduplication even while an earlier serial is unacked', () => {
+    const h = setupToplevel({ mapWithBuffer: true })
+    try {
+      const toplevel = h.toplevel()
+      // Initial mapped focus configure stays unacknowledged.
+      const focusSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
+        XdgToplevelState.Activated,
+      ])!
+      expect(focusSerial).not.toBeNull()
+      h.drainConfigures()
+
+      // Queue an intermediate resize while focusSerial is unacked.
+      expect(
+        h.conn.requestToplevelConfigure(toplevel, 520, 460, [
+          XdgToplevelState.Activated,
+          XdgToplevelState.Resizing,
+        ]),
+      ).toBeNull()
+      expect(toplevel.coalescedConfigure).not.toBeNull()
+
+      // Client requests set_maximized then unset_maximized while focusSerial is still unacked.
+      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMaximized)
+      const maxSerial = h.conn.requestToplevelConfigure(toplevel, 1280, 688, [
+        XdgToplevelState.Activated,
+        XdgToplevelState.Maximized,
+      ])
+      expect(maxSerial).not.toBeNull()
+      // Older queued resize must be superseded by the maximize reply.
+      expect(toplevel.coalescedConfigure).toBeNull()
+
+      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.UnsetMaximized)
+      const restoreSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
+        XdgToplevelState.Activated,
+      ])
+      expect(restoreSerial).not.toBeNull()
+
+      const emitted = h.drainConfigures()
+      expect(emitted).toEqual([
+        {
+          width: 1280,
+          height: 688,
+          states: [XdgToplevelState.Activated, XdgToplevelState.Maximized],
+          serial: maxSerial!,
+        },
+        {
+          width: 400,
+          height: 400,
+          states: [XdgToplevelState.Activated],
+          serial: restoreSerial!,
+        },
+      ])
+
+      // Redundant unset_maximized when already restored still emits a configure reply even though
+      // 400x400 [Activated] matches lastSentConfigure.
+      h.ack(restoreSerial!)
+      expect(h.drainConfigures()).toEqual([])
+      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.UnsetMaximized)
+      const noopRestoreSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
+        XdgToplevelState.Activated,
+      ])
+      expect(noopRestoreSerial).not.toBeNull()
+      expect(h.drainConfigures()).toEqual([
+        {
+          width: 400,
+          height: 400,
+          states: [XdgToplevelState.Activated],
+          serial: noopRestoreSerial!,
+        },
+      ])
+
+      // Fullscreen toggle while an earlier serial is unacked also emits immediately.
+      h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.SetFullscreen, [0])
+      const fsSerial = h.conn.requestToplevelConfigure(toplevel, 1280, 720, [
+        XdgToplevelState.Activated,
+        XdgToplevelState.Fullscreen,
+      ])
+      expect(fsSerial).not.toBeNull()
+      expect(h.drainConfigures()).toHaveLength(1)
+    } finally {
+      h.server.dispose()
+    }
+  })
 })

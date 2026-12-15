@@ -453,6 +453,8 @@ export class WaylandConnection {
       view.setUint32(i * 4, states[i]!, true)
     }
     toplevel.lastSentConfigure = { width, height, states: states.slice() }
+    toplevel.coalescedConfigure = null
+    if (toplevel.pendingStateReplies > 0) toplevel.pendingStateReplies--
     this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Configure, [
       width,
       height,
@@ -475,6 +477,11 @@ export class WaylandConnection {
     if (this.#dead || toplevel.destroyed || toplevel.xdgSurface.destroyed) return null
     if (!toplevel.xdgSurface.initialConfigureSent) return null
     const next: ToplevelConfigureSpec = { width, height, states: states.slice() }
+    // Client-requested maximize/fullscreen transitions require an explicit xdg-shell configure
+    // reply even if another serial is unacked or the target matches lastSentConfigure.
+    if (toplevel.pendingStateReplies > 0) {
+      return this.sendToplevelConfigure(toplevel, next.width, next.height, next.states)
+    }
     if (toplevel.xdgSurface.pendingConfigures.length > 0) {
       toplevel.coalescedConfigure = next
       return null
@@ -489,7 +496,12 @@ export class WaylandConnection {
     const pending = toplevel.coalescedConfigure
     if (!pending) return null
     toplevel.coalescedConfigure = null
-    if (sameToplevelConfigure(toplevel.lastSentConfigure, pending)) return null
+    if (
+      toplevel.pendingStateReplies === 0 &&
+      sameToplevelConfigure(toplevel.lastSentConfigure, pending)
+    ) {
+      return null
+    }
     return this.sendToplevelConfigure(toplevel, pending.width, pending.height, pending.states)
   }
 
