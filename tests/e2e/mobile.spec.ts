@@ -234,3 +234,149 @@ test('touch tap defers terminal focus to pointerup without premature pointerdown
   await expect(input(page)).toBeFocused()
   await command(page, 'echo TOUCH_TAP_OK', 'TOUCH_TAP_OK')
 })
+
+interface RootStripPoint {
+  readonly x: number
+  readonly y: number
+}
+
+const ROOT_STRIP_HEIGHTS = [861, 868, 875] as const
+const ROOT_STRIP_WIDTH = 390
+const MIN_STRIP_PX = 2
+
+async function probeExposedRootStrip(page: Page): Promise<RootStripPoint | null> {
+  return page.evaluate(async (minStripPx) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const root = document.querySelector<HTMLElement>('.ghostty-webgpu')
+    const canvas = document.querySelector<HTMLCanvasElement>('.ghostty-webgpu-canvas')
+    if (!root || !canvas) return null
+    const r = root.getBoundingClientRect()
+    const c = canvas.getBoundingClientRect()
+    const candidates: Array<{ x: number; y: number }> = []
+    if (r.bottom - c.bottom >= minStripPx) {
+      candidates.push({ x: c.left + c.width / 2, y: c.bottom + (r.bottom - c.bottom) / 2 })
+    }
+    if (r.right - c.right >= minStripPx) {
+      candidates.push({ x: c.right + (r.right - c.right) / 2, y: c.top + c.height / 2 })
+    }
+    for (const point of candidates) {
+      const outsideCanvas =
+        point.x < c.left || point.x > c.right || point.y < c.top || point.y > c.bottom
+      if (outsideCanvas && document.elementFromPoint(point.x, point.y) === root) {
+        return point
+      }
+    }
+    return null
+  }, MIN_STRIP_PX)
+}
+
+async function findExposedRootStrip(page: Page): Promise<RootStripPoint> {
+  for (const height of ROOT_STRIP_HEIGHTS) {
+    await page.setViewportSize({ width: ROOT_STRIP_WIDTH, height })
+    let found: RootStripPoint | null = null
+    await expect
+      .poll(async () => {
+        const size = await page.evaluate(() => window.innerHeight)
+        if (size !== height) return false
+        found = await probeExposedRootStrip(page)
+        return true
+      })
+      .toBe(true)
+    if (found) return found
+  }
+  throw new Error('Could not find an exposed .ghostty-webgpu strip outside <canvas>')
+}
+
+async function blurAndVerifyRefocus(page: Page, action: () => Promise<void>) {
+  await input(page).evaluate((el) => el.blur())
+  await expect(input(page)).not.toBeFocused()
+  await action()
+  await expect(input(page)).toBeFocused()
+}
+
+test('tapping the exposed .ghostty-webgpu root strip keeps and restores terminal focus without mousedown blur', async ({
+  page,
+}) => {
+  const point = await findExposedRootStrip(page)
+  await expect(input(page)).toBeFocused()
+
+  const synthetic = await page.evaluate(({ x, y }) => {
+    const root = document.querySelector<HTMLElement>('.ghostty-webgpu')!
+    const textarea = document.querySelector<HTMLTextAreaElement>('.ghostty-webgpu-input')!
+    const sendTouch = (type: string, pointerId: number, dy = 0) =>
+      root.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: y + dy,
+          pointerId,
+          pointerType: 'touch',
+          isPrimary: true,
+          buttons: type === 'pointerup' ? 0 : 1,
+        }),
+      )
+    const sendMouseDown = () => {
+      const event = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+        clientX: x,
+        clientY: y,
+      })
+      root.dispatchEvent(event)
+      return event.defaultPrevented
+    }
+
+    const focusedMouseDownPrevented = sendMouseDown()
+    const activeAfterFocusedMouseDown = document.activeElement === textarea
+
+    textarea.blur()
+    sendTouch('pointerdown', 21)
+    const activeAfterRootDown = document.activeElement === textarea
+    sendTouch('pointerup', 21)
+    const activeAfterRootUp = document.activeElement === textarea
+
+    const compatMouseDownPrevented = sendMouseDown()
+    const activeAfterCompatMouseDown = document.activeElement === textarea
+
+    textarea.blur()
+    sendTouch('pointerdown', 22)
+    sendTouch('pointermove', 22, -48)
+    sendTouch('pointerup', 22, -48)
+    const activeAfterRootPan = document.activeElement === textarea
+
+    return {
+      hitTargetIsRoot: document.elementFromPoint(x, y) === root,
+      focusedMouseDownPrevented,
+      activeAfterFocusedMouseDown,
+      activeAfterRootDown,
+      activeAfterRootUp,
+      compatMouseDownPrevented,
+      activeAfterCompatMouseDown,
+      activeAfterRootPan,
+    }
+  }, point)
+
+  expect(synthetic).toEqual({
+    hitTargetIsRoot: true,
+    focusedMouseDownPrevented: true,
+    activeAfterFocusedMouseDown: true,
+    activeAfterRootDown: false,
+    activeAfterRootUp: true,
+    compatMouseDownPrevented: true,
+    activeAfterCompatMouseDown: true,
+    activeAfterRootPan: false,
+  })
+
+  await input(page).focus()
+  await expect(input(page)).toBeFocused()
+  await page.touchscreen.tap(point.x, point.y)
+  await expect(input(page)).toBeFocused()
+  await page.mouse.click(point.x, point.y)
+  await expect(input(page)).toBeFocused()
+
+  await blurAndVerifyRefocus(page, () => page.touchscreen.tap(point.x, point.y))
+  await blurAndVerifyRefocus(page, () => page.mouse.click(point.x, point.y))
+
+  await command(page, 'echo ROOT_STRIP_OK', 'ROOT_STRIP_OK')
+})

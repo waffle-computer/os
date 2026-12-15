@@ -1,7 +1,7 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
-import { canvasDigest, focusWindow, loadDesktopModule } from './desktop'
+import { canvasDigest, focusWindow, isGpuReplayUrl, loadDesktopModule } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { current, open, ready, reset, test } from './workspace'
@@ -13,7 +13,6 @@ const WESTON_ENV = 'WESTON_SIMPLE_SHM_WASM'
 const TRIANGLE_ENV = 'WAFFLE_WGPU_TRIANGLE_WASM'
 const SHM_GUEST_PATH = '/home/user/shell-shm'
 const GPU_GUEST_PATH = '/home/user/shell-gpu'
-const GPU_REPLAY_PATTERN = /\/assets\/service-(?!worker-|pipes-)[^/]+\.js$|\/gpu\/replay/
 const BRACKETED_PASTE_ON = '\x1b[?2004h'
 const BRACKETED_PASTE_OFF = '\x1b[?2004l'
 const BG_SCRIPT_PATH = '/home/user/bg-orphan.py'
@@ -68,7 +67,7 @@ async function holdAsset(page: Page, glob: string) {
 function recordReplayRequests(page: Page) {
   const hits: string[] = []
   page.on('request', (request) => {
-    if (GPU_REPLAY_PATTERN.test(request.url())) hits.push(request.url())
+    if (isGpuReplayUrl(request.url())) hits.push(request.url())
   })
   return hits
 }
