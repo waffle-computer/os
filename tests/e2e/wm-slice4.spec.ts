@@ -250,6 +250,39 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
     .toBe('terminal-2')
   await command(page, 'echo TITLEBAR_BACK_TO_TERM2', 'TITLEBAR_BACK_TO_TERM2')
 
+  // Touch tap on an unfocused terminal canvas must defer focus until pointerup and sync WM focus.
+  await page.locator('.wos-wm-btn[data-layout="tiling"]').click()
+  const touchSwitch = await page.evaluate(() => {
+    const win1 = document.querySelector<HTMLElement>('.wos-win[data-window-id="terminal-1"]')!
+    const canvas1 = win1.querySelector<HTMLCanvasElement>('.ghostty-webgpu-canvas')!
+    const textarea1 = win1.querySelector<HTMLTextAreaElement>('.ghostty-webgpu-input')!
+    const box = canvas1.getBoundingClientRect()
+    const init = {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 31,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+    }
+    canvas1.dispatchEvent(new PointerEvent('pointerdown', { ...init, buttons: 1 }))
+    const focusedOnDown = document.activeElement === textarea1
+    canvas1.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0 }))
+    const focusedOnUp = document.activeElement === textarea1
+    return { focusedOnDown, focusedOnUp }
+  })
+  expect(touchSwitch).toEqual({ focusedOnDown: false, focusedOnUp: true })
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
+    .toBe('terminal-1')
+  await command(page, 'echo TOUCH_SWITCH_OK', 'TOUCH_SWITCH_OK')
+  await page.locator('.wos-wm-btn[data-layout="floating"]').click()
+  await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
+    .toBe('terminal-2')
+
   // Regression P1-1: focus tty1 via Alt+Shift+H, exit tty1 while tty2 is alive, then run a job
   // in tty2 and assert tty1 does NOT respawn or steal focus.
   await page.keyboard.press('Alt+Shift+H')
