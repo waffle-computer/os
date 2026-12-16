@@ -9,7 +9,7 @@ export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 60_000,
   expect: { timeout: 20_000 },
-  // Hosted CI runners have 4 vCPUs; locally the heavy-runner queue owns parallelism.
+  // Hosted CI runners have 4 vCPUs; local runs keep 2 workers.
   workers: process.env.CI ? 3 : 2,
   // The dot reporter never names a failure when a run is cut short, so CI prints each result.
   reporter: process.env.CI ? [['line'], ['github']] : 'list',
