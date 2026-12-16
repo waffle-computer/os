@@ -1,3 +1,4 @@
+import type { VfsErrorCode } from '@waffle-os/runtime'
 import type { storageInfo } from './storage'
 
 export const Phase = {
@@ -21,6 +22,9 @@ export const HaltReason = {
 } as const
 export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
+export const Remedy = { Retry: 'retry' } as const
+export type Remedy = (typeof Remedy)[keyof typeof Remedy]
+
 export interface State {
   readonly phase: Phase
   readonly bootId?: number
@@ -34,6 +38,12 @@ export interface State {
   readonly closing?: boolean
   readonly releasing?: boolean
   readonly resetFailed?: boolean
+  /** Failed: the runtime's storage error code. */
+  readonly code?: VfsErrorCode
+  /** Failed: the browser's own error text, verbatim. */
+  readonly detail?: string
+  /** Failed: what the user can do about it. */
+  readonly remedy?: Remedy
 }
 
 export const Consent = { Release: 'release', Decline: 'decline' } as const
