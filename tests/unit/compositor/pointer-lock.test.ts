@@ -224,6 +224,22 @@ describe('PointerLockController', () => {
     expect(h.controller.isLockedTo(third)).toBe(true)
   })
 
+  test('a late grant to an abandoned attempt is exited after its replacement fails', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(7, 1), element)
+    const grantFirst = element.grant
+    h.controller.cancel(7, 1)
+    h.controller.request(target(7, 2), element)
+    element.reject(new DOMException('no activation', 'NotAllowedError'))
+    await settle()
+    grantFirst()
+    await settle()
+    expect(h.doc.exits).toBe(1)
+    expect(h.doc.pointerLockElement).toBeNull()
+    expect(h.reports).toEqual([[7, 2, PointerLockOutcome.Failed]])
+  })
+
   test('cancel and dispose before the NotSupportedError fallback skip it', async () => {
     const h = harness()
     const cancelled = new FakeElement(h.doc, 'manual')

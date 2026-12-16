@@ -343,7 +343,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   for (const event of events) {
     conn.sink.onSurfaceCommitted?.(event)
   }
-  conn.pointerConstraints.surfaceCommitted(surface)
+  conn.pointerConstraints.surfacesApplied(Array.from(events, (event) => event.surfaceId))
 
   if (xdgSurface && !xdgSurface.destroyed) {
     notifyXdgCommitOutcome(conn, xdgSurface, needsInitialConfigure, willUnmap)

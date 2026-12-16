@@ -17,7 +17,7 @@ import {
   ZwpRelativePointerV1Request,
 } from './protocol/enums'
 import type { BoundSeat } from './seat-output'
-import type { RegionState, SurfaceState } from './surface'
+import type { RegionState, SubsurfaceState, SurfaceState } from './surface'
 import {
   asInt,
   asUint,
@@ -122,6 +122,18 @@ export function clampToRegion(
 export function splitMicroseconds(utimeUs: number): readonly [hi: number, lo: number] {
   const us = Math.max(0, Math.floor(utimeUs))
   return [Math.floor(us / UINT32_RANGE) >>> 0, (us % UINT32_RANGE) >>> 0]
+}
+
+/** A surface is mapped while it and every subsurface ancestor have a buffer. */
+function isMapped(surface: SurfaceState): boolean {
+  let cursor: SurfaceState | null = surface
+  while (cursor) {
+    if (cursor.destroyed || cursor.committedBuffer === null) return false
+    const sub: SubsurfaceState | null = cursor.subsurface
+    if (sub?.destroyed) return false
+    cursor = sub?.parent ?? null
+  }
+  return true
 }
 
 function applyPending(c: PointerConstraintState): void {
@@ -232,10 +244,14 @@ export class PointerConstraints {
     return this.#track(x, y)
   }
 
-  /** Starts or ends the focused constraint once a motion has been delivered. */
+  /**
+   * Starts or cancels the focused constraint once a motion has been delivered. An active one
+   * needs no recheck: `filterMotion` kept a confinement inside its region, and a held lock
+   * ignores position.
+   */
   motionDelivered(): void {
     const c = this.#focusedConstraint()
-    if (c) this.#recheck(c)
+    if (c && c.phase !== ConstraintPhase.Active) this.#recheck(c)
   }
 
   buttonPressed(): void {
@@ -260,21 +276,29 @@ export class PointerConstraints {
   }
 
   /**
-   * Applies the double-buffered region and hint, then rechecks every constraint: a commit can
-   * also unmap a synchronized subsurface or change an input region.
+   * Called with the surfaces whose state a commit applied: the committed surface, or nothing
+   * for a cached synchronized subsurface, plus any synchronized children applied with it.
+   * Applies their double-buffered region and hint, then rechecks every constraint, since an
+   * applied state can unmap a parent or change an input region.
    */
-  surfaceCommitted(surface: SurfaceState): void {
-    const committed = this.#bySurface.get(surface.id)
-    if (committed) applyPending(committed)
-    for (const c of this.#bySurface.values()) this.#recheck(c)
+  surfacesApplied(surfaceIds: readonly number[]): void {
+    if (surfaceIds.length === 0) return
+    for (const id of surfaceIds) {
+      const c = this.#bySurface.get(id)
+      if (c) applyPending(c)
+    }
+    this.#recheckAll()
   }
 
   surfaceDestroyed(surfaceId: number): void {
     const c = this.#bySurface.get(surfaceId)
-    if (!c) return
-    this.#deactivate(c, false)
-    c.phase = ConstraintPhase.Defunct
-    this.#forget(c)
+    if (c) {
+      this.#deactivate(c, false)
+      c.phase = ConstraintPhase.Defunct
+      this.#forget(c)
+    }
+    // Subsurfaces of a destroyed parent are unmapped with it.
+    this.#recheckAll()
   }
 
   /**
@@ -356,7 +380,7 @@ export class PointerConstraints {
    */
   #conditionsHold(c: PointerConstraintState): boolean {
     const conn = this.#conn
-    if (c.surface.destroyed || c.surface.committedBuffer === null) return false
+    if (!isMapped(c.surface)) return false
     if (conn.focus.pointerSurfaceId !== c.surface.id || conn.focus.keyboardSurfaceId === null) {
       return false
     }
@@ -364,6 +388,10 @@ export class PointerConstraints {
     // A held lock keeps the pointer still, so its region only gates activation.
     if (c.phase === ConstraintPhase.Active && c.kind === ConstraintKind.Lock) return true
     return regionContains(this.#effectiveRegion(c), this.#pointerX, this.#pointerY)
+  }
+
+  #recheckAll(): void {
+    for (const c of this.#bySurface.values()) this.#recheck(c)
   }
 
   /** Starts an inactive constraint whose conditions hold, or ends one whose conditions broke. */

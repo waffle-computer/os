@@ -20,6 +20,8 @@ import { encodeWaylandReq } from '../../wayland-helpers'
 import {
   activeLock,
   commit,
+  makeSubsurface,
+  parentRequest,
   constrain,
   eventPairs,
   expectUnlockedAfterCancel,
@@ -215,6 +217,57 @@ describe('active constraints', () => {
     expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.phase).toBe(ConstraintPhase.Inactive)
     h.conn.sendPointerMotion(1, 5, 5)
     expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.phase).toBe(ConstraintPhase.Active)
+    h.server.dispose()
+  })
+})
+
+describe('subsurface constraints', () => {
+  const confinedPhase = (h: Harness) => h.conn.pointerConstraints.forSurface(Id.Surface)?.phase
+
+  test('a synchronized subsurface applies set_region on the parent commit', () => {
+    const h = setup()
+    makeSubsurface(h, true)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Active)
+    h.events()
+    h.send(
+      ...region(20, 20, 5, 5),
+      confinedRequest(ZwpConfinedPointerV1Request.SetRegion, [Id.Region]),
+      commit(),
+    )
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Active)
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.region).toBeNull()
+    h.send(parentRequest(WlSurfaceRequest.Commit))
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Inactive)
+    h.server.dispose()
+  })
+
+  test('unmapping the parent ends a constraint on a subsurface that keeps its buffer', () => {
+    const h = setup()
+    makeSubsurface(h, false)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Active)
+    h.events()
+    h.send(
+      parentRequest(WlSurfaceRequest.Attach, [0, 0, 0]),
+      parentRequest(WlSurfaceRequest.Commit),
+    )
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Inactive)
+    h.server.dispose()
+  })
+
+  test('destroying the parent ends a constraint on its subsurface', () => {
+    const h = setup()
+    makeSubsurface(h, false)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    h.events()
+    h.send(parentRequest(WlSurfaceRequest.Destroy))
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
     h.server.dispose()
   })
 })

@@ -84,10 +84,6 @@ export class PointerLockController {
       this.#abandon(superseded)
       this.#report(superseded.target, PointerLockOutcome.Failed)
     }
-    // A new request owns its element, so an older grant to it is no longer stale.
-    for (const old of this.#abandoned) {
-      if (old.element === element) this.#abandoned.delete(old)
-    }
     const attempt: LockAttempt = { target, element, legacy: false }
     this.#pending = attempt
     void this.#lock(attempt)
@@ -177,6 +173,11 @@ export class PointerLockController {
 
   #promote(attempt: LockAttempt): void {
     this.#pending = null
+    // The element now belongs to this attempt, so older grants to it are no longer stale.
+    // Clearing them any earlier would let a grant survive a replacement that then fails.
+    for (const old of this.#abandoned) {
+      if (old.element === attempt.element) this.#abandoned.delete(old)
+    }
     const previous = this.#active
     this.#active = attempt
     if (previous) this.#report(previous.target, PointerLockOutcome.Released)
