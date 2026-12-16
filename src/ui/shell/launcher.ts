@@ -1,3 +1,4 @@
+import type { CommandHandler, KeymapEntry } from '@shaulavo/hotkeys'
 import {
   LAYOUT_CYCLE,
   LayerKind,
@@ -33,12 +34,24 @@ const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Tiling]: 'Tiled windows',
 }
 
-const NavKey = {
-  Down: 'ArrowDown',
-  Up: 'ArrowUp',
-  Home: 'Home',
-  End: 'End',
+/** Moves between the launcher's enabled items. */
+export const LauncherCommand = {
+  Next: 'launcher.next',
+  Prev: 'launcher.prev',
+  First: 'launcher.first',
+  Last: 'launcher.last',
 } as const
+
+type LauncherCommandValue = (typeof LauncherCommand)[keyof typeof LauncherCommand]
+
+const LAUNCHER_CONTEXT = 'Launcher'
+
+const LAUNCHER_KEYMAP: readonly KeymapEntry[] = [
+  { keys: 'ArrowDown', command: LauncherCommand.Next, context: LAUNCHER_CONTEXT },
+  { keys: 'ArrowUp', command: LauncherCommand.Prev, context: LAUNCHER_CONTEXT },
+  { keys: 'Home', command: LauncherCommand.First, context: LAUNCHER_CONTEXT },
+  { keys: 'End', command: LauncherCommand.Last, context: LAUNCHER_CONTEXT },
+]
 
 const OPEN_ATTRIBUTE = 'data-open'
 
@@ -116,7 +129,7 @@ export class Launcher {
       item(LauncherItem.Reboot, 'Reboot', () => actions.reboot(), true),
       item(LauncherItem.PowerOff, 'Power off', () => actions.powerOff(), true),
     )
-    menu.addEventListener('keydown', (event) => this.#onKeyDown(event), { signal })
+    this.#bindKeys(menu, signal)
     wm.views.registerLayerElement(LAUNCHER_LAYER, menu, signal)
 
     this.element = menu
@@ -188,21 +201,43 @@ export class Launcher {
     return this.#items.filter((el) => !el.disabled)
   }
 
-  #onKeyDown(event: KeyboardEvent): void {
-    const items = this.#enabled()
-    if (items.length === 0) return
-    const index = items.indexOf(event.target as HTMLButtonElement)
-    const next = this.#target(event.key, index, items.length)
-    if (next === null) return
-    event.preventDefault()
-    items[next]?.focus()
+  /** Arrow keys, Home and End move between items while focus is in the menu. */
+  #bindKeys(menu: HTMLElement, signal: AbortSignal): void {
+    const { keys } = this.#wm
+    const move =
+      (command: LauncherCommandValue): CommandHandler<KeyboardEvent> =>
+      (event) =>
+        this.#move(command, event.source?.target ?? null)
+    const node = keys.dispatcher.createNode({
+      parent: keys.root,
+      context: LAUNCHER_CONTEXT,
+      commands: Object.fromEntries(
+        Object.values(LauncherCommand).map((command) => [command, move(command)]),
+      ),
+    })
+    const release = [keys.addKeymap(LAUNCHER_KEYMAP), keys.dispatcher.attachElement(node, menu)]
+    signal.addEventListener(
+      'abort',
+      () => {
+        for (const done of release) done()
+        node.remove()
+      },
+      { once: true },
+    )
   }
 
-  #target(key: string, index: number, count: number): number | null {
-    if (key === NavKey.Down) return (index + 1) % count
-    if (key === NavKey.Up) return (index - 1 + count) % count
-    if (key === NavKey.Home) return 0
-    if (key === NavKey.End) return count - 1
-    return null
+  #move(command: LauncherCommandValue, target: EventTarget | null): boolean {
+    const items = this.#enabled()
+    if (items.length === 0) return false
+    const index = items.indexOf(target as HTMLButtonElement)
+    items[this.#target(command, index, items.length)]?.focus()
+    return true
+  }
+
+  #target(command: LauncherCommandValue, index: number, count: number): number {
+    if (command === LauncherCommand.Next) return (index + 1) % count
+    if (command === LauncherCommand.Prev) return (index - 1 + count) % count
+    if (command === LauncherCommand.First) return 0
+    return count - 1
   }
 }

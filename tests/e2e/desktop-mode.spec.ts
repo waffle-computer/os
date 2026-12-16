@@ -37,6 +37,21 @@ function launcherItem(page: Page, item: string) {
   return page.locator(`.wos-launcher-item[data-item="${item}"]`)
 }
 
+/** The `data-item` of the focused launcher item. */
+function focusedItem(page: Page): Promise<string | undefined> {
+  return page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset.item)
+}
+
+/** A control's tooltip names its shortcut: in symbols on macOS, spelled out elsewhere. */
+async function expectShortcutTitle(
+  locator: Locator,
+  text: string,
+  shortcut: { readonly spelled: string; readonly symbols: string },
+) {
+  const titles = [`${text} (${shortcut.spelled})`, `${text} (${shortcut.symbols})`]
+  expect(titles).toContain(await locator.getAttribute('title'))
+}
+
 function layoutButton(page: Page, layout: LayoutModeValue) {
   return page.locator(`.wos-top-layout[data-layout="${layout}"]`)
 }
@@ -91,6 +106,14 @@ test('Terminal 1 opens in a real window that toggles full screen', async ({ page
   const frame = windowFrame(page, FIRST_TERMINAL)
   await expect(frame.locator('.wos-win-title')).toHaveText('Terminal 1')
   await expect(page.locator('.wos-top-title')).toHaveText('Terminal 1')
+  await expectShortcutTitle(frame.locator('.wos-win-max'), 'Maximize', {
+    spelled: 'Alt+Shift+M',
+    symbols: '⌥ ⇧ M',
+  })
+  await expectShortcutTitle(frame.locator('.wos-win-fullscreen'), 'Full screen', {
+    spelled: 'Alt+Shift+F',
+    symbols: '⌥ ⇧ F',
+  })
   expect(await snapshot(desktop)).toMatchObject({
     shell: ShellMode.Desktop,
     windowIds: [FIRST_TERMINAL],
@@ -199,6 +222,11 @@ test('the console drops down from the top bar and Alt+Shift+C', async ({ page })
   const toggle = page.locator('.wos-top-console')
   const panel = page.locator('#console')
   await expect(panel).toBeHidden()
+  await expectShortcutTitle(toggle, 'Console', { spelled: 'Alt+Shift+C', symbols: '⌥ ⇧ C' })
+  await expectShortcutTitle(page.locator('.wos-top-new-term'), 'New terminal', {
+    spelled: 'Alt+Shift+Enter',
+    symbols: '⌥ ⇧ ↵',
+  })
 
   await toggle.click()
   await expect(panel).toBeVisible()
@@ -224,13 +252,26 @@ test('the console drops down from the top bar and Alt+Shift+C', async ({ page })
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
 })
 
-test('the console chord and a new terminal close the launcher first', async ({ page }) => {
+test('the launcher steps through items by key; chords close it first', async ({ page }) => {
   const desktop = await openDesktop(page)
   const launcher = page.locator('.wos-launcher')
   const panel = page.locator('#console')
 
   await page.locator('.wos-top-launcher').click()
   await expect(launcher).toBeVisible()
+  await expect.poll(() => focusedItem(page)).toBe(LauncherItem.NewTerminal)
+  await page.keyboard.press('ArrowDown')
+  expect(await focusedItem(page)).toBe(LauncherItem.Console)
+  await page.keyboard.press('End')
+  expect(await focusedItem(page)).toBe(LauncherItem.PowerOff)
+  await page.keyboard.press('ArrowDown')
+  expect(await focusedItem(page)).toBe(LauncherItem.NewTerminal)
+  await page.keyboard.press('ArrowUp')
+  expect(await focusedItem(page)).toBe(LauncherItem.PowerOff)
+  await page.keyboard.press('Home')
+  expect(await focusedItem(page)).toBe(LauncherItem.NewTerminal)
+  await expect(launcher).toBeVisible()
+
   await page.keyboard.press('Alt+Shift+C')
   await expect(launcher).toBeHidden()
   await expect(panel).toBeVisible()

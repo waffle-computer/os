@@ -53,6 +53,7 @@ export class DesktopUi implements ShellUi {
         confirmClipboard: () => ctx.confirmClipboard(),
         exitFullscreen: (id) => wm.toggleState(id, WindowStateKey.Fullscreen),
       },
+      wm.keys,
       signal,
     )
     this.#launcher = new Launcher(

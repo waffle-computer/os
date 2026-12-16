@@ -3,6 +3,9 @@ import {
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
+  withShortcut,
+  WmShortcut,
+  type HostedKeys,
   type LayoutModeValue,
   type WmFrame,
 } from '../../wm'
@@ -63,7 +66,13 @@ export class TopBar {
   #fullscreenId: string | null = null
   #frame: WmFrame | null = null
 
-  constructor(doc: Document, actions: TopBarActions, signal: AbortSignal) {
+  /** Tooltips show each control's shortcut from `keys`, in this platform's style. */
+  constructor(
+    doc: Document,
+    actions: TopBarActions,
+    keys: Pick<HostedKeys, 'label'>,
+    signal: AbortSignal,
+  ) {
     const bar = doc.createElement('header')
     bar.className = 'wos-top-bar'
     bar.setAttribute('role', 'toolbar')
@@ -99,12 +108,12 @@ export class TopBar {
     copy.addEventListener('click', () => actions.confirmClipboard(), { signal })
 
     const newTerminal = button(doc, TopBarAction.NewTerminal, '+ Term', 'wos-top-new-term')
-    newTerminal.title = 'New terminal (Alt+Shift+Enter)'
+    newTerminal.title = withShortcut('New terminal', keys.label(WmShortcut.NewTerminal))
     newTerminal.disabled = true
     newTerminal.addEventListener('click', () => actions.newTerminal(), { signal })
 
     const consoleButton = button(doc, TopBarAction.Console, 'Console', 'wos-top-console')
-    consoleButton.title = 'Console (Alt+Shift+C)'
+    consoleButton.title = withShortcut('Console', keys.label(WmShortcut.ToggleConsole))
     consoleButton.setAttribute(ARIA_PRESSED, 'false')
     consoleButton.addEventListener('click', () => actions.toggleConsole(), { signal })
 

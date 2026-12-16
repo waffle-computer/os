@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
-import type {
-  BannerAction,
-  BannerOptions,
-  ConfirmBar,
-  ConfirmRequestOptions,
+import {
+  BannerCommand,
+  type BannerAction,
+  type BannerCommandValue,
+  type BannerOptions,
+  type ConfirmBar,
+  type ConfirmRequestOptions,
 } from '../../src/ui/confirm-bar'
 import { LiveConfirm, Recovery, RecoveryBanner, StatusLine } from '../../src/ui/recovery'
 
@@ -88,11 +90,14 @@ describe('Recovery', () => {
     const banner = only(bar)
     expect(banner.id).toBe(RecoveryBanner.Error)
     const [retry, erase] = banner.actions
-    expect(retry).toMatchObject({ label: 'Retry', keys: ['Enter', 'r'] })
+    expect(retry).toMatchObject({
+      label: 'Retry',
+      commands: [BannerCommand.Accept, BannerCommand.Retry],
+    })
     expect(retry!.primary).toBe(false)
     expect(erase).toMatchObject({ label: 'Erase workspace', danger: true })
     // Erasing cannot be undone, so no key runs it.
-    expect(erase!.keys).toBeUndefined()
+    expect(erase!.commands).toBeUndefined()
     run(erase)
     run(retry)
     expect(calls).toEqual(['erase', 'reopen'])
@@ -126,9 +131,10 @@ describe('Recovery', () => {
     expect(banner.id).toBe(RecoveryBanner.Busy)
     expect(banner.takeFocus).toBe(true)
     expect(doc.title).toBe('Waffle OS · Busy')
-    const byKey = (key: string) => banner.actions.find((action) => action.keys?.includes(key))
-    run(byKey('t'))
-    run(byKey('r'))
+    const byCommand = (command: BannerCommandValue) =>
+      banner.actions.find((action) => action.commands?.includes(command))
+    run(byCommand(BannerCommand.TakeOver))
+    run(byCommand(BannerCommand.Retry))
     expect(calls).toEqual(['takeover', 'reopen'])
   })
 
@@ -149,7 +155,7 @@ describe('Recovery', () => {
       const banner = only(bar)
       expect(banner.id).toBe(id)
       expect(banner.takeFocus).toBe(true)
-      run(banner.actions.find((action) => action.keys?.includes('Enter')))
+      run(banner.actions.find((action) => action.commands?.includes(BannerCommand.Accept)))
       expect(calls).toEqual(['reopen'])
     }
   })
@@ -168,7 +174,7 @@ describe('Recovery', () => {
     expect(banner).toMatchObject({ id: RecoveryBanner.Error, detail: 'OPFS is full.' })
     expect(statusEl.textContent).toBe('Boot failed.')
     const retry = banner.actions[0]!
-    expect(retry.keys).toEqual(['Enter', 'r'])
+    expect(retry.commands).toEqual([BannerCommand.Accept, BannerCommand.Retry])
     retry.onClick()
     expect(calls).toEqual(['reopen'])
   })

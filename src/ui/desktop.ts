@@ -129,6 +129,7 @@ class Shell implements ShellWmCallbacks {
         open: (id) => this.#wm.openLayer(confirmLayer(id)),
         close: (id) => this.#wm.closeLayer(id),
       },
+      this.#wm.keys,
       () => this.#restoreFocus(),
       elements.stage,
     )

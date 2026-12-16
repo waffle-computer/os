@@ -78,12 +78,10 @@ export {
   KeyForwardResult,
   KeyboardStateTracker,
   mapKeyboardCodeToEvdev,
-  matchWmChord,
   TextInputSession,
   utf16OffsetToUtf8Bytes,
   utf16RangeToUtf8,
   utf8BytesToUtf16Offset,
-  WmChordAction,
   XkbModBit,
   type Affine2D,
   type HitTestableSurface,
@@ -92,8 +90,17 @@ export {
   type KeyForwardResultValue,
   type ModifierMasks,
   type TextInputCommit,
-  type WmChordActionValue,
 } from './input'
 export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
+export {
+  Keymap,
+  SHELL_KEY_CONTEXT,
+  withShortcut,
+  WmKeyContext,
+  WmShortcut,
+  type HostedKeys,
+  type WmKeyContextValue,
+  type WmShortcutValue,
+} from './sensors/shortcuts'
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
 export { WmViews, type WmViewsOptions } from './view/views'
