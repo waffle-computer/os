@@ -3,8 +3,10 @@ import { pin } from './ownership'
 import type { Manifest } from './catalog'
 import {
   Errno,
+  OwnerLossReason,
   VfsErrnoError,
   VfsError,
+  type OwnerLoss,
   type Runtime,
   type RuntimeFilesystem,
   type RuntimeSupport,
@@ -42,6 +44,7 @@ export const StorageCode = {
   CorruptDisk: 'CORRUPT_DISK',
   HandoffTimeout: 'STORAGE_HANDOFF_TIMEOUT',
   IoError: 'IO_ERROR',
+  OwnerLost: 'OWNER_LOST',
   Unavailable: 'STORAGE_UNAVAILABLE',
 } as const satisfies Record<string, VfsErrorCode>
 
@@ -93,6 +96,32 @@ export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detai
   const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
   const message = [lead, describe(error), hint].filter(Boolean).join(' ')
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
+}
+
+type FailedLoss = Exclude<OwnerLossReason, typeof OwnerLossReason.Superseded>
+
+const LOSS_ADVICE: Record<FailedLoss, Required<Pick<Advice, 'lead' | 'hint'>>> = {
+  [OwnerLossReason.StorageLost]: {
+    lead: "This tab's Waffle OS storage is gone, for example because the site's data was cleared.",
+    hint: 'Retry to boot again.',
+  },
+  [OwnerLossReason.Fault]: {
+    lead: 'Waffle OS storage stopped working.',
+    hint: 'Retry to boot from the saved disk.',
+  },
+}
+
+/** The Failed state fields for a runtime that lost its storage for a reason other than a successor. */
+export function lossFailure(
+  loss: OwnerLoss & { readonly reason: FailedLoss },
+): Required<Pick<State, 'message' | 'code' | 'detail' | 'remedy'>> {
+  const { lead, hint } = LOSS_ADVICE[loss.reason]
+  return {
+    message: [lead, loss.message, hint].filter(Boolean).join(' '),
+    code: StorageCode.OwnerLost,
+    detail: loss.message,
+    remedy: Remedy.Retry,
+  }
 }
 
 export const StartupStage = {

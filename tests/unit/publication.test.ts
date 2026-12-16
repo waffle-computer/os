@@ -6,7 +6,7 @@ import { CURRENT, imagePath } from '../../src/session/catalog'
 import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
-import { Phase } from '../../src/session/state'
+import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
 const catalog = await manifest()
@@ -243,7 +243,7 @@ test('an uncertain first install closes admission and reopens the selected image
   })
   await session.open()
   await closed.promise
-  expect(session.state.ownershipLost).toBe(false)
+  expect(session.state.haltReason).toBe(HaltReason.PowerOff)
   expect(session.state.message).toContain('Reopen')
   broken = false
   await session.open()

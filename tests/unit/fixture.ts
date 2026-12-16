@@ -10,6 +10,7 @@ import {
   type LocalSocketEvent,
   type LocalSocketRequest,
   type OpenTerminalOptions,
+  type OwnerLoss,
   type RootedFilesystem,
   type Runtime,
   type RuntimeOptions,
@@ -358,7 +359,8 @@ export function fixture(
   const fs = {
     vfs: { storage: 'opfs' },
     ownershipLost: false,
-    onOwnershipLost: undefined as (() => void) | undefined,
+    onOwnershipLost: undefined as ((loss: OwnerLoss) => void) | undefined,
+    state: { status: 'ready', parked: false },
     async ready() {
       if (!fs.onOwnershipLost) throw new Error('Missing loss handler')
       events.push('ready')

@@ -19,6 +19,8 @@ export const HaltReason = {
   Released: 'released',
   OwnershipLost: 'ownership-lost',
   Stopped: 'stopped',
+  /** Another tab wrote the workspace while this one was parked; a reboot from disk follows. */
+  Superseded: 'superseded',
 } as const
 export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
@@ -54,6 +56,8 @@ export interface State {
   readonly detail?: string
   /** Failed: what the user can do about it. */
   readonly remedy?: Remedy
+  /** Ready: storage is parked while the page is hidden. `bootId` survives a reattach in place. */
+  readonly parked?: boolean
 }
 
 export const Consent = { Release: 'release', Decline: 'decline' } as const

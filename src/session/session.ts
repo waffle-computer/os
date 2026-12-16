@@ -4,10 +4,13 @@ import {
   type BootedSystem,
   type BootOutcome,
   type LazyPathRegistration,
+  type OwnerLoss,
+  OwnerLossReason,
   type Runtime,
   type RuntimeOptions,
   type RuntimeStartupStage,
   type RuntimeSupport,
+  type SharedFilesystemState,
   VfsError,
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
@@ -39,6 +42,7 @@ import {
   describe,
   endsWait,
   failure as failedFields,
+  lossFailure,
   OPFS,
   RELOAD_GRACE_MS,
   replaceHome,
@@ -83,6 +87,7 @@ const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
+const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
 
 const REFUSAL_MESSAGE = {
   [Refusal.Unresponsive]: 'The other tab did not respond. Close it or retry.',
@@ -147,6 +152,25 @@ function messageForOutcome(outcome: BootOutcome): string | undefined {
   }
   return undefined
 }
+
+interface CloseSteps {
+  readonly flush: boolean
+  readonly teardown: () => Promise<void>
+}
+
+/** A close publishes Closed with its halt reason, or settles the end state itself. */
+type CloseOptions = CloseSteps &
+  (
+    | {
+        readonly haltReason: HaltReason
+        readonly message?: string
+        readonly preserveSaveError?: boolean
+      }
+    | {
+        /** Publish the end state once disposal settled, whatever it reported. */
+        readonly settle: () => void
+      }
+  )
 
 export class Session {
   private readonly primaryIo = new TerminalIo()
@@ -233,13 +257,13 @@ export class Session {
     return this.start(() => this.eraseAndBoot())
   }
 
-  private start(action: () => Promise<void>): Promise<void> {
+  private start(action: () => Promise<void>, message?: string): Promise<void> {
     if (this.closing || this.transition || this.runtime) {
       return this.closing ?? this.transition ?? Promise.resolve()
     }
     this.lifetime = new AbortController()
     this.ownerTeardown = false
-    return this.begin(Phase.Booting, action)
+    return this.begin(Phase.Booting, action, message)
   }
 
   private async eraseAndBoot(): Promise<void> {
@@ -261,14 +285,14 @@ export class Session {
     await this.boot(false, undefined, ERASED_MESSAGE)
   }
 
-  private begin(phase: Phase, action: () => Promise<void>): Promise<void> {
+  private begin(phase: Phase, action: () => Promise<void>, message?: string): Promise<void> {
     const pending = Promise.resolve()
       .then(action)
       .finally(() => {
         this.transition = undefined
       })
     this.transition = pending
-    this.publish({ phase })
+    this.publish(message ? { phase, message } : { phase })
     return pending
   }
 
@@ -401,6 +425,7 @@ export class Session {
         backend: runtime.filesystem.vfs.storage,
         storage,
         message,
+        parked: runtime.filesystem.state.parked ?? false,
       })
       if (!pinned && !signal.aborted) this.image.start()
     } catch (error) {
@@ -440,17 +465,7 @@ export class Session {
         name: WORKSPACE,
         storage: OPFS,
         onBusy: BUSY_POLICY,
-        onStateChange: ({ error }) => {
-          if (
-            error &&
-            !signal.aborted &&
-            this.runtime === runtime &&
-            !this.closing &&
-            !this.state.releasing
-          ) {
-            this.update({ message: describe(error) })
-          }
-        },
+        onStateChange: (state) => this.filesystemChanged(runtime, signal, state),
       },
       workspaceOwnership: {
         reloadGraceMs: RELOAD_GRACE_MS,
@@ -458,13 +473,52 @@ export class Session {
         onReleaseRequest: (request) => this.handleReleaseRequest(runtime, request),
       },
     })
-    runtime.filesystem.onOwnershipLost = () => {
-      if (this.runtime === runtime) {
-        void this.stop(OWNERSHIP_LOST_MESSAGE, true, HaltReason.OwnershipLost)
-      }
-    }
+    runtime.filesystem.onOwnershipLost = (loss) => this.lose(runtime, loss)
     this.runtime = runtime
     return runtime
+  }
+
+  private filesystemChanged(
+    runtime: Runtime,
+    signal: AbortSignal,
+    { error, parked = false }: SharedFilesystemState,
+  ): void {
+    if (signal.aborted || this.runtime !== runtime || this.closing || this.state.releasing) return
+    if (error) {
+      this.update({ message: describe(error) })
+      return
+    }
+    if (this.state.phase === Phase.Ready && (this.state.parked ?? false) !== parked)
+      this.update({ parked })
+  }
+
+  /**
+   * The runtime lost its storage. A successor that wrote the workspace while this page was parked
+   * means a reboot from what it saved; any other loss is a failure to show.
+   */
+  private lose(runtime: Runtime, loss: OwnerLoss): void {
+    if (this.runtime !== runtime) return
+    // A lost runtime's disposal rejects with the loss itself. Whether it let go of the page is the
+    // next createRuntime's to say: the page guard outlives a disposal that did not finish.
+    void this.runClose({
+      flush: false,
+      teardown: () => this.abandonGuest(),
+      settle: () => this.afterLoss(loss),
+    })
+  }
+
+  private afterLoss({ reason, message }: OwnerLoss): void {
+    if (reason !== OwnerLossReason.Superseded) {
+      this.publish({ phase: Phase.Failed, ...lossFailure({ reason, message }) })
+      return
+    }
+    this.publish({
+      phase: Phase.Closed,
+      haltReason: HaltReason.Superseded,
+      message: SUPERSEDED_MESSAGE,
+      synced: false,
+    })
+    void this.start(() => this.boot(false, undefined, SUPERSEDED_MESSAGE), SUPERSEDED_MESSAGE)
   }
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
@@ -1081,23 +1135,17 @@ export class Session {
     return this.stop()
   }
 
-  private stop(
-    reason?: string,
-    ownershipLost = false,
-    haltReason: HaltReason = HaltReason.PowerOff,
-  ): Promise<void> {
+  private stop(reason?: string): Promise<void> {
     if (this.state.phase === Phase.Closed) return this.closing ?? Promise.resolve()
     const flush = !reason && !this.state.releasing && this.state.phase === Phase.Ready
     return this.runClose({
       flush,
-      haltReason,
+      haltReason: HaltReason.PowerOff,
       message: reason,
-      ownershipLost,
       preserveSaveError: true,
       teardown: async () => {
-        if (ownershipLost || reason) {
-          await this.joinHostResources()
-          await this.booted?.forceStop().catch(() => {})
+        if (reason) {
+          await this.abandonGuest()
           return
         }
         await this.shutdownGuest(
@@ -1109,14 +1157,13 @@ export class Session {
     })
   }
 
-  private runClose(options: {
-    flush: boolean
-    haltReason: HaltReason
-    message?: string
-    ownershipLost?: boolean
-    preserveSaveError?: boolean
-    teardown: () => Promise<void>
-  }): Promise<void> {
+  /** Stop the guest without asking it: its storage is gone or the session failed. */
+  private async abandonGuest(): Promise<void> {
+    await this.joinHostResources()
+    await this.booted?.forceStop().catch(() => {})
+  }
+
+  private runClose(options: CloseOptions): Promise<void> {
     if (this.closing) return this.closing
     this.ownerTeardown = true
     this.closing = Promise.resolve().then(async () => {
@@ -1125,13 +1172,16 @@ export class Session {
       const saved: CheckpointResult = options.flush ? await this.save() : { ok: true }
       const failure = await this.dispose()
       this.closing = undefined
+      if ('settle' in options) {
+        options.settle()
+        return
+      }
       const priorError =
         !options.flush && options.preserveSaveError ? this.state.saveError : undefined
       this.publish({
         phase: Phase.Closed,
         haltReason: options.haltReason,
         message: failure ?? options.message,
-        ownershipLost: options.ownershipLost ?? false,
         synced: options.flush && saved.ok && !failure,
         saveError: saved.ok ? priorError : saved.error,
       })
