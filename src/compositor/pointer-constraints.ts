@@ -70,7 +70,8 @@ export interface PointerConstraintState {
   pendingHint: SurfacePoint | null
   phase: ConstraintPhaseValue
   armed: boolean
-  token: number
+  /** Identifies the page lock request while `Requested` or `Active`; otherwise `null`. */
+  token: number | null
 }
 
 /** Intersects two region lists; `null` means unbounded. */
@@ -80,17 +81,15 @@ export function intersectRegions(
 ): readonly Rect[] | null {
   if (a === null) return b
   if (b === null) return a
-  const out: Rect[] = []
-  for (const ra of a) {
-    for (const rb of b) {
-      const x = Math.max(ra.x, rb.x)
-      const y = Math.max(ra.y, rb.y)
-      const width = Math.min(ra.x + ra.width, rb.x + rb.width) - x
-      const height = Math.min(ra.y + ra.height, rb.y + rb.height) - y
-      if (width > 0 && height > 0) out.push({ x, y, width, height })
-    }
-  }
-  return out
+  return a.flatMap((ra) => b.flatMap((rb) => intersectRect(ra, rb) ?? []))
+}
+
+function intersectRect(a: Rect, b: Rect): Rect | null {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const width = Math.min(a.x + a.width, b.x + b.width) - x
+  const height = Math.min(a.y + a.height, b.y + b.height) - y
+  return width > 0 && height > 0 ? { x, y, width, height } : null
 }
 
 export function regionContains(region: readonly Rect[] | null, x: number, y: number): boolean {
@@ -123,6 +122,18 @@ export function clampToRegion(
 export function splitMicroseconds(utimeUs: number): readonly [hi: number, lo: number] {
   const us = Math.max(0, Math.floor(utimeUs))
   return [Math.floor(us / UINT32_RANGE) >>> 0, (us % UINT32_RANGE) >>> 0]
+}
+
+function applyPending(c: PointerConstraintState): void {
+  if (c.pendingRegionSet) {
+    c.region = c.pendingRegion
+    c.pendingRegion = null
+    c.pendingRegionSet = false
+  }
+  if (c.pendingHint) {
+    c.hint = c.pendingHint
+    c.pendingHint = null
+  }
 }
 
 function regionRects(
@@ -208,22 +219,23 @@ export class PointerConstraints {
 
   /**
    * Returns the position to report for an absolute motion, or `null` while a lock holds
-   * the pointer still.
+   * the pointer still. Activation waits for `motionDelivered`, so `confined` follows the
+   * `wl_pointer.motion` that entered the region.
    */
   filterMotion(x: number, y: number): SurfacePoint | null {
     const c = this.#focusedConstraint()
-    if (c?.phase === ConstraintPhase.Active && c.kind === ConstraintKind.Lock) return null
-    if (c?.phase === ConstraintPhase.Active) {
-      const clamped = clampToRegion(this.#effectiveRegion(c), x, y)
-      if (!clamped) {
-        this.#deactivate(c, false)
-        return this.#track(x, y)
-      }
-      return this.#track(clamped.x, clamped.y)
-    }
-    this.#track(x, y)
-    if (c) this.#evaluate(c)
-    return { x, y }
+    if (c?.phase !== ConstraintPhase.Active) return this.#track(x, y)
+    if (c.kind === ConstraintKind.Lock) return null
+    const clamped = clampToRegion(this.#effectiveRegion(c), x, y)
+    if (clamped) return this.#track(clamped.x, clamped.y)
+    this.#deactivate(c, false)
+    return this.#track(x, y)
+  }
+
+  /** Starts or ends the focused constraint once a motion has been delivered. */
+  motionDelivered(): void {
+    const c = this.#focusedConstraint()
+    if (c) this.#recheck(c)
   }
 
   buttonPressed(): void {
@@ -247,24 +259,14 @@ export class PointerConstraints {
     for (const c of this.#bySurface.values()) this.#deactivate(c, false)
   }
 
+  /**
+   * Applies the double-buffered region and hint, then rechecks every constraint: a commit can
+   * also unmap a synchronized subsurface or change an input region.
+   */
   surfaceCommitted(surface: SurfaceState): void {
-    const c = this.#bySurface.get(surface.id)
-    if (!c) return
-    if (c.pendingRegionSet) {
-      c.region = c.pendingRegion
-      c.pendingRegion = null
-      c.pendingRegionSet = false
-    }
-    if (c.pendingHint) {
-      c.hint = c.pendingHint
-      c.pendingHint = null
-    }
-    if (c.phase === ConstraintPhase.Active && c.kind === ConstraintKind.Confine) {
-      const inside = regionContains(this.#effectiveRegion(c), this.#pointerX, this.#pointerY)
-      if (!inside) this.#deactivate(c, false)
-      return
-    }
-    this.#evaluate(c)
+    const committed = this.#bySurface.get(surface.id)
+    if (committed) applyPending(committed)
+    for (const c of this.#bySurface.values()) this.#recheck(c)
   }
 
   surfaceDestroyed(surfaceId: number): void {
@@ -272,25 +274,35 @@ export class PointerConstraints {
     if (!c) return
     this.#deactivate(c, false)
     c.phase = ConstraintPhase.Defunct
-    this.#bySurface.delete(surfaceId)
+    this.#forget(c)
   }
 
-  /** Applies the page's Pointer Lock result for the request identified by `token`. */
+  /**
+   * Applies the page's Pointer Lock result for the request identified by `token`. A grant that
+   * arrives after the pointer left the region, or focus moved, is cancelled and released.
+   */
   lockOutcome(token: number, outcome: PointerLockOutcomeValue): void {
     const c = this.#byToken(token)
     if (!c) return
-    if (outcome === PointerLockOutcome.Locked) {
-      if (c.phase !== ConstraintPhase.Requested) return
-      c.phase = ConstraintPhase.Active
-      this.#send(c, true)
+    if (outcome !== PointerLockOutcome.Locked) {
+      this.#deactivate(c, true)
       return
     }
-    this.#deactivate(c, true)
+    if (c.phase !== ConstraintPhase.Requested) return
+    if (!this.#conditionsHold(c)) {
+      this.#deactivate(c, false)
+      return
+    }
+    c.phase = ConstraintPhase.Active
+    this.#send(c, true)
   }
 
-  sendRelativeMotion(motion: RelativeMotion): void {
-    if (this.#relativePointers.size === 0 || this.#conn.focus.pointerSurfaceId === null) return
-    if (motion.dx === 0 && motion.dy === 0) return
+  /** Returns whether any `relative_motion` event was sent. */
+  sendRelativeMotion(motion: RelativeMotion): boolean {
+    if (this.#relativePointers.size === 0 || this.#conn.focus.pointerSurfaceId === null) {
+      return false
+    }
+    if (motion.dx === 0 && motion.dy === 0) return false
     const [hi, lo] = splitMicroseconds(motion.utimeUs)
     const dx = floatToFixed(motion.dx)
     const dy = floatToFixed(motion.dy)
@@ -302,6 +314,7 @@ export class PointerConstraints {
         [hi, lo, dx, dy, dx, dy],
       )
     }
+    return true
   }
 
   clear(): void {
@@ -337,18 +350,33 @@ export class PointerConstraints {
     if (c) this.#evaluate(c)
   }
 
-  #canActivate(c: PointerConstraintState): boolean {
+  /**
+   * Whether a constraint may be (or stay) in effect: the surface is mapped and holds pointer
+   * focus, the client holds keyboard focus, no popup grabs, and the pointer is in the region.
+   */
+  #conditionsHold(c: PointerConstraintState): boolean {
     const conn = this.#conn
-    if (c.phase !== ConstraintPhase.Inactive || !c.armed || c.surface.destroyed) return false
+    if (c.surface.destroyed || c.surface.committedBuffer === null) return false
     if (conn.focus.pointerSurfaceId !== c.surface.id || conn.focus.keyboardSurfaceId === null) {
       return false
     }
     if (conn.popupStack.some((popup) => popup.grabbed && !popup.destroyed)) return false
+    // A held lock keeps the pointer still, so its region only gates activation.
+    if (c.phase === ConstraintPhase.Active && c.kind === ConstraintKind.Lock) return true
     return regionContains(this.#effectiveRegion(c), this.#pointerX, this.#pointerY)
   }
 
+  /** Starts an inactive constraint whose conditions hold, or ends one whose conditions broke. */
+  #recheck(c: PointerConstraintState): void {
+    if (c.phase === ConstraintPhase.Inactive) {
+      this.#evaluate(c)
+      return
+    }
+    if (c.phase !== ConstraintPhase.Defunct && !this.#conditionsHold(c)) this.#deactivate(c, false)
+  }
+
   #evaluate(c: PointerConstraintState): void {
-    if (!this.#canActivate(c)) return
+    if (c.phase !== ConstraintPhase.Inactive || !c.armed || !this.#conditionsHold(c)) return
     if (c.kind === ConstraintKind.Confine) {
       c.phase = ConstraintPhase.Active
       this.#send(c, true)
@@ -370,18 +398,30 @@ export class PointerConstraints {
     if (c.phase === ConstraintPhase.Requested) {
       c.phase = ConstraintPhase.Inactive
       if (!userEnded) this.#cancelPageLock(c)
+      c.token = null
       return
     }
     if (c.phase !== ConstraintPhase.Active) return
     if (c.kind === ConstraintKind.Lock && !userEnded) this.#cancelPageLock(c)
+    c.token = null
     this.#send(c, false)
-    c.phase =
-      c.lifetime === ZwpPointerConstraintsV1Lifetime.Oneshot
-        ? ConstraintPhase.Defunct
-        : ConstraintPhase.Inactive
+    if (c.lifetime === ZwpPointerConstraintsV1Lifetime.Persistent) {
+      c.phase = ConstraintPhase.Inactive
+      return
+    }
+    // pointer-constraints-unstable-v1.xml lines 61-63 raise already_constrained only "when
+    // another lock or confinement is active or requested on the same surface". A defunct
+    // oneshot object is neither, so it stops blocking new constraints until it is destroyed.
+    c.phase = ConstraintPhase.Defunct
+    this.#forget(c)
+  }
+
+  #forget(c: PointerConstraintState): void {
+    if (this.#bySurface.get(c.surface.id) === c) this.#bySurface.delete(c.surface.id)
   }
 
   #cancelPageLock(c: PointerConstraintState): void {
+    if (c.token === null) return
     this.#conn.sink.onPointerLockCancelled?.(this.#conn.connectionGen, c.token)
   }
 
@@ -453,7 +493,7 @@ export class PointerConstraints {
       pendingHint: null,
       phase: ConstraintPhase.Inactive,
       armed: true,
-      token: 0,
+      token: null,
     }
     conn.objects.registerClient(id, ifaceFor(kind), obj.version, state, obj.id)
     this.#bySurface.set(surface.id, state)
@@ -495,7 +535,7 @@ export class PointerConstraints {
       if (c.kind === ConstraintKind.Lock) this.#cancelPageLock(c)
     }
     c.phase = ConstraintPhase.Defunct
-    if (this.#bySurface.get(c.surface.id) === c) this.#bySurface.delete(c.surface.id)
+    this.#forget(c)
     this.#conn.destroyClientObject(c.id)
   }
 

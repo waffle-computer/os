@@ -54,7 +54,7 @@ import {
   type DataSourceState,
   type InputFocusState,
 } from './seat-output'
-import { PointerConstraints, type RelativeMotion } from './pointer-constraints'
+import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './pointer-constraints'
 import { ShmManager, type ShmBuffer } from './shm'
 import { releaseSurfaceBuffers, type SurfaceState } from './surface'
 import { BufferKind, WebGpuManager } from './webgpu'
@@ -612,10 +612,18 @@ export class WaylandConnection {
     return serial
   }
 
-  /** Locks suppress absolute motion; confinement clamps it. Relative motion always flows. */
+  /**
+   * Locks suppress absolute motion; confinement clamps it. Relative motion always flows.
+   * A motion that sends nothing ends no frame.
+   */
   sendPointerMotion(timeMs: number, x: number, y: number, relative?: RelativeMotion): void {
-    if (relative) this.pointerConstraints.sendRelativeMotion(relative)
+    const sentRelative = relative ? this.pointerConstraints.sendRelativeMotion(relative) : false
     const pos = this.pointerConstraints.filterMotion(x, y)
+    if (pos || sentRelative) this.#sendMotionFrame(timeMs, pos)
+    this.pointerConstraints.motionDelivered()
+  }
+
+  #sendMotionFrame(timeMs: number, pos: SurfacePoint | null): void {
     for (const seat of this.seats.values()) {
       for (const ptrId of seat.pointers) {
         if (pos) {

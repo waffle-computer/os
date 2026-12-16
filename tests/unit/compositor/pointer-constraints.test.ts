@@ -2,16 +2,11 @@ import { describe, expect, test } from 'bun:test'
 import {
   InterfaceName,
   PointerLockOutcome,
-  WaylandServer,
   WlCompositorRequest,
   WlDisplayError,
-  WlDisplayEvent,
-  WlDisplayRequest,
   WlPointerButtonState,
   WlPointerEvent,
   WlRegionRequest,
-  WlRegistryEvent,
-  WlSeatRequest,
   WlSurfaceRequest,
   XdgPopupRequest,
   XdgPositionerRequest,
@@ -27,8 +22,6 @@ import {
   ZwpRelativePointerManagerV1Request,
   ZwpRelativePointerV1Event,
   floatToFixed,
-  type CompositorQuotas,
-  type PointerLockTarget,
 } from '../../../src/compositor'
 import {
   clampToRegion,
@@ -36,155 +29,20 @@ import {
   intersectRegions,
   splitMicroseconds,
 } from '../../../src/compositor/pointer-constraints'
+import { encodeWaylandReq } from '../../wayland-helpers'
 import {
-  bindWaylandGlobal,
-  decodeWaylandEvents,
-  encodeWaylandReq,
-  RecordingTransport,
-} from '../../wayland-helpers'
-
-const Id = {
-  Display: 1,
-  Registry: 2,
-  Compositor: 3,
-  Seat: 4,
-  Constraints: 5,
-  RelativeManager: 6,
-  Surface: 10,
-  Pointer: 11,
-  Region: 12,
-  Locked: 20,
-  Confined: 21,
-  Relative: 22,
-  Relative2: 23,
-  WmBase: 30,
-  XdgSurface: 31,
-  Toplevel: 32,
-  Positioner: 33,
-  PopupSurface: 34,
-  PopupXdgSurface: 35,
-  Popup: 36,
-} as const
-
-const Global = {
-  Compositor: 1,
-  Seat: 6,
-  WmBase: 4,
-  RelativeManager: 13,
-  Constraints: 14,
-} as const
-
-const SEAT_VERSION = 7
-const BUTTON_LEFT = 0x110
-const UINT32_RANGE = 2 ** 32
-
-const IFACES: Readonly<Record<number, string>> = {
-  [Id.Display]: InterfaceName.WlDisplay,
-  [Id.Registry]: InterfaceName.WlRegistry,
-  [Id.Seat]: InterfaceName.WlSeat,
-  [Id.Pointer]: InterfaceName.WlPointer,
-  [Id.Locked]: InterfaceName.ZwpLockedPointerV1,
-  [Id.Confined]: InterfaceName.ZwpConfinedPointerV1,
-  [Id.Relative]: InterfaceName.ZwpRelativePointerV1,
-  [Id.Relative2]: InterfaceName.ZwpRelativePointerV1,
-}
-
-function setup(quotas: Partial<CompositorQuotas> = {}) {
-  const requests: PointerLockTarget[] = []
-  const cancels: number[] = []
-  const server = new WaylandServer({
-    quotas,
-    sink: {
-      closeFd: () => {},
-      onPointerLockRequested: (target) => requests.push(target),
-      onPointerLockCancelled: (_gen, token) => cancels.push(token),
-    },
-  })
-  const transport = new RecordingTransport()
-  const conn = server.accept(transport)
-  const send = (...messages: Uint8Array[]) => {
-    for (const message of messages) conn.feed(message)
-    server.dispatchTurn()
-  }
-  send(
-    encodeWaylandReq(Id.Display, InterfaceName.WlDisplay, WlDisplayRequest.GetRegistry, [
-      Id.Registry,
-    ]),
-    bindWaylandGlobal(Global.Compositor, InterfaceName.WlCompositor, 6, Id.Compositor),
-    bindWaylandGlobal(Global.Seat, InterfaceName.WlSeat, SEAT_VERSION, Id.Seat),
-    bindWaylandGlobal(Global.Constraints, InterfaceName.ZwpPointerConstraintsV1, 1, Id.Constraints),
-    bindWaylandGlobal(
-      Global.RelativeManager,
-      InterfaceName.ZwpRelativePointerManagerV1,
-      1,
-      Id.RelativeManager,
-    ),
-    encodeWaylandReq(Id.Compositor, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [
-      Id.Surface,
-    ]),
-    encodeWaylandReq(Id.Seat, InterfaceName.WlSeat, WlSeatRequest.GetPointer, [Id.Pointer]),
-  )
-  const registry = decodeWaylandEvents(transport.drainBytes(), IFACES).filter(
-    (e) => e.objectId === Id.Registry && e.opcode === WlRegistryEvent.Global,
-  )
-  const events = () => decodeWaylandEvents(transport.drainBytes(), IFACES)
-  const focus = (x = 5, y = 5) => {
-    conn.sendKeyboardEnter(Id.Surface, [])
-    conn.sendPointerEnter(Id.Surface, x, y)
-  }
-  return { server, conn, transport, requests, cancels, send, events, focus, registry }
-}
-
-function constrain(
-  kind: 'lock' | 'confine',
-  lifetime: number,
-  region = 0,
-  id: number = kind === 'lock' ? Id.Locked : Id.Confined,
-) {
-  const opcode =
-    kind === 'lock'
-      ? ZwpPointerConstraintsV1Request.LockPointer
-      : ZwpPointerConstraintsV1Request.ConfinePointer
-  return encodeWaylandReq(Id.Constraints, InterfaceName.ZwpPointerConstraintsV1, opcode, [
-    id,
-    Id.Surface,
-    Id.Pointer,
-    region,
-    lifetime,
-  ])
-}
-
-function region(x: number, y: number, width: number, height: number): Uint8Array[] {
-  return [
-    encodeWaylandReq(Id.Compositor, InterfaceName.WlCompositor, WlCompositorRequest.CreateRegion, [
-      Id.Region,
-    ]),
-    encodeWaylandReq(Id.Region, InterfaceName.WlRegion, WlRegionRequest.Add, [x, y, width, height]),
-  ]
-}
-
-const commit = () => encodeWaylandReq(Id.Surface, InterfaceName.WlSurface, WlSurfaceRequest.Commit)
-
-/** Focuses the surface and takes a persistent lock that the page has granted. */
-function activeLock(h: ReturnType<typeof setup>): number {
-  h.focus()
-  h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent))
-  const token = h.requests.at(-1)!.token
-  h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Locked)
-  return token
-}
-
-function expectUnlockedAfterCancel(h: ReturnType<typeof setup>, tokens: number[]) {
-  expect(h.cancels).toEqual(tokens)
-  expect(h.events().map((e) => [e.objectId, e.opcode])).toContainEqual([
-    Id.Locked,
-    ZwpLockedPointerV1Event.Unlocked,
-  ])
-}
-
-function protocolError(events: ReturnType<ReturnType<typeof setup>['events']>) {
-  return events.find((e) => e.objectId === Id.Display && e.opcode === WlDisplayEvent.Error)?.args
-}
+  activeLock,
+  BUTTON_LEFT,
+  commit,
+  constrain,
+  expectUnlockedAfterCancel,
+  Id,
+  makeToplevel,
+  protocolError,
+  region,
+  setup,
+  UINT32_RANGE,
+} from './pointer-constraints-harness'
 
 describe('zwp_pointer_constraints_v1', () => {
   test('advertises both globals', () => {
@@ -230,27 +88,30 @@ describe('zwp_pointer_constraints_v1', () => {
     h.server.dispose()
   })
 
-  test('oneshot lock becomes defunct after unlock and frees the surface on destroy', () => {
+  test('a defunct oneshot lock no longer constrains the surface, before or after destroy', () => {
     const h = setup()
     h.focus()
     h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Oneshot))
     const token = h.requests[0]!.token
     h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Locked)
     h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Released)
-    expect(h.conn.pointerConstraints.forSurface(Id.Surface)!.phase).toBe(ConstraintPhase.Defunct)
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)).toBeUndefined()
     h.conn.sendPointerButton(1, BUTTON_LEFT, WlPointerButtonState.Pressed)
     expect(h.requests).toHaveLength(1)
 
+    // Clients may answer `unlocked` with a new lock before destroying the defunct one.
+    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Oneshot, 0, Id.Locked2))
+    expect(protocolError(h.events())).toBeUndefined()
+    expect(h.requests).toHaveLength(2)
     h.send(
       encodeWaylandReq(
         Id.Locked,
         InterfaceName.ZwpLockedPointerV1,
         ZwpLockedPointerV1Request.Destroy,
       ),
-      constrain('lock', ZwpPointerConstraintsV1Lifetime.Oneshot),
     )
-    expect(protocolError(h.events())).toBeUndefined()
-    expect(h.requests).toHaveLength(2)
+    expect(h.cancels).toEqual([])
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.id).toBe(Id.Locked2)
     h.server.dispose()
   })
 
@@ -383,16 +244,10 @@ describe('zwp_pointer_constraints_v1', () => {
   })
 
   test('a grabbing popup ends an active lock and blocks re-activation while it is up', () => {
-    const h = setup()
+    const h = setup({ mapped: false })
+    makeToplevel(h)
+    h.map()
     h.send(
-      bindWaylandGlobal(Global.WmBase, InterfaceName.XdgWmBase, 6, Id.WmBase),
-      encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.GetXdgSurface, [
-        Id.XdgSurface,
-        Id.Surface,
-      ]),
-      encodeWaylandReq(Id.XdgSurface, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [
-        Id.Toplevel,
-      ]),
       encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.CreatePositioner, [
         Id.Positioner,
       ]),
@@ -486,7 +341,7 @@ describe('zwp_relative_pointer_v1', () => {
   })
 
   test('enforces the per-client relative pointer quota', () => {
-    const h = setup({ maxRelativePointersPerClient: 1 })
+    const h = setup({ quotas: { maxRelativePointersPerClient: 1 } })
     const get = (id: number) =>
       encodeWaylandReq(
         Id.RelativeManager,
