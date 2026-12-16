@@ -5,12 +5,10 @@ import {
   hitTestSurfaces,
   KeyboardStateTracker,
   mapKeyboardCodeToEvdev,
-  matchWmChord,
   TextInputSession,
   utf16OffsetToUtf8Bytes,
   utf16RangeToUtf8,
   utf8BytesToUtf16Offset,
-  WmChordAction,
   XkbModBit,
   type KeyEventLike,
 } from '../../../src/wm'
@@ -64,7 +62,7 @@ describe('Input routing, hit-testing, IME UTF-8 mapping, and cursors', () => {
     })
   })
 
-  test('KeyboardStateTracker suppresses DOM repeats, tracks modifiers, releases on blur, and preserves browser chords', () => {
+  test('KeyboardStateTracker suppresses DOM repeats, tracks modifiers and releases on blur', () => {
     const tracker = new KeyboardStateTracker()
     expect(mapKeyboardCodeToEvdev('KeyA')).toBe(30)
     expect(mapKeyboardCodeToEvdev('Enter')).toBe(28)
@@ -88,27 +86,6 @@ describe('Input routing, hit-testing, IME UTF-8 mapping, and cursors', () => {
     expect(blur.releasedKeycodes).toEqual([30])
     expect(blur.masks.depressed).toBe(0)
     expect(tracker.heldKeycodes).toEqual([])
-
-    // Capture-phase WM chords match Alt+Shift chords outside composition & repeat,
-    // leaving browser Ctrl/Meta, Alt+Arrow navigation, and readline Alt bindings alone
-    expect(matchWmChord(makeKeyEvent({ code: 'Enter', altKey: true, shiftKey: true }))).toBe(
-      WmChordAction.NewTerminal,
-    )
-    expect(matchWmChord(makeKeyEvent({ code: 'Space', altKey: true, shiftKey: true }))).toBe(
-      WmChordAction.CycleLayout,
-    )
-    expect(
-      matchWmChord(makeKeyEvent({ code: 'Enter', altKey: true, shiftKey: true, repeat: true })),
-    ).toBeNull()
-    expect(
-      matchWmChord(
-        makeKeyEvent({ code: 'Enter', altKey: true, shiftKey: true, isComposing: true }),
-      ),
-    ).toBeNull()
-    expect(matchWmChord(makeKeyEvent({ code: 'ArrowLeft', altKey: true }))).toBeNull()
-    expect(matchWmChord(makeKeyEvent({ code: 'KeyL', altKey: true }))).toBeNull()
-    expect(matchWmChord(makeKeyEvent({ code: 'KeyT', ctrlKey: true }))).toBeNull()
-    expect(matchWmChord(makeKeyEvent({ code: 'KeyW', ctrlKey: true }))).toBeNull()
   })
 
   test('converts UTF-16 ranges to UTF-8 bytes across CJK/emoji and discards stale IME events on focus loss', () => {

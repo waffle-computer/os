@@ -52,6 +52,9 @@ export class FakeEvent {
   target: FakeElement | FakeWindow | null = null
   defaultPrevented = false
   propagationStopped = false
+  immediatePropagationStopped = false
+  /** The dispatch path, target first, as `composedPath()` reports it during dispatch. */
+  path: readonly unknown[] = []
 
   constructor(type: string, init: FakeEventInit = {}) {
     this.type = type
@@ -84,6 +87,15 @@ export class FakeEvent {
 
   stopPropagation(): void {
     this.propagationStopped = true
+  }
+
+  stopImmediatePropagation(): void {
+    this.propagationStopped = true
+    this.immediatePropagationStopped = true
+  }
+
+  composedPath(): readonly unknown[] {
+    return this.path
   }
 }
 
@@ -129,25 +141,36 @@ function invokeListener(fn: Listener, event: FakeEvent): void {
   else fn.handleEvent(event)
 }
 
-function addListener(
-  listeners: ListenerEntry[],
-  type: string,
-  fn: Listener,
-  options?: ListenerOptions,
-): void {
-  const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
-  const signal = typeof options === 'object' ? options?.signal : undefined
-  if (signal?.aborted) return
-  const entry: ListenerEntry = { type, capture, fn }
-  listeners.push(entry)
-  signal?.addEventListener(
-    'abort',
-    () => {
-      const idx = listeners.indexOf(entry)
-      if (idx >= 0) listeners.splice(idx, 1)
-    },
-    { once: true },
-  )
+/** Listener bookkeeping shared by the fake window and elements. */
+class FakeTarget {
+  protected readonly listeners: ListenerEntry[] = []
+
+  addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+    const signal = typeof options === 'object' ? options?.signal : undefined
+    if (signal?.aborted) return
+    const entry: ListenerEntry = { type, capture, fn }
+    this.listeners.push(entry)
+    signal?.addEventListener('abort', () => this.#drop(entry), { once: true })
+  }
+
+  removeEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
+    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+    const entry = this.listeners.find(
+      (candidate) =>
+        candidate.type === type && candidate.fn === fn && candidate.capture === capture,
+    )
+    if (entry) this.#drop(entry)
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.filter((entry) => entry.type === type).length
+  }
+
+  #drop(entry: ListenerEntry): void {
+    const idx = this.listeners.indexOf(entry)
+    if (idx >= 0) this.listeners.splice(idx, 1)
+  }
 }
 
 /** One Web Animations API animation that the test finishes or cancels by hand. */
@@ -179,27 +202,20 @@ export class FakeAnimation {
 }
 
 /** A `defaultView` with `blur` listeners and a manual timer queue. */
-export class FakeWindow {
+export class FakeWindow extends FakeTarget {
   /** Motion is off unless a test turns it on (before the views are created or after). */
   prefersReducedMotion = true
-  readonly #listeners: ListenerEntry[] = []
   readonly #timers = new Map<number, () => void>()
   #nextTimer = 1
 
-  addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
-    addListener(this.#listeners, type, fn, options)
-  }
-
   dispatchEvent(event: FakeEvent): boolean {
     event.target = this
-    for (const entry of this.#listeners.slice()) {
+    event.path = [this]
+    for (const entry of this.listeners.slice()) {
+      if (event.immediatePropagationStopped) break
       if (entry.type === event.type) invokeListener(entry.fn, event)
     }
     return !event.defaultPrevented
-  }
-
-  listenerCount(type: string): number {
-    return this.#listeners.filter((entry) => entry.type === type).length
   }
 
   setTimeout(callback: () => void): number {
@@ -233,7 +249,7 @@ export class FakeWindow {
   }
 }
 
-export class FakeElement {
+export class FakeElement extends FakeTarget {
   readonly nodeType = 1
   readonly tagName: string
   readonly ownerDocument: FakeDocument
@@ -243,7 +259,6 @@ export class FakeElement {
   readonly classList = new FakeClassList()
   readonly children: FakeElement[] = []
   readonly animations: FakeAnimation[] = []
-  readonly #listeners: ListenerEntry[] = []
   parentElement: FakeElement | null = null
   textContent = ''
   hidden = false
@@ -254,6 +269,7 @@ export class FakeElement {
   #className = ''
 
   constructor(tagName: string, ownerDocument: FakeDocument) {
+    super()
     this.tagName = tagName.toUpperCase()
     this.ownerDocument = ownerDocument
   }
@@ -327,8 +343,17 @@ export class FakeElement {
     return animation
   }
 
-  addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
-    addListener(this.#listeners, type, fn, options)
+  /** In the document: its topmost ancestor is the document element. */
+  get isConnected(): boolean {
+    return this.#top() === this.ownerDocument.documentElement
+  }
+
+  getRootNode(): FakeElement | FakeDocument {
+    return this.isConnected ? this.ownerDocument : this.#top()
+  }
+
+  #top(): FakeElement {
+    return this.parentElement ? this.parentElement.#top() : this
   }
 
   setPointerCapture(pointerId: number): void {
@@ -348,6 +373,9 @@ export class FakeElement {
       chain.push(cur)
       cur = cur.parentElement
     }
+    event.path = this.isConnected
+      ? (chain as readonly unknown[]).concat([this.ownerDocument, this.ownerDocument.defaultView])
+      : chain
     const capturePath = chain.toReversed()
     for (const node of capturePath) {
       if (event.propagationStopped) break
@@ -372,12 +400,12 @@ export class FakeElement {
     return null
   }
 
-  listenerCount(type: string): number {
-    return this.#listeners.filter((entry) => entry.type === type).length
-  }
-
   focus(): void {
     this.ownerDocument.activeElement = this
+  }
+
+  click(): void {
+    this.dispatchEvent(new FakeEvent('click'))
   }
 
   blur(): void {
@@ -396,7 +424,8 @@ export class FakeElement {
   }
 
   #invoke(event: FakeEvent, capture: boolean): void {
-    for (const entry of this.#listeners.slice()) {
+    for (const entry of this.listeners.slice()) {
+      if (event.immediatePropagationStopped) return
       if (entry.type === event.type && entry.capture === capture) {
         invokeListener(entry.fn, event)
       }
@@ -419,6 +448,8 @@ export function stubGlobalWindow(
 }
 
 export class FakeDocument {
+  readonly nodeType = 9
+  readonly documentElement: FakeElement
   readonly body: FakeElement
   readonly defaultView = new FakeWindow()
   activeElement: FakeElement | null = null
@@ -427,14 +458,21 @@ export class FakeDocument {
   visibilityState = 'visible'
 
   constructor() {
+    this.documentElement = new FakeElement('html', this)
     this.body = new FakeElement('body', this)
+    this.documentElement.append(this.body)
   }
 
   createElement(tag: string): FakeElement {
     return new FakeElement(tag, this)
   }
 
+  /** Document listeners live on `<body>`, which every dispatch in these tests passes. */
   addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
     this.body.addEventListener(type, fn, options)
+  }
+
+  removeEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
+    this.body.removeEventListener(type, fn, options)
   }
 }

@@ -1,7 +1,12 @@
 import type { Session } from '../session/session'
 import { HaltReason, Phase, Remedy, type State } from '../session/state'
 import { describe } from '../session/storage'
-import { summarizeHeldPaths, type BannerAction, type ConfirmBar } from './confirm-bar'
+import {
+  BannerCommand,
+  summarizeHeldPaths,
+  type BannerAction,
+  type ConfirmBar,
+} from './confirm-bar'
 
 const TITLE_BASE = 'Waffle OS'
 
@@ -26,8 +31,6 @@ export const LiveConfirm = {
   Reboot: 'reboot',
   Clipboard: 'clipboard',
 } as const
-
-const RecoveryKey = { Enter: 'Enter', TakeOver: 't', Retry: 'r' } as const
 
 const RecoveryAction = {
   Boot: 'boot',
@@ -213,14 +216,14 @@ export class Recovery {
       {
         id: RecoveryAction.Retry,
         label: 'Retry',
-        keys: [RecoveryKey.Retry],
+        commands: [BannerCommand.Retry],
         onClick: () => this.#actions.reopen(),
       },
       {
         id: RecoveryAction.TakeOver,
         label: 'Take over',
         primary: true,
-        keys: [RecoveryKey.TakeOver],
+        commands: [BannerCommand.TakeOver],
         onClick: () => this.#actions.takeOver(),
       },
     ])
@@ -264,7 +267,7 @@ export class Recovery {
         id: action,
         label,
         primary: true,
-        keys: [RecoveryKey.Enter],
+        commands: [BannerCommand.Accept],
         onClick: () => this.#actions.reopen(),
       },
     ])
@@ -275,7 +278,7 @@ export class Recovery {
       id,
       label: 'Retry',
       primary: true,
-      keys: [RecoveryKey.Enter, RecoveryKey.Retry],
+      commands: [BannerCommand.Accept, BannerCommand.Retry],
       onClick: () => this.#actions.reopen(),
     }
   }

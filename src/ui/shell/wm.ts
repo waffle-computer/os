@@ -8,6 +8,7 @@ import {
   WmEngine,
   WmViews,
   type FrameClock,
+  type HostedKeys,
   type KeyboardClient,
   type LayerEntry,
   type LayoutModeValue,
@@ -48,6 +49,8 @@ export class ShellWm {
   readonly views: WmViews
   /** What the compositor host drives the window manager through. */
   readonly compositorPort: CompositorWmPort
+  /** How the shell binds keys and shows shortcuts on the stage's document. */
+  readonly keys: HostedKeys
   readonly #stage: HTMLElement
 
   /** Draws into `stage` and watches its size for as long as `signal` is live. */
@@ -93,6 +96,7 @@ export class ShellWm {
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
     }
     this.views.attachOutput(MAIN_OUTPUT, stage, signal)
+    this.keys = this.views.keys(stage.ownerDocument)!
     // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
     // without a window resize when either appears.
     const resize = new ResizeObserver(() => this.updateViewport())

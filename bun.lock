@@ -6,6 +6,7 @@
       "name": "waffle-os",
       "dependencies": {
         "@fontsource-variable/jetbrains-mono": "5.3.1",
+        "@shaulavo/hotkeys": "0.1.1",
         "@waffle-os/runtime": "0.0.197",
         "ghostty-webgpu": "0.3.40",
       },
@@ -244,6 +245,8 @@
     "@rolldown/binding-win32-x64-msvc": ["@rolldown/binding-win32-x64-msvc@1.4.0", "", { "os": "win32", "cpu": "x64" }, "sha512-5o9rlhYacTJjg6lmW/FxDNzVUhXja0OIsEZ0eexT5aauCaFlWu4bv5zCt2ZcXq3Wq2C6RWSEHjBemldmwIOj4A=="],
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.2", "", {}, "sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA=="],
+
+    "@shaulavo/hotkeys": ["@shaulavo/hotkeys@0.1.1", "", { "peerDependencies": { "react": ">=19.2.0", "react-dom": ">=19.2.0" }, "optionalPeers": ["react", "react-dom"] }, "sha512-dB1LjeGbWwo4HrQXVA8Z9RWxuzlF0GlVef30Xi6DB0/1/JzclvJCuF0/VUfhVlKRM9m3821olX6Bs0up6S7aUw=="],
 
     "@shaulavo/standards": ["@shaulavo/standards@0.2.20", "", { "dependencies": { "@tsconfig/bun": "1.0.12", "@tsconfig/node24": "24.0.6", "fast-check": "4.11.0", "jscpd": "5.4.3", "knip": "6.48.0", "oxc-parser": "0.161.0", "oxc-plugin-react-compiler": "0.2.0", "oxfmt": "0.81.0", "oxlint": "1.96.0", "oxlint-plugin-eslint": "1.96.0", "oxlint-tsgolint": "7.0.2008", "publint": "0.3.25" }, "bin": { "standards": "dist/cli.js" } }, "sha512-BdGFXBNKB8tbjQNVJlrvT//zhfxN1ru5MVBs+x+maK7v6T7AJtuYgY3PqmTPyfb72E+hcTeZqWz6M1oKUfyHgQ=="],
 

@@ -1,3 +1,6 @@
+import type { FocusNode, KeymapEntry } from '@shaulavo/hotkeys'
+import type { HostedKeys } from '../wm'
+
 export const CONFIRM_BUSY_CODE = 'EBUSY'
 
 export class ConfirmBusyError extends Error {
@@ -21,8 +24,8 @@ export interface BannerAction {
   readonly label: string
   readonly primary?: boolean
   readonly danger?: boolean
-  /** Keys (`KeyboardEvent.key`, letters in any case) that run the action while the bar has focus. */
-  readonly keys?: readonly string[]
+  /** Banner keys that run the action while the bar has focus. */
+  readonly commands?: readonly BannerCommandValue[]
   readonly onClick: () => void
 }
 
@@ -53,28 +56,36 @@ export interface ConfirmLayers {
   close(layerId: string): void
 }
 
-const DEFAULT_CANCEL_LABEL = 'Cancel'
-const LAYER_PREFIX = 'confirm:'
-const ENTER_KEY = 'Enter'
-/** `KeyboardEvent.key` while an input method editor is handling the key. */
-const IME_PROCESS_KEY = 'Process'
-const KEYDOWN_EVENT = 'keydown'
-/** Focusable by script only, so a recovery banner can hold keyboard focus. */
-const SCRIPT_FOCUS_TAB_INDEX = -1
+/** What a banner's keys ask for; each action lists the commands it answers. */
+export const BannerCommand = {
+  /** `Enter`: the banner's main action. */
+  Accept: 'banner.accept',
+  Retry: 'banner.retry',
+  TakeOver: 'banner.take-over',
+} as const
+
+export type BannerCommandValue = (typeof BannerCommand)[keyof typeof BannerCommand]
+
+const BANNER_CONTEXT = 'Banner'
 
 /**
- * Browser shortcuts (Ctrl/Cmd+R reloads, Ctrl+T opens a tab) and keys an input method is still
- * composing are never banner keys.
+ * Plain keys, letters in either case. Bindings match modifiers exactly and never during IME
+ * composition, so browser shortcuts (Ctrl/Cmd+R reloads, Ctrl+T opens a tab), Alt chords and keys
+ * an input method is still composing never run an action.
  */
-function isPlainKey(event: KeyboardEvent): boolean {
-  if (event.ctrlKey || event.metaKey || event.altKey) return false
-  return !event.isComposing && event.key !== IME_PROCESS_KEY
-}
+const BANNER_KEYMAP: readonly KeymapEntry[] = [
+  { keys: 'Enter', command: BannerCommand.Accept, context: BANNER_CONTEXT },
+  { keys: 'Shift+Enter', command: BannerCommand.Accept, context: BANNER_CONTEXT },
+  { keys: 'R', command: BannerCommand.Retry, context: BANNER_CONTEXT },
+  { keys: 'Shift+R', command: BannerCommand.Retry, context: BANNER_CONTEXT },
+  { keys: 'T', command: BannerCommand.TakeOver, context: BANNER_CONTEXT },
+  { keys: 'Shift+T', command: BannerCommand.TakeOver, context: BANNER_CONTEXT },
+]
 
-function matchesKey(action: BannerAction, key: string): boolean {
-  const pressed = key.length === 1 ? key.toLowerCase() : key
-  return action.keys?.includes(pressed) ?? false
-}
+const DEFAULT_CANCEL_LABEL = 'Cancel'
+const LAYER_PREFIX = 'confirm:'
+/** Focusable by script only, so a recovery banner can hold keyboard focus. */
+const SCRIPT_FOCUS_TAB_INDEX = -1
 
 /**
  * Host-owned `role="alertdialog"` confirmation and action bar rendered outside Ghostty, as a
@@ -91,24 +102,28 @@ export class ConfirmBar {
   readonly #actionsEl: HTMLElement
   readonly #doc: Document
   readonly #layers: ConfirmLayers
+  readonly #keys: HostedKeys
+  readonly #node: FocusNode<KeyboardEvent>
   readonly #onHide?: () => void
-  readonly #abort = new AbortController()
+  readonly #releaseKeys: (() => void)[] = []
   #nextToken = 1
   #active?: ActiveConfirmation
   #bannerId?: string
   #actions: readonly BannerAction[] = []
-  /** A recovery banner is up: its keys also work while nothing holds focus. */
-  #ownsPageKeys = false
+  /** While a recovery banner is up, its keys also work while nothing holds focus. */
+  #pageKeys: (() => void)[] = []
 
-  /** Renders into `parent`, before `before` (appended when `null`). */
+  /** Renders into `parent`, before `before` (appended when `null`); its keys bind through `keys`. */
   constructor(
     parent: HTMLElement,
     layers: ConfirmLayers,
+    keys: HostedKeys,
     onHide?: () => void,
     before: HTMLElement | null = null,
   ) {
     this.#doc = parent.ownerDocument
     this.#layers = layers
+    this.#keys = keys
     this.#onHide = onHide
     const bar = this.#doc.createElement('div')
     bar.className = 'wos-confirm-bar'
@@ -130,11 +145,20 @@ export class ConfirmBar {
     actionsEl.className = 'wos-confirm-actions'
 
     bar.append(copy, actionsEl)
-    bar.addEventListener(KEYDOWN_EVENT, (event) => this.#onKeyDown(event))
-    this.#doc.addEventListener(KEYDOWN_EVENT, (event) => this.#onPageKeyDown(event), {
-      signal: this.#abort.signal,
-    })
     parent.insertBefore(bar, before)
+    this.#node = keys.dispatcher.createNode({
+      parent: keys.root,
+      context: BANNER_CONTEXT,
+      commands: {
+        [BannerCommand.Accept]: (event) => this.#runKey(BannerCommand.Accept, event.source),
+        [BannerCommand.Retry]: (event) => this.#runKey(BannerCommand.Retry, event.source),
+        [BannerCommand.TakeOver]: (event) => this.#runKey(BannerCommand.TakeOver, event.source),
+      },
+    })
+    this.#releaseKeys.push(
+      keys.addKeymap(BANNER_KEYMAP),
+      keys.dispatcher.attachElement(this.#node, bar),
+    )
 
     this.#root = bar
     this.#titleEl = titleEl
@@ -183,8 +207,8 @@ export class ConfirmBar {
     if (this.#active) return
     this.#bannerId = options.id
     this.#render(options.id, options.title, options.detail, options.actions)
-    this.#ownsPageKeys = Boolean(options.takeFocus)
     if (!options.takeFocus) return
+    this.#ownPageKeys()
     this.#root.tabIndex = SCRIPT_FOCUS_TAB_INDEX
     this.#root.focus()
   }
@@ -214,7 +238,8 @@ export class ConfirmBar {
 
   dispose(): void {
     this.cancelAll()
-    this.#abort.abort()
+    for (const release of this.#releaseKeys.splice(0)) release()
+    this.#node.remove()
     this.#root.remove()
   }
 
@@ -241,7 +266,7 @@ export class ConfirmBar {
   ): void {
     this.#root.dataset.confirmId = id
     this.#actions = actions
-    this.#ownsPageKeys = false
+    this.#releasePageKeys()
     this.#titleEl.textContent = title
     this.#detailEl.textContent = detail ?? ''
     this.#detailEl.hidden = !detail
@@ -265,34 +290,41 @@ export class ConfirmBar {
   }
 
   /**
-   * A focused bar runs the action bound to a key. `Enter` on one of its own buttons is left to
-   * the button's native activation, so it never runs twice.
+   * With no element focused, a key lands on `<body>`: the banner's keys reach it there too, so a
+   * recovery banner takes its focus back and handles the key as if it had kept focus.
    */
-  #onKeyDown(event: KeyboardEvent): void {
-    const onOwnButton =
-      event.target !== this.#root && this.#actionsEl.contains(event.target as Node)
-    if (event.key === ENTER_KEY && onOwnButton) return
-    this.#runKey(event)
+  #ownPageKeys(): void {
+    this.#releasePageKeys()
+    const { dispatcher } = this.#keys
+    const page = [this.#doc.body, this.#doc.documentElement]
+    this.#pageKeys = page.map((el) => dispatcher.attachElement(this.#node, el))
+  }
+
+  #releasePageKeys(): void {
+    for (const release of this.#pageKeys.splice(0)) release()
+  }
+
+  /** Runs the action that answers `command`; `false` leaves the key to its target. */
+  #runKey(command: BannerCommandValue, event: KeyboardEvent | null): boolean {
+    if (!event || !this.#takesKey(command, event.target)) return false
+    const action = this.#actions.find((candidate) => candidate.commands?.includes(command))
+    if (!action) return false
+    if (!this.#root.contains(event.target as Node)) this.#root.focus()
+    action.onClick()
+    return true
   }
 
   /**
-   * With no element focused, the key lands on `<body>`: a recovery banner takes its focus back,
-   * then handles the key as if it had kept focus.
+   * The bar takes keys aimed at itself, and a recovery banner also those aimed at the page itself.
+   * `Enter` on one of its own buttons is left to the button's native activation, so it never runs
+   * twice.
    */
-  #onPageKeyDown(event: KeyboardEvent): void {
-    if (!this.#ownsPageKeys || !isPlainKey(event)) return
-    const target = event.target
-    if (target !== this.#doc.body && target !== this.#doc.documentElement) return
-    this.#root.focus()
-    this.#runKey(event)
-  }
-
-  #runKey(event: KeyboardEvent): void {
-    if (!isPlainKey(event)) return
-    const action = this.#actions.find((candidate) => matchesKey(candidate, event.key))
-    if (!action) return
-    event.preventDefault()
-    action.onClick()
+  #takesKey(command: BannerCommandValue, target: EventTarget | null): boolean {
+    if (this.#root.contains(target as Node)) {
+      return command !== BannerCommand.Accept || !this.#actionsEl.contains(target as Node)
+    }
+    if (this.#pageKeys.length === 0) return false
+    return target === this.#doc.body || target === this.#doc.documentElement
   }
 
   #hide(): void {
@@ -300,7 +332,7 @@ export class ConfirmBar {
     this.#root.hidden = true
     delete this.#root.dataset.confirmId
     this.#actions = []
-    this.#ownsPageKeys = false
+    this.#releasePageKeys()
     this.#actionsEl.replaceChildren()
     if (wasVisible) this.#onHide?.()
   }

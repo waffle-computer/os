@@ -8,6 +8,7 @@ import {
 } from '../contract'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
+import { withShortcut, WmShortcut, type WmShortcutValue } from '../sensors/shortcuts'
 import { WindowMotion, type Offset } from './motion'
 import { TabBar } from './tab-bar'
 
@@ -24,6 +25,24 @@ export interface FrameViewActions {
   focusedId(): string | null
   /** Called after a frame changed window geometry or visibility in the DOM. */
   layoutApplied(): void
+  /** A window manager command's shortcut as this platform shows it. */
+  shortcut(command: WmShortcutValue): string | null
+}
+
+/** Title-bar control labels with their shortcuts. */
+interface ControlTitles {
+  readonly fullscreen: string
+  readonly maximize: string
+  readonly restore: string
+}
+
+function controlTitles(actions: FrameViewActions): ControlTitles {
+  const maximize = actions.shortcut(WmShortcut.ToggleMaximize)
+  return {
+    fullscreen: withShortcut('Full screen', actions.shortcut(WmShortcut.ToggleFullscreen)),
+    maximize: withShortcut('Maximize', maximize),
+    restore: withShortcut('Restore', maximize),
+  }
 }
 
 const RESIZE_HANDLES: readonly (readonly [string, ResizeEdgeValue])[] = [
@@ -77,6 +96,7 @@ interface FrameNodes {
   readonly maximize: HTMLElement
   readonly body: HTMLElement
   readonly mount: HTMLElement
+  readonly titles: ControlTitles
   view: WindowView | null
 }
 
@@ -95,7 +115,12 @@ function controlButton(
   return button
 }
 
-function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameNodes {
+function buildFrame(
+  doc: Document,
+  view: WindowView,
+  mount: HTMLElement,
+  titles: ControlTitles,
+): FrameNodes {
   const wayland = view.kind === WindowKind.Wayland
   const frame = doc.createElement('section')
   frame.className = 'wos-win'
@@ -112,10 +137,9 @@ function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameN
   const controls = doc.createElement('div')
   controls.className = 'wos-win-controls'
   if (!wayland) {
-    const label = 'Full screen (Alt+Shift+F)'
-    controls.append(controlButton(doc, WmPart.Fullscreen, 'wos-win-fullscreen', label))
+    controls.append(controlButton(doc, WmPart.Fullscreen, 'wos-win-fullscreen', titles.fullscreen))
   }
-  const maximize = controlButton(doc, WmPart.Maximize, 'wos-win-max', 'Maximize (Alt+Shift+M)')
+  const maximize = controlButton(doc, WmPart.Maximize, 'wos-win-max', titles.maximize)
   const close = controlButton(doc, WmPart.Close, 'wos-win-close', 'Close window')
   if (wayland) close.classList.add('wayland-close')
   close.textContent = '×'
@@ -135,7 +159,7 @@ function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameN
     handle.dataset.wmEdge = String(edge)
     frame.append(handle)
   }
-  return { frame, bar, title, maximize, body, mount, view: null }
+  return { frame, bar, title, maximize, body, mount, titles, view: null }
 }
 
 function writeAppId(frame: HTMLElement, appId: string): void {
@@ -150,7 +174,7 @@ function writeAppId(frame: HTMLElement, appId: string): void {
 function writeMaximized(nodes: FrameNodes, maximized: boolean): void {
   nodes.frame.classList.toggle(FrameClass.Maximized, maximized)
   nodes.maximize.setAttribute(ARIA_PRESSED, String(maximized))
-  const label = maximized ? 'Restore (Alt+Shift+M)' : 'Maximize (Alt+Shift+M)'
+  const label = maximized ? nodes.titles.restore : nodes.titles.maximize
   nodes.maximize.setAttribute('aria-label', label)
   nodes.maximize.title = label
 }
@@ -222,6 +246,7 @@ export class FrameView {
   readonly #tabBar: TabBar
   readonly #mounts: MountLookup
   readonly #actions: FrameViewActions
+  readonly #titles: ControlTitles
   readonly #motion: WindowMotion
   readonly #frames = new Map<string, FrameNodes>()
   #output: OutputView | null = null
@@ -237,6 +262,7 @@ export class FrameView {
     this.#doc = root.ownerDocument
     this.#mounts = mounts
     this.#actions = actions
+    this.#titles = controlTitles(actions)
     this.#motion = new WindowMotion(this.#doc)
     const layer = this.#doc.createElement('div')
     layer.className = 'wos-wm'
@@ -325,7 +351,7 @@ export class FrameView {
   #build(view: WindowView): FrameNodes | undefined {
     const mount = this.#mounts.get(view.id)
     if (!mount) return undefined
-    const nodes = buildFrame(this.#doc, view, mount)
+    const nodes = buildFrame(this.#doc, view, mount, this.#titles)
     this.#frames.set(view.id, nodes)
     this.#layer.insertBefore(nodes.frame, this.#tabBar.element)
     return nodes
