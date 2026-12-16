@@ -10,8 +10,6 @@ import {
   DEFAULT_CONSTRAINTS,
   DEFAULT_WINDOW_STATE,
   DismissReason,
-  hitTestSurfaces,
-  IDENTITY_AFFINE,
   KeyForwardResult,
   KeyboardStateTracker,
   LayerKind,
@@ -32,8 +30,9 @@ import {
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost, surfaceKey } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
-import { eventMicroseconds, PointerLockController } from './pointer-lock'
+import { PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup } from './popup-layer'
+import { SurfaceInput } from './surface-input'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
@@ -42,12 +41,7 @@ import {
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from './ports'
-import {
-  WlKeyboardKeyState,
-  WlPointerAxis,
-  WlPointerAxisSource,
-  WlPointerButtonState,
-} from './protocol/enums'
+import { WlKeyboardKeyState } from './protocol/enums'
 import {
   WorkerInType,
   WorkerOutType,
@@ -57,25 +51,7 @@ import {
   type WorkerOutMessage,
 } from './worker-protocol'
 
-const BrowserButton = {
-  Primary: 0,
-  Auxiliary: 1,
-  Secondary: 2,
-  Back: 3,
-  Forward: 4,
-} as const
-
-const LinuxButton = {
-  Left: 0x110,
-  Right: 0x111,
-  Middle: 0x112,
-  Side: 0x113,
-  Extra: 0x114,
-} as const
-
 const FULL_REFRESH_CODE = 'full-refresh-required'
-const WHEEL_LINE_PX = 16
-const WHEEL_PAGE_PX = 120
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
 const BROWSER_DEFAULT_CHORD_CODES = new Set([
   'KeyC',
@@ -175,23 +151,6 @@ function windowIdFor(connectionGen: number, toplevelId: number): string {
   return `wl-${connectionGen}-${toplevelId}`
 }
 
-function mapPointerButton(button: number): number | null {
-  switch (button) {
-    case BrowserButton.Primary:
-      return LinuxButton.Left
-    case BrowserButton.Auxiliary:
-      return LinuxButton.Middle
-    case BrowserButton.Secondary:
-      return LinuxButton.Right
-    case BrowserButton.Back:
-      return LinuxButton.Side
-    case BrowserButton.Forward:
-      return LinuxButton.Extra
-    default:
-      return null
-  }
-}
-
 function toShmFrame(payload: SurfaceCommitPayload): DisplayHostShmFrame | null {
   if (!payload.pixels) return null
   const format = payload.format as DisplayFormatValue
@@ -220,12 +179,6 @@ function isFullRefreshError(error: unknown): boolean {
     'code' in error &&
     (error as { code?: unknown }).code === FULL_REFRESH_CODE
   )
-}
-
-function normalizeWheelDelta(delta: number, deltaMode: number): number {
-  if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * WHEEL_LINE_PX
-  if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return delta * WHEEL_PAGE_PX
-  return delta
 }
 
 function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
@@ -313,6 +266,7 @@ export class CompositorHost {
   /** Per popup root: unregisters it from its connection's chain layer. */
   readonly #popupLayerElements = new Map<string, AbortController>()
   readonly #pointerLock: PointerLockController
+  readonly #surfaceInput: SurfaceInput
   readonly #abort = new AbortController()
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
@@ -342,10 +296,14 @@ export class CompositorHost {
       this.#resolveSurfaceOrigin(connectionGen, surfaceId),
     )
 
+    const doc = options.container.ownerDocument
     this.#pointerLock = new PointerLockController(
-      options.container.ownerDocument,
-      (target, outcome) => {
+      doc,
+      (target, outcome, element) => {
         if (this.#disposed) return
+        // A pointer that left during the attempt leaves first, so the worker cancels the lock
+        // instead of sending `locked` to a surface without pointer focus.
+        if (element) this.#surfaceInput.settlePointer(element)
         this.#worker.postMessage({
           type: WorkerInType.PointerLockOutcome,
           connectionGen: target.connectionGen,
@@ -353,6 +311,12 @@ export class CompositorHost {
           outcome,
         })
       },
+      this.#abort.signal,
+    )
+    this.#surfaceInput = new SurfaceInput(
+      doc,
+      this.#pointerLock,
+      (message) => this.#worker.postMessage(message),
       this.#abort.signal,
     )
 
@@ -892,9 +856,11 @@ export class CompositorHost {
         this.#pointerLock.request(msg, this.#surfaces.get(key)?.canvas)
         return
       }
-      case WorkerOutType.PointerLockCancel:
-        this.#pointerLock.cancel(msg.connectionGen, msg.token)
+      case WorkerOutType.PointerLockCancel: {
+        const element = this.#pointerLock.cancel(msg.connectionGen, msg.token)
+        if (element) this.#surfaceInput.settlePointer(element)
         return
+      }
       case WorkerOutType.TextInputState:
         this.#handleTextInputState(msg.event)
         return
@@ -1368,7 +1334,7 @@ export class CompositorHost {
       inputRegion: payload.inputRegion,
     }
     this.#surfaces.set(key, mounted)
-    this.#bindSurfaceInput(mounted)
+    this.#surfaceInput.bind(mounted)
     return mounted
   }
 
@@ -1427,172 +1393,12 @@ export class CompositorHost {
     place(rootPayload.subsurfacesAbove, 1, 1)
   }
 
-  #bindSurfaceInput(mounted: MountedSurface): void {
-    const { canvas, connectionGen, surfaceId } = mounted
-    const coords = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect()
-      const localX = clientX - rect.left
-      const localY = clientY - rect.top
-      const hit = hitTestSurfaces(
-        [
-          {
-            id: mounted.key,
-            width: mounted.logicalWidth,
-            height: mounted.logicalHeight,
-            transform: IDENTITY_AFFINE,
-            inputRegion: mounted.inputRegion,
-          },
-        ],
-        localX,
-        localY,
-      )
-      return hit ? { x: hit.localX, y: hit.localY } : null
-    }
-
-    let lastPos = { x: 0, y: 0 }
-    // Engines may fire pointerleave when a Pointer Lock ends without a matching pointerenter
-    // on the next press, so motion and buttons re-enter the surface when needed.
-    let entered = false
-    const enter = (pos: { x: number; y: number }) => {
-      entered = true
-      lastPos = pos
-      this.#worker.postMessage({
-        type: WorkerInType.PointerEnter,
-        connectionGen,
-        surfaceId,
-        x: pos.x,
-        y: pos.y,
-      })
-    }
-    // A locked pointer keeps its client position, so only the deltas carry movement, and
-    // presses land where the lock began even if the canvas moved underneath.
-    const pointerPos = (event: PointerEvent) =>
-      this.#pointerLock.isLockedTo(canvas) ? lastPos : coords(event.clientX, event.clientY)
-    canvas.addEventListener('pointerenter', (event) => {
-      if (event.pointerType === 'touch') return
-      const pos = coords(event.clientX, event.clientY)
-      if (pos && !entered) enter(pos)
-    })
-    canvas.addEventListener('pointermove', (event) => {
-      if (event.pointerType === 'touch') {
-        const pos = coords(event.clientX, event.clientY)
-        if (!pos) return
-        this.#worker.postMessage({
-          type: WorkerInType.TouchMotion,
-          connectionGen,
-          timeMs: Math.round(event.timeStamp),
-          touchId: event.pointerId,
-          x: pos.x,
-          y: pos.y,
-        })
-        return
-      }
-      const pos = pointerPos(event)
-      if (!pos) return
-      if (!entered) enter(pos)
-      lastPos = pos
-      this.#worker.postMessage({
-        type: WorkerInType.PointerMotion,
-        connectionGen,
-        timeMs: Math.round(event.timeStamp),
-        x: pos.x,
-        y: pos.y,
-        relative: {
-          utimeUs: eventMicroseconds(event.timeStamp),
-          dx: event.movementX,
-          dy: event.movementY,
-        },
-      })
-    })
-    const sendButton = (event: PointerEvent, state: number) => {
-      const button = mapPointerButton(event.button)
-      if (button === null) return
-      this.#worker.postMessage({
-        type: WorkerInType.PointerButton,
-        connectionGen,
-        timeMs: Math.round(event.timeStamp),
-        button,
-        state,
-      })
-    }
-    canvas.addEventListener('pointerdown', (event) => {
-      const pos =
-        event.pointerType === 'touch' ? coords(event.clientX, event.clientY) : pointerPos(event)
-      if (!pos) return
-      if (event.pointerType === 'touch') {
-        this.#worker.postMessage({
-          type: WorkerInType.TouchDown,
-          connectionGen,
-          timeMs: Math.round(event.timeStamp),
-          surfaceId,
-          touchId: event.pointerId,
-          x: pos.x,
-          y: pos.y,
-        })
-        return
-      }
-      if (!entered) enter(pos)
-      sendButton(event, WlPointerButtonState.Pressed)
-    })
-    canvas.addEventListener('pointerup', (event) => {
-      if (event.pointerType === 'touch') {
-        this.#worker.postMessage({
-          type: WorkerInType.TouchUp,
-          connectionGen,
-          timeMs: Math.round(event.timeStamp),
-          touchId: event.pointerId,
-        })
-        return
-      }
-      sendButton(event, WlPointerButtonState.Released)
-    })
-    canvas.addEventListener('pointercancel', (event) => {
-      if (event.pointerType !== 'touch') return
-      this.#worker.postMessage({ type: WorkerInType.TouchCancel, connectionGen })
-    })
-    canvas.addEventListener('pointerleave', (event) => {
-      if (event.pointerType === 'touch' || this.#pointerLock.capturesPointer(canvas)) return
-      entered = false
-      this.#worker.postMessage({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
-    })
-    canvas.addEventListener(
-      'wheel',
-      (event) => {
-        const timeMs = Math.round(event.timeStamp)
-        const dx = normalizeWheelDelta(event.deltaX, event.deltaMode)
-        const dy = normalizeWheelDelta(event.deltaY, event.deltaMode)
-        if (dy !== 0) {
-          this.#worker.postMessage({
-            type: WorkerInType.PointerAxis,
-            connectionGen,
-            timeMs,
-            axis: WlPointerAxis.VerticalScroll,
-            value: dy,
-            discrete: Math.sign(dy),
-            source: WlPointerAxisSource.Wheel,
-          })
-        }
-        if (dx !== 0) {
-          this.#worker.postMessage({
-            type: WorkerInType.PointerAxis,
-            connectionGen,
-            timeMs,
-            axis: WlPointerAxis.HorizontalScroll,
-            value: dx,
-            discrete: Math.sign(dx),
-            source: WlPointerAxisSource.Wheel,
-          })
-        }
-      },
-      { passive: true },
-    )
-  }
-
   #disposeSurface(key: string): void {
     this.#gpu.removeSurface(key)
     const mounted = this.#surfaces.get(key)
     if (!mounted) return
     this.#surfaces.delete(key)
+    this.#surfaceInput.unbind(mounted.canvas)
     mounted.displaySurface.unmap()
     mounted.displaySurface.dispose()
     mounted.canvas.remove()

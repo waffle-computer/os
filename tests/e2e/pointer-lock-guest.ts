@@ -34,6 +34,8 @@ export const PointerLockMarker = {
   LockedPress: 'P4:locked-press',
   /** The compositor has processed the lock request on the mapped surface. */
   Ready: 'P4:ready',
+  /** A `wl_pointer.leave`, printed each time one arrives. */
+  Left: 'P4:left',
 } as const
 
 /** Byte offset of `wl_pointer.button`'s `state` argument: header, serial, time, button. */
@@ -143,12 +145,14 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   const unlocked = marker(PointerLockMarker.Unlocked)
   const lockedPress = marker(PointerLockMarker.LockedPress)
   const ready = marker(PointerLockMarker.Ready)
+  const left = marker(PointerLockMarker.Left)
   const markerAt = {
     locked: Region.Markers,
     relative: Region.Markers + 0x40,
     unlocked: Region.Markers + 0x80,
     lockedPress: Region.Markers + 0xc0,
     ready: Region.Markers + 0x100,
+    left: Region.Markers + 0x140,
   }
   const sized: [number, number, number][] = [
     [Region.Setup, setup.byteLength, Region.CreatePool],
@@ -185,6 +189,7 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   (data (i32.const ${markerAt.unlocked}) "${toWatHex(unlocked)}")
   (data (i32.const ${markerAt.lockedPress}) "${toWatHex(lockedPress)}")
   (data (i32.const ${markerAt.ready}) "${toWatHex(ready)}")
+  (data (i32.const ${markerAt.left}) "${toWatHex(left)}")
 
   ;; Scratch: 0x0100 sockFd, 0x0104 memfd, 0x0108 outLen, 0x010c outFlags, 0x0110 outCount,
   ;; 0x0120 iovec. 0x1000..0x1fff recv buffer. 0x4000.. pixels.
@@ -286,6 +291,9 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
             (then
               (local.set $saw_rel (i32.const 1))
               (call $say (i32.const ${markerAt.relative}) (i32.const ${relative.byteLength}))))
+          (if (i32.and (i32.eq (local.get $obj) (i32.const ${ObjectId.Pointer}))
+                       (i32.eq (local.get $op) (i32.const ${WlPointerEvent.Leave})))
+            (then (call $say (i32.const ${markerAt.left}) (i32.const ${left.byteLength}))))
           (if (i32.and (i32.eq (local.get $obj) (i32.const ${ObjectId.Toplevel}))
                        (i32.eq (local.get $op) (i32.const ${XdgToplevelEvent.Close})))
             (then (return)))

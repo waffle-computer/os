@@ -384,4 +384,9 @@ export class FakeDocument {
   addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
     this.body.addEventListener(type, fn, options)
   }
+
+  exitPointerLock(): void {
+    this.pointerLockElement = null
+    this.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+  }
 }

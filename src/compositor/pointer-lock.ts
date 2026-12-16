@@ -23,9 +23,11 @@ export interface PointerLockElement {
   requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> | void
 }
 
+/** `element` is the attempt's element, or `undefined` when the request named no element. */
 export type PointerLockReport = (
   target: PointerLockTarget,
   outcome: PointerLockOutcomeValue,
+  element: PointerLockElement | undefined,
 ) => void
 
 interface LockAttempt {
@@ -74,38 +76,44 @@ export class PointerLockController {
   }
 
   /**
-   * Whether the pointer belongs to `element`: a lock on it is held or still being acquired.
-   * Engines fire boundary events while acquiring a lock (Chromium hit-tests a stale position
-   * and reports `pointerleave`), but a pointer being captured cannot leave its element.
+   * Whether a lock on `element` is being acquired or is held. Boundary events in that window
+   * are unreliable: Chromium can report `pointerleave` while acquiring, after hit-testing a
+   * stale position, so the host checks such a leave against the pointer's real position.
    */
-  capturesPointer(element: PointerLockElement): boolean {
+  isLockPendingOrHeld(element: PointerLockElement): boolean {
     return this.#pending?.element === element || this.isLockedTo(element)
   }
 
   request(target: PointerLockTarget, element: PointerLockElement | undefined): void {
     if (this.#disposed) return
     if (!element) {
-      this.#report(target, PointerLockOutcome.Failed)
+      this.#report(target, PointerLockOutcome.Failed, undefined)
       return
     }
     const superseded = this.#pending
     if (superseded) {
       this.#abandon(superseded)
-      this.#report(superseded.target, PointerLockOutcome.Failed)
+      this.#report(superseded.target, PointerLockOutcome.Failed, superseded.element)
     }
     const attempt: LockAttempt = { target, element, legacy: false }
     this.#pending = attempt
     void this.#lock(attempt)
   }
 
-  /** Worker-side deactivation: drop the attempt or exit the lock without reporting back. */
-  cancel(connectionGen: number, token: number): void {
-    if (this.#pending && sameTarget(this.#pending.target, connectionGen, token)) {
-      this.#abandon(this.#pending)
+  /**
+   * Worker-side deactivation: drop the attempt or exit the lock without reporting back.
+   * Returns the element the cancelled attempt or lock targeted, if one matched.
+   */
+  cancel(connectionGen: number, token: number): PointerLockElement | null {
+    const pending = this.#pending
+    if (pending && sameTarget(pending.target, connectionGen, token)) {
+      this.#abandon(pending)
+      return pending.element
     }
-    if (this.#active && sameTarget(this.#active.target, connectionGen, token)) {
-      this.#exitActive()
-    }
+    const active = this.#active
+    if (!active || !sameTarget(active.target, connectionGen, token)) return null
+    this.#exitActive()
+    return active.element
   }
 
   releaseConnection(connectionGen: number): void {
@@ -175,7 +183,7 @@ export class PointerLockController {
     const active = this.#active
     if (active && element !== active.element) {
       this.#active = null
-      this.#report(active.target, PointerLockOutcome.Released)
+      this.#report(active.target, PointerLockOutcome.Released, active.element)
     }
     const pending = this.#pending
     if (pending && element === pending.element) {
@@ -194,8 +202,8 @@ export class PointerLockController {
     }
     const previous = this.#active
     this.#active = attempt
-    if (previous) this.#report(previous.target, PointerLockOutcome.Released)
-    this.#report(attempt.target, PointerLockOutcome.Locked)
+    if (previous) this.#report(previous.target, PointerLockOutcome.Released, previous.element)
+    this.#report(attempt.target, PointerLockOutcome.Locked, attempt.element)
   }
 
   /** Exits a lock granted to an abandoned attempt unless a live attempt now owns it. */
@@ -230,6 +238,6 @@ export class PointerLockController {
     this.#abandoned.delete(attempt)
     if (this.#pending !== attempt) return
     this.#pending = null
-    this.#report(attempt.target, PointerLockOutcome.Failed)
+    this.#report(attempt.target, PointerLockOutcome.Failed, attempt.element)
   }
 }

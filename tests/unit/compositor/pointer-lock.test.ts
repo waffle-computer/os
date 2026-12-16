@@ -112,13 +112,18 @@ class FakeElement implements PointerLockElement {
 function harness() {
   const doc = new FakeDocument()
   const reports: [number, number, PointerLockOutcomeValue][] = []
+  /** The element each report named, in report order. */
+  const reported: (PointerLockElement | undefined)[] = []
   const abort = new AbortController()
   const controller = new PointerLockController(
     doc,
-    (target, outcome) => reports.push([target.connectionGen, target.token, outcome]),
+    (target, outcome, element) => {
+      reports.push([target.connectionGen, target.token, outcome])
+      reported.push(element)
+    },
     abort.signal,
   )
-  return { doc, reports, controller }
+  return { doc, reports, reported, controller }
 }
 
 const target = (connectionGen: number, token: number) => ({
@@ -314,21 +319,60 @@ describe('PointerLockController', () => {
     expect(h.controller.activeTarget?.token).toBe(2)
   })
 
-  test('captures the pointer while a lock is pending or held, not after it ends', async () => {
+  test('a lock is pending or held only on its own element, until it fails, ends or is cancelled', async () => {
     const h = harness()
     const element = new FakeElement(h.doc, 'manual')
-    expect(h.controller.capturesPointer(element)).toBe(false)
+    const other = new FakeElement(h.doc, 'manual')
+    expect(h.controller.isLockPendingOrHeld(element)).toBe(false)
+
     h.controller.request(target(10, 1), element)
-    expect(h.controller.capturesPointer(element)).toBe(true)
-    element.grant()
+    expect(h.controller.isLockPendingOrHeld(element)).toBe(true)
+    expect(h.controller.isLockPendingOrHeld(other)).toBe(false)
+    element.reject(new DOMException('no activation', 'NotAllowedError'))
     await settle()
-    expect(h.controller.capturesPointer(element)).toBe(true)
-    h.doc.setLock(null)
-    expect(h.controller.capturesPointer(element)).toBe(false)
+    expect(h.reports).toEqual([[10, 1, PointerLockOutcome.Failed]])
+    expect(h.controller.isLockPendingOrHeld(element)).toBe(false)
 
     h.controller.request(target(10, 2), element)
-    h.controller.cancel(10, 2)
-    expect(h.controller.capturesPointer(element)).toBe(false)
+    element.grant()
+    await settle()
+    expect(h.controller.isLockPendingOrHeld(element)).toBe(true)
+    expect(h.controller.isLockPendingOrHeld(other)).toBe(false)
+    h.doc.setLock(null)
+    expect(h.controller.isLockPendingOrHeld(element)).toBe(false)
+
+    h.controller.request(target(10, 3), element)
+    h.controller.cancel(10, 3)
+    expect(h.controller.isLockPendingOrHeld(element)).toBe(false)
+  })
+
+  test('reports and cancellations name the element the attempt targeted', async () => {
+    const h = harness()
+    const first = new FakeElement(h.doc, 'manual')
+    const second = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(11, 1), undefined)
+    h.controller.request(target(11, 2), first)
+    // Superseding the pending attempt fails it on its own element.
+    h.controller.request(target(11, 3), second)
+    second.grant()
+    await settle()
+    h.doc.setLock(null)
+    expect(h.reports).toEqual([
+      [11, 1, PointerLockOutcome.Failed],
+      [11, 2, PointerLockOutcome.Failed],
+      [11, 3, PointerLockOutcome.Locked],
+      [11, 3, PointerLockOutcome.Released],
+    ])
+    expect(h.reported).toStrictEqual([undefined, first, second, second])
+
+    h.controller.request(target(11, 4), first)
+    expect(h.controller.cancel(11, 4)).toBe(first)
+    h.controller.request(target(11, 5), second)
+    second.grant()
+    await settle()
+    expect(h.controller.cancel(11, 5)).toBe(second)
+    expect(h.controller.cancel(11, 5)).toBeNull()
+    expect(h.controller.cancel(12, 1)).toBeNull()
   })
 
   test('converts event timestamps to whole microseconds', () => {

@@ -120,6 +120,46 @@ test('boundary events while Pointer Lock is being acquired do not cancel the loc
   expect(await screen(page)).toContain(PointerLockMarker.Unlocked)
 })
 
+test('a pointer that leaves the surface while Pointer Lock is being acquired is not locked', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
+  const center = await launchGuest(page)
+  // Hold lock requests until the test lets them through, so the pointer can leave first.
+  await page.evaluate(() => {
+    const request = Element.prototype.requestPointerLock
+    const held: (() => Promise<void>)[] = []
+    Reflect.set(window, 'heldLockCount', () => held.length)
+    Reflect.set(window, 'releaseHeldLocks', async () => {
+      Element.prototype.requestPointerLock = request
+      await Promise.allSettled(held.splice(0).map((release) => release()))
+    })
+    Element.prototype.requestPointerLock = function (this: Element, options?: PointerLockOptions) {
+      return new Promise<void>((resolve, reject) => {
+        held.push(() => request.call(this, options).then(resolve, reject))
+      })
+    }
+  })
+
+  await page.mouse.click(center.x, center.y)
+  await expect
+    .poll(() =>
+      page.evaluate(() => Reflect.apply(Reflect.get(window, 'heldLockCount'), window, [])),
+    )
+    .toBe(1)
+  await page.mouse.move(1, 1)
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Left)
+  // The browser may still grant the abandoned request; the page exits it without reporting.
+  await page.evaluate(() => Reflect.apply(Reflect.get(window, 'releaseHeldLocks'), window, []))
+  await expect.poll(() => canvasLocked(page)).toBe(false)
+  expect(await screen(page)).not.toContain(PointerLockMarker.Locked)
+
+  // Back inside, with requests no longer held, a click locks as usual.
+  await clickToLock(page, center)
+  await releaseAndClose(page)
+})
+
 test('a denied Pointer Lock leaves the client unlocked and the session usable', async ({
   page,
   browserName,
