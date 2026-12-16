@@ -15,9 +15,11 @@ import {
   WindowStateFlag,
   WindowTree,
   WmChordAction,
+  WmEventKind,
   XkbModBit,
   type KeyEventLike,
   type WindowManagerModule,
+  type WmHostEvent,
 } from '../../../src/wm'
 
 interface FakeMount {
@@ -103,6 +105,91 @@ describe('WindowTree contract and WM swaps', () => {
     tree.removeWindow('wl-1')
     expect(tree.focusedId).toBe('term-1')
     expect(focusHistory).toEqual(['term-1', 'wl-1', 'term-1'])
+    tree.dispose()
+  })
+
+  test('updateWindow skips Change events when patched fields are unchanged and emits when any field changes', () => {
+    let newTerminalCount = 0
+    const tree = new WindowTree<FakeMount>({
+      onNewTerminal: () => {
+        newTerminalCount++
+      },
+    })
+    const events: WmHostEvent<FakeMount>[] = []
+    const abort = new AbortController()
+    tree.subscribe((ev) => events.push(ev), abort.signal)
+
+    const baseFields = {
+      parentId: 'parent-1',
+      title: 'demo',
+      appId: 'org.waffle.demo',
+      constraints: { minWidth: 200, minHeight: 150, maxWidth: 800, maxHeight: 600 },
+      preferredWidth: 320,
+      preferredHeight: 240,
+      requestedState: { maximized: false, fullscreen: false, minimized: false },
+    }
+    const initial = tree.addWindow({
+      id: 'wl-1',
+      kind: WindowKind.Wayland,
+      ...baseFields,
+      mount: { label: 'mount-1' },
+    })
+    events.length = 0
+
+    // No-op patches across all fields must return exact existing reference and emit 0 Change events.
+    expect(tree.updateWindow('wl-1', {})).toBe(initial)
+    expect(
+      tree.updateWindow('wl-1', {
+        ...baseFields,
+        appliedState: { maximized: false, fullscreen: false, minimized: false },
+      }),
+    ).toBe(initial)
+    expect(
+      tree.updateWindow('wl-1', {
+        constraints: { minWidth: 200 },
+        requestedState: { maximized: false },
+        appliedState: { fullscreen: false },
+      }),
+    ).toBe(initial)
+    expect(events).toEqual([])
+    expect(tree.updateWindow('missing', { title: 'nope' })).toBeUndefined()
+    expect(events).toEqual([])
+
+    const changes = [
+      { parentId: null },
+      { title: '' },
+      { appId: 'org.waffle.next' },
+      { constraints: { minWidth: 240 } },
+      { constraints: { minHeight: 180 } },
+      { constraints: { maxWidth: 900 } },
+      { constraints: { maxHeight: 700 } },
+      { preferredWidth: 400 },
+      { preferredHeight: 300 },
+      { requestedState: { maximized: true } },
+      { requestedState: { fullscreen: true } },
+      { requestedState: { minimized: true } },
+      { appliedState: { maximized: true } },
+      { appliedState: { fullscreen: true } },
+      { appliedState: { minimized: true } },
+    ]
+    let current = initial
+    for (const patch of changes) {
+      events.length = 0
+      const updated = tree.updateWindow('wl-1', patch)
+      expect(updated).toBeDefined()
+      expect(updated).not.toBe(current)
+      expect(events).toEqual([{ kind: WmEventKind.Change, entry: updated! }])
+      // Repeating the exact same patch must be a no-op.
+      events.length = 0
+      expect(tree.updateWindow('wl-1', patch)).toBe(updated)
+      expect(events).toEqual([])
+      current = updated!
+    }
+
+    tree.newTerminal()
+    expect(newTerminalCount).toBe(1)
+
+    abort.abort()
     tree.dispose()
   })
 })

@@ -8,6 +8,7 @@ import type {
 } from '../session/wayland'
 import {
   createFloatingWindowManager,
+  DEFAULT_CONSTRAINTS,
   hitTestSurfaces,
   IDENTITY_AFFINE,
   KeyForwardResult,
@@ -17,6 +18,7 @@ import {
   WindowTree,
   type KeyForwardResultValue,
   type ResizeEdgeValue,
+  type WindowEntry,
   type WindowStateFlagValue,
 } from '../wm'
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
@@ -201,6 +203,29 @@ function normalizeWheelDelta(delta: number, deltaMode: number): number {
   if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * WHEEL_LINE_PX
   if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return delta * WHEEL_PAGE_PX
   return delta
+}
+
+function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
+  return snapshot.title || snapshot.appId || 'Wayland Window'
+}
+
+function matchesToplevelSnapshot(
+  entry: WindowEntry<HTMLElement>,
+  snapshot: ToplevelStateSnapshot,
+): boolean {
+  const minWidth = snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth
+  const minHeight = snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight
+  return (
+    entry.title === toplevelTitle(snapshot) &&
+    entry.appId === snapshot.appId &&
+    entry.constraints.minWidth === minWidth &&
+    entry.constraints.minHeight === minHeight &&
+    entry.constraints.maxWidth === snapshot.maxWidth &&
+    entry.constraints.maxHeight === snapshot.maxHeight &&
+    entry.requestedState.maximized === snapshot.maximized &&
+    entry.requestedState.fullscreen === snapshot.fullscreen &&
+    entry.requestedState.minimized === snapshot.minimized
+  )
 }
 
 function isGestureDenial(error: unknown): boolean {
@@ -928,12 +953,14 @@ export class CompositorHost {
     if (!win) return
     win.snapshot = snapshot
     if (!win.mapped) return
+    const existing = this.#tree.getEntry(win.windowId)
+    if (existing && matchesToplevelSnapshot(existing, snapshot)) return
     this.#tree.updateWindow(win.windowId, {
-      title: snapshot.title || snapshot.appId || 'Wayland Window',
+      title: toplevelTitle(snapshot),
       appId: snapshot.appId,
       constraints: {
-        minWidth: snapshot.minWidth || 160,
-        minHeight: snapshot.minHeight || 120,
+        minWidth: snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth,
+        minHeight: snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight,
         maxWidth: snapshot.maxWidth,
         maxHeight: snapshot.maxHeight,
       },
@@ -1250,23 +1277,35 @@ export class CompositorHost {
   ): void {
     const width = Math.max(1, payload.logicalWidth)
     const height = Math.max(1, payload.logicalHeight)
-    mounted.logicalWidth = width
-    mounted.logicalHeight = height
     mounted.inputRegion = payload.inputRegion
-    mounted.canvas.style.width = `${width}px`
-    mounted.canvas.style.height = `${height}px`
-    if (ownerWindow) {
+    if (mounted.logicalWidth !== width || mounted.logicalHeight !== height) {
+      mounted.logicalWidth = width
+      mounted.logicalHeight = height
+      mounted.canvas.style.width = `${width}px`
+      mounted.canvas.style.height = `${height}px`
+    }
+    if (!ownerWindow) return
+    const sizeChanged = ownerWindow.logicalWidth !== width || ownerWindow.logicalHeight !== height
+    if (sizeChanged) {
       ownerWindow.logicalWidth = width
       ownerWindow.logicalHeight = height
       ownerWindow.surfaceHost.style.width = `${width}px`
       ownerWindow.surfaceHost.style.height = `${height}px`
-      if (ownerWindow.mapped) {
-        this.#tree.updateWindow(ownerWindow.windowId, {
-          preferredWidth: width,
-          preferredHeight: height,
-        })
-      }
     }
+    if (!ownerWindow.mapped) return
+    const entry = this.#tree.getEntry(ownerWindow.windowId)
+    if (
+      !sizeChanged &&
+      entry &&
+      entry.preferredWidth === width &&
+      entry.preferredHeight === height
+    ) {
+      return
+    }
+    this.#tree.updateWindow(ownerWindow.windowId, {
+      preferredWidth: width,
+      preferredHeight: height,
+    })
   }
 
   #trackSubsurfaces(win: MountedWindow, rootPayload: SurfaceCommitPayload): void {

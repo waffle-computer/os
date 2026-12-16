@@ -192,7 +192,8 @@
   display: none;
 }
 
-.wos-switch-btn {
+.wos-switch-btn,
+.wos-switch-new-term {
   flex: 0 0 auto;
   padding: 0 12px;
   border: 1px solid #343948;
@@ -201,6 +202,11 @@
   color: #dcdfea;
   font-size: 12px;
   cursor: pointer;
+  touch-action: manipulation;
+}
+
+.wos-switch-new-term {
+  margin-left: auto;
 }
 
 .wos-switch-btn.is-active {

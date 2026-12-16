@@ -49,6 +49,44 @@ interface LastConfigure {
   readonly statesKey: string
 }
 
+function mergeConstraints(
+  existing: WindowConstraints,
+  patch: Partial<WindowConstraints> | undefined,
+): WindowConstraints {
+  if (!patch) return existing
+  const minWidth = patch.minWidth ?? existing.minWidth
+  const minHeight = patch.minHeight ?? existing.minHeight
+  const maxWidth = patch.maxWidth ?? existing.maxWidth
+  const maxHeight = patch.maxHeight ?? existing.maxHeight
+  if (
+    minWidth === existing.minWidth &&
+    minHeight === existing.minHeight &&
+    maxWidth === existing.maxWidth &&
+    maxHeight === existing.maxHeight
+  ) {
+    return existing
+  }
+  return { minWidth, minHeight, maxWidth, maxHeight }
+}
+
+function mergeWindowState(
+  existing: WindowStateSet,
+  patch: Partial<WindowStateSet> | undefined,
+): WindowStateSet {
+  if (!patch) return existing
+  const maximized = patch.maximized ?? existing.maximized
+  const fullscreen = patch.fullscreen ?? existing.fullscreen
+  const minimized = patch.minimized ?? existing.minimized
+  if (
+    maximized === existing.maximized &&
+    fullscreen === existing.fullscreen &&
+    minimized === existing.minimized
+  ) {
+    return existing
+  }
+  return { maximized, fullscreen, minimized }
+}
+
 export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
   readonly #callbacks: WindowTreeCallbacks
   readonly #entries = new Map<string, WindowEntry<TMount>>()
@@ -112,22 +150,38 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
   updateWindow(id: string, patch: UpdateWindowOptions): WindowEntry<TMount> | undefined {
     const existing = this.#entries.get(id)
     if (!existing) return undefined
+    const parentId = patch.parentId !== undefined ? patch.parentId : existing.parentId
+    const title = patch.title ?? existing.title
+    const appId = patch.appId ?? existing.appId
+    const constraints = mergeConstraints(existing.constraints, patch.constraints)
+    const preferredWidth = patch.preferredWidth ?? existing.preferredWidth
+    const preferredHeight = patch.preferredHeight ?? existing.preferredHeight
+    const requestedState = mergeWindowState(existing.requestedState, patch.requestedState)
+    const appliedState = mergeWindowState(existing.appliedState, patch.appliedState)
+
+    if (
+      parentId === existing.parentId &&
+      title === existing.title &&
+      appId === existing.appId &&
+      constraints === existing.constraints &&
+      preferredWidth === existing.preferredWidth &&
+      preferredHeight === existing.preferredHeight &&
+      requestedState === existing.requestedState &&
+      appliedState === existing.appliedState
+    ) {
+      return existing
+    }
+
     const next: WindowEntry<TMount> = {
       ...existing,
-      parentId: patch.parentId !== undefined ? patch.parentId : existing.parentId,
-      title: patch.title ?? existing.title,
-      appId: patch.appId ?? existing.appId,
-      constraints: patch.constraints
-        ? { ...existing.constraints, ...patch.constraints }
-        : existing.constraints,
-      preferredWidth: patch.preferredWidth ?? existing.preferredWidth,
-      preferredHeight: patch.preferredHeight ?? existing.preferredHeight,
-      requestedState: patch.requestedState
-        ? { ...existing.requestedState, ...patch.requestedState }
-        : existing.requestedState,
-      appliedState: patch.appliedState
-        ? { ...existing.appliedState, ...patch.appliedState }
-        : existing.appliedState,
+      parentId,
+      title,
+      appId,
+      constraints,
+      preferredWidth,
+      preferredHeight,
+      requestedState,
+      appliedState,
     }
     this.#entries.set(id, next)
     this.#emit({ kind: WmEventKind.Change, entry: next })
@@ -250,6 +304,10 @@ export class WindowTree<TMount = HTMLElement> implements WmHost<TMount> {
   forceQuit(id: string): void {
     if (!this.#entries.has(id)) return
     this.#callbacks.onForceQuitRequested?.(id)
+  }
+
+  newTerminal(): void {
+    this.#callbacks.onNewTerminal?.()
   }
 
   reportLayout(placements: readonly WindowPlacementReport[]): void {

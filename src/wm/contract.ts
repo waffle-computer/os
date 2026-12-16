@@ -134,6 +134,7 @@ export interface WmHost<TMount = HTMLElement> {
   focus(id: string): void
   close(id: string): void
   forceQuit(id: string): void
+  newTerminal(): void
   reportLayout(placements: readonly WindowPlacementReport[]): void
 }
 
@@ -155,6 +156,7 @@ export interface WindowTreeCallbacks {
   onFocusRefreshed?(focusedId: string): void
   onCloseRequested?(id: string): void
   onForceQuitRequested?(id: string): void
+  onNewTerminal?(): void
   onLayoutReported?(placements: readonly WindowPlacementReport[]): void
 }
 

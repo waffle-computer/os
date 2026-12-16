@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { createFloatingWindowManager, WindowKind, WindowTree } from '../../../src/wm'
-import { FakeDocument, FakeEvent } from './fake-dom'
+import { FakeDocument, FakeEvent, stubGlobalWindow } from './fake-dom'
 
 function createHarness() {
   const doc = new FakeDocument()
@@ -69,19 +69,17 @@ function createHarness() {
 }
 
 describe('Window manager pointer and touch focus routing', () => {
-  let prevWindow: unknown
+  let restoreWindow: (() => void) | undefined
 
   beforeEach(() => {
-    prevWindow = Reflect.get(globalThis, 'window')
-    Reflect.set(globalThis, 'window', {
+    restoreWindow = stubGlobalWindow({
       addEventListener: () => {},
       removeEventListener: () => {},
     })
   })
 
   afterEach(() => {
-    if (prevWindow === undefined) Reflect.deleteProperty(globalThis, 'window')
-    else Reflect.set(globalThis, 'window', prevWindow)
+    restoreWindow?.()
   })
 
   test('does not focus a terminal synchronously on touch pointerdown so touch taps stay owned by the terminal', () => {
