@@ -10,12 +10,13 @@ import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
 const catalog = await manifest()
-const RELEASE_UNITS = ['echo', 'clear', 'cat']
+const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
+type ReleaseUnit = (typeof RELEASE_UNITS)[number]
 // Download the release bytes once at load, outside every test's timeout.
 const dataUrls = new Map(
   await Promise.all(
     catalog.units
-      .filter((unit) => RELEASE_UNITS.includes(unit.name))
+      .filter((unit) => (RELEASE_UNITS as readonly string[]).includes(unit.name))
       .map(async (unit) => {
         const url = catalog.urls[unit.name]!
         const bytes = await fetchVerifiedBytes(url, unit.file.sha256, unit.file.bytes)
@@ -27,9 +28,15 @@ const dataUrls = new Map(
   ),
 )
 
-function release(revision: string, names: string[]) {
-  const units = catalog.units.filter((unit) => names.includes(unit.name))
-  const urls = Object.fromEntries(units.map((unit) => [unit.name, dataUrls.get(unit.name)!]))
+function dataUrl(name: string) {
+  const url = dataUrls.get(name)
+  if (!url) throw new Error(`${name} is not in RELEASE_UNITS`)
+  return url
+}
+
+function release(revision: string, names: readonly ReleaseUnit[]) {
+  const units = catalog.units.filter((unit) => (names as readonly string[]).includes(unit.name))
+  const urls = Object.fromEntries(units.map((unit) => [unit.name, dataUrl(unit.name)]))
   return { ...catalog, id: revision.repeat(64), units, urls }
 }
 function intercept(fs: ReturnType<typeof fixture>['fs'], wrap: (root: RootedFilesystem) => void) {
