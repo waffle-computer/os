@@ -59,24 +59,13 @@ function broken() {
 }
 
 const status = (code: number) => () => new Response(null, { status: code })
-const once = (first: () => Response) => (attempt: number) => (attempt === 1 ? first() : full())
 
-test('a stalled body is retried and the retry delivers the bytes', async () => {
-  const origin = serve(once(stalled))
-  const bytes = await download(origin.url, BODY.length, new AbortController().signal, FAST)
-  expect(bytes).toEqual(BODY)
-  expect(origin.requests()).toBe(2)
-})
-
-test('a server error is retried', async () => {
-  const origin = serve(once(status(HTTP_UNAVAILABLE)))
-  const bytes = await download(origin.url, BODY.length, new AbortController().signal, FAST)
-  expect(bytes).toEqual(BODY)
-  expect(origin.requests()).toBe(2)
-})
-
-test('a connection that fails mid-body is retried', async () => {
-  const origin = serve(once(broken))
+test.each([
+  ['a stalled body', stalled],
+  ['a server error', status(HTTP_UNAVAILABLE)],
+  ['a connection that fails mid-body', broken],
+])('%s is retried and the retry delivers the bytes', async (_, first) => {
+  const origin = serve((attempt) => (attempt === 1 ? first() : full()))
   const bytes = await download(origin.url, BODY.length, new AbortController().signal, FAST)
   expect(bytes).toEqual(BODY)
   expect(origin.requests()).toBe(2)
@@ -89,24 +78,14 @@ test('attempts are bounded and the last failure surfaces', async () => {
   expect(origin.requests()).toBe(ATTEMPTS)
 })
 
-test('a client error is not retried', async () => {
-  const origin = serve(status(HTTP_NOT_FOUND))
-  const pending = download(origin.url, BODY.length, new AbortController().signal, FAST)
-  await expect(pending).rejects.toThrow('Download failed (404)')
-  expect(origin.requests()).toBe(1)
-})
-
-test('a short body is a length mismatch and is not retried', async () => {
-  const origin = serve(full)
-  const pending = download(origin.url, BODY.length + 1, new AbortController().signal, FAST)
-  await expect(pending).rejects.toThrow('Download length mismatch')
-  expect(origin.requests()).toBe(1)
-})
-
-test('a long body is a length mismatch and is not retried', async () => {
-  const origin = serve(full)
-  const pending = download(origin.url, BODY.length - 1, new AbortController().signal, FAST)
-  await expect(pending).rejects.toThrow('Download length mismatch')
+test.each([
+  ['a client error', status(HTTP_NOT_FOUND), BODY.length, 'Download failed (404)'],
+  ['a short body', full, BODY.length + 1, 'Download length mismatch'],
+  ['a long body', full, BODY.length - 1, 'Download length mismatch'],
+])('%s is not retried', async (_, respond, length, message) => {
+  const origin = serve(respond)
+  const pending = download(origin.url, length, new AbortController().signal, FAST)
+  await expect(pending).rejects.toThrow(message)
   expect(origin.requests()).toBe(1)
 })
 
