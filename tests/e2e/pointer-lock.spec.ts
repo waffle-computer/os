@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { installBinary, screen, start, submit } from './console'
+import { closeWaylandWindow, installBinary, screen, start, submit } from './console'
 import {
   buildPointerLockGuestWasm,
   POINTER_LOCK_TITLE,
@@ -28,12 +28,6 @@ async function launchGuest(page: Page) {
   const box = await page.locator(CANVAS).boundingBox()
   if (!box) throw new Error('pointer lock canvas has no box')
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-}
-
-async function closeGuest(page: Page) {
-  await page.locator('.wayland-window .wayland-close').first().click()
-  await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
 test('a Wayland client locks the pointer, receives relative motion and is unlocked when the user exits', async ({
@@ -71,7 +65,7 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
   // While locked every click lands on the canvas, so release before using the window chrome.
   await page.evaluate(() => document.exitPointerLock())
   await expect.poll(() => canvasLocked(page)).toBe(false)
-  await closeGuest(page)
+  await closeWaylandWindow(page)
 })
 
 test('a denied Pointer Lock leaves the client unlocked and the session usable', async ({
@@ -85,6 +79,6 @@ test('a denied Pointer Lock leaves the client unlocked and the session usable', 
   await page.mouse.move(center.x + 9, center.y + 7)
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Relative)
   expect(await canvasLocked(page)).toBe(false)
-  await closeGuest(page)
+  await closeWaylandWindow(page)
   expect(await screen(page)).not.toContain(PointerLockMarker.Locked)
 })

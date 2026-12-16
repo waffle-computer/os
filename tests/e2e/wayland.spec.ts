@@ -1,6 +1,14 @@
 import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
-import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
+import {
+  closeWaylandWindow,
+  command,
+  installBinary,
+  sampleCanvasPixel,
+  screen,
+  start,
+  submit,
+} from './console'
 import { canvasDigest, isGpuReplayUrl } from './desktop'
 import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
 import { test } from './workspace'
@@ -11,12 +19,6 @@ function trackGpuReplayRequests(page: Page): () => boolean {
     urls.push(request.url())
   })
   return () => urls.some((url) => isGpuReplayUrl(url))
-}
-
-async function closeWindowAndCheckPrompt(page: Page): Promise<void> {
-  await page.locator('.wayland-window .wayland-close').first().click()
-  await expect(page.locator('.wayland-window')).toHaveCount(0)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
 test('Wayland SHM guest maps real pixels with retained damage, handles close, and isolates malformed clients', async ({
@@ -51,7 +53,7 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   expect(fetchedGpuReplay()).toBe(false)
 
   // Close via titlebar close button -> xdg_toplevel.close -> guest exits -> prompt returns.
-  await closeWindowAndCheckPrompt(page)
+  await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')
 })
 
@@ -86,7 +88,7 @@ test('unmodified weston-simple-shm animates live frames beside Ghostty and clean
 
   expect(fetchedGpuReplay()).toBe(false)
 
-  await closeWindowAndCheckPrompt(page)
+  await closeWaylandWindow(page)
 
   // Run 2: launch again, then terminate via SIGINT (Ctrl+C) in Ghostty.
   await submit(page, './weston-simple-shm')

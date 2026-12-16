@@ -36,8 +36,8 @@ function adapterReports(page: Page) {
         architecture: adapter.info.architecture,
         device: adapter.info.device,
         description: adapter.info.description,
-        isFallbackAdapter: adapter.info.isFallbackAdapter === true,
-        features: Array.from(adapter.features).sort(),
+        isFallbackAdapter: adapter.info.isFallbackAdapter,
+        features: Array.from(adapter.features).toSorted(),
         limits,
       }
     }
