@@ -177,7 +177,6 @@ test('session teardown joins paused primary drain before reboot and isolates clo
   await sinkEntered.promise
 
   const order: string[] = []
-  const closingPrimary = session.closePrimaryTerminal()
   const closingSession = session.close().then(() => {
     order.push('session-closed')
   })
@@ -190,7 +189,7 @@ test('session teardown joins paused primary drain before reboot and isolates clo
 
   order.push('release-sink')
   releaseSink.resolve()
-  await Promise.all([closingPrimary, closingSession])
+  await closingSession
   expect(order).toEqual(['shutdown-sent', 'release-sink', 'session-closed'])
   expect(session.attached).toBe(false)
   expect(session.state.phase).toBe(Phase.Closed)

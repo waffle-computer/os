@@ -961,15 +961,6 @@ export class Session {
     )
   }
 
-  async closePrimaryTerminal(): Promise<void> {
-    for (const entry of this.terminals.values()) {
-      if (entry.primary) {
-        await this.closeTrackedTerminal(entry)
-        return
-      }
-    }
-  }
-
   async openExtraTerminal(
     geometry: TerminalGeometry,
     callbacks: {

@@ -7,14 +7,16 @@ import {
 } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { LayoutMode, type LayoutModeValue } from '../../src/wm'
-import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
+import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import {
   canvasDigest,
   clickUncovered,
   expectNoWaylandLeaks,
+  FIRST_TERMINAL,
   focusWindow,
   hasWorkerWebGpuAdapter,
   loadDesktopModule,
+  openDesktop,
   openTerminalWindow,
 } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
@@ -25,7 +27,6 @@ import { test } from './workspace'
 // three-window gate running everywhere.
 const WESTON_WASM = process.env.WESTON_SIMPLE_SHM_WASM
 const TRIANGLE_WASM = process.env.WAFFLE_WGPU_TRIANGLE_WASM
-const PRIMARY = 'terminal-1'
 const PROMPT = /~ \$$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff]
 const GPU_GREEN = [0, 255, 0, 255]
@@ -199,8 +200,7 @@ test('SHM client and Ghostty run together across floating and scrolling layouts'
 }) => {
   test.setTimeout(240_000)
   const shm = shmApp()
-  await start(page)
-  const desktop = await loadDesktopModule(page)
+  const desktop = await openDesktop(page)
   await launch(page, shm)
   await expectFrames(page, shm)
   const terminal = await openTerminalWindow(page, desktop)
@@ -218,13 +218,13 @@ test('SHM client and Ghostty run together across floating and scrolling layouts'
     await focusWindow(page, desktop, (await windowOf(page, shm).getAttribute('data-window-id'))!)
     await page.keyboard.press('Escape')
     await expect(windowOf(page, shm)).toHaveCount(0)
-    await expectPrompt(page, desktop, PRIMARY)
+    await expectPrompt(page, desktop, FIRST_TERMINAL)
     await swapLayout(page, desktop, LayoutMode.Scrolling)
     await launch(page, shm)
     await expectFrames(page, shm)
   }
   await closeWindow(page, shm)
-  await expectPrompt(page, desktop, PRIMARY)
+  await expectPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
   await command(page, 'pwd', '/home/user')
 })
@@ -280,7 +280,7 @@ async function runThreeWindowGate(page: Page) {
   const ended = gpu.animated ? 'WGPU_TRIANGLE_CLOSED' : 'gpu-ended'
   await expectOutput(page, desktop, gpuTerminal, ended)
   await expectPrompt(page, desktop, gpuTerminal)
-  await expectPrompt(page, desktop, PRIMARY)
+  await expectPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
   await liveCommand(page, desktop, shell, 'LIVE_AFTER_CLOSE')
 }
@@ -295,7 +295,7 @@ test('WebGPU client, SHM client and Ghostty run together across layouts', async 
   try {
     context = await launchWebGpuContext(browserName, playwright, baseURL)
     const page = await context.newPage()
-    await start(page)
+    await openDesktop(page)
     test.skip(
       !(await hasWorkerWebGpuAdapter(page)),
       `${browserName} offers no WebGPU adapter in Workers`,

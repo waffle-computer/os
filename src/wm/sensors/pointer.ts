@@ -1,7 +1,7 @@
 import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contract'
 import { WmCommandKind, type WmCommand } from '../engine/commands'
 import type { FrameClock } from '../engine/output'
-import { hitPart, WmPart, type PartHit, type PartNode } from './parts'
+import { hitPart, isControlPart, WmPart, type PartHit, type PartNode } from './parts'
 
 /** Activation constraints for window-chrome gestures (dnd-kit `PointerSensor` style). */
 export const PointerActivation = {
@@ -222,7 +222,7 @@ export class PointerSensor implements EventListenerObject {
     this.#suppressClickIn = null
     const hit = hitPart(event.target)
     if (!hit) return
-    if (hit.part === WmPart.Close) {
+    if (isControlPart(hit.part)) {
       event.preventDefault()
       return
     }

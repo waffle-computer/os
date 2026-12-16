@@ -1,8 +1,26 @@
 import { expect, type Page } from '@playwright/test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { WindowKind, type LayoutModeValue } from '../../src/wm'
-import { screen } from './workspace'
+import { ShellMode, WindowKind, type LayoutModeValue, type ShellModeValue } from '../../src/wm'
+import { open, screen } from './workspace'
+
+/** Desktop mode opens Terminal 1 in a window on every boot. */
+export const FIRST_TERMINAL = 'terminal-1'
+
+export function windowFrame(page: Page, id: string) {
+  return page.locator(`.wos-win[data-window-id="${id}"]`)
+}
+
+/** Boots `url` in Desktop mode and waits for Terminal 1's window to hold a focused prompt. */
+export async function openDesktop(page: Page, url = '/') {
+  await open(page, url, ShellMode.Desktop)
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
+  const desktop = await loadDesktopModule(page)
+  await expect
+    .poll(() => desktop.evaluate((d) => d.desktopSnapshot().focusedId))
+    .toBe(FIRST_TERMINAL)
+  return desktop
+}
 
 const ASSETS_DIR = 'dist/assets'
 const GPU_REPLAY_EXPORT_RE =
@@ -41,9 +59,12 @@ export interface DesktopModuleApi {
   ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>
   importClipboard(text: string | null): void
   desktopSnapshot(): {
+    shell: ShellModeValue
     layout: string
     focusedId: string | null
     windowIds: readonly string[]
+    consoleInFront: boolean
+    consoleOpen: boolean
     cursorCss: string | null
     cursorHotspot: { x: number; y: number } | null
     imeEnabled: boolean
@@ -98,8 +119,8 @@ export async function canvasDigest(page: Page, selector: string): Promise<Canvas
 }
 
 /**
- * Clicks the first uncovered point of `selector`, scanning a coarse grid. Floating windows overlap
- * and the primary terminal stays below them, so a fixed point can land on another window.
+ * Clicks the first uncovered point of `selector`. Floating windows overlap, so a fixed point can
+ * land on another window, and a cascaded window may show only a corner.
  */
 export async function clickUncovered(page: Page, selector: string) {
   const point = await uncoveredPoint(page, selector)
@@ -107,27 +128,30 @@ export async function clickUncovered(page: Page, selector: string) {
   await page.mouse.click(point.x, point.y)
 }
 
+/** Probe spacing in CSS pixels: finer than any cascade step, so an exposed corner is found. */
+const PROBE_STEP_PX = 8
+
 async function uncoveredPoint(page: Page, selector: string) {
   await page.locator(selector).scrollIntoViewIfNeeded()
-  return page.evaluate((sel) => {
-    // A hit counts inside the target, but not on a control within it, such as a title's close button.
-    const hits = (target: Element, hit: Element | null) => {
-      const control = hit?.closest('button')
-      return Boolean(hit && target.contains(hit) && (!control || control.contains(target)))
-    }
-    const target = document.querySelector(sel)
-    if (!target) return null
-    const box = target.getBoundingClientRect()
-    const steps = 8
-    for (let row = 1; row < steps; row++) {
-      for (let col = 1; col < steps; col++) {
-        const x = box.left + (box.width * col) / steps
-        const y = box.top + (box.height * row) / steps
-        if (hits(target, document.elementFromPoint(x, y))) return { x, y }
+  return page.evaluate(
+    ({ sel, step }) => {
+      // A hit counts inside the target, but not on a control within it, such as a title's close button.
+      const hits = (target: Element, hit: Element | null) => {
+        const control = hit?.closest('button')
+        return Boolean(hit && target.contains(hit) && (!control || control.contains(target)))
       }
-    }
-    return null
-  }, selector)
+      const target = document.querySelector(sel)
+      if (!target) return null
+      const box = target.getBoundingClientRect()
+      for (let y = box.top + step / 2; y < box.bottom; y += step) {
+        for (let x = box.left + step / 2; x < box.right; x += step) {
+          if (hits(target, document.elementFromPoint(x, y))) return { x, y }
+        }
+      }
+      return null
+    },
+    { sel: selector, step: PROBE_STEP_PX },
+  )
 }
 
 /**

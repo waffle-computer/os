@@ -274,7 +274,8 @@ test('reboot, poweroff, halt, and piped reset confirmation guards work end-to-en
 
   // Halt enters CPU-stopped halted state and boots again via [Boot] button or Enter.
   await submit(page, 'halt')
-  await expect.poll(() => screen(page)).toContain('System halted (CPU stopped).')
+  await halted(page)
+  await expect(confirmBar(page, 'halted')).toContainText('System halted (CPU stopped).')
   await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
   await ready(page)
   await command(page, 'ls', 'saved')

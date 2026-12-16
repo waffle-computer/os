@@ -5,11 +5,24 @@ export const WmPart = {
   Frame: 'frame',
   Title: 'title',
   Close: 'close',
+  Maximize: 'maximize',
+  Fullscreen: 'fullscreen',
   Body: 'body',
   Edge: 'edge',
 } as const
 
 export type WmPartValue = (typeof WmPart)[keyof typeof WmPart]
+
+/** Title-bar buttons: a press on one never focuses, raises or drags its window. */
+const CONTROL_PARTS: ReadonlySet<WmPartValue> = new Set([
+  WmPart.Close,
+  WmPart.Maximize,
+  WmPart.Fullscreen,
+])
+
+export function isControlPart(part: WmPartValue): boolean {
+  return CONTROL_PARTS.has(part)
+}
 
 const PARTS: readonly string[] = Object.values(WmPart)
 const EDGES: readonly number[] = Object.values(ResizeEdge)

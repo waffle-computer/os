@@ -11,6 +11,7 @@ import {
   type KeyboardClient,
   type LayerEntry,
   type LayoutModeValue,
+  type ShellModeValue,
   type ViewportMetrics,
   type WindowStateFlagValue,
 } from '../../../src/wm'
@@ -91,9 +92,13 @@ export interface EngineHarness {
   onEffect: ((name: string) => void) | null
 }
 
-export function createEngine(
-  init: { viewport?: ViewportMetrics; layout?: LayoutModeValue } = {},
-): EngineHarness {
+export interface EngineHarnessInit {
+  readonly viewport?: ViewportMetrics
+  readonly layout?: LayoutModeValue
+  readonly shell?: ShellModeValue
+}
+
+export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
   const clock = new ManualClock()
   const log = emptyLog()
   const harness: EngineHarness = {
@@ -129,7 +134,7 @@ export function createEngine(
         note('layerDismissed')
       },
     },
-    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout },
+    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout, shell: init.shell },
   )
   Object.assign(harness, { engine })
   return harness
@@ -169,6 +174,7 @@ export interface ViewHarness extends EngineHarness {
   readonly abort: AbortController
   layoutApplied: number
   newTerminals: number
+  consoleToggles: number
   client: KeyboardClient | null
   /** Creates a mount (with a child canvas), registers it and adds the window. */
   mount(command: AddWindowCommand): {
@@ -180,16 +186,22 @@ export interface ViewHarness extends EngineHarness {
 }
 
 /** An engine plus views on a fake document, wired like the desktop shell. */
-export function createViews(
-  init: { viewport?: ViewportMetrics; layout?: LayoutModeValue } = {},
-): ViewHarness {
+export function createViews(init: EngineHarnessInit = {}): ViewHarness {
   const base = createEngine(init)
   const doc = new FakeDocument()
   const root = doc.createElement('div')
   doc.body.append(root)
   const abort = new AbortController()
   const harness = base as ViewHarness
-  Object.assign(harness, { doc, root, abort, layoutApplied: 0, newTerminals: 0, client: null })
+  Object.assign(harness, {
+    doc,
+    root,
+    abort,
+    layoutApplied: 0,
+    newTerminals: 0,
+    consoleToggles: 0,
+    client: null,
+  })
   const focusEffects = new Set(['focusChanged', 'focusRefreshed'])
   base.onEffect = (name) => {
     if (focusEffects.has(name)) base.engine.frame.flush()
@@ -200,6 +212,9 @@ export function createViews(
     client: () => harness.client,
     onNewTerminal: () => {
       harness.newTerminals++
+    },
+    onToggleConsole: () => {
+      harness.consoleToggles++
     },
     onLayoutApplied: () => {
       harness.layoutApplied++
