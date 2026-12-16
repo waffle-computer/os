@@ -628,17 +628,19 @@ export class WaylandConnection {
 
   #sendMotionFrame(timeMs: number, pos: SurfacePoint | null): void {
     for (const seat of this.seats.values()) {
-      for (const ptrId of seat.pointers) {
-        if (pos) {
-          this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Motion, [
-            timeMs >>> 0,
-            floatToFixed(pos.x),
-            floatToFixed(pos.y),
-          ])
-        }
-        this.#sendPointerFrame(ptrId)
-      }
+      for (const ptrId of seat.pointers) this.#sendMotionTo(ptrId, timeMs, pos)
     }
+  }
+
+  #sendMotionTo(ptrId: number, timeMs: number, pos: SurfacePoint | null): void {
+    if (pos) {
+      this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Motion, [
+        timeMs >>> 0,
+        floatToFixed(pos.x),
+        floatToFixed(pos.y),
+      ])
+    }
+    this.#sendPointerFrame(ptrId)
   }
 
   sendPointerButton(timeMs: number, button: number, state: number): number {

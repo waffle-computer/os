@@ -15,6 +15,7 @@ type LockBehavior =
   | 'hang'
   | 'manual'
   | 'sync-unsupported-legacy'
+  | 'legacy-silent'
 
 const unsupported = () => new DOMException('raw input unavailable', 'NotSupportedError')
 
@@ -66,6 +67,8 @@ class FakeElement implements PointerLockElement {
       return
     }
     if (this.behavior === 'manual') return this.#manual()
+    // A legacy engine whose grant the test delivers with `doc.setLock`.
+    if (this.behavior === 'legacy-silent') return
     if (this.behavior === 'deny') {
       return Promise.reject(new DOMException('no activation', 'NotAllowedError'))
     }
@@ -222,6 +225,54 @@ describe('PointerLockController', () => {
       [1, 3, PointerLockOutcome.Locked],
     ])
     expect(h.controller.isLockedTo(third)).toBe(true)
+  })
+
+  test('a late grant to an abandoned attempt is exited after its replacement fails', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(7, 1), element)
+    const grantFirst = element.grant
+    h.controller.cancel(7, 1)
+    h.controller.request(target(7, 2), element)
+    element.reject(new DOMException('no activation', 'NotAllowedError'))
+    await settle()
+    grantFirst()
+    await settle()
+    expect(h.doc.exits).toBe(1)
+    expect(h.doc.pointerLockElement).toBeNull()
+    expect(h.reports).toEqual([[7, 2, PointerLockOutcome.Failed]])
+  })
+
+  test('each late grant to one of several abandoned attempts is exited', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(8, 1), element)
+    const grantFirst = element.grant
+    h.controller.cancel(8, 1)
+    h.controller.request(target(8, 2), element)
+    const grantSecond = element.grant
+    h.controller.cancel(8, 2)
+    grantFirst()
+    await settle()
+    grantSecond()
+    await settle()
+    expect(h.doc.exits).toBe(2)
+    expect(h.doc.pointerLockElement).toBeNull()
+    expect(h.reports).toEqual([])
+  })
+
+  test('each late legacy grant to one of several abandoned attempts is exited', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'legacy-silent')
+    h.controller.request(target(9, 1), element)
+    h.controller.cancel(9, 1)
+    h.controller.request(target(9, 2), element)
+    h.controller.cancel(9, 2)
+    await settle()
+    h.doc.setLock(element)
+    h.doc.setLock(element)
+    expect(h.doc.exits).toBe(2)
+    expect(h.doc.pointerLockElement).toBeNull()
   })
 
   test('cancel and dispose before the NotSupportedError fallback skip it', async () => {
