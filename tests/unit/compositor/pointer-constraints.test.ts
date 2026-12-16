@@ -13,6 +13,10 @@ import {
   WlRegistryEvent,
   WlSeatRequest,
   WlSurfaceRequest,
+  XdgPopupRequest,
+  XdgPositionerRequest,
+  XdgSurfaceRequest,
+  XdgWmBaseRequest,
   ZwpConfinedPointerV1Event,
   ZwpConfinedPointerV1Request,
   ZwpLockedPointerV1Event,
@@ -53,11 +57,19 @@ const Id = {
   Confined: 21,
   Relative: 22,
   Relative2: 23,
+  WmBase: 30,
+  XdgSurface: 31,
+  Toplevel: 32,
+  Positioner: 33,
+  PopupSurface: 34,
+  PopupXdgSurface: 35,
+  Popup: 36,
 } as const
 
 const Global = {
   Compositor: 1,
   Seat: 6,
+  WmBase: 4,
   RelativeManager: 13,
   Constraints: 14,
 } as const
@@ -152,6 +164,23 @@ function region(x: number, y: number, width: number, height: number): Uint8Array
 }
 
 const commit = () => encodeWaylandReq(Id.Surface, InterfaceName.WlSurface, WlSurfaceRequest.Commit)
+
+/** Focuses the surface and takes a persistent lock that the page has granted. */
+function activeLock(h: ReturnType<typeof setup>): number {
+  h.focus()
+  h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent))
+  const token = h.requests.at(-1)!.token
+  h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Locked)
+  return token
+}
+
+function expectUnlockedAfterCancel(h: ReturnType<typeof setup>, tokens: number[]) {
+  expect(h.cancels).toEqual(tokens)
+  expect(h.events().map((e) => [e.objectId, e.opcode])).toContainEqual([
+    Id.Locked,
+    ZwpLockedPointerV1Event.Unlocked,
+  ])
+}
 
 function protocolError(events: ReturnType<ReturnType<typeof setup>['events']>) {
   return events.find((e) => e.objectId === Id.Display && e.opcode === WlDisplayEvent.Error)?.args
@@ -353,19 +382,67 @@ describe('zwp_pointer_constraints_v1', () => {
     wrong.server.dispose()
   })
 
+  test('a grabbing popup ends an active lock and blocks re-activation while it is up', () => {
+    const h = setup()
+    h.send(
+      bindWaylandGlobal(Global.WmBase, InterfaceName.XdgWmBase, 6, Id.WmBase),
+      encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.GetXdgSurface, [
+        Id.XdgSurface,
+        Id.Surface,
+      ]),
+      encodeWaylandReq(Id.XdgSurface, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [
+        Id.Toplevel,
+      ]),
+      encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.CreatePositioner, [
+        Id.Positioner,
+      ]),
+      encodeWaylandReq(
+        Id.Positioner,
+        InterfaceName.XdgPositioner,
+        XdgPositionerRequest.SetSize,
+        [20, 20],
+      ),
+      encodeWaylandReq(
+        Id.Positioner,
+        InterfaceName.XdgPositioner,
+        XdgPositionerRequest.SetAnchorRect,
+        [0, 0, 4, 4],
+      ),
+      encodeWaylandReq(
+        Id.Compositor,
+        InterfaceName.WlCompositor,
+        WlCompositorRequest.CreateSurface,
+        [Id.PopupSurface],
+      ),
+      encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.GetXdgSurface, [
+        Id.PopupXdgSurface,
+        Id.PopupSurface,
+      ]),
+      encodeWaylandReq(Id.PopupXdgSurface, InterfaceName.XdgSurface, XdgSurfaceRequest.GetPopup, [
+        Id.Popup,
+        Id.XdgSurface,
+        Id.Positioner,
+      ]),
+    )
+    const token = activeLock(h)
+    const serial = h.conn.sendPointerButton(1, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    h.events()
+
+    h.send(
+      encodeWaylandReq(Id.Popup, InterfaceName.XdgPopup, XdgPopupRequest.Grab, [Id.Seat, serial]),
+    )
+    expectUnlockedAfterCancel(h, [token])
+    h.conn.sendPointerButton(2, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    expect(h.requests).toHaveLength(1)
+    h.server.dispose()
+  })
+
   test('keyboard leave, surface destroy and disconnect release page locks', () => {
     const h = setup()
-    h.focus()
-    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent))
-    const token = h.requests[0]!.token
-    h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Locked)
+    const token = activeLock(h)
     h.events()
     h.conn.sendKeyboardLeave(Id.Surface)
-    expect(h.cancels).toEqual([token])
-    expect(h.events().map((e) => [e.objectId, e.opcode])).toContainEqual([
-      Id.Locked,
-      ZwpLockedPointerV1Event.Unlocked,
-    ])
+    expectUnlockedAfterCancel(h, [token])
 
     h.conn.sendKeyboardEnter(Id.Surface, [])
     expect(h.requests).toHaveLength(2)
