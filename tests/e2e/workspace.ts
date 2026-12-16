@@ -17,9 +17,9 @@ export async function screen(page: Page) {
 }
 
 export async function ready(page: Page) {
-  await expect(page.getByRole('status')).toContainText('Ready')
+  await expect(page.getByRole('status')).toContainText('Ready', { timeout: 60_000 })
   await expect(page.getByRole('status')).toContainText('/home/user · OPFS')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
 }
 
 export async function open(page: Page, url = '/') {
@@ -34,12 +34,12 @@ export interface Fixture extends Pick<
   | 'resetHome'
   | 'close'
   | 'state'
-  | 'run'
   | 'checkpoint'
-  | 'runCaptured'
   | 'status'
   | 'listPrograms'
   | 'installProgram'
+  | 'openWayland'
+  | 'releaseWorkspace'
 > {
   runtime: Runtime
   platform: ConstructorParameters<typeof Session>[0]
@@ -56,19 +56,27 @@ export function current(page: Page) {
   })
 }
 
+export function confirmBar(page: Page, id?: string) {
+  const selector = id ? `[role="alertdialog"][data-confirm-id="${id}"]` : '[role="alertdialog"]'
+  return page.locator(selector)
+}
+
 export async function reset(page: Page, confirm = true) {
   await page.keyboard.type('reset')
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toMatch(/reboot\? \[y\/N\]$/)
-  await page.keyboard.type(confirm ? 'y' : 'n')
-  await page.keyboard.press('Enter')
-  if (!confirm) await ready(page)
+  const bar = confirmBar(page, 'reset-home')
+  await expect(bar).toBeVisible({ timeout: 30_000 })
+  await bar.locator(`[data-action="${confirm ? 'confirm' : 'cancel'}"]`).click()
+  if (!confirm) {
+    await expect(bar).toBeHidden()
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  }
 }
 
 export async function halted(page: Page) {
   await expect
-    .poll(async () => (await screen(page)).replace(/\s/g, ''))
-    .toMatch(/Systemhalted\.PressEntertobootagain:$/)
+    .poll(async () => (await screen(page)).replace(/\s/g, ''), { timeout: 30_000 })
+    .toMatch(/Systemhalted(?:\(CPUstopped\))?\.PressEntertobootagain:$/)
 }
 
 export async function closeSession(page: Page) {

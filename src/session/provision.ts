@@ -1,17 +1,19 @@
 import type { RuntimeFilesystem } from '@waffle-os/runtime'
-import { BASE, PYTHON, ShellFamily, member, type Image, type Manifest, type Unit } from './catalog'
+import { BASE, BootFamily, PYTHON, member, type Image, type Manifest, type Unit } from './catalog'
 import { fetchUnit, SLOTS, type Payload } from './download'
 import { publish, settle, Uncertain } from './publisher'
 import { rooted } from './disk'
 import { management, retire, type Confirmation } from './ownership'
 
 const PRIORITY: readonly string[] = [
+  BootFamily.Init,
+  BootFamily.Hostctl,
+  BootFamily.Bash,
+  BootFamily.Dash,
   'ls',
   'cat',
   'echo',
   'clear',
-  ShellFamily.Dash,
-  ShellFamily.Bash,
 ]
 const FIRST = PRIORITY.concat(PYTHON)
 // Coalesce nearby responses, but don't tie publication to a stalled peer.
@@ -42,6 +44,7 @@ export class Provisioner {
     public held: string[],
     private exclusive: Exclusive,
     private fatal: (error: Error) => void,
+    private onCommit?: (units: readonly Unit[]) => void,
   ) {}
 
   installed(unit: Unit) {
@@ -73,6 +76,47 @@ export class Provisioner {
       generation: this.record.generation,
       held: this.held,
     }
+  }
+  /**
+   * Synchronously install boot-critical units in one atomic commit before PID 1 starts.
+   * Instant no-op on warm boot when all required units are already present in `record`.
+   */
+  async installBootUnits(units: readonly Unit[], signal: AbortSignal): Promise<void> {
+    const missing = units.filter((unit) => !this.installed(unit))
+    if (!missing.length) return
+    const additions: Payload[] = []
+    const pending = missing.slice()
+    const stop = new AbortController()
+    const joined = AbortSignal.any([signal, stop.signal])
+    const worker = async () => {
+      while (pending.length && !joined.aborted) {
+        const unit = pending.shift()!
+        additions.push(await fetchUnit(this.image, unit, joined))
+      }
+    }
+    await Promise.allSettled(
+      Array.from({ length: Math.min(SLOTS, missing.length) }, () =>
+        worker().catch((error) => stop.abort(error)),
+      ),
+    )
+    joined.throwIfAborted()
+    await this.exclusive(async () => {
+      signal.throwIfAborted()
+      this.record = await publish(this.fs, {
+        image: this.image,
+        previous: this.record,
+        additions,
+        signal,
+      })
+      await this.afterPublish(additions, signal)
+    })
+  }
+  private async afterPublish(additions: readonly Payload[], signal: AbortSignal): Promise<void> {
+    this.onCommit?.(additions.map((item) => item.unit))
+    this.notify()
+    if (signal.aborted) return
+    await settle(this.fs, this.record, signal)
+    this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
   }
   resume() {
     if (!this.stopped) return
@@ -180,10 +224,7 @@ export class Provisioner {
           signal,
         })
         this.priority = false
-        this.notify()
-        if (signal.aborted) return
-        await settle(this.fs, this.record, signal)
-        this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
+        await this.afterPublish(additions, signal)
       })
     } catch (error) {
       if (error instanceof Uncertain) {

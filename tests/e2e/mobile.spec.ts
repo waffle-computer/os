@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { command, paste, screen, submit } from './console'
 import { raw } from './raw'
-import { halted, open, test } from './workspace'
+import { confirmBar, halted, open, test } from './workspace'
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
@@ -24,9 +24,8 @@ test('touch keys fit a scrollable row and send application cursor codes to the g
   page,
 }) => {
   const log = await screen(page)
-  expect(log.match(/^ ?[▀▄█]{10,12}/gm)).toHaveLength(5)
-  expect(log).toContain('waffle-computer/os')
-  expect(log).toContain('Welcome to Waffle OS (wasm32-wasi)')
+  expect(log).toMatch(/waffle init: kernel/)
+  expect(log).toContain('Waffle OS (wasm32-wasi)')
   const row = await keys(page).boundingBox()
   expect(await page.locator('#terminal').boundingBox()).toEqual({
     x: 0,
@@ -88,7 +87,7 @@ test('Ctrl consumes one letter, preserving IME composition and clipboard content
   await tap(page, '↑')
   await expect.poll(() => screen(page)).toMatch(/pwd$/)
   await tap(page, 'Ctrl-C')
-  await expect.poll(() => screen(page)).toMatch(/user\n\^C\n~ \$$/)
+  await expect.poll(() => screen(page)).toMatch(/user\n~ \$ pwd\^C\n~ \$$/)
   await command(page, 'echo c', 'c')
   await button(page, 'Ctrl-D').tap()
   await halted(page)
@@ -124,13 +123,16 @@ test('the row follows the visible keyboard edge without tracking pinch zoom', as
   expect(await bounds()).toEqual({ top: 0, height: 844 })
 })
 
-test('the touch interrupt cancels a pending reset and returns to editing', async ({ page }) => {
+test('the touch interrupt cancels a pending reset confirmation and returns to editing', async ({
+  page,
+}) => {
   await command(page, 'touch safe')
   await submit(page, 'reset')
-  await expect.poll(() => screen(page)).toMatch(/\[y\/N\]$/)
-  await page.keyboard.type('y')
+  const bar = confirmBar(page, 'reset-home')
+  await expect(bar).toBeVisible()
   await tap(page, 'Ctrl-C')
-  await expect.poll(() => screen(page)).toMatch(/\^C\n~ \$$/)
+  await expect(bar).toBeHidden()
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await command(page, 'ls', 'safe')
 })
 

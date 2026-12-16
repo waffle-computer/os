@@ -1,5 +1,4 @@
 import '@fontsource-variable/jetbrains-mono'
-import { readline, type ReadResult } from '@ghostty-webgpu/line-editor'
 import { Terminal } from 'ghostty-webgpu'
 import { connectKeys } from './keys'
 import { routeInput, type InputPort } from './input'
@@ -58,27 +57,16 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
   callbacks.resize(columns, rows)
   const size = terminal.onResize((event) => callbacks.resize(event.cols, event.rows))
   const data = terminal.onData(routeInput(callbacks))
-  const createEditor = () => terminal.use(readline({ onError: callbacks.report }))
-  let editor = createEditor()
   const keys = connectKeys(terminal, callbacks.controlChanged)
-  let pending: Promise<ReadResult> | undefined
   return {
     keys,
-    prompt(prompt: string, signal?: AbortSignal) {
-      pending = editor.api.read({ prompt, signal })
-      return pending
-    },
     geometry: () => terminal.geometry(),
-    clear: () => terminal.reset(),
-    async joinRead() {
-      await pending?.catch(() => {})
-      editor.dispose()
-      editor = createEditor()
+    clear: () => {
       keys.reset()
+      terminal.reset()
     },
     notice(text: string) {
-      if (editor.api.active) editor.api.print(text)
-      else terminal.write(`\r\n${text}\r\n`)
+      terminal.write(`\r\n${text}\r\n`)
     },
     output(text: string) {
       terminal.write(text)
@@ -93,7 +81,6 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
       keys.dispose()
       data.dispose()
       size.dispose()
-      editor.dispose()
       terminal.clear()
       terminal.dispose()
     },

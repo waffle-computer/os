@@ -1,7 +1,9 @@
 import { expect, type Page } from '@playwright/test'
-import { current, open, ready, screen, test } from './workspace'
+import { submit } from './console'
+import { confirmBar, current, halted, open, ready, screen, test } from './workspace'
 
 const busy = 'held by another tab'
+
 async function contender(owner: Page) {
   await open(owner)
   const other = await owner.context().newPage()
@@ -15,43 +17,71 @@ async function take(page: Page) {
   await page.keyboard.press('t')
 }
 
-test('idle handoff checkpoints and closes the old owner', async ({ page }) => {
+test('live shell declines silent takeover across idle prompt, partial line, and OSC 133 read until deliberate Release click', async ({
+  page,
+}) => {
   const other = await contender(page)
   const owner = await current(page)
   await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'handoff'))
+
+  // 1. Even an idle live shell declines silent takeover and shows Tab A's Release bar.
   await take(other)
+  await expect(other.getByRole('status')).toContainText('declined')
+  const releaseBar = confirmBar(page, 'release-workspace')
+  await expect(releaseBar).toBeVisible()
+  await releaseBar.locator('[data-action="dismiss"]').click()
+  await expect(releaseBar).toBeHidden()
+
+  // 2. Partial command line + spoofed OSC 133 A before `read` must ALSO decline silent takeover!
+  await submit(page, `printf '\\033]133;A\\007'; read line`)
+  await expect.poll(() => screen(page)).toContain('read line')
+  await take(other)
+  await expect(other.getByRole('status')).toContainText('declined')
+  await expect(releaseBar).toBeVisible()
+  // Pressing Enter in Tab A must not confirm release (still inside `read` / Ghostty).
+  await page.keyboard.press('Enter')
+  await expect(releaseBar).toBeVisible()
+
+  // 3. Deliberate click on [Release workspace] powers off PID 1, flushes OPFS, and releases lock
+  //    without restarting the compositor on already-transferred Wayland ports.
+  const pageErrors: string[] = []
+  page.on('pageerror', (err) => pageErrors.push(err.message))
+  await owner.evaluate((s) => {
+    const origOpenWayland = s.openWayland.bind(s)
+    let calls = 0
+    Reflect.set(s, '__releaseWaylandCalls', () => calls)
+    Reflect.set(s, 'openWayland', () => {
+      calls++
+      return origOpenWayland()
+    })
+  })
+  await releaseBar.locator('[data-action="release"]').click()
+  await expect.poll(() => screen(page)).toContain('Workspace released. Press Enter to reopen:')
+  expect(
+    await owner.evaluate((s) => (Reflect.get(s, '__releaseWaylandCalls') as () => number)()),
+  ).toBe(0)
+  expect(pageErrors).toEqual([])
+
+  // 4. Pressing r in Tab B immediately acquires OPFS with all persisted edits.
+  await other.keyboard.press('r')
   await ready(other)
-  await expect
-    .poll(() => screen(page))
-    .toContain('Another tab took over /home/user. Session paused.')
-  await expect.poll(() => screen(page)).toContain('Press Enter to reopen:')
   const successor = await current(other)
   expect(await successor.evaluate((s) => s.runtime.filesystem.readText('/home/user/note'))).toBe(
     'handoff',
   )
+
   await other.close()
   await page.keyboard.press('Enter')
   await ready(page)
 })
 
-test('running work declines takeover, then reset cancels and joins it', async ({ page }) => {
+test('halted Tab A hands off immediately to Tab B without needing consent', async ({ page }) => {
   const other = await contender(page)
-  const owner = await current(page)
-  const work = owner.evaluate((session) =>
-    session.run(
-      (signal) =>
-        new Promise<void>((resolve) => {
-          signal.addEventListener('abort', () => resolve(), { once: true })
-        }),
-    ),
-  )
-  await expect.poll(() => owner.evaluate((s) => s.state.phase)).toBe('running')
+  await submit(page, 'poweroff')
+  await halted(page)
   await take(other)
-  await expect(other.getByRole('status')).toContainText('declined')
-  await expect.poll(() => owner.evaluate((s) => s.state.phase)).toBe('running')
-  await owner.evaluate((s) => s.resetHome())
-  await work
-  await expect(page.getByRole('status')).toContainText('Home reset.')
+  await ready(other)
+  await other.close()
 })
 
 async function watchBoots(page: Page) {
@@ -70,7 +100,7 @@ async function watchBoots(page: Page) {
   })
 }
 
-test('takeover of an idle OPFS root opens once with normal reload grace', async ({ page }) => {
+test('takeover of a closed OPFS root opens once with normal reload grace', async ({ page }) => {
   const other = await contender(page)
   const calls = await watchBoots(other)
   await page.close()

@@ -10,7 +10,7 @@ import {
   type Manifest,
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
-import { dirs, inspect } from './inventory'
+import { inspect, materializeDirs } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import type { Payload } from './download'
 
@@ -60,7 +60,7 @@ async function materialize(
   const { signal, previous } = plan
   const { record, sources } = contents(plan, id)
   const draft = draftPath(id)
-  for (const path of dirs(record.files)) {
+  for (const path of materializeDirs(record.files, record.links)) {
     signal.throwIfAborted()
     await root.mkdir(draft + path, { mode: Mode.Executable })
   }

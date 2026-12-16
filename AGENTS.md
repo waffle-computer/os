@@ -1,6 +1,6 @@
 # Waffle OS
 
-Follow the [ownership map](docs/architecture/owners.md). Keep the session independent of DOM elements, terminal rendering and launcher policy. Use Waffle for filesystem and process semantics.
+Follow the [ownership map](docs/architecture/owners.md). Keep the session independent of DOM elements and terminal rendering. Use Waffle for filesystem and process semantics.
 
 Write runtime code in strict TypeScript. Limit nesting to three levels, use guard clauses, avoid nested ternaries and omit `else` after an early return. Name finite string domains and numeric protocol values once.
 

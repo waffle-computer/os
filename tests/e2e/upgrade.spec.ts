@@ -1,13 +1,17 @@
 import { expect } from '@playwright/test'
 import { command, screen, submit } from './console'
-import { current, open, ready, test } from './workspace'
+import { confirmBar, current, open, ready, test } from './workspace'
 
-test('an upgrade keeps system edits across reboot until confirmed retirement', async ({ page }) => {
+test('an upgrade keeps system edits across reboot until host-bar confirmed retirement with fingerprint revalidation', async ({
+  page,
+}) => {
   test.setTimeout(180_000)
   await open(page)
   const owner = await current(page)
+  await expect
+    .poll(() => owner.evaluate((s) => s.status()), { timeout: 120_000 })
+    .toMatchObject({ pending: 0, failed: 0 })
   const before = await owner.evaluate(async (s) => {
-    await s.installProgram('python')
     const state = await s.status()
     const fs = s.runtime.filesystem
     await fs.writeFile('/home/user/sentinel', 'home')
@@ -34,40 +38,133 @@ test('an upgrade keeps system edits across reboot until confirmed retirement', a
     if (/\.(tgz|wasm)$/.test(r.url())) requests.push(r.url())
   })
   await submit(page, 'reboot')
-  await expect.poll(() => screen(page)).toContain('test-upgrade')
-  await expect.poll(() => owner.evaluate((s) => s.state.phase), { timeout: 120_000 }).toBe('ready')
+  await expect
+    .poll(
+      () =>
+        owner.evaluate(async (s, prevGen) => {
+          if (s.state.phase !== 'ready') return false
+          return (await s.status()).generation !== prevGen
+        }, before.generation),
+      { timeout: 120_000 },
+    )
+    .toBe(true)
   await ready(page)
   const after = await owner.evaluate((s) => s.status())
   expect(after.held).toEqual([before.generation])
   expect(after.generation).not.toEqual(before.generation)
   expect(requests).toEqual([expect.stringMatching(/\/echo\.wasm$/)])
   await command(page, 'echo upgraded', 'upgraded')
+
   await submit(page, 'reboot')
   await expect.poll(() => screen(page)).not.toContain('echo upgraded')
-  await expect.poll(() => screen(page)).toContain('Saved system edits')
   await ready(page)
+
+  // Decline pkg clean via host confirmation bar.
   await submit(page, 'pkg clean')
-  await expect.poll(() => screen(page), { timeout: 120_000 }).toContain('Discard these originals')
-  await submit(page, 'n')
-  await ready(page)
+  const cleanBar = confirmBar(page, 'pkg-clean')
+  await expect(cleanBar).toBeVisible({ timeout: 60_000 })
+  await cleanBar.locator('[data-action="cancel"]').click()
+  await expect(cleanBar).toBeHidden()
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  expect((await owner.evaluate((s) => s.status())).held).toEqual([before.generation])
+
+  // Fingerprint revalidation: tamper held file while confirm bar is open -> retirement must abort!
   const path = '/.waffle/images/' + before.generation
+  await submit(page, 'pkg clean')
+  await expect(cleanBar).toBeVisible({ timeout: 60_000 })
+  await owner.evaluate(async (s, gen) => {
+    const root = await s.runtime.filesystem.root('/', { symlinks: 'reject' })
+    const file = await root.open(`.waffle/images/${gen}/usr/bin/echo`, {
+      access: 'write',
+      truncate: true,
+    })
+    await file.write(new TextEncoder().encode('changed-mid-review'))
+    await file.close()
+    await root.sync()
+    await root.close()
+  }, before.generation)
+  await cleanBar.locator('[data-action="confirm"]').click()
+  await expect.poll(() => screen(page)).toContain('Files changed. Review them again.')
+  expect((await owner.evaluate((s) => s.status())).held).toEqual([before.generation])
+
+  // Copy saved edits, then confirm clean cleanly.
   await command(page, 'cp ' + path + '/usr/bin/echo saved')
   await submit(page, 'pkg clean')
-  await expect
-    .poll(() => screen(page), { timeout: 120_000 })
-    .toMatch(/after copying your edits\? \[y\/N\]$/)
-  await submit(page, 'yes')
-  await expect.poll(() => owner.evaluate((s) => s.state.phase), { timeout: 120_000 }).toBe('ready')
-  await ready(page)
+  await expect(cleanBar).toBeVisible({ timeout: 60_000 })
+  await cleanBar.locator('[data-action="confirm"]').click()
+  await expect(cleanBar).toBeHidden()
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   expect((await owner.evaluate((s) => s.status())).held).toEqual([])
   expect(
-    await owner.evaluate(async (s, path) => {
+    await owner.evaluate(async (s, heldPath) => {
       const fs = s.runtime.filesystem
       return [
         await fs.readText('/home/user/saved'),
         await fs.readText('/home/user/sentinel'),
-        Boolean(await fs.stat(path)),
+        Boolean(await fs.stat(heldPath)),
       ]
     }, path),
-  ).toEqual(['original', 'home', false])
+  ).toEqual(['changed-mid-review', 'home', false])
+})
+
+test('clean pre-/sbin workspace upgrades on reboot without falsely holding old generation', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  await open(page)
+  const owner = await current(page)
+  const oldGen = await owner.evaluate(async (s) => {
+    await s.installProgram('python')
+    const state = await s.status()
+    const fs = s.runtime.filesystem
+    const root = await fs.root('/', { symlinks: 'reject' })
+    // Simulate a clean pre-/sbin generation: remove /sbin symlink and remove /sbin dir & init from old manifest.
+    const genDir = `.waffle/images/${state.generation}`
+    const manifestBytes = (await root.readFile(`${genDir}/manifest.json`)).bytes
+    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as {
+      generation: string
+      image: string
+      installed: string[]
+      files: { path: string }[]
+      links: { path: string; target: string }[]
+      archive?: string
+    }
+    const legacyManifest = {
+      ...manifest,
+      image: '2'.repeat(64),
+      installed: manifest.installed.filter((name) => name !== 'init'),
+      files: manifest.files.filter((file) => !file.path.startsWith('/sbin/')),
+      links: manifest.links.filter(
+        (link) => !link.path.startsWith('/sbin/') && !link.target.startsWith('/sbin/'),
+      ),
+    }
+    for (const rel of [
+      `${genDir}/usr/bin/reboot`,
+      `${genDir}/usr/bin/poweroff`,
+      `${genDir}/usr/bin/halt`,
+      `${genDir}/usr/bin/sync`,
+      `${genDir}/sbin/reboot`,
+      `${genDir}/sbin/poweroff`,
+      `${genDir}/sbin/halt`,
+      `${genDir}/sbin/init`,
+    ]) {
+      await root.unlink(rel).catch(() => {})
+    }
+    await root.rmdir(`${genDir}/sbin`)
+    const file = await root.open(`${genDir}/manifest.json`, { access: 'write', truncate: true })
+    await file.write(new TextEncoder().encode(JSON.stringify(legacyManifest)))
+    await file.close()
+    await root.unlink('sbin')
+    await root.sync()
+    await root.close()
+    return state.generation
+  })
+
+  await page.reload()
+  await ready(page)
+  const fresh = await current(page)
+  const after = await fresh.evaluate((s) => s.status())
+  expect(after.generation).not.toBe(oldGen)
+  expect(after.held).toEqual([])
+  await command(page, 'echo MIGRATED_OK', 'MIGRATED_OK')
 })

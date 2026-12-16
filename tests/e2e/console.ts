@@ -5,7 +5,8 @@ export { screen }
 
 export async function start(page: Page) {
   await open(page)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
 export async function submit(page: Page, line: string) {
@@ -19,6 +20,50 @@ export async function command(page: Page, line: string, output = '') {
   await expect.poll(() => screen(page), { timeout: 120_000 }).toContain(ending)
 }
 
+export async function runShellCapture(
+  page: Page,
+  shellCmd: string,
+  tag = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+  const outPath = `/tmp/${tag}.out`
+  const errPath = `/tmp/${tag}.err`
+  const donePath = `/tmp/${tag}.rc`
+  await submit(page, `{ ${shellCmd}; } >${outPath} 2>${errPath}; echo $? >${donePath}`)
+  const owner = await current(page)
+  await expect
+    .poll(
+      () =>
+        owner.evaluate(async (s, path) => {
+          const text = await s.runtime.filesystem.readText(path).catch(() => undefined)
+          return text !== undefined && /^\d+\r?\n$/.test(text)
+        }, donePath),
+      { timeout: 120_000 },
+    )
+    .toBe(true)
+  const result = await owner.evaluate(
+    async (s, paths) => {
+      const fs = s.runtime.filesystem
+      const [rc, stdout, stderr] = await Promise.all([
+        fs.readText(paths.donePath),
+        fs.readText(paths.outPath),
+        fs.readText(paths.errPath),
+      ])
+      const trimmed = (rc ?? '').trim()
+      if (!/^\d+$/.test(trimmed)) {
+        throw new Error(`Invalid exit status file contents: ${JSON.stringify(rc)}`)
+      }
+      return {
+        code: Number(trimmed),
+        stdout: stdout ?? '',
+        stderr: stderr ?? '',
+      }
+    },
+    { outPath, errPath, donePath },
+  )
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  return result
+}
+
 export async function paste(page: Page, value: string) {
   await page.evaluate((text) => {
     const data = new DataTransfer()
@@ -30,9 +75,32 @@ export async function paste(page: Page, value: string) {
 }
 
 export async function cat(page: Page) {
+  const owner = await current(page)
   await submit(page, 'cat')
-  const session = await current(page)
-  await expect.poll(() => session.evaluate((s) => s.attached)).toBe(true)
+  await expect.poll(() => screen(page)).toMatch(/~ \$ cat$/)
+  await expect
+    .poll(() =>
+      owner.evaluate(async (s) => {
+        const fs = s.runtime.filesystem
+        const decoder = new TextDecoder()
+        const names: string[] = []
+        const root = await fs.root('/proc')
+        try {
+          for await (const entries of root.readdir('.')) {
+            names.push(...entries.map((entry) => decoder.decode(entry.name)))
+          }
+        } finally {
+          await root.close()
+        }
+        for (const name of names) {
+          if (!/^\d+$/.test(name)) continue
+          const status = await fs.readText(`/proc/${name}/status`).catch(() => '')
+          if (status && /^Name:\s+cat$/m.test(status)) return true
+        }
+        return false
+      }),
+    )
+    .toBe(true)
 }
 
 export async function installBinary(page: Page, path: string, bytes: Uint8Array): Promise<void> {

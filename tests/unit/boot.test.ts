@@ -1,8 +1,10 @@
 import { test, expect } from 'bun:test'
+import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
 import { imagePath, STAMP } from '../../src/session/catalog'
-import { encode, rooted } from '../../src/session/disk'
+import { decode, encode, rooted } from '../../src/session/disk'
+import { DEFAULT_INIT_TOML } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
-import { Phase, Refusal } from '../../src/session/state'
+import { HaltReason, Phase, Refusal } from '../../src/session/state'
 import { checkContext } from '../../src/session/storage'
 import { fixture, busy, support } from './fixture'
 
@@ -24,40 +26,60 @@ for (const feature of ['worker', 'sharedArrayBuffer'] as const) {
   })
 }
 
-test('one owner and one teardown, with defaults from the runtime', async () => {
-  const { session, events, options } = fixture()
+test('one owner boots /sbin/init, seeds /etc, and tears down cleanly', async () => {
+  const { session, disk, events, options, boots } = fixture()
   const boot = session.open()
   expect(session.state.phase).toBe(Phase.Booting)
   expect(session.open()).toBe(boot)
   await boot
   expect(session.state.phase).toBe(Phase.Ready)
-  expect(session.state.defaults).toEqual({
-    cwd: '/home/user',
-    env: {
-      HOME: '/home/user',
-      TERM: 'xterm-256color',
-      TERMCAP: 'xterm-256color|xterm:co#80:li#24:am:ce=\\E[K:up=\\E[A:le=^H:cl=\\E[H\\E[2J:',
-      SHELL: '/bin/dash',
-      PATH: '/usr/bin:/bin',
-      XDG_RUNTIME_DIR: '/run/user/1000',
-      WAYLAND_DISPLAY: 'wayland-0',
-    },
-  })
-  expect('PS1' in (session.state.defaults?.env ?? {})).toBe(false)
+  expect(boots).toHaveLength(1)
+  expect(boots[0]?.executable).toBe('/sbin/init')
+  expect(session.attached).toBe(true)
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
     name: 'waffle-os',
     onBusy: 'error',
   })
   expect(options[0]?.workspaceOwnership?.reloadGraceMs).toBe(1200)
-  expect(events).toEqual(['ready', 'mkdir /home/user'])
   expect(options[0]?.preparedReceipts).toEqual([])
+
+  const initToml = await rooted(await disk, async (root) =>
+    decode((await root.readFile('etc/init.toml')).bytes),
+  )
+  expect(initToml).toBe(DEFAULT_INIT_TOML)
+
   const close = session.close()
   expect(session.close()).toBe(close)
   await close
   await session.close()
   expect(events.slice(-2)).toEqual(['flush', 'dispose'])
   expect(session.state.phase).toBe(Phase.Closed)
+})
+
+test('boot.result maps power actions and init exit into exact halt reasons', async () => {
+  for (const [outcome, expected] of [
+    [{ kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.PowerOff }, HaltReason.PowerOff],
+    [{ kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.Halt }, HaltReason.Halt],
+    [{ kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.Reboot }, HaltReason.Reboot],
+    [
+      { kind: BootOutcomeKind.INIT_EXITED, exit: { kind: 'exited', code: 7, status: 7 << 8 } },
+      HaltReason.InitExited,
+    ],
+  ] as const) {
+    const { session, boots } = fixture()
+    const closed = Promise.withResolvers<void>()
+    session.onChange = (state) => {
+      if (state.phase === Phase.Closed && !state.closing) closed.resolve()
+    }
+    await session.open()
+    boots[0]!.resolveOutcome(outcome)
+    await closed.promise
+    expect(session.state.haltReason).toBe(expected)
+    if (expected === HaltReason.InitExited) {
+      expect(session.state.message).toContain('Kernel panic: init exited')
+    }
+  }
 })
 
 test('refuse a fallback backend and dispose before retry', async () => {

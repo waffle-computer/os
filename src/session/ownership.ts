@@ -1,5 +1,5 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
-import { CONTROL, CURRENT, IMAGES, imagePath, Mode, TREES, type Manifest } from './catalog'
+import { CONTROL, CURRENT, IMAGES, imagePath, Mode, SBIN, TREES, type Manifest } from './catalog'
 import {
   COMMITTED,
   conflict,
@@ -25,16 +25,26 @@ export const draftPath = (id: string) => CONTROL + '/' + DRAFT + id
 export const target = (id: string) => 'images/' + id
 const pointer = (name: string) => '/' + CURRENT + '/' + name
 
-async function fixed(root: RootedFilesystem, path: string, create: boolean) {
+async function fixed(
+  root: RootedFilesystem,
+  path: string,
+  create: boolean,
+  allowEmptyDir: boolean,
+): Promise<boolean> {
   const entry = await stat(root, path)
   if (entry?.kind === Kind.Link) {
     if ((await link(root, path))?.target !== pointer(path)) throw conflict(path)
-    return
+    return false
   }
-  if (!create || (entry && (entry.kind !== Kind.Directory || (await names(root, path)).length)))
-    throw conflict(path)
-  if (entry) await root.rmdir(path)
+  if (!create) throw conflict(path)
+  if (entry) {
+    if (!allowEmptyDir || entry.kind !== Kind.Directory || (await names(root, path)).length) {
+      throw conflict(path)
+    }
+    await root.rmdir(path)
+  }
   await root.symlink(pointer(path), path)
+  return true
 }
 
 export async function selection(root: RootedFilesystem, bootstrap = false) {
@@ -44,7 +54,14 @@ export async function selection(root: RootedFilesystem, bootstrap = false) {
   const id = current?.target.split('/').at(-1)
   if (current && (!id || !generationPattern.test(id) || current.target !== target(id)))
     throw conflict(CURRENT)
-  for (const path of TREES) await fixed(root, path, bootstrap && !current)
+  let migrated = false
+  for (const path of TREES) {
+    const fresh = bootstrap && !current
+    const migrateSbin = bootstrap && Boolean(current) && path === SBIN
+    const created = await fixed(root, path, fresh || migrateSbin, fresh)
+    if (created && migrateSbin) migrated = true
+  }
+  if (migrated) await sync(root)
   return { id, version: current?.version }
 }
 

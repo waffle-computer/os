@@ -34,7 +34,7 @@
       },
       {
         "files": ["src/**/*.ts"],
-        "excludeFiles": ["src/session/**/*.ts", "src/terminal/**/*.ts", "src/launcher/**/*.ts"],
+        "excludeFiles": ["src/session/**/*.ts", "src/terminal/**/*.ts"],
         "rules": {
           "no-restricted-imports": [
             "error",
@@ -55,31 +55,6 @@
         }
       },
       {
-        "files": ["src/launcher/**/*.ts"],
-        "rules": {
-          "no-restricted-imports": [
-            "error",
-            {
-              "patterns": [
-                {
-                  "group": [
-                    "@waffle-os/**",
-                    "../ui/**",
-                    "../terminal/**",
-                    "../main",
-                    "ghostty-webgpu",
-                    "ghostty-webgpu/**",
-                    "@ghostty-webgpu/**"
-                  ],
-                  "message": "Use narrow ports at the launcher boundary."
-                }
-              ]
-            }
-          ],
-          "no-restricted-globals": ["error", "window", "document", "top"]
-        }
-      },
-      {
         "files": ["src/terminal/**/*.ts"],
         "rules": {
           "no-restricted-imports": [
@@ -87,7 +62,7 @@
             {
               "patterns": [
                 {
-                  "group": ["@waffle-os/**", "../**", "unbash"],
+                  "group": ["@waffle-os/**", "../**"],
                   "message": "Use narrow ports at the terminal boundary."
                 }
               ]

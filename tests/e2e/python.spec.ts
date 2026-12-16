@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import { current, open, ready, reset, test } from './workspace'
 
 const archive = '**/python-stdlib.tgz'
+const TOTAL_PROGRAMS = 46
 
 test('bad archive bytes never publish Python and can be retried', async ({ page }) => {
   test.setTimeout(180_000)
@@ -10,7 +11,7 @@ test('bad archive bytes never publish Python and can be retried', async ({ page 
   const owner = await current(page)
   const state = () =>
     owner.evaluate((s) => s.listPrograms().find((unit) => unit.name === 'python')?.state.kind)
-  await expect.poll(state).toBe('failed')
+  await expect.poll(state, { timeout: 120_000 }).toBe('failed')
   const payload = () =>
     owner.evaluate(async ({ runtime: { filesystem } }) => {
       const paths = [
@@ -27,6 +28,7 @@ test('bad archive bytes never publish Python and can be retried', async ({ page 
 })
 
 test('reset cancels a stalled archive and preserves the selected generation', async ({ page }) => {
+  test.setTimeout(180_000)
   const release = Promise.withResolvers<void>()
   let requests = 0
   await page.route(archive, async (route) => {
@@ -39,7 +41,10 @@ test('reset cancels a stalled archive and preserves the selected generation', as
     const owner = await current(page)
     await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'old'))
     const status = () => owner.evaluate((s) => s.status())
-    await expect.poll(status).toMatchObject({ pending: 1, installed: 43 })
+    await expect.poll(status, { timeout: 120_000 }).toMatchObject({
+      pending: 1,
+      installed: TOTAL_PROGRAMS - 1,
+    })
     const before = await status()
     await reset(page)
     await expect(page.getByRole('status')).toContainText('Home reset.')

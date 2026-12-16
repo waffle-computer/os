@@ -19,9 +19,7 @@ const RUNTIME_NOTICES = [['@waffle-os/runtime/LICENSE', 'notices/runtime/LICENSE
 const TERMINAL_NOTICES = [
   'ghostty-webgpu/LICENSE',
   'ghostty-webgpu/THIRD_PARTY_NOTICES.md',
-  '@ghostty-webgpu/line-editor/LICENSE',
   '@fontsource-variable/jetbrains-mono/LICENSE',
-  'unbash/LICENSE',
 ] as const
 
 async function fetchVerifiedNotice(

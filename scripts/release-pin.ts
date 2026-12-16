@@ -3,15 +3,17 @@ import { createHash } from 'node:crypto'
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
 export const RELEASE_SCHEMA = 'waffle-program-release/4'
-export const RELEASE_TAG = 'programs-v0.0.38'
+export const RELEASE_TAG = 'programs-v0.0.39'
 export const RELEASE_ORIGIN = 'https://packages.waffleos.dev'
 export const RELEASE_BASE = `${RELEASE_ORIGIN}/v1/program-releases/${RELEASE_TAG}/`
 export const CATALOG_URL = `${RELEASE_BASE}catalog.json`
-export const CATALOG_SHA256 = '89522d94ac70f86476b4dcb96f9adb847ffd04ab6cbdac09d62b1efc405323fd'
+export const CATALOG_SHA256 = '5de58d6a23f4d93fab298b324fb6cd5df965891fcdb7b994927141d58723ccd5'
 export const HOST_INTERFACE = 8
 export const CATALOG_MAX_BYTES = 16 * 1024 * 1024
 
 export const SELECTED_FAMILIES = [
+  'init',
+  'hostctl',
   'coreutils',
   'findutils',
   'grep',

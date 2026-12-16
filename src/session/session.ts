@@ -1,32 +1,31 @@
-import type {
-  Runtime,
-  RuntimeOptions,
-  RuntimeSupport,
-  WorkspaceReleaseRequest,
+import {
+  BootOutcomeKind,
+  PowerAction,
+  type BootedSystem,
+  type BootOutcome,
+  type LazyPathRegistration,
+  type Runtime,
+  type RuntimeOptions,
+  type RuntimeSupport,
+  type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
 import { bootImage } from './boot'
-import type { Image, Manifest } from './catalog'
-import type { Confirmation } from './ownership'
+import { BOOT_CRITICAL_FAMILIES, type Image, type Manifest } from './catalog'
 import { PreviewDemos } from './demos'
-import { defaults, directory, lookup, type CaptureOptions } from './programs'
+import {
+  type CheckpointResult,
+  type HostCommandDelegate,
+  type StatusSnapshot,
+} from './host-commands'
+import { HostControlServer, LifecycleEvent, type InitLifecycleEvent } from './host-control'
+import { registerCatalogLazyPaths, specForCommittedUnits } from './lazy-paths'
+import type { Confirmation } from './ownership'
 import { Provisioner } from './provision'
 import {
-  Foreground,
-  LeaderExit,
-  awaitResult,
-  cancelled,
-  environment,
-  Exit,
-  type CommandConfig,
-  type LaunchOptions,
-} from './foreground'
-import { monitorHandoff } from './handoff'
-import {
-  Stage,
-  type BootEvent,
   BUSY_POLICY,
   Consent,
+  HaltReason,
   Phase,
   Refusal,
   TakeoverStatus,
@@ -42,58 +41,111 @@ import {
   storageInfo,
   WORKSPACE,
 } from './storage'
+import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
 
-interface Platform {
+export interface Platform {
   image: Image
   createRuntime(options: RuntimeOptions): Runtime
   probeRuntimeSupport(): Promise<RuntimeSupport>
   requestTakeover: WorkspacesApi['requestTakeover']
 }
 
+export interface HostConfirmationPort {
+  confirmReset(signal: AbortSignal): Promise<boolean>
+  confirmClean(paths: readonly string[], signal: AbortSignal): Promise<boolean>
+}
+
+export interface ManagedTerminalPort {
+  readonly tty: string
+  readonly generation: number
+  readonly io: TerminalIo
+  close(): Promise<void>
+}
+
+const INIT_EXECUTABLE = '/sbin/init'
+const CONSOLE_TTY = '/dev/console'
+const RELEASE_SHUTDOWN_TIMEOUT_MS = 1_000
+const RELEASE_FORCE_CAP_MS = 1_500
+const POWER_SHUTDOWN_TIMEOUT_MS = 2_000
+const POWER_FORCE_BUFFER_MS = 800
 const BUSY_MESSAGE = '/home/user is held by another tab'
+const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 
 const REFUSAL_MESSAGE = {
   [Refusal.Unresponsive]: 'The other tab did not respond. Close it or retry.',
   [Refusal.FlushFailed]: 'The other tab could not save. Retry there first.',
-  [Refusal.Declined]: 'The other tab declined. Finish work or retry saving there first.',
+  [Refusal.Declined]: 'The other tab declined. Release or power off there, then press r to retry.',
+} as const
+
+interface TrackedTerminal {
+  readonly key: string
+  readonly tty: string
+  readonly generation: number
+  readonly primary: boolean
+  readonly boot: BootedSystem
+  readonly hostControl: HostControlServer
+  readonly io: TerminalIo
+  handshakeDone: boolean
+  callerClosed: boolean
+  closed: boolean
+  drainPromise?: Promise<void>
+  onExited?: () => void
+  onFailed?: (error: string) => void
 }
 
-export interface TerminalChannel {
-  output?: Foreground['output']
-  readonly attached: boolean
-  readonly geometry: { readonly cols: number; readonly rows: number }
-  resize(cols: number, rows: number): void
-  writeInput(bytes: Uint8Array): Promise<void>
-  cancelLaunch(): void
-  runForeground(
-    name: string,
-    args?: readonly string[],
-    options?: LaunchOptions,
-  ): Promise<
-    | Awaited<ReturnType<Foreground['run']>>
-    | { readonly kind: typeof Exit.Failed; readonly error: string }
-  >
-  dispose(): void
+function terminalKey(tty: string, generation: number): string {
+  return `${tty}#${generation}`
 }
 
-interface ActiveJob {
-  readonly abort: AbortController
-  readonly done: Promise<unknown>
-  readonly running?: string
+function notifySafely(fn: (() => void) | undefined): void {
+  if (!fn) return
+  try {
+    fn()
+  } catch {
+    // Isolate UI reporter failures so terminal retirement always completes.
+  }
 }
 
-interface ChannelState {
-  readonly foreground: Foreground
-  pending?: AbortController
-  disposed: boolean
+const ProcessExitKind = {
+  Exited: 'exited',
+  Signaled: 'signaled',
+} as const
+
+function formatInitExit(
+  outcome: Extract<BootOutcome, { readonly kind: typeof BootOutcomeKind.INIT_EXITED }>,
+): string {
+  const { exit } = outcome
+  if (exit.kind === ProcessExitKind.Exited) return `exit code ${exit.code}`
+  if (exit.kind === ProcessExitKind.Signaled) return `signal ${exit.code}`
+  return `status ${exit.status}`
+}
+
+function haltReasonForOutcome(outcome: BootOutcome): HaltReason {
+  if (outcome.kind === BootOutcomeKind.INIT_EXITED) return HaltReason.InitExited
+  if (outcome.kind === BootOutcomeKind.STOPPED) return HaltReason.Stopped
+  if (outcome.action === PowerAction.Reboot) return HaltReason.Reboot
+  if (outcome.action === PowerAction.Halt) return HaltReason.Halt
+  return HaltReason.PowerOff
+}
+
+function messageForOutcome(outcome: BootOutcome): string | undefined {
+  if (outcome.kind === BootOutcomeKind.INIT_EXITED) {
+    return `Kernel panic: init exited (${formatInitExit(outcome)})`
+  }
+  return undefined
 }
 
 export class Session {
-  private readonly channels = new Set<ChannelState>()
-  private readonly primaryChannel: TerminalChannel
+  private readonly primaryIo = new TerminalIo()
+  private readonly terminals = new Map<string, TrackedTerminal>()
+  private readonly terminalDrains = new Set<Promise<void>>()
+  private nextBootId = 1
   private runtime?: Runtime
+  private booted?: BootedSystem
   private image?: Provisioner
+  private lazyRegistration?: LazyPathRegistration
+  private hostControl?: HostControlServer
   private demos = new PreviewDemos()
   private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
   private waylandPending?: Promise<WaylandRuntimePort>
@@ -102,48 +154,76 @@ export class Session {
   private lifetime = new AbortController()
   private transition?: Promise<void>
   private closing?: Promise<void>
-  private readonly jobs = new Set<ActiveJob>()
-  private saving: Promise<void> = Promise.resolve()
+  private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
   private snapshot: State = { phase: Phase.Closed }
+  private ownerTeardown = false
+
   onSaveError?: (message: string) => void
-  onBoot?: (event: BootEvent) => void
+  onOutputError?: (error: unknown) => void
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
+  onReleaseRequested?: () => void
+  onPrimaryExited?: () => void
+  confirmations?: HostConfirmationPort
 
-  constructor(private readonly platform: Platform) {
-    this.primaryChannel = this.createTerminalChannel()
-  }
+  constructor(private readonly platform: Platform) {}
 
-  get state() {
+  get state(): State {
     return this.snapshot
   }
 
-  private publish(state: State) {
+  get attached(): boolean {
+    return this.primaryIo.attached
+  }
+
+  get geometry(): TerminalGeometry {
+    return this.primaryIo.geometry
+  }
+
+  set output(sink: OutputSink | undefined) {
+    this.primaryIo.output = sink
+  }
+
+  get output(): OutputSink | undefined {
+    return this.primaryIo.output
+  }
+
+  resize(cols: number, rows: number): void {
+    this.primaryIo.resize(cols, rows)
+  }
+
+  writeInput(bytes: Uint8Array): Promise<void> {
+    return this.primaryIo.send(bytes)
+  }
+
+  private publish(state: State): void {
     this.snapshot = state
     this.onChange?.(state)
   }
 
-  private update(fields: Partial<State>) {
+  private update(fields: Partial<State>): void {
     this.publish({ ...this.state, ...fields })
   }
 
-  open() {
+  open(): Promise<void> {
     return this.start(false)
   }
 
-  takeOver() {
+  takeOver(): Promise<void> {
     if (this.state.phase !== Phase.Busy) return Promise.resolve()
     return this.start(true)
   }
 
-  private start(takeover: boolean) {
-    if (this.closing || this.transition || this.runtime)
+  private start(takeover: boolean): Promise<void> {
+    if (this.closing || this.transition || this.runtime) {
       return this.closing ?? this.transition ?? Promise.resolve()
+    }
     this.lifetime = new AbortController()
+    this.ownerTeardown = false
     return this.begin(Phase.Booting, () => this.boot(takeover))
   }
 
-  private begin(phase: Phase, action: () => Promise<void>) {
+  private begin(phase: Phase, action: () => Promise<void>): Promise<void> {
     const pending = Promise.resolve()
       .then(action)
       .finally(() => {
@@ -154,33 +234,49 @@ export class Session {
     return pending
   }
 
-  private async requestRelease(signal: AbortSignal) {
+  private async requestRelease(signal: AbortSignal): Promise<boolean> {
     const result = await this.platform.requestTakeover(WORKSPACE, { signal })
     if (result.status !== TakeoverStatus.Busy) return true
-    if (!signal.aborted)
+    if (!signal.aborted) {
       this.publish({ phase: Phase.Busy, message: REFUSAL_MESSAGE[result.reason] })
+    }
     return false
   }
 
-  private async boot(takeover: boolean, pinned?: Manifest, message?: string) {
+  private createCommandDelegate(): HostCommandDelegate {
+    return {
+      status: () => this.status(),
+      listPrograms: () => this.listPrograms(),
+      installProgram: (name, signal) => this.installProgram(name, signal),
+      cleanImages: (confirm, signal) => this.cleanImages(confirm, signal),
+      checkpoint: () => this.checkpoint(),
+      confirmReset: (signal) => this.confirmations?.confirmReset(signal) ?? Promise.resolve(false),
+      confirmClean: (paths, signal) =>
+        this.confirmations?.confirmClean(paths, signal) ?? Promise.resolve(false),
+      triggerReset: () => {
+        void this.resetHome()
+      },
+    }
+  }
+
+  private async boot(takeover: boolean, pinned?: Manifest, message?: string): Promise<void> {
     const { signal } = this.lifetime
     try {
       signal.throwIfAborted()
-      const startedAt = performance.now()
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
-      this.onBoot?.({ stage: Stage.Preflight, startedAt })
       if (takeover && !(await this.requestRelease(signal))) return
       if (signal.aborted) return
+
       const runtime = this.create(signal)
       const { record, held, storage } = await bootImage(
         runtime,
         this.platform.image,
         signal,
-        this.onBoot,
         pinned,
       )
       if (signal.aborted) return
+
       this.waiting = new AbortController()
       this.demos = new PreviewDemos()
       this.image = new Provisioner(
@@ -190,12 +286,76 @@ export class Session {
         held,
         (work) => this.exclusive(work),
         (error) => void this.stop(error.message),
+        (committed) => {
+          this.lazyRegistration?.markMaterialized(specForCommittedUnits(committed))
+        },
       )
-      this.onBoot?.({ stage: Stage.Ready, message })
+
+      const bootUnits = this.platform.image.units.filter((unit) =>
+        BOOT_CRITICAL_FAMILIES.includes(unit.family),
+      )
+      await this.image.installBootUnits(bootUnits, signal)
+      signal.throwIfAborted()
+
+      this.lazyRegistration = await registerCatalogLazyPaths(
+        runtime.filesystem,
+        this.image,
+        this.demos,
+        signal,
+      )
+      signal.throwIfAborted()
+
+      const wayland = await openWaylandRuntime(runtime, signal)
+      this.waylandPort = wayland
+      this.waylandPending = Promise.resolve(wayland)
+      const graphics = await wayland.graphics().catch(() => undefined)
+      signal.throwIfAborted()
+
+      const bound: { boot?: BootedSystem; hostControl?: HostControlServer } = {}
+      const hostControl = await this.bindHostControl(runtime, bound, signal)
+      signal.throwIfAborted()
+
+      const boot = await runtime.boot(INIT_EXECUTABLE, {
+        console: this.primaryIo.geometry,
+        ...(graphics ? { graphics } : {}),
+      })
+      bound.boot = boot
+      this.booted = boot
+      this.primaryIo.onError = (error) => notifySafely(() => this.onOutputError?.(error))
+      this.primaryIo.attach(boot.console)
+      const consoleReady = await boot.console.ready
+      signal.throwIfAborted()
+      const primaryEntry: TrackedTerminal = {
+        key: terminalKey(CONSOLE_TTY, consoleReady.generation),
+        tty: CONSOLE_TTY,
+        generation: consoleReady.generation,
+        primary: true,
+        boot,
+        hostControl,
+        io: this.primaryIo,
+        handshakeDone: true,
+        callerClosed: false,
+        closed: false,
+        onExited: () => this.onPrimaryExited?.(),
+      }
+      this.primaryIo.onError = (error) => this.handleTerminalOutputError(primaryEntry, error)
+      this.terminals.set(primaryEntry.key, primaryEntry)
+      hostControl.setBootContext({
+        initImageGeneration: boot.initImageGeneration,
+        consoleTty: CONSOLE_TTY,
+        consoleGeneration: consoleReady.generation,
+      })
+
+      void boot.result.then(
+        (outcome) => this.onBootResult(runtime, boot, outcome),
+        (error) => this.onBootCrash(runtime, boot, error),
+      )
+
+      const bootId = this.nextBootId++
       this.publish({
         phase: Phase.Ready,
+        bootId,
         backend: runtime.filesystem.vfs.storage,
-        defaults,
         storage,
         message,
       })
@@ -205,7 +365,30 @@ export class Session {
     }
   }
 
-  private create(signal: AbortSignal) {
+  private async bindHostControl(
+    runtime: Runtime,
+    bound: { boot?: BootedSystem; hostControl?: HostControlServer },
+    signal: AbortSignal,
+  ): Promise<HostControlServer> {
+    const onLifecycleEvent = (event: InitLifecycleEvent) => {
+      if (!bound.boot || !bound.hostControl) return
+      this.handleLifecycleEvent(bound.boot, bound.hostControl, event)
+    }
+    const onLifecycleDisconnected = () => {
+      if (!bound.boot || !bound.hostControl) return
+      this.handleLifecycleDisconnected(bound.boot, bound.hostControl)
+    }
+    const hostControl = await HostControlServer.bind(
+      runtime,
+      { commands: this.createCommandDelegate(), onLifecycleEvent, onLifecycleDisconnected },
+      signal,
+    )
+    bound.hostControl = hostControl
+    this.hostControl = hostControl
+    return hostControl
+  }
+
+  private create(signal: AbortSignal): Runtime {
     const runtime: Runtime = this.platform.createRuntime({
       preparedReceipts: this.platform.image.units.map((unit) => unit.receipt),
       filesystem: {
@@ -213,25 +396,36 @@ export class Session {
         storage: OPFS,
         onBusy: BUSY_POLICY,
         onStateChange: ({ error }) => {
-          if (error && !signal.aborted && this.runtime === runtime)
+          if (
+            error &&
+            !signal.aborted &&
+            this.runtime === runtime &&
+            !this.closing &&
+            !this.state.releasing
+          ) {
             this.update({ message: describe(error) })
+          }
         },
       },
       workspaceOwnership: {
         reloadGraceMs: RELOAD_GRACE_MS,
         signal,
-        onReleaseRequest: (request) => this.release(runtime, request),
+        onReleaseRequest: (request) => this.handleReleaseRequest(runtime, request),
       },
     })
     runtime.filesystem.onOwnershipLost = () => {
-      if (this.runtime === runtime)
-        void this.stop('This tab lost ownership of the workspace.', true)
+      if (this.runtime === runtime) {
+        void this.stop(OWNERSHIP_LOST_MESSAGE, true, HaltReason.OwnershipLost)
+      }
     }
     this.runtime = runtime
     return runtime
   }
 
-  private async bootFailed(error: unknown, signal: AbortSignal) {
+  private async bootFailed(error: unknown, signal: AbortSignal): Promise<void> {
+    this.hostControl?.failBootContext(error)
+    await this.booted?.forceStop().catch(() => {})
+    await this.drainAllTerminals()
     const failure = await this.dispose()
     if (signal.aborted) return
     if (!failure && error instanceof Error && 'code' in error && error.code === WORKSPACE_BUSY) {
@@ -245,157 +439,372 @@ export class Session {
     })
   }
 
-  checkpoint() {
-    const { phase, releasing } = this.state
-    if (releasing || (phase !== Phase.Ready && phase !== Phase.Running)) return Promise.resolve()
-    return this.save().then(() => {
-      if (
-        !this.state.saveError &&
-        !this.state.releasing &&
-        !this.closing &&
-        this.state.phase === Phase.Ready
-      )
-        this.image?.resume()
+  private handleReleaseRequest(
+    runtime: Runtime,
+    { signal }: WorkspaceReleaseRequest,
+  ): Promise<(typeof Consent)[keyof typeof Consent]> {
+    if (this.runtime !== runtime || signal.aborted || this.closing || this.state.releasing) {
+      return Promise.resolve(Consent.Decline)
+    }
+    // Live PID 1 / shell sessions NEVER auto-release; show deliberate host consent bar in Tab A.
+    if (this.booted && this.state.phase === Phase.Ready) {
+      this.onReleaseRequested?.()
+      return Promise.resolve(Consent.Decline)
+    }
+    return Promise.resolve(Consent.Decline)
+  }
+
+  async releaseWorkspace(): Promise<void> {
+    if (this.closing) return this.closing
+    if (!this.runtime || this.state.phase !== Phase.Ready) return
+    this.ownerTeardown = true
+    this.update({ releasing: true })
+    this.closing = Promise.resolve().then(async () => {
+      await this.transition
+      let shutdownResult: { readonly ok: true } | { readonly ok: false; readonly message: string } =
+        { ok: true }
+      try {
+        await this.shutdownGuest(
+          PowerAction.PowerOff,
+          RELEASE_SHUTDOWN_TIMEOUT_MS,
+          RELEASE_FORCE_CAP_MS,
+          true,
+        )
+      } catch (error) {
+        const reason = describe(error).trim()
+        shutdownResult = {
+          ok: false,
+          message: reason || 'Could not stop guest before release.',
+        }
+      }
+      const saved: CheckpointResult = shutdownResult.ok
+        ? await this.save()
+        : { ok: false, error: shutdownResult.message }
+      const failure = await this.dispose()
+      this.closing = undefined
+      if (!shutdownResult.ok) {
+        this.publish({
+          phase: Phase.Closed,
+          haltReason: HaltReason.Stopped,
+          message: failure ? `${shutdownResult.message} ${failure}` : shutdownResult.message,
+          synced: false,
+        })
+        return
+      }
+      if (!saved.ok) {
+        this.publish({
+          phase: Phase.Closed,
+          haltReason: HaltReason.Stopped,
+          message: saved.error,
+          saveError: saved.error,
+          synced: false,
+        })
+        return
+      }
+      if (failure) {
+        this.publish({
+          phase: Phase.Closed,
+          haltReason: HaltReason.Stopped,
+          message: failure,
+          synced: false,
+        })
+        return
+      }
+      this.publish({
+        phase: Phase.Closed,
+        haltReason: HaltReason.Released,
+        synced: true,
+      })
+    })
+    this.waiting.abort()
+    this.lifetime.abort()
+    return this.closing
+  }
+
+  private onBootResult(runtime: Runtime, boot: BootedSystem, outcome: BootOutcome): void {
+    if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
+      return
+    }
+    const reason = haltReasonForOutcome(outcome)
+    const message = messageForOutcome(outcome)
+    void this.finishGuestExit(reason, message)
+  }
+
+  private onBootCrash(runtime: Runtime, boot: BootedSystem, error: unknown): void {
+    if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
+      return
+    }
+    void this.finishGuestExit(HaltReason.InitExited, `Kernel panic: ${describe(error)}`)
+  }
+
+  private finishGuestExit(haltReason: HaltReason, message?: string): Promise<void> {
+    return this.runClose({
+      flush: true,
+      haltReason,
+      message,
+      teardown: () => this.joinHostResources(),
     })
   }
 
-  private save() {
+  private trackDrain(task: Promise<void>): Promise<void> {
+    const tracked = task.catch(() => {})
+    this.terminalDrains.add(tracked)
+    void tracked.finally(() => {
+      this.terminalDrains.delete(tracked)
+    })
+    return tracked
+  }
+
+  private async drainAllTerminals(): Promise<void> {
+    for (const entry of Array.from(this.terminals.values())) {
+      entry.closed = true
+      this.terminals.delete(entry.key)
+      void this.trackDrain(entry.io.closeAndDrain())
+    }
+    void this.trackDrain(this.primaryIo.closeAndDrain())
+    while (this.terminalDrains.size > 0) {
+      await Promise.all(Array.from(this.terminalDrains))
+    }
+  }
+
+  private finishTerminalDrain(boot: BootedSystem, entry: TrackedTerminal, failure?: string): void {
+    entry.drainPromise = this.trackDrain(
+      entry.io.closeAndDrain().finally(() => {
+        if (this.booted !== boot || entry.callerClosed) return
+        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure))
+        notifySafely(entry.onExited)
+      }),
+    )
+  }
+
+  private handleLifecycleEvent(
+    boot: BootedSystem,
+    hostControl: HostControlServer,
+    event: InitLifecycleEvent,
+  ): void {
+    if (this.booted !== boot || this.hostControl !== hostControl) return
+    const key = terminalKey(event.tty, event.generation)
+    const entry = this.terminals.get(key)
+    if (!entry) return
+    if (event.event === LifecycleEvent.TtyStarted) {
+      entry.handshakeDone = true
+      if (entry.callerClosed) void this.closeTrackedTerminal(entry)
+      return
+    }
+    entry.handshakeDone = true
+    entry.closed = true
+    this.terminals.delete(key)
+    const failure = event.event === LifecycleEvent.TtyFailed ? event.error : undefined
+    this.finishTerminalDrain(boot, entry, failure)
+  }
+
+  private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
+    if (this.booted !== boot || this.hostControl !== hostControl) return
+    for (const entry of Array.from(this.terminals.values())) {
+      if (entry.handshakeDone || entry.closed) continue
+      entry.handshakeDone = true
+      entry.closed = true
+      this.terminals.delete(entry.key)
+      this.finishTerminalDrain(boot, entry, 'Init lifecycle channel disconnected.')
+    }
+  }
+
+  private handleTerminalOutputError(entry: TrackedTerminal, error: unknown): void {
+    if (entry.primary) {
+      notifySafely(() => this.onOutputError?.(error))
+    } else if (!entry.callerClosed) {
+      notifySafely(() => entry.onFailed?.(describe(error)))
+    }
+    if (entry.closed) return
+    entry.closed = true
+    this.terminals.delete(entry.key)
+    entry.drainPromise = this.trackDrain(
+      entry.io
+        .closeImmediate()
+        .then(async () => {
+          if (entry.hostControl.lifecycleAvailable) {
+            await entry.hostControl.sendCloseTty(entry.tty, entry.generation)
+          }
+        })
+        .finally(() => {
+          if (this.booted === entry.boot && !entry.callerClosed) {
+            notifySafely(entry.onExited)
+          }
+        }),
+    )
+  }
+
+  private closeTrackedTerminal(entry: TrackedTerminal): Promise<void> {
+    entry.callerClosed = true
+    if (entry.closed) return entry.drainPromise ?? Promise.resolve()
+    if (!entry.handshakeDone && entry.hostControl.lifecycleAvailable) {
+      return Promise.resolve()
+    }
+    entry.closed = true
+    this.terminals.delete(entry.key)
+    entry.drainPromise = this.trackDrain(
+      entry.io.closeAndDrain().then(async () => {
+        if (entry.hostControl.lifecycleAvailable) {
+          await entry.hostControl.sendCloseTty(entry.tty, entry.generation)
+        }
+      }),
+    )
+    return entry.drainPromise
+  }
+
+  private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
+    return (
+      this.booted === boot &&
+      this.hostControl === hostControl &&
+      hostControl.lifecycleAvailable &&
+      !this.closing &&
+      !this.state.releasing &&
+      this.state.phase === Phase.Ready
+    )
+  }
+
+  async closePrimaryTerminal(): Promise<void> {
+    for (const entry of this.terminals.values()) {
+      if (entry.primary) {
+        await this.closeTrackedTerminal(entry)
+        return
+      }
+    }
+  }
+
+  async openExtraTerminal(
+    geometry: TerminalGeometry,
+    callbacks: {
+      readonly output: OutputSink
+      readonly onExited: () => void
+      readonly onFailed?: (error: string) => void
+    },
+  ): Promise<ManagedTerminalPort | null> {
+    const boot = this.booted
+    const hostControl = this.hostControl
+    if (!boot || !hostControl || !this.canAdmitExtraTerminal(boot, hostControl)) {
+      return null
+    }
+
+    const tty = boot.openTerminal(geometry)
+    let ready: { readonly slavePath: string; readonly generation: number }
+    try {
+      ready = await tty.ready
+    } catch {
+      tty.close()
+      return null
+    }
+    if (!this.canAdmitExtraTerminal(boot, hostControl)) {
+      tty.close()
+      return null
+    }
+    const io = new TerminalIo(geometry)
+    io.output = callbacks.output
+    const key = terminalKey(ready.slavePath, ready.generation)
+    const entry: TrackedTerminal = {
+      key,
+      tty: ready.slavePath,
+      generation: ready.generation,
+      primary: false,
+      boot,
+      hostControl,
+      io,
+      handshakeDone: false,
+      callerClosed: false,
+      closed: false,
+      onExited: callbacks.onExited,
+      onFailed: callbacks.onFailed,
+    }
+    io.onError = (error) => this.handleTerminalOutputError(entry, error)
+    io.attach(tty)
+    this.terminals.set(key, entry)
+    const sent = await hostControl.sendOpenTty(ready.slavePath, ready.generation)
+    if (!sent || entry.closed || !this.canAdmitExtraTerminal(boot, hostControl)) {
+      entry.callerClosed = true
+      entry.closed = true
+      this.terminals.delete(key)
+      await this.trackDrain(
+        io.closeAndDrain().then(async () => {
+          if (sent && hostControl.lifecycleAvailable) {
+            await hostControl.sendCloseTty(ready.slavePath, ready.generation)
+          }
+        }),
+      )
+      return null
+    }
+    return {
+      tty: ready.slavePath,
+      generation: ready.generation,
+      io,
+      close: () => this.closeTrackedTerminal(entry),
+    }
+  }
+
+  async requestPowerAction(
+    mode: PowerAction,
+    timeoutMs = POWER_SHUTDOWN_TIMEOUT_MS,
+  ): Promise<void> {
+    const boot = this.booted
+    if (!boot || this.closing) return
+    const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
+    if (!sent) {
+      await boot.forceStop().catch(() => {})
+      return
+    }
+    const timer = setTimeout(() => {
+      if (this.booted === boot) void boot.forceStop().catch(() => {})
+    }, timeoutMs + POWER_FORCE_BUFFER_MS)
+    try {
+      await boot.result.catch(() => {})
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async checkpoint(): Promise<CheckpointResult> {
+    const { phase, releasing } = this.state
+    if (releasing || this.closing || !this.runtime || phase !== Phase.Ready) {
+      return { ok: false, error: 'Session unavailable.' }
+    }
+    const result = await this.save()
+    if (result.ok && !this.state.releasing && !this.closing && this.state.phase === Phase.Ready) {
+      this.image?.resume()
+    }
+    return result
+  }
+
+  private save(): Promise<CheckpointResult> {
     const runtime = this.runtime
-    if (!runtime) return this.saving
-    this.saving = this.saving.then(async () => {
+    if (!runtime) return Promise.resolve({ ok: false, error: 'Session unavailable.' })
+    this.saving = this.saving.then(async (): Promise<CheckpointResult> => {
+      if (runtime.filesystem.ownershipLost) {
+        return { ok: false, error: OWNERSHIP_LOST_MESSAGE }
+      }
+      const isLive = () =>
+        this.runtime === runtime &&
+        this.state.phase === Phase.Ready &&
+        !this.state.releasing &&
+        !this.closing
       try {
-        if (runtime.filesystem.ownershipLost) return
         await runtime.filesystem.flush()
-        this.update({ saveError: undefined })
+        if (isLive()) this.update({ saveError: undefined })
+        return { ok: true }
       } catch (error) {
         const saveError = `Could not save. ${describe(error)}`
-        this.update({ saveError })
-        if (this.state.phase !== Phase.Closed) this.onSaveError?.(saveError)
+        if (isLive()) {
+          this.update({ saveError })
+          this.onSaveError?.(saveError)
+        }
+        return { ok: false, error: saveError }
       }
     })
     return this.saving
   }
 
-  private async release(runtime: Runtime, { signal }: WorkspaceReleaseRequest) {
-    if (this.runtime !== runtime || signal.aborted || this.state.saveError) return Consent.Decline
-    if (
-      this.state.phase !== Phase.Ready ||
-      this.jobs.size > 0 ||
-      this.state.releasing ||
-      this.closing
-    )
-      return Consent.Decline
-    const image = this.image!
-    const ended = AbortSignal.any([signal, this.lifetime.signal])
-    this.update({ releasing: true })
-    this.waiting.abort()
-    await image.stop()
-    if (
-      this.closing ||
-      runtime.filesystem.ownershipLost ||
-      image.uncertain ||
-      this.runtime !== runtime
-    )
-      return Consent.Decline
-    await this.save()
-    const resume = () => {
-      ended.removeEventListener('abort', resume)
-      if (
-        this.runtime !== runtime ||
-        this.closing ||
-        runtime.filesystem.ownershipLost ||
-        this.state.phase !== Phase.Ready
-      )
-        return
-      this.waiting = new AbortController()
-      this.update({ releasing: false })
-      if (!this.state.saveError) image.resume()
-    }
-    if (
-      ended.aborted ||
-      this.state.saveError ||
-      this.runtime !== runtime ||
-      runtime.filesystem.ownershipLost
-    ) {
-      resume()
-      return Consent.Decline
-    }
-    ended.addEventListener('abort', resume, { once: true })
-    monitorHandoff(runtime.filesystem, ended, resume)
-    return Consent.Release
-  }
-
-  get activeJobCount() {
-    return this.jobs.size
-  }
-
-  createTerminalChannel(): TerminalChannel {
-    const state: ChannelState = { foreground: new Foreground(), disposed: false }
-    this.channels.add(state)
-    const runForeground: TerminalChannel['runForeground'] = (name, args = [], options = {}) =>
-      this.runOnChannel(state, name, args, options)
-    return {
-      get output() {
-        return state.foreground.output
-      },
-      set output(sink: Foreground['output']) {
-        state.foreground.output = sink
-      },
-      get attached() {
-        return state.foreground.attached
-      },
-      get geometry() {
-        return state.foreground.geometry
-      },
-      resize(cols: number, rows: number) {
-        state.foreground.resize(cols, rows)
-      },
-      writeInput(bytes: Uint8Array) {
-        return state.foreground.send(bytes)
-      },
-      cancelLaunch() {
-        if (!state.foreground.attached) state.pending?.abort()
-      },
-      runForeground,
-      dispose: () => {
-        if (state.disposed) return
-        state.disposed = true
-        state.pending?.abort()
-        state.foreground.output = undefined
-        this.channels.delete(state)
-      },
-    }
-  }
-
-  set output(sink: Foreground['output']) {
-    this.primaryChannel.output = sink
-  }
-
-  get attached() {
-    return this.primaryChannel.attached
-  }
-
-  resize(cols: number, rows: number) {
-    this.primaryChannel.resize(cols, rows)
-  }
-
-  writeInput(bytes: Uint8Array) {
-    return this.primaryChannel.writeInput(bytes)
-  }
-
-  cancelLaunch() {
-    this.primaryChannel.cancelLaunch()
-  }
-
   openWayland(): Promise<WaylandRuntimePort> {
     if (this.waylandPending) return this.waylandPending
     const runtime = this.runtime
-    if (
-      !runtime ||
-      this.closing ||
-      this.state.releasing ||
-      (this.state.phase !== Phase.Ready && this.state.phase !== Phase.Running)
-    ) {
+    if (!runtime || this.closing || this.state.releasing || this.state.phase !== Phase.Ready) {
       return Promise.reject(new Error('Session unavailable.'))
     }
     const signal = this.lifetime.signal
@@ -417,7 +826,7 @@ export class Session {
     return opening
   }
 
-  private exclusive<T>(work: () => Promise<T>) {
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
     const result = this.slot.then(work)
     this.slot = result.then(
       () => {},
@@ -426,114 +835,11 @@ export class Session {
     return result
   }
 
-  private async launch<T>(
-    name: string,
-    options: LaunchOptions,
-    signal: AbortSignal,
-    work: (
-      path: string,
-      config: CommandConfig,
-      signal: AbortSignal,
-      systemShell: boolean,
-    ) => Promise<T>,
-  ) {
-    const image = this.requireOpen()
-    const runtime = this.runtime!
-    if (this.waylandPending) await this.waylandPending.catch(() => {})
-    signal.throwIfAborted()
-    const config: CommandConfig = {
-      cwd: options.cwd ?? defaults.cwd,
-      env: environment(defaults.env, options),
-    }
-    // Display setup is optional for both interactive and captured commands.
-    const graphics = await this.waylandPort?.graphics().catch(() => undefined)
-    if (graphics) config.graphics = graphics
-    for (;;) {
-      signal.throwIfAborted()
-      const { selected, path, systemShell } = await lookup(
-        runtime.filesystem,
-        image,
-        name,
-        config.env.PATH,
-        config.cwd,
-        signal,
-        this.demos,
-      )
-      const outcome = await this.exclusive(async () => {
-        signal.throwIfAborted()
-        if (this.requireOpen() !== image) throw new Error('Session unavailable.')
-        if (image.record !== selected) return
-        if (!path) return { missing: true as const }
-        return {
-          job: this.startJob(
-            (stop) => work(path, config, AbortSignal.any([stop, signal]), systemShell),
-            name,
-          ),
-        }
-      })
-      if (!outcome) continue
-      if ('missing' in outcome) return { missing: true as const }
-      return { value: await outcome.job }
-    }
-  }
-
-  private async runOnChannel(
-    channel: ChannelState,
-    name: string,
-    args: readonly string[] = [],
-    options: LaunchOptions = {},
-  ) {
-    if (channel.disposed || channel.pending) throw new Error('Session unavailable.')
-    const pending = new AbortController()
-    channel.pending = pending
-    const signal = AbortSignal.any([
-      this.waiting.signal,
-      pending.signal,
-      options.signal ?? pending.signal,
-    ])
-    try {
-      const result = await this.launch(name, options, signal, (path, config, stop, systemShell) => {
-        const leaderExit = options.onLeaderExit ?? (systemShell ? LeaderExit.Stop : undefined)
-        const launchConfig = leaderExit ? { ...config, onLeaderExit: leaderExit } : config
-        return channel.foreground.run(this.runtime!, path, args, launchConfig, stop)
-      })
-      if ('missing' in result) return { kind: Exit.Failed, error: 'Command not found' } as const
-      return result.value
-    } catch (error) {
-      if (signal.aborted) return cancelled
-      throw error
-    } finally {
-      if (channel.pending === pending) channel.pending = undefined
-    }
-  }
-
-  runForeground(name: string, args: readonly string[] = [], options: LaunchOptions = {}) {
-    return this.primaryChannel.runForeground(name, args, options)
-  }
-
-  async runCaptured(
-    name: string,
-    args: readonly string[],
-    { signal: caller, ...options }: CaptureOptions = {},
-  ) {
-    const signal = AbortSignal.any([this.waiting.signal, caller ?? this.waiting.signal])
-    const result = await this.launch(name, {}, signal, (path, config, stop) => {
-      stop.throwIfAborted()
-      return awaitResult(this.runtime!.spawn(path, args, { ...config, ...options }), stop)
-    })
-    if ('missing' in result) throw new Error('Command not found: ' + name)
-    return result.value
-  }
-
-  async resolveDirectory(path: string, fromCwd = defaults.cwd) {
-    this.requireOpen()
-    return directory(this.runtime!.filesystem, path, fromCwd)
-  }
   listPrograms() {
     return this.image?.list() ?? []
   }
 
-  async status(geometry = this.primaryChannel.geometry) {
+  async status(geometry = this.primaryIo.geometry): Promise<StatusSnapshot> {
     const storage = await storageInfo(globalThis.navigator?.storage)
     return {
       ...geometry,
@@ -543,105 +849,138 @@ export class Session {
     }
   }
 
-  async installProgram(name: string) {
+  async installProgram(name: string, callerSignal?: AbortSignal): Promise<void> {
     const image = this.requireOpen()
-    await image.install(name, this.waiting.signal)
-  }
-  async cleanImages(confirm: Confirmation) {
-    const image = this.requireReady()
-    return this.run((signal) => image.cleanup(signal, confirm))
-  }
-
-  private requireOpen() {
-    const { phase, releasing } = this.state
-    if (
-      !this.image ||
-      releasing ||
-      this.closing ||
-      (phase !== Phase.Ready && phase !== Phase.Running)
-    )
-      throw new Error('Session unavailable.')
-    return this.image
+    const signal = callerSignal
+      ? AbortSignal.any([this.waiting.signal, callerSignal])
+      : this.waiting.signal
+    await image.install(name, signal)
   }
 
-  private requireReady() {
-    if (
-      !this.image ||
-      this.state.phase !== Phase.Ready ||
-      this.jobs.size > 0 ||
-      this.state.releasing ||
-      this.closing
-    )
-      throw new Error('Session unavailable.')
-    return this.image
-  }
-
-  async run<T>(work: (signal: AbortSignal) => Promise<T>, running?: string) {
+  async cleanImages(confirm: Confirmation, callerSignal?: AbortSignal): Promise<boolean> {
     const image = this.requireOpen()
-    const job = await this.exclusive(async () => {
-      if (this.requireOpen() !== image) throw new Error('Session unavailable.')
-      return this.startJob(work, running)
+    const before = image.held.length
+    if (before === 0) return true
+    const signal = callerSignal
+      ? AbortSignal.any([this.waiting.signal, callerSignal])
+      : this.waiting.signal
+    let declined = false
+    await image.cleanup(signal, async (paths) => {
+      const ok = await confirm(paths)
+      if (!ok) declined = true
+      return ok
     })
-    return job
+    return !declined
   }
 
-  private startJob<T>(work: (signal: AbortSignal) => Promise<T>, running?: string): Promise<T> {
-    this.requireOpen()
-    const abort = new AbortController()
-    const run = async (): Promise<T> => {
-      try {
-        return await work(abort.signal)
-      } finally {
-        this.jobs.delete(job)
-        if (!abort.signal.aborted) await this.finishWork()
-      }
+  private requireOpen(): Provisioner {
+    const { phase, releasing } = this.state
+    if (!this.image || releasing || this.closing || phase !== Phase.Ready) {
+      throw new Error('Session unavailable.')
     }
-    const done = Promise.resolve().then(run)
-    const job: ActiveJob = { abort, done, running }
-    this.jobs.add(job)
-    this.update({ phase: Phase.Running, running })
-    return done
+    return this.image
   }
 
-  private async finishWork() {
-    await this.save()
-    if (this.state.phase !== Phase.Running || this.closing) return
-    if (this.jobs.size === 0) {
-      this.update({ phase: Phase.Ready, running: undefined })
+  private async stopBootedSystem(
+    boot: BootedSystem,
+    mode: PowerAction,
+    timeoutMs: number,
+    forceCapMs: number,
+    strict: boolean,
+  ): Promise<void> {
+    const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
+    if (!sent) {
+      if (!strict) {
+        await boot.forceStop().catch(() => {})
+        return
+      }
+      await boot.forceStop()
+      await boot.result
       return
     }
-    const next = Array.from(this.jobs).at(-1)
-    this.update({ phase: Phase.Running, running: next?.running })
+    const forceFailed = Promise.withResolvers<never>()
+    void forceFailed.promise.catch(() => {})
+    const timer = setTimeout(() => {
+      void boot.forceStop().catch((error) => {
+        forceFailed.reject(error)
+      })
+    }, forceCapMs)
+    try {
+      const retirement = strict
+        ? Promise.race([boot.result, forceFailed.promise])
+        : Promise.race([boot.result.catch(() => {}), forceFailed.promise.catch(() => {})])
+      await retirement
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
-  private async join() {
+  private async shutdownGuest(
+    mode: PowerAction,
+    timeoutMs: number,
+    forceCapMs: number,
+    strict = false,
+  ): Promise<void> {
+    const boot = this.booted
+    await this.joinHostResources(
+      boot ? () => this.stopBootedSystem(boot, mode, timeoutMs, forceCapMs, strict) : undefined,
+      strict,
+    )
+    if (this.booted === boot) this.booted = undefined
+  }
+
+  private async joinHostResources(stopBoot?: () => Promise<void>, strict = false): Promise<void> {
     this.waiting.abort()
-    for (const channel of this.channels) channel.pending?.abort()
     const provision = this.image?.stop()
-    const stopping = this.onStopping?.()
-    const activeJobs = Array.from(this.jobs)
-    for (const job of activeJobs) job.abort.abort()
-    await stopping
-    await Promise.allSettled(activeJobs.map((job) => job.done))
+    await this.onStopping?.()
+    let stopFailed = false
+    let stopError: unknown
+    if (stopBoot) {
+      try {
+        await stopBoot()
+      } catch (error) {
+        stopFailed = true
+        stopError = error
+      }
+    }
+    await this.drainAllTerminals()
     await provision
     await this.slot
-    await this.saving
+    await this.saving.catch(() => {})
+    if (strict && stopFailed) throw stopError
   }
 
-  resetHome() {
+  resetHome(): Promise<void> {
     if (this.closing) return this.closing
     if (this.transition) return this.transition
     const { phase, releasing, resetFailed } = this.state
     if (!this.runtime || releasing) return Promise.resolve()
-    if (phase !== Phase.Ready && phase !== Phase.Running && !resetFailed) return Promise.resolve()
+    if (phase !== Phase.Ready && !resetFailed) return Promise.resolve()
     const runtime = this.runtime
+    this.ownerTeardown = true
     this.waiting.abort()
     return this.begin(Phase.Resetting, () => this.reset(runtime))
   }
 
-  private async reset(runtime: Runtime) {
+  private async reset(runtime: Runtime): Promise<void> {
     const { signal } = this.lifetime
-    await this.join()
+    try {
+      await this.shutdownGuest(
+        PowerAction.Reboot,
+        RELEASE_SHUTDOWN_TIMEOUT_MS,
+        RELEASE_FORCE_CAP_MS,
+        true,
+      )
+    } catch (error) {
+      const failure = await this.dispose()
+      if (signal.aborted) return
+      const detail = failure ? `${describe(error)} ${failure}` : describe(error)
+      this.publish({
+        phase: Phase.Failed,
+        message: `Could not stop guest before reset. ${detail}`,
+      })
+      return
+    }
     if (signal.aborted) return
     const record = this.image!.record
     try {
@@ -657,33 +996,72 @@ export class Session {
     }
     const failure = await this.dispose()
     if (signal.aborted) return
-    if (failure) return this.publish({ phase: Phase.Failed, message: failure })
+    if (failure) {
+      this.publish({ phase: Phase.Failed, message: failure })
+      return
+    }
+    this.ownerTeardown = false
+    this.publish({ phase: Phase.Booting })
     await this.boot(false, record, 'Home reset.')
   }
 
-  close() {
+  close(): Promise<void> {
     return this.stop()
   }
 
-  private stop(reason?: string, ownershipLost = false) {
+  private stop(
+    reason?: string,
+    ownershipLost = false,
+    haltReason: HaltReason = HaltReason.PowerOff,
+  ): Promise<void> {
+    if (this.state.phase === Phase.Closed) return this.closing ?? Promise.resolve()
+    const flush = !reason && !this.state.releasing && this.state.phase === Phase.Ready
+    return this.runClose({
+      flush,
+      haltReason,
+      message: reason,
+      ownershipLost,
+      preserveSaveError: true,
+      teardown: async () => {
+        if (ownershipLost || reason) {
+          await this.joinHostResources()
+          await this.booted?.forceStop().catch(() => {})
+          return
+        }
+        await this.shutdownGuest(
+          PowerAction.PowerOff,
+          POWER_SHUTDOWN_TIMEOUT_MS,
+          POWER_SHUTDOWN_TIMEOUT_MS + POWER_FORCE_BUFFER_MS,
+        )
+      },
+    })
+  }
+
+  private runClose(options: {
+    flush: boolean
+    haltReason: HaltReason
+    message?: string
+    ownershipLost?: boolean
+    preserveSaveError?: boolean
+    teardown: () => Promise<void>
+  }): Promise<void> {
     if (this.closing) return this.closing
-    if (this.state.phase === Phase.Closed) return Promise.resolve()
-    const flush =
-      !reason &&
-      !this.state.releasing &&
-      (this.state.phase === Phase.Ready || this.state.phase === Phase.Running)
+    this.ownerTeardown = true
     this.closing = Promise.resolve().then(async () => {
       await this.transition
-      await this.join()
-      if (flush) await this.save()
+      await options.teardown()
+      const saved: CheckpointResult = options.flush ? await this.save() : { ok: true }
       const failure = await this.dispose()
       this.closing = undefined
+      const priorError =
+        !options.flush && options.preserveSaveError ? this.state.saveError : undefined
       this.publish({
         phase: Phase.Closed,
-        message: failure ?? reason,
-        ownershipLost,
-        synced: flush && !this.state.saveError,
-        saveError: this.state.saveError,
+        haltReason: options.haltReason,
+        message: failure ?? options.message,
+        ownershipLost: options.ownershipLost ?? false,
+        synced: options.flush && saved.ok && !failure,
+        saveError: saved.ok ? priorError : saved.error,
       })
     })
     this.waiting.abort()
@@ -692,13 +1070,20 @@ export class Session {
     return this.closing
   }
 
-  private async dispose() {
-    const { runtime, waylandPort, waylandPending } = this
+  private async dispose(): Promise<string | undefined> {
+    const { runtime, hostControl, lazyRegistration, waylandPort, waylandPending } = this
     this.runtime = undefined
+    this.booted = undefined
     this.image = undefined
+    this.lazyRegistration = undefined
+    this.hostControl = undefined
     this.demos = new PreviewDemos()
     this.waylandPort = undefined
     this.waylandPending = undefined
+    this.primaryIo.onError = undefined
+    this.terminals.clear()
+    lazyRegistration?.dispose()
+    await hostControl?.close().catch(() => {})
     if (waylandPort) {
       await waylandPort.close().catch(() => {})
     } else if (waylandPending) {

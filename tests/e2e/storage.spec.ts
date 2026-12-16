@@ -1,5 +1,14 @@
 import { expect } from '@playwright/test'
-import { test, closeSession, current, open, ready, reset, type Fixture } from './workspace'
+import {
+  closeSession,
+  confirmBar,
+  current,
+  open,
+  ready,
+  reset,
+  test,
+  type Fixture,
+} from './workspace'
 
 test('checkpoints home across reload and keeps the installed image', async ({ page }) => {
   await open(page)
@@ -8,7 +17,8 @@ test('checkpoints home across reload and keeps the installed image', async ({ pa
     const fs = session.runtime.filesystem
     await fs.writeFile('/home/user/note', 'keep me')
     await session.installProgram('ls')
-    await session.checkpoint()
+    const saved = await session.checkpoint()
+    if (!saved.ok) throw new Error(saved.error)
   })
   await page.reload()
   await ready(page)
@@ -63,7 +73,7 @@ test('a parent symlink cannot redirect deletion outside home', async ({ page }) 
   )
 })
 
-test('failed rooted sync reports partial removal and allows a confirmed retry', async ({
+test('failed rooted sync reports partial removal and allows a confirmed retry via host bar', async ({
   page,
 }) => {
   await open(page)
@@ -74,8 +84,9 @@ test('failed rooted sync reports partial removal and allows a confirmed retry', 
   await ready(page)
   await reset(page)
   await expect(page.getByRole('status')).toContainText('partially removed. sync refused')
-  await page.keyboard.type('yes')
-  await page.keyboard.press('Enter')
+  const retryBar = confirmBar(page, 'retry-reset')
+  await expect(retryBar).toBeVisible()
+  await retryBar.locator('[data-action="confirm"]').click()
   await expect(page.getByRole('status')).toContainText('Home reset.')
   await ready(page)
 })

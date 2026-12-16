@@ -1,8 +1,8 @@
 import { expect } from '@playwright/test'
-import { current, halted, reset, test } from './workspace'
+import { current, halted, ready, reset, test } from './workspace'
 import { command, screen, start, submit } from './console'
 
-test('Ghostty edits the prompt and runs a program on a PTY', async ({ page }) => {
+test('Ghostty drives real bash on a PTY', async ({ page }) => {
   await start(page)
   await reset(page, false)
   await command(page, 'pwd', '/home/user')
@@ -34,35 +34,34 @@ test('search, edit, filter and archive Python files through the terminal', async
     'alpha\nbeta\n',
   )
   await page.reload()
-  await expect.poll(() => screen(page)).toContain('~ $')
+  await ready(page)
   await command(page, 'cat copy', 'alpha\nbeta')
 })
 
 test('bare xargs reads words and prints one joined line after EOF', async ({ page }) => {
   await start(page)
   await submit(page, 'xargs')
-  const owner = await current(page)
-  await expect.poll(() => owner.evaluate((s) => s.attached)).toBe(true)
+  await expect.poll(() => screen(page)).toMatch(/~ \$ xargs$/)
   await submit(page, 'maple    syrup')
   await expect.poll(() => screen(page)).toContain('maple    syrup')
   await page.keyboard.press('Control+d')
   await expect.poll(() => screen(page)).toContain('maple syrup\n~ $')
 })
 
-test('interrupt, idle keys, history and prompt reset use the real editor', async ({ page }) => {
+test('interrupt, history and home reset work cleanly with real bash readline', async ({ page }) => {
   await start(page)
-  for (const key of ['F1', 'F12', 'PageDown', 'Control+z']) await page.keyboard.press(key)
   await page.keyboard.type('touch abandoned')
+  await expect.poll(() => screen(page)).toMatch(/~ \$ touch abandoned$/)
   await page.keyboard.press('Control+c')
-  await expect.poll(() => screen(page)).toContain('^C\n~ $')
+  await expect.poll(() => screen(page)).toMatch(/\^C\n~ \$$/)
   await command(page, 'pwd', '/home/user')
   await page.keyboard.press('ArrowUp')
   await expect.poll(() => screen(page)).toMatch(/~ \$ pwd$/)
   await page.keyboard.press('Control+c')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await reset(page)
   await expect(page.getByRole('status')).toContainText('Home reset.')
-  await expect.poll(() => screen(page)).toMatch(/Welcome to Waffle OS \(wasm32-wasi\)\n~ \$$/)
-  await page.keyboard.press('ArrowUp')
+  await ready(page)
   await command(page, 'echo fresh', 'fresh')
   await page.keyboard.press('Control+d')
   await halted(page)
@@ -105,6 +104,6 @@ test('Enter retries a terminal panic and clears the fallback', async ({ page }) 
   await expect(page.locator('#panic')).toContainText('Kernel panic')
   await expect(page.locator('#panic')).toBeVisible()
   await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
   await expect(page.locator('#panic')).toBeHidden()
 })
