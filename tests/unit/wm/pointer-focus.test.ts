@@ -128,26 +128,20 @@ describe('Window frame pointer and touch focus routing', () => {
     expect(Number(frame.style.zIndex)).toBeGreaterThan(Math.max(...zIndexes))
   })
 
-  test('raises every window on click except the console backdrop', () => {
+  test('raises every window it focuses on click', () => {
     const h = createViews()
-    h.mount({
-      kind: WmCommandKind.AddWindow,
-      id: 'terminal-1',
-      windowKind: WindowKind.Terminal,
-      backdrop: true,
-    })
-    h.mount({ kind: WmCommandKind.AddWindow, id: 'terminal-2', windowKind: WindowKind.Terminal })
-    h.mount({ kind: WmCommandKind.AddWindow, id: 'terminal-3', windowKind: WindowKind.Terminal })
+    for (const id of ['terminal-1', 'terminal-2', 'terminal-3']) {
+      h.mount({ kind: WmCommandKind.AddWindow, id, windowKind: WindowKind.Terminal })
+    }
     const z = (id: string) => Number(h.frameOf(id).style.zIndex)
-    h.part('terminal-2', 'wos-win-bar').dispatchEvent(
-      new FakeEvent('pointerdown', { pointerType: 'mouse' }),
-    )
-    expect(z('terminal-2')).toBeGreaterThan(z('terminal-3'))
-    h.part('terminal-1', 'wos-win-bar').dispatchEvent(
-      new FakeEvent('pointerdown', { pointerType: 'mouse' }),
-    )
-    expect(h.engine.focusedId).toBe('terminal-1')
-    // S1 keeps the backdrop behind every other window; S2 removes the special case.
-    expect(z('terminal-1')).toBeLessThan(z('terminal-2'))
+    const others = (id: string) =>
+      ['terminal-1', 'terminal-2', 'terminal-3'].filter((other) => other !== id)
+    for (const id of ['terminal-1', 'terminal-3', 'terminal-2', 'terminal-1']) {
+      h.part(id, 'wos-win-bar').dispatchEvent(
+        new FakeEvent('pointerdown', { pointerType: 'mouse' }),
+      )
+      expect(h.engine.focusedId).toBe(id)
+      for (const other of others(id)) expect(z(id)).toBeGreaterThan(z(other))
+    }
   })
 })

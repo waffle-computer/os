@@ -18,7 +18,7 @@ const SIZE = { width: 400, height: 300 }
 
 function populate(prefix: string): WmCommand[] {
   return [
-    addTerminal(`${prefix}term-1`, { restoreKey: 'term:1', backdrop: true }),
+    addTerminal(`${prefix}term-1`, { restoreKey: 'term:1' }),
     addTerminal(`${prefix}term-2`, { restoreKey: 'term:2' }),
     addWayland(`${prefix}wl-1`, SIZE, { restoreKey: 'wl:foot:0', appId: 'foot' }),
     addWayland(`${prefix}wl-2`, SIZE, { restoreKey: 'wl:weston:0', appId: 'weston' }),

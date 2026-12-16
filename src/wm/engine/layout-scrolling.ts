@@ -1,6 +1,13 @@
 import { WindowStateFlag, type WindowRect, type WindowStateFlagValue } from '../contract'
 import { LayoutConst } from './geometry'
-import { Presentation, type OutputPolicyInput, type Placement, type PolicyResult } from './model'
+import { overlayFills } from './layout-fill'
+import {
+  Presentation,
+  WindowFill,
+  type OutputPolicyInput,
+  type Placement,
+  type PolicyResult,
+} from './model'
 
 export const SCROLL_WIDTH_PRESETS = [0.35, 0.5, 0.67, 1] as const
 
@@ -76,8 +83,10 @@ export function solveScrolling(
         height: Math.max(1, rect.height - LayoutConst.TitleBarHeightPx),
       },
       baseStates: SCROLLING_STATES,
+      fill: WindowFill.None,
     })
   }
+  overlayFills(input, placements, layout.scrollLeftForFocus)
   return {
     placements,
     presentation: Presentation.Windows,

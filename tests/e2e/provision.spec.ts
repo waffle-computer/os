@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { confirmBar, current, open, ready, screen, test } from './workspace'
+import { confirmBar, current, open, ready, test } from './workspace'
 
 test('a second owner can acquire after deliberate release during library writes and finish the same install', async ({
   page,
@@ -15,7 +15,7 @@ test('a second owner can acquire after deliberate release during library writes 
   const owner = await current(page)
   const other = await context.newPage()
   await other.goto('/')
-  await expect.poll(() => screen(other)).toContain('Take over or retry?')
+  await expect(confirmBar(other, 'busy')).toBeFocused()
   await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'handoff'))
   const writing = owner.evaluate(async (s) => {
     const root = await s.runtime.filesystem.root('/', { symlinks: 'reject' })
@@ -46,7 +46,7 @@ test('a second owner can acquire after deliberate release during library writes 
   const releaseBar = confirmBar(page, 'release-workspace')
   await expect(releaseBar).toBeVisible()
   await releaseBar.locator('[data-action="release"]').click()
-  await expect.poll(() => screen(page)).toContain('Workspace released')
+  await expect(confirmBar(page, 'released')).toContainText('Workspace released')
   await other.keyboard.press('r')
   await ready(other)
   const successor = await current(other)
@@ -99,12 +99,12 @@ test('deliberate release cancels active archive inflation before releasing the d
   })
   const other = await context.newPage()
   await other.goto('/')
-  await expect.poll(() => screen(other)).toContain('Take over or retry?')
+  await expect(confirmBar(other, 'busy')).toBeFocused()
   await other.keyboard.press('t')
   const releaseBar = confirmBar(page, 'release-workspace')
   await expect(releaseBar).toBeVisible()
   await releaseBar.locator('[data-action="release"]').click()
-  await expect.poll(() => screen(page)).toContain('Workspace released')
+  await expect(confirmBar(page, 'released')).toContainText('Workspace released')
   expect(await page.evaluate(() => performance.getEntriesByName('cancelled').length)).toBe(1)
   await other.keyboard.press('r')
   await ready(other)

@@ -1,7 +1,14 @@
 import type { LayoutModeValue, WindowKindValue, WindowRect } from '../contract'
 import { sameRect } from './geometry'
 import type { LayerEntry } from './layers'
-import type { Placement, PolicyResult, PresentationValue, ShellModeValue, WmWindow } from './model'
+import {
+  WindowFill,
+  type Placement,
+  type PolicyResult,
+  type PresentationValue,
+  type ShellModeValue,
+  type WmWindow,
+} from './model'
 
 /** What a view needs to draw one window; unchanged windows keep the same object across frames. */
 export interface WindowView {
@@ -15,6 +22,14 @@ export interface WindowView {
   readonly visible: boolean
   readonly focused: boolean
   readonly borderless: boolean
+  /**
+   * The fill the layout applied, not merely requested, so restore and exit controls appear only
+   * where they change something.
+   */
+  readonly maximized: boolean
+  readonly fullscreen: boolean
+  /** The user is moving or resizing it right now. */
+  readonly interacting: boolean
 }
 
 export interface OutputView {
@@ -31,6 +46,8 @@ export interface OutputView {
 export interface WmFrame {
   readonly shell: ShellModeValue
   readonly focusedId: string | null
+  /** Console mode with `/dev/console` in front: the UI focuses the console view. */
+  readonly consoleFocused: boolean
   /** Every window, open order. */
   readonly windows: ReadonlyMap<string, WindowView>
   readonly outputs: ReadonlyMap<string, OutputView>
@@ -43,18 +60,32 @@ export function windowLabel(win: Pick<WmWindow, 'title' | 'appId' | 'id'>): stri
   return win.title || win.appId || win.id
 }
 
-function sameWindowView(a: WindowView, b: WindowView): boolean {
+/** What the window is and the chrome it is drawn with. */
+function sameChrome(a: WindowView, b: WindowView): boolean {
   return (
     a.kind === b.kind &&
     a.output === b.output &&
     a.label === b.label &&
     a.appId === b.appId &&
+    a.borderless === b.borderless &&
+    a.maximized === b.maximized &&
+    a.fullscreen === b.fullscreen
+  )
+}
+
+/** Where the window is and how it is stacked. */
+function samePlacement(a: WindowView, b: WindowView): boolean {
+  return (
     sameRect(a.rect, b.rect) &&
     a.zIndex === b.zIndex &&
     a.visible === b.visible &&
     a.focused === b.focused &&
-    a.borderless === b.borderless
+    a.interacting === b.interacting
   )
+}
+
+function sameWindowView(a: WindowView, b: WindowView): boolean {
+  return sameChrome(a, b) && samePlacement(a, b)
 }
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
@@ -76,6 +107,7 @@ export function buildWindowView(
   win: WmWindow,
   placement: Placement,
   focusedId: string | null,
+  interactingId: string | null,
   prev: WindowView | undefined,
 ): WindowView {
   const next: WindowView = {
@@ -89,6 +121,9 @@ export function buildWindowView(
     visible: placement.visible,
     focused: win.id === focusedId,
     borderless: placement.borderless,
+    maximized: placement.fill === WindowFill.Maximized,
+    fullscreen: placement.fill === WindowFill.Fullscreen,
+    interacting: win.id === interactingId,
   }
   return prev && sameWindowView(prev, next) ? prev : next
 }
@@ -124,6 +159,7 @@ export function shareFrame(prev: WmFrame, next: WmFrame): WmFrame {
   const same =
     prev.shell === next.shell &&
     prev.focusedId === next.focusedId &&
+    prev.consoleFocused === next.consoleFocused &&
     prev.layers === next.layers &&
     prev.persistEpoch === next.persistEpoch &&
     sameEntries(prev.windows, next.windows) &&

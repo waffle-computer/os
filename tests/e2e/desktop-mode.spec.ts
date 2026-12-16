@@ -1,0 +1,332 @@
+import { expect, type Locator, type Page } from '@playwright/test'
+import { LayoutMode, ShellMode, WindowKind, type LayoutModeValue } from '../../src/wm'
+import { LauncherItem } from '../../src/ui/shell/launcher'
+import { command, installBinary, start, submit } from './console'
+import {
+  FIRST_TERMINAL,
+  focusWindow,
+  loadDesktopModule,
+  openDesktop,
+  openTerminalWindow,
+  windowFrame,
+} from './desktop'
+import { buildWaylandShmGuestWasm } from './wayland-client'
+import { confirmBar, expectNoHostPrompt, halted, ready, screen, shellUrl, test } from './workspace'
+
+type DesktopHandle = Awaited<ReturnType<typeof loadDesktopModule>>
+
+const BUSY = 'held by another tab'
+/** Layout settles within a pixel of the stage once a window fills it. */
+const FILL_TOLERANCE_PX = 1
+
+async function box(locator: Locator) {
+  const rect = await locator.boundingBox()
+  if (!rect) throw new Error('element has no box')
+  return rect
+}
+
+function launcherItem(page: Page, item: string) {
+  return page.locator(`.wos-launcher-item[data-item="${item}"]`)
+}
+
+function layoutButton(page: Page, layout: LayoutModeValue) {
+  return page.locator(`.wos-top-layout[data-layout="${layout}"]`)
+}
+
+/** Whether `locator` covers the stage, to within a pixel. */
+async function fillsStage(page: Page, locator: Locator): Promise<boolean> {
+  const stage = await box(page.locator('#desktop-stage'))
+  const rect = await box(locator)
+  return [
+    rect.x - stage.x,
+    rect.y - stage.y,
+    rect.width - stage.width,
+    rect.height - stage.height,
+  ].every((delta) => Math.abs(delta) <= FILL_TOLERANCE_PX)
+}
+
+async function snapshot(desktop: DesktopHandle) {
+  return desktop.evaluate((d) => d.desktopSnapshot())
+}
+
+async function zIndex(page: Page, id: string): Promise<number> {
+  return windowFrame(page, id).evaluate((el) => Number(getComputedStyle(el).zIndex))
+}
+
+/** The window whose frame paints over every other at its own centre. */
+async function topmostAtCentre(page: Page, id: string): Promise<string | undefined> {
+  return windowFrame(page, id).evaluate((el) => {
+    const rect = el.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    return hit?.closest<HTMLElement>('.wos-win')?.dataset.windowId
+  })
+}
+
+function disjoint(a: { x: number; y: number; width: number; height: number }, b: typeof a) {
+  return (
+    a.y + a.height <= b.y || b.y + b.height <= a.y || a.x + a.width <= b.x || b.x + b.width <= a.x
+  )
+}
+
+/** One recovery banner, no host prompt in the console, and the banner never covers it. */
+async function expectSoleBanner(page: Page, id: string) {
+  const banner = confirmBar(page, id)
+  await expect(banner).toBeVisible()
+  await expect(confirmBar(page)).toHaveCount(1)
+  await expectNoHostPrompt(page)
+  await expect(page.locator('#console')).toBeVisible()
+  expect(disjoint(await box(banner), await box(page.locator('#console')))).toBe(true)
+}
+
+test('Terminal 1 opens in a real window that toggles full screen', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const frame = windowFrame(page, FIRST_TERMINAL)
+  await expect(frame.locator('.wos-win-title')).toHaveText('Terminal 1')
+  await expect(page.locator('.wos-top-title')).toHaveText('Terminal 1')
+  expect(await snapshot(desktop)).toMatchObject({
+    shell: ShellMode.Desktop,
+    windowIds: [FIRST_TERMINAL],
+    consoleInFront: false,
+  })
+  const stage = await box(page.locator('#desktop-stage'))
+  const windowed = await box(frame)
+  expect(windowed.width).toBeLessThan(stage.width)
+  expect(windowed.height).toBeLessThan(stage.height)
+
+  await frame.locator('.wos-win-fullscreen').click()
+  const exit = page.locator('.wos-top-exit-fullscreen')
+  await expect(exit).toBeVisible()
+  await expect(frame).toHaveClass(/is-borderless/)
+  await expect
+    .poll(async () => Math.abs((await box(frame)).width - stage.width))
+    .toBeLessThanOrEqual(FILL_TOLERANCE_PX)
+  await command(page, 'echo full', 'full')
+
+  await exit.click()
+  await expect(exit).toBeHidden()
+  await expect(frame).not.toHaveClass(/is-borderless/)
+  await expect.poll(async () => (await box(frame)).width).toBe(windowed.width)
+  await command(page, 'echo windowed', 'windowed')
+})
+
+test('full screen and maximize hold in every layout and follow layout changes', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  await openTerminalWindow(page, desktop)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
+  const frame = windowFrame(page, FIRST_TERMINAL)
+  const exit = page.locator('.wos-top-exit-fullscreen')
+
+  await frame.locator('.wos-win-fullscreen').click()
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling, LayoutMode.Floating]) {
+    await layoutButton(page, layout).click()
+    await expect(layoutButton(page, layout)).toHaveAttribute('aria-pressed', 'true')
+    await expect(exit).toBeVisible()
+    await expect(frame).toHaveClass(/is-borderless/)
+    await expect.poll(() => fillsStage(page, frame)).toBe(true)
+    expect(await topmostAtCentre(page, FIRST_TERMINAL)).toBe(FIRST_TERMINAL)
+  }
+
+  // Leaving full screen in Tiling puts the window back in its tile.
+  await layoutButton(page, LayoutMode.Tiling).click()
+  await exit.click()
+  await expect(exit).toBeHidden()
+  await expect(frame).not.toHaveClass(/is-borderless/)
+  await expect.poll(() => fillsStage(page, frame)).toBe(false)
+  await command(page, 'echo tiled', 'tiled')
+
+  // Maximize works in Tiling and Scrolling too, and its control says so.
+  const max = frame.locator('.wos-win-max')
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
+    await layoutButton(page, layout).click()
+    await max.click()
+    await expect(max).toHaveAttribute('aria-pressed', 'true')
+    await expect(frame).not.toHaveClass(/is-borderless/)
+    await expect.poll(() => fillsStage(page, frame)).toBe(true)
+    expect(await topmostAtCentre(page, FIRST_TERMINAL)).toBe(FIRST_TERMINAL)
+    await max.click()
+    await expect(max).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(() => fillsStage(page, frame)).toBe(false)
+  }
+  await command(page, 'echo restored', 'restored')
+})
+
+test('clicking any window raises it above the rest', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const second = await openTerminalWindow(page, desktop)
+  const third = await openTerminalWindow(page, desktop)
+  const ids = [FIRST_TERMINAL, second, third]
+  // Each target still shows an edge from under the cascade when it is clicked.
+  for (const id of [second, FIRST_TERMINAL, third]) {
+    await focusWindow(page, desktop, id)
+    const others = ids.filter((other) => other !== id)
+    const own = await zIndex(page, id)
+    for (const other of others) expect(own).toBeGreaterThan(await zIndex(page, other))
+    expect(await topmostAtCentre(page, id)).toBe(id)
+  }
+})
+
+test('closing the last window leaves the desktop up', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const hint = page.locator('.wos-desktop-hint')
+  await expect(hint).toBeHidden()
+  await submit(page, 'exit')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  await expect(hint).toBeVisible()
+  await expect(page.locator('.wos-top-bar')).toBeVisible()
+  await expect(page.getByRole('status')).toContainText('Ready')
+  expect(await snapshot(desktop)).toMatchObject({ windowIds: [], consoleInFront: false })
+
+  await hint.getByRole('button', { name: 'New terminal' }).click()
+  const terminal = page.locator(`.wos-win[data-window-kind="${WindowKind.Terminal}"]`)
+  await expect(terminal).toHaveCount(1)
+  await expect(hint).toBeHidden()
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await command(page, 'echo again', 'again')
+})
+
+test('the console drops down from the top bar and Alt+Shift+C', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const toggle = page.locator('.wos-top-console')
+  const panel = page.locator('#console')
+  await expect(panel).toBeHidden()
+
+  await toggle.click()
+  await expect(panel).toBeVisible()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true')
+  expect(await snapshot(desktop)).toMatchObject({ consoleOpen: true, consoleInFront: true })
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await command(page, 'echo from-console', 'from-console')
+
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(panel).toBeHidden()
+  await expect
+    .poll(() => snapshot(desktop))
+    .toMatchObject({
+      consoleOpen: false,
+      focusedId: FIRST_TERMINAL,
+    })
+  await command(page, 'echo from-window', 'from-window')
+
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(panel).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('the console chord and a new terminal close the launcher first', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const launcher = page.locator('.wos-launcher')
+  const panel = page.locator('#console')
+
+  await page.locator('.wos-top-launcher').click()
+  await expect(launcher).toBeVisible()
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(launcher).toBeHidden()
+  await expect(panel).toBeVisible()
+  await command(page, 'echo console', 'console')
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+
+  await page.locator('.wos-top-launcher').click()
+  await expect(launcher).toBeVisible()
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect(launcher).toBeHidden()
+  await expect.poll(async () => (await snapshot(desktop)).windowIds.length).toBe(2)
+  const second = (await snapshot(desktop)).windowIds[1]!
+  await expect.poll(async () => (await snapshot(desktop)).focusedId).toBe(second)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await command(page, 'echo second', 'second')
+})
+
+test('power off from the launcher halts into one banner beside the console', async ({ page }) => {
+  await openDesktop(page)
+  await page.locator('.wos-top-launcher').click()
+  await expect(page.locator('.wos-launcher')).toBeVisible()
+  await launcherItem(page, LauncherItem.PowerOff).click()
+  await halted(page)
+  await expect(page.locator('.wos-win')).toHaveCount(0)
+  await expectSoleBanner(page, 'halted')
+
+  await expect(confirmBar(page, 'halted')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
+  await ready(page)
+})
+
+test('reboot from the launcher shows the console on the stage, then reopens Terminal 1', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  const placements = await page.evaluateHandle(() => {
+    const el = document.querySelector<HTMLElement>('#console')!
+    const seen: string[] = []
+    const observer = new MutationObserver(() => seen.push(el.dataset.placement ?? ''))
+    observer.observe(el, { attributes: true, attributeFilter: ['data-placement'] })
+    return seen
+  })
+  await page.locator('.wos-top-launcher').click()
+  await launcherItem(page, LauncherItem.Reboot).click()
+  await expect
+    .poll(() => placements.evaluate((seen) => seen.filter((p, i) => p !== seen[i - 1]).join(',')), {
+      timeout: 60_000,
+    })
+    .toBe('stage,panel')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
+  await ready(page)
+  expect(await snapshot(desktop)).toMatchObject({
+    windowIds: [FIRST_TERMINAL],
+    focusedId: FIRST_TERMINAL,
+    consoleInFront: false,
+  })
+  await command(page, 'echo rebooted', 'rebooted')
+})
+
+test('a second tab shows the busy banner beside its console, never inside it', async ({ page }) => {
+  await openDesktop(page)
+  const other = await page.context().newPage()
+  await other.goto(shellUrl('/', ShellMode.Desktop))
+  await expect(other.getByRole('status')).toContainText(BUSY)
+  await expectSoleBanner(other, 'busy')
+  await expect(confirmBar(other, 'busy')).toBeFocused()
+  await expect(other.locator('.wos-win')).toHaveCount(0)
+})
+
+test('Console mode presents a GUI app full screen and returns to the console', async ({ page }) => {
+  await start(page)
+  const desktop = await loadDesktopModule(page)
+  await installBinary(page, '/home/user/wl-shm', await buildWaylandShmGuestWasm())
+  await submit(page, './wl-shm')
+  const win = page.locator('.wayland-window')
+  await expect(win).toBeVisible()
+  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: false })
+  const stage = await box(page.locator('#desktop-stage'))
+  await expect
+    .poll(async () => Math.abs((await box(win)).width - stage.width))
+    .toBeLessThanOrEqual(FILL_TOLERANCE_PX)
+  await expect(page.locator('.wos-top-bar')).toHaveCount(0)
+
+  // Alt+Shift+H steps back to the console and Alt+Shift+L to the app, in open order.
+  await page.keyboard.press('Alt+Shift+H')
+  await expect(win).toBeHidden()
+  await expect
+    .poll(() => snapshot(desktop))
+    .toMatchObject({ consoleInFront: true, focusedId: null })
+  await page.keyboard.press('Alt+Shift+L')
+  await expect(win).toBeVisible()
+  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: false })
+
+  // A kiosk window has no title bar, so the close chord asks the client to quit.
+  await page.keyboard.press('Alt+Shift+Q')
+  await expect(win).toHaveCount(0)
+  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: true, windowIds: [] })
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await command(page, 'echo back', 'back')
+
+  // As on a real console, ending the console's shell powers the machine off.
+  await submit(page, 'exit')
+  await halted(page)
+  await expectSoleBanner(page, 'halted')
+})

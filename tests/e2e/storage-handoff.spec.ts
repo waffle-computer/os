@@ -1,8 +1,7 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { current, open, ready, screen, test } from './workspace'
+import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
 
 const BUSY = 'held by another tab'
-const TAKEOVER_PROMPT = 'Take over or retry'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
 const STALE_WORKER = '__staleHandleWorker'
@@ -65,8 +64,7 @@ function phase(page: Page) {
 
 async function expectNeverBusy(page: Page) {
   expect(await statusLog(page)).not.toContain(BUSY)
-  expect(await screen(page)).not.toContain(TAKEOVER_PROMPT)
-  await expect(page.locator('[data-confirm-id="busy"]')).toHaveCount(0)
+  await expect(confirmBar(page, 'busy')).toHaveCount(0)
 }
 
 // A same-origin dedicated worker holds a sync access handle without any Web Lock, as a closing
@@ -166,6 +164,13 @@ async function expectHandoffTimeout(app: Page, file: string) {
   expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
   expect(state.message).toContain('restart the browser')
   await expect(app.getByRole('status')).toContainText('NoModificationAllowedError')
+  // The failure is one error banner that retries; nothing is offered for erasing.
+  const banner = confirmBar(app, 'error')
+  await expect(banner).toContainText('restart the browser')
+  await expect(banner.getByRole('button', { name: 'Retry' })).toBeVisible()
+  await expect(banner.getByRole('button', { name: 'Erase workspace' })).toHaveCount(0)
+  await expect(confirmBar(app, 'waiting')).toHaveCount(0)
+  await expectNoHostPrompt(app)
   await expectNeverBusy(app)
 }
 
@@ -178,6 +183,9 @@ async function bootPastStaleHandle(context: BrowserContext, page: Page, file: st
   await app.goto('/')
   await untilHandoffWait(app)
   expect((await settled(app)).message).toContain(`waffle-disks/waffle-os/${file}`)
+  // The wait is shown in the bar, never written into a terminal.
+  await expect(confirmBar(app, 'waiting')).toContainText(`waffle-disks/waffle-os/${file}`)
+  await expectNoHostPrompt(app)
   return app
 }
 
@@ -198,6 +206,7 @@ test('a stale meta handle released during the wait boots to Ready', async ({ con
   const state = await settled(app)
   expect(state.wait).toBeUndefined()
   expect(state.code).toBeUndefined()
+  await expect(confirmBar(app, 'waiting')).toHaveCount(0)
   await expectNeverBusy(app)
 })
 
@@ -250,10 +259,13 @@ test('a workspace with extents but no meta offers erase, which boots an empty wo
   expect(failed.code).toBe('CORRUPT_DISK')
   expect(failed.remedy).toBe('erase-workspace')
   await expect(app.getByRole('status')).toContainText('damaged')
+  const banner = confirmBar(app, 'error')
+  await expect(banner).toContainText('damaged')
+  await expectNoHostPrompt(app)
 
-  const erasing = await current(app)
-  await erasing.evaluate((s) => s.eraseWorkspace())
+  await banner.getByRole('button', { name: 'Erase workspace' }).click()
   await ready(app)
+  await expect(confirmBar(app)).toBeHidden()
   const fresh = await current(app)
   const survivor = await fresh.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase'))
   expect(survivor).toBeUndefined()

@@ -36,7 +36,8 @@ import {
   type LayerEntry,
 } from './layers'
 import { renderedFloatingRect, solveFloating } from './layout-floating'
-import { solveSoleTerminal, solveTabBar } from './layout-mobile'
+import { kioskCycle, solveKiosk } from './layout-kiosk'
+import { solveTabBar } from './layout-mobile'
 import { DEFAULT_SCROLL_FRACTION, solveScrolling } from './layout-scrolling'
 import { solveTiling } from './layout-tiling'
 import {
@@ -171,6 +172,8 @@ export class WmEngine {
   #focusMru: readonly string[] = []
   #focusedId: string | null = null
   #shell: ShellModeValue
+  /** Kiosk policy (Console mode): `/dev/console` is in front instead of a client. */
+  #consoleActive = true
   #interaction: Interaction | null = null
   #anchor: ResizeAnchor | null = null
   #revision = 0
@@ -189,6 +192,7 @@ export class WmEngine {
     const empty: WmFrame = {
       shell: this.#shell,
       focusedId: null,
+      consoleFocused: this.#shell === ShellMode.Console,
       windows: new Map(),
       outputs: new Map(),
       layers: this.#layers.entries,
@@ -267,13 +271,11 @@ export class WmEngine {
       })),
       windows: windows.map((win) => {
         const output = this.#outputs.get(win.output)!
-        const userPlaced = output.floating.isUserPositioned(win.id)
-        const rect = win.backdrop && !userPlaced ? null : output.floating.getRect(win.id)
         return {
           restoreKey: win.restoreKey!,
           output: win.output,
           kind: win.kind,
-          rect: rect ?? null,
+          rect: output.floating.getRect(win.id) ?? null,
           requested: win.requested,
           scrollFraction: output.scroll.get(win.id) ?? null,
         }
@@ -317,8 +319,15 @@ export class WmEngine {
     }
   }
 
+  /** `/dev/console` is in front in Console mode: no client has focus or is presented. */
+  get #kioskConsole(): boolean {
+    return this.#shell === ShellMode.Console && (this.#consoleActive || this.#windows.size === 0)
+  }
+
   #computeFrame(prev: WmFrame): { frame: WmFrame; configures: ConfigureEffect[] } {
-    const nextFocus = this.#layers.holdsFocus ? null : (this.#focusMru[0] ?? null)
+    const kioskConsole = this.#kioskConsole
+    const blocked = this.#layers.holdsFocus || kioskConsole
+    const nextFocus = blocked ? null : (this.#focusMru[0] ?? null)
     this.#focusedId = nextFocus
     const placements = new Map<string, Placement>()
     const outputs = new Map<string, OutputView>()
@@ -335,16 +344,19 @@ export class WmEngine {
     this.#placements = placements
     const views = new Map<string, WindowView>()
     const configures: ConfigureEffect[] = []
+    const interactingId = this.#interaction?.windowId ?? null
     for (const win of Array.from(this.#windows.values())) {
       const placement = placements.get(win.id)
       if (!placement) continue
-      views.set(win.id, buildWindowView(win, placement, nextFocus, prev.windows.get(win.id)))
+      const prevView = prev.windows.get(win.id)
+      views.set(win.id, buildWindowView(win, placement, nextFocus, interactingId, prevView))
       const configure = this.#configureFor(win, placement)
       if (configure) configures.push(configure)
     }
     const frame: WmFrame = {
       shell: this.#shell,
       focusedId: nextFocus,
+      consoleFocused: kioskConsole,
       windows: views,
       outputs,
       layers: this.#layers.entries,
@@ -363,8 +375,11 @@ export class WmEngine {
       interaction: this.#interaction,
       anchor: this.#anchor,
     }
-    const soleTerminal = windows.length === 1 && windows[0]!.kind === WindowKind.Terminal
-    if (output.layout === LayoutMode.Floating && soleTerminal) return solveSoleTerminal(input)
+    if (this.#shell === ShellMode.Console) {
+      const presented = this.#kioskConsole ? null : this.#focusMru[0]
+      const activeId = windows.find((win) => win.id === presented)?.id ?? null
+      return solveKiosk(input, activeId)
+    }
     if (isMobileViewport(output.viewport)) return solveTabBar(input)
     switch (output.layout) {
       case LayoutMode.Floating:
@@ -453,6 +468,7 @@ export class WmEngine {
       case WmCommandKind.SetShell:
         if (command.shell === this.#shell) return false
         this.#shell = command.shell
+        this.#interaction = null
         this.#revision++
         return true
       case WmCommandKind.OpenLayer:
@@ -500,7 +516,6 @@ export class WmEngine {
       committed: command.committed ?? { width: 0, height: 0 },
       requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
       pendingStateReply: command.stateReply ?? false,
-      backdrop: command.backdrop ?? false,
     }
     if (output.tiling.root !== null) {
       output.tiling.insert(win.id, this.#focusMru[0] ?? null, computeWorkArea(output.viewport))
@@ -509,6 +524,8 @@ export class WmEngine {
     this.#windows.set(win.id, win)
     const focus = command.focus ?? true
     this.#focusMru = focus ? [win.id].concat(this.#focusMru) : this.#focusMru.concat(win.id)
+    // A client that opens focused in Console mode presents at once.
+    if (focus) this.#consoleActive = false
     this.#revision++
     this.#applyRestore(win.id)
     return true
@@ -580,6 +597,7 @@ export class WmEngine {
     output.scroll.delete(id)
     if (this.#interaction?.windowId === id) this.#interaction = null
     if (this.#anchor?.windowId === id) this.#anchor = null
+    if (this.#windows.size === 0) this.#consoleActive = true
     this.#revision++
     return true
   }
@@ -588,6 +606,8 @@ export class WmEngine {
     const win = this.#windows.get(id)
     if (!win) return false
     let changed = false
+    const presents = this.#shell === ShellMode.Console && this.#consoleActive
+    if (presents) this.#consoleActive = false
     if (win.requested.minimized) {
       this.#windows.set(id, { ...win, requested: { ...win.requested, minimized: false } })
       this.#revision++
@@ -597,6 +617,7 @@ export class WmEngine {
       this.#focusMru = [id].concat(this.#focusMru.filter((other) => other !== id))
       return true
     }
+    if (presents) return true
     if (this.#focusedId !== id) return changed
     fx.refreshId = id
     return true
@@ -604,13 +625,25 @@ export class WmEngine {
 
   #focusAdjacent(delta: -1 | 1, fx: PassEffects): boolean {
     const ids = this.windowIds
+    if (this.#shell === ShellMode.Console) return this.#kioskStep(ids, delta, fx)
     if (ids.length <= 1) return false
     const current = this.#focusedId === null ? -1 : ids.indexOf(this.#focusedId)
     const next = current < 0 ? 0 : (current + delta + ids.length) % ids.length
     return this.#focus(ids[next]!, fx)
   }
 
+  /** Console mode steps over `[console, ...windows]` in open order (not MRU). */
+  #kioskStep(ids: readonly string[], delta: -1 | 1, fx: PassEffects): boolean {
+    if (ids.length === 0) return false
+    const current = this.#kioskConsole ? null : this.#focusedId
+    const next = kioskCycle(ids, current, delta)
+    if (next !== null) return this.#focus(next, fx)
+    this.#consoleActive = true
+    return true
+  }
+
   #floatingDesktop(win: WmWindow): OutputState | null {
+    if (this.#shell !== ShellMode.Desktop) return null
     const output = this.#outputs.get(win.output)!
     const floating = output.layout === LayoutMode.Floating && !isMobileViewport(output.viewport)
     return floating ? output : null

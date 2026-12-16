@@ -1,6 +1,15 @@
 import { expect, type Page } from '@playwright/test'
 import { submit } from './console'
-import { confirmBar, current, halted, open, ready, screen, test } from './workspace'
+import {
+  confirmBar,
+  current,
+  expectNoHostPrompt,
+  halted,
+  open,
+  ready,
+  screen,
+  test,
+} from './workspace'
 
 const busy = 'held by another tab'
 
@@ -12,8 +21,10 @@ async function contender(owner: Page) {
   return other
 }
 
+/** The busy banner holds focus, so `t` takes the workspace over. */
 async function take(page: Page) {
-  await expect.poll(() => screen(page)).toContain('Take over or retry? [t/r]')
+  await expect(confirmBar(page, 'busy')).toBeFocused()
+  await expectNoHostPrompt(page)
   await page.keyboard.press('t')
 }
 
@@ -56,7 +67,8 @@ test('live shell declines silent takeover across idle prompt, partial line, and 
     })
   })
   await releaseBar.locator('[data-action="release"]').click()
-  await expect.poll(() => screen(page)).toContain('Workspace released. Press Enter to reopen:')
+  await expect(confirmBar(page, 'released')).toContainText('Workspace released.')
+  await expectNoHostPrompt(page)
   expect(
     await owner.evaluate((s) => (Reflect.get(s, '__releaseWaylandCalls') as () => number)()),
   ).toBe(0)
@@ -71,6 +83,8 @@ test('live shell declines silent takeover across idle prompt, partial line, and 
   )
 
   await other.close()
+  // The user comes back to Tab A before typing in it.
+  await page.bringToFront()
   await page.keyboard.press('Enter')
   await ready(page)
 })

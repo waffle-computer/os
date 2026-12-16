@@ -2,11 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
   LayoutMode,
+  ResizeEdge,
   MAIN_OUTPUT,
   WindowStateFlag,
+  WindowStateKey,
   WmCommandKind,
+  type WmCommand,
 } from '../../../src/wm'
-import type { FakeElement } from './fake-dom'
+import { FakeEvent, type FakeElement } from './fake-dom'
 import { addTerminal, addWayland, clearLog, createViews } from './harness'
 
 const SIZE = { width: 400, height: 300 }
@@ -150,5 +153,178 @@ describe('FrameView', () => {
     h.abort.abort()
     expect(h.root.children).toEqual([])
     expect(wl.mount.parentElement).toBeNull()
+  })
+})
+
+describe('Window chrome', () => {
+  test('title-bar controls maximize, restore, go full screen and close', () => {
+    const h = createViews()
+    h.mount(addTerminal('term-1'))
+    h.mount(addWayland('wl-1', SIZE))
+    h.clock.tick()
+    expect(h.frameOf('wl-1').findFirst((el) => el.classList.contains('wos-win-fullscreen'))).toBe(
+      null,
+    )
+    const max = h.part('term-1', 'wos-win-max')
+    expect(max.attributes.get('aria-pressed')).toBe('false')
+    max.dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.get('term-1')!.requested.maximized).toBe(true)
+    expect(h.frameOf('term-1').classList.contains('is-maximized')).toBe(true)
+    expect(max.attributes.get('aria-pressed')).toBe('true')
+    expect(max.attributes.get('aria-label')).toBe('Restore (Alt+Shift+M)')
+
+    h.part('term-1', 'wos-win-bar').dispatchEvent(new FakeEvent('dblclick', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.get('term-1')!.requested.maximized).toBe(false)
+    expect(max.attributes.get('aria-label')).toBe('Maximize (Alt+Shift+M)')
+
+    h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.get('term-1')!.requested.fullscreen).toBe(true)
+    expect(h.frameOf('term-1').classList.contains('is-borderless')).toBe(true)
+
+    h.part('wl-1', 'wos-win-close').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    expect(h.log.closes).toEqual(['wl-1'])
+  })
+
+  test('maximize and full screen on a window behind another focus and raise it first', () => {
+    const h = createViews()
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    h.clock.tick()
+    expect(h.engine.focusedId).toBe('term-2')
+    const z = (id: string) => Number(h.frameOf(id).style.zIndex)
+    h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(h.engine.get('term-1')!.requested.fullscreen).toBe(true)
+    expect(z('term-1')).toBeGreaterThan(z('term-2'))
+
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-2' }])
+    h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.part('term-1', 'wos-win-max').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(h.engine.get('term-1')!.requested.maximized).toBe(true)
+    expect(z('term-1')).toBeGreaterThan(z('term-2'))
+
+    // Closing stays a press on the window behind: it never brings it forward first.
+    h.part('term-2', 'wos-win-close').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(h.log.closes).toEqual(['term-2'])
+  })
+})
+
+describe('Window motion', () => {
+  test('windows fade in on open and out on close, then detach', () => {
+    const h = createViews()
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('term-1'))
+    const frame = h.frameOf('term-1')
+    const [enter] = frame.animations
+    expect(enter!.keyframes[0]).toMatchObject({ opacity: 0 })
+    expect(enter!.keyframes.at(-1)).toMatchObject({ opacity: 1, transform: 'none' })
+
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'term-1' }])
+    h.clock.tick()
+    // The leaving frame is no longer a window, but stays drawn until its exit finishes.
+    expect(h.root.findFirst((el) => el.dataset.windowId === 'term-1')).toBeNull()
+    expect(frame.parentElement).not.toBeNull()
+    expect(frame.classList.contains('is-leaving')).toBe(true)
+    expect(frame.classList.contains('wos-terminal-window')).toBe(false)
+    expect(frame.dataset.windowKind).toBeUndefined()
+    expect(frame.attributes.get('aria-hidden')).toBe('true')
+    const exit = frame.animations.at(-1)!
+    expect(exit.keyframes.at(-1)).toMatchObject({ opacity: 0 })
+    exit.finish()
+    expect(frame.parentElement).toBeNull()
+  })
+
+  test('maximize slides with translate only; size changes at once', () => {
+    const h = createViews()
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    const frame = h.frameOf('term-2')
+    const before = frame.animations.length
+    h.engine.run([
+      { kind: WmCommandKind.ToggleState, id: 'term-2', state: WindowStateKey.Maximized },
+    ])
+    h.clock.tick()
+    const slide = frame.animations.slice(before)
+    expect(slide).toHaveLength(1)
+    for (const keyframe of slide[0]!.keyframes) {
+      expect(Object.keys(keyframe)).toEqual(['transform'])
+    }
+    expect(slide[0]!.keyframes.at(-1)!.transform).toBe('none')
+    expect(frame.style.width).toBe(`${DEFAULT_VIEWPORT.width}px`)
+  })
+
+  test('a drag cancels a running slide, so the frame follows the pointer at once', () => {
+    const h = createViews()
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    const frame = h.frameOf('term-2')
+    const maximize = {
+      kind: WmCommandKind.ToggleState,
+      id: 'term-2',
+      state: WindowStateKey.Maximized,
+    } as const
+    h.engine.run([maximize])
+    h.clock.tick()
+    h.engine.run([maximize])
+    h.clock.tick()
+    const restore = frame.animations.at(-1)!
+    expect(restore.playState).toBe('running')
+    h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+    h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 40, dy: 10 }])
+    h.clock.tick()
+    expect(restore.playState).toBe('idle')
+    expect(frame.animations.at(-1)).toBe(restore)
+  })
+
+  test('only a frame being dragged or resized holds a compositor layer', () => {
+    const h = createViews()
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    h.clock.tick()
+    const frame = h.frameOf('term-2')
+    const other = h.frameOf('term-1')
+    expect(frame.style.willChange ?? '').toBe('')
+    const ends: WmCommand[] = [
+      { kind: WmCommandKind.EndInteraction },
+      { kind: WmCommandKind.CancelInteraction },
+    ]
+    for (const end of ends) {
+      h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+      h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 12, dy: 4 }])
+      h.clock.tick()
+      expect(frame.style.willChange).toBe('translate')
+      expect(other.style.willChange ?? '').toBe('')
+      h.engine.run([end])
+      h.clock.tick()
+      expect(frame.style.willChange).toBe('')
+    }
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'term-2', edge: ResizeEdge.BottomRight }])
+    h.clock.tick()
+    expect(frame.style.willChange).toBe('translate')
+    h.engine.run([{ kind: WmCommandKind.CancelInteraction }])
+    h.clock.tick()
+    expect(frame.style.willChange).toBe('')
+  })
+
+  test('reduced motion animates nothing and detaches closed windows at once', () => {
+    const h = createViews()
+    h.mount(addTerminal('term-1'))
+    const frame = h.frameOf('term-1')
+    h.engine.run([
+      { kind: WmCommandKind.ToggleState, id: 'term-1', state: WindowStateKey.Maximized },
+    ])
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'term-1' }])
+    h.clock.tick()
+    expect(frame.animations).toEqual([])
+    expect(frame.parentElement).toBeNull()
   })
 })
