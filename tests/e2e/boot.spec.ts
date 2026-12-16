@@ -228,7 +228,8 @@ test('a transient server error is retried without failing the install', async ({
   expect(requests).toBe(2)
 })
 
-test('a stalled boot download is retried and the session boots', async ({ page }) => {
+test('a stalled boot download is retried and the session boots', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'The retry is engine-independent session code.')
   test.setTimeout(180_000)
   const stall = Promise.withResolvers<void>()
   let requests = 0
