@@ -38,6 +38,10 @@ const PointerType = {
   Touch: 'touch',
 } as const
 
+const SwitcherAction = {
+  NewTerminal: 'new-terminal',
+} as const
+
 function isTouchPointer(event: PointerEvent): boolean {
   return event.pointerType === PointerType.Touch
 }
@@ -253,26 +257,73 @@ function detachAllFrames(frames: Map<string, FrameNodes>, container: HTMLElement
   container.remove()
 }
 
+function createSwitcherButton(
+  doc: Document,
+  winId: string,
+  host: WmHost<HTMLElement>,
+  signal: AbortSignal,
+): HTMLButtonElement {
+  const btn = doc.createElement('button')
+  btn.type = 'button'
+  btn.className = 'wos-switch-btn'
+  btn.dataset.windowId = winId
+  btn.addEventListener('click', () => host.focus(winId), { signal })
+  return btn
+}
+
+function createSwitcherNewTerminalButton(
+  doc: Document,
+  host: WmHost<HTMLElement>,
+  signal: AbortSignal,
+): HTMLButtonElement {
+  const btn = doc.createElement('button')
+  btn.type = 'button'
+  btn.className = 'wos-switch-new-term'
+  btn.dataset.action = SwitcherAction.NewTerminal
+  btn.textContent = '+ Term'
+  btn.addEventListener('click', () => host.newTerminal(), { signal })
+  return btn
+}
+
 function updateMobileSwitcher(
   doc: Document,
   bar: HTMLElement,
+  buttons: Map<string, HTMLButtonElement>,
+  newTermBtn: HTMLButtonElement,
   snapshot: WmSnapshot<HTMLElement>,
   activeId: string | null,
   host: WmHost<HTMLElement>,
+  signal: AbortSignal,
 ): void {
-  bar.replaceChildren()
+  const liveIds = new Set(snapshot.windows.map((win) => win.id))
+  for (const [id, btn] of Array.from(buttons.entries())) {
+    if (liveIds.has(id)) continue
+    btn.remove()
+    buttons.delete(id)
+  }
   if (snapshot.windows.length <= 1) {
     bar.hidden = true
     return
   }
   bar.hidden = false
-  for (const win of snapshot.windows) {
-    const btn = doc.createElement('button')
-    btn.type = 'button'
-    btn.className = win.id === activeId ? 'wos-switch-btn is-active' : 'wos-switch-btn'
-    btn.textContent = win.title || win.appId || win.id
-    btn.addEventListener('click', () => host.focus(win.id))
-    bar.append(btn)
+  for (let i = 0; i < snapshot.windows.length; i++) {
+    const win = snapshot.windows[i]!
+    let btn = buttons.get(win.id)
+    if (!btn) {
+      btn = createSwitcherButton(doc, win.id, host, signal)
+      buttons.set(win.id, btn)
+    }
+    const label = win.title || win.appId || win.id
+    if (btn.textContent !== label) btn.textContent = label
+    const isActive = win.id === activeId
+    if (btn.classList.contains('is-active') !== isActive) {
+      btn.classList.toggle('is-active', isActive)
+    }
+    const ref = bar.children[i] ?? null
+    if (ref !== btn) bar.insertBefore(btn, ref)
+  }
+  if (bar.children[snapshot.windows.length] !== newTermBtn) {
+    bar.append(newTermBtn)
   }
 }
 
@@ -362,10 +413,13 @@ function createBaseManager(
       switcher.setAttribute('role', 'tablist')
       switcher.setAttribute('aria-label', 'Open windows')
       switcher.hidden = true
+      const newTermBtn = createSwitcherNewTerminalButton(doc, host, signal)
+      switcher.append(newTermBtn)
       layer.append(switcher)
       root.append(layer)
 
       const frames = new Map<string, FrameNodes>()
+      const switcherButtons = new Map<string, HTMLButtonElement>()
 
       const ensureFrames = (snap: WmSnapshot<HTMLElement>) => {
         const initialSync = frames.size === 0
@@ -394,6 +448,11 @@ function createBaseManager(
           if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
           nodes.frame.remove()
           frames.delete(id)
+          const btn = switcherButtons.get(id)
+          if (btn) {
+            btn.remove()
+            switcherButtons.delete(id)
+          }
         }
       }
 
@@ -427,7 +486,16 @@ function createBaseManager(
             snap.focusedId,
             snap.viewport,
           )
-          updateMobileSwitcher(doc, switcher, snap, mobile.activeId, host)
+          updateMobileSwitcher(
+            doc,
+            switcher,
+            switcherButtons,
+            newTermBtn,
+            snap,
+            mobile.activeId,
+            host,
+            signal,
+          )
           for (const win of snap.windows) {
             const nodes = frames.get(win.id)
             if (!nodes) continue
@@ -495,6 +563,7 @@ function createBaseManager(
           boundHost = null
           boundRender = null
           boundSignal = null
+          switcherButtons.clear()
           detachAllFrames(frames, layer)
         },
         { once: true },

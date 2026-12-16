@@ -427,22 +427,62 @@ test.describe('mobile multi-window switcher', () => {
     await submit(page, './wl-shm')
 
     const switcher = page.locator('.wos-mobile-switcher')
+    const newTermBtn = switcher.locator('[data-action="new-terminal"]')
     await expect(switcher).toBeVisible()
     await expect(switcher.locator('.wos-switch-btn')).toHaveCount(2)
+    await expect(newTermBtn).toBeVisible()
     await expect(page.locator('.wayland-window')).toBeVisible()
 
+    // Tag switcher buttons to assert DOM element identity survives switching and new windows.
+    await page.evaluate(() => {
+      const buttons = document.querySelectorAll<HTMLButtonElement>('.wos-mobile-switcher button')
+      for (const btn of buttons) {
+        btn.dataset.identityToken = btn.dataset.windowId ?? btn.dataset.action ?? 'unknown'
+      }
+    })
+
     // Switch to tty1 via mobile switcher bar; Wayland client stays alive in background.
-    await switcher.locator('.wos-switch-btn', { hasText: 'tty1' }).click()
+    await switcher.locator('.wos-switch-btn', { hasText: 'tty1' }).tap()
     await expect(page.locator('#terminal')).toBeVisible()
     await expect(page.locator('.wayland-window')).toBeHidden()
     await expect(page.locator('#keys')).toBeVisible()
 
     // Switch back to Wayland window and confirm its pixels are still live.
-    await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).click()
+    await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).tap()
     await expect(page.locator('.wayland-window')).toBeVisible()
     await expect
       .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
       .toEqual([0xff, 0x20, 0x10, 0xff])
+
+    // Tap + Term in the mobile switcher bar to open a second terminal window.
+    const desktopApi = await loadDesktopModule(page)
+    await newTermBtn.tap()
+    await waitTerminalReady(page, desktopApi, 3)
+    await expect(switcher.locator('.wos-switch-btn')).toHaveCount(3)
+    await expect(switcher.locator('.wos-switch-btn', { hasText: 'tty2' })).toHaveClass(/is-active/)
+    await command(page, 'echo MOBILE_NEW_TERM_OK', 'MOBILE_NEW_TERM_OK')
+
+    // Assert original window buttons and + Term kept their exact DOM elements.
+    const preservedTokens = await page.evaluate(() => ({
+      tty1:
+        document.querySelector<HTMLButtonElement>(
+          '.wos-mobile-switcher .wos-switch-btn[data-window-id="terminal-1"]',
+        )?.dataset.identityToken ?? null,
+      newTerm:
+        document.querySelector<HTMLButtonElement>(
+          '.wos-mobile-switcher [data-action="new-terminal"]',
+        )?.dataset.identityToken ?? null,
+    }))
+    expect(preservedTokens).toEqual({
+      tty1: 'terminal-1',
+      newTerm: 'new-terminal',
+    })
+
+    // Exit tty2 and switch back to the Wayland window.
+    await submit(page, 'exit')
+    await expect(switcher.locator('.wos-switch-btn')).toHaveCount(2)
+    await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).tap()
+    await expect(page.locator('.wayland-window')).toBeVisible()
 
     // Assert pinch-zoom immunity: visualViewport scale > 1.01 leaves <main> bounds unchanged.
     const beforeZoom = await page.locator('main').boundingBox()

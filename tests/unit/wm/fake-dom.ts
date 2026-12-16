@@ -88,6 +88,8 @@ export class FakeElement {
   hidden = false
   scrollLeft = 0
   type = ''
+  tabIndex = 0
+  value = ''
   #className = ''
 
   constructor(tagName: string, ownerDocument: FakeDocument) {
@@ -201,6 +203,29 @@ export class FakeElement {
     return null
   }
 
+  listenerCount(type: string): number {
+    return this.#listeners.filter((entry) => entry.type === type).length
+  }
+
+  focus(): void {
+    this.ownerDocument.activeElement = this
+  }
+
+  blur(): void {
+    if (this.ownerDocument.activeElement === this) {
+      this.ownerDocument.activeElement = null
+    }
+  }
+
+  getBoundingClientRect(): {
+    readonly left: number
+    readonly top: number
+    readonly width: number
+    readonly height: number
+  } {
+    return { left: 0, top: 0, width: 0, height: 0 }
+  }
+
   #invoke(event: FakeEvent, capture: boolean): void {
     for (const entry of this.#listeners.slice()) {
       if (entry.type === event.type && entry.capture === capture) {
@@ -210,8 +235,37 @@ export class FakeElement {
   }
 }
 
+export function stubGlobalWindow(
+  stub: Record<string, unknown> = {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  },
+): () => void {
+  const prev = Reflect.get(globalThis, 'window')
+  Reflect.set(globalThis, 'window', stub)
+  return () => {
+    if (prev === undefined) Reflect.deleteProperty(globalThis, 'window')
+    else Reflect.set(globalThis, 'window', prev)
+  }
+}
+
 export class FakeDocument {
+  readonly body: FakeElement
+  activeElement: FakeElement | null = null
+
+  constructor() {
+    this.body = new FakeElement('body', this)
+  }
+
   createElement(tag: string): FakeElement {
     return new FakeElement(tag, this)
+  }
+
+  addEventListener(
+    type: string,
+    fn: Listener,
+    options?: boolean | { capture?: boolean; signal?: AbortSignal },
+  ): void {
+    this.body.addEventListener(type, fn, options)
   }
 }

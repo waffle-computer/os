@@ -74,6 +74,7 @@ export class WmShell {
           this.#callbacks.onFocusRefreshed?.(id)
         },
         onCloseRequested: (id) => this.#callbacks.onCloseRequested(id),
+        onNewTerminal: () => this.#callbacks.onNewTerminal(),
         onLayoutReported: (placements) => {
           this.#callbacks.onLayoutReported(placements)
           this.#syncToolbar()
