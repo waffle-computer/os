@@ -2,7 +2,10 @@ import { expect, type Page } from '@playwright/test'
 import { HARDWARE_GPU_TAG } from './gpu-mode'
 import { open, test } from './workspace'
 
-const SOFTWARE_VENDORS = ['google', 'swiftshader', 'mesa/llvmpipe', 'apple-software']
+/** SwiftShader reports the `google` vendor. */
+const SOFTWARE_VENDORS = ['google']
+/** Software rasterizers name themselves in `architecture`, `device` or `description`. */
+const SOFTWARE_RENDERERS = ['swiftshader', 'llvmpipe', 'lavapipe', 'softpipe', 'apple-software']
 
 interface AdapterReport {
   readonly vendor: string
@@ -63,6 +66,11 @@ function expectHardware(report: AdapterReport | null) {
   expect(report, 'no WebGPU adapter').not.toBeNull()
   expect(report!.isFallbackAdapter).toBe(false)
   expect(SOFTWARE_VENDORS).not.toContain(report!.vendor.toLowerCase())
+  const identity = [report!.architecture, report!.device, report!.description]
+    .join(' ')
+    .toLowerCase()
+  const renderer = SOFTWARE_RENDERERS.find((name) => identity.includes(name))
+  expect(renderer, `software renderer: ${identity}`).toBeUndefined()
 }
 
 test(
