@@ -187,6 +187,34 @@ async function expectNoopCommit(h: HostHarness, payload: SurfaceCommitPayload): 
   expect(h.updateCalls).toEqual([])
 }
 
+function deliverShmCommitRange(
+  h: ReturnType<typeof createHostHarness>,
+  width: number,
+  height: number,
+  fromSeq: number,
+  toSeq: number,
+): void {
+  for (let seq = fromSeq; seq <= toSeq; seq++) {
+    h.deliver({
+      type: WorkerOutType.SurfaceCommit,
+      payload: makeShmCommit(width, height, { commitSeq: seq }),
+    })
+  }
+}
+
+function deliverGpuCommitRange(
+  h: ReturnType<typeof createHostHarness>,
+  makeGpuCommit: (width: number, height: number, ticket: number) => SurfaceCommitPayload,
+  width: number,
+  height: number,
+  fromTicket: number,
+  toTicket: number,
+): void {
+  for (let ticket = fromTicket; ticket <= toTicket; ticket++) {
+    h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(width, height, ticket) })
+  }
+}
+
 describe('CompositorHost geometry and toplevel deduplication', () => {
   let prevDocument: unknown
   let restoreWindow: (() => void) | undefined
@@ -225,12 +253,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       h.updateCalls.length = 0
 
       // 20 consecutive frames at 320x240 must emit 0 Change events and 0 updateWindow calls.
-      for (let seq = 2; seq <= 21; seq++) {
-        h.deliver({
-          type: WorkerOutType.SurfaceCommit,
-          payload: makeShmCommit(320, 240, { commitSeq: seq }),
-        })
-      }
+      deliverShmCommitRange(h, 320, 240, 2, 21)
       await h.flush()
       expect(h.presentCount()).toBe(21)
       expect(h.events).toEqual([])
@@ -360,9 +383,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
 
       h.events.length = 0
       h.updateCalls.length = 0
-      for (let ticket = 2; ticket <= 15; ticket++) {
-        h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(640, 480, ticket) })
-      }
+      deliverGpuCommitRange(h, makeGpuCommit, 640, 480, 2, 15)
       await h.flush()
       expect(gpuCommits).toBe(15)
       expect(h.events).toEqual([])

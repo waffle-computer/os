@@ -14,6 +14,7 @@ import {
   type WmHost,
   type WmSnapshot,
 } from './contract'
+import { WmChordAction } from './input'
 import {
   computeMobileLayout,
   computeScrollingColumns,
@@ -36,10 +37,6 @@ interface FrameNodes {
 
 const PointerType = {
   Touch: 'touch',
-} as const
-
-const SwitcherAction = {
-  NewTerminal: 'new-terminal',
 } as const
 
 function isTouchPointer(event: PointerEvent): boolean {
@@ -279,7 +276,7 @@ function createSwitcherNewTerminalButton(
   const btn = doc.createElement('button')
   btn.type = 'button'
   btn.className = 'wos-switch-new-term'
-  btn.dataset.action = SwitcherAction.NewTerminal
+  btn.dataset.action = WmChordAction.NewTerminal
   btn.textContent = '+ Term'
   btn.addEventListener('click', () => host.newTerminal(), { signal })
   return btn
@@ -295,12 +292,6 @@ function updateMobileSwitcher(
   host: WmHost<HTMLElement>,
   signal: AbortSignal,
 ): void {
-  const liveIds = new Set(snapshot.windows.map((win) => win.id))
-  for (const [id, btn] of Array.from(buttons.entries())) {
-    if (liveIds.has(id)) continue
-    btn.remove()
-    buttons.delete(id)
-  }
   if (snapshot.windows.length <= 1) {
     bar.hidden = true
     return
@@ -448,11 +439,8 @@ function createBaseManager(
           if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
           nodes.frame.remove()
           frames.delete(id)
-          const btn = switcherButtons.get(id)
-          if (btn) {
-            btn.remove()
-            switcherButtons.delete(id)
-          }
+          switcherButtons.get(id)?.remove()
+          switcherButtons.delete(id)
         }
       }
 

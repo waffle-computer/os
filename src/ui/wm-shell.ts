@@ -194,7 +194,7 @@ export class WmShell {
     const newTerm = doc.createElement('button')
     newTerm.type = 'button'
     newTerm.className = 'wos-wm-btn wos-wm-new-term'
-    newTerm.dataset.action = 'new-terminal'
+    newTerm.dataset.action = WmChordAction.NewTerminal
     newTerm.textContent = '+ Term'
     newTerm.addEventListener(
       'click',

@@ -414,6 +414,13 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await halted(page)
 })
 
+function tagMobileSwitcherButtons(): void {
+  const buttons = document.querySelectorAll<HTMLButtonElement>('.wos-mobile-switcher button')
+  for (const btn of buttons) {
+    btn.dataset.identityToken = btn.dataset.windowId ?? btn.dataset.action ?? 'unknown'
+  }
+}
+
 test.describe('mobile multi-window switcher', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
@@ -434,12 +441,7 @@ test.describe('mobile multi-window switcher', () => {
     await expect(page.locator('.wayland-window')).toBeVisible()
 
     // Tag switcher buttons to assert DOM element identity survives switching and new windows.
-    await page.evaluate(() => {
-      const buttons = document.querySelectorAll<HTMLButtonElement>('.wos-mobile-switcher button')
-      for (const btn of buttons) {
-        btn.dataset.identityToken = btn.dataset.windowId ?? btn.dataset.action ?? 'unknown'
-      }
-    })
+    await page.evaluate(tagMobileSwitcherButtons)
 
     // Switch to tty1 via mobile switcher bar; Wayland client stays alive in background.
     await switcher.locator('.wos-switch-btn', { hasText: 'tty1' }).tap()

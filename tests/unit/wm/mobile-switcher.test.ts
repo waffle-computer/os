@@ -45,6 +45,13 @@ function createMobileHarness() {
   }
 }
 
+function pumpWindowUpdates(tree: WindowTree<HTMLElement>, id: string, count: number): void {
+  for (let i = 1; i <= count; i++) {
+    tree.updateWindow(id, { title: `glxgears frame ${i}` })
+    tree.updateViewport({ height: 844 - (i % 2) })
+  }
+}
+
 describe('Mobile window switcher reconciliation', () => {
   test('stays hidden for a single window and preserves button DOM identity across updates, focus changes, and clicks', () => {
     const restoreWindow = stubGlobalWindow()
@@ -74,10 +81,7 @@ describe('Mobile window switcher reconciliation', () => {
       }
 
       // Repeated renders (title updates, viewport nudges, focus flips) must keep the exact same DOM buttons.
-      for (let i = 1; i <= 10; i++) {
-        h.tree.updateWindow('wl-1', { title: `glxgears frame ${i}` })
-        h.tree.updateViewport({ height: 844 - (i % 2) })
-      }
+      pumpWindowUpdates(h.tree, 'wl-1', 10)
       expect(replaceCalls).toBe(0)
       expect(h.windowButtons()).toEqual([termBtn, wlBtn])
       expect(h.newTermButton()).toBe(plusBtn)
@@ -119,6 +123,18 @@ describe('Mobile window switcher reconciliation', () => {
       // Closing down to one window hides the switcher again.
       h.tree.removeWindow('terminal-2')
       expect(h.switcher.hidden).toBe(true)
+
+      // Closing a window on desktop cleans up its switcher button before switching back to mobile.
+      h.addWin('wl-2', WindowKind.Wayland, 'studio')
+      h.addWin('terminal-3', WindowKind.Terminal, 'tty3')
+      expect(h.windowButtons()).toHaveLength(3)
+      h.tree.updateViewport({ width: 1280, height: 800 })
+      expect(h.switcher.hidden).toBe(true)
+      h.tree.removeWindow('wl-2')
+      h.tree.updateViewport({ width: 390, height: 844 })
+      expect(h.switcher.hidden).toBe(false)
+      expect(h.windowButtons().map((b) => b.dataset.windowId)).toEqual(['terminal-1', 'terminal-3'])
+      expect(h.switcher.children.at(-1)).toBe(plusBtn)
       expect(term2Btn.parentElement).toBeNull()
 
       // Detaching the manager aborts all click listeners cleanly.
