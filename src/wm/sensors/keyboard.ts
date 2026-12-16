@@ -1,4 +1,4 @@
-import type { BrowserDispatcher, CommandHandler } from '@shaulavo/hotkeys'
+import type { BrowserDispatcher, ChordOutcome, CommandHandler } from '@shaulavo/hotkeys'
 import {
   LayoutMode,
   WindowKind,
@@ -34,6 +34,8 @@ const KeyboardDomEvent = {
 const ESCAPE_KEY = 'Escape'
 const IME_PROCESS_KEY = 'Process'
 const IME_KEY_CODE = 229
+/** An Escape the router handles also ends a half-typed chord, as the user meant to back out. */
+const ESCAPE_ENDS_CHORD: ChordOutcome = 'superseded'
 
 export interface RouterEngine extends SensorEngine {
   readonly shell: ShellModeValue
@@ -72,7 +74,10 @@ function consume(event: Event): void {
   event.stopPropagation()
 }
 
-/** A chord acts once per press: auto-repeat passes on to whoever has focus. */
+/**
+ * A chord acts once per press. The dispatcher swallows the auto-repeat of a press it claimed; a
+ * repeat it never saw pressed passes on to whoever has focus.
+ */
 function once(run: () => void): CommandHandler<KeyboardEvent> {
   return (event) => {
     if (event.input?.repeat) return false
@@ -137,10 +142,14 @@ export class KeyboardRouter implements EventListenerObject {
   #onKeyDown(event: KeyboardEvent): void {
     if (isComposing(event)) return
     if (this.#isUnlockEscape(event)) {
+      this.#dispatcher.cancel(ESCAPE_ENDS_CHORD)
       this.#toClient(event)
       return
     }
-    if (this.#routeEscape(event)) return
+    if (this.#routeEscape(event)) {
+      this.#dispatcher.cancel(ESCAPE_ENDS_CHORD)
+      return
+    }
     // A claimed binding has already been prevented and stopped by the dispatcher.
     if (this.#dispatcher.claimKeybinding(event)) return
     this.#toClient(event)
