@@ -68,9 +68,6 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
     notice(text: string) {
       terminal.write(`\r\n${text}\r\n`)
     },
-    output(text: string) {
-      terminal.write(text)
-    },
     async write(bytes: Uint8Array) {
       if (bytes.length >= BULK) await terminal.writeBatched(bytes)
       else terminal.write(bytes)

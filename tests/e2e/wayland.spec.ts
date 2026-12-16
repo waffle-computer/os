@@ -6,10 +6,9 @@ import {
   installBinary,
   sampleCanvasPixel,
   screen,
-  start,
   submit,
 } from './console'
-import { canvasDigest, isGpuReplayUrl } from './desktop'
+import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop } from './desktop'
 import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
 import { test } from './workspace'
 
@@ -25,7 +24,7 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   page,
 }) => {
   const fetchedGpuReplay = trackGpuReplayRequests(page)
-  await start(page)
+  await openDesktop(page)
 
   // Verify malformed client is cleanly rejected without hurting the compositor or terminal.
   const badWasm = await buildMalformedWaylandGuestWasm()
@@ -65,7 +64,7 @@ test('unmodified weston-simple-shm animates live frames beside Ghostty and clean
   test.skip(!westonWasmPath || !existsSync(westonWasmPath), 'WESTON_SIMPLE_SHM_WASM not set')
 
   const fetchedGpuReplay = trackGpuReplayRequests(page)
-  await start(page)
+  const desktop = await openDesktop(page)
   const westonBytes = new Uint8Array(readFileSync(westonWasmPath!))
   await installBinary(page, '/home/user/weston-simple-shm', westonBytes)
 
@@ -93,7 +92,7 @@ test('unmodified weston-simple-shm animates live frames beside Ghostty and clean
   // Run 2: launch again, then terminate via SIGINT (Ctrl+C) in Ghostty.
   await submit(page, './weston-simple-shm')
   await expect(page.locator('.wayland-window').first()).toBeVisible()
-  await page.locator('#terminal').click({ position: { x: 10, y: 10 } })
+  await focusWindow(page, desktop, FIRST_TERMINAL)
   await page.keyboard.press('Control+c')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)

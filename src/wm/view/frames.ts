@@ -1,6 +1,14 @@
-import { ResizeEdge, WindowKind, type ResizeEdgeValue } from '../contract'
+import {
+  ResizeEdge,
+  WindowKind,
+  type WindowKindValue,
+  WindowStateKey,
+  type ResizeEdgeValue,
+  type WindowStateKeyValue,
+} from '../contract'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
-import { markPart, WmPart, hitPart } from '../sensors/parts'
+import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
+import { WindowMotion, type Offset } from './motion'
 import { TabBar } from './tab-bar'
 
 export interface MountLookup {
@@ -10,6 +18,7 @@ export interface MountLookup {
 export interface FrameViewActions {
   focus(id: string): void
   close(id: string): void
+  toggle(id: string, state: WindowStateKeyValue): void
   newTerminal(): void
   /** Logical focus as the engine sees it now (DOM focus may already agree). */
   focusedId(): string | null
@@ -31,23 +40,66 @@ const RESIZE_HANDLES: readonly (readonly [string, ResizeEdgeValue])[] = [
 const FrameClass = {
   Focused: 'is-focused',
   Borderless: 'is-borderless',
+  Maximized: 'is-maximized',
+  Leaving: 'is-leaving',
 } as const
 
-const FOCUS_IN_EVENT = 'focusin'
+const FrameDomEvent = {
+  Click: 'click',
+  DoubleClick: 'dblclick',
+  FocusIn: 'focusin',
+} as const
+
+const ARIA_PRESSED = 'aria-pressed'
+/**
+ * A frame the user is dragging or resizing gets its own compositor layer, so each move only
+ * re-composites the cached window and its shadow. Idle frames hold no extra layer.
+ */
+const INTERACTING_WILL_CHANGE = 'translate'
+const NO_WILL_CHANGE = ''
+
+/** Kind classes mark live windows only; a closing frame drops its class. */
+const KIND_CLASSES: Readonly<Record<WindowKindValue, string>> = {
+  [WindowKind.Wayland]: 'wayland-window',
+  [WindowKind.Terminal]: 'wos-terminal-window',
+}
+
+/** The state each title-bar toggle flips. */
+const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
+  [WmPart.Maximize, WindowStateKey.Maximized],
+  [WmPart.Fullscreen, WindowStateKey.Fullscreen],
+])
 
 interface FrameNodes {
   readonly frame: HTMLElement
   readonly bar: HTMLElement
   readonly title: HTMLElement
+  readonly maximize: HTMLElement
   readonly body: HTMLElement
   readonly mount: HTMLElement
   view: WindowView | null
 }
 
+function controlButton(
+  doc: Document,
+  part: WmPartValue,
+  className: string,
+  label: string,
+): HTMLButtonElement {
+  const button = doc.createElement('button')
+  button.type = 'button'
+  button.className = `wos-win-btn ${className}`
+  button.setAttribute('aria-label', label)
+  button.title = label
+  markPart(button, part)
+  return button
+}
+
 function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameNodes {
   const wayland = view.kind === WindowKind.Wayland
   const frame = doc.createElement('section')
-  frame.className = wayland ? 'wos-win wayland-window' : 'wos-win wos-terminal-window'
+  frame.className = 'wos-win'
+  frame.classList.add(KIND_CLASSES[view.kind])
   frame.dataset.windowId = view.id
   frame.dataset.windowKind = view.kind
   markPart(frame, WmPart.Frame)
@@ -57,13 +109,18 @@ function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameN
   markPart(bar, WmPart.Title)
   const title = doc.createElement('span')
   title.className = wayland ? 'wos-win-title wayland-title' : 'wos-win-title'
-  const close = doc.createElement('button')
-  close.type = 'button'
-  close.className = wayland ? 'wos-win-close wayland-close' : 'wos-win-close'
+  const controls = doc.createElement('div')
+  controls.className = 'wos-win-controls'
+  if (!wayland) {
+    const label = 'Full screen (Alt+Shift+F)'
+    controls.append(controlButton(doc, WmPart.Fullscreen, 'wos-win-fullscreen', label))
+  }
+  const maximize = controlButton(doc, WmPart.Maximize, 'wos-win-max', 'Maximize (Alt+Shift+M)')
+  const close = controlButton(doc, WmPart.Close, 'wos-win-close', 'Close window')
+  if (wayland) close.classList.add('wayland-close')
   close.textContent = '×'
-  close.setAttribute('aria-label', 'Close window')
-  markPart(close, WmPart.Close)
-  bar.append(title, close)
+  controls.append(maximize, close)
+  bar.append(title, controls)
 
   const body = doc.createElement('div')
   body.className = 'wos-win-body'
@@ -78,7 +135,7 @@ function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameN
     handle.dataset.wmEdge = String(edge)
     frame.append(handle)
   }
-  return { frame, bar, title, body, mount, view: null }
+  return { frame, bar, title, maximize, body, mount, view: null }
 }
 
 function writeAppId(frame: HTMLElement, appId: string): void {
@@ -90,12 +147,24 @@ function writeAppId(frame: HTMLElement, appId: string): void {
  * Writes only what changed between two views of one window. Returns whether the window's
  * geometry, visibility or chrome changed (what `layoutApplied` listeners measure).
  */
+function writeMaximized(nodes: FrameNodes, maximized: boolean): void {
+  nodes.frame.classList.toggle(FrameClass.Maximized, maximized)
+  nodes.maximize.setAttribute(ARIA_PRESSED, String(maximized))
+  const label = maximized ? 'Restore (Alt+Shift+M)' : 'Maximize (Alt+Shift+M)'
+  nodes.maximize.setAttribute('aria-label', label)
+  nodes.maximize.title = label
+}
+
 function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null): boolean {
   const { frame } = nodes
   if (prev?.label !== view.label) nodes.title.textContent = view.label
   if (prev?.appId !== view.appId) writeAppId(frame, view.appId)
   if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
+  if (prev?.maximized !== view.maximized) writeMaximized(nodes, view.maximized)
   if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
+  if (prev?.interacting !== view.interacting) {
+    frame.style.willChange = view.interacting ? INTERACTING_WILL_CHANGE : NO_WILL_CHANGE
+  }
   const { rect } = view
   const moved = prev?.rect.x !== rect.x || prev.rect.y !== rect.y
   const resizedX = prev?.rect.width !== rect.width
@@ -118,6 +187,30 @@ function detach(nodes: FrameNodes): void {
   nodes.frame.remove()
 }
 
+/** A closing frame stops being a window at once: sensors and tests no longer find it. */
+function retire(frame: HTMLElement, kind: WindowKindValue): void {
+  delete frame.dataset.windowId
+  delete frame.dataset.wmPart
+  delete frame.dataset.windowKind
+  frame.classList.remove(KIND_CLASSES[kind])
+  frame.classList.add(FrameClass.Leaving)
+  frame.setAttribute('aria-hidden', 'true')
+}
+
+function movedFrom(prev: WindowView | null, view: WindowView): boolean {
+  return prev !== null && (prev.rect.x !== view.rect.x || prev.rect.y !== view.rect.y)
+}
+
+/**
+ * A window slides (translate-only FLIP from engine deltas) when its position changed because it
+ * was maximized, restored, made fullscreen or re-laid out, never while it follows the pointer.
+ */
+function slides(view: WindowView, prev: WindowView | null, relaid: boolean): boolean {
+  if (!prev?.visible || !view.visible) return false
+  if (prev.rect.x === view.rect.x && prev.rect.y === view.rect.y) return false
+  return relaid || prev.maximized !== view.maximized || prev.fullscreen !== view.fullscreen
+}
+
 /**
  * Keyed window frames for one output. Builds chrome once per window, moves the registered
  * mount in once and never re-parents it, and writes only the fields that changed.
@@ -129,6 +222,7 @@ export class FrameView {
   readonly #tabBar: TabBar
   readonly #mounts: MountLookup
   readonly #actions: FrameViewActions
+  readonly #motion: WindowMotion
   readonly #frames = new Map<string, FrameNodes>()
   #output: OutputView | null = null
 
@@ -143,6 +237,7 @@ export class FrameView {
     this.#doc = root.ownerDocument
     this.#mounts = mounts
     this.#actions = actions
+    this.#motion = new WindowMotion(this.#doc)
     const layer = this.#doc.createElement('div')
     layer.className = 'wos-wm'
     this.#tabBar = new TabBar(
@@ -151,8 +246,11 @@ export class FrameView {
       signal,
     )
     layer.append(this.#tabBar.element)
-    layer.addEventListener('click', (event) => this.#onClick(event), { signal })
-    layer.addEventListener(FOCUS_IN_EVENT, (event) => this.#onFocusIn(event), { signal })
+    layer.addEventListener(FrameDomEvent.Click, (event) => this.#onClick(event), { signal })
+    layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
+      signal,
+    })
+    layer.addEventListener(FrameDomEvent.FocusIn, (event) => this.#onFocusIn(event), { signal })
     root.append(layer)
     this.#layer = layer
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
@@ -169,9 +267,10 @@ export class FrameView {
     const prev = this.#output
     this.#output = output
     let wrote = prev !== output && this.#applyOutput(output, prev)
+    const relaid = prev !== null && prev.layout !== output.layout
     for (const id of output.windowIds) {
       const view = frame.windows.get(id)
-      if (view && this.#applyWindow(view)) wrote = true
+      if (view && this.#applyWindow(view, relaid)) wrote = true
     }
     if (this.#removeStale(new Set(output.windowIds))) wrote = true
     // After the windows, so the browser clamps the scroll against the new layout's width.
@@ -202,12 +301,25 @@ export class FrameView {
     return (prevScroll ?? 0) !== scrollLeft
   }
 
-  #applyWindow(view: WindowView): boolean {
+  #applyWindow(view: WindowView, relaid: boolean): boolean {
     const nodes = this.#frames.get(view.id) ?? this.#build(view)
     if (!nodes || nodes.view === view) return false
     const prev = nodes.view
     nodes.view = view
-    return writeFrame(nodes, view, prev)
+    const from = slides(view, prev, relaid) ? this.#slideOrigin(nodes, prev!) : null
+    // A frame that moves without sliding (a drag) must not keep running an older slide.
+    if (!from && (view.interacting || movedFrom(prev, view))) this.#motion.stopSlide(nodes.frame)
+    const wrote = writeFrame(nodes, view, prev)
+    if (from) this.#motion.slide(nodes.frame, from, () => this.#actions.layoutApplied())
+    if (!prev && view.visible) this.#motion.enter(nodes.frame, () => this.#actions.layoutApplied())
+    return wrote
+  }
+
+  /** Where the frame is drawn now relative to its new base position (`nodes.view`). */
+  #slideOrigin(nodes: FrameNodes, prev: WindowView): Offset {
+    const next = nodes.view!.rect
+    const live = this.#motion.liveOffset(nodes.frame, this.#layer, next)
+    return live ?? { x: prev.rect.x - next.x, y: prev.rect.y - next.y }
   }
 
   #build(view: WindowView): FrameNodes | undefined {
@@ -223,23 +335,40 @@ export class FrameView {
     let removed = false
     for (const [id, nodes] of Array.from(this.#frames)) {
       if (live.has(id)) continue
-      detach(nodes)
       this.#frames.delete(id)
       removed = true
+      if (!nodes.view?.visible) {
+        detach(nodes)
+        continue
+      }
+      retire(nodes.frame, nodes.view.kind)
+      this.#motion.exit(nodes.frame, () => detach(nodes))
     }
     return removed
   }
 
   #onClick(event: MouseEvent): void {
     const hit = hitPart(event.target)
-    if (hit?.part !== WmPart.Close) return
+    if (!hit || !isControlPart(hit.part)) return
     event.stopPropagation()
-    this.#actions.close(hit.windowId)
+    const state = TOGGLE_PARTS.get(hit.part)
+    if (state === undefined) {
+      this.#actions.close(hit.windowId)
+      return
+    }
+    this.#actions.toggle(hit.windowId, state)
+  }
+
+  /** Double-clicking a title bar maximizes or restores its window. */
+  #onDoubleClick(event: MouseEvent): void {
+    const hit = hitPart(event.target)
+    if (hit?.part !== WmPart.Title) return
+    this.#actions.toggle(hit.windowId, WindowStateKey.Maximized)
   }
 
   #onFocusIn(event: FocusEvent): void {
     const hit = hitPart(event.target)
-    if (!hit || hit.part === WmPart.Close) return
+    if (!hit || isControlPart(hit.part)) return
     if (this.#actions.focusedId() === hit.windowId) return
     this.#actions.focus(hit.windowId)
   }

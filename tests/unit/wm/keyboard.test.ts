@@ -126,9 +126,30 @@ describe('KeyboardRouter', () => {
     const newTerminal = press(h, { ...CHORD, code: 'Enter', key: 'Enter' })
     expect(newTerminal.down.defaultPrevented).toBe(false)
     expect(h.newTerminals).toBe(0)
-    const focusNext = press(h, { ...CHORD, code: 'KeyL', key: 'L' })
-    expect(focusNext.down.defaultPrevented).toBe(true)
-    expect(h.engine.focusedId).toBe('term-1')
+    for (const code of ['KeyC', 'KeyF']) {
+      const inactive = press(h, { ...CHORD, code, key: code.slice(-1) })
+      expect(inactive.down.defaultPrevented).toBe(false)
+    }
+    expect(h.consoleToggles).toBe(0)
+    expect(h.engine.get('wl-1')!.requested.fullscreen).toBe(false)
+    // From the last-opened window, the next target is the console, then windows in open order.
+    const steps = Array.from({ length: 4 }, () => {
+      const focusNext = press(h, { ...CHORD, code: 'KeyL', key: 'L' })
+      expect(focusNext.down.defaultPrevented).toBe(true)
+      return h.engine.focusedId
+    })
+    expect(steps).toEqual([null, 'term-1', 'term-2', 'wl-1'])
+  })
+
+  test('Desktop mode chords toggle the console and full screen', () => {
+    const h = withWindows()
+    const toggle = press(h, { ...CHORD, code: 'KeyC', key: 'C' })
+    expect(toggle.down.defaultPrevented).toBe(true)
+    expect(h.consoleToggles).toBe(1)
+    press(h, { ...CHORD, code: 'KeyF', key: 'F' })
+    expect(h.engine.get('wl-1')!.requested.fullscreen).toBe(true)
+    press(h, { ...CHORD, code: 'KeyF', key: 'F' })
+    expect(h.engine.get('wl-1')!.requested.fullscreen).toBe(false)
   })
 
   test('IME composition passes through untouched, even Escape over an open layer', () => {

@@ -1,0 +1,178 @@
+import type { CompositorWmPort } from '../../compositor/host'
+import {
+  DismissReason,
+  LayoutMode,
+  MAIN_OUTPUT,
+  WindowKind,
+  WmCommandKind,
+  WmEngine,
+  WmViews,
+  type FrameClock,
+  type KeyboardClient,
+  type LayerEntry,
+  type LayoutModeValue,
+  type ShellModeValue,
+  type ViewportMetrics,
+  type WindowKindValue,
+  type WindowStateKeyValue,
+  type WmEffectsPort,
+} from '../../wm'
+
+const TERMINAL_RESTORE_PREFIX = 'term:'
+const TERMINAL_ID_PREFIX = 'terminal-'
+
+/** Engine effects (focus effects run after the frame is in the DOM) plus shell actions. */
+export interface ShellWmCallbacks extends WmEffectsPort {
+  layoutApplied(): void
+  newTerminal(): void
+  toggleConsole(): void
+  keyboard(): KeyboardClient | null
+}
+
+export interface TerminalWindowOptions {
+  readonly id: string
+  readonly title: string
+  readonly mount: HTMLElement
+}
+
+function frameClock(view: Window): FrameClock {
+  return {
+    requestFrame: (callback) => view.requestAnimationFrame(callback),
+    cancelFrame: (handle) => view.cancelAnimationFrame(handle),
+  }
+}
+
+/** The window manager as the shell uses it: one engine, its views and the compositor port. */
+export class ShellWm {
+  readonly engine: WmEngine
+  readonly views: WmViews
+  /** What the compositor host drives the window manager through. */
+  readonly compositorPort: CompositorWmPort
+  readonly #stage: HTMLElement
+
+  /** Draws into `stage` and watches its size for as long as `signal` is live. */
+  constructor(
+    stage: HTMLElement,
+    shell: ShellModeValue,
+    callbacks: ShellWmCallbacks,
+    signal: AbortSignal,
+  ) {
+    this.#stage = stage
+    const view = stage.ownerDocument.defaultView!
+    const clock = frameClock(view)
+    this.engine = new WmEngine(
+      {
+        configure: (id, size, states, force) => callbacks.configure(id, size, states, force),
+        focusChanged: (id) => {
+          this.engine.frame.flush()
+          callbacks.focusChanged(id)
+        },
+        focusRefreshed: (id) => {
+          this.engine.frame.flush()
+          callbacks.focusRefreshed(id)
+        },
+        closeRequested: (id) => callbacks.closeRequested(id),
+        layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
+      },
+      { clock, viewport: this.#measureViewport(), shell },
+    )
+    this.views = new WmViews({
+      engine: this.engine,
+      clock,
+      client: () => callbacks.keyboard(),
+      onNewTerminal: () => callbacks.newTerminal(),
+      onToggleConsole: () => callbacks.toggleConsole(),
+      onLayoutApplied: () => callbacks.layoutApplied(),
+    })
+    this.compositorPort = {
+      run: (commands) => this.engine.run(commands),
+      registerMount: (id, element) => this.views.registerMount(id, element),
+      unregisterMount: (id) => this.views.unregisterMount(id),
+      registerLayerElement: (layerId, element, signal) =>
+        this.views.registerLayerElement(layerId, element, signal),
+      adopt: (windowId, edge) => this.views.adopt(windowId, edge),
+    }
+    this.views.attachOutput(MAIN_OUTPUT, stage, signal)
+    // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
+    // without a window resize when either appears.
+    const resize = new ResizeObserver(() => this.updateViewport())
+    resize.observe(stage)
+    signal.addEventListener('abort', () => resize.disconnect(), { once: true })
+  }
+
+  get layout(): LayoutModeValue {
+    return this.engine.layoutOf(MAIN_OUTPUT) ?? LayoutMode.Floating
+  }
+
+  setLayout(layout: LayoutModeValue): void {
+    this.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
+  }
+
+  updateViewport(): void {
+    const viewport = this.#measureViewport()
+    this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
+  }
+
+  /** Registers the terminal's mount, then adds and focuses its window. */
+  addTerminal(options: TerminalWindowOptions): void {
+    this.views.registerMount(options.id, options.mount)
+    const ordinal = options.id.startsWith(TERMINAL_ID_PREFIX)
+      ? options.id.slice(TERMINAL_ID_PREFIX.length)
+      : options.id
+    this.engine.run([
+      {
+        kind: WmCommandKind.AddWindow,
+        id: options.id,
+        windowKind: WindowKind.Terminal,
+        restoreKey: `${TERMINAL_RESTORE_PREFIX}${ordinal}`,
+        title: options.title,
+        focus: true,
+      },
+    ])
+    this.engine.frame.flush()
+  }
+
+  removeWindow(id: string): void {
+    this.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
+    this.views.unregisterMount(id)
+    this.engine.frame.flush()
+  }
+
+  toggleState(id: string, state: WindowStateKeyValue): void {
+    this.engine.run([{ kind: WmCommandKind.ToggleState, id, state }])
+  }
+
+  /** Whether a window of this kind is open (`kind` omitted: any window). */
+  hasWindows(kind?: WindowKindValue): boolean {
+    const windows = Array.from(this.engine.windowIds, (id) => this.engine.get(id))
+    return windows.some((win) => win !== undefined && (kind === undefined || win.kind === kind))
+  }
+
+  isOpen(layerId: string): boolean {
+    return this.engine.layers.some((layer) => layer.id === layerId)
+  }
+
+  openLayer(layer: LayerEntry): void {
+    this.engine.run([{ kind: WmCommandKind.OpenLayer, layer }])
+  }
+
+  /** Closes a layer its owner closed; the owner is not told again. */
+  closeLayer(id: string): void {
+    this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
+  }
+
+  #measureViewport(): ViewportMetrics {
+    const view = this.#stage.ownerDocument.defaultView!
+    const rect = this.#stage.getBoundingClientRect()
+    return {
+      width: Math.max(1, Math.round(rect.width || view.innerWidth)),
+      height: Math.max(1, Math.round(rect.height || view.innerHeight)),
+      safeTop: 0,
+      safeRight: 0,
+      safeBottom: 0,
+      safeLeft: 0,
+      keyboardInsetBottom: 0,
+      scale: Math.max(1, view.devicePixelRatio || 1),
+    }
+  }
+}

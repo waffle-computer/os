@@ -1,7 +1,7 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
-import { canvasDigest, isGpuReplayUrl, loadDesktopModule } from './desktop'
+import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { current, open, ready, reset, test } from './workspace'
@@ -409,8 +409,7 @@ test('Wayland SHM runs from /bin/dash -c and /bin/bash -c with zero early GPU re
 }) => {
   test.setTimeout(LONG_TIMEOUT_MS)
   const replay = recordReplayRequests(page)
-  await start(page)
-  const desktop = await loadDesktopModule(page)
+  const desktop = await openDesktop(page)
 
   await command(page, `${Shell.BinDash} -c 'echo dash-plain | grep dash-plain'`, 'dash-plain')
   await command(page, `${Shell.BinBash} -c 'echo bash-plain | grep bash-plain'`, 'bash-plain')
@@ -444,8 +443,7 @@ test.describe('Chromium software WebGPU from shells', () => {
       })
       const page = await context.newPage()
       const replay = recordReplayRequests(page)
-      await start(page)
-      const desktop = await loadDesktopModule(page)
+      const desktop = await openDesktop(page)
 
       await command(page, `${Shell.BinDash} -c 'echo no-replay-dash'`, 'no-replay-dash')
       await command(page, `${Shell.BinBash} -c 'echo no-replay-bash'`, 'no-replay-bash')

@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { closeWaylandWindow, installBinary, screen, start, submit } from './console'
+import { installBinary, screen, start, submit } from './console'
 import {
   buildPointerLockGuestWasm,
   POINTER_LOCK_TITLE,
@@ -49,7 +49,8 @@ async function canvasBox(page: Page) {
  * moves the page's pointer but not that cursor. When Pointer Lock engages, Chromium
  * dispatches a pointer move to that cursor, sometimes before the grant. A surface elsewhere
  * would really lose the pointer, and the compositor would rightly cancel the lock. Covering
- * the origin keeps Chromium's cursor and the test's pointer on the same surface.
+ * the origin keeps Chromium's cursor and the test's pointer on the same surface. Console mode
+ * presents the client from the viewport origin; Desktop mode's top bar holds the origin.
  */
 async function launchGuest(page: Page) {
   await start(page)
@@ -59,6 +60,8 @@ async function launchGuest(page: Page) {
   await expect(win.locator('.wayland-title')).toHaveText(POINTER_LOCK_TITLE)
   // The window maps before the guest asks for the lock; click only once the lock exists.
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Ready)
+  // The window fades in with a `transform` animation, which would override the offset below.
+  await win.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
   const mapped = await canvasBox(page)
   const cover = `translate(${-(mapped.x + ORIGIN_INSET_PX)}px, ${-(mapped.y + ORIGIN_INSET_PX)}px)`
   await shiftWindow(page, cover)
@@ -68,10 +71,13 @@ async function launchGuest(page: Page) {
   return { center: { x: box.x + box.width / 2, y: box.y + box.height / 2 }, cover, box }
 }
 
-/** Returns the window to where the window manager placed it, so its chrome is reachable. */
+/** Returns the window to where the window manager placed it and asks the client to quit. */
 async function closeGuest(page: Page) {
   await shiftWindow(page, null)
-  await closeWaylandWindow(page)
+  // A presented client has no title bar; the close chord sends it xdg_toplevel.close.
+  await page.keyboard.press('Alt+Shift+Q')
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
 /** Clicks the surface and waits until both the client and the browser report the lock. */

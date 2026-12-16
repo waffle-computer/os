@@ -27,6 +27,17 @@ export const Presentation = {
 
 export type PresentationValue = (typeof Presentation)[keyof typeof Presentation]
 
+/** How a layout presents a window's maximized or fullscreen request. */
+export const WindowFill = {
+  None: 'none',
+  /** Fills the work area with its title bar. */
+  Maximized: 'maximized',
+  /** Fills the work area without decorations, above the windows it covers. */
+  Fullscreen: 'fullscreen',
+} as const
+
+export type WindowFillValue = (typeof WindowFill)[keyof typeof WindowFill]
+
 export const InteractionKind = {
   Move: 'move',
   Resize: 'resize',
@@ -57,11 +68,6 @@ export interface WmWindow {
   readonly requested: WindowStateSet
   /** A client state request awaits a configure reply. */
   readonly pendingStateReply: boolean
-  /**
-   * The console terminal: it fills the work area behind every other window until the user moves
-   * it, is never raised, and drops its border while it is the only terminal beside GUI clients.
-   */
-  readonly backdrop: boolean
 }
 
 /**
@@ -85,6 +91,8 @@ export interface Placement {
   /** Client content size to configure (frame minus chrome). */
   readonly configure: Size
   readonly baseStates: readonly WindowStateFlagValue[]
+  /** The fill the layout applied: what window controls and the top bar report. */
+  readonly fill: WindowFillValue
 }
 
 export interface PolicyResult {
