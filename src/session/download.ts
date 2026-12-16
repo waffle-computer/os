@@ -2,8 +2,13 @@ import { readPythonStdlib } from './archive'
 import { Mode, PYTHON, type Image, type Unit, type FileRecord } from './catalog'
 import { digest } from './disk'
 
-const IDLE_MS = 30_000
 export const SLOTS = 4
+export interface RetryPolicy {
+  attempts: number
+  stallMs: number
+  backoffMs: number
+}
+const RETRY: RetryPolicy = { attempts: 1, stallMs: 30_000, backoffMs: 0 }
 export interface Payload {
   unit: Unit
   bytes?: Uint8Array
@@ -11,11 +16,16 @@ export interface Payload {
   members?: ReadonlyMap<string, Uint8Array>
 }
 
-async function download(url: string | URL, length: number, stop: AbortSignal) {
+export async function download(
+  url: string | URL,
+  length: number,
+  stop: AbortSignal,
+  policy = RETRY,
+) {
   const abort = new AbortController()
   const signal = AbortSignal.any([stop, abort.signal])
   const timeout = () =>
-    setTimeout(() => abort.abort(new Error('Download stalled: ' + url)), IDLE_MS)
+    setTimeout(() => abort.abort(new Error('Download stalled: ' + url)), policy.stallMs)
   let timer = timeout()
   try {
     signal.throwIfAborted()
