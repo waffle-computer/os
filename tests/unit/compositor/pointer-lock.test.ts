@@ -7,7 +7,16 @@ import {
   type PointerLockElement,
 } from '../../../src/compositor/pointer-lock'
 
-type LockBehavior = 'grant' | 'unsupported-then-grant' | 'deny' | 'error-event' | 'hang'
+type LockBehavior =
+  | 'grant'
+  | 'unsupported-then-grant'
+  | 'deny'
+  | 'error-event'
+  | 'hang'
+  | 'manual'
+  | 'sync-unsupported-legacy'
+
+const unsupported = () => new DOMException('raw input unavailable', 'NotSupportedError')
 
 class FakeDocument implements PointerLockDocument {
   pointerLockElement: Element | null = null
@@ -36,6 +45,7 @@ class FakeDocument implements PointerLockDocument {
 class FakeElement implements PointerLockElement {
   readonly calls: (boolean | undefined)[] = []
   grant: () => void = () => {}
+  reject: (error: DOMException) => void = () => {}
 
   constructor(
     readonly doc: FakeDocument,
@@ -48,8 +58,14 @@ class FakeElement implements PointerLockElement {
       // Chromium and Firefox also fire pointerlockerror for the rejected request, after the
       // caller has already issued the plain fallback.
       setTimeout(() => this.doc.fireError(), 0)
-      return Promise.reject(new DOMException('raw input unavailable', 'NotSupportedError'))
+      return Promise.reject(unsupported())
     }
+    if (this.behavior === 'sync-unsupported-legacy') {
+      if (options?.unadjustedMovement) throw unsupported()
+      queueMicrotask(() => this.doc.fireError())
+      return
+    }
+    if (this.behavior === 'manual') return this.#manual()
     if (this.behavior === 'deny') {
       return Promise.reject(new DOMException('no activation', 'NotAllowedError'))
     }
@@ -76,6 +92,17 @@ class FakeElement implements PointerLockElement {
     }
     this.doc.setLock(this)
     return Promise.resolve()
+  }
+
+  /** Settles only when the test calls `grant` or `reject`. */
+  #manual(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.grant = () => {
+        this.doc.setLock(this)
+        resolve()
+      }
+      this.reject = reject
+    })
   }
 }
 
@@ -106,7 +133,7 @@ describe('PointerLockController', () => {
     const element = new FakeElement(h.doc, 'unsupported-then-grant')
     h.controller.request(target(1, 7), element)
     await settle()
-    expect(element.calls).toEqual([true, undefined])
+    expect(element.calls).toStrictEqual([true, undefined])
     expect(h.reports).toEqual([[1, 7, PointerLockOutcome.Locked]])
     expect(h.controller.isLockedTo(element)).toBe(true)
   })
@@ -169,6 +196,71 @@ describe('PointerLockController', () => {
     h.controller.dispose()
     expect(h.doc.exits).toBe(1)
     expect(h.reports).toEqual([[6, 1, PointerLockOutcome.Locked]])
+  })
+
+  test('a superseded attempt neither falls back nor keeps a late grant', async () => {
+    const h = harness()
+    const first = new FakeElement(h.doc, 'manual')
+    const second = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(1, 1), first)
+    h.controller.request(target(1, 2), second)
+    first.reject(unsupported())
+    await settle()
+    expect(first.calls).toStrictEqual([true])
+
+    const third = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(1, 3), third)
+    second.grant()
+    await settle()
+    expect(h.doc.exits).toBe(1)
+    expect(h.doc.pointerLockElement).toBeNull()
+    third.grant()
+    await settle()
+    expect(h.reports).toEqual([
+      [1, 1, PointerLockOutcome.Failed],
+      [1, 2, PointerLockOutcome.Failed],
+      [1, 3, PointerLockOutcome.Locked],
+    ])
+    expect(h.controller.isLockedTo(third)).toBe(true)
+  })
+
+  test('cancel and dispose before the NotSupportedError fallback skip it', async () => {
+    const h = harness()
+    const cancelled = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(2, 1), cancelled)
+    h.controller.cancel(2, 1)
+    cancelled.reject(unsupported())
+    await settle()
+    expect(cancelled.calls).toStrictEqual([true])
+
+    const disposed = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(2, 2), disposed)
+    h.controller.dispose()
+    disposed.reject(unsupported())
+    await settle()
+    expect(disposed.calls).toStrictEqual([true])
+    expect(h.reports).toEqual([])
+  })
+
+  test('a synchronous NotSupportedError still lets a legacy fallback fail by event', async () => {
+    const h = harness()
+    h.controller.request(target(3, 1), new FakeElement(h.doc, 'sync-unsupported-legacy'))
+    await settle()
+    expect(h.reports).toEqual([[3, 1, PointerLockOutcome.Failed]])
+  })
+
+  test('a new grant on the locked element releases the previous owner first', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'grant')
+    h.controller.request(target(4, 1), element)
+    h.controller.request(target(4, 2), element)
+    await settle()
+    expect(h.reports).toEqual([
+      [4, 1, PointerLockOutcome.Locked],
+      [4, 1, PointerLockOutcome.Released],
+      [4, 2, PointerLockOutcome.Locked],
+    ])
+    expect(h.controller.activeTarget?.token).toBe(2)
   })
 
   test('converts event timestamps to whole microseconds', () => {

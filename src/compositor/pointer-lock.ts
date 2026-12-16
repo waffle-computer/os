@@ -31,7 +31,6 @@ export type PointerLockReport = (
 interface LockAttempt {
   readonly target: PointerLockTarget
   readonly element: PointerLockElement
-  cancelled: boolean
   /** Engines without the promise API report failure only through `pointerlockerror`. */
   legacy: boolean
 }
@@ -39,19 +38,6 @@ interface LockAttempt {
 /** Converts a DOM event timestamp (ms since the time origin) to whole microseconds. */
 export function eventMicroseconds(timeStampMs: number): number {
   return Math.round(timeStampMs * MICROSECONDS_PER_MS)
-}
-
-async function requestLock(attempt: LockAttempt): Promise<void> {
-  try {
-    // Raw deltas suit 3D viewports. Engines without OS support reject with NotSupportedError.
-    const result = attempt.element.requestPointerLock({ unadjustedMovement: true })
-    attempt.legacy = !(result instanceof Promise)
-    await result
-    return
-  } catch (error) {
-    if (!(error instanceof DOMException) || error.name !== NOT_SUPPORTED_ERROR) throw error
-  }
-  await attempt.element.requestPointerLock()
 }
 
 function sameTarget(a: PointerLockTarget, connectionGen: number, token: number): boolean {
@@ -68,6 +54,8 @@ export class PointerLockController {
   readonly #report: PointerLockReport
   #pending: LockAttempt | null = null
   #active: LockAttempt | null = null
+  /** Cancelled or superseded attempts the browser may still grant; such a grant is exited. */
+  readonly #abandoned = new Set<LockAttempt>()
   #disposed = false
 
   constructor(doc: PointerLockDocument, report: PointerLockReport, signal: AbortSignal) {
@@ -92,17 +80,23 @@ export class PointerLockController {
       return
     }
     const superseded = this.#pending
-    const attempt: LockAttempt = { target, element, cancelled: false, legacy: false }
-    this.#pending = attempt
-    if (superseded && !superseded.cancelled)
+    if (superseded) {
+      this.#abandon(superseded)
       this.#report(superseded.target, PointerLockOutcome.Failed)
+    }
+    // A new request owns its element, so an older grant to it is no longer stale.
+    for (const old of this.#abandoned) {
+      if (old.element === element) this.#abandoned.delete(old)
+    }
+    const attempt: LockAttempt = { target, element, legacy: false }
+    this.#pending = attempt
     void this.#lock(attempt)
   }
 
   /** Worker-side deactivation: drop the attempt or exit the lock without reporting back. */
   cancel(connectionGen: number, token: number): void {
     if (this.#pending && sameTarget(this.#pending.target, connectionGen, token)) {
-      this.#pending.cancelled = true
+      this.#abandon(this.#pending)
     }
     if (this.#active && sameTarget(this.#active.target, connectionGen, token)) {
       this.#exitActive()
@@ -110,26 +104,54 @@ export class PointerLockController {
   }
 
   releaseConnection(connectionGen: number): void {
-    if (this.#pending?.target.connectionGen === connectionGen) this.#pending.cancelled = true
+    if (this.#pending?.target.connectionGen === connectionGen) this.#abandon(this.#pending)
     if (this.#active?.target.connectionGen === connectionGen) this.#exitActive()
   }
 
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
-    if (this.#pending) this.#pending.cancelled = true
+    if (this.#pending) this.#abandon(this.#pending)
     if (this.#active) this.#exitActive()
   }
 
   async #lock(attempt: LockAttempt): Promise<void> {
+    let issued: boolean
     try {
-      await requestLock(attempt)
+      issued = await this.#requestLock(attempt)
     } catch {
       this.#fail(attempt)
       return
     }
+    if (!issued) {
+      this.#abandoned.delete(attempt)
+      return
+    }
     // Engines differ on whether the promise settles before or after `pointerlockchange`.
     this.#onChange()
+  }
+
+  /** Returns `false` when the attempt went stale before its fallback request was issued. */
+  async #requestLock(attempt: LockAttempt): Promise<boolean> {
+    try {
+      // Raw deltas suit 3D viewports. Engines without OS support reject with NotSupportedError.
+      const result = attempt.element.requestPointerLock({ unadjustedMovement: true })
+      attempt.legacy = !(result instanceof Promise)
+      await result
+      return true
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== NOT_SUPPORTED_ERROR) throw error
+    }
+    if (this.#pending !== attempt) return false
+    const fallback = attempt.element.requestPointerLock()
+    attempt.legacy = !(fallback instanceof Promise)
+    await fallback
+    return true
+  }
+
+  #abandon(attempt: LockAttempt): void {
+    if (this.#pending === attempt) this.#pending = null
+    this.#abandoned.add(attempt)
   }
 
   #exitActive(): void {
@@ -146,14 +168,27 @@ export class PointerLockController {
       this.#report(active.target, PointerLockOutcome.Released)
     }
     const pending = this.#pending
-    if (!pending || element !== pending.element) return
-    this.#pending = null
-    if (pending.cancelled || this.#disposed) {
-      this.#doc.exitPointerLock()
+    if (pending && element === pending.element) {
+      this.#promote(pending)
       return
     }
-    this.#active = pending
-    this.#report(pending.target, PointerLockOutcome.Locked)
+    this.#exitIfAbandoned(element)
+  }
+
+  #promote(attempt: LockAttempt): void {
+    this.#pending = null
+    const previous = this.#active
+    this.#active = attempt
+    if (previous) this.#report(previous.target, PointerLockOutcome.Released)
+    this.#report(attempt.target, PointerLockOutcome.Locked)
+  }
+
+  #exitIfAbandoned(element: Element | null): void {
+    if (element === null || element === this.#active?.element) return
+    const stale = Array.from(this.#abandoned).filter((attempt) => attempt.element === element)
+    if (stale.length === 0) return
+    for (const attempt of stale) this.#abandoned.delete(attempt)
+    this.#doc.exitPointerLock()
   }
 
   // Promise engines also fire `pointerlockerror` for the rejected unadjusted request, even
@@ -163,10 +198,9 @@ export class PointerLockController {
   }
 
   #fail(attempt: LockAttempt): void {
+    this.#abandoned.delete(attempt)
     if (this.#pending !== attempt) return
     this.#pending = null
-    if (!attempt.cancelled && !this.#disposed) {
-      this.#report(attempt.target, PointerLockOutcome.Failed)
-    }
+    this.#report(attempt.target, PointerLockOutcome.Failed)
   }
 }
