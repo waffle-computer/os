@@ -184,7 +184,9 @@ export class CompositorWorkerSession {
           ?.sendPointerEnter(msg.surfaceId, msg.x, msg.y)
         return
       case WorkerInType.PointerMotion:
-        this.#server?.getConnection(msg.connectionGen)?.sendPointerMotion(msg.timeMs, msg.x, msg.y)
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.sendPointerMotion(msg.timeMs, msg.x, msg.y, msg.relative)
         return
       case WorkerInType.PointerButton:
         this.#server
@@ -198,6 +200,11 @@ export class CompositorWorkerSession {
         return
       case WorkerInType.PointerLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendPointerLeave(msg.surfaceId)
+        return
+      case WorkerInType.PointerLockOutcome:
+        this.#server
+          ?.getConnection(msg.connectionGen)
+          ?.pointerConstraints.lockOutcome(msg.token, msg.outcome)
         return
       case WorkerInType.TouchDown:
         this.#server
@@ -360,6 +367,12 @@ export class CompositorWorkerSession {
         },
         onTextInputStateChanged: (event) => {
           this.#emit({ type: WorkerOutType.TextInputState, event })
+        },
+        onPointerLockRequested: (target) => {
+          this.#emit({ type: WorkerOutType.PointerLockRequest, ...target })
+        },
+        onPointerLockCancelled: (connectionGen, token) => {
+          this.#emit({ type: WorkerOutType.PointerLockCancel, connectionGen, token })
         },
         onClientDisconnected: (connectionGen) => {
           this.#cleanupConnection(connectionGen)

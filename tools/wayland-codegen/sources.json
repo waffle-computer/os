@@ -18,7 +18,9 @@
       "stable/viewporter/viewporter.xml": "dcb12279a03746301fe490aaed4b38a403485a925abfce2ccfceb644e104fe71",
       "staging/fractional-scale/fractional-scale-v1.xml": "42945a10487cebe2f16c2f0284f263957d78325748409bfa8bcada385b65f86a",
       "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml": "68753c4a85a28659e3aa1fe0f138329a8bf3dff0b4789f4663a2c7fedbfecf2f",
-      "unstable/text-input/text-input-unstable-v3.xml": "ea0548232f12abea2160955205b8537368485fa84955b00fddbada44c5fdd404"
+      "unstable/text-input/text-input-unstable-v3.xml": "ea0548232f12abea2160955205b8537368485fa84955b00fddbada44c5fdd404",
+      "unstable/relative-pointer/relative-pointer-unstable-v1.xml": "ab4930dd3084f732b6fdd12ee6dbd0a112a758ed8a57b170366391dbeb1a22ff",
+      "unstable/pointer-constraints/pointer-constraints-unstable-v1.xml": "5c536b05d8d8ac6c57ce04593c2308364d33620de5db917f9dc5bf55bb1245f7"
     }
   }
 }
