@@ -19,6 +19,14 @@ import {
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
+import {
+  PresenceRole,
+  type JoinWorkspaceOptions,
+  type LeaderRuntime,
+  type PresenceState,
+  type PresenceWait,
+  type WorkspacePresence,
+} from '@waffle-os/runtime/workspaces'
 import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
@@ -308,6 +316,76 @@ export interface MockBootHandle {
   rejectOutcome(error: unknown): void
 }
 
+const LEFT = 'left the presence'
+const FOLLOWED = 'another page leads'
+
+/**
+ * A presence the test drives. By default nobody else leads, so it starts this page's runtime a
+ * turn after joining; `follow`, `leaderGone` and `supersede` stand in for other pages.
+ */
+export class FakePresence implements WorkspacePresence {
+  onChange: ((state: PresenceState) => void) | undefined
+  readonly lease = undefined
+  state: PresenceState = { role: PresenceRole.Joining }
+  starts = 0
+  private attempt?: AbortController
+  runtime?: LeaderRuntime
+
+  constructor(
+    readonly workspace: string,
+    private readonly options: JoinWorkspaceOptions,
+    autoStart: boolean,
+  ) {
+    if (autoStart) queueMicrotask(() => this.start())
+  }
+
+  start(): void {
+    if (this.state.role === PresenceRole.Ended) return
+    const attempt = new AbortController()
+    this.attempt = attempt
+    this.starts++
+    this.set({ role: PresenceRole.Starting })
+    this.options.start({ signal: attempt.signal, onStartupStage: () => {} }).then(
+      (runtime) => {
+        if (attempt.signal.aborted) return
+        this.runtime = runtime
+        this.set({ role: PresenceRole.Leader })
+      },
+      (error: unknown) => {
+        if (!attempt.signal.aborted) this.end(error as Error)
+      },
+    )
+  }
+
+  set(state: PresenceState): void {
+    this.state = state
+    this.onChange?.(state)
+  }
+
+  /** Another page answered: abort any start and follow it. */
+  follow(wait?: PresenceWait): void {
+    this.attempt?.abort(new Error(FOLLOWED))
+    this.set(wait ? { role: PresenceRole.Follower, wait } : { role: PresenceRole.Follower })
+  }
+
+  /** The leader went, or this page's runtime was superseded: join again and start. */
+  rejoin(autoStart = true): void {
+    this.runtime = undefined
+    this.set({ role: PresenceRole.Joining })
+    if (autoStart) queueMicrotask(() => this.start())
+  }
+
+  end(error?: Error): void {
+    if (this.state.role === PresenceRole.Ended) return
+    this.attempt?.abort(new Error(LEFT))
+    this.set(error ? { role: PresenceRole.Ended, error } : { role: PresenceRole.Ended })
+  }
+
+  async leave(): Promise<void> {
+    this.end()
+  }
+}
+
 export function fixture(
   image: Image = {
     units: [],
@@ -342,6 +420,8 @@ export function fixture(
   const hostHubs: MockLocalListenerHub[] = []
   let nextPts = 1
   let nextGen = 1
+  const presences: FakePresence[] = []
+  const presenceControl = { autoStart: true }
 
   const root = {
     async unlink(path: string, { recursive }: { recursive: boolean }) {
@@ -550,6 +630,11 @@ export function fixture(
     async eraseCorrupt(name) {
       events.push(`erase ${name}`)
     },
+    joinWorkspace(workspace, options) {
+      const presence = new FakePresence(workspace, options, presenceControl.autoStart)
+      presences.push(presence)
+      return presence
+    },
   }
   const session = new Session(platform)
   function release(signal = new AbortController().signal) {
@@ -572,5 +657,7 @@ export function fixture(
       return hostHub
     },
     hostHubs,
+    presences,
+    presenceControl,
   }
 }

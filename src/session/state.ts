@@ -5,6 +5,8 @@ export const Phase = {
   Booting: 'booting',
   Busy: 'busy',
   Ready: 'ready',
+  /** Another tab runs Waffle OS; this one waits to take over when that tab goes. */
+  Following: 'following',
   Resetting: 'resetting',
   Failed: 'failed',
   Closed: 'closed',
@@ -32,6 +34,12 @@ export const Wait = {
   StorageHandoff: 'storage-handoff',
   /** Another owner still holds the workspace lock. */
   PreviousOwner: 'previous-owner',
+  /** Booting: a page that does not answer, likely suspended, has held the workspace for seconds. */
+  SuspendedLeader: 'suspended-leader',
+  /** Following: the leading tab is still starting. */
+  Leader: 'leader',
+  /** Following: the leading tab runs another version of Waffle OS. */
+  OtherVersion: 'other-version',
 } as const
 export type Wait = (typeof Wait)[keyof typeof Wait]
 
@@ -48,7 +56,7 @@ export interface State {
   readonly closing?: boolean
   readonly releasing?: boolean
   readonly resetFailed?: boolean
-  /** Booting: what startup is waiting for; `message` says it for the user. */
+  /** Booting or Following: what the tab is waiting for; `message` says it for the user. */
   readonly wait?: Wait
   /** Failed: the runtime's storage error code. */
   readonly code?: VfsErrorCode
@@ -68,4 +76,5 @@ export const Refusal = {
   Declined: 'declined',
 } as const
 export const WORKSPACE_BUSY = 'WORKSPACE_BUSY'
-export const BUSY_POLICY = 'error'
+// Under presence a refused lock is a wait: the page that holds it leads, and this one follows.
+export const BUSY_POLICY = 'wait'

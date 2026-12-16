@@ -39,7 +39,7 @@ test('one owner boots /sbin/init, seeds /etc, and tears down cleanly', async () 
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
     name: 'waffle-os',
-    onBusy: 'error',
+    onBusy: 'wait',
   })
   expect(options[0]?.workspaceOwnership?.reloadGraceMs).toBe(1200)
   expect(options[0]?.preparedReceipts).toEqual([])

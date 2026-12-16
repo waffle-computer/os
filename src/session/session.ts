@@ -14,7 +14,15 @@ import {
   VfsError,
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
-import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
+import {
+  PresenceRole,
+  type joinWorkspace,
+  type LeaderRuntime,
+  type PresenceStartup,
+  type PresenceState,
+  type WorkspacePresence,
+  type WorkspacesApi,
+} from '@waffle-os/runtime/workspaces'
 import { bootImage } from './boot'
 import { BOOT_CRITICAL_FAMILIES, type Image, type Manifest } from './catalog'
 import { PreviewDemos } from './demos'
@@ -26,6 +34,7 @@ import {
 import { HostControlServer, LifecycleEvent, type InitLifecycleEvent } from './host-control'
 import { registerCatalogLazyPaths, specForCommittedUnits } from './lazy-paths'
 import type { Confirmation } from './ownership'
+import { LEADER_CLOSED_MESSAGE, presenceFields } from './presence'
 import { Provisioner } from './provision'
 import {
   BUSY_POLICY,
@@ -60,6 +69,7 @@ export interface Platform {
   probeRuntimeSupport(): Promise<RuntimeSupport>
   requestTakeover: WorkspacesApi['requestTakeover']
   eraseCorrupt: WorkspacesApi['eraseCorrupt']
+  joinWorkspace: typeof joinWorkspace
 }
 
 export interface HostConfirmationPort {
@@ -88,6 +98,35 @@ const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
 const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
+const BOOT_FAILED = 'Waffle OS did not boot.'
+
+/** What one boot of this page's runtime does. */
+interface BootPlan {
+  readonly takeover?: boolean
+  readonly pinned?: Manifest
+  readonly message?: string
+  /** A storage handoff timeout joins presence once more before failing. */
+  readonly retryHandoff?: boolean
+}
+
+/** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
+const SETTLED: readonly Phase[] = [
+  Phase.Ready,
+  Phase.Following,
+  Phase.Failed,
+  Phase.Busy,
+  Phase.Closed,
+]
+
+/** Phases a failed start leaves the session in while its presence ends. */
+const FAILED: readonly Phase[] = [Phase.Failed, Phase.Busy]
+
+function aborted(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+}
+
+function ignore(): void {}
 
 const REFUSAL_MESSAGE = {
   [Refusal.Unresponsive]: 'The other tab did not respond. Close it or retry.',
@@ -156,6 +195,8 @@ function messageForOutcome(outcome: BootOutcome): string | undefined {
 interface CloseSteps {
   readonly flush: boolean
   readonly teardown: () => Promise<void>
+  /** Stay in the workspace's presence, which boots again or follows once the runtime is gone. */
+  readonly keepPresence?: boolean
 }
 
 /** A close publishes Closed with its halt reason, or settles the end state itself. */
@@ -193,6 +234,19 @@ export class Session {
   private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
   private snapshot: State = { phase: Phase.Closed }
   private ownerTeardown = false
+  private presence?: WorkspacePresence
+  /** What the presence's next start boots; after it, starts boot from disk with `restart`. */
+  private plan?: BootPlan
+  /** The message the next presence-driven boot shows, after a successor or a gone leader. */
+  private restart?: string
+  /** A plan to join presence with again once the current one ends, for a handoff retry. */
+  private retry?: BootPlan
+  /** The signal of the boot under way: the session's lifetime and presence's start together. */
+  private attempt?: AbortSignal
+  /** The boot under way inside a presence start; closing waits for it. */
+  private leading?: Promise<unknown>
+  private settling?: PromiseWithResolvers<void>
+  private resetting?: Promise<void>
 
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
@@ -235,19 +289,29 @@ export class Session {
   private publish(state: State): void {
     this.snapshot = state
     this.onChange?.(state)
+    if (state.closing || !SETTLED.includes(state.phase)) return
+    const settling = this.settling
+    this.settling = undefined
+    settling?.resolve()
+  }
+
+  private settled(): Promise<void> {
+    this.settling ??= Promise.withResolvers<void>()
+    return this.settling.promise
   }
 
   private update(fields: Partial<State>): void {
     this.publish({ ...this.state, ...fields })
   }
 
+  /** Join the workspace's presence: lead and boot, or follow the tab that leads. */
   open(): Promise<void> {
-    return this.start(() => this.boot(false))
+    return this.start(() => this.join({}))
   }
 
   takeOver(): Promise<void> {
     if (this.state.phase !== Phase.Busy) return Promise.resolve()
-    return this.start(() => this.boot(true))
+    return this.start(() => this.join({ takeover: true }))
   }
 
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
@@ -257,13 +321,118 @@ export class Session {
     return this.start(() => this.eraseAndBoot())
   }
 
-  private start(action: () => Promise<void>, message?: string): Promise<void> {
-    if (this.closing || this.transition || this.runtime) {
-      return this.closing ?? this.transition ?? Promise.resolve()
+  /** Boot by joining presence now, or after `action`'s work (an erase) when it returns a promise. */
+  private start(action: () => Promise<void> | void): Promise<void> {
+    // A presence whose start failed is ending, or joining again after the page hid mid-start.
+    const stale = this.presence && FAILED.includes(this.state.phase) ? this.presence : undefined
+    if (this.closing || this.transition || this.runtime || (this.presence && !stale)) {
+      return this.closing ?? this.settling?.promise ?? this.transition ?? Promise.resolve()
     }
     this.lifetime = new AbortController()
     this.ownerTeardown = false
-    return this.begin(Phase.Booting, action, message)
+    this.restart = undefined
+    this.presence = undefined
+    const settled = this.settled()
+    this.publish({ phase: Phase.Booting })
+    const pending = stale ? stale.leave().then(action) : action()
+    if (!pending) return settled
+    const transition = pending.finally(() => {
+      if (this.transition === transition) this.transition = undefined
+    })
+    this.transition = transition
+    return settled
+  }
+
+  private join(plan: BootPlan): void {
+    this.plan = plan
+    const presence = this.platform.joinWorkspace(WORKSPACE, {
+      start: (startup) => this.lead(presence, startup),
+    })
+    this.presence = presence
+    presence.onChange = (state) => this.presenceChanged(presence, state)
+  }
+
+  private async leavePresence(): Promise<void> {
+    const presence = this.presence
+    this.presence = undefined
+    this.retry = undefined
+    await presence?.leave().catch(ignore)
+  }
+
+  /** Presence found no leader: boot this page's runtime as the leader. */
+  private async lead(
+    presence: WorkspacePresence,
+    startup: PresenceStartup,
+  ): Promise<LeaderRuntime> {
+    // A successor's restart waits for the lost runtime's teardown; leaving presence ends the wait.
+    await Promise.race([this.closing?.catch(ignore), aborted(startup.signal)])
+    startup.signal.throwIfAborted()
+    if (presence !== this.presence) throw new Error(BOOT_FAILED)
+    if (this.lifetime.signal.aborted) {
+      this.lifetime = new AbortController()
+      this.ownerTeardown = false
+    }
+    const plan = this.plan ?? { message: this.restart }
+    this.plan = undefined
+    this.restart = undefined
+    const run = this.boot(plan, startup)
+    this.leading = run
+    try {
+      const runtime = await run
+      if (!runtime) throw new Error(BOOT_FAILED)
+      return runtime
+    } finally {
+      if (this.leading === run) this.leading = undefined
+    }
+  }
+
+  private presenceChanged(presence: WorkspacePresence, state: PresenceState): void {
+    if (presence !== this.presence) return
+    if (state.role === PresenceRole.Ended) {
+      this.presenceEnded(presence, state.error)
+      return
+    }
+    if (this.closing) return
+    const fields = presenceFields(state)
+    if (!fields) return
+    if (fields.phase === Phase.Following) {
+      // Whatever this page meant to boot, the next boot follows the leader's going.
+      this.plan = undefined
+      this.restart = LEADER_CLOSED_MESSAGE
+      this.publish(fields)
+      return
+    }
+    if (fields.wait) {
+      this.update(fields)
+      return
+    }
+    // Looking for a leader again: a booting page keeps its own progress.
+    if (this.state.phase !== Phase.Booting)
+      this.publish(this.restart ? { ...fields, message: this.restart } : fields)
+  }
+
+  /**
+   * Presence ended: a handoff retry joins again; an error while following or leading is a
+   * failure. Endings the session caused itself, a failed boot included, were already shown.
+   */
+  private presenceEnded(presence: WorkspacePresence, error: Error | undefined): void {
+    this.presence = undefined
+    const retry = this.retry
+    this.retry = undefined
+    if (retry) {
+      void presence.leave().then(() => {
+        if (!this.closing && !this.presence && !this.runtime) this.join(retry)
+      })
+      return
+    }
+    if (!error || this.closing) return
+    const { phase } = this.state
+    if (phase === Phase.Ready) {
+      void this.stop(describe(error))
+      return
+    }
+    if (phase === Phase.Following || phase === Phase.Booting)
+      this.publish({ phase: Phase.Failed, message: describe(error) })
   }
 
   private async eraseAndBoot(): Promise<void> {
@@ -282,17 +451,17 @@ export class Session {
       return
     }
     if (signal.aborted) return
-    await this.boot(false, undefined, ERASED_MESSAGE)
+    this.join({ message: ERASED_MESSAGE })
   }
 
-  private begin(phase: Phase, action: () => Promise<void>, message?: string): Promise<void> {
+  private begin(phase: Phase, action: () => Promise<void>): Promise<void> {
     const pending = Promise.resolve()
       .then(action)
       .finally(() => {
         this.transition = undefined
       })
     this.transition = pending
-    this.publish(message ? { phase, message } : { phase })
+    this.publish({ phase })
     return pending
   }
 
@@ -321,28 +490,25 @@ export class Session {
     }
   }
 
-  private async boot(
-    takeover: boolean,
-    pinned?: Manifest,
-    message?: string,
-    retryHandoff = true,
-  ): Promise<void> {
-    const { signal } = this.lifetime
+  private async boot(plan: BootPlan, startup: PresenceStartup): Promise<Runtime | undefined> {
+    const { pinned, message } = plan
+    const signal = AbortSignal.any([this.lifetime.signal, startup.signal])
+    this.attempt = signal
     try {
       signal.throwIfAborted()
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
-      if (takeover && !(await this.requestRelease(signal))) return
-      if (signal.aborted) return
+      if (plan.takeover && !(await this.requestRelease(signal))) return undefined
+      if (signal.aborted) return undefined
 
-      const runtime = this.create(signal)
+      const runtime = this.create(signal, startup.onStartupStage)
       const { record, held, storage } = await bootImage(
         runtime,
         this.platform.image,
         signal,
         pinned,
       )
-      if (signal.aborted) return
+      if (signal.aborted) return undefined
 
       this.waiting = new AbortController()
       this.demos = new PreviewDemos()
@@ -428,9 +594,10 @@ export class Session {
         parked: runtime.filesystem.state.parked ?? false,
       })
       if (!pinned && !signal.aborted) this.image.start()
+      return runtime
     } catch (error) {
-      const retry = retryHandoff ? () => this.boot(false, pinned, message, false) : undefined
-      await this.bootFailed(error, signal, retry)
+      await this.bootFailed(error, signal, plan)
+      return undefined
     }
   }
 
@@ -457,10 +624,13 @@ export class Session {
     return hostControl
   }
 
-  private create(signal: AbortSignal): Runtime {
+  private create(signal: AbortSignal, observe: PresenceStartup['onStartupStage']): Runtime {
     const runtime: Runtime = this.platform.createRuntime({
       preparedReceipts: this.platform.image.units.map((unit) => unit.receipt),
-      onStartupStage: (stage, detail) => this.startupStage(signal, stage, detail),
+      onStartupStage: (stage, detail) => {
+        this.startupStage(signal, stage, detail)
+        observe(stage, detail)
+      },
       filesystem: {
         name: WORKSPACE,
         storage: OPFS,
@@ -494,7 +664,8 @@ export class Session {
 
   /**
    * The runtime lost its storage. A successor that wrote the workspace while this page was parked
-   * means a reboot from what it saved; any other loss is a failure to show.
+   * sends the page back through presence, which follows that tab or boots from what it saved; any
+   * other loss is a failure to show.
    */
   private lose(runtime: Runtime, loss: OwnerLoss): void {
     if (this.runtime !== runtime) return
@@ -503,6 +674,7 @@ export class Session {
     void this.runClose({
       flush: false,
       teardown: () => this.abandonGuest(),
+      keepPresence: loss.reason === OwnerLossReason.Superseded,
       settle: () => this.afterLoss(loss),
     })
   }
@@ -512,19 +684,21 @@ export class Session {
       this.publish({ phase: Phase.Failed, ...lossFailure({ reason, message }) })
       return
     }
+    this.restart = SUPERSEDED_MESSAGE
     this.publish({
       phase: Phase.Closed,
       haltReason: HaltReason.Superseded,
       message: SUPERSEDED_MESSAGE,
       synced: false,
     })
-    void this.start(() => this.boot(false, undefined, SUPERSEDED_MESSAGE), SUPERSEDED_MESSAGE)
+    // Presence went on while the runtime was torn down: show where it is now.
+    const { presence } = this
+    if (presence) this.presenceChanged(presence, presence.state)
   }
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
   private startupStage(signal: AbortSignal, stage: RuntimeStartupStage, detail: unknown): void {
-    if (signal.aborted || signal !== this.lifetime.signal || this.state.phase !== Phase.Booting)
-      return
+    if (signal.aborted || signal !== this.attempt || this.state.phase !== Phase.Booting) return
     const wait = startupWait(stage, detail)
     if (wait) {
       this.update(wait)
@@ -533,17 +707,19 @@ export class Session {
     if (this.state.wait && endsWait(stage)) this.update({ wait: undefined, message: undefined })
   }
 
-  private async bootFailed(
-    error: unknown,
-    signal: AbortSignal,
-    retry?: () => Promise<void>,
-  ): Promise<void> {
+  private async bootFailed(error: unknown, signal: AbortSignal, plan: BootPlan): Promise<void> {
     this.hostControl?.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
     const disposeFailure = await this.dispose()
     if (signal.aborted) return
     const fields = failedFields(error)
+    if (!disposeFailure && plan.retryHandoff !== false && fields.code === StorageCode.HandoffTimeout) {
+      // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
+      this.retry = { ...plan, retryHandoff: false }
+      this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
+      return
+    }
     // A teardown that failed is reported with the boot error, even a busy one.
     if (disposeFailure) {
       this.publish({
@@ -555,11 +731,6 @@ export class Session {
     }
     if (error instanceof VfsError && error.code === WORKSPACE_BUSY) {
       this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
-      return
-    }
-    if (retry && fields.code === StorageCode.HandoffTimeout) {
-      this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
-      await retry()
       return
     }
     this.publish({ phase: Phase.Failed, ...fields })
@@ -607,6 +778,7 @@ export class Session {
         ? await this.save()
         : { ok: false, error: shutdownResult.message }
       const failure = await this.dispose()
+      await this.leavePresence()
       this.closing = undefined
       if (!shutdownResult.ok) {
         this.publish({
@@ -1078,14 +1250,21 @@ export class Session {
 
   resetHome(): Promise<void> {
     if (this.closing) return this.closing
-    if (this.transition) return this.transition
+    if (this.transition) return this.resetting ?? this.transition
     const { phase, releasing, resetFailed } = this.state
     if (!this.runtime || releasing) return Promise.resolve()
     if (phase !== Phase.Ready && !resetFailed) return Promise.resolve()
     const runtime = this.runtime
     this.ownerTeardown = true
     this.waiting.abort()
-    return this.begin(Phase.Resetting, () => this.reset(runtime))
+    // The reboot joins presence after the reset transition; the caller waits until it settles.
+    const settled = this.settled()
+    const resetting = this.begin(Phase.Resetting, () => this.reset(runtime)).then(() => settled)
+    this.resetting = resetting
+    void resetting.finally(() => {
+      if (this.resetting === resetting) this.resetting = undefined
+    })
+    return resetting
   }
 
   private async reset(runtime: Runtime): Promise<void> {
@@ -1126,9 +1305,11 @@ export class Session {
       this.publish({ phase: Phase.Failed, message: failure })
       return
     }
+    await this.leavePresence()
+    if (signal.aborted) return
     this.ownerTeardown = false
     this.publish({ phase: Phase.Booting })
-    await this.boot(false, record, 'Home reset.')
+    this.join({ pinned: record, message: 'Home reset.' })
   }
 
   close(): Promise<void> {
@@ -1168,9 +1349,11 @@ export class Session {
     this.ownerTeardown = true
     this.closing = Promise.resolve().then(async () => {
       await this.transition
+      await this.leading?.catch(ignore)
       await options.teardown()
       const saved: CheckpointResult = options.flush ? await this.save() : { ok: true }
       const failure = await this.dispose()
+      if (!options.keepPresence) await this.leavePresence()
       this.closing = undefined
       if ('settle' in options) {
         options.settle()
