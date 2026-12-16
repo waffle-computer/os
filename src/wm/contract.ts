@@ -26,6 +26,15 @@ export const WindowStateFlag = {
 
 export type WindowStateFlagValue = (typeof WindowStateFlag)[keyof typeof WindowStateFlag]
 
+/** The window states a client or the user can request, keyed like `WindowStateSet`. */
+export const WindowStateKey = {
+  Maximized: 'maximized',
+  Fullscreen: 'fullscreen',
+  Minimized: 'minimized',
+} as const
+
+export type WindowStateKeyValue = (typeof WindowStateKey)[keyof typeof WindowStateKey]
+
 export const ResizeEdge = {
   None: 0,
   Top: 1,
@@ -39,16 +48,6 @@ export const ResizeEdge = {
 } as const
 
 export type ResizeEdgeValue = (typeof ResizeEdge)[keyof typeof ResizeEdge]
-
-export const WmEventKind = {
-  Add: 'add',
-  Change: 'change',
-  Remove: 'remove',
-  Focus: 'focus',
-  Viewport: 'viewport',
-} as const
-
-export type WmEventKindValue = (typeof WmEventKind)[keyof typeof WmEventKind]
 
 export interface WindowRect {
   readonly x: number
@@ -70,27 +69,6 @@ export interface WindowStateSet {
   readonly minimized: boolean
 }
 
-export interface WindowMount {
-  readonly tagName?: string
-  readonly style?: { [key: string]: string }
-  remove?(): void
-}
-
-export interface WindowEntry<TMount = HTMLElement> {
-  readonly id: string
-  readonly kind: WindowKindValue
-  readonly parentId: string | null
-  readonly title: string
-  readonly appId: string
-  readonly constraints: WindowConstraints
-  readonly preferredWidth: number
-  readonly preferredHeight: number
-  readonly requestedState: WindowStateSet
-  readonly appliedState: WindowStateSet
-  readonly focused: boolean
-  readonly mount: TMount
-}
-
 export interface ViewportMetrics {
   readonly width: number
   readonly height: number
@@ -100,64 +78,6 @@ export interface ViewportMetrics {
   readonly safeLeft: number
   readonly keyboardInsetBottom: number
   readonly scale: number
-}
-
-export interface WindowPlacementReport {
-  readonly id: string
-  readonly rect: WindowRect
-  readonly zIndex: number
-  readonly visible: boolean
-}
-
-export interface WmSnapshot<TMount = HTMLElement> {
-  readonly windows: readonly WindowEntry<TMount>[]
-  readonly focusedId: string | null
-  readonly viewport: ViewportMetrics
-}
-
-export type WmHostEvent<TMount = HTMLElement> =
-  | { readonly kind: typeof WmEventKind.Add; readonly entry: WindowEntry<TMount> }
-  | { readonly kind: typeof WmEventKind.Change; readonly entry: WindowEntry<TMount> }
-  | { readonly kind: typeof WmEventKind.Remove; readonly id: string }
-  | { readonly kind: typeof WmEventKind.Focus; readonly focusedId: string | null }
-  | { readonly kind: typeof WmEventKind.Viewport; readonly viewport: ViewportMetrics }
-
-export interface WmHost<TMount = HTMLElement> {
-  snapshot(): WmSnapshot<TMount>
-  subscribe(listener: (event: WmHostEvent<TMount>) => void, signal: AbortSignal): void
-  configure(
-    id: string,
-    width: number,
-    height: number,
-    states: readonly WindowStateFlagValue[],
-  ): void
-  focus(id: string): void
-  close(id: string): void
-  forceQuit(id: string): void
-  newTerminal(): void
-  reportLayout(placements: readonly WindowPlacementReport[]): void
-}
-
-export interface WindowManagerModule<TMount = HTMLElement> {
-  readonly name: LayoutModeValue
-  attach(host: WmHost<TMount>, root: TMount, signal: AbortSignal): void
-  beginMove?(id: string, clientX: number, clientY: number): void
-  beginResize?(id: string, edge: ResizeEdgeValue, clientX: number, clientY: number): void
-}
-
-export interface WindowTreeCallbacks {
-  onConfigure?(
-    id: string,
-    width: number,
-    height: number,
-    states: readonly WindowStateFlagValue[],
-  ): void
-  onFocusChanged?(focusedId: string | null): void
-  onFocusRefreshed?(focusedId: string): void
-  onCloseRequested?(id: string): void
-  onForceQuitRequested?(id: string): void
-  onNewTerminal?(): void
-  onLayoutReported?(placements: readonly WindowPlacementReport[]): void
 }
 
 export const DEFAULT_CONSTRAINTS: WindowConstraints = {

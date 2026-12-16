@@ -1,0 +1,88 @@
+import { WindowStateFlag, type WindowRect, type WindowStateFlagValue } from '../contract'
+import { LayoutConst } from './geometry'
+import { Presentation, type OutputPolicyInput, type Placement, type PolicyResult } from './model'
+
+export const SCROLL_WIDTH_PRESETS = [0.35, 0.5, 0.67, 1] as const
+
+/** Every new column starts at half the usable width. */
+export const DEFAULT_SCROLL_FRACTION = SCROLL_WIDTH_PRESETS[1]
+
+const MIN_COLUMN_HEIGHT = 120
+const MIN_USABLE_WIDTH = 200
+const MIN_COLUMN_WIDTH = 240
+
+const SCROLLING_STATES: readonly WindowStateFlagValue[] = [
+  WindowStateFlag.TiledTop,
+  WindowStateFlag.TiledBottom,
+]
+
+export interface ScrollingLayoutResult {
+  readonly rects: ReadonlyMap<string, WindowRect>
+  readonly totalWidth: number
+  readonly scrollLeftForFocus: number
+}
+
+export function computeScrollingColumns(
+  windowIds: readonly string[],
+  focusedId: string | null,
+  workArea: WindowRect,
+  widthFractions: ReadonlyMap<string, number>,
+  gap: number = LayoutConst.DesktopGapPx,
+): ScrollingLayoutResult {
+  const rects = new Map<string, WindowRect>()
+  const pad = LayoutConst.DesktopPaddingPx
+  const colHeight = Math.max(MIN_COLUMN_HEIGHT, workArea.height - pad * 2)
+  const usableWidth = Math.max(MIN_USABLE_WIDTH, workArea.width - pad * 2)
+  let cursorX = workArea.x + pad
+  let scrollLeftForFocus = 0
+
+  for (const id of windowIds) {
+    const frac = widthFractions.get(id) ?? DEFAULT_SCROLL_FRACTION
+    const width = Math.max(MIN_COLUMN_WIDTH, Math.round(usableWidth * frac))
+    const rect: WindowRect = { x: cursorX, y: workArea.y + pad, width, height: colHeight }
+    rects.set(id, rect)
+    if (id === focusedId) {
+      const centerTarget = cursorX - workArea.x - Math.round((workArea.width - width) / 2)
+      scrollLeftForFocus = Math.max(0, centerTarget)
+    }
+    cursorX += width + gap
+  }
+
+  const totalWidth = Math.max(workArea.width, cursorX - workArea.x - gap + pad)
+  const maxScroll = Math.max(0, totalWidth - workArea.width)
+  return {
+    rects,
+    totalWidth,
+    scrollLeftForFocus: Math.min(scrollLeftForFocus, maxScroll),
+  }
+}
+
+export function solveScrolling(
+  input: OutputPolicyInput,
+  fractions: ReadonlyMap<string, number>,
+): PolicyResult {
+  const ids = input.windows.map((w) => w.id)
+  const layout = computeScrollingColumns(ids, input.focusedId, input.work, fractions)
+  const placements = new Map<string, Placement>()
+  for (let i = 0; i < ids.length; i++) {
+    const rect = layout.rects.get(ids[i]!)!
+    placements.set(ids[i]!, {
+      rect,
+      zIndex: i + 1,
+      visible: true,
+      borderless: false,
+      configure: {
+        width: rect.width,
+        height: Math.max(1, rect.height - LayoutConst.TitleBarHeightPx),
+      },
+      baseStates: SCROLLING_STATES,
+    })
+  }
+  return {
+    placements,
+    presentation: Presentation.Windows,
+    tabBarVisible: false,
+    activeId: input.focusedId,
+    scrollLeft: layout.scrollLeftForFocus,
+  }
+}

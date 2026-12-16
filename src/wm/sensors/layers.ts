@@ -1,0 +1,70 @@
+import { WmCommandKind, type WmCommand } from '../engine/commands'
+import type { LayerEntry } from '../engine/layers'
+
+export interface LayerSensorEngine {
+  readonly layers: readonly LayerEntry[]
+  run(commands: readonly WmCommand[]): void
+}
+
+interface ContainerNode {
+  contains(other: Node | null): boolean
+}
+
+const OUTSIDE_PRESS_EVENT = 'pointerdown'
+
+/** DOM nodes that belong to each layer, so presses can be judged inside or outside. */
+export class LayerElements {
+  readonly #elements = new Map<string, Set<ContainerNode>>()
+
+  /** Registers `el` under `layerId` until `signal` aborts. */
+  register(layerId: string, el: ContainerNode, signal: AbortSignal): void {
+    if (signal.aborted) return
+    const set = this.#elements.get(layerId) ?? new Set<ContainerNode>()
+    set.add(el)
+    this.#elements.set(layerId, set)
+    signal.addEventListener('abort', () => this.#unregister(layerId, el), { once: true })
+  }
+
+  /** Every layer id with a registered element containing `target`. */
+  layersContaining(target: EventTarget | null): string[] {
+    const node = target as Node | null
+    const inside: string[] = []
+    for (const [id, elements] of this.#elements) {
+      if (Array.from(elements).some((el) => el.contains(node))) inside.push(id)
+    }
+    return inside
+  }
+
+  #unregister(layerId: string, el: ContainerNode): void {
+    const set = this.#elements.get(layerId)
+    if (!set) return
+    set.delete(el)
+    if (set.size === 0) this.#elements.delete(layerId)
+  }
+}
+
+/**
+ * Dismisses the topmost outside-dismissable layer on a capture-phase `pointerdown` anywhere
+ * outside it, for any button, before the press reaches a surface.
+ */
+export class LayerSensor implements EventListenerObject {
+  readonly #engine: LayerSensorEngine
+  readonly #elements: LayerElements
+
+  constructor(
+    doc: Document,
+    engine: LayerSensorEngine,
+    elements: LayerElements,
+    signal: AbortSignal,
+  ) {
+    this.#engine = engine
+    this.#elements = elements
+    doc.addEventListener(OUTSIDE_PRESS_EVENT, this, { capture: true, signal })
+  }
+
+  handleEvent(event: Event): void {
+    if (!this.#engine.layers.some((layer) => layer.dismissOnOutside)) return
+    const insideLayerIds = this.#elements.layersContaining(event.target)
+    this.#engine.run([{ kind: WmCommandKind.LayerOutsidePress, insideLayerIds }])
+  }
+}

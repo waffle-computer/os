@@ -34,18 +34,25 @@ export interface BannerOptions {
 interface ActiveConfirmation {
   readonly token: number
   readonly id: string
+  readonly layerId: string
   readonly resolve: (accepted: boolean) => void
   readonly cleanup: () => void
 }
 
+/** The window manager's layer stack, which owns `Escape` for pending requests. */
+export interface ConfirmLayers {
+  open(layerId: string): void
+  close(layerId: string): void
+}
+
 const DEFAULT_CANCEL_LABEL = 'Cancel'
-const KEY_ESCAPE = 'Escape'
+const LAYER_PREFIX = 'confirm:'
 
 /**
  * Host-owned `role="alertdialog"` confirmation and action bar rendered outside Ghostty.
  * Serialized (at most one active confirmation), never steals focus or global `Enter` from
- * the terminal, cancels on `Escape` or caller `AbortSignal`, and requires explicit click or
- * keyboard focus into the bar to confirm.
+ * the terminal, cancels on `Escape` (a pending request is a WM layer) or caller `AbortSignal`,
+ * and requires explicit click or keyboard focus into the bar to confirm.
  */
 export class ConfirmBar {
   readonly #root: HTMLElement
@@ -53,14 +60,15 @@ export class ConfirmBar {
   readonly #detailEl: HTMLElement
   readonly #actionsEl: HTMLElement
   readonly #doc: Document
+  readonly #layers: ConfirmLayers
   readonly #onHide?: () => void
-  readonly #abort = new AbortController()
   #nextToken = 1
   #active?: ActiveConfirmation
   #bannerId?: string
 
-  constructor(overlayRoot: HTMLElement, onHide?: () => void) {
+  constructor(overlayRoot: HTMLElement, layers: ConfirmLayers, onHide?: () => void) {
     this.#doc = overlayRoot.ownerDocument
+    this.#layers = layers
     this.#onHide = onHide
     const bar = this.#doc.createElement('div')
     bar.className = 'wos-confirm-bar'
@@ -88,17 +96,6 @@ export class ConfirmBar {
     this.#titleEl = titleEl
     this.#detailEl = detailEl
     this.#actionsEl = actionsEl
-
-    this.#doc.addEventListener(
-      'keydown',
-      (event) => {
-        if (event.key !== KEY_ESCAPE || !this.#active) return
-        event.preventDefault()
-        event.stopPropagation()
-        this.#settleActive(this.#active.token, false)
-      },
-      { signal: this.#abort.signal, capture: true },
-    )
   }
 
   get activeId(): string | undefined {
@@ -111,6 +108,7 @@ export class ConfirmBar {
 
     this.#bannerId = undefined
     const token = this.#nextToken++
+    const layerId = `${LAYER_PREFIX}${token}`
 
     return new Promise<boolean>((resolve) => {
       const onAbort = () => this.#settleActive(token, false)
@@ -118,7 +116,8 @@ export class ConfirmBar {
       const cleanup = () => {
         signal?.removeEventListener('abort', onAbort)
       }
-      this.#active = { token, id: options.id, resolve, cleanup }
+      this.#active = { token, id: options.id, layerId, resolve, cleanup }
+      this.#layers.open(layerId)
       this.#render(options.id, options.title, options.detail, [
         {
           id: 'cancel',
@@ -158,15 +157,27 @@ export class ConfirmBar {
     this.#hide()
   }
 
+  /** The layer stack dismissed a pending request (`Escape`): it settles as declined now. */
+  handleLayerDismissed(layerId: string): void {
+    const active = this.#active
+    if (active?.layerId !== layerId) return
+    this.#settle(active, false)
+  }
+
   dispose(): void {
     this.cancelAll()
-    this.#abort.abort()
     this.#root.remove()
   }
 
   #settleActive(token: number, accepted: boolean): void {
     const active = this.#active
     if (!active || active.token !== token) return
+    this.#layers.close(active.layerId)
+    this.#settle(active, accepted)
+  }
+
+  #settle(active: ActiveConfirmation, accepted: boolean): void {
+    if (this.#active !== active) return
     this.#active = undefined
     active.cleanup()
     this.#hide()

@@ -457,7 +457,7 @@ export class WaylandConnection {
     for (let i = 0; i < states.length; i++) {
       view.setUint32(i * 4, states[i]!, true)
     }
-    toplevel.lastSentConfigure = { width, height, states: states.slice() }
+    toplevel.lastSentConfigure = { width, height, states: states.slice(), force: false }
     toplevel.coalescedConfigure = null
     this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Configure, [
       width,
@@ -477,10 +477,11 @@ export class WaylandConnection {
     width: number,
     height: number,
     states: readonly number[],
+    force: boolean,
   ): number | null {
     if (this.#dead || toplevel.destroyed || toplevel.xdgSurface.destroyed) return null
     if (!toplevel.xdgSurface.initialConfigureSent) return null
-    const next: ToplevelConfigureSpec = { width, height, states: states.slice() }
+    const next: ToplevelConfigureSpec = { width, height, states: states.slice(), force }
     // Maximize and fullscreen transitions bypass resize coalescing once the initial handshake
     // is acknowledged, superseding any older queued geometry regardless of ack ordering.
     if (
@@ -490,10 +491,12 @@ export class WaylandConnection {
       return this.sendToplevelConfigure(toplevel, next.width, next.height, next.states)
     }
     if (toplevel.xdgSurface.pendingConfigures.length > 0) {
-      toplevel.coalescedConfigure = next
+      // A later layout configure must not erase a pending state reply.
+      const forced = force || (toplevel.coalescedConfigure?.force ?? false)
+      toplevel.coalescedConfigure = { ...next, force: forced }
       return null
     }
-    if (sameToplevelConfigure(toplevel.lastSentConfigure, next)) return null
+    if (!force && sameToplevelConfigure(toplevel.lastSentConfigure, next)) return null
     return this.sendToplevelConfigure(toplevel, next.width, next.height, next.states)
   }
 
@@ -503,7 +506,7 @@ export class WaylandConnection {
     const pending = toplevel.coalescedConfigure
     if (!pending) return null
     toplevel.coalescedConfigure = null
-    if (sameToplevelConfigure(toplevel.lastSentConfigure, pending)) return null
+    if (!pending.force && sameToplevelConfigure(toplevel.lastSentConfigure, pending)) return null
     return this.sendToplevelConfigure(toplevel, pending.width, pending.height, pending.states)
   }
 
