@@ -25,6 +25,8 @@ export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
   { name: 10, iface: InterfaceName.ZxdgDecorationManagerV1, version: 1 },
   { name: 11, iface: InterfaceName.ZwpTextInputManagerV3, version: 1 },
   { name: 12, iface: InterfaceName.WaffleWebgpuManagerV1, version: 1 },
+  { name: 13, iface: InterfaceName.ZwpRelativePointerManagerV1, version: 1 },
+  { name: 14, iface: InterfaceName.ZwpPointerConstraintsV1, version: 1 },
 ]
 
 export type GlobalSelection =

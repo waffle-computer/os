@@ -1,0 +1,537 @@
+import type { WaylandConnection } from './connection'
+import type { ProtocolObject } from './objects'
+import type { PointerLockOutcomeValue, Rect } from './ports'
+import { PointerLockOutcome } from './ports'
+import {
+  InterfaceName,
+  WlDisplayError,
+  ZwpConfinedPointerV1Event,
+  ZwpConfinedPointerV1Request,
+  ZwpLockedPointerV1Event,
+  ZwpLockedPointerV1Request,
+  ZwpPointerConstraintsV1Error,
+  ZwpPointerConstraintsV1Lifetime,
+  ZwpPointerConstraintsV1Request,
+  ZwpRelativePointerManagerV1Request,
+  ZwpRelativePointerV1Event,
+  ZwpRelativePointerV1Request,
+} from './protocol/enums'
+import type { BoundSeat } from './seat-output'
+import type { RegionState, SurfaceState } from './surface'
+import {
+  asInt,
+  asUint,
+  fixedToFloat,
+  floatToFixed,
+  ProtocolError,
+  WireConst,
+  type DecodedArg,
+} from './wire'
+
+export const ConstraintKind = {
+  Lock: 'lock',
+  Confine: 'confine',
+} as const
+
+export type ConstraintKindValue = (typeof ConstraintKind)[keyof typeof ConstraintKind]
+
+export const ConstraintPhase = {
+  Inactive: 'inactive',
+  Requested: 'requested',
+  Active: 'active',
+  Defunct: 'defunct',
+} as const
+
+export type ConstraintPhaseValue = (typeof ConstraintPhase)[keyof typeof ConstraintPhase]
+
+const UINT32_RANGE = 0x1_0000_0000
+const FIXED_EPSILON = 1 / WireConst.FixedScale
+
+export interface SurfacePoint {
+  readonly x: number
+  readonly y: number
+}
+
+export interface RelativeMotion {
+  readonly utimeUs: number
+  readonly dx: number
+  readonly dy: number
+}
+
+export interface PointerConstraintState {
+  readonly id: number
+  readonly kind: ConstraintKindValue
+  readonly surface: SurfaceState
+  readonly lifetime: number
+  region: readonly Rect[] | null
+  pendingRegion: readonly Rect[] | null
+  pendingRegionSet: boolean
+  hint: SurfacePoint | null
+  pendingHint: SurfacePoint | null
+  phase: ConstraintPhaseValue
+  armed: boolean
+  token: number
+}
+
+/** Intersects two region lists; `null` means unbounded. */
+export function intersectRegions(
+  a: readonly Rect[] | null,
+  b: readonly Rect[] | null,
+): readonly Rect[] | null {
+  if (a === null) return b
+  if (b === null) return a
+  const out: Rect[] = []
+  for (const ra of a) {
+    for (const rb of b) {
+      const x = Math.max(ra.x, rb.x)
+      const y = Math.max(ra.y, rb.y)
+      const width = Math.min(ra.x + ra.width, rb.x + rb.width) - x
+      const height = Math.min(ra.y + ra.height, rb.y + rb.height) - y
+      if (width > 0 && height > 0) out.push({ x, y, width, height })
+    }
+  }
+  return out
+}
+
+export function regionContains(region: readonly Rect[] | null, x: number, y: number): boolean {
+  if (region === null) return true
+  return region.some((r) => x >= r.x && y >= r.y && x < r.x + r.width && y < r.y + r.height)
+}
+
+/** Nearest point of the region to (x, y), or `null` when the region is empty. */
+export function clampToRegion(
+  region: readonly Rect[] | null,
+  x: number,
+  y: number,
+): SurfacePoint | null {
+  if (region === null || regionContains(region, x, y)) return { x, y }
+  let best: SurfacePoint | null = null
+  let bestDist = Infinity
+  for (const r of region) {
+    if (r.width <= 0 || r.height <= 0) continue
+    const cx = Math.min(Math.max(x, r.x), r.x + r.width - FIXED_EPSILON)
+    const cy = Math.min(Math.max(y, r.y), r.y + r.height - FIXED_EPSILON)
+    const dist = (cx - x) ** 2 + (cy - y) ** 2
+    if (dist >= bestDist) continue
+    bestDist = dist
+    best = { x: cx, y: cy }
+  }
+  return best
+}
+
+/** Splits a microsecond timestamp into the protocol's `utime_hi`/`utime_lo` words. */
+export function splitMicroseconds(utimeUs: number): readonly [hi: number, lo: number] {
+  const us = Math.max(0, Math.floor(utimeUs))
+  return [Math.floor(us / UINT32_RANGE) >>> 0, (us % UINT32_RANGE) >>> 0]
+}
+
+function regionRects(
+  conn: WaylandConnection,
+  regionId: number,
+  caller: number,
+): readonly Rect[] | null {
+  if (regionId === 0) return null
+  return conn.objects
+    .require<RegionState>(regionId, InterfaceName.WlRegion, caller)
+    .data.rects.slice()
+}
+
+function eventFor(kind: ConstraintKindValue, active: boolean): number {
+  if (kind === ConstraintKind.Lock) {
+    return active ? ZwpLockedPointerV1Event.Locked : ZwpLockedPointerV1Event.Unlocked
+  }
+  return active ? ZwpConfinedPointerV1Event.Confined : ZwpConfinedPointerV1Event.Unconfined
+}
+
+function ifaceFor(kind: ConstraintKindValue): string {
+  return kind === ConstraintKind.Lock
+    ? InterfaceName.ZwpLockedPointerV1
+    : InterfaceName.ZwpConfinedPointerV1
+}
+
+/**
+ * Per-client state for `zwp_pointer_constraints_v1` and `zwp_relative_pointer_manager_v1`.
+ *
+ * Confinement is applied here by clamping reported coordinates. Locks need the browser's
+ * Pointer Lock, so activation is requested from the page and confirmed with `lockOutcome`.
+ */
+export class PointerConstraints {
+  readonly #conn: WaylandConnection
+  readonly #bySurface = new Map<number, PointerConstraintState>()
+  readonly #relativePointers = new Set<number>()
+  #pointerX = 0
+  #pointerY = 0
+
+  constructor(conn: WaylandConnection) {
+    this.#conn = conn
+  }
+
+  get relativePointerCount(): number {
+    return this.#relativePointers.size
+  }
+
+  forSurface(surfaceId: number): PointerConstraintState | undefined {
+    return this.#bySurface.get(surfaceId)
+  }
+
+  dispatch(obj: ProtocolObject, opcode: number, args: readonly DecodedArg[]): boolean {
+    switch (obj.iface) {
+      case InterfaceName.ZwpPointerConstraintsV1:
+        this.#handleManager(obj, opcode, args)
+        return true
+      case InterfaceName.ZwpLockedPointerV1:
+      case InterfaceName.ZwpConfinedPointerV1:
+        this.#handleConstraint(obj as ProtocolObject<PointerConstraintState>, opcode, args)
+        return true
+      case InterfaceName.ZwpRelativePointerManagerV1:
+        this.#handleRelativeManager(obj, opcode, args)
+        return true
+      case InterfaceName.ZwpRelativePointerV1:
+        this.#handleRelativePointer(obj, opcode)
+        return true
+      default:
+        return false
+    }
+  }
+
+  /** Records the entered position and tries to activate a constraint there. */
+  pointerEntered(surfaceId: number, x: number, y: number): void {
+    this.#pointerX = x
+    this.#pointerY = y
+    this.#evaluateSurface(surfaceId)
+  }
+
+  pointerLeft(surfaceId: number): void {
+    const c = this.#bySurface.get(surfaceId)
+    if (c) this.#deactivate(c, false)
+  }
+
+  /**
+   * Returns the position to report for an absolute motion, or `null` while a lock holds
+   * the pointer still.
+   */
+  filterMotion(x: number, y: number): SurfacePoint | null {
+    const c = this.#focusedConstraint()
+    if (c?.phase === ConstraintPhase.Active && c.kind === ConstraintKind.Lock) return null
+    if (c?.phase === ConstraintPhase.Active) {
+      const clamped = clampToRegion(this.#effectiveRegion(c), x, y)
+      if (!clamped) {
+        this.#deactivate(c, false)
+        return this.#track(x, y)
+      }
+      return this.#track(clamped.x, clamped.y)
+    }
+    this.#track(x, y)
+    if (c) this.#evaluate(c)
+    return { x, y }
+  }
+
+  buttonPressed(): void {
+    const c = this.#focusedConstraint()
+    if (!c || c.phase === ConstraintPhase.Defunct) return
+    c.armed = true
+    this.#evaluate(c)
+  }
+
+  keyboardEntered(): void {
+    const surfaceId = this.#conn.focus.pointerSurfaceId
+    if (surfaceId !== null) this.#evaluateSurface(surfaceId)
+  }
+
+  keyboardLeft(): void {
+    for (const c of this.#bySurface.values()) this.#deactivate(c, false)
+  }
+
+  /** A grabbing popup takes the pointer, so every constraint of this client yields. */
+  popupGrabbed(): void {
+    for (const c of this.#bySurface.values()) this.#deactivate(c, false)
+  }
+
+  surfaceCommitted(surface: SurfaceState): void {
+    const c = this.#bySurface.get(surface.id)
+    if (!c) return
+    if (c.pendingRegionSet) {
+      c.region = c.pendingRegion
+      c.pendingRegion = null
+      c.pendingRegionSet = false
+    }
+    if (c.pendingHint) {
+      c.hint = c.pendingHint
+      c.pendingHint = null
+    }
+    if (c.phase === ConstraintPhase.Active && c.kind === ConstraintKind.Confine) {
+      const inside = regionContains(this.#effectiveRegion(c), this.#pointerX, this.#pointerY)
+      if (!inside) this.#deactivate(c, false)
+      return
+    }
+    this.#evaluate(c)
+  }
+
+  surfaceDestroyed(surfaceId: number): void {
+    const c = this.#bySurface.get(surfaceId)
+    if (!c) return
+    this.#deactivate(c, false)
+    c.phase = ConstraintPhase.Defunct
+    this.#bySurface.delete(surfaceId)
+  }
+
+  /** Applies the page's Pointer Lock result for the request identified by `token`. */
+  lockOutcome(token: number, outcome: PointerLockOutcomeValue): void {
+    const c = this.#byToken(token)
+    if (!c) return
+    if (outcome === PointerLockOutcome.Locked) {
+      if (c.phase !== ConstraintPhase.Requested) return
+      c.phase = ConstraintPhase.Active
+      this.#send(c, true)
+      return
+    }
+    this.#deactivate(c, true)
+  }
+
+  sendRelativeMotion(motion: RelativeMotion): void {
+    if (this.#relativePointers.size === 0 || this.#conn.focus.pointerSurfaceId === null) return
+    if (motion.dx === 0 && motion.dy === 0) return
+    const [hi, lo] = splitMicroseconds(motion.utimeUs)
+    const dx = floatToFixed(motion.dx)
+    const dy = floatToFixed(motion.dy)
+    for (const id of this.#relativePointers) {
+      this.#conn.sendEvent(
+        id,
+        InterfaceName.ZwpRelativePointerV1,
+        ZwpRelativePointerV1Event.RelativeMotion,
+        [hi, lo, dx, dy, dx, dy],
+      )
+    }
+  }
+
+  clear(): void {
+    for (const c of this.#bySurface.values()) c.phase = ConstraintPhase.Defunct
+    this.#bySurface.clear()
+    this.#relativePointers.clear()
+  }
+
+  #track(x: number, y: number): SurfacePoint {
+    this.#pointerX = x
+    this.#pointerY = y
+    return { x, y }
+  }
+
+  #focusedConstraint(): PointerConstraintState | undefined {
+    const surfaceId = this.#conn.focus.pointerSurfaceId
+    return surfaceId === null ? undefined : this.#bySurface.get(surfaceId)
+  }
+
+  #byToken(token: number): PointerConstraintState | undefined {
+    for (const c of this.#bySurface.values()) {
+      if (c.token === token && c.kind === ConstraintKind.Lock) return c
+    }
+    return undefined
+  }
+
+  #effectiveRegion(c: PointerConstraintState): readonly Rect[] | null {
+    return intersectRegions(c.region, c.surface.committedInputRegion)
+  }
+
+  #evaluateSurface(surfaceId: number): void {
+    const c = this.#bySurface.get(surfaceId)
+    if (c) this.#evaluate(c)
+  }
+
+  #canActivate(c: PointerConstraintState): boolean {
+    const conn = this.#conn
+    if (c.phase !== ConstraintPhase.Inactive || !c.armed || c.surface.destroyed) return false
+    if (conn.focus.pointerSurfaceId !== c.surface.id || conn.focus.keyboardSurfaceId === null) {
+      return false
+    }
+    if (conn.popupStack.some((popup) => popup.grabbed && !popup.destroyed)) return false
+    return regionContains(this.#effectiveRegion(c), this.#pointerX, this.#pointerY)
+  }
+
+  #evaluate(c: PointerConstraintState): void {
+    if (!this.#canActivate(c)) return
+    if (c.kind === ConstraintKind.Confine) {
+      c.phase = ConstraintPhase.Active
+      this.#send(c, true)
+      return
+    }
+    c.phase = ConstraintPhase.Requested
+    c.token = this.#conn.nextIncarnation()
+    this.#conn.sink.onPointerLockRequested?.({
+      connectionGen: this.#conn.connectionGen,
+      token: c.token,
+      surfaceId: c.surface.id,
+      surfaceIncarnation: c.surface.incarnation,
+    })
+  }
+
+  /** Ends a pending or active constraint. `userEnded` disarms it until the next click. */
+  #deactivate(c: PointerConstraintState, userEnded: boolean): void {
+    if (userEnded) c.armed = false
+    if (c.phase === ConstraintPhase.Requested) {
+      c.phase = ConstraintPhase.Inactive
+      if (!userEnded) this.#cancelPageLock(c)
+      return
+    }
+    if (c.phase !== ConstraintPhase.Active) return
+    if (c.kind === ConstraintKind.Lock && !userEnded) this.#cancelPageLock(c)
+    this.#send(c, false)
+    c.phase =
+      c.lifetime === ZwpPointerConstraintsV1Lifetime.Oneshot
+        ? ConstraintPhase.Defunct
+        : ConstraintPhase.Inactive
+  }
+
+  #cancelPageLock(c: PointerConstraintState): void {
+    this.#conn.sink.onPointerLockCancelled?.(this.#conn.connectionGen, c.token)
+  }
+
+  #send(c: PointerConstraintState, active: boolean): void {
+    if (this.#conn.dead || !this.#conn.objects.get(c.id)) return
+    this.#conn.sendEvent(c.id, ifaceFor(c.kind), eventFor(c.kind, active))
+  }
+
+  #handleManager(obj: ProtocolObject, opcode: number, args: readonly DecodedArg[]): void {
+    if (opcode === ZwpPointerConstraintsV1Request.Destroy) {
+      this.#conn.destroyClientObject(obj.id)
+      return
+    }
+    if (
+      opcode === ZwpPointerConstraintsV1Request.LockPointer ||
+      opcode === ZwpPointerConstraintsV1Request.ConfinePointer
+    ) {
+      const kind =
+        opcode === ZwpPointerConstraintsV1Request.LockPointer
+          ? ConstraintKind.Lock
+          : ConstraintKind.Confine
+      this.#createConstraint(obj, kind, args)
+      return
+    }
+    throw new ProtocolError(
+      obj.id,
+      WlDisplayError.InvalidMethod,
+      `unknown zwp_pointer_constraints_v1#${opcode}`,
+    )
+  }
+
+  #createConstraint(
+    obj: ProtocolObject,
+    kind: ConstraintKindValue,
+    args: readonly DecodedArg[],
+  ): void {
+    const conn = this.#conn
+    const id = asUint(args[0])
+    const surface = conn.objects.require<SurfaceState>(
+      asUint(args[1]),
+      InterfaceName.WlSurface,
+      obj.id,
+    ).data
+    conn.objects.require<BoundSeat>(asUint(args[2]), InterfaceName.WlPointer, obj.id)
+    const region = regionRects(conn, asUint(args[3]), obj.id)
+    const lifetime = asUint(args[4])
+    if (
+      lifetime !== ZwpPointerConstraintsV1Lifetime.Oneshot &&
+      lifetime !== ZwpPointerConstraintsV1Lifetime.Persistent
+    ) {
+      throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `invalid lifetime ${lifetime}`)
+    }
+    if (this.#bySurface.has(surface.id)) {
+      throw new ProtocolError(
+        obj.id,
+        ZwpPointerConstraintsV1Error.AlreadyConstrained,
+        `surface ${surface.id} already has a pointer constraint`,
+      )
+    }
+    const state: PointerConstraintState = {
+      id,
+      kind,
+      surface,
+      lifetime,
+      region,
+      pendingRegion: null,
+      pendingRegionSet: false,
+      hint: null,
+      pendingHint: null,
+      phase: ConstraintPhase.Inactive,
+      armed: true,
+      token: 0,
+    }
+    conn.objects.registerClient(id, ifaceFor(kind), obj.version, state, obj.id)
+    this.#bySurface.set(surface.id, state)
+    this.#evaluate(state)
+  }
+
+  #handleConstraint(
+    obj: ProtocolObject<PointerConstraintState>,
+    opcode: number,
+    args: readonly DecodedArg[],
+  ): void {
+    const c = obj.data
+    // Both constraint interfaces share opcode 0 = destroy and keep set_region last.
+    if (opcode === ZwpLockedPointerV1Request.Destroy) {
+      this.#destroyConstraint(c)
+      return
+    }
+    const setRegion =
+      c.kind === ConstraintKind.Lock
+        ? ZwpLockedPointerV1Request.SetRegion
+        : ZwpConfinedPointerV1Request.SetRegion
+    if (opcode === setRegion) {
+      c.pendingRegion = regionRects(this.#conn, asUint(args[0]), obj.id)
+      c.pendingRegionSet = true
+      return
+    }
+    if (
+      c.kind === ConstraintKind.Lock &&
+      opcode === ZwpLockedPointerV1Request.SetCursorPositionHint
+    ) {
+      c.pendingHint = { x: fixedToFloat(asInt(args[0])), y: fixedToFloat(asInt(args[1])) }
+      return
+    }
+    throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown ${obj.iface}#${opcode}`)
+  }
+
+  #destroyConstraint(c: PointerConstraintState): void {
+    if (c.phase === ConstraintPhase.Requested || c.phase === ConstraintPhase.Active) {
+      if (c.kind === ConstraintKind.Lock) this.#cancelPageLock(c)
+    }
+    c.phase = ConstraintPhase.Defunct
+    if (this.#bySurface.get(c.surface.id) === c) this.#bySurface.delete(c.surface.id)
+    this.#conn.destroyClientObject(c.id)
+  }
+
+  #handleRelativeManager(obj: ProtocolObject, opcode: number, args: readonly DecodedArg[]): void {
+    const conn = this.#conn
+    if (opcode === ZwpRelativePointerManagerV1Request.Destroy) {
+      conn.destroyClientObject(obj.id)
+      return
+    }
+    if (opcode === ZwpRelativePointerManagerV1Request.GetRelativePointer) {
+      const id = asUint(args[0])
+      conn.objects.require<BoundSeat>(asUint(args[1]), InterfaceName.WlPointer, obj.id)
+      if (this.#relativePointers.size >= conn.quotas.maxRelativePointersPerClient) {
+        throw new ProtocolError(obj.id, WlDisplayError.NoMemory, 'relative pointer quota exceeded')
+      }
+      conn.objects.registerClient(id, InterfaceName.ZwpRelativePointerV1, obj.version, null, obj.id)
+      this.#relativePointers.add(id)
+      return
+    }
+    throw new ProtocolError(
+      obj.id,
+      WlDisplayError.InvalidMethod,
+      `unknown zwp_relative_pointer_manager_v1#${opcode}`,
+    )
+  }
+
+  #handleRelativePointer(obj: ProtocolObject, opcode: number): void {
+    if (opcode === ZwpRelativePointerV1Request.Destroy) {
+      this.#relativePointers.delete(obj.id)
+      this.#conn.destroyClientObject(obj.id)
+      return
+    }
+    throw new ProtocolError(
+      obj.id,
+      WlDisplayError.InvalidMethod,
+      `unknown zwp_relative_pointer_v1#${opcode}`,
+    )
+  }
+}

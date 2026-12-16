@@ -24,6 +24,7 @@ import {
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost, surfaceKey } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
+import { eventMicroseconds, PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
@@ -260,6 +261,7 @@ export class CompositorHost {
   readonly #cursors = new CursorDomController()
   readonly #ime: ImeBridge
   readonly #popups: PopupLayer
+  readonly #pointerLock: PointerLockController
   readonly #abort = new AbortController()
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
@@ -310,6 +312,15 @@ export class CompositorHost {
         if (this.#disposed) return
         this.#worker.postMessage({ type: WorkerInType.DismissPopups, connectionGen })
       },
+    )
+
+    this.#pointerLock = new PointerLockController(
+      options.container.ownerDocument,
+      (target, outcome) => {
+        if (this.#disposed) return
+        this.#worker.postMessage({ type: WorkerInType.PointerLockOutcome, ...target, outcome })
+      },
+      this.#abort.signal,
     )
 
     const createWorker =
@@ -636,6 +647,7 @@ export class CompositorHost {
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
+    this.#pointerLock.dispose()
     this.#abort.abort()
     this.#gpu.dispose()
     if (this.#rafId !== null) {
@@ -850,6 +862,14 @@ export class CompositorHost {
       case WorkerOutType.CursorUpdated:
         this.#applyCursor(msg.cursor)
         return
+      case WorkerOutType.PointerLockRequest: {
+        const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
+        this.#pointerLock.request(msg, this.#surfaces.get(key)?.canvas)
+        return
+      }
+      case WorkerOutType.PointerLockCancel:
+        this.#pointerLock.cancel(msg.connectionGen, msg.token)
+        return
       case WorkerOutType.TextInputState:
         this.#handleTextInputState(msg.event)
         return
@@ -1025,6 +1045,7 @@ export class CompositorHost {
   }
 
   #cleanupClient(connectionGen: number): void {
+    this.#pointerLock.releaseConnection(connectionGen)
     this.#gpu.disconnect(connectionGen)
     this.#cursors.cleanupConnection(connectionGen)
     this.#textInputStates.delete(connectionGen)
@@ -1360,10 +1381,12 @@ export class CompositorHost {
       return hit ? { x: hit.localX, y: hit.localY } : null
     }
 
+    let lastPos = { x: 0, y: 0 }
     canvas.addEventListener('pointerenter', (event) => {
       if (event.pointerType === 'touch') return
       const pos = coords(event.clientX, event.clientY)
       if (!pos) return
+      lastPos = pos
       this.#worker.postMessage({
         type: WorkerInType.PointerEnter,
         connectionGen,
@@ -1386,14 +1409,23 @@ export class CompositorHost {
         })
         return
       }
-      const pos = coords(event.clientX, event.clientY)
+      // A locked pointer keeps its client position, so only the deltas carry movement.
+      const pos = this.#pointerLock.isLockedTo(canvas)
+        ? lastPos
+        : coords(event.clientX, event.clientY)
       if (!pos) return
+      lastPos = pos
       this.#worker.postMessage({
         type: WorkerInType.PointerMotion,
         connectionGen,
         timeMs: Math.round(event.timeStamp),
         x: pos.x,
         y: pos.y,
+        relative: {
+          utimeUs: eventMicroseconds(event.timeStamp),
+          dx: event.movementX,
+          dy: event.movementY,
+        },
       })
     })
     const sendButton = (event: PointerEvent, state: number) => {

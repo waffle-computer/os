@@ -1,0 +1,165 @@
+import { describe, expect, test } from 'bun:test'
+import { PointerLockOutcome, type PointerLockOutcomeValue } from '../../../src/compositor'
+import {
+  eventMicroseconds,
+  PointerLockController,
+  type PointerLockDocument,
+  type PointerLockElement,
+} from '../../../src/compositor/pointer-lock'
+
+type LockBehavior = 'grant' | 'unsupported-then-grant' | 'deny' | 'error-event' | 'hang'
+
+class FakeDocument implements PointerLockDocument {
+  pointerLockElement: Element | null = null
+  exits = 0
+  readonly #listeners = new Map<string, () => void>()
+
+  addEventListener(type: string, listener: () => void): void {
+    this.#listeners.set(type, listener)
+  }
+
+  exitPointerLock(): void {
+    this.exits++
+    this.setLock(null)
+  }
+
+  setLock(element: FakeElement | null): void {
+    this.pointerLockElement = element as unknown as Element | null
+    this.#listeners.get('pointerlockchange')?.()
+  }
+
+  fireError(): void {
+    this.#listeners.get('pointerlockerror')?.()
+  }
+}
+
+class FakeElement implements PointerLockElement {
+  readonly calls: (boolean | undefined)[] = []
+  grant: () => void = () => {}
+
+  constructor(
+    readonly doc: FakeDocument,
+    readonly behavior: LockBehavior,
+  ) {}
+
+  requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> {
+    this.calls.push(options?.unadjustedMovement)
+    if (this.behavior === 'unsupported-then-grant' && options?.unadjustedMovement) {
+      return Promise.reject(new DOMException('raw input unavailable', 'NotSupportedError'))
+    }
+    if (this.behavior === 'deny') {
+      return Promise.reject(new DOMException('no activation', 'NotAllowedError'))
+    }
+    if (this.behavior === 'error-event') {
+      queueMicrotask(() => this.doc.fireError())
+      return new Promise(() => {})
+    }
+    if (this.behavior === 'hang') {
+      return new Promise((resolve) => {
+        this.grant = () => {
+          this.doc.setLock(this)
+          resolve()
+        }
+      })
+    }
+    this.doc.setLock(this)
+    return Promise.resolve()
+  }
+}
+
+function harness() {
+  const doc = new FakeDocument()
+  const reports: [number, number, PointerLockOutcomeValue][] = []
+  const abort = new AbortController()
+  const controller = new PointerLockController(
+    doc,
+    (target, outcome) => reports.push([target.connectionGen, target.token, outcome]),
+    abort.signal,
+  )
+  return { doc, reports, controller }
+}
+
+const target = (connectionGen: number, token: number) => ({
+  connectionGen,
+  token,
+  surfaceId: 10,
+  surfaceIncarnation: 1,
+})
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('PointerLockController', () => {
+  test('requests unadjusted movement first and falls back to a plain lock', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'unsupported-then-grant')
+    h.controller.request(target(1, 7), element)
+    await settle()
+    expect(element.calls).toEqual([true, undefined])
+    expect(h.reports).toEqual([[1, 7, PointerLockOutcome.Locked]])
+    expect(h.controller.isLockedTo(element)).toBe(true)
+  })
+
+  test('reports a denied request and a pointerlockerror as failures', async () => {
+    const h = harness()
+    h.controller.request(target(1, 1), new FakeElement(h.doc, 'deny'))
+    h.controller.request(target(1, 2), undefined)
+    await settle()
+    h.controller.request(target(1, 3), new FakeElement(h.doc, 'error-event'))
+    await settle()
+    expect(h.reports).toEqual([
+      [1, 2, PointerLockOutcome.Failed],
+      [1, 1, PointerLockOutcome.Failed],
+      [1, 3, PointerLockOutcome.Failed],
+    ])
+  })
+
+  test('reports Released when the browser ends the lock (Escape, blur, removal)', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'grant')
+    h.controller.request(target(2, 5), element)
+    await settle()
+    h.doc.setLock(null)
+    expect(h.reports).toEqual([
+      [2, 5, PointerLockOutcome.Locked],
+      [2, 5, PointerLockOutcome.Released],
+    ])
+    expect(h.controller.activeTarget).toBeNull()
+  })
+
+  test('cancel exits only its own lock and reports nothing back', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'grant')
+    h.controller.request(target(3, 9), element)
+    await settle()
+    h.controller.cancel(3, 8)
+    h.controller.releaseConnection(4)
+    expect(h.doc.exits).toBe(0)
+    h.controller.cancel(3, 9)
+    expect(h.doc.exits).toBe(1)
+    expect(h.reports).toEqual([[3, 9, PointerLockOutcome.Locked]])
+  })
+
+  test('a lock granted after cancellation is exited immediately', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'hang')
+    h.controller.request(target(5, 1), element)
+    h.controller.releaseConnection(5)
+    element.grant()
+    await settle()
+    expect(h.doc.exits).toBe(1)
+    expect(h.reports).toEqual([])
+  })
+
+  test('dispose exits the held lock', async () => {
+    const h = harness()
+    h.controller.request(target(6, 1), new FakeElement(h.doc, 'grant'))
+    await settle()
+    h.controller.dispose()
+    expect(h.doc.exits).toBe(1)
+    expect(h.reports).toEqual([[6, 1, PointerLockOutcome.Locked]])
+  })
+
+  test('converts event timestamps to whole microseconds', () => {
+    expect(eventMicroseconds(1234.5678)).toBe(1_234_568)
+  })
+})
