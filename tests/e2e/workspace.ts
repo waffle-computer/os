@@ -1,6 +1,11 @@
 import { test as base, expect, type Page } from '@playwright/test'
 import type { Runtime } from '@waffle-os/runtime'
 import type { Session } from '../../src/session/session'
+import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
+import { ShellMode, type ShellModeValue } from '../../src/wm'
+
+/** Host prompts live only in the confirm bar; a terminal never shows them. */
+const HOST_PROMPT = /Press Enter to|Take over or retry/
 
 export async function screen(page: Page) {
   return page.evaluate(async () => {
@@ -22,8 +27,18 @@ export async function ready(page: Page) {
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
 }
 
-export async function open(page: Page, url = '/') {
-  await page.goto(url)
+/** `url` with the shell mode pinned, unless it already names one. */
+export function shellUrl(url: string, mode: ShellModeValue): string {
+  const absolute = /^https?:/.test(url)
+  const parsed = new URL(url, 'http://localhost')
+  if (!parsed.searchParams.has(SHELL_QUERY_PARAM)) parsed.searchParams.set(SHELL_QUERY_PARAM, mode)
+  if (absolute) return parsed.href
+  return `${parsed.pathname}${parsed.search}${parsed.hash}`
+}
+
+/** Boots `url` in Console mode (or `mode`) and waits for a ready shell prompt. */
+export async function open(page: Page, url = '/', mode: ShellModeValue = ShellMode.Console) {
+  await page.goto(shellUrl(url, mode))
   await ready(page)
 }
 
@@ -73,10 +88,16 @@ export async function reset(page: Page, confirm = true) {
   }
 }
 
+/** The halted banner is shown (and takes Enter); the terminal shows no prompt of its own. */
 export async function halted(page: Page) {
-  await expect
-    .poll(async () => (await screen(page)).replace(/\s/g, ''), { timeout: 30_000 })
-    .toMatch(/Systemhalted(?:\(CPUstopped\))?\.PressEntertobootagain:$/)
+  const banner = confirmBar(page, 'halted')
+  await expect(banner).toBeVisible({ timeout: 30_000 })
+  await expect(banner).toContainText(/System halted(?: \(CPU stopped\))?\./)
+  await expectNoHostPrompt(page)
+}
+
+export async function expectNoHostPrompt(page: Page) {
+  expect(await screen(page)).not.toMatch(HOST_PROMPT)
 }
 
 export async function closeSession(page: Page) {

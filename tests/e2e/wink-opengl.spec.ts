@@ -12,23 +12,24 @@ import {
   canvasDigest,
   clickUncovered,
   expectNoWaylandLeaks,
+  FIRST_TERMINAL,
   focusWindow,
   hasWorkerWebGpuAdapter,
   isGpuReplayUrl,
   loadDesktopModule,
+  openDesktop,
   openTerminalWindow,
   type CanvasDigest,
 } from './desktop'
 import { SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { open, test } from './workspace'
+import { test } from './workspace'
 
 const ENV_SDL3_STUDIO = 'SDL3_GL_STUDIO_WASM'
 const ENV_WINK_GEARS = 'WINK_GEARS_WASM'
 const ENV_WINK_GL33_SCENE = 'WINK_GL33_SCENE_WASM'
 const ENV_WESTON_SHM = 'WESTON_SIMPLE_SHM_WASM'
 
-const PRIMARY_TERMINAL = 'terminal-1'
 const PROMPT_PATTERN = /~ \$$/
 const SHM_RED = [0xff, 0x20, 0x10, 0xff] as const
 const MIN_NON_BLACK_PIXELS = 100
@@ -390,9 +391,7 @@ test('idle boot, system commands, and SHM fetch zero GPU replay, and staged demo
     const replayRequests = trackRequests(page, isGpuReplayUrl)
     const demoRequests = trackRequests(page, (url) => DEMO_REQUEST_PATTERN.test(url))
 
-    await open(page, staged.url)
-    await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
-    await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
+    await openDesktop(page, staged.url)
     expect(replayRequests).toEqual([])
     expect(demoRequests).toEqual([])
 
@@ -590,7 +589,6 @@ async function runRealOpenGlMultiWindowGate(
   const shmAnimated = Boolean(binaries.weston)
   const replayRequests = trackRequests(page, isGpuReplayUrl)
 
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
   await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
   await command(page, 'echo W4B_BOOT_OK', 'W4B_BOOT_OK')
   expect(replayRequests).toEqual([])
@@ -600,7 +598,7 @@ async function runRealOpenGlMultiWindowGate(
 
   // Launch SDL3 multi-window GL studio (2 shared-context GL windows).
   await launchStudioWindows(page)
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'SDL3_READY')
+  await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SDL3_READY')
   expect(replayRequests.length).toBeGreaterThan(0)
 
   // Launch wink-gears concurrently in terminal 2.
@@ -642,14 +640,14 @@ async function runRealOpenGlMultiWindowGate(
     shellTerm,
     shmAnimated,
   )
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'SDL3_RESIZE window=1')
+  await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SDL3_RESIZE window=1')
   await waitTerminalContains(page, desktop, gearsTerm, 'GEARS_FRAME 4')
 
   await exerciseStudioInput(page, desktop, win1Canvas)
 
   // Close Studio Window 1 while Studio Window 2, wink-gears, and SHM stay live & animating.
   await closeWaylandByTitle(page, WindowTitle.StudioViewport, desktop)
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'SDL3_WINDOW_CLOSED window=1')
+  await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SDL3_WINDOW_CLOSED window=1')
   await expectAnimatedAdvance(page, win2Canvas)
   await waitNonBlankHash(page, gearsCanvas)
 
@@ -658,10 +656,10 @@ async function runRealOpenGlMultiWindowGate(
   await waitTerminalContains(
     page,
     desktop,
-    PRIMARY_TERMINAL,
+    FIRST_TERMINAL,
     'SDL3_STUDIO_OK webgpu_errors=0 device_lost=0',
   )
-  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
 
   // Close wink-gears and SHM cleanly.
   await closeWaylandByTitle(page, WindowTitle.WinkGears, desktop)
@@ -674,18 +672,18 @@ async function runRealOpenGlMultiWindowGate(
   await expectNoWaylandLeaks(page, desktop)
 
   // Reopen lifecycle: launch sdl3-gl-studio a second time and close cleanly.
-  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
   await launchStudioWindows(page)
   await expectAnimatedAdvance(page, await canvasSelectorOf(page, WindowTitle.StudioViewport))
   await expectAnimatedAdvance(page, await canvasSelectorOf(page, WindowTitle.StudioMonitor))
   await closeWaylandByTitle(page, WindowTitle.StudioViewport, desktop)
   await closeWaylandByTitle(page, WindowTitle.StudioMonitor, desktop)
-  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 
   // Optional wink-gl33-scene OpenGL 3.2 Core FBO + GL_R32UI picking verification.
   if (binaries.scene) {
-    await focusWindow(page, desktop, PRIMARY_TERMINAL)
+    await focusWindow(page, desktop, FIRST_TERMINAL)
     await submit(page, DemoCommand.WinkScene)
     await expect(waylandWindow(page, WindowTitle.WinkScene)).toBeVisible({
       timeout: FRAME_POLL_TIMEOUT_MS,
@@ -694,17 +692,17 @@ async function runRealOpenGlMultiWindowGate(
     await waitTerminalContains(
       page,
       desktop,
-      PRIMARY_TERMINAL,
+      FIRST_TERMINAL,
       'SCENE_PICK_OK obj1=101 obj2=202 bg=0',
     )
     await closeWaylandByTitle(page, WindowTitle.WinkScene, desktop)
     await waitTerminalContains(
       page,
       desktop,
-      PRIMARY_TERMINAL,
+      FIRST_TERMINAL,
       'SCENE_OK webgpu_errors=0 device_lost=0',
     )
-    await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+    await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
     await expectNoWaylandLeaks(page, desktop)
   }
 
@@ -712,10 +710,10 @@ async function runRealOpenGlMultiWindowGate(
 }
 
 async function verifyRetinaStudio(page: Page, desktop: Desktop): Promise<void> {
-  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
   await launchStudioWindows(page)
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'SDL3_READY')
-  await waitTerminalContains(page, desktop, PRIMARY_TERMINAL, 'scale=2.00')
+  await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SDL3_READY')
+  await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'scale=2.00')
 
   const win1Canvas = await canvasSelectorOf(page, WindowTitle.StudioViewport)
   const win2Canvas = await canvasSelectorOf(page, WindowTitle.StudioMonitor)
@@ -738,15 +736,15 @@ async function verifyRetinaStudio(page: Page, desktop: Desktop): Promise<void> {
   await waitTerminalContains(
     page,
     desktop,
-    PRIMARY_TERMINAL,
+    FIRST_TERMINAL,
     'SDL3_STUDIO_OK webgpu_errors=0 device_lost=0',
   )
-  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }
 
 async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
-  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
   await submit(page, DemoCommand.WinkGears)
   await expect(waylandWindow(page, WindowTitle.WinkGears)).toBeVisible({
     timeout: FRAME_POLL_TIMEOUT_MS,
@@ -761,7 +759,7 @@ async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
   await waitNonBlankDigest(page, gearsCanvas)
 
   await closeWaylandByTitle(page, WindowTitle.WinkGears, desktop)
-  await focusByChord(page, desktop, PRIMARY_TERMINAL)
+  await focusByChord(page, desktop, FIRST_TERMINAL)
   await expect
     .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
       timeout: OUTPUT_POLL_TIMEOUT_MS,
@@ -772,24 +770,19 @@ async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
       timeout: OUTPUT_POLL_TIMEOUT_MS,
     })
     .toContain('webgpu_errors=0 device_lost=0')
-  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }
 
 async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
-  await focusWindow(page, desktop, PRIMARY_TERMINAL)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
   await submit(page, DemoCommand.WinkScene)
   await expect(waylandWindow(page, WindowTitle.WinkScene)).toBeVisible({
     timeout: FRAME_POLL_TIMEOUT_MS,
   })
   const sceneCanvas = await canvasSelectorOf(page, WindowTitle.WinkScene)
   await waitNonBlankDigest(page, sceneCanvas)
-  await waitTerminalContains(
-    page,
-    desktop,
-    PRIMARY_TERMINAL,
-    'SCENE_PICK_OK obj1=101 obj2=202 bg=0',
-  )
+  await waitTerminalContains(page, desktop, FIRST_TERMINAL, 'SCENE_PICK_OK obj1=101 obj2=202 bg=0')
   await markCanvasTokens(page, [sceneCanvas])
   for (const mode of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
     await switchDesktopLayout(page, desktop, mode)
@@ -798,13 +791,13 @@ async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
   expect(await readCanvasTokens(page, [sceneCanvas])).toEqual(['canvas-0'])
 
   await closeWaylandByTitle(page, WindowTitle.WinkScene, desktop)
-  await focusByChord(page, desktop, PRIMARY_TERMINAL)
+  await focusByChord(page, desktop, FIRST_TERMINAL)
   await expect
     .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkScene), {
       timeout: OUTPUT_POLL_TIMEOUT_MS,
     })
     .toContain('SCENE_OK webgpu_errors=0 device_lost=0')
-  await waitTerminalPrompt(page, desktop, PRIMARY_TERMINAL)
+  await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }
 
@@ -816,7 +809,6 @@ async function runRetinaOpenGlGate(
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   expect(await page.evaluate(() => window.devicePixelRatio)).toBe(RETINA_SCALE_FACTOR)
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
   await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
   expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
 
@@ -856,7 +848,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
         args: SOFTWARE_WEBGPU_ARGS,
       })
       const page = await context.newPage()
-      await open(page, staged.url)
+      await openDesktop(page, staged.url)
       await runRealOpenGlMultiWindowGate(page, {
         studio: studio!,
         gears: gears!,
@@ -892,7 +884,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
         args: SOFTWARE_WEBGPU_ARGS,
       })
       const page = await context.newPage()
-      await open(page, staged.url)
+      await openDesktop(page, staged.url)
       await runRetinaOpenGlGate(page, { scene })
     } finally {
       await context?.close()
@@ -985,9 +977,7 @@ async function runNonWebGpuBrowserRegression(
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   const replayRequests = trackRequests(page, isGpuReplayUrl)
-  await open(page, url)
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
-  await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
+  await openDesktop(page, url)
   const hasWebGpu = await hasWorkerWebGpuAdapter(page)
 
   await verifyNonWebGpuShmFlow(page, binaries.weston, replayRequests)

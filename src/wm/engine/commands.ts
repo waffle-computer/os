@@ -56,7 +56,6 @@ export interface AddWindowCommand {
   readonly requested?: Partial<WindowStateSet>
   /** A client state request arrived before the window mapped and still needs its reply. */
   readonly stateReply?: boolean
-  readonly backdrop?: boolean
   /** Defaults to true. */
   readonly focus?: boolean
 }

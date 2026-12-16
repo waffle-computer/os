@@ -1,10 +1,12 @@
 import { expect, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/wm'
 import { current, open, screen } from './workspace'
 
 export { screen }
 
+/** Boots Console mode: `/dev/console` fills the stage and shows the boot banner. */
 export async function start(page: Page) {
-  await open(page)
+  await open(page, '/', ShellMode.Console)
   await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }

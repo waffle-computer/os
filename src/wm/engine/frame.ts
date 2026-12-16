@@ -15,6 +15,9 @@ export interface WindowView {
   readonly visible: boolean
   readonly focused: boolean
   readonly borderless: boolean
+  /** The WM-owned requested states, so chrome can show restore and exit controls. */
+  readonly maximized: boolean
+  readonly fullscreen: boolean
 }
 
 export interface OutputView {
@@ -31,6 +34,8 @@ export interface OutputView {
 export interface WmFrame {
   readonly shell: ShellModeValue
   readonly focusedId: string | null
+  /** Console mode with `/dev/console` in front: the UI focuses the console view. */
+  readonly consoleFocused: boolean
   /** Every window, open order. */
   readonly windows: ReadonlyMap<string, WindowView>
   readonly outputs: ReadonlyMap<string, OutputView>
@@ -43,18 +48,31 @@ export function windowLabel(win: Pick<WmWindow, 'title' | 'appId' | 'id'>): stri
   return win.title || win.appId || win.id
 }
 
-function sameWindowView(a: WindowView, b: WindowView): boolean {
+/** What the window is and the chrome it is drawn with. */
+function sameChrome(a: WindowView, b: WindowView): boolean {
   return (
     a.kind === b.kind &&
     a.output === b.output &&
     a.label === b.label &&
     a.appId === b.appId &&
+    a.borderless === b.borderless &&
+    a.maximized === b.maximized &&
+    a.fullscreen === b.fullscreen
+  )
+}
+
+/** Where the window is and how it is stacked. */
+function samePlacement(a: WindowView, b: WindowView): boolean {
+  return (
     sameRect(a.rect, b.rect) &&
     a.zIndex === b.zIndex &&
     a.visible === b.visible &&
-    a.focused === b.focused &&
-    a.borderless === b.borderless
+    a.focused === b.focused
   )
+}
+
+function sameWindowView(a: WindowView, b: WindowView): boolean {
+  return sameChrome(a, b) && samePlacement(a, b)
 }
 
 function sameIds(a: readonly string[], b: readonly string[]): boolean {
@@ -89,6 +107,8 @@ export function buildWindowView(
     visible: placement.visible,
     focused: win.id === focusedId,
     borderless: placement.borderless,
+    maximized: win.requested.maximized,
+    fullscreen: win.requested.fullscreen,
   }
   return prev && sameWindowView(prev, next) ? prev : next
 }
@@ -124,6 +144,7 @@ export function shareFrame(prev: WmFrame, next: WmFrame): WmFrame {
   const same =
     prev.shell === next.shell &&
     prev.focusedId === next.focusedId &&
+    prev.consoleFocused === next.consoleFocused &&
     prev.layers === next.layers &&
     prev.persistEpoch === next.persistEpoch &&
     sameEntries(prev.windows, next.windows) &&

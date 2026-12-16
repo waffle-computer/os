@@ -1,11 +1,12 @@
+/* Windows sit over whatever the shell draws on the stage; presses between them pass through. */
 .wos-wm {
-  position: relative;
-  width: 100%;
-  height: 100%;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
   overflow: hidden;
-  background: #11131a;
   color: #dcdfea;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  pointer-events: none;
 }
 
 .wos-wm-scrolling {
@@ -26,6 +27,11 @@
   background: #181b24;
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
   overflow: hidden;
+  pointer-events: auto;
+}
+
+.wos-win.is-leaving {
+  pointer-events: none;
 }
 
 .wos-win.is-focused {
@@ -40,8 +46,9 @@
   box-shadow: none;
 }
 
+/* Hidden windows keep their size, so terminal grids never collapse while another is shown. */
 .wos-win[hidden] {
-  display: none;
+  visibility: hidden;
 }
 
 .wos-win-bar {
@@ -72,24 +79,83 @@
   white-space: nowrap;
 }
 
-.wos-win-close {
+.wos-win-controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+}
+
+.wos-win-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 22px;
   height: 22px;
+  padding: 0;
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #dcdfea;
+  color: #a9b0c2;
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
 
-.wos-win-close:hover {
-  background: #303746;
-  color: #ffffff;
+.wos-win-btn:focus-visible {
+  outline: 2px solid #ffc53d;
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wos-win-btn:hover {
+    background: #303746;
+    color: #ffffff;
+  }
+}
+
+/* Maximize: one square. Restore: two offset squares. */
+.wos-win-max::before,
+.wos-win.is-maximized .wos-win-max::after {
+  content: '';
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid currentColor;
+  border-radius: 1.5px;
+}
+
+.wos-win.is-maximized .wos-win-max::before {
+  width: 7px;
+  height: 7px;
+  translate: -1.5px 1.5px;
+}
+
+.wos-win.is-maximized .wos-win-max::after {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-width: 1.5px 1.5px 0 0;
+  border-radius: 0 1.5px 0 0;
+  translate: 1.5px -1.5px;
+}
+
+/* Full screen: four corner brackets. */
+.wos-win-fullscreen::before {
+  content: '';
+  width: 10px;
+  height: 10px;
+  background:
+    linear-gradient(currentColor, currentColor) top left / 4px 1.5px,
+    linear-gradient(currentColor, currentColor) top left / 1.5px 4px,
+    linear-gradient(currentColor, currentColor) top right / 4px 1.5px,
+    linear-gradient(currentColor, currentColor) top right / 1.5px 4px,
+    linear-gradient(currentColor, currentColor) bottom left / 4px 1.5px,
+    linear-gradient(currentColor, currentColor) bottom left / 1.5px 4px,
+    linear-gradient(currentColor, currentColor) bottom right / 4px 1.5px,
+    linear-gradient(currentColor, currentColor) bottom right / 1.5px 4px;
+  background-repeat: no-repeat;
 }
 
 .wos-win-body {
@@ -178,6 +244,7 @@
 }
 
 .wos-mobile-switcher {
+  pointer-events: auto;
   position: absolute;
   left: 0;
   right: 0;

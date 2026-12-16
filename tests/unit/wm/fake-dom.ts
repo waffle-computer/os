@@ -150,8 +150,38 @@ function addListener(
   )
 }
 
+/** One Web Animations API animation that the test finishes or cancels by hand. */
+export class FakeAnimation {
+  readonly keyframes: readonly Record<string, string | number>[]
+  readonly options: { readonly duration: number; readonly fill?: string }
+  playState: 'running' | 'finished' | 'idle' = 'running'
+  onfinish: (() => void) | null = null
+  oncancel: (() => void) | null = null
+
+  constructor(
+    keyframes: readonly Record<string, string | number>[],
+    options: { readonly duration: number; readonly fill?: string },
+  ) {
+    this.keyframes = keyframes
+    this.options = options
+  }
+
+  finish(): void {
+    this.playState = 'finished'
+    this.onfinish?.()
+  }
+
+  cancel(): void {
+    if (this.playState !== 'running') return
+    this.playState = 'idle'
+    this.oncancel?.()
+  }
+}
+
 /** A `defaultView` with `blur` listeners and a manual timer queue. */
 export class FakeWindow {
+  /** Motion is off unless a test turns it on (before the views are created or after). */
+  prefersReducedMotion = true
   readonly #listeners: ListenerEntry[] = []
   readonly #timers = new Map<number, () => void>()
   #nextTimer = 1
@@ -182,6 +212,15 @@ export class FakeWindow {
     this.#timers.delete(id)
   }
 
+  matchMedia(query: string): { readonly matches: boolean } {
+    const reduced = () => query.includes('prefers-reduced-motion') && this.prefersReducedMotion
+    return {
+      get matches() {
+        return reduced()
+      },
+    }
+  }
+
   runTimers(): number {
     const due = Array.from(this.#timers.values())
     this.#timers.clear()
@@ -203,6 +242,7 @@ export class FakeElement {
   readonly attributes = new Map<string, string>()
   readonly classList = new FakeClassList()
   readonly children: FakeElement[] = []
+  readonly animations: FakeAnimation[] = []
   readonly #listeners: ListenerEntry[] = []
   parentElement: FakeElement | null = null
   textContent = ''
@@ -273,6 +313,15 @@ export class FakeElement {
   }
 
   readonly pointerCaptures: number[] = []
+
+  animate(
+    keyframes: readonly Record<string, string | number>[],
+    options: { readonly duration: number; readonly fill?: string },
+  ): FakeAnimation {
+    const animation = new FakeAnimation(keyframes, options)
+    this.animations.push(animation)
+    return animation
+  }
 
   addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
     addListener(this.#listeners, type, fn, options)

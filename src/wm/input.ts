@@ -275,6 +275,8 @@ export const WmChordAction = {
   FocusNext: 'focus-next',
   CycleLayout: 'cycle-layout',
   ToggleMaximize: 'toggle-maximize',
+  ToggleFullscreen: 'toggle-fullscreen',
+  ToggleConsole: 'toggle-console',
 } as const
 
 export type WmChordActionValue = (typeof WmChordAction)[keyof typeof WmChordAction]
@@ -300,6 +302,8 @@ export function matchWmChord(event: KeyEventLike): WmChordActionValue | null {
   if (event.code === 'KeyL') return WmChordAction.FocusNext
   if (event.code === 'Space') return WmChordAction.CycleLayout
   if (event.code === 'KeyM') return WmChordAction.ToggleMaximize
+  if (event.code === 'KeyF') return WmChordAction.ToggleFullscreen
+  if (event.code === 'KeyC') return WmChordAction.ToggleConsole
   return null
 }
 

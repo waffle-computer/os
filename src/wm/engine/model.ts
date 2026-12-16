@@ -57,11 +57,6 @@ export interface WmWindow {
   readonly requested: WindowStateSet
   /** A client state request awaits a configure reply. */
   readonly pendingStateReply: boolean
-  /**
-   * The console terminal: it fills the work area behind every other window until the user moves
-   * it, is never raised, and drops its border while it is the only terminal beside GUI clients.
-   */
-  readonly backdrop: boolean
 }
 
 /**

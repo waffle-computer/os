@@ -54,6 +54,8 @@ export interface KeyboardRouterOptions {
   readonly pointer: { readonly active: boolean; cancel(): boolean }
   readonly client: () => KeyboardClient | null
   readonly onNewTerminal: () => void
+  /** Shows or hides the `/dev/console` panel (Desktop mode). */
+  readonly onToggleConsole: () => void
 }
 
 function isComposing(event: KeyboardEvent): boolean {
@@ -163,6 +165,10 @@ export class KeyboardRouter implements EventListenerObject {
       this.#options.onNewTerminal()
       return
     }
+    if (action === WmChordAction.ToggleConsole) {
+      this.#options.onToggleConsole()
+      return
+    }
     const command = this.#chordCommand(action)
     if (command) this.#options.engine.run([command])
   }
@@ -172,6 +178,7 @@ export class KeyboardRouter implements EventListenerObject {
     const focused = engine.focusedId
     switch (action) {
       case WmChordAction.NewTerminal:
+      case WmChordAction.ToggleConsole:
         return null
       case WmChordAction.CloseFocused:
         return focused === null ? null : { kind: WmCommandKind.Close, id: focused }
@@ -187,6 +194,9 @@ export class KeyboardRouter implements EventListenerObject {
       case WmChordAction.ToggleMaximize:
         if (focused === null) return null
         return { kind: WmCommandKind.ToggleState, id: focused, state: WindowStateKey.Maximized }
+      case WmChordAction.ToggleFullscreen:
+        if (focused === null) return null
+        return { kind: WmCommandKind.ToggleState, id: focused, state: WindowStateKey.Fullscreen }
     }
   }
 }

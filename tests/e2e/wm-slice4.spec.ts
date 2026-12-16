@@ -5,19 +5,21 @@ import {
   runShellCapture,
   sampleCanvasPixel,
   screen,
-  start,
   submit,
 } from './console'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { loadDesktopModule } from './desktop'
+import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
-import { current, halted, open, test } from './workspace'
+import { current, halted, test } from './workspace'
+
+const COPY_READY = '.wos-top-bar [data-action="confirm-clipboard"]'
+const layoutButton = (layout: string) =>
+  `.wos-top-bar [data-action="layout"][data-layout="${layout}"]`
 
 test('live WM swaps during active IME & resize preserve focus, pixels, cursor hotspot, scrollback, popups and clipboard', async ({
   page,
 }) => {
-  await start(page)
-  const desktopApi = await loadDesktopModule(page)
+  const desktopApi = await openDesktop(page)
 
   // Produce terminal scrollback content that must survive WM swaps untouched.
   await command(page, 'echo SCROLLBACK_ALPHA', 'SCROLLBACK_ALPHA')
@@ -78,7 +80,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   await page.evaluate(() => {
     const ime = document.querySelector<HTMLTextAreaElement>('.wos-ime-input')!
     const canvas = document.querySelector<HTMLCanvasElement>('.wayland-window .wayland-canvas')!
-    const term = document.querySelector<HTMLElement>('#terminal')!
+    const term = document.querySelector<HTMLElement>('[data-terminal-id="terminal-1"]')!
     ime.dataset.imeToken = 'same-ime'
     canvas.dataset.canvasToken = 'same-canvas'
     term.dataset.termToken = 'same-term'
@@ -99,7 +101,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   const identityCheck = await page.evaluate(() => {
     const active = document.activeElement as HTMLElement | null
     const canvas = document.querySelector<HTMLCanvasElement>('.wayland-window .wayland-canvas')
-    const term = document.querySelector<HTMLElement>('#terminal')
+    const term = document.querySelector<HTMLElement>('[data-terminal-id="terminal-1"]')
     return {
       activeToken: active?.dataset.imeToken ?? null,
       canvasToken: canvas?.dataset.canvasToken ?? null,
@@ -133,7 +135,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
     }),
   )
   expect(deniedResult).toMatchObject({ ok: false, denied: true, text: 'GUEST_CLIP_PAYLOAD' })
-  await expect(page.locator('.wos-wm-copy-ready')).toBeVisible()
+  await expect(page.locator(COPY_READY)).toBeVisible()
 
   const okResult = await desktopApi.evaluate(async (d) => {
     let captured = ''
@@ -144,7 +146,7 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   })
   expect(okResult.res).toMatchObject({ ok: true, text: 'GUEST_CLIP_PAYLOAD' })
   expect(okResult.captured).toBe('GUEST_CLIP_PAYLOAD')
-  await expect(page.locator('.wos-wm-copy-ready')).toBeHidden()
+  await expect(page.locator(COPY_READY)).toBeHidden()
 
   // Regression P1-B: unmapped soft-keyboard / emoji / dictation text commits once via IME.
   await page.evaluate(() => {
@@ -240,8 +242,7 @@ async function waitTerminalReady(
 test('EOF closes only one terminal when a sibling lives while explicit poweroff halts the whole session', async ({
   page,
 }) => {
-  await start(page)
-  const desktopApi = await loadDesktopModule(page)
+  const desktopApi = await openDesktop(page)
   await command(page, 'echo TERM1_MARKER', 'TERM1_MARKER')
   await command(page, 'echo $$ > /tmp/tty1.pid')
 
@@ -259,9 +260,10 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   expect(procCheck.stdout).toMatch(/^Pid:\s+\d+$/m)
   await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
 
-  // Clicking the title bar of an already-focused terminal (even after DOM focus moved to a
-  // toolbar button) and switching via another terminal's title bar must keep keyboard input live.
-  await page.locator('.wos-wm-btn[data-layout="floating"]').click()
+  // Clicking the title bar of an already-focused terminal (even right after a top bar press)
+  // and switching via another terminal's title bar must keep keyboard input live. Focus raises
+  // a floating window over its cascade, so the titles are switched while tiled side by side.
+  await page.locator(layoutButton('tiling')).click()
   await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
   await command(page, 'echo TITLEBAR_AFTER_TOOLBAR', 'TITLEBAR_AFTER_TOOLBAR')
   await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
@@ -278,7 +280,6 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await command(page, 'echo TITLEBAR_BACK_TO_TERM2', 'TITLEBAR_BACK_TO_TERM2')
 
   // Touch tap on an unfocused terminal canvas must defer focus until pointerup and sync WM focus.
-  await page.locator('.wos-wm-btn[data-layout="tiling"]').click()
   const touchSwitch = await page.evaluate(() => {
     const win1 = document.querySelector<HTMLElement>('.wos-win[data-window-id="terminal-1"]')!
     const canvas1 = win1.querySelector<HTMLCanvasElement>('.ghostty-webgpu-canvas')!
@@ -305,14 +306,15 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
     .toBe('terminal-1')
   await submit(page, 'echo TOUCH_SWITCH_OK')
   await expect.poll(() => screen(page)).toMatch(/TOUCH_SWITCH_OK\n~ \$$/)
-  await page.locator('.wos-wm-btn[data-layout="floating"]').click()
   await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-2')
+  await page.locator(layoutButton('floating')).click()
+  expect(await desktopApi.evaluate((d) => d.desktopSnapshot().focusedId)).toBe('terminal-2')
 
-  // Regression P1-1: focus tty1 via Alt+Shift+H, exit tty1 while tty2 is alive, then run a job
-  // in tty2 and assert tty1 does NOT respawn or steal focus.
+  // Regression P1-1: focus Terminal 1 via Alt+Shift+H, exit it while Terminal 2 is alive, then run
+  // a job in Terminal 2 and assert Terminal 1 does NOT respawn or steal focus.
   await page.keyboard.press('Alt+Shift+H')
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
@@ -321,7 +323,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
     .toEqual(['terminal-2'])
-  // Regression P1-3: saving after tty1 exited must not resurrect tty1 or steal focus from tty2.
+  // Regression P1-3: saving after Terminal 1 exited must not resurrect it or steal focus.
   await command(page, 'save', 'Synced /home/user to OPFS')
   expect(await desktopApi.evaluate((d) => d.desktopSnapshot())).toMatchObject({
     windowIds: ['terminal-2'],
@@ -330,7 +332,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await command(page, 'echo AFTER_TTY1_EXIT', 'AFTER_TTY1_EXIT')
   expect(await desktopApi.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual(['terminal-2'])
 
-  // Open a third terminal (tty3) and verify Ctrl-D (EOF) closes ONLY tty3, leaving tty2 alive.
+  // Open a third terminal and verify Ctrl-D (EOF) closes ONLY it, leaving Terminal 2 alive.
   await desktopApi.evaluate((d) => d.openNewTerminal())
   await waitTerminalReady(page, desktopApi, 2)
   await page.keyboard.press('Control+d')
@@ -381,7 +383,8 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await submit(page, 'echo AFTER_NOISY_CLOSE')
   await expect.poll(() => screen(page)).toMatch(/AFTER_NOISY_CLOSE\n~ \$$/)
 
-  // Regression P1-2: launch wl-shm (no text-input) and verify typing + paste do NOT leak into tty2.
+  // Regression P1-2: launch wl-shm (no text-input) and verify typing + paste do NOT leak into
+  // Terminal 2.
   const shmBytes = await buildWaylandShmGuestWasm()
   await installBinary(page, '/home/user/wl-shm', shmBytes)
   await submit(page, './wl-shm')
@@ -427,8 +430,7 @@ test.describe('mobile multi-window switcher', () => {
   test('shows one active window plus switcher bar while preserving background client and pinch-zoom immunity', async ({
     page,
   }) => {
-    await open(page)
-    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await openDesktop(page)
     const shmBytes = await buildWaylandShmGuestWasm()
     await installBinary(page, '/home/user/wl-shm', shmBytes)
     await submit(page, './wl-shm')
@@ -443,9 +445,9 @@ test.describe('mobile multi-window switcher', () => {
     // Tag switcher buttons to assert DOM element identity survives switching and new windows.
     await page.evaluate(tagMobileSwitcherButtons)
 
-    // Switch to tty1 via mobile switcher bar; Wayland client stays alive in background.
-    await switcher.locator('.wos-switch-btn', { hasText: 'tty1' }).tap()
-    await expect(page.locator('#terminal')).toBeVisible()
+    // Switch to Terminal 1 via mobile switcher bar; Wayland client stays alive in background.
+    await switcher.locator('.wos-switch-btn', { hasText: 'Terminal 1' }).tap()
+    await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
     await expect(page.locator('.wayland-window')).toBeHidden()
     await expect(page.locator('#keys')).toBeVisible()
 
@@ -461,12 +463,14 @@ test.describe('mobile multi-window switcher', () => {
     await newTermBtn.tap()
     await waitTerminalReady(page, desktopApi, 3)
     await expect(switcher.locator('.wos-switch-btn')).toHaveCount(3)
-    await expect(switcher.locator('.wos-switch-btn', { hasText: 'tty2' })).toHaveClass(/is-active/)
+    await expect(switcher.locator('.wos-switch-btn', { hasText: 'Terminal 2' })).toHaveClass(
+      /is-active/,
+    )
     await command(page, 'echo MOBILE_NEW_TERM_OK', 'MOBILE_NEW_TERM_OK')
 
     // Assert original window buttons and + Term kept their exact DOM elements.
     const preservedTokens = await page.evaluate(() => ({
-      tty1:
+      first:
         document.querySelector<HTMLButtonElement>(
           '.wos-mobile-switcher .wos-switch-btn[data-window-id="terminal-1"]',
         )?.dataset.identityToken ?? null,
@@ -476,11 +480,11 @@ test.describe('mobile multi-window switcher', () => {
         )?.dataset.identityToken ?? null,
     }))
     expect(preservedTokens).toEqual({
-      tty1: 'terminal-1',
+      first: 'terminal-1',
       newTerm: 'new-terminal',
     })
 
-    // Exit tty2 and switch back to the Wayland window.
+    // Exit Terminal 2 and switch back to the Wayland window.
     await submit(page, 'exit')
     await expect(switcher.locator('.wos-switch-btn')).toHaveCount(2)
     await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).tap()
@@ -500,9 +504,10 @@ test.describe('mobile multi-window switcher', () => {
     })
     expect(await page.locator('main').boundingBox()).toEqual(beforeZoom)
 
-    // Close Wayland window -> switcher hides and tty1 returns full screen.
+    // Close Wayland window -> switcher hides and Terminal 1 fills the stage again.
     await page.locator('.wayland-window .wayland-close').click()
     await expect(page.locator('.wayland-window')).toHaveCount(0)
     await expect(switcher).toBeHidden()
+    await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
   })
 })

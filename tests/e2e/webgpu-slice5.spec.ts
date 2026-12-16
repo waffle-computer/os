@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
-import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
-import { expectNoWaylandLeaks, isGpuReplayUrl, loadDesktopModule } from './desktop'
+import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
+import { expectNoWaylandLeaks, isGpuReplayUrl, loadDesktopModule, openDesktop } from './desktop'
 import { SUCCESSOR } from './gpu-exec'
 import { Guest, gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
@@ -11,7 +11,7 @@ test('idle PTY commands and SHM leave replay unloaded, then a guest discovers de
 }) => {
   test.setTimeout(180_000)
   const replay = trackReplay(page)
-  await start(page)
+  await openDesktop(page)
   expect(replay).toEqual([])
   for (let i = 0; i < 12; i++) await command(page, `echo idle-${i}`, `idle-${i}`)
   expect(replay).toEqual([])
@@ -74,7 +74,7 @@ test.describe('Chromium software WebGPU', () => {
     try {
       const page = await context.newPage()
       const replay = trackReplay(page)
-      await start(page)
+      await openDesktop(page)
       await checkGuest(page, replay, true)
       await installBinary(page, SUCCESSOR, await gpuGuest(Guest.Successor))
       await installBinary(page, '/home/user/inherit', await gpuGuest(Guest.Exec))
@@ -111,7 +111,7 @@ test.describe('Chromium software WebGPU', () => {
       const page = await context.newPage()
       const pageErrors: string[] = []
       page.on('pageerror', (error) => pageErrors.push(error.message))
-      await start(page)
+      await openDesktop(page)
       expect(await page.evaluate(() => window.devicePixelRatio)).toBe(2)
 
       await installBinary(page, '/home/user/hidpi-gpu', await gpuGuest(Guest.HiDpi))

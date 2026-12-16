@@ -1,4 +1,5 @@
 @import './wm/wm.css';
+@import './ui/shell/shell.css';
 
 :root {
   color-scheme: dark;
@@ -7,6 +8,7 @@
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
   --gold: #ffc53d;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --left: max(10px, env(safe-area-inset-left));
   --right: max(10px, env(safe-area-inset-right));
 }
@@ -33,6 +35,7 @@ main {
   min-height: 0;
   width: 100%;
   overflow: hidden;
+  background: #11131a;
 }
 #terminal,
 .wos-terminal-mount,
@@ -44,6 +47,7 @@ main {
 #terminal,
 .wos-terminal-mount {
   flex: 1;
+  background: #11131a;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -168,81 +172,26 @@ main {
   z-index: 210;
   resize: none;
 }
-.wos-wm-toolbar {
-  position: fixed;
-  bottom: 10px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 180;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid #343948;
-  border-radius: 8px;
-  background: rgb(20 23 31 / 92%);
-  backdrop-filter: blur(8px);
-}
-.wos-wm-toolbar[hidden] {
-  display: none;
-}
-.wos-wm-btn {
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: #dcdfea;
-  font:
-    500 12px/1 system-ui,
-    sans-serif;
-  cursor: pointer;
-}
-.wos-wm-btn:hover {
-  background: #272d3c;
-}
-.wos-wm-btn.is-active {
-  border-color: var(--gold);
-  background: #27324d;
-  color: #ffffff;
-}
-.wos-wm-new-term {
-  border-left: 1px solid #343948;
-  border-radius: 0 5px 5px 0;
-  padding-left: 10px;
-}
-.wos-wm-copy-ready {
-  border-color: var(--gold);
-  color: var(--gold);
-}
-.wos-wm-copy-ready[hidden] {
-  display: none;
-}
 .wos-confirm-bar {
-  position: fixed;
-  top: max(10px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 220;
+  position: relative;
+  z-index: 4;
+  flex: 0 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  max-width: min(560px, calc(100vw - var(--left) - var(--right)));
-  padding: 10px 12px;
-  border: 1px solid #343948;
-  border-radius: 10px;
-  background: rgb(24 27 36 / 96%);
-  backdrop-filter: blur(10px);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 48%);
+  gap: 8px 14px;
+  padding: 8px var(--right) 8px var(--left);
+  border-bottom: 1px solid #343948;
+  background: #181b24;
   color: #dcdfea;
   font:
     400 13px/1.4 system-ui,
     sans-serif;
-  transition:
-    opacity 160ms cubic-bezier(0.23, 1, 0.32, 1),
-    transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+  outline: none;
+}
+main[data-shell='console'] .wos-confirm-bar {
+  padding-top: max(8px, env(safe-area-inset-top));
 }
 .wos-confirm-bar[hidden] {
   display: none;
@@ -267,7 +216,7 @@ main {
   gap: 6px;
   margin-left: auto;
 }
-.wos-confirm-btn {
+.wos-btn {
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid #343948;
@@ -279,51 +228,60 @@ main {
     sans-serif;
   cursor: pointer;
   touch-action: manipulation;
-  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  transition: transform 140ms var(--ease-out);
 }
-.wos-confirm-btn.is-primary {
+.wos-btn.is-primary {
   border-color: var(--gold);
   background: var(--gold);
   color: #11131a;
 }
-.wos-confirm-btn.is-danger {
+.wos-btn.is-danger {
   border-color: #ff8585;
   background: #ff8585;
   color: #11131a;
 }
-.wos-confirm-btn:focus-visible {
+.wos-btn:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
 }
-.wos-confirm-btn:active {
+.wos-btn:active {
   transform: scale(0.97);
 }
 @media (hover: hover) and (pointer: fine) {
-  .wos-confirm-btn:hover {
+  .wos-btn:hover {
     background: #2b3140;
     color: #ffffff;
   }
-  .wos-confirm-btn.is-primary:hover {
+  .wos-btn.is-primary:hover {
     background: #ffdc83;
     color: #11131a;
   }
-  .wos-confirm-btn.is-danger:hover {
+  .wos-btn.is-danger:hover {
     background: #ffa9a2;
     color: #11131a;
   }
 }
 @media (any-pointer: coarse) {
-  .wos-confirm-btn {
+  .wos-btn {
     min-height: 44px;
     padding: 0 14px;
   }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .wos-confirm-bar:not([hidden]) {
+    animation: wos-fade-in 160ms var(--ease-out);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .wos-confirm-bar,
-  .wos-confirm-btn {
+  .wos-btn {
     transition: none;
   }
-  .wos-confirm-btn:active {
+  .wos-btn:active {
     transform: none;
+  }
+}
+@keyframes wos-fade-in {
+  from {
+    opacity: 0;
   }
 }

@@ -1,13 +1,9 @@
-import type { CompositorWmPort } from '../compositor/host'
+import type { CompositorWmPort } from '../../compositor/host'
 import {
   DismissReason,
-  LAYOUT_CYCLE,
-  LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
-  Presentation,
   WindowKind,
-  WmChordAction,
   WmCommandKind,
   WmEngine,
   WmViews,
@@ -15,27 +11,21 @@ import {
   type KeyboardClient,
   type LayerEntry,
   type LayoutModeValue,
+  type ShellModeValue,
   type ViewportMetrics,
+  type WindowKindValue,
+  type WindowStateKeyValue,
   type WmEffectsPort,
-  type WmFrame,
-} from '../wm'
+} from '../../wm'
 
-const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
-  [LayoutMode.Floating]: 'Float',
-  [LayoutMode.Scrolling]: 'Scroll',
-  [LayoutMode.Tiling]: 'Tile',
-}
-
-const CONFIRM_CLIPBOARD_ACTION = 'confirm-clipboard'
-const ACTIVE_CLASS = 'is-active'
 const TERMINAL_RESTORE_PREFIX = 'term:'
 const TERMINAL_ID_PREFIX = 'terminal-'
 
 /** Engine effects (focus effects run after the frame is in the DOM) plus shell actions. */
-export interface WmShellCallbacks extends WmEffectsPort {
+export interface ShellWmCallbacks extends WmEffectsPort {
   layoutApplied(): void
   newTerminal(): void
-  confirmClipboard(): void
+  toggleConsole(): void
   keyboard(): KeyboardClient | null
 }
 
@@ -43,8 +33,6 @@ export interface TerminalWindowOptions {
   readonly id: string
   readonly title: string
   readonly mount: HTMLElement
-  /** The console terminal fills the stage behind other windows until moved. */
-  readonly backdrop?: boolean
 }
 
 function frameClock(view: Window): FrameClock {
@@ -54,31 +42,16 @@ function frameClock(view: Window): FrameClock {
   }
 }
 
-function confirmLayer(id: string): LayerEntry {
-  return {
-    id,
-    kind: LayerKind.Confirm,
-    parentId: null,
-    connectionGen: null,
-    holdsFocus: false,
-    dismissOnEscape: true,
-    dismissOnOutside: false,
-  }
-}
-
-/** Desktop wiring for the window manager: engine, views, and the layout toolbar. */
-export class WmShell {
+/** The window manager as the shell uses it: one engine, its views and the compositor port. */
+export class ShellWm {
   readonly engine: WmEngine
   readonly views: WmViews
   /** What the compositor host drives the window manager through. */
   readonly compositorPort: CompositorWmPort
   readonly #stage: HTMLElement
-  readonly #toolbar: HTMLElement
-  readonly #copyReadyBtn: HTMLButtonElement
-  readonly #layoutButtons = new Map<LayoutModeValue, HTMLButtonElement>()
   readonly #abort = new AbortController()
 
-  constructor(stage: HTMLElement, overlayRoot: HTMLElement, callbacks: WmShellCallbacks) {
+  constructor(stage: HTMLElement, shell: ShellModeValue, callbacks: ShellWmCallbacks) {
     this.#stage = stage
     const view = stage.ownerDocument.defaultView!
     const clock = frameClock(view)
@@ -96,13 +69,14 @@ export class WmShell {
         closeRequested: (id) => callbacks.closeRequested(id),
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
       },
-      { clock, viewport: this.#measureViewport() },
+      { clock, viewport: this.#measureViewport(), shell },
     )
     this.views = new WmViews({
       engine: this.engine,
       clock,
       client: () => callbacks.keyboard(),
       onNewTerminal: () => callbacks.newTerminal(),
+      onToggleConsole: () => callbacks.toggleConsole(),
       onLayoutApplied: () => callbacks.layoutApplied(),
     })
     this.compositorPort = {
@@ -113,20 +87,16 @@ export class WmShell {
         this.views.registerLayerElement(layerId, element, signal),
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
     }
-    const built = this.#buildToolbar(overlayRoot, callbacks)
-    this.#toolbar = built.bar
-    this.#copyReadyBtn = built.copyReadyBtn
     this.views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
-    this.engine.frame.subscribe((frame) => this.#syncToolbar(frame), this.#abort.signal)
-    this.#syncToolbar(this.engine.frame.get())
+    // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
+    // without a window resize when either appears.
+    const resize = new ResizeObserver(() => this.updateViewport())
+    resize.observe(stage)
+    this.#abort.signal.addEventListener('abort', () => resize.disconnect(), { once: true })
   }
 
-  get mode(): LayoutModeValue {
+  get layout(): LayoutModeValue {
     return this.engine.layoutOf(MAIN_OUTPUT) ?? LayoutMode.Floating
-  }
-
-  setPendingClipboard(hasPending: boolean): void {
-    this.#copyReadyBtn.hidden = !hasPending
   }
 
   setLayout(layout: LayoutModeValue): void {
@@ -151,7 +121,6 @@ export class WmShell {
         windowKind: WindowKind.Terminal,
         restoreKey: `${TERMINAL_RESTORE_PREFIX}${ordinal}`,
         title: options.title,
-        backdrop: options.backdrop ?? false,
         focus: true,
       },
     ])
@@ -168,18 +137,31 @@ export class WmShell {
     this.engine.run([{ kind: WmCommandKind.Focus, id }])
   }
 
-  /** The confirm bar's pending requests live on the layer stack so `Escape` reaches them. */
-  openConfirmLayer(id: string): void {
-    this.engine.run([{ kind: WmCommandKind.OpenLayer, layer: confirmLayer(id) }])
+  toggleState(id: string, state: WindowStateKeyValue): void {
+    this.engine.run([{ kind: WmCommandKind.ToggleState, id, state }])
   }
 
-  closeConfirmLayer(id: string): void {
+  /** Whether a window of this kind is open (`kind` omitted: any window). */
+  hasWindows(kind?: WindowKindValue): boolean {
+    const windows = Array.from(this.engine.windowIds, (id) => this.engine.get(id))
+    return windows.some((win) => win !== undefined && (kind === undefined || win.kind === kind))
+  }
+
+  isOpen(layerId: string): boolean {
+    return this.engine.layers.some((layer) => layer.id === layerId)
+  }
+
+  openLayer(layer: LayerEntry): void {
+    this.engine.run([{ kind: WmCommandKind.OpenLayer, layer }])
+  }
+
+  /** Closes a layer its owner closed; the owner is not told again. */
+  closeLayer(id: string): void {
     this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
   }
 
   dispose(): void {
     this.#abort.abort()
-    this.#toolbar.remove()
   }
 
   #measureViewport(): ViewportMetrics {
@@ -194,65 +176,6 @@ export class WmShell {
       safeLeft: 0,
       keyboardInsetBottom: 0,
       scale: Math.max(1, view.devicePixelRatio || 1),
-    }
-  }
-
-  #buildToolbar(
-    overlayRoot: HTMLElement,
-    callbacks: WmShellCallbacks,
-  ): { readonly bar: HTMLElement; readonly copyReadyBtn: HTMLButtonElement } {
-    const doc = overlayRoot.ownerDocument
-    const signal = this.#abort.signal
-    const bar = doc.createElement('div')
-    bar.className = 'wos-wm-toolbar'
-    bar.setAttribute('role', 'toolbar')
-    bar.setAttribute('aria-label', 'Window manager controls')
-    bar.hidden = true
-
-    for (const layout of LAYOUT_CYCLE) {
-      const btn = doc.createElement('button')
-      btn.type = 'button'
-      btn.className = 'wos-wm-btn'
-      btn.dataset.layout = layout
-      btn.textContent = LAYOUT_LABELS[layout]
-      btn.addEventListener('click', () => this.setLayout(layout), { signal })
-      this.#layoutButtons.set(layout, btn)
-      bar.append(btn)
-    }
-
-    const newTerm = doc.createElement('button')
-    newTerm.type = 'button'
-    newTerm.className = 'wos-wm-btn wos-wm-new-term'
-    newTerm.dataset.action = WmChordAction.NewTerminal
-    newTerm.textContent = '+ Term'
-    newTerm.addEventListener('click', () => callbacks.newTerminal(), { signal })
-    bar.append(newTerm)
-
-    const copyReadyBtn = doc.createElement('button')
-    copyReadyBtn.type = 'button'
-    copyReadyBtn.className = 'wos-wm-btn wos-wm-copy-ready'
-    copyReadyBtn.dataset.action = CONFIRM_CLIPBOARD_ACTION
-    copyReadyBtn.textContent = 'Copy ready'
-    copyReadyBtn.hidden = true
-    copyReadyBtn.addEventListener('click', () => callbacks.confirmClipboard(), { signal })
-    bar.append(copyReadyBtn)
-    overlayRoot.append(bar)
-    return { bar, copyReadyBtn }
-  }
-
-  #syncToolbar(frame: WmFrame): void {
-    const output = frame.outputs.get(MAIN_OUTPUT)
-    if (!output) return
-    const windows = output.windowIds.map((id) => frame.windows.get(id))
-    const consoleOnly =
-      output.layout === LayoutMode.Floating &&
-      windows.length <= 1 &&
-      windows.every((view) => view?.kind === WindowKind.Terminal)
-    this.#toolbar.hidden = consoleOnly || output.presentation === Presentation.TabBar
-    for (const [layout, btn] of this.#layoutButtons) {
-      const active = layout === output.layout
-      btn.classList.toggle(ACTIVE_CLASS, active)
-      btn.setAttribute('aria-pressed', String(active))
     }
   }
 }

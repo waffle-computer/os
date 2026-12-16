@@ -1,8 +1,7 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { current, open, screen, test } from './workspace'
+import { confirmBar, current, open, test } from './workspace'
 
 const BUSY = 'held by another tab'
-const TAKEOVER_PROMPT = 'Take over or retry'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
 const HELD = 'held'
@@ -54,8 +53,7 @@ async function settled(page: Page) {
 
 async function expectNeverBusy(page: Page) {
   expect(await statusLog(page)).not.toContain(BUSY)
-  expect(await screen(page)).not.toContain(TAKEOVER_PROMPT)
-  await expect(page.locator('[data-confirm-id="busy"]')).toHaveCount(0)
+  await expect(confirmBar(page, 'busy')).toHaveCount(0)
 }
 
 // A same-origin dedicated worker holds a sync access handle without any Web Lock, as a closing

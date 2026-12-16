@@ -17,6 +17,8 @@ export interface WmViewsOptions {
   /** The focused Wayland client's keyboard, when a compositor runs. */
   readonly client: () => KeyboardClient | null
   readonly onNewTerminal: () => void
+  /** Shows or hides the `/dev/console` panel (Desktop mode chord). */
+  readonly onToggleConsole: () => void
   /** Runs after a frame moved, resized, showed or hid windows in the DOM. */
   readonly onLayoutApplied: () => void
   /** Overrides the document's own timers (tests). */
@@ -73,6 +75,7 @@ export class WmViews {
       {
         focus: (id) => engine.run([{ kind: WmCommandKind.Focus, id }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
+        toggle: (id, state) => engine.run([{ kind: WmCommandKind.ToggleState, id, state }]),
         newTerminal: () => this.#options.onNewTerminal(),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
@@ -107,6 +110,7 @@ export class WmViews {
         pointer,
         client: this.#options.client,
         onNewTerminal: this.#options.onNewTerminal,
+        onToggleConsole: this.#options.onToggleConsole,
       },
       signal,
     )

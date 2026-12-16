@@ -1,5 +1,4 @@
 import {
-  WindowKind,
   WindowStateFlag,
   type ViewportMetrics,
   type WindowRect,
@@ -52,20 +51,17 @@ export function computeMobileLayout(
 export function solveTabBar(input: OutputPolicyInput): PolicyResult {
   const ids = input.windows.map((w) => w.id)
   const mobile = computeMobileLayout(ids, input.focusedId, input.viewport)
-  const sole = input.windows.length === 1
   const placements = new Map<string, Placement>()
   for (const win of input.windows) {
     const visible = win.id === mobile.activeId
-    const borderless = sole && win.kind === WindowKind.Terminal
-    const chrome = borderless ? 0 : LayoutConst.TitleBarHeightPx
     placements.set(win.id, {
       rect: mobile.contentRect,
       zIndex: visible ? ACTIVE_Z : INACTIVE_Z,
       visible,
-      borderless,
+      borderless: false,
       configure: {
         width: mobile.contentRect.width,
-        height: Math.max(1, mobile.contentRect.height - chrome),
+        height: Math.max(1, mobile.contentRect.height - LayoutConst.TitleBarHeightPx),
       },
       baseStates: TAB_BAR_STATES,
     })
@@ -75,30 +71,6 @@ export function solveTabBar(input: OutputPolicyInput): PolicyResult {
     presentation: Presentation.TabBar,
     tabBarVisible: ids.length > 1,
     activeId: mobile.activeId,
-    scrollLeft: null,
-  }
-}
-
-/** A lone terminal in the floating layout fills the stage without chrome on every form factor. */
-export function solveSoleTerminal(input: OutputPolicyInput): PolicyResult {
-  const win = input.windows[0]!
-  return {
-    placements: new Map([
-      [
-        win.id,
-        {
-          rect: input.work,
-          zIndex: 1,
-          visible: true,
-          borderless: true,
-          configure: { width: input.work.width, height: input.work.height },
-          baseStates: [],
-        },
-      ],
-    ]),
-    presentation: Presentation.Windows,
-    tabBarVisible: false,
-    activeId: win.id,
     scrollLeft: null,
   }
 }

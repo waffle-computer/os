@@ -1,5 +1,15 @@
-import { expect } from '@playwright/test'
-import { ready, screen, test } from './workspace'
+import { expect, type Page } from '@playwright/test'
+import { confirmBar, expectNoHostPrompt, ready, test } from './workspace'
+
+/** The failure is offered once, in the confirm bar, with a Retry that holds keyboard focus. */
+async function expectRetryBanner(page: Page, text: string | RegExp) {
+  const banner = confirmBar(page, 'error')
+  await expect(banner).toBeVisible()
+  await expect(banner).toContainText(text)
+  await expect(banner.locator('[data-action="retry"]')).toBeVisible()
+  await expect(banner).toBeFocused()
+  await expectNoHostPrompt(page)
+}
 
 test('no isolation refuses startup with recovery instructions', async ({ page }) => {
   await page.route('/', async (route) => {
@@ -11,7 +21,7 @@ test('no isolation refuses startup with recovery instructions', async ({ page })
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('Cross-origin isolation')
   await expect(page.getByRole('status')).toContainText('HTTPS')
-  await expect.poll(() => screen(page)).toMatch(/Cross-origin isolation.*Press Enter to retry:/s)
+  await expectRetryBanner(page, 'Cross-origin isolation')
 })
 
 test('the live support probe requires shared memory', async ({ page }) => {
@@ -20,7 +30,7 @@ test('the live support probe requires shared memory', async ({ page }) => {
   )
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('SharedArrayBuffer')
-  await expect.poll(() => screen(page)).toMatch(/SharedArrayBuffer.*Press Enter to retry:/s)
+  await expectRetryBanner(page, 'SharedArrayBuffer')
 })
 
 test('blocked OPFS reports failure and Retry opens the same workspace', async ({
@@ -41,7 +51,7 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('OPFS blocked')
   await expect(page.getByRole('status')).toContainText('storage enabled')
-  await expect.poll(() => screen(page)).toMatch(/OPFS blocked.*Press Enter to retry:/s)
+  await expectRetryBanner(page, 'OPFS blocked')
   await context.unroute(opfs)
   await page.keyboard.press('Enter')
   await ready(page)

@@ -18,7 +18,6 @@ import {
 export interface FloatingPreferred {
   readonly width: number
   readonly height: number
-  readonly fullWorkArea?: boolean
 }
 
 export interface FloatingWindowJson {
@@ -37,6 +36,29 @@ const MAX_CASCADE_SLOTS = 8
 const MIN_DEFAULT_WIDTH = 240
 const MIN_DEFAULT_HEIGHT = 200
 const DEFAULT_MARGIN = 48
+
+/** The first window on an empty output opens centered at this share of the work area… */
+const FIRST_WINDOW_FRACTION = 0.7
+/** …and at most this size. */
+const FIRST_WINDOW_MAX_WIDTH = 960
+const FIRST_WINDOW_MAX_HEIGHT = 640
+
+function centeredRect(workArea: WindowRect, size: Size): WindowRect {
+  return {
+    x: Math.round(workArea.x + Math.max(0, (workArea.width - size.width) / 2)),
+    y: Math.round(workArea.y + Math.max(0, (workArea.height - size.height) / 2)),
+    width: size.width,
+    height: size.height,
+  }
+}
+
+function firstWindowSize(workArea: WindowRect, preferred: FloatingPreferred | undefined): Size {
+  if (preferred && preferred.width > 0 && preferred.height > 0) return preferred
+  return {
+    width: Math.min(FIRST_WINDOW_MAX_WIDTH, Math.round(workArea.width * FIRST_WINDOW_FRACTION)),
+    height: Math.min(FIRST_WINDOW_MAX_HEIGHT, Math.round(workArea.height * FIRST_WINDOW_FRACTION)),
+  }
+}
 
 function isFiniteRect(value: WindowRect): boolean {
   return (
@@ -87,10 +109,15 @@ export class FloatingLayoutState {
   ): WindowRect {
     const existing = this.#rects.get(id)
     if (existing) return existing
-    if (preferred?.fullWorkArea) {
-      this.#store(id, workArea)
-      this.#zOrder.unshift(id)
-      return workArea
+    if (this.#rects.size === 0) {
+      const size = firstWindowSize(workArea, preferred)
+      const rect = centeredRect(
+        workArea,
+        clampSizeToConstraints(size.width, size.height, constraints),
+      )
+      this.#store(id, rect)
+      this.#zOrder.push(id)
+      return rect
     }
     const baseW =
       preferred && preferred.width > 0
@@ -107,19 +134,30 @@ export class FloatingLayoutState {
             Math.max(MIN_DEFAULT_HEIGHT, workArea.height - DEFAULT_MARGIN),
           )
     const desired = clampSizeToConstraints(baseW, baseH, constraints)
-    const offset = (this.#cascadeIndex++ % MAX_CASCADE_SLOTS) * LayoutConst.CascadeStepPx
-    const originOffset = DEFAULT_MARGIN + offset
-    const maxX = Math.max(workArea.x, workArea.x + workArea.width - desired.width)
-    const maxY = Math.max(workArea.y, workArea.y + workArea.height - desired.height)
-    const rect: WindowRect = {
-      x: Math.min(workArea.x + originOffset, maxX),
-      y: Math.min(workArea.y + originOffset, maxY),
-      width: desired.width,
-      height: desired.height,
-    }
+    const rect: WindowRect = { ...this.#cascadeOrigin(workArea, desired), ...desired }
     this.#store(id, rect)
     this.#zOrder.push(id)
     return rect
+  }
+
+  /**
+   * A new window steps down-right from the topmost one, so it opens beside what the user was
+   * looking at; when that step would leave the work area, the cascade restarts near the corner.
+   */
+  #cascadeOrigin(workArea: WindowRect, size: Size): { readonly x: number; readonly y: number } {
+    const step = LayoutConst.CascadeStepPx
+    const maxX = Math.max(workArea.x, workArea.x + workArea.width - size.width)
+    const maxY = Math.max(workArea.y, workArea.y + workArea.height - size.height)
+    const topId = this.#zOrder.at(-1)
+    const top = topId === undefined ? undefined : this.#rects.get(topId)
+    if (top && top.x + step <= maxX && top.y + step <= maxY) {
+      return { x: top.x + step, y: top.y + step }
+    }
+    const originOffset = DEFAULT_MARGIN + (this.#cascadeIndex++ % MAX_CASCADE_SLOTS) * step
+    return {
+      x: Math.min(workArea.x + originOffset, maxX),
+      y: Math.min(workArea.y + originOffset, maxY),
+    }
   }
 
   /**
@@ -265,7 +303,6 @@ function hasCommittedSize(win: WmWindow): boolean {
 }
 
 function preferredFor(win: WmWindow): FloatingPreferred | undefined {
-  if (win.backdrop) return { width: 0, height: 0, fullWorkArea: true }
   if (!hasCommittedSize(win)) return undefined
   return { width: win.committed.width, height: win.committed.height + LayoutConst.TitleBarHeightPx }
 }
@@ -308,20 +345,11 @@ function floatingEntry(
   win: WmWindow,
   state: FloatingLayoutState,
   input: OutputPolicyInput,
-  soleTerminalBesideClients: boolean,
 ): FloatingEntry {
   const { work } = input
   if (win.requested.maximized || win.requested.fullscreen) {
     const borderless = win.requested.fullscreen
     return { rect: work, configure: contentSize(work, borderless), borderless }
-  }
-  if (win.backdrop && !state.isUserPositioned(win.id)) {
-    state.setRect(win.id, work)
-    return {
-      rect: work,
-      configure: contentSize(work, soleTerminalBesideClients),
-      borderless: soleTerminalBesideClients,
-    }
   }
   const stored = state.getRect(win.id)!
   return {
@@ -347,19 +375,15 @@ function syncFloatingRects(input: OutputPolicyInput, state: FloatingLayoutState)
 
 export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutState): PolicyResult {
   syncFloatingRects(input, state)
-  // The focused window is always on top, however it got focus or whatever opened since.
-  const focused = input.windows.find((win) => win.id === input.focusedId)
-  if (focused && !focused.backdrop) state.raise(focused.id)
-  const hasWayland = input.windows.some((w) => w.kind === WindowKind.Wayland)
-  const terminalCount = input.windows.filter((w) => w.kind === WindowKind.Terminal).length
-  const soleTerminalBesideClients = hasWayland && terminalCount === 1
+  // Every window raises on focus, however it got focus or whatever opened since.
+  if (input.focusedId !== null) state.raise(input.focusedId)
   const byId = new Map(input.windows.map((w) => [w.id, w]))
   const placements = new Map<string, Placement>()
   const zOrder = state.getZOrder()
   for (let i = 0; i < zOrder.length; i++) {
     const win = byId.get(zOrder[i]!)
     if (!win) continue
-    const entry = floatingEntry(win, state, input, soleTerminalBesideClients)
+    const entry = floatingEntry(win, state, input)
     placements.set(win.id, {
       rect: entry.rect,
       zIndex: i + 1,
