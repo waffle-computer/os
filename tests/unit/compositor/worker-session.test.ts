@@ -23,9 +23,11 @@ import {
   WorkerOutType,
   XdgSurfaceEvent,
   XdgToplevelEvent,
+  XdgToplevelRequest,
   XdgToplevelState,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
+import { WindowStateKey } from '../../../src/wm'
 import {
   bindWaylandGlobal,
   buildCoreGlobalsBatch,
@@ -558,6 +560,7 @@ describe('CompositorWorkerSession', () => {
           width: 400 + i * 10,
           height: 300 + i * 5,
           states: [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+          force: false,
         })
       }
       await h.waitFor(() => decodeConfigureSerials().length === beforeCount + 1)
@@ -575,18 +578,134 @@ describe('CompositorWorkerSession', () => {
       expect(decodeConfigureSerials().length).toBe(beforeCount + 2)
 
       // Verify the flushed xdg_toplevel.configure payload carries the final 590x395 dimensions.
-      const toplevelSizes = h
-        .decodeClientFrames(1)
-        .filter((e) => e.objectId === 12 && e.opcode === XdgToplevelEvent.Configure && e.size >= 16)
-        .map((e) => ({
-          width: e.view.getInt32(e.payloadOffset, true),
-          height: e.view.getInt32(e.payloadOffset + 4, true),
-        }))
-      expect(toplevelSizes).toEqual([
+      expect(toplevelSizes(h)).toEqual([
         { width: 0, height: 0 },
         { width: 400, height: 300 },
         { width: 590, height: 395 },
       ])
+    } finally {
+      h.dispose()
+    }
+  })
+})
+
+function toplevelSizes(h: ReturnType<typeof createHarness>) {
+  return h
+    .decodeClientFrames(1)
+    .filter((e) => e.objectId === 12 && e.opcode === XdgToplevelEvent.Configure && e.size >= 16)
+    .map((e) => ({
+      width: e.view.getInt32(e.payloadOffset, true),
+      height: e.view.getInt32(e.payloadOffset + 4, true),
+    }))
+}
+
+function configureSerials(h: ReturnType<typeof createHarness>) {
+  return h
+    .decodeClientFrames(1)
+    .filter((e) => e.objectId === 11 && e.opcode === XdgSurfaceEvent.Configure && e.size >= 12)
+    .map((e) => e.view.getUint32(e.payloadOffset, true))
+}
+
+describe('xdg_toplevel state requests', () => {
+  function configure(h: ReturnType<typeof createHarness>, force: boolean): void {
+    h.session.handleMessage({
+      type: WorkerInType.ConfigureToplevel,
+      connectionGen: 1,
+      toplevelId: 12,
+      width: 400,
+      height: 300,
+      states: [XdgToplevelState.Activated],
+      force,
+    })
+  }
+
+  async function ack(h: ReturnType<typeof createHarness>, serial: number, sync: number) {
+    h.pushClientData(
+      1,
+      concatWaylandBytes([
+        encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial]),
+        encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [sync]),
+      ]),
+    )
+    await h.waitFor(() =>
+      h.decodeClientEvents(1).some((e) => e.objectId === sync && e.opcode === WlCallbackEvent.Done),
+    )
+  }
+
+  test('a redundant unset_maximized is reported once and its forced reply survives coalescing', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(1, buildToplevelSetupBatch('state'))
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ToplevelRegistered))
+      await ack(h, 1, 41)
+
+      configure(h, false)
+      await h.waitFor(() => configureSerials(h).length === 2)
+      const unacked = configureSerials(h)[1]!
+      const updates = () => h.emitted.filter((m) => m.type === WorkerOutType.ToplevelUpdated).length
+      const updatesBefore = updates()
+
+      h.pushClientData(
+        1,
+        encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.UnsetMaximized),
+      )
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ToplevelStateRequested))
+      expect(h.emitted.filter((m) => m.type === WorkerOutType.ToplevelStateRequested)).toEqual([
+        {
+          type: WorkerOutType.ToplevelStateRequested,
+          connectionGen: 1,
+          toplevelId: 12,
+          state: WindowStateKey.Maximized,
+          value: false,
+        },
+      ])
+      // Metadata updates never carry state.
+      expect(updates()).toBe(updatesBefore)
+
+      // The reply repeats the last configure; a later layout configure must not erase it.
+      configure(h, true)
+      configure(h, false)
+      expect(configureSerials(h)).toHaveLength(2)
+      await ack(h, unacked, 42)
+      expect(configureSerials(h)).toHaveLength(3)
+      expect(toplevelSizes(h).slice(1)).toEqual([
+        { width: 400, height: 300 },
+        { width: 400, height: 300 },
+      ])
+
+      // Without a pending serial: an identical layout configure is dropped, a forced one is sent.
+      await ack(h, configureSerials(h)[2]!, 43)
+      configure(h, false)
+      expect(configureSerials(h)).toHaveLength(3)
+      configure(h, true)
+      await h.waitFor(() => configureSerials(h).length === 4)
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('state requested before the initial commit rides on ToplevelRegistered', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(
+        1,
+        buildToplevelSetupBatch('early', [
+          encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.SetFullscreen, [0]),
+          encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMinimized),
+        ]),
+      )
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ToplevelRegistered))
+      const registered = h.emitted.find((m) => m.type === WorkerOutType.ToplevelRegistered)
+      expect(registered).toMatchObject({
+        registration: {
+          toplevelId: 12,
+          requested: { maximized: false, fullscreen: true, minimized: true },
+          stateReply: true,
+        },
+      })
+      expect(h.emitted.some((m) => m.type === WorkerOutType.ToplevelStateRequested)).toBe(false)
     } finally {
       h.dispose()
     }

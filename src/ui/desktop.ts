@@ -3,13 +3,14 @@ import type { ManagedTerminalPort, Session } from '../session/session'
 import { HaltReason, Phase, type State } from '../session/state'
 import { checkContext, describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
-import { KeyForwardResult, WindowKind, type LayoutModeValue } from '../wm'
+import { LayerKind, type LayoutModeValue } from '../wm'
 import { accessory } from './accessory'
 import { ConfirmBar, summarizeHeldPaths } from './confirm-bar'
 import { fitViewport } from './viewport'
-import { WmShell } from './wm-shell'
+import { WmShell, type TerminalWindowOptions } from './wm-shell'
 
 const PRIMARY_TERMINAL_ID = 'terminal-1'
+const PRIMARY_TERMINAL_TITLE = 'tty1'
 const TITLE_BASE = 'Waffle OS'
 const POWER_OFF_MODE = 'poweroff'
 const Key = { Enter: '\r', Take: 't', Retry: 'r' } as const
@@ -70,6 +71,10 @@ export const desktopSnapshot = () => activeController?.snapshot()
 
 type Listener = (key: string) => void
 
+function primaryWindow(mount: HTMLElement): TerminalWindowOptions {
+  return { id: PRIMARY_TERMINAL_ID, title: PRIMARY_TERMINAL_TITLE, mount, backdrop: true }
+}
+
 function announceStatus(summary: string, titleSuffix?: string): void {
   statusLive.textContent = summary
   document.title = titleSuffix ? `${TITLE_BASE} · ${titleSuffix}` : TITLE_BASE
@@ -83,7 +88,7 @@ export async function desktop() {
   const terminals = new Map<string, ManagedTerminal>()
 
   const focusedTerminalView = (): View | undefined => {
-    const focusedId = wmShell.tree.focusedId
+    const focusedId = wmShell.engine.focusedId
     if (focusedId) {
       const entry = terminals.get(focusedId)
       if (entry) return entry.view
@@ -91,9 +96,27 @@ export async function desktop() {
     return terminals.get(PRIMARY_TERMINAL_ID)?.view
   }
 
-  const confirmBar = new ConfirmBar(mainRoot, () => {
-    focusedTerminalView()?.focus()
-  })
+  /** Puts DOM focus back on the window the WM has focused, terminal or Wayland client. */
+  const restoreDomFocus = (focusedId: string) => {
+    const term = terminals.get(focusedId)
+    if (term) {
+      term.view.focus()
+      return
+    }
+    compositor?.restoreWindowDomFocus(focusedId)
+  }
+
+  const confirmBar = new ConfirmBar(
+    mainRoot,
+    {
+      open: (layerId) => wmShell.openConfirmLayer(layerId),
+      close: (layerId) => wmShell.closeConfirmLayer(layerId),
+    },
+    () => {
+      const focusedId = wmShell.engine.focusedId
+      if (focusedId !== null) restoreDomFocus(focusedId)
+    },
+  )
 
   let controlChanged = (_armed: boolean) => {}
 
@@ -126,47 +149,48 @@ export async function desktop() {
   let closeTerminalById = (_id: string): Promise<void> => Promise.resolve()
 
   const wmShell = new WmShell(stage, mainRoot, {
-    onConfigure: (id, width, height, states) => {
-      compositor?.handleWindowConfigure(id, width, height, states)
+    configure: (id, size, states, force) => {
+      compositor?.handleWindowConfigure(id, size, states, force)
     },
-    onFocusChanged: (focusedId) => {
+    focusChanged: (focusedId) => {
       compositor?.handleWindowFocusChanged(focusedId)
       if (!focusedId) return
       const term = terminals.get(focusedId)
       if (term) term.view.focus()
     },
-    onFocusRefreshed: (focusedId) => {
-      const term = terminals.get(focusedId)
-      if (term) {
-        term.view.focus()
-        return
-      }
-      compositor?.restoreWindowDomFocus(focusedId)
-    },
-    onCloseRequested: (id) => {
+    focusRefreshed: (focusedId) => restoreDomFocus(focusedId),
+    closeRequested: (id) => {
       if (compositor?.handleWindowCloseRequested(id)) return
       if (terminals.has(id)) void closeTerminalById(id)
     },
-    onLayoutReported: () => {
+    layerDismissed: (layer) => {
+      if (layer.kind === LayerKind.Confirm) {
+        confirmBar.handleLayerDismissed(layer.id)
+        return
+      }
+      compositor?.handleLayerDismissed(layer)
+    },
+    layoutApplied: () => {
       compositor?.handleLayoutReported()
     },
-    onNewTerminal: () => {
+    newTerminal: () => {
       void openExtraTerminal()
     },
-    onConfirmClipboard: () => {
+    confirmClipboard: () => {
       void compositor?.confirmPendingClipboardExport()
     },
-    onKeyDown: (event) => compositor?.handleKeyDown(event) ?? KeyForwardResult.Ignored,
-    onKeyUp: (event) => compositor?.handleKeyUp(event) ?? false,
+    keyboard: () => {
+      const host = compositor
+      if (!host) return null
+      return {
+        keyDown: (event) => host.handleKeyDown(event),
+        keyUp: (event) => host.handleKeyUp(event),
+        blur: () => host.handleBlur(),
+      }
+    },
   })
 
-  wmShell.tree.addWindow({
-    id: PRIMARY_TERMINAL_ID,
-    kind: WindowKind.Terminal,
-    title: 'tty1',
-    mount: container,
-    focus: true,
-  })
+  wmShell.addTerminal(primaryWindow(container))
 
   controlChanged = accessory(focusedTerminalView)
   fitViewport(() => {
@@ -189,13 +213,12 @@ export async function desktop() {
       Promise.resolve({ ok: false, error: 'Compositor unavailable' }),
     importClipboard: (text) => compositor?.importHostClipboardText(text),
     snapshot: () => {
-      const snap = wmShell.tree.snapshot()
       const connGen = compositor?.focusedConnectionGen ?? null
       const cursor = connGen !== null ? compositor?.getAppliedCursor(connGen) : undefined
       return {
         layout: wmShell.mode,
-        focusedId: snap.focusedId,
-        windowIds: snap.windows.map((w) => w.id),
+        focusedId: wmShell.engine.focusedId,
+        windowIds: wmShell.engine.windowIds,
         cursorCss: cursor?.css ?? null,
         cursorHotspot: cursor ? { x: cursor.hotspotX, y: cursor.hotspotY } : null,
         imeEnabled: Boolean(compositor && compositor.imeElement === document.activeElement),
@@ -303,19 +326,8 @@ function connect(
       compositor = new CompositorHost({
         container: stage,
         overlayRoot: mainRoot,
-        windowTree: wmShell.tree,
+        wm: wmShell.compositorPort,
         wayland,
-        onWindowCountChange: (count) => {
-          if (session.state.phase !== Phase.Ready) return
-          if (count === 0 && wmShell.tree.snapshot().windows.length === 0) {
-            void session.requestPowerAction(POWER_OFF_MODE)
-            return
-          }
-          if (count === 0 && wmShell.tree.getEntry(PRIMARY_TERMINAL_ID)) {
-            wmShell.tree.focus(PRIMARY_TERMINAL_ID)
-            primary.view.focus()
-          }
-        },
         onClipboardStatus: (message) => primary.view.notice(message),
         onClipboardPending: (hasPending) => wmShell.setPendingClipboard(hasPending),
         onError: (message) => primary.view.notice(message),
@@ -326,16 +338,20 @@ function connect(
     }
   }
 
-  function ensurePrimaryMounted() {
-    if (!wmShell.tree.getEntry(PRIMARY_TERMINAL_ID)) {
-      wmShell.tree.addWindow({
-        id: PRIMARY_TERMINAL_ID,
-        kind: WindowKind.Terminal,
-        title: 'tty1',
-        mount: primary.mount,
-        focus: true,
-      })
+  /** Closing the last window of a live session powers it off, whoever owned the window. */
+  let liveWindowCount = wmShell.engine.windowCount
+  wmShell.engine.frame.subscribe((frame) => {
+    const emptied = liveWindowCount > 0 && frame.windows.size === 0
+    liveWindowCount = frame.windows.size
+    if (!emptied || !compositor) return
+    if (session.state.phase !== Phase.Ready || session.state.closing || session.state.releasing) {
+      return
     }
+    void session.requestPowerAction(POWER_OFF_MODE)
+  }, new AbortController().signal)
+
+  function ensurePrimaryMounted() {
+    if (!wmShell.engine.get(PRIMARY_TERMINAL_ID)) wmShell.addTerminal(primaryWindow(primary.mount))
   }
 
   function reopen(clearScreen = true) {
@@ -363,7 +379,7 @@ function connect(
     if (term.primary) return
     if (term.lifecycle) term.lifecycle.disposed = true
     if (term.port) term.port.io.output = undefined
-    wmShell.tree.removeWindow(term.id)
+    wmShell.removeWindow(term.id)
     if (terminals.delete(term.id)) {
       term.view.dispose()
       term.mount.remove()
@@ -377,17 +393,16 @@ function connect(
   }
 
   function handleTerminalExited(id: string) {
-    if (!wmShell.tree.getEntry(id)) {
+    if (!wmShell.engine.get(id)) {
       removeSecondaryDom(id)
       return
     }
-    const liveWindows = wmShell.tree.snapshot().windows.length
-    if (liveWindows <= 1) {
+    if (wmShell.engine.windowCount <= 1) {
       void session.requestPowerAction(POWER_OFF_MODE)
       return
     }
     if (id === PRIMARY_TERMINAL_ID) {
-      wmShell.tree.removeWindow(id)
+      wmShell.removeWindow(id)
       return
     }
     removeSecondaryDom(id)
@@ -395,20 +410,19 @@ function connect(
 
   async function closeTerminalById(id: string) {
     const term = terminals.get(id)
-    if (!term || !wmShell.tree.getEntry(id)) return
-    const liveWindows = wmShell.tree.snapshot().windows.length
-    if (liveWindows <= 1) {
+    if (!term || !wmShell.engine.get(id)) return
+    if (wmShell.engine.windowCount <= 1) {
       await session.requestPowerAction(POWER_OFF_MODE)
       return
     }
     if (term.primary) {
-      wmShell.tree.removeWindow(id)
+      wmShell.removeWindow(id)
       await session.closePrimaryTerminal()
       return
     }
     if (term.lifecycle) term.lifecycle.disposed = true
     if (term.port) term.port.io.output = undefined
-    wmShell.tree.removeWindow(id)
+    wmShell.removeWindow(id)
     await term.port?.close()
     disposeSecondaryEntry(term)
   }
@@ -479,13 +493,7 @@ function connect(
     port = opened
     const term: ManagedTerminal = { id, view, mount, primary: false, port, lifecycle }
     terminals.set(id, term)
-    wmShell.tree.addWindow({
-      id,
-      kind: WindowKind.Terminal,
-      title: id.replace('terminal-', 'tty'),
-      mount,
-      focus: true,
-    })
+    wmShell.addTerminal({ id, title: id.replace('terminal-', 'tty'), mount })
     view.focus()
     return id
   }

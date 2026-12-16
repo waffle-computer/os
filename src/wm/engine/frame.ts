@@ -1,0 +1,132 @@
+import type { LayoutModeValue, WindowKindValue, WindowRect } from '../contract'
+import { sameRect } from './geometry'
+import type { LayerEntry } from './layers'
+import type { Placement, PolicyResult, PresentationValue, ShellModeValue, WmWindow } from './model'
+
+/** What a view needs to draw one window; unchanged windows keep the same object across frames. */
+export interface WindowView {
+  readonly id: string
+  readonly kind: WindowKindValue
+  readonly output: string
+  readonly label: string
+  readonly appId: string
+  readonly rect: WindowRect
+  readonly zIndex: number
+  readonly visible: boolean
+  readonly focused: boolean
+  readonly borderless: boolean
+}
+
+export interface OutputView {
+  readonly id: string
+  readonly layout: LayoutModeValue
+  readonly presentation: PresentationValue
+  readonly tabBarVisible: boolean
+  readonly activeId: string | null
+  readonly scrollLeft: number | null
+  /** Windows on this output, open order. */
+  readonly windowIds: readonly string[]
+}
+
+export interface WmFrame {
+  readonly shell: ShellModeValue
+  readonly focusedId: string | null
+  /** Every window, open order. */
+  readonly windows: ReadonlyMap<string, WindowView>
+  readonly outputs: ReadonlyMap<string, OutputView>
+  /** Open layers, bottom to top. */
+  readonly layers: readonly LayerEntry[]
+  readonly persistEpoch: number
+}
+
+export function windowLabel(win: Pick<WmWindow, 'title' | 'appId' | 'id'>): string {
+  return win.title || win.appId || win.id
+}
+
+function sameWindowView(a: WindowView, b: WindowView): boolean {
+  return (
+    a.kind === b.kind &&
+    a.output === b.output &&
+    a.label === b.label &&
+    a.appId === b.appId &&
+    sameRect(a.rect, b.rect) &&
+    a.zIndex === b.zIndex &&
+    a.visible === b.visible &&
+    a.focused === b.focused &&
+    a.borderless === b.borderless
+  )
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i])
+}
+
+function sameOutputView(a: OutputView, b: OutputView): boolean {
+  return (
+    a.layout === b.layout &&
+    a.presentation === b.presentation &&
+    a.tabBarVisible === b.tabBarVisible &&
+    a.activeId === b.activeId &&
+    a.scrollLeft === b.scrollLeft &&
+    sameIds(a.windowIds, b.windowIds)
+  )
+}
+
+export function buildWindowView(
+  win: WmWindow,
+  placement: Placement,
+  focusedId: string | null,
+  prev: WindowView | undefined,
+): WindowView {
+  const next: WindowView = {
+    id: win.id,
+    kind: win.kind,
+    output: win.output,
+    label: windowLabel(win),
+    appId: win.appId,
+    rect: placement.rect,
+    zIndex: placement.zIndex,
+    visible: placement.visible,
+    focused: win.id === focusedId,
+    borderless: placement.borderless,
+  }
+  return prev && sameWindowView(prev, next) ? prev : next
+}
+
+export function buildOutputView(
+  id: string,
+  layout: LayoutModeValue,
+  result: PolicyResult,
+  windowIds: readonly string[],
+  prev: OutputView | undefined,
+): OutputView {
+  const next: OutputView = {
+    id,
+    layout,
+    presentation: result.presentation,
+    tabBarVisible: result.tabBarVisible,
+    activeId: result.activeId,
+    scrollLeft: result.scrollLeft,
+    windowIds,
+  }
+  return prev && sameOutputView(prev, next) ? prev : next
+}
+
+function sameEntries<T>(a: ReadonlyMap<string, T>, b: ReadonlyMap<string, T>): boolean {
+  if (a.size !== b.size) return false
+  const left = Array.from(a)
+  const right = Array.from(b)
+  return left.every(([id, value], i) => right[i]![0] === id && right[i]![1] === value)
+}
+
+/** Returns `prev` when nothing a view reads has changed. */
+export function shareFrame(prev: WmFrame, next: WmFrame): WmFrame {
+  const same =
+    prev.shell === next.shell &&
+    prev.focusedId === next.focusedId &&
+    prev.layers === next.layers &&
+    prev.persistEpoch === next.persistEpoch &&
+    sameEntries(prev.windows, next.windows) &&
+    sameEntries(prev.outputs, next.outputs)
+  return same ? prev : next
+}

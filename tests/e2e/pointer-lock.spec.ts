@@ -10,7 +10,7 @@ import { test } from './workspace'
 const CANVAS = '.wayland-window .wayland-canvas'
 const GUEST_PATH = '/home/user/wl-lock'
 const MOTION_STEPS = 6
-const WINDOW_SHIFT = '400px 200px'
+const WINDOW_SHIFT = 'translate(400px, 200px)'
 
 /** Whether the document's Pointer Lock element is the Wayland surface canvas. */
 function canvasLocked(page: Page): Promise<boolean> {
@@ -20,12 +20,15 @@ function canvasLocked(page: Page): Promise<boolean> {
   )
 }
 
-/** Offsets the Wayland window with CSS `translate`, or clears the offset with `null`. */
-function shiftWindow(page: Page, translate: string | null) {
+/**
+ * Offsets the Wayland window with CSS `transform`, or clears the offset with `null`. The window
+ * manager positions frames with `translate`, which `transform` composes with.
+ */
+function shiftWindow(page: Page, transform: string | null) {
   return page.evaluate((value) => {
     const win = document.querySelector<HTMLElement>('.wayland-window')
-    if (win) win.style.translate = value ?? ''
-  }, translate)
+    if (win) win.style.transform = value ?? ''
+  }, transform)
 }
 
 async function launchGuest(page: Page) {

@@ -111,15 +111,20 @@ export function buildCoreGlobalsBatch(extra: readonly Uint8Array[] = []): Uint8A
   ])
 }
 
-export function buildToplevelSetupBatch(title: string): Uint8Array {
-  return buildCoreGlobalsBatch([
-    bindWaylandGlobal(4, InterfaceName.XdgWmBase, 6, 5),
-    encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [10]),
-    encodeWaylandReq(5, InterfaceName.XdgWmBase, XdgWmBaseRequest.GetXdgSurface, [11, 10]),
-    encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [12]),
-    encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.SetTitle, [title]),
-    encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
-  ])
+/** Creates toplevel 12 on surface 10; `beforeCommit` requests go in ahead of the initial commit. */
+export function buildToplevelSetupBatch(
+  title: string,
+  beforeCommit: readonly Uint8Array[] = [],
+): Uint8Array {
+  return buildCoreGlobalsBatch(
+    [
+      bindWaylandGlobal(4, InterfaceName.XdgWmBase, 6, 5),
+      encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [10]),
+      encodeWaylandReq(5, InterfaceName.XdgWmBase, XdgWmBaseRequest.GetXdgSurface, [11, 10]),
+      encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [12]),
+      encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.SetTitle, [title]),
+    ].concat(beforeCommit, encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit)),
+  )
 }
 
 export function buildShmFrameBatch(

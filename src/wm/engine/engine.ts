@@ -1,0 +1,797 @@
+import {
+  DEFAULT_CONSTRAINTS,
+  DEFAULT_VIEWPORT,
+  DEFAULT_WINDOW_STATE,
+  LayoutMode,
+  ResizeEdge,
+  WindowKind,
+  WindowStateFlag,
+  WindowStateKey,
+  type LayoutModeValue,
+  type ResizeEdgeValue,
+  type ViewportMetrics,
+  type WindowStateFlagValue,
+  type WindowStateKeyValue,
+} from '../contract'
+import {
+  WmCommandKind,
+  type AddWindowCommand,
+  type UpdateWindowCommand,
+  type WmCommand,
+} from './commands'
+import {
+  buildOutputView,
+  buildWindowView,
+  shareFrame,
+  type OutputView,
+  type WindowView,
+  type WmFrame,
+} from './frame'
+import { computeWorkArea, isMobileViewport, sameConstraints, type Size } from './geometry'
+import {
+  DismissReason,
+  LayerKind,
+  LayerStack,
+  type DismissReasonValue,
+  type LayerEntry,
+} from './layers'
+import { renderedFloatingRect, solveFloating } from './layout-floating'
+import { solveSoleTerminal, solveTabBar } from './layout-mobile'
+import { DEFAULT_SCROLL_FRACTION, solveScrolling } from './layout-scrolling'
+import { solveTiling } from './layout-tiling'
+import {
+  InteractionKind,
+  MAIN_OUTPUT,
+  ShellMode,
+  type Interaction,
+  type InteractionKindValue,
+  type OutputPolicyInput,
+  type Placement,
+  type PolicyResult,
+  type ResizeAnchor,
+  type ShellModeValue,
+  type WmWindow,
+} from './model'
+import { BatchedOutput, type FrameClock, type OutputStore } from './output'
+import { createOutputState, OutputRestore, type OutputState } from './outputs'
+import { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './snapshot'
+
+/** Protocol effects of one solve, applied synchronously in this order. */
+export interface WmEffectsPort {
+  configure(id: string, size: Size, states: readonly WindowStateFlagValue[], force: boolean): void
+  /** Logical focus moved. */
+  focusChanged(focusedId: string | null): void
+  /** The focused window was focused again; DOM focus may have left it. */
+  focusRefreshed(focusedId: string): void
+  closeRequested(id: string): void
+  /** A layer was dismissed by the user or with its parent; its owner settles it now. */
+  layerDismissed(layer: LayerEntry, reason: DismissReasonValue): void
+}
+
+export interface EngineInit {
+  readonly clock: FrameClock
+  readonly viewport?: ViewportMetrics
+  readonly layout?: LayoutModeValue
+  readonly shell?: ShellModeValue
+}
+
+/** Commands issued by an effect of a follow-up pass: effects may nest only one level. */
+export class WmReentryError extends Error {
+  constructor() {
+    super('WM commands re-entered run() from a follow-up pass')
+  }
+}
+
+const RunPhase = {
+  Idle: 0,
+  Applying: 1,
+  Effects: 2,
+  FollowUpEffects: 3,
+} as const
+
+type RunPhaseValue = (typeof RunPhase)[keyof typeof RunPhase]
+
+interface LastConfigure {
+  readonly width: number
+  readonly height: number
+  readonly statesKey: string
+}
+
+interface ConfigureEffect {
+  readonly id: string
+  readonly size: Size
+  readonly states: readonly WindowStateFlagValue[]
+  readonly force: boolean
+}
+
+interface PassEffects {
+  refreshId: string | null
+  refreshAfterLayer: boolean
+  readonly closes: string[]
+  readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
+}
+
+/** States that fill the work area and that a client request is always answered for. */
+const REPLY_STATES: readonly WindowStateKeyValue[] = [
+  WindowStateKey.Maximized,
+  WindowStateKey.Fullscreen,
+]
+
+/** Maximized and fullscreen windows fill the work area; a resize needs an edge to follow. */
+function canInteract(win: WmWindow, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
+  if (win.requested.maximized || win.requested.fullscreen) return false
+  return kind !== InteractionKind.Resize || edge !== ResizeEdge.None
+}
+
+function sameViewport(a: ViewportMetrics, b: ViewportMetrics): boolean {
+  return (
+    a.width === b.width &&
+    a.height === b.height &&
+    a.safeTop === b.safeTop &&
+    a.safeRight === b.safeRight &&
+    a.safeBottom === b.safeBottom &&
+    a.safeLeft === b.safeLeft &&
+    a.keyboardInsetBottom === b.keyboardInsetBottom &&
+    a.scale === b.scale
+  )
+}
+
+function statesFor(
+  win: WmWindow,
+  base: readonly WindowStateFlagValue[],
+  focused: boolean,
+  resizing: boolean,
+): WindowStateFlagValue[] {
+  const states = base.slice()
+  if (focused) states.push(WindowStateFlag.Activated)
+  if (win.requested.maximized && !states.includes(WindowStateFlag.Maximized)) {
+    states.push(WindowStateFlag.Maximized)
+  }
+  if (win.requested.fullscreen && !states.includes(WindowStateFlag.Fullscreen)) {
+    states.push(WindowStateFlag.Fullscreen)
+  }
+  if (resizing) states.push(WindowStateFlag.Resizing)
+  return states
+}
+
+/**
+ * The single owner of window-manager state. `run()` applies commands, then solves once:
+ * focus, per-output layout, configure diffing, one immutable frame, then ordered port effects.
+ * A run that changes nothing emits nothing and keeps the same frame object.
+ */
+export class WmEngine {
+  readonly #port: WmEffectsPort
+  readonly #output: BatchedOutput<WmFrame>
+  readonly #windows = new Map<string, WmWindow>()
+  readonly #outputs = new Map<string, OutputState>()
+  readonly #layers = new LayerStack()
+  readonly #lastConfigure = new Map<string, LastConfigure>()
+  readonly #restore = new OutputRestore()
+  #placements: ReadonlyMap<string, Placement> = new Map()
+  #focusMru: readonly string[] = []
+  #focusedId: string | null = null
+  #shell: ShellModeValue
+  #interaction: Interaction | null = null
+  #anchor: ResizeAnchor | null = null
+  #revision = 0
+  #persistKey = ''
+  #persistEpoch = 0
+  #phase: RunPhaseValue = RunPhase.Idle
+  #queued: readonly WmCommand[] = []
+
+  constructor(port: WmEffectsPort, init: EngineInit) {
+    this.#port = port
+    this.#shell = init.shell ?? ShellMode.Desktop
+    this.#outputs.set(
+      MAIN_OUTPUT,
+      createOutputState(MAIN_OUTPUT, init.viewport ?? DEFAULT_VIEWPORT, init.layout),
+    )
+    const empty: WmFrame = {
+      shell: this.#shell,
+      focusedId: null,
+      windows: new Map(),
+      outputs: new Map(),
+      layers: this.#layers.entries,
+      persistEpoch: 0,
+    }
+    const first = this.#computeFrame(empty)
+    this.#persistKey = this.#currentPersistKey()
+    this.#output = new BatchedOutput(first.frame, init.clock)
+  }
+
+  /** The view boundary: one immutable frame per solve, delivered at most once per frame. */
+  get frame(): OutputStore<WmFrame> {
+    return this.#output
+  }
+
+  get focusedId(): string | null {
+    return this.#focusedId
+  }
+
+  get shell(): ShellModeValue {
+    return this.#shell
+  }
+
+  get layers(): readonly LayerEntry[] {
+    return this.#layers.entries
+  }
+
+  get windowCount(): number {
+    return this.#windows.size
+  }
+
+  /** Window ids in open order. */
+  get windowIds(): readonly string[] {
+    return Array.from(this.#windows.keys())
+  }
+
+  get interacting(): boolean {
+    return this.#interaction !== null
+  }
+
+  get(id: string): Readonly<WmWindow> | undefined {
+    return this.#windows.get(id)
+  }
+
+  layoutOf(output: string): LayoutModeValue | undefined {
+    return this.#outputs.get(output)?.layout
+  }
+
+  run(commands: readonly WmCommand[]): void {
+    if (this.#phase === RunPhase.Effects) {
+      this.#queued = this.#queued.concat(commands)
+      return
+    }
+    if (this.#phase !== RunPhase.Idle) throw new WmReentryError()
+    try {
+      this.#pass(commands, RunPhase.Effects)
+      const followUp = this.#queued
+      this.#queued = []
+      if (followUp.length > 0) this.#pass(followUp, RunPhase.FollowUpEffects)
+    } finally {
+      this.#phase = RunPhase.Idle
+      this.#queued = []
+    }
+  }
+
+  serialize(): WmStateSnapshot {
+    const keyOf = (id: string) => this.#windows.get(id)?.restoreKey ?? null
+    const windows = Array.from(this.#windows.values()).filter((win) => win.restoreKey !== null)
+    return {
+      version: WM_SNAPSHOT_VERSION,
+      shell: this.#shell,
+      outputs: Array.from(this.#outputs.values(), (output) => ({
+        id: output.id,
+        layout: output.layout,
+        tiling: output.tiling.toJSON(keyOf),
+      })),
+      windows: windows.map((win) => {
+        const output = this.#outputs.get(win.output)!
+        const userPlaced = output.floating.isUserPositioned(win.id)
+        const rect = win.backdrop && !userPlaced ? null : output.floating.getRect(win.id)
+        return {
+          restoreKey: win.restoreKey!,
+          output: win.output,
+          kind: win.kind,
+          rect: rect ?? null,
+          requested: win.requested,
+          scrollFraction: output.scroll.get(win.id) ?? null,
+        }
+      }),
+      focusOrder: this.#focusMru.map(keyOf).filter((key) => key !== null),
+      consoleOpen: this.#layers.entries.some((layer) => layer.kind === LayerKind.ConsolePanel),
+    }
+  }
+
+  #pass(commands: readonly WmCommand[], effectsPhase: RunPhaseValue): void {
+    this.#phase = RunPhase.Applying
+    const fx: PassEffects = { refreshId: null, refreshAfterLayer: false, closes: [], dismissed: [] }
+    let dirty = false
+    for (const command of commands) {
+      if (this.#apply(command, fx)) dirty = true
+    }
+    if (!dirty) return
+    const prevFocus = this.#focusedId
+    const solved = this.#computeFrame(this.#output.get())
+    this.#bumpPersistEpoch()
+    const frame = shareFrame(this.#output.get(), {
+      ...solved.frame,
+      persistEpoch: this.#persistEpoch,
+    })
+    this.#output.set(frame)
+    this.#phase = effectsPhase
+    this.#emit(solved.configures, prevFocus, fx)
+  }
+
+  #emit(configures: readonly ConfigureEffect[], prevFocus: string | null, fx: PassEffects): void {
+    for (const c of configures) this.#port.configure(c.id, c.size, c.states, c.force)
+    const focus = this.#focusedId
+    if (focus !== prevFocus) {
+      this.#port.focusChanged(focus)
+    } else if (focus !== null && (fx.refreshId === focus || fx.refreshAfterLayer)) {
+      this.#port.focusRefreshed(focus)
+    }
+    for (const id of fx.closes) this.#port.closeRequested(id)
+    for (const { layer, reason } of fx.dismissed) {
+      if (reason !== DismissReason.Owner) this.#port.layerDismissed(layer, reason)
+    }
+  }
+
+  #computeFrame(prev: WmFrame): { frame: WmFrame; configures: ConfigureEffect[] } {
+    const nextFocus = this.#layers.holdsFocus ? null : (this.#focusMru[0] ?? null)
+    this.#focusedId = nextFocus
+    const placements = new Map<string, Placement>()
+    const outputs = new Map<string, OutputView>()
+    for (const output of this.#outputs.values()) {
+      const windows = Array.from(this.#windows.values()).filter((w) => w.output === output.id)
+      const result = this.#solveOutput(output, windows)
+      for (const [id, placement] of result.placements) placements.set(id, placement)
+      const ids = windows.map((w) => w.id)
+      outputs.set(
+        output.id,
+        buildOutputView(output.id, output.layout, result, ids, prev.outputs.get(output.id)),
+      )
+    }
+    this.#placements = placements
+    const views = new Map<string, WindowView>()
+    const configures: ConfigureEffect[] = []
+    for (const win of Array.from(this.#windows.values())) {
+      const placement = placements.get(win.id)
+      if (!placement) continue
+      views.set(win.id, buildWindowView(win, placement, nextFocus, prev.windows.get(win.id)))
+      const configure = this.#configureFor(win, placement)
+      if (configure) configures.push(configure)
+    }
+    const frame: WmFrame = {
+      shell: this.#shell,
+      focusedId: nextFocus,
+      windows: views,
+      outputs,
+      layers: this.#layers.entries,
+      persistEpoch: this.#persistEpoch,
+    }
+    return { frame, configures }
+  }
+
+  #solveOutput(output: OutputState, windows: readonly WmWindow[]): PolicyResult {
+    const input: OutputPolicyInput = {
+      viewport: output.viewport,
+      layout: output.layout,
+      work: computeWorkArea(output.viewport),
+      windows,
+      focusedId: this.#focusedId,
+      interaction: this.#interaction,
+      anchor: this.#anchor,
+    }
+    const soleTerminal = windows.length === 1 && windows[0]!.kind === WindowKind.Terminal
+    if (output.layout === LayoutMode.Floating && soleTerminal) return solveSoleTerminal(input)
+    if (isMobileViewport(output.viewport)) return solveTabBar(input)
+    switch (output.layout) {
+      case LayoutMode.Floating:
+        return solveFloating(input, output.floating)
+      case LayoutMode.Scrolling:
+        return solveScrolling(input, output.scroll)
+      case LayoutMode.Tiling:
+        return solveTiling(input, output.tiling)
+    }
+  }
+
+  #configureFor(win: WmWindow, placement: Placement): ConfigureEffect | null {
+    if (win.kind !== WindowKind.Wayland) return null
+    const resizing =
+      this.#interaction?.kind === InteractionKind.Resize && this.#interaction.windowId === win.id
+    const states = statesFor(win, placement.baseStates, win.id === this.#focusedId, resizing)
+    const width = Math.max(0, Math.round(placement.configure.width))
+    const height = Math.max(0, Math.round(placement.configure.height))
+    const statesKey = states.toSorted((a, b) => a - b).join(',')
+    const prev = this.#lastConfigure.get(win.id)
+    const force = win.pendingStateReply
+    const same =
+      prev !== undefined &&
+      prev.width === width &&
+      prev.height === height &&
+      prev.statesKey === statesKey
+    if (same && !force) return null
+    this.#lastConfigure.set(win.id, { width, height, statesKey })
+    if (force) this.#windows.set(win.id, { ...win, pendingStateReply: false })
+    return { id: win.id, size: { width, height }, states, force }
+  }
+
+  #currentPersistKey(): string {
+    const parts = Array.from(
+      this.#outputs.values(),
+      (o) => `${o.id}=${o.floating.revision}.${o.tiling.revision}`,
+    )
+    return `${this.#revision}|${this.#focusMru.join(',')}|${parts.join('|')}`
+  }
+
+  #bumpPersistEpoch(): void {
+    const key = this.#currentPersistKey()
+    if (key === this.#persistKey) return
+    this.#persistKey = key
+    this.#persistEpoch++
+  }
+
+  #apply(command: WmCommand, fx: PassEffects): boolean {
+    switch (command.kind) {
+      case WmCommandKind.AddWindow:
+        return this.#addWindow(command)
+      case WmCommandKind.UpdateWindow:
+        return this.#updateWindow(command)
+      case WmCommandKind.CommitSize:
+        return this.#commitSize(command.id, command.width, command.height)
+      case WmCommandKind.StateRequest:
+        return this.#setRequested(command.id, command.state, command.value, true)
+      case WmCommandKind.ToggleState: {
+        const win = this.#windows.get(command.id)
+        if (!win) return false
+        return this.#setRequested(command.id, command.state, !win.requested[command.state], false)
+      }
+      case WmCommandKind.RemoveWindow:
+        return this.#removeWindow(command.id)
+      case WmCommandKind.Focus:
+        return this.#focus(command.id, fx)
+      case WmCommandKind.FocusAdjacent:
+        return this.#focusAdjacent(command.delta, fx)
+      case WmCommandKind.Close:
+        if (!this.#windows.has(command.id)) return false
+        fx.closes.push(command.id)
+        return true
+      case WmCommandKind.BeginMove:
+        return this.#beginInteraction(command.id, InteractionKind.Move, ResizeEdge.None)
+      case WmCommandKind.BeginResize:
+        return this.#beginInteraction(command.id, InteractionKind.Resize, command.edge)
+      case WmCommandKind.PointerDelta:
+        return this.#pointerDelta(command.dx, command.dy)
+      case WmCommandKind.EndInteraction:
+      case WmCommandKind.CancelInteraction:
+        return this.#endInteraction()
+      case WmCommandKind.SetLayout:
+        return this.#setLayout(command.output, command.layout)
+      case WmCommandKind.SetViewport:
+        return this.#setViewport(command.output, command.viewport)
+      case WmCommandKind.SetShell:
+        if (command.shell === this.#shell) return false
+        this.#shell = command.shell
+        this.#revision++
+        return true
+      case WmCommandKind.OpenLayer:
+        return this.#openLayer(command.layer)
+      case WmCommandKind.DismissLayer:
+        return this.#dismissLayer(command.id, command.reason, fx)
+      case WmCommandKind.LayerEscape: {
+        const target = this.#layers.escapeTarget()
+        return target ? this.#dismissLayer(target.id, DismissReason.Escape, fx) : false
+      }
+      case WmCommandKind.LayerOutsidePress: {
+        const target = this.#layers.outsidePressTarget(new Set(command.insideLayerIds))
+        return target ? this.#dismissLayer(target.id, DismissReason.OutsidePress, fx) : false
+      }
+      case WmCommandKind.AttachOutput:
+        return this.#attachOutput(command.id, command.viewport)
+      case WmCommandKind.DetachOutput:
+        return this.#detachOutput(command.id)
+      case WmCommandKind.MoveToOutput:
+        return this.#moveToOutput(command.windowId, command.output)
+      case WmCommandKind.Restore:
+        return this.#installRestore(command.snapshot)
+      case WmCommandKind.DiscardPendingRestore:
+        this.#restore.discard()
+        return false
+    }
+  }
+
+  #addWindow(command: AddWindowCommand): boolean {
+    if (this.#windows.has(command.id)) return false
+    const outputId =
+      command.output !== undefined && this.#outputs.has(command.output)
+        ? command.output
+        : MAIN_OUTPUT
+    const output = this.#outputs.get(outputId)!
+    const win: WmWindow = {
+      id: command.id,
+      kind: command.windowKind,
+      output: outputId,
+      restoreKey: command.restoreKey ?? null,
+      parentId: command.parentId ?? null,
+      title: command.title ?? '',
+      appId: command.appId ?? '',
+      constraints: { ...DEFAULT_CONSTRAINTS, ...command.constraints },
+      committed: command.committed ?? { width: 0, height: 0 },
+      requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
+      pendingStateReply: command.stateReply ?? false,
+      backdrop: command.backdrop ?? false,
+    }
+    if (output.tiling.root !== null) {
+      output.tiling.insert(win.id, this.#focusMru[0] ?? null, computeWorkArea(output.viewport))
+    }
+    output.scroll.set(win.id, DEFAULT_SCROLL_FRACTION)
+    this.#windows.set(win.id, win)
+    const focus = command.focus ?? true
+    this.#focusMru = focus ? [win.id].concat(this.#focusMru) : this.#focusMru.concat(win.id)
+    this.#revision++
+    this.#applyRestore(win.id)
+    return true
+  }
+
+  #updateWindow(command: UpdateWindowCommand): boolean {
+    const win = this.#windows.get(command.id)
+    if (!win) return false
+    const constraints = { ...win.constraints, ...command.constraints }
+    const next: WmWindow = {
+      ...win,
+      parentId: command.parentId === undefined ? win.parentId : command.parentId,
+      title: command.title ?? win.title,
+      appId: command.appId ?? win.appId,
+      constraints: sameConstraints(constraints, win.constraints) ? win.constraints : constraints,
+    }
+    const same =
+      next.parentId === win.parentId &&
+      next.title === win.title &&
+      next.appId === win.appId &&
+      next.constraints === win.constraints
+    if (same) return false
+    this.#windows.set(win.id, next)
+    return true
+  }
+
+  #commitSize(id: string, width: number, height: number): boolean {
+    const win = this.#windows.get(id)
+    if (!win) return false
+    if (win.committed.width === width && win.committed.height === height) return false
+    this.#windows.set(id, { ...win, committed: { width, height } })
+    if (this.#anchor?.windowId === id && this.#anchor.ended) this.#bakeAnchor()
+    return true
+  }
+
+  #setRequested(
+    id: string,
+    state: WindowStateKeyValue,
+    value: boolean,
+    fromClient: boolean,
+  ): boolean {
+    const win = this.#windows.get(id)
+    if (!win) return false
+    const changed = win.requested[state] !== value
+    const reply = fromClient && REPLY_STATES.includes(state)
+    if (!changed && !reply) return false
+    const fillsWorkArea = changed && REPLY_STATES.includes(state)
+    if (fillsWorkArea) this.#bakeAnchor()
+    // A window that starts filling the work area stops following the pointer.
+    if (fillsWorkArea && value && this.#interaction?.windowId === id) this.#interaction = null
+    this.#windows.set(id, {
+      ...win,
+      requested: { ...win.requested, [state]: value },
+      pendingStateReply: win.pendingStateReply || reply,
+    })
+    if (changed) this.#revision++
+    return true
+  }
+
+  #removeWindow(id: string): boolean {
+    const win = this.#windows.get(id)
+    if (!win) return false
+    this.#windows.delete(id)
+    this.#focusMru = this.#focusMru.filter((other) => other !== id)
+    this.#lastConfigure.delete(id)
+    const output = this.#outputs.get(win.output)!
+    output.floating.remove(id)
+    output.tiling.remove(id)
+    output.scroll.delete(id)
+    if (this.#interaction?.windowId === id) this.#interaction = null
+    if (this.#anchor?.windowId === id) this.#anchor = null
+    this.#revision++
+    return true
+  }
+
+  #focus(id: string, fx: PassEffects): boolean {
+    const win = this.#windows.get(id)
+    if (!win) return false
+    let changed = false
+    if (win.requested.minimized) {
+      this.#windows.set(id, { ...win, requested: { ...win.requested, minimized: false } })
+      this.#revision++
+      changed = true
+    }
+    if (this.#focusMru[0] !== id) {
+      this.#focusMru = [id].concat(this.#focusMru.filter((other) => other !== id))
+      return true
+    }
+    if (this.#focusedId !== id) return changed
+    fx.refreshId = id
+    return true
+  }
+
+  #focusAdjacent(delta: -1 | 1, fx: PassEffects): boolean {
+    const ids = this.windowIds
+    if (ids.length <= 1) return false
+    const current = this.#focusedId === null ? -1 : ids.indexOf(this.#focusedId)
+    const next = current < 0 ? 0 : (current + delta + ids.length) % ids.length
+    return this.#focus(ids[next]!, fx)
+  }
+
+  #floatingDesktop(win: WmWindow): OutputState | null {
+    const output = this.#outputs.get(win.output)!
+    const floating = output.layout === LayoutMode.Floating && !isMobileViewport(output.viewport)
+    return floating ? output : null
+  }
+
+  #beginInteraction(id: string, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
+    const win = this.#windows.get(id)
+    const output = win ? this.#floatingDesktop(win) : null
+    if (!win || !output || !canInteract(win, kind, edge)) return false
+    this.#bakeAnchor()
+    this.#interaction = { kind, windowId: id, edge }
+    output.floating.markUserPositioned(id)
+    if (kind === InteractionKind.Resize) this.#armAnchor(win, edge)
+    return true
+  }
+
+  #armAnchor(win: WmWindow, edge: ResizeEdgeValue): void {
+    const rendered = this.#placements.get(win.id)?.rect
+    if (win.kind !== WindowKind.Wayland || !rendered) return
+    const right = (edge & ResizeEdge.Left) === 0 ? null : rendered.x + rendered.width
+    const bottom = (edge & ResizeEdge.Top) === 0 ? null : rendered.y + rendered.height
+    if (right === null && bottom === null) return
+    this.#anchor = { windowId: win.id, right, bottom, ended: false }
+  }
+
+  /** Writes the anchored position back to the stored rect and drops the anchor. */
+  #bakeAnchor(): void {
+    const anchor = this.#anchor
+    if (!anchor) return
+    this.#anchor = null
+    const win = this.#windows.get(anchor.windowId)
+    const output = win ? this.#outputs.get(win.output) : undefined
+    const stored = output?.floating.getRect(anchor.windowId)
+    if (!win || !output || !stored) return
+    const rendered = renderedFloatingRect(win, stored, anchor)
+    output.floating.setPosition(win.id, rendered.x, rendered.y)
+  }
+
+  #pointerDelta(dx: number, dy: number): boolean {
+    const interaction = this.#interaction
+    if (!interaction || (dx === 0 && dy === 0)) return false
+    const win = this.#windows.get(interaction.windowId)!
+    const output = this.#outputs.get(win.output)!
+    if (interaction.kind === InteractionKind.Move) {
+      output.floating.move(win.id, dx, dy, computeWorkArea(output.viewport))
+      return true
+    }
+    output.floating.resize(win.id, interaction.edge, dx, dy, win.constraints)
+    return true
+  }
+
+  #endInteraction(): boolean {
+    if (!this.#interaction) return false
+    this.#interaction = null
+    const anchor = this.#anchor
+    if (!anchor) return true
+    const win = this.#windows.get(anchor.windowId)
+    const stored = win ? this.#outputs.get(win.output)?.floating.getRect(win.id) : undefined
+    const rendered = win && stored ? renderedFloatingRect(win, stored, anchor) : undefined
+    const caughtUp =
+      rendered !== undefined &&
+      rendered.width === stored?.width &&
+      rendered.height === stored.height
+    if (caughtUp) this.#bakeAnchor()
+    else this.#anchor = { ...anchor, ended: true }
+    return true
+  }
+
+  #setLayout(outputId: string, layout: LayoutModeValue): boolean {
+    const output = this.#outputs.get(outputId)
+    if (!output || output.layout === layout) return false
+    this.#bakeAnchor()
+    this.#interaction = null
+    output.layout = layout
+    this.#revision++
+    return true
+  }
+
+  #setViewport(outputId: string, viewport: ViewportMetrics): boolean {
+    const output = this.#outputs.get(outputId)
+    if (!output || sameViewport(output.viewport, viewport)) return false
+    this.#bakeAnchor()
+    output.viewport = viewport
+    return true
+  }
+
+  #openLayer(layer: LayerEntry): boolean {
+    if (!this.#layers.open(layer)) return false
+    if (layer.kind === LayerKind.ConsolePanel) this.#revision++
+    return true
+  }
+
+  #dismissLayer(id: string, reason: DismissReasonValue, fx: PassEffects): boolean {
+    const removed = this.#layers.remove(id, reason)
+    if (removed.length === 0) return false
+    for (const entry of removed) {
+      fx.dismissed.push(entry)
+      if (!entry.layer.holdsFocus) fx.refreshAfterLayer = true
+      if (entry.layer.kind === LayerKind.ConsolePanel) this.#revision++
+    }
+    return true
+  }
+
+  #attachOutput(id: string, viewport: ViewportMetrics): boolean {
+    if (this.#outputs.has(id)) return false
+    this.#outputs.set(id, createOutputState(id, viewport, LayoutMode.Floating))
+    this.#revision++
+    return true
+  }
+
+  #detachOutput(id: string): boolean {
+    if (id === MAIN_OUTPUT || !this.#outputs.has(id)) return false
+    for (const win of Array.from(this.#windows.values())) {
+      if (win.output === id) this.#relocate(win, MAIN_OUTPUT)
+    }
+    this.#outputs.delete(id)
+    this.#revision++
+    return true
+  }
+
+  #moveToOutput(windowId: string, outputId: string): boolean {
+    const win = this.#windows.get(windowId)
+    if (!win || win.output === outputId || !this.#outputs.has(outputId)) return false
+    this.#relocate(win, outputId)
+    this.#revision++
+    return true
+  }
+
+  /** Moves a window to another output, keeping its floating size. */
+  #relocate(win: WmWindow, outputId: string): void {
+    const from = this.#outputs.get(win.output)!
+    const to = this.#outputs.get(outputId)!
+    const rect = from.floating.getRect(win.id)
+    const fraction = from.scroll.get(win.id) ?? DEFAULT_SCROLL_FRACTION
+    from.floating.remove(win.id)
+    from.tiling.remove(win.id)
+    from.scroll.delete(win.id)
+    if (this.#interaction?.windowId === win.id) this.#interaction = null
+    if (this.#anchor?.windowId === win.id) this.#anchor = null
+    this.#windows.set(win.id, { ...win, output: outputId })
+    to.scroll.set(win.id, fraction)
+    if (!rect) return
+    const size = { width: rect.width, height: rect.height }
+    to.floating.ensureWindow(win.id, computeWorkArea(to.viewport), win.constraints, size)
+  }
+
+  #installRestore(input: unknown): boolean {
+    const snapshot = parseSnapshot(input)
+    if (!snapshot) return false
+    this.#shell = snapshot.shell
+    for (const entry of snapshot.outputs) {
+      const output = this.#outputs.get(entry.id)
+      if (output) output.layout = entry.layout
+    }
+    this.#restore.install(snapshot)
+    for (const id of this.windowIds) this.#applyRestore(id)
+    this.#revision++
+    return true
+  }
+
+  #applyRestore(id: string): void {
+    const win = this.#windows.get(id)
+    const placement = win?.restoreKey ? this.#restore.take(win.restoreKey) : undefined
+    if (!win || !placement) return
+    if (placement.output !== win.output && this.#outputs.has(placement.output)) {
+      this.#relocate(win, placement.output)
+    }
+    const moved = this.#windows.get(id)!
+    this.#windows.set(id, { ...moved, requested: placement.requested })
+    const output = this.#outputs.get(moved.output)!
+    const work = computeWorkArea(output.viewport)
+    if (placement.rect) output.floating.placeRestored(id, placement.rect, work, moved.constraints)
+    if (placement.scrollFraction !== null) output.scroll.set(id, placement.scrollFraction)
+    const onOutput = Array.from(this.#windows.values()).filter((w) => w.output === output.id)
+    const keyToId = new Map<string, string>()
+    for (const other of onOutput) {
+      if (other.restoreKey !== null) keyToId.set(other.restoreKey, other.id)
+    }
+    const ids = onOutput.map((w) => w.id)
+    this.#restore.applyTiling(output, keyToId, ids)
+    const keyOf = (wid: string) => this.#windows.get(wid)?.restoreKey ?? null
+    this.#focusMru = this.#restore.orderFocus(this.#focusMru, keyOf)
+  }
+}

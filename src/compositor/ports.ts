@@ -1,3 +1,4 @@
+import type { WindowStateKeyValue, WindowStateSet } from '../wm/contract'
 export const FdKind = {
   File: 'file',
   PipeRead: 'pipe-read',
@@ -160,9 +161,13 @@ export interface ToplevelStateSnapshot {
   readonly minHeight: number
   readonly maxWidth: number
   readonly maxHeight: number
-  readonly maximized: boolean
-  readonly fullscreen: boolean
-  readonly minimized: boolean
+}
+
+/** A toplevel's initial commit, with the state the client requested before it. */
+export interface ToplevelRegistration extends ToplevelStateSnapshot {
+  readonly requested: WindowStateSet
+  /** A maximize or fullscreen request before registration still awaits its configure. */
+  readonly stateReply: boolean
 }
 
 export interface PopupStateSnapshot {
@@ -225,8 +230,16 @@ export interface PointerLockTarget {
 export interface CompositorSink {
   closeFd(handle: number): void
   onSurfaceCommitted?(event: SurfaceCommitEvent): void
-  onToplevelRegistered?(snapshot: ToplevelStateSnapshot): void
+  onToplevelRegistered?(registration: ToplevelRegistration): void
+  /** Metadata changed (title, app id, size limits, parent); never window state. */
   onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void
+  /** An edge-triggered `set_*`/`unset_*` state request after registration. */
+  onToplevelStateRequested?(
+    connectionGen: number,
+    toplevelId: number,
+    state: WindowStateKeyValue,
+    value: boolean,
+  ): void
   onToplevelUnmapped?(connectionGen: number, toplevelId: number): void
   onToplevelMoveRequested?(connectionGen: number, toplevelId: number, serial: number): void
   onToplevelResizeRequested?(

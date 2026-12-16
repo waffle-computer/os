@@ -1,5 +1,12 @@
 import { expect, test } from 'bun:test'
-import { ConfirmBar, ConfirmBusyError, summarizeHeldPaths } from '../../src/ui/confirm-bar'
+import {
+  ConfirmBar,
+  ConfirmBusyError,
+  summarizeHeldPaths,
+  type ConfirmLayers,
+} from '../../src/ui/confirm-bar'
+import { DismissReason, LayerKind, WmCommandKind, WmEngine } from '../../src/wm'
+import { ManualClock } from './wm/harness'
 
 interface FakeNode {
   tagName: string
@@ -126,9 +133,51 @@ function createFakeDom(): { readonly doc: FakeDoc; readonly root: FakeNode } {
   return { doc, root: doc.createElement('main') }
 }
 
-test('ConfirmBar serializes requests, ignores global Enter, cancels on Escape/abort, and confirms on click', async () => {
+function confirmLayers(): { layers: ConfirmLayers; engine: WmEngine; bind(bar: ConfirmBar): void } {
+  let target: ConfirmBar | null = null
+  const engine = new WmEngine(
+    {
+      configure: () => {},
+      focusChanged: () => {},
+      focusRefreshed: () => {},
+      closeRequested: () => {},
+      layerDismissed: (layer) => target?.handleLayerDismissed(layer.id),
+    },
+    { clock: new ManualClock() },
+  )
+  const layers: ConfirmLayers = {
+    open: (id) =>
+      engine.run([
+        {
+          kind: WmCommandKind.OpenLayer,
+          layer: {
+            id,
+            kind: LayerKind.Confirm,
+            parentId: null,
+            connectionGen: null,
+            holdsFocus: false,
+            dismissOnEscape: true,
+            dismissOnOutside: false,
+          },
+        },
+      ]),
+    close: (id) =>
+      engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }]),
+  }
+  return {
+    layers,
+    engine,
+    bind: (bar) => {
+      target = bar
+    },
+  }
+}
+
+test('ConfirmBar serializes requests, ignores global keys, cancels on Escape/abort, and confirms on click', async () => {
   const { doc, root } = createFakeDom()
-  const bar = new ConfirmBar(root as unknown as HTMLElement)
+  const wm = confirmLayers()
+  const bar = new ConfirmBar(root as unknown as HTMLElement, wm.layers)
+  wm.bind(bar)
   const barEl = root.children[0]!
   expect(barEl.attrs.get('role')).toBe('alertdialog')
   expect(barEl.hidden).toBe(true)
@@ -152,11 +201,13 @@ test('ConfirmBar serializes requests, ignores global Enter, cancels on Escape/ab
     bar.request({ id: 'clean', title: 'Clean?', confirmLabel: 'Clean' }),
   ).rejects.toBeInstanceOf(ConfirmBusyError)
 
-  // Escape cancels cleanly.
-  const escEv = doc.dispatchKey('Escape')
-  expect(escEv).toEqual({ defaultPrevented: true, propagationStopped: true })
+  // The bar owns no key listeners: Escape reaches it as a layer dismissal from the WM.
+  expect(doc.dispatchKey('Escape')).toEqual({ defaultPrevented: false, propagationStopped: false })
+  expect(wm.engine.layers.map((layer) => layer.kind)).toEqual([LayerKind.Confirm])
+  wm.engine.run([{ kind: WmCommandKind.LayerEscape }])
   expect(await first).toBe(false)
   expect(barEl.hidden).toBe(true)
+  expect(wm.engine.layers).toEqual([])
 
   // 2. AbortSignal dismisses immediately and resolves false.
   const ac = new AbortController()
@@ -165,6 +216,7 @@ test('ConfirmBar serializes requests, ignores global Enter, cancels on Escape/ab
   ac.abort()
   expect(await second).toBe(false)
   expect(barEl.hidden).toBe(true)
+  expect(wm.engine.layers).toEqual([])
 
   // 3. Explicit click on Confirm resolves true.
   const third = bar.request({ id: 'reset', title: 'Delete?', confirmLabel: 'Reset' })
@@ -173,6 +225,7 @@ test('ConfirmBar serializes requests, ignores global Enter, cancels on Escape/ab
   confirmBtn.click()
   expect(await third).toBe(true)
   expect(barEl.hidden).toBe(true)
+  expect(wm.engine.layers).toEqual([])
 
   // 4. summarizeHeldPaths bounds long lists cleanly.
   expect(summarizeHeldPaths(['/a', '/b'])).toBe('/a, /b')
