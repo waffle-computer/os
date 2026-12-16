@@ -1,0 +1,90 @@
+import { expect, type Page } from '@playwright/test'
+import { installBinary, screen, start, submit } from './console'
+import {
+  buildPointerLockGuestWasm,
+  POINTER_LOCK_TITLE,
+  PointerLockMarker,
+} from './pointer-lock-guest'
+import { test } from './workspace'
+
+const CANVAS = '.wayland-window .wayland-canvas'
+const GUEST_PATH = '/home/user/wl-lock'
+const MOTION_STEPS = 6
+
+/** Whether the document's Pointer Lock element is the Wayland surface canvas. */
+function canvasLocked(page: Page): Promise<boolean> {
+  return page.evaluate(
+    (selector) => document.pointerLockElement === document.querySelector(selector),
+    CANVAS,
+  )
+}
+
+async function launchGuest(page: Page) {
+  await start(page)
+  await installBinary(page, GUEST_PATH, await buildPointerLockGuestWasm())
+  await submit(page, './wl-lock')
+  const win = page.locator('.wayland-window').first()
+  await expect(win.locator('.wayland-title')).toHaveText(POINTER_LOCK_TITLE)
+  const box = await page.locator(CANVAS).boundingBox()
+  if (!box) throw new Error('pointer lock canvas has no box')
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+async function closeGuest(page: Page) {
+  await page.locator('.wayland-window .wayland-close').first().click()
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+}
+
+test('a Wayland client locks the pointer, receives relative motion and is unlocked when the user exits', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName === 'webkit',
+    'headless WebKit rejects requestPointerLock (WrongDocumentError); covered by the denial test',
+  )
+  const center = await launchGuest(page)
+
+  // The click supplies the user activation Pointer Lock needs and focuses the window.
+  await page.mouse.click(center.x, center.y)
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Locked)
+  await expect.poll(() => canvasLocked(page)).toBe(true)
+
+  for (let step = 1; step <= MOTION_STEPS; step++) {
+    await page.mouse.move(center.x + step * 3, center.y + step * 2)
+  }
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Relative)
+  expect(await screen(page)).not.toContain(PointerLockMarker.Unlocked)
+
+  // Escape is the browser's unlock gesture. Headless engines deliver it to the page instead of
+  // ending the lock, so exit the same way the browser does when Escape does not reach it.
+  await page.keyboard.press('Escape')
+  if (await canvasLocked(page)) await page.evaluate(() => document.exitPointerLock())
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Unlocked)
+  expect(await canvasLocked(page)).toBe(false)
+
+  // A persistent lock re-arms only on a fresh click inside the surface.
+  await page.mouse.click(center.x, center.y)
+  await expect.poll(() => canvasLocked(page)).toBe(true)
+
+  // While locked every click lands on the canvas, so release before using the window chrome.
+  await page.evaluate(() => document.exitPointerLock())
+  await expect.poll(() => canvasLocked(page)).toBe(false)
+  await closeGuest(page)
+})
+
+test('a denied Pointer Lock leaves the client unlocked and the session usable', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'webkit', 'only headless WebKit denies Pointer Lock')
+  const center = await launchGuest(page)
+  await page.mouse.click(center.x, center.y)
+  await page.mouse.move(center.x + 5, center.y + 5)
+  await page.mouse.move(center.x + 9, center.y + 7)
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Relative)
+  expect(await canvasLocked(page)).toBe(false)
+  await closeGuest(page)
+  expect(await screen(page)).not.toContain(PointerLockMarker.Locked)
+})

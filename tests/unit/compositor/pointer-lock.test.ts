@@ -42,17 +42,29 @@ class FakeElement implements PointerLockElement {
     readonly behavior: LockBehavior,
   ) {}
 
-  requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> {
+  requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> | void {
     this.calls.push(options?.unadjustedMovement)
     if (this.behavior === 'unsupported-then-grant' && options?.unadjustedMovement) {
+      // Chromium and Firefox also fire pointerlockerror for the rejected request, after the
+      // caller has already issued the plain fallback.
+      setTimeout(() => this.doc.fireError(), 0)
       return Promise.reject(new DOMException('raw input unavailable', 'NotSupportedError'))
     }
     if (this.behavior === 'deny') {
       return Promise.reject(new DOMException('no activation', 'NotAllowedError'))
     }
     if (this.behavior === 'error-event') {
+      // Legacy engines return nothing and report only through events.
       queueMicrotask(() => this.doc.fireError())
-      return new Promise(() => {})
+      return
+    }
+    if (this.behavior === 'unsupported-then-grant') {
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          this.doc.setLock(this)
+          resolve()
+        }, 5),
+      )
     }
     if (this.behavior === 'hang') {
       return new Promise((resolve) => {
@@ -86,7 +98,7 @@ const target = (connectionGen: number, token: number) => ({
   surfaceIncarnation: 1,
 })
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
 
 describe('PointerLockController', () => {
   test('requests unadjusted movement first and falls back to a plain lock', async () => {

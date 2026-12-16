@@ -318,7 +318,12 @@ export class CompositorHost {
       options.container.ownerDocument,
       (target, outcome) => {
         if (this.#disposed) return
-        this.#worker.postMessage({ type: WorkerInType.PointerLockOutcome, ...target, outcome })
+        this.#worker.postMessage({
+          type: WorkerInType.PointerLockOutcome,
+          connectionGen: target.connectionGen,
+          token: target.token,
+          outcome,
+        })
       },
       this.#abort.signal,
     )
@@ -1382,10 +1387,11 @@ export class CompositorHost {
     }
 
     let lastPos = { x: 0, y: 0 }
-    canvas.addEventListener('pointerenter', (event) => {
-      if (event.pointerType === 'touch') return
-      const pos = coords(event.clientX, event.clientY)
-      if (!pos) return
+    // Engines may fire pointerleave when a Pointer Lock ends without a matching pointerenter
+    // on the next press, so motion and buttons re-enter the surface when needed.
+    let entered = false
+    const enter = (pos: { x: number; y: number }) => {
+      entered = true
       lastPos = pos
       this.#worker.postMessage({
         type: WorkerInType.PointerEnter,
@@ -1394,6 +1400,11 @@ export class CompositorHost {
         x: pos.x,
         y: pos.y,
       })
+    }
+    canvas.addEventListener('pointerenter', (event) => {
+      if (event.pointerType === 'touch') return
+      const pos = coords(event.clientX, event.clientY)
+      if (pos) enter(pos)
     })
     canvas.addEventListener('pointermove', (event) => {
       if (event.pointerType === 'touch') {
@@ -1414,6 +1425,7 @@ export class CompositorHost {
         ? lastPos
         : coords(event.clientX, event.clientY)
       if (!pos) return
+      if (!entered) enter(pos)
       lastPos = pos
       this.#worker.postMessage({
         type: WorkerInType.PointerMotion,
@@ -1454,6 +1466,7 @@ export class CompositorHost {
         })
         return
       }
+      if (!entered) enter(pos)
       sendButton(event, WlPointerButtonState.Pressed)
     })
     canvas.addEventListener('pointerup', (event) => {
@@ -1474,6 +1487,7 @@ export class CompositorHost {
     })
     canvas.addEventListener('pointerleave', (event) => {
       if (event.pointerType === 'touch') return
+      entered = false
       this.#worker.postMessage({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
     })
     canvas.addEventListener(

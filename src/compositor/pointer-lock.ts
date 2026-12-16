@@ -32,6 +32,8 @@ interface LockAttempt {
   readonly target: PointerLockTarget
   readonly element: PointerLockElement
   cancelled: boolean
+  /** Engines without the promise API report failure only through `pointerlockerror`. */
+  legacy: boolean
 }
 
 /** Converts a DOM event timestamp (ms since the time origin) to whole microseconds. */
@@ -39,15 +41,17 @@ export function eventMicroseconds(timeStampMs: number): number {
   return Math.round(timeStampMs * MICROSECONDS_PER_MS)
 }
 
-async function requestLock(element: PointerLockElement): Promise<void> {
+async function requestLock(attempt: LockAttempt): Promise<void> {
   try {
     // Raw deltas suit 3D viewports. Engines without OS support reject with NotSupportedError.
-    await element.requestPointerLock({ unadjustedMovement: true })
+    const result = attempt.element.requestPointerLock({ unadjustedMovement: true })
+    attempt.legacy = !(result instanceof Promise)
+    await result
     return
   } catch (error) {
     if (!(error instanceof DOMException) || error.name !== NOT_SUPPORTED_ERROR) throw error
   }
-  await element.requestPointerLock()
+  await attempt.element.requestPointerLock()
 }
 
 function sameTarget(a: PointerLockTarget, connectionGen: number, token: number): boolean {
@@ -88,7 +92,7 @@ export class PointerLockController {
       return
     }
     const superseded = this.#pending
-    const attempt: LockAttempt = { target, element, cancelled: false }
+    const attempt: LockAttempt = { target, element, cancelled: false, legacy: false }
     this.#pending = attempt
     if (superseded && !superseded.cancelled)
       this.#report(superseded.target, PointerLockOutcome.Failed)
@@ -119,7 +123,7 @@ export class PointerLockController {
 
   async #lock(attempt: LockAttempt): Promise<void> {
     try {
-      await requestLock(attempt.element)
+      await requestLock(attempt)
     } catch {
       this.#fail(attempt)
       return
@@ -152,8 +156,10 @@ export class PointerLockController {
     this.#report(pending.target, PointerLockOutcome.Locked)
   }
 
+  // Promise engines also fire `pointerlockerror` for the rejected unadjusted request, even
+  // while the plain fallback is still pending, so only legacy engines settle from the event.
   #onError(): void {
-    if (this.#pending) this.#fail(this.#pending)
+    if (this.#pending?.legacy) this.#fail(this.#pending)
   }
 
   #fail(attempt: LockAttempt): void {
