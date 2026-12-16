@@ -96,6 +96,16 @@ export async function desktop() {
     return terminals.get(PRIMARY_TERMINAL_ID)?.view
   }
 
+  /** Puts DOM focus back on the window the WM has focused, terminal or Wayland client. */
+  const restoreDomFocus = (focusedId: string) => {
+    const term = terminals.get(focusedId)
+    if (term) {
+      term.view.focus()
+      return
+    }
+    compositor?.restoreWindowDomFocus(focusedId)
+  }
+
   const confirmBar = new ConfirmBar(
     mainRoot,
     {
@@ -103,7 +113,8 @@ export async function desktop() {
       close: (layerId) => wmShell.closeConfirmLayer(layerId),
     },
     () => {
-      focusedTerminalView()?.focus()
+      const focusedId = wmShell.engine.focusedId
+      if (focusedId !== null) restoreDomFocus(focusedId)
     },
   )
 
@@ -147,14 +158,7 @@ export async function desktop() {
       const term = terminals.get(focusedId)
       if (term) term.view.focus()
     },
-    focusRefreshed: (focusedId) => {
-      const term = terminals.get(focusedId)
-      if (term) {
-        term.view.focus()
-        return
-      }
-      compositor?.restoreWindowDomFocus(focusedId)
-    },
+    focusRefreshed: (focusedId) => restoreDomFocus(focusedId),
     closeRequested: (id) => {
       if (compositor?.handleWindowCloseRequested(id)) return
       if (terminals.has(id)) void closeTerminalById(id)

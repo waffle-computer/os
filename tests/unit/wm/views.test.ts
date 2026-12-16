@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test'
-import { LayoutMode, MAIN_OUTPUT, WindowStateFlag, WmCommandKind } from '../../../src/wm'
+import {
+  DEFAULT_VIEWPORT,
+  LayoutMode,
+  MAIN_OUTPUT,
+  WindowStateFlag,
+  WmCommandKind,
+} from '../../../src/wm'
+import type { FakeElement } from './fake-dom'
 import { addTerminal, addWayland, clearLog, createViews } from './harness'
 
 const SIZE = { width: 400, height: 300 }
@@ -61,14 +68,59 @@ describe('FrameView', () => {
     expect(h.layoutApplied).toBe(applied + 1)
 
     // A focus change rewrites classes and z-order only; it is not a layout change.
+    const zIndex = first.style.zIndex
     h.engine.run([
       { kind: WmCommandKind.EndInteraction },
-      { kind: WmCommandKind.Focus, id: 'wl-2' },
+      { kind: WmCommandKind.Focus, id: 'wl-1' },
     ])
     h.clock.tick()
-    expect(h.frameOf('wl-2').classList.contains('is-focused')).toBe(true)
-    expect(first.classList.contains('is-focused')).toBe(false)
+    expect(first.classList.contains('is-focused')).toBe(true)
+    expect(h.frameOf('wl-2').classList.contains('is-focused')).toBe(false)
+    expect(first.style.zIndex).not.toBe(zIndex)
     expect(h.layoutApplied).toBe(applied + 1)
+  })
+
+  test('scroll is written after the columns move, and reset when leaving Scrolling', () => {
+    const h = createViews()
+    const layer = h.root.children[0]!
+    const rightEdge = (el: FakeElement) =>
+      Number.parseFloat(el.style.translate ?? '0') + Number.parseFloat(el.style.width ?? '0')
+    let scrollLeft = 0
+    // Clamp like a browser: never past the rightmost frame as it stands when written.
+    Object.defineProperty(layer, 'scrollLeft', {
+      get: () => scrollLeft,
+      set: (value: number) => {
+        const frames = layer.children.filter((el) => el.tagName === 'SECTION')
+        const right = Math.max(0, ...frames.map(rightEdge))
+        scrollLeft = Math.max(0, Math.min(value, right - DEFAULT_VIEWPORT.width))
+      },
+    })
+    for (const id of ['wl-1', 'wl-2', 'wl-3', 'wl-4', 'wl-5']) h.mount(addWayland(id, SIZE))
+    const applied = h.layoutApplied
+    h.engine.run([
+      { kind: WmCommandKind.Focus, id: 'wl-3' },
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Scrolling },
+    ])
+    h.clock.tick()
+    const expected = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+    expect(expected).toBeGreaterThan(0)
+    expect(layer.scrollLeft).toBe(expected)
+    expect(h.layoutApplied).toBe(applied + 1)
+
+    h.engine.run([
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Floating },
+    ])
+    h.clock.tick()
+    expect(layer.scrollLeft).toBe(0)
+  })
+
+  test('clearing a client app id removes the attribute', () => {
+    const h = createViews()
+    h.mount(addWayland('wl-1', SIZE, { appId: 'org.demo' }))
+    expect(h.frameOf('wl-1').dataset.appId).toBe('org.demo')
+    h.engine.run([{ kind: WmCommandKind.UpdateWindow, id: 'wl-1', appId: '' }])
+    h.clock.tick()
+    expect('appId' in h.frameOf('wl-1').dataset).toBe(false)
   })
 
   test('removing a window removes its frame and leaves the mount to its owner', () => {

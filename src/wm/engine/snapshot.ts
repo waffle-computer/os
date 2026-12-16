@@ -39,11 +39,15 @@ export interface WmStateSnapshot {
   readonly consoleOpen: boolean
 }
 
+const WINDOW_LIMIT = 256
+
 const SnapshotLimit = {
   Outputs: 16,
-  Windows: 256,
+  Windows: WINDOW_LIMIT,
   KeyLength: 256,
   SplitDepth: 32,
+  /** A full binary tree over at most `Windows` leaves. */
+  SplitNodes: 2 * WINDOW_LIMIT - 1,
   Coordinate: 100_000,
   MinScrollFraction: 0.1,
   MaxScrollFraction: 1,
@@ -105,19 +109,40 @@ function parseRequested(value: unknown): WindowStateSet | null {
   return { maximized, fullscreen, minimized }
 }
 
-function parseSplit(value: unknown, depth: number): SerializedSplit | null {
+/** Shared across one tree: every leaf key once, and a bounded number of nodes. */
+interface SplitBudget {
+  readonly leaves: Set<string>
+  nodes: number
+}
+
+function parseSplitNode(
+  value: unknown,
+  depth: number,
+  budget: SplitBudget,
+): SerializedSplit | null {
   const raw = fields(value)
-  if (!raw || depth > SnapshotLimit.SplitDepth) return null
+  budget.nodes++
+  if (!raw || depth > SnapshotLimit.SplitDepth || budget.nodes > SnapshotLimit.SplitNodes) {
+    return null
+  }
   if ('leaf' in raw) {
     const leaf = key(raw.leaf)
-    return leaf === null ? null : { leaf }
+    if (leaf === null || budget.leaves.has(leaf)) return null
+    budget.leaves.add(leaf)
+    return { leaf }
   }
   const axis = oneOf<SplitAxisValue>(raw.axis, SPLIT_AXES)
   const ratio = finite(raw.ratio, 0, 1)
-  const first = parseSplit(raw.first, depth + 1)
-  const second = parseSplit(raw.second, depth + 1)
-  if (axis === null || ratio === null || first === null || second === null) return null
+  if (axis === null || ratio === null) return null
+  const first = parseSplitNode(raw.first, depth + 1, budget)
+  const second = first === null ? null : parseSplitNode(raw.second, depth + 1, budget)
+  if (first === null || second === null) return null
   return { axis, ratio, first, second }
+}
+
+/** A split tree, or `null` when any node is invalid, a leaf repeats, or it is too large. */
+function parseSplit(value: unknown): SerializedSplit | null {
+  return parseSplitNode(value, 0, { leaves: new Set(), nodes: 0 })
 }
 
 function parseOutput(value: unknown): WmSnapshotOutput | null {
@@ -126,7 +151,7 @@ function parseOutput(value: unknown): WmSnapshotOutput | null {
   const id = key(raw.id)
   const layout = oneOf<LayoutModeValue>(raw.layout, LAYOUT_MODES)
   if (id === null || layout === null) return null
-  return { id, layout, tiling: raw.tiling === null ? null : parseSplit(raw.tiling, 0) }
+  return { id, layout, tiling: raw.tiling === null ? null : parseSplit(raw.tiling) }
 }
 
 function parseWindow(value: unknown): WmSnapshotWindow | null {

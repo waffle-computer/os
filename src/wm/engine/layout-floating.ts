@@ -347,6 +347,9 @@ function syncFloatingRects(input: OutputPolicyInput, state: FloatingLayoutState)
 
 export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutState): PolicyResult {
   syncFloatingRects(input, state)
+  // The focused window is always on top, however it got focus or whatever opened since.
+  const focused = input.windows.find((win) => win.id === input.focusedId)
+  if (focused && !focused.backdrop) state.raise(focused.id)
   const hasWayland = input.windows.some((w) => w.kind === WindowKind.Wayland)
   const terminalCount = input.windows.filter((w) => w.kind === WindowKind.Terminal).length
   const soleTerminalBesideClients = hasWayland && terminalCount === 1

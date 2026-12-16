@@ -81,23 +81,36 @@ function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameN
   return { frame, bar, title, body, mount, view: null }
 }
 
-/** Writes only what changed between two views of one window. */
-function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null): void {
+function writeAppId(frame: HTMLElement, appId: string): void {
+  if (appId) frame.dataset.appId = appId
+  else delete frame.dataset.appId
+}
+
+/**
+ * Writes only what changed between two views of one window. Returns whether the window's
+ * geometry, visibility or chrome changed (what `layoutApplied` listeners measure).
+ */
+function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null): boolean {
   const { frame } = nodes
   if (prev?.label !== view.label) nodes.title.textContent = view.label
-  if (view.appId && frame.dataset.appId !== view.appId) frame.dataset.appId = view.appId
+  if (prev?.appId !== view.appId) writeAppId(frame, view.appId)
   if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
-  const { rect } = view
-  if (prev?.rect.x !== rect.x || prev.rect.y !== rect.y) {
-    frame.style.translate = `${rect.x}px ${rect.y}px`
-  }
-  if (prev?.rect.width !== rect.width) frame.style.width = `${rect.width}px`
-  if (prev?.rect.height !== rect.height) frame.style.height = `${rect.height}px`
   if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
-  if (prev?.visible !== view.visible) frame.hidden = !view.visible
-  if (prev?.borderless === view.borderless) return
-  frame.classList.toggle(FrameClass.Borderless, view.borderless)
-  nodes.bar.hidden = view.borderless
+  const { rect } = view
+  const moved = prev?.rect.x !== rect.x || prev.rect.y !== rect.y
+  const resizedX = prev?.rect.width !== rect.width
+  const resizedY = prev?.rect.height !== rect.height
+  const shown = prev?.visible !== view.visible
+  const chrome = prev?.borderless !== view.borderless
+  if (moved) frame.style.translate = `${rect.x}px ${rect.y}px`
+  if (resizedX) frame.style.width = `${rect.width}px`
+  if (resizedY) frame.style.height = `${rect.height}px`
+  if (shown) frame.hidden = !view.visible
+  if (chrome) {
+    frame.classList.toggle(FrameClass.Borderless, view.borderless)
+    nodes.bar.hidden = view.borderless
+  }
+  return moved || resizedX || resizedY || shown || chrome
 }
 
 function detach(nodes: FrameNodes): void {
@@ -153,20 +166,21 @@ export class FrameView {
   render(frame: WmFrame): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
-    let wrote = this.#applyOutput(output)
+    const prev = this.#output
+    this.#output = output
+    let wrote = prev !== output && this.#applyOutput(output, prev)
     for (const id of output.windowIds) {
       const view = frame.windows.get(id)
       if (view && this.#applyWindow(view)) wrote = true
     }
     if (this.#removeStale(new Set(output.windowIds))) wrote = true
+    // After the windows, so the browser clamps the scroll against the new layout's width.
+    if (prev !== output && this.#applyScroll(output, prev)) wrote = true
     this.#tabBar.render(output, frame.windows)
     if (wrote) this.#actions.layoutApplied()
   }
 
-  #applyOutput(output: OutputView): boolean {
-    const prev = this.#output
-    if (prev === output) return false
-    this.#output = output
+  #applyOutput(output: OutputView, prev: OutputView | null): boolean {
     const layer = this.#layer
     if (prev?.layout !== output.layout) {
       layer.className = `wos-wm wos-wm-${output.layout}`
@@ -175,8 +189,14 @@ export class FrameView {
     if (prev?.presentation !== output.presentation) {
       layer.dataset.wmPresentation = output.presentation
     }
-    if (output.scrollLeft !== null) layer.scrollLeft = output.scrollLeft
     return prev?.layout !== output.layout || prev.presentation !== output.presentation
+  }
+
+  /** Layouts without a scroll position sit at 0, so leaving Scrolling never leaves an offset. */
+  #applyScroll(output: OutputView, prev: OutputView | null): boolean {
+    const scrollLeft = output.scrollLeft ?? 0
+    this.#layer.scrollLeft = scrollLeft
+    return (prev?.scrollLeft ?? 0) !== scrollLeft
   }
 
   #applyWindow(view: WindowView): boolean {
@@ -184,8 +204,7 @@ export class FrameView {
     if (!nodes || nodes.view === view) return false
     const prev = nodes.view
     nodes.view = view
-    writeFrame(nodes, view, prev)
-    return true
+    return writeFrame(nodes, view, prev)
   }
 
   #build(view: WindowView): FrameNodes | undefined {

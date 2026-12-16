@@ -17,6 +17,7 @@ import {
   LayerKind,
   mapKeyboardCodeToEvdev,
   WindowKind,
+  WindowStateKey,
   WmCommandKind,
   type KeyForwardResultValue,
   type LayerEntry,
@@ -1003,7 +1004,8 @@ export class CompositorHost {
       return
     }
     win.requested = { ...win.requested, [state]: value }
-    win.stateReply = true
+    // Like the worker's hold before registration: minimize gets no configure reply.
+    if (state !== WindowStateKey.Minimized) win.stateReply = true
   }
 
   #adopt(connectionGen: number, toplevelId: number, edge: ResizeEdgeValue | null): void {

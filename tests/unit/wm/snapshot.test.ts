@@ -4,10 +4,12 @@ import {
   MAIN_OUTPUT,
   parseSnapshot,
   ShellMode,
+  SplitAxis,
   WindowKind,
   WindowStateKey,
   WM_SNAPSHOT_VERSION,
   WmCommandKind,
+  type SerializedSplit,
   type WmCommand,
 } from '../../../src/wm'
 import { addTerminal, addWayland, clearLog, createEngine, rectOf } from './harness'
@@ -205,6 +207,64 @@ describe('parseSnapshot on untrusted input', () => {
     })
     expect(parsed!.windows.length).toBe(256)
     expect(parsed!.outputs[0]!.tiling).toBeNull()
+  })
+
+  test('rejects split trees that repeat a leaf or exceed the window limit', () => {
+    const split = (first: SerializedSplit, second: SerializedSplit): SerializedSplit => ({
+      axis: SplitAxis.Horizontal,
+      ratio: 0.5,
+      first,
+      second,
+    })
+    const balanced = (keys: readonly string[]): SerializedSplit => {
+      if (keys.length === 1) return { leaf: keys[0]! }
+      const half = keys.length / 2
+      return split(balanced(keys.slice(0, half)), balanced(keys.slice(half)))
+    }
+    const keys = (count: number) => Array.from({ length: count }, (_, i) => `term:${i}`)
+    const tilingOf = (tiling: unknown) =>
+      parseSnapshot({
+        ...valid,
+        outputs: [{ id: MAIN_OUTPUT, layout: LayoutMode.Tiling, tiling }],
+      })!.outputs[0]!.tiling
+
+    expect(tilingOf(split({ leaf: 'term:1' }, { leaf: 'term:1' }))).toBeNull()
+    expect(
+      tilingOf(split({ leaf: 'term:1' }, split({ leaf: 'term:2' }, { leaf: 'term:1' }))),
+    ).toBeNull()
+    expect(tilingOf(balanced(keys(512)))).toBeNull()
+    expect(tilingOf(balanced(keys(256)))).toEqual(balanced(keys(256)))
+  })
+
+  test('a hostile split tree is ignored: windows tile as if there were no snapshot', () => {
+    const terminals = ['t1', 't2', 't3'].map((id, i) =>
+      addTerminal(id, { restoreKey: `term:${i + 1}` }),
+    )
+    const plain = createEngine({ layout: LayoutMode.Tiling })
+    plain.engine.run(terminals)
+    const hostile = createEngine({ layout: LayoutMode.Tiling })
+    hostile.engine.run([
+      {
+        kind: WmCommandKind.Restore,
+        snapshot: {
+          ...valid,
+          outputs: [
+            {
+              id: MAIN_OUTPUT,
+              layout: LayoutMode.Tiling,
+              tiling: {
+                axis: 'horizontal',
+                ratio: 0.5,
+                first: { leaf: 'term:1' },
+                second: { leaf: 'term:1' },
+              },
+            },
+          ],
+        },
+      },
+    ])
+    hostile.engine.run(terminals)
+    for (const id of ['t1', 't2', 't3']) expect(rectOf(hostile, id)).toEqual(rectOf(plain, id)!)
   })
 
   test('random garbage never throws and never changes a running engine', () => {

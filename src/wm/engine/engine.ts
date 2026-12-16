@@ -44,6 +44,7 @@ import {
   MAIN_OUTPUT,
   ShellMode,
   type Interaction,
+  type InteractionKindValue,
   type OutputPolicyInput,
   type Placement,
   type PolicyResult,
@@ -110,10 +111,17 @@ interface PassEffects {
   readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
 }
 
+/** States that fill the work area and that a client request is always answered for. */
 const REPLY_STATES: readonly WindowStateKeyValue[] = [
   WindowStateKey.Maximized,
   WindowStateKey.Fullscreen,
 ]
+
+/** Maximized and fullscreen windows fill the work area; a resize needs an edge to follow. */
+function canInteract(win: WmWindow, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
+  if (win.requested.maximized || win.requested.fullscreen) return false
+  return kind !== InteractionKind.Resize || edge !== ResizeEdge.None
+}
 
 function sameViewport(a: ViewportMetrics, b: ViewportMetrics): boolean {
   return (
@@ -311,7 +319,6 @@ export class WmEngine {
 
   #computeFrame(prev: WmFrame): { frame: WmFrame; configures: ConfigureEffect[] } {
     const nextFocus = this.#layers.holdsFocus ? null : (this.#focusMru[0] ?? null)
-    if (nextFocus !== this.#focusedId) this.#raise(nextFocus)
     this.#focusedId = nextFocus
     const placements = new Map<string, Placement>()
     const outputs = new Map<string, OutputView>()
@@ -388,12 +395,6 @@ export class WmEngine {
     this.#lastConfigure.set(win.id, { width, height, statesKey })
     if (force) this.#windows.set(win.id, { ...win, pendingStateReply: false })
     return { id: win.id, size: { width, height }, states, force }
-  }
-
-  #raise(id: string | null): void {
-    const win = id === null ? undefined : this.#windows.get(id)
-    if (!win || win.backdrop) return
-    this.#outputs.get(win.output)?.floating.raise(win.id)
   }
 
   #currentPersistKey(): string {
@@ -554,7 +555,10 @@ export class WmEngine {
     const changed = win.requested[state] !== value
     const reply = fromClient && REPLY_STATES.includes(state)
     if (!changed && !reply) return false
-    if (changed && REPLY_STATES.includes(state)) this.#bakeAnchor()
+    const fillsWorkArea = changed && REPLY_STATES.includes(state)
+    if (fillsWorkArea) this.#bakeAnchor()
+    // A window that starts filling the work area stops following the pointer.
+    if (fillsWorkArea && value && this.#interaction?.windowId === id) this.#interaction = null
     this.#windows.set(id, {
       ...win,
       requested: { ...win.requested, [state]: value },
@@ -612,10 +616,10 @@ export class WmEngine {
     return floating ? output : null
   }
 
-  #beginInteraction(id: string, kind: Interaction['kind'], edge: ResizeEdgeValue): boolean {
+  #beginInteraction(id: string, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
     const win = this.#windows.get(id)
     const output = win ? this.#floatingDesktop(win) : null
-    if (!win || !output) return false
+    if (!win || !output || !canInteract(win, kind, edge)) return false
     this.#bakeAnchor()
     this.#interaction = { kind, windowId: id, edge }
     output.floating.markUserPositioned(id)

@@ -567,3 +567,108 @@ describe('Outputs', () => {
     expect(h.engine.layoutOf('popout')).toBe(LayoutMode.Floating)
   })
 })
+
+describe('Floating z-order', () => {
+  const zOf = (h: EngineHarness, id: string) => h.engine.frame.get().windows.get(id)!.zIndex
+
+  test('the focused window is on top after switching into Floating', () => {
+    for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
+      const h = createEngine({ layout })
+      h.engine.run([
+        addWayland('wl-1', SIZE),
+        addWayland('wl-2', SIZE),
+        { kind: WmCommandKind.Focus, id: 'wl-1' },
+      ])
+      h.engine.run([
+        { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Floating },
+      ])
+      expect(zOf(h, 'wl-1')).toBeGreaterThan(zOf(h, 'wl-2'))
+    }
+  })
+
+  test('a window that opens unfocused stays below the focused one until it is focused', () => {
+    const h = withWayland('wl-1')
+    h.engine.run([addWayland('wl-2', SIZE, { focus: false })])
+    expect(h.engine.focusedId).toBe('wl-1')
+    expect(zOf(h, 'wl-1')).toBeGreaterThan(zOf(h, 'wl-2'))
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-2' }])
+    expect(zOf(h, 'wl-2')).toBeGreaterThan(zOf(h, 'wl-1'))
+  })
+})
+
+describe('Interaction guards', () => {
+  const maximize = (id: string): WmCommand => ({
+    kind: WmCommandKind.ToggleState,
+    id,
+    state: WindowStateKey.Maximized,
+  })
+
+  test('maximized and fullscreen windows refuse move and resize', () => {
+    const h = withWayland('wl-1')
+    const restored = rectOf(h, 'wl-1')
+    const fullscreen: WmCommand = {
+      kind: WmCommandKind.StateRequest,
+      id: 'wl-1',
+      state: WindowStateKey.Fullscreen,
+      value: true,
+    }
+    for (const fill of [maximize('wl-1'), fullscreen]) {
+      h.engine.run([fill])
+      clearLog(h.log)
+      h.engine.run([
+        { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Left },
+        { kind: WmCommandKind.PointerDelta, dx: -80, dy: 0 },
+        { kind: WmCommandKind.EndInteraction },
+        { kind: WmCommandKind.BeginMove, id: 'wl-1' },
+        { kind: WmCommandKind.PointerDelta, dx: 300, dy: 100 },
+      ])
+      expect(h.engine.interacting).toBe(false)
+      expect(h.log.configures).toEqual([])
+    }
+    // Back to normal, the window returns exactly where it was.
+    h.engine.run([
+      {
+        kind: WmCommandKind.StateRequest,
+        id: 'wl-1',
+        state: WindowStateKey.Fullscreen,
+        value: false,
+      },
+      maximize('wl-1'),
+    ])
+    expect(h.engine.get('wl-1')!.requested).toMatchObject({ maximized: false, fullscreen: false })
+    expect(rectOf(h, 'wl-1')).toEqual(restored)
+  })
+
+  test('a resize with no edge is refused', () => {
+    const h = withWayland('wl-1')
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.None }])
+    expect(h.engine.interacting).toBe(false)
+    expect(h.log.configures).toEqual([])
+  })
+
+  test('maximizing mid-drag ends the interaction', () => {
+    const h = withWayland('wl-1')
+    h.engine.run([
+      { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right },
+      { kind: WmCommandKind.PointerDelta, dx: 40, dy: 0 },
+    ])
+    expect(h.engine.interacting).toBe(true)
+    clearLog(h.log)
+    h.engine.run([
+      {
+        kind: WmCommandKind.StateRequest,
+        id: 'wl-1',
+        state: WindowStateKey.Maximized,
+        value: true,
+      },
+    ])
+    expect(h.engine.interacting).toBe(false)
+    expect(h.log.configures.at(-1)!.states).toEqual([
+      WindowStateFlag.Activated,
+      WindowStateFlag.Maximized,
+    ])
+    clearLog(h.log)
+    h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 40, dy: 0 }])
+    expect(h.log.order).toEqual([])
+  })
+})

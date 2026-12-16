@@ -259,4 +259,50 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(h.views.adopt('wl-1', null)).toBe(false)
     expect(h.engine.interacting).toBe(false)
   })
+
+  test('an adopted drag released outside the viewport ends on the next buttonless move', () => {
+    const { h } = createWmHarness()
+    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+    down(canvas, 300, 300)
+    move(h, 305, 305)
+    expect(h.views.adopt('wl-1', null)).toBe(true)
+    burst(h, 305, 305, 3, 10, 0)
+    const start = rectOf(h, 'wl-1')!
+    // No pointerup reaches the document; the pointer comes back with no button held.
+    h.doc.body.dispatchEvent(
+      new FakeEvent('pointermove', {
+        pointerType: 'mouse',
+        clientX: 900,
+        clientY: 600,
+        buttons: 0,
+      }),
+    )
+    expect(h.engine.interacting).toBe(false)
+    h.clock.tick()
+    // The pending pressed delta landed; the buttonless jump did not.
+    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 30, y: start.y })
+    move(h, 950, 650)
+    h.clock.tick()
+    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 30, y: start.y })
+  })
+
+  test('a second touch does not replace the primary pointer that adopt() follows', () => {
+    const { h } = createWmHarness()
+    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+    down(canvas, 300, 300, 'touch')
+    canvas.dispatchEvent(
+      new FakeEvent('pointerdown', {
+        pointerType: 'touch',
+        pointerId: 2,
+        isPrimary: false,
+        button: 0,
+        clientX: 50,
+        clientY: 50,
+      }),
+    )
+    h.doc.body.dispatchEvent(
+      new FakeEvent('pointerup', { pointerType: 'touch', pointerId: 2, isPrimary: false }),
+    )
+    expect(h.views.adopt('wl-1', null)).toBe(true)
+  })
 })

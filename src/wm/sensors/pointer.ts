@@ -198,13 +198,14 @@ export class PointerSensor implements EventListenerObject {
     return this.#tracked?.down ?? false
   }
 
+  /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
+  #track(event: PointerEvent, down: boolean): void {
+    if (!event.isPrimary) return
+    this.#tracked = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, down }
+  }
+
   #onDown(event: PointerEvent): void {
-    this.#tracked = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      down: event.button === PRIMARY_BUTTON,
-    }
+    this.#track(event, event.button === PRIMARY_BUTTON)
     this.#suppressClickIn = null
     const hit = hitPart(event.target)
     if (!hit) return
@@ -304,11 +305,17 @@ export class PointerSensor implements EventListenerObject {
 
   #onMove(event: PointerEvent): void {
     const down = (event.buttons & PRIMARY_BUTTON_MASK) === PRIMARY_BUTTON_MASK
-    this.#tracked = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, down }
+    this.#track(event, down)
     const gesture = this.#gesture
     if (!gesture || gesture.pointerId !== event.pointerId) return
     if (gesture.phase === GesturePhase.Pending) {
       this.#checkActivation(gesture, event)
+      return
+    }
+    // The button came up where this document saw no pointerup (an uncaptured drag released
+    // outside the viewport): end the gesture without the buttonless move.
+    if (!down && event.pointerType !== TOUCH_POINTER) {
+      this.#run(this.#finish(gesture))
       return
     }
     gesture.dx += event.clientX - gesture.lastX
@@ -347,7 +354,7 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onUp(event: PointerEvent): void {
-    this.#tracked = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, down: false }
+    this.#track(event, false)
     const gesture = this.#gesture
     const ended = gesture && gesture.pointerId === event.pointerId ? this.#finish(gesture) : []
     const commands = ended.concat(this.#touchTitleFocus(event))
@@ -375,7 +382,7 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onCancel(event: PointerEvent): void {
-    this.#tracked = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, down: false }
+    this.#track(event, false)
     if (this.#gesture?.pointerId === event.pointerId) this.cancel()
   }
 

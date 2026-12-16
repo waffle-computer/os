@@ -368,6 +368,20 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     }
   })
 
+  test('a minimize requested before mapping is held without a forced reply', async () => {
+    const h = createHostHarness()
+    try {
+      h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
+      requestState(h, WindowStateKey.Minimized, true)
+      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
+      await h.flush()
+      expect(h.engine.get(WINDOW_ID)?.requested.minimized).toBe(true)
+      expect(configures(h).map((message) => message.force)).toEqual([false])
+    } finally {
+      h.dispose()
+    }
+  })
+
   test('client state requests are answered with forced configures, before and after mapping', async () => {
     const h = createHostHarness()
     try {
