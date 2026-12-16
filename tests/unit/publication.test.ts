@@ -10,24 +10,33 @@ import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
 const catalog = await manifest()
-const dataUrlCache = new Map<string, string>()
+const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
+type ReleaseUnit = (typeof RELEASE_UNITS)[number]
+// Download the release bytes once at load, outside every test's timeout.
+const dataUrls = new Map(
+  await Promise.all(
+    catalog.units
+      .filter((unit) => (RELEASE_UNITS as readonly string[]).includes(unit.name))
+      .map(async (unit) => {
+        const url = catalog.urls[unit.name]!
+        const bytes = await fetchVerifiedBytes(url, unit.file.sha256, unit.file.bytes)
+        return [
+          unit.name,
+          'data:application/wasm;base64,' + Buffer.from(bytes).toString('base64'),
+        ] as const
+      }),
+  ),
+)
 
-async function release(revision: string, names: string[]) {
-  const units = catalog.units.filter((unit) => names.includes(unit.name))
-  const urls: Record<string, string> = {}
-  for (const unit of units) {
-    let encoded = dataUrlCache.get(unit.name)
-    if (!encoded) {
-      const bytes = await fetchVerifiedBytes(
-        catalog.urls[unit.name]!,
-        unit.file.sha256,
-        unit.file.bytes,
-      )
-      encoded = 'data:application/wasm;base64,' + Buffer.from(bytes).toString('base64')
-      dataUrlCache.set(unit.name, encoded)
-    }
-    urls[unit.name] = encoded
-  }
+function dataUrl(name: string) {
+  const url = dataUrls.get(name)
+  if (!url) throw new Error(`${name} is not in RELEASE_UNITS`)
+  return url
+}
+
+function release(revision: string, names: readonly ReleaseUnit[]) {
+  const units = catalog.units.filter((unit) => (names as readonly string[]).includes(unit.name))
+  const urls = Object.fromEntries(units.map((unit) => [unit.name, dataUrl(unit.name)]))
   return { ...catalog, id: revision.repeat(64), units, urls }
 }
 function intercept(fs: ReturnType<typeof fixture>['fs'], wrap: (root: RootedFilesystem) => void) {
@@ -39,12 +48,12 @@ function intercept(fs: ReturnType<typeof fixture>['fs'], wrap: (root: RootedFile
   }
 }
 async function original() {
-  const app = fixture(await release('a', ['echo', 'clear']))
+  const app = fixture(release('a', ['echo', 'clear']))
   await app.session.open()
   await app.session.installProgram('base')
   const { generation } = await app.session.status()
   await app.session.close()
-  app.platform.image = await release('b', ['clear', 'cat'])
+  app.platform.image = release('b', ['clear', 'cat'])
   return { ...app, generation }
 }
 
@@ -213,7 +222,7 @@ test('fixed links and the selected manifest must still match before home deletio
 })
 
 test('an uncertain first install closes admission and reopens the selected image without claiming takeover', async () => {
-  const { session, fs } = fixture(await release('d', ['echo']))
+  const { session, fs } = fixture(release('d', ['echo']))
   const closed = Promise.withResolvers<void>()
   session.onChange = (state) => {
     if (state.phase === Phase.Closed && !state.closing) closed.resolve()

@@ -16,6 +16,7 @@ import {
   WlDisplayEvent,
   WlDisplayRequest,
   WlOutputEvent,
+  WlPointerButtonState,
   WlPointerEvent,
   WlKeyboardEvent,
   WlKeyboardKeymapFormat,
@@ -53,6 +54,7 @@ import {
   type DataSourceState,
   type InputFocusState,
 } from './seat-output'
+import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './pointer-constraints'
 import { ShmManager, type ShmBuffer } from './shm'
 import { releaseSurfaceBuffers, type SurfaceState } from './surface'
 import { BufferKind, WebGpuManager } from './webgpu'
@@ -119,6 +121,7 @@ export class WaylandConnection {
   readonly dataDevices = new Map<number, DataDeviceState>()
   readonly textInputs = new Map<number, TextInputState>()
   readonly focus: InputFocusState = createInputFocusState()
+  readonly pointerConstraints: PointerConstraints
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
   readonly #keymap: KeymapSpec | null
@@ -164,6 +167,7 @@ export class WaylandConnection {
       closeFd: (handle) => this.sink.closeFd(handle),
       sendBufferRelease,
     })
+    this.pointerConstraints = new PointerConstraints(this)
     this.webGpu = new WebGpuManager(ctx.quotas.maxWebGpuBindingsPerClient, {
       bindSurface: (surfaceId, surfaceIncarnation, bindingKey, resizeGeneration) => {
         if (!ctx.gpuPeer || !this.sink.onWebGpuBind) return false
@@ -604,20 +608,36 @@ export class WaylandConnection {
         this.#sendPointerFrame(ptrId)
       }
     }
+    this.pointerConstraints.pointerEntered(surfaceId, x, y)
     return serial
   }
 
-  sendPointerMotion(timeMs: number, x: number, y: number): void {
+  /**
+   * Locks suppress absolute motion; confinement clamps it. Relative motion always flows.
+   * A motion that sends nothing ends no frame.
+   */
+  sendPointerMotion(timeMs: number, x: number, y: number, relative?: RelativeMotion): void {
+    const sentRelative = relative ? this.pointerConstraints.sendRelativeMotion(relative) : false
+    const pos = this.pointerConstraints.filterMotion(x, y)
+    if (pos || sentRelative) this.#sendMotionFrame(timeMs, pos)
+    this.pointerConstraints.motionDelivered()
+  }
+
+  #sendMotionFrame(timeMs: number, pos: SurfacePoint | null): void {
     for (const seat of this.seats.values()) {
-      for (const ptrId of seat.pointers) {
-        this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Motion, [
-          timeMs >>> 0,
-          floatToFixed(x),
-          floatToFixed(y),
-        ])
-        this.#sendPointerFrame(ptrId)
-      }
+      for (const ptrId of seat.pointers) this.#sendMotionTo(ptrId, timeMs, pos)
     }
+  }
+
+  #sendMotionTo(ptrId: number, timeMs: number, pos: SurfacePoint | null): void {
+    if (pos) {
+      this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Motion, [
+        timeMs >>> 0,
+        floatToFixed(pos.x),
+        floatToFixed(pos.y),
+      ])
+    }
+    this.#sendPointerFrame(ptrId)
   }
 
   sendPointerButton(timeMs: number, button: number, state: number): number {
@@ -634,10 +654,12 @@ export class WaylandConnection {
         this.#sendPointerFrame(ptrId)
       }
     }
+    if (state === WlPointerButtonState.Pressed) this.pointerConstraints.buttonPressed()
     return serial
   }
 
   sendPointerLeave(surfaceId: number): number {
+    this.pointerConstraints.pointerLeft(surfaceId)
     const serial = this.nextSerial()
     if (this.focus.pointerSurfaceId === surfaceId) {
       this.focus.pointerSurfaceId = null
@@ -774,6 +796,7 @@ export class WaylandConnection {
     for (const ti of this.textInputs.values()) {
       sendTextInputEnter(this, ti, surfaceId)
     }
+    this.pointerConstraints.keyboardEntered()
     return serial
   }
 
@@ -814,6 +837,7 @@ export class WaylandConnection {
     if (this.focus.keyboardSurfaceId === surfaceId) {
       this.focus.keyboardSurfaceId = null
       this.focus.keyboardEnterSerial = null
+      this.pointerConstraints.keyboardLeft()
     }
     for (const ti of this.textInputs.values()) {
       sendTextInputLeave(this, ti, surfaceId)
@@ -943,6 +967,7 @@ export class WaylandConnection {
     this.seats.clear()
     this.dataDevices.clear()
     this.textInputs.clear()
+    this.pointerConstraints.clear()
     this.#activeSelectionSource = null
     this.webGpu.disposeAll()
     this.shm.disposeAll()
@@ -998,6 +1023,7 @@ export class WaylandConnection {
   #routeRequest(obj: ProtocolObject, opcode: number, args: readonly DecodedArg[]): void {
     if (dispatchCoreRequest(this, obj, opcode, args)) return
     if (dispatchShellRequest(this, obj, opcode, args)) return
+    if (this.pointerConstraints.dispatch(obj, opcode, args)) return
     throw new ProtocolError(
       obj.id,
       WlDisplayError.InvalidMethod,

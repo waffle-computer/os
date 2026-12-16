@@ -3,6 +3,8 @@ import type {
   GpuKey,
   GpuTarget,
   OutputConfig,
+  PointerLockOutcomeValue,
+  PointerLockTarget,
   PopupStateSnapshot,
   Rect,
   SelectionOfferEvent,
@@ -11,6 +13,7 @@ import type {
   TextInputStateEvent,
   ToplevelStateSnapshot,
 } from './ports'
+import type { RelativeMotion } from './pointer-constraints'
 
 export const WorkerInType = {
   Init: 'init',
@@ -26,6 +29,7 @@ export const WorkerInType = {
   PointerButton: 'pointer-button',
   PointerAxis: 'pointer-axis',
   PointerLeave: 'pointer-leave',
+  PointerLockOutcome: 'pointer-lock-outcome',
   TouchDown: 'touch-down',
   TouchMotion: 'touch-motion',
   TouchUp: 'touch-up',
@@ -58,6 +62,8 @@ export const WorkerOutType = {
   SurfaceCommit: 'surface-commit',
   SurfaceTreeCommit: 'surface-tree-commit',
   CursorUpdated: 'cursor-updated',
+  PointerLockRequest: 'pointer-lock-request',
+  PointerLockCancel: 'pointer-lock-cancel',
   TextInputState: 'text-input-state',
   SelectionChanged: 'selection-changed',
   SelectionReadResult: 'selection-read-result',
@@ -156,6 +162,7 @@ export type WorkerInMessage =
       readonly timeMs: number
       readonly x: number
       readonly y: number
+      readonly relative?: RelativeMotion
     }
   | {
       readonly type: typeof WorkerInType.PointerButton
@@ -177,6 +184,12 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.PointerLeave
       readonly connectionGen: number
       readonly surfaceId: number
+    }
+  | {
+      readonly type: typeof WorkerInType.PointerLockOutcome
+      readonly connectionGen: number
+      readonly token: number
+      readonly outcome: PointerLockOutcomeValue
     }
   | {
       readonly type: typeof WorkerInType.TouchDown
@@ -311,6 +324,12 @@ export type WorkerOutMessage =
   | {
       readonly type: typeof WorkerOutType.CursorUpdated
       readonly cursor: CursorImagePayload
+    }
+  | (PointerLockTarget & { readonly type: typeof WorkerOutType.PointerLockRequest })
+  | {
+      readonly type: typeof WorkerOutType.PointerLockCancel
+      readonly connectionGen: number
+      readonly token: number
     }
   | {
       readonly type: typeof WorkerOutType.TextInputState

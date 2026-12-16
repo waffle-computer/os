@@ -25,6 +25,14 @@ const WAYLAND_XMLS: &[(&str, &str)] = &[
         "wayland-protocols",
         "unstable/text-input/text-input-unstable-v3.xml",
     ),
+    (
+        "wayland-protocols",
+        "unstable/relative-pointer/relative-pointer-unstable-v1.xml",
+    ),
+    (
+        "wayland-protocols",
+        "unstable/pointer-constraints/pointer-constraints-unstable-v1.xml",
+    ),
     ("local", "waffle-webgpu-v1.xml"),
 ];
 
