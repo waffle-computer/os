@@ -1,5 +1,4 @@
 import type { OutputView, WindowView } from '../engine/frame'
-import { WmChordAction } from '../input'
 
 export interface TabBarActions {
   select(id: string): void
@@ -7,6 +6,8 @@ export interface TabBarActions {
 }
 
 const ACTIVE_CLASS = 'is-active'
+/** The `data-action` of the trailing new-terminal button. */
+const NEW_TERMINAL_ACTION = 'new-terminal'
 
 /** Today's phone window switcher, rendered from the frame. */
 export class TabBar {
@@ -29,7 +30,7 @@ export class TabBar {
     const newTerminal = doc.createElement('button')
     newTerminal.type = 'button'
     newTerminal.className = 'wos-switch-new-term'
-    newTerminal.dataset.action = WmChordAction.NewTerminal
+    newTerminal.dataset.action = NEW_TERMINAL_ACTION
     newTerminal.textContent = '+ Term'
     newTerminal.addEventListener('click', () => actions.newTerminal(), { signal })
     bar.append(newTerminal)
