@@ -17,7 +17,7 @@ import {
   ZwpRelativePointerV1Request,
 } from './protocol/enums'
 import type { BoundSeat } from './seat-output'
-import type { RegionState, SubsurfaceState, SurfaceState } from './surface'
+import { SurfaceRole, type RegionState, type SubsurfaceState, type SurfaceState } from './surface'
 import {
   asInt,
   asUint,
@@ -58,16 +58,24 @@ export interface RelativeMotion {
   readonly dy: number
 }
 
+/** Double-buffered `set_region` / `set_cursor_position_hint` values not yet applied. */
+export interface ConstraintStage {
+  region: readonly Rect[] | null
+  regionSet: boolean
+  hint: SurfacePoint | null
+}
+
 export interface PointerConstraintState {
   readonly id: number
   readonly kind: ConstraintKindValue
   readonly surface: SurfaceState
   readonly lifetime: number
   region: readonly Rect[] | null
-  pendingRegion: readonly Rect[] | null
-  pendingRegionSet: boolean
   hint: SurfacePoint | null
-  pendingHint: SurfacePoint | null
+  /** Requests since the surface's last commit. */
+  readonly pending: ConstraintStage
+  /** Requests a cached synchronized-subsurface commit holds until its parent commits. */
+  readonly cached: ConstraintStage
   phase: ConstraintPhaseValue
   armed: boolean
   /** Identifies the page lock request while `Requested` or `Active`; otherwise `null`. */
@@ -129,23 +137,33 @@ function isMapped(surface: SurfaceState): boolean {
   let cursor: SurfaceState | null = surface
   while (cursor) {
     if (cursor.destroyed || cursor.committedBuffer === null) return false
+    if (cursor.role !== SurfaceRole.Subsurface) return true
+    // wayland.xml: wl_subsurface.destroy unmaps the surface immediately. The role stays.
     const sub: SubsurfaceState | null = cursor.subsurface
-    if (sub?.destroyed) return false
-    cursor = sub?.parent ?? null
+    if (!sub || sub.destroyed) return false
+    cursor = sub.parent
   }
   return true
 }
 
-function applyPending(c: PointerConstraintState): void {
-  if (c.pendingRegionSet) {
-    c.region = c.pendingRegion
-    c.pendingRegion = null
-    c.pendingRegionSet = false
+function emptyStage(): ConstraintStage {
+  return { region: null, regionSet: false, hint: null }
+}
+
+/** Moves `from`'s staged values onto `into` (newer values win) and empties `from`. */
+function mergeStage(into: ConstraintStage, from: ConstraintStage): void {
+  if (from.regionSet) {
+    into.region = from.region
+    into.regionSet = true
   }
-  if (c.pendingHint) {
-    c.hint = c.pendingHint
-    c.pendingHint = null
-  }
+  if (from.hint) into.hint = from.hint
+  Object.assign(from, emptyStage())
+}
+
+function applyStage(c: PointerConstraintState, stage: ConstraintStage): void {
+  if (stage.regionSet) c.region = stage.region
+  if (stage.hint) c.hint = stage.hint
+  Object.assign(stage, emptyStage())
 }
 
 function regionRects(
@@ -276,17 +294,29 @@ export class PointerConstraints {
   }
 
   /**
-   * Called with the surfaces whose state a commit applied: the committed surface, or nothing
-   * for a cached synchronized subsurface, plus any synchronized children applied with it.
-   * Applies their double-buffered region and hint, then rechecks every constraint, since an
+   * Handles a `wl_surface.commit` on `committedId`. `appliedIds` lists the surfaces whose state
+   * the commit applied: empty for a cached synchronized-subsurface commit, otherwise the
+   * committed surface plus any synchronized children flushed with it. A cached commit holds
+   * the constraint's staged requests with the cached surface state; a flushed child applies
+   * only what its own earlier commit cached. Every constraint is then rechecked, since an
    * applied state can unmap a parent or change an input region.
    */
-  surfacesApplied(surfaceIds: readonly number[]): void {
-    if (surfaceIds.length === 0) return
-    for (const id of surfaceIds) {
-      const c = this.#bySurface.get(id)
-      if (c) applyPending(c)
+  surfaceCommitted(committedId: number, appliedIds: readonly number[]): void {
+    const committed = this.#bySurface.get(committedId)
+    if (appliedIds.length === 0) {
+      if (committed) mergeStage(committed.cached, committed.pending)
+      return
     }
+    for (const id of appliedIds) {
+      const c = this.#bySurface.get(id)
+      if (c) applyStage(c, c.cached)
+    }
+    if (committed) applyStage(committed, committed.pending)
+    this.#recheckAll()
+  }
+
+  /** `wl_subsurface.destroy` unmaps the surface and its descendants. */
+  subsurfaceDestroyed(): void {
     this.#recheckAll()
   }
 
@@ -515,10 +545,9 @@ export class PointerConstraints {
       surface,
       lifetime,
       region,
-      pendingRegion: null,
-      pendingRegionSet: false,
       hint: null,
-      pendingHint: null,
+      pending: emptyStage(),
+      cached: emptyStage(),
       phase: ConstraintPhase.Inactive,
       armed: true,
       token: null,
@@ -544,15 +573,15 @@ export class PointerConstraints {
         ? ZwpLockedPointerV1Request.SetRegion
         : ZwpConfinedPointerV1Request.SetRegion
     if (opcode === setRegion) {
-      c.pendingRegion = regionRects(this.#conn, asUint(args[0]), obj.id)
-      c.pendingRegionSet = true
+      c.pending.region = regionRects(this.#conn, asUint(args[0]), obj.id)
+      c.pending.regionSet = true
       return
     }
     if (
       c.kind === ConstraintKind.Lock &&
       opcode === ZwpLockedPointerV1Request.SetCursorPositionHint
     ) {
-      c.pendingHint = { x: fixedToFloat(asInt(args[0])), y: fixedToFloat(asInt(args[1])) }
+      c.pending.hint = { x: fixedToFloat(asInt(args[0])), y: fixedToFloat(asInt(args[1])) }
       return
     }
     throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown ${obj.iface}#${opcode}`)

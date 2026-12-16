@@ -343,7 +343,10 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   for (const event of events) {
     conn.sink.onSurfaceCommitted?.(event)
   }
-  conn.pointerConstraints.surfacesApplied(Array.from(events, (event) => event.surfaceId))
+  conn.pointerConstraints.surfaceCommitted(
+    surface.id,
+    Array.from(events, (event) => event.surfaceId),
+  )
 
   if (xdgSurface && !xdgSurface.destroyed) {
     notifyXdgCommitOutcome(conn, xdgSurface, needsInitialConfigure, willUnmap)
@@ -449,6 +452,7 @@ function handleSubsurface(
   const sub = obj.data
   if (opcode === WlSubsurfaceRequest.Destroy) {
     destroySubsurface(sub)
+    conn.pointerConstraints.subsurfaceDestroyed()
     conn.destroyClientObject(sub.id)
     return
   }
