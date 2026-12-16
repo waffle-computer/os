@@ -2,6 +2,7 @@ import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
 import { expect, test } from 'bun:test'
 import { Phase } from '../../src/session/state'
 import {
+  createMockBootedTerminal,
   fixture,
   type MockBootHandle,
   type MockLocalClient,
@@ -47,12 +48,7 @@ async function closeWithPowerOff(
   boot.resolveOutcome({ kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.PowerOff })
   await closing
   peer.close()
-}
-
-async function waitUntil(predicate: () => boolean, attempts = 40): Promise<void> {
-  for (let i = 0; i < attempts && !predicate(); i++) {
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
+  await peer.closed
 }
 
 test('extra terminal keeps master open across open-tty handshake and handles close during handshake', async () => {
@@ -119,6 +115,7 @@ test('tty-exited drains output and fires only that terminal exit callback withou
   const { peer: initPeer } = await connectInit(app.hostHub!)
 
   const received: string[] = []
+  const exitedEvent = Promise.withResolvers<void>()
   let exited = 0
   let primaryExited = 0
   session.onPrimaryExited = () => {
@@ -132,6 +129,7 @@ test('tty-exited drains output and fires only that terminal exit callback withou
       },
       onExited: () => {
         exited++
+        exitedEvent.resolve()
       },
     },
   )
@@ -151,7 +149,7 @@ test('tty-exited drains output and fires only that terminal exit callback withou
     }) + '\n',
   )
 
-  await waitUntil(() => exited > 0)
+  await exitedEvent.promise
   expect(exited).toBe(1)
   expect(primaryExited).toBe(0)
   expect(extraHandle.drained).toBe(true)
@@ -178,22 +176,26 @@ test('session teardown joins paused primary drain before reboot and isolates clo
   boots[0]!.consoleHandle.pushOutput(new TextEncoder().encode('pause-me'))
   await sinkEntered.promise
 
+  const order: string[] = []
   const closingPrimary = session.closePrimaryTerminal()
-  let closeSettled = false
   const closingSession = session.close().then(() => {
-    closeSettled = true
+    order.push('session-closed')
   })
   const shutdown1 = JSON.parse((await init1.readLine())!) as { event: string }
   expect(shutdown1.event).toBe('shutdown')
+  order.push('shutdown-sent')
   boots[0]!.resolveOutcome({ kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.PowerOff })
-  await waitUntil(() => closeSettled, 5)
-  expect(closeSettled).toBe(false)
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  expect(order).toEqual(['shutdown-sent'])
 
+  order.push('release-sink')
   releaseSink.resolve()
   await Promise.all([closingPrimary, closingSession])
+  expect(order).toEqual(['shutdown-sent', 'release-sink', 'session-closed'])
   expect(session.attached).toBe(false)
   expect(session.state.phase).toBe(Phase.Closed)
   init1.close()
+  await init1.closed
 
   // Rebooting must succeed without "TerminalIo is already attached." and without boot 1 close-tty.
   session.output = () => {}
@@ -221,6 +223,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   await session.open()
   const { peer: initPeer } = await connectInit(app.hostHub!)
 
+  const exitedAEvent = Promise.withResolvers<void>()
   let exitedA = 0
   let failedA: string | undefined
   const portA = await session.openExtraTerminal(
@@ -229,6 +232,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
       output: () => {},
       onExited: () => {
         exitedA++
+        exitedAEvent.resolve()
       },
       onFailed: (msg) => {
         failedA = msg
@@ -258,7 +262,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   await portB!.close()
 
   initPeer.close()
-  await waitUntil(() => exitedA > 0)
+  await Promise.all([exitedAEvent.promise, initPeer.closed])
   expect(exitedA).toBe(1)
   expect(failedA).toContain('disconnected')
   expect(boots[0]!.extraHandles[0]!.drained).toBe(true)
@@ -277,12 +281,13 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   await session.close()
 })
 
-test('rejecting output sink reports error and closes affected extra and primary terminals via session', async () => {
+test('rejecting output sink retires extra and primary terminals even when the error reporter throws', async () => {
   const app = fixture()
   const { session, boots } = app
   await session.open()
   const { peer: initPeer } = await connectInit(app.hostHub!)
 
+  const extraExitedEvent = Promise.withResolvers<void>()
   let extraFailed: string | undefined
   let extraExited = 0
   const port = await session.openExtraTerminal(
@@ -293,9 +298,11 @@ test('rejecting output sink reports error and closes affected extra and primary 
       },
       onFailed: (msg) => {
         extraFailed = msg
+        throw new Error('disposed view notice failed')
       },
       onExited: () => {
         extraExited++
+        extraExitedEvent.resolve()
       },
     },
   )
@@ -315,19 +322,22 @@ test('rejecting output sink reports error and closes affected extra and primary 
     tty: extraHandle.slavePath,
     generation: extraHandle.generation,
   })
-  await waitUntil(() => extraExited > 0)
+  await extraExitedEvent.promise
   expect(extraFailed).toContain('extra sink boom')
   expect(extraExited).toBe(1)
   expect(port!.io.attached).toBe(false)
   await port!.io.send(new Uint8Array([65]))
 
+  const primaryExitedEvent = Promise.withResolvers<void>()
   let primaryErr: unknown
   let primaryExited = 0
   session.onOutputError = (err) => {
     primaryErr = err
+    throw new Error('primary notice failed')
   }
   session.onPrimaryExited = () => {
     primaryExited++
+    primaryExitedEvent.resolve()
   }
   session.output = async () => {
     throw new Error('primary sink boom')
@@ -344,11 +354,148 @@ test('rejecting output sink reports error and closes affected extra and primary 
     tty: '/dev/console',
     generation: boots[0]!.consoleHandle.generation,
   })
-  await waitUntil(() => primaryExited > 0)
+  await primaryExitedEvent.promise
   expect(String(primaryErr)).toContain('primary sink boom')
   expect(primaryExited).toBe(1)
   expect(session.attached).toBe(false)
   await session.writeInput(new Uint8Array([66]))
 
   await closeWithPowerOff(session, initPeer, boots[0]!)
+})
+
+test('user closing tty2 during paused tty-exited drain and pending close before tty-failed never fire late exits', async () => {
+  const app = fixture()
+  const { session, boots } = app
+  await session.open()
+  const { peer: initPeer } = await connectInit(app.hostHub!)
+
+  // (a) tty2 receives tty-exited while its output sink is paused, then user closes tty2.
+  const sinkPaused = Promise.withResolvers<void>()
+  const releaseSink = Promise.withResolvers<void>()
+  let exited2 = 0
+  const port2 = await session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    {
+      output: async (bytes) => {
+        if (new TextDecoder().decode(bytes).includes('hold-drain')) {
+          sinkPaused.resolve()
+          await releaseSink.promise
+        }
+      },
+      onExited: () => {
+        exited2++
+      },
+    },
+  )
+  expect(port2).not.toBeNull()
+  const handle2 = boots[0]!.extraHandles[0]!
+  await initPeer.readLine() // open-tty
+  sendTtyStarted(initPeer, handle2, 51)
+  handle2.pushOutput(new TextEncoder().encode('hold-drain'))
+  await sinkPaused.promise
+
+  initPeer.send(
+    JSON.stringify({
+      event: 'tty-exited',
+      tty: handle2.slavePath,
+      generation: handle2.generation,
+      pid: 51,
+      status: 0,
+    }) + '\n',
+  )
+  const drainStarted = Promise.withResolvers<void>()
+  const origCloseAndDrain = handle2.terminal.closeAndDrain.bind(handle2.terminal)
+  handle2.terminal.closeAndDrain = async () => {
+    drainStarted.resolve()
+    await origCloseAndDrain()
+  }
+  await drainStarted.promise
+
+  // User clicks close while drain is still in flight; port2.close() joins the drain and suppresses onExited.
+  const userClose = port2!.close()
+  releaseSink.resolve()
+  await userClose
+  expect(exited2).toBe(0)
+  expect(session.state.phase).toBe(Phase.Ready)
+
+  // (b) User closes tty3 mid-handshake, then tty-failed arrives; must drain without firing onFailed or onExited.
+  let exited3 = 0
+  let failed3: string | undefined
+  const port3 = await session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    {
+      output: () => {},
+      onExited: () => {
+        exited3++
+      },
+      onFailed: (msg) => {
+        failed3 = msg
+      },
+    },
+  )
+  expect(port3).not.toBeNull()
+  const handle3 = boots[0]!.extraHandles[1]!
+  await initPeer.readLine() // open-tty
+  const handle3Drained = Promise.withResolvers<void>()
+  const origClose3 = handle3.terminal.closeAndDrain.bind(handle3.terminal)
+  handle3.terminal.closeAndDrain = async () => {
+    await origClose3()
+    handle3Drained.resolve()
+  }
+  await port3!.close()
+  initPeer.send(
+    JSON.stringify({
+      event: 'tty-failed',
+      tty: handle3.slavePath,
+      generation: handle3.generation,
+      error: 'spawn failed',
+    }) + '\n',
+  )
+  await handle3Drained.promise
+  expect(handle3.drained).toBe(true)
+  expect(exited3).toBe(0)
+  expect(failed3).toBeUndefined()
+  expect(session.state.phase).toBe(Phase.Ready)
+
+  await closeWithPowerOff(session, initPeer, boots[0]!)
+})
+
+test('in-flight openExtraTerminal whose tty.ready settles after resetHome begins is rejected and closed', async () => {
+  const app = fixture()
+  const { session, boots } = app
+  await session.open()
+  const { peer: initPeer } = await connectInit(app.hostHub!)
+
+  const lateReady = Promise.withResolvers<{
+    readonly slavePath: string
+    readonly generation: number
+  }>()
+  const lateHandle = createMockBootedTerminal('/dev/pts/9', 99)
+  const deferredTerminal = {
+    ...lateHandle.terminal,
+    ready: lateReady.promise,
+  }
+  boots[0]!.system.openTerminal = () => deferredTerminal
+
+  const opening = session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    { output: () => {}, onExited: () => {} },
+  )
+
+  // Begin resetHome() while tty.ready is still pending.
+  const resetting = session.resetHome()
+  const shutdownCmd = JSON.parse((await initPeer.readLine())!) as { event: string; mode: string }
+  expect(shutdownCmd).toMatchObject({ event: 'shutdown', mode: 'reboot' })
+
+  // Resolving tty.ready now must close the late master without sending open-tty or returning a port.
+  lateReady.resolve({ slavePath: '/dev/pts/9', generation: 99 })
+  expect(await opening).toBeNull()
+  expect(lateHandle.closed).toBe(true)
+
+  boots[0]!.resolveOutcome({ kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.Reboot })
+  await resetting
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(boots).toHaveLength(2)
+  initPeer.close()
+  await session.close()
 })

@@ -54,6 +54,7 @@ test('HostControlServer authenticates init-lifecycle strictly on pid===1 and ini
   expect(await dupInit.readLine()).toBeUndefined()
 
   init.close()
+  await init.closed
   await session.close()
 })
 
@@ -63,12 +64,14 @@ test('HostControlServer serves status, save, pkg, reset, confirmation busy, and 
   let confirmResetCalls = 0
   const nextResetConfirm = false
   let holdResetConfirm: ReturnType<typeof Promise.withResolvers<boolean>> | undefined
+  let confirmEntered: ReturnType<typeof Promise.withResolvers<void>> | undefined
   let abortedConfirm = false
 
   session.confirmations = {
     async confirmReset(signal) {
       confirmResetCalls++
       if (holdResetConfirm) {
+        confirmEntered?.resolve()
         signal.addEventListener(
           'abort',
           () => {
@@ -125,16 +128,16 @@ test('HostControlServer serves status, save, pkg, reset, confirmation busy, and 
 
   // 4. cancel frame aborts pending confirmation cleanly
   holdResetConfirm = Promise.withResolvers<boolean>()
+  confirmEntered = Promise.withResolvers<void>()
   const resetCancelled = hub.connect({ pid: 11, generation: 1 })
   resetCancelled.send('{"cmd":"reset","argv":[],"cwd":"/home/user"}\n')
-  for (let i = 0; i < 20 && confirmResetCalls < 2; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
-  }
+  await confirmEntered.promise
   resetCancelled.send('{"type":"cancel"}\n')
   resetCancelled.close()
   await holdResetConfirm.promise
   expect(abortedConfirm).toBe(true)
   holdResetConfirm = undefined
+  confirmEntered = undefined
 
   // 5. concurrent confirmation busy error surfaces cleanly
   session.confirmations = {
@@ -170,6 +173,8 @@ test('HostControlServer latches lifecycle after EOF, bounds pre-registration que
     },
   } as unknown as RuntimeLocalListener
   const lifecycleEvents: InitLifecycleEvent[] = []
+  const twoEventsReceived = Promise.withResolvers<void>()
+  const disconnectedEvent = Promise.withResolvers<void>()
   let disconnected = 0
   const server = new HostControlServer(listener, () => {}, {
     commands: {
@@ -182,9 +187,13 @@ test('HostControlServer latches lifecycle after EOF, bounds pre-registration que
       confirmClean: () => Promise.resolve(false),
       triggerReset: () => {},
     },
-    onLifecycleEvent: (event) => lifecycleEvents.push(event),
+    onLifecycleEvent: (event) => {
+      lifecycleEvents.push(event)
+      if (lifecycleEvents.length === 2) twoEventsReceived.resolve()
+    },
     onLifecycleDisconnected: () => {
       disconnected++
+      disconnectedEvent.resolve()
     },
   })
   server.setBootContext({
@@ -219,9 +228,7 @@ test('HostControlServer latches lifecycle after EOF, bounds pre-registration que
     '{"event":"tty-started","tty":"/dev/pts/1","generation":1,"pid":10}\n' +
       '{"event":"tty-exited","tty":"/dev/pts/1","generation":1,"pid":10,"status":0}\n',
   )
-  for (let i = 0; i < 40 && lifecycleEvents.length < 2; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
-  }
+  await twoEventsReceived.promise
   expect(lifecycleEvents).toEqual([
     { event: 'tty-started', tty: '/dev/pts/1', generation: 1, pid: 10 },
     { event: 'tty-exited', tty: '/dev/pts/1', generation: 1, pid: 10, status: 0 },
@@ -229,9 +236,7 @@ test('HostControlServer latches lifecycle after EOF, bounds pre-registration que
 
   // Close PID 1 (EOF): transitions permanently to disconnected and rejects re-registration.
   init.close()
-  for (let i = 0; i < 40 && disconnected === 0; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
-  }
+  await Promise.all([disconnectedEvent.promise, init.closed])
   expect(disconnected).toBe(1)
   expect(server.lifecycleAvailable).toBe(false)
   expect(await server.sendOpenTty('/dev/pts/late', 2)).toBe(false)
@@ -284,11 +289,19 @@ test('HostControlServer NDJSON framing enforces byte limit across splits and dis
   oversized.send(oversizedPayload.slice(10_000))
   expect(await collectFrames(oversized)).toEqual([])
 
-  // 4. Unterminated trailing bytes on EOF are discarded without dispatching.
+  // 4. Unterminated trailing bytes delivered before EOF are discarded without dispatching.
   const unterminated = hub.connect({ pid: 23, generation: 1 })
   unterminated.send('{"cmd":"save","argv":[]}')
   unterminated.close()
   expect(await collectFrames(unterminated)).toEqual([])
+  await unterminated.closed
+
+  // 5. Unterminated trailing bytes followed by a receive error are also discarded without dispatching.
+  const recvErr = hub.connect({ pid: 24, generation: 1 })
+  recvErr.send('{"cmd":"save","argv":[]}')
+  recvErr.failReceive(5)
+  expect(await collectFrames(recvErr)).toEqual([])
+  await recvErr.closed
 
   expect(events.filter((e) => e === 'flush')).toHaveLength(flushesBeforeReject)
   await session.close()

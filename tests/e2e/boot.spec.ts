@@ -5,6 +5,35 @@ import { closeSession, confirmBar, current, halted, open, ready, screen, test } 
 
 const TOTAL_PROGRAMS = 46
 
+async function injectOneShotFlushFailure(session: Awaited<ReturnType<typeof current>>) {
+  await session.evaluate((s) => {
+    const origRuntime = s.runtime
+    const origFs = origRuntime.filesystem
+    let failOnce = true
+    const failOnceFlush = async (path?: string) => {
+      if (!failOnce) return origFs.flush(path)
+      failOnce = false
+      throw new Error('injected flush failure')
+    }
+    const bindMember = <T extends object>(target: T, prop: PropertyKey): unknown => {
+      const value: unknown = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+    const proxiedFs = new Proxy({} as typeof origFs, {
+      get(_target, prop) {
+        return prop === 'flush' ? failOnceFlush : bindMember(origFs, prop)
+      },
+    })
+    const proxiedRuntime = new Proxy({} as typeof origRuntime, {
+      get(_target, prop) {
+        return prop === 'filesystem' ? proxiedFs : bindMember(origRuntime, prop)
+      },
+    })
+    Reflect.set(s, 'runtime', proxiedRuntime)
+    Reflect.set(s, '__restoreRuntime', () => Reflect.set(s, 'runtime', origRuntime))
+  })
+}
+
 test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS boot lines', async ({
   page,
 }) => {
@@ -71,35 +100,7 @@ test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS
   await command(page, 'sync')
 
   // Verify filesystem flush failure sets visible saveError and retry clears it during live shell.
-  await session.evaluate((s) => {
-    const origRuntime = s.runtime
-    const origFs = origRuntime.filesystem
-    let failOnce = true
-    const proxiedFs = new Proxy({} as typeof origFs, {
-      get(_target, prop) {
-        if (prop === 'flush') {
-          return async (path?: string) => {
-            if (failOnce) {
-              failOnce = false
-              throw new Error('injected flush failure')
-            }
-            return origFs.flush(path)
-          }
-        }
-        const value: unknown = Reflect.get(origFs, prop, origFs)
-        return typeof value === 'function' ? value.bind(origFs) : value
-      },
-    })
-    const proxiedRuntime = new Proxy({} as typeof origRuntime, {
-      get(_target, prop) {
-        if (prop === 'filesystem') return proxiedFs
-        const value: unknown = Reflect.get(origRuntime, prop, origRuntime)
-        return typeof value === 'function' ? value.bind(origRuntime) : value
-      },
-    })
-    Reflect.set(s, 'runtime', proxiedRuntime)
-    Reflect.set(s, '__restoreRuntime', () => Reflect.set(s, 'runtime', origRuntime))
-  })
+  await injectOneShotFlushFailure(session)
   try {
     const saveFail = await runShellCapture(page, 'save')
     expect(saveFail.code).toBe(1)

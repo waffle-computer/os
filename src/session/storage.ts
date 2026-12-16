@@ -28,8 +28,8 @@ export function checkSupport(support: RuntimeSupport) {
 }
 
 export function describe(error: unknown) {
-  if (error instanceof Error) return error.message
-  return typeof error === 'string' ? error : 'Unknown error'
+  if (error instanceof Error) return error.message || error.name || 'Unknown error'
+  return typeof error === 'string' && error ? error : 'Unknown error'
 }
 
 export async function storageInfo(storage?: StorageManager) {

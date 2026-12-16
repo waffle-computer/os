@@ -87,14 +87,24 @@ interface TrackedTerminal {
   readonly hostControl: HostControlServer
   readonly io: TerminalIo
   handshakeDone: boolean
-  pendingClose: boolean
+  callerClosed: boolean
   closed: boolean
+  drainPromise?: Promise<void>
   onExited?: () => void
   onFailed?: (error: string) => void
 }
 
 function terminalKey(tty: string, generation: number): string {
   return `${tty}#${generation}`
+}
+
+function notifySafely(fn: (() => void) | undefined): void {
+  if (!fn) return
+  try {
+    fn()
+  } catch {
+    // Isolate UI reporter failures so terminal retirement always completes.
+  }
 }
 
 function formatInitExit(outcome: Extract<BootOutcome, { readonly kind: 'init-exited' }>): string {
@@ -295,25 +305,7 @@ export class Session {
       signal.throwIfAborted()
 
       const bound: { boot?: BootedSystem; hostControl?: HostControlServer } = {}
-      const hostControl = await HostControlServer.bind(
-        runtime,
-        {
-          commands: this.createCommandDelegate(),
-          onLifecycleEvent: (event) => {
-            if (bound.boot && bound.hostControl) {
-              this.handleLifecycleEvent(bound.boot, bound.hostControl, event)
-            }
-          },
-          onLifecycleDisconnected: () => {
-            if (bound.boot && bound.hostControl) {
-              this.handleLifecycleDisconnected(bound.boot, bound.hostControl)
-            }
-          },
-        },
-        signal,
-      )
-      bound.hostControl = hostControl
-      this.hostControl = hostControl
+      const hostControl = await this.bindHostControl(runtime, bound, signal)
       signal.throwIfAborted()
 
       const boot = await runtime.boot(INIT_EXECUTABLE, {
@@ -322,7 +314,7 @@ export class Session {
       })
       bound.boot = boot
       this.booted = boot
-      this.primaryIo.onError = (error) => this.onOutputError?.(error)
+      this.primaryIo.onError = (error) => notifySafely(() => this.onOutputError?.(error))
       this.primaryIo.attach(boot.console)
       const consoleReady = await boot.console.ready
       const primaryEntry: TrackedTerminal = {
@@ -334,7 +326,7 @@ export class Session {
         hostControl,
         io: this.primaryIo,
         handshakeDone: true,
-        pendingClose: false,
+        callerClosed: false,
         closed: false,
         onExited: () => this.onPrimaryExited?.(),
       }
@@ -363,6 +355,29 @@ export class Session {
     } catch (error) {
       await this.bootFailed(error, signal)
     }
+  }
+
+  private async bindHostControl(
+    runtime: Runtime,
+    bound: { boot?: BootedSystem; hostControl?: HostControlServer },
+    signal: AbortSignal,
+  ): Promise<HostControlServer> {
+    const onLifecycleEvent = (event: InitLifecycleEvent) => {
+      if (!bound.boot || !bound.hostControl) return
+      this.handleLifecycleEvent(bound.boot, bound.hostControl, event)
+    }
+    const onLifecycleDisconnected = () => {
+      if (!bound.boot || !bound.hostControl) return
+      this.handleLifecycleDisconnected(bound.boot, bound.hostControl)
+    }
+    const hostControl = await HostControlServer.bind(
+      runtime,
+      { commands: this.createCommandDelegate(), onLifecycleEvent, onLifecycleDisconnected },
+      signal,
+    )
+    bound.hostControl = hostControl
+    this.hostControl = hostControl
+    return hostControl
   }
 
   private create(signal: AbortSignal): Runtime {
@@ -438,7 +453,8 @@ export class Session {
     this.update({ releasing: true })
     this.closing = Promise.resolve().then(async () => {
       await this.transition
-      let shutdownError: string | undefined
+      let shutdownResult: { readonly ok: true } | { readonly ok: false; readonly message: string } =
+        { ok: true }
       try {
         await this.shutdownGuest(
           PowerAction.PowerOff,
@@ -447,16 +463,22 @@ export class Session {
           true,
         )
       } catch (error) {
-        shutdownError = describe(error)
+        const reason = describe(error).trim()
+        shutdownResult = {
+          ok: false,
+          message: reason || 'Could not stop guest before release.',
+        }
       }
-      const saved = shutdownError ? { ok: false as const, error: shutdownError } : await this.save()
+      const saved: CheckpointResult = shutdownResult.ok
+        ? await this.save()
+        : { ok: false, error: shutdownResult.message }
       const failure = await this.dispose()
       this.closing = undefined
-      if (shutdownError) {
+      if (!shutdownResult.ok) {
         this.publish({
           phase: Phase.Closed,
           haltReason: HaltReason.Stopped,
-          message: failure ? `${shutdownError} ${failure}` : shutdownError,
+          message: failure ? `${shutdownResult.message} ${failure}` : shutdownResult.message,
           synced: false,
         })
         return
@@ -537,6 +559,16 @@ export class Session {
     }
   }
 
+  private finishTerminalDrain(boot: BootedSystem, entry: TrackedTerminal, failure?: string): void {
+    entry.drainPromise = this.trackDrain(
+      entry.io.closeAndDrain().finally(() => {
+        if (this.booted !== boot || entry.callerClosed) return
+        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure))
+        notifySafely(entry.onExited)
+      }),
+    )
+  }
+
   private handleLifecycleEvent(
     boot: BootedSystem,
     hostControl: HostControlServer,
@@ -548,20 +580,14 @@ export class Session {
     if (!entry) return
     if (event.event === 'tty-started') {
       entry.handshakeDone = true
-      if (entry.pendingClose) void this.closeTrackedTerminal(entry)
+      if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       return
     }
     entry.handshakeDone = true
     entry.closed = true
     this.terminals.delete(key)
     const failure = event.event === 'tty-failed' ? event.error : undefined
-    void this.trackDrain(
-      entry.io.closeAndDrain().finally(() => {
-        if (this.booted !== boot) return
-        if (failure !== undefined) entry.onFailed?.(failure)
-        entry.onExited?.()
-      }),
-    )
+    this.finishTerminalDrain(boot, entry, failure)
   }
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
@@ -571,26 +597,20 @@ export class Session {
       entry.handshakeDone = true
       entry.closed = true
       this.terminals.delete(entry.key)
-      void this.trackDrain(
-        entry.io.closeAndDrain().finally(() => {
-          if (this.booted !== boot || entry.pendingClose) return
-          entry.onFailed?.('Init lifecycle channel disconnected.')
-          entry.onExited?.()
-        }),
-      )
+      this.finishTerminalDrain(boot, entry, 'Init lifecycle channel disconnected.')
     }
   }
 
   private handleTerminalOutputError(entry: TrackedTerminal, error: unknown): void {
     if (entry.primary) {
-      this.onOutputError?.(error)
-    } else {
-      entry.onFailed?.(describe(error))
+      notifySafely(() => this.onOutputError?.(error))
+    } else if (!entry.callerClosed) {
+      notifySafely(() => entry.onFailed?.(describe(error)))
     }
     if (entry.closed) return
     entry.closed = true
     this.terminals.delete(entry.key)
-    void this.trackDrain(
+    entry.drainPromise = this.trackDrain(
       entry.io
         .closeImmediate()
         .then(async () => {
@@ -599,25 +619,39 @@ export class Session {
           }
         })
         .finally(() => {
-          if (this.booted === entry.boot) entry.onExited?.()
+          if (this.booted === entry.boot && !entry.callerClosed) {
+            notifySafely(entry.onExited)
+          }
         }),
     )
   }
 
   private closeTrackedTerminal(entry: TrackedTerminal): Promise<void> {
-    if (entry.closed) return Promise.resolve()
+    entry.callerClosed = true
+    if (entry.closed) return entry.drainPromise ?? Promise.resolve()
     if (!entry.handshakeDone && entry.hostControl.lifecycleAvailable) {
-      entry.pendingClose = true
       return Promise.resolve()
     }
     entry.closed = true
     this.terminals.delete(entry.key)
-    return this.trackDrain(
+    entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().then(async () => {
         if (entry.hostControl.lifecycleAvailable) {
           await entry.hostControl.sendCloseTty(entry.tty, entry.generation)
         }
       }),
+    )
+    return entry.drainPromise
+  }
+
+  private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
+    return (
+      this.booted === boot &&
+      this.hostControl === hostControl &&
+      hostControl.lifecycleAvailable &&
+      !this.closing &&
+      !this.state.releasing &&
+      this.state.phase === Phase.Ready
     )
   }
 
@@ -640,16 +674,9 @@ export class Session {
   ): Promise<ManagedTerminalPort | null> {
     const boot = this.booted
     const hostControl = this.hostControl
-    if (
-      !boot ||
-      !hostControl ||
-      !hostControl.lifecycleAvailable ||
-      this.closing ||
-      this.state.releasing
-    ) {
+    if (!boot || !hostControl || !this.canAdmitExtraTerminal(boot, hostControl)) {
       return null
     }
-    if (this.state.phase !== Phase.Ready) return null
 
     const tty = boot.openTerminal(geometry)
     let ready: { readonly slavePath: string; readonly generation: number }
@@ -659,13 +686,7 @@ export class Session {
       tty.close()
       return null
     }
-    if (
-      this.booted !== boot ||
-      this.hostControl !== hostControl ||
-      !hostControl.lifecycleAvailable ||
-      this.closing ||
-      this.state.releasing
-    ) {
+    if (!this.canAdmitExtraTerminal(boot, hostControl)) {
       tty.close()
       return null
     }
@@ -681,7 +702,7 @@ export class Session {
       hostControl,
       io,
       handshakeDone: false,
-      pendingClose: false,
+      callerClosed: false,
       closed: false,
       onExited: callbacks.onExited,
       onFailed: callbacks.onFailed,
@@ -690,10 +711,17 @@ export class Session {
     io.attach(tty)
     this.terminals.set(key, entry)
     const sent = await hostControl.sendOpenTty(ready.slavePath, ready.generation)
-    if (!sent || entry.closed || this.booted !== boot || this.hostControl !== hostControl) {
+    if (!sent || entry.closed || !this.canAdmitExtraTerminal(boot, hostControl)) {
+      entry.callerClosed = true
       entry.closed = true
       this.terminals.delete(key)
-      await this.trackDrain(io.closeAndDrain())
+      await this.trackDrain(
+        io.closeAndDrain().then(async () => {
+          if (sent && hostControl.lifecycleAvailable) {
+            await hostControl.sendCloseTty(ready.slavePath, ready.generation)
+          }
+        }),
+      )
       return null
     }
     return {
@@ -1017,7 +1045,8 @@ export class Session {
       const saved: CheckpointResult = options.flush ? await this.save() : { ok: true }
       const failure = await this.dispose()
       this.closing = undefined
-      const priorError = options.preserveSaveError ? this.state.saveError : undefined
+      const priorError =
+        !options.flush && options.preserveSaveError ? this.state.saveError : undefined
       this.publish({
         phase: Phase.Closed,
         haltReason: options.haltReason,

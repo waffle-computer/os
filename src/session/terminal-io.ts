@@ -138,7 +138,11 @@ export class TerminalIo {
       if (!readerFailed || abort.signal.aborted) return
       abort.abort()
       void this.closeImmediate()
-      this.onError?.(readerError)
+      try {
+        this.onError?.(readerError)
+      } catch {
+        // Isolate callback failures so terminal cleanup never produces an unhandled rejection.
+      }
     })
   }
 

@@ -226,3 +226,42 @@ test('bootId stays constant across checkpoint, increments on reboot, and release
   expect(seenStates.some((s) => s.phase === Phase.Ready && s.bootId === 2)).toBe(true)
   await session.close()
 })
+
+test('releaseWorkspace treats an empty-message forceStop rejection as a shutdown failure', async () => {
+  const { session, boots, events } = fixture()
+  await session.open()
+  boots[0]!.system.forceStop = async () => {
+    throw new Error()
+  }
+  await session.releaseWorkspace()
+  expect(session.state.phase).toBe(Phase.Closed)
+  expect(session.state.haltReason).toBe(HaltReason.Stopped)
+  expect(session.state.synced).toBe(false)
+  expect(session.state.message).toBeTruthy()
+  expect(events).not.toContain('flush')
+  expect(events.at(-1)).toBe('dispose')
+})
+
+test('successful final flush on session.close clears prior saveError without emitting Ready', async () => {
+  const { session, fs } = fixture()
+  const origFlush = fs.flush
+  await session.open()
+
+  fs.flush = async () => {
+    throw new Error('temporary disk stall')
+  }
+  const failed = await session.checkpoint()
+  expect(failed.ok).toBe(false)
+  expect(session.state.saveError).toContain('temporary disk stall')
+
+  fs.flush = origFlush
+  let readyDuringClose = 0
+  session.onChange = (state) => {
+    if (state.phase === Phase.Ready) readyDuringClose++
+  }
+  await session.close()
+  expect(readyDuringClose).toBe(0)
+  expect(session.state.phase).toBe(Phase.Closed)
+  expect(session.state.synced).toBe(true)
+  expect(session.state.saveError).toBeUndefined()
+})

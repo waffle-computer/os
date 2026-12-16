@@ -35,6 +35,7 @@ interface ManagedTerminal {
   readonly mount: HTMLElement
   readonly primary: boolean
   port?: ManagedTerminalPort
+  disposed?: boolean
 }
 
 interface DesktopController {
@@ -358,16 +359,28 @@ function connect(
     })
   }
 
+  function disposeSecondaryEntry(term: ManagedTerminal) {
+    if (term.primary) return
+    term.disposed = true
+    if (term.port) term.port.io.output = undefined
+    wmShell.tree.removeWindow(term.id)
+    if (terminals.delete(term.id)) {
+      term.view.dispose()
+      term.mount.remove()
+    }
+  }
+
   function removeSecondaryDom(id: string) {
     const term = terminals.get(id)
     if (!term || term.primary) return
-    wmShell.tree.removeWindow(id)
-    term.view.dispose()
-    term.mount.remove()
-    terminals.delete(id)
+    disposeSecondaryEntry(term)
   }
 
   function handleTerminalExited(id: string) {
+    if (!wmShell.tree.getEntry(id)) {
+      removeSecondaryDom(id)
+      return
+    }
     const liveWindows = wmShell.tree.snapshot().windows.length
     if (liveWindows <= 1) {
       void session.requestPowerAction(POWER_OFF_MODE)
@@ -382,7 +395,7 @@ function connect(
 
   async function closeTerminalById(id: string) {
     const term = terminals.get(id)
-    if (!term) return
+    if (!term || !wmShell.tree.getEntry(id)) return
     const liveWindows = wmShell.tree.snapshot().windows.length
     if (liveWindows <= 1) {
       await session.requestPowerAction(POWER_OFF_MODE)
@@ -393,32 +406,45 @@ function connect(
       await session.closePrimaryTerminal()
       return
     }
+    term.disposed = true
+    if (term.port) term.port.io.output = undefined
     wmShell.tree.removeWindow(id)
     await term.port?.close()
-    term.view.dispose()
-    term.mount.remove()
-    terminals.delete(id)
+    disposeSecondaryEntry(term)
   }
 
   async function openExtraTerminal(): Promise<string | null> {
-    if (session.state.phase !== Phase.Ready) return null
+    if (session.state.phase !== Phase.Ready || session.state.closing || session.state.releasing) {
+      return null
+    }
     const id = allocateId()
     const mount = document.createElement('div')
     mount.className = 'wos-terminal-mount'
     mount.dataset.terminalId = id
     let port: ManagedTerminalPort | undefined
     let view: View
+    let viewDisposed = false
+    const safeNotice = (message: string) => {
+      if (viewDisposed || terminals.get(id)?.disposed) return
+      view.notice(message)
+    }
     try {
       view = await openTerminal(mount, {
         resize: (cols, rows) => port?.io.resize(cols, rows),
         attached: () => session.state.phase === Phase.Ready && Boolean(port?.io.attached),
         writeInput: (bytes) => port?.io.send(bytes) ?? Promise.resolve(),
         controlChanged,
-        report: (error) => view.notice(describe(error)),
+        report: (error) => safeNotice(describe(error)),
       })
     } catch (error) {
       mount.remove()
       primary.view.notice(describe(error))
+      return null
+    }
+    if (session.state.phase !== Phase.Ready || session.state.closing || session.state.releasing) {
+      viewDisposed = true
+      view.dispose()
+      mount.remove()
       return null
     }
     const { columns, rows } = view.geometry()
@@ -427,10 +453,11 @@ function connect(
       {
         output: view.write,
         onExited: () => handleTerminalExited(id),
-        onFailed: (message) => view.notice(message),
+        onFailed: safeNotice,
       },
     )
     if (!opened) {
+      viewDisposed = true
       view.dispose()
       mount.remove()
       return null
@@ -451,11 +478,7 @@ function connect(
 
   function disposeSecondaryTerminals() {
     for (const term of Array.from(terminals.values())) {
-      if (term.primary) continue
-      wmShell.tree.removeWindow(term.id)
-      term.view.dispose()
-      term.mount.remove()
-      terminals.delete(term.id)
+      disposeSecondaryEntry(term)
     }
   }
 

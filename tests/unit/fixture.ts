@@ -89,8 +89,10 @@ export function createMockBootedTerminal(
 
 export interface MockLocalClient {
   readonly id: number
+  readonly closed: Promise<void>
   send(text: string): void
   readLine(): Promise<string | undefined>
+  failReceive(errno: number): void
   close(): void
 }
 
@@ -103,14 +105,21 @@ export interface MockLocalListenerHub {
   }): MockLocalClient
 }
 
+type RxQueueItem =
+  | { readonly kind: 'data'; readonly data: Uint8Array }
+  | { readonly kind: 'eof' }
+  | { readonly kind: 'error'; readonly errno: number }
+
 interface MockClientState {
   readonly id: number
-  readonly rxChunks: Uint8Array[]
+  readonly rxQueue: RxQueueItem[]
+  readonly closedDeferred: ReturnType<typeof Promise.withResolvers<void>>
   rxWaiter?: (reply: { readonly data: Uint8Array; readonly errno: number }) => void
   readonly txQueue: string[]
   txWaiter?: (line: string | undefined) => void
   txBuf: string
-  closed: boolean
+  peerClosed: boolean
+  serverClosed: boolean
 }
 
 export function createMockLocalListener(): {
@@ -143,9 +152,27 @@ export function createMockLocalListener(): {
     }
   }
 
+  const pushRx = (client: MockClientState, item: RxQueueItem) => {
+    if (client.serverClosed) return
+    if (client.rxWaiter) {
+      const wake = client.rxWaiter
+      client.rxWaiter = undefined
+      if (item.kind === 'data') {
+        wake({ data: item.data, errno: 0 })
+      } else if (item.kind === 'error') {
+        wake({ data: new Uint8Array(0), errno: item.errno })
+      } else {
+        wake({ data: new Uint8Array(0), errno: 0 })
+      }
+      return
+    }
+    client.rxQueue.push(item)
+  }
+
   const finishClient = (client: MockClientState) => {
-    if (client.closed) return
-    client.closed = true
+    if (client.serverClosed) return
+    client.serverClosed = true
+    client.peerClosed = true
     if (client.rxWaiter) {
       const wake = client.rxWaiter
       client.rxWaiter = undefined
@@ -157,6 +184,7 @@ export function createMockLocalListener(): {
       wake(undefined)
     }
     clients.delete(client.id)
+    client.closedDeferred.resolve()
   }
 
   port.onmessage = (event: MessageEvent<LocalSocketRequest>) => {
@@ -186,12 +214,14 @@ export function createMockLocalListener(): {
       return
     }
     if (req.op === 'receive') {
-      if (client.rxChunks.length > 0) {
-        const data = client.rxChunks.shift()!
-        port.postMessage({ op: 'reply', id: req.id, errno: 0, data } satisfies LocalSocketEvent)
+      if (client.rxQueue.length > 0) {
+        const next = client.rxQueue.shift()!
+        const data = next.kind === 'data' ? next.data : new Uint8Array(0)
+        const errno = next.kind === 'error' ? next.errno : 0
+        port.postMessage({ op: 'reply', id: req.id, errno, data } satisfies LocalSocketEvent)
         return
       }
-      if (client.closed) {
+      if (client.peerClosed) {
         port.postMessage({
           op: 'reply',
           id: req.id,
@@ -212,10 +242,12 @@ export function createMockLocalListener(): {
       const id = nextClientId++
       const state: MockClientState = {
         id,
-        rxChunks: [],
+        rxQueue: [],
+        closedDeferred: Promise.withResolvers<void>(),
         txQueue: [],
         txBuf: '',
-        closed: false,
+        peerClosed: false,
+        serverClosed: false,
       }
       clients.set(id, state)
       port.postMessage({
@@ -226,26 +258,27 @@ export function createMockLocalListener(): {
       } satisfies LocalSocketEvent)
       return {
         id,
+        closed: state.closedDeferred.promise,
         send(text: string) {
-          if (state.closed) return
-          const bytes = encoder.encode(text)
-          if (state.rxWaiter) {
-            const wake = state.rxWaiter
-            state.rxWaiter = undefined
-            wake({ data: bytes, errno: 0 })
-          } else {
-            state.rxChunks.push(bytes)
-          }
+          if (state.peerClosed || state.serverClosed) return
+          pushRx(state, { kind: 'data', data: encoder.encode(text) })
         },
         readLine() {
           if (state.txQueue.length > 0) return Promise.resolve(state.txQueue.shift()!)
-          if (state.closed) return Promise.resolve(undefined)
+          if (state.serverClosed) return Promise.resolve(undefined)
           return new Promise<string | undefined>((resolve) => {
             state.txWaiter = resolve
           })
         },
+        failReceive(errno: number) {
+          if (state.peerClosed || state.serverClosed) return
+          state.peerClosed = true
+          pushRx(state, { kind: 'error', errno })
+        },
         close() {
-          finishClient(state)
+          if (state.peerClosed || state.serverClosed) return
+          state.peerClosed = true
+          pushRx(state, { kind: 'eof' })
         },
       }
     },
