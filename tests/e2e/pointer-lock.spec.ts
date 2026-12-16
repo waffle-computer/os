@@ -10,6 +10,7 @@ import { test } from './workspace'
 const CANVAS = '.wayland-window .wayland-canvas'
 const GUEST_PATH = '/home/user/wl-lock'
 const MOTION_STEPS = 6
+const WINDOW_SHIFT = '400px 200px'
 
 /** Whether the document's Pointer Lock element is the Wayland surface canvas. */
 function canvasLocked(page: Page): Promise<boolean> {
@@ -17,6 +18,14 @@ function canvasLocked(page: Page): Promise<boolean> {
     (selector) => document.pointerLockElement === document.querySelector(selector),
     CANVAS,
   )
+}
+
+/** Offsets the Wayland window with CSS `translate`, or clears the offset with `null`. */
+function shiftWindow(page: Page, translate: string | null) {
+  return page.evaluate((value) => {
+    const win = document.querySelector<HTMLElement>('.wayland-window')
+    if (win) win.style.translate = value ?? ''
+  }, translate)
 }
 
 async function launchGuest(page: Page) {
@@ -50,6 +59,14 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
   }
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Relative)
   expect(await screen(page)).not.toContain(PointerLockMarker.Unlocked)
+
+  // A locked press still reaches the client after the window moves away from the
+  // pointer's frozen position.
+  await shiftWindow(page, WINDOW_SHIFT)
+  await page.mouse.down()
+  await page.mouse.up()
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.LockedPress)
+  await shiftWindow(page, null)
 
   // Escape is the browser's unlock gesture. Headless engines deliver it to the page instead of
   // ending the lock, so exit the same way the browser does when Escape does not reach it.

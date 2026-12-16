@@ -1,6 +1,8 @@
 import wabt from 'wabt'
 import {
   InterfaceName,
+  WlPointerButtonState,
+  WlPointerEvent,
   WlSeatRequest,
   WlShmRequest,
   XdgToplevelEvent,
@@ -26,7 +28,12 @@ export const PointerLockMarker = {
   Locked: 'P4:locked',
   Relative: 'P4:relative',
   Unlocked: 'P4:unlocked',
+  /** A `wl_pointer.button` press that arrived while the lock was held. */
+  LockedPress: 'P4:locked-press',
 } as const
+
+/** Byte offset of `wl_pointer.button`'s `state` argument: header, serial, time, button. */
+const BUTTON_STATE_OFFSET = 20
 
 const ObjectId = {
   Surface: 10,
@@ -61,6 +68,9 @@ const Region = {
   End: 0x1000,
 } as const
 
+/** `$recv` fills 0x1000..0x1fff, right after the static data. */
+const RECV_BUFFER = Region.End
+
 function marker(text: string): Uint8Array {
   return new TextEncoder().encode(`${text}\n`)
 }
@@ -68,7 +78,8 @@ function marker(text: string): Uint8Array {
 /**
  * Assemble a Wasm Wayland guest that maps a 64x64 toplevel, binds `zwp_relative_pointer_manager_v1`
  * and `zwp_pointer_constraints_v1`, requests a persistent lock on its surface and prints a marker
- * for `locked`, the first `relative_motion` and `unlocked`. It exits on `xdg_toplevel.close`.
+ * for `locked`, the first `relative_motion`, the first button press while locked and
+ * `unlocked`. It exits on `xdg_toplevel.close`.
  */
 export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
@@ -120,10 +131,12 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   const locked = marker(PointerLockMarker.Locked)
   const relative = marker(PointerLockMarker.Relative)
   const unlocked = marker(PointerLockMarker.Unlocked)
+  const lockedPress = marker(PointerLockMarker.LockedPress)
   const markerAt = {
     locked: Region.Markers,
     relative: Region.Markers + 0x40,
     unlocked: Region.Markers + 0x80,
+    lockedPress: Region.Markers + 0xc0,
   }
   const sized: [number, number, number][] = [
     [Region.Setup, setup.byteLength, Region.CreatePool],
@@ -158,6 +171,7 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   (data (i32.const ${markerAt.locked}) "${toWatHex(locked)}")
   (data (i32.const ${markerAt.relative}) "${toWatHex(relative)}")
   (data (i32.const ${markerAt.unlocked}) "${toWatHex(unlocked)}")
+  (data (i32.const ${markerAt.lockedPress}) "${toWatHex(lockedPress)}")
 
   ;; Scratch: 0x0100 sockFd, 0x0104 memfd, 0x0108 outLen, 0x010c outFlags, 0x0110 outCount,
   ;; 0x0120 iovec. 0x1000..0x1fff recv buffer. 0x4000.. pixels.
@@ -219,6 +233,7 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   ;; Prints a marker per constraint event until xdg_toplevel.close or EOF.
   (func $event_loop (param $fd i32)
     (local $n i32) (local $off i32) (local $obj i32) (local $op i32) (local $sz i32) (local $saw_rel i32)
+    (local $held i32) (local $saw_press i32)
     (loop $recv_loop
       (local.set $n (call $recv (local.get $fd)))
       (if (i32.eqz (local.get $n)) (then (return)))
@@ -232,10 +247,25 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
           (br_if $chunk_done (i32.lt_u (local.get $sz) (i32.const 8)))
           (if (i32.and (i32.eq (local.get $obj) (i32.const ${ObjectId.LockedPointer}))
                        (i32.eq (local.get $op) (i32.const ${ZwpLockedPointerV1Event.Locked})))
-            (then (call $say (i32.const ${markerAt.locked}) (i32.const ${locked.byteLength}))))
+            (then
+              (local.set $held (i32.const 1))
+              (call $say (i32.const ${markerAt.locked}) (i32.const ${locked.byteLength}))))
           (if (i32.and (i32.eq (local.get $obj) (i32.const ${ObjectId.LockedPointer}))
                        (i32.eq (local.get $op) (i32.const ${ZwpLockedPointerV1Event.Unlocked})))
-            (then (call $say (i32.const ${markerAt.unlocked}) (i32.const ${unlocked.byteLength}))))
+            (then
+              (local.set $held (i32.const 0))
+              (call $say (i32.const ${markerAt.unlocked}) (i32.const ${unlocked.byteLength}))))
+          (if (i32.and
+                (i32.and (local.get $held) (i32.eqz (local.get $saw_press)))
+                (i32.and
+                  (i32.and (i32.eq (local.get $obj) (i32.const ${ObjectId.Pointer}))
+                           (i32.eq (local.get $op) (i32.const ${WlPointerEvent.Button})))
+                  (i32.eq
+                    (i32.load (i32.add (i32.const ${RECV_BUFFER + BUTTON_STATE_OFFSET}) (local.get $off)))
+                    (i32.const ${WlPointerButtonState.Pressed}))))
+            (then
+              (local.set $saw_press (i32.const 1))
+              (call $say (i32.const ${markerAt.lockedPress}) (i32.const ${lockedPress.byteLength}))))
           (if (i32.and
                 (i32.eqz (local.get $saw_rel))
                 (i32.and (i32.eq (local.get $obj) (i32.const ${ObjectId.RelativePointer}))

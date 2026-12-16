@@ -1401,10 +1401,14 @@ export class CompositorHost {
         y: pos.y,
       })
     }
+    // A locked pointer keeps its client position, so only the deltas carry movement, and
+    // presses land where the lock began even if the canvas moved underneath.
+    const pointerPos = (event: PointerEvent) =>
+      this.#pointerLock.isLockedTo(canvas) ? lastPos : coords(event.clientX, event.clientY)
     canvas.addEventListener('pointerenter', (event) => {
       if (event.pointerType === 'touch') return
       const pos = coords(event.clientX, event.clientY)
-      if (pos) enter(pos)
+      if (pos && !entered) enter(pos)
     })
     canvas.addEventListener('pointermove', (event) => {
       if (event.pointerType === 'touch') {
@@ -1420,10 +1424,7 @@ export class CompositorHost {
         })
         return
       }
-      // A locked pointer keeps its client position, so only the deltas carry movement.
-      const pos = this.#pointerLock.isLockedTo(canvas)
-        ? lastPos
-        : coords(event.clientX, event.clientY)
+      const pos = pointerPos(event)
       if (!pos) return
       if (!entered) enter(pos)
       lastPos = pos
@@ -1452,7 +1453,8 @@ export class CompositorHost {
       })
     }
     canvas.addEventListener('pointerdown', (event) => {
-      const pos = coords(event.clientX, event.clientY)
+      const pos =
+        event.pointerType === 'touch' ? coords(event.clientX, event.clientY) : pointerPos(event)
       if (!pos) return
       if (event.pointerType === 'touch') {
         this.#worker.postMessage({
