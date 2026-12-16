@@ -69,7 +69,7 @@ export function solveScrolling(
   fractions: ReadonlyMap<string, number>,
 ): PolicyResult {
   const ids = input.windows.map((w) => w.id)
-  const layout = computeScrollingColumns(ids, input.focusedId, input.work, fractions)
+  const layout = computeScrollingColumns(ids, input.frontId, input.work, fractions)
   const placements = new Map<string, Placement>()
   for (let i = 0; i < ids.length; i++) {
     const rect = layout.rects.get(ids[i]!)!

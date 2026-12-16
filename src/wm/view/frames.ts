@@ -50,6 +50,15 @@ const FrameDomEvent = {
   FocusIn: 'focusin',
 } as const
 
+/** `data-wm-scroll` on the layer: whether the user may scroll the Scrolling strip. */
+const LayerScroll = {
+  Free: 'free',
+  Pinned: 'pinned',
+} as const
+
+/** Frames that slide carry the motion, so the strip under them jumps to its new scroll. */
+const SCROLL_JUMP: ScrollBehavior = 'instant'
+
 const ARIA_PRESSED = 'aria-pressed'
 /**
  * A frame the user is dragging or resizing gets its own compositor layer, so each move only
@@ -69,6 +78,12 @@ const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
   [WmPart.Maximize, WindowStateKey.Maximized],
   [WmPart.Fullscreen, WindowStateKey.Fullscreen],
 ])
+
+/** A slide decided while writing a frame, started once the strip has its new scroll. */
+interface PendingSlide {
+  readonly el: HTMLElement
+  readonly from: Offset
+}
 
 interface FrameNodes {
   readonly frame: HTMLElement
@@ -187,8 +202,12 @@ function detach(nodes: FrameNodes): void {
   nodes.frame.remove()
 }
 
-/** A closing frame stops being a window at once: sensors and tests no longer find it. */
+/**
+ * A closing frame stops being a window at once: sensors and tests no longer find it, and a
+ * frame closed mid-drag gives up its compositor layer for the exit fade.
+ */
 function retire(frame: HTMLElement, kind: WindowKindValue): void {
+  frame.style.willChange = NO_WILL_CHANGE
   delete frame.dataset.windowId
   delete frame.dataset.wmPart
   delete frame.dataset.windowKind
@@ -268,13 +287,24 @@ export class FrameView {
     this.#output = output
     let wrote = prev !== output && this.#applyOutput(output, prev)
     const relaid = prev !== null && prev.layout !== output.layout
+    const slides: PendingSlide[] = []
     for (const id of output.windowIds) {
       const view = frame.windows.get(id)
-      if (view && this.#applyWindow(view, relaid)) wrote = true
+      if (view && this.#applyWindow(view, relaid, slides)) wrote = true
     }
     if (this.#removeStale(new Set(output.windowIds))) wrote = true
-    // After the windows, so the browser clamps the scroll against the new layout's width.
-    if (prev !== output && this.#applyScroll(output, prev)) wrote = true
+    // After the windows and before their slides start, so the browser clamps the scroll against
+    // the new layout's width rather than where the frames slide from. A pinned strip is put
+    // back on every frame, wherever focus or the browser scrolled it.
+    const scroll = prev !== output || output.scrollPinned
+    const jump = slides.length > 0 || output.scrollPinned
+    const scrolled = scroll ? this.#applyScroll(output, prev, jump) : 0
+    if (scrolled !== 0) wrote = true
+    // Each slide starts where its frame was on screen, before the strip under it jumped.
+    for (const { el, from } of slides) {
+      const start = { x: from.x + scrolled, y: from.y }
+      this.#motion.slide(el, start, () => this.#actions.layoutApplied())
+    }
     this.#tabBar.render(output, frame.windows)
     if (wrote) this.#actions.layoutApplied()
   }
@@ -288,29 +318,43 @@ export class FrameView {
     if (prev?.presentation !== output.presentation) {
       layer.dataset.wmPresentation = output.presentation
     }
+    if (prev?.scrollPinned !== output.scrollPinned) {
+      layer.dataset.wmScroll = output.scrollPinned ? LayerScroll.Pinned : LayerScroll.Free
+    }
     return prev?.layout !== output.layout || prev.presentation !== output.presentation
   }
 
-  /** Layouts without a scroll position sit at 0, so leaving Scrolling never leaves an offset. */
-  #applyScroll(output: OutputView, prev: OutputView | null): boolean {
-    const prevScroll = prev?.scrollLeft ?? null
+  /**
+   * Layouts without a scroll position sit at 0, so leaving Scrolling never leaves an offset.
+   * Moves the strip to the output's scroll, back from wherever the user had scrolled it, at once
+   * when `jump` and otherwise as the stylesheet scrolls. Returns how far it moved.
+   */
+  #applyScroll(output: OutputView, prev: OutputView | null, jump: boolean): number {
     // Only Scrolling has an offset; between the other layouts the layer is already at 0.
-    if (output.scrollLeft === null && prevScroll === null) return false
-    const scrollLeft = output.scrollLeft ?? 0
-    this.#layer.scrollLeft = scrollLeft
-    return (prevScroll ?? 0) !== scrollLeft
+    if (output.scrollLeft === null && (prev?.scrollLeft ?? null) === null) return 0
+    const target = output.scrollLeft ?? 0
+    const layer = this.#layer
+    const from = layer.scrollLeft
+    if (from === target) return 0
+    if (!jump) {
+      layer.scrollLeft = target
+      return target - from
+    }
+    layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
+    return layer.scrollLeft - from
   }
 
-  #applyWindow(view: WindowView, relaid: boolean): boolean {
+  /** Writes one window; a slide it should play is queued on `pending` to start after scroll. */
+  #applyWindow(view: WindowView, relaid: boolean, pending: PendingSlide[]): boolean {
     const nodes = this.#frames.get(view.id) ?? this.#build(view)
     if (!nodes || nodes.view === view) return false
     const prev = nodes.view
     nodes.view = view
     const from = slides(view, prev, relaid) ? this.#slideOrigin(nodes, prev!) : null
-    // A frame that moves without sliding (a drag) must not keep running an older slide.
-    if (!from && (view.interacting || movedFrom(prev, view))) this.#motion.stopSlide(nodes.frame)
+    // A moved frame drops an older slide: a drag follows the pointer, a new slide is queued.
+    if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
-    if (from) this.#motion.slide(nodes.frame, from, () => this.#actions.layoutApplied())
+    if (from) pending.push({ el: nodes.frame, from })
     if (!prev && view.visible) this.#motion.enter(nodes.frame, () => this.#actions.layoutApplied())
     return wrote
   }

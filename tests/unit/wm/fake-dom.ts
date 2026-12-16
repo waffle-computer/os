@@ -248,6 +248,8 @@ export class FakeElement {
   textContent = ''
   hidden = false
   scrollLeft = 0
+  /** How the last `scrollTo` asked to scroll. */
+  scrollBehavior: string | null = null
   type = ''
   tabIndex = 0
   value = ''
@@ -317,6 +319,11 @@ export class FakeElement {
   }
 
   readonly pointerCaptures: number[] = []
+
+  scrollTo(options: { readonly left?: number; readonly behavior?: string }): void {
+    this.scrollBehavior = options.behavior ?? null
+    if (options.left !== undefined) this.scrollLeft = options.left
+  }
 
   animate(
     keyframes: readonly Record<string, string | number>[],

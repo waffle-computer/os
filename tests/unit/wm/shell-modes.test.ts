@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  LayerKind,
   LayoutConst,
   LayoutMode,
   MAIN_OUTPUT,
@@ -270,6 +271,63 @@ describe('maximize and full screen in every layout', () => {
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'terminal-2' }])
     expect(viewOf(h, 'terminal-1').fullscreen).toBe(true)
     expectOnTop(h, 'terminal-2')
+  })
+
+  /** A focus-holding layer, like the launcher or the console panel. */
+  const openPanel: WmCommand = {
+    kind: WmCommandKind.OpenLayer,
+    layer: {
+      id: 'panel',
+      kind: LayerKind.Launcher,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: true,
+      dismissOnEscape: true,
+      dismissOnOutside: true,
+    },
+  }
+  const closePanel: WmCommand = { kind: WmCommandKind.LayerEscape }
+
+  /** What the user sees of each window: where it is on screen and how it stacks. */
+  function stacking(h: EngineHarness) {
+    const frame = h.engine.frame.get()
+    return Array.from(frame.windows.values(), (view) => ({
+      id: view.id,
+      zIndex: view.zIndex,
+      visible: view.visible,
+      onScreen: onScreen(h, view.id),
+    }))
+  }
+
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling] as const) {
+    test(`${layout}: a layer holding keyboard focus restacks and scrolls nothing`, () => {
+      const h = threeWindows()
+      h.engine.run([setLayout(layout), { kind: WmCommandKind.Focus, id: 'terminal-1' }])
+      h.engine.run([toggle('terminal-1', WindowStateKey.Fullscreen)])
+      for (const front of ['terminal-2', 'terminal-1']) {
+        h.engine.run([{ kind: WmCommandKind.Focus, id: front }])
+        expectOnTop(h, front)
+        const before = stacking(h)
+        h.engine.run([openPanel])
+        expect(h.engine.focusedId).toBeNull()
+        expect(stacking(h)).toEqual(before)
+        h.engine.run([closePanel])
+        expect(h.engine.focusedId).toBe(front)
+        expect(stacking(h)).toEqual(before)
+      }
+    })
+  }
+
+  test('on a phone, a layer holding keyboard focus keeps the active tab', () => {
+    const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
+    h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2')])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'terminal-1' }])
+    const before = stacking(h)
+    expect(viewOf(h, 'terminal-1').visible).toBe(true)
+    h.engine.run([openPanel])
+    expect(h.engine.focusedId).toBeNull()
+    expect(stacking(h)).toEqual(before)
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.activeId).toBe('terminal-1')
   })
 
   test('on a phone, full screen covers the tab bar; maximize changes nothing and reports nothing', () => {

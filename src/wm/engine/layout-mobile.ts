@@ -55,13 +55,13 @@ export function computeMobileLayout(
 }
 
 /**
- * Today's phone presentation: the focused window fills the stage above a window tab bar. Every
+ * Today's phone presentation: the front window fills the stage above a window tab bar. Every
  * window is already as large as the stage allows, so only fullscreen changes anything: the
  * active window then covers the tab bar's row too, without decorations.
  */
 export function solveTabBar(input: OutputPolicyInput): PolicyResult {
   const ids = input.windows.map((w) => w.id)
-  const mobile = computeMobileLayout(ids, input.focusedId, input.viewport)
+  const mobile = computeMobileLayout(ids, input.frontId, input.viewport)
   const placements = new Map<string, Placement>()
   let fullscreen = false
   for (const win of input.windows) {

@@ -372,6 +372,7 @@ export class WmEngine {
       work: computeWorkArea(output.viewport),
       windows,
       focusedId: this.#focusedId,
+      frontId: this.#focusMru[0] ?? null,
       interaction: this.#interaction,
       anchor: this.#anchor,
     }

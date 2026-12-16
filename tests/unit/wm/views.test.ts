@@ -13,6 +13,67 @@ import { FakeEvent, type FakeElement } from './fake-dom'
 import { addTerminal, addWayland, clearLog, createViews } from './harness'
 
 const SIZE = { width: 400, height: 300 }
+const FIVE = ['wl-1', 'wl-2', 'wl-3', 'wl-4', 'wl-5'] as const
+
+const fullscreen = (id: string): WmCommand => ({
+  kind: WmCommandKind.ToggleState,
+  id,
+  state: WindowStateKey.Fullscreen,
+})
+
+const SLIDE_FROM_RE = /^translate\((-?[\d.]+)px/
+
+/** How far a running slide draws the frame from its base position, like a transform would. */
+function slideOffset(el: FakeElement): number {
+  const running = el.animations.filter((animation) => animation.playState === 'running')
+  const from = String(running.at(-1)?.keyframes[0]?.transform ?? '')
+  return Number.parseFloat(SLIDE_FROM_RE.exec(from)?.[1] ?? '0')
+}
+
+function rightEdge(el: FakeElement): number {
+  const x = Number.parseFloat(el.style.translate ?? '0') + slideOffset(el)
+  return x + Number.parseFloat(el.style.width ?? '0')
+}
+
+/**
+ * Clamps `layer.scrollLeft` like a browser: never past the rightmost frame as it is drawn,
+ * running slides included.
+ */
+function clampScroll(layer: FakeElement): { readonly writes: number } {
+  let scrollLeft = 0
+  const counter = { writes: 0 }
+  Object.defineProperty(layer, 'scrollLeft', {
+    get: () => scrollLeft,
+    set: (value: number) => {
+      counter.writes++
+      const frames = layer.children.filter((el) => el.tagName === 'SECTION')
+      const right = Math.max(0, ...frames.map(rightEdge))
+      scrollLeft = Math.max(0, Math.min(value, right - DEFAULT_VIEWPORT.width))
+    },
+  })
+  return counter
+}
+
+/** Five Wayland windows over a layer that scrolls like a browser's, with motion on if asked. */
+function fiveWindows(motion = false) {
+  const h = createViews()
+  h.doc.defaultView.prefersReducedMotion = !motion
+  const layer = h.root.children[0]!
+  const scroll = clampScroll(layer)
+  for (const id of FIVE) h.mount(addWayland(id, SIZE))
+  return { h, layer, scroll }
+}
+
+/** Switches to Scrolling and returns the strip's scroll, which centres the focused column. */
+function scrollingLayout(h: ReturnType<typeof createViews>): number {
+  h.engine.run([
+    { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Scrolling },
+  ])
+  h.clock.tick()
+  const target = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+  expect(target).toBeGreaterThan(0)
+  return target
+}
 
 describe('FrameView', () => {
   test('layout swaps keep mounts, frames and focus; configures are not repeated', () => {
@@ -84,23 +145,7 @@ describe('FrameView', () => {
   })
 
   test('scroll is written after the columns move, reset when leaving Scrolling, and left alone elsewhere', () => {
-    const h = createViews()
-    const layer = h.root.children[0]!
-    const rightEdge = (el: FakeElement) =>
-      Number.parseFloat(el.style.translate ?? '0') + Number.parseFloat(el.style.width ?? '0')
-    let scrollLeft = 0
-    let writes = 0
-    // Clamp like a browser: never past the rightmost frame as it stands when written.
-    Object.defineProperty(layer, 'scrollLeft', {
-      get: () => scrollLeft,
-      set: (value: number) => {
-        writes++
-        const frames = layer.children.filter((el) => el.tagName === 'SECTION')
-        const right = Math.max(0, ...frames.map(rightEdge))
-        scrollLeft = Math.max(0, Math.min(value, right - DEFAULT_VIEWPORT.width))
-      },
-    })
-    for (const id of ['wl-1', 'wl-2', 'wl-3', 'wl-4', 'wl-5']) h.mount(addWayland(id, SIZE))
+    const { h, layer, scroll } = fiveWindows()
     const applied = h.layoutApplied
     h.engine.run([
       { kind: WmCommandKind.Focus, id: 'wl-3' },
@@ -118,13 +163,46 @@ describe('FrameView', () => {
     h.clock.tick()
     expect(layer.scrollLeft).toBe(0)
 
-    const writesBefore = writes
+    const writesBefore = scroll.writes
     h.engine.run([
       { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
     ])
     h.clock.tick()
     expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.layout).toBe(LayoutMode.Tiling)
-    expect(writes).toBe(writesBefore)
+    expect(scroll.writes).toBe(writesBefore)
+  })
+
+  test('a filled window pins the Scrolling strip and puts back wherever it was scrolled', () => {
+    const { h, layer } = fiveWindows()
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-3' }])
+    const target = scrollingLayout(h)
+    expect(layer.dataset.wmScroll).toBe('free')
+
+    // The user scrolled away, then fills the focused window: the strip returns under it.
+    layer.scrollLeft = 0
+    const applied = h.layoutApplied
+    h.engine.run([fullscreen('wl-3')])
+    h.clock.tick()
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft).toBe(target)
+    expect(layer.dataset.wmScroll).toBe('pinned')
+    expect(layer.scrollLeft).toBe(target)
+    expect(h.frameOf('wl-3').style.translate).toBe(`${target}px 0px`)
+    expect(h.layoutApplied).toBe(applied + 1)
+
+    // Anything else that scrolls a pinned strip is undone on the next frame.
+    layer.scrollLeft = 0
+    h.engine.run([{ kind: WmCommandKind.UpdateWindow, id: 'wl-1', title: 'renamed' }])
+    h.clock.tick()
+    expect(layer.scrollLeft).toBe(target)
+
+    // Once nothing is filled, the strip is the user's to scroll again.
+    h.engine.run([fullscreen('wl-3')])
+    h.clock.tick()
+    expect(layer.dataset.wmScroll).toBe('free')
+    layer.scrollLeft = 0
+    h.engine.run([{ kind: WmCommandKind.UpdateWindow, id: 'wl-1', title: 'again' }])
+    h.clock.tick()
+    expect(layer.scrollLeft).toBe(0)
   })
 
   test('clearing a client app id removes the attribute', () => {
@@ -261,6 +339,40 @@ describe('Window motion', () => {
     expect(frame.style.width).toBe(`${DEFAULT_VIEWPORT.width}px`)
   })
 
+  test('switching to Scrolling jumps the strip and slides each column from where it was on screen', () => {
+    const { h, layer } = fiveWindows(true)
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-3' }])
+    h.clock.tick()
+    const rect = () => h.engine.frame.get().windows.get('wl-5')!.rect
+    const floating = rect()
+    const before = h.frameOf('wl-5').animations.length
+    const target = scrollingLayout(h)
+    expect(layer.scrollLeft).toBe(target)
+    expect(layer.scrollBehavior).toBe('instant')
+    const slide = h.frameOf('wl-5').animations.slice(before)
+    expect(slide).toHaveLength(1)
+    const column = rect()
+    const from = { x: floating.x - (column.x - target), y: floating.y - column.y }
+    expect(slide[0]!.keyframes[0]!.transform).toBe(`translate(${from.x}px, ${from.y}px)`)
+  })
+
+  test('a full screen window does not slide when the strip under it scrolls', () => {
+    const { h, layer } = fiveWindows(true)
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-3' }, fullscreen('wl-3')])
+    h.clock.tick()
+    const frame = h.frameOf('wl-3')
+    const before = frame.animations.length
+    for (const layout of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
+      h.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
+      h.clock.tick()
+      const scrollLeft = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft ?? 0
+      if (layout === LayoutMode.Scrolling) expect(scrollLeft).toBeGreaterThan(0)
+      expect(layer.scrollLeft).toBe(scrollLeft)
+      expect(frame.style.translate).toBe(`${scrollLeft}px 0px`)
+    }
+    expect(frame.animations.length).toBe(before)
+  })
+
   test('a drag cancels a running slide, so the frame follows the pointer at once', () => {
     const h = createViews()
     h.doc.defaultView.prefersReducedMotion = false
@@ -313,6 +425,25 @@ describe('Window motion', () => {
     h.engine.run([{ kind: WmCommandKind.CancelInteraction }])
     h.clock.tick()
     expect(frame.style.willChange).toBe('')
+  })
+
+  test('a window closed mid-drag drops its compositor layer while it fades out', () => {
+    const h = createViews()
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    const frame = h.frameOf('term-2')
+    h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+    h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 12, dy: 4 }])
+    h.clock.tick()
+    expect(frame.style.willChange).toBe('translate')
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'term-2' }])
+    h.clock.tick()
+    expect(frame.classList.contains('is-leaving')).toBe(true)
+    expect(frame.parentElement).not.toBeNull()
+    expect(frame.style.willChange).toBe('')
+    frame.animations.at(-1)!.finish()
+    expect(frame.parentElement).toBeNull()
   })
 
   test('reduced motion animates nothing and detaches closed windows at once', () => {

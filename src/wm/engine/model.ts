@@ -109,7 +109,13 @@ export interface OutputPolicyInput {
   readonly work: WindowRect
   /** Windows on this output in open order. */
   readonly windows: readonly WmWindow[]
+  /** Keyboard focus; `null` while a layer holds it. */
   readonly focusedId: string | null
+  /**
+   * The most recently focused window. It stays in front and keeps the strip's scroll while a
+   * layer holds keyboard focus, so opening the launcher or console panel restacks nothing.
+   */
+  readonly frontId: string | null
   readonly interaction: Interaction | null
   readonly anchor: ResizeAnchor | null
 }
