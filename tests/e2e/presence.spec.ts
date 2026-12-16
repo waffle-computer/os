@@ -1,50 +1,31 @@
 import { expect, type Page } from '@playwright/test'
-import { command, runShellCapture } from './console'
+import { command, runShellCapture, submit } from './console'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
-import { Phase } from '../../src/session/state'
-import { current, open, ready, test } from './workspace'
+import { Phase, Wait } from '../../src/session/state'
+import {
+  current,
+  follower,
+  halted,
+  loaded,
+  open,
+  phase,
+  ready,
+  sessionState,
+  test,
+} from './workspace'
 
 const PID = /^(\d+)$/m
-const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 const LifecycleState = { Frozen: 'frozen', Active: 'active' } as const
+/** The runtime's Web Lock for the waffle-os workspace's storage. */
+const WORKSPACE_LOCK = 'waffle-diskfs-lock-waffle-os'
+/** A same-origin page that does not boot Waffle OS. */
+const QUIET_PAGE = '/notices/runtime/LICENSE'
 
 test.describe.configure({ timeout: 180_000 })
-
-async function sessionState(page: Page) {
-  const session = await current(page)
-  return session.evaluate(({ state }) => ({
-    phase: state.phase,
-    wait: state.wait,
-    bootId: state.bootId,
-    message: state.message,
-  }))
-}
-
-/** Wait until a freshly opened page has loaded the session module that `current` reads. */
-async function loaded(page: Page) {
-  await page.waitForFunction(
-    (source) =>
-      performance.getEntriesByType('resource').some((entry) => new RegExp(source).test(entry.name)),
-    SESSION_MODULE.source,
-    { timeout: 60_000 },
-  )
-}
 
 async function running(page: Page, pid: string) {
   const { stdout } = await runShellCapture(page, `kill -0 ${pid} && echo alive`)
   return stdout.includes('alive')
-}
-
-async function phase(page: Page) {
-  return (await sessionState(page)).phase
-}
-
-async function follower(leader: Page) {
-  const page = await leader.context().newPage()
-  await page.goto('/')
-  await loaded(page)
-  await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Following)
-  return page
 }
 
 /** Start a long-lived Python sleep in the leader's shell once its programs are installed; return its pid. */
@@ -105,9 +86,53 @@ test('closing the leader makes the follower boot from the saved disk and say so'
   await command(other, 'cat ~/leader-note', 'from-leader')
 })
 
+test('powering off the leader hands Waffle OS to the follower', async ({ page }) => {
+  await open(page)
+  const other = await follower(page)
+
+  await submit(page, 'poweroff')
+  await halted(page)
+  await ready(other)
+  expect(await sessionState(other)).toMatchObject({
+    phase: Phase.Ready,
+    message: LEADER_CLOSED_MESSAGE,
+  })
+})
+
+test('a page that holds the storage without answering shows as a suspended leader', async ({
+  page,
+}) => {
+  await page.goto(QUIET_PAGE)
+  const release = await page.evaluateHandle(async (name) => {
+    const held = Promise.withResolvers<void>()
+    const stop = Promise.withResolvers<void>()
+    const done = navigator.locks.request(name, async () => {
+      held.resolve()
+      await stop.promise
+    })
+    await held.promise
+    return () => {
+      stop.resolve()
+      return done
+    }
+  }, WORKSPACE_LOCK)
+
+  const other = await page.context().newPage()
+  await other.goto('/')
+  await loaded(other)
+  await expect
+    .poll(async () => (await sessionState(other)).wait, { timeout: 60_000 })
+    .toBe(Wait.SuspendedLeader)
+  expect(await phase(other)).toBe(Phase.Booting)
+
+  await release.evaluate((stop) => stop())
+  await ready(other)
+  expect((await sessionState(other)).wait).toBeUndefined()
+})
+
 // Chromium's DevTools freeze stops a page's timers but still delivers its BroadcastChannel
 // messages, so a frozen leader answers a new page's probe. The suspended-leader wait, where a
-// starting page finds the storage held by a leader that never answered, is covered in unit tests.
+// starting page finds the storage held by a page that never answered, is the test above.
 test('a new page follows a frozen leader instead of starting over its storage', async ({
   page,
   browserName,

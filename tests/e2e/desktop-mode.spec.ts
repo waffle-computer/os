@@ -11,11 +11,19 @@ import {
   windowFrame,
 } from './desktop'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { confirmBar, expectNoHostPrompt, halted, ready, screen, shellUrl, test } from './workspace'
+import {
+  confirmBar,
+  expectNoHostPrompt,
+  follower,
+  halted,
+  ready,
+  screen,
+  shellUrl,
+  test,
+} from './workspace'
 
 type DesktopHandle = Awaited<ReturnType<typeof loadDesktopModule>>
 
-const BUSY = 'held by another tab'
 /** Layout settles within a pixel of the stage once a window fills it. */
 const FILL_TOLERANCE_PX = 1
 
@@ -284,13 +292,9 @@ test('reboot from the launcher shows the console on the stage, then reopens Term
   await command(page, 'echo rebooted', 'rebooted')
 })
 
-test('a second tab shows the busy banner beside its console, never inside it', async ({ page }) => {
+test('a second tab follows the first and opens no windows of its own', async ({ page }) => {
   await openDesktop(page)
-  const other = await page.context().newPage()
-  await other.goto(shellUrl('/', ShellMode.Desktop))
-  await expect(other.getByRole('status')).toContainText(BUSY)
-  await expectSoleBanner(other, 'busy')
-  await expect(confirmBar(other, 'busy')).toBeFocused()
+  const other = await follower(page, shellUrl('/', ShellMode.Desktop))
   await expect(other.locator('.wos-win')).toHaveCount(0)
 })
 
