@@ -37,6 +37,11 @@ export const InterfaceName = {
   ZxdgToplevelDecorationV1: 'zxdg_toplevel_decoration_v1',
   ZwpTextInputV3: 'zwp_text_input_v3',
   ZwpTextInputManagerV3: 'zwp_text_input_manager_v3',
+  ZwpRelativePointerManagerV1: 'zwp_relative_pointer_manager_v1',
+  ZwpRelativePointerV1: 'zwp_relative_pointer_v1',
+  ZwpPointerConstraintsV1: 'zwp_pointer_constraints_v1',
+  ZwpLockedPointerV1: 'zwp_locked_pointer_v1',
+  ZwpConfinedPointerV1: 'zwp_confined_pointer_v1',
   WaffleWebgpuManagerV1: 'waffle_webgpu_manager_v1',
   WaffleWebgpuSurfaceV1: 'waffle_webgpu_surface_v1',
 } as const
@@ -927,6 +932,55 @@ export const ZwpTextInputV3PreeditHint = {
 export const ZwpTextInputManagerV3Request = {
   Destroy: 0,
   GetTextInput: 1,
+} as const
+
+export const ZwpRelativePointerManagerV1Request = {
+  Destroy: 0,
+  GetRelativePointer: 1,
+} as const
+
+export const ZwpRelativePointerV1Request = {
+  Destroy: 0,
+} as const
+
+export const ZwpRelativePointerV1Event = {
+  RelativeMotion: 0,
+} as const
+
+export const ZwpPointerConstraintsV1Request = {
+  Destroy: 0,
+  LockPointer: 1,
+  ConfinePointer: 2,
+} as const
+
+export const ZwpPointerConstraintsV1Error = {
+  AlreadyConstrained: 1,
+} as const
+
+export const ZwpPointerConstraintsV1Lifetime = {
+  Oneshot: 1,
+  Persistent: 2,
+} as const
+
+export const ZwpLockedPointerV1Request = {
+  Destroy: 0,
+  SetCursorPositionHint: 1,
+  SetRegion: 2,
+} as const
+
+export const ZwpLockedPointerV1Event = {
+  Locked: 0,
+  Unlocked: 1,
+} as const
+
+export const ZwpConfinedPointerV1Request = {
+  Destroy: 0,
+  SetRegion: 1,
+} as const
+
+export const ZwpConfinedPointerV1Event = {
+  Confined: 0,
+  Unconfined: 1,
 } as const
 
 export const WaffleWebgpuManagerV1Request = {

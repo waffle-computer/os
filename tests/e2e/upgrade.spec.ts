@@ -83,8 +83,11 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
     await root.sync()
     await root.close()
   }, before.generation)
+  // Confirming re-scans and hashes the whole held image, which takes several seconds on Firefox.
   await cleanBar.locator('[data-action="confirm"]').click()
-  await expect.poll(() => screen(page)).toContain('Files changed. Review them again.')
+  await expect
+    .poll(() => screen(page), { timeout: 60_000 })
+    .toContain('Files changed. Review them again.')
   expect((await owner.evaluate((s) => s.status())).held).toEqual([before.generation])
 
   // Copy saved edits, then confirm clean cleanly.
@@ -93,7 +96,7 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   await expect(cleanBar).toBeVisible({ timeout: 60_000 })
   await cleanBar.locator('[data-action="confirm"]').click()
   await expect(cleanBar).toBeHidden()
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
   expect((await owner.evaluate((s) => s.status())).held).toEqual([])
   expect(
     await owner.evaluate(async (s, heldPath) => {
