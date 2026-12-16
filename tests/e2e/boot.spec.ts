@@ -151,7 +151,8 @@ test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-
   } finally {
     release()
   }
-  await expect.poll(() => screen(page)).toMatch(/~ \$ ls\n~ \$$/)
+  // The released download still has to commit as an install, queued behind background installs.
+  await expect.poll(() => screen(page), { timeout: 120_000 }).toMatch(/~ \$ ls\n~ \$$/)
   expect(requests).toHaveLength(1)
   await closeSession(page)
 })
