@@ -147,3 +147,82 @@ test('reopen stays gated until the closing checkpoint and disposal settle', asyn
   expect(options).toHaveLength(2)
   await session.close()
 })
+
+test('reset aborts without deleting home when forceStop fails', async () => {
+  const { session, boots, events } = fixture()
+  await session.open()
+  boots[0]!.system.forceStop = async () => {
+    throw new Error('force stop denied')
+  }
+  await session.resetHome()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.resetFailed).toBeUndefined()
+  expect(session.state.message).toContain('Could not stop guest before reset.')
+  expect(session.state.message).toContain('force stop denied')
+  expect(events).not.toContain('unlink home/user true')
+  expect(events.at(-1)).toBe('dispose')
+  expect(boots).toHaveLength(1)
+})
+
+test('reset aborts without deleting home when boot.result rejects during graceful shutdown', async () => {
+  const app = fixture()
+  const { session, boots, events } = app
+  await session.open()
+  const initPeer = app.hostHub!.connect({ pid: 1, generation: 1 })
+  initPeer.send('{"role":"init-lifecycle"}\n')
+  await initPeer.readLine()
+
+  const resetting = session.resetHome()
+  const shutdownMsg = JSON.parse((await initPeer.readLine())!) as { event: string; mode: string }
+  expect(shutdownMsg).toMatchObject({ event: 'shutdown', mode: 'reboot' })
+  boots[0]!.rejectOutcome(new Error('guest retirement unproven'))
+  await resetting
+
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.resetFailed).toBeUndefined()
+  expect(session.state.message).toContain('Could not stop guest before reset.')
+  expect(session.state.message).toContain('guest retirement unproven')
+  expect(events).not.toContain('unlink home/user true')
+  expect(events.at(-1)).toBe('dispose')
+  expect(boots).toHaveLength(1)
+  initPeer.close()
+})
+
+test('bootId stays constant across checkpoint, increments on reboot, and release emits no Ready updates after stopping', async () => {
+  const { session, fs } = fixture()
+  const seenStates: (typeof session.state)[] = []
+  let stoppingStarted = false
+  let readyAfterStopping = 0
+  session.onStopping = async () => {
+    stoppingStarted = true
+  }
+  session.onChange = (state) => {
+    seenStates.push(state)
+    if (stoppingStarted && state.phase === Phase.Ready) readyAfterStopping++
+  }
+
+  await session.open()
+  const firstBootId = session.state.bootId
+  expect(firstBootId).toBe(1)
+
+  const origFlush = fs.flush
+  fs.flush = async () => {
+    throw new Error('transient flush error')
+  }
+  expect((await session.checkpoint()).ok).toBe(false)
+  expect(session.state.bootId).toBe(firstBootId)
+  fs.flush = origFlush
+  expect((await session.checkpoint()).ok).toBe(true)
+  expect(session.state.bootId).toBe(firstBootId)
+
+  await session.releaseWorkspace()
+  expect(readyAfterStopping).toBe(0)
+  expect(session.state.phase).toBe(Phase.Closed)
+  expect(session.state.haltReason).toBe(HaltReason.Released)
+
+  stoppingStarted = false
+  await session.open()
+  expect(session.state.bootId).toBe(2)
+  expect(seenStates.some((s) => s.phase === Phase.Ready && s.bootId === 2)).toBe(true)
+  await session.close()
+})

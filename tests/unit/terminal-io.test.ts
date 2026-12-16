@@ -75,3 +75,55 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
   expect(io.attached).toBe(false)
   expect(out.join('')).toBe('final-drain')
 })
+
+test('TerminalIo closes itself and drops future input when the output sink rejects', async () => {
+  const stream = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = stream.writable.getWriter()
+  let closed = false
+  let wakeWritable: (() => void) | undefined
+
+  const tty: BootedTerminal = {
+    ready: Promise.resolve({ slavePath: '/dev/pts/1', generation: 2 }),
+    output: stream.readable,
+    resize() {},
+    write() {
+      return 0
+    },
+    writable() {
+      return new Promise<void>((resolve) => {
+        wakeWritable = resolve
+      })
+    },
+    close() {
+      closed = true
+      wakeWritable?.()
+      void writer.close().catch(() => {})
+    },
+    async closeAndDrain() {
+      tty.close()
+    },
+  }
+
+  const io = new TerminalIo()
+  const errors: unknown[] = []
+  io.onError = (error) => {
+    errors.push(error)
+  }
+  io.output = async () => {
+    throw new Error('sink exploded')
+  }
+  io.attach(tty)
+  const inFlightSend = io.send(new Uint8Array([65, 66]))
+  await writer.write(new TextEncoder().encode('trigger'))
+
+  for (let i = 0; i < 40 && errors.length === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+  expect(errors).toHaveLength(1)
+  expect(String(errors[0])).toContain('sink exploded')
+  expect(io.attached).toBe(false)
+  await inFlightSend
+  expect(closed).toBe(true)
+  // Subsequent writes must resolve immediately instead of hanging behind a dead reader.
+  await io.send(new Uint8Array([67, 68]))
+})

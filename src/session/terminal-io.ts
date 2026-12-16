@@ -127,10 +127,19 @@ export class TerminalIo {
     tty.resize(this.grid.cols, this.grid.rows)
     const abort = new AbortController()
     const input = new BoundedInput(tty, abort.signal)
+    let readerFailed = false
+    let readerError: unknown
     const reader = readOutput(tty, () => this.output).catch((error) => {
-      if (!abort.signal.aborted) this.onError?.(error)
+      readerFailed = true
+      readerError = error
     })
     this.active = { tty, abort, input, reader }
+    void reader.then(() => {
+      if (!readerFailed || abort.signal.aborted) return
+      abort.abort()
+      void this.closeImmediate()
+      this.onError?.(readerError)
+    })
   }
 
   closeAndDrain(): Promise<void> {

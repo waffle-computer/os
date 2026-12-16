@@ -1,6 +1,13 @@
 import { expect, test } from 'bun:test'
+import { PowerAction, type RuntimeLocalListener } from '@waffle-os/runtime'
+import {
+  HostControlServer,
+  MAX_PENDING_LIFECYCLE_COMMANDS,
+  MAX_REQUEST_BYTES,
+  type InitLifecycleEvent,
+} from '../../src/session/host-control'
 import { ConfirmBusyError } from '../../src/ui/confirm-bar'
-import { fixture } from './fixture'
+import { createMockLocalListener, fixture } from './fixture'
 
 async function collectFrames(
   client: ReturnType<NonNullable<ReturnType<typeof fixture>['hostHub']>['connect']>,
@@ -151,5 +158,138 @@ test('HostControlServer serves status, save, pkg, reset, confirmation busy, and 
     { type: 'error', message: 'Use pkg list, pkg install NAME or pkg clean', code: 2 },
   ])
 
+  await session.close()
+})
+
+test('HostControlServer latches lifecycle after EOF, bounds pre-registration queue, and rejects post-disconnect sends', async () => {
+  const mock = createMockLocalListener()
+  const listener = {
+    port: mock.port,
+    async close() {
+      mock.close()
+    },
+  } as unknown as RuntimeLocalListener
+  const lifecycleEvents: InitLifecycleEvent[] = []
+  let disconnected = 0
+  const server = new HostControlServer(listener, () => {}, {
+    commands: {
+      status: () => Promise.reject(new Error('unused')),
+      listPrograms: () => [],
+      installProgram: () => Promise.resolve(),
+      cleanImages: () => Promise.resolve(true),
+      checkpoint: () => Promise.resolve({ ok: true }),
+      confirmReset: () => Promise.resolve(false),
+      confirmClean: () => Promise.resolve(false),
+      triggerReset: () => {},
+    },
+    onLifecycleEvent: (event) => lifecycleEvents.push(event),
+    onLifecycleDisconnected: () => {
+      disconnected++
+    },
+  })
+  server.setBootContext({
+    initImageGeneration: 7,
+    consoleTty: '/dev/console',
+    consoleGeneration: 1,
+  })
+
+  // Before PID 1 connects, shutdown returns false (no queuing), while open-tty queues up to the cap.
+  expect(await server.sendShutdown(PowerAction.PowerOff)).toBe(false)
+  for (let i = 0; i < MAX_PENDING_LIFECYCLE_COMMANDS; i++) {
+    expect(await server.sendOpenTty(`/dev/pts/${i + 1}`, i + 1)).toBe(true)
+  }
+  expect(await server.sendOpenTty('/dev/pts/overflow', 999)).toBe(false)
+
+  const init = mock.hub.connect({ pid: 1, generation: 7 })
+  init.send('{"role":"init-lifecycle"}\n')
+  expect(JSON.parse((await init.readLine())!)).toEqual({
+    ok: true,
+    console: { tty: '/dev/console', generation: 1 },
+  })
+  for (let i = 0; i < MAX_PENDING_LIFECYCLE_COMMANDS; i++) {
+    expect(JSON.parse((await init.readLine())!)).toEqual({
+      event: 'open-tty',
+      tty: `/dev/pts/${i + 1}`,
+      generation: i + 1,
+    })
+  }
+
+  // Coalesced lifecycle frames in a single chunk are dispatched in order.
+  init.send(
+    '{"event":"tty-started","tty":"/dev/pts/1","generation":1,"pid":10}\n' +
+      '{"event":"tty-exited","tty":"/dev/pts/1","generation":1,"pid":10,"status":0}\n',
+  )
+  for (let i = 0; i < 40 && lifecycleEvents.length < 2; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+  expect(lifecycleEvents).toEqual([
+    { event: 'tty-started', tty: '/dev/pts/1', generation: 1, pid: 10 },
+    { event: 'tty-exited', tty: '/dev/pts/1', generation: 1, pid: 10, status: 0 },
+  ])
+
+  // Close PID 1 (EOF): transitions permanently to disconnected and rejects re-registration.
+  init.close()
+  for (let i = 0; i < 40 && disconnected === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+  }
+  expect(disconnected).toBe(1)
+  expect(server.lifecycleAvailable).toBe(false)
+  expect(await server.sendOpenTty('/dev/pts/late', 2)).toBe(false)
+  expect(await server.sendCloseTty('/dev/pts/1', 1)).toBe(false)
+  expect(await server.sendShutdown(PowerAction.Reboot)).toBe(false)
+
+  const reRegister = mock.hub.connect({ pid: 1, generation: 7 })
+  reRegister.send('{"role":"init-lifecycle"}\n')
+  expect(JSON.parse((await reRegister.readLine())!)).toMatchObject({ ok: false })
+  expect(await reRegister.readLine()).toBeUndefined()
+
+  await server.close()
+})
+
+test('HostControlServer NDJSON framing enforces byte limit across splits and discards unterminated EOF', async () => {
+  const app = fixture()
+  const { session, events } = app
+  await session.open()
+  const hub = app.hostHub!
+
+  // 1. Split frame across 3 chunks succeeds.
+  const split = hub.connect({ pid: 20, generation: 1 })
+  split.send('{"cmd":')
+  split.send('"save","argv":')
+  split.send('[]}\n')
+  expect(await collectFrames(split)).toEqual([
+    { type: 'stdout', data: 'Synced /home/user to OPFS\n' },
+    { type: 'exit', code: 0 },
+  ])
+
+  // 2. Exact 16 KiB boundary frame (16383 bytes + '\n' = 16384 bytes) split right before '\n' succeeds.
+  const boundaryBase = '{"cmd":"save","argv":[]}'
+  const exactPayload = boundaryBase + ' '.repeat(MAX_REQUEST_BYTES - 1 - boundaryBase.length)
+  expect(exactPayload.length + 1).toBe(MAX_REQUEST_BYTES)
+  const exact = hub.connect({ pid: 21, generation: 1 })
+  exact.send(exactPayload)
+  exact.send('\n')
+  expect(await collectFrames(exact)).toEqual([
+    { type: 'stdout', data: 'Synced /home/user to OPFS\n' },
+    { type: 'exit', code: 0 },
+  ])
+
+  const flushesBeforeReject = events.filter((e) => e === 'flush').length
+
+  // 3. Oversized split frame (10000 + 6385 = 16385 bytes including '\n') is rejected without dispatching.
+  const oversizedPayload = boundaryBase + ' '.repeat(MAX_REQUEST_BYTES - boundaryBase.length) + '\n'
+  expect(oversizedPayload.length).toBe(MAX_REQUEST_BYTES + 1)
+  const oversized = hub.connect({ pid: 22, generation: 1 })
+  oversized.send(oversizedPayload.slice(0, 10_000))
+  oversized.send(oversizedPayload.slice(10_000))
+  expect(await collectFrames(oversized)).toEqual([])
+
+  // 4. Unterminated trailing bytes on EOF are discarded without dispatching.
+  const unterminated = hub.connect({ pid: 23, generation: 1 })
+  unterminated.send('{"cmd":"save","argv":[]}')
+  unterminated.close()
+  expect(await collectFrames(unterminated)).toEqual([])
+
+  expect(events.filter((e) => e === 'flush')).toHaveLength(flushesBeforeReject)
   await session.close()
 })

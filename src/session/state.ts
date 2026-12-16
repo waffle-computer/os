@@ -23,6 +23,7 @@ export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
 export interface State {
   readonly phase: Phase
+  readonly bootId?: number
   readonly message?: string
   readonly backend?: string
   readonly storage?: Awaited<ReturnType<typeof storageInfo>>

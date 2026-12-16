@@ -38,6 +38,7 @@ export interface Fixture extends Pick<
   | 'status'
   | 'listPrograms'
   | 'installProgram'
+  | 'openWayland'
   | 'releaseWorkspace'
 > {
   runtime: Runtime

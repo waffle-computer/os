@@ -40,6 +40,12 @@ const FrameType = {
 } as const
 
 const LifecycleRole = 'init-lifecycle'
+const LifecycleState = {
+  Pending: 'pending',
+  Connected: 'connected',
+  Disconnected: 'disconnected',
+} as const
+type LifecycleState = (typeof LifecycleState)[keyof typeof LifecycleState]
 const LifecycleEvent = {
   OpenTty: 'open-tty',
   CloseTty: 'close-tty',
@@ -50,11 +56,13 @@ const LifecycleEvent = {
 } as const
 
 const MAX_CLIENTS = 32
-const MAX_REQUEST_BYTES = 16 * 1024
+export const MAX_REQUEST_BYTES = 16 * 1024
+export const MAX_PENDING_LIFECYCLE_COMMANDS = 64
 const MAX_OUTBOUND_BYTES = 64 * 1024
 const MAX_SEND_CHUNK = 32 * 1024
 const MAX_FRAME_TEXT_CHARS = 16 * 1024
 const READ_CHUNK_BYTES = 4096
+const NEWLINE_BYTE = 0x0a
 const WRITE_DEADLINE_MS = 5_000
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true })
@@ -256,6 +264,7 @@ export class HostControlServer {
   private readonly clients = new Map<number, ClientConnection>()
   private readonly bootContextDeferred = Promise.withResolvers<BootLifecycleContext>()
   private readonly pendingLifecycleCommands: string[] = []
+  private lifecycleState: LifecycleState = LifecycleState.Pending
   private lifecycleConn?: ClientConnection
   private closed = false
   private closing?: Promise<void>
@@ -297,7 +306,15 @@ export class HostControlServer {
   }
 
   get lifecycleConnected(): boolean {
-    return this.lifecycleConn !== undefined && !this.lifecycleConn.closed
+    return (
+      this.lifecycleState === LifecycleState.Connected &&
+      this.lifecycleConn !== undefined &&
+      !this.lifecycleConn.closed
+    )
+  }
+
+  get lifecycleAvailable(): boolean {
+    return !this.closed && this.lifecycleState !== LifecycleState.Disconnected
   }
 
   setBootContext(context: BootLifecycleContext): void {
@@ -310,12 +327,12 @@ export class HostControlServer {
 
   sendOpenTty(tty: string, generation: number): Promise<boolean> {
     const line = JSON.stringify({ event: LifecycleEvent.OpenTty, tty, generation }) + '\n'
-    return this.sendLifecycleLine(line)
+    return this.sendLifecycleLine(line, true)
   }
 
   sendCloseTty(tty: string, generation: number): Promise<boolean> {
     const line = JSON.stringify({ event: LifecycleEvent.CloseTty, tty, generation }) + '\n'
-    return this.sendLifecycleLine(line)
+    return this.sendLifecycleLine(line, true)
   }
 
   sendShutdown(mode: PowerAction, timeoutMs?: number): Promise<boolean> {
@@ -323,22 +340,27 @@ export class HostControlServer {
       timeoutMs === undefined
         ? { event: LifecycleEvent.Shutdown, mode }
         : { event: LifecycleEvent.Shutdown, mode, timeout_ms: timeoutMs }
-    return this.sendLifecycleLine(JSON.stringify(payload) + '\n')
+    return this.sendLifecycleLine(JSON.stringify(payload) + '\n', false)
   }
 
-  private async sendLifecycleLine(line: string): Promise<boolean> {
-    if (this.closed) return false
-    const conn = this.lifecycleConn
-    if (!conn || conn.closed) {
+  private async sendLifecycleLine(line: string, allowQueue: boolean): Promise<boolean> {
+    if (this.closed || this.lifecycleState === LifecycleState.Disconnected) return false
+    if (this.lifecycleState === LifecycleState.Pending) {
+      if (!allowQueue || this.pendingLifecycleCommands.length >= MAX_PENDING_LIFECYCLE_COMMANDS) {
+        return false
+      }
       this.pendingLifecycleCommands.push(line)
-      return false
+      return true
     }
+    const conn = this.lifecycleConn
+    if (!conn || conn.closed) return false
     return this.enqueueOutbound(conn, encode(line))
   }
 
   close(): Promise<void> {
     if (this.closing) return this.closing
     this.closed = true
+    this.lifecycleState = LifecycleState.Disconnected
     this.bootContextDeferred.reject(new Error('Host control server closed'))
     this.pendingLifecycleCommands.length = 0
     for (const conn of Array.from(this.clients.values())) {
@@ -380,6 +402,8 @@ export class HostControlServer {
     this.clients.delete(conn.id)
     if (this.lifecycleConn === conn) {
       this.lifecycleConn = undefined
+      this.lifecycleState = LifecycleState.Disconnected
+      this.pendingLifecycleCommands.length = 0
       if (!this.closed) this.callbacks.onLifecycleDisconnected?.()
     }
     void this.portClient.closeClient(conn.id).catch(() => {})
@@ -387,26 +411,24 @@ export class HostControlServer {
 
   private async readLine(conn: ClientConnection): Promise<string | undefined> {
     for (;;) {
-      const nl = conn.inBytes.indexOf(0x0a)
+      const nl = conn.inBytes.indexOf(NEWLINE_BYTE)
       if (nl >= 0) {
+        if (nl + 1 > MAX_REQUEST_BYTES) {
+          throw new Error('request exceeds 16 KiB limit')
+        }
         const lineBytes = conn.inBytes.subarray(0, nl)
         conn.inBytes = conn.inBytes.slice(nl + 1)
         return utf8Decoder.decode(lineBytes)
       }
-      if (conn.inBytes.byteLength > MAX_REQUEST_BYTES) {
+      if (conn.inBytes.byteLength >= MAX_REQUEST_BYTES) {
         throw new Error('request exceeds 16 KiB limit')
       }
       const reply = await this.portClient.receive(conn.id, READ_CHUNK_BYTES)
       if (conn.closed || reply.errno !== 0 || !reply.data || reply.data.byteLength === 0) {
-        if (conn.inBytes.byteLength === 0) return undefined
-        const trailing = conn.inBytes
         conn.inBytes = new Uint8Array(0)
-        return utf8Decoder.decode(trailing)
+        return undefined
       }
       conn.inBytes = concatBytes(conn.inBytes, reply.data)
-      if (conn.inBytes.byteLength > MAX_REQUEST_BYTES && conn.inBytes.indexOf(0x0a) < 0) {
-        throw new Error('request exceeds 16 KiB limit')
-      }
     }
   }
 
@@ -489,7 +511,7 @@ export class HostControlServer {
   }
 
   private async handleLifecycleRegistration(conn: ClientConnection): Promise<void> {
-    if (conn.pid !== INIT_PID || this.lifecycleConn) {
+    if (conn.pid !== INIT_PID || this.lifecycleState !== LifecycleState.Pending) {
       await this.rejectLifecycle(conn)
       return
     }
@@ -500,20 +522,26 @@ export class HostControlServer {
       this.dropClient(conn)
       return
     }
-    if (conn.closed || this.lifecycleConn || conn.generation !== context.initImageGeneration) {
+    if (
+      conn.closed ||
+      this.lifecycleState !== LifecycleState.Pending ||
+      conn.generation !== context.initImageGeneration
+    ) {
       await this.rejectLifecycle(conn)
       return
     }
     conn.isLifecycle = true
+    this.lifecycleState = LifecycleState.Connected
     this.lifecycleConn = conn
     const reply = JSON.stringify({
       ok: true,
       console: { tty: context.consoleTty, generation: context.consoleGeneration },
     })
     await this.enqueueOutbound(conn, encode(reply + '\n'))
-    while (this.pendingLifecycleCommands.length > 0 && !conn.closed) {
-      const queued = this.pendingLifecycleCommands.shift()!
-      await this.enqueueOutbound(conn, encode(queued))
+    const queued = this.pendingLifecycleCommands.splice(0)
+    for (const line of queued) {
+      if (conn.closed) break
+      await this.enqueueOutbound(conn, encode(line))
     }
     await this.readLifecycleLoop(conn)
   }

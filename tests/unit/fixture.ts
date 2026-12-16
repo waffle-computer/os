@@ -303,6 +303,7 @@ export function fixture(
     disposed: boolean
   }[] = []
   let hostHub: MockLocalListenerHub | undefined
+  const hostHubs: MockLocalListenerHub[] = []
   let nextPts = 1
   let nextGen = 1
 
@@ -455,7 +456,10 @@ export function fixture(
       return {
         async listenLocal(opts: { directory: number; name: string }) {
           const mock = createMockLocalListener()
-          if (opts.name === HOST_SOCKET_NAME) hostHub = mock.hub
+          if (opts.name === HOST_SOCKET_NAME) {
+            hostHub = mock.hub
+            hostHubs.push(mock.hub)
+          }
           return {
             port: mock.port,
             async createMemfd(_bytes: Uint8Array, _options?: { readonly name?: string }) {
@@ -525,5 +529,6 @@ export function fixture(
     get hostHub() {
       return hostHub
     },
+    hostHubs,
   }
 }

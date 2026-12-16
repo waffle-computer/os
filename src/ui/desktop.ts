@@ -285,10 +285,20 @@ function connect(
 
   async function startCompositor() {
     if (compositor) return
+    if (session.state.closing || session.state.releasing || session.state.phase !== Phase.Ready) {
+      return
+    }
     const generation = ++compositorGeneration
     try {
       const wayland = await session.openWayland()
-      if (generation !== compositorGeneration) return
+      if (
+        generation !== compositorGeneration ||
+        session.state.closing ||
+        session.state.releasing ||
+        session.state.phase !== Phase.Ready
+      ) {
+        return
+      }
       compositor = new CompositorHost({
         container: stage,
         overlayRoot: mainRoot,
@@ -603,9 +613,12 @@ function connect(
     })
   }
 
+  let activeBootId: number | undefined
   session.onPrimaryExited = () => handleTerminalExited(PRIMARY_TERMINAL_ID)
+  session.onOutputError = (error) => primary.view.notice(describe(error))
   session.onSaveError = primary.view.notice
   session.onStopping = async () => {
+    activeBootId = undefined
     resetRetryAbort?.abort()
     resetRetryAbort = undefined
     confirmBar.cancelAll()
@@ -614,13 +627,15 @@ function connect(
     listen()
   }
   session.onChange = (state) => {
-    if (state.closing) return
+    if (state.closing || state.releasing) return
     if (state.phase === Phase.Booting) {
+      activeBootId = undefined
       primary.view.clear()
       announceStatus('Booting')
       return
     }
     if (state.phase === Phase.Resetting) {
+      activeBootId = undefined
       ensurePrimaryMounted()
       confirmBar.cancelAll()
       primary.view.clear()
@@ -628,6 +643,7 @@ function connect(
       return
     }
     if (state.phase !== Phase.Ready) {
+      activeBootId = undefined
       stopCompositor()
       return handleRecover(state)
     }
@@ -636,9 +652,12 @@ function connect(
       ? `${state.message} Ready · /home/user · ${backend}`
       : `Ready · /home/user · ${backend}`
     announceStatus(readyStatus)
-    if (!compositor) void startCompositor()
-    ensurePrimaryMounted()
-    primary.view.focus()
+    if (state.bootId !== activeBootId) {
+      activeBootId = state.bootId
+      if (!compositor) void startCompositor()
+      ensurePrimaryMounted()
+      primary.view.focus()
+    }
   }
   void session.open()
   return { openExtraTerminal, closeTerminalById }

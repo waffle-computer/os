@@ -42,9 +42,25 @@ test('live shell declines silent takeover across idle prompt, partial line, and 
   await page.keyboard.press('Enter')
   await expect(releaseBar).toBeVisible()
 
-  // 3. Deliberate click on [Release workspace] powers off PID 1, flushes OPFS, and releases lock.
+  // 3. Deliberate click on [Release workspace] powers off PID 1, flushes OPFS, and releases lock
+  //    without restarting the compositor on already-transferred Wayland ports.
+  const pageErrors: string[] = []
+  page.on('pageerror', (err) => pageErrors.push(err.message))
+  await owner.evaluate((s) => {
+    const origOpenWayland = s.openWayland.bind(s)
+    let calls = 0
+    Reflect.set(s, '__releaseWaylandCalls', () => calls)
+    Reflect.set(s, 'openWayland', () => {
+      calls++
+      return origOpenWayland()
+    })
+  })
   await releaseBar.locator('[data-action="release"]').click()
   await expect.poll(() => screen(page)).toContain('Workspace released. Press Enter to reopen:')
+  expect(
+    await owner.evaluate((s) => (Reflect.get(s, '__releaseWaylandCalls') as () => number)()),
+  ).toBe(0)
+  expect(pageErrors).toEqual([])
 
   // 4. Pressing r in Tab B immediately acquires OPFS with all persisted edits.
   await other.keyboard.press('r')

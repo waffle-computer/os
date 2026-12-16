@@ -33,10 +33,10 @@ export async function runShellCapture(
   await expect
     .poll(
       () =>
-        owner.evaluate(
-          async (s, path) => Boolean(await s.runtime.filesystem.lookup(path)),
-          donePath,
-        ),
+        owner.evaluate(async (s, path) => {
+          const text = await s.runtime.filesystem.readText(path).catch(() => undefined)
+          return text !== undefined && /^\d+\r?\n$/.test(text)
+        }, donePath),
       { timeout: 120_000 },
     )
     .toBe(true)
@@ -48,8 +48,12 @@ export async function runShellCapture(
         fs.readText(paths.outPath),
         fs.readText(paths.errPath),
       ])
+      const trimmed = (rc ?? '').trim()
+      if (!/^\d+$/.test(trimmed)) {
+        throw new Error(`Invalid exit status file contents: ${JSON.stringify(rc)}`)
+      }
       return {
-        code: Number((rc ?? '').trim()),
+        code: Number(trimmed),
         stdout: stdout ?? '',
         stderr: stderr ?? '',
       }

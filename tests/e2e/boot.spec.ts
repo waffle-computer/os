@@ -70,24 +70,49 @@ test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS
   await command(page, 'save', 'Synced /home/user to OPFS')
   await command(page, 'sync')
 
-  // Verify save failure surfaces concrete error and retry clears saveError during live shell.
+  // Verify filesystem flush failure sets visible saveError and retry clears it during live shell.
   await session.evaluate((s) => {
-    const origCheckpoint = s.checkpoint.bind(s)
+    const origRuntime = s.runtime
+    const origFs = origRuntime.filesystem
     let failOnce = true
-    Reflect.set(s, 'checkpoint', async () => {
-      if (failOnce) {
-        failOnce = false
-        return { ok: false, error: 'injected flush failure' }
-      }
-      return origCheckpoint()
+    const proxiedFs = new Proxy({} as typeof origFs, {
+      get(_target, prop) {
+        if (prop === 'flush') {
+          return async (path?: string) => {
+            if (failOnce) {
+              failOnce = false
+              throw new Error('injected flush failure')
+            }
+            return origFs.flush(path)
+          }
+        }
+        const value: unknown = Reflect.get(origFs, prop, origFs)
+        return typeof value === 'function' ? value.bind(origFs) : value
+      },
     })
+    const proxiedRuntime = new Proxy({} as typeof origRuntime, {
+      get(_target, prop) {
+        if (prop === 'filesystem') return proxiedFs
+        const value: unknown = Reflect.get(origRuntime, prop, origRuntime)
+        return typeof value === 'function' ? value.bind(origRuntime) : value
+      },
+    })
+    Reflect.set(s, 'runtime', proxiedRuntime)
+    Reflect.set(s, '__restoreRuntime', () => Reflect.set(s, 'runtime', origRuntime))
   })
-  const saveFail = await runShellCapture(page, 'save')
-  expect(saveFail.code).toBe(1)
-  expect(saveFail.stderr).toContain('injected flush failure')
-  const saveRetry = await runShellCapture(page, 'save')
-  expect(saveRetry.code).toBe(0)
-  expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
+  try {
+    const saveFail = await runShellCapture(page, 'save')
+    expect(saveFail.code).toBe(1)
+    expect(saveFail.stderr).toContain('injected flush failure')
+    expect(await session.evaluate((s) => s.state.saveError)).toContain('injected flush failure')
+    await expect.poll(() => screen(page)).toContain('injected flush failure')
+    const saveRetry = await runShellCapture(page, 'save')
+    expect(saveRetry.code).toBe(0)
+    expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
+    expect(await session.evaluate((s) => s.state.saveError)).toBeUndefined()
+  } finally {
+    await session.evaluate((s) => (Reflect.get(s, '__restoreRuntime') as () => void)())
+  }
 })
 
 async function hold(page: Page, pattern: string) {
