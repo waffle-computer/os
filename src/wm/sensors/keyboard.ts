@@ -118,7 +118,8 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #routeEscape(event: KeyboardEvent): boolean {
-    if (event.key !== ESCAPE_KEY || this.#doc.pointerLockElement !== null) return false
+    // Engines without Pointer Lock (iOS WebKit) leave `pointerLockElement` undefined.
+    if (event.key !== ESCAPE_KEY || this.#doc.pointerLockElement) return false
     const { engine, pointer } = this.#options
     if (pointer.active && pointer.cancel()) {
       this.#consume(event)

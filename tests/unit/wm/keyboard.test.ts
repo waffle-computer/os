@@ -217,6 +217,24 @@ describe('KeyboardRouter', () => {
     expect(log.downs).toEqual(['Escape'])
   })
 
+  test('Escape dismisses layers on an engine without Pointer Lock (undefined pointerLockElement)', () => {
+    const { h, log } = withClient(layer('confirm:1', LayerKind.Confirm, false))
+    h.doc.pointerLockElement = undefined
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(h.engine.layers).toEqual([])
+    expect(log.downs).toEqual([])
+  })
+
+  test('WM chords keep working during a page Pointer Lock', () => {
+    const { h, log } = withClient()
+    h.doc.pointerLockElement = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')
+    expect(h.engine.focusedId).toBe('wl-1')
+    const next = press(h, { ...CHORD, code: 'KeyL', key: 'L' })
+    expect(next.down.defaultPrevented).toBe(true)
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(log.downs).toEqual([])
+  })
+
   test('window blur releases the client keyboard and forgets swallowed keys', () => {
     const h = withWindows()
     const { client, log } = fakeClient(KeyForwardResult.Consumed)

@@ -159,9 +159,10 @@ export class PointerSensor implements EventListenerObject {
   /**
    * A page Pointer Lock (a Wayland client's `zwp_locked_pointer_v1`) owns the pointer: its
    * events start no WM gesture, and a lock that begins mid-gesture cancels the gesture.
+   * Engines without Pointer Lock (iOS WebKit) leave `pointerLockElement` undefined.
    */
   get #locked(): boolean {
-    return this.#doc.pointerLockElement !== null
+    return Boolean(this.#doc.pointerLockElement)
   }
 
   /** Cancels the current gesture; returns whether a move or resize was in progress. */

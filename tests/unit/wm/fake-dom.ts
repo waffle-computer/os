@@ -369,7 +369,8 @@ export class FakeDocument {
   readonly body: FakeElement
   readonly defaultView = new FakeWindow()
   activeElement: FakeElement | null = null
-  pointerLockElement: FakeElement | null = null
+  // Engines without Pointer Lock (iOS WebKit) leave this undefined.
+  pointerLockElement: FakeElement | null | undefined = null
   visibilityState = 'visible'
 
   constructor() {

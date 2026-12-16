@@ -347,4 +347,22 @@ describe('Pointer sensor under a page Pointer Lock', () => {
     h.clock.tick()
     expect(rectOf(h, 'wl-1')).toEqual(start)
   })
+
+  // A lock cleared without `pointerlockchange`, and an engine without Pointer Lock (iOS WebKit).
+  test.each([
+    ['cleared without pointerlockchange', null],
+    ['undefined on an engine without Pointer Lock', undefined],
+  ])('pointerLockElement %s never blocks drags or adopt()', (_, unlocked) => {
+    const { h, bar } = createWmHarness()
+    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+    h.doc.pointerLockElement = canvas
+    h.doc.pointerLockElement = unlocked
+    down(bar, 100, 100)
+    burst(h, 100, 100, 4, 10, 0)
+    expect(h.engine.interacting).toBe(true)
+    up(h)
+    h.clock.tick()
+    down(canvas, 300, 300)
+    expect(h.views.adopt('wl-1', null)).toBe(true)
+  })
 })
