@@ -22,8 +22,16 @@ export const HaltReason = {
 } as const
 export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
-export const Remedy = { Retry: 'retry' } as const
+export const Remedy = { Retry: 'retry', EraseWorkspace: 'erase-workspace' } as const
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
+
+export const Wait = {
+  /** A previous owner's OPFS handles are still closing. */
+  StorageHandoff: 'storage-handoff',
+  /** Another owner still holds the workspace lock. */
+  PreviousOwner: 'previous-owner',
+} as const
+export type Wait = (typeof Wait)[keyof typeof Wait]
 
 export interface State {
   readonly phase: Phase
@@ -38,6 +46,8 @@ export interface State {
   readonly closing?: boolean
   readonly releasing?: boolean
   readonly resetFailed?: boolean
+  /** Booting: what startup is waiting for; `message` says it for the user. */
+  readonly wait?: Wait
   /** Failed: the runtime's storage error code. */
   readonly code?: VfsErrorCode
   /** Failed: the browser's own error text, verbatim. */

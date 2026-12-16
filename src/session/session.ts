@@ -6,6 +6,7 @@ import {
   type LazyPathRegistration,
   type Runtime,
   type RuntimeOptions,
+  type RuntimeStartupStage,
   type RuntimeSupport,
   VfsError,
   type WorkspaceReleaseRequest,
@@ -36,10 +37,12 @@ import {
 import {
   checkSupport,
   describe,
+  endsWait,
   failure as failedFields,
   OPFS,
   RELOAD_GRACE_MS,
   replaceHome,
+  startupWait,
   StorageCode,
   storageInfo,
   WORKSPACE,
@@ -52,6 +55,7 @@ export interface Platform {
   createRuntime(options: RuntimeOptions): Runtime
   probeRuntimeSupport(): Promise<RuntimeSupport>
   requestTakeover: WorkspacesApi['requestTakeover']
+  eraseCorrupt: WorkspacesApi['eraseCorrupt']
 }
 
 export interface HostConfirmationPort {
@@ -76,6 +80,9 @@ const BUSY_MESSAGE = '/home/user is held by another tab'
 const HANDOFF_RETRY_MESSAGE =
   'A closing tab or worker still holds Waffle OS storage. Retrying once.'
 const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
+const ERASING_MESSAGE = 'Erasing the damaged workspace.'
+const ERASED_MESSAGE = 'Erased the damaged workspace.'
+const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
 
 const REFUSAL_MESSAGE = {
   [Refusal.Unresponsive]: 'The other tab did not respond. Close it or retry.',
@@ -211,21 +218,47 @@ export class Session {
   }
 
   open(): Promise<void> {
-    return this.start(false)
+    return this.start(() => this.boot(false))
   }
 
   takeOver(): Promise<void> {
     if (this.state.phase !== Phase.Busy) return Promise.resolve()
-    return this.start(true)
+    return this.start(() => this.boot(true))
   }
 
-  private start(takeover: boolean): Promise<void> {
+  /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
+  eraseWorkspace(): Promise<void> {
+    const { phase, code } = this.state
+    if (phase !== Phase.Failed || code !== StorageCode.CorruptDisk) return Promise.resolve()
+    return this.start(() => this.eraseAndBoot())
+  }
+
+  private start(action: () => Promise<void>): Promise<void> {
     if (this.closing || this.transition || this.runtime) {
       return this.closing ?? this.transition ?? Promise.resolve()
     }
     this.lifetime = new AbortController()
     this.ownerTeardown = false
-    return this.begin(Phase.Booting, () => this.boot(takeover))
+    return this.begin(Phase.Booting, action)
+  }
+
+  private async eraseAndBoot(): Promise<void> {
+    const { signal } = this.lifetime
+    this.update({ message: ERASING_MESSAGE })
+    try {
+      await this.platform.eraseCorrupt(WORKSPACE)
+    } catch (error) {
+      if (signal.aborted) return
+      const fields = failedFields(error)
+      this.publish({
+        phase: Phase.Failed,
+        ...fields,
+        message: `${ERASE_FAILED_MESSAGE} ${fields.message}`,
+      })
+      return
+    }
+    if (signal.aborted) return
+    await this.boot(false, undefined, ERASED_MESSAGE)
   }
 
   private begin(phase: Phase, action: () => Promise<void>): Promise<void> {
@@ -402,6 +435,7 @@ export class Session {
   private create(signal: AbortSignal): Runtime {
     const runtime: Runtime = this.platform.createRuntime({
       preparedReceipts: this.platform.image.units.map((unit) => unit.receipt),
+      onStartupStage: (stage, detail) => this.startupStage(signal, stage, detail),
       filesystem: {
         name: WORKSPACE,
         storage: OPFS,
@@ -433,6 +467,17 @@ export class Session {
     return runtime
   }
 
+  // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
+  private startupStage(signal: AbortSignal, stage: RuntimeStartupStage, detail: unknown): void {
+    if (signal.aborted || this.state.phase !== Phase.Booting) return
+    const wait = startupWait(stage, detail)
+    if (wait) {
+      this.update(wait)
+      return
+    }
+    if (this.state.wait && endsWait(stage)) this.update({ wait: undefined, message: undefined })
+  }
+
   private async bootFailed(
     error: unknown,
     signal: AbortSignal,
@@ -441,17 +486,21 @@ export class Session {
     this.hostControl?.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
-    const failure = await this.dispose()
+    const disposeFailure = await this.dispose()
     if (signal.aborted) return
-    if (failure) {
-      this.publish({ phase: Phase.Failed, message: failure })
-      return
-    }
     if (error instanceof VfsError && error.code === WORKSPACE_BUSY) {
       this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
       return
     }
     const fields = failedFields(error)
+    if (disposeFailure) {
+      this.publish({
+        phase: Phase.Failed,
+        ...fields,
+        message: `${fields.message} ${disposeFailure}`,
+      })
+      return
+    }
     if (retry && fields.code === StorageCode.HandoffTimeout) {
       this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
       await retry()

@@ -1,12 +1,16 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { current, open, screen, test } from './workspace'
+import { current, open, ready, screen, test } from './workspace'
 
 const BUSY = 'held by another tab'
 const TAKEOVER_PROMPT = 'Take over or retry'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
-const HELD = 'held'
-const SETTLE_TIMEOUT_MS = 60_000
+const STALE_WORKER = '__staleHandleWorker'
+const WORKSPACE_DIR = ['waffle-disks', 'waffle-os'] as const
+const HelperReply = { Held: 'held', Released: 'released', Removed: 'removed' } as const
+const HelperCommand = { Hold: 'hold', Release: 'release' } as const
+// Two 20 s handoff budgets (the first attempt and its one automatic retry) plus boot.
+const SETTLE_TIMEOUT_MS = 75_000
 const DEVTOOLS_STORAGE_TYPES = [
   'cookies',
   'file_systems',
@@ -22,7 +26,7 @@ const DEVTOOLS_STORAGE_TYPES = [
 ].join(',')
 
 test.skip(({ browserName }) => browserName !== 'chromium', 'Chromium contention text and CDP')
-test.describe.configure({ timeout: 120_000 })
+test.describe.configure({ timeout: 150_000 })
 
 async function recordStatus(context: BrowserContext) {
   await context.addInitScript((key) => {
@@ -45,11 +49,18 @@ async function settled(page: Page) {
   const session = await current(page)
   return session.evaluate(({ state }) => ({
     phase: state.phase,
+    wait: state.wait,
     code: state.code,
     detail: state.detail,
     remedy: state.remedy,
     message: state.message,
   }))
+}
+
+function phase(page: Page) {
+  return expect.poll(async () => (await settled(page).catch(() => undefined))?.phase, {
+    timeout: SETTLE_TIMEOUT_MS,
+  })
 }
 
 async function expectNeverBusy(page: Page) {
@@ -63,91 +74,186 @@ async function expectNeverBusy(page: Page) {
 async function holdHandle(helper: Page, file: string) {
   await helper.goto(MISSING)
   return helper.evaluate(
-    async ({ file, held }) => {
+    async ({ file, dir, reply, command, key }) => {
       const source = `
         onmessage = async ({ data }) => {
-          const root = await navigator.storage.getDirectory()
-          const disks = await root.getDirectoryHandle('waffle-disks')
-          const workspace = await disks.getDirectoryHandle('waffle-os')
-          const handle = await workspace.getFileHandle(data)
+          if (data === '${command.Release}') {
+            self.handle.close()
+            postMessage('${reply.Released}')
+            return
+          }
+          let directory = await navigator.storage.getDirectory()
+          for (const name of ${JSON.stringify(dir)}) directory = await directory.getDirectoryHandle(name)
+          const handle = await directory.getFileHandle(data)
           for (;;) {
             try {
               self.handle = await handle.createSyncAccessHandle()
-              postMessage('${held}')
+              postMessage('${reply.Held}')
               return
-            } catch (error) {
+            } catch {
               await new Promise((resolve) => setTimeout(resolve, 100))
             }
           }
         }
       `
       const worker = new Worker(URL.createObjectURL(new Blob([source])))
-      const reply = await new Promise((resolve) => {
+      Reflect.set(window, key, worker)
+      return new Promise((resolve, reject) => {
         worker.onmessage = ({ data }) => resolve(data)
+        worker.onerror = (event) => reject(new Error(event.message))
         worker.postMessage(file)
       })
-      Reflect.set(window, 'staleHandleWorker', worker)
-      return reply
     },
-    { file, held: HELD },
+    { file, dir: WORKSPACE_DIR, reply: HelperReply, command: HelperCommand, key: STALE_WORKER },
+  )
+}
+
+function releaseHandle(helper: Page) {
+  return helper.evaluate(
+    ({ key, command }) => {
+      const worker = Reflect.get(window, key) as Worker
+      return new Promise((resolve, reject) => {
+        worker.onmessage = ({ data }) => resolve(data)
+        worker.onerror = (event) => reject(new Error(event.message))
+        worker.postMessage(command.Release)
+      })
+    },
+    { key: STALE_WORKER, command: HelperCommand },
+  )
+}
+
+// Delete the volume's `meta` and keep its extents, as a partial site clear can. The closed page's
+// storage worker may still hold `meta` for a moment, so retry until it lets go.
+async function removeMeta(helper: Page) {
+  await helper.goto(MISSING)
+  return helper.evaluate(
+    async ({ dir, removed }) => {
+      let directory = await navigator.storage.getDirectory()
+      for (const name of dir) directory = await directory.getDirectoryHandle(name)
+      for (;;) {
+        try {
+          await directory.removeEntry('meta')
+          const names: string[] = []
+          for await (const name of directory.keys()) names.push(name)
+          return { reply: removed, names }
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 100))
+        }
+      }
+    },
+    { dir: WORKSPACE_DIR, removed: HelperReply.Removed },
   )
 }
 
 const HANDOFF_TIMEOUT = 'STORAGE_HANDOFF_TIMEOUT'
-const IO_ERROR = 'IO_ERROR'
-// The runtime's extent window starts when `meta` opens, so whether boot first opens `e0` inside
-// it (handoff timeout) or after it (EIO) depends on boot timing. Both are honest verdicts.
-const VERDICTS = { meta: [HANDOFF_TIMEOUT], e0: [HANDOFF_TIMEOUT, IO_ERROR] } as const
+const STORAGE_HANDOFF = 'storage-handoff'
 
-for (const [file, codes] of Object.entries(VERDICTS)) {
-  test(`a stale ${file} handle fails with the browser's text and never offers takeover`, async ({
-    context,
-    page,
-  }) => {
-    await open(page)
-    expect(await holdHandle(page, file)).toBe(HELD)
-
-    await recordStatus(context)
-    const app = await context.newPage()
-    await app.goto('/')
-    await expect
-      .poll(async () => (await settled(app).catch(() => undefined))?.phase, {
-        timeout: SETTLE_TIMEOUT_MS,
-      })
-      .toBe('failed')
-    const state = await settled(app)
-    expect(codes).toContain(state.code)
-    expect(state.remedy).toBe('retry')
-    expect(state.detail).toContain('NoModificationAllowedError: ')
-    expect(state.message).toContain(state.detail)
-    expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
-    await expect(app.getByRole('status')).toContainText('NoModificationAllowedError')
-    await expectNeverBusy(app)
-  })
-}
-
-for (const [label, storageTypes] of [
-  ['all', 'all'],
-  ['the DevTools list', DEVTOOLS_STORAGE_TYPES],
-] as const) {
-  test(`clearing site data (${label}) and reloading never reports another tab`, async ({
-    context,
-    page,
-    baseURL,
-  }) => {
-    await recordStatus(context)
-    await open(page)
-    const cdp = await context.newCDPSession(page)
-    await cdp.send('Storage.clearDataForOrigin', {
-      origin: new URL(baseURL!).origin,
-      storageTypes,
+function untilHandoffWait(page: Page) {
+  return expect
+    .poll(async () => (await settled(page).catch(() => undefined))?.wait, {
+      timeout: SETTLE_TIMEOUT_MS,
     })
-    await page.reload({ waitUntil: 'commit' })
-    await expect
-      .poll(async () => (await settled(page).catch(() => undefined))?.phase, {
-        timeout: SETTLE_TIMEOUT_MS,
-      })
-      .toMatch(/^(ready|failed)$/)
-    await expectNeverBusy(page)
+    .toBe(STORAGE_HANDOFF)
+}
+
+async function expectHandoffTimeout(app: Page, file: string) {
+  await phase(app).toBe('failed')
+  const state = await settled(app)
+  expect(state.code).toBe(HANDOFF_TIMEOUT)
+  expect(state.remedy).toBe('retry')
+  expect(state.detail).toContain('NoModificationAllowedError: ')
+  expect(state.message).toContain(state.detail)
+  expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
+  await expect(app.getByRole('status')).toContainText('NoModificationAllowedError')
+  await expectNeverBusy(app)
+}
+
+// Hold `file` from a stale worker, open the app in a new page and wait until it reports the wait.
+async function bootPastStaleHandle(context: BrowserContext, page: Page, file: string) {
+  await open(page)
+  expect(await holdHandle(page, file)).toBe(HelperReply.Held)
+  await recordStatus(context)
+  const app = await context.newPage()
+  await app.goto('/')
+  await untilHandoffWait(app)
+  expect((await settled(app)).message).toContain(`waffle-disks/waffle-os/${file}`)
+  return app
+}
+
+for (const file of ['meta', 'e0']) {
+  test(`a stale ${file} handle held forever waits, then fails with the browser's text`, async ({
+    context,
+    page,
+  }) => {
+    const app = await bootPastStaleHandle(context, page, file)
+    await expectHandoffTimeout(app, file)
   })
 }
+
+test('a stale meta handle released during the wait boots to Ready', async ({ context, page }) => {
+  const app = await bootPastStaleHandle(context, page, 'meta')
+  expect(await releaseHandle(page)).toBe(HelperReply.Released)
+  await ready(app)
+  const state = await settled(app)
+  expect(state.wait).toBeUndefined()
+  expect(state.code).toBeUndefined()
+  await expectNeverBusy(app)
+})
+
+async function clearSiteDataAndReload(context: BrowserContext, page: Page, storageTypes: string) {
+  await recordStatus(context)
+  await open(page)
+  const cdp = await context.newCDPSession(page)
+  const { origin } = new URL(page.url())
+  await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes })
+  await page.reload({ waitUntil: 'commit' })
+}
+
+test('clearing all site data and reloading at once reaches Ready', async ({ context, page }) => {
+  await clearSiteDataAndReload(context, page, 'all')
+  await ready(page)
+  await expectNeverBusy(page)
+})
+
+// Chromium keeps the lock of a sync access handle open while `file_systems` is cleared without
+// the rest of the storage key, until the browser restarts, so no wait can reach Ready here.
+test('clearing site data the way DevTools does and reloading reports the held file', async ({
+  context,
+  page,
+}) => {
+  await clearSiteDataAndReload(context, page, DEVTOOLS_STORAGE_TYPES)
+  await untilHandoffWait(page)
+  await expectHandoffTimeout(page, 'meta')
+})
+
+test('a workspace with extents but no meta offers erase, which boots an empty workspace', async ({
+  context,
+  page,
+}) => {
+  await open(page)
+  const session = await current(page)
+  await session.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/before-erase', 'x'))
+  await session.evaluate((s) => s.checkpoint())
+  expect(
+    await session.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase')),
+  ).toBeDefined()
+  const removed = await removeMeta(page)
+  expect(removed.reply).toBe(HelperReply.Removed)
+  expect(removed.names).not.toContain('meta')
+  expect(removed.names.length).toBeGreaterThan(0)
+
+  const app = await context.newPage()
+  await app.goto('/')
+  await phase(app).toBe('failed')
+  const failed = await settled(app)
+  expect(failed.code).toBe('CORRUPT_DISK')
+  expect(failed.remedy).toBe('erase-workspace')
+  await expect(app.getByRole('status')).toContainText('damaged')
+
+  const erasing = await current(app)
+  await erasing.evaluate((s) => s.eraseWorkspace())
+  await ready(app)
+  const fresh = await current(app)
+  const survivor = await fresh.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase'))
+  expect(survivor).toBeUndefined()
+})

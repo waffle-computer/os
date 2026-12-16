@@ -9,9 +9,10 @@ import {
   type RuntimeFilesystem,
   type RuntimeSupport,
   type RootedFilesystem,
+  type RuntimeStartupStage,
   type VfsErrorCode,
 } from '@waffle-os/runtime'
-import { Remedy, type State } from './state'
+import { Remedy, Wait, type State } from './state'
 
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
@@ -38,6 +39,7 @@ export function describe(error: unknown) {
 }
 
 export const StorageCode = {
+  CorruptDisk: 'CORRUPT_DISK',
   HandoffTimeout: 'STORAGE_HANDOFF_TIMEOUT',
   IoError: 'IO_ERROR',
   Unavailable: 'STORAGE_UNAVAILABLE',
@@ -52,6 +54,11 @@ interface Advice {
 }
 
 const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
+  [StorageCode.CorruptDisk]: {
+    lead: 'The Waffle OS workspace is damaged.',
+    hint: 'Erase it to start again with an empty /home/user.',
+    remedy: Remedy.EraseWorkspace,
+  },
   [StorageCode.HandoffTimeout]: {
     lead: 'A closing tab or worker still holds Waffle OS storage.',
     remedy: Remedy.Retry,
@@ -83,6 +90,49 @@ export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detai
   const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
   const message = [lead, describe(error), hint].filter(Boolean).join(' ')
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
+}
+
+export const StartupStage = {
+  LockWaiting: 'lock-waiting',
+  LockAcquired: 'lock-acquired',
+  StorageHandoff: 'storage-handoff',
+  StorageReady: 'storage-ready',
+} as const satisfies Record<string, RuntimeStartupStage>
+
+const STAGE_WAIT: Partial<Record<RuntimeStartupStage, Wait>> = {
+  [StartupStage.LockWaiting]: Wait.PreviousOwner,
+  [StartupStage.StorageHandoff]: Wait.StorageHandoff,
+}
+
+const WAIT_OVER: readonly RuntimeStartupStage[] = [
+  StartupStage.LockAcquired,
+  StartupStage.StorageReady,
+]
+
+const UNNAMED_FILE = 'Waffle OS storage'
+
+function heldFile(detail: unknown): string {
+  if (typeof detail !== 'object' || detail === null || !('file' in detail)) return UNNAMED_FILE
+  return typeof detail.file === 'string' ? detail.file : UNNAMED_FILE
+}
+
+const WAIT_MESSAGE: Record<Wait, (detail: unknown) => string> = {
+  [Wait.PreviousOwner]: () => 'Waiting for the previous Waffle OS session to close.',
+  [Wait.StorageHandoff]: (detail) =>
+    `Waiting for a closing tab or worker to release ${heldFile(detail)}.`,
+}
+
+/** The Booting fields for a startup stage that waits on a previous owner, if it is one. */
+export function startupWait(
+  stage: RuntimeStartupStage,
+  detail: unknown,
+): Required<Pick<State, 'wait' | 'message'>> | undefined {
+  const wait = STAGE_WAIT[stage]
+  return wait ? { wait, message: WAIT_MESSAGE[wait](detail) } : undefined
+}
+
+export function endsWait(stage: RuntimeStartupStage): boolean {
+  return WAIT_OVER.includes(stage)
 }
 
 export async function storageInfo(storage?: StorageManager) {
