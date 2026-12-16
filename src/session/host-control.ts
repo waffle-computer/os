@@ -46,7 +46,7 @@ const LifecycleState = {
   Disconnected: 'disconnected',
 } as const
 type LifecycleState = (typeof LifecycleState)[keyof typeof LifecycleState]
-const LifecycleEvent = {
+export const LifecycleEvent = {
   OpenTty: 'open-tty',
   CloseTty: 'close-tty',
   Shutdown: 'shutdown',

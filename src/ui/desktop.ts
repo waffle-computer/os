@@ -35,7 +35,7 @@ interface ManagedTerminal {
   readonly mount: HTMLElement
   readonly primary: boolean
   port?: ManagedTerminalPort
-  disposed?: boolean
+  readonly lifecycle?: { disposed: boolean }
 }
 
 interface DesktopController {
@@ -361,7 +361,7 @@ function connect(
 
   function disposeSecondaryEntry(term: ManagedTerminal) {
     if (term.primary) return
-    term.disposed = true
+    if (term.lifecycle) term.lifecycle.disposed = true
     if (term.port) term.port.io.output = undefined
     wmShell.tree.removeWindow(term.id)
     if (terminals.delete(term.id)) {
@@ -406,7 +406,7 @@ function connect(
       await session.closePrimaryTerminal()
       return
     }
-    term.disposed = true
+    if (term.lifecycle) term.lifecycle.disposed = true
     if (term.port) term.port.io.output = undefined
     wmShell.tree.removeWindow(id)
     await term.port?.close()
@@ -417,21 +417,27 @@ function connect(
     if (session.state.phase !== Phase.Ready || session.state.closing || session.state.releasing) {
       return null
     }
+    const { bootId } = session.state
+    const isSameLiveBoot = () =>
+      session.state.phase === Phase.Ready &&
+      !session.state.closing &&
+      !session.state.releasing &&
+      session.state.bootId === bootId
     const id = allocateId()
     const mount = document.createElement('div')
     mount.className = 'wos-terminal-mount'
     mount.dataset.terminalId = id
     let port: ManagedTerminalPort | undefined
     let view: View
-    let viewDisposed = false
+    const lifecycle = { disposed: false }
     const safeNotice = (message: string) => {
-      if (viewDisposed || terminals.get(id)?.disposed) return
+      if (lifecycle.disposed) return
       view.notice(message)
     }
     try {
       view = await openTerminal(mount, {
         resize: (cols, rows) => port?.io.resize(cols, rows),
-        attached: () => session.state.phase === Phase.Ready && Boolean(port?.io.attached),
+        attached: () => isSameLiveBoot() && Boolean(port?.io.attached),
         writeInput: (bytes) => port?.io.send(bytes) ?? Promise.resolve(),
         controlChanged,
         report: (error) => safeNotice(describe(error)),
@@ -441,8 +447,8 @@ function connect(
       primary.view.notice(describe(error))
       return null
     }
-    if (session.state.phase !== Phase.Ready || session.state.closing || session.state.releasing) {
-      viewDisposed = true
+    if (!isSameLiveBoot()) {
+      lifecycle.disposed = true
       view.dispose()
       mount.remove()
       return null
@@ -457,13 +463,21 @@ function connect(
       },
     )
     if (!opened) {
-      viewDisposed = true
+      lifecycle.disposed = true
+      view.dispose()
+      mount.remove()
+      return null
+    }
+    if (!isSameLiveBoot()) {
+      lifecycle.disposed = true
+      opened.io.output = undefined
+      await opened.close()
       view.dispose()
       mount.remove()
       return null
     }
     port = opened
-    const term: ManagedTerminal = { id, view, mount, primary: false, port }
+    const term: ManagedTerminal = { id, view, mount, primary: false, port, lifecycle }
     terminals.set(id, term)
     wmShell.tree.addWindow({
       id,

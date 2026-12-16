@@ -452,6 +452,7 @@ test('user closing tty2 during paused tty-exited drain and pending close before 
     }) + '\n',
   )
   await handle3Drained.promise
+  await port3!.close()
   expect(handle3.drained).toBe(true)
   expect(exited3).toBe(0)
   expect(failed3).toBeUndefined()

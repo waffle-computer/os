@@ -152,18 +152,17 @@ export function createMockLocalListener(): {
     }
   }
 
+  const toReceiveReply = (item: RxQueueItem) => ({
+    data: item.kind === 'data' ? item.data : new Uint8Array(0),
+    errno: item.kind === 'error' ? item.errno : 0,
+  })
+
   const pushRx = (client: MockClientState, item: RxQueueItem) => {
     if (client.serverClosed) return
     if (client.rxWaiter) {
       const wake = client.rxWaiter
       client.rxWaiter = undefined
-      if (item.kind === 'data') {
-        wake({ data: item.data, errno: 0 })
-      } else if (item.kind === 'error') {
-        wake({ data: new Uint8Array(0), errno: item.errno })
-      } else {
-        wake({ data: new Uint8Array(0), errno: 0 })
-      }
+      wake(toReceiveReply(item))
       return
     }
     client.rxQueue.push(item)
@@ -215,9 +214,7 @@ export function createMockLocalListener(): {
     }
     if (req.op === 'receive') {
       if (client.rxQueue.length > 0) {
-        const next = client.rxQueue.shift()!
-        const data = next.kind === 'data' ? next.data : new Uint8Array(0)
-        const errno = next.kind === 'error' ? next.errno : 0
+        const { data, errno } = toReceiveReply(client.rxQueue.shift()!)
         port.postMessage({ op: 'reply', id: req.id, errno, data } satisfies LocalSocketEvent)
         return
       }

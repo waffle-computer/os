@@ -18,7 +18,7 @@ import {
   type HostCommandDelegate,
   type StatusSnapshot,
 } from './host-commands'
-import { HostControlServer, type InitLifecycleEvent } from './host-control'
+import { HostControlServer, LifecycleEvent, type InitLifecycleEvent } from './host-control'
 import { registerCatalogLazyPaths, specForCommittedUnits } from './lazy-paths'
 import type { Confirmation } from './ownership'
 import { Provisioner } from './provision'
@@ -107,10 +107,17 @@ function notifySafely(fn: (() => void) | undefined): void {
   }
 }
 
-function formatInitExit(outcome: Extract<BootOutcome, { readonly kind: 'init-exited' }>): string {
+const ProcessExitKind = {
+  Exited: 'exited',
+  Signaled: 'signaled',
+} as const
+
+function formatInitExit(
+  outcome: Extract<BootOutcome, { readonly kind: typeof BootOutcomeKind.INIT_EXITED }>,
+): string {
   const { exit } = outcome
-  if (exit.kind === 'exited') return `exit code ${exit.code}`
-  if (exit.kind === 'signaled') return `signal ${exit.code}`
+  if (exit.kind === ProcessExitKind.Exited) return `exit code ${exit.code}`
+  if (exit.kind === ProcessExitKind.Signaled) return `signal ${exit.code}`
   return `status ${exit.status}`
 }
 
@@ -317,6 +324,7 @@ export class Session {
       this.primaryIo.onError = (error) => notifySafely(() => this.onOutputError?.(error))
       this.primaryIo.attach(boot.console)
       const consoleReady = await boot.console.ready
+      signal.throwIfAborted()
       const primaryEntry: TrackedTerminal = {
         key: terminalKey(CONSOLE_TTY, consoleReady.generation),
         tty: CONSOLE_TTY,
@@ -578,7 +586,7 @@ export class Session {
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
     if (!entry) return
-    if (event.event === 'tty-started') {
+    if (event.event === LifecycleEvent.TtyStarted) {
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       return
@@ -586,7 +594,7 @@ export class Session {
     entry.handshakeDone = true
     entry.closed = true
     this.terminals.delete(key)
-    const failure = event.event === 'tty-failed' ? event.error : undefined
+    const failure = event.event === LifecycleEvent.TtyFailed ? event.error : undefined
     this.finishTerminalDrain(boot, entry, failure)
   }
 
