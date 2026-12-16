@@ -714,7 +714,11 @@ export class Session {
     const disposeFailure = await this.dispose()
     if (signal.aborted) return
     const fields = failedFields(error)
-    if (!disposeFailure && plan.retryHandoff !== false && fields.code === StorageCode.HandoffTimeout) {
+    if (
+      !disposeFailure &&
+      plan.retryHandoff !== false &&
+      fields.code === StorageCode.HandoffTimeout
+    ) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
       this.retry = { ...plan, retryHandoff: false }
       this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })

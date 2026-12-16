@@ -65,7 +65,10 @@ test('a follower whose leader closed boots from the saved disk and says so', asy
   presence.rejoin()
   const seen = await states
   expect(seen[0]).toMatchObject({ phase: Phase.Booting, message: LEADER_CLOSED_MESSAGE })
-  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: LEADER_CLOSED_MESSAGE })
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Ready,
+    message: LEADER_CLOSED_MESSAGE,
+  })
   expect(harness.boots).toHaveLength(1)
   await harness.session.close()
 })
