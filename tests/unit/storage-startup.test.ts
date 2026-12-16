@@ -51,6 +51,7 @@ test('a storage handoff timeout retries once, then reports the browser text with
     remedy: Remedy.Retry,
   })
   expect(session.state.message).toContain(CONTENDED.message)
+  expect(session.state.message).toContain('restart the browser')
   expect(session.state.message).not.toContain('held by another tab')
 })
 
@@ -199,6 +200,23 @@ test('a corrupt workspace offers erase, which erases after teardown and boots fr
   await session.close()
 })
 
+test('an erase that finds the workspace still held reports the hold and claims nothing', async () => {
+  const { session, options, platform } = await openThrough([corrupt])
+  platform.eraseCorrupt = async () => {
+    throw handoffTimeout()
+  }
+  await session.eraseWorkspace()
+  expect(options).toHaveLength(1)
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: StorageCode.HandoffTimeout,
+    remedy: Remedy.Retry,
+  })
+  expect(session.state.message).toContain('not erased')
+  expect(session.state.message).toContain('restart the browser')
+  expect(session.state.message).not.toContain('Erased')
+})
+
 test('a refused erase reports why and does not boot', async () => {
   const { session, options, platform } = await openThrough([corrupt])
   const refusal = 'Workspace waffle-os is open in another owner'
@@ -213,9 +231,17 @@ test('a refused erase reports why and does not boot', async () => {
 })
 
 test('erase is offered only for a corrupt workspace', async () => {
-  const { session, events } = await openThrough([() => new VfsErrnoError(Errno.EIO, 'read failed')])
+  const { session, events } = await openThrough([
+    () => new VfsErrnoError(Errno.EIO, 'read failed'),
+    handoffTimeout,
+    handoffTimeout,
+  ])
   await session.eraseWorkspace()
   expect(session.state.code).toBe(StorageCode.IoError)
+  await session.open()
+  expect(session.state).toMatchObject({ code: StorageCode.HandoffTimeout, remedy: Remedy.Retry })
+  await session.eraseWorkspace()
+  expect(session.state.code).toBe(StorageCode.HandoffTimeout)
   await session.open()
   await session.eraseWorkspace()
   expect(session.state.phase).toBe(Phase.Ready)

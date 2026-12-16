@@ -59,8 +59,11 @@ const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
     hint: 'Erase it to start again with an empty /home/user.',
     remedy: Remedy.EraseWorkspace,
   },
+  // The error cannot tell a slow handoff from a lock the browser never releases, so both get
+  // the advice that works for the second.
   [StorageCode.HandoffTimeout]: {
-    lead: 'A closing tab or worker still holds Waffle OS storage.',
+    lead: "The browser is still holding this workspace's storage.",
+    hint: 'Close every tab of this site and restart the browser, then retry.',
     remedy: Remedy.Retry,
   },
   [StorageCode.IoError]: { lead: 'Waffle OS storage failed.', remedy: Remedy.Retry },

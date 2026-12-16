@@ -164,6 +164,7 @@ async function expectHandoffTimeout(app: Page, file: string) {
   expect(state.detail).toContain('NoModificationAllowedError: ')
   expect(state.message).toContain(state.detail)
   expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
+  expect(state.message).toContain('restart the browser')
   await expect(app.getByRole('status')).toContainText('NoModificationAllowedError')
   await expectNeverBusy(app)
 }
