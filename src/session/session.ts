@@ -7,6 +7,7 @@ import {
   type Runtime,
   type RuntimeOptions,
   type RuntimeSupport,
+  VfsError,
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import type { WorkspacesApi } from '@waffle-os/runtime/workspaces'
@@ -35,9 +36,11 @@ import {
 import {
   checkSupport,
   describe,
+  failure as failedFields,
   OPFS,
   RELOAD_GRACE_MS,
   replaceHome,
+  StorageCode,
   storageInfo,
   WORKSPACE,
 } from './storage'
@@ -70,6 +73,8 @@ const RELEASE_FORCE_CAP_MS = 1_500
 const POWER_SHUTDOWN_TIMEOUT_MS = 2_000
 const POWER_FORCE_BUFFER_MS = 800
 const BUSY_MESSAGE = '/home/user is held by another tab'
+const HANDOFF_RETRY_MESSAGE =
+  'A closing tab or worker still holds Waffle OS storage. Retrying once.'
 const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 
 const REFUSAL_MESSAGE = {
@@ -259,7 +264,12 @@ export class Session {
     }
   }
 
-  private async boot(takeover: boolean, pinned?: Manifest, message?: string): Promise<void> {
+  private async boot(
+    takeover: boolean,
+    pinned?: Manifest,
+    message?: string,
+    retryHandoff = true,
+  ): Promise<void> {
     const { signal } = this.lifetime
     try {
       signal.throwIfAborted()
@@ -361,7 +371,8 @@ export class Session {
       })
       if (!pinned && !signal.aborted) this.image.start()
     } catch (error) {
-      await this.bootFailed(error, signal)
+      const retry = retryHandoff ? () => this.boot(false, pinned, message, false) : undefined
+      await this.bootFailed(error, signal, retry)
     }
   }
 
@@ -422,21 +433,31 @@ export class Session {
     return runtime
   }
 
-  private async bootFailed(error: unknown, signal: AbortSignal): Promise<void> {
+  private async bootFailed(
+    error: unknown,
+    signal: AbortSignal,
+    retry?: () => Promise<void>,
+  ): Promise<void> {
     this.hostControl?.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
     const failure = await this.dispose()
     if (signal.aborted) return
-    if (!failure && error instanceof Error && 'code' in error && error.code === WORKSPACE_BUSY) {
+    if (failure) {
+      this.publish({ phase: Phase.Failed, message: failure })
+      return
+    }
+    if (error instanceof VfsError && error.code === WORKSPACE_BUSY) {
       this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
       return
     }
-    const detail = failure ?? describe(error)
-    this.publish({
-      phase: Phase.Failed,
-      message: `${detail} Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.`,
-    })
+    const fields = failedFields(error)
+    if (retry && fields.code === StorageCode.HandoffTimeout) {
+      this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
+      await retry()
+      return
+    }
+    this.publish({ phase: Phase.Failed, ...fields })
   }
 
   private handleReleaseRequest(
