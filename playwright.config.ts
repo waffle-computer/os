@@ -1,21 +1,44 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig, type Project } from '@playwright/test'
 import getPort from 'get-port'
+import {
+  E2eGpuMode,
+  HARDWARE_GPU_PROJECT,
+  HARDWARE_GPU_TAG,
+  hardwareWebGpuArgs,
+} from './tests/e2e/gpu-mode'
 
 const host = '127.0.0.1'
 const port = process.env.PREVIEW_PORT ?? String(await getPort({ host }))
 process.env.PREVIEW_PORT = port
 const baseURL = `http://${host}:${port}`
+const hardwareTag = new RegExp(HARDWARE_GPU_TAG)
+
+// `WAFFLE_E2E_GPU=hardware` runs only the hardware-adapter specs on a real GPU.
+const projects: Project[] =
+  process.env.WAFFLE_E2E_GPU === E2eGpuMode.Hardware
+    ? [
+        {
+          name: HARDWARE_GPU_PROJECT,
+          grep: hardwareTag,
+          use: {
+            browserName: 'chromium',
+            launchOptions: { args: hardwareWebGpuArgs(process.platform).slice() },
+          },
+        },
+      ]
+    : [
+        { name: 'chromium', grepInvert: hardwareTag, use: { browserName: 'chromium' } },
+        { name: 'firefox', grepInvert: hardwareTag, use: { browserName: 'firefox' } },
+        { name: 'webkit', grepInvert: hardwareTag, use: { browserName: 'webkit' } },
+      ]
+
 export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 60_000,
   expect: { timeout: 20_000 },
   workers: 2,
   use: { baseURL },
-  projects: [
-    { name: 'chromium', use: { browserName: 'chromium' } },
-    { name: 'firefox', use: { browserName: 'firefox' } },
-    { name: 'webkit', use: { browserName: 'webkit' } },
-  ],
+  projects,
   webServer: {
     command: `bun run preview --host ${host} --port ${port} --strictPort`,
     url: baseURL,

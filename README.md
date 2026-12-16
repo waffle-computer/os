@@ -15,4 +15,15 @@ Use `pkg list` to see what is installed and `pkg install NAME` to retry a downlo
 
 Only one tab can write at a time. Press `t` to ask the idle tab to save and release the workspace or `r` to retry. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
 
+## Tests on a real GPU
+
+`bun run e2e` runs Chromium, Firefox and WebKit on software rendering. Specs tagged `@hardware-gpu` need a real WebGPU adapter and run only when you opt in:
+
+```sh
+bun run build
+WAFFLE_E2E_GPU=hardware bun run e2e
+```
+
+This runs one `chromium-hw` project with headless Chromium on the machine's GPU: Vulkan through ANGLE on Linux, Metal on macOS. Linux needs a working Vulkan driver (`vulkaninfo --summary` lists the GPU). The smoke spec fails when the page or a Worker gets a fallback or software adapter, and attaches the adapter's vendor, architecture, features and limits to the report.
+
 See the [ownership map](docs/architecture/owners.md) and [verification commands](AGENTS.md).

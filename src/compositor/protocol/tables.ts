@@ -454,6 +454,61 @@ export const PROTOCOL_INTERFACES: Readonly<Record<string, InterfaceSpec>> = {
     ],
     events: [],
   },
+  zwp_relative_pointer_manager_v1: {
+    version: 1,
+    requests: [
+      ['destroy', 1, '', [], 1],
+      ['get_relative_pointer', 1, 'no', ['zwp_relative_pointer_v1', 'wl_pointer']],
+    ],
+    events: [],
+  },
+  zwp_relative_pointer_v1: {
+    version: 1,
+    requests: [['destroy', 1, '', [], 1]],
+    events: [['relative_motion', 1, 'uuffff']],
+  },
+  zwp_pointer_constraints_v1: {
+    version: 1,
+    requests: [
+      ['destroy', 1, '', [], 1],
+      [
+        'lock_pointer',
+        1,
+        'noo?ou',
+        ['zwp_locked_pointer_v1', 'wl_surface', 'wl_pointer', 'wl_region'],
+      ],
+      [
+        'confine_pointer',
+        1,
+        'noo?ou',
+        ['zwp_confined_pointer_v1', 'wl_surface', 'wl_pointer', 'wl_region'],
+      ],
+    ],
+    events: [],
+  },
+  zwp_locked_pointer_v1: {
+    version: 1,
+    requests: [
+      ['destroy', 1, '', [], 1],
+      ['set_cursor_position_hint', 1, 'ff'],
+      ['set_region', 1, '?o', ['wl_region']],
+    ],
+    events: [
+      ['locked', 1, ''],
+      ['unlocked', 1, ''],
+    ],
+  },
+  zwp_confined_pointer_v1: {
+    version: 1,
+    requests: [
+      ['destroy', 1, '', [], 1],
+      ['set_region', 1, '?o', ['wl_region']],
+    ],
+    events: [
+      ['confined', 1, ''],
+      ['unconfined', 1, ''],
+    ],
+  },
   waffle_webgpu_manager_v1: {
     version: 1,
     requests: [
