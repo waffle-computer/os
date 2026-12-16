@@ -33,7 +33,11 @@ export async function runShellCapture(
   page: Page,
   shellCmd: string,
   tag = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+): Promise<{
+  readonly code: number
+  readonly stdout: string
+  readonly stderr: string
+}> {
   const outPath = `/tmp/${tag}.out`
   const errPath = `/tmp/${tag}.err`
   const donePath = `/tmp/${tag}.rc`
@@ -84,8 +88,8 @@ export async function paste(page: Page, value: string) {
 }
 
 // Exec of an uninstalled program waits for its install to commit, which takes a while under load.
-async function catRunning(owner: Awaited<ReturnType<typeof current>>) {
-  return owner.evaluate(async (s) => {
+async function running(owner: Awaited<ReturnType<typeof current>>, name: string) {
+  return owner.evaluate(async (s, program) => {
     const fs = s.runtime.filesystem
     const decoder = new TextDecoder()
     const names: string[] = []
@@ -97,27 +101,35 @@ async function catRunning(owner: Awaited<ReturnType<typeof current>>) {
     } finally {
       await root.close()
     }
-    for (const name of names) {
-      if (!/^\d+$/.test(name)) continue
-      const status = await fs.readText(`/proc/${name}/status`).catch(() => '')
-      if (status && /^Name:\s+cat$/m.test(status)) return true
+    const line = new RegExp(`^Name:\\s+${program}$`, 'm')
+    for (const pid of names) {
+      if (!/^\d+$/.test(pid)) continue
+      const status = await fs.readText(`/proc/${pid}/status`).catch(() => '')
+      if (status && line.test(status)) return true
     }
     return false
-  })
+  }, name)
+}
+
+/** Waits until a process named `name` runs, after any on-demand install of its program. */
+export async function launched(page: Page, name: string) {
+  const owner = await current(page)
+  await expect.poll(() => running(owner, name), { timeout: 120_000 }).toBe(true)
 }
 
 export async function cat(page: Page) {
-  const owner = await current(page)
   await submit(page, 'cat')
   await expect.poll(() => screen(page)).toMatch(/~ \$ cat$/)
-  await expect.poll(() => catRunning(owner), { timeout: 120_000 }).toBe(true)
+  await launched(page, 'cat')
 }
 
 export async function installBinary(page: Page, path: string, bytes: Uint8Array): Promise<void> {
   const session = await current(page)
   await session.evaluate(
     (s, args) =>
-      s.runtime.filesystem.writeFile(args.path, new Uint8Array(args.bytes), { mode: 0o755 }),
+      s.runtime.filesystem.writeFile(args.path, new Uint8Array(args.bytes), {
+        mode: 0o755,
+      }),
     { path, bytes: Array.from(bytes) },
   )
 }

@@ -136,6 +136,7 @@ class Shell implements ShellWmCallbacks {
     this.#recovery = new Recovery(this.#bar, status, {
       reopen: () => this.#reopen(),
       takeOver: () => this.#takeOver(),
+      eraseWorkspace: () => this.#eraseWorkspace(),
       settleFailedReset: (retry) => this.#settleFailedReset(retry),
       report: (message) => this.#report(message),
     })
@@ -259,7 +260,7 @@ class Shell implements ShellWmCallbacks {
     if (state.phase === Phase.Booting) {
       this.#activeBootId = undefined
       this.#terminals.console.clear()
-      this.#recovery.booting(state.message)
+      this.#recovery.booting(state)
       return
     }
     if (state.phase === Phase.Resetting) {
@@ -342,6 +343,14 @@ class Shell implements ShellWmCallbacks {
     this.#recovery.takingOver()
     this.#terminals.console.focus()
     void this.#session?.takeOver()
+  }
+
+  #eraseWorkspace(): void {
+    this.#bar.cancelAll()
+    this.#terminals.console.clear()
+    this.#recovery.booting()
+    this.#terminals.console.focus()
+    void this.#session?.eraseWorkspace()
   }
 
   async #settleFailedReset(retry: boolean): Promise<void> {

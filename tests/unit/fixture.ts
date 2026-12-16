@@ -535,6 +535,8 @@ export function fixture(
     image,
     createRuntime(config) {
       options.push(config)
+      // The real runtime reports `opening` before createRuntime returns.
+      config.onStartupStage?.('opening')
       return runtime as unknown as Runtime
     },
     async probeRuntimeSupport(): Promise<RuntimeSupport> {
@@ -542,6 +544,9 @@ export function fixture(
     },
     async requestTakeover() {
       return { status: 'busy', reason: Refusal.Unresponsive }
+    },
+    async eraseCorrupt(name) {
+      events.push(`erase ${name}`)
     },
   }
   const session = new Session(platform)

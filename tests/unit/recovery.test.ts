@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { HaltReason, Phase, type State } from '../../src/session/state'
+import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import type {
   BannerAction,
   BannerOptions,
@@ -41,6 +41,7 @@ function setup() {
   const recovery = new Recovery(bar as unknown as ConfirmBar, new StatusLine(statusEl), {
     reopen: () => calls.push('reopen'),
     takeOver: () => calls.push('takeover'),
+    eraseWorkspace: () => calls.push('erase'),
     settleFailedReset: async (retry) => {
       calls.push(retry ? 'retry-reset' : 'close')
     },
@@ -62,6 +63,44 @@ function run(action: BannerAction | undefined): void {
 }
 
 describe('Recovery', () => {
+  test('a startup wait on the previous owner shows in the bar until the wait ends', () => {
+    const { bar, statusEl, recovery } = setup()
+    const message = 'Waiting for a closing tab or worker to release waffle-disks/waffle-os/meta.'
+    recovery.booting({ wait: Wait.StorageHandoff, message })
+    const banner = only(bar)
+    expect(banner).toMatchObject({ id: RecoveryBanner.Waiting, title: message, actions: [] })
+    // Nothing to act on, so it never takes focus or keys.
+    expect(banner.takeFocus).toBeUndefined()
+    expect(statusEl.textContent).toBe(message)
+    recovery.booting({})
+    expect(bar.activeId).toBeUndefined()
+    expect(statusEl.textContent).toBe('Booting')
+  })
+
+  test('a damaged workspace offers erase as a button beside Retry; other failures only retry', () => {
+    const { bar, calls, recovery } = setup()
+    recovery.render({
+      phase: Phase.Failed,
+      code: 'CORRUPT_DISK',
+      remedy: Remedy.EraseWorkspace,
+      message: 'The Waffle OS workspace is damaged. Erase it to start again.',
+    })
+    const banner = only(bar)
+    expect(banner.id).toBe(RecoveryBanner.Error)
+    const [retry, erase] = banner.actions
+    expect(retry).toMatchObject({ label: 'Retry', keys: ['Enter', 'r'] })
+    expect(retry!.primary).toBe(false)
+    expect(erase).toMatchObject({ label: 'Erase workspace', danger: true })
+    // Erasing cannot be undone, so no key runs it.
+    expect(erase!.keys).toBeUndefined()
+    run(erase)
+    run(retry)
+    expect(calls).toEqual(['erase', 'reopen'])
+
+    recovery.render({ phase: Phase.Failed, remedy: Remedy.Retry, message: 'Storage failed.' })
+    expect(bar.banners.at(-1)!.actions.map((action) => action.label)).toEqual(['Retry'])
+  })
+
   test('a boot the session starts by itself clears a recovery banner it no longer needs', () => {
     const { bar, statusEl, recovery } = setup()
     recovery.render({ phase: Phase.Busy })

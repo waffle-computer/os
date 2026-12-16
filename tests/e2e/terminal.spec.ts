@@ -1,6 +1,6 @@
 import { expect } from '@playwright/test'
 import { current, halted, ready, reset, test } from './workspace'
-import { command, screen, start, submit } from './console'
+import { command, launched, paste, screen, start, submit } from './console'
 
 test('Ghostty drives real bash on a PTY', async ({ page }) => {
   await start(page)
@@ -37,14 +37,17 @@ test('search, edit, filter and archive Python files through the terminal', async
   await command(page, 'cat copy', 'alpha\nbeta')
 })
 
-test('bare xargs reads words and prints one joined line after EOF', async ({ page }) => {
+// Enter and the next byte reach the PTY in one write, so the byte waits in the input queue while
+// readline still has echo off. As on Linux, it is never echoed, and xargs still reads it first.
+test('bare xargs reads a typed-ahead byte, then joins words after EOF', async ({ page }) => {
   await start(page)
-  await submit(page, 'xargs')
-  await expect.poll(() => screen(page)).toMatch(/~ \$ xargs$/)
-  await submit(page, 'maple    syrup')
-  await expect.poll(() => screen(page)).toContain('maple    syrup')
+  await command(page, "bind 'set enable-bracketed-paste off'")
+  await paste(page, 'xargs\nm')
+  await launched(page, 'xargs')
+  await submit(page, 'aple    syrup')
+  await expect.poll(() => screen(page)).toMatch(/~ \$ xargs\naple {4}syrup$/)
   await page.keyboard.press('Control+d')
-  await expect.poll(() => screen(page)).toContain('maple syrup\n~ $')
+  await expect.poll(() => screen(page)).toMatch(/~ \$ xargs\naple {4}syrup\nmaple syrup\n~ \$$/)
 })
 
 test('interrupt, history and home reset work cleanly with real bash readline', async ({ page }) => {

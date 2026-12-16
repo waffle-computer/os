@@ -1,5 +1,5 @@
 import type { Session } from '../session/session'
-import { HaltReason, Phase, type State } from '../session/state'
+import { HaltReason, Phase, Remedy, type State } from '../session/state'
 import { describe } from '../session/storage'
 import { summarizeHeldPaths, type BannerAction, type ConfirmBar } from './confirm-bar'
 
@@ -7,6 +7,8 @@ const TITLE_BASE = 'Waffle OS'
 
 /** Banners shown while no shell is live. They take focus and handle their own keys. */
 export const RecoveryBanner = {
+  /** Booting waits on a previous owner of the workspace; it has nothing to act on. */
+  Waiting: 'waiting',
   Halted: 'halted',
   Released: 'released',
   Paused: 'paused',
@@ -34,6 +36,7 @@ const RecoveryAction = {
   TakeOver: 'takeover',
   Dismiss: 'dismiss',
   Release: 'release',
+  Erase: 'erase',
 } as const
 
 const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
@@ -80,6 +83,8 @@ export interface RecoveryActions {
   reopen(): void
   /** Takes the workspace over from another tab. */
   takeOver(): void
+  /** Erases a damaged workspace, then boots an empty one. */
+  eraseWorkspace(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
   settleFailedReset(retry: boolean): Promise<void>
   /** Prints an error on the console. */
@@ -116,11 +121,18 @@ export class Recovery {
   }
 
   /**
-   * Booting shows progress only: the session's message when it has one. A boot the session
-   * started by itself leaves no earlier recovery banner behind.
+   * Booting shows progress: the session's message when it has one. While startup waits on a
+   * previous owner of the workspace, that wait is shown in the bar too, so it is visible in
+   * every shell mode. A boot the session started by itself leaves no older banner behind.
    */
-  booting(message?: string): void {
-    this.#progress(message ?? Text.Booting)
+  booting(state?: Pick<State, 'message' | 'wait'>): void {
+    const message = state?.message ?? Text.Booting
+    if (state?.wait === undefined) {
+      this.#progress(message)
+      return
+    }
+    this.#status.announce(message)
+    this.#bar.showBanner({ id: RecoveryBanner.Waiting, title: message, actions: [] })
   }
 
   resetting(): void {
@@ -157,9 +169,28 @@ export class Recovery {
       void this.#failedReset(message)
       return
     }
-    this.#banner(RecoveryBanner.Error, message, detailFor(message, state.detail), [
-      this.#retryAction(RecoveryAction.Retry),
-    ])
+    this.#banner(
+      RecoveryBanner.Error,
+      message,
+      detailFor(message, state.detail),
+      this.#remedies(state),
+    )
+  }
+
+  /**
+   * Retry always, on Enter. A damaged workspace also offers to erase it: a button only, never a
+   * key, since erasing cannot be undone.
+   */
+  #remedies(state: State): BannerAction[] {
+    const retry = this.#retryAction(RecoveryAction.Retry)
+    if (state.remedy !== Remedy.EraseWorkspace) return [retry]
+    const erase: BannerAction = {
+      id: RecoveryAction.Erase,
+      label: 'Erase workspace',
+      danger: true,
+      onClick: () => this.#actions.eraseWorkspace(),
+    }
+    return [{ ...retry, primary: false }, erase]
   }
 
   /** Aborts a pending failed-reset question (the session is stopping). */
