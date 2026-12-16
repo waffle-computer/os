@@ -59,6 +59,7 @@ export interface CompositorQuotas {
   readonly maxSurfacesPerClient: number
   readonly maxFrameCallbacksPerSurface: number
   readonly maxWebGpuBindingsPerClient: number
+  readonly maxRelativePointersPerClient: number
 }
 
 export const DEFAULT_COMPOSITOR_QUOTAS: CompositorQuotas = {
@@ -73,6 +74,7 @@ export const DEFAULT_COMPOSITOR_QUOTAS: CompositorQuotas = {
   maxSurfacesPerClient: 128,
   maxFrameCallbacksPerSurface: 64,
   maxWebGpuBindingsPerClient: 16,
+  maxRelativePointersPerClient: 16,
 }
 
 export interface Rect {
@@ -209,6 +211,22 @@ export interface TextInputCommitPayload {
   readonly deleteAfterBytes: number
 }
 
+export const PointerLockOutcome = {
+  Locked: 'locked',
+  Failed: 'failed',
+  Released: 'released',
+} as const
+
+export type PointerLockOutcomeValue = (typeof PointerLockOutcome)[keyof typeof PointerLockOutcome]
+
+/** One page Pointer Lock request; `token` is unique per activation attempt. */
+export interface PointerLockTarget {
+  readonly connectionGen: number
+  readonly token: number
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+}
+
 export interface CompositorSink {
   closeFd(handle: number): void
   onSurfaceCommitted?(event: SurfaceCommitEvent): void
@@ -244,6 +262,8 @@ export interface CompositorSink {
     resizeGeneration: number,
     ticket: number,
   ): void
+  onPointerLockRequested?(target: PointerLockTarget): void
+  onPointerLockCancelled?(connectionGen: number, token: number): void
   onClientDisconnected?(connectionGen: number): void
 }
 

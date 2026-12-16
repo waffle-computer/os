@@ -386,6 +386,7 @@ function handleXdgPopup(
       return
     }
     popup.grabbed = true
+    conn.pointerConstraints.popupGrabbed()
     if (popup.xdgSurface.initialConfigureSent) {
       conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, popup))
     }

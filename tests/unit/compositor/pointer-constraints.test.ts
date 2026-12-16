@@ -1,0 +1,379 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  InterfaceName,
+  PointerLockOutcome,
+  WlCompositorRequest,
+  WlDisplayError,
+  WlPointerButtonState,
+  WlPointerEvent,
+  WlRegionRequest,
+  WlSurfaceRequest,
+  XdgPopupRequest,
+  XdgPositionerRequest,
+  XdgSurfaceRequest,
+  XdgWmBaseRequest,
+  ZwpConfinedPointerV1Event,
+  ZwpConfinedPointerV1Request,
+  ZwpLockedPointerV1Event,
+  ZwpLockedPointerV1Request,
+  ZwpPointerConstraintsV1Error,
+  ZwpPointerConstraintsV1Lifetime,
+  ZwpPointerConstraintsV1Request,
+  ZwpRelativePointerManagerV1Request,
+  ZwpRelativePointerV1Event,
+  floatToFixed,
+} from '../../../src/compositor'
+import {
+  clampToRegion,
+  ConstraintPhase,
+  intersectRegions,
+  splitMicroseconds,
+} from '../../../src/compositor/pointer-constraints'
+import { encodeWaylandReq } from '../../wayland-helpers'
+import {
+  activeLock,
+  BUTTON_LEFT,
+  commit,
+  constrain,
+  expectUnlockedAfterCancel,
+  Id,
+  makeToplevel,
+  protocolError,
+  region,
+  setup,
+  UINT32_RANGE,
+} from './pointer-constraints-harness'
+
+describe('zwp_pointer_constraints_v1', () => {
+  test('advertises both globals', () => {
+    const h = setup()
+    const names = h.registry.map((e) => e.args[1])
+    expect(names).toContain(InterfaceName.ZwpPointerConstraintsV1)
+    expect(names).toContain(InterfaceName.ZwpRelativePointerManagerV1)
+    h.server.dispose()
+  })
+
+  test('lock waits for the page, suppresses absolute motion and re-arms persistent locks on click', () => {
+    const h = setup()
+    h.focus()
+    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent))
+    expect(h.requests).toHaveLength(1)
+    expect(h.requests[0]).toMatchObject({ connectionGen: h.conn.connectionGen, surfaceId: 10 })
+    h.events()
+
+    h.conn.pointerConstraints.lockOutcome(h.requests[0]!.token, PointerLockOutcome.Locked)
+    expect(h.events().map((e) => [e.objectId, e.opcode])).toEqual([
+      [Id.Locked, ZwpLockedPointerV1Event.Locked],
+    ])
+
+    h.conn.sendPointerMotion(1, 40, 40)
+    const motion = h.events()
+    expect(
+      motion.some((e) => e.opcode === WlPointerEvent.Motion && e.objectId === Id.Pointer),
+    ).toBe(false)
+
+    h.conn.pointerConstraints.lockOutcome(h.requests[0]!.token, PointerLockOutcome.Released)
+    expect(h.events().map((e) => [e.objectId, e.opcode])).toEqual([
+      [Id.Locked, ZwpLockedPointerV1Event.Unlocked],
+    ])
+    const state = h.conn.pointerConstraints.forSurface(Id.Surface)!
+    expect(state.phase).toBe(ConstraintPhase.Inactive)
+
+    // A user-ended lock never re-grabs from motion alone; the next click re-arms it.
+    h.conn.sendPointerMotion(2, 6, 6)
+    expect(h.requests).toHaveLength(1)
+    h.conn.sendPointerButton(3, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    expect(h.requests).toHaveLength(2)
+    expect(h.requests[1]!.token).not.toBe(h.requests[0]!.token)
+    h.server.dispose()
+  })
+
+  test('a defunct oneshot lock no longer constrains the surface, before or after destroy', () => {
+    const h = setup()
+    h.focus()
+    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Oneshot))
+    const token = h.requests[0]!.token
+    h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Locked)
+    h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Released)
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)).toBeUndefined()
+    h.conn.sendPointerButton(1, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    expect(h.requests).toHaveLength(1)
+
+    // Clients may answer `unlocked` with a new lock before destroying the defunct one.
+    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Oneshot, 0, Id.Locked2))
+    expect(protocolError(h.events())).toBeUndefined()
+    expect(h.requests).toHaveLength(2)
+    h.send(
+      encodeWaylandReq(
+        Id.Locked,
+        InterfaceName.ZwpLockedPointerV1,
+        ZwpLockedPointerV1Request.Destroy,
+      ),
+    )
+    expect(h.cancels).toEqual([])
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.id).toBe(Id.Locked2)
+    h.server.dispose()
+  })
+
+  test('failed page lock disarms until the next click and stale tokens are ignored', () => {
+    const h = setup()
+    h.focus()
+    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent))
+    const first = h.requests[0]!.token
+    h.conn.pointerConstraints.lockOutcome(first, PointerLockOutcome.Failed)
+    expect(h.events().filter((e) => e.objectId === Id.Locked)).toEqual([])
+    h.conn.sendPointerButton(1, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    const second = h.requests[1]!.token
+    h.conn.pointerConstraints.lockOutcome(first, PointerLockOutcome.Locked)
+    expect(h.events().filter((e) => e.objectId === Id.Locked)).toEqual([])
+    h.conn.pointerConstraints.lockOutcome(second, PointerLockOutcome.Locked)
+    expect(h.events().filter((e) => e.objectId === Id.Locked)).toHaveLength(1)
+    h.server.dispose()
+  })
+
+  test('activation needs the pointer inside the region and set_region applies on commit', () => {
+    const h = setup()
+    h.focus(50, 50)
+    h.send(
+      ...region(0, 0, 10, 10),
+      constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent, Id.Region),
+    )
+    expect(h.requests).toHaveLength(0)
+    h.conn.sendPointerMotion(1, 5, 5)
+    expect(h.requests).toHaveLength(1)
+    h.conn.pointerConstraints.lockOutcome(h.requests[0]!.token, PointerLockOutcome.Released)
+
+    h.send(
+      encodeWaylandReq(Id.Region, InterfaceName.WlRegion, WlRegionRequest.Add, [100, 100, 5, 5]),
+      encodeWaylandReq(
+        Id.Locked,
+        InterfaceName.ZwpLockedPointerV1,
+        ZwpLockedPointerV1Request.SetRegion,
+        [0],
+      ),
+      encodeWaylandReq(
+        Id.Locked,
+        InterfaceName.ZwpLockedPointerV1,
+        ZwpLockedPointerV1Request.SetCursorPositionHint,
+        [floatToFixed(2.5), floatToFixed(3)],
+      ),
+    )
+    const state = h.conn.pointerConstraints.forSurface(Id.Surface)!
+    expect(state.region).toEqual([{ x: 0, y: 0, width: 10, height: 10 }])
+    expect(state.hint).toBeNull()
+    h.send(commit())
+    expect(state.region).toBeNull()
+    expect(state.hint).toEqual({ x: 2.5, y: 3 })
+    h.server.dispose()
+  })
+
+  test('confine activates in the worker, clamps motion and ends on pointer leave', () => {
+    const h = setup()
+    h.focus()
+    h.send(
+      ...region(0, 0, 20, 20),
+      constrain('confine', ZwpPointerConstraintsV1Lifetime.Persistent, Id.Region),
+    )
+    expect(h.requests).toEqual([])
+    expect(h.events().map((e) => [e.objectId, e.opcode])).toContainEqual([
+      Id.Confined,
+      ZwpConfinedPointerV1Event.Confined,
+    ])
+    h.conn.sendPointerMotion(1, 100, 3)
+    const motion = h
+      .events()
+      .find((e) => e.opcode === WlPointerEvent.Motion && e.objectId === Id.Pointer)
+    expect(motion?.args.slice(1)).toEqual([floatToFixed(20 - 1 / 256), floatToFixed(3)])
+
+    h.conn.sendPointerLeave(Id.Surface)
+    expect(h.events().map((e) => [e.objectId, e.opcode])).toContainEqual([
+      Id.Confined,
+      ZwpConfinedPointerV1Event.Unconfined,
+    ])
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)!.phase).toBe(ConstraintPhase.Inactive)
+
+    h.conn.sendPointerEnter(Id.Surface, 4, 4)
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)!.phase).toBe(ConstraintPhase.Active)
+    h.send(
+      encodeWaylandReq(
+        Id.Confined,
+        InterfaceName.ZwpConfinedPointerV1,
+        ZwpConfinedPointerV1Request.Destroy,
+      ),
+    )
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)).toBeUndefined()
+    h.server.dispose()
+  })
+
+  test('raises already_constrained for a second constraint on one surface', () => {
+    const h = setup()
+    h.send(
+      constrain('lock', ZwpPointerConstraintsV1Lifetime.Oneshot),
+      constrain('confine', ZwpPointerConstraintsV1Lifetime.Oneshot),
+    )
+    expect(protocolError(h.events())).toEqual([
+      Id.Constraints,
+      ZwpPointerConstraintsV1Error.AlreadyConstrained,
+      'surface 10 already has a pointer constraint',
+    ])
+    expect(h.conn.dead).toBe(true)
+    h.server.dispose()
+  })
+
+  test('rejects an unknown lifetime and a non-pointer object', () => {
+    const bad = setup()
+    bad.send(constrain('lock', 3))
+    expect(protocolError(bad.events())?.slice(0, 2)).toEqual([
+      Id.Constraints,
+      WlDisplayError.InvalidMethod,
+    ])
+    bad.server.dispose()
+
+    const wrong = setup()
+    wrong.send(
+      encodeWaylandReq(
+        Id.Constraints,
+        InterfaceName.ZwpPointerConstraintsV1,
+        ZwpPointerConstraintsV1Request.LockPointer,
+        [Id.Locked, Id.Surface, Id.Surface, 0, ZwpPointerConstraintsV1Lifetime.Oneshot],
+      ),
+    )
+    expect(protocolError(wrong.events())).toBeDefined()
+    expect(wrong.conn.dead).toBe(true)
+    wrong.server.dispose()
+  })
+
+  test('a grabbing popup ends an active lock and blocks re-activation while it is up', () => {
+    const h = setup({ mapped: false })
+    makeToplevel(h)
+    h.map()
+    h.send(
+      encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.CreatePositioner, [
+        Id.Positioner,
+      ]),
+      encodeWaylandReq(
+        Id.Positioner,
+        InterfaceName.XdgPositioner,
+        XdgPositionerRequest.SetSize,
+        [20, 20],
+      ),
+      encodeWaylandReq(
+        Id.Positioner,
+        InterfaceName.XdgPositioner,
+        XdgPositionerRequest.SetAnchorRect,
+        [0, 0, 4, 4],
+      ),
+      encodeWaylandReq(
+        Id.Compositor,
+        InterfaceName.WlCompositor,
+        WlCompositorRequest.CreateSurface,
+        [Id.PopupSurface],
+      ),
+      encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, XdgWmBaseRequest.GetXdgSurface, [
+        Id.PopupXdgSurface,
+        Id.PopupSurface,
+      ]),
+      encodeWaylandReq(Id.PopupXdgSurface, InterfaceName.XdgSurface, XdgSurfaceRequest.GetPopup, [
+        Id.Popup,
+        Id.XdgSurface,
+        Id.Positioner,
+      ]),
+    )
+    const token = activeLock(h)
+    const serial = h.conn.sendPointerButton(1, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    h.events()
+
+    h.send(
+      encodeWaylandReq(Id.Popup, InterfaceName.XdgPopup, XdgPopupRequest.Grab, [Id.Seat, serial]),
+    )
+    expectUnlockedAfterCancel(h, [token])
+    h.conn.sendPointerButton(2, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    expect(h.requests).toHaveLength(1)
+    h.server.dispose()
+  })
+
+  test('keyboard leave, surface destroy and disconnect release page locks', () => {
+    const h = setup()
+    const token = activeLock(h)
+    h.events()
+    h.conn.sendKeyboardLeave(Id.Surface)
+    expectUnlockedAfterCancel(h, [token])
+
+    h.conn.sendKeyboardEnter(Id.Surface, [])
+    expect(h.requests).toHaveLength(2)
+    h.send(encodeWaylandReq(Id.Surface, InterfaceName.WlSurface, WlSurfaceRequest.Destroy))
+    expect(h.cancels).toEqual([token, h.requests[1]!.token])
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)).toBeUndefined()
+
+    h.conn.dispose()
+    expect(h.conn.pointerConstraints.relativePointerCount).toBe(0)
+    h.server.dispose()
+  })
+})
+
+describe('zwp_relative_pointer_v1', () => {
+  test('encodes microsecond timestamps and fixed deltas for every relative pointer', () => {
+    const h = setup()
+    h.send(
+      encodeWaylandReq(
+        Id.RelativeManager,
+        InterfaceName.ZwpRelativePointerManagerV1,
+        ZwpRelativePointerManagerV1Request.GetRelativePointer,
+        [Id.Relative, Id.Pointer],
+      ),
+    )
+    h.conn.sendPointerMotion(1, 3, 3, { utimeUs: 9, dx: 1, dy: 1 })
+    expect(h.events().filter((e) => e.objectId === Id.Relative)).toEqual([])
+
+    h.focus()
+    h.events()
+    h.conn.sendPointerMotion(1, 4, 4, { utimeUs: 3 * UINT32_RANGE + 7, dx: 1.5, dy: -2.25 })
+    const rel = h.events().filter((e) => e.objectId === Id.Relative)
+    expect(rel).toHaveLength(1)
+    expect(rel[0]!.opcode).toBe(ZwpRelativePointerV1Event.RelativeMotion)
+    const dx = floatToFixed(1.5)
+    const dy = floatToFixed(-2.25)
+    expect(rel[0]!.args).toEqual([3, 7, dx, dy, dx, dy])
+
+    h.conn.sendPointerMotion(2, 4, 4, { utimeUs: 10, dx: 0, dy: 0 })
+    expect(h.events().filter((e) => e.objectId === Id.Relative)).toEqual([])
+    h.server.dispose()
+  })
+
+  test('enforces the per-client relative pointer quota', () => {
+    const h = setup({ quotas: { maxRelativePointersPerClient: 1 } })
+    const get = (id: number) =>
+      encodeWaylandReq(
+        Id.RelativeManager,
+        InterfaceName.ZwpRelativePointerManagerV1,
+        ZwpRelativePointerManagerV1Request.GetRelativePointer,
+        [id, Id.Pointer],
+      )
+    h.send(get(Id.Relative), get(Id.Relative2))
+    expect(protocolError(h.events())?.slice(0, 2)).toEqual([
+      Id.RelativeManager,
+      WlDisplayError.NoMemory,
+    ])
+    h.server.dispose()
+  })
+})
+
+describe('constraint geometry', () => {
+  test('intersects regions with null as unbounded and clamps to the nearest rect', () => {
+    const a = [{ x: 0, y: 0, width: 10, height: 10 }]
+    const b = [{ x: 5, y: 5, width: 10, height: 10 }]
+    expect(intersectRegions(null, null)).toBeNull()
+    expect(intersectRegions(a, null)).toBe(a)
+    expect(intersectRegions(a, b)).toEqual([{ x: 5, y: 5, width: 5, height: 5 }])
+    expect(intersectRegions(a, [{ x: 20, y: 20, width: 1, height: 1 }])).toEqual([])
+    expect(clampToRegion(a, 3, 4)).toEqual({ x: 3, y: 4 })
+    expect(clampToRegion(a, -5, 50)).toEqual({ x: 0, y: 10 - 1 / 256 })
+    expect(clampToRegion([], 1, 1)).toBeNull()
+  })
+
+  test('splits microseconds into hi/lo words', () => {
+    expect(splitMicroseconds(0)).toEqual([0, 0])
+    expect(splitMicroseconds(UINT32_RANGE - 1)).toEqual([0, UINT32_RANGE - 1])
+    expect(splitMicroseconds(5 * UINT32_RANGE + 42)).toEqual([5, 42])
+  })
+})
