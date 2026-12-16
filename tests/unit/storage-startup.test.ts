@@ -116,6 +116,19 @@ test('a teardown failure after a storage error keeps the storage error', async (
   expect(harness.session.state.message).toContain('the storage worker did not stop')
 })
 
+test('a teardown failure after a refused workspace lock is reported, not hidden behind takeover', async () => {
+  const harness = fixture()
+  harness.runtime.dispose = async () => {
+    throw new Error('the storage worker did not stop')
+  }
+  harness.fs.ready = async () => {
+    throw busy
+  }
+  await harness.session.open()
+  expect(harness.session.state.phase).toBe(Phase.Failed)
+  expect(harness.session.state.message).toContain('the storage worker did not stop')
+})
+
 async function bootThroughStages(stages: readonly [RuntimeStartupStage, unknown?][]) {
   const harness = fixture()
   const ready = harness.fs.ready.bind(harness.fs)

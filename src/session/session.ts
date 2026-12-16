@@ -469,7 +469,8 @@ export class Session {
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
   private startupStage(signal: AbortSignal, stage: RuntimeStartupStage, detail: unknown): void {
-    if (signal.aborted || this.state.phase !== Phase.Booting) return
+    if (signal.aborted || signal !== this.lifetime.signal || this.state.phase !== Phase.Booting)
+      return
     const wait = startupWait(stage, detail)
     if (wait) {
       this.update(wait)
@@ -488,17 +489,18 @@ export class Session {
     await this.drainAllTerminals()
     const disposeFailure = await this.dispose()
     if (signal.aborted) return
-    if (error instanceof VfsError && error.code === WORKSPACE_BUSY) {
-      this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
-      return
-    }
     const fields = failedFields(error)
+    // A teardown that failed is reported with the boot error, even a busy one.
     if (disposeFailure) {
       this.publish({
         phase: Phase.Failed,
         ...fields,
         message: `${fields.message} ${disposeFailure}`,
       })
+      return
+    }
+    if (error instanceof VfsError && error.code === WORKSPACE_BUSY) {
+      this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
       return
     }
     if (retry && fields.code === StorageCode.HandoffTimeout) {

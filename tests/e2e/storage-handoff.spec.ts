@@ -8,7 +8,7 @@ const STATUS_LOG = '__statusLog'
 const STALE_WORKER = '__staleHandleWorker'
 const WORKSPACE_DIR = ['waffle-disks', 'waffle-os'] as const
 const HelperReply = { Held: 'held', Released: 'released', Removed: 'removed' } as const
-const HelperCommand = { Hold: 'hold', Release: 'release' } as const
+const HelperCommand = { Release: 'release' } as const
 // Two 20 s handoff budgets (the first attempt and its one automatic retry) plus boot.
 const SETTLE_TIMEOUT_MS = 75_000
 const DEVTOOLS_STORAGE_TYPES = [

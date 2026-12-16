@@ -116,7 +116,7 @@ const UNNAMED_FILE = 'Waffle OS storage'
 
 function heldFile(detail: unknown): string {
   if (typeof detail !== 'object' || detail === null || !('file' in detail)) return UNNAMED_FILE
-  return typeof detail.file === 'string' ? detail.file : UNNAMED_FILE
+  return typeof detail.file === 'string' && detail.file !== '' ? detail.file : UNNAMED_FILE
 }
 
 const WAIT_MESSAGE: Record<Wait, (detail: unknown) => string> = {
