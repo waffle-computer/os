@@ -72,6 +72,9 @@ test('closing the leader makes the follower boot from the saved disk and say so'
 }) => {
   await open(page)
   await command(page, 'echo from-leader > ~/leader-note')
+  // Closing a tab does not wait for storage; the follower boots from the last checkpoint.
+  const leader = await current(page)
+  expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
   const other = await follower(page)
 
   await page.close()
