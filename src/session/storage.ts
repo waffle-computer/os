@@ -40,11 +40,24 @@ export function describe(error: unknown) {
 export const StorageCode = {
   HandoffTimeout: 'STORAGE_HANDOFF_TIMEOUT',
   IoError: 'IO_ERROR',
+  Unavailable: 'STORAGE_UNAVAILABLE',
 } as const satisfies Record<string, VfsErrorCode>
 
-const RETRY_HEADLINE: Partial<Record<VfsErrorCode, string>> = {
-  [StorageCode.HandoffTimeout]: 'A closing tab or worker still holds Waffle OS storage.',
-  [StorageCode.IoError]: 'Waffle OS storage failed.',
+const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
+
+interface Advice {
+  readonly lead?: string
+  readonly hint?: string
+  readonly remedy?: Remedy
+}
+
+const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
+  [StorageCode.HandoffTimeout]: {
+    lead: 'A closing tab or worker still holds Waffle OS storage.',
+    remedy: Remedy.Retry,
+  },
+  [StorageCode.IoError]: { lead: 'Waffle OS storage failed.', remedy: Remedy.Retry },
+  [StorageCode.Unavailable]: { hint: OPFS_HINT },
 }
 
 interface StorageVerdict {
@@ -65,12 +78,11 @@ function classify(error: unknown): StorageVerdict | undefined {
 
 /** The Failed state fields for a startup error: its code, the browser's text and a remedy. */
 export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detail' | 'remedy'> {
-  const message = describe(error)
   const verdict = classify(error)
-  if (!verdict) return { message }
-  const headline = RETRY_HEADLINE[verdict.code]
-  if (!headline) return { message, ...verdict }
-  return { message: `${headline} ${message}`, remedy: Remedy.Retry, ...verdict }
+  if (!verdict) return { message: describe(error) }
+  const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
+  const message = [lead, describe(error), hint].filter(Boolean).join(' ')
+  return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
 }
 
 export async function storageInfo(storage?: StorageManager) {
@@ -90,7 +102,7 @@ export async function prepare(runtime: Runtime, signal: AbortSignal) {
   signal.throwIfAborted()
   if (filesystem.vfs.storage !== OPFS)
     throw new Error(
-      `Waffle OS needs OPFS storage, but the runtime opened ${filesystem.vfs.storage}. Open it in its own HTTPS tab with site storage allowed.`,
+      `Waffle OS needs OPFS storage, but the runtime opened ${filesystem.vfs.storage}. ${OPFS_HINT}`,
     )
   const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()

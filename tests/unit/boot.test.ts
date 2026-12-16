@@ -193,6 +193,22 @@ test('an EIO at startup fails at once with the browser text', async () => {
   expect(session.state.message).toContain(text)
 })
 
+test('denied OPFS keeps its text and says how to enable storage', async () => {
+  const { session, options } = await openThrough([
+    () =>
+      new VfsError(
+        'STORAGE_UNAVAILABLE',
+        'waffle-vfs-opfs',
+        'OPFS storage is unavailable: OPFS blocked',
+      ),
+  ])
+  expect(options).toHaveLength(1)
+  expect(session.state).toMatchObject({ phase: Phase.Failed, code: 'STORAGE_UNAVAILABLE' })
+  expect(session.state.message).toContain('OPFS blocked')
+  expect(session.state.message).toContain('OPFS storage enabled')
+  expect(session.state.remedy).toBeUndefined()
+})
+
 test('only a refused workspace lock offers takeover', async () => {
   const { session, fs, options } = fixture()
   fs.ready = async () => {
