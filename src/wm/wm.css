@@ -15,6 +15,16 @@
   scroll-behavior: smooth;
 }
 
+/* Holds the Scrolling strip at its full width, so frames sliding inside it never shrink its scroll. */
+.wos-wm-strip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 1px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 /* A filled window holds the strip still: no user scroll, and it moves in step with the window. */
 .wos-wm-scrolling[data-wm-scroll='pinned'] {
   overflow-x: hidden;

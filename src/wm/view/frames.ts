@@ -85,6 +85,28 @@ interface PendingSlide {
   readonly from: Offset
 }
 
+/** One `render`: what its windows share. */
+interface RenderPass {
+  readonly relaid: boolean
+  /** Where the strip was scrolled before this render wrote anything. */
+  readonly scrollBefore: number
+  readonly slides: PendingSlide[]
+}
+
+/**
+ * Whether this frame moves the strip. A pinned strip is put back on every frame, wherever focus
+ * or the browser scrolled it; a free one follows only a new scroll target or front window, so
+ * the user's own scroll survives a layer, an unfocused window or a title change. Leaving
+ * Scrolling returns it to 0.
+ */
+function movesStrip(output: OutputView, prev: OutputView | null): boolean {
+  if (output.scrollPinned) return true
+  if (prev === output) return false
+  if (output.scrollLeft === null) return (prev?.scrollLeft ?? null) !== null
+  if (prev === null) return true
+  return prev.scrollLeft !== output.scrollLeft || prev.activeId !== output.activeId
+}
+
 interface FrameNodes {
   readonly frame: HTMLElement
   readonly bar: HTMLElement
@@ -239,6 +261,8 @@ export class FrameView {
   readonly #doc: Document
   readonly #layer: HTMLElement
   readonly #tabBar: TabBar
+  /** Holds the Scrolling strip at its full width, however its frames are drawn. */
+  readonly #strip: HTMLElement
   readonly #mounts: MountLookup
   readonly #actions: FrameViewActions
   readonly #motion: WindowMotion
@@ -264,7 +288,10 @@ export class FrameView {
       { select: (id) => actions.focus(id), newTerminal: () => actions.newTerminal() },
       signal,
     )
-    layer.append(this.#tabBar.element)
+    this.#strip = this.#doc.createElement('div')
+    this.#strip.className = 'wos-wm-strip'
+    this.#strip.setAttribute('aria-hidden', 'true')
+    layer.append(this.#strip, this.#tabBar.element)
     layer.addEventListener(FrameDomEvent.Click, (event) => this.#onClick(event), { signal })
     layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
       signal,
@@ -285,23 +312,23 @@ export class FrameView {
     if (!output) return
     const prev = this.#output
     this.#output = output
+    // Read before anything is written: a write can shrink the strip and clamp its scroll.
+    const scrolling = output.scrollLeft !== null || (prev?.scrollLeft ?? null) !== null
+    const pass: RenderPass = {
+      relaid: prev !== null && prev.layout !== output.layout,
+      scrollBefore: scrolling ? this.#layer.scrollLeft : 0,
+      slides: [],
+    }
     let wrote = prev !== output && this.#applyOutput(output, prev)
-    const relaid = prev !== null && prev.layout !== output.layout
-    const slides: PendingSlide[] = []
     for (const id of output.windowIds) {
       const view = frame.windows.get(id)
-      if (view && this.#applyWindow(view, relaid, slides)) wrote = true
+      if (view && this.#applyWindow(view, pass)) wrote = true
     }
     if (this.#removeStale(new Set(output.windowIds))) wrote = true
-    // After the windows and before their slides start, so the browser clamps the scroll against
-    // the new layout's width rather than where the frames slide from. A pinned strip is put
-    // back on every frame, wherever focus or the browser scrolled it.
-    const scroll = prev !== output || output.scrollPinned
-    const jump = slides.length > 0 || output.scrollPinned
-    const scrolled = scroll ? this.#applyScroll(output, prev, jump) : 0
+    const scrolled = movesStrip(output, prev) ? this.#applyScroll(output, pass) : 0
     if (scrolled !== 0) wrote = true
     // Each slide starts where its frame was on screen, before the strip under it jumped.
-    for (const { el, from } of slides) {
+    for (const { el, from } of pass.slides) {
       const start = { x: from.x + scrolled, y: from.y }
       this.#motion.slide(el, start, () => this.#actions.layoutApplied())
     }
@@ -321,48 +348,48 @@ export class FrameView {
     if (prev?.scrollPinned !== output.scrollPinned) {
       layer.dataset.wmScroll = output.scrollPinned ? LayerScroll.Pinned : LayerScroll.Free
     }
+    if (prev?.stripWidth !== output.stripWidth) {
+      this.#strip.style.width = `${output.stripWidth ?? 0}px`
+    }
     return prev?.layout !== output.layout || prev.presentation !== output.presentation
   }
 
   /**
-   * Layouts without a scroll position sit at 0, so leaving Scrolling never leaves an offset.
-   * Moves the strip to the output's scroll, back from wherever the user had scrolled it, at once
-   * when `jump` and otherwise as the stylesheet scrolls. Returns how far it moved.
+   * Moves the strip to the output's scroll (0 outside Scrolling), after the windows and before
+   * their slides start. The strip element keeps the target in range, so the browser never clamps
+   * it. Sliding frames carry the motion and a pinned strip holds still, so then the strip jumps;
+   * otherwise it scrolls as the stylesheet says. Returns how far it moved.
    */
-  #applyScroll(output: OutputView, prev: OutputView | null, jump: boolean): number {
-    // Only Scrolling has an offset; between the other layouts the layer is already at 0.
-    if (output.scrollLeft === null && (prev?.scrollLeft ?? null) === null) return 0
+  #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
     const layer = this.#layer
-    const from = layer.scrollLeft
-    if (from === target) return 0
-    if (!jump) {
+    if (pass.slides.length > 0 || output.scrollPinned) {
+      layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
+    } else {
       layer.scrollLeft = target
-      return target - from
     }
-    layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
-    return layer.scrollLeft - from
+    return target - pass.scrollBefore
   }
 
-  /** Writes one window; a slide it should play is queued on `pending` to start after scroll. */
-  #applyWindow(view: WindowView, relaid: boolean, pending: PendingSlide[]): boolean {
+  /** Writes one window; a slide it should play is queued on the pass to start after scroll. */
+  #applyWindow(view: WindowView, pass: RenderPass): boolean {
     const nodes = this.#frames.get(view.id) ?? this.#build(view)
     if (!nodes || nodes.view === view) return false
     const prev = nodes.view
     nodes.view = view
-    const from = slides(view, prev, relaid) ? this.#slideOrigin(nodes, prev!) : null
+    const from = slides(view, prev, pass.relaid) ? this.#slideOrigin(nodes, prev!, pass) : null
     // A moved frame drops an older slide: a drag follows the pointer, a new slide is queued.
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
-    if (from) pending.push({ el: nodes.frame, from })
+    if (from) pass.slides.push({ el: nodes.frame, from })
     if (!prev && view.visible) this.#motion.enter(nodes.frame, () => this.#actions.layoutApplied())
     return wrote
   }
 
   /** Where the frame is drawn now relative to its new base position (`nodes.view`). */
-  #slideOrigin(nodes: FrameNodes, prev: WindowView): Offset {
+  #slideOrigin(nodes: FrameNodes, prev: WindowView, pass: RenderPass): Offset {
     const next = nodes.view!.rect
-    const live = this.#motion.liveOffset(nodes.frame, this.#layer, next)
+    const live = this.#motion.liveOffset(nodes.frame, this.#layer, pass.scrollBefore, next)
     return live ?? { x: prev.rect.x - next.x, y: prev.rect.y - next.y }
   }
 

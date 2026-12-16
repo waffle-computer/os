@@ -26,6 +26,7 @@ const SCROLLING_STATES: readonly WindowStateFlagValue[] = [
 export interface ScrollingLayoutResult {
   readonly rects: ReadonlyMap<string, WindowRect>
   readonly totalWidth: number
+  readonly maxScroll: number
   readonly scrollLeftForFocus: number
 }
 
@@ -60,6 +61,7 @@ export function computeScrollingColumns(
   return {
     rects,
     totalWidth,
+    maxScroll,
     scrollLeftForFocus: Math.min(scrollLeftForFocus, maxScroll),
   }
 }
@@ -91,7 +93,8 @@ export function solveScrolling(
     placements,
     presentation: Presentation.Windows,
     tabBarVisible: false,
-    activeId: input.focusedId,
+    activeId: input.frontId,
     scrollLeft: layout.scrollLeftForFocus,
+    stripWidth: input.viewport.width + layout.maxScroll,
   }
 }

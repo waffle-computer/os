@@ -152,6 +152,36 @@ test('full screen and maximize hold in every layout and follow layout changes', 
   await command(page, 'echo restored', 'restored')
 })
 
+/** Records which windows start a slide from now on; read back with `slidWindows`. */
+async function recordSlides(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const slid: string[] = []
+    ;(window as unknown as { slidWindows: string[] }).slidWindows = slid
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (this: Element, keyframes, options) {
+      const first = Array.isArray(keyframes) ? keyframes[0] : undefined
+      const slide = typeof first?.transform === 'string' && first.transform.startsWith('translate(')
+      const id = (this as HTMLElement).dataset.windowId
+      if (slide && id) slid.push(id)
+      return animate.call(this, keyframes, options)
+    }
+  })
+}
+
+async function slidWindows(page: Page): Promise<string[]> {
+  return page.evaluate(() => (window as unknown as { slidWindows: string[] }).slidWindows)
+}
+
+/** Whether `locator` lies wholly inside the stage, to within a pixel. */
+async function onStage(page: Page, locator: Locator): Promise<boolean> {
+  const stage = await box(page.locator('#desktop-stage'))
+  const rect = await box(locator)
+  return (
+    rect.x >= stage.x - FILL_TOLERANCE_PX &&
+    rect.x + rect.width <= stage.x + stage.width + FILL_TOLERANCE_PX
+  )
+}
+
 test('a full screen window pins the Scrolling strip under it', async ({ page }) => {
   const desktop = await openDesktop(page)
   await openTerminalWindow(page, desktop)
@@ -165,6 +195,7 @@ test('a full screen window pins the Scrolling strip under it', async ({ page }) 
   await layoutButton(page, LayoutMode.Scrolling).click()
   await expect(strip).toHaveCSS('overflow-x', 'auto')
   await expect.poll(scrollLeft).toBeGreaterThan(0)
+  await expect.poll(() => onStage(page, frame)).toBe(true)
 
   await frame.locator('.wos-win-fullscreen').click()
   await expect(frame).toHaveClass(/is-borderless/)
@@ -172,18 +203,23 @@ test('a full screen window pins the Scrolling strip under it', async ({ page }) 
   await expect.poll(() => fillsStage(page, frame)).toBe(true)
   expect(await topmostAtCentre(page, last)).toBe(last)
 
-  // Coming back to Scrolling under the full screen window lands the strip beneath it again.
+  // Across layout switches the full screen window stays put: the strip moves, it never slides.
+  await recordSlides(page)
   await layoutButton(page, LayoutMode.Tiling).click()
   await expect.poll(scrollLeft).toBe(0)
   await layoutButton(page, LayoutMode.Scrolling).click()
   await expect(strip).toHaveCSS('overflow-x', 'hidden')
   await expect.poll(scrollLeft).toBeGreaterThan(0)
   await expect.poll(() => fillsStage(page, frame)).toBe(true)
+  expect(await slidWindows(page)).not.toContain(last)
 
+  // Leaving full screen returns the window to its column, still on screen, and typing goes on
+  // at once.
   await page.locator('.wos-top-exit-fullscreen').click()
   await expect(frame).not.toHaveClass(/is-borderless/)
   await expect(strip).toHaveCSS('overflow-x', 'auto')
   await command(page, 'echo unpinned', 'unpinned')
+  expect(await onStage(page, frame)).toBe(true)
 })
 
 test('clicking any window raises it above the rest', async ({ page }) => {

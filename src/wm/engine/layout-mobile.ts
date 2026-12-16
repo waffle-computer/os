@@ -90,5 +90,6 @@ export function solveTabBar(input: OutputPolicyInput): PolicyResult {
     tabBarVisible: ids.length > 1 && !fullscreen,
     activeId: mobile.activeId,
     scrollLeft: null,
+    stripWidth: null,
   }
 }

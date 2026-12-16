@@ -99,8 +99,14 @@ export interface PolicyResult {
   readonly placements: ReadonlyMap<string, Placement>
   readonly presentation: PresentationValue
   readonly tabBarVisible: boolean
+  /** The window in front: the active tab, the centred column, the top of the stack. */
   readonly activeId: string | null
   readonly scrollLeft: number | null
+  /**
+   * How wide the scrolled strip is (Scrolling only): the output's width plus the furthest it
+   * scrolls, so the browser can always scroll to `scrollLeft` wherever frames are drawn.
+   */
+  readonly stripWidth: number | null
 }
 
 export interface OutputPolicyInput {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
+  LayerKind,
   LayoutMode,
   ResizeEdge,
   MAIN_OUTPUT,
@@ -35,20 +36,30 @@ function rightEdge(el: FakeElement): number {
   return x + Number.parseFloat(el.style.width ?? '0')
 }
 
+const STRIP_CLASS = 'wos-wm-strip'
+
+/** How far right the layer's content is drawn: its frames, running slides included, and strip. */
+function scrollExtent(layer: FakeElement): number {
+  const drawn = layer.children.filter(
+    (el) => el.tagName === 'SECTION' || el.className === STRIP_CLASS,
+  )
+  return Math.max(0, ...drawn.map(rightEdge))
+}
+
 /**
- * Clamps `layer.scrollLeft` like a browser: never past the rightmost frame as it is drawn,
- * running slides included.
+ * Clamps `layer.scrollLeft` like a browser: never past the content as it is drawn. The clamp
+ * applies whenever the content shrinks and sticks once it grows back.
  */
 function clampScroll(layer: FakeElement): { readonly writes: number } {
   let scrollLeft = 0
   const counter = { writes: 0 }
+  const clamp = (value: number) =>
+    Math.max(0, Math.min(value, scrollExtent(layer) - DEFAULT_VIEWPORT.width))
   Object.defineProperty(layer, 'scrollLeft', {
-    get: () => scrollLeft,
+    get: () => (scrollLeft = clamp(scrollLeft)),
     set: (value: number) => {
       counter.writes++
-      const frames = layer.children.filter((el) => el.tagName === 'SECTION')
-      const right = Math.max(0, ...frames.map(rightEdge))
-      scrollLeft = Math.max(0, Math.min(value, right - DEFAULT_VIEWPORT.width))
+      scrollLeft = clamp(value)
     },
   })
   return counter
@@ -205,6 +216,41 @@ describe('FrameView', () => {
     expect(layer.scrollLeft).toBe(0)
   })
 
+  test('a free strip keeps the user scroll until its target or front window changes', () => {
+    const { h, layer } = fiveWindows()
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-3' }])
+    const target = scrollingLayout(h)
+    const panel: WmCommand = {
+      kind: WmCommandKind.OpenLayer,
+      layer: {
+        id: 'panel',
+        kind: LayerKind.Launcher,
+        parentId: null,
+        connectionGen: null,
+        holdsFocus: true,
+        dismissOnEscape: true,
+        dismissOnOutside: true,
+      },
+    }
+    const userScroll = target - 100
+    layer.scrollLeft = userScroll
+    const steps: readonly WmCommand[] = [
+      panel,
+      { kind: WmCommandKind.LayerEscape },
+      addWayland('wl-6', SIZE, { focus: false }),
+    ]
+    for (const step of steps) {
+      if (step.kind === WmCommandKind.AddWindow) h.mount(step)
+      else h.engine.run([step])
+      h.clock.tick()
+      expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft).toBe(target)
+      expect(layer.scrollLeft).toBe(userScroll)
+    }
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-2' }])
+    h.clock.tick()
+    expect(layer.scrollLeft).toBe(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!)
+  })
+
   test('clearing a client app id removes the attribute', () => {
     const h = createViews()
     h.mount(addWayland('wl-1', SIZE, { appId: 'org.demo' }))
@@ -354,6 +400,23 @@ describe('Window motion', () => {
     const column = rect()
     const from = { x: floating.x - (column.x - target), y: floating.y - column.y }
     expect(slide[0]!.keyframes[0]!.transform).toBe(`translate(${from.x}px, ${from.y}px)`)
+  })
+
+  test('leaving full screen in a scrolled strip keeps the strip under the sliding window', () => {
+    const { h, layer } = fiveWindows(true)
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-5' }])
+    const target = scrollingLayout(h)
+    h.engine.run([fullscreen('wl-5')])
+    h.clock.tick()
+    expect(layer.scrollLeft).toBe(target)
+    const frame = h.frameOf('wl-5')
+    const before = frame.animations.length
+    h.engine.run([fullscreen('wl-5')])
+    h.clock.tick()
+    // The window slides back to its column; meanwhile the strip stays where the column is.
+    expect(frame.animations.slice(before).some((a) => a.playState === 'running')).toBe(true)
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft).toBe(target)
+    expect(layer.scrollLeft).toBe(target)
   })
 
   test('a full screen window does not slide when the strip under it scrolls', () => {

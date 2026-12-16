@@ -39,6 +39,8 @@ export interface OutputView {
   readonly tabBarVisible: boolean
   readonly activeId: string | null
   readonly scrollLeft: number | null
+  /** How wide the scrolled strip is (Scrolling only). */
+  readonly stripWidth: number | null
   /**
    * A filled window covers the scrolled strip: the strip holds still at `scrollLeft` until it
    * leaves, so the user cannot scroll away from it.
@@ -104,6 +106,7 @@ function sameOutputView(a: OutputView, b: OutputView): boolean {
     a.tabBarVisible === b.tabBarVisible &&
     a.activeId === b.activeId &&
     a.scrollLeft === b.scrollLeft &&
+    a.stripWidth === b.stripWidth &&
     a.scrollPinned === b.scrollPinned &&
     sameIds(a.windowIds, b.windowIds)
   )
@@ -136,7 +139,10 @@ export function buildWindowView(
 
 function scrollPinned(result: PolicyResult): boolean {
   if (result.scrollLeft === null) return false
-  return Array.from(result.placements.values()).some((p) => p.fill !== WindowFill.None)
+  for (const placement of result.placements.values()) {
+    if (placement.fill !== WindowFill.None) return true
+  }
+  return false
 }
 
 export function buildOutputView(
@@ -153,6 +159,7 @@ export function buildOutputView(
     tabBarVisible: result.tabBarVisible,
     activeId: result.activeId,
     scrollLeft: result.scrollLeft,
+    stripWidth: result.stripWidth,
     scrollPinned: scrollPinned(result),
     windowIds,
   }

@@ -318,6 +318,16 @@ describe('maximize and full screen in every layout', () => {
     })
   }
 
+  test('Floating raises the front window even while a layer holds keyboard focus', () => {
+    const h = threeWindows()
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'terminal-1' }])
+    h.engine.run([setLayout(LayoutMode.Tiling), { kind: WmCommandKind.Focus, id: 'terminal-2' }])
+    h.engine.run([openPanel, setLayout(LayoutMode.Floating)])
+    expect(h.engine.focusedId).toBeNull()
+    expectOnTop(h, 'terminal-2')
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.activeId).toBe('terminal-2')
+  })
+
   test('on a phone, a layer holding keyboard focus keeps the active tab', () => {
     const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2')])
