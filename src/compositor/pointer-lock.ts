@@ -73,6 +73,15 @@ export class PointerLockController {
     return this.#active?.element === element && this.#doc.pointerLockElement === element
   }
 
+  /**
+   * Whether the pointer belongs to `element`: a lock on it is held or still being acquired.
+   * Engines fire boundary events while acquiring a lock (Chromium hit-tests a stale position
+   * and reports `pointerleave`), but a pointer being captured cannot leave its element.
+   */
+  capturesPointer(element: PointerLockElement): boolean {
+    return this.#pending?.element === element || this.isLockedTo(element)
+  }
+
   request(target: PointerLockTarget, element: PointerLockElement | undefined): void {
     if (this.#disposed) return
     if (!element) {

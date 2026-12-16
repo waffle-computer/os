@@ -1488,7 +1488,7 @@ export class CompositorHost {
       this.#worker.postMessage({ type: WorkerInType.TouchCancel, connectionGen })
     })
     canvas.addEventListener('pointerleave', (event) => {
-      if (event.pointerType === 'touch') return
+      if (event.pointerType === 'touch' || this.#pointerLock.capturesPointer(canvas)) return
       entered = false
       this.#worker.postMessage({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
     })

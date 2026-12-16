@@ -34,9 +34,25 @@ async function launchGuest(page: Page) {
   await submit(page, './wl-lock')
   const win = page.locator('.wayland-window').first()
   await expect(win.locator('.wayland-title')).toHaveText(POINTER_LOCK_TITLE)
+  // The window maps before the guest asks for the lock; click only once the lock exists.
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Ready)
   const box = await page.locator(CANVAS).boundingBox()
   if (!box) throw new Error('pointer lock canvas has no box')
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+/** Clicks the surface and waits until both the client and the browser report the lock. */
+async function clickToLock(page: Page, center: { x: number; y: number }) {
+  await page.mouse.click(center.x, center.y)
+  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Locked)
+  await expect.poll(() => canvasLocked(page)).toBe(true)
+}
+
+/** While locked every click lands on the canvas, so release before using the window chrome. */
+async function releaseAndClose(page: Page) {
+  await page.evaluate(() => document.exitPointerLock())
+  await expect.poll(() => canvasLocked(page)).toBe(false)
+  await closeWaylandWindow(page)
 }
 
 test('a Wayland client locks the pointer, receives relative motion and is unlocked when the user exits', async ({
@@ -50,9 +66,7 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
   const center = await launchGuest(page)
 
   // The click supplies the user activation Pointer Lock needs and focuses the window.
-  await page.mouse.click(center.x, center.y)
-  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Locked)
-  await expect.poll(() => canvasLocked(page)).toBe(true)
+  await clickToLock(page, center)
 
   for (let step = 1; step <= MOTION_STEPS; step++) {
     await page.mouse.move(center.x + step * 3, center.y + step * 2)
@@ -79,10 +93,28 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
   await page.mouse.click(center.x, center.y)
   await expect.poll(() => canvasLocked(page)).toBe(true)
 
-  // While locked every click lands on the canvas, so release before using the window chrome.
-  await page.evaluate(() => document.exitPointerLock())
-  await expect.poll(() => canvasLocked(page)).toBe(false)
-  await closeWaylandWindow(page)
+  await releaseAndClose(page)
+})
+
+test('boundary events while Pointer Lock is being acquired do not cancel the lock', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
+  const center = await launchGuest(page)
+  // Chromium can report pointerleave on the canvas between requestPointerLock and the grant,
+  // after hit-testing a stale pointer position. Fire it on every request to make it certain.
+  await page.evaluate(() => {
+    const request = Element.prototype.requestPointerLock
+    Element.prototype.requestPointerLock = function (this: Element, options?: PointerLockOptions) {
+      const result = request.call(this, options)
+      this.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' }))
+      return result
+    }
+  })
+  await clickToLock(page, center)
+  await releaseAndClose(page)
+  expect(await screen(page)).toContain(PointerLockMarker.Unlocked)
 })
 
 test('a denied Pointer Lock leaves the client unlocked and the session usable', async ({

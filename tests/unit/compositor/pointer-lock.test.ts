@@ -314,6 +314,23 @@ describe('PointerLockController', () => {
     expect(h.controller.activeTarget?.token).toBe(2)
   })
 
+  test('captures the pointer while a lock is pending or held, not after it ends', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'manual')
+    expect(h.controller.capturesPointer(element)).toBe(false)
+    h.controller.request(target(10, 1), element)
+    expect(h.controller.capturesPointer(element)).toBe(true)
+    element.grant()
+    await settle()
+    expect(h.controller.capturesPointer(element)).toBe(true)
+    h.doc.setLock(null)
+    expect(h.controller.capturesPointer(element)).toBe(false)
+
+    h.controller.request(target(10, 2), element)
+    h.controller.cancel(10, 2)
+    expect(h.controller.capturesPointer(element)).toBe(false)
+  })
+
   test('converts event timestamps to whole microseconds', () => {
     expect(eventMicroseconds(1234.5678)).toBe(1_234_568)
   })

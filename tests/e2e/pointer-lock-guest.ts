@@ -1,6 +1,8 @@
 import wabt from 'wabt'
 import {
   InterfaceName,
+  WlCallbackEvent,
+  WlDisplayRequest,
   WlPointerButtonState,
   WlPointerEvent,
   WlSeatRequest,
@@ -30,17 +32,21 @@ export const PointerLockMarker = {
   Unlocked: 'P4:unlocked',
   /** A `wl_pointer.button` press that arrived while the lock was held. */
   LockedPress: 'P4:locked-press',
+  /** The compositor has processed the lock request on the mapped surface. */
+  Ready: 'P4:ready',
 } as const
 
 /** Byte offset of `wl_pointer.button`'s `state` argument: header, serial, time, button. */
 const BUTTON_STATE_OFFSET = 20
 
 const ObjectId = {
+  Display: 1,
   Surface: 10,
   XdgSurface: 11,
   Toplevel: 12,
   ShmPool: 20,
   FrameCallback: 30,
+  ReadyCallback: 31,
   Seat: 40,
   Pointer: 41,
   RelativeManager: 42,
@@ -77,9 +83,10 @@ function marker(text: string): Uint8Array {
 
 /**
  * Assemble a Wasm Wayland guest that maps a 64x64 toplevel, binds `zwp_relative_pointer_manager_v1`
- * and `zwp_pointer_constraints_v1`, requests a persistent lock on its surface and prints a marker
- * for `locked`, the first `relative_motion`, the first button press while locked and
- * `unlocked`. It exits on `xdg_toplevel.close`.
+ * and `zwp_pointer_constraints_v1`, and requests a persistent lock on its surface. It prints a
+ * marker once the compositor has processed that request, then for `locked`, the first
+ * `relative_motion`, the first button press while locked and `unlocked`. It exits on
+ * `xdg_toplevel.close`.
  */
 export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
@@ -127,16 +134,21 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
         ZwpPointerConstraintsV1Lifetime.Persistent,
       ],
     ),
+    encodeWaylandReq(ObjectId.Display, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [
+      ObjectId.ReadyCallback,
+    ]),
   ])
   const locked = marker(PointerLockMarker.Locked)
   const relative = marker(PointerLockMarker.Relative)
   const unlocked = marker(PointerLockMarker.Unlocked)
   const lockedPress = marker(PointerLockMarker.LockedPress)
+  const ready = marker(PointerLockMarker.Ready)
   const markerAt = {
     locked: Region.Markers,
     relative: Region.Markers + 0x40,
     unlocked: Region.Markers + 0x80,
     lockedPress: Region.Markers + 0xc0,
+    ready: Region.Markers + 0x100,
   }
   const sized: [number, number, number][] = [
     [Region.Setup, setup.byteLength, Region.CreatePool],
@@ -172,6 +184,7 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
   (data (i32.const ${markerAt.relative}) "${toWatHex(relative)}")
   (data (i32.const ${markerAt.unlocked}) "${toWatHex(unlocked)}")
   (data (i32.const ${markerAt.lockedPress}) "${toWatHex(lockedPress)}")
+  (data (i32.const ${markerAt.ready}) "${toWatHex(ready)}")
 
   ;; Scratch: 0x0100 sockFd, 0x0104 memfd, 0x0108 outLen, 0x010c outFlags, 0x0110 outCount,
   ;; 0x0120 iovec. 0x1000..0x1fff recv buffer. 0x4000.. pixels.
@@ -314,6 +327,9 @@ export async function buildPointerLockGuestWasm(): Promise<Uint8Array> {
     (call $send_all (local.get $sock) (i32.const ${Region.Frame}) (i32.const ${frame.byteLength}) (i32.const 0) (i32.const 0))
     (drop (call $wait_event (local.get $sock) (i32.const ${ObjectId.FrameCallback}) (i32.const 0)))
     (call $send_all (local.get $sock) (i32.const ${Region.Constraints}) (i32.const ${constraints.byteLength}) (i32.const 0) (i32.const 0))
+    ;; The sync reply follows the lock request, so the compositor has processed it.
+    (drop (call $wait_event (local.get $sock) (i32.const ${ObjectId.ReadyCallback}) (i32.const ${WlCallbackEvent.Done})))
+    (call $say (i32.const ${markerAt.ready}) (i32.const ${ready.byteLength}))
 
     (call $event_loop (local.get $sock))
     (drop (call $fd_close (local.get $memfd)))
