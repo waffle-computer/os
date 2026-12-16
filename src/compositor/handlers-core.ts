@@ -50,7 +50,7 @@ import {
 } from './surface'
 import { BufferKind, type WebGpuBinding } from './webgpu'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
-import { snapshotPopup, snapshotToplevel, validateXdgCommitBeforeApply } from './xdg'
+import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
 
 export function dispatchCoreRequest(
   conn: WaylandConnection,
@@ -362,7 +362,7 @@ function notifyXdgCommitOutcome(
   }
   if (needsInitialConfigure) {
     if (xdgSurface.toplevel) {
-      conn.sink.onToplevelRegistered?.(snapshotToplevel(conn.connectionGen, xdgSurface.toplevel))
+      conn.sink.onToplevelRegistered?.(registerToplevel(conn.connectionGen, xdgSurface.toplevel))
       conn.sendToplevelConfigure(xdgSurface.toplevel, 0, 0, [])
     }
     if (xdgSurface.popup) {

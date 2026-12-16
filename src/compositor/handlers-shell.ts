@@ -1,3 +1,4 @@
+import { WindowStateKey, type WindowStateKeyValue } from '../wm/contract'
 import type { WaylandConnection } from './connection'
 import type { ProtocolObject } from './objects'
 import {
@@ -45,6 +46,7 @@ import {
   destroyXdgSurface,
   destroyXdgToplevel,
   destroyXdgWmBase,
+  holdToplevelStateRequest,
   setPositionerAnchorRect,
   setPositionerSize,
   setXdgWindowGeometry,
@@ -57,6 +59,16 @@ import {
   type XdgToplevelState,
   type XdgWmBaseState,
 } from './xdg'
+
+/** `xdg_toplevel` state requests as (state, requested value); there is no `unset_minimized`. */
+const TOPLEVEL_STATE_REQUESTS: ReadonlyMap<number, readonly [WindowStateKeyValue, boolean]> =
+  new Map([
+    [XdgToplevelRequest.SetMaximized, [WindowStateKey.Maximized, true]],
+    [XdgToplevelRequest.UnsetMaximized, [WindowStateKey.Maximized, false]],
+    [XdgToplevelRequest.SetFullscreen, [WindowStateKey.Fullscreen, true]],
+    [XdgToplevelRequest.UnsetFullscreen, [WindowStateKey.Fullscreen, false]],
+    [XdgToplevelRequest.SetMinimized, [WindowStateKey.Minimized, true]],
+  ])
 
 export function dispatchShellRequest(
   conn: WaylandConnection,
@@ -330,29 +342,11 @@ function handleXdgToplevel(
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }
-  if (opcode === XdgToplevelRequest.SetMaximized) {
-    toplevel.maximized = true
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
-    return
-  }
-  if (opcode === XdgToplevelRequest.UnsetMaximized) {
-    toplevel.maximized = false
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
-    return
-  }
-  if (opcode === XdgToplevelRequest.SetFullscreen) {
-    toplevel.fullscreen = true
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
-    return
-  }
-  if (opcode === XdgToplevelRequest.UnsetFullscreen) {
-    toplevel.fullscreen = false
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
-    return
-  }
-  if (opcode === XdgToplevelRequest.SetMinimized) {
-    toplevel.minimized = true
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+  const stateRequest = TOPLEVEL_STATE_REQUESTS.get(opcode)
+  if (stateRequest) {
+    const [state, value] = stateRequest
+    if (holdToplevelStateRequest(toplevel, state, value)) return
+    conn.sink.onToplevelStateRequested?.(conn.connectionGen, toplevel.id, state, value)
     return
   }
   if (opcode === XdgToplevelRequest.ShowWindowMenu) {

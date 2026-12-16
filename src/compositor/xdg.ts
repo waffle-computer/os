@@ -1,4 +1,10 @@
-import type { PopupStateSnapshot, Rect, ToplevelStateSnapshot } from './ports'
+import {
+  DEFAULT_WINDOW_STATE,
+  WindowStateKey,
+  type WindowStateKeyValue,
+  type WindowStateSet,
+} from '../wm/contract'
+import type { PopupStateSnapshot, Rect, ToplevelRegistration, ToplevelStateSnapshot } from './ports'
 import {
   XdgPositionerAnchor,
   XdgPositionerConstraintAdjustment,
@@ -256,6 +262,8 @@ export interface ToplevelConfigureSpec {
   readonly width: number
   readonly height: number
   readonly states: readonly number[]
+  /** A reply to a client state request: sent even when it repeats the last configure. */
+  readonly force: boolean
 }
 
 export interface XdgToplevelState {
@@ -269,9 +277,9 @@ export interface XdgToplevelState {
   minHeight: number
   maxWidth: number
   maxHeight: number
-  maximized: boolean
-  fullscreen: boolean
-  minimized: boolean
+  /** State requested before registration, reported with it and then cleared. */
+  requestedBeforeRegistration: WindowStateSet
+  stateReplyBeforeRegistration: boolean
   lastSentConfigure: ToplevelConfigureSpec | null
   coalescedConfigure: ToplevelConfigureSpec | null
 }
@@ -361,9 +369,8 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
     minHeight: 0,
     maxWidth: 0,
     maxHeight: 0,
-    maximized: false,
-    fullscreen: false,
-    minimized: false,
+    requestedBeforeRegistration: DEFAULT_WINDOW_STATE,
+    stateReplyBeforeRegistration: false,
     lastSentConfigure: null,
     coalescedConfigure: null,
   }
@@ -507,10 +514,40 @@ export function snapshotToplevel(
     minHeight: toplevel.minHeight,
     maxWidth: toplevel.maxWidth,
     maxHeight: toplevel.maxHeight,
-    maximized: toplevel.maximized,
-    fullscreen: toplevel.fullscreen,
-    minimized: toplevel.minimized,
   }
+}
+
+/** Snapshots a toplevel at its initial commit and clears the state requested before it. */
+export function registerToplevel(
+  connectionGen: number,
+  toplevel: XdgToplevelState,
+): ToplevelRegistration {
+  const registration: ToplevelRegistration = {
+    ...snapshotToplevel(connectionGen, toplevel),
+    requested: toplevel.requestedBeforeRegistration,
+    stateReply: toplevel.stateReplyBeforeRegistration,
+  }
+  toplevel.requestedBeforeRegistration = DEFAULT_WINDOW_STATE
+  toplevel.stateReplyBeforeRegistration = false
+  return registration
+}
+
+/**
+ * Records a state request made before the toplevel registered. Returns false once registered:
+ * the caller then reports the request as an edge-triggered event instead.
+ */
+export function holdToplevelStateRequest(
+  toplevel: XdgToplevelState,
+  state: WindowStateKeyValue,
+  value: boolean,
+): boolean {
+  if (toplevel.xdgSurface.initialConfigureSent) return false
+  toplevel.requestedBeforeRegistration = {
+    ...toplevel.requestedBeforeRegistration,
+    [state]: value,
+  }
+  if (state !== WindowStateKey.Minimized) toplevel.stateReplyBeforeRegistration = true
+  return true
 }
 
 export function snapshotPopup(connectionGen: number, popup: XdgPopupState): PopupStateSnapshot {

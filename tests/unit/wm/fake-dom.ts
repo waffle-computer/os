@@ -1,4 +1,5 @@
-type Listener = (event: FakeEvent) => void
+type ListenerFn = (event: FakeEvent) => void
+type Listener = ListenerFn | { handleEvent(event: FakeEvent): void }
 
 interface ListenerEntry {
   readonly type: string
@@ -6,33 +7,75 @@ interface ListenerEntry {
   readonly fn: Listener
 }
 
+type ListenerOptions = boolean | { capture?: boolean; signal?: AbortSignal; passive?: boolean }
+
+export interface FakeEventInit {
+  pointerType?: string
+  pointerId?: number
+  isPrimary?: boolean
+  button?: number
+  buttons?: number
+  clientX?: number
+  clientY?: number
+  bubbles?: boolean
+  key?: string
+  code?: string
+  keyCode?: number
+  isComposing?: boolean
+  repeat?: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+  ctrlKey?: boolean
+  metaKey?: boolean
+}
+
 export class FakeEvent {
   readonly type: string
   readonly pointerType: string
+  readonly pointerId: number
+  readonly isPrimary: boolean
   readonly button: number
+  readonly buttons: number
   readonly clientX: number
   readonly clientY: number
   readonly bubbles: boolean
-  target: FakeElement | null = null
+  readonly key: string
+  readonly code: string
+  readonly keyCode: number
+  readonly isComposing: boolean
+  readonly repeat: boolean
+  readonly altKey: boolean
+  readonly shiftKey: boolean
+  readonly ctrlKey: boolean
+  readonly metaKey: boolean
+  readonly timeStamp = 0
+  target: FakeElement | FakeWindow | null = null
   defaultPrevented = false
   propagationStopped = false
 
-  constructor(
-    type: string,
-    init: {
-      pointerType?: string
-      button?: number
-      clientX?: number
-      clientY?: number
-      bubbles?: boolean
-    } = {},
-  ) {
+  constructor(type: string, init: FakeEventInit = {}) {
     this.type = type
     this.pointerType = init.pointerType ?? ''
+    this.pointerId = init.pointerId ?? 1
+    this.isPrimary = init.isPrimary ?? true
     this.button = init.button ?? 0
+    this.buttons = init.buttons ?? 0
     this.clientX = init.clientX ?? 0
     this.clientY = init.clientY ?? 0
     this.bubbles = init.bubbles ?? true
+    this.key = init.key ?? ''
+    this.code = init.code ?? ''
+    this.keyCode = init.keyCode ?? 0
+    this.isComposing = init.isComposing ?? false
+    this.repeat = init.repeat ?? false
+    this.altKey = init.altKey ?? false
+    this.shiftKey = init.shiftKey ?? false
+    this.ctrlKey = init.ctrlKey ?? false
+    this.metaKey = init.metaKey ?? false
+  }
+
+  getModifierState(): boolean {
+    return false
   }
 
   preventDefault(): void {
@@ -70,6 +113,84 @@ class FakeClassList {
 
   contains(token: string): boolean {
     return this.#tokens.has(token)
+  }
+
+  add(token: string): void {
+    this.#tokens.add(token)
+  }
+
+  remove(token: string): void {
+    this.#tokens.delete(token)
+  }
+}
+
+function invokeListener(fn: Listener, event: FakeEvent): void {
+  if (typeof fn === 'function') fn(event)
+  else fn.handleEvent(event)
+}
+
+function addListener(
+  listeners: ListenerEntry[],
+  type: string,
+  fn: Listener,
+  options?: ListenerOptions,
+): void {
+  const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
+  const signal = typeof options === 'object' ? options?.signal : undefined
+  if (signal?.aborted) return
+  const entry: ListenerEntry = { type, capture, fn }
+  listeners.push(entry)
+  signal?.addEventListener(
+    'abort',
+    () => {
+      const idx = listeners.indexOf(entry)
+      if (idx >= 0) listeners.splice(idx, 1)
+    },
+    { once: true },
+  )
+}
+
+/** A `defaultView` with `blur` listeners and a manual timer queue. */
+export class FakeWindow {
+  readonly #listeners: ListenerEntry[] = []
+  readonly #timers = new Map<number, () => void>()
+  #nextTimer = 1
+
+  addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
+    addListener(this.#listeners, type, fn, options)
+  }
+
+  dispatchEvent(event: FakeEvent): boolean {
+    event.target = this
+    for (const entry of this.#listeners.slice()) {
+      if (entry.type === event.type) invokeListener(entry.fn, event)
+    }
+    return !event.defaultPrevented
+  }
+
+  listenerCount(type: string): number {
+    return this.#listeners.filter((entry) => entry.type === type).length
+  }
+
+  setTimeout(callback: () => void): number {
+    const id = this.#nextTimer++
+    this.#timers.set(id, callback)
+    return id
+  }
+
+  clearTimeout(id: number): void {
+    this.#timers.delete(id)
+  }
+
+  runTimers(): number {
+    const due = Array.from(this.#timers.values())
+    this.#timers.clear()
+    for (const callback of due) callback()
+    return due.length
+  }
+
+  get pendingTimers(): number {
+    return this.#timers.size
   }
 }
 
@@ -151,24 +272,19 @@ export class FakeElement {
     return false
   }
 
-  addEventListener(
-    type: string,
-    fn: Listener,
-    options?: boolean | { capture?: boolean; signal?: AbortSignal },
-  ): void {
-    const capture = typeof options === 'boolean' ? options : Boolean(options?.capture)
-    const signal = typeof options === 'object' ? options?.signal : undefined
-    if (signal?.aborted) return
-    const entry: ListenerEntry = { type, capture, fn }
-    this.#listeners.push(entry)
-    signal?.addEventListener(
-      'abort',
-      () => {
-        const idx = this.#listeners.indexOf(entry)
-        if (idx >= 0) this.#listeners.splice(idx, 1)
-      },
-      { once: true },
-    )
+  readonly pointerCaptures: number[] = []
+
+  addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
+    addListener(this.#listeners, type, fn, options)
+  }
+
+  setPointerCapture(pointerId: number): void {
+    this.pointerCaptures.push(pointerId)
+  }
+
+  releasePointerCapture(pointerId: number): void {
+    const idx = this.pointerCaptures.indexOf(pointerId)
+    if (idx >= 0) this.pointerCaptures.splice(idx, 1)
   }
 
   dispatchEvent(event: FakeEvent): boolean {
@@ -229,7 +345,7 @@ export class FakeElement {
   #invoke(event: FakeEvent, capture: boolean): void {
     for (const entry of this.#listeners.slice()) {
       if (entry.type === event.type && entry.capture === capture) {
-        entry.fn(event)
+        invokeListener(entry.fn, event)
       }
     }
   }
@@ -251,7 +367,9 @@ export function stubGlobalWindow(
 
 export class FakeDocument {
   readonly body: FakeElement
+  readonly defaultView = new FakeWindow()
   activeElement: FakeElement | null = null
+  visibilityState = 'visible'
 
   constructor() {
     this.body = new FakeElement('body', this)
@@ -261,11 +379,7 @@ export class FakeDocument {
     return new FakeElement(tag, this)
   }
 
-  addEventListener(
-    type: string,
-    fn: Listener,
-    options?: boolean | { capture?: boolean; signal?: AbortSignal },
-  ): void {
+  addEventListener(type: string, fn: Listener, options?: ListenerOptions): void {
     this.body.addEventListener(type, fn, options)
   }
 }

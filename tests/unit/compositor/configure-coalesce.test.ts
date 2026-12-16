@@ -140,10 +140,13 @@ describe('Wayland toplevel configure coalescing', () => {
       const toplevel = h.toplevel()
 
       // First WM configure goes out immediately because no serial is pending.
-      const firstSerial = h.conn.requestToplevelConfigure(toplevel, 400, 300, [
-        XdgToplevelState.Activated,
-        XdgToplevelState.Resizing,
-      ])
+      const firstSerial = h.conn.requestToplevelConfigure(
+        toplevel,
+        400,
+        300,
+        [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+        false,
+      )
       expect(firstSerial).not.toBeNull()
       expect(h.drainConfigures()).toEqual([
         {
@@ -156,10 +159,13 @@ describe('Wayland toplevel configure coalescing', () => {
 
       // Burst of 25 resize configures while firstSerial is still unacked -> zero wire events!
       for (let i = 1; i <= 25; i++) {
-        const result = h.conn.requestToplevelConfigure(toplevel, 400 + i * 10, 300 + i * 6, [
-          XdgToplevelState.Activated,
-          XdgToplevelState.Resizing,
-        ])
+        const result = h.conn.requestToplevelConfigure(
+          toplevel,
+          400 + i * 10,
+          300 + i * 6,
+          [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+          false,
+        )
         expect(result).toBeNull()
       }
       expect(h.drainConfigures()).toEqual([])
@@ -191,10 +197,10 @@ describe('Wayland toplevel configure coalescing', () => {
       const toplevel = h.toplevel()
       // WM configures before client acks initial 0x0 configure -> coalesced.
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 640, 480, [XdgToplevelState.Activated]),
+        h.conn.requestToplevelConfigure(toplevel, 640, 480, [XdgToplevelState.Activated], false),
       ).toBeNull()
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 700, 500, [XdgToplevelState.Activated]),
+        h.conn.requestToplevelConfigure(toplevel, 700, 500, [XdgToplevelState.Activated], false),
       ).toBeNull()
       expect(h.drainConfigures()).toEqual([])
 
@@ -215,15 +221,18 @@ describe('Wayland toplevel configure coalescing', () => {
     const h = setupToplevel({ mapWithBuffer: true })
     try {
       const toplevel = h.toplevel()
-      const s1 = h.conn.requestToplevelConfigure(toplevel, 500, 400, [
-        XdgToplevelState.Activated,
-        XdgToplevelState.Resizing,
-      ])!
+      const s1 = h.conn.requestToplevelConfigure(
+        toplevel,
+        500,
+        400,
+        [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+        false,
+      )!
       h.drainConfigures()
 
       // Resizing ends at the exact same 500x400 size while s1 is unacked.
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 500, 400, [XdgToplevelState.Activated]),
+        h.conn.requestToplevelConfigure(toplevel, 500, 400, [XdgToplevelState.Activated], false),
       ).toBeNull()
       expect(h.drainConfigures()).toEqual([])
 
@@ -237,7 +246,7 @@ describe('Wayland toplevel configure coalescing', () => {
       })
 
       // Focus loss (Activated removed) at same dimensions while unacked also flushes cleanly.
-      expect(h.conn.requestToplevelConfigure(toplevel, 500, 400, [])).toBeNull()
+      expect(h.conn.requestToplevelConfigure(toplevel, 500, 400, [], false)).toBeNull()
       h.ack(afterEndResize[0]!.serial)
       const afterBlur = h.drainConfigures()
       expect(afterBlur).toHaveLength(1)
@@ -251,24 +260,33 @@ describe('Wayland toplevel configure coalescing', () => {
     const h = setupToplevel({ mapWithBuffer: true })
     try {
       const toplevel = h.toplevel()
-      const s1 = h.conn.requestToplevelConfigure(toplevel, 400, 300, [
-        XdgToplevelState.Activated,
-        XdgToplevelState.Resizing,
-      ])!
+      const s1 = h.conn.requestToplevelConfigure(
+        toplevel,
+        400,
+        300,
+        [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+        false,
+      )!
       h.drainConfigures()
 
       // Resize A -> B -> A while s1 is unacked.
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 520, 380, [
-          XdgToplevelState.Activated,
-          XdgToplevelState.Resizing,
-        ]),
+        h.conn.requestToplevelConfigure(
+          toplevel,
+          520,
+          380,
+          [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+          false,
+        ),
       ).toBeNull()
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 400, 300, [
-          XdgToplevelState.Activated,
-          XdgToplevelState.Resizing,
-        ]),
+        h.conn.requestToplevelConfigure(
+          toplevel,
+          400,
+          300,
+          [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+          false,
+        ),
       ).toBeNull()
 
       h.ack(s1)
@@ -277,10 +295,13 @@ describe('Wayland toplevel configure coalescing', () => {
 
       // Subsequent identical request while idle also emits nothing.
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 400, 300, [
-          XdgToplevelState.Activated,
-          XdgToplevelState.Resizing,
-        ]),
+        h.conn.requestToplevelConfigure(
+          toplevel,
+          400,
+          300,
+          [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+          false,
+        ),
       ).toBeNull()
       expect(h.drainConfigures()).toEqual([])
     } finally {
@@ -298,7 +319,7 @@ describe('Wayland toplevel configure coalescing', () => {
 
       // Queue coalesced WM configure while both s1 and s2 are unacked.
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 600, 400, [XdgToplevelState.Activated]),
+        h.conn.requestToplevelConfigure(toplevel, 600, 400, [XdgToplevelState.Activated], false),
       ).toBeNull()
 
       // Acking s1 leaves s2 still pending -> must NOT flush yet.
@@ -324,9 +345,15 @@ describe('Wayland toplevel configure coalescing', () => {
     const h1 = setupToplevel({ mapWithBuffer: true })
     try {
       const toplevel = h1.toplevel()
-      const s1 = h1.conn.requestToplevelConfigure(toplevel, 400, 300, [XdgToplevelState.Activated])!
+      const s1 = h1.conn.requestToplevelConfigure(
+        toplevel,
+        400,
+        300,
+        [XdgToplevelState.Activated],
+        false,
+      )!
       h1.drainConfigures()
-      h1.conn.requestToplevelConfigure(toplevel, 800, 600, [XdgToplevelState.Activated])
+      h1.conn.requestToplevelConfigure(toplevel, 800, 600, [XdgToplevelState.Activated], false)
       expect(toplevel.coalescedConfigure).not.toBeNull()
 
       h1.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.Destroy)
@@ -341,9 +368,9 @@ describe('Wayland toplevel configure coalescing', () => {
     const h2 = setupToplevel({ mapWithBuffer: true })
     try {
       const toplevel = h2.toplevel()
-      h2.conn.requestToplevelConfigure(toplevel, 400, 300, [XdgToplevelState.Activated])
+      h2.conn.requestToplevelConfigure(toplevel, 400, 300, [XdgToplevelState.Activated], false)
       h2.drainConfigures()
-      h2.conn.requestToplevelConfigure(toplevel, 900, 700, [XdgToplevelState.Activated])
+      h2.conn.requestToplevelConfigure(toplevel, 900, 700, [XdgToplevelState.Activated], false)
       expect(toplevel.coalescedConfigure).not.toBeNull()
 
       // Explicit null attach unmaps the toplevel.
@@ -354,7 +381,7 @@ describe('Wayland toplevel configure coalescing', () => {
 
       // Stale WM configure while unmapped is ignored.
       expect(
-        h2.conn.requestToplevelConfigure(toplevel, 950, 750, [XdgToplevelState.Activated]),
+        h2.conn.requestToplevelConfigure(toplevel, 950, 750, [XdgToplevelState.Activated], false),
       ).toBeNull()
       expect(h2.drainConfigures()).toEqual([])
 
@@ -376,12 +403,12 @@ describe('Wayland toplevel configure coalescing', () => {
     try {
       const toplevel = h.toplevel()
       // Serial 2 is outstanding and a focus update is queued behind it.
-      const serial2 = h.conn.requestToplevelConfigure(toplevel, 400, 400, [])!
+      const serial2 = h.conn.requestToplevelConfigure(toplevel, 400, 400, [], false)!
       expect(serial2).not.toBeNull()
       h.drainConfigures()
 
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 400, 400, [XdgToplevelState.Activated]),
+        h.conn.requestToplevelConfigure(toplevel, 400, 400, [XdgToplevelState.Activated], false),
       ).toBeNull()
       expect(toplevel.coalescedConfigure).not.toBeNull()
 
@@ -399,24 +426,34 @@ describe('Wayland toplevel configure coalescing', () => {
 
       // Queue an intermediate resize behind the flushed focus serial, then deliver both WM replies.
       expect(
-        h.conn.requestToplevelConfigure(toplevel, 520, 460, [
-          XdgToplevelState.Activated,
-          XdgToplevelState.Resizing,
-        ]),
+        h.conn.requestToplevelConfigure(
+          toplevel,
+          520,
+          460,
+          [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+          false,
+        ),
       ).toBeNull()
       expect(toplevel.coalescedConfigure).not.toBeNull()
 
-      const maxSerial = h.conn.requestToplevelConfigure(toplevel, 1280, 688, [
-        XdgToplevelState.Activated,
-        XdgToplevelState.Maximized,
-      ])
+      const maxSerial = h.conn.requestToplevelConfigure(
+        toplevel,
+        1280,
+        688,
+        [XdgToplevelState.Activated, XdgToplevelState.Maximized],
+        false,
+      )
       expect(maxSerial).not.toBeNull()
       // Maximize supersedes the older queued resize.
       expect(toplevel.coalescedConfigure).toBeNull()
 
-      const restoreSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
-        XdgToplevelState.Activated,
-      ])
+      const restoreSerial = h.conn.requestToplevelConfigure(
+        toplevel,
+        400,
+        400,
+        [XdgToplevelState.Activated],
+        false,
+      )
       expect(restoreSerial).not.toBeNull()
 
       const emitted = h.drainConfigures()
@@ -437,14 +474,21 @@ describe('Wayland toplevel configure coalescing', () => {
 
       // Fullscreen toggle while an earlier serial is unacked also emits immediately.
       h.send(22, InterfaceName.XdgToplevel, XdgToplevelRequest.SetFullscreen, [0])
-      const fsSerial = h.conn.requestToplevelConfigure(toplevel, 1280, 720, [
-        XdgToplevelState.Activated,
-        XdgToplevelState.Fullscreen,
-      ])
+      const fsSerial = h.conn.requestToplevelConfigure(
+        toplevel,
+        1280,
+        720,
+        [XdgToplevelState.Activated, XdgToplevelState.Fullscreen],
+        false,
+      )
       expect(fsSerial).not.toBeNull()
-      const unfsSerial = h.conn.requestToplevelConfigure(toplevel, 400, 400, [
-        XdgToplevelState.Activated,
-      ])
+      const unfsSerial = h.conn.requestToplevelConfigure(
+        toplevel,
+        400,
+        400,
+        [XdgToplevelState.Activated],
+        false,
+      )
       expect(unfsSerial).not.toBeNull()
       expect(h.drainConfigures()).toEqual([
         {

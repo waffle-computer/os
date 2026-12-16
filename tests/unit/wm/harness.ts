@@ -1,0 +1,228 @@
+import {
+  DEFAULT_VIEWPORT,
+  MAIN_OUTPUT,
+  WindowKind,
+  WmCommandKind,
+  WmEngine,
+  WmViews,
+  type AddWindowCommand,
+  type DismissReasonValue,
+  type FrameClock,
+  type KeyboardClient,
+  type LayerEntry,
+  type LayoutModeValue,
+  type ViewportMetrics,
+  type WindowStateFlagValue,
+} from '../../../src/wm'
+import { FakeDocument, type FakeElement } from './fake-dom'
+
+/** A frame clock that runs callbacks only when the test says so. */
+export class ManualClock implements FrameClock {
+  readonly #queue = new Map<number, () => void>()
+  readonly cancelled: number[] = []
+  #next = 1
+
+  requestFrame(callback: () => void): number {
+    const handle = this.#next++
+    this.#queue.set(handle, callback)
+    return handle
+  }
+
+  cancelFrame(handle: number): void {
+    if (this.#queue.delete(handle)) this.cancelled.push(handle)
+  }
+
+  /** Runs every pending callback; returns how many ran. */
+  tick(): number {
+    const due = Array.from(this.#queue.values())
+    this.#queue.clear()
+    for (const callback of due) callback()
+    return due.length
+  }
+
+  get pending(): number {
+    return this.#queue.size
+  }
+}
+
+export interface ConfigureCall {
+  readonly id: string
+  readonly width: number
+  readonly height: number
+  readonly states: readonly WindowStateFlagValue[]
+  readonly force: boolean
+}
+
+export interface EffectLog {
+  readonly configures: ConfigureCall[]
+  readonly focusChanged: (string | null)[]
+  readonly focusRefreshed: string[]
+  readonly closes: string[]
+  readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
+  /** Every effect in emission order, by port method name. */
+  readonly order: string[]
+}
+
+export function emptyLog(): EffectLog {
+  return {
+    configures: [],
+    focusChanged: [],
+    focusRefreshed: [],
+    closes: [],
+    dismissed: [],
+    order: [],
+  }
+}
+
+export function clearLog(log: EffectLog): void {
+  log.configures.length = 0
+  log.focusChanged.length = 0
+  log.focusRefreshed.length = 0
+  log.closes.length = 0
+  log.dismissed.length = 0
+  log.order.length = 0
+}
+
+export interface EngineHarness {
+  readonly engine: WmEngine
+  readonly clock: ManualClock
+  readonly log: EffectLog
+  /** Runs inside a port effect, to exercise re-entry. */
+  onEffect: ((name: string) => void) | null
+}
+
+export function createEngine(
+  init: { viewport?: ViewportMetrics; layout?: LayoutModeValue } = {},
+): EngineHarness {
+  const clock = new ManualClock()
+  const log = emptyLog()
+  const harness: EngineHarness = {
+    engine: undefined as unknown as WmEngine,
+    clock,
+    log,
+    onEffect: null,
+  }
+  const note = (name: string) => {
+    log.order.push(name)
+    harness.onEffect?.(name)
+  }
+  const engine = new WmEngine(
+    {
+      configure: (id, size, states, force) => {
+        log.configures.push({ id, width: size.width, height: size.height, states, force })
+        note('configure')
+      },
+      focusChanged: (id) => {
+        log.focusChanged.push(id)
+        note('focusChanged')
+      },
+      focusRefreshed: (id) => {
+        log.focusRefreshed.push(id)
+        note('focusRefreshed')
+      },
+      closeRequested: (id) => {
+        log.closes.push(id)
+        note('closeRequested')
+      },
+      layerDismissed: (layer, reason) => {
+        log.dismissed.push({ layer, reason })
+        note('layerDismissed')
+      },
+    },
+    { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout },
+  )
+  Object.assign(harness, { engine })
+  return harness
+}
+
+export function addWayland(
+  id: string,
+  committed: { width: number; height: number },
+  extra: Partial<Omit<AddWindowCommand, 'kind' | 'id' | 'windowKind' | 'committed'>> = {},
+): AddWindowCommand {
+  return {
+    kind: WmCommandKind.AddWindow,
+    id,
+    windowKind: WindowKind.Wayland,
+    committed,
+    ...extra,
+  }
+}
+
+export function addTerminal(
+  id: string,
+  extra: Partial<Omit<AddWindowCommand, 'kind' | 'id' | 'windowKind'>> = {},
+): AddWindowCommand {
+  return { kind: WmCommandKind.AddWindow, id, windowKind: WindowKind.Terminal, ...extra }
+}
+
+export function rectOf(harness: EngineHarness, id: string) {
+  return harness.engine.frame.get().windows.get(id)?.rect
+}
+
+export const MOBILE_VIEWPORT: ViewportMetrics = { ...DEFAULT_VIEWPORT, width: 390, height: 844 }
+
+export interface ViewHarness extends EngineHarness {
+  readonly doc: FakeDocument
+  readonly root: FakeElement
+  readonly views: WmViews
+  readonly abort: AbortController
+  layoutApplied: number
+  newTerminals: number
+  client: KeyboardClient | null
+  /** Creates a mount (with a child canvas), registers it and adds the window. */
+  mount(command: AddWindowCommand): {
+    readonly mount: FakeElement
+    readonly canvas: FakeElement
+  }
+  frameOf(id: string): FakeElement
+  part(id: string, className: string): FakeElement
+}
+
+/** An engine plus views on a fake document, wired like the desktop shell. */
+export function createViews(
+  init: { viewport?: ViewportMetrics; layout?: LayoutModeValue } = {},
+): ViewHarness {
+  const base = createEngine(init)
+  const doc = new FakeDocument()
+  const root = doc.createElement('div')
+  doc.body.append(root)
+  const abort = new AbortController()
+  const harness = base as ViewHarness
+  Object.assign(harness, { doc, root, abort, layoutApplied: 0, newTerminals: 0, client: null })
+  const focusEffects = new Set(['focusChanged', 'focusRefreshed'])
+  base.onEffect = (name) => {
+    if (focusEffects.has(name)) base.engine.frame.flush()
+  }
+  const views = new WmViews({
+    engine: base.engine,
+    clock: base.clock,
+    client: () => harness.client,
+    onNewTerminal: () => {
+      harness.newTerminals++
+    },
+    onLayoutApplied: () => {
+      harness.layoutApplied++
+    },
+    timers: {
+      setTimer: (callback) => doc.defaultView.setTimeout(callback),
+      clearTimer: (handle) => doc.defaultView.clearTimeout(handle),
+    },
+  })
+  Object.assign(harness, { views })
+  views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
+  harness.mount = (command) => {
+    const mount = doc.createElement('div')
+    const canvas = doc.createElement('canvas')
+    mount.append(canvas)
+    views.registerMount(command.id, mount as unknown as HTMLElement)
+    base.engine.run([command])
+    base.engine.frame.flush()
+    return { mount, canvas }
+  }
+  harness.frameOf = (id) =>
+    root.findFirst((el) => el.dataset.windowId === id && el.tagName === 'SECTION')!
+  harness.part = (id, className) =>
+    harness.frameOf(id).findFirst((el) => el.classList.contains(className))!
+  return harness
+}

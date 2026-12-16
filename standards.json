@@ -71,7 +71,7 @@
         }
       },
       {
-        "files": ["src/wm/**/*.ts"],
+        "files": ["src/wm/*.ts"],
         "rules": {
           "no-restricted-imports": [
             "error",
@@ -87,6 +87,71 @@
                     "../**"
                   ],
                   "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/wm/*/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../../*",
+                    "../../**"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["src/wm/engine/*.ts"],
+        "rules": {
+          "no-restricted-globals": [
+            "error",
+            "window",
+            "document",
+            "top",
+            "requestAnimationFrame",
+            "setTimeout"
+          ],
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../../*",
+                    "../../**"
+                  ],
+                  "message": "Window managers stay decoupled from session, compositor, terminal, and UI internals."
+                },
+                {
+                  "group": [
+                    "../view/*",
+                    "../view/**",
+                    "../sensors/*",
+                    "../sensors/**",
+                    "alien-signals",
+                    "@preact/signals*"
+                  ],
+                  "message": "The engine is pure: no DOM layers, sensors or reactive runtimes."
                 }
               ]
             }

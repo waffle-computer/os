@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { CompositorHost, type WorkerPort } from '../../../src/compositor/host'
-import type { ToplevelStateSnapshot } from '../../../src/compositor/ports'
+import {
+  CompositorHost,
+  type CompositorWmPort,
+  type WorkerPort,
+} from '../../../src/compositor/host'
+import type { ToplevelRegistration, ToplevelStateSnapshot } from '../../../src/compositor/ports'
 import {
   PixelFormatName,
+  WorkerInType,
   WorkerOutType,
   type SurfaceCommitPayload,
+  type WorkerInMessage,
   type WorkerOutMessage,
 } from '../../../src/compositor/worker-protocol'
 import type {
@@ -14,14 +20,28 @@ import type {
   DisplayHostSurface,
   WaylandRuntimePort,
 } from '../../../src/session/wayland'
-import { WindowTree, WmEventKind, type WmHostEvent } from '../../../src/wm'
+import {
+  DEFAULT_WINDOW_STATE,
+  WindowStateFlag,
+  WindowStateKey,
+  WmCommandKind,
+  WmEngine,
+  type WindowStateKeyValue,
+  type WmCommand,
+  type WmCommandKindValue,
+} from '../../../src/wm'
 import { FakeDocument, stubGlobalWindow } from '../wm/fake-dom'
+import { ManualClock } from '../wm/harness'
+
+const WINDOW_ID = 'wl-1-20'
 
 interface HostHarness {
   readonly host: CompositorHost
-  readonly tree: WindowTree<HTMLElement>
-  readonly events: WmHostEvent<HTMLElement>[]
-  readonly updateCalls: number[]
+  readonly engine: WmEngine
+  /** Every command batch the host ran, by command kind. */
+  readonly runs: WmCommandKindValue[][]
+  readonly mounts: Map<string, HTMLElement>
+  readonly posted: WorkerInMessage[]
   readonly presentCount: () => number
   readonly deliver: (message: WorkerOutMessage) => void
   readonly openGpuClient: (client: DisplayHostGpuClient) => void
@@ -42,11 +62,12 @@ function makeSnapshot(patch: Partial<ToplevelStateSnapshot> = {}): ToplevelState
     minHeight: 120,
     maxWidth: 0,
     maxHeight: 0,
-    maximized: false,
-    fullscreen: false,
-    minimized: false,
     ...patch,
   }
+}
+
+function makeRegistration(patch: Partial<ToplevelRegistration> = {}): ToplevelRegistration {
+  return { ...makeSnapshot(), requested: DEFAULT_WINDOW_STATE, stateReply: false, ...patch }
 }
 
 function makeShmCommit(
@@ -81,16 +102,30 @@ function createHostHarness(): HostHarness {
   const doc = new FakeDocument()
   const container = doc.createElement('div')
   const overlayRoot = doc.createElement('div')
-  const tree = new WindowTree<HTMLElement>()
-  const events: WmHostEvent<HTMLElement>[] = []
-  const abort = new AbortController()
-  tree.subscribe((ev) => events.push(ev), abort.signal)
-
-  const updateCalls: number[] = []
-  const origUpdate = tree.updateWindow.bind(tree)
-  tree.updateWindow = (id, patch) => {
-    updateCalls.push(1)
-    return origUpdate(id, patch)
+  const runs: WmCommandKindValue[][] = []
+  const mounts = new Map<string, HTMLElement>()
+  const posted: WorkerInMessage[] = []
+  const hostRef: { current: CompositorHost | null } = { current: null }
+  const engine = new WmEngine(
+    {
+      configure: (id, size, states, force) =>
+        hostRef.current?.handleWindowConfigure(id, size, states, force),
+      focusChanged: () => {},
+      focusRefreshed: () => {},
+      closeRequested: () => {},
+      layerDismissed: (layer) => hostRef.current?.handleLayerDismissed(layer),
+    },
+    { clock: new ManualClock() },
+  )
+  const wm: CompositorWmPort = {
+    run: (commands: readonly WmCommand[]) => {
+      runs.push(commands.map((command) => command.kind))
+      engine.run(commands)
+    },
+    registerMount: (id, element) => mounts.set(id, element),
+    unregisterMount: (id) => mounts.delete(id),
+    registerLayerElement: () => {},
+    adopt: () => false,
   }
 
   let onGpuClientOpen: ((client: DisplayHostGpuClient) => void) | null = null
@@ -133,19 +168,22 @@ function createHostHarness(): HostHarness {
   const worker: WorkerPort = {
     onmessage: null,
     onerror: null,
-    postMessage() {},
+    postMessage(message: WorkerInMessage) {
+      posted.push(message)
+    },
     terminate() {},
   }
 
   const host = new CompositorHost({
     container: container as unknown as HTMLElement,
     overlayRoot: overlayRoot as unknown as HTMLElement,
-    windowTree: tree,
+    wm,
     wayland,
     output: { width: 1280, height: 720, scale: 1 },
     webGpuCapable: true,
     createWorker: () => worker,
   })
+  hostRef.current = host
 
   const deliver = (message: WorkerOutMessage) => {
     worker.onmessage?.({ data: message } as MessageEvent<WorkerOutMessage>)
@@ -156,9 +194,7 @@ function createHostHarness(): HostHarness {
   }
 
   const dispose = () => {
-    abort.abort()
     host.dispose()
-    tree.dispose()
     channelA.port1.close()
     channelA.port2.close()
     channelB.port1.close()
@@ -167,9 +203,10 @@ function createHostHarness(): HostHarness {
 
   return {
     host,
-    tree,
-    events,
-    updateCalls,
+    engine,
+    runs,
+    mounts,
+    posted,
     presentCount: () => presents,
     deliver,
     openGpuClient: (client) => onGpuClientOpen?.(client),
@@ -179,12 +216,31 @@ function createHostHarness(): HostHarness {
 }
 
 async function expectNoopCommit(h: HostHarness, payload: SurfaceCommitPayload): Promise<void> {
-  h.events.length = 0
-  h.updateCalls.length = 0
+  h.runs.length = 0
   h.deliver({ type: WorkerOutType.SurfaceCommit, payload })
   await h.flush()
-  expect(h.events).toEqual([])
-  expect(h.updateCalls).toEqual([])
+  expect(h.runs).toEqual([])
+}
+
+/** Registers toplevel 20 and maps it with a 320x240 SHM buffer. */
+async function mapToplevel(h: HostHarness): Promise<void> {
+  h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
+  h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
+  await h.flush()
+}
+
+function requestState(h: HostHarness, state: WindowStateKeyValue, value: boolean): void {
+  h.deliver({
+    type: WorkerOutType.ToplevelStateRequested,
+    connectionGen: 1,
+    toplevelId: 20,
+    state,
+    value,
+  })
+}
+
+function configures(h: HostHarness) {
+  return h.posted.filter((message) => message.type === WorkerInType.ConfigureToplevel)
 }
 
 function deliverShmCommitRange(
@@ -237,91 +293,125 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     restoreWindow?.()
   })
 
-  test('does not emit redundant Change events on repeated same-size SHM commits or unchanged toplevel updates', async () => {
+  test('same-size SHM commits and unchanged toplevel updates run no WM commands', async () => {
     const h = createHostHarness()
     try {
-      const snap = makeSnapshot()
-      h.deliver({ type: WorkerOutType.ToplevelRegistered, snapshot: snap })
-      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
-      await h.flush()
+      await mapToplevel(h)
+      expect(h.runs).toEqual([[WmCommandKind.AddWindow]])
+      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 320, height: 240 })
+      expect(h.mounts.has(WINDOW_ID)).toBe(true)
+      h.runs.length = 0
 
-      const entry = h.tree.getEntry('wl-1-20')
-      expect(entry?.preferredWidth).toBe(320)
-      expect(entry?.preferredHeight).toBe(240)
-
-      h.events.length = 0
-      h.updateCalls.length = 0
-
-      // 20 consecutive frames at 320x240 must emit 0 Change events and 0 updateWindow calls.
+      // 20 consecutive frames at 320x240 run no commands.
       deliverShmCommitRange(h, 320, 240, 2, 21)
       await h.flush()
       expect(h.presentCount()).toBe(21)
-      expect(h.events).toEqual([])
-      expect(h.updateCalls).toEqual([])
+      expect(h.runs).toEqual([])
 
-      // Resizing to 480x360 emits exactly one Change event; repeated 480x360 commits emit none.
+      // Resizing to 480x360 commits the size once; repeated 480x360 commits do nothing.
       h.deliver({
         type: WorkerOutType.SurfaceCommit,
         payload: makeShmCommit(480, 360, { commitSeq: 22 }),
       })
       await h.flush()
-      expect(h.events.filter((e) => e.kind === WmEventKind.Change)).toHaveLength(1)
-      expect(h.tree.getEntry('wl-1-20')).toMatchObject({
-        preferredWidth: 480,
-        preferredHeight: 360,
-      })
-
+      expect(h.runs).toEqual([[WmCommandKind.CommitSize]])
+      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 480, height: 360 })
       await expectNoopCommit(h, makeShmCommit(480, 360, { commitSeq: 23 }))
 
-      // Unchanged ToplevelUpdated snapshot must emit 0 Change events and 0 updateWindow calls.
+      // An unchanged ToplevelUpdated runs nothing; a new title runs one UpdateWindow.
       h.deliver({ type: WorkerOutType.ToplevelUpdated, snapshot: makeSnapshot() })
-      expect(h.events).toEqual([])
-      expect(h.updateCalls).toEqual([])
-
-      // Changed ToplevelUpdated title emits 1 Change event; repeating it emits 0.
+      expect(h.runs).toEqual([])
       const renamed = makeSnapshot({ title: 'demo-renamed' })
       h.deliver({ type: WorkerOutType.ToplevelUpdated, snapshot: renamed })
-      expect(h.events.filter((e) => e.kind === WmEventKind.Change)).toHaveLength(1)
-      expect(h.tree.getEntry('wl-1-20')?.title).toBe('demo-renamed')
-
-      h.events.length = 0
-      h.updateCalls.length = 0
+      expect(h.runs).toEqual([[WmCommandKind.UpdateWindow]])
+      expect(h.engine.get(WINDOW_ID)?.title).toBe('demo-renamed')
+      h.runs.length = 0
       h.deliver({ type: WorkerOutType.ToplevelUpdated, snapshot: renamed })
-      expect(h.events).toEqual([])
-      expect(h.updateCalls).toEqual([])
+      expect(h.runs).toEqual([])
 
-      // External WM state change followed by client snapshot restores client state in tree.
-      h.tree.updateWindow('wl-1-20', { requestedState: { maximized: true } })
-      h.events.length = 0
-      h.deliver({ type: WorkerOutType.ToplevelUpdated, snapshot: renamed })
-      expect(h.events.filter((e) => e.kind === WmEventKind.Change)).toHaveLength(1)
-      expect(h.tree.getEntry('wl-1-20')?.requestedState.maximized).toBe(false)
-
-      // Unmap then remap with same size still syncs initial geometry and stays quiet afterwards.
+      // Unmap then remap with the same size re-adds the window and stays quiet afterwards.
       h.deliver({
         type: WorkerOutType.SurfaceCommit,
         payload: makeShmCommit(0, 0, { commitSeq: 24, unmapped: true, pixels: null }),
       })
       await h.flush()
-      expect(h.tree.getEntry('wl-1-20')).toBeUndefined()
+      expect(h.engine.get(WINDOW_ID)).toBeUndefined()
+      expect(h.mounts.has(WINDOW_ID)).toBe(false)
 
       h.deliver({
         type: WorkerOutType.SurfaceCommit,
         payload: makeShmCommit(480, 360, { commitSeq: 25 }),
       })
       await h.flush()
-      expect(h.tree.getEntry('wl-1-20')).toMatchObject({
-        preferredWidth: 480,
-        preferredHeight: 360,
-      })
-
+      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 480, height: 360 })
       await expectNoopCommit(h, makeShmCommit(480, 360, { commitSeq: 26 }))
     } finally {
       h.dispose()
     }
   })
 
-  test('does not emit redundant Change events on repeated same-size WebGPU commits', async () => {
+  test('set_title after a user maximize keeps the window maximized', async () => {
+    const h = createHostHarness()
+    try {
+      await mapToplevel(h)
+      h.engine.run([
+        { kind: WmCommandKind.ToggleState, id: WINDOW_ID, state: WindowStateKey.Maximized },
+      ])
+      h.posted.length = 0
+
+      h.deliver({ type: WorkerOutType.ToplevelUpdated, snapshot: makeSnapshot({ title: 'new' }) })
+      expect(h.engine.get(WINDOW_ID)?.requested.maximized).toBe(true)
+      expect(h.engine.get(WINDOW_ID)?.title).toBe('new')
+      expect(configures(h)).toEqual([])
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('client state requests are answered with forced configures, before and after mapping', async () => {
+    const h = createHostHarness()
+    try {
+      h.deliver({
+        type: WorkerOutType.ToplevelRegistered,
+        registration: makeRegistration({
+          requested: { ...DEFAULT_WINDOW_STATE, fullscreen: true },
+          stateReply: true,
+        }),
+      })
+      // Requested after registration but before the first buffer: held until mapping.
+      requestState(h, WindowStateKey.Fullscreen, false)
+      requestState(h, WindowStateKey.Maximized, true)
+      expect(h.runs).toEqual([])
+      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
+      await h.flush()
+      expect(h.engine.get(WINDOW_ID)?.requested).toEqual({
+        maximized: true,
+        fullscreen: false,
+        minimized: false,
+      })
+      expect(configures(h)).toEqual([
+        {
+          type: WorkerInType.ConfigureToplevel,
+          connectionGen: 1,
+          toplevelId: 20,
+          width: 1280,
+          height: 688,
+          states: [WindowStateFlag.Activated, WindowStateFlag.Maximized],
+          force: true,
+        },
+      ])
+
+      // A redundant request after mapping still gets exactly one (forced) reply.
+      h.posted.length = 0
+      requestState(h, WindowStateKey.Maximized, true)
+      expect(configures(h)).toHaveLength(1)
+      expect(configures(h)[0]).toMatchObject({ width: 1280, height: 688, force: true })
+    } finally {
+      h.dispose()
+    }
+  })
+
+  test('same-size WebGPU commits run no WM commands', async () => {
     const h = createHostHarness()
     const clientAbort = new AbortController()
     try {
@@ -343,7 +433,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
           return binding
         },
       })
-      h.deliver({ type: WorkerOutType.ToplevelRegistered, snapshot: makeSnapshot() })
+      h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
       h.deliver({
         type: WorkerOutType.GpuBind,
         peer: { pid: 42, generation: 1 },
@@ -376,26 +466,18 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
 
       h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(640, 480, 1) })
       await h.flush()
-      expect(h.tree.getEntry('wl-1-20')).toMatchObject({
-        preferredWidth: 640,
-        preferredHeight: 480,
-      })
+      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 640, height: 480 })
 
-      h.events.length = 0
-      h.updateCalls.length = 0
+      h.runs.length = 0
       deliverGpuCommitRange(h, makeGpuCommit, 640, 480, 2, 15)
       await h.flush()
       expect(gpuCommits).toBe(15)
-      expect(h.events).toEqual([])
-      expect(h.updateCalls).toEqual([])
+      expect(h.runs).toEqual([])
 
       h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(800, 600, 16) })
       await h.flush()
-      expect(h.events.filter((e) => e.kind === WmEventKind.Change)).toHaveLength(1)
-      expect(h.tree.getEntry('wl-1-20')).toMatchObject({
-        preferredWidth: 800,
-        preferredHeight: 600,
-      })
+      expect(h.runs).toEqual([[WmCommandKind.CommitSize]])
+      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 800, height: 600 })
     } finally {
       clientAbort.abort()
       h.dispose()

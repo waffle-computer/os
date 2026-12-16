@@ -1,0 +1,262 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  LayoutConst,
+  PointerActivation,
+  ResizeEdge,
+  WindowKind,
+  WindowStateFlag,
+  WmCommandKind,
+} from '../../../src/wm'
+import { FakeEvent, type FakeElement } from './fake-dom'
+import { clearLog, createViews, rectOf, type ViewHarness } from './harness'
+
+function createWmHarness() {
+  const h = createViews()
+  h.mount({
+    kind: WmCommandKind.AddWindow,
+    id: 'wl-1',
+    windowKind: WindowKind.Wayland,
+    title: 'demo',
+    committed: { width: 400, height: 300 },
+    focus: true,
+  })
+  clearLog(h.log)
+  h.layoutApplied = 0
+  return { h, bar: h.part('wl-1', 'wos-win-bar'), seHandle: h.part('wl-1', 'wos-resize-se') }
+}
+
+function move(h: ViewHarness, x: number, y: number): void {
+  h.doc.body.dispatchEvent(
+    new FakeEvent('pointermove', { pointerType: 'mouse', clientX: x, clientY: y, buttons: 1 }),
+  )
+}
+
+function burst(h: ViewHarness, x: number, y: number, count: number, dx: number, dy: number) {
+  for (let i = 1; i <= count; i++) move(h, x + i * dx, y + i * dy)
+}
+
+function down(target: FakeElement, x: number, y: number, pointerType = 'mouse'): FakeEvent {
+  const event = new FakeEvent('pointerdown', { pointerType, button: 0, clientX: x, clientY: y })
+  target.dispatchEvent(event)
+  return event
+}
+
+function up(h: ViewHarness, x = 0, y = 0): void {
+  h.doc.body.dispatchEvent(
+    new FakeEvent('pointerup', { pointerType: 'mouse', clientX: x, clientY: y }),
+  )
+}
+
+/** A resize edge of a Wayland window renders the committed size; follow the client like it would. */
+function commit(h: ViewHarness, width: number, height: number): void {
+  h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl-1', width, height }])
+  h.engine.frame.flush()
+}
+
+describe('Pointer sensor rAF coalescing', () => {
+  test('coalesces a resize burst into one configure per frame and commits the final size on pointerup', () => {
+    const { h, seHandle } = createWmHarness()
+    const initial = rectOf(h, 'wl-1')!
+    expect(initial.width).toBe(400)
+    expect(initial.height).toBe(300 + LayoutConst.TitleBarHeightPx)
+
+    // Resize handles activate immediately: the Resizing configure goes out on pointerdown.
+    down(seHandle, 500, 400)
+    expect(h.log.configures).toEqual([
+      {
+        id: 'wl-1',
+        width: 400,
+        height: 300,
+        states: [WindowStateFlag.Activated, WindowStateFlag.Resizing],
+        force: false,
+      },
+    ])
+    expect(seHandle.pointerCaptures).toEqual([1])
+    clearLog(h.log)
+
+    // 24 moves (+120, +72) before the frame: nothing is configured yet.
+    burst(h, 500, 400, 24, 5, 3)
+    expect(h.clock.pending).toBe(1)
+    expect(h.log.configures).toEqual([])
+
+    // One frame flushes the whole burst as one configure.
+    expect(h.clock.tick()).toBe(1)
+    expect(h.log.configures).toEqual([
+      {
+        id: 'wl-1',
+        width: 520,
+        height: 372,
+        states: [WindowStateFlag.Activated, WindowStateFlag.Resizing],
+        force: false,
+      },
+    ])
+    clearLog(h.log)
+
+    // 10 more moves (+30, +20) and pointerup before the frame: one final configure.
+    burst(h, 620, 472, 10, 3, 2)
+    expect(h.clock.pending).toBe(1)
+    up(h)
+    expect(h.clock.pending).toBe(0)
+    expect(seHandle.pointerCaptures).toEqual([])
+    expect(h.log.configures).toEqual([
+      { id: 'wl-1', width: 550, height: 392, states: [WindowStateFlag.Activated], force: false },
+    ])
+  })
+
+  test('coalesces a move burst into one DOM write per frame and flushes the rest on pointerup', () => {
+    const { h, bar } = createWmHarness()
+    const start = rectOf(h, 'wl-1')!
+    const frame = h.frameOf('wl-1')
+
+    down(bar, 100, 100)
+    // Below the activation distance a press stays a click.
+    move(h, 101, 101)
+    expect(h.engine.interacting).toBe(false)
+    expect(PointerActivation.MouseDistancePx).toBe(3)
+    const before = h.layoutApplied
+
+    burst(h, 100, 100, 25, 4, 2)
+    expect(h.engine.interacting).toBe(true)
+    expect(h.clock.pending).toBe(1)
+    expect(h.layoutApplied).toBe(before)
+
+    // The frame callback runs the delta and writes the DOM in the same tick.
+    expect(h.clock.tick()).toBe(1)
+    expect(h.layoutApplied).toBe(before + 1)
+    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 100, y: start.y + 50 })
+    expect(frame.style.translate).toBe(`${start.x + 100}px ${start.y + 50}px`)
+
+    burst(h, 200, 150, 5, 2, 4)
+    expect(h.clock.pending).toBe(1)
+    up(h)
+    expect(h.clock.pending).toBe(0)
+    expect(h.layoutApplied).toBe(before + 2)
+    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 110, y: start.y + 70 })
+    expect(h.engine.interacting).toBe(false)
+
+    // The click that ends a drag is swallowed.
+    const click = new FakeEvent('click')
+    bar.dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
+  })
+
+  test('aborting the views cancels a pending frame and renders nothing afterwards', () => {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400)
+    clearLog(h.log)
+    burst(h, 500, 400, 20, 5, 5)
+    expect(h.clock.pending).toBe(1)
+
+    h.abort.abort()
+    expect(h.clock.pending).toBe(0)
+    expect(h.clock.tick()).toBe(0)
+    expect(h.log.configures).toEqual([])
+  })
+
+  test('pointercancel drops the pending frame and ends the resize at the last applied size', () => {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400)
+    clearLog(h.log)
+    burst(h, 500, 400, 6, 10, 5)
+    expect(h.clock.pending).toBe(1)
+
+    h.doc.body.dispatchEvent(new FakeEvent('pointercancel', { pointerType: 'mouse' }))
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.configures).toEqual([
+      { id: 'wl-1', width: 400, height: 300, states: [WindowStateFlag.Activated], force: false },
+    ])
+    clearLog(h.log)
+
+    // Later unrelated moves and pointerup leave the window alone.
+    burst(h, 560, 430, 5, 20, 20)
+    up(h)
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.configures).toEqual([])
+  })
+
+  test('Escape cancels an active drag through the keyboard router and is consumed', () => {
+    const { h, bar } = createWmHarness()
+    down(bar, 100, 100)
+    burst(h, 100, 100, 3, 10, 0)
+    expect(h.engine.interacting).toBe(true)
+    const escape = new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
+    h.doc.body.dispatchEvent(escape)
+    expect(escape.defaultPrevented).toBe(true)
+    expect(h.engine.interacting).toBe(false)
+    expect(h.clock.pending).toBe(0)
+    const escapeUp = new FakeEvent('keyup', { key: 'Escape', code: 'Escape' })
+    h.doc.body.dispatchEvent(escapeUp)
+    expect(escapeUp.defaultPrevented).toBe(true)
+  })
+
+  test('window blur cancels an active resize', () => {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400)
+    expect(h.engine.interacting).toBe(true)
+    h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+    expect(h.engine.interacting).toBe(false)
+  })
+
+  test('touch title-bar drags start only after a 250 ms hold within 5 px', () => {
+    const { h, bar } = createWmHarness()
+    const start = rectOf(h, 'wl-1')!
+    down(bar, 100, 100, 'touch')
+    // Moving past the tolerance before the hold fires turns the press into a scroll or tap.
+    h.doc.body.dispatchEvent(
+      new FakeEvent('pointermove', {
+        pointerType: 'touch',
+        clientX: 110,
+        clientY: 100,
+        buttons: 1,
+      }),
+    )
+    expect(h.doc.defaultView.pendingTimers).toBe(0)
+    expect(h.doc.defaultView.runTimers()).toBe(0)
+    expect(h.engine.interacting).toBe(false)
+    up(h)
+
+    down(bar, 100, 100, 'touch')
+    h.doc.body.dispatchEvent(
+      new FakeEvent('pointermove', {
+        pointerType: 'touch',
+        clientX: 102,
+        clientY: 101,
+        buttons: 1,
+      }),
+    )
+    expect(h.doc.defaultView.runTimers()).toBe(1)
+    expect(h.engine.interacting).toBe(true)
+    h.doc.body.dispatchEvent(
+      new FakeEvent('pointermove', {
+        pointerType: 'touch',
+        clientX: 152,
+        clientY: 131,
+        buttons: 1,
+      }),
+    )
+    up(h)
+    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 52, y: start.y + 31 })
+  })
+
+  test('adopt() starts a client-requested resize on a pressed pointer and ignores a released one', () => {
+    const { h, bar } = createWmHarness()
+    expect(h.views.adopt('wl-1', null)).toBe(false)
+    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+    down(canvas, 300, 300)
+    move(h, 305, 305)
+    expect(h.views.adopt('wl-1', ResizeEdge.BottomRight)).toBe(true)
+    expect(h.engine.interacting).toBe(true)
+    clearLog(h.log)
+    burst(h, 305, 305, 4, 10, 5)
+    up(h)
+    expect(h.engine.interacting).toBe(false)
+    expect(h.log.configures.at(-1)).toMatchObject({ width: 440, height: 320 })
+    commit(h, 440, 320)
+
+    // Released before the client's request arrived: nothing starts and nothing wedges.
+    bar.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 2 }))
+    up(h)
+    expect(h.views.adopt('wl-1', null)).toBe(false)
+    expect(h.engine.interacting).toBe(false)
+  })
+})
