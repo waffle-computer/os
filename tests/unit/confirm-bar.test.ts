@@ -8,6 +8,14 @@ import {
 import { DismissReason, LayerKind, WmCommandKind, WmEngine } from '../../src/wm'
 import { ManualClock } from './wm/harness'
 
+/** The modifier and composition flags a fake key event carries. */
+interface KeyInit {
+  readonly ctrlKey?: boolean
+  readonly metaKey?: boolean
+  readonly altKey?: boolean
+  readonly isComposing?: boolean
+}
+
 interface FakeNode {
   tagName: string
   className: string
@@ -35,7 +43,7 @@ interface FakeNode {
   ): void
   click(): void
   /** Dispatches `keydown` at this node and bubbles it to its ancestors. */
-  keyDown(key: string): { defaultPrevented: boolean }
+  keyDown(key: string, init?: KeyInit): { defaultPrevented: boolean }
 }
 
 interface FakeDoc {
@@ -49,7 +57,10 @@ interface FakeDoc {
     fn: (event: unknown) => void,
     opts?: { signal?: AbortSignal },
   ): void
-  dispatchKey(key: string): { defaultPrevented: boolean; propagationStopped: boolean }
+  dispatchKey(
+    key: string,
+    init?: KeyInit,
+  ): { defaultPrevented: boolean; propagationStopped: boolean }
 }
 
 /** `node` and its ancestors, nearest first. */
@@ -128,9 +139,10 @@ function createFakeDom(): { readonly doc: FakeDoc; readonly root: FakeNode } {
         click() {
           for (const fn of this.listeners.get('click') ?? []) fn({})
         },
-        keyDown(key) {
+        keyDown(key, init) {
           let defaultPrevented = false
           const ev = {
+            ...init,
             key,
             target: this,
             preventDefault() {
@@ -160,10 +172,11 @@ function createFakeDom(): { readonly doc: FakeDoc; readonly root: FakeNode } {
         { once: true },
       )
     },
-    dispatchKey(key: string) {
+    dispatchKey(key, init) {
       let defaultPrevented = false
       let propagationStopped = false
       const ev = {
+        ...init,
         key,
         target: doc.body,
         preventDefault() {
@@ -282,13 +295,18 @@ test('ConfirmBar serializes requests, ignores global keys, cancels on Escape/abo
   bar.dispose()
 })
 
-test('recovery banners take focus and run their keys; live banners leave focus alone', () => {
+/** A bar placed before the stage in `<main>`, as the shell builds it. */
+function barBeforeStage() {
   const { doc, root } = createFakeDom()
   const stage = doc.createElement('div')
   root.append(stage)
   const wm = confirmLayers()
   const bar = new ConfirmBar(root as unknown as HTMLElement, wm.layers, undefined, stage as never)
-  const barEl = root.children[0]!
+  return { doc, root, stage, bar, barEl: root.children[0]! }
+}
+
+test('recovery banners take focus and run their keys; live banners leave focus alone', () => {
+  const { doc, root, stage, bar, barEl } = barBeforeStage()
   expect(root.children[1]).toBe(stage)
 
   const runs: string[] = []
@@ -341,5 +359,40 @@ test('recovery banners take focus and run their keys; live banners leave focus a
   expect(doc.activeElement).toBeNull()
   // A live banner never takes keys from the page.
   expect(doc.dispatchKey('Enter').defaultPrevented).toBe(false)
+  bar.dispose()
+})
+
+test('recovery banner keys leave browser shortcuts and IME composition alone', () => {
+  const { doc, bar, barEl } = barBeforeStage()
+  const runs: string[] = []
+  bar.showBanner({
+    id: 'busy',
+    title: '/home/user is held by another tab',
+    takeFocus: true,
+    actions: [
+      { id: 'retry', label: 'Retry', keys: ['Enter', 'r'], onClick: () => runs.push('retry') },
+      { id: 'takeover', label: 'Take over', keys: ['t'], onClick: () => runs.push('takeover') },
+    ],
+  })
+  // Ctrl/Cmd+R reloads the tab and Ctrl/Cmd/Alt+T never takes the workspace over.
+  expect(barEl.keyDown('r', { ctrlKey: true }).defaultPrevented).toBe(false)
+  expect(barEl.keyDown('r', { metaKey: true }).defaultPrevented).toBe(false)
+  expect(barEl.keyDown('t', { ctrlKey: true }).defaultPrevented).toBe(false)
+  expect(barEl.keyDown('t', { altKey: true }).defaultPrevented).toBe(false)
+  // Enter that confirms an IME composition is the input method's, not the banner's.
+  expect(barEl.keyDown('Enter', { isComposing: true }).defaultPrevented).toBe(false)
+  expect(barEl.keyDown('Process').defaultPrevented).toBe(false)
+  expect(runs).toEqual([])
+
+  // The same holds when focus fell to <body>, and the banner leaves focus where it was.
+  doc.activeElement = doc.body
+  expect(doc.dispatchKey('r', { metaKey: true }).defaultPrevented).toBe(false)
+  expect(doc.dispatchKey('Enter', { isComposing: true }).defaultPrevented).toBe(false)
+  expect(doc.activeElement).toBe(doc.body)
+  expect(runs).toEqual([])
+
+  // Shift stays a plain key, so an uppercase T still takes over.
+  expect(barEl.keyDown('T').defaultPrevented).toBe(true)
+  expect(runs).toEqual(['takeover'])
   bar.dispose()
 })

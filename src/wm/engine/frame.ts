@@ -1,7 +1,14 @@
 import type { LayoutModeValue, WindowKindValue, WindowRect } from '../contract'
 import { sameRect } from './geometry'
 import type { LayerEntry } from './layers'
-import type { Placement, PolicyResult, PresentationValue, ShellModeValue, WmWindow } from './model'
+import {
+  WindowFill,
+  type Placement,
+  type PolicyResult,
+  type PresentationValue,
+  type ShellModeValue,
+  type WmWindow,
+} from './model'
 
 /** What a view needs to draw one window; unchanged windows keep the same object across frames. */
 export interface WindowView {
@@ -15,9 +22,14 @@ export interface WindowView {
   readonly visible: boolean
   readonly focused: boolean
   readonly borderless: boolean
-  /** The WM-owned requested states, so chrome can show restore and exit controls. */
+  /**
+   * The fill the layout applied, not merely requested, so restore and exit controls appear only
+   * where they change something.
+   */
   readonly maximized: boolean
   readonly fullscreen: boolean
+  /** The user is moving or resizing it right now. */
+  readonly interacting: boolean
 }
 
 export interface OutputView {
@@ -67,7 +79,8 @@ function samePlacement(a: WindowView, b: WindowView): boolean {
     sameRect(a.rect, b.rect) &&
     a.zIndex === b.zIndex &&
     a.visible === b.visible &&
-    a.focused === b.focused
+    a.focused === b.focused &&
+    a.interacting === b.interacting
   )
 }
 
@@ -94,6 +107,7 @@ export function buildWindowView(
   win: WmWindow,
   placement: Placement,
   focusedId: string | null,
+  interactingId: string | null,
   prev: WindowView | undefined,
 ): WindowView {
   const next: WindowView = {
@@ -107,8 +121,9 @@ export function buildWindowView(
     visible: placement.visible,
     focused: win.id === focusedId,
     borderless: placement.borderless,
-    maximized: win.requested.maximized,
-    fullscreen: win.requested.fullscreen,
+    maximized: placement.fill === WindowFill.Maximized,
+    fullscreen: placement.fill === WindowFill.Fullscreen,
+    interacting: win.id === interactingId,
   }
   return prev && sameWindowView(prev, next) ? prev : next
 }

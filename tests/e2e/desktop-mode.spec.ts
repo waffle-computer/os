@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { ShellMode, WindowKind } from '../../src/wm'
+import { LayoutMode, ShellMode, WindowKind, type LayoutModeValue } from '../../src/wm'
 import { LauncherItem } from '../../src/ui/shell/launcher'
 import { command, installBinary, start, submit } from './console'
 import {
@@ -27,6 +27,22 @@ async function box(locator: Locator) {
 
 function launcherItem(page: Page, item: string) {
   return page.locator(`.wos-launcher-item[data-item="${item}"]`)
+}
+
+function layoutButton(page: Page, layout: LayoutModeValue) {
+  return page.locator(`.wos-top-layout[data-layout="${layout}"]`)
+}
+
+/** Whether `locator` covers the stage, to within a pixel. */
+async function fillsStage(page: Page, locator: Locator): Promise<boolean> {
+  const stage = await box(page.locator('#desktop-stage'))
+  const rect = await box(locator)
+  return [
+    rect.x - stage.x,
+    rect.y - stage.y,
+    rect.width - stage.width,
+    rect.height - stage.height,
+  ].every((delta) => Math.abs(delta) <= FILL_TOLERANCE_PX)
 }
 
 async function snapshot(desktop: DesktopHandle) {
@@ -93,6 +109,49 @@ test('Terminal 1 opens in a real window that toggles full screen', async ({ page
   await command(page, 'echo windowed', 'windowed')
 })
 
+test('full screen and maximize hold in every layout and follow layout changes', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  await openTerminalWindow(page, desktop)
+  await focusWindow(page, desktop, FIRST_TERMINAL)
+  const frame = windowFrame(page, FIRST_TERMINAL)
+  const exit = page.locator('.wos-top-exit-fullscreen')
+
+  await frame.locator('.wos-win-fullscreen').click()
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling, LayoutMode.Floating]) {
+    await layoutButton(page, layout).click()
+    await expect(layoutButton(page, layout)).toHaveAttribute('aria-pressed', 'true')
+    await expect(exit).toBeVisible()
+    await expect(frame).toHaveClass(/is-borderless/)
+    await expect.poll(() => fillsStage(page, frame)).toBe(true)
+    expect(await topmostAtCentre(page, FIRST_TERMINAL)).toBe(FIRST_TERMINAL)
+  }
+
+  // Leaving full screen in Tiling puts the window back in its tile.
+  await layoutButton(page, LayoutMode.Tiling).click()
+  await exit.click()
+  await expect(exit).toBeHidden()
+  await expect(frame).not.toHaveClass(/is-borderless/)
+  await expect.poll(() => fillsStage(page, frame)).toBe(false)
+  await command(page, 'echo tiled', 'tiled')
+
+  // Maximize works in Tiling and Scrolling too, and its control says so.
+  const max = frame.locator('.wos-win-max')
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
+    await layoutButton(page, layout).click()
+    await max.click()
+    await expect(max).toHaveAttribute('aria-pressed', 'true')
+    await expect(frame).not.toHaveClass(/is-borderless/)
+    await expect.poll(() => fillsStage(page, frame)).toBe(true)
+    expect(await topmostAtCentre(page, FIRST_TERMINAL)).toBe(FIRST_TERMINAL)
+    await max.click()
+    await expect(max).toHaveAttribute('aria-pressed', 'false')
+    await expect.poll(() => fillsStage(page, frame)).toBe(false)
+  }
+  await command(page, 'echo restored', 'restored')
+})
+
 test('clicking any window raises it above the rest', async ({ page }) => {
   const desktop = await openDesktop(page)
   const second = await openTerminalWindow(page, desktop)
@@ -155,6 +214,31 @@ test('the console drops down from the top bar and Alt+Shift+C', async ({ page })
   await page.keyboard.press('Escape')
   await expect(panel).toBeHidden()
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('the console chord and a new terminal close the launcher first', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const launcher = page.locator('.wos-launcher')
+  const panel = page.locator('#console')
+
+  await page.locator('.wos-top-launcher').click()
+  await expect(launcher).toBeVisible()
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(launcher).toBeHidden()
+  await expect(panel).toBeVisible()
+  await command(page, 'echo console', 'console')
+  await page.keyboard.press('Escape')
+  await expect(panel).toBeHidden()
+
+  await page.locator('.wos-top-launcher').click()
+  await expect(launcher).toBeVisible()
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect(launcher).toBeHidden()
+  await expect.poll(async () => (await snapshot(desktop)).windowIds.length).toBe(2)
+  const second = (await snapshot(desktop)).windowIds[1]!
+  await expect.poll(async () => (await snapshot(desktop)).focusedId).toBe(second)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await command(page, 'echo second', 'second')
 })
 
 test('power off from the launcher halts into one banner beside the console', async ({ page }) => {
@@ -240,4 +324,9 @@ test('Console mode presents a GUI app full screen and returns to the console', a
   await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: true, windowIds: [] })
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await command(page, 'echo back', 'back')
+
+  // As on a real console, ending the console's shell powers the machine off.
+  await submit(page, 'exit')
+  await halted(page)
+  await expectSoleBanner(page, 'halted')
 })

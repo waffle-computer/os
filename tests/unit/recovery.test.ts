@@ -62,6 +62,24 @@ function run(action: BannerAction | undefined): void {
 }
 
 describe('Recovery', () => {
+  test('a boot the session starts by itself clears a recovery banner it no longer needs', () => {
+    const { bar, statusEl, recovery } = setup()
+    recovery.render({ phase: Phase.Busy })
+    expect(bar.activeId).toBe(RecoveryBanner.Busy)
+    recovery.booting()
+    expect(bar.activeId).toBeUndefined()
+    expect(statusEl.textContent).toBe('Booting')
+
+    recovery.render(closed({ haltReason: HaltReason.Halt }))
+    recovery.resetting()
+    expect(bar.activeId).toBeUndefined()
+
+    // A live confirmation is not a recovery banner: progress leaves it alone.
+    bar.activeId = LiveConfirm.Reset
+    recovery.booting()
+    expect(bar.activeId).toBe(LiveConfirm.Reset)
+  })
+
   test('busy shows one focused banner whose keys retry or take over', () => {
     const { bar, doc, calls, recovery } = setup()
     recovery.render({ phase: Phase.Busy })

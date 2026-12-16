@@ -5,7 +5,14 @@ import {
   type WindowStateFlagValue,
 } from '../contract'
 import { computeWorkArea, LayoutConst } from './geometry'
-import { Presentation, type OutputPolicyInput, type Placement, type PolicyResult } from './model'
+import { fillPlacement, requestedFill } from './layout-fill'
+import {
+  Presentation,
+  WindowFill,
+  type OutputPolicyInput,
+  type Placement,
+  type PolicyResult,
+} from './model'
 
 const ACTIVE_Z = 2
 const INACTIVE_Z = 1
@@ -47,13 +54,23 @@ export function computeMobileLayout(
   }
 }
 
-/** Today's phone presentation: the focused window fills the stage above a window tab bar. */
+/**
+ * Today's phone presentation: the focused window fills the stage above a window tab bar. Every
+ * window is already as large as the stage allows, so only fullscreen changes anything: the
+ * active window then covers the tab bar's row too, without decorations.
+ */
 export function solveTabBar(input: OutputPolicyInput): PolicyResult {
   const ids = input.windows.map((w) => w.id)
   const mobile = computeMobileLayout(ids, input.focusedId, input.viewport)
   const placements = new Map<string, Placement>()
+  let fullscreen = false
   for (const win of input.windows) {
     const visible = win.id === mobile.activeId
+    if (visible && requestedFill(win) === WindowFill.Fullscreen) {
+      fullscreen = true
+      placements.set(win.id, fillPlacement(WindowFill.Fullscreen, input.work, ACTIVE_Z))
+      continue
+    }
     placements.set(win.id, {
       rect: mobile.contentRect,
       zIndex: visible ? ACTIVE_Z : INACTIVE_Z,
@@ -64,12 +81,13 @@ export function solveTabBar(input: OutputPolicyInput): PolicyResult {
         height: Math.max(1, mobile.contentRect.height - LayoutConst.TitleBarHeightPx),
       },
       baseStates: TAB_BAR_STATES,
+      fill: WindowFill.None,
     })
   }
   return {
     placements,
     presentation: Presentation.TabBar,
-    tabBarVisible: ids.length > 1,
+    tabBarVisible: ids.length > 1 && !fullscreen,
     activeId: mobile.activeId,
     scrollLeft: null,
   }

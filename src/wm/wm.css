@@ -28,6 +28,8 @@
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
   overflow: hidden;
   pointer-events: auto;
+  /* A window's layout never reaches past its frame, so a move or resize stays inside it. */
+  contain: layout style;
 }
 
 .wos-win.is-leaving {
@@ -176,6 +178,11 @@
 .wos-win.is-borderless .wos-resize-handle,
 .wos-wm:not(.wos-wm-floating) .wos-resize-handle,
 .wos-wm[data-wm-presentation='tab-bar'] .wos-resize-handle {
+  display: none;
+}
+
+/* A phone window already fills the stage, so there is nothing to maximize. */
+.wos-wm[data-wm-presentation='tab-bar'] .wos-win-max {
   display: none;
 }
 

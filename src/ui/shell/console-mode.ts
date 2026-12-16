@@ -32,6 +32,10 @@ export class ConsoleUi implements ShellUi {
 
   toggleConsole(): void {}
 
+  newTerminal(): void {
+    void this.#ctx.newTerminal()
+  }
+
   layerDismissed(): boolean {
     return false
   }

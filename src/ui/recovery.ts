@@ -62,19 +62,13 @@ const TitleSuffix = {
 /** The live status region and the document title; the top bar mirrors it in Desktop mode. */
 export class StatusLine {
   readonly #el: HTMLElement
-  #text = ''
   onChange?: (text: string) => void
 
   constructor(el: HTMLElement) {
     this.#el = el
   }
 
-  get text(): string {
-    return this.#text
-  }
-
   announce(summary: string, titleSuffix?: string): void {
-    this.#text = summary
     this.#el.textContent = summary
     this.#el.ownerDocument.title = titleSuffix ? `${TITLE_BASE} · ${titleSuffix}` : TITLE_BASE
     this.onChange?.(summary)
@@ -121,23 +115,24 @@ export class Recovery {
     this.#actions = actions
   }
 
-  /** Booting shows progress only: the session's message when it has one. */
+  /**
+   * Booting shows progress only: the session's message when it has one. A boot the session
+   * started by itself leaves no earlier recovery banner behind.
+   */
   booting(message?: string): void {
-    this.#status.announce(message ?? Text.Booting)
+    this.#progress(message ?? Text.Booting)
   }
 
   resetting(): void {
-    this.#status.announce(Text.Resetting)
+    this.#progress(Text.Resetting)
   }
 
   takingOver(): void {
-    this.#status.announce(Text.TakingOver)
+    this.#progress(Text.TakingOver)
   }
 
   ready(state: State): void {
-    this.#status.announce(readyStatus(state))
-    const shown = this.#bar.activeId
-    if (shown !== undefined && RECOVERY_IDS.has(shown)) this.#bar.dismissBanner(shown)
+    this.#progress(readyStatus(state))
   }
 
   /** The session module could not load (no isolation, no secure context, ...). */
@@ -171,6 +166,13 @@ export class Recovery {
   cancel(): void {
     this.#resetRetry?.abort()
     this.#resetRetry = undefined
+  }
+
+  /** The session moved on: the status follows, and a recovery banner no longer applies. */
+  #progress(status: string): void {
+    this.#status.announce(status)
+    const shown = this.#bar.activeId
+    if (shown !== undefined && RECOVERY_IDS.has(shown)) this.#bar.dismissBanner(shown)
   }
 
   #busy(state: State): void {

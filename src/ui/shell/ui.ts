@@ -45,6 +45,8 @@ export interface ShellUi {
   /** An error was printed on the console and must be seen. */
   errorShown(): void
   toggleConsole(): void
+  /** The window manager asked for a new terminal (its chord or the phone tab bar). */
+  newTerminal(): void
   /** A layer this mode owns closed; `false` when it is not one of its own. */
   layerDismissed(layer: LayerEntry): boolean
   /** No window has focus any more. */

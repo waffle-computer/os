@@ -49,9 +49,14 @@ export class ShellWm {
   /** What the compositor host drives the window manager through. */
   readonly compositorPort: CompositorWmPort
   readonly #stage: HTMLElement
-  readonly #abort = new AbortController()
 
-  constructor(stage: HTMLElement, shell: ShellModeValue, callbacks: ShellWmCallbacks) {
+  /** Draws into `stage` and watches its size for as long as `signal` is live. */
+  constructor(
+    stage: HTMLElement,
+    shell: ShellModeValue,
+    callbacks: ShellWmCallbacks,
+    signal: AbortSignal,
+  ) {
     this.#stage = stage
     const view = stage.ownerDocument.defaultView!
     const clock = frameClock(view)
@@ -87,12 +92,12 @@ export class ShellWm {
         this.views.registerLayerElement(layerId, element, signal),
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
     }
-    this.views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
+    this.views.attachOutput(MAIN_OUTPUT, stage, signal)
     // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
     // without a window resize when either appears.
     const resize = new ResizeObserver(() => this.updateViewport())
     resize.observe(stage)
-    this.#abort.signal.addEventListener('abort', () => resize.disconnect(), { once: true })
+    signal.addEventListener('abort', () => resize.disconnect(), { once: true })
   }
 
   get layout(): LayoutModeValue {
@@ -133,10 +138,6 @@ export class ShellWm {
     this.engine.frame.flush()
   }
 
-  focus(id: string): void {
-    this.engine.run([{ kind: WmCommandKind.Focus, id }])
-  }
-
   toggleState(id: string, state: WindowStateKeyValue): void {
     this.engine.run([{ kind: WmCommandKind.ToggleState, id, state }])
   }
@@ -158,10 +159,6 @@ export class ShellWm {
   /** Closes a layer its owner closed; the owner is not told again. */
   closeLayer(id: string): void {
     this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
-  }
-
-  dispose(): void {
-    this.#abort.abort()
   }
 
   #measureViewport(): ViewportMetrics {

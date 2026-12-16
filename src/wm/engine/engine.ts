@@ -344,10 +344,12 @@ export class WmEngine {
     this.#placements = placements
     const views = new Map<string, WindowView>()
     const configures: ConfigureEffect[] = []
+    const interactingId = this.#interaction?.windowId ?? null
     for (const win of Array.from(this.#windows.values())) {
       const placement = placements.get(win.id)
       if (!placement) continue
-      views.set(win.id, buildWindowView(win, placement, nextFocus, prev.windows.get(win.id)))
+      const prevView = prev.windows.get(win.id)
+      views.set(win.id, buildWindowView(win, placement, nextFocus, interactingId, prevView))
       const configure = this.#configureFor(win, placement)
       if (configure) configures.push(configure)
     }

@@ -1,6 +1,13 @@
 import { WindowStateFlag, type WindowRect, type WindowStateFlagValue } from '../contract'
 import { LayoutConst } from './geometry'
-import { Presentation, type OutputPolicyInput, type Placement, type PolicyResult } from './model'
+import { overlayFills } from './layout-fill'
+import {
+  Presentation,
+  WindowFill,
+  type OutputPolicyInput,
+  type Placement,
+  type PolicyResult,
+} from './model'
 
 export const SplitAxis = {
   Horizontal: 'horizontal',
@@ -261,8 +268,10 @@ export function solveTiling(input: OutputPolicyInput, tree: TilingSplitTree): Po
         height: Math.max(1, rect.height - LayoutConst.TitleBarHeightPx),
       },
       baseStates: TILING_STATES,
+      fill: WindowFill.None,
     })
   }
+  overlayFills(input, placements, 0)
   return {
     placements,
     presentation: Presentation.Windows,

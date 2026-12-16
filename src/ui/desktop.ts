@@ -122,7 +122,7 @@ class Shell implements ShellWmCallbacks {
   constructor(mode: ShellModeValue, elements: ShellElements, console: View) {
     this.#mode = mode
     this.#elements = elements
-    this.#wm = new ShellWm(elements.stage, mode, this)
+    this.#wm = new ShellWm(elements.stage, mode, this, this.#abort.signal)
     this.#bar = new ConfirmBar(
       elements.main,
       {
@@ -228,7 +228,7 @@ class Shell implements ShellWmCallbacks {
   }
 
   newTerminal(): void {
-    void this.#terminals.open()
+    this.#ui.newTerminal()
   }
 
   toggleConsole(): void {

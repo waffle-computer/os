@@ -36,6 +36,8 @@ export class DesktopUi implements ShellUi {
   #live = false
   /** Terminal 1 is opening, so the empty-desktop hint must not flash first. */
   #opening = false
+  /** Counts boots and stops, so a stopped boot's late Terminal 1 never settles a newer one. */
+  #bootGeneration = 0
 
   constructor(ctx: ShellUiContext) {
     const { wm, signal } = ctx
@@ -45,7 +47,7 @@ export class DesktopUi implements ShellUi {
       doc,
       {
         toggleLauncher: () => this.#launcher.toggle(),
-        newTerminal: () => void ctx.newTerminal(),
+        newTerminal: () => this.newTerminal(),
         toggleConsole: () => this.toggleConsole(),
         setLayout: (layout) => wm.setLayout(layout),
         confirmClipboard: () => ctx.confirmClipboard(),
@@ -69,7 +71,7 @@ export class DesktopUi implements ShellUi {
     this.#launcher.registerToggle(this.#topBar.launcherButton)
     this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal)
     this.#panel.registerToggle(this.#topBar.consoleButton)
-    this.#hint = emptyHint(doc, () => void ctx.newTerminal(), signal)
+    this.#hint = emptyHint(doc, () => this.newTerminal(), signal)
     ctx.main.prepend(this.#topBar.element)
     ctx.main.append(this.#launcher.element)
     ctx.stage.prepend(this.#hint)
@@ -79,10 +81,12 @@ export class DesktopUi implements ShellUi {
 
   /** The console moves into its panel and Terminal 1 opens in a window. */
   booted(): void {
+    const generation = ++this.#bootGeneration
     this.#opening = true
     this.#setLive(true)
     this.#panel.toPanel()
     void this.#ctx.newTerminal().finally(() => {
+      if (generation !== this.#bootGeneration) return
       this.#opening = false
       this.#render(this.#ctx.wm.engine.frame.get())
     })
@@ -90,6 +94,8 @@ export class DesktopUi implements ShellUi {
 
   /** The console takes the stage back, so boot output and recovery stay in view. */
   stopped(): void {
+    this.#bootGeneration++
+    this.#opening = false
     this.#setLive(false)
     this.#launcher.hide()
     this.#panel.toStage()
@@ -103,12 +109,23 @@ export class DesktopUi implements ShellUi {
     this.#ctx.terminals.console.notice(CONSOLE_ENDED)
   }
 
+  /** The console comes forward over the launcher, which closes first. */
   errorShown(): void {
-    if (this.#live) this.#panel.show()
+    if (!this.#live) return
+    this.#launcher.hide()
+    this.#panel.show()
   }
 
   toggleConsole(): void {
-    if (this.#live) this.#panel.toggle()
+    if (!this.#live) return
+    this.#launcher.hide()
+    this.#panel.toggle()
+  }
+
+  /** The launcher closes first, so the new terminal takes focus. */
+  newTerminal(): void {
+    this.#launcher.hide()
+    void this.#ctx.newTerminal()
   }
 
   layerDismissed(layer: LayerEntry): boolean {

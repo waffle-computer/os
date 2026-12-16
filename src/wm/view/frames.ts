@@ -51,6 +51,12 @@ const FrameDomEvent = {
 } as const
 
 const ARIA_PRESSED = 'aria-pressed'
+/**
+ * A frame the user is dragging or resizing gets its own compositor layer, so each move only
+ * re-composites the cached window and its shadow. Idle frames hold no extra layer.
+ */
+const INTERACTING_WILL_CHANGE = 'translate'
+const NO_WILL_CHANGE = ''
 
 /** Kind classes mark live windows only; a closing frame drops its class. */
 const KIND_CLASSES: Readonly<Record<WindowKindValue, string>> = {
@@ -156,6 +162,9 @@ function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null
   if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
   if (prev?.maximized !== view.maximized) writeMaximized(nodes, view.maximized)
   if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
+  if (prev?.interacting !== view.interacting) {
+    frame.style.willChange = view.interacting ? INTERACTING_WILL_CHANGE : NO_WILL_CHANGE
+  }
   const { rect } = view
   const moved = prev?.rect.x !== rect.x || prev.rect.y !== rect.y
   const resizedX = prev?.rect.width !== rect.width
@@ -186,6 +195,10 @@ function retire(frame: HTMLElement, kind: WindowKindValue): void {
   frame.classList.remove(KIND_CLASSES[kind])
   frame.classList.add(FrameClass.Leaving)
   frame.setAttribute('aria-hidden', 'true')
+}
+
+function movedFrom(prev: WindowView | null, view: WindowView): boolean {
+  return prev !== null && (prev.rect.x !== view.rect.x || prev.rect.y !== view.rect.y)
 }
 
 /**
@@ -294,6 +307,8 @@ export class FrameView {
     const prev = nodes.view
     nodes.view = view
     const from = slides(view, prev, relaid) ? this.#slideOrigin(nodes, prev!) : null
+    // A frame that moves without sliding (a drag) must not keep running an older slide.
+    if (!from && (view.interacting || movedFrom(prev, view))) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
     if (from) this.#motion.slide(nodes.frame, from, () => this.#actions.layoutApplied())
     if (!prev && view.visible) this.#motion.enter(nodes.frame, () => this.#actions.layoutApplied())

@@ -2,10 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
   LayoutMode,
+  ResizeEdge,
   MAIN_OUTPUT,
   WindowStateFlag,
   WindowStateKey,
   WmCommandKind,
+  type WmCommand,
 } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
 import { addTerminal, addWayland, clearLog, createViews } from './harness'
@@ -185,6 +187,33 @@ describe('Window chrome', () => {
     h.part('wl-1', 'wos-win-close').dispatchEvent(new FakeEvent('click', { bubbles: true }))
     expect(h.log.closes).toEqual(['wl-1'])
   })
+
+  test('maximize and full screen on a window behind another focus and raise it first', () => {
+    const h = createViews()
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    h.clock.tick()
+    expect(h.engine.focusedId).toBe('term-2')
+    const z = (id: string) => Number(h.frameOf(id).style.zIndex)
+    h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(h.engine.get('term-1')!.requested.fullscreen).toBe(true)
+    expect(z('term-1')).toBeGreaterThan(z('term-2'))
+
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-2' }])
+    h.part('term-1', 'wos-win-fullscreen').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.part('term-1', 'wos-win-max').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    h.clock.tick()
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(h.engine.get('term-1')!.requested.maximized).toBe(true)
+    expect(z('term-1')).toBeGreaterThan(z('term-2'))
+
+    // Closing stays a press on the window behind: it never brings it forward first.
+    h.part('term-2', 'wos-win-close').dispatchEvent(new FakeEvent('click', { bubbles: true }))
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(h.log.closes).toEqual(['term-2'])
+  })
 })
 
 describe('Window motion', () => {
@@ -230,6 +259,60 @@ describe('Window motion', () => {
     }
     expect(slide[0]!.keyframes.at(-1)!.transform).toBe('none')
     expect(frame.style.width).toBe(`${DEFAULT_VIEWPORT.width}px`)
+  })
+
+  test('a drag cancels a running slide, so the frame follows the pointer at once', () => {
+    const h = createViews()
+    h.doc.defaultView.prefersReducedMotion = false
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    const frame = h.frameOf('term-2')
+    const maximize = {
+      kind: WmCommandKind.ToggleState,
+      id: 'term-2',
+      state: WindowStateKey.Maximized,
+    } as const
+    h.engine.run([maximize])
+    h.clock.tick()
+    h.engine.run([maximize])
+    h.clock.tick()
+    const restore = frame.animations.at(-1)!
+    expect(restore.playState).toBe('running')
+    h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+    h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 40, dy: 10 }])
+    h.clock.tick()
+    expect(restore.playState).toBe('idle')
+    expect(frame.animations.at(-1)).toBe(restore)
+  })
+
+  test('only a frame being dragged or resized holds a compositor layer', () => {
+    const h = createViews()
+    h.mount(addTerminal('term-1'))
+    h.mount(addTerminal('term-2'))
+    h.clock.tick()
+    const frame = h.frameOf('term-2')
+    const other = h.frameOf('term-1')
+    expect(frame.style.willChange ?? '').toBe('')
+    const ends: WmCommand[] = [
+      { kind: WmCommandKind.EndInteraction },
+      { kind: WmCommandKind.CancelInteraction },
+    ]
+    for (const end of ends) {
+      h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+      h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 12, dy: 4 }])
+      h.clock.tick()
+      expect(frame.style.willChange).toBe('translate')
+      expect(other.style.willChange ?? '').toBe('')
+      h.engine.run([end])
+      h.clock.tick()
+      expect(frame.style.willChange).toBe('')
+    }
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'term-2', edge: ResizeEdge.BottomRight }])
+    h.clock.tick()
+    expect(frame.style.willChange).toBe('translate')
+    h.engine.run([{ kind: WmCommandKind.CancelInteraction }])
+    h.clock.tick()
+    expect(frame.style.willChange).toBe('')
   })
 
   test('reduced motion animates nothing and detaches closed windows at once', () => {

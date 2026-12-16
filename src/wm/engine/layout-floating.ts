@@ -6,8 +6,10 @@ import {
   type WindowRect,
 } from '../contract'
 import { clampSizeToConstraints, LayoutConst, sameRect, type Size } from './geometry'
+import { contentSize, fillPlacement, requestedFill } from './layout-fill'
 import {
   Presentation,
+  WindowFill,
   type OutputPolicyInput,
   type Placement,
   type PolicyResult,
@@ -330,32 +332,24 @@ export function renderedFloatingRect(
   return { x, y, width: size.width, height: size.height }
 }
 
-interface FloatingEntry {
-  readonly rect: WindowRect
-  readonly configure: Size
-  readonly borderless: boolean
-}
-
-function contentSize(rect: WindowRect, borderless: boolean): Size {
-  const chrome = borderless ? 0 : LayoutConst.TitleBarHeightPx
-  return { width: rect.width, height: Math.max(1, rect.height - chrome) }
-}
-
-function floatingEntry(
+/** A filled window covers the work area at its place in the stack; others keep their rect. */
+function floatingPlacement(
   win: WmWindow,
   state: FloatingLayoutState,
   input: OutputPolicyInput,
-): FloatingEntry {
-  const { work } = input
-  if (win.requested.maximized || win.requested.fullscreen) {
-    const borderless = win.requested.fullscreen
-    return { rect: work, configure: contentSize(work, borderless), borderless }
-  }
+  zIndex: number,
+): Placement {
+  const fill = requestedFill(win)
+  if (fill !== WindowFill.None) return fillPlacement(fill, input.work, zIndex)
   const stored = state.getRect(win.id)!
   return {
     rect: renderedFloatingRect(win, stored, input.anchor),
-    configure: contentSize(stored, false),
+    zIndex,
+    visible: true,
     borderless: false,
+    configure: contentSize(stored, false),
+    baseStates: [],
+    fill,
   }
 }
 
@@ -383,15 +377,7 @@ export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutSta
   for (let i = 0; i < zOrder.length; i++) {
     const win = byId.get(zOrder[i]!)
     if (!win) continue
-    const entry = floatingEntry(win, state, input)
-    placements.set(win.id, {
-      rect: entry.rect,
-      zIndex: i + 1,
-      visible: true,
-      borderless: entry.borderless,
-      configure: entry.configure,
-      baseStates: [],
-    })
+    placements.set(win.id, floatingPlacement(win, state, input, i + 1))
   }
   return {
     placements,

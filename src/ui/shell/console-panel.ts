@@ -26,6 +26,11 @@ const PANEL_LAYER: LayerEntry = {
 
 const OPEN_ATTRIBUTE = 'data-open'
 
+/** Focusable elements, HTML or SVG, can give their focus back. */
+function canBlur(el: Element): el is HTMLElement | SVGElement {
+  return 'blur' in el
+}
+
 /**
  * Desktop mode's `/dev/console` placement. One element holds the console view in every
  * placement, so Ghostty's grid and scrollback never move between nodes; the open panel is a
@@ -47,10 +52,6 @@ export class ConsolePanel {
     this.#place(ConsolePlacement.Stage)
   }
 
-  get placement(): ConsolePlacementValue {
-    return this.#placement
-  }
-
   get open(): boolean {
     return this.#wm.isOpen(CONSOLE_PANEL_LAYER)
   }
@@ -65,8 +66,10 @@ export class ConsolePanel {
     this.#place(ConsolePlacement.Stage)
   }
 
+  /** The console leaves the stage; until its panel opens, no key may reach it. */
   toPanel(): void {
     this.#place(ConsolePlacement.Panel)
+    this.#releaseFocus()
   }
 
   toggle(): void {
@@ -90,9 +93,13 @@ export class ConsolePanel {
   /** The panel's layer closed (`Escape`, outside press, or `hide()`). */
   dismissed(): void {
     this.#root.removeAttribute(OPEN_ATTRIBUTE)
-    // With no window to return to, keys must not keep reaching the hidden console.
+    this.#releaseFocus()
+  }
+
+  /** With no window to return to, keys must not keep reaching the hidden console. */
+  #releaseFocus(): void {
     const active = this.#root.ownerDocument.activeElement
-    if (active instanceof HTMLElement && this.#root.contains(active)) active.blur()
+    if (active && this.#root.contains(active) && canBlur(active)) active.blur()
   }
 
   #place(placement: ConsolePlacementValue): void {

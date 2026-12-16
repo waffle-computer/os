@@ -75,7 +75,12 @@ export class WmViews {
       {
         focus: (id) => engine.run([{ kind: WmCommandKind.Focus, id }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
-        toggle: (id, state) => engine.run([{ kind: WmCommandKind.ToggleState, id, state }]),
+        // A window is focused before it fills the output, so it never fills it from behind.
+        toggle: (id, state) =>
+          engine.run([
+            { kind: WmCommandKind.Focus, id },
+            { kind: WmCommandKind.ToggleState, id, state },
+          ]),
         newTerminal: () => this.#options.onNewTerminal(),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),

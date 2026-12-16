@@ -27,6 +27,17 @@ export const Presentation = {
 
 export type PresentationValue = (typeof Presentation)[keyof typeof Presentation]
 
+/** How a layout presents a window's maximized or fullscreen request. */
+export const WindowFill = {
+  None: 'none',
+  /** Fills the work area with its title bar. */
+  Maximized: 'maximized',
+  /** Fills the work area without decorations, above the windows it covers. */
+  Fullscreen: 'fullscreen',
+} as const
+
+export type WindowFillValue = (typeof WindowFill)[keyof typeof WindowFill]
+
 export const InteractionKind = {
   Move: 'move',
   Resize: 'resize',
@@ -80,6 +91,8 @@ export interface Placement {
   /** Client content size to configure (frame minus chrome). */
   readonly configure: Size
   readonly baseStates: readonly WindowStateFlagValue[]
+  /** The fill the layout applied: what window controls and the top bar report. */
+  readonly fill: WindowFillValue
 }
 
 export interface PolicyResult {

@@ -271,6 +271,10 @@ export class FakeElement {
     this.attributes.set(name, value)
   }
 
+  removeAttribute(name: string): void {
+    this.attributes.delete(name)
+  }
+
   append(...nodes: FakeElement[]): void {
     for (const node of nodes) {
       node.remove()

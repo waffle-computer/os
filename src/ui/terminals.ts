@@ -85,10 +85,6 @@ export class Terminals {
     this.#options = options
   }
 
-  get count(): number {
-    return this.#windows.size
-  }
-
   has(id: string): boolean {
     return this.#windows.has(id)
   }

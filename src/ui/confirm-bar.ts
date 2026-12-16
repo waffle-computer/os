@@ -56,9 +56,20 @@ export interface ConfirmLayers {
 const DEFAULT_CANCEL_LABEL = 'Cancel'
 const LAYER_PREFIX = 'confirm:'
 const ENTER_KEY = 'Enter'
+/** `KeyboardEvent.key` while an input method editor is handling the key. */
+const IME_PROCESS_KEY = 'Process'
 const KEYDOWN_EVENT = 'keydown'
 /** Focusable by script only, so a recovery banner can hold keyboard focus. */
 const SCRIPT_FOCUS_TAB_INDEX = -1
+
+/**
+ * Browser shortcuts (Ctrl/Cmd+R reloads, Ctrl+T opens a tab) and keys an input method is still
+ * composing are never banner keys.
+ */
+function isPlainKey(event: KeyboardEvent): boolean {
+  if (event.ctrlKey || event.metaKey || event.altKey) return false
+  return !event.isComposing && event.key !== IME_PROCESS_KEY
+}
 
 function matchesKey(action: BannerAction, key: string): boolean {
   const pressed = key.length === 1 ? key.toLowerCase() : key
@@ -133,11 +144,6 @@ export class ConfirmBar {
 
   get activeId(): string | undefined {
     return this.#active?.id ?? this.#bannerId
-  }
-
-  /** The bar's element, for layout and focus checks. */
-  get element(): HTMLElement {
-    return this.#root
   }
 
   request(options: ConfirmRequestOptions, signal?: AbortSignal): Promise<boolean> {
@@ -274,7 +280,7 @@ export class ConfirmBar {
    * then handles the key as if it had kept focus.
    */
   #onPageKeyDown(event: KeyboardEvent): void {
-    if (!this.#ownsPageKeys) return
+    if (!this.#ownsPageKeys || !isPlainKey(event)) return
     const target = event.target
     if (target !== this.#doc.body && target !== this.#doc.documentElement) return
     this.#root.focus()
@@ -282,6 +288,7 @@ export class ConfirmBar {
   }
 
   #runKey(event: KeyboardEvent): void {
+    if (!isPlainKey(event)) return
     const action = this.#actions.find((candidate) => matchesKey(candidate, event.key))
     if (!action) return
     event.preventDefault()

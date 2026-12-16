@@ -95,9 +95,15 @@ export class WindowMotion {
     }
   }
 
+  /** Ends a running slide at once: the frame jumps to its base position. */
+  stopSlide(el: HTMLElement): void {
+    this.#slides.get(el)?.cancel()
+    this.#slides.delete(el)
+  }
+
   /** Slides `el` from `from` (relative to its new base position) to the base position. */
   slide(el: HTMLElement, from: Offset, done: () => void): void {
-    this.#slides.get(el)?.cancel()
+    this.stopSlide(el)
     if (from.x === 0 && from.y === 0) return
     const animation = this.#animate(
       el,

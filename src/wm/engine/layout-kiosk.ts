@@ -1,5 +1,11 @@
 import { WindowStateFlag, type WindowStateFlagValue } from '../contract'
-import { Presentation, type OutputPolicyInput, type Placement, type PolicyResult } from './model'
+import {
+  Presentation,
+  WindowFill,
+  type OutputPolicyInput,
+  type Placement,
+  type PolicyResult,
+} from './model'
 
 const ACTIVE_Z = 2
 const INACTIVE_Z = 1
@@ -23,6 +29,7 @@ export function solveKiosk(input: OutputPolicyInput, activeId: string | null): P
       borderless: true,
       configure: { width: work.width, height: work.height },
       baseStates: KIOSK_STATES,
+      fill: WindowFill.None,
     })
   }
   return {
