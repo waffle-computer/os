@@ -1,28 +1,29 @@
-import { LayoutMode, WindowKind, WindowStateKey, type LayoutModeValue } from '../contract'
+import type { BrowserDispatcher, CommandHandler } from '@shaulavo/hotkeys'
+import {
+  LayoutMode,
+  WindowKind,
+  WindowStateKey,
+  type LayoutModeValue,
+  type WindowStateKeyValue,
+} from '../contract'
 import { WmCommandKind, type WmCommand } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
-import { ShellMode, type ShellModeValue } from '../engine/model'
-import {
-  KeyForwardResult,
-  matchWmChord,
-  WmChordAction,
-  type KeyForwardResultValue,
-  type WmChordActionValue,
-} from '../input'
+import type { ShellModeValue } from '../engine/model'
+import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { SensorEngine } from './pointer'
+import {
+  SHELL_KEY_CONTEXT,
+  WmShortcut,
+  type HostedKeys,
+  type Keymap,
+  type WmShortcutValue,
+} from './shortcuts'
 
 export const LAYOUT_CYCLE: readonly LayoutModeValue[] = [
   LayoutMode.Floating,
   LayoutMode.Scrolling,
   LayoutMode.Tiling,
 ]
-
-/** Chords Console mode keeps: it has no layouts and no terminal windows to open. */
-const CONSOLE_CHORDS: ReadonlySet<WmChordActionValue> = new Set([
-  WmChordAction.FocusPrev,
-  WmChordAction.FocusNext,
-  WmChordAction.CloseFocused,
-])
 
 const KeyboardDomEvent = {
   KeyDown: 'keydown',
@@ -53,10 +54,14 @@ export interface KeyboardRouterOptions {
   readonly output: string
   readonly pointer: { readonly active: boolean; cancel(): boolean }
   readonly client: () => KeyboardClient | null
+  /** The shared keymap; the router owns this document's dispatcher for it. */
+  readonly keymap: Keymap
   readonly onNewTerminal: () => void
   /** Shows or hides the `/dev/console` panel (Desktop mode). */
   readonly onToggleConsole: () => void
 }
+
+type WmHandlers = Readonly<Record<WmShortcutValue, CommandHandler<KeyboardEvent>>>
 
 function isComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === IME_KEY_CODE || event.key === IME_PROCESS_KEY
@@ -67,21 +72,48 @@ function consume(event: Event): void {
   event.stopPropagation()
 }
 
+/** A chord acts once per press: auto-repeat passes on to whoever has focus. */
+function once(run: () => void): CommandHandler<KeyboardEvent> {
+  return (event) => {
+    if (event.input?.repeat) return false
+    run()
+    return true
+  }
+}
+
 /**
  * The one capture-phase key owner on a document. Fixed priority: IME composition passes,
- * Escape cancels a drag, then dismisses the topmost layer, then WM chords, then the focused
- * Wayland client; everything else reaches its target (Ghostty) untouched. While the page holds
- * a Pointer Lock, Escape is the browser's unlock gesture: it cancels and dismisses nothing and
- * goes on to the focused client.
+ * Escape cancels a drag, then dismisses the topmost layer, then the keymap (window manager
+ * chords and every scope attached to the document's focus tree), then the focused Wayland
+ * client; everything else reaches its target (Ghostty) untouched. While the page holds a
+ * Pointer Lock, Escape is the browser's unlock gesture: it cancels and dismisses nothing and goes
+ * on to the focused client.
  */
 export class KeyboardRouter implements EventListenerObject {
+  /** What layers above the window manager bind keys through on this document. */
+  readonly keys: HostedKeys
   readonly #doc: Document
   readonly #options: KeyboardRouterOptions
+  readonly #dispatcher: BrowserDispatcher
   readonly #consumedCodes = new Set<string>()
 
   constructor(doc: Document, options: KeyboardRouterOptions, signal: AbortSignal) {
     this.#doc = doc
     this.#options = options
+    const { engine, keymap } = options
+    const dispatcher = keymap.dispatcher(doc, signal)
+    const root = dispatcher.createNode({
+      readContext: () => SHELL_KEY_CONTEXT[engine.shell],
+      commands: this.#handlers(),
+    })
+    dispatcher.attachElement(root, doc.documentElement)
+    this.#dispatcher = dispatcher
+    this.keys = {
+      dispatcher: dispatcher.asHosted(),
+      root,
+      addKeymap: (entries) => keymap.add(entries),
+      label: (command) => keymap.label(command),
+    }
     doc.addEventListener(KeyboardDomEvent.KeyDown, this, { capture: true, signal })
     doc.addEventListener(KeyboardDomEvent.KeyUp, this, { capture: true, signal })
     doc.defaultView?.addEventListener(KeyboardDomEvent.Blur, this, { signal })
@@ -104,13 +136,23 @@ export class KeyboardRouter implements EventListenerObject {
 
   #onKeyDown(event: KeyboardEvent): void {
     if (isComposing(event)) return
-    if (this.#routeEscape(event)) return
-    const chord = this.#chordFor(event)
-    if (chord !== null) {
-      this.#consume(event)
-      this.#runChord(chord)
+    if (this.#isUnlockEscape(event)) {
+      this.#toClient(event)
       return
     }
+    if (this.#routeEscape(event)) return
+    // A claimed binding has already been prevented and stopped by the dispatcher.
+    if (this.#dispatcher.claimKeybinding(event)) return
+    this.#toClient(event)
+  }
+
+  /** Escape under a page Pointer Lock unlocks it; only the locked client also sees it. */
+  #isUnlockEscape(event: KeyboardEvent): boolean {
+    // Engines without Pointer Lock (iOS WebKit) leave `pointerLockElement` undefined.
+    return event.key === ESCAPE_KEY && Boolean(this.#doc.pointerLockElement)
+  }
+
+  #toClient(event: KeyboardEvent): void {
     const client = this.#focusedClient()
     if (!client) return
     const result = client.keyDown(event)
@@ -120,8 +162,7 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #routeEscape(event: KeyboardEvent): boolean {
-    // Engines without Pointer Lock (iOS WebKit) leave `pointerLockElement` undefined.
-    if (event.key !== ESCAPE_KEY || this.#doc.pointerLockElement) return false
+    if (event.key !== ESCAPE_KEY) return false
     const { engine, pointer } = this.#options
     if (pointer.active && pointer.cancel()) {
       this.#consume(event)
@@ -138,19 +179,15 @@ export class KeyboardRouter implements EventListenerObject {
       consume(event)
       return
     }
+    // The release of a key a binding took is the dispatcher's, and it swallows it.
+    if (this.#dispatcher.claimKeybinding(event)) return
     if (this.#focusedClient()?.keyUp(event)) consume(event)
   }
 
+  /** Escape the router itself handled: its release is swallowed too. */
   #consume(event: KeyboardEvent): void {
     consume(event)
     this.#consumedCodes.add(event.code)
-  }
-
-  #chordFor(event: KeyboardEvent): WmChordActionValue | null {
-    const chord = matchWmChord(event)
-    if (chord === null) return null
-    if (this.#options.engine.shell === ShellMode.Console && !CONSOLE_CHORDS.has(chord)) return null
-    return chord
   }
 
   #focusedClient(): KeyboardClient | null {
@@ -160,43 +197,40 @@ export class KeyboardRouter implements EventListenerObject {
     return this.#options.client()
   }
 
-  #runChord(action: WmChordActionValue): void {
-    if (action === WmChordAction.NewTerminal) {
-      this.#options.onNewTerminal()
-      return
+  #handlers(): WmHandlers {
+    const { onNewTerminal, onToggleConsole } = this.#options
+    const run = (command: () => WmCommand | null) => once(() => this.#run(command()))
+    return {
+      [WmShortcut.NewTerminal]: once(() => onNewTerminal()),
+      [WmShortcut.ToggleConsole]: once(() => onToggleConsole()),
+      [WmShortcut.CloseFocused]: run(() => this.#closeFocused()),
+      [WmShortcut.FocusPrev]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: -1 })),
+      [WmShortcut.FocusNext]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: 1 })),
+      [WmShortcut.CycleLayout]: run(() => this.#nextLayout()),
+      [WmShortcut.ToggleMaximize]: run(() => this.#toggle(WindowStateKey.Maximized)),
+      [WmShortcut.ToggleFullscreen]: run(() => this.#toggle(WindowStateKey.Fullscreen)),
     }
-    if (action === WmChordAction.ToggleConsole) {
-      this.#options.onToggleConsole()
-      return
-    }
-    const command = this.#chordCommand(action)
+  }
+
+  #run(command: WmCommand | null): void {
     if (command) this.#options.engine.run([command])
   }
 
-  #chordCommand(action: WmChordActionValue): WmCommand | null {
+  #closeFocused(): WmCommand | null {
+    const focused = this.#options.engine.focusedId
+    return focused === null ? null : { kind: WmCommandKind.Close, id: focused }
+  }
+
+  #toggle(state: WindowStateKeyValue): WmCommand | null {
+    const focused = this.#options.engine.focusedId
+    if (focused === null) return null
+    return { kind: WmCommandKind.ToggleState, id: focused, state }
+  }
+
+  #nextLayout(): WmCommand {
     const { engine, output } = this.#options
-    const focused = engine.focusedId
-    switch (action) {
-      case WmChordAction.NewTerminal:
-      case WmChordAction.ToggleConsole:
-        return null
-      case WmChordAction.CloseFocused:
-        return focused === null ? null : { kind: WmCommandKind.Close, id: focused }
-      case WmChordAction.FocusPrev:
-        return { kind: WmCommandKind.FocusAdjacent, delta: -1 }
-      case WmChordAction.FocusNext:
-        return { kind: WmCommandKind.FocusAdjacent, delta: 1 }
-      case WmChordAction.CycleLayout: {
-        const current = engine.layoutOf(output) ?? LayoutMode.Floating
-        const next = LAYOUT_CYCLE[(LAYOUT_CYCLE.indexOf(current) + 1) % LAYOUT_CYCLE.length]!
-        return { kind: WmCommandKind.SetLayout, output, layout: next }
-      }
-      case WmChordAction.ToggleMaximize:
-        if (focused === null) return null
-        return { kind: WmCommandKind.ToggleState, id: focused, state: WindowStateKey.Maximized }
-      case WmChordAction.ToggleFullscreen:
-        if (focused === null) return null
-        return { kind: WmCommandKind.ToggleState, id: focused, state: WindowStateKey.Fullscreen }
-    }
+    const current = engine.layoutOf(output) ?? LayoutMode.Floating
+    const next = LAYOUT_CYCLE[(LAYOUT_CYCLE.indexOf(current) + 1) % LAYOUT_CYCLE.length]!
+    return { kind: WmCommandKind.SetLayout, output, layout: next }
   }
 }

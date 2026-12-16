@@ -2,9 +2,11 @@ import type { ResizeEdgeValue } from '../contract'
 import { WmCommandKind } from '../engine/commands'
 import type { WmFrame } from '../engine/frame'
 import type { FrameClock, OutputStore } from '../engine/output'
+import type { Platform } from '@shaulavo/hotkeys'
 import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type SensorTimers } from '../sensors/pointer'
+import { Keymap, type HostedKeys } from '../sensors/shortcuts'
 import { FrameView } from './frames'
 
 export interface ViewEngine extends RouterEngine {
@@ -23,10 +25,13 @@ export interface WmViewsOptions {
   readonly onLayoutApplied: () => void
   /** Overrides the document's own timers (tests). */
   readonly timers?: SensorTimers
+  /** Overrides the detected platform for shortcut matching and labels (tests). */
+  readonly platform?: Platform
 }
 
 interface DocumentSensors {
   readonly pointer: PointerSensor
+  readonly keys: HostedKeys
 }
 
 function windowTimers(doc: Document): SensorTimers {
@@ -43,12 +48,20 @@ function windowTimers(doc: Document): SensorTimers {
  */
 export class WmViews {
   readonly layerElements = new LayerElements()
+  /** The one keymap every document's keyboard router dispatches through. */
+  readonly keymap: Keymap
   readonly #options: WmViewsOptions
   readonly #mounts = new Map<string, HTMLElement>()
   readonly #documents = new Map<Document, DocumentSensors>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
+    this.keymap = new Keymap(options.platform)
+  }
+
+  /** How layers above the window manager bind keys on `doc`, once an output is attached there. */
+  keys(doc: Document): HostedKeys | undefined {
+    return this.#documents.get(doc)?.keys
   }
 
   /** Window owners register their DOM node before dispatching `AddWindow`. */
@@ -84,6 +97,7 @@ export class WmViews {
         newTerminal: () => this.#options.onNewTerminal(),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
+        shortcut: (command) => this.keymap.label(command),
       },
       signal,
     )
@@ -107,19 +121,20 @@ export class WmViews {
     new LayerSensor(doc, engine, this.layerElements, signal)
     const timers = this.#options.timers ?? windowTimers(doc)
     const pointer = new PointerSensor(doc, { engine, clock, timers }, signal)
-    new KeyboardRouter(
+    const router = new KeyboardRouter(
       doc,
       {
         engine,
         output: outputId,
         pointer,
         client: this.#options.client,
+        keymap: this.keymap,
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
       },
       signal,
     )
-    this.#documents.set(doc, { pointer })
+    this.#documents.set(doc, { pointer, keys: router.keys })
     signal.addEventListener('abort', () => this.#documents.delete(doc), { once: true })
   }
 }

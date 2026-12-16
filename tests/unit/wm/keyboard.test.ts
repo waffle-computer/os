@@ -1,17 +1,21 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  Keymap,
   KeyForwardResult,
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
   ShellMode,
   WindowKind,
+  WindowStateKey,
   WmCommandKind,
+  WmShortcut,
+  type HostedKeys,
   type KeyboardClient,
   type KeyForwardResultValue,
   type LayerEntry,
 } from '../../../src/wm'
-import { FakeEvent, type FakeEventInit } from './fake-dom'
+import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import { addTerminal, addWayland, createViews, type ViewHarness } from './harness'
 
 const CHORD = { altKey: true, shiftKey: true }
@@ -268,5 +272,174 @@ describe('KeyboardRouter', () => {
     key(h, 'keyup', { code: 'KeyL', key: 'L' })
     expect(log.ups).toEqual(['KeyL'])
     expect(h.engine.get('wl-1')!.kind).toBe(WindowKind.Wayland)
+  })
+})
+
+const SCOPE_CONTEXT = 'Scope'
+
+const ScopeCommand = {
+  Escape: 'scope.escape',
+  Key: 'scope.key',
+} as const
+
+interface Scope {
+  readonly h: ViewHarness
+  readonly log: ClientLog
+  readonly keys: HostedKeys
+  readonly element: FakeElement
+  readonly calls: string[]
+}
+
+/** A hosted scope (like a skin's panel) holding DOM focus while a Wayland client has WM focus. */
+function withScope(...layers: LayerEntry[]): Scope {
+  const { h, log } = withClient(...layers)
+  const keys = h.views.keys(h.doc as unknown as Document)!
+  const calls: string[] = []
+  const record = (command: string) => () => {
+    calls.push(command)
+    return true
+  }
+  const node = keys.dispatcher.createNode({
+    parent: keys.root,
+    context: SCOPE_CONTEXT,
+    commands: {
+      [ScopeCommand.Escape]: record(ScopeCommand.Escape),
+      [ScopeCommand.Key]: record(ScopeCommand.Key),
+    },
+  })
+  const element = h.doc.createElement('div')
+  h.doc.body.append(element)
+  keys.dispatcher.attachElement(node, element as unknown as HTMLElement)
+  keys.addKeymap([
+    { keys: 'Escape', command: ScopeCommand.Escape, context: SCOPE_CONTEXT },
+    { keys: 'A', command: ScopeCommand.Key, context: SCOPE_CONTEXT },
+  ])
+  element.focus()
+  return { h, log, keys, element, calls }
+}
+
+describe('KeyboardRouter priority with hosted scopes', () => {
+  test('one keydown and one keyup listener own a document, with scopes attached', () => {
+    const { h } = withScope()
+    expect(h.doc.body.listenerCount('keydown')).toBe(1)
+    expect(h.doc.body.listenerCount('keyup')).toBe(1)
+  })
+
+  test('IME composition never reaches a scope or the client', () => {
+    const { h, log, calls } = withScope()
+    const down = key(h, 'keydown', { key: 'a', code: 'KeyA', isComposing: true })
+    expect(down.defaultPrevented).toBe(false)
+    expect(calls).toEqual([])
+    expect(log.downs).toEqual([])
+  })
+
+  test('Pointer Lock Escape goes to the client and layer Escape to the stack, before any scope', () => {
+    const { h, log, calls } = withScope(layer('confirm:1', LayerKind.Confirm, false))
+    h.doc.pointerLockElement = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(log.downs).toEqual(['Escape'])
+    expect(h.engine.layers.map((l) => l.id)).toEqual(['confirm:1'])
+
+    h.doc.pointerLockElement = null
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(h.engine.layers).toEqual([])
+    expect(calls).toEqual([])
+
+    // With no lock and no layer, Escape is the focused scope's.
+    const scoped = press(h, { key: 'Escape', code: 'Escape' })
+    expect(scoped.down.defaultPrevented).toBe(true)
+    expect(scoped.up.defaultPrevented).toBe(true)
+    expect(calls).toEqual([ScopeCommand.Escape])
+    expect(log.downs).toEqual(['Escape'])
+    expect(log.ups).toEqual(['Escape'])
+  })
+
+  test('a scope binding beats the focused Wayland client, press and release', () => {
+    const { h, log, calls } = withScope()
+    const taken = press(h, { key: 'a', code: 'KeyA' })
+    expect(calls).toEqual([ScopeCommand.Key])
+    expect(taken.down.defaultPrevented).toBe(true)
+    expect(taken.up.defaultPrevented).toBe(true)
+    expect(log.downs).toEqual([])
+    expect(log.ups).toEqual([])
+
+    // Unbound keys, and the same key from outside the scope, still reach the client.
+    press(h, { key: 'b', code: 'KeyB' })
+    h.doc.body.focus()
+    press(h, { key: 'a', code: 'KeyA' })
+    expect(log.downs).toEqual(['KeyB', 'KeyA'])
+    expect(calls).toEqual([ScopeCommand.Key])
+  })
+
+  test('window manager chords still work while a scope has focus', () => {
+    const { h, log } = withScope()
+    press(h, { ...CHORD, code: 'KeyL', key: 'L' })
+    expect(h.engine.focusedId).toBe('term-1')
+    expect(log.downs).toEqual([])
+  })
+
+  test('browser, readline and over-modified chords pass to the client', () => {
+    const { h, log } = withClient()
+    const passes: FakeEventInit[] = [
+      { altKey: true, code: 'ArrowLeft', key: 'ArrowLeft' },
+      { altKey: true, code: 'KeyL', key: 'l' },
+      { ctrlKey: true, code: 'KeyT', key: 't' },
+      { ctrlKey: true, code: 'KeyW', key: 'w' },
+      { ...CHORD, ctrlKey: true, code: 'KeyL', key: 'L' },
+      { ...CHORD, metaKey: true, code: 'KeyL', key: 'L' },
+    ]
+    for (const init of passes) press(h, init)
+    expect(log.downs).toEqual(['ArrowLeft', 'KeyL', 'KeyT', 'KeyW', 'KeyL', 'KeyL'])
+    expect(h.engine.focusedId).toBe('wl-1')
+  })
+
+  test('a removed keymap stops matching on live documents', () => {
+    const { h, log, keys, calls } = withScope()
+    const remove = keys.addKeymap([
+      { keys: 'B', command: ScopeCommand.Key, context: SCOPE_CONTEXT },
+    ])
+    press(h, { key: 'b', code: 'KeyB' })
+    remove()
+    press(h, { key: 'b', code: 'KeyB' })
+    expect(calls).toEqual([ScopeCommand.Key])
+    expect(log.downs).toEqual(['KeyB'])
+  })
+})
+
+describe('Keymap labels', () => {
+  test('macOS shows symbols; other platforms spell keys out', () => {
+    expect(new Keymap('mac').label(WmShortcut.NewTerminal)).toBe('⌥ ⇧ ↵')
+    expect(new Keymap('mac').label(WmShortcut.ToggleConsole)).toBe('⌥ ⇧ C')
+    expect(new Keymap('linux').label(WmShortcut.NewTerminal)).toBe('Alt+Shift+Enter')
+    expect(new Keymap('windows').label(WmShortcut.CycleLayout)).toBe('Alt+Shift+Space')
+    expect(new Keymap('linux').label('nothing.bound')).toBeNull()
+  })
+
+  test('added bindings get labels until they are removed', () => {
+    const keymap = new Keymap('linux')
+    const remove = keymap.add([{ keys: 'Mod+K', command: 'scope.palette' }])
+    expect(keymap.label('scope.palette')).toBe('Ctrl+K')
+    remove()
+    expect(keymap.label('scope.palette')).toBeNull()
+  })
+
+  test('frame controls label their shortcuts from the keymap', () => {
+    const titles = (platform: 'mac' | 'linux') => {
+      const h = createViews({ platform })
+      h.mount(addTerminal('term-1'))
+      const label = (className: string) => h.part('term-1', className).attributes.get('aria-label')
+      const before = [label('wos-win-max'), label('wos-win-fullscreen')]
+      h.engine.run([
+        { kind: WmCommandKind.ToggleState, id: 'term-1', state: WindowStateKey.Maximized },
+      ])
+      h.engine.frame.flush()
+      return before.concat([label('wos-win-max')])
+    }
+    expect(titles('linux')).toEqual([
+      'Maximize (Alt+Shift+M)',
+      'Full screen (Alt+Shift+F)',
+      'Restore (Alt+Shift+M)',
+    ])
+    expect(titles('mac')).toEqual(['Maximize (⌥ ⇧ M)', 'Full screen (⌥ ⇧ F)', 'Restore (⌥ ⇧ M)'])
   })
 })

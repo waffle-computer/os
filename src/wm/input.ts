@@ -268,45 +268,6 @@ export class KeyboardStateTracker {
   }
 }
 
-export const WmChordAction = {
-  NewTerminal: 'new-terminal',
-  CloseFocused: 'close-focused',
-  FocusPrev: 'focus-prev',
-  FocusNext: 'focus-next',
-  CycleLayout: 'cycle-layout',
-  ToggleMaximize: 'toggle-maximize',
-  ToggleFullscreen: 'toggle-fullscreen',
-  ToggleConsole: 'toggle-console',
-} as const
-
-export type WmChordActionValue = (typeof WmChordAction)[keyof typeof WmChordAction]
-
-/**
- * Matches only explicit Alt+Shift WM chords outside IME composition and key repeat,
- * leaving browser Ctrl/Meta shortcuts, Alt+Arrow navigation, and readline Alt bindings untouched.
- */
-export function matchWmChord(event: KeyEventLike): WmChordActionValue | null {
-  if (
-    event.isComposing ||
-    event.repeat ||
-    !event.altKey ||
-    !event.shiftKey ||
-    event.ctrlKey ||
-    event.metaKey
-  ) {
-    return null
-  }
-  if (event.code === 'Enter') return WmChordAction.NewTerminal
-  if (event.code === 'KeyQ') return WmChordAction.CloseFocused
-  if (event.code === 'KeyH') return WmChordAction.FocusPrev
-  if (event.code === 'KeyL') return WmChordAction.FocusNext
-  if (event.code === 'Space') return WmChordAction.CycleLayout
-  if (event.code === 'KeyM') return WmChordAction.ToggleMaximize
-  if (event.code === 'KeyF') return WmChordAction.ToggleFullscreen
-  if (event.code === 'KeyC') return WmChordAction.ToggleConsole
-  return null
-}
-
 const utf8Encoder = new TextEncoder()
 
 export function utf16OffsetToUtf8Bytes(text: string, utf16Offset: number): number {

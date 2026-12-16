@@ -15,6 +15,7 @@ import {
   type ViewportMetrics,
   type WindowStateFlagValue,
 } from '../../../src/wm'
+import type { Platform } from '@shaulavo/hotkeys'
 import { FakeDocument, type FakeElement } from './fake-dom'
 
 /** A frame clock that runs callbacks only when the test says so. */
@@ -185,8 +186,13 @@ export interface ViewHarness extends EngineHarness {
   part(id: string, className: string): FakeElement
 }
 
+export interface ViewHarnessInit extends EngineHarnessInit {
+  /** Shortcut matching and labels; Linux unless a test asks for another. */
+  readonly platform?: Platform
+}
+
 /** An engine plus views on a fake document, wired like the desktop shell. */
-export function createViews(init: EngineHarnessInit = {}): ViewHarness {
+export function createViews(init: ViewHarnessInit = {}): ViewHarness {
   const base = createEngine(init)
   const doc = new FakeDocument()
   const root = doc.createElement('div')
@@ -223,6 +229,7 @@ export function createViews(init: EngineHarnessInit = {}): ViewHarness {
       setTimer: (callback) => doc.defaultView.setTimeout(callback),
       clearTimer: (handle) => doc.defaultView.clearTimeout(handle),
     },
+    platform: init.platform ?? 'linux',
   })
   Object.assign(harness, { views })
   views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
