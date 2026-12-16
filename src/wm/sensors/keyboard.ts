@@ -68,13 +68,17 @@ function consume(event: Event): void {
 /**
  * The one capture-phase key owner on a document. Fixed priority: IME composition passes,
  * Escape cancels a drag, then dismisses the topmost layer, then WM chords, then the focused
- * Wayland client; everything else reaches its target (Ghostty) untouched.
+ * Wayland client; everything else reaches its target (Ghostty) untouched. While the page holds
+ * a Pointer Lock, Escape is the browser's unlock gesture: it cancels and dismisses nothing and
+ * goes on to the focused client.
  */
 export class KeyboardRouter implements EventListenerObject {
+  readonly #doc: Document
   readonly #options: KeyboardRouterOptions
   readonly #consumedCodes = new Set<string>()
 
   constructor(doc: Document, options: KeyboardRouterOptions, signal: AbortSignal) {
+    this.#doc = doc
     this.#options = options
     doc.addEventListener(KeyboardDomEvent.KeyDown, this, { capture: true, signal })
     doc.addEventListener(KeyboardDomEvent.KeyUp, this, { capture: true, signal })
@@ -114,7 +118,7 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #routeEscape(event: KeyboardEvent): boolean {
-    if (event.key !== ESCAPE_KEY) return false
+    if (event.key !== ESCAPE_KEY || this.#doc.pointerLockElement !== null) return false
     const { engine, pointer } = this.#options
     if (pointer.active && pointer.cancel()) {
       this.#consume(event)

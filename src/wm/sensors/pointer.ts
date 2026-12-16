@@ -21,6 +21,7 @@ export const PointerDomEvent = {
   MouseDown: 'mousedown',
   Click: 'click',
   VisibilityChange: 'visibilitychange',
+  PointerLockChange: 'pointerlockchange',
 } as const
 
 const LISTENED: readonly string[] = Object.values(PointerDomEvent)
@@ -149,7 +150,18 @@ export class PointerSensor implements EventListenerObject {
       case PointerDomEvent.VisibilityChange:
         if (this.#doc.visibilityState === HIDDEN_VISIBILITY) this.cancel()
         return
+      case PointerDomEvent.PointerLockChange:
+        if (this.#locked) this.cancel()
+        return
     }
+  }
+
+  /**
+   * A page Pointer Lock (a Wayland client's `zwp_locked_pointer_v1`) owns the pointer: its
+   * events start no WM gesture, and a lock that begins mid-gesture cancels the gesture.
+   */
+  get #locked(): boolean {
+    return this.#doc.pointerLockElement !== null
   }
 
   /** Cancels the current gesture; returns whether a move or resize was in progress. */
@@ -172,7 +184,7 @@ export class PointerSensor implements EventListenerObject {
    */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean {
     const tracked = this.#tracked
-    if (this.#disposed || !tracked?.down || this.#gesture) return false
+    if (this.#disposed || this.#locked || !tracked?.down || this.#gesture) return false
     const begin: WmCommand =
       edge === null
         ? { kind: WmCommandKind.BeginMove, id: windowId }
@@ -218,7 +230,7 @@ export class PointerSensor implements EventListenerObject {
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     if (chrome) event.preventDefault()
     const touch = event.pointerType === TOUCH_POINTER
-    const startable = chrome && this.#gesture === null && isPrimaryPress(event)
+    const startable = chrome && this.#gesture === null && isPrimaryPress(event) && !this.#locked
     const commands: WmCommand[] = []
     // Terminals take touch focus on pointerup so Ghostty keeps tap and scroll ownership.
     if (!touch || kind !== WindowKind.Terminal) {

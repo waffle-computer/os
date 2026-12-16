@@ -71,6 +71,15 @@ function withWindows(): ViewHarness {
   return h
 }
 
+/** Windows with a consuming Wayland client focused and the given layers open. */
+function withClient(...layers: LayerEntry[]): { h: ViewHarness; log: ClientLog } {
+  const h = withWindows()
+  const { client, log } = fakeClient(KeyForwardResult.Consumed)
+  h.client = client
+  h.engine.run(layers.map((entry) => ({ kind: WmCommandKind.OpenLayer, layer: entry })))
+  return { h, log }
+}
+
 describe('KeyboardRouter', () => {
   test('WM chords run engine commands and swallow their keyup', () => {
     const h = withWindows()
@@ -173,13 +182,10 @@ describe('KeyboardRouter', () => {
   })
 
   test('Escape closes only the topmost layer and never reaches the client', () => {
-    const h = withWindows()
-    const { client, log } = fakeClient(KeyForwardResult.Consumed)
-    h.client = client
-    h.engine.run([
-      { kind: WmCommandKind.OpenLayer, layer: layer('confirm:1', LayerKind.Confirm, false) },
-      { kind: WmCommandKind.OpenLayer, layer: layer('popup-chain:1', LayerKind.PopupChain, true) },
-    ])
+    const { h, log } = withClient(
+      layer('confirm:1', LayerKind.Confirm, false),
+      layer('popup-chain:1', LayerKind.PopupChain, true),
+    )
     const first = press(h, { key: 'Escape', code: 'Escape' })
     expect(first.down.defaultPrevented).toBe(true)
     expect(first.up.defaultPrevented).toBe(true)
@@ -193,6 +199,21 @@ describe('KeyboardRouter', () => {
 
     // With nothing open, Escape belongs to the client.
     press(h, { key: 'Escape', code: 'Escape' })
+    expect(log.downs).toEqual(['Escape'])
+  })
+
+  test('Escape during a page Pointer Lock dismisses no layer and goes on to the client', () => {
+    const { h, log } = withClient(layer('confirm:1', LayerKind.Confirm, false))
+    h.doc.pointerLockElement = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(h.engine.layers.map((l) => l.id)).toEqual(['confirm:1'])
+    expect(log.downs).toEqual(['Escape'])
+    expect(log.ups).toEqual(['Escape'])
+
+    // Once the lock is gone, Escape is the layer stack's again.
+    h.doc.pointerLockElement = null
+    press(h, { key: 'Escape', code: 'Escape' })
+    expect(h.engine.layers).toEqual([])
     expect(log.downs).toEqual(['Escape'])
   })
 

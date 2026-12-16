@@ -306,3 +306,45 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(h.views.adopt('wl-1', null)).toBe(true)
   })
 })
+
+describe('Pointer sensor under a page Pointer Lock', () => {
+  test('chrome presses start no move or resize and adopt() refuses while the pointer is locked', () => {
+    const { h, bar, seHandle } = createWmHarness()
+    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+    const start = rectOf(h, 'wl-1')!
+    h.doc.pointerLockElement = canvas
+
+    down(bar, 100, 100)
+    burst(h, 100, 100, 4, 10, 0)
+    up(h)
+    down(seHandle, 500, 400)
+    burst(h, 500, 400, 4, 10, 5)
+    expect(h.engine.interacting).toBe(false)
+    expect(seHandle.pointerCaptures).toEqual([])
+    up(h)
+
+    down(canvas, 300, 300)
+    expect(h.views.adopt('wl-1', null)).toBe(false)
+    expect(h.views.adopt('wl-1', ResizeEdge.BottomRight)).toBe(false)
+    h.clock.tick()
+    expect(h.engine.interacting).toBe(false)
+    expect(rectOf(h, 'wl-1')).toEqual(start)
+  })
+
+  test('a lock that begins during a title-bar drag cancels it at the start position', () => {
+    const { h, bar } = createWmHarness()
+    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+    const start = rectOf(h, 'wl-1')!
+    down(bar, 100, 100)
+    burst(h, 100, 100, 4, 10, 0)
+    expect(h.engine.interacting).toBe(true)
+
+    h.doc.pointerLockElement = canvas
+    h.doc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+    expect(h.engine.interacting).toBe(false)
+    expect(h.clock.pending).toBe(0)
+    move(h, 200, 100)
+    h.clock.tick()
+    expect(rectOf(h, 'wl-1')).toEqual(start)
+  })
+})

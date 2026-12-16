@@ -80,16 +80,18 @@ describe('FrameView', () => {
     expect(h.layoutApplied).toBe(applied + 1)
   })
 
-  test('scroll is written after the columns move, and reset when leaving Scrolling', () => {
+  test('scroll is written after the columns move, reset when leaving Scrolling, and left alone elsewhere', () => {
     const h = createViews()
     const layer = h.root.children[0]!
     const rightEdge = (el: FakeElement) =>
       Number.parseFloat(el.style.translate ?? '0') + Number.parseFloat(el.style.width ?? '0')
     let scrollLeft = 0
+    let writes = 0
     // Clamp like a browser: never past the rightmost frame as it stands when written.
     Object.defineProperty(layer, 'scrollLeft', {
       get: () => scrollLeft,
       set: (value: number) => {
+        writes++
         const frames = layer.children.filter((el) => el.tagName === 'SECTION')
         const right = Math.max(0, ...frames.map(rightEdge))
         scrollLeft = Math.max(0, Math.min(value, right - DEFAULT_VIEWPORT.width))
@@ -112,6 +114,14 @@ describe('FrameView', () => {
     ])
     h.clock.tick()
     expect(layer.scrollLeft).toBe(0)
+
+    const writesBefore = writes
+    h.engine.run([
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
+    ])
+    h.clock.tick()
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.layout).toBe(LayoutMode.Tiling)
+    expect(writes).toBe(writesBefore)
   })
 
   test('clearing a client app id removes the attribute', () => {

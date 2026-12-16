@@ -369,6 +369,7 @@ export class FakeDocument {
   readonly body: FakeElement
   readonly defaultView = new FakeWindow()
   activeElement: FakeElement | null = null
+  pointerLockElement: FakeElement | null = null
   visibilityState = 'visible'
 
   constructor() {

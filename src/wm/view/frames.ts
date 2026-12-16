@@ -194,9 +194,12 @@ export class FrameView {
 
   /** Layouts without a scroll position sit at 0, so leaving Scrolling never leaves an offset. */
   #applyScroll(output: OutputView, prev: OutputView | null): boolean {
+    const prevScroll = prev?.scrollLeft ?? null
+    // Only Scrolling has an offset; between the other layouts the layer is already at 0.
+    if (output.scrollLeft === null && prevScroll === null) return false
     const scrollLeft = output.scrollLeft ?? 0
     this.#layer.scrollLeft = scrollLeft
-    return (prev?.scrollLeft ?? 0) !== scrollLeft
+    return (prevScroll ?? 0) !== scrollLeft
   }
 
   #applyWindow(view: WindowView): boolean {
