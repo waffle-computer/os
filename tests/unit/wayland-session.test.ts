@@ -1,13 +1,15 @@
 import { expect, test } from 'bun:test'
+import type { Runtime } from '@waffle-os/runtime'
 import {
+  openWaylandRuntime,
   WAYLAND_KEYMAP_NAME,
   WAYLAND_RUNTIME_DIR,
   WAYLAND_SOCKET_NAME,
 } from '../../src/session/wayland'
 import { fixture } from './fixture'
 
-test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display lazy, and tears down on close', async () => {
-  const { session, fs, runtime } = fixture()
+test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display lazy until openDisplay/graphics, and tears down on close', async () => {
+  const { fs, runtime } = fixture()
   const calls: string[] = []
   let displayOpened = false
   let listenerClosed = false
@@ -57,6 +59,9 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   runtime.display = async () => {
     displayOpened = true
     return {
+      createGraphicsSession() {
+        return { revoke() {} }
+      },
       createSurface() {
         return { id: 1, async presentShm() {}, unmap() {}, dispose() {} }
       },
@@ -66,11 +71,7 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
     }
   }
 
-  await session.open()
-  const first = session.openWayland()
-  const second = session.openWayland()
-  expect(second).toBe(first)
-  const port = await first
+  const port = await openWaylandRuntime(runtime as unknown as Runtime, new AbortController().signal)
 
   expect(calls).toContain(`chmod:${WAYLAND_RUNTIME_DIR}:700`)
   expect(calls).toContain(`dirHandle:${WAYLAND_RUNTIME_DIR}`)
@@ -82,21 +83,32 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   expect(port.keymapHandle).toBe('keymap-transfer-1')
   expect(port.keymapSize).toBe(createdMemfdBytes!.byteLength)
   expect(port.keymapSize).toBeGreaterThan(100)
-  // Display must stay lazy until first mapped surface calls openDisplay().
+  // Display stays lazy until openDisplay() or graphics() is called.
   expect(displayOpened).toBe(false)
 
   await port.openDisplay()
   expect(displayOpened).toBe(true)
 
-  await session.close()
+  await port.close()
   expect(listenerClosed).toBe(true)
   expect(leaseReleased).toBe(true)
 })
 
-test('openWayland refuses symlink or non-directory on any ancestor of /run/user/1000', async () => {
-  const { session, fs } = fixture()
-  await session.open()
+test('openWaylandRuntime refuses symlink or non-directory on any ancestor of /run/user/1000', async () => {
+  const { fs, runtime } = fixture()
   fs.stat = async (path) => (path === '/run/user' ? { kind: 'symlink' } : { kind: 'dir' })
-  await expect(session.openWayland()).rejects.toThrow('/run/user is not a directory')
+  await expect(
+    openWaylandRuntime(runtime as unknown as Runtime, new AbortController().signal),
+  ).rejects.toThrow('/run/user is not a directory')
+})
+
+test('session.openWayland returns the shared Wayland port bound for PID 1 and tears it down on close', async () => {
+  const { session } = fixture()
+  await session.open()
+  const first = session.openWayland()
+  const second = session.openWayland()
+  expect(second).toBe(first)
+  const port = await first
+  expect(port.keymapHandle).toBe('mock-keymap-handle')
   await session.close()
 })

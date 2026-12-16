@@ -154,7 +154,7 @@ export async function openTerminalWindow(
 ): Promise<string> {
   const id = await desktop.evaluate((d) => d.openNewTerminal())
   expect(id).not.toBeNull()
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
   return id!
 }
 

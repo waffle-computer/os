@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { manifest } from '../../scripts/manifest'
 import { fetchVerifiedBytes } from '../../scripts/release-pin'
@@ -6,7 +6,7 @@ import { CURRENT, imagePath } from '../../src/session/catalog'
 import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
-import { Consent, Phase, Stage } from '../../src/session/state'
+import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
 const catalog = await manifest()
@@ -60,11 +60,8 @@ test('upgrade checks hardlinks and holds modified originals across boot, decline
     return (await root.stat(path + '/bin/clear')).ino
   })
   platform.image.urls.clear = 'data:,must-not-fetch'
-  const stages: string[] = []
-  session.onBoot = (e) => stages.push(e.stage)
   await session.open()
-  expect(stages.indexOf(Stage.Upgrade)).toBeGreaterThan(-1)
-  expect(stages.at(-1)).toBe(Stage.Ready)
+  expect(session.state.phase).toBe(Phase.Ready)
   const next = await session.status()
   expect(next.held).toEqual([generation])
   expect(next.generation).not.toBe(generation)
@@ -76,17 +73,19 @@ test('upgrade checks hardlinks and holds modified originals across boot, decline
   })
   await session.close()
   await session.open()
-  await session.cleanImages(async (paths) => {
+  const declined = await session.cleanImages(async (paths) => {
     expect(paths).toContain('/' + path + '/usr/bin/echo')
     expect(paths).toContain('/' + path + '/bin/extra')
     return false
   })
+  expect(declined).toBe(false)
   expect((await session.status()).held).toEqual([generation])
   await rooted(await disk, async (root) => {
     expect(decode((await root.readFile(path + '/usr/bin/echo')).bytes)).toBe('edited')
     await root.link(path + '/usr/bin/echo', 'home/user/saved')
   })
-  await session.cleanImages(async () => true)
+  const accepted = await session.cleanImages(async () => true)
+  expect(accepted).toBe(true)
   expect((await session.status()).held).toEqual([])
   await rooted(await disk, async (root) => {
     expect(await stat(root, path)).toBeUndefined()
@@ -197,50 +196,6 @@ test('a closed tab leaves a renamed draft for recovery before publication', asyn
   await session.close()
 })
 
-test('release aborts outside the slot, closes the writer before save and resumes once after decline', async () => {
-  const { session, fs, release: request, events } = fixture(await release('c', ['echo']))
-  const writing = Promise.withResolvers<void>()
-  const finish = Promise.withResolvers<void>()
-  let opens = 0
-  intercept(fs, (root) => {
-    const open = root.open.bind(root)
-    root.open = async (path, opts) => {
-      const file = await open(path, opts)
-      if (!String(path).endsWith('/echo')) return file
-      opens++
-      if (opens === 1) stall(file)
-      return file
-    }
-  })
-  function stall(file: Awaited<ReturnType<RootedFilesystem['open']>>) {
-    const write = file.write.bind(file)
-    const close = file.close.bind(file)
-    file.write = async (bytes) => {
-      writing.resolve()
-      await finish.promise
-      return write(bytes)
-    }
-    file.close = async () => {
-      await close()
-      events.push('writer closed')
-    }
-  }
-  await session.open()
-  await writing.promise
-  const controller = new AbortController()
-  const answer = request(controller.signal)
-  controller.abort()
-  expect(session.state.releasing).toBe(true)
-  expect(events).not.toContain('flush')
-  finish.resolve()
-  expect(await answer).toBe('decline')
-  expect(events.slice(-2)).toEqual(['writer closed', 'flush'])
-  await session.installProgram('echo')
-  expect(opens).toBe(2)
-  expect((await session.status()).installed).toBe(1)
-  await session.close()
-})
-
 test('fixed links and the selected manifest must still match before home deletion', async () => {
   const { session, events, disk } = await original()
   await session.open()
@@ -285,25 +240,4 @@ test('an uncertain first install closes admission and reopens the selected image
   await session.open()
   expect((await session.status()).installed).toBe(1)
   await session.close()
-})
-
-test('retrying a failed download during resume fetches it only once', async () => {
-  const image = await release('e', ['echo'])
-  const url = image.urls.echo!
-  image.urls.echo = 'data:,short'
-  const { session, release: request } = fixture(image)
-  await session.open()
-  await expect(session.installProgram('echo')).rejects.toThrow('Download length mismatch')
-  const controller = new AbortController()
-  expect(await request(controller.signal)).toBe(Consent.Release)
-  image.urls.echo = url
-  const downloads = spyOn(globalThis, 'fetch')
-  try {
-    controller.abort()
-    await session.installProgram('echo')
-    expect(downloads).toHaveBeenCalledTimes(1)
-  } finally {
-    downloads.mockRestore()
-    await session.close()
-  }
 })

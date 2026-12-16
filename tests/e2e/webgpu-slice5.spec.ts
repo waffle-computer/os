@@ -4,7 +4,7 @@ import { expectNoWaylandLeaks, isGpuReplayUrl, loadDesktopModule } from './deskt
 import { SUCCESSOR } from './gpu-exec'
 import { Guest, gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { current, test } from './workspace'
+import { test } from './workspace'
 
 test('idle PTY commands and SHM leave replay unloaded, then a guest discovers desktop graphics', async ({
   page,
@@ -35,12 +35,7 @@ async function checkGuest(page: Page, replay: string[], requireAdapter = false) 
   }))
   if (requireAdapter) expect(platform.adapter).toBe(true)
   await installBinary(page, '/home/user/probe', await gpuGuest(Guest.Registry))
-  const owner = await current(page)
-  const result = await owner.evaluate(async (session) => {
-    const { exit, stdout } = await session.runtime.run('/home/user/probe')
-    return { exit, stdout: new TextDecoder().decode(stdout.bytes) }
-  })
-  expect(result).toMatchObject({ exit: { kind: 'exited', code: 0 }, stdout: 'no-global\n' })
+  await command(page, './probe', platform.capable ? 'has-global' : 'no-global')
   expect(replay).toEqual([])
   await installBinary(page, '/home/user/gpu', await gpuGuest())
   await submit(page, './gpu')

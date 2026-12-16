@@ -65,6 +65,7 @@
     (call $print (i32.const 168) (i32.const 8)))
   (func (export "_start")
     (local $key i32)
+    (if (call $ioctl (i32.const 0) (global.get $TCGETS) (i32.const 192)) (then unreachable))
     (if (call $ioctl (i32.const 0) (global.get $TCGETS) (i32.const 32)) (then unreachable))
     ;; Clear input, output and local flags. Keep the default VMIN=1 and VTIME=0.
     (i32.store (i32.const 32) (i32.const 0))
@@ -77,8 +78,11 @@
     (loop $next
       (drop (call $receive (i32.const 1)))
       (local.set $key (i32.load8_u (i32.const 256)))
-      ;; q exits, k asks the kernel to kill this process, p checks a paste.
-      (if (i32.eq (local.get $key) (i32.const 113)) (then return))
+      ;; q restores saved termios and exits; k dies via SIGKILL without restoring termios; p checks a paste.
+      (if (i32.eq (local.get $key) (i32.const 113))
+        (then
+          (if (call $ioctl (i32.const 0) (global.get $TCSETS) (i32.const 192)) (then unreachable))
+          (return)))
       (if (i32.eq (local.get $key) (i32.const 107))
         (then (drop (call $kill (call $pid) (global.get $SIGKILL)))))
       (if (i32.eq (local.get $key) (i32.const 112)) (then (call $paste) (br $next)))

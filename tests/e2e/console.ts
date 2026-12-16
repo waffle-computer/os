@@ -5,7 +5,8 @@ export { screen }
 
 export async function start(page: Page) {
   await open(page)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
 export async function submit(page: Page, line: string) {
@@ -17,6 +18,46 @@ export async function command(page: Page, line: string, output = '') {
   await submit(page, line)
   const ending = ['~ $ ' + line, output, '~ $'].filter(Boolean).join('\n')
   await expect.poll(() => screen(page), { timeout: 120_000 }).toContain(ending)
+}
+
+export async function runShellCapture(
+  page: Page,
+  shellCmd: string,
+  tag = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+  const outPath = `/tmp/${tag}.out`
+  const errPath = `/tmp/${tag}.err`
+  const donePath = `/tmp/${tag}.rc`
+  await submit(page, `{ ${shellCmd}; } >${outPath} 2>${errPath}; echo $? >${donePath}`)
+  const owner = await current(page)
+  await expect
+    .poll(
+      () =>
+        owner.evaluate(
+          async (s, path) => Boolean(await s.runtime.filesystem.lookup(path)),
+          donePath,
+        ),
+      { timeout: 120_000 },
+    )
+    .toBe(true)
+  const result = await owner.evaluate(
+    async (s, paths) => {
+      const fs = s.runtime.filesystem
+      const [rc, stdout, stderr] = await Promise.all([
+        fs.readText(paths.donePath),
+        fs.readText(paths.outPath),
+        fs.readText(paths.errPath),
+      ])
+      return {
+        code: Number((rc ?? '').trim()),
+        stdout: stdout ?? '',
+        stderr: stderr ?? '',
+      }
+    },
+    { outPath, errPath, donePath },
+  )
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  return result
 }
 
 export async function paste(page: Page, value: string) {
@@ -31,8 +72,7 @@ export async function paste(page: Page, value: string) {
 
 export async function cat(page: Page) {
   await submit(page, 'cat')
-  const session = await current(page)
-  await expect.poll(() => session.evaluate((s) => s.attached)).toBe(true)
+  await expect.poll(() => screen(page)).toMatch(/~ \$ cat$/)
 }
 
 export async function installBinary(page: Page, path: string, bytes: Uint8Array): Promise<void> {

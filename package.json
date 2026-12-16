@@ -16,10 +16,8 @@
   },
   "dependencies": {
     "@fontsource-variable/jetbrains-mono": "5.3.1",
-    "@ghostty-webgpu/line-editor": "0.0.5",
-    "@waffle-os/runtime": "0.0.189",
-    "ghostty-webgpu": "0.3.40",
-    "unbash": "6.0.6"
+    "@waffle-os/runtime": "0.0.191",
+    "ghostty-webgpu": "0.3.40"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

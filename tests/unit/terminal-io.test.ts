@@ -1,0 +1,77 @@
+import { expect, test } from 'bun:test'
+import type { BootedTerminal } from '@waffle-os/runtime'
+import { INPUT_CAPACITY, TerminalIo } from '../../src/session/terminal-io'
+
+test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit, resize, and closeAndDrain', async () => {
+  const stream = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = stream.writable.getWriter()
+  const written: number[] = []
+  const resizes: { cols: number; rows: number }[] = []
+  let allowWrite = false
+  let wakeWritable: (() => void) | undefined
+  let drained = false
+
+  const tty: BootedTerminal = {
+    ready: Promise.resolve({ slavePath: '/dev/pts/0', generation: 1 }),
+    output: stream.readable,
+    resize(cols, rows) {
+      resizes.push({ cols, rows })
+    },
+    write(bytes) {
+      if (!allowWrite) return 0
+      const count = Math.min(2, bytes.byteLength)
+      written.push(...bytes.subarray(0, count))
+      allowWrite = false
+      return count
+    },
+    writable() {
+      return new Promise<void>((resolve) => {
+        wakeWritable = () => {
+          allowWrite = true
+          resolve()
+        }
+      })
+    },
+    close() {
+      void writer.close().catch(() => {})
+    },
+    async closeAndDrain() {
+      drained = true
+      await writer.write(new TextEncoder().encode('final-drain'))
+      await writer.close()
+    },
+  }
+
+  const io = new TerminalIo({ cols: 100, rows: 32 })
+  const out: string[] = []
+  io.output = (bytes) => {
+    out.push(new TextDecoder().decode(bytes))
+  }
+  io.attach(tty)
+  expect(io.attached).toBe(true)
+  expect(resizes).toEqual([{ cols: 100, rows: 32 }])
+
+  io.resize(120, 40)
+  io.resize(0, 40) // invalid ignored
+  expect(io.geometry).toEqual({ cols: 120, rows: 40 })
+  expect(resizes).toEqual([
+    { cols: 100, rows: 32 },
+    { cols: 120, rows: 40 },
+  ])
+
+  const sendPromise = io.send(new Uint8Array([1, 2, 3, 4]))
+  await expect(io.send(new Uint8Array(INPUT_CAPACITY))).rejects.toThrow('Input queue full')
+
+  // Unblock partial writes two bytes at a time.
+  for (let i = 0; i < 4 && written.length < 4; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 2))
+    wakeWritable?.()
+  }
+  await sendPromise
+  expect(written).toEqual([1, 2, 3, 4])
+
+  await io.closeAndDrain()
+  expect(drained).toBe(true)
+  expect(io.attached).toBe(false)
+  expect(out.join('')).toBe('final-drain')
+})

@@ -1,19 +1,9 @@
 import { expect } from '@playwright/test'
-import { current, open, test, type Fixture } from './workspace'
-
-const exited = { kind: 'exited', code: 0 }
-
-async function capture(session: Fixture, argv: readonly string[]) {
-  const result = await session.runCaptured(argv[0]!, argv.slice(1))
-  const decoder = new TextDecoder()
-  return {
-    exit: result.exit,
-    stdout: decoder.decode(result.stdout.bytes),
-    stderr: decoder.decode(result.stderr.bytes),
-  }
-}
+import { runShellCapture } from './console'
+import { current, open, test } from './workspace'
 
 test('base, family and alias requests join committed installs', async ({ page }) => {
+  test.setTimeout(180_000)
   await open(page)
   const owner = await current(page)
   await owner.evaluate(async (s) => {
@@ -42,42 +32,31 @@ test('prepared bytes in home need execute permission', async ({ page }) => {
     const bytes = new Uint8Array(await response.arrayBuffer())
     await runtime.filesystem.writeFile('/home/user/raw', bytes, { mode: 0o644 })
   })
-  expect(await owner.evaluate(capture, ['./raw'])).toMatchObject({
-    exit: { kind: 'start-failed', error: 'EACCES' },
-  })
+  const denied = await runShellCapture(page, './raw')
+  expect(denied.code).toBe(126)
   await owner.evaluate((s) => s.runtime.filesystem.chmod('/home/user/raw', 0o755))
-  expect(await owner.evaluate(capture, ['./raw', 'raw guest'])).toMatchObject({
-    exit: exited,
-    stdout: 'raw guest\n',
-    stderr: '',
-  })
+  const ok = await runShellCapture(page, './raw "raw guest"')
+  expect(ok).toEqual({ code: 0, stdout: 'raw guest\n', stderr: '' })
 })
 
-test('captured streams preserve exact search, filter and xargs bytes', async ({ page }) => {
+test('captured shell streams preserve exact search, filter and xargs bytes', async ({ page }) => {
+  test.setTimeout(180_000)
   await open(page)
   const owner = await current(page)
   await owner.evaluate(async ({ runtime: { filesystem } }) => {
     await filesystem.writeFile('/home/user/data', 'alpha\nbeta\n')
     await filesystem.writeFile('/home/user/json', '{"n":42}')
   })
-  for (const [args, stdout] of [
-    [['rg', 'alpha', 'data'], 'alpha\n'],
-    [['grep', 'beta', 'data'], 'beta\n'],
-    [['sed', 's/beta/gamma/', 'data'], 'alpha\ngamma\n'],
-    [['jq', '.n', 'json'], '42\n'],
-    [['diff', 'data', 'data'], ''],
+  for (const [cmd, stdout] of [
+    ['rg alpha data', 'alpha\n'],
+    ['grep beta data', 'beta\n'],
+    ['sed s/beta/gamma/ data', 'alpha\ngamma\n'],
+    ['jq .n json', '42\n'],
+    ['diff data data', ''],
   ] as const) {
-    const result = await owner.evaluate(capture, args)
-    expect(result).toMatchObject({ exit: exited, stdout, stderr: '' })
+    const result = await runShellCapture(page, cmd)
+    expect(result).toEqual({ code: 0, stdout, stderr: '' })
   }
-  const result = await owner.evaluate(async (s) => {
-    const stdin = new TextEncoder().encode('maple    syrup\n')
-    const { exit, stdout, stderr } = await s.runCaptured('xargs', [], { stdin })
-    return { exit, stdout: Array.from(stdout.bytes), stderr: Array.from(stderr.bytes) }
-  })
-  expect(result).toMatchObject({
-    exit: exited,
-    stdout: Array.from(new TextEncoder().encode('maple syrup\n')),
-    stderr: [],
-  })
+  const xargsResult = await runShellCapture(page, "printf 'maple    syrup\\n' | xargs")
+  expect(xargsResult).toEqual({ code: 0, stdout: 'maple syrup\n', stderr: '' })
 })

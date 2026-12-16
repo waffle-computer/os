@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
-import { current, open, ready, screen, test } from './workspace'
+import { confirmBar, current, open, ready, screen, test } from './workspace'
 
-test('a second owner can take over during library writes and finish the same install', async ({
+test('a second owner can acquire after deliberate release during library writes and finish the same install', async ({
   page,
   context,
 }) => {
@@ -42,8 +42,13 @@ test('a second owner can take over during library writes and finish the same ins
   permit.resolve()
   await writing
   await other.keyboard.press('t')
+  await expect(other.getByRole('status')).toContainText('declined')
+  const releaseBar = confirmBar(page, 'release-workspace')
+  await expect(releaseBar).toBeVisible()
+  await releaseBar.locator('[data-action="release"]').click()
+  await expect.poll(() => screen(page)).toContain('Workspace released')
+  await other.keyboard.press('r')
   await ready(other)
-  await expect.poll(() => screen(page)).toContain('Another tab took over')
   const successor = await current(other)
   const result = await successor.evaluate(async (s) => {
     await s.installProgram('python')
@@ -82,19 +87,27 @@ function pauseInflation() {
   globalThis.DecompressionStream = Paused
 }
 
-test('takeover cancels active archive inflation before releasing the disk', async ({
+test('deliberate release cancels active archive inflation before releasing the disk', async ({
   page,
   context,
 }) => {
+  test.setTimeout(180_000)
   await page.addInitScript(pauseInflation)
   await open(page)
-  await page.waitForFunction(() => performance.getEntriesByName('inflating').length > 0)
+  await page.waitForFunction(() => performance.getEntriesByName('inflating').length > 0, null, {
+    timeout: 120_000,
+  })
   const other = await context.newPage()
   await other.goto('/')
   await expect.poll(() => screen(other)).toContain('Take over or retry?')
   await other.keyboard.press('t')
-  await ready(other)
+  const releaseBar = confirmBar(page, 'release-workspace')
+  await expect(releaseBar).toBeVisible()
+  await releaseBar.locator('[data-action="release"]').click()
+  await expect.poll(() => screen(page)).toContain('Workspace released')
   expect(await page.evaluate(() => performance.getEntriesByName('cancelled').length)).toBe(1)
+  await other.keyboard.press('r')
+  await ready(other)
   const owner = await current(other)
   await owner.evaluate((s) => s.installProgram('python'))
   await other.close()

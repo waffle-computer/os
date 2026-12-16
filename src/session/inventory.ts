@@ -2,6 +2,7 @@ import type { RootedFilesystem } from '@waffle-os/runtime'
 import {
   DIRECTORIES,
   imagePath,
+  LEGACY_DIRECTORIES,
   Link,
   Mode,
   STAMP,
@@ -17,7 +18,7 @@ export const generationPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
 const safe = (path: string) =>
   typeof path === 'string' &&
-  /^\/(usr|bin|Lib|cross-build)\//.test(path) &&
+  /^\/(usr|bin|sbin|Lib|cross-build)\//.test(path) &&
   path
     .slice(1)
     .split('/')
@@ -31,18 +32,42 @@ const validFile = (file: FileRecord) =>
   (file.mode === Mode.Data || file.mode === Mode.Executable)
 const validLink = (link: Alias) =>
   link !== null && safe(link.path) && safe(link.target) && Object.values(Link).includes(link.kind)
-export function dirs(files: FileRecord[]) {
-  const set = new Set(DIRECTORIES.map((path) => '/' + path))
-  for (const file of files) {
-    let parent = file.path.slice(0, file.path.lastIndexOf('/'))
+
+function collectDirs(
+  base: readonly string[],
+  files: readonly FileRecord[],
+  links: readonly Alias[],
+): string[] {
+  const set = new Set(base.map((path) => '/' + path))
+  const addParents = (path: string) => {
+    let parent = path.slice(0, path.lastIndexOf('/'))
     while (parent && !set.has(parent)) {
       set.add(parent)
       parent = parent.slice(0, parent.lastIndexOf('/'))
     }
   }
+  for (const file of files) addParents(file.path)
+  for (const link of links) addParents(link.path)
   const paths = Array.from(set)
   paths.sort()
   return paths
+}
+
+/**
+ * Derive required directories for inspecting a manifest.
+ * Pre-`/sbin` generations only contained `LEGACY_DIRECTORIES`, so `/sbin` is required
+ * only when the manifest itself contains files or links under `/sbin/`.
+ */
+export function dirs(files: readonly FileRecord[], links: readonly Alias[] = []): string[] {
+  return collectDirs(LEGACY_DIRECTORIES, files, links)
+}
+
+/** All directories materialized for a newly published generation (includes `/sbin`). */
+export function materializeDirs(
+  files: readonly FileRecord[],
+  links: readonly Alias[] = [],
+): string[] {
+  return collectDirs(DIRECTORIES, files, links)
 }
 
 export async function readManifest(root: RootedFilesystem, id: string) {
@@ -76,7 +101,7 @@ export async function readManifest(root: RootedFilesystem, id: string) {
     .map((f) => f.path)
     .concat(
       value.links.map((l) => l.path),
-      dirs(value.files),
+      materializeDirs(value.files, value.links),
     )
   if (
     new Set(paths).size !== paths.length ||
@@ -149,9 +174,16 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   const expected = new Set(['/' + STAMP])
   const changes = new Set<string>()
   const verified = new Map<string, FileRecord>()
-  for (const directory of dirs(record.files)) {
+  for (const directory of dirs(record.files, record.links)) {
     expected.add(directory)
     if (!owned(entries.get(directory), Kind.Directory, Mode.Executable)) changes.add(directory)
+  }
+  // Allow clean host-created base directories (such as `/sbin` on an empty generation)
+  // without requiring them on pre-`/sbin` historical manifests.
+  for (const baseDir of DIRECTORIES) {
+    const key = '/' + baseDir
+    if (expected.has(key)) continue
+    if (owned(entries.get(key), Kind.Directory, Mode.Executable)) expected.add(key)
   }
   for (const file of record.files) {
     signal.throwIfAborted()

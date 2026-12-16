@@ -1,20 +1,32 @@
 import { CompositorHost, type ClipboardExportResult } from '../compositor/host'
-import { confirmReset, runLauncher } from '../launcher/launcher'
-import type { Session, TerminalChannel } from '../session/session'
-import { Phase, type State } from '../session/state'
+import type { ManagedTerminalPort, Session } from '../session/session'
+import { HaltReason, Phase, type State } from '../session/state'
 import { checkContext, describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
 import { KeyForwardResult, WindowKind, type LayoutModeValue } from '../wm'
 import { accessory } from './accessory'
-import { bootLog } from './log'
+import { ConfirmBar, summarizeHeldPaths } from './confirm-bar'
 import { fitViewport } from './viewport'
 import { WmShell } from './wm-shell'
 
 const PRIMARY_TERMINAL_ID = 'terminal-1'
+const TITLE_BASE = 'Waffle OS'
+const POWER_OFF_MODE = 'poweroff'
+const Key = { Enter: '\r', Take: 't', Retry: 'r' } as const
+const ConfirmId = {
+  Reset: 'reset-home',
+  Clean: 'pkg-clean',
+  RetryReset: 'retry-reset',
+  Release: 'release-workspace',
+  Halted: 'halted',
+  Busy: 'busy',
+  Error: 'error',
+} as const
+
 const stage = document.querySelector<HTMLElement>('#desktop-stage')!
 const container = document.querySelector<HTMLElement>('#terminal')!
 const mainRoot = document.querySelector<HTMLElement>('main')!
-const Key = { Enter: '\r', Take: 't', Retry: 'r', Interrupt: '\x03' } as const
+const statusLive = document.querySelector<HTMLElement>('[role="status"]')!
 const decoder = new TextDecoder()
 
 interface ManagedTerminal {
@@ -22,8 +34,7 @@ interface ManagedTerminal {
   readonly view: View
   readonly mount: HTMLElement
   readonly primary: boolean
-  channel?: TerminalChannel
-  launcher?: AbortController
+  port?: ManagedTerminalPort
 }
 
 interface DesktopController {
@@ -58,6 +69,11 @@ export const desktopSnapshot = () => activeController?.snapshot()
 
 type Listener = (key: string) => void
 
+function announceStatus(summary: string, titleSuffix?: string): void {
+  statusLive.textContent = summary
+  document.title = titleSuffix ? `${TITLE_BASE} · ${titleSuffix}` : TITLE_BASE
+}
+
 export async function desktop() {
   let session: Session | undefined
   let input: Listener | undefined
@@ -74,6 +90,10 @@ export async function desktop() {
     return terminals.get(PRIMARY_TERMINAL_ID)?.view
   }
 
+  const confirmBar = new ConfirmBar(mainRoot, () => {
+    focusedTerminalView()?.focus()
+  })
+
   let controlChanged = (_armed: boolean) => {}
 
   const report = (error: unknown) => {
@@ -82,12 +102,11 @@ export async function desktop() {
 
   const primaryView = await openTerminal(container, {
     resize: (cols, rows) => session?.resize(cols, rows),
-    attached: () => session?.state.phase === Phase.Running && session.attached,
+    attached: () => session?.state.phase === Phase.Ready && session.attached,
     writeInput: (bytes) => session!.writeInput(bytes),
     idleInput: (bytes) => {
       if (bytes.length !== 1) return
       const key = decoder.decode(bytes).toLowerCase()
-      if (key === Key.Interrupt) session?.cancelLaunch()
       input?.(key)
     },
     controlChanged: (armed) => controlChanged(armed),
@@ -158,7 +177,6 @@ export async function desktop() {
     })
   })
 
-  const log = bootLog(primaryView)
   primaryView.focus()
 
   activeController = {
@@ -188,19 +206,27 @@ export async function desktop() {
   }
 
   function ask(text: string, answer: Listener) {
-    log.prompt(text)
+    primaryView.output(text)
     input = answer
   }
 
   async function load() {
     input = undefined
-    log.begin()
+    confirmBar.cancelAll()
+    announceStatus('Booting')
     try {
       checkContext(globalThis.isSecureContext, globalThis.crossOriginIsolated, self === top)
       const app = await import('../session/browser')
       session = app.session
     } catch (error) {
-      log.fail(`${describe(error)} Open this page in its own HTTPS tab and retry.`)
+      const detail = `${describe(error)} Open this page in its own HTTPS tab and retry.`
+      announceStatus(detail)
+      primaryView.notice(detail)
+      confirmBar.showBanner({
+        id: ConfirmId.Error,
+        title: detail,
+        actions: [{ id: 'retry', label: 'Retry', primary: true, onClick: () => void load() }],
+      })
       ask('Press Enter to retry: ', (key) => {
         if (key === Key.Enter) void load()
       })
@@ -217,7 +243,7 @@ export async function desktop() {
       primaryTerm,
       terminals,
       wmShell,
-      log,
+      confirmBar,
       ask,
       (listener) => {
         input = listener
@@ -239,7 +265,7 @@ function connect(
   primary: ManagedTerminal,
   terminals: Map<string, ManagedTerminal>,
   wmShell: WmShell,
-  log: ReturnType<typeof bootLog>,
+  confirmBar: ConfirmBar,
   ask: (text: string, answer: Listener) => void,
   listen: (listener?: Listener) => void,
   allocateId: () => string,
@@ -248,8 +274,7 @@ function connect(
 ) {
   let compositor: CompositorHost | undefined
   let compositorGeneration = 0
-  let restarting = false
-  let primaryClosedByUser = false
+  let resetRetryAbort: AbortController | undefined
 
   function stopCompositor() {
     compositorGeneration++
@@ -270,10 +295,9 @@ function connect(
         windowTree: wmShell.tree,
         wayland,
         onWindowCountChange: (count) => {
-          const { phase } = session.state
-          if (phase !== Phase.Ready && phase !== Phase.Running) return
+          if (session.state.phase !== Phase.Ready) return
           if (count === 0 && wmShell.tree.snapshot().windows.length === 0) {
-            void session.close()
+            void session.requestPowerAction(POWER_OFF_MODE)
             return
           }
           if (count === 0 && wmShell.tree.getEntry(PRIMARY_TERMINAL_ID)) {
@@ -291,23 +315,6 @@ function connect(
     }
   }
 
-  const reset = () => session.resetHome()
-  function reopen() {
-    listen()
-    primaryClosedByUser = false
-    ensurePrimaryMounted()
-    log.begin()
-    return session.open()
-  }
-  const reboot = async () => {
-    restarting = true
-    await session.close()
-  }
-  const enter = (text: string) =>
-    ask(text, (key) => {
-      if (key === Key.Enter) void reopen()
-    })
-
   function ensurePrimaryMounted() {
     if (!wmShell.tree.getEntry(PRIMARY_TERMINAL_ID)) {
       wmShell.tree.addWindow({
@@ -320,104 +327,106 @@ function connect(
     }
   }
 
-  async function closeTerminalById(id: string) {
+  function reopen(clearScreen = true) {
+    listen()
+    confirmBar.cancelAll()
+    ensurePrimaryMounted()
+    if (clearScreen) primary.view.clear()
+    announceStatus('Booting')
+    primary.view.focus()
+    return session.open()
+  }
+
+  function enterToReopen(promptText: string, buttonLabel: string) {
+    confirmBar.showBanner({
+      id: ConfirmId.Halted,
+      title: promptText.trim(),
+      actions: [{ id: 'boot', label: buttonLabel, primary: true, onClick: () => void reopen() }],
+    })
+    ask(promptText, (key) => {
+      if (key === Key.Enter) void reopen()
+    })
+  }
+
+  function removeSecondaryDom(id: string) {
     const term = terminals.get(id)
-    if (!term) return
-    const liveWindows = wmShell.tree.snapshot().windows.length
-    if (liveWindows <= 1) {
-      await session.close()
-      return
-    }
-    term.launcher?.abort()
-    term.launcher = undefined
+    if (!term || term.primary) return
     wmShell.tree.removeWindow(id)
-    if (term.primary) {
-      primaryClosedByUser = true
-      return
-    }
-    term.channel?.dispose()
     term.view.dispose()
     term.mount.remove()
     terminals.delete(id)
   }
 
-  function launchTerminal(term: ManagedTerminal) {
-    const controller = new AbortController()
-    term.launcher = controller
-    const signal = controller.signal
-    const terminalSession = term.channel
-      ? {
-          get state() {
-            return session.state
-          },
-          resolveDirectory: session.resolveDirectory.bind(session),
-          listPrograms: session.listPrograms.bind(session),
-          installProgram: session.installProgram.bind(session),
-          cleanImages: session.cleanImages.bind(session),
-          runForeground: term.channel.runForeground.bind(term.channel),
-          close: session.close.bind(session),
-          status: () => session.status(term.channel!.geometry),
-          checkpoint: session.checkpoint.bind(session),
-        }
-      : session
-
-    const run = async () => {
-      const { prompt, output } = term.view
-      const ports = {
-        prompt,
-        output,
-        reset,
-        reboot,
-        closeTerminal: () => closeTerminalById(term.id),
-        geometry: () =>
-          term.channel?.geometry ?? {
-            cols: term.view.geometry().columns,
-            rows: term.view.geometry().rows,
-          },
-        signal,
-      }
-      try {
-        await runLauncher(terminalSession, ports)
-      } catch (error) {
-        if (!signal.aborted) log.fail(describe(error))
-      }
-      if (!signal.aborted) await closeTerminalById(term.id)
+  function handleTerminalExited(id: string) {
+    const liveWindows = wmShell.tree.snapshot().windows.length
+    if (liveWindows <= 1) {
+      void session.requestPowerAction(POWER_OFF_MODE)
+      return
     }
-    void run()
+    if (id === PRIMARY_TERMINAL_ID) {
+      wmShell.tree.removeWindow(id)
+      return
+    }
+    removeSecondaryDom(id)
+  }
+
+  async function closeTerminalById(id: string) {
+    const term = terminals.get(id)
+    if (!term) return
+    const liveWindows = wmShell.tree.snapshot().windows.length
+    if (liveWindows <= 1) {
+      await session.requestPowerAction(POWER_OFF_MODE)
+      return
+    }
+    if (term.primary) {
+      wmShell.tree.removeWindow(id)
+      await session.closePrimaryTerminal()
+      return
+    }
+    wmShell.tree.removeWindow(id)
+    await term.port?.close()
+    term.view.dispose()
+    term.mount.remove()
+    terminals.delete(id)
   }
 
   async function openExtraTerminal(): Promise<string | null> {
-    const { phase } = session.state
-    if (phase !== Phase.Ready && phase !== Phase.Running) return null
+    if (session.state.phase !== Phase.Ready) return null
     const id = allocateId()
     const mount = document.createElement('div')
     mount.className = 'wos-terminal-mount'
     mount.dataset.terminalId = id
-    const channel = session.createTerminalChannel()
+    let port: ManagedTerminalPort | undefined
     let view: View
     try {
       view = await openTerminal(mount, {
-        resize: (cols, rows) => channel.resize(cols, rows),
-        attached: () => session.state.phase === Phase.Running && channel.attached,
-        writeInput: (bytes) => channel.writeInput(bytes),
-        idleInput: (bytes) => {
-          if (bytes.length === 1 && decoder.decode(bytes) === Key.Interrupt) {
-            channel.cancelLaunch()
-          }
-        },
+        resize: (cols, rows) => port?.io.resize(cols, rows),
+        attached: () => session.state.phase === Phase.Ready && Boolean(port?.io.attached),
+        writeInput: (bytes) => port?.io.send(bytes) ?? Promise.resolve(),
         controlChanged,
         report: (error) => view.notice(describe(error)),
       })
     } catch (error) {
-      channel.dispose()
       mount.remove()
       primary.view.notice(describe(error))
       return null
     }
     const { columns, rows } = view.geometry()
-    channel.resize(columns, rows)
-    channel.output = view.write
-    const term: ManagedTerminal = { id, view, mount, primary: false, channel }
+    const opened = await session.openExtraTerminal(
+      { cols: columns, rows },
+      {
+        output: view.write,
+        onExited: () => handleTerminalExited(id),
+        onFailed: (message) => view.notice(message),
+      },
+    )
+    if (!opened) {
+      view.dispose()
+      mount.remove()
+      return null
+    }
+    port = opened
+    const term: ManagedTerminal = { id, view, mount, primary: false, port }
     terminals.set(id, term)
     wmShell.tree.addWindow({
       id,
@@ -427,51 +436,83 @@ function connect(
       focus: true,
     })
     view.focus()
-    launchTerminal(term)
     return id
   }
 
-  async function disposeSecondaryTerminals() {
+  function disposeSecondaryTerminals() {
     for (const term of Array.from(terminals.values())) {
       if (term.primary) continue
-      term.launcher?.abort()
-      term.launcher = undefined
       wmShell.tree.removeWindow(term.id)
-      term.channel?.dispose()
-      await term.view.joinRead().catch(() => {})
       term.view.dispose()
       term.mount.remove()
       terminals.delete(term.id)
     }
   }
 
-  function closed(state: State) {
-    const restart = restarting
-    restarting = false
-    primaryClosedByUser = false
+  function handleClosed(state: State) {
     ensurePrimaryMounted()
-    if (state.ownershipLost) {
-      log.warn('Another tab took over /home/user. Session paused.')
-      return enter('Press Enter to reopen: ')
+    if (state.haltReason === HaltReason.Reboot && !state.saveError && !state.message) {
+      void reopen(true)
+      return
     }
-    if (state.saveError || state.message) {
-      log.fail(state.saveError ?? state.message!)
-      return enter('Press Enter to reopen: ')
+    if (state.ownershipLost || state.haltReason === HaltReason.OwnershipLost) {
+      const msg = 'Workspace ownership was lost. Session paused.'
+      announceStatus(msg, 'Paused')
+      primary.view.notice(msg)
+      enterToReopen('Press Enter to reopen: ', 'Reopen')
+      return
     }
-    if (!state.synced) return enter('Press Enter to reopen: ')
-    if (restart) return void reopen()
-    log.ok('Synced /home/user to OPFS')
-    enter('System halted. Press Enter to boot again: ')
+    if (state.haltReason === HaltReason.Released) {
+      const msg = 'Workspace released.'
+      announceStatus(msg, 'Released')
+      primary.view.notice(msg)
+      enterToReopen('Workspace released. Press Enter to reopen: ', 'Reopen')
+      return
+    }
+    if (state.saveError || (state.message && state.haltReason !== HaltReason.InitExited)) {
+      const err = state.saveError ?? state.message!
+      announceStatus(err, 'Error')
+      primary.view.notice(err)
+      enterToReopen('Press Enter to retry: ', 'Retry')
+      return
+    }
+    if (state.haltReason === HaltReason.InitExited) {
+      const panic = state.message ?? 'Kernel panic: init exited'
+      announceStatus(panic, 'Halted')
+      primary.view.notice(`${panic} — Press Enter to reboot.`)
+      enterToReopen('Press Enter to reboot: ', 'Reboot')
+      return
+    }
+    if (state.haltReason === HaltReason.Halt) {
+      announceStatus('System halted (CPU stopped).', 'Halted')
+      enterToReopen('\r\nSystem halted (CPU stopped). Press Enter to boot again: ', 'Boot')
+      return
+    }
+    announceStatus('System halted.', 'Halted')
+    enterToReopen('\r\nSystem halted. Press Enter to boot again: ', 'Boot')
   }
 
-  async function retryReset(signal: AbortSignal) {
+  async function retryResetFlow(message: string) {
+    resetRetryAbort?.abort()
+    const abort = new AbortController()
+    resetRetryAbort = abort
     try {
-      const confirmed = await confirmReset(primary.view.prompt, signal)
-      if (signal.aborted) return
-      if (confirmed) await reset()
+      const confirmed = await confirmBar.request(
+        {
+          id: ConfirmId.RetryReset,
+          title: 'Home may be partially removed. Retry reset?',
+          detail: message,
+          confirmLabel: 'Retry reset',
+          cancelLabel: 'Close session',
+          danger: true,
+        },
+        abort.signal,
+      )
+      if (abort.signal.aborted) return
+      if (confirmed) await session.resetHome()
       else await session.close()
     } catch (error) {
-      if (!signal.aborted) log.fail(describe(error))
+      if (!abort.signal.aborted) primary.view.notice(describe(error))
     }
   }
 
@@ -479,54 +520,125 @@ function connect(
     if (key === Key.Retry) return void reopen()
     if (key !== Key.Take) return
     listen()
-    log.begin()
+    confirmBar.cancelAll()
+    primary.view.clear()
+    announceStatus('Taking over workspace')
     void session.takeOver()
   }
 
-  function recover(state: State) {
-    primaryClosedByUser = false
+  function handleRecover(state: State) {
     ensurePrimaryMounted()
-    if (state.phase === Phase.Closed) return closed(state)
+    if (state.phase === Phase.Closed) return handleClosed(state)
     if (state.phase === Phase.Busy) {
-      log.warn(state.message!)
+      const msg = state.message ?? '/home/user is held by another tab'
+      announceStatus(msg, 'Busy')
+      primary.view.notice(msg)
+      confirmBar.showBanner({
+        id: ConfirmId.Busy,
+        title: msg,
+        actions: [
+          { id: 'retry', label: 'Retry', onClick: () => busyKey(Key.Retry) },
+          { id: 'takeover', label: 'Take over', primary: true, onClick: () => busyKey(Key.Take) },
+        ],
+      })
       return ask('Take over or retry? [t/r] ', busyKey)
     }
-    log.fail(state.message!)
-    if (!state.resetFailed) return enter('Press Enter to retry: ')
-    primary.launcher = new AbortController()
-    void retryReset(primary.launcher.signal)
+    const msg = state.message ?? 'Boot failed.'
+    announceStatus(msg, 'Error')
+    primary.view.notice(msg)
+    if (state.resetFailed) {
+      void retryResetFlow(msg)
+      return
+    }
+    enterToReopen('Press Enter to retry: ', 'Retry')
   }
 
-  session.onBoot = log.stage
+  session.confirmations = {
+    confirmReset: (signal) =>
+      confirmBar.request(
+        {
+          id: ConfirmId.Reset,
+          title: 'Delete everything in /home/user and reboot?',
+          detail: 'All files in /home/user will be permanently erased.',
+          confirmLabel: 'Reset home',
+          danger: true,
+        },
+        signal,
+      ),
+    confirmClean: (paths, signal) =>
+      confirmBar.request(
+        {
+          id: ConfirmId.Clean,
+          title: 'Discard saved system edits?',
+          detail: summarizeHeldPaths(paths),
+          confirmLabel: 'Discard originals',
+          danger: true,
+        },
+        signal,
+      ),
+  }
+
+  session.onReleaseRequested = () => {
+    confirmBar.showBanner({
+      id: ConfirmId.Release,
+      title: 'Another tab requested /home/user.',
+      detail: 'Releasing will power off this session and save OPFS.',
+      actions: [
+        {
+          id: 'dismiss',
+          label: 'Dismiss',
+          onClick: () => confirmBar.dismissBanner(ConfirmId.Release),
+        },
+        {
+          id: 'release',
+          label: 'Release workspace',
+          primary: true,
+          danger: true,
+          onClick: () => {
+            confirmBar.dismissBanner(ConfirmId.Release)
+            void session.releaseWorkspace()
+          },
+        },
+      ],
+    })
+  }
+
+  session.onPrimaryExited = () => handleTerminalExited(PRIMARY_TERMINAL_ID)
   session.onSaveError = primary.view.notice
   session.onStopping = async () => {
+    resetRetryAbort?.abort()
+    resetRetryAbort = undefined
+    confirmBar.cancelAll()
     stopCompositor()
-    await disposeSecondaryTerminals()
-    primary.launcher?.abort()
-    primary.launcher = undefined
-    primaryClosedByUser = false
+    disposeSecondaryTerminals()
     listen()
-    await primary.view.joinRead()
   }
   session.onChange = (state) => {
     if (state.closing) return
-    if (state.phase === Phase.Booting) return
-    if (state.phase === Phase.Resetting) {
-      primaryClosedByUser = false
-      ensurePrimaryMounted()
-      log.begin()
-      log.announce('Resetting home')
+    if (state.phase === Phase.Booting) {
+      primary.view.clear()
+      announceStatus('Booting')
       return
     }
-    if (state.phase !== Phase.Ready && state.phase !== Phase.Running) {
-      stopCompositor()
-      return recover(state)
+    if (state.phase === Phase.Resetting) {
+      ensurePrimaryMounted()
+      confirmBar.cancelAll()
+      primary.view.clear()
+      announceStatus('Resetting home')
+      return
     }
-    log.activity(state)
+    if (state.phase !== Phase.Ready) {
+      stopCompositor()
+      return handleRecover(state)
+    }
+    const backend = (state.backend ?? 'opfs').toUpperCase()
+    const readyStatus = state.message
+      ? `${state.message} Ready · /home/user · ${backend}`
+      : `Ready · /home/user · ${backend}`
+    announceStatus(readyStatus)
     if (!compositor) void startCompositor()
-    if (primary.launcher || primaryClosedByUser) return
     ensurePrimaryMounted()
-    launchTerminal(primary)
+    primary.view.focus()
   }
   void session.open()
   return { openExtraTerminal, closeTerminalById }

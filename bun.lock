@@ -6,10 +6,8 @@
       "name": "waffle-os",
       "dependencies": {
         "@fontsource-variable/jetbrains-mono": "5.3.1",
-        "@ghostty-webgpu/line-editor": "0.0.5",
-        "@waffle-os/runtime": "0.0.189",
+        "@waffle-os/runtime": "0.0.191",
         "ghostty-webgpu": "0.3.40",
-        "unbash": "6.0.6",
       },
       "devDependencies": {
         "@playwright/test": "1.65.2",
@@ -30,8 +28,6 @@
     "@emnapi/wasi-threads": ["@emnapi/wasi-threads@1.2.2", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-c95qOXkHdydNKhscBTebqEC1CVAZpyqOfVfBzQ1qgzyl3gfeldUjIggDbIZgDKsHLgnsM+igH7TJ/eAasaVuMA=="],
 
     "@fontsource-variable/jetbrains-mono": ["@fontsource-variable/jetbrains-mono@5.3.1", "", {}, "sha512-vMT6GZLekHGSS+WxmiIcIiA7rStudDPKVMNezDVonS/8cVB12vyF0bhGAHWWBJuTq4c8VYf36/N+eMLhlPsQBg=="],
-
-    "@ghostty-webgpu/line-editor": ["@ghostty-webgpu/line-editor@0.0.5", "", { "peerDependencies": { "ghostty-webgpu": "^0.3.30" }, "optionalPeers": ["ghostty-webgpu"] }, "sha512-ll5MQWLHTLy+9Luq8ZNbFA1d2ANktzLlmzQ3CwduzJH6arQs9KxWeRmgYDpm0zM64XV/LzyiQuo9a+JzffqNXw=="],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.3.0", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3 || 2.0.0-beta.4 || 2.0.0-beta.5 || 2.0.0-beta.6" } }, "sha512-S3gO1nTb64lybyfaHQ4MCRqCvNK34ikSCjkd56vZfSYbOpAHJ+C8Word1j98tZ2J0U8Ao8tG/d4uhSusnNbjNA=="],
 
@@ -301,7 +297,7 @@
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.0.2", "", { "os": "win32", "cpu": "x64" }, "sha512-0BQ3HkAHHlKLSp1qRvf3SUhGpGsDuhB/jgFw75guyqbxJqEaS0Cw/VFO8i2nHglJUzQCRtMMR/IBAKE3ETMC4g=="],
 
-    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.189", "", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"] }, "sha512-LyAFiidlpfTnPqYXrR6nym8gqnJI8f9IhpjgYlufV/ezwO9BnDVaSxn3lqj1LmRpKNpfKBHCjr+4JOCYu2tzHA=="],
+    "@waffle-os/runtime": ["@waffle-os/runtime@0.0.191", "", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"] }, "sha512-k5ajCg1FnqYTsdp8hoWfKGpBulPfzPfgjlBXW/SjfPdIvCRtXXmN1BD4pLaMK8GELbRkC9RVDHmiZQSzlkjQ6Q=="],
 
     "@webgpu/types": ["@webgpu/types@0.1.74", "", {}, "sha512-lgiI4hbuLcI9unnm2cL/tvCaQU45dp0xcLWJh5uB/9MBGvIA4F8XIk7nSiBeg+K4xWGYwgZKn80LmERI5CxoTA=="],
 

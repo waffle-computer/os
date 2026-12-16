@@ -17,7 +17,8 @@ import {
   type FetchLike,
 } from '../../src/session/demos'
 import { digest, errno, Kind, names, rooted, stat, write } from '../../src/session/disk'
-import { lookup } from '../../src/session/programs'
+import { DEMO_BIN_DIR } from '../../src/session/etc'
+import { materializeLazyPath } from '../../src/session/lazy-paths'
 import type { Provisioner } from '../../src/session/provision'
 import { fixture } from './fixture'
 
@@ -37,7 +38,18 @@ async function makeFs() {
     async stat(path: string) {
       const rel = path.replace(/^\/+/, '')
       const info = await rooted(fs as unknown as RuntimeFilesystem, (root) => stat(root, rel))
-      return info ? { kind: info.kind } : undefined
+      if (!info) return undefined
+      return { kind: info.kind === Kind.Directory ? 'dir' : info.kind }
+    },
+    async mkdirp(path: string) {
+      await rooted(fs as unknown as RuntimeFilesystem, async (root) => {
+        let cur = ''
+        for (const seg of path.replace(/^\/+/, '').split('/')) {
+          if (!seg) continue
+          cur = cur ? `${cur}/${seg}` : seg
+          if (!(await stat(root, cur))) await root.mkdir(cur, { mode: Mode.Executable })
+        }
+      })
     },
   }) as unknown as RuntimeFilesystem
   await rooted(runtimeFs, async (root) => {
@@ -531,14 +543,9 @@ test('PreviewDemos handles concurrent repairs of a tampered cache file across ES
   expect(estaleCount()).toBe(1)
 })
 
-test('lookup never fetches demo manifest for path-qualified commands, PATH hits, or known units', async () => {
+test('materializeLazyPath never fetches demo manifest for catalog units and lazily links /run/waffle-demos entries', async () => {
   const fs = await makeFs()
   const signal = new AbortController().signal
-  await rooted(fs, async (root) => {
-    await root.mkdir('usr', { mode: Mode.Executable })
-    await root.mkdir('usr/bin', { mode: Mode.Executable })
-    await write(root, 'usr/bin/existing', fakeWasm(1), Mode.Executable, signal)
-  })
   const {
     wasm: demoBytes,
     expectedFile,
@@ -552,42 +559,21 @@ test('lookup never fetches demo manifest for path-qualified commands, PATH hits,
   })
   const provisioner = stubProvisioner(['grep'])
 
-  // 1. Existing command in PATH -> zero demo fetches.
-  expect(
-    await lookup(fs, provisioner, 'existing', '/usr/bin:/bin', '/home/user', signal, demos),
-  ).toMatchObject({
-    path: '/usr/bin/existing',
-    systemShell: false,
-  })
-  // 2. Path-qualified command -> zero demo fetches.
-  expect(
-    await lookup(fs, provisioner, './sdl3-gl-studio', '/usr/bin:/bin', '/home/user', signal, demos),
-  ).toMatchObject({ path: undefined, systemShell: false })
-  // 3. Known image unit -> zero demo fetches even if missing from VFS.
-  expect(
-    await lookup(fs, provisioner, 'grep', '/usr/bin:/bin', '/home/user', signal, demos),
-  ).toMatchObject({ path: undefined, systemShell: false })
-  // 4. Empty PATH -> zero demo fetches.
-  expect(
-    await lookup(fs, provisioner, 'sdl3-gl-studio', '', '/home/user', signal, demos),
-  ).toMatchObject({ path: undefined, systemShell: false })
+  // 1. Known catalog path -> zero demo fetches.
+  await materializeLazyPath(fs, provisioner, demos, '/usr/bin/grep', signal)
+  // 2. Non-demo path -> zero demo fetches.
+  await materializeLazyPath(fs, provisioner, demos, '/home/user/sdl3-gl-studio', signal)
+  // 3. Invalid demo name -> zero demo fetches.
+  await materializeLazyPath(fs, provisioner, demos, `${DEMO_BIN_DIR}/bad/path`, signal)
   expect(fetched).toEqual([])
 
-  // 5. Bare staged demo name not in PATH or image -> lazily fetched, verified, and installed.
-  const resolved = await lookup(
-    fs,
-    provisioner,
-    'sdl3-gl-studio',
-    '/usr/bin:/bin',
-    '/home/user',
-    signal,
-    demos,
-  )
-  expect(resolved).toMatchObject({
-    path: expectedAbs,
-    systemShell: false,
-  })
+  // 4. Staged demo name under /run/waffle-demos/ -> lazily fetched, verified, cached, and linked.
+  await materializeLazyPath(fs, provisioner, demos, `${DEMO_BIN_DIR}/sdl3-gl-studio`, signal)
   expect(fetched).toEqual([DEMO_MANIFEST_URL, '/demos/sdl3-gl-studio.wasm'])
   const dirEntries = await rooted(fs, (root) => names(root, DEMO_CACHE_REL))
   expect(dirEntries).toEqual([expectedFile])
+  const linkTarget = await rooted(fs, async (root) =>
+    new TextDecoder().decode(await root.readlink(`${DEMO_BIN_DIR.slice(1)}/sdl3-gl-studio`)),
+  )
+  expect(linkTarget).toBe(expectedAbs)
 })

@@ -2,11 +2,25 @@ import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
 export const PYTHON = 'python'
 export const BASE = 'base'
-export const ShellFamily = { Dash: 'dash', Bash: 'bash' } as const
+export const SBIN = 'sbin'
+export const BootFamily = {
+  Init: 'init',
+  Hostctl: 'hostctl',
+  Dash: 'dash',
+  Bash: 'bash',
+} as const
+export const BOOT_CRITICAL_FAMILIES: readonly string[] = [
+  BootFamily.Init,
+  BootFamily.Hostctl,
+  BootFamily.Dash,
+  BootFamily.Bash,
+]
 export const Mode = { Executable: 0o755, Data: 0o644, Private: 0o700, Permissions: 0o7777 } as const
 export const Link = { Hard: 'hard', Symbolic: 'symbolic' } as const
-export const TREES = ['usr', 'bin', 'Lib', 'cross-build']
-export const DIRECTORIES = TREES.concat('usr/bin')
+export const LEGACY_TREES: readonly string[] = ['usr', 'bin', 'Lib', 'cross-build']
+export const TREES: readonly string[] = ['usr', 'bin', SBIN, 'Lib', 'cross-build']
+export const LEGACY_DIRECTORIES: readonly string[] = LEGACY_TREES.concat('usr/bin')
+export const DIRECTORIES: readonly string[] = TREES.concat('usr/bin')
 export const CONTROL = '.waffle'
 export const IMAGES = CONTROL + '/images'
 export const CURRENT = CONTROL + '/current'

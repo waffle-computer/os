@@ -1,13 +1,25 @@
-import type {
-  Runtime,
-  RootedFilesystem,
-  RuntimeOptions,
-  RuntimeSupport,
-  WorkspaceReleaseRequest,
+import {
+  BootOutcomeKind,
+  type BootedSystem,
+  type BootedTerminal,
+  type BootOptions,
+  type BootOutcome,
+  type LazyPathMaterializer,
+  type LazyPathRegistration,
+  type LazyPathSpec,
+  type LocalSocketEvent,
+  type LocalSocketRequest,
+  type OpenTerminalOptions,
+  type RootedFilesystem,
+  type Runtime,
+  type RuntimeOptions,
+  type RuntimeSupport,
+  type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
+import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
 import { Refusal } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
@@ -20,6 +32,246 @@ afterEach(async () => {
   for (const disk of disks) await (await disk).dispose()
   disks.clear()
 })
+
+export interface MockBootedTerminalHandle {
+  readonly terminal: BootedTerminal
+  readonly slavePath: string
+  readonly generation: number
+  readonly writes: Uint8Array[]
+  readonly resizes: { readonly cols: number; readonly rows: number }[]
+  closed: boolean
+  drained: boolean
+  pushOutput(bytes: Uint8Array): void
+}
+
+export function createMockBootedTerminal(
+  slavePath: string,
+  generation: number,
+): MockBootedTerminalHandle {
+  const stream = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = stream.writable.getWriter()
+  const writes: Uint8Array[] = []
+  const resizes: { readonly cols: number; readonly rows: number }[] = []
+  const handle: MockBootedTerminalHandle = {
+    slavePath,
+    generation,
+    writes,
+    resizes,
+    closed: false,
+    drained: false,
+    pushOutput(bytes: Uint8Array) {
+      void writer.write(bytes).catch(() => {})
+    },
+    terminal: {
+      ready: Promise.resolve({ slavePath, generation }),
+      output: stream.readable,
+      resize(cols: number, rows: number) {
+        resizes.push({ cols, rows })
+      },
+      write(bytes: Uint8Array) {
+        writes.push(bytes.slice())
+        return bytes.byteLength
+      },
+      async writable() {},
+      close() {
+        if (handle.closed) return
+        handle.closed = true
+        void writer.close().catch(() => {})
+      },
+      async closeAndDrain() {
+        handle.drained = true
+        handle.terminal.close()
+      },
+    },
+  }
+  return handle
+}
+
+export interface MockLocalClient {
+  readonly id: number
+  send(text: string): void
+  readLine(): Promise<string | undefined>
+  close(): void
+}
+
+export interface MockLocalListenerHub {
+  connect(peer: {
+    readonly pid: number
+    readonly uid?: number
+    readonly gid?: number
+    readonly generation?: number
+  }): MockLocalClient
+}
+
+interface MockClientState {
+  readonly id: number
+  readonly rxChunks: Uint8Array[]
+  rxWaiter?: (reply: { readonly data: Uint8Array; readonly errno: number }) => void
+  readonly txQueue: string[]
+  txWaiter?: (line: string | undefined) => void
+  txBuf: string
+  closed: boolean
+}
+
+export function createMockLocalListener(): {
+  readonly port: MessagePort
+  readonly hub: MockLocalListenerHub
+  close(): void
+} {
+  const channel = new MessageChannel()
+  const port = channel.port1
+  const clients = new Map<number, MockClientState>()
+  let nextClientId = 1
+
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+
+  const deliverTx = (client: MockClientState, bytes: Uint8Array) => {
+    client.txBuf += decoder.decode(bytes, { stream: true })
+    for (;;) {
+      const nl = client.txBuf.indexOf('\n')
+      if (nl < 0) break
+      const line = client.txBuf.slice(0, nl)
+      client.txBuf = client.txBuf.slice(nl + 1)
+      if (client.txWaiter) {
+        const wake = client.txWaiter
+        client.txWaiter = undefined
+        wake(line)
+      } else {
+        client.txQueue.push(line)
+      }
+    }
+  }
+
+  const finishClient = (client: MockClientState) => {
+    if (client.closed) return
+    client.closed = true
+    if (client.rxWaiter) {
+      const wake = client.rxWaiter
+      client.rxWaiter = undefined
+      wake({ data: new Uint8Array(0), errno: 0 })
+    }
+    if (client.txWaiter) {
+      const wake = client.txWaiter
+      client.txWaiter = undefined
+      wake(undefined)
+    }
+    clients.delete(client.id)
+  }
+
+  port.onmessage = (event: MessageEvent<LocalSocketRequest>) => {
+    const req = event.data
+    if (!('client' in req)) {
+      port.postMessage({ op: 'reply', id: req.id, errno: 0 } satisfies LocalSocketEvent)
+      return
+    }
+    const client = clients.get(req.client)
+    if (!client) {
+      port.postMessage({ op: 'reply', id: req.id, errno: 9 } satisfies LocalSocketEvent)
+      return
+    }
+    if (req.op === 'close') {
+      finishClient(client)
+      port.postMessage({ op: 'reply', id: req.id, errno: 0 } satisfies LocalSocketEvent)
+      return
+    }
+    if (req.op === 'send') {
+      deliverTx(client, req.data)
+      port.postMessage({
+        op: 'reply',
+        id: req.id,
+        errno: 0,
+        count: req.data.byteLength,
+      } satisfies LocalSocketEvent)
+      return
+    }
+    if (req.op === 'receive') {
+      if (client.rxChunks.length > 0) {
+        const data = client.rxChunks.shift()!
+        port.postMessage({ op: 'reply', id: req.id, errno: 0, data } satisfies LocalSocketEvent)
+        return
+      }
+      if (client.closed) {
+        port.postMessage({
+          op: 'reply',
+          id: req.id,
+          errno: 0,
+          data: new Uint8Array(0),
+        } satisfies LocalSocketEvent)
+        return
+      }
+      client.rxWaiter = ({ data, errno }) => {
+        port.postMessage({ op: 'reply', id: req.id, errno, data } satisfies LocalSocketEvent)
+      }
+    }
+  }
+  port.start()
+
+  const hub: MockLocalListenerHub = {
+    connect(peer) {
+      const id = nextClientId++
+      const state: MockClientState = {
+        id,
+        rxChunks: [],
+        txQueue: [],
+        txBuf: '',
+        closed: false,
+      }
+      clients.set(id, state)
+      port.postMessage({
+        op: 'accepted',
+        client: id,
+        credentials: { pid: peer.pid, uid: peer.uid ?? 1000, gid: peer.gid ?? 1000 },
+        ...(peer.generation !== undefined ? { generation: peer.generation } : {}),
+      } satisfies LocalSocketEvent)
+      return {
+        id,
+        send(text: string) {
+          if (state.closed) return
+          const bytes = encoder.encode(text)
+          if (state.rxWaiter) {
+            const wake = state.rxWaiter
+            state.rxWaiter = undefined
+            wake({ data: bytes, errno: 0 })
+          } else {
+            state.rxChunks.push(bytes)
+          }
+        },
+        readLine() {
+          if (state.txQueue.length > 0) return Promise.resolve(state.txQueue.shift()!)
+          if (state.closed) return Promise.resolve(undefined)
+          return new Promise<string | undefined>((resolve) => {
+            state.txWaiter = resolve
+          })
+        },
+        close() {
+          finishClient(state)
+        },
+      }
+    },
+  }
+
+  return {
+    port: channel.port2,
+    hub,
+    close() {
+      for (const client of Array.from(clients.values())) finishClient(client)
+      port.close()
+      channel.port2.close()
+    },
+  }
+}
+
+export interface MockBootHandle {
+  readonly executable: string
+  readonly options?: BootOptions
+  readonly consoleHandle: MockBootedTerminalHandle
+  readonly extraHandles: MockBootedTerminalHandle[]
+  readonly system: BootedSystem
+  resolveOutcome(outcome: BootOutcome): void
+  rejectOutcome(error: unknown): void
+}
+
 export function fixture(
   image: Image = {
     units: [],
@@ -43,6 +295,17 @@ export function fixture(
   disks.add(disk)
   const events: string[] = []
   const options: RuntimeOptions[] = []
+  const boots: MockBootHandle[] = []
+  const lazyCalls: {
+    readonly spec: LazyPathSpec
+    readonly materialize: LazyPathMaterializer
+    readonly marked: Partial<LazyPathSpec>[]
+    disposed: boolean
+  }[] = []
+  let hostHub: MockLocalListenerHub | undefined
+  let nextPts = 1
+  let nextGen = 1
+
   const root = {
     async unlink(path: string, { recursive }: { recursive: boolean }) {
       events.push(`unlink ${path} ${recursive}`)
@@ -64,8 +327,18 @@ export function fixture(
       if (!fs.onOwnershipLost) throw new Error('Missing loss handler')
       events.push('ready')
     },
-    async stat(_path: string): Promise<{ kind: string } | undefined> {
-      return { kind: 'file' }
+    async stat(path: string): Promise<{ kind: string } | undefined> {
+      const handle = await (await disk).root('/', { symlinks: 'reject' })
+      try {
+        const rel = path.replace(/^\/+/, '')
+        if (!rel) return { kind: 'dir' }
+        const info = await handle.stat(rel, { follow: false })
+        return { kind: info.kind === 'directory' ? 'dir' : info.kind }
+      } catch {
+        return undefined
+      } finally {
+        await handle.close()
+      }
     },
     async mkdirp(path: string) {
       events.push(`mkdir ${path}`)
@@ -100,6 +373,18 @@ export function fixture(
       }
       return handle as RootedFilesystem
     },
+    registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {
+      const entry = { spec, materialize, marked: [] as Partial<LazyPathSpec>[], disposed: false }
+      lazyCalls.push(entry)
+      return {
+        markMaterialized(part) {
+          entry.marked.push(part)
+        },
+        dispose() {
+          entry.disposed = true
+        },
+      }
+    },
     async flush() {
       events.push('flush')
     },
@@ -122,18 +407,62 @@ export function fixture(
   }
   const runtime = {
     filesystem: fs,
+    async boot(executable: string, bootOptions?: BootOptions): Promise<BootedSystem> {
+      events.push(`boot ${executable}`)
+      const consoleHandle = createMockBootedTerminal('/dev/pts/0', nextGen++)
+      const extraHandles: MockBootedTerminalHandle[] = []
+      const outcomeDeferred = Promise.withResolvers<BootOutcome>()
+      let settled = false
+      const resolveOutcome = (outcome: BootOutcome) => {
+        if (settled) return
+        settled = true
+        outcomeDeferred.resolve(outcome)
+      }
+      const rejectOutcome = (error: unknown) => {
+        if (settled) return
+        settled = true
+        outcomeDeferred.reject(error)
+      }
+      const system: BootedSystem = {
+        console: consoleHandle.terminal,
+        initImageGeneration: 1,
+        openTerminal(_termOpts?: OpenTerminalOptions) {
+          const path = `/dev/pts/${nextPts++}`
+          const extra = createMockBootedTerminal(path, nextGen++)
+          extraHandles.push(extra)
+          return extra.terminal
+        },
+        result: outcomeDeferred.promise,
+        async forceStop() {
+          events.push('forceStop')
+          const outcome: BootOutcome = { kind: BootOutcomeKind.STOPPED }
+          resolveOutcome(outcome)
+          return outcome
+        },
+      }
+      boots.push({
+        executable,
+        options: bootOptions,
+        consoleHandle,
+        extraHandles,
+        system,
+        resolveOutcome,
+        rejectOutcome,
+      })
+      return system
+    },
     async network() {
       return {
-        async listenLocal(_opts: { directory: number; name: string }) {
-          const channel = new MessageChannel()
+        async listenLocal(opts: { directory: number; name: string }) {
+          const mock = createMockLocalListener()
+          if (opts.name === HOST_SOCKET_NAME) hostHub = mock.hub
           return {
-            port: channel.port2,
+            port: mock.port,
             async createMemfd(_bytes: Uint8Array, _options?: { readonly name?: string }) {
               return 'mock-keymap-handle'
             },
             async close() {
-              channel.port1.close()
-              channel.port2.close()
+              mock.close()
             },
           }
         },
@@ -142,6 +471,9 @@ export function fixture(
     async display() {
       let nextId = 1
       return {
+        createGraphicsSession() {
+          return { revoke() {} }
+        },
         createSurface() {
           const id = nextId++
           return {
@@ -178,5 +510,20 @@ export function fixture(
     const request: WorkspaceReleaseRequest = { workspace: WORKSPACE, signal }
     return options.at(-1)!.workspaceOwnership!.onReleaseRequest!(request)
   }
-  return { disk, session, platform, runtime, options, fs, root, events, release }
+  return {
+    disk,
+    session,
+    platform,
+    runtime,
+    options,
+    fs,
+    root,
+    events,
+    release,
+    boots,
+    lazyCalls,
+    get hostHub() {
+      return hostHub
+    },
+  }
 }

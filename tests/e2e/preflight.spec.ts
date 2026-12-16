@@ -11,7 +11,7 @@ test('no isolation refuses startup with recovery instructions', async ({ page })
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('Cross-origin isolation')
   await expect(page.getByRole('status')).toContainText('HTTPS')
-  await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*Press Enter to retry:/s)
+  await expect.poll(() => screen(page)).toMatch(/Cross-origin isolation.*Press Enter to retry:/s)
 })
 
 test('the live support probe requires shared memory', async ({ page }) => {
@@ -20,7 +20,7 @@ test('the live support probe requires shared memory', async ({ page }) => {
   )
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('SharedArrayBuffer')
-  await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*Press Enter to retry:/s)
+  await expect.poll(() => screen(page)).toMatch(/SharedArrayBuffer.*Press Enter to retry:/s)
 })
 
 test('blocked OPFS reports failure and Retry opens the same workspace', async ({
@@ -41,7 +41,7 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
   await page.goto('/')
   await expect(page.getByRole('status')).toContainText('OPFS blocked')
   await expect(page.getByRole('status')).toContainText('storage enabled')
-  await expect.poll(() => screen(page)).toMatch(/\[FAILED\].*OPFS blocked.*Press Enter to retry:/s)
+  await expect.poll(() => screen(page)).toMatch(/OPFS blocked.*Press Enter to retry:/s)
   await context.unroute(opfs)
   await page.keyboard.press('Enter')
   await ready(page)

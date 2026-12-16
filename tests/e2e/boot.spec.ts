@@ -1,9 +1,11 @@
 import { readdirSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
-import { command, submit } from './console'
-import { closeSession, current, halted, open, ready, screen, test } from './workspace'
+import { command, runShellCapture, submit } from './console'
+import { closeSession, confirmBar, current, halted, open, ready, screen, test } from './workspace'
 
-test('boot prints three timed steps and provisioning finishes without disturbing the prompt', async ({
+const TOTAL_PROGRAMS = 46
+
+test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS boot lines', async ({
   page,
 }) => {
   test.setTimeout(180_000)
@@ -12,22 +14,37 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   const { width, height } = page.viewportSize()!
   await expect(page.locator('#keys')).toBeHidden()
   expect(await page.locator('#terminal').boundingBox()).toEqual({ x: 0, y: 0, width, height })
+
   const log = await screen(page)
-  expect(log).toContain('Waffle OS · POSIX on WebAssembly\n\n')
-  expect(log).toContain('[  OK  ] Checked browser features')
-  expect(log).toMatch(/\[  OK  \] Mounted OPFS workspace \/home\/user \(\d+\.\d MiB used\)/)
-  expect(log).toContain('[  OK  ] Installed 0/44 system programs on OPFS')
-  expect(log.match(/^\[  OK  \].+ \(\d+(?: ms|\.\d{2} s)\)$/gm)).toHaveLength(3)
-  expect(log.match(/^ ?[▀▄█]{10,12}/gm)).toHaveLength(5)
-  expect(log).toMatch(/Booted in \d+\.\d{2} s on \d+ CPUs/)
-  expect(log).toContain('Source  github.com/waffle-computer/os')
-  expect(log).toContain('Help    type help, pkg list, status, or reset')
-  expect(log).toContain('\n\nWelcome to Waffle OS (wasm32-wasi)\n~ $')
+  expect(log).toMatch(/waffle init: kernel .+ \(\d+ cpu, up [\d.]+s\)/)
+  expect(log).toContain('Waffle OS (wasm32-wasi)')
+  expect(log).not.toContain('[  OK  ]')
+  expect(log).not.toMatch(/^[▀▄█]{10,12}/m)
+
+  // Verify PID 1 in /proc/1/status, PID 1 SIGKILL immunity, and orphan reparenting + reaping.
+  const proc1 = await runShellCapture(page, 'cat /proc/1/status')
+  expect(proc1.code).toBe(0)
+  expect(proc1.stdout).toMatch(/^Pid:\s+1$/m)
+  expect(proc1.stdout).toMatch(/^PPid:\s+0$/m)
+
+  const immune = await runShellCapture(page, 'kill -9 1; echo ALIVE')
+  expect(immune.code).toBe(0)
+  expect(immune.stdout).toContain('ALIVE')
+
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: 44, total: 44, pending: 0, failed: 0 })
-  expect(await screen(page)).toBe(log)
+    .toMatchObject({ installed: TOTAL_PROGRAMS, total: TOTAL_PROGRAMS, pending: 0, failed: 0 })
+
+  // Verify orphan reparenting to PID 1 and reaping with zero zombies.
+  const orphan = await runShellCapture(
+    page,
+    `bash -c '( ( sleep 0.2; exec grep "^PPid:" /proc/self/status > /tmp/orphan-ppid ) & echo $! > /tmp/orphan-pid; exit 0 )'; pid=$(cat /tmp/orphan-pid); i=0; while [ $i -lt 100 ]; do [ -s /tmp/orphan-ppid ] && [ ! -d "/proc/$pid" ] && break; sleep 0.05; i=$((i+1)); done; cat /tmp/orphan-ppid; test ! -d "/proc/$pid" && echo REAPED`,
+  )
+  expect(orphan.code).toBe(0)
+  expect(orphan.stdout).toMatch(/^PPid:\s+1$/m)
+  expect(orphan.stdout).toContain('REAPED')
+
   const requests: string[] = []
   page.on('request', (request) => {
     if (/\.wasm$|python-stdlib/.test(request.url())) requests.push(request.url())
@@ -35,12 +52,42 @@ test('boot prints three timed steps and provisioning finishes without disturbing
   await command(page, 'ls')
   await command(page, "python3 -c 'print(6 * 7)'", '42')
   expect(requests).toEqual([])
+
+  // Verify hostctl status, pipeline composition, save, and sync.
+  const statusOut = await runShellCapture(page, 'status | grep OPFS')
+  expect(statusOut.code).toBe(0)
+  expect(statusOut.stdout.trim()).toBe('/home/user on OPFS')
+
   await submit(page, 'status')
   await expect
     .poll(() => screen(page))
     .toMatch(
-      /\/home\/user on OPFS\nStorage: \d+ bytes used, \d+ bytes quota\nPersisted: (true|false|unknown)\nPrograms: 44\/44 installed, 0 pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
+      new RegExp(
+        `/home/user on OPFS\\nStorage: \\d+ bytes used, \\d+ bytes quota\\nPersisted: (true|false|unknown)\\nPrograms: ${TOTAL_PROGRAMS}/${TOTAL_PROGRAMS} installed, 0 pending, 0 failed\\nImage: [a-f0-9]{64}\\nTerminal: \\d+x\\d+\\n~ \\$$`,
+      ),
     )
+
+  await command(page, 'save', 'Synced /home/user to OPFS')
+  await command(page, 'sync')
+
+  // Verify save failure surfaces concrete error and retry clears saveError during live shell.
+  await session.evaluate((s) => {
+    const origCheckpoint = s.checkpoint.bind(s)
+    let failOnce = true
+    Reflect.set(s, 'checkpoint', async () => {
+      if (failOnce) {
+        failOnce = false
+        return { ok: false, error: 'injected flush failure' }
+      }
+      return origCheckpoint()
+    })
+  })
+  const saveFail = await runShellCapture(page, 'save')
+  expect(saveFail.code).toBe(1)
+  expect(saveFail.stderr).toContain('injected flush failure')
+  const saveRetry = await runShellCapture(page, 'save')
+  expect(saveRetry.code).toBe(0)
+  expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
 })
 
 async function hold(page: Page, pattern: string) {
@@ -54,26 +101,25 @@ async function hold(page: Page, pattern: string) {
   return { requests, release: release.resolve }
 }
 
-test('pwd and echo work while ls is held, then ls joins its one download', async ({ page }) => {
+test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-C cancels wait, release succeeds', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
   const { requests, release } = await hold(page, '**/ls.wasm')
   try {
     await open(page, '/')
     await expect.poll(() => requests.length).toBe(1)
     await command(page, 'pwd', '/home/user')
     await command(page, 'echo here', 'here')
-    await submit(page, 'status')
-    await expect
-      .poll(() => screen(page))
-      .toMatch(
-        /Programs: \d+\/44 installed, \d+ pending, 0 failed\nImage: [a-f0-9]{64}\nTerminal: \d+x\d+\n~ \$$/,
-      )
-    const session = await current(page)
+
+    // Invoking ls before ls.wasm finishes parks in kernel lazyPaths; Ctrl-C interrupts cleanly.
     await submit(page, 'ls')
     await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
-    expect(await session.evaluate((s) => s.attached)).toBe(false)
     await page.keyboard.press('Control+c')
-    await expect.poll(() => screen(page)).toMatch(/ls cancelled\n~ \$$/)
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
     await command(page, 'pwd', '/home/user')
+
+    // Re-invoking ls joins the single in-flight download and runs without ENOENT once released.
     await submit(page, 'ls')
     await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
   } finally {
@@ -85,6 +131,7 @@ test('pwd and echo work while ls is held, then ls joins its one download', async
 })
 
 test('reload and shutdown work with the Python archive held', async ({ page }) => {
+  test.setTimeout(180_000)
   const { requests, release } = await hold(page, '**/python-stdlib.tgz')
   try {
     await open(page, '/')
@@ -96,7 +143,7 @@ test('reload and shutdown work with the Python archive held', async ({ page }) =
         .filter((unit) => unit.state.kind === 'installed')
         .map((unit) => unit.name),
     )
-    expect(installed.length).toBeGreaterThan(0)
+    expect(installed.length).toBeGreaterThanOrEqual(4)
     await page.reload()
     await ready(page)
     const next = await current(page)
@@ -121,28 +168,48 @@ test('a failed install still boots and pkg install retries it', async ({ page })
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: 43, total: 44, pending: 0, failed: 1 })
-  expect(await screen(page)).not.toContain('[ WARN ]')
+    .toMatchObject({ installed: TOTAL_PROGRAMS - 1, total: TOTAL_PROGRAMS, pending: 0, failed: 1 })
   await command(page, 'pkg install jq', 'jq ready')
   await command(page, 'jq -n 42', '42')
 })
 
-test('reboot clears the screen and exit and poweroff wait for Enter after sync', async ({
+test('reboot, poweroff, halt, and piped reset confirmation guards work end-to-end', async ({
   page,
 }) => {
+  test.setTimeout(180_000)
   await open(page)
   await command(page, 'touch saved')
+
+  // Piped stdin (`echo y | reset`) and pressing global Enter MUST NOT confirm host reset!
+  await submit(page, 'echo y | reset')
+  const resetBar = confirmBar(page, 'reset-home')
+  await expect(resetBar).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(resetBar).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(resetBar).toBeHidden()
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await command(page, 'ls', 'saved')
+
+  // Reboot clears screen, reboots PID 1 in place, and preserves OPFS files.
   await submit(page, 'reboot')
   await expect.poll(() => screen(page)).not.toContain('touch saved')
   await ready(page)
   await command(page, 'ls', 'saved')
-  await closeSession(page)
-  expect(await screen(page)).toContain('[  OK  ] Synced /home/user to OPFS')
+
+  // Halt enters CPU-stopped halted state and boots again via [Boot] button or Enter.
+  await submit(page, 'halt')
+  await expect.poll(() => screen(page)).toContain('System halted (CPU stopped).')
+  await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
+  await ready(page)
+  await command(page, 'ls', 'saved')
+
+  // Poweroff enters halted state and boots again on Enter.
+  await submit(page, 'poweroff')
+  await halted(page)
   await page.keyboard.press('Enter')
   await ready(page)
   await command(page, 'ls', 'saved')
-  await submit(page, 'poweroff')
-  await halted(page)
 })
 
 test('Vite preview revalidates the shell and caches hashed payloads', async ({ request }) => {
@@ -155,91 +222,4 @@ test('Vite preview revalidates the shell and caches hashed payloads', async ({ r
   const response = await request.get('/assets/' + asset)
   expect(response.status()).toBe(200)
   expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
-})
-
-test('captured alias waits without a PTY and cancellation detaches just one waiter', async ({
-  page,
-}) => {
-  const { requests, release } = await hold(page, '**/ls.wasm')
-  try {
-    await open(page)
-    const owner = await current(page)
-    await expect.poll(() => requests.length).toBe(1)
-    const waits = await owner.evaluateHandle((s) => {
-      const controller = new AbortController()
-      const aborted = s.runCaptured('ls', [], { signal: controller.signal }).then(
-        () => false,
-        () => true,
-      )
-      const other = s.runCaptured('/bin/ls', [])
-      return { controller, aborted, other }
-    })
-    await command(page, 'pwd', '/home/user')
-    expect(await owner.evaluate((s) => [s.attached, s.state.phase])).toEqual([false, 'ready'])
-    expect(
-      await waits.evaluate(({ controller, aborted }) => {
-        controller.abort()
-        return aborted
-      }),
-    ).toBe(true)
-    release()
-    expect(await waits.evaluate(async ({ other }) => (await other).exit)).toMatchObject({ code: 0 })
-    expect(requests).toHaveLength(1)
-  } finally {
-    release()
-  }
-})
-
-test('a user executable wins while a stalled tool holds Python for the last switch', async ({
-  page,
-}) => {
-  test.setTimeout(120_000)
-  const { requests, release } = await hold(page, '**/ls.wasm')
-  try {
-    await open(page)
-    const owner = await current(page)
-    await command(page, 'cp /bin/echo ls')
-    await command(page, 'export PATH=/home/user:/usr/bin:/bin')
-    await command(page, 'ls user', 'user')
-    await command(page, 'unset PATH')
-    await command(page, 'ls', 'ls could not start (Command not found)')
-    await command(page, './ls explicit', 'explicit')
-    const waiting = () =>
-      owner.evaluate(async (s) => {
-        const status = await s.status()
-        const prepared: { unit: { name: string } }[] = Reflect.get(
-          Reflect.get(s, 'image'),
-          'complete',
-        )
-        return { pending: status.pending, verified: prepared.some((p) => p.unit.name === 'python') }
-      })
-    await expect.poll(waiting, { timeout: 60_000 }).toEqual({ pending: 2, verified: true })
-    const switches = await owner.evaluateHandle((s) => {
-      const fs = s.runtime.filesystem
-      const observed: string[] = []
-      const open = fs.root.bind(fs)
-      const observe: typeof fs.root = async (...args) => {
-        const root = await open(...args)
-        const replace = root.replaceSymlink.bind(root)
-        root.replaceSymlink = async (...params) => {
-          const receipt = await replace(...params)
-          observed.push(String(params[1]))
-          return receipt
-        }
-        return root
-      }
-      // The public runtime filesystem is immutable. Observe the session's rooted calls.
-      Reflect.set(Reflect.get(s, 'image'), 'fs', Object.create(fs, { root: { value: observe } }))
-      return observed
-    })
-    release()
-    await owner.evaluate((s) => s.installProgram('python3'))
-    await command(page, "/usr/bin/python3 -c 'print(42)'", '42')
-    const state = await owner.evaluate((s) => s.status())
-    expect(state.pending).toBe(0)
-    expect(await switches.jsonValue()).toEqual(['images/' + state.generation])
-    expect(requests).toHaveLength(1)
-  } finally {
-    release()
-  }
 })

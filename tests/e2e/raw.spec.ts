@@ -4,7 +4,7 @@ import { raw } from './raw'
 import { test } from './workspace'
 
 for (const key of ['q', 'k']) {
-  test(`a fresh PTY restores echo and SIGINT after raw ${key === 'q' ? 'exit' : 'SIGKILL'}`, async ({
+  test(`bash restores PTY echo and SIGINT cleanly after raw ${key === 'q' ? 'exit' : 'SIGKILL'}`, async ({
     page,
   }) => {
     await start(page)
@@ -12,15 +12,14 @@ for (const key of ['q', 'k']) {
     await page.keyboard.press('z')
     await expect.poll(() => screen(page)).toMatch(/122$/)
     await page.keyboard.press(key)
-    const end = key === 'q' ? /122\s+~ \$$/ : /raw stopped by signal 9\n~ \$$/
-    await expect.poll(() => screen(page)).toMatch(end)
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
     await cat(page)
     await page.keyboard.type('hello')
     await expect.poll(() => screen(page)).toMatch(/\nhello$/)
     await page.keyboard.press('Enter')
     await expect.poll(() => screen(page)).toMatch(/\nhello\nhello$/)
     await page.keyboard.press('Control+c')
-    await expect.poll(() => screen(page)).toContain('cat stopped by signal 2\n~ $')
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
     await command(page, 'pwd', '/home/user')
   })
 }

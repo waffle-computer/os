@@ -1,96 +1,76 @@
 import { test, expect } from 'bun:test'
-import { Consent, Phase } from '../../src/session/state'
+import { Consent, HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
-test('idle consent blocks launches until abort, including after the flush', async () => {
+test('live PID 1 declines automatic takeover and notifies host consent bar, then explicit release shuts down and flushes', async () => {
   const { session, release, events } = fixture()
-  await session.open()
-  const request = new AbortController()
-  expect(await release(request.signal)).toBe(Consent.Release)
-  expect(events.at(-1)).toBe('flush')
-  await expect(session.run(async () => {})).rejects.toThrow('unavailable')
-  request.abort()
-  await session.run(async () => {})
-  expect(session.state.phase).toBe(Phase.Ready)
-  await session.close()
-})
-
-test('abort during a stalled flush resumes admission and stale consent declines', async () => {
-  const { session, fs, release } = fixture()
-  const stalled = Promise.withResolvers<void>()
-  fs.flush = () => stalled.promise
-  await session.open()
-  const request = new AbortController()
-  const answer = release(request.signal)
-  request.abort()
-  expect(session.state.releasing).toBe(true)
-  await expect(session.run(async () => {})).rejects.toThrow('unavailable')
-  stalled.resolve()
-  expect(await answer).toBe(Consent.Decline)
-  await session.run(async () => {})
-  await session.close()
-})
-
-test('post-consent commit failure resumes the still-live owner after a kernel reply', async () => {
-  const { session, release, events } = fixture()
-  await session.open()
-  const resumed = Promise.withResolvers<void>()
-  session.onChange = (state) => {
-    if (state.releasing === false) resumed.resolve()
+  let releasePrompted = 0
+  session.onReleaseRequested = () => {
+    releasePrompted++
   }
-  expect(await release()).toBe(Consent.Release)
-  await resumed.promise
-  expect(events.at(-1)).toBe('drain')
-  await session.run(async () => {})
-  await session.close()
-}, 20_000)
+  await session.open()
+  expect(await release()).toBe(Consent.Decline)
+  expect(releasePrompted).toBe(1)
+  expect(session.state.phase).toBe(Phase.Ready)
 
-test('failed checkpoint declines and preserves the error until a successful save', async () => {
-  const { session, release, fs } = fixture()
-  const flush = fs.flush
+  await session.releaseWorkspace()
+  expect(session.state.phase).toBe(Phase.Closed)
+  expect(session.state.haltReason).toBe(HaltReason.Released)
+  expect(session.state.synced).toBe(true)
+  expect(events.slice(-2)).toEqual(['flush', 'dispose'])
+})
+
+test('failed flush during releaseWorkspace reports saveError and never claims release succeeded', async () => {
+  const { session, fs } = fixture()
+  fs.flush = async () => {
+    throw new Error('disk full')
+  }
+  await session.open()
+  await session.releaseWorkspace()
+  expect(session.state.phase).toBe(Phase.Closed)
+  expect(session.state.haltReason).not.toBe(HaltReason.Released)
+  expect(session.state.saveError).toContain('disk full')
+  expect(session.state.synced).toBe(false)
+})
+
+test('checkpoint returns concrete success/error result during live session and clears saveError on retry', async () => {
+  const { session, fs } = fixture()
+  const origFlush = fs.flush
   fs.flush = async () => {
     throw new Error('quota')
   }
   await session.open()
-  expect(await release()).toBe(Consent.Decline)
+  const failed = await session.checkpoint()
+  expect(failed.ok).toBe(false)
+  if (!failed.ok) expect(failed.error).toContain('quota')
   expect(session.state.saveError).toContain('quota')
-  expect(session.state.releasing).toBe(false)
-  fs.flush = flush
-  expect(await release()).toBe(Consent.Decline)
-  await session.checkpoint()
+
+  fs.flush = origFlush
+  const succeeded = await session.checkpoint()
+  expect(succeeded).toEqual({ ok: true })
   expect(session.state.saveError).toBeUndefined()
-  expect(await release()).toBe(Consent.Release)
   await session.close()
 })
 
-function untilCancelled(events: string[]) {
-  return async (signal: AbortSignal) => {
-    if (!signal.aborted)
-      await new Promise<void>((resolve) =>
-        signal.addEventListener('abort', () => resolve(), { once: true }),
-      )
-    events.push('joined')
-  }
-}
-
-test('loss joins active work without flushing a revoked lease', async () => {
+test('ownership loss stops runtime without flushing a revoked lease and reports accurate message', async () => {
   const { session, events, fs } = fixture()
   await session.open()
-  const work = session.run(untilCancelled(events))
-  await Promise.resolve()
   fs.ownershipLost = true
   fs.onOwnershipLost!()
-  await Promise.all([work, session.close()])
-  expect(session.state.message).toContain('lost ownership')
-  expect(events.slice(-2)).toEqual(['joined', 'dispose'])
+  await session.close()
+  expect(session.state.ownershipLost).toBe(true)
+  expect(session.state.haltReason).toBe(HaltReason.OwnershipLost)
+  expect(session.state.message).toBe('Workspace ownership was lost. Session paused.')
+  expect(events).not.toContain('flush')
+  expect(events.at(-1)).toBe('dispose')
 })
 
-test('reset joins work before deletion and waits for a fresh owner', async () => {
-  const { session, release, fs, events } = fixture()
+test('reset shuts down PID 1 before deleting home and waits for a fresh boot', async () => {
+  const { session, release, fs, events, boots } = fixture()
   await session.open()
-  const work = session.run(untilCancelled(events))
-  await Promise.resolve()
+  expect(boots).toHaveLength(1)
   expect(await release()).toBe(Consent.Decline)
+
   const starting = Promise.withResolvers<void>()
   const reopen = Promise.withResolvers<void>()
   fs.ready = () => {
@@ -100,11 +80,10 @@ test('reset joins work before deletion and waits for a fresh owner', async () =>
   const resetting = session.resetHome()
   expect(session.resetHome()).toBe(resetting)
   expect(await release()).toBe(Consent.Decline)
-  await expect(session.run(async () => {})).rejects.toThrow('unavailable')
   await starting.promise
-  expect(session.state.phase).toBe(Phase.Resetting)
+  expect(session.state.phase).toBe(Phase.Booting)
   expect(events.slice(-7)).toEqual([
-    'joined',
+    'forceStop',
     'root / reject',
     'unlink home/user true',
     'mkdir /home/user',
@@ -113,21 +92,11 @@ test('reset joins work before deletion and waits for a fresh owner', async () =>
     'dispose',
   ])
   reopen.resolve()
-  await Promise.all([work, resetting])
+  await resetting
   expect(session.state.message).toBe('Home reset.')
   expect(session.state.phase).toBe(Phase.Ready)
+  expect(boots).toHaveLength(2)
   await session.close()
-})
-
-test('close during cancellation stops reset before deletion', async () => {
-  const { session, events } = fixture()
-  await session.open()
-  const work = session.run(untilCancelled(events))
-  await Promise.resolve()
-  await Promise.all([work, session.resetHome(), session.close()])
-  expect(session.state.phase).toBe(Phase.Closed)
-  expect(events).not.toContain('unlink home/user true')
-  expect(events.at(-1)).toBe('dispose')
 })
 
 test('a failed reopen never reports reset success', async () => {

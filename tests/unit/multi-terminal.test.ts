@@ -1,155 +1,135 @@
 import { expect, test } from 'bun:test'
-import type { RuntimeTerminal, SpawnCommandOptions } from '@waffle-os/runtime'
-import { runLauncher } from '../../src/launcher/launcher'
-import { Consent, Phase } from '../../src/session/state'
+import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
-function createConcurrentHost() {
-  const { runtime, session, events, fs, release } = fixture()
-  const running: {
-    path: string
-    tty: RuntimeTerminal
-    resolve: (value: unknown) => void
-  }[] = []
+test('extra terminal keeps master open across open-tty handshake and handles close during handshake', async () => {
+  const app = fixture()
+  const { session, boots } = app
+  await session.open()
+  expect(app.hostHub).toBeDefined()
 
-  Object.assign(runtime, {
-    openTerminal(grid: { cols: number; rows: number }) {
-      events.push(`openTerminal ${grid.cols}x${grid.rows}`)
-      const stream = new TransformStream<Uint8Array, Uint8Array>()
-      const tty: RuntimeTerminal = {
-        output: stream.readable,
-        resize(cols, rows) {
-          events.push(`resize ${cols}x${rows}`)
-        },
-        write: (bytes) => bytes.length,
-        writable: async () => {},
-        close() {
-          events.push('close-tty')
-          void stream.writable.close().catch(() => {})
-        },
-      }
-      return tty
+  const initPeer = app.hostHub!.connect({ pid: 1, generation: 1 })
+  initPeer.send('{"role":"init-lifecycle"}\n')
+  const handshake = JSON.parse((await initPeer.readLine())!) as {
+    ok: boolean
+    console: { tty: string; generation: number }
+  }
+  expect(handshake.ok).toBe(true)
+  expect(handshake.console.tty).toBe('/dev/console')
+
+  let exitedCount = 0
+  const port = await session.openExtraTerminal(
+    { cols: 90, rows: 28 },
+    {
+      output: () => {},
+      onExited: () => {
+        exitedCount++
+      },
     },
-    spawn(path: string, _args: string[], options: SpawnCommandOptions) {
-      const done = Promise.withResolvers<unknown>()
-      const tty = typeof options.terminal === 'object' ? options.terminal : undefined
-      running.push({ path, tty: tty!, resolve: done.resolve })
-      return {
-        result: done.promise,
-        kill() {
-          events.push(`kill ${path}`)
-          done.resolve({ exit: null, stopRequested: 'kill' })
-          return done.promise
-        },
-      }
-    },
+  )
+  expect(port).not.toBeNull()
+  const extraHandle = boots[0]!.extraHandles[0]!
+  expect(extraHandle.slavePath).toBe('/dev/pts/1')
+
+  const openCmd = JSON.parse((await initPeer.readLine())!) as {
+    event: string
+    tty: string
+    generation: number
+  }
+  expect(openCmd).toEqual({
+    event: 'open-tty',
+    tty: '/dev/pts/1',
+    generation: extraHandle.generation,
   })
 
-  return { session, events, fs, release, running }
-}
+  // Closing mid-handshake defers master close until tty-started arrives (zero slot-reuse race).
+  await port!.close()
+  expect(extraHandle.closed).toBe(false)
 
-test('two terminal channels run concurrent PTYs, block takeover until idle, and join on close', async () => {
-  const { session, events, release, running } = createConcurrentHost()
-  await session.open()
-
-  const ch2 = session.createTerminalChannel()
-  session.resize(100, 30)
-  ch2.resize(60, 20)
-
-  const job1 = session.runForeground('/bin/app1')
-  const job2 = ch2.runForeground('/bin/app2')
-
-  for (let i = 0; i < 40 && running.length < 2; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
+  initPeer.send(
+    JSON.stringify({
+      event: 'tty-started',
+      tty: '/dev/pts/1',
+      generation: extraHandle.generation,
+      pid: 42,
+    }) + '\n',
+  )
+  const closeCmd = JSON.parse((await initPeer.readLine())!) as {
+    event: string
+    tty: string
+    generation: number
   }
-  expect(running.length).toBe(2)
-  expect(session.attached).toBe(true)
-  expect(ch2.attached).toBe(true)
-  expect(session.activeJobCount).toBe(2)
-  expect(session.state.phase).toBe(Phase.Running)
+  expect(closeCmd).toEqual({
+    event: 'close-tty',
+    tty: '/dev/pts/1',
+    generation: extraHandle.generation,
+  })
+  expect(extraHandle.drained).toBe(true)
+  expect(exitedCount).toBe(0)
 
-  // Takeover must decline while any job is active.
-  expect(await release()).toBe(Consent.Decline)
-
-  // Finish only job2; session stays Running because job1 is still alive.
-  running[1]!.resolve({ exit: { kind: 'exited', code: 0, status: 0 } })
-  expect(await job2).toMatchObject({ kind: 'exited', code: 0 })
-  expect(session.activeJobCount).toBe(1)
-  expect(session.state.phase).toBe(Phase.Running)
-  expect(await release()).toBe(Consent.Decline)
-
-  // Finish job1; session returns to Ready and takeover succeeds.
-  running[0]!.resolve({ exit: { kind: 'exited', code: 0, status: 0 } })
-  expect(await job1).toMatchObject({ kind: 'exited', code: 0 })
-  expect(session.activeJobCount).toBe(0)
-  expect(session.state.phase).toBe(Phase.Ready)
-  expect(await release()).toBe(Consent.Release)
-  expect(events).toContain('openTerminal 100x30')
-  expect(events).toContain('openTerminal 60x20')
-
-  ch2.dispose()
+  initPeer.close()
   await session.close()
-})
-
-test('close cancels and joins all concurrent terminal jobs before disposal', async () => {
-  const { session, events, running } = createConcurrentHost()
-  await session.open()
-  const ch2 = session.createTerminalChannel()
-
-  const job1 = session.runForeground('/bin/one')
-  const job2 = ch2.runForeground('/bin/two')
-  for (let i = 0; i < 40 && running.length < 2; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 2))
-  }
-  expect(running.length).toBe(2)
-
-  await session.close()
-  expect(await job1).toEqual({ kind: 'cancelled' })
-  expect(await job2).toEqual({ kind: 'cancelled' })
-  expect(events).toContain('kill /bin/one')
-  expect(events).toContain('kill /bin/two')
-  expect(events.at(-1)).toBe('dispose')
-  ch2.dispose()
-})
-
-test('launcher EOF and exit call closeTerminal while poweroff calls session.close', async () => {
-  const { session } = fixture()
-  await session.open()
-
-  let closedTerminals = 0
-  let closedSession = 0
-  const origClose = session.close.bind(session)
-  session.close = async () => {
-    closedSession++
-    return origClose()
-  }
-
-  const runOne = (answer: { kind: 'end' } | { kind: 'submit'; text: string }) =>
-    runLauncher(session, {
-      prompt: async () => answer,
-      output: () => {},
-      reset: async () => {},
-      reboot: async () => {},
-      closeTerminal: async () => {
-        closedTerminals++
-      },
-    })
-
-  // Ctrl-D (EOF) closes only that terminal when closeTerminal is provided.
-  await runOne({ kind: 'end' })
-  expect(closedTerminals).toBe(1)
-  expect(closedSession).toBe(0)
-  expect(session.state.phase).toBe(Phase.Ready)
-
-  // Explicit exit also closes only that terminal.
-  await runOne({ kind: 'submit', text: 'exit' })
-  expect(closedTerminals).toBe(2)
-  expect(closedSession).toBe(0)
-  expect(session.state.phase).toBe(Phase.Ready)
-
-  // Explicit poweroff always stays session-wide.
-  await runOne({ kind: 'submit', text: 'poweroff' })
-  expect(closedTerminals).toBe(2)
-  expect(closedSession).toBe(1)
   expect(session.state.phase).toBe(Phase.Closed)
+})
+
+test('tty-exited drains output and fires only that terminal exit callback without harming primary', async () => {
+  const app = fixture()
+  const { session, boots } = app
+  await session.open()
+
+  const initPeer = app.hostHub!.connect({ pid: 1, generation: 1 })
+  initPeer.send('{"role":"init-lifecycle"}\n')
+  await initPeer.readLine()
+
+  const received: string[] = []
+  let exited = 0
+  let primaryExited = 0
+  session.onPrimaryExited = () => {
+    primaryExited++
+  }
+  const port = await session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    {
+      output: (bytes) => {
+        received.push(new TextDecoder().decode(bytes))
+      },
+      onExited: () => {
+        exited++
+      },
+    },
+  )
+  expect(port).not.toBeNull()
+  const extraHandle = boots[0]!.extraHandles[0]!
+  await initPeer.readLine() // open-tty
+
+  initPeer.send(
+    JSON.stringify({
+      event: 'tty-started',
+      tty: extraHandle.slavePath,
+      generation: extraHandle.generation,
+      pid: 99,
+    }) + '\n',
+  )
+  extraHandle.pushOutput(new TextEncoder().encode('hello from pts1\n'))
+  initPeer.send(
+    JSON.stringify({
+      event: 'tty-exited',
+      tty: extraHandle.slavePath,
+      generation: extraHandle.generation,
+      pid: 99,
+      status: 0,
+    }) + '\n',
+  )
+
+  for (let i = 0; i < 40 && exited === 0; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  expect(exited).toBe(1)
+  expect(primaryExited).toBe(0)
+  expect(extraHandle.drained).toBe(true)
+  expect(received.join('')).toContain('hello from pts1')
+  expect(session.state.phase).toBe(Phase.Ready)
+
+  initPeer.close()
+  await session.close()
 })

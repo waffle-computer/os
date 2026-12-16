@@ -391,7 +391,8 @@ test('idle boot, system commands, and SHM fetch zero GPU replay, and staged demo
     const demoRequests = trackRequests(page, (url) => DEMO_REQUEST_PATTERN.test(url))
 
     await open(page, staged.url)
-    await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+    await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+    await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
     expect(replayRequests).toEqual([])
     expect(demoRequests).toEqual([])
 
@@ -589,7 +590,8 @@ async function runRealOpenGlMultiWindowGate(
   const shmAnimated = Boolean(binaries.weston)
   const replayRequests = trackRequests(page, isGpuReplayUrl)
 
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
   await command(page, 'echo W4B_BOOT_OK', 'W4B_BOOT_OK')
   expect(replayRequests).toEqual([])
   expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
@@ -814,7 +816,8 @@ async function runRetinaOpenGlGate(
   page.on('pageerror', (error) => pageErrors.push(error.message))
 
   expect(await page.evaluate(() => window.devicePixelRatio)).toBe(RETINA_SCALE_FACTOR)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
   expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
 
   const desktop = await loadDesktopModule(page)
@@ -983,7 +986,8 @@ async function runNonWebGpuBrowserRegression(
 
   const replayRequests = trackRequests(page, isGpuReplayUrl)
   await open(page, url)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await expect.poll(() => screen(page)).toMatch(PROMPT_PATTERN)
   const hasWebGpu = await hasWorkerWebGpuAdapter(page)
 
   await verifyNonWebGpuShmFlow(page, binaries.weston, replayRequests)

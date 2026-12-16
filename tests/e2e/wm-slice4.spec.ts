@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { loadDesktopModule } from './desktop'
@@ -218,6 +218,17 @@ test('live WM swaps during active IME & resize preserve focus, pixels, cursor ho
   await command(page, 'pwd', '/home/user')
 })
 
+async function waitTerminalReady(
+  page: Page,
+  desktopApi: Awaited<ReturnType<typeof loadDesktopModule>>,
+  expectedCount: number,
+): Promise<void> {
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length))
+    .toBe(expectedCount)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+}
+
 test('EOF closes only one terminal when a sibling lives while explicit poweroff halts the whole session', async ({
   page,
 }) => {
@@ -225,11 +236,13 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   const desktopApi = await loadDesktopModule(page)
   await command(page, 'echo TERM1_MARKER', 'TERM1_MARKER')
 
-  // Open a second terminal via Alt+Shift+Enter WM chord (independent PTY).
+  // Open a second terminal via Alt+Shift+Enter WM chord (shared PID 1 /proc tree, independent PTY).
   await page.keyboard.press('Alt+Shift+Enter')
-  await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(2)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await waitTerminalReady(page, desktopApi, 2)
 
+  // Verify processes across terminal-1 and terminal-2 share one /proc tree under PID 1!
+  await submit(page, 'test -d /proc/1 && echo SHARED_PROC_OK')
+  await expect.poll(() => screen(page)).toContain('SHARED_PROC_OK')
   await command(page, 'echo TERM2_MARKER', 'TERM2_MARKER')
 
   // Clicking the title bar of an already-focused terminal (even after DOM focus moved to a
@@ -276,7 +289,8 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe('terminal-1')
-  await command(page, 'echo TOUCH_SWITCH_OK', 'TOUCH_SWITCH_OK')
+  await submit(page, 'echo TOUCH_SWITCH_OK')
+  await expect.poll(() => screen(page)).toMatch(/TOUCH_SWITCH_OK\n~ \$$/)
   await page.locator('.wos-wm-btn[data-layout="floating"]').click()
   await page.locator('.wos-win[data-window-id="terminal-2"] .wos-win-title').click()
   await expect
@@ -298,13 +312,25 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
 
   // Open a third terminal (tty3) and verify Ctrl-D (EOF) closes ONLY tty3, leaving tty2 alive.
   await desktopApi.evaluate((d) => d.openNewTerminal())
-  await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(2)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await waitTerminalReady(page, desktopApi, 2)
   await page.keyboard.press('Control+d')
   await expect
     .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
     .toEqual(['terminal-2'])
   expect(await screen(page)).toContain('AFTER_TTY1_EXIT')
+
+  // Open a fourth terminal running a SIGHUP-ignoring noisy child; WM close finishes cleanly via closeAndDrain + close-tty!
+  const noisyId = await desktopApi.evaluate((d) => d.openNewTerminal())
+  expect(noisyId).not.toBeNull()
+  await waitTerminalReady(page, desktopApi, 2)
+  await submit(page, `trap '' HUP; while true; do echo noisy; done`)
+  await expect.poll(() => screen(page)).toContain('noisy')
+  await page.locator(`.wos-win[data-window-id="${noisyId}"] .wos-win-close`).click()
+  await expect
+    .poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds))
+    .toEqual(['terminal-2'])
+  await submit(page, 'echo AFTER_NOISY_CLOSE')
+  await expect.poll(() => screen(page)).toMatch(/AFTER_NOISY_CLOSE\n~ \$$/)
 
   // Regression P1-2: launch wl-shm (no text-input) and verify typing + paste do NOT leak into tty2.
   const shmBytes = await buildWaylandShmGuestWasm()
@@ -332,7 +358,7 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
 
   await desktopApi.evaluate((d) => d.openNewTerminal())
   await expect.poll(() => desktopApi.evaluate((d) => d.desktopSnapshot().windowIds.length)).toBe(3)
-  await expect.poll(() => screen(page)).toContain('Welcome to Waffle OS (wasm32-wasi)\n~ $')
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
 
   await submit(page, 'poweroff')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
