@@ -184,8 +184,8 @@ test('lazy materialization: pipelines in bash and dash wait for held grep and ho
     const owner = await current(page)
     await expect.poll(() => grepHold.count()).toBe(1)
 
-    await submit(page, `${Shell.Dash} -c 'echo hello | grep hello'`)
-    await waitForOutput(page, `~ $ ${Shell.Dash} -c 'echo hello | grep hello'`)
+    await submit(page, `${Shell.Dash} -c 'echo WAIT_GREP; echo hello | grep hello'`)
+    await waitForOutput(page, '\nWAIT_GREP')
     await page.keyboard.press('Control+c')
     await waitForPrompt(page, Prompt.Login)
     await command(page, 'pwd', '/home/user')

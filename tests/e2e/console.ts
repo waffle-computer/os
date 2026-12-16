@@ -71,8 +71,32 @@ export async function paste(page: Page, value: string) {
 }
 
 export async function cat(page: Page) {
+  const owner = await current(page)
   await submit(page, 'cat')
   await expect.poll(() => screen(page)).toMatch(/~ \$ cat$/)
+  await expect
+    .poll(() =>
+      owner.evaluate(async (s) => {
+        const fs = s.runtime.filesystem
+        const decoder = new TextDecoder()
+        const names: string[] = []
+        const root = await fs.root('/proc')
+        try {
+          for await (const entries of root.readdir('.')) {
+            names.push(...entries.map((entry) => decoder.decode(entry.name)))
+          }
+        } finally {
+          await root.close()
+        }
+        for (const name of names) {
+          if (!/^\d+$/.test(name)) continue
+          const status = await fs.readText(`/proc/${name}/status`).catch(() => '')
+          if (status && /^Name:\s+cat$/m.test(status)) return true
+        }
+        return false
+      }),
+    )
+    .toBe(true)
 }
 
 export async function installBinary(page: Page, path: string, bytes: Uint8Array): Promise<void> {
