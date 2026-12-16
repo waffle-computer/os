@@ -1,12 +1,17 @@
 import { Kind, rooted, stat, sync } from './disk'
 import { pin } from './ownership'
 import type { Manifest } from './catalog'
-import type {
-  Runtime,
-  RuntimeFilesystem,
-  RuntimeSupport,
-  RootedFilesystem,
+import {
+  Errno,
+  VfsErrnoError,
+  VfsError,
+  type Runtime,
+  type RuntimeFilesystem,
+  type RuntimeSupport,
+  type RootedFilesystem,
+  type VfsErrorCode,
 } from '@waffle-os/runtime'
+import { Remedy, type State } from './state'
 
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
@@ -32,6 +37,54 @@ export function describe(error: unknown) {
   return typeof error === 'string' && error ? error : 'Unknown error'
 }
 
+export const StorageCode = {
+  HandoffTimeout: 'STORAGE_HANDOFF_TIMEOUT',
+  IoError: 'IO_ERROR',
+  Unavailable: 'STORAGE_UNAVAILABLE',
+} as const satisfies Record<string, VfsErrorCode>
+
+const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
+
+interface Advice {
+  readonly lead?: string
+  readonly hint?: string
+  readonly remedy?: Remedy
+}
+
+const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
+  [StorageCode.HandoffTimeout]: {
+    lead: 'A closing tab or worker still holds Waffle OS storage.',
+    remedy: Remedy.Retry,
+  },
+  [StorageCode.IoError]: { lead: 'Waffle OS storage failed.', remedy: Remedy.Retry },
+  [StorageCode.Unavailable]: { hint: OPFS_HINT },
+}
+
+interface StorageVerdict {
+  readonly code: VfsErrorCode
+  readonly detail?: string
+}
+
+function classify(error: unknown): StorageVerdict | undefined {
+  if (error instanceof VfsErrnoError) {
+    return error.errno === Errno.EIO
+      ? { code: StorageCode.IoError, detail: error.message }
+      : undefined
+  }
+  if (!(error instanceof VfsError)) return undefined
+  if (!error.detail) return { code: error.code }
+  return { code: error.code, detail: `${error.detail.name}: ${error.detail.message}` }
+}
+
+/** The Failed state fields for a startup error: its code, the browser's text and a remedy. */
+export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detail' | 'remedy'> {
+  const verdict = classify(error)
+  if (!verdict) return { message: describe(error) }
+  const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
+  const message = [lead, describe(error), hint].filter(Boolean).join(' ')
+  return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
+}
+
 export async function storageInfo(storage?: StorageManager) {
   const [estimate, persisted] = await Promise.allSettled([
     Promise.resolve().then(() => storage?.estimate?.()),
@@ -48,7 +101,9 @@ export async function prepare(runtime: Runtime, signal: AbortSignal) {
   await filesystem.ready()
   signal.throwIfAborted()
   if (filesystem.vfs.storage !== OPFS)
-    throw new Error(`Unexpected storage backend ${filesystem.vfs.storage}.`)
+    throw new Error(
+      `Waffle OS needs OPFS storage, but the runtime opened ${filesystem.vfs.storage}. ${OPFS_HINT}`,
+    )
   const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()
   if (!exists) await filesystem.mkdirp(HOME)

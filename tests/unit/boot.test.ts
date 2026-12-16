@@ -1,10 +1,10 @@
 import { test, expect } from 'bun:test'
-import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
+import { BootOutcomeKind, Errno, PowerAction, VfsErrnoError, VfsError } from '@waffle-os/runtime'
 import { imagePath, STAMP } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
-import { HaltReason, Phase, Refusal } from '../../src/session/state'
+import { HaltReason, Phase, Refusal, Remedy } from '../../src/session/state'
 import { checkContext } from '../../src/session/storage'
 import { fixture, busy, support } from './fixture'
 
@@ -129,6 +129,96 @@ for (const reason of Object.values(Refusal)) {
     expect(options).toHaveLength(1)
   })
 }
+
+const CONTENDED = {
+  name: 'NoModificationAllowedError',
+  message:
+    'Access Handles cannot be created if there is another open Access Handle or Writable stream associated with the same file.',
+  file: 'waffle-disks/waffle-os/meta',
+}
+const handoffTimeout = () =>
+  new VfsError(
+    'STORAGE_HANDOFF_TIMEOUT',
+    'waffle-vfs-opfs',
+    `OPFS file ${CONTENDED.file} is still held by another handle after the handoff window (${CONTENDED.name}: ${CONTENDED.message})`,
+    { detail: CONTENDED },
+  )
+
+async function openThrough(failures: readonly (() => Error)[]) {
+  const harness = fixture()
+  const ready = harness.fs.ready.bind(harness.fs)
+  let attempt = 0
+  harness.fs.ready = async () => {
+    const failure = failures[attempt++]
+    if (failure) throw failure()
+    return ready()
+  }
+  const seen: Phase[] = []
+  harness.session.onChange = (state) => seen.push(state.phase)
+  await harness.session.open()
+  expect(seen).not.toContain(Phase.Busy)
+  return harness
+}
+
+test('a storage handoff timeout retries once, then reports the browser text without takeover', async () => {
+  const { session, options } = await openThrough([handoffTimeout, handoffTimeout])
+  expect(options).toHaveLength(2)
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: 'STORAGE_HANDOFF_TIMEOUT',
+    detail: `${CONTENDED.name}: ${CONTENDED.message}`,
+    remedy: Remedy.Retry,
+  })
+  expect(session.state.message).toContain(CONTENDED.message)
+  expect(session.state.message).not.toContain('held by another tab')
+})
+
+test('a storage handoff timeout that clears on the automatic retry boots', async () => {
+  const { session, options } = await openThrough([handoffTimeout])
+  expect(options).toHaveLength(2)
+  expect(session.state.phase).toBe(Phase.Ready)
+  await session.close()
+})
+
+test('an EIO at startup fails at once with the browser text', async () => {
+  const text = `OPFS file ${CONTENDED.file} could not be opened (InvalidStateError: An attempt was made to use an object that is not, or is no longer, usable)`
+  const { session, options } = await openThrough([() => new VfsErrnoError(Errno.EIO, text)])
+  expect(options).toHaveLength(1)
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: 'IO_ERROR',
+    detail: text,
+    remedy: Remedy.Retry,
+  })
+  expect(session.state.message).toContain(text)
+})
+
+test('denied OPFS keeps its text and says how to enable storage', async () => {
+  const { session, options } = await openThrough([
+    () =>
+      new VfsError(
+        'STORAGE_UNAVAILABLE',
+        'waffle-vfs-opfs',
+        'OPFS storage is unavailable: OPFS blocked',
+      ),
+  ])
+  expect(options).toHaveLength(1)
+  expect(session.state).toMatchObject({ phase: Phase.Failed, code: 'STORAGE_UNAVAILABLE' })
+  expect(session.state.message).toContain('OPFS blocked')
+  expect(session.state.message).toContain('OPFS storage enabled')
+  expect(session.state.remedy).toBeUndefined()
+})
+
+test('only a refused workspace lock offers takeover', async () => {
+  const { session, fs, options } = fixture()
+  fs.ready = async () => {
+    throw busy
+  }
+  await session.open()
+  expect(options).toHaveLength(1)
+  expect(session.state.phase).toBe(Phase.Busy)
+  expect(session.state.code).toBeUndefined()
+})
 
 test('malformed system inventories report the conflicting manifest path', async () => {
   const { session, disk } = fixture()

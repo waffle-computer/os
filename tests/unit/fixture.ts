@@ -14,6 +14,7 @@ import {
   type Runtime,
   type RuntimeOptions,
   type RuntimeSupport,
+  VfsError,
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
@@ -25,7 +26,11 @@ import { Refusal } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
-export const busy = Object.assign(new Error('Workspace busy'), { code: 'WORKSPACE_BUSY' })
+export const busy = new VfsError(
+  'WORKSPACE_BUSY',
+  'waffle-vfs-opfs',
+  'Workspace is open in another owner',
+)
 
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
 afterEach(async () => {
