@@ -2,8 +2,16 @@ import { readPythonStdlib } from './archive'
 import { Mode, PYTHON, type Image, type Unit, type FileRecord } from './catalog'
 import { digest } from './disk'
 
-const IDLE_MS = 30_000
 export const SLOTS = 4
+const HTTP_SERVER_ERROR = 500
+export interface RetryPolicy {
+  attempts: number
+  stallMs: number
+  backoffMs: number
+}
+// One stall window outlasts the few seconds a browser test holds a request before it resets,
+// and every attempt plus backoff still fits inside the 60 s boot wait.
+const RETRY: RetryPolicy = { attempts: 3, stallMs: 15_000, backoffMs: 1_000 }
 export interface Payload {
   unit: Unit
   bytes?: Uint8Array
@@ -11,17 +19,25 @@ export interface Payload {
   members?: ReadonlyMap<string, Uint8Array>
 }
 
-async function download(url: string | URL, length: number, stop: AbortSignal) {
+// The origin answered and the answer is wrong: asking again returns the same bytes.
+class Permanent extends Error {}
+
+function failed(response: Response, url: string | URL) {
+  const message = 'Download failed (' + response.status + '): ' + url
+  if (response.status >= HTTP_SERVER_ERROR) return new Error(message)
+  return new Permanent(message)
+}
+
+async function attempt(url: string | URL, length: number, stop: AbortSignal, stallMs: number) {
   const abort = new AbortController()
   const signal = AbortSignal.any([stop, abort.signal])
   const timeout = () =>
-    setTimeout(() => abort.abort(new Error('Download stalled: ' + url)), IDLE_MS)
+    setTimeout(() => abort.abort(new Error('Download stalled: ' + url)), stallMs)
   let timer = timeout()
   try {
     signal.throwIfAborted()
     const response = await fetch(url, { signal })
-    if (!response.ok || !response.body)
-      throw new Error('Download failed (' + response.status + '): ' + url)
+    if (!response.ok || !response.body) throw failed(response, url)
     const reader = response.body.getReader()
     const bytes = new Uint8Array(length)
     let offset = 0
@@ -29,17 +45,49 @@ async function download(url: string | URL, length: number, stop: AbortSignal) {
       const part = await reader.read()
       signal.throwIfAborted()
       if (part.done) break
-      if (part.value.length > length - offset) throw new Error('Download length mismatch: ' + url)
+      if (part.value.length > length - offset)
+        throw new Permanent('Download length mismatch: ' + url)
       bytes.set(part.value, offset)
       offset += part.value.length
       clearTimeout(timer)
       timer = timeout()
     }
-    if (offset !== length) throw new Error('Download length mismatch: ' + url)
+    if (offset !== length) throw new Permanent('Download length mismatch: ' + url)
     return bytes
   } finally {
     clearTimeout(timer)
     abort.abort()
+  }
+}
+
+async function pause(ms: number, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const wake = () => resolve()
+  const timer = setTimeout(wake, ms)
+  signal.addEventListener('abort', wake, { once: true })
+  try {
+    await promise
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', wake)
+  }
+  signal.throwIfAborted()
+}
+
+export async function download(
+  url: string | URL,
+  length: number,
+  stop: AbortSignal,
+  policy = RETRY,
+) {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await attempt(url, length, stop, policy.stallMs)
+    } catch (error) {
+      if (stop.aborted || error instanceof Permanent || tries >= policy.attempts) throw error
+    }
+    await pause(policy.backoffMs * 2 ** (tries - 1), stop)
   }
 }
 

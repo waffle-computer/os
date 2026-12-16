@@ -12,6 +12,8 @@ import {
   WlShmFormat,
   WlShmPoolRequest,
   WlShmRequest,
+  WlSubcompositorRequest,
+  WlSubsurfaceRequest,
   WlSurfaceRequest,
   XdgSurfaceEvent,
   XdgSurfaceRequest,
@@ -43,6 +45,10 @@ export const Id = {
   Pointer: 11,
   Region: 12,
   Region2: 13,
+  Parent: 15,
+  Subcompositor: 16,
+  Subsurface: 17,
+  Buffer2: 18,
   Locked: 20,
   Confined: 21,
   Relative: 22,
@@ -59,6 +65,7 @@ export const Id = {
 
 export const Global = {
   Compositor: 1,
+  Subcompositor: 2,
   Shm: 3,
   WmBase: 4,
   Seat: 6,
@@ -79,6 +86,7 @@ const IFACES: Readonly<Record<number, string>> = {
   [Id.Seat]: InterfaceName.WlSeat,
   [Id.Shm]: InterfaceName.WlShm,
   [Id.Buffer]: InterfaceName.WlBuffer,
+  [Id.Buffer2]: InterfaceName.WlBuffer,
   [Id.Pointer]: InterfaceName.WlPointer,
   [Id.Locked]: InterfaceName.ZwpLockedPointerV1,
   [Id.Locked2]: InterfaceName.ZwpLockedPointerV1,
@@ -175,6 +183,44 @@ export function setup({ quotas = {}, mapped = true }: SetupOptions = {}) {
 }
 
 export type Harness = ReturnType<typeof setup>
+
+/**
+ * Maps a parent surface with a second buffer from the test pool and makes the (already mapped)
+ * test surface its subsurface. New subsurfaces start synchronized.
+ */
+export function makeSubsurface(h: Harness, synchronized: boolean): void {
+  h.send(
+    bindWaylandGlobal(Global.Subcompositor, InterfaceName.WlSubcompositor, 1, Id.Subcompositor),
+    encodeWaylandReq(Id.Compositor, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [
+      Id.Parent,
+    ]),
+    encodeWaylandReq(Id.Pool, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+      Id.Buffer2,
+      0,
+      BUFFER_SIZE,
+      BUFFER_SIZE,
+      BUFFER_SIZE * BYTES_PER_PIXEL,
+      WlShmFormat.Xrgb8888,
+    ]),
+    parentRequest(WlSurfaceRequest.Attach, [Id.Buffer2, 0, 0]),
+    parentRequest(WlSurfaceRequest.Commit),
+    encodeWaylandReq(
+      Id.Subcompositor,
+      InterfaceName.WlSubcompositor,
+      WlSubcompositorRequest.GetSubsurface,
+      [Id.Subsurface, Id.Surface, Id.Parent],
+    ),
+  )
+  if (!synchronized) {
+    h.send(
+      encodeWaylandReq(Id.Subsurface, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
+    )
+  }
+  h.events()
+}
+
+export const parentRequest = (opcode: number, args: number[] = []) =>
+  encodeWaylandReq(Id.Parent, InterfaceName.WlSurface, opcode, args)
 
 /** Gives the test surface an xdg_toplevel role and acknowledges its first configure. */
 export function makeToplevel(h: Harness): void {

@@ -36,7 +36,10 @@ export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 60_000,
   expect: { timeout: 20_000 },
+  // Each Firefox test runs several OS worker threads; a third worker overloads a 4-vCPU CI runner.
   workers: 2,
+  // The dot reporter never names a failure when a run is cut short, so CI prints each result.
+  reporter: process.env.CI ? [['line'], ['github']] : 'list',
   use: { baseURL },
   projects,
   webServer: {

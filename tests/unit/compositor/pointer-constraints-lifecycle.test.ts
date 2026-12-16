@@ -3,7 +3,9 @@ import {
   InterfaceName,
   PointerLockOutcome,
   WlDisplayError,
+  WlPointerButtonState,
   WlPointerEvent,
+  WlSubsurfaceRequest,
   WlSurfaceRequest,
   ZwpConfinedPointerV1Event,
   ZwpConfinedPointerV1Request,
@@ -19,7 +21,10 @@ import { ConstraintPhase } from '../../../src/compositor/pointer-constraints'
 import { encodeWaylandReq } from '../../wayland-helpers'
 import {
   activeLock,
+  BUTTON_LEFT,
   commit,
+  makeSubsurface,
+  parentRequest,
   constrain,
   eventPairs,
   expectUnlockedAfterCancel,
@@ -41,6 +46,9 @@ const confinedRequest = (opcode: number, args: number[] = []) =>
 
 const surfaceRequest = (opcode: number, args: number[] = []) =>
   encodeWaylandReq(Id.Surface, InterfaceName.WlSurface, opcode, args)
+
+const destroySubsurface = () =>
+  encodeWaylandReq(Id.Subsurface, InterfaceName.WlSubsurface, WlSubsurfaceRequest.Destroy)
 
 const getRelativePointer = (id: number, pointer: number = Id.Pointer) =>
   encodeWaylandReq(
@@ -215,6 +223,112 @@ describe('active constraints', () => {
     expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.phase).toBe(ConstraintPhase.Inactive)
     h.conn.sendPointerMotion(1, 5, 5)
     expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.phase).toBe(ConstraintPhase.Active)
+    h.server.dispose()
+  })
+})
+
+describe('subsurface constraints', () => {
+  const confinedPhase = (h: Harness) => h.conn.pointerConstraints.forSurface(Id.Surface)?.phase
+
+  test('a synchronized subsurface applies set_region on the parent commit', () => {
+    const h = setup()
+    makeSubsurface(h, true)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Active)
+    h.events()
+    h.send(
+      ...region(20, 20, 5, 5),
+      confinedRequest(ZwpConfinedPointerV1Request.SetRegion, [Id.Region]),
+      commit(),
+    )
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Active)
+    expect(h.conn.pointerConstraints.forSurface(Id.Surface)?.region).toBeNull()
+    h.send(parentRequest(WlSurfaceRequest.Commit))
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Inactive)
+    h.server.dispose()
+  })
+
+  test('unmapping the parent ends a constraint on a subsurface that keeps its buffer', () => {
+    const h = setup()
+    makeSubsurface(h, false)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Active)
+    h.events()
+    h.send(
+      parentRequest(WlSurfaceRequest.Attach, [0, 0, 0]),
+      parentRequest(WlSurfaceRequest.Commit),
+    )
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
+    expect(confinedPhase(h)).toBe(ConstraintPhase.Inactive)
+    h.server.dispose()
+  })
+
+  test('destroying the parent ends a constraint on its subsurface', () => {
+    const h = setup()
+    makeSubsurface(h, false)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    h.events()
+    h.send(parentRequest(WlSurfaceRequest.Destroy))
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
+    h.server.dispose()
+  })
+})
+
+describe('subsurface staging and destruction', () => {
+  const confined = (h: Harness) => h.conn.pointerConstraints.forSurface(Id.Surface)
+
+  test('a parent commit applies only the region the subsurface cached, not later requests', () => {
+    const h = setup()
+    makeSubsurface(h, true)
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    h.send(
+      ...region(0, 0, 20, 20),
+      confinedRequest(ZwpConfinedPointerV1Request.SetRegion, [Id.Region]),
+      commit(),
+      ...region(30, 30, 5, 5, Id.Region2),
+      confinedRequest(ZwpConfinedPointerV1Request.SetRegion, [Id.Region2]),
+    )
+    h.events()
+    h.send(parentRequest(WlSurfaceRequest.Commit))
+    expect(confined(h)?.region).toEqual([{ x: 0, y: 0, width: 20, height: 20 }])
+    expect(confined(h)?.phase).toBe(ConstraintPhase.Active)
+
+    h.send(commit(), parentRequest(WlSurfaceRequest.Commit))
+    expect(confined(h)?.region).toEqual([{ x: 30, y: 30, width: 5, height: 5 }])
+    expect(eventPairs(h)).toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Unconfined])
+    h.server.dispose()
+  })
+
+  test('wl_subsurface.destroy ends an active lock on the subsurface', () => {
+    const h = setup()
+    makeSubsurface(h, false)
+    const token = activeLock(h)
+    h.events()
+    h.send(destroySubsurface())
+    expectUnlockedAfterCancel(h, [token])
+    h.server.dispose()
+  })
+
+  test('a destroyed subsurface of an unmapped parent never activates its constraint', () => {
+    const h = setup()
+    makeSubsurface(h, false)
+    h.send(
+      parentRequest(WlSurfaceRequest.Attach, [0, 0, 0]),
+      parentRequest(WlSurfaceRequest.Commit),
+    )
+    h.focus(5, 5)
+    h.send(constrain('confine', Persistent))
+    expect(confined(h)?.phase).toBe(ConstraintPhase.Inactive)
+    h.send(destroySubsurface())
+    h.conn.sendPointerMotion(1, 6, 6)
+    h.conn.sendPointerButton(2, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    expect(confined(h)?.phase).toBe(ConstraintPhase.Inactive)
+    expect(eventPairs(h)).not.toContainEqual([Id.Confined, ZwpConfinedPointerV1Event.Confined])
     h.server.dispose()
   })
 })

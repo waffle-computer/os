@@ -4,6 +4,7 @@ import { command, runShellCapture, submit } from './console'
 import { closeSession, confirmBar, current, halted, open, ready, screen, test } from './workspace'
 
 const TOTAL_PROGRAMS = 46
+const HTTP_UNAVAILABLE = 503
 
 async function injectOneShotFlushFailure(session: Awaited<ReturnType<typeof current>>) {
   await session.evaluate((s) => {
@@ -188,16 +189,63 @@ test('reload and shutdown work with the Python archive held', async ({ page }) =
   }
 })
 
-test('a failed install still boots and pkg install retries it', async ({ page }) => {
-  test.setTimeout(180_000)
-  await page.route('**/jq.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
+async function installsSettle(
+  page: Page,
+  unavailable: () => boolean,
+  expected: Record<string, number>,
+) {
+  await page.route('**/jq.wasm', (route) =>
+    unavailable() ? route.fulfill({ status: HTTP_UNAVAILABLE }) : route.continue(),
+  )
   await open(page, '/')
   const session = await current(page)
   await expect
     .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ installed: TOTAL_PROGRAMS - 1, total: TOTAL_PROGRAMS, pending: 0, failed: 1 })
+    .toMatchObject(expected)
+}
+
+test('a failed install still boots and pkg install retries it', async ({ page }) => {
+  test.setTimeout(180_000)
+  let unavailable = true
+  await installsSettle(page, () => unavailable, {
+    installed: TOTAL_PROGRAMS - 1,
+    total: TOTAL_PROGRAMS,
+    pending: 0,
+    failed: 1,
+  })
+  unavailable = false
   await command(page, 'pkg install jq', 'jq ready')
   await command(page, 'jq -n 42', '42')
+})
+
+test('a transient server error is retried without failing the install', async ({ page }) => {
+  test.setTimeout(180_000)
+  let requests = 0
+  await installsSettle(page, () => ++requests === 1, {
+    installed: TOTAL_PROGRAMS,
+    pending: 0,
+    failed: 0,
+  })
+  expect(requests).toBe(2)
+})
+
+test('a stalled boot download is retried and the session boots', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'The retry is engine-independent session code.')
+  test.setTimeout(180_000)
+  const stall = Promise.withResolvers<void>()
+  let requests = 0
+  await page.route('**/init.wasm', async (route) => {
+    if (++requests === 1) await stall.promise
+    await route.continue()
+  })
+  try {
+    await open(page, '/')
+    expect(requests).toBe(2)
+    await command(page, 'echo booted', 'booted')
+  } finally {
+    stall.resolve()
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+  }
 })
 
 test('reboot, poweroff, halt, and piped reset confirmation guards work end-to-end', async ({

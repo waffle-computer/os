@@ -84,10 +84,6 @@ export class PointerLockController {
       this.#abandon(superseded)
       this.#report(superseded.target, PointerLockOutcome.Failed)
     }
-    // A new request owns its element, so an older grant to it is no longer stale.
-    for (const old of this.#abandoned) {
-      if (old.element === element) this.#abandoned.delete(old)
-    }
     const attempt: LockAttempt = { target, element, legacy: false }
     this.#pending = attempt
     void this.#lock(attempt)
@@ -125,6 +121,11 @@ export class PointerLockController {
     }
     if (!issued) {
       this.#abandoned.delete(attempt)
+      return
+    }
+    // A settled promise names the attempt it granted, so each stale grant is exited once.
+    if (!attempt.legacy && this.#abandoned.delete(attempt)) {
+      this.#exitStaleGrant(attempt.element)
       return
     }
     // Engines differ on whether the promise settles before or after `pointerlockchange`.
@@ -177,18 +178,37 @@ export class PointerLockController {
 
   #promote(attempt: LockAttempt): void {
     this.#pending = null
+    // The element now belongs to this attempt, so older grants to it are no longer stale.
+    // Clearing them any earlier would let a grant survive a replacement that then fails.
+    for (const old of this.#abandoned) {
+      if (old.element === attempt.element) this.#abandoned.delete(old)
+    }
     const previous = this.#active
     this.#active = attempt
     if (previous) this.#report(previous.target, PointerLockOutcome.Released)
     this.#report(attempt.target, PointerLockOutcome.Locked)
   }
 
+  /** Exits a lock granted to an abandoned attempt unless a live attempt now owns it. */
+  #exitStaleGrant(element: PointerLockElement): void {
+    if (this.#doc.pointerLockElement !== element) return
+    if (element === this.#active?.element || element === this.#pending?.element) return
+    this.#doc.exitPointerLock()
+  }
+
+  /**
+   * Legacy engines report grants only through `pointerlockchange`, so each change to an
+   * element with abandoned legacy attempts exits once and retires one of them. Promise-based
+   * attempts are retired by their own promise in `#lock`.
+   */
   #exitIfAbandoned(element: Element | null): void {
     if (element === null || element === this.#active?.element) return
-    const stale = Array.from(this.#abandoned).filter((attempt) => attempt.element === element)
-    if (stale.length === 0) return
-    for (const attempt of stale) this.#abandoned.delete(attempt)
-    this.#doc.exitPointerLock()
+    for (const attempt of this.#abandoned) {
+      if (!attempt.legacy || attempt.element !== element) continue
+      this.#abandoned.delete(attempt)
+      this.#doc.exitPointerLock()
+      return
+    }
   }
 
   // Promise engines also fire `pointerlockerror` for the rejected unadjusted request, even
