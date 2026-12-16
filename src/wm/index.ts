@@ -6,23 +6,16 @@ export {
   ResizeEdge,
   WindowKind,
   WindowStateFlag,
-  WmEventKind,
+  WindowStateKey,
   type LayoutModeValue,
   type ResizeEdgeValue,
   type ViewportMetrics,
   type WindowConstraints,
-  type WindowEntry,
   type WindowKindValue,
-  type WindowManagerModule,
-  type WindowMount,
-  type WindowPlacementReport,
   type WindowRect,
   type WindowStateFlagValue,
+  type WindowStateKeyValue,
   type WindowStateSet,
-  type WindowTreeCallbacks,
-  type WmHost,
-  type WmHostEvent,
-  type WmSnapshot,
 } from './contract'
 export {
   buildCursorCssValue,
@@ -30,6 +23,53 @@ export {
   CursorUrlManager,
   type CursorImageDescriptor,
 } from './cursor'
+export {
+  WmCommandKind,
+  type AddWindowCommand,
+  type UpdateWindowCommand,
+  type WmCommand,
+  type WmCommandKindValue,
+} from './engine/commands'
+export { WmEngine, WmReentryError, type EngineInit, type WmEffectsPort } from './engine/engine'
+export { windowLabel, type OutputView, type WindowView, type WmFrame } from './engine/frame'
+export {
+  clampSizeToConstraints,
+  computeWorkArea,
+  isMobileViewport,
+  LayoutConst,
+  type Size,
+} from './engine/geometry'
+export {
+  DismissReason,
+  LayerKind,
+  type DismissReasonValue,
+  type LayerEntry,
+  type LayerKindValue,
+} from './engine/layers'
+export { FloatingLayoutState } from './engine/layout-floating'
+export { computeMobileLayout, type MobileLayoutResult } from './engine/layout-mobile'
+export {
+  computeScrollingColumns,
+  SCROLL_WIDTH_PRESETS,
+  type ScrollingLayoutResult,
+} from './engine/layout-scrolling'
+export {
+  SplitAxis,
+  TilingSplitTree,
+  type SerializedSplit,
+  type SplitAxisValue,
+  type SplitNode,
+} from './engine/layout-tiling'
+export {
+  MAIN_OUTPUT,
+  Presentation,
+  ShellMode,
+  type PresentationValue,
+  type ShellModeValue,
+  type WmWindow,
+} from './engine/model'
+export { BatchedOutput, type FrameClock, type OutputStore } from './engine/output'
+export { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './engine/snapshot'
 export {
   DOM_CODE_TO_EVDEV,
   hitTestSurfaces,
@@ -54,25 +94,6 @@ export {
   type TextInputCommit,
   type WmChordActionValue,
 } from './input'
-export {
-  clampSizeToConstraints,
-  computeMobileLayout,
-  computeScrollingColumns,
-  computeWorkArea,
-  FloatingLayoutState,
-  isMobileViewport,
-  LayoutConst,
-  SCROLL_WIDTH_PRESETS,
-  SplitAxis,
-  TilingSplitTree,
-  type MobileLayoutResult,
-  type ScrollingLayoutResult,
-  type SplitAxisValue,
-  type SplitNode,
-} from './layouts'
-export {
-  createFloatingWindowManager,
-  createScrollingWindowManager,
-  createTilingWindowManager,
-} from './managers'
-export { WindowTree, type AddWindowOptions, type UpdateWindowOptions } from './tree'
+export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
+export { PointerActivation, type SensorTimers } from './sensors/pointer'
+export { WmViews, type WmViewsOptions } from './view/views'

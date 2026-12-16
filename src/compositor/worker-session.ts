@@ -170,6 +170,7 @@ export class CompositorWorkerSession {
           msg.width,
           msg.height,
           msg.states,
+          msg.force,
         )
         return
       case WorkerInType.CloseToplevel:
@@ -324,11 +325,20 @@ export class CompositorWorkerSession {
         onSurfaceCommitted: (event) => {
           this.#turnCommits.push(event)
         },
-        onToplevelRegistered: (snapshot) => {
-          this.#emit({ type: WorkerOutType.ToplevelRegistered, snapshot })
+        onToplevelRegistered: (registration) => {
+          this.#emit({ type: WorkerOutType.ToplevelRegistered, registration })
         },
         onToplevelUpdated: (snapshot) => {
           this.#emit({ type: WorkerOutType.ToplevelUpdated, snapshot })
+        },
+        onToplevelStateRequested: (connectionGen, toplevelId, state, value) => {
+          this.#emit({
+            type: WorkerOutType.ToplevelStateRequested,
+            connectionGen,
+            toplevelId,
+            state,
+            value,
+          })
         },
         onToplevelUnmapped: (connectionGen, toplevelId) => {
           this.#emit({ type: WorkerOutType.ToplevelUnmapped, connectionGen, toplevelId })
@@ -938,11 +948,12 @@ export class CompositorWorkerSession {
     width: number,
     height: number,
     states: readonly number[],
+    force: boolean,
   ): void {
     const conn = this.#server?.getConnection(connectionGen)
     const toplevel = conn?.getToplevel(toplevelId)
     if (!conn || !toplevel || toplevel.destroyed) return
-    conn.requestToplevelConfigure(toplevel, width, height, states)
+    conn.requestToplevelConfigure(toplevel, width, height, states, force)
   }
 
   #closeToplevel(connectionGen: number, toplevelId: number): void {

@@ -1,3 +1,4 @@
+import type { WindowStateKeyValue } from '../wm/contract'
 import type {
   CommittedWebGpuBufferSnapshot,
   GpuKey,
@@ -11,6 +12,7 @@ import type {
   SubsurfaceSnapshot,
   TextInputCommitPayload,
   TextInputStateEvent,
+  ToplevelRegistration,
   ToplevelStateSnapshot,
 } from './ports'
 import type { RelativeMotion } from './pointer-constraints'
@@ -54,6 +56,7 @@ export const WorkerOutType = {
   GpuAbandon: 'gpu-abandon',
   ToplevelRegistered: 'toplevel-registered',
   ToplevelUpdated: 'toplevel-updated',
+  ToplevelStateRequested: 'toplevel-state-requested',
   ToplevelUnmapped: 'toplevel-unmapped',
   ToplevelMoveRequested: 'toplevel-move-requested',
   ToplevelResizeRequested: 'toplevel-resize-requested',
@@ -142,6 +145,8 @@ export type WorkerInMessage =
       readonly width: number
       readonly height: number
       readonly states: readonly number[]
+      /** Replies to a client state request: never deduplicated away. */
+      readonly force: boolean
     }
   | {
       readonly type: typeof WorkerInType.CloseToplevel
@@ -278,11 +283,18 @@ export type WorkerOutMessage =
   | { readonly type: typeof WorkerOutType.Ready }
   | {
       readonly type: typeof WorkerOutType.ToplevelRegistered
-      readonly snapshot: ToplevelStateSnapshot
+      readonly registration: ToplevelRegistration
     }
   | {
       readonly type: typeof WorkerOutType.ToplevelUpdated
       readonly snapshot: ToplevelStateSnapshot
+    }
+  | {
+      readonly type: typeof WorkerOutType.ToplevelStateRequested
+      readonly connectionGen: number
+      readonly toplevelId: number
+      readonly state: WindowStateKeyValue
+      readonly value: boolean
     }
   | {
       readonly type: typeof WorkerOutType.ToplevelUnmapped

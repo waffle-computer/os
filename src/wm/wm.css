@@ -16,6 +16,8 @@
 
 .wos-win {
   position: absolute;
+  left: 0;
+  top: 0;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -105,7 +107,9 @@
   touch-action: none;
 }
 
-.wos-win.is-borderless .wos-resize-handle {
+.wos-win.is-borderless .wos-resize-handle,
+.wos-wm:not(.wos-wm-floating) .wos-resize-handle,
+.wos-wm[data-wm-presentation='tab-bar'] .wos-resize-handle {
   display: none;
 }
 

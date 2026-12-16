@@ -1,28 +1,24 @@
+import type { CompositorWmPort } from '../compositor/host'
 import {
-  createFloatingWindowManager,
-  createScrollingWindowManager,
-  createTilingWindowManager,
-  isMobileViewport,
-  KeyForwardResult,
+  DismissReason,
+  LAYOUT_CYCLE,
+  LayerKind,
   LayoutMode,
-  matchWmChord,
+  MAIN_OUTPUT,
+  Presentation,
   WindowKind,
-  WindowTree,
   WmChordAction,
-  type KeyForwardResultValue,
+  WmCommandKind,
+  WmEngine,
+  WmViews,
+  type FrameClock,
+  type KeyboardClient,
+  type LayerEntry,
   type LayoutModeValue,
   type ViewportMetrics,
-  type WindowManagerModule,
-  type WindowPlacementReport,
-  type WindowStateFlagValue,
-  type WmChordActionValue,
+  type WmEffectsPort,
+  type WmFrame,
 } from '../wm'
-
-const LAYOUT_ORDER: readonly LayoutModeValue[] = [
-  LayoutMode.Floating,
-  LayoutMode.Scrolling,
-  LayoutMode.Tiling,
-]
 
 const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Floating]: 'Float',
@@ -30,164 +26,197 @@ const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Tiling]: 'Tile',
 }
 
-export interface WmShellCallbacks {
-  onConfigure(
-    id: string,
-    width: number,
-    height: number,
-    states: readonly WindowStateFlagValue[],
-  ): void
-  onFocusChanged(focusedId: string | null): void
-  onFocusRefreshed?(focusedId: string): void
-  onCloseRequested(id: string): void
-  onLayoutReported(placements: readonly WindowPlacementReport[]): void
-  onNewTerminal(): void
-  onConfirmClipboard?(): void
-  onKeyDown?(event: KeyboardEvent): KeyForwardResultValue
-  onKeyUp?(event: KeyboardEvent): boolean
+const CONFIRM_CLIPBOARD_ACTION = 'confirm-clipboard'
+const ACTIVE_CLASS = 'is-active'
+const TERMINAL_RESTORE_PREFIX = 'term:'
+const TERMINAL_ID_PREFIX = 'terminal-'
+
+/** Engine effects (focus effects run after the frame is in the DOM) plus shell actions. */
+export interface WmShellCallbacks extends WmEffectsPort {
+  layoutApplied(): void
+  newTerminal(): void
+  confirmClipboard(): void
+  keyboard(): KeyboardClient | null
 }
 
+export interface TerminalWindowOptions {
+  readonly id: string
+  readonly title: string
+  readonly mount: HTMLElement
+  /** The console terminal fills the stage behind other windows until moved. */
+  readonly backdrop?: boolean
+}
+
+function frameClock(view: Window): FrameClock {
+  return {
+    requestFrame: (callback) => view.requestAnimationFrame(callback),
+    cancelFrame: (handle) => view.cancelAnimationFrame(handle),
+  }
+}
+
+function confirmLayer(id: string): LayerEntry {
+  return {
+    id,
+    kind: LayerKind.Confirm,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: false,
+    dismissOnEscape: true,
+    dismissOnOutside: false,
+  }
+}
+
+/** Desktop wiring for the window manager: engine, views, and the layout toolbar. */
 export class WmShell {
-  readonly tree: WindowTree<HTMLElement>
+  readonly engine: WmEngine
+  readonly views: WmViews
+  /** What the compositor host drives the window manager through. */
+  readonly compositorPort: CompositorWmPort
   readonly #stage: HTMLElement
   readonly #toolbar: HTMLElement
   readonly #copyReadyBtn: HTMLButtonElement
   readonly #layoutButtons = new Map<LayoutModeValue, HTMLButtonElement>()
-  readonly #callbacks: WmShellCallbacks
   readonly #abort = new AbortController()
-  readonly #consumedChordCodes = new Set<string>()
-  #mode: LayoutModeValue = LayoutMode.Floating
 
   constructor(stage: HTMLElement, overlayRoot: HTMLElement, callbacks: WmShellCallbacks) {
     this.#stage = stage
-    this.#callbacks = callbacks
-
-    this.tree = new WindowTree<HTMLElement>(
+    const view = stage.ownerDocument.defaultView!
+    const clock = frameClock(view)
+    this.engine = new WmEngine(
       {
-        onConfigure: (id, width, height, states) =>
-          this.#callbacks.onConfigure(id, width, height, states),
-        onFocusChanged: (id) => {
-          this.#callbacks.onFocusChanged(id)
-          this.#syncToolbar()
+        configure: (id, size, states, force) => callbacks.configure(id, size, states, force),
+        focusChanged: (id) => {
+          this.engine.frame.flush()
+          callbacks.focusChanged(id)
         },
-        onFocusRefreshed: (id) => {
-          this.#callbacks.onFocusRefreshed?.(id)
+        focusRefreshed: (id) => {
+          this.engine.frame.flush()
+          callbacks.focusRefreshed(id)
         },
-        onCloseRequested: (id) => this.#callbacks.onCloseRequested(id),
-        onNewTerminal: () => this.#callbacks.onNewTerminal(),
-        onLayoutReported: (placements) => {
-          this.#callbacks.onLayoutReported(placements)
-          this.#syncToolbar()
-        },
+        closeRequested: (id) => callbacks.closeRequested(id),
+        layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
       },
-      this.#measureViewport(),
+      { clock, viewport: this.#measureViewport() },
     )
-
-    const built = this.#buildToolbar(overlayRoot)
+    this.views = new WmViews({
+      engine: this.engine,
+      clock,
+      client: () => callbacks.keyboard(),
+      onNewTerminal: () => callbacks.newTerminal(),
+      onLayoutApplied: () => callbacks.layoutApplied(),
+    })
+    this.compositorPort = {
+      run: (commands) => this.engine.run(commands),
+      registerMount: (id, element) => this.views.registerMount(id, element),
+      unregisterMount: (id) => this.views.unregisterMount(id),
+      registerLayerElement: (layerId, element, signal) =>
+        this.views.registerLayerElement(layerId, element, signal),
+      adopt: (windowId, edge) => this.views.adopt(windowId, edge),
+    }
+    const built = this.#buildToolbar(overlayRoot, callbacks)
     this.#toolbar = built.bar
     this.#copyReadyBtn = built.copyReadyBtn
-    this.setLayout(LayoutMode.Floating)
-    this.#bindChords(stage.ownerDocument)
+    this.views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
+    this.engine.frame.subscribe((frame) => this.#syncToolbar(frame), this.#abort.signal)
+    this.#syncToolbar(this.engine.frame.get())
+  }
+
+  get mode(): LayoutModeValue {
+    return this.engine.layoutOf(MAIN_OUTPUT) ?? LayoutMode.Floating
   }
 
   setPendingClipboard(hasPending: boolean): void {
     this.#copyReadyBtn.hidden = !hasPending
   }
 
-  get mode(): LayoutModeValue {
-    return this.#mode
+  setLayout(layout: LayoutModeValue): void {
+    this.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
   }
 
-  setLayout(mode: LayoutModeValue): void {
-    this.#mode = mode
-    this.tree.swapManager(this.#createManager(mode), this.#stage)
-    this.#syncToolbar()
+  updateViewport(): void {
+    const viewport = this.#measureViewport()
+    this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
   }
 
-  cycleLayout(): LayoutModeValue {
-    const idx = LAYOUT_ORDER.indexOf(this.#mode)
-    const next = LAYOUT_ORDER[(idx + 1) % LAYOUT_ORDER.length]!
-    this.setLayout(next)
-    return next
+  /** Registers the terminal's mount, then adds and focuses its window. */
+  addTerminal(options: TerminalWindowOptions): void {
+    this.views.registerMount(options.id, options.mount)
+    const ordinal = options.id.startsWith(TERMINAL_ID_PREFIX)
+      ? options.id.slice(TERMINAL_ID_PREFIX.length)
+      : options.id
+    this.engine.run([
+      {
+        kind: WmCommandKind.AddWindow,
+        id: options.id,
+        windowKind: WindowKind.Terminal,
+        restoreKey: `${TERMINAL_RESTORE_PREFIX}${ordinal}`,
+        title: options.title,
+        backdrop: options.backdrop ?? false,
+        focus: true,
+      },
+    ])
+    this.engine.frame.flush()
   }
 
-  updateViewport(metrics?: Partial<ViewportMetrics>): void {
-    const measured = this.#measureViewport()
-    this.tree.updateViewport({ ...measured, ...metrics })
-    this.#syncToolbar()
+  removeWindow(id: string): void {
+    this.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
+    this.views.unregisterMount(id)
+    this.engine.frame.flush()
   }
 
-  focusAdjacent(delta: -1 | 1): void {
-    const windows = this.tree.snapshot().windows
-    if (windows.length <= 1) return
-    const current = windows.findIndex((w) => w.id === this.tree.focusedId)
-    const nextIndex = current < 0 ? 0 : (current + delta + windows.length) % windows.length
-    this.tree.focus(windows[nextIndex]!.id)
+  focus(id: string): void {
+    this.engine.run([{ kind: WmCommandKind.Focus, id }])
   }
 
-  toggleMaximizeFocused(): void {
-    const id = this.tree.focusedId
-    if (!id) return
-    const entry = this.tree.getEntry(id)
-    if (!entry) return
-    this.tree.updateWindow(id, {
-      requestedState: { maximized: !entry.requestedState.maximized },
-    })
+  /** The confirm bar's pending requests live on the layer stack so `Escape` reaches them. */
+  openConfirmLayer(id: string): void {
+    this.engine.run([{ kind: WmCommandKind.OpenLayer, layer: confirmLayer(id) }])
+  }
+
+  closeConfirmLayer(id: string): void {
+    this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
   }
 
   dispose(): void {
     this.#abort.abort()
     this.#toolbar.remove()
-    this.tree.dispose()
-  }
-
-  #createManager(mode: LayoutModeValue): WindowManagerModule<HTMLElement> {
-    if (mode === LayoutMode.Scrolling) return createScrollingWindowManager()
-    if (mode === LayoutMode.Tiling) return createTilingWindowManager()
-    return createFloatingWindowManager()
   }
 
   #measureViewport(): ViewportMetrics {
+    const view = this.#stage.ownerDocument.defaultView!
     const rect = this.#stage.getBoundingClientRect()
-    const width = Math.max(1, Math.round(rect.width || window.innerWidth))
-    const height = Math.max(1, Math.round(rect.height || window.innerHeight))
     return {
-      width,
-      height,
+      width: Math.max(1, Math.round(rect.width || view.innerWidth)),
+      height: Math.max(1, Math.round(rect.height || view.innerHeight)),
       safeTop: 0,
       safeRight: 0,
       safeBottom: 0,
       safeLeft: 0,
       keyboardInsetBottom: 0,
-      scale: Math.max(1, window.devicePixelRatio || 1),
+      scale: Math.max(1, view.devicePixelRatio || 1),
     }
   }
 
-  #buildToolbar(overlayRoot: HTMLElement): {
-    readonly bar: HTMLElement
-    readonly copyReadyBtn: HTMLButtonElement
-  } {
+  #buildToolbar(
+    overlayRoot: HTMLElement,
+    callbacks: WmShellCallbacks,
+  ): { readonly bar: HTMLElement; readonly copyReadyBtn: HTMLButtonElement } {
     const doc = overlayRoot.ownerDocument
+    const signal = this.#abort.signal
     const bar = doc.createElement('div')
     bar.className = 'wos-wm-toolbar'
     bar.setAttribute('role', 'toolbar')
     bar.setAttribute('aria-label', 'Window manager controls')
     bar.hidden = true
 
-    for (const mode of LAYOUT_ORDER) {
+    for (const layout of LAYOUT_CYCLE) {
       const btn = doc.createElement('button')
       btn.type = 'button'
       btn.className = 'wos-wm-btn'
-      btn.dataset.layout = mode
-      btn.textContent = LAYOUT_LABELS[mode]
-      btn.addEventListener(
-        'click',
-        () => {
-          this.setLayout(mode)
-        },
-        { signal: this.#abort.signal },
-      )
-      this.#layoutButtons.set(mode, btn)
+      btn.dataset.layout = layout
+      btn.textContent = LAYOUT_LABELS[layout]
+      btn.addEventListener('click', () => this.setLayout(layout), { signal })
+      this.#layoutButtons.set(layout, btn)
       bar.append(btn)
     }
 
@@ -196,108 +225,34 @@ export class WmShell {
     newTerm.className = 'wos-wm-btn wos-wm-new-term'
     newTerm.dataset.action = WmChordAction.NewTerminal
     newTerm.textContent = '+ Term'
-    newTerm.addEventListener(
-      'click',
-      () => {
-        this.#callbacks.onNewTerminal()
-      },
-      { signal: this.#abort.signal },
-    )
+    newTerm.addEventListener('click', () => callbacks.newTerminal(), { signal })
     bar.append(newTerm)
 
     const copyReadyBtn = doc.createElement('button')
     copyReadyBtn.type = 'button'
     copyReadyBtn.className = 'wos-wm-btn wos-wm-copy-ready'
-    copyReadyBtn.dataset.action = 'confirm-clipboard'
+    copyReadyBtn.dataset.action = CONFIRM_CLIPBOARD_ACTION
     copyReadyBtn.textContent = 'Copy ready'
     copyReadyBtn.hidden = true
-    copyReadyBtn.addEventListener(
-      'click',
-      () => {
-        this.#callbacks.onConfirmClipboard?.()
-      },
-      { signal: this.#abort.signal },
-    )
+    copyReadyBtn.addEventListener('click', () => callbacks.confirmClipboard(), { signal })
     bar.append(copyReadyBtn)
     overlayRoot.append(bar)
     return { bar, copyReadyBtn }
   }
 
-  #syncToolbar(): void {
-    const snap = this.tree.snapshot()
-    const isSingleConsole =
-      snap.windows.length <= 1 &&
-      (snap.windows.length === 0 || snap.windows[0]!.kind === WindowKind.Terminal) &&
-      this.#mode === LayoutMode.Floating
-    const isMobile = isMobileViewport(snap.viewport)
-    this.#toolbar.hidden = isSingleConsole || isMobile
-    for (const [mode, btn] of this.#layoutButtons.entries()) {
-      const active = mode === this.#mode
-      btn.classList.toggle('is-active', active)
+  #syncToolbar(frame: WmFrame): void {
+    const output = frame.outputs.get(MAIN_OUTPUT)
+    if (!output) return
+    const windows = output.windowIds.map((id) => frame.windows.get(id))
+    const consoleOnly =
+      output.layout === LayoutMode.Floating &&
+      windows.length <= 1 &&
+      windows.every((view) => view?.kind === WindowKind.Terminal)
+    this.#toolbar.hidden = consoleOnly || output.presentation === Presentation.TabBar
+    for (const [layout, btn] of this.#layoutButtons) {
+      const active = layout === output.layout
+      btn.classList.toggle(ACTIVE_CLASS, active)
       btn.setAttribute('aria-pressed', String(active))
-    }
-  }
-
-  #bindChords(doc: Document): void {
-    const signal = this.#abort.signal
-    doc.addEventListener(
-      'keydown',
-      (event) => {
-        const chord = matchWmChord(event)
-        if (chord) {
-          event.preventDefault()
-          event.stopPropagation()
-          this.#consumedChordCodes.add(event.code)
-          this.#runChord(chord)
-          return
-        }
-        const focused = this.tree.focusedId ? this.tree.getEntry(this.tree.focusedId) : undefined
-        if (focused?.kind !== WindowKind.Wayland) return
-        const forwarded = this.#callbacks.onKeyDown?.(event) ?? KeyForwardResult.Ignored
-        if (forwarded === KeyForwardResult.Ignored) return
-        if (forwarded === KeyForwardResult.Consumed) event.preventDefault()
-        event.stopPropagation()
-      },
-      { signal, capture: true },
-    )
-    doc.addEventListener(
-      'keyup',
-      (event) => {
-        if (this.#consumedChordCodes.delete(event.code)) {
-          event.preventDefault()
-          event.stopPropagation()
-          return
-        }
-        const focused = this.tree.focusedId ? this.tree.getEntry(this.tree.focusedId) : undefined
-        if (focused?.kind === WindowKind.Wayland && this.#callbacks.onKeyUp?.(event)) {
-          event.preventDefault()
-          event.stopPropagation()
-        }
-      },
-      { signal, capture: true },
-    )
-  }
-
-  #runChord(action: WmChordActionValue): void {
-    switch (action) {
-      case WmChordAction.NewTerminal:
-        this.#callbacks.onNewTerminal()
-        return
-      case WmChordAction.CloseFocused:
-        if (this.tree.focusedId) this.tree.close(this.tree.focusedId)
-        return
-      case WmChordAction.FocusPrev:
-        this.focusAdjacent(-1)
-        return
-      case WmChordAction.FocusNext:
-        this.focusAdjacent(1)
-        return
-      case WmChordAction.CycleLayout:
-        this.cycleLayout()
-        return
-      case WmChordAction.ToggleMaximize:
-        this.toggleMaximizeFocused()
-        return
     }
   }
 }

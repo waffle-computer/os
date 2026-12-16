@@ -7,19 +7,27 @@ import type {
   WaylandRuntimePort,
 } from '../session/wayland'
 import {
-  createFloatingWindowManager,
   DEFAULT_CONSTRAINTS,
+  DEFAULT_WINDOW_STATE,
+  DismissReason,
   hitTestSurfaces,
   IDENTITY_AFFINE,
   KeyForwardResult,
   KeyboardStateTracker,
+  LayerKind,
   mapKeyboardCodeToEvdev,
   WindowKind,
-  WindowTree,
+  WindowStateKey,
+  WmCommandKind,
   type KeyForwardResultValue,
+  type LayerEntry,
   type ResizeEdgeValue,
-  type WindowEntry,
+  type Size,
+  type WindowConstraints,
   type WindowStateFlagValue,
+  type WindowStateKeyValue,
+  type WindowStateSet,
+  type WmCommand,
 } from '../wm'
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost, surfaceKey } from './gpu-host'
@@ -31,6 +39,7 @@ import {
   type OutputConfig,
   type Rect,
   type TextInputStateEvent,
+  type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from './ports'
 import {
@@ -97,15 +106,24 @@ export interface WorkerPort {
   terminate(): void
 }
 
+/** The window manager as the compositor sees it. */
+export interface CompositorWmPort {
+  run(commands: readonly WmCommand[]): void
+  registerMount(id: string, element: HTMLElement): void
+  unregisterMount(id: string): void
+  registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void
+  /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
+  adopt(windowId: string, edge: ResizeEdgeValue | null): boolean
+}
+
 export interface CompositorHostOptions {
   readonly container: HTMLElement
   readonly overlayRoot?: HTMLElement
-  readonly windowTree?: WindowTree<HTMLElement>
+  readonly wm: CompositorWmPort
   readonly wayland: WaylandRuntimePort
   readonly output?: Partial<OutputConfig>
   readonly webGpuCapable?: boolean
   readonly createWorker?: () => WorkerPort
-  readonly onWindowCountChange?: (count: number) => void
   readonly onClipboardStatus?: (message: string) => void
   readonly onClipboardPending?: (hasPending: boolean) => void
   readonly onError?: (message: string) => void
@@ -136,6 +154,10 @@ interface MountedWindow {
   logicalWidth: number
   logicalHeight: number
   mapped: boolean
+  /** State requests accumulated until the window maps. */
+  requested: WindowStateSet
+  stateReply: boolean
+  restoreKey: string | null
 }
 
 export interface ClipboardExportResult {
@@ -210,23 +232,52 @@ function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
   return snapshot.title || snapshot.appId || 'Wayland Window'
 }
 
-function matchesToplevelSnapshot(
-  entry: WindowEntry<HTMLElement>,
-  snapshot: ToplevelStateSnapshot,
-): boolean {
-  const minWidth = snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth
-  const minHeight = snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight
+function toplevelConstraints(snapshot: ToplevelStateSnapshot): WindowConstraints {
+  return {
+    minWidth: snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth,
+    minHeight: snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight,
+    maxWidth: snapshot.maxWidth,
+    maxHeight: snapshot.maxHeight,
+  }
+}
+
+function parentWindowId(snapshot: ToplevelStateSnapshot): string | null {
+  const parent = snapshot.parentToplevelId
+  return parent === null ? null : windowIdFor(snapshot.connectionGen, parent)
+}
+
+function sameToplevelMetadata(a: ToplevelStateSnapshot, b: ToplevelStateSnapshot): boolean {
   return (
-    entry.title === toplevelTitle(snapshot) &&
-    entry.appId === snapshot.appId &&
-    entry.constraints.minWidth === minWidth &&
-    entry.constraints.minHeight === minHeight &&
-    entry.constraints.maxWidth === snapshot.maxWidth &&
-    entry.constraints.maxHeight === snapshot.maxHeight &&
-    entry.requestedState.maximized === snapshot.maximized &&
-    entry.requestedState.fullscreen === snapshot.fullscreen &&
-    entry.requestedState.minimized === snapshot.minimized
+    a.title === b.title &&
+    a.appId === b.appId &&
+    a.parentToplevelId === b.parentToplevelId &&
+    a.minWidth === b.minWidth &&
+    a.minHeight === b.minHeight &&
+    a.maxWidth === b.maxWidth &&
+    a.maxHeight === b.maxHeight
   )
+}
+
+/** One layer per connection's grabbed popup chain, matching `DismissPopups(connectionGen)`. */
+function popupChainLayer(connectionGen: number): LayerEntry {
+  return {
+    id: `popup-chain:${connectionGen}`,
+    kind: LayerKind.PopupChain,
+    parentId: null,
+    connectionGen,
+    holdsFocus: false,
+    dismissOnEscape: true,
+    dismissOnOutside: true,
+  }
+}
+
+/** `wl:<app id>:<n>` with the smallest `n` no mapped window of that app holds; none without an app id. */
+function waylandRestoreKey(appId: string, taken: ReadonlySet<string>): string | null {
+  if (!appId) return null
+  for (let ordinal = 1; ; ordinal++) {
+    const key = `wl:${appId}:${ordinal}`
+    if (!taken.has(key)) return key
+  }
 }
 
 function isGestureDenial(error: unknown): boolean {
@@ -240,9 +291,7 @@ export class CompositorHost {
   readonly #wayland: WaylandRuntimePort
   readonly #gpu: GpuHost
   readonly #worker: WorkerPort
-  readonly #tree: WindowTree<HTMLElement>
-  readonly #ownsTree: boolean
-  readonly #onWindowCountChange?: (count: number) => void
+  readonly #wm: CompositorWmPort
   readonly #onClipboardStatus?: (message: string) => void
   readonly #onClipboardPending?: (hasPending: boolean) => void
   readonly #onError?: (message: string) => void
@@ -261,6 +310,8 @@ export class CompositorHost {
   readonly #cursors = new CursorDomController()
   readonly #ime: ImeBridge
   readonly #popups: PopupLayer
+  /** Per popup root: unregisters it from its connection's chain layer. */
+  readonly #popupLayerElements = new Map<string, AbortController>()
   readonly #pointerLock: PointerLockController
   readonly #abort = new AbortController()
   #displayPromise: Promise<DisplayHost> | null = null
@@ -268,8 +319,6 @@ export class CompositorHost {
   #focusedWayland: MountedWindow | null = null
   #pendingClipboardText: string | null = null
   #pendingPasteKey: PendingPasteKey | null = null
-  #lastPointerX = 0
-  #lastPointerY = 0
   #nextSelectionReqId = 1
   #frameNeeded = false
   #rafId: number | null = null
@@ -277,25 +326,10 @@ export class CompositorHost {
 
   constructor(options: CompositorHostOptions) {
     this.#wayland = options.wayland
-    this.#onWindowCountChange = options.onWindowCountChange
+    this.#wm = options.wm
     this.#onClipboardStatus = options.onClipboardStatus
     this.#onClipboardPending = options.onClipboardPending
     this.#onError = options.onError
-
-    if (options.windowTree) {
-      this.#tree = options.windowTree
-      this.#ownsTree = false
-    } else {
-      this.#ownsTree = true
-      this.#tree = new WindowTree<HTMLElement>({
-        onConfigure: (id, width, height, states) =>
-          this.handleWindowConfigure(id, width, height, states),
-        onFocusChanged: (id) => this.handleWindowFocusChanged(id),
-        onCloseRequested: (id) => this.handleWindowCloseRequested(id),
-        onLayoutReported: () => this.handleLayoutReported(),
-      })
-      this.#tree.swapManager(createFloatingWindowManager(), options.container)
-    }
 
     const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
     this.#ime = new ImeBridge(overlayRoot, {
@@ -304,14 +338,8 @@ export class CompositorHost {
         this.#worker.postMessage({ type: WorkerInType.TextInputCommit, connectionGen, commit })
       },
     })
-    this.#popups = new PopupLayer(
-      overlayRoot,
-      (connectionGen, surfaceId) => this.#resolveSurfaceOrigin(connectionGen, surfaceId),
-      () => this.#focusedWayland?.connectionGen ?? null,
-      (connectionGen) => {
-        if (this.#disposed) return
-        this.#worker.postMessage({ type: WorkerInType.DismissPopups, connectionGen })
-      },
+    this.#popups = new PopupLayer(overlayRoot, (connectionGen, surfaceId) =>
+      this.#resolveSurfaceOrigin(connectionGen, surfaceId),
     )
 
     this.#pointerLock = new PointerLockController(
@@ -383,14 +411,6 @@ export class CompositorHost {
     this.#bindGlobalListeners(options.container.ownerDocument)
   }
 
-  get windowCount(): number {
-    let count = 0
-    for (const win of this.#windows.values()) {
-      if (win.mapped) count++
-    }
-    return count
-  }
-
   get surfaceCount(): number {
     return this.#surfaces.size
   }
@@ -435,9 +455,9 @@ export class CompositorHost {
 
   handleWindowConfigure(
     windowId: string,
-    width: number,
-    height: number,
+    size: Size,
     states: readonly WindowStateFlagValue[],
+    force: boolean,
   ): void {
     if (this.#disposed) return
     const win = this.#windowById.get(windowId)
@@ -446,10 +466,29 @@ export class CompositorHost {
       type: WorkerInType.ConfigureToplevel,
       connectionGen: win.connectionGen,
       toplevelId: win.toplevelId,
-      width,
-      height,
+      width: size.width,
+      height: size.height,
       states,
+      force,
     })
+  }
+
+  /** A grabbed popup chain was dismissed by Escape or an outside press. */
+  handleLayerDismissed(layer: LayerEntry): void {
+    if (this.#disposed || layer.kind !== LayerKind.PopupChain) return
+    if (layer.connectionGen === null) return
+    this.#worker.postMessage({
+      type: WorkerInType.DismissPopups,
+      connectionGen: layer.connectionGen,
+    })
+  }
+
+  /** The page lost focus: release the focused client's held keys and pending transfers. */
+  handleBlur(): void {
+    if (this.#disposed) return
+    this.#clearPendingPasteKey()
+    if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
+    this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
   }
 
   handleWindowFocusChanged(focusedId: string | null): void {
@@ -677,8 +716,16 @@ export class CompositorHost {
       surface.displaySurface.dispose()
     }
     this.#surfaces.clear()
+    const removals: WmCommand[] = []
     for (const win of this.#windows.values()) {
-      this.#tree.removeWindow(win.windowId)
+      if (win.mapped) removals.push({ kind: WmCommandKind.RemoveWindow, id: win.windowId })
+    }
+    for (const layer of this.#openPopupChains()) {
+      removals.push({ kind: WmCommandKind.DismissLayer, id: layer, reason: DismissReason.Owner })
+    }
+    this.#wm.run(removals)
+    for (const win of this.#windows.values()) {
+      this.#wm.unregisterMount(win.windowId)
       win.surfaceHost.remove()
     }
     this.#windows.clear()
@@ -693,23 +740,13 @@ export class CompositorHost {
     this.#onClipboardPending?.(false)
     this.#cursors.dispose()
     this.#ime.dispose()
+    for (const registration of this.#popupLayerElements.values()) registration.abort()
+    this.#popupLayerElements.clear()
     this.#popups.dispose()
-    if (this.#ownsTree) this.#tree.dispose()
   }
 
   #bindGlobalListeners(doc: Document): void {
     const signal = this.#abort.signal
-    window.addEventListener(
-      'blur',
-      () => {
-        this.#clearPendingPasteKey()
-        if (this.#focusedWayland) {
-          this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
-        }
-        this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
-      },
-      { signal },
-    )
     doc.addEventListener(
       'paste',
       (event) => {
@@ -729,14 +766,6 @@ export class CompositorHost {
         void this.exportSelectionToHostClipboard()
       },
       { signal },
-    )
-    doc.addEventListener(
-      'pointermove',
-      (event) => {
-        this.#lastPointerX = event.clientX
-        this.#lastPointerY = event.clientY
-      },
-      { signal, capture: true },
     )
   }
 
@@ -816,46 +845,37 @@ export class CompositorHost {
       case WorkerOutType.Ready:
         return
       case WorkerOutType.ToplevelRegistered:
-        this.#registerToplevel(msg.snapshot)
+        this.#registerToplevel(msg.registration)
         return
       case WorkerOutType.ToplevelUpdated:
         this.#updateToplevel(msg.snapshot)
         return
+      case WorkerOutType.ToplevelStateRequested:
+        this.#requestToplevelState(msg.connectionGen, msg.toplevelId, msg.state, msg.value)
+        return
       case WorkerOutType.ToplevelUnmapped:
         this.#unmapToplevel(msg.connectionGen, msg.toplevelId)
         return
-      case WorkerOutType.ToplevelMoveRequested: {
-        const win = this.#windows.get(toplevelKey(msg.connectionGen, msg.toplevelId))
-        if (win && win.mapped) {
-          this.#tree.beginInteractiveMove(win.windowId, this.#lastPointerX, this.#lastPointerY)
-        }
+      case WorkerOutType.ToplevelMoveRequested:
+        this.#adopt(msg.connectionGen, msg.toplevelId, null)
         return
-      }
-      case WorkerOutType.ToplevelResizeRequested: {
-        const win = this.#windows.get(toplevelKey(msg.connectionGen, msg.toplevelId))
-        if (win && win.mapped) {
-          this.#tree.beginInteractiveResize(
-            win.windowId,
-            msg.edges as ResizeEdgeValue,
-            this.#lastPointerX,
-            this.#lastPointerY,
-          )
-        }
+      case WorkerOutType.ToplevelResizeRequested:
+        this.#adopt(msg.connectionGen, msg.toplevelId, msg.edges as ResizeEdgeValue)
         return
-      }
       case WorkerOutType.PopupRegistered: {
         const popup = this.#popups.register(msg.snapshot)
         const activeCursor = this.#cursors.getApplied(msg.snapshot.connectionGen)
         if (activeCursor) popup.root.style.cursor = activeCursor.css
+        this.#trackPopupLayer(popup)
         return
       }
       case WorkerOutType.PopupUnmapped: {
         const popup = this.#popups.unmap(msg.connectionGen, msg.popupId)
-        if (popup) {
-          this.#disposeSurface(
-            surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation),
-          )
-        }
+        if (!popup) return
+        this.#untrackPopupLayer(popup)
+        this.#disposeSurface(
+          surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation),
+        )
         return
       }
       case WorkerOutType.SurfaceCommit:
@@ -940,7 +960,7 @@ export class CompositorHost {
     return { x: 0, y: 0 }
   }
 
-  #registerToplevel(snapshot: ToplevelStateSnapshot): void {
+  #registerToplevel(snapshot: ToplevelRegistration): void {
     const key = toplevelKey(snapshot.connectionGen, snapshot.toplevelId)
     if (this.#windows.has(key)) return
     const windowId = windowIdFor(snapshot.connectionGen, snapshot.toplevelId)
@@ -964,6 +984,9 @@ export class CompositorHost {
       logicalWidth: 0,
       logicalHeight: 0,
       mapped: false,
+      requested: snapshot.requested,
+      stateReply: snapshot.stateReply,
+      restoreKey: null,
     }
     this.#windows.set(key, win)
     this.#windowById.set(windowId, win)
@@ -973,28 +996,46 @@ export class CompositorHost {
     )
   }
 
+  /** Metadata only: window state never rides on `ToplevelUpdated`, so `set_title` cannot undo a maximize. */
   #updateToplevel(snapshot: ToplevelStateSnapshot): void {
     const win = this.#windows.get(toplevelKey(snapshot.connectionGen, snapshot.toplevelId))
     if (!win) return
+    const previous = win.snapshot
     win.snapshot = snapshot
-    if (!win.mapped) return
-    const existing = this.#tree.getEntry(win.windowId)
-    if (existing && matchesToplevelSnapshot(existing, snapshot)) return
-    this.#tree.updateWindow(win.windowId, {
-      title: toplevelTitle(snapshot),
-      appId: snapshot.appId,
-      constraints: {
-        minWidth: snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth,
-        minHeight: snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight,
-        maxWidth: snapshot.maxWidth,
-        maxHeight: snapshot.maxHeight,
+    if (!win.mapped || sameToplevelMetadata(previous, snapshot)) return
+    this.#wm.run([
+      {
+        kind: WmCommandKind.UpdateWindow,
+        id: win.windowId,
+        title: toplevelTitle(snapshot),
+        appId: snapshot.appId,
+        parentId: parentWindowId(snapshot),
+        constraints: toplevelConstraints(snapshot),
       },
-      requestedState: {
-        maximized: snapshot.maximized,
-        fullscreen: snapshot.fullscreen,
-        minimized: snapshot.minimized,
-      },
-    })
+    ])
+  }
+
+  /** Edge-triggered: every request reaches the engine, which always answers with a configure. */
+  #requestToplevelState(
+    connectionGen: number,
+    toplevelId: number,
+    state: WindowStateKeyValue,
+    value: boolean,
+  ): void {
+    const win = this.#windows.get(toplevelKey(connectionGen, toplevelId))
+    if (!win) return
+    if (win.mapped) {
+      this.#wm.run([{ kind: WmCommandKind.StateRequest, id: win.windowId, state, value }])
+      return
+    }
+    win.requested = { ...win.requested, [state]: value }
+    // Like the worker's hold before registration: minimize gets no configure reply.
+    if (state !== WindowStateKey.Minimized) win.stateReply = true
+  }
+
+  #adopt(connectionGen: number, toplevelId: number, edge: ResizeEdgeValue | null): void {
+    const win = this.#windows.get(toplevelKey(connectionGen, toplevelId))
+    if (win?.mapped) this.#wm.adopt(win.windowId, edge)
   }
 
   #mapWindowInTree(win: MountedWindow): void {
@@ -1003,28 +1044,70 @@ export class CompositorHost {
     const snap = win.snapshot
     const cursor = this.#cursors.getApplied(win.connectionGen)
     if (cursor) win.surfaceHost.style.cursor = cursor.css
-    this.#tree.addWindow({
-      id: win.windowId,
-      kind: WindowKind.Wayland,
-      title: snap.title || snap.appId || 'Wayland Window',
-      appId: snap.appId,
-      mount: win.surfaceHost,
-      constraints: {
-        minWidth: snap.minWidth || 160,
-        minHeight: snap.minHeight || 120,
-        maxWidth: snap.maxWidth,
-        maxHeight: snap.maxHeight,
+    win.restoreKey = waylandRestoreKey(snap.appId, this.#mappedRestoreKeys())
+    this.#wm.registerMount(win.windowId, win.surfaceHost)
+    this.#wm.run([
+      {
+        kind: WmCommandKind.AddWindow,
+        id: win.windowId,
+        windowKind: WindowKind.Wayland,
+        restoreKey: win.restoreKey,
+        parentId: parentWindowId(snap),
+        title: toplevelTitle(snap),
+        appId: snap.appId,
+        constraints: toplevelConstraints(snap),
+        committed: { width: win.logicalWidth, height: win.logicalHeight },
+        requested: win.requested,
+        stateReply: win.stateReply,
+        focus: true,
       },
-      preferredWidth: win.logicalWidth,
-      preferredHeight: win.logicalHeight,
-      requestedState: {
-        maximized: snap.maximized,
-        fullscreen: snap.fullscreen,
-        minimized: snap.minimized,
-      },
-      focus: true,
-    })
-    this.#onWindowCountChange?.(this.windowCount)
+    ])
+    win.requested = DEFAULT_WINDOW_STATE
+    win.stateReply = false
+  }
+
+  #mappedRestoreKeys(): Set<string> {
+    const keys = new Set<string>()
+    for (const win of this.#windows.values()) {
+      if (win.mapped && win.restoreKey !== null) keys.add(win.restoreKey)
+    }
+    return keys
+  }
+
+  #unmapWindow(win: MountedWindow): void {
+    if (!win.mapped) return
+    win.mapped = false
+    win.restoreKey = null
+    this.#wm.run([{ kind: WmCommandKind.RemoveWindow, id: win.windowId }])
+    this.#wm.unregisterMount(win.windowId)
+  }
+
+  /** Every popup root joins its connection's chain layer; a grabbed one opens the layer. */
+  #trackPopupLayer(popup: MountedPopup): void {
+    const layer = popupChainLayer(popup.connectionGen)
+    if (!this.#popupLayerElements.has(popup.key)) {
+      const registration = new AbortController()
+      this.#popupLayerElements.set(popup.key, registration)
+      this.#wm.registerLayerElement(layer.id, popup.root, registration.signal)
+    }
+    if (popup.grabbed) this.#wm.run([{ kind: WmCommandKind.OpenLayer, layer }])
+  }
+
+  /** Closes the chain layer once its connection has no grabbed popup left. */
+  #untrackPopupLayer(popup: MountedPopup): void {
+    this.#popupLayerElements.get(popup.key)?.abort()
+    this.#popupLayerElements.delete(popup.key)
+    if (this.#popups.hasGrabbed(popup.connectionGen)) return
+    const id = popupChainLayer(popup.connectionGen).id
+    this.#wm.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
+  }
+
+  #openPopupChains(): string[] {
+    const ids = new Set<string>()
+    for (const popup of this.#popups.all()) {
+      if (popup.grabbed) ids.add(popupChainLayer(popup.connectionGen).id)
+    }
+    return Array.from(ids)
   }
 
   #unmapToplevel(connectionGen: number, toplevelId: number): void {
@@ -1041,12 +1124,8 @@ export class CompositorHost {
     this.#windows.delete(key)
     this.#windowById.delete(win.windowId)
     this.#windowBySurface.delete(surfKey)
-    if (win.mapped) {
-      win.mapped = false
-      this.#tree.removeWindow(win.windowId)
-    }
+    this.#unmapWindow(win)
     win.surfaceHost.remove()
-    this.#onWindowCountChange?.(this.windowCount)
   }
 
   #cleanupClient(connectionGen: number): void {
@@ -1058,6 +1137,7 @@ export class CompositorHost {
       this.#ime.deactivate()
     }
     for (const popup of this.#popups.cleanupConnection(connectionGen)) {
+      this.#untrackPopupLayer(popup)
       this.#disposeSurface(
         surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation),
       )
@@ -1227,11 +1307,7 @@ export class CompositorHost {
     const mounted = this.#surfaces.get(key)
     if (mounted) mounted.displaySurface.unmap()
     if (popup) this.#popups.markMapped(popup, false)
-    if (win && win.mapped) {
-      win.mapped = false
-      this.#tree.removeWindow(win.windowId)
-      this.#onWindowCountChange?.(this.windowCount)
-    }
+    if (win) this.#unmapWindow(win)
   }
 
   async #ensureDisplay(): Promise<DisplayHost> {
@@ -1311,27 +1387,14 @@ export class CompositorHost {
       mounted.canvas.style.height = `${height}px`
     }
     if (!ownerWindow) return
-    const sizeChanged = ownerWindow.logicalWidth !== width || ownerWindow.logicalHeight !== height
-    if (sizeChanged) {
-      ownerWindow.logicalWidth = width
-      ownerWindow.logicalHeight = height
-      ownerWindow.surfaceHost.style.width = `${width}px`
-      ownerWindow.surfaceHost.style.height = `${height}px`
-    }
+    // Unchanged sizes stop here: a 60 FPS client must not cost a WM solve per frame (#22).
+    if (ownerWindow.logicalWidth === width && ownerWindow.logicalHeight === height) return
+    ownerWindow.logicalWidth = width
+    ownerWindow.logicalHeight = height
+    ownerWindow.surfaceHost.style.width = `${width}px`
+    ownerWindow.surfaceHost.style.height = `${height}px`
     if (!ownerWindow.mapped) return
-    const entry = this.#tree.getEntry(ownerWindow.windowId)
-    if (
-      !sizeChanged &&
-      entry &&
-      entry.preferredWidth === width &&
-      entry.preferredHeight === height
-    ) {
-      return
-    }
-    this.#tree.updateWindow(ownerWindow.windowId, {
-      preferredWidth: width,
-      preferredHeight: height,
-    })
+    this.#wm.run([{ kind: WmCommandKind.CommitSize, id: ownerWindow.windowId, width, height }])
   }
 
   #trackSubsurfaces(win: MountedWindow, rootPayload: SurfaceCommitPayload): void {
