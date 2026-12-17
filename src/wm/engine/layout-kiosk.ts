@@ -35,7 +35,7 @@ export function solveKiosk(input: OutputPolicyInput, activeId: string | null): P
   return {
     placements,
     presentation: Presentation.Windows,
-    tabBarVisible: false,
+    appRect: null,
     activeId,
     scrollLeft: null,
     stripWidth: null,

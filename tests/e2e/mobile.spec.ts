@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { command, paste, screen, submit } from './console'
 import { raw } from './raw'
+import { emulateVisualViewport } from './viewport'
 import { confirmBar, halted, open, test } from './workspace'
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
@@ -100,18 +101,7 @@ test('the row follows the visible keyboard edge without tracking pinch zoom', as
       return { top, height }
     })
   const resize = (height: number, offsetTop: number, scale: number) =>
-    page.evaluate(
-      ({ height, offsetTop, scale }) => {
-        const viewport = window.visualViewport!
-        Object.defineProperties(viewport, {
-          height: { value: height, configurable: true },
-          offsetTop: { value: offsetTop, configurable: true },
-          scale: { value: scale, configurable: true },
-        })
-        viewport.dispatchEvent(new Event(offsetTop ? 'scroll' : 'resize'))
-      },
-      { height, offsetTop, scale },
-    )
+    emulateVisualViewport(page, height, offsetTop, scale)
   await resize(400, 0, 1)
   expect(await bounds()).toEqual({ top: 0, height: 400 })
   await resize(400, 50, 1)

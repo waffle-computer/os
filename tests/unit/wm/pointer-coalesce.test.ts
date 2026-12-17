@@ -135,9 +135,23 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(h.engine.interacting).toBe(false)
 
     // The click that ends a drag is swallowed.
-    const click = new FakeEvent('click')
+    const click = new FakeEvent('click', { detail: 1 })
     bar.dispatchEvent(click)
     expect(click.defaultPrevented).toBe(true)
+  })
+
+  test('a keyboard click after a drag that produced no click still goes through', () => {
+    const { h, bar } = createWmHarness()
+    down(bar, 100, 100)
+    burst(h, 100, 100, 25, 4, 2)
+    h.clock.tick()
+    up(h)
+    expect(h.engine.interacting).toBe(false)
+
+    // No mouse click followed the drag; Enter on a focused title-bar control clicks with detail 0.
+    const key = new FakeEvent('click', { detail: 0 })
+    bar.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(false)
   })
 
   test('aborting the views cancels a pending frame and renders nothing afterwards', () => {

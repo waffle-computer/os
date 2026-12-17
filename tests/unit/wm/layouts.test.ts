@@ -1,14 +1,16 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  computeMobileLayout,
   computeScrollingColumns,
   computeWorkArea,
   DEFAULT_CONSTRAINTS,
   FloatingLayoutState,
-  isMobileViewport,
+  FormFactor,
+  formFactorOf,
+  LayoutConst,
   LayoutMode,
   MAIN_OUTPUT,
   ResizeEdge,
+  singleAppRect,
   TilingSplitTree,
   WmCommandKind,
 } from '../../../src/wm'
@@ -62,6 +64,7 @@ function computeViewport() {
     safeLeft: 0,
     keyboardInsetBottom: 0,
     scale: 1,
+    coarsePointer: false,
   }
 }
 
@@ -223,7 +226,7 @@ describe('Window manager layouts', () => {
     expectLeafSplit(afterW10.get('w10')!, afterW11.get('w10')!, afterW11.get('w11')!)
   })
 
-  test('computeMobileLayout reserves safe areas, keyboard inset, and switcher bar', () => {
+  test('the single-app rect reserves safe areas, the keyboard inset and the home handle', () => {
     const phone = {
       width: 390,
       height: 844,
@@ -233,14 +236,20 @@ describe('Window manager layouts', () => {
       safeLeft: 0,
       keyboardInsetBottom: 260,
       scale: 3,
+      coarsePointer: true,
     }
-    expect(isMobileViewport(phone)).toBe(true)
+    expect(formFactorOf(phone)).toBe(FormFactor.Mobile)
     const work = computeWorkArea(phone)
     expect(work).toEqual({ x: 0, y: 47, width: 390, height: 503 })
+    const app = singleAppRect(work)
+    expect(app).toEqual({ ...work, height: work.height - LayoutConst.HomeHandlePx })
+  })
 
-    const mobile = computeMobileLayout(['term-1', 'weston-1'], 'weston-1', phone)
-    expect(mobile.activeId).toBe('weston-1')
-    expect(mobile.switcherRect.height).toBe(44)
-    expect(mobile.contentRect.height + mobile.switcherRect.height).toBe(work.height)
+  test('a phone needs a coarse pointer and a viewport under the mobile breakpoint', () => {
+    const narrow = { ...computeViewport(), width: LayoutConst.MobileBreakpointPx - 1 }
+    expect(formFactorOf(narrow)).toBe(FormFactor.Desktop)
+    expect(formFactorOf({ ...narrow, coarsePointer: true })).toBe(FormFactor.Mobile)
+    const wide = { ...narrow, width: LayoutConst.MobileBreakpointPx, coarsePointer: true }
+    expect(formFactorOf(wide)).toBe(FormFactor.Desktop)
   })
 })

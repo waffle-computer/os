@@ -21,6 +21,8 @@ export const WmShortcut = {
   ToggleMaximize: 'wm.toggle-maximize',
   ToggleFullscreen: 'wm.toggle-fullscreen',
   ToggleConsole: 'wm.toggle-console',
+  /** The phone overview of app cards. */
+  ToggleOverview: 'wm.toggle-overview',
 } as const
 
 export type WmShortcutValue = (typeof WmShortcut)[keyof typeof WmShortcut]
@@ -56,6 +58,11 @@ const WM_KEYMAP: readonly KeymapEntry[] = [
     context: WmKeyContext.Desktop,
   },
   { keys: 'Alt+Shift+[KeyC]', command: WmShortcut.ToggleConsole, context: WmKeyContext.Desktop },
+  {
+    keys: 'Alt+Shift+[KeyO]',
+    command: WmShortcut.ToggleOverview,
+    context: WmKeyContext.Desktop,
+  },
 ]
 
 /**

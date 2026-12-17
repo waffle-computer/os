@@ -1,4 +1,5 @@
 import type { View } from '../terminal/terminal'
+import { LayerKind, type WmFrame } from '../wm'
 
 const keys = [
   ['Esc', 'Escape'],
@@ -12,25 +13,56 @@ const keys = [
   ['→', 'ArrowRight'],
 ] as const
 
-export function accessory(view: () => View | undefined) {
-  const row = document.querySelector('#keys')!
-  const ctrl = document.createElement('button')
-  ctrl.ariaPressed = 'false'
-  for (const [label, code, control] of keys) {
-    const button = code ? document.createElement('button') : ctrl
-    button.textContent = label
-    button.onpointerdown = (event) => event.preventDefault()
-    button.onmousedown = (event) => event.preventDefault()
-    button.onclick = () => {
-      const terminal = view()
-      if (!terminal) return
-      terminal.focus()
-      if (code) terminal.keys.press(code, control)
-      else terminal.keys.toggleControl()
+/** `data-keys` on `<main>`: whether the row takes its place at the bottom of the screen. */
+const KeysState = {
+  Shown: 'shown',
+  Hidden: 'hidden',
+} as const
+
+/**
+ * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
+ * frame has a terminal to type into, and stays in place but out of reach while the overview
+ * covers the windows, so opening the overview never resizes them.
+ */
+export class TouchKeys {
+  readonly #row: HTMLElement
+  readonly #main: HTMLElement
+  readonly #ctrl: HTMLButtonElement
+
+  constructor(row: HTMLElement, main: HTMLElement, view: () => View | undefined) {
+    this.#row = row
+    this.#main = main
+    const doc = row.ownerDocument
+    const ctrl = doc.createElement('button')
+    ctrl.ariaPressed = 'false'
+    for (const [label, code, control] of keys) {
+      const button = code ? doc.createElement('button') : ctrl
+      button.textContent = label
+      button.onpointerdown = (event) => event.preventDefault()
+      button.onmousedown = (event) => event.preventDefault()
+      button.onclick = () => {
+        const terminal = view()
+        if (!terminal) return
+        terminal.focus()
+        if (code) terminal.keys.press(code, control)
+        else terminal.keys.toggleControl()
+      }
+      row.append(button)
     }
-    row.append(button)
+    this.#ctrl = ctrl
   }
-  return (armed: boolean) => {
-    ctrl.ariaPressed = String(armed)
+
+  controlChanged(armed: boolean): void {
+    this.#ctrl.ariaPressed = String(armed)
+  }
+
+  render(frame: WmFrame): void {
+    const shown = frame.keysVisible
+    if (this.#row.hidden === shown) this.#row.hidden = !shown
+    const state = shown ? KeysState.Shown : KeysState.Hidden
+    if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state
+    const kinds = new Set(frame.layers.map((layer) => layer.kind))
+    const suspended = kinds.has(LayerKind.Overview) && !kinds.has(LayerKind.ConsolePanel)
+    if (this.#row.inert !== suspended) this.#row.inert = suspended
   }
 }
