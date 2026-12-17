@@ -27,6 +27,7 @@ const STARTUP_FILE = '/home/user/.bashrc'
 const STARTING = 'Starting shell…'
 const NO_TERMINAL = 'No terminal running'
 const GATE = '/tmp/go'
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 /** A startup file's slow part, which lasts until `openGate`. */
 const WAIT_FOR_GATE = `until [ -e ${GATE} ]; do sleep 0.05; done`
 
@@ -90,6 +91,48 @@ const enter = async (page: Page, line: string) => {
 
 const status = (page: Page) => page.getByRole('status')
 
+/** The console is up and can be typed into, and the system is still booting. */
+async function expectBooting(page: Page, boot: Awaited<ReturnType<typeof holdAsset>>) {
+  await loaded(page)
+  await expect.poll(() => boot.count()).toBeGreaterThan(0)
+  await expect(page.locator('#terminal textarea')).toBeFocused()
+}
+
+/** Opens `mode` with a boot that goes on once the returned hold is released. */
+async function openBooting(page: Page, mode: ShellModeValue) {
+  const boot = await holdAsset(page, BOOT_PACKAGE)
+  await page.goto(shellUrl('/', mode))
+  await expectBooting(page, boot)
+  return boot
+}
+
+/** What a soft keyboard does for text it inserts. */
+const softType = (page: Page, text: string) =>
+  page.evaluate((data) => {
+    const edit = { data, inputType: 'insertText', bubbles: true }
+    const input = document.activeElement!
+    input.dispatchEvent(new InputEvent('beforeinput', edit))
+    input.dispatchEvent(new InputEvent('input', edit))
+  }, text)
+
+/**
+ * Types with `key` from a booting system until the page says Ready, without a break, and checks
+ * that every key reached Terminal 1.
+ */
+async function typeWithoutBreak(page: Page, key: (text: string) => Promise<unknown>) {
+  const boot = await openBooting(page, ShellMode.Desktop)
+  await page.keyboard.type('echo ')
+  boot.release()
+  let typed = ''
+  while (!(await status(page).textContent())?.includes('Ready')) {
+    const letter = LETTERS.charAt(typed.length % LETTERS.length)
+    await key(letter)
+    typed += letter
+  }
+  await enter(page, ` >>${LOG}`)
+  await expect.poll(() => logged(page)).toEqual([typed])
+}
+
 async function terminalIds(page: Page) {
   const desktop = await loadDesktopModule(page)
   return desktop.evaluate((d) => d.desktopSnapshot().windowIds)
@@ -114,10 +157,7 @@ async function typeThroughBoot(page: Page, mode: ShellModeValue) {
   await page.keyboard.type('echo half')
   wasm.release()
 
-  // The console is up and the system is still booting.
-  await loaded(page)
-  await expect.poll(() => boot.count()).toBeGreaterThan(0)
-  await expect(page.locator('#terminal textarea')).toBeFocused()
+  await expectBooting(page, boot)
   await enter(page, ` >>${LOG}`)
   await paste(page, `echo pasted >>${LOG}`)
   await page.keyboard.press('Enter')
@@ -162,6 +202,25 @@ test('Console: typing at any moment of a boot runs on the console, once and in o
   await expect.poll(() => logged(page)).toEqual(words)
   await expectTyped(page, commandsFor(words))
   expect(await screen(page)).toMatch(/^real\s+0m0\./m)
+})
+
+test('Desktop: no key is lost while the console gives way to Terminal 1', async ({ page }) => {
+  await typeWithoutBreak(page, (letter) => page.keyboard.press(letter))
+})
+
+test('the launcher keeps the keyboard when Terminal 1 opens under it', async ({ page }) => {
+  const boot = await openBooting(page, ShellMode.Desktop)
+  await page.keyboard.type('echo under')
+  const launcher = page.getByRole('menu')
+  await page.locator('[data-action="launcher"]').click()
+  await expect(launcher).toBeVisible()
+  boot.release()
+  await expect(status(page)).toContainText('Ready', { timeout: 60_000 })
+  await expect(launcher).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(launcher).toBeHidden()
+  await enter(page, ` >>${LOG}`)
+  await expect.poll(() => logged(page)).toEqual(['under'])
 })
 
 for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
@@ -308,11 +367,7 @@ test('a word still being composed goes to Terminal 1 with the rest', async ({
   browserName,
 }) => {
   test.skip(browserName !== 'chromium', 'Only Chromium can drive an input method from a test.')
-  const boot = await holdAsset(page, BOOT_PACKAGE)
-  await page.goto(shellUrl('/', ShellMode.Desktop))
-  await loaded(page)
-  await expect.poll(() => boot.count()).toBeGreaterThan(0)
-  await expect(page.locator('#terminal textarea')).toBeFocused()
+  const boot = await openBooting(page, ShellMode.Desktop)
   await page.keyboard.type('echo ')
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Input.imeSetComposition', { text: 'word', selectionStart: 4, selectionEnd: 4 })
@@ -325,19 +380,12 @@ test('a word still being composed goes to Terminal 1 with the rest', async ({
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
-  /** What a soft keyboard does for a key that inserts text. */
-  const softType = (page: Page, text: string) =>
-    page.locator('#terminal textarea').evaluate((element, data) => {
-      const edit = { data, inputType: 'insertText' }
-      element.dispatchEvent(new InputEvent('beforeinput', edit))
-      element.dispatchEvent(new InputEvent('input', edit))
-    }, text)
+  test('no soft key is lost while the console gives way to Terminal 1', async ({ page }) => {
+    await typeWithoutBreak(page, (letter) => softType(page, letter))
+  })
 
   test('the soft keyboard types into Terminal 1 before it opens', async ({ page }) => {
-    const boot = await holdAsset(page, BOOT_PACKAGE)
-    await page.goto(shellUrl('/', ShellMode.Desktop))
-    await loaded(page)
-    await expect.poll(() => boot.count()).toBeGreaterThan(0)
+    const boot = await openBooting(page, ShellMode.Desktop)
     await softType(page, 'echo soft')
     const release = await holdTerminals(page)
     boot.release()
@@ -351,10 +399,7 @@ test.describe('on a phone', () => {
   })
 
   test('the touch keys reach the first shell in order with typing', async ({ page }) => {
-    const boot = await holdAsset(page, BOOT_PACKAGE)
-    await page.goto(shellUrl('/', ShellMode.Console))
-    await loaded(page)
-    await expect.poll(() => boot.count()).toBeGreaterThan(0)
+    const boot = await openBooting(page, ShellMode.Console)
     const key = (name: string) =>
       page
         .getByRole('group', { name: 'Terminal keys' })

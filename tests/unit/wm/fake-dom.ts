@@ -430,6 +430,11 @@ export class FakeElement extends FakeTarget {
     return null
   }
 
+  /** Finds by tag name only. */
+  querySelector(tag: string): FakeElement | null {
+    return this.findFirst((el) => el !== this && el.tagName === tag.toUpperCase())
+  }
+
   focus(): void {
     this.ownerDocument.activeElement = this
   }

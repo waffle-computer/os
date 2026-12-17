@@ -3,9 +3,9 @@ import { ShellReadiness } from '../session/shell-startup'
 import { Phase } from '../session/state'
 import { describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
+import type { EarlyKeys } from './early-keys'
 import { FirstShell } from './first-shell'
 import type { HeldInput, InputSink } from './held-input'
-import type { PageKeys } from './page-keys'
 import type { ShellWm } from './shell/wm'
 
 const TERMINAL_ID_PREFIX = 'terminal-'
@@ -36,8 +36,8 @@ export interface ConsoleOptions {
 
 export interface TerminalsOptions extends ConsoleOptions {
   readonly wm: ShellWm
-  /** Keys pressed while a terminal opens and nothing else has the keyboard. */
-  readonly pageKeys: PageKeys
+  /** Takes the keyboard while a terminal opens and nothing else has it. */
+  readonly earlyKeys: EarlyKeys
   /** Whether the live boot has a shell to type into changed; a boot starts at `Starting`. */
   readonly shellChanged: (readiness: ShellReadiness) => void
   /** Reports an error on the console. */
@@ -52,6 +52,7 @@ function isLive(session: Session, bootId: number | undefined): boolean {
 /** Opens the `/dev/console` view in `mount` before any session exists. */
 export async function openConsole(mount: HTMLElement, options: ConsoleOptions): Promise<View> {
   const { held } = options
+  keepFocusOnPress(mount)
   const live = () => options.session()
   const attached = () => live()?.state.phase === Phase.Ready && Boolean(live()?.attached)
   const console = await openTerminal(mount, {
@@ -65,20 +66,20 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
     controlChanged: (armed) => options.controlChanged(armed),
     report: (error) => console.notice(describe(error)),
   })
-  keepFocusOnPadding(mount, console)
+  mount.addEventListener('click', (event) => {
+    if (event.target === mount) console.focus()
+  })
   return console
 }
 
 /**
  * The console is never a window, so its padding gets what a window body gets from the window
- * manager: a compatibility `mousedown` there never blurs the input, and a tap there focuses it.
+ * manager: a compatibility `mousedown` there never blurs the input, and (once the view is open) a
+ * tap there focuses it.
  */
-function keepFocusOnPadding(mount: HTMLElement, view: View): void {
+function keepFocusOnPress(mount: HTMLElement): void {
   mount.addEventListener('mousedown', (event) => {
     if (event.target === mount) event.preventDefault()
-  })
-  mount.addEventListener('click', (event) => {
-    if (event.target === mount) view.focus()
   })
 }
 
@@ -162,23 +163,23 @@ export class Terminals {
   }
 
   /**
-   * Opens a terminal window on the live boot and focuses it; `null` when it could not open. With
-   * no window focused, keys pressed meanwhile are for it.
+   * Opens a terminal window on the live boot and focuses it; `null` when it could not open. If
+   * nothing on the page has focus, keys pressed meanwhile are for it.
    */
   async open(): Promise<string | null> {
-    const { pageKeys, wm } = this.#options
+    const { earlyKeys } = this.#options
     const session = this.#options.session()
     if (!session || !isLive(session, session.state.bootId)) return null
-    if (wm.engine.focusedId === null) pageKeys.record()
+    earlyKeys.catch()
     const opening = this.#open(session)
     const ready = opening.then((term) => term?.port.io.ready ?? ShellReadiness.Ended)
     void this.#firstShell?.follow(ready)
     const term = await opening
     if (!term) {
-      pageKeys.drop()
+      earlyKeys.drop()
       return null
     }
-    pageKeys.replay()
+    earlyKeys.replay(term.mount)
     return term.id
   }
 

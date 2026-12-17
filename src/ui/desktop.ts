@@ -17,8 +17,8 @@ import {
 import { TouchKeys } from './accessory'
 import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
 import { setController, type ShellController, type ShellSnapshot } from './controller'
+import { EarlyKeys } from './early-keys'
 import { HeldInput } from './held-input'
-import { PageKeys } from './page-keys'
 import { bindLiveConfirmations, LiveConfirm, Recovery, StatusLine } from './recovery'
 import { ConsoleUi } from './shell/console-mode'
 import { DesktopUi } from './shell/desktop-mode'
@@ -94,8 +94,8 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
   elements.main.dataset.shell = mode
-  const typing: Typing = { held: new HeldInput(), pageKeys: new PageKeys(document) }
-  typing.pageKeys.record()
+  const typing: Typing = { held: new HeldInput(), earlyKeys: new EarlyKeys(elements.main) }
+  typing.earlyKeys.catch()
   let shell: Shell | undefined
   const options: ConsoleOptions = {
     session: () => shell?.session,
@@ -104,7 +104,7 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
   }
   const mount = document.querySelector<HTMLElement>('#terminal')!
   const console = await openConsole(mount, options).catch((error: unknown) => {
-    typing.pageKeys.drop()
+    typing.earlyKeys.drop()
     throw error
   })
   shell = new Shell(mode, elements, console, typing)
@@ -114,7 +114,7 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
 /** Where typing waits while no terminal can take it. */
 interface Typing {
   readonly held: HeldInput
-  readonly pageKeys: PageKeys
+  readonly earlyKeys: EarlyKeys
 }
 
 /**
@@ -191,7 +191,7 @@ class Shell implements ShellWmCallbacks {
     setController(this.#controller())
     this.#awaitShell()
     console.focus()
-    typing.pageKeys.replay()
+    typing.earlyKeys.replay(elements.console)
   }
 
   get session(): Session | undefined {

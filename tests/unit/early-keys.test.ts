@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { PageKeys } from '../../src/ui/page-keys'
+import { EarlyKeys } from '../../src/ui/early-keys'
 import { FakeDocument, FakeEvent, type FakeEventInit } from './wm/fake-dom'
 
 interface ReplayedInit extends FakeEventInit {
@@ -7,7 +7,7 @@ interface ReplayedInit extends FakeEventInit {
   readonly inputType?: string
 }
 
-/** Stands in for the DOM constructors `PageKeys` replays with. */
+/** Stands in for the DOM constructors `EarlyKeys` replays with. */
 class ReplayedEvent extends FakeEvent {
   readonly data: string | undefined
   readonly inputType: string | undefined
@@ -29,8 +29,10 @@ afterAll(() => {
 
 function setup() {
   const doc = new FakeDocument()
+  const mount = doc.createElement('div')
   const input = doc.createElement('textarea')
-  doc.body.append(input)
+  mount.append(input)
+  doc.body.append(mount)
   const received: string[] = []
   const note = (event: FakeEvent) => {
     const { data, inputType } = event as ReplayedEvent
@@ -38,36 +40,36 @@ function setup() {
     received.push(`${event.type} ${event.ctrlKey ? 'Ctrl+' : ''}${what}`)
   }
   for (const type of ['keydown', 'keyup', 'input']) input.addEventListener(type, note)
-  const press = (init: FakeEventInit, target = doc.body) => {
-    const event = new FakeEvent('keydown', init)
-    target.dispatchEvent(event)
-    target.dispatchEvent(new FakeEvent('keyup', init))
+  const dispatch = <T extends FakeEvent>(event: T) => {
+    doc.activeElement!.dispatchEvent(event)
     return event
   }
-  const paste = (text: string) => {
-    const event = Object.assign(new FakeEvent('paste'), {
-      clipboardData: { getData: () => text },
-    })
-    doc.body.dispatchEvent(event)
+  const press = (init: FakeEventInit) => {
+    const event = dispatch(new FakeEvent('keydown', init))
+    dispatch(new FakeEvent('keyup', init))
     return event
   }
-  const keys = new PageKeys(doc as unknown as Document)
-  return { doc, input, received, press, paste, keys }
+  const send = (type: string, fields: object) =>
+    dispatch(Object.assign(new FakeEvent(type), fields))
+  const paste = (text: string) => send('paste', { clipboardData: { getData: () => text } })
+  const keys = new EarlyKeys(doc.body as unknown as HTMLElement)
+  const replay = () => keys.replay(mount as unknown as Element)
+  return { doc, input, received, press, send, paste, keys, replay }
 }
 
-test('keys and pastes made before a terminal has focus replay into it in order', () => {
-  const { input, received, press, paste, keys } = setup()
-  keys.record()
-  // Recorded keys do nothing in the page: no scrolling, focus moves or quick find.
+test('keys and pastes made before a terminal has a view replay into it in order', () => {
+  const { doc, input, received, press, paste, keys, replay } = setup()
+  keys.catch()
+  // The field only passes keys on: no focus moves, and nothing is left in it.
   expect(press({ key: 'l' }).defaultPrevented).toBe(true)
   expect(press({ key: 'Tab' }).defaultPrevented).toBe(true)
   expect(paste('s -l').defaultPrevented).toBe(true)
-  keys.record()
+  keys.catch()
   press({ key: 'Enter' })
   expect(received).toEqual([])
 
   input.focus()
-  keys.replay()
+  replay()
   const replayed = [
     'keydown l',
     'keyup l',
@@ -78,16 +80,27 @@ test('keys and pastes made before a terminal has focus replay into it in order',
     'keyup Enter',
   ]
   expect(received).toEqual(replayed)
+  expect(doc.body.children).toHaveLength(1)
 
-  // The terminal has the keyboard now: nothing is recorded or replayed again.
-  expect(press({ key: 'x' }).defaultPrevented).toBe(false)
-  keys.replay()
+  replay()
   expect(received).toEqual(replayed)
 })
 
+test('text that no key press carried is kept once', () => {
+  const { received, send, keys, replay } = setup()
+  keys.catch()
+  send('input', { data: 'wo', inputType: 'insertCompositionText' })
+  send('compositionend', { data: 'word' })
+  send('input', { data: 'word', inputType: 'insertCompositionText' })
+  send('compositionend', { data: '' })
+  send('input', { data: '!', inputType: 'insertText' })
+  replay()
+  expect(received).toEqual(['input insertText:word', 'input insertText:!'])
+})
+
 test('browser shortcuts stay with the browser, and Ctrl+C is kept for the shell', () => {
-  const { input, received, press, keys } = setup()
-  keys.record()
+  const { received, press, keys, replay } = setup()
+  keys.catch()
   const shortcuts: FakeEventInit[] = [
     { key: 'r', ctrlKey: true },
     { key: 'd', ctrlKey: true },
@@ -100,32 +113,28 @@ test('browser shortcuts stay with the browser, and Ctrl+C is kept for the shell'
   ]
   for (const init of shortcuts) expect(press(init).defaultPrevented).toBe(false)
   expect(press({ key: 'c', ctrlKey: true }).defaultPrevented).toBe(true)
-  input.focus()
-  keys.replay()
+  replay()
   expect(received).toEqual(['keydown Ctrl+c', 'keyup Ctrl+c'])
 })
 
-test('a key for a focused element, or one already handled, is not recorded', () => {
-  const { doc, input, received, press, keys } = setup()
+test('an element that has focus keeps it and its keys', () => {
+  const { doc, received, press, keys, replay } = setup()
   const button = doc.createElement('button')
   doc.body.append(button)
-  keys.record()
-  expect(press({ key: 'Enter' }, button).defaultPrevented).toBe(false)
-  const handled = new FakeEvent('keydown', { key: 'Enter' })
-  handled.preventDefault()
-  doc.body.dispatchEvent(handled)
-  input.focus()
-  keys.replay()
+  button.focus()
+  keys.catch()
+  expect(doc.activeElement).toBe(button)
+  expect(press({ key: 'Enter' }).defaultPrevented).toBe(false)
+  replay()
   expect(received).toEqual([])
 })
 
-test('dropping forgets what was recorded and gives the page its keys back', () => {
-  const { input, received, press, keys } = setup()
-  keys.record()
+test('when no terminal opens, the field goes and takes what it caught', () => {
+  const { doc, received, press, keys, replay } = setup()
+  keys.catch()
   press({ key: 'a' })
   keys.drop()
-  expect(press({ key: 'Enter' }).defaultPrevented).toBe(false)
-  input.focus()
-  keys.replay()
+  expect(doc.body.children).toHaveLength(1)
+  replay()
   expect(received).toEqual([])
 })
