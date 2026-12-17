@@ -36,6 +36,7 @@ import {
   type DismissReasonValue,
   type LayerEntry,
 } from './layers'
+import { requestedFill } from './layout-fill'
 import { renderedFloatingRect, solveFloating } from './layout-floating'
 import { kioskCycle, solveKiosk } from './layout-kiosk'
 import { DEFAULT_SCROLL_FRACTION, solveScrolling } from './layout-scrolling'
@@ -45,6 +46,7 @@ import {
   InteractionKind,
   MAIN_OUTPUT,
   ShellMode,
+  WindowFill,
   type Interaction,
   type InteractionKindValue,
   type OutputPolicyInput,
@@ -97,6 +99,11 @@ interface LastConfigure {
   readonly width: number
   readonly height: number
   readonly statesKey: string
+  /**
+   * A layout or a fill sized the window and the client has not taken its floating size since, so
+   * a commit may still answer an earlier configure.
+   */
+  readonly imposed: boolean
 }
 
 interface ConfigureEffect {
@@ -429,6 +436,8 @@ export class WmEngine {
     const height = Math.max(0, Math.round(placement.configure.height))
     const statesKey = states.toSorted((a, b) => a - b).join(',')
     const prev = this.#lastConfigure.get(win.id)
+    const imposed = !this.#floatsFree(win) || (prev?.imposed ?? false)
+    this.#lastConfigure.set(win.id, { width, height, statesKey, imposed })
     const force = win.pendingStateReply
     const same =
       prev !== undefined &&
@@ -436,7 +445,6 @@ export class WmEngine {
       prev.height === height &&
       prev.statesKey === statesKey
     if (same && !force) return null
-    this.#lastConfigure.set(win.id, { width, height, statesKey })
     if (force) this.#windows.set(win.id, { ...win, pendingStateReply: false })
     return { id: win.id, size: { width, height }, states, force }
   }
@@ -536,6 +544,7 @@ export class WmEngine {
         ? command.output
         : MAIN_OUTPUT
     const output = this.#outputs.get(outputId)!
+    const committed = command.committed ?? { width: 0, height: 0 }
     const win: WmWindow = {
       id: command.id,
       kind: command.windowKind,
@@ -545,7 +554,8 @@ export class WmEngine {
       title: command.title ?? '',
       appId: command.appId ?? '',
       constraints: { ...DEFAULT_CONSTRAINTS, ...command.constraints },
-      committed: command.committed ?? { width: 0, height: 0 },
+      committed,
+      natural: committed,
       requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
       pendingStateReply: command.stateReply ?? false,
     }
@@ -591,8 +601,20 @@ export class WmEngine {
     const win = this.#windows.get(id)
     if (!win) return false
     if (win.committed.width === width && win.committed.height === height) return false
-    this.#windows.set(id, { ...win, committed: { width, height } })
+    const committed = { width, height }
+    const natural = this.#choseSize(win, committed) ? committed : win.natural
+    this.#windows.set(id, { ...win, committed, natural })
     if (this.#anchor?.windowId === id && this.#anchor.ended) this.#bakeAnchor()
+    return true
+  }
+
+  /** Whether the client picked this size itself, rather than to fit a layout or a fill. */
+  #choseSize(win: WmWindow, size: Size): boolean {
+    if (!this.#floatsFree(win)) return false
+    const last = this.#lastConfigure.get(win.id)
+    if (!last?.imposed) return true
+    if (size.width !== last.width || size.height !== last.height) return false
+    this.#lastConfigure.set(win.id, { ...last, imposed: false })
     return true
   }
 
@@ -689,6 +711,11 @@ export class WmEngine {
     return floating ? output : null
   }
 
+  /** Nothing but the window itself decides its size: it floats, and fills nothing. */
+  #floatsFree(win: WmWindow): boolean {
+    return requestedFill(win) === WindowFill.None && this.#floatingDesktop(win) !== null
+  }
+
   /** The most recently focused window on output `outputId` other than `except`. */
   #frontOf(outputId: string, except: string | null = null): string | undefined {
     return this.#focusMru.find((id) => id !== except && this.#windows.get(id)?.output === outputId)
@@ -735,8 +762,11 @@ export class WmEngine {
     if (!win || !output || !canInteract(win, kind, edge)) return false
     this.#bakeAnchor()
     this.#interaction = { kind, windowId: id, edge }
-    output.floating.markUserPositioned(id)
-    if (kind === InteractionKind.Resize) this.#armAnchor(win, edge)
+    // The pointer takes the window from where it is drawn.
+    output.floating.move(id, 0, 0, computeWorkArea(output.viewport))
+    if (kind !== InteractionKind.Resize) return true
+    output.floating.markUserSized(id)
+    this.#armAnchor(win, edge)
     return true
   }
 
@@ -876,6 +906,7 @@ export class WmEngine {
     const from = this.#outputs.get(win.output)!
     const to = this.#outputs.get(outputId)!
     const rect = from.floating.getRect(win.id)
+    const userSized = from.floating.isUserSized(win.id)
     const fraction = from.scroll.get(win.id) ?? DEFAULT_SCROLL_FRACTION
     from.floating.remove(win.id)
     from.tiling.remove(win.id)
@@ -887,6 +918,7 @@ export class WmEngine {
     if (!rect) return
     const size = { width: rect.width, height: rect.height }
     to.floating.ensureWindow(win.id, computeWorkArea(to.viewport), win.constraints, size)
+    if (userSized) to.floating.markUserSized(win.id)
   }
 
   #installRestore(input: unknown): boolean {

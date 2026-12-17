@@ -67,6 +67,11 @@ export interface WmWindow {
   readonly constraints: WindowConstraints
   /** The last size the client actually committed (0×0 for terminals). */
   readonly committed: Size
+  /**
+   * The content size the client chose: the one it mapped with, or the last it picked while its
+   * window floated free (0×0 for terminals). Sizes it commits to fit a layout never land here.
+   */
+  readonly natural: Size
   /** WM-owned requested state; clients only request transitions. */
   readonly requested: WindowStateSet
   /** A client state request awaits a configure reply. */
