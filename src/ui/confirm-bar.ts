@@ -35,9 +35,9 @@ export interface BannerOptions {
   readonly detail?: string
   readonly actions: readonly BannerAction[]
   /**
-   * Recovery banners, shown when no shell is live, take keyboard focus and handle their keys,
-   * also while focus rests on nothing (a browser may drop it to `<body>` when another window
-   * closes). Live banners never take focus from the terminal.
+   * A banner with actions to offer while no shell is live takes keyboard focus and handles its
+   * keys, also while focus rests on nothing (a browser may drop it to `<body>` when another window
+   * closes). Notices and live banners leave focus where it is.
    */
   readonly takeFocus?: boolean
 }
@@ -69,8 +69,8 @@ const BANNER_CONTEXT = 'Banner'
 
 /**
  * Plain keys, letters in either case. Bindings match modifiers exactly and never during IME
- * composition, so browser shortcuts (Ctrl/Cmd+R reloads, Ctrl+T opens a tab), Alt chords and keys
- * an input method is still composing never run an action.
+ * composition, so browser shortcuts (Ctrl/Cmd+R reloads), Alt chords and keys an input method is
+ * still composing never run an action.
  */
 const BANNER_KEYMAP: readonly KeymapEntry[] = [
   { keys: 'Enter', command: BannerCommand.Accept, context: BANNER_CONTEXT },
@@ -90,7 +90,7 @@ const SCRIPT_FOCUS_TAB_INDEX = -1
  * instead of covering them. Serialized (at most one active confirmation); a live confirmation
  * never steals focus or global `Enter` from the terminal, cancels on `Escape` (a pending request
  * is a WM layer) or caller `AbortSignal`, and requires explicit click or keyboard focus into the
- * bar to confirm. Recovery banners take focus and handle their own keys.
+ * bar to confirm. A banner shown with `takeFocus` takes focus and handles its own keys.
  */
 export class ConfirmBar {
   readonly #root: HTMLElement
