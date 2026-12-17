@@ -249,6 +249,11 @@ export class PhoneView {
     return { progress: 0, slot: this.#front }
   }
 
+  /** The card the overview opens on and returns to: the front app's, unless it was flicked. */
+  get #frontCard(): string | undefined {
+    return this.#order.findLast((id) => !this.#flicked.has(id))
+  }
+
   /** Nothing is moving the strip on purpose: it shows the engine's front app. */
   get #idle(): boolean {
     return !this.#overview && this.#drag === null && this.#pending === null
@@ -323,7 +328,10 @@ export class PhoneView {
 
   #opened(): void {
     this.#dropLifts()
-    if (this.#motion.progress.target !== 1) this.#settle({ progress: 1, slot: this.#front }, null)
+    if (this.#motion.progress.target === 1) return
+    const card = this.#frontCard
+    const slot = card === undefined ? this.#order.length : this.#order.indexOf(card)
+    this.#settle({ progress: 1, slot }, null)
   }
 
   /**
@@ -349,7 +357,7 @@ export class PhoneView {
   #focusFront(): void {
     const active = this.#doc.activeElement as HTMLElement | null
     if (active && this.#layer.contains(active)) active.blur()
-    this.#deck.focus(this.#order.at(-1) ?? null)
+    this.#deck.focus(this.#frontCard ?? null)
   }
 
   #deactivate(): void {
@@ -474,11 +482,17 @@ export class PhoneView {
 
   /** A flicked card out of sight asks its window to close. */
   #landFlicks(): void {
+    let restored = false
     for (const [id, state] of Array.from(this.#flicked)) {
       if (state !== FlickState.Flying || !this.#motion.lifts.get(id)?.resting) continue
       this.#flicked.set(id, FlickState.Closing)
       this.#actions.run([{ kind: WmCommandKind.Close, id }])
+      // Out of the overview, a window still there (a slow or declined close) is drawn in place.
+      if (this.#overview) continue
+      this.#flicked.delete(id)
+      restored = this.#motion.lifts.delete(id) || restored
     }
+    if (restored) this.#draw()
   }
 
   #nearEdge(x: number): boolean {
@@ -680,8 +694,9 @@ export class PhoneView {
     this.#settle({ progress: 0, slot }, null, [focus, CLOSE_OVERVIEW], SpringPreset.AppSwitch)
   }
 
+  /** Zooms into the front app, or the next one when the front card was flicked away. */
   #returnToFront(): void {
-    const front = this.#order.at(-1)
+    const front = this.#frontCard
     if (front === undefined) {
       this.#actions.run([CLOSE_OVERVIEW])
       return

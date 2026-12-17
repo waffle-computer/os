@@ -704,6 +704,13 @@ export class WmEngine {
     return true
   }
 
+  /** The interaction in progress on output `outputId`, if any. */
+  #interactionOn(outputId: string): Interaction | null {
+    const interaction = this.#interaction
+    if (!interaction) return null
+    return this.#windows.get(interaction.windowId)?.output === outputId ? interaction : null
+  }
+
   /** Whether the pointer moves or resizes window `id` (a swipe moves the whole output). */
   #dragging(id: string): boolean {
     const interaction = this.#interaction
@@ -791,8 +798,10 @@ export class WmEngine {
     const output = this.#outputs.get(outputId)
     if (!output || output.layout === layout) return false
     this.#bakeAnchor()
-    // A swipe outlives the change: a single-app output draws the same whatever its layout.
-    if (this.#interaction?.kind !== InteractionKind.Swipe) this.#interaction = null
+    // A move or resize on this output ends; a swipe outlives the change, as a single-app output
+    // draws the same whatever its layout.
+    const interaction = this.#interactionOn(outputId)
+    if (interaction && interaction.kind !== InteractionKind.Swipe) this.#interaction = null
     output.layout = layout
     this.#revision++
     return true
@@ -804,9 +813,8 @@ export class WmEngine {
     this.#bakeAnchor()
     output.viewport = viewport
     this.#closeStaleOverview(fx)
-    if (this.#interaction?.kind === InteractionKind.Swipe && !this.#single(output)) {
-      this.#interaction = null
-    }
+    const swiping = this.#interactionOn(outputId)?.kind === InteractionKind.Swipe
+    if (swiping && !this.#single(output)) this.#interaction = null
     return true
   }
 

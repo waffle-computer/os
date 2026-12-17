@@ -1,5 +1,12 @@
 import type { View } from '../../terminal/terminal'
-import { MAIN_OUTPUT, Presentation, WindowStateKey, type LayerEntry, type WmFrame } from '../../wm'
+import {
+  MAIN_OUTPUT,
+  OVERVIEW_LAYER,
+  Presentation,
+  WindowStateKey,
+  type LayerEntry,
+  type WmFrame,
+} from '../../wm'
 import { CONSOLE_PANEL_LAYER, ConsolePanel } from './console-panel'
 import { LAUNCHER_LAYER, Launcher } from './launcher'
 import { TopBar } from './top-bar'
@@ -100,6 +107,7 @@ export class DesktopUi implements ShellUi {
     this.#opening = false
     this.#setLive(false)
     this.#launcher.hide()
+    this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
     this.#panel.toStage()
   }
 
@@ -130,10 +138,13 @@ export class DesktopUi implements ShellUi {
     void this.#ctx.newTerminal()
   }
 
-  /** The overview comes forward over the launcher and the console panel, which close first. */
+  /**
+   * The overview comes forward over the launcher and the console panel, which close first. It
+   * belongs to a live shell's windows, like the console panel.
+   */
   toggleOverview(): boolean {
     const output = this.#ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
-    if (output?.presentation !== Presentation.Single) return false
+    if (!this.#live || output?.presentation !== Presentation.Single) return false
     this.#launcher.hide()
     this.#panel.hide()
     return this.#ctx.wm.toggleOverview()

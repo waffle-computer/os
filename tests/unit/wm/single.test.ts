@@ -189,6 +189,39 @@ describe('Single-app presentation', () => {
     expect(rect()).toEqual(before)
   })
 
+  test('another output changing size or layout leaves a swipe and a move alone', () => {
+    const side: WmCommand = {
+      kind: WmCommandKind.AttachOutput,
+      id: 'side',
+      viewport: DEFAULT_VIEWPORT,
+    }
+    const h = phone(addTerminal('t1'), addTerminal('t2'), side, BEGIN_SWIPE)
+    h.engine.run([
+      {
+        kind: WmCommandKind.SetViewport,
+        output: 'side',
+        viewport: { ...DEFAULT_VIEWPORT, width: 1000 },
+      },
+      { kind: WmCommandKind.SetLayout, output: 'side', layout: LayoutMode.Tiling },
+    ])
+    expect(visibleIds(h).toSorted()).toEqual(['t1', 't2'])
+
+    const desktop = createEngine()
+    desktop.engine.run([
+      addWayland('wl-1', SIZE),
+      side,
+      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
+    ])
+    desktop.engine.run([
+      { kind: WmCommandKind.SetLayout, output: 'side', layout: LayoutMode.Tiling },
+    ])
+    expect(desktop.engine.interacting).toBe(true)
+    desktop.engine.run([
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
+    ])
+    expect(desktop.engine.interacting).toBe(false)
+  })
+
   test('leaving the phone ends a swipe', () => {
     const h = phone(addTerminal('t1'), addTerminal('t2'))
     h.engine.run([BEGIN_SWIPE])

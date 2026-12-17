@@ -116,6 +116,11 @@ function animatedOverview(...ids: string[]): ViewHarness {
   return h
 }
 
+/** The vertical part of the card transform drawn for `id`. */
+function cardY(h: ViewHarness, id: string): string | undefined {
+  return h.frameOf(id).style.transform?.split(', ')[1]
+}
+
 /** Flicks card `id` up and lets go. */
 function flick(h: ViewHarness, id: string): void {
   swipe(h, card(h, id), { x: MID_X, y: 400 }, { x: MID_X, y: 300 }, 100)
@@ -375,13 +380,12 @@ describe('Phone overview', () => {
   test('a lift abandoned mid-drag drops the card back', () => {
     const h = phone('t1', 't2')
     h.views.toggleOverview()
-    const lift = (id: string) => h.frameOf(id).style.transform?.split(', ')[1]
     card(h, 't1').dispatchEvent(pointer('pointerdown', { x: MID_X, y: 400 }, 0))
     h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X, y: 250 }, 300))
-    expect(lift('t1')).not.toBe(lift('t2'))
+    expect(cardY(h, 't1')).not.toBe(cardY(h, 't2'))
     h.doc.body.dispatchEvent(pointer('pointercancel', { x: MID_X, y: 250 }, 300))
     expect(h.log.closes).toEqual([])
-    expect(lift('t1')).toBe(lift('t2'))
+    expect(cardY(h, 't1')).toBe(cardY(h, 't2'))
   })
 
   test('a drag let go outside the strip never eats a later keyboard click', () => {
@@ -533,6 +537,82 @@ describe('Phone motion', () => {
     }
     expect(Math.min(...scales)).toBeGreaterThanOrEqual(0.6)
     expect(Math.max(...scales)).toBeLessThanOrEqual(1)
+  })
+
+  test('a front card that lands after the overview closed is drawn back while its window stays', () => {
+    const h = phone('t1')
+    h.mount(addWayland('wl-1', { width: 300, height: 300 }))
+    h.doc.defaultView.prefersReducedMotion = false
+    h.views.toggleOverview()
+    settle(h)
+    flick(h, 'wl-1')
+    escape(h)
+    settle(h)
+    // The client was asked to close and has not (yet): it is still the app in front.
+    expect(h.log.closes).toEqual(['wl-1'])
+    expectApp(h, 'wl-1')
+    expect(h.frameOf('wl-1').style.transform ?? '').toBe('')
+    expect(find(h, 'wos-wm').hasAttribute('data-wm-cards')).toBe(false)
+  })
+
+  test('a card that lands after the overview closed is drawn in place when it comes back', () => {
+    const h = animatedOverview('t1', 't2')
+    flick(h, 't1')
+    escape(h)
+    settle(h)
+    expect(h.log.closes).toEqual(['t1'])
+    swipe(h, find(h, 'wos-home-handle'), { x: 60, y: HANDLE_Y }, { x: 300, y: HANDLE_Y }, 1000)
+    settle(h)
+    expectApp(h, 't1')
+    expect(h.frameOf('t1').style.transform ?? '').toBe('')
+  })
+
+  test('a card that lands in the overview stays out of it until the overview closes', () => {
+    const h = animatedOverview('t1', 't2')
+    flick(h, 't1')
+    settle(h)
+    expect(h.log.closes).toEqual(['t1'])
+    expect(overviewOpen(h)).toBe(true)
+    expect(cardY(h, 't1')).not.toBe(cardY(h, 't2'))
+    escape(h)
+    settle(h)
+    h.views.toggleOverview()
+    settle(h)
+    expect(cardY(h, 't1')).toBe(cardY(h, 't2'))
+  })
+
+  test('returning from the overview skips a front card that was flicked away', () => {
+    for (const leave of [
+      (h: ViewHarness) => find(h, 'wos-overview').click(),
+      (h: ViewHarness) => chord(h, 'KeyO'),
+    ]) {
+      const h = animatedOverview('t1', 't2')
+      flick(h, 't2')
+      leave(h)
+      settle(h)
+      expect(overviewOpen(h)).toBe(false)
+      expect(h.engine.focusedId).toBe('t1')
+      expect(h.log.closes).toEqual(['t2'])
+    }
+    const last = animatedOverview('t1')
+    flick(last, 't1')
+    find(last, 'wos-overview').click()
+    expect(overviewOpen(last)).toBe(false)
+    settle(last)
+    expect(last.log.closes).toEqual(['t1'])
+  })
+
+  test('reopened while the front card still flies off, the overview focuses the next card', () => {
+    const h = animatedOverview('t1', 't2')
+    flick(h, 't2')
+    escape(h)
+    h.views.toggleOverview()
+    expect(h.doc.activeElement).toBe(card(h, 't1'))
+    settle(h)
+    expect(h.log.closes).toEqual(['t2'])
+    expect(overviewOpen(h)).toBe(true)
+    // The strip rests on the card it focused.
+    expect(h.frameOf('t1').style.transform).toMatch(/^translate\(0px, /)
   })
 
   test('a flicked card closes its window only once it is out of sight', () => {

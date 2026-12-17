@@ -1,9 +1,10 @@
 import { expect, type Locator, type Page } from '@playwright/test'
+import { LauncherItem } from '../../src/ui/shell/launcher'
 import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { test } from './workspace'
+import { confirmBar, halted, test } from './workspace'
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
@@ -289,4 +290,19 @@ test('the console button keeps the right edge of the status bar with no app open
   await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
   await expect(appPill(page)).toBeHidden()
   expect(await consoleButton.boundingBox()).toEqual(withApp)
+})
+
+test('the overview belongs to a live shell: powering off closes it, and it stays shut', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await page.keyboard.press('Alt+Shift+O')
+  await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
+  await page.locator('.wos-top-launcher').click()
+  await page.locator(`.wos-launcher-item[data-item="${LauncherItem.PowerOff}"]`).click()
+  await halted(page)
+  await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
+  await page.keyboard.press('Alt+Shift+O')
+  expect((await snapshot(page)).overviewOpen).toBe(false)
+  await expect(confirmBar(page, 'halted')).toBeFocused()
 })
