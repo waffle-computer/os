@@ -16,6 +16,7 @@ import {
   KeyboardStateTracker,
   LayerKind,
   mapKeyboardCodeToEvdev,
+  NO_CONFIGURE,
   WindowKind,
   WindowStateKey,
   WmCommandKind,
@@ -162,6 +163,8 @@ interface MountedWindow {
   snapshot: ToplevelStateSnapshot
   logicalWidth: number
   logicalHeight: number
+  /** Which of the window manager's configures the last commit answered. */
+  answers: number
   mapped: boolean
   /** Set once, when its toplevel goes away. Nothing that arrives later may map or draw it. */
   closed: boolean
@@ -472,6 +475,7 @@ export class CompositorHost {
     size: Size,
     states: readonly WindowStateFlagValue[],
     force: boolean,
+    serial: number,
   ): void {
     if (this.#disposed) return
     const win = this.#windowById.get(windowId)
@@ -484,6 +488,7 @@ export class CompositorHost {
       height: size.height,
       states,
       force,
+      wmSerial: serial,
     })
   }
 
@@ -999,6 +1004,7 @@ export class CompositorHost {
       snapshot,
       logicalWidth: 0,
       logicalHeight: 0,
+      answers: NO_CONFIGURE,
       mapped: false,
       closed: false,
       requested: snapshot.requested,
@@ -1387,14 +1393,18 @@ export class CompositorHost {
       mounted.canvas.style.height = `${height}px`
     }
     if (!ownerWindow) return
-    // Unchanged sizes stop here: a 60 FPS client must not cost a WM solve per frame (#22).
-    if (ownerWindow.logicalWidth === width && ownerWindow.logicalHeight === height) return
+    // Frames that change nothing stop here: a 60 FPS client must not cost a WM solve each (#22).
+    const { answers } = payload
+    const sameSize = ownerWindow.logicalWidth === width && ownerWindow.logicalHeight === height
+    if (sameSize && ownerWindow.answers === answers) return
     ownerWindow.logicalWidth = width
     ownerWindow.logicalHeight = height
+    ownerWindow.answers = answers
     ownerWindow.surfaceHost.style.width = `${width}px`
     ownerWindow.surfaceHost.style.height = `${height}px`
     if (!ownerWindow.mapped) return
-    this.#wm.run([{ kind: WmCommandKind.CommitSize, id: ownerWindow.windowId, width, height }])
+    const id = ownerWindow.windowId
+    this.#wm.run([{ kind: WmCommandKind.CommitSize, id, width, height, answers }])
   }
 
   #trackSubsurfaces(win: MountedWindow, rootPayload: SurfaceCommitPayload): void {

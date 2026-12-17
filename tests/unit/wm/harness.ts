@@ -1,6 +1,7 @@
 import {
   DEFAULT_VIEWPORT,
   MAIN_OUTPUT,
+  NO_CONFIGURE,
   WindowKind,
   WmCommandKind,
   WmEngine,
@@ -89,6 +90,8 @@ export interface EngineHarness {
   readonly engine: WmEngine
   readonly clock: ManualClock
   readonly log: EffectLog
+  /** The serial of the last configure each window was sent. */
+  readonly serials: Map<string, number>
   /** Runs inside a port effect, to exercise re-entry. */
   onEffect: ((name: string) => void) | null
 }
@@ -102,10 +105,12 @@ export interface EngineHarnessInit {
 export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
   const clock = new ManualClock()
   const log = emptyLog()
+  const serials = new Map<string, number>()
   const harness: EngineHarness = {
     engine: undefined as unknown as WmEngine,
     clock,
     log,
+    serials,
     onEffect: null,
   }
   const note = (name: string) => {
@@ -114,8 +119,9 @@ export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
   }
   const engine = new WmEngine(
     {
-      configure: (id, size, states, force) => {
-        log.configures.push({ id, width: size.width, height: size.height, states, force })
+      configure: (id, { width, height }, states, force, serial) => {
+        log.configures.push({ id, width, height, states, force })
+        serials.set(id, serial)
         note('configure')
       },
       focusChanged: (id) => {
@@ -160,6 +166,12 @@ export function addTerminal(
   extra: Partial<Omit<AddWindowCommand, 'kind' | 'id' | 'windowKind'>> = {},
 ): AddWindowCommand {
   return { kind: WmCommandKind.AddWindow, id, windowKind: WindowKind.Terminal, ...extra }
+}
+
+/** A client commits a size once it has acknowledged the last configure it was sent. */
+export function commitSize(h: EngineHarness, id: string, width: number, height: number): void {
+  const answers = h.serials.get(id) ?? NO_CONFIGURE
+  h.engine.run([{ kind: WmCommandKind.CommitSize, id, width, height, answers }])
 }
 
 export function rectOf(harness: EngineHarness, id: string) {

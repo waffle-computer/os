@@ -144,6 +144,8 @@ export interface SurfaceCommitEvent {
   readonly inputRegion: readonly Rect[] | null
   readonly viewport: ViewportSnapshot | null
   readonly windowGeometry: Rect | null
+  /** The window manager's serial of the configure this commit answers. */
+  readonly answers: number
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   readonly hasFrameCallbacks: boolean

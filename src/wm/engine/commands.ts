@@ -79,6 +79,8 @@ export type WmCommand =
       readonly id: string
       readonly width: number
       readonly height: number
+      /** The serial of the last configure the client had acknowledged when it committed. */
+      readonly answers: number
     }
   | {
       readonly kind: typeof WmCommandKind.StateRequest

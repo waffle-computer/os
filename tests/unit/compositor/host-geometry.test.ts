@@ -133,6 +133,26 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     }
   })
 
+  test('a same-size commit that answers a new configure is reported once', async () => {
+    const h = createHostHarness()
+    try {
+      await mapToplevel(h)
+      const { wmSerial } = configures(h).at(-1)!
+      h.runs.length = 0
+      h.deliver({
+        type: WorkerOutType.SurfaceCommit,
+        payload: makeShmCommit(320, 240, { commitSeq: 2, answers: wmSerial }),
+      })
+      await h.flush()
+      expect(h.runs).toEqual([[WmCommandKind.CommitSize]])
+      h.posted.length = 0
+      await expectNoopCommit(h, makeShmCommit(320, 240, { commitSeq: 3, answers: wmSerial }))
+      expect(configures(h)).toEqual([])
+    } finally {
+      h.dispose()
+    }
+  })
+
   test('set_title after a user maximize keeps the window maximized', async () => {
     const h = createHostHarness()
     try {
@@ -195,6 +215,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
           height: 688,
           states: [WindowStateFlag.Activated, WindowStateFlag.Maximized],
           force: true,
+          wmSerial: 1,
         },
       ])
 

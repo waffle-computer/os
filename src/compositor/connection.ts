@@ -1,3 +1,4 @@
+import { NO_CONFIGURE } from '../wm/contract'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {
   ClientTransport,
@@ -451,13 +452,14 @@ export class WaylandConnection {
     width: number,
     height: number,
     states: readonly number[],
+    wmSerial: number = NO_CONFIGURE,
   ): number {
     const statesBytes = new Uint8Array(states.length * 4)
     const view = new DataView(statesBytes.buffer)
     for (let i = 0; i < states.length; i++) {
       view.setUint32(i * 4, states[i]!, true)
     }
-    toplevel.lastSentConfigure = { width, height, states: states.slice(), force: false }
+    toplevel.lastSentConfigure = { width, height, states: states.slice(), force: false, wmSerial }
     toplevel.coalescedConfigure = null
     this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Configure, [
       width,
@@ -465,7 +467,7 @@ export class WaylandConnection {
       statesBytes,
     ])
     const serial = this.nextSerial()
-    toplevel.xdgSurface.pendingConfigures.push({ serial, width, height })
+    toplevel.xdgSurface.pendingConfigures.push({ serial, width, height, wmSerial })
     this.sendEvent(toplevel.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,
     ])
@@ -478,17 +480,18 @@ export class WaylandConnection {
     height: number,
     states: readonly number[],
     force: boolean,
+    wmSerial: number,
   ): number | null {
     if (this.#dead || toplevel.destroyed || toplevel.xdgSurface.destroyed) return null
     if (!toplevel.xdgSurface.initialConfigureSent) return null
-    const next: ToplevelConfigureSpec = { width, height, states: states.slice(), force }
+    const next: ToplevelConfigureSpec = { width, height, states: states.slice(), force, wmSerial }
     // Maximize and fullscreen transitions bypass resize coalescing once the initial handshake
     // is acknowledged, superseding any older queued geometry regardless of ack ordering.
     if (
       toplevel.xdgSurface.initialAcked &&
       hasMaximizeOrFullscreenTransition(toplevel.lastSentConfigure, next)
     ) {
-      return this.sendToplevelConfigure(toplevel, next.width, next.height, next.states)
+      return this.sendToplevelConfigure(toplevel, width, height, states, wmSerial)
     }
     if (toplevel.xdgSurface.pendingConfigures.length > 0) {
       // A later layout configure must not erase a pending state reply.
@@ -496,8 +499,8 @@ export class WaylandConnection {
       toplevel.coalescedConfigure = { ...next, force: forced }
       return null
     }
-    if (!force && sameToplevelConfigure(toplevel.lastSentConfigure, next)) return null
-    return this.sendToplevelConfigure(toplevel, next.width, next.height, next.states)
+    // Sent even when it repeats the last configure: the client may have resized itself since.
+    return this.sendToplevelConfigure(toplevel, width, height, states, wmSerial)
   }
 
   flushCoalescedToplevelConfigure(toplevel: XdgToplevelState): number | null {
@@ -506,8 +509,13 @@ export class WaylandConnection {
     const pending = toplevel.coalescedConfigure
     if (!pending) return null
     toplevel.coalescedConfigure = null
-    if (!pending.force && sameToplevelConfigure(toplevel.lastSentConfigure, pending)) return null
-    return this.sendToplevelConfigure(toplevel, pending.width, pending.height, pending.states)
+    const { width, height, states, wmSerial } = pending
+    if (!pending.force && sameToplevelConfigure(toplevel.lastSentConfigure, pending)) {
+      // The client acknowledged this very configure under an older serial.
+      toplevel.xdgSurface.answers = wmSerial
+      return null
+    }
+    return this.sendToplevelConfigure(toplevel, width, height, states, wmSerial)
   }
 
   sendToplevelClose(toplevel: XdgToplevelState): void {
@@ -527,6 +535,7 @@ export class WaylandConnection {
       serial,
       width: popup.geometry.width,
       height: popup.geometry.height,
+      wmSerial: NO_CONFIGURE,
     })
     this.sendEvent(popup.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,

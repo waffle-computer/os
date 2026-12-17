@@ -15,6 +15,7 @@ import {
 import type { DisplayHostGpuClient, WaylandRuntimePort } from '../../../src/session/wayland'
 import {
   DEFAULT_WINDOW_STATE,
+  NO_CONFIGURE,
   WmEngine,
   type WmCommand,
   type WmCommandKindValue,
@@ -85,6 +86,7 @@ export function makeShmCommit(
     subsurfacesBelow: [],
     subsurfacesAbove: [],
     windowGeometry: null,
+    answers: NO_CONFIGURE,
     hasFrameCallbacks: false,
     ...patch,
   }
@@ -102,8 +104,8 @@ export function createHostHarness(
   const hostRef: { current: CompositorHost | null } = { current: null }
   const engine = new WmEngine(
     {
-      configure: (id, size, states, force) =>
-        hostRef.current?.handleWindowConfigure(id, size, states, force),
+      configure: (id, size, states, force, serial) =>
+        hostRef.current?.handleWindowConfigure(id, size, states, force, serial),
       focusChanged: () => {},
       focusRefreshed: () => {},
       closeRequested: () => {},
