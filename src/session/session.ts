@@ -304,6 +304,10 @@ export class Session {
     return this.primaryIo.send(bytes)
   }
 
+  writeReply(bytes: Uint8Array): Promise<void> {
+    return this.primaryIo.reply(bytes)
+  }
+
   /**
    * Commit `state` now; `onChange` hears of it once the operation publishing it yields. A settled
    * state ends the start or reset in flight, so their markers clear before it is announced: an
