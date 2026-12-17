@@ -13,7 +13,7 @@ import {
   type Size,
   type WindowStateFlagValue,
 } from '../wm'
-import { accessory } from './accessory'
+import { TouchKeys } from './accessory'
 import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
 import { setController, type ShellController, type ShellSnapshot } from './controller'
 import { bindLiveConfirmations, LiveConfirm, Recovery, StatusLine } from './recovery'
@@ -113,7 +113,7 @@ class Shell implements ShellWmCallbacks {
   readonly #terminals: Terminals
   readonly #ui: ShellUi
   readonly #abort = new AbortController()
-  readonly controlChanged: (armed: boolean) => void
+  readonly #keys: TouchKeys
   #session: Session | undefined
   #compositor: CompositorHost | undefined
   #compositorGeneration = 0
@@ -161,7 +161,12 @@ class Shell implements ShellWmCallbacks {
     }
     this.#ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
     status.onChange = (text) => this.#ui.status(text)
-    this.controlChanged = accessory(() => this.#ui.visibleView())
+    this.#keys = new TouchKeys(document.querySelector<HTMLElement>('#keys')!, elements.main, () =>
+      this.#ui.visibleView(),
+    )
+    const { frame } = this.#wm.engine
+    frame.subscribe((next) => this.#keys.render(next), this.#abort.signal)
+    this.#keys.render(frame.get())
     fitViewport(() => this.#fit())
     setController(this.#controller())
     console.focus()
@@ -169,6 +174,10 @@ class Shell implements ShellWmCallbacks {
 
   get session(): Session | undefined {
     return this.#session
+  }
+
+  controlChanged(armed: boolean): void {
+    this.#keys.controlChanged(armed)
   }
 
   /** Loads the session module, then boots; a failure offers a retry in the confirm bar. */
@@ -235,6 +244,10 @@ class Shell implements ShellWmCallbacks {
 
   toggleConsole(): void {
     this.#ui.toggleConsole()
+  }
+
+  toggleOverview(): boolean {
+    return this.#ui.toggleOverview()
   }
 
   keyboard(): KeyboardClient | null {
@@ -426,6 +439,7 @@ class Shell implements ShellWmCallbacks {
       windowIds: engine.windowIds,
       consoleInFront: this.#ui.consoleInFront(),
       consoleOpen: engine.layers.some((layer) => layer.kind === LayerKind.ConsolePanel),
+      overviewOpen: engine.layers.some((layer) => layer.kind === LayerKind.Overview),
       cursorCss: cursor?.css ?? null,
       cursorHotspot: cursor ? { x: cursor.hotspotX, y: cursor.hotspotY } : null,
       imeEnabled: Boolean(compositor && compositor.imeElement === document.activeElement),

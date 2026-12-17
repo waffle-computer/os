@@ -36,6 +36,11 @@ export class ConsoleUi implements ShellUi {
     void this.#ctx.newTerminal()
   }
 
+  /** Console mode presents one client at a time already: it has no overview. */
+  toggleOverview(): boolean {
+    return false
+  }
+
   layerDismissed(): boolean {
     return false
   }

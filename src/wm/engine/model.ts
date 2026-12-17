@@ -19,10 +19,11 @@ export type ShellModeValue = (typeof ShellMode)[keyof typeof ShellMode]
 
 export const MAIN_OUTPUT = 'main'
 
-/** How an output presents its windows: free windows, or today's single window plus tab bar. */
+/** How an output presents its windows: free windows, or one app at a time on a phone. */
 export const Presentation = {
   Windows: 'windows',
-  TabBar: 'tab-bar',
+  /** The front window fills the app area above the home handle; the others wait behind it. */
+  Single: 'single',
 } as const
 
 export type PresentationValue = (typeof Presentation)[keyof typeof Presentation]
@@ -41,6 +42,8 @@ export type WindowFillValue = (typeof WindowFill)[keyof typeof WindowFill]
 export const InteractionKind = {
   Move: 'move',
   Resize: 'resize',
+  /** A phone's home handle is being dragged: the app behind the front one is drawn too. */
+  Swipe: 'swipe',
 } as const
 
 export type InteractionKindValue = (typeof InteractionKind)[keyof typeof InteractionKind]
@@ -98,7 +101,8 @@ export interface Placement {
 export interface PolicyResult {
   readonly placements: ReadonlyMap<string, Placement>
   readonly presentation: PresentationValue
-  readonly tabBarVisible: boolean
+  /** The area every window fills (Single only); the home handle sits right under it. */
+  readonly appRect: WindowRect | null
   /** The window in front: the active tab, the centred column, the top of the stack. */
   readonly activeId: string | null
   readonly scrollLeft: number | null
@@ -122,6 +126,10 @@ export interface OutputPolicyInput {
    * layer holds keyboard focus, so opening the launcher or console panel restacks nothing.
    */
   readonly frontId: string | null
+  /** Windows on this output, most recently focused first (`frontId` leads). */
+  readonly recentIds: readonly string[]
+  /** The overview layer is open: every window is drawn as a card. */
+  readonly overview: boolean
   readonly interaction: Interaction | null
   readonly anchor: ResizeAnchor | null
 }

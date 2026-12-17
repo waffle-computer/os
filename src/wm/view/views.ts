@@ -3,7 +3,12 @@ import { WmCommandKind } from '../engine/commands'
 import type { WmFrame } from '../engine/frame'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
-import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
+import {
+  KeyboardRouter,
+  type CancellableDrag,
+  type KeyboardClient,
+  type RouterEngine,
+} from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
@@ -21,12 +26,19 @@ export interface WmViewsOptions {
   readonly onNewTerminal: () => void
   /** Shows or hides the `/dev/console` panel (Desktop mode chord). */
   readonly onToggleConsole: () => void
+  /**
+   * The overview chord: the shell clears what it draws over the windows, then calls
+   * `toggleOverview()`. `false` leaves the key to the page.
+   */
+  readonly onToggleOverview: () => boolean
   /** Runs after a frame moved, resized, showed or hid windows in the DOM. */
   readonly onLayoutApplied: () => void
   /** Overrides the document's own timers (tests). */
   readonly timers?: SensorTimers
   /** Overrides the detected platform for shortcut matching and labels (tests). */
   readonly platform?: Platform
+  /** Overrides the document's clock for motion, in ms (tests). */
+  readonly now?: () => number
 }
 
 interface DocumentSensors {
@@ -42,6 +54,11 @@ function windowTimers(doc: Document): SensorTimers {
   }
 }
 
+function documentNow(doc: Document): () => number {
+  const performance = doc.defaultView?.performance
+  return performance ? () => performance.now() : () => Date.now()
+}
+
 /**
  * The DOM side of the window manager: the mount registry, layer elements, one set of sensors
  * per document and one `FrameView` per attached output.
@@ -53,6 +70,7 @@ export class WmViews {
   readonly #options: WmViewsOptions
   readonly #mounts = new Map<string, HTMLElement>()
   readonly #documents = new Map<Document, DocumentSensors>()
+  readonly #views = new Map<string, FrameView>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -78,14 +96,26 @@ export class WmViews {
     this.layerElements.register(layerId, element, signal)
   }
 
+  /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
+  toggleOverview(): boolean {
+    for (const view of this.#views.values()) {
+      if (view.toggleOverview()) return true
+    }
+    return false
+  }
+
   /** Draws `outputId` into `root` and binds sensors to its document until `signal` aborts. */
   attachOutput(outputId: string, root: HTMLElement, signal: AbortSignal): FrameView {
-    const { engine } = this.#options
+    const { engine, clock } = this.#options
     const view = new FrameView(
       root,
       outputId,
       this.#mounts,
       {
+        run: (commands) => {
+          engine.run(commands)
+          engine.frame.flush()
+        },
         focus: (id) => engine.run([{ kind: WmCommandKind.Focus, id }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
         // A window is focused before it fills the output, so it never fills it from behind.
@@ -99,8 +129,15 @@ export class WmViews {
         layoutApplied: () => this.#options.onLayoutApplied(),
         shortcut: (command) => this.keymap.label(command),
       },
+      {
+        requestFrame: (callback) => clock.requestFrame(callback),
+        cancelFrame: (handle) => clock.cancelFrame(handle),
+        now: this.#options.now ?? documentNow(root.ownerDocument),
+      },
       signal,
     )
+    this.#views.set(outputId, view)
+    signal.addEventListener('abort', () => this.#views.delete(outputId), { once: true })
     this.#bindDocument(root.ownerDocument, outputId, signal)
     engine.frame.subscribe((frame) => view.render(frame), signal)
     view.render(engine.frame.get())
@@ -126,15 +163,31 @@ export class WmViews {
       {
         engine,
         output: outputId,
-        pointer,
+        drags: [pointer, this.#gestures(doc)],
         client: this.#options.client,
         keymap: this.keymap,
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
+        onToggleOverview: this.#options.onToggleOverview,
       },
       signal,
     )
     this.#documents.set(doc, { pointer, keys: router.keys })
     signal.addEventListener('abort', () => this.#documents.delete(doc), { once: true })
+  }
+
+  /** The phone gestures of every output drawn on `doc`, as one drag. */
+  #gestures(doc: Document): CancellableDrag {
+    const views = () =>
+      Array.from(this.#views.values()).filter((view) => view.element.ownerDocument === doc)
+    return {
+      get active() {
+        return views().some((view) => view.gesturing)
+      },
+      cancel: () =>
+        views()
+          .map((view) => view.cancelGestures())
+          .includes(true),
+    }
   }
 }

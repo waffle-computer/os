@@ -123,6 +123,83 @@ main[data-shell='desktop'] .wos-console[data-placement='stage'] {
   .wos-top-btn {
     height: 28px;
   }
+  .wos-launcher-item {
+    height: 44px;
+    font-size: 15px;
+  }
+}
+
+/* The phone overview's app pill shows only on a phone. */
+.wos-top-app {
+  display: none;
+}
+
+/* A phone's status bar: the launcher, the app pill and the console, 44 px targets. */
+main[data-form-factor='mobile'] .wos-top-bar {
+  height: calc(44px + env(safe-area-inset-top));
+  gap: 4px;
+  border-bottom-color: transparent;
+  background: #11131a;
+  -webkit-touch-callout: none;
+}
+main[data-form-factor='mobile'] .wos-top-btn {
+  height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+  font-size: 14px;
+}
+main[data-form-factor='mobile'] .wos-top-title,
+main[data-form-factor='mobile'] .wos-top-new-term,
+main[data-form-factor='mobile'] .wos-top-layouts {
+  display: none;
+}
+main[data-form-factor='mobile'] .wos-top-app:not([hidden]) {
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  min-width: 0;
+  padding: 0;
+}
+/* The console button keeps the right edge while the pill is hidden (no app open). */
+main[data-form-factor='mobile'] .wos-top-end {
+  margin-left: auto;
+}
+main[data-form-factor='mobile'] .wos-launcher {
+  top: calc(48px + env(safe-area-inset-top));
+}
+.wos-top-app-face {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 6px 0 14px;
+  border-radius: 16px;
+  background: #1c202b;
+  color: #ffffff;
+}
+.wos-top-app[aria-expanded='true'] .wos-top-app-face {
+  background: #262c3a;
+}
+.wos-top-app-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wos-top-app-count {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 11px;
+  background: #303746;
+  color: #dcdfea;
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
 }
 
 .wos-launcher {

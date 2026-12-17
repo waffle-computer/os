@@ -27,18 +27,19 @@ import {
   type WindowView,
   type WmFrame,
 } from './frame'
-import { computeWorkArea, isMobileViewport, sameConstraints, type Size } from './geometry'
+import { computeWorkArea, FormFactor, formFactorOf, sameConstraints, type Size } from './geometry'
 import {
   DismissReason,
   LayerKind,
   LayerStack,
+  OVERVIEW_LAYER,
   type DismissReasonValue,
   type LayerEntry,
 } from './layers'
 import { renderedFloatingRect, solveFloating } from './layout-floating'
 import { kioskCycle, solveKiosk } from './layout-kiosk'
-import { solveTabBar } from './layout-mobile'
 import { DEFAULT_SCROLL_FRACTION, solveScrolling } from './layout-scrolling'
+import { solveSingle } from './layout-single'
 import { solveTiling } from './layout-tiling'
 import {
   InteractionKind,
@@ -133,7 +134,8 @@ function sameViewport(a: ViewportMetrics, b: ViewportMetrics): boolean {
     a.safeBottom === b.safeBottom &&
     a.safeLeft === b.safeLeft &&
     a.keyboardInsetBottom === b.keyboardInsetBottom &&
-    a.scale === b.scale
+    a.scale === b.scale &&
+    a.coarsePointer === b.coarsePointer
   )
 }
 
@@ -193,6 +195,7 @@ export class WmEngine {
       shell: this.#shell,
       focusedId: null,
       consoleFocused: this.#shell === ShellMode.Console,
+      keysVisible: false,
       windows: new Map(),
       outputs: new Map(),
       layers: this.#layers.entries,
@@ -229,8 +232,9 @@ export class WmEngine {
     return Array.from(this.#windows.keys())
   }
 
+  /** A move or resize is in progress (a handle swipe is the phone view's, not the pointer's). */
   get interacting(): boolean {
-    return this.#interaction !== null
+    return this.#interaction !== null && this.#interaction.kind !== InteractionKind.Swipe
   }
 
   get(id: string): Readonly<WmWindow> | undefined {
@@ -281,7 +285,7 @@ export class WmEngine {
         }
       }),
       focusOrder: this.#focusMru.map(keyOf).filter((key) => key !== null),
-      consoleOpen: this.#layers.entries.some((layer) => layer.kind === LayerKind.ConsolePanel),
+      consoleOpen: this.#consoleOpen,
     }
   }
 
@@ -333,18 +337,24 @@ export class WmEngine {
     const outputs = new Map<string, OutputView>()
     for (const output of this.#outputs.values()) {
       const windows = Array.from(this.#windows.values()).filter((w) => w.output === output.id)
-      const result = this.#solveOutput(output, windows)
+      const recentIds = this.#focusMru.filter((id) => this.#windows.get(id)?.output === output.id)
+      const result = this.#solveOutput(output, windows, recentIds)
       for (const [id, placement] of result.placements) placements.set(id, placement)
-      const ids = windows.map((w) => w.id)
-      outputs.set(
-        output.id,
-        buildOutputView(output.id, output.layout, result, ids, prev.outputs.get(output.id)),
-      )
+      const input = {
+        id: output.id,
+        layout: output.layout,
+        formFactor: formFactorOf(output.viewport),
+        windowIds: windows.map((w) => w.id),
+        recentIds,
+      }
+      outputs.set(output.id, buildOutputView(input, result, prev.outputs.get(output.id)))
     }
     this.#placements = placements
     const views = new Map<string, WindowView>()
     const configures: ConfigureEffect[] = []
-    const interactingId = this.#interaction?.windowId ?? null
+    const interaction = this.#interaction
+    const interactingId =
+      interaction && interaction.kind !== InteractionKind.Swipe ? interaction.windowId : null
     for (const win of Array.from(this.#windows.values())) {
       const placement = placements.get(win.id)
       if (!placement) continue
@@ -357,6 +367,7 @@ export class WmEngine {
       shell: this.#shell,
       focusedId: nextFocus,
       consoleFocused: kioskConsole,
+      keysVisible: kioskConsole || this.#terminalInFront(),
       windows: views,
       outputs,
       layers: this.#layers.entries,
@@ -365,7 +376,22 @@ export class WmEngine {
     return { frame, configures }
   }
 
-  #solveOutput(output: OutputState, windows: readonly WmWindow[]): PolicyResult {
+  /** The console panel is open, or the front window is a terminal. */
+  #terminalInFront(): boolean {
+    if (this.#consoleOpen) return true
+    const front = this.#focusMru[0]
+    return front !== undefined && this.#windows.get(front)?.kind === WindowKind.Terminal
+  }
+
+  get #consoleOpen(): boolean {
+    return this.#layers.entries.some((layer) => layer.kind === LayerKind.ConsolePanel)
+  }
+
+  #solveOutput(
+    output: OutputState,
+    windows: readonly WmWindow[],
+    recentIds: readonly string[],
+  ): PolicyResult {
     const input: OutputPolicyInput = {
       viewport: output.viewport,
       layout: output.layout,
@@ -373,6 +399,8 @@ export class WmEngine {
       windows,
       focusedId: this.#focusedId,
       frontId: this.#focusMru[0] ?? null,
+      recentIds,
+      overview: this.#layers.has(OVERVIEW_LAYER.id),
       interaction: this.#interaction,
       anchor: this.#anchor,
     }
@@ -381,7 +409,7 @@ export class WmEngine {
       const activeId = windows.find((win) => win.id === presented)?.id ?? null
       return solveKiosk(input, activeId)
     }
-    if (isMobileViewport(output.viewport)) return solveTabBar(input)
+    if (this.#single(output)) return solveSingle(input)
     switch (output.layout) {
       case LayoutMode.Floating:
         return solveFloating(input, output.floating)
@@ -431,7 +459,7 @@ export class WmEngine {
   #apply(command: WmCommand, fx: PassEffects): boolean {
     switch (command.kind) {
       case WmCommandKind.AddWindow:
-        return this.#addWindow(command)
+        return this.#addWindow(command, fx)
       case WmCommandKind.UpdateWindow:
         return this.#updateWindow(command)
       case WmCommandKind.CommitSize:
@@ -457,6 +485,8 @@ export class WmEngine {
         return this.#beginInteraction(command.id, InteractionKind.Move, ResizeEdge.None)
       case WmCommandKind.BeginResize:
         return this.#beginInteraction(command.id, InteractionKind.Resize, command.edge)
+      case WmCommandKind.BeginSwipe:
+        return this.#beginSwipe(command.output)
       case WmCommandKind.PointerDelta:
         return this.#pointerDelta(command.dx, command.dy)
       case WmCommandKind.EndInteraction:
@@ -465,11 +495,12 @@ export class WmEngine {
       case WmCommandKind.SetLayout:
         return this.#setLayout(command.output, command.layout)
       case WmCommandKind.SetViewport:
-        return this.#setViewport(command.output, command.viewport)
+        return this.#setViewport(command.output, command.viewport, fx)
       case WmCommandKind.SetShell:
         if (command.shell === this.#shell) return false
         this.#shell = command.shell
         this.#interaction = null
+        this.#closeStaleOverview(fx)
         this.#revision++
         return true
       case WmCommandKind.OpenLayer:
@@ -498,7 +529,7 @@ export class WmEngine {
     }
   }
 
-  #addWindow(command: AddWindowCommand): boolean {
+  #addWindow(command: AddWindowCommand, fx: PassEffects): boolean {
     if (this.#windows.has(command.id)) return false
     const outputId =
       command.output !== undefined && this.#outputs.has(command.output)
@@ -525,8 +556,11 @@ export class WmEngine {
     this.#windows.set(win.id, win)
     const focus = command.focus ?? true
     this.#focusMru = focus ? [win.id].concat(this.#focusMru) : this.#focusMru.concat(win.id)
-    // A client that opens focused in Console mode presents at once.
-    if (focus) this.#consoleActive = false
+    // A client that opens focused presents at once: over the console, or out of the overview.
+    if (focus) {
+      this.#consoleActive = false
+      this.#dismissLayer(OVERVIEW_LAYER.id, DismissReason.Owner, fx)
+    }
     this.#revision++
     this.#applyRestore(win.id)
     return true
@@ -576,7 +610,7 @@ export class WmEngine {
     const fillsWorkArea = changed && REPLY_STATES.includes(state)
     if (fillsWorkArea) this.#bakeAnchor()
     // A window that starts filling the work area stops following the pointer.
-    if (fillsWorkArea && value && this.#interaction?.windowId === id) this.#interaction = null
+    if (fillsWorkArea && value && this.#dragging(id)) this.#interaction = null
     this.#windows.set(id, {
       ...win,
       requested: { ...win.requested, [state]: value },
@@ -596,7 +630,7 @@ export class WmEngine {
     output.floating.remove(id)
     output.tiling.remove(id)
     output.scroll.delete(id)
-    if (this.#interaction?.windowId === id) this.#interaction = null
+    this.#leaveInteraction(win)
     if (this.#anchor?.windowId === id) this.#anchor = null
     if (this.#windows.size === 0) this.#consoleActive = true
     this.#revision++
@@ -643,11 +677,56 @@ export class WmEngine {
     return true
   }
 
+  /** Desktop mode on a phone draws one app at a time. */
+  #single(output: OutputState): boolean {
+    return this.#shell === ShellMode.Desktop && formFactorOf(output.viewport) === FormFactor.Mobile
+  }
+
   #floatingDesktop(win: WmWindow): OutputState | null {
     if (this.#shell !== ShellMode.Desktop) return null
     const output = this.#outputs.get(win.output)!
-    const floating = output.layout === LayoutMode.Floating && !isMobileViewport(output.viewport)
+    const floating = output.layout === LayoutMode.Floating && !this.#single(output)
     return floating ? output : null
+  }
+
+  /** The most recently focused window on output `outputId` other than `except`. */
+  #frontOf(outputId: string, except: string | null = null): string | undefined {
+    return this.#focusMru.find((id) => id !== except && this.#windows.get(id)?.output === outputId)
+  }
+
+  /** The front window on a single-app output starts a handle swipe. */
+  #beginSwipe(outputId: string): boolean {
+    const output = this.#outputs.get(outputId)
+    if (!output || !this.#single(output) || this.#interaction) return false
+    const front = this.#frontOf(outputId)
+    if (front === undefined) return false
+    this.#interaction = { kind: InteractionKind.Swipe, windowId: front, edge: ResizeEdge.None }
+    return true
+  }
+
+  /** The interaction in progress on output `outputId`, if any. */
+  #interactionOn(outputId: string): Interaction | null {
+    const interaction = this.#interaction
+    if (!interaction) return null
+    return this.#windows.get(interaction.windowId)?.output === outputId ? interaction : null
+  }
+
+  /** Whether the pointer moves or resizes window `id` (a swipe moves the whole output). */
+  #dragging(id: string): boolean {
+    const interaction = this.#interaction
+    return interaction?.windowId === id && interaction.kind !== InteractionKind.Swipe
+  }
+
+  /**
+   * Window `win` leaves its output: a move or resize of it ends, and a swipe that started on it
+   * carries on with the output's next front window (the finger is still on the handle).
+   */
+  #leaveInteraction(win: WmWindow): void {
+    const interaction = this.#interaction
+    if (interaction?.windowId !== win.id) return
+    const next =
+      interaction.kind === InteractionKind.Swipe ? this.#frontOf(win.output, win.id) : undefined
+    this.#interaction = next === undefined ? null : { ...interaction, windowId: next }
   }
 
   #beginInteraction(id: string, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
@@ -692,6 +771,8 @@ export class WmEngine {
       output.floating.move(win.id, dx, dy, computeWorkArea(output.viewport))
       return true
     }
+    // A swipe's motion belongs to the view; the engine only draws the windows it reveals.
+    if (interaction.kind !== InteractionKind.Resize) return false
     output.floating.resize(win.id, interaction.edge, dx, dy, win.constraints)
     return true
   }
@@ -717,21 +798,38 @@ export class WmEngine {
     const output = this.#outputs.get(outputId)
     if (!output || output.layout === layout) return false
     this.#bakeAnchor()
-    this.#interaction = null
+    // A move or resize on this output ends; a swipe outlives the change, as a single-app output
+    // draws the same whatever its layout.
+    const interaction = this.#interactionOn(outputId)
+    if (interaction && interaction.kind !== InteractionKind.Swipe) this.#interaction = null
     output.layout = layout
     this.#revision++
     return true
   }
 
-  #setViewport(outputId: string, viewport: ViewportMetrics): boolean {
+  #setViewport(outputId: string, viewport: ViewportMetrics, fx: PassEffects): boolean {
     const output = this.#outputs.get(outputId)
     if (!output || sameViewport(output.viewport, viewport)) return false
     this.#bakeAnchor()
     output.viewport = viewport
+    this.#closeStaleOverview(fx)
+    const swiping = this.#interactionOn(outputId)?.kind === InteractionKind.Swipe
+    if (swiping && !this.#single(output)) this.#interaction = null
     return true
   }
 
+  /** The overview exists only while the main output draws one app at a time. */
+  #overviewAllowed(): boolean {
+    return this.#single(this.#outputs.get(MAIN_OUTPUT)!)
+  }
+
+  #closeStaleOverview(fx: PassEffects): void {
+    if (this.#overviewAllowed()) return
+    this.#dismissLayer(OVERVIEW_LAYER.id, DismissReason.Owner, fx)
+  }
+
   #openLayer(layer: LayerEntry): boolean {
+    if (layer.kind === LayerKind.Overview && !this.#overviewAllowed()) return false
     if (!this.#layers.open(layer)) return false
     if (layer.kind === LayerKind.ConsolePanel) this.#revision++
     return true
@@ -782,7 +880,7 @@ export class WmEngine {
     from.floating.remove(win.id)
     from.tiling.remove(win.id)
     from.scroll.delete(win.id)
-    if (this.#interaction?.windowId === win.id) this.#interaction = null
+    this.#leaveInteraction(win)
     if (this.#anchor?.windowId === win.id) this.#anchor = null
     this.#windows.set(win.id, { ...win, output: outputId })
     to.scroll.set(win.id, fraction)

@@ -11,6 +11,8 @@ export interface ShellSnapshot {
   readonly consoleInFront: boolean
   /** Desktop mode's console panel is open. */
   readonly consoleOpen: boolean
+  /** The phone overview of app cards is open. */
+  readonly overviewOpen: boolean
   readonly cursorCss: string | null
   readonly cursorHotspot: { readonly x: number; readonly y: number } | null
   readonly imeEnabled: boolean

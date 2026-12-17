@@ -166,7 +166,13 @@ export function rectOf(harness: EngineHarness, id: string) {
   return harness.engine.frame.get().windows.get(id)?.rect
 }
 
-export const MOBILE_VIEWPORT: ViewportMetrics = { ...DEFAULT_VIEWPORT, width: 390, height: 844 }
+/** A phone: a touch screen narrower than the mobile breakpoint. */
+export const MOBILE_VIEWPORT: ViewportMetrics = {
+  ...DEFAULT_VIEWPORT,
+  width: 390,
+  height: 844,
+  coarsePointer: true,
+}
 
 export interface ViewHarness extends EngineHarness {
   readonly doc: FakeDocument
@@ -176,6 +182,10 @@ export interface ViewHarness extends EngineHarness {
   layoutApplied: number
   newTerminals: number
   consoleToggles: number
+  /** What the views read as the current time, in ms. */
+  time: number
+  /** The shell's overview chord handler; the views' own toggle unless a test replaces it. */
+  toggleOverview: () => boolean
   client: KeyboardClient | null
   /** Creates a mount (with a child canvas), registers it and adds the window. */
   mount(command: AddWindowCommand): {
@@ -206,6 +216,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     layoutApplied: 0,
     newTerminals: 0,
     consoleToggles: 0,
+    time: 0,
     client: null,
   })
   const focusEffects = new Set(['focusChanged', 'focusRefreshed'])
@@ -222,6 +233,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     onToggleConsole: () => {
       harness.consoleToggles++
     },
+    onToggleOverview: () => harness.toggleOverview(),
     onLayoutApplied: () => {
       harness.layoutApplied++
     },
@@ -230,8 +242,9 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
       clearTimer: (handle) => doc.defaultView.clearTimeout(handle),
     },
     platform: init.platform ?? 'linux',
+    now: () => harness.time,
   })
-  Object.assign(harness, { views })
+  Object.assign(harness, { views, toggleOverview: () => views.toggleOverview() })
   views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
   harness.mount = (command) => {
     const mount = doc.createElement('div')
