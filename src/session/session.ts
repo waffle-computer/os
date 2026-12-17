@@ -21,6 +21,7 @@ import {
   type PresenceState,
   type WorkspacesApi,
 } from '@waffle-os/runtime/workspaces'
+import { Announcer } from './announcer'
 import { Attempt } from './attempt'
 import { bootImage } from './boot'
 import { BOOT_CRITICAL_FAMILIES, type Image, type Manifest } from './catalog'
@@ -230,6 +231,16 @@ interface ClosingSave {
 
 const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
 
+/**
+ * One page's session. Its public operations are single-flight:
+ * - a close (`close`, or a guest exit) or `releaseWorkspace` owns `closing`, set before any abort
+ *   or state change. It aborts the current attempt, then waits for the transition under way.
+ *   Another close or release meanwhile returns the same promise;
+ * - a start (`open`, `takeOver`, `eraseWorkspace`, a retry) or `resetHome` owns `transition`, set
+ *   before the state it starts in is shown. A start or reset meanwhile returns the one in flight;
+ * - an open during a close does not open: it settles with the close, and the caller opens again.
+ * `onChange` hears of each state only once the operation publishing it yields (`Announcer`).
+ */
 export class Session {
   private readonly primaryIo = new TerminalIo()
   private readonly terminals = new Map<string, TrackedTerminal>()
@@ -251,6 +262,7 @@ export class Session {
   private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
   private snapshot: State = { phase: Phase.Closed }
   private ownerTeardown = false
+  private readonly announcer = new Announcer((state) => this.onChange?.(state))
   /** This page's part in the workspace's presence; boots it starts run within it. */
   private membership?: PresenceMembership
   /** A failed boot's end state, shown once presence ends rather than going on. */
@@ -316,9 +328,10 @@ export class Session {
     return this.primaryIo.send(bytes)
   }
 
+  /** Commit `state` now; `onChange` hears of it once the operation publishing it yields. */
   private publish(state: State): void {
     this.snapshot = state
-    this.onChange?.(state)
+    this.announcer.announce(state)
     if (state.closing || !SETTLED.includes(state.phase)) return
     const settling = this.settling
     this.settling = undefined
@@ -380,10 +393,15 @@ export class Session {
     return settled
   }
 
-  /** Begin the next attempt; the previous one's runtime is already gone. */
+  /**
+   * Begin the next attempt; the previous one's runtime is already gone. Install it before
+   * publishing the state it starts in, so a close that state prompts ends it. One begun while a
+   * close is under way starts aborted.
+   */
   private renew(): Attempt {
     this.attempt.abort()
     this.attempt = new Attempt()
+    if (this.closing) this.attempt.abort()
     return this.attempt
   }
 
@@ -530,6 +548,8 @@ export class Session {
 
   private async eraseAndBoot(): Promise<void> {
     const { signal } = this.attempt
+    // A close in the same turn as the request erases nothing.
+    if (signal.aborted) return
     this.update({ message: ERASING_MESSAGE })
     try {
       await this.platform.eraseCorrupt(WORKSPACE)
@@ -886,11 +906,11 @@ export class Session {
     if (this.closing) return this.closing
     if (!this.runtime || this.state.phase !== Phase.Ready) return
     this.ownerTeardown = true
-    this.update({ releasing: true })
-    const { attempt } = this
     this.closing = Promise.resolve().then(async () => {
       await this.transition
       const stopFailure = await this.stopForRelease()
+      // The attempt current now: a transition that ended meanwhile may have replaced it.
+      const { attempt } = this
       // Decided now: the runtime may have parked, lost its disk or been let go meanwhile.
       const { flushed, saved } = await this.closingSave(attempt, !stopFailure && attempt.canSave)
       await this.dispose()
@@ -909,8 +929,11 @@ export class Session {
       this.publishReleased(flushed, saved, joined(stopFailure, failure))
     })
     this.waiting.abort()
+    const { attempt } = this
     attempt.abort()
     if (attempt.parked) attempt.releaseParked()
+    // Shown once the release owns the close, so a close this state prompts joins it.
+    this.update({ releasing: true })
     return this.closing
   }
 
@@ -1398,7 +1421,6 @@ export class Session {
     if (phase !== Phase.Ready && !resetFailed) return Promise.resolve()
     const { attempt, runtime } = this
     this.ownerTeardown = true
-    this.waiting.abort()
     // The reboot joins presence after the reset transition; the caller waits until it settles.
     const settled = this.settled()
     const resetting = this.begin(Phase.Resetting, () => this.reset(attempt, runtime)).then(
@@ -1408,6 +1430,7 @@ export class Session {
     void resetting.finally(() => {
       if (this.resetting === resetting) this.resetting = undefined
     })
+    this.waiting.abort()
     return resetting
   }
 
@@ -1510,12 +1533,13 @@ export class Session {
   private runClose(options: CloseOptions): Promise<void> {
     if (this.closing) return this.closing
     this.ownerTeardown = true
-    const { attempt } = this
     this.closing = Promise.resolve().then(async () => {
       await this.transition
       await this.leading?.catch(ignore)
       await options.teardown()
-      // Decided now: the runtime may have parked, lost its disk or been let go during teardown.
+      // The attempt current now: a transition that ended meanwhile may have replaced it. Whether
+      // to flush is decided now too: it may have parked, lost its disk or been let go.
+      const { attempt } = this
       const { flushed, saved } = await this.closingSave(attempt, options.flush && attempt.canSave)
       await this.dispose()
       const { loss, failure } = this.outcome(attempt)
@@ -1531,9 +1555,10 @@ export class Session {
       this.publishClosed(options, flushed, saved, loss ? loss.message : failure)
     })
     this.waiting.abort()
+    const { attempt } = this
     attempt.abort()
-    this.publish({ phase: Phase.Closed, closing: true, saveError: this.state.saveError })
     if (attempt.parked) attempt.releaseParked()
+    this.publish({ phase: Phase.Closed, closing: true, saveError: this.state.saveError })
     return this.closing
   }
 
