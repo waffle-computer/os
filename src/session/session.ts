@@ -90,6 +90,12 @@ const CONSOLE_TTY = '/dev/console'
 const RELEASE_SHUTDOWN_TIMEOUT_MS = 1_000
 const RELEASE_FORCE_CAP_MS = 1_500
 const POWER_SHUTDOWN_TIMEOUT_MS = 2_000
+/**
+ * How long past the shutdown timeout the host waits before forcing PID 1 down. It must exceed what
+ * init spends after its own SIGTERM grace, which is the `timeout_ms` the request carries: the
+ * SIGKILL drain (`SIGKILL_DRAIN_MS`, 250 ms) and `sync(2)` before `reboot(2)` in `execute_shutdown`
+ * (build-recipes `packages/init/src/pid1.rs`). Shorter, and the forced stop races a clean shutdown.
+ */
 const POWER_FORCE_BUFFER_MS = 800
 const BUSY_MESSAGE = '/home/user is held by another tab'
 const HANDOFF_RETRY_MESSAGE =
@@ -196,12 +202,17 @@ function formatInitExit(
   return `status ${exit.status}`
 }
 
-function haltReasonForOutcome(outcome: BootOutcome): HaltReason {
-  if (outcome.kind === BootOutcomeKind.INIT_EXITED) return HaltReason.InitExited
-  if (outcome.kind === BootOutcomeKind.STOPPED) return HaltReason.Stopped
-  if (outcome.action === PowerAction.Reboot) return HaltReason.Reboot
-  if (outcome.action === PowerAction.Halt) return HaltReason.Halt
+function haltReasonForAction(action: PowerAction): HaltReason {
+  if (action === PowerAction.Reboot) return HaltReason.Reboot
+  if (action === PowerAction.Halt) return HaltReason.Halt
   return HaltReason.PowerOff
+}
+
+/** A forced stop that ends a power action the user requested completes that action. */
+function haltReasonForOutcome(outcome: BootOutcome, requested?: PowerAction): HaltReason {
+  if (outcome.kind === BootOutcomeKind.INIT_EXITED) return HaltReason.InitExited
+  if (outcome.kind !== BootOutcomeKind.STOPPED) return haltReasonForAction(outcome.action)
+  return requested ? haltReasonForAction(requested) : HaltReason.Stopped
 }
 
 function messageForOutcome(outcome: BootOutcome): string | undefined {
@@ -237,7 +248,8 @@ const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
  *   or state change. It aborts the current attempt, then waits for the transition under way.
  *   Another close or release meanwhile returns the same promise;
  * - a start (`open`, `takeOver`, `eraseWorkspace`, a retry) or `resetHome` owns `transition`, set
- *   before the state it starts in is shown. A start or reset meanwhile returns the one in flight;
+ *   before the state it starts in is shown and cleared before the settled state that ends it is
+ *   announced. A start or reset meanwhile returns the one in flight;
  * - an open during a close does not open: it settles with the close, and the caller opens again.
  * `onChange` hears of each state only once the operation publishing it yields (`Announcer`).
  */
@@ -328,11 +340,20 @@ export class Session {
     return this.primaryIo.send(bytes)
   }
 
-  /** Commit `state` now; `onChange` hears of it once the operation publishing it yields. */
+  /**
+   * Commit `state` now; `onChange` hears of it once the operation publishing it yields. A settled
+   * state ends the start or reset in flight, so their markers clear before it is announced: an
+   * operation its listener begins runs instead of joining the one that just ended.
+   */
   private publish(state: State): void {
     this.snapshot = state
+    const settles = !state.closing && SETTLED.includes(state.phase)
+    if (settles) {
+      this.transition = undefined
+      this.resetting = undefined
+    }
     this.announcer.announce(state)
-    if (state.closing || !SETTLED.includes(state.phase)) return
+    if (!settles) return
     const settling = this.settling
     this.settling = undefined
     settling?.resolve()
@@ -574,10 +595,10 @@ export class Session {
   }
 
   private begin(phase: Phase, action: () => Promise<void>): Promise<void> {
-    const pending = Promise.resolve()
+    const pending: Promise<void> = Promise.resolve()
       .then(action)
       .finally(() => {
-        this.transition = undefined
+        if (this.transition === pending) this.transition = undefined
       })
     this.transition = pending
     this.publish({ phase })
@@ -908,11 +929,18 @@ export class Session {
     return Promise.resolve(Consent.Decline)
   }
 
-  async releaseWorkspace(): Promise<void> {
+  /**
+   * Release the workspace on the user's request. Every caller gets the close in flight, so
+   * concurrent releases and a close the session began on its own settle as one, and the user's
+   * release stays closed even when it joins such a close.
+   */
+  releaseWorkspace(): Promise<void> {
+    if (!this.closing && (!this.runtime || this.state.phase !== Phase.Ready))
+      return Promise.resolve()
+    this.stopped = true
     if (this.closing) return this.closing
-    if (!this.runtime || this.state.phase !== Phase.Ready) return
     this.ownerTeardown = true
-    this.closing = Promise.resolve().then(async () => {
+    const closing = Promise.resolve().then(async () => {
       await this.transition
       const stopFailure = await this.stopForRelease()
       // The attempt current now: a transition that ended meanwhile may have replaced it.
@@ -934,13 +962,14 @@ export class Session {
       }
       this.publishReleased(flushed, saved, joined(stopFailure, failure))
     })
+    this.closing = closing
     this.waiting.abort()
     const { attempt } = this
     attempt.abort()
     if (attempt.parked) attempt.releaseParked()
     // Shown once the release owns the close, so a close this state prompts joins it.
     this.update({ releasing: true })
-    return this.closing
+    return closing
   }
 
   /**
@@ -1000,7 +1029,7 @@ export class Session {
     if (this.runtime !== runtime || this.booted !== boot || this.ownerTeardown || this.closing) {
       return
     }
-    const reason = haltReasonForOutcome(outcome)
+    const reason = haltReasonForOutcome(outcome, this.attempt.requestedPower)
     const message = messageForOutcome(outcome)
     void this.finishGuestExit(reason, message)
   }
@@ -1213,6 +1242,8 @@ export class Session {
   ): Promise<void> {
     const boot = this.booted
     if (!boot || this.closing) return
+    // Recorded first: the guest may stop by force, on either path below, before init completes it.
+    this.attempt.requestPower(mode)
     const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
     if (!sent) {
       await boot.forceStop().catch(() => {})
