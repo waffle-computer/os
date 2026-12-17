@@ -14,10 +14,11 @@ import {
   type RootedFilesystem,
   type Runtime,
   type RuntimeOptions,
+  RuntimeStartupStage,
   type RuntimeSupport,
   type SharedFilesystemState,
   VfsError,
-  type WorkspaceReleaseRequest,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import {
@@ -32,12 +33,10 @@ import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
-import { Refusal } from '../../src/session/state'
-import { WORKSPACE } from '../../src/session/storage'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = new VfsError(
-  'WORKSPACE_BUSY',
+  VfsErrorCode.WorkspaceBusy,
   'waffle-vfs-opfs',
   'Workspace is open in another owner',
 )
@@ -327,6 +326,8 @@ const FOLLOWED = 'another page leads'
 export class FakePresence implements WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
   readonly lease = undefined
+  // The session does not attach to a leader's terminals, so no test needs a view.
+  readonly view = undefined
   state: PresenceState = { role: PresenceRole.Joining }
   starts = 0
   private attempt?: AbortController
@@ -659,14 +660,11 @@ export function fixture(
       fs.ownershipLost = false
       fs.state = { status: 'ready', parked: false }
       // The real runtime reports `opening` before createRuntime returns.
-      config.onStartupStage?.('opening')
+      config.onStartupStage?.(RuntimeStartupStage.Opening)
       return runtime as unknown as Runtime
     },
     async probeRuntimeSupport(): Promise<RuntimeSupport> {
       return support
-    },
-    async requestTakeover() {
-      return { status: 'busy', reason: Refusal.Unresponsive }
     },
     async eraseCorrupt(name) {
       events.push(`erase ${name}`)
@@ -678,10 +676,6 @@ export function fixture(
     },
   }
   const session = new Session(platform, prepareImage)
-  function release(signal = new AbortController().signal) {
-    const request: WorkspaceReleaseRequest = { workspace: WORKSPACE, signal }
-    return options.at(-1)!.workspaceOwnership!.onReleaseRequest!(request)
-  }
   return {
     disk,
     session,
@@ -691,7 +685,6 @@ export function fixture(
     fs,
     root,
     events,
-    release,
     boots,
     lazyCalls,
     get hostHub() {

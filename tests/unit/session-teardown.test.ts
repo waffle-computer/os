@@ -1,13 +1,20 @@
 import { test, expect } from 'bun:test'
-import { BootOutcomeKind, OwnerLossReason, VfsError, type VfsErrorCode } from '@waffle-os/runtime'
+import {
+  BootOutcomeKind,
+  OwnerLossReason,
+  PowerAction,
+  VfsError,
+  VfsErrorCode,
+} from '@waffle-os/runtime'
 import { HaltReason, Phase, type State } from '../../src/session/state'
-import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
 
 const DISPOSE_FAILURE = 'The workspace lock would not let go'
 const CLOSE_FAILURE = 'Could not close the workspace.'
+/** Short enough to keep the tests quick: init never registers, so the guest stops by force. */
+const SHUTDOWN_TIMEOUT_MS = 10
 
 /** Hold the next disposal; it fails once released. Resolves with the release once it began. */
 function holdFailingDispose(harness: Harness) {
@@ -103,7 +110,7 @@ test('a close the reset reboot prompts stops that reboot', async () => {
 
 test('a close the handoff retry prompts stops that retry', async () => {
   const harness = fixture()
-  failReadyOnce(harness, StorageCode.HandoffTimeout, 'still held after handoff')
+  failReadyOnce(harness, VfsErrorCode.StorageHandoffTimeout, 'still held after handoff')
   const { seen, closed } = closeOnBooting(harness, 2)
 
   await harness.session.open()
@@ -150,6 +157,8 @@ test('a user close during a close the session did not choose stays closed after 
 
   supersede(harness)
   const closing = harness.session.close()
+  // It joins the close in flight rather than wrapping it.
+  expect(harness.session.close()).toBe(closing)
   flushed.resolve()
   await closing
   await Bun.sleep(0)
@@ -159,43 +168,73 @@ test('a user close during a close the session did not choose stays closed after 
     message: SUPERSEDED_LOSS.message,
   })
   expect(harness.options).toHaveLength(1)
+  expect(harness.presences.every((presence) => presence.left)).toBe(true)
 })
 
-for (const [name, reenter] of [
-  ['close', (harness: Harness) => harness.session.close()],
-  ['release', (harness: Harness) => harness.session.releaseWorkspace()],
-] as const) {
-  test(`a ${name} the releasing state prompts joins the release`, async () => {
-    const harness = fixture()
-    await harness.session.open()
-    harness.runtime.dispose = async () => {
-      throw new Error(DISPOSE_FAILURE)
-    }
-    let entered = false
-    let reentered: Promise<void> | undefined
-    const ends: State[] = []
-    harness.session.onChange = (state) => {
-      if (state.phase === Phase.Closed && !state.closing) ends.push(state)
-      if (!state.releasing || entered) return
-      entered = true
-      reentered = reenter(harness)
-    }
+const close = (harness: Harness) => harness.session.close()
+const powerOff = (harness: Harness) =>
+  harness.session.requestPowerAction(PowerAction.PowerOff, SHUTDOWN_TIMEOUT_MS)
 
-    await harness.session.releaseWorkspace()
-    await reentered
-    await Bun.sleep(0)
-    expect(ends).toHaveLength(1)
-    expect(harness.events.filter((event) => event === 'flush')).toHaveLength(1)
-    expect(harness.session.state.phase).toBe(Phase.Closed)
-    expect(harness.session.state.message).toContain(CLOSE_FAILURE)
-  })
+for (const [name, begin] of [
+  ['close', close],
+  ['power-off', powerOff],
+  [
+    'guest exit',
+    async (harness: Harness) => {
+      harness.boots[0]!.resolveOutcome({
+        kind: BootOutcomeKind.POWER_ACTION,
+        action: PowerAction.PowerOff,
+      })
+    },
+  ],
+] as const) {
+  for (const [joining, reenter] of [
+    ['close', close],
+    ['power-off', powerOff],
+  ] as const) {
+    test(`a ${joining} that a ${name}'s closing state prompts joins its settlement`, async () => {
+      const harness = fixture()
+      await harness.session.open()
+      harness.runtime.dispose = async () => {
+        harness.events.push('dispose')
+        throw new Error(DISPOSE_FAILURE)
+      }
+      const ends: State[] = []
+      const ended = Promise.withResolvers<void>()
+      let reentered: Promise<void> | undefined
+      harness.session.onChange = (state) => {
+        if (state.phase !== Phase.Closed) return
+        if (state.closing) {
+          reentered ??= reenter(harness)
+          return
+        }
+        ends.push(state)
+        ended.resolve()
+      }
+
+      await begin(harness)
+      await ended.promise
+      expect(reentered).toBeDefined()
+      await reentered
+      await Bun.sleep(0)
+      expect(ends).toHaveLength(1)
+      expect(harness.events.filter((event) => event === 'flush')).toHaveLength(1)
+      expect(harness.events.filter((event) => event === 'dispose')).toHaveLength(1)
+      expect(harness.session.state).toMatchObject({
+        phase: Phase.Closed,
+        haltReason: HaltReason.PowerOff,
+        synced: false,
+      })
+      expect(harness.session.state.message).toContain(CLOSE_FAILURE)
+    })
+  }
 }
 
 test('a close in the same turn as an erase erases nothing', async () => {
   const harness = fixture()
-  failReadyOnce(harness, StorageCode.CorruptDisk, 'extent files, no meta')
+  failReadyOnce(harness, VfsErrorCode.CorruptDisk, 'extent files, no meta')
   await harness.session.open()
-  expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+  expect(harness.session.state.code).toBe(VfsErrorCode.CorruptDisk)
 
   const erasing = harness.session.eraseWorkspace()
   await harness.session.close()

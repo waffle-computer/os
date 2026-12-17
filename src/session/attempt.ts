@@ -1,4 +1,4 @@
-import { OwnerLossReason, type OwnerLoss, type Runtime } from '@waffle-os/runtime'
+import { OwnerLossReason, type OwnerLoss, type PowerAction, type Runtime } from '@waffle-os/runtime'
 
 /**
  * One boot, retry or reset of the session. Its object identity is the generation token: callbacks
@@ -14,6 +14,7 @@ export class Attempt {
   private disposal?: Promise<void>
   private loss?: OwnerLoss
   private failure?: { readonly error: unknown }
+  private power?: PowerAction
 
   get signal(): AbortSignal {
     return this.controller.signal
@@ -46,6 +47,21 @@ export class Attempt {
     if (!runtime || this.loss) return false
     const { ownershipLost, state } = runtime.filesystem
     return !ownershipLost && !(state.parked ?? false)
+  }
+
+  /**
+   * Claim this boot's one power action. Init acts on the first request it gets, so the first claim
+   * stands: false means another request already owns how the boot ends. A forced stop that ends the
+   * boot completes the claimed action.
+   */
+  claimPower(action: PowerAction): boolean {
+    if (this.power) return false
+    this.power = action
+    return true
+  }
+
+  get requestedPower(): PowerAction | undefined {
+    return this.power
   }
 
   /** Stop offering the runtime to new work; `release` disposes it. */

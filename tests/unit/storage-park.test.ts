@@ -6,10 +6,10 @@ import {
   type OwnerLoss,
   type Runtime,
   type SharedFilesystemState,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
-import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
 
 const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
@@ -219,14 +219,8 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
 })
 
 for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
-  test(`${reason} fails with the loss's code and text, and never takes over`, async () => {
+  test(`${reason} fails with the loss's code and text, and boots again only on Retry`, async () => {
     const harness = fixture()
-    let takeovers = 0
-    const request = harness.platform.requestTakeover
-    harness.platform.requestTakeover = (...args) => {
-      takeovers++
-      return request(...args)
-    }
     await harness.session.open()
     const detail = 'The workspace volume is gone'
     const states = settled(harness, (state) => state.phase === Phase.Failed)
@@ -235,17 +229,15 @@ for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
 
     expect(harness.session.state).toMatchObject({
       phase: Phase.Failed,
-      code: StorageCode.OwnerLost,
+      code: VfsErrorCode.OwnerLost,
       detail,
       remedy: Remedy.Retry,
     })
     expect(harness.session.state.message).toContain(detail)
-    expect(seen.map((state) => state.phase)).not.toContain(Phase.Busy)
     expect(seen.map((state) => state.phase)).not.toContain(Phase.Booting)
     expect(harness.events).not.toContain('flush')
     expect(harness.events.at(-1)).toBe('dispose')
     expect(harness.boots).toHaveLength(1)
-    expect(takeovers).toBe(0)
     // Presence would boot again on a lost volume; the session leaves it to show the failure.
     expect(harness.presences[0]!.state.role).toBe(PresenceRole.Ended)
 
@@ -270,7 +262,7 @@ test("a loss shows no Ready state carrying the runtime's raw error first", async
 })
 
 test(
-  'closing a parked session ends its parked waits instead of hanging on them',
+  'closing a parked session ends its parked waits without saving and reports the disk unsynced',
   async () => {
     const harness = fixture()
     await harness.session.open()
@@ -310,42 +302,17 @@ test(
   TEST_TIMEOUT_MS,
 )
 
-test(
-  'releasing a parked session lets go without saving and says the disk may miss its last writes',
-  async () => {
-    const harness = fixture()
-    await harness.session.open()
-    const checkpoint = parkWithHeldWrite(harness)
+test('a page that parks while a close stops its guest is let go without a save', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  disposeLikeRuntime(harness)
+  harness.session.onStopping = async () => park(harness)
 
-    expect(await settles(harness.session.releaseWorkspace())).toBe(Outcome.Settled)
-    expect(await checkpoint).toMatchObject({ ok: false })
-    expect(harness.session.state).toMatchObject({
-      phase: Phase.Closed,
-      haltReason: HaltReason.Released,
-      synced: false,
-    })
-    expect(harness.session.state.saveError).toBeUndefined()
-    expect(flushes(harness)).toBe(1)
-  },
-  TEST_TIMEOUT_MS,
-)
-
-for (const [name, closing] of [
-  ['close', (harness: Harness) => harness.session.close()],
-  ['release', (harness: Harness) => harness.session.releaseWorkspace()],
-] as const) {
-  test(`a page that parks while a ${name} stops its guest is let go without a save`, async () => {
-    const harness = fixture()
-    await harness.session.open()
-    disposeLikeRuntime(harness)
-    harness.session.onStopping = async () => park(harness)
-
-    expect(await settles(closing(harness))).toBe(Outcome.Settled)
-    expect(harness.session.state).toMatchObject({ phase: Phase.Closed, synced: false })
-    expect(harness.session.state.saveError).toBeUndefined()
-    expect(flushes(harness)).toBe(0)
-  })
-}
+  expect(await settles(harness.session.close())).toBe(Outcome.Settled)
+  expect(harness.session.state).toMatchObject({ phase: Phase.Closed, synced: false })
+  expect(harness.session.state.saveError).toBeUndefined()
+  expect(flushes(harness)).toBe(0)
+})
 
 test('a superseded loss during a close the session did not choose reboots from disk', async () => {
   const harness = fixture()
@@ -381,7 +348,7 @@ test('a storage-lost loss during a close the session did not choose fails with i
 
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.OwnerLost,
+    code: VfsErrorCode.OwnerLost,
     detail,
     remedy: Remedy.Retry,
   })
@@ -500,7 +467,7 @@ test('a storage loss while a reset lets its runtime go fails with the loss, and 
   await harness.session.resetHome()
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.OwnerLost,
+    code: VfsErrorCode.OwnerLost,
     detail,
     remedy: Remedy.Retry,
   })
@@ -536,11 +503,6 @@ const REBOOT = { kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.Reboot 
 
 for (const [name, closing, expected] of [
   ['close', (harness: Harness) => harness.session.close(), { haltReason: HaltReason.PowerOff }],
-  [
-    'release',
-    (harness: Harness) => harness.session.releaseWorkspace(),
-    { haltReason: HaltReason.Released },
-  ],
   [
     'reboot',
     (harness: Harness) => {
