@@ -9,7 +9,11 @@ import {
   submit,
 } from './console'
 import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop } from './desktop'
-import { buildMalformedWaylandGuestWasm, buildWaylandShmGuestWasm } from './wayland-client'
+import {
+  buildMalformedWaylandGuestWasm,
+  buildSubsurfaceUnmapGuestWasm,
+  buildWaylandShmGuestWasm,
+} from './wayland-client'
 import { test } from './workspace'
 
 function trackGpuReplayRequests(page: Page): () => boolean {
@@ -52,6 +56,27 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   expect(fetchedGpuReplay()).toBe(false)
 
   // Close via titlebar close button -> xdg_toplevel.close -> guest exits -> prompt returns.
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
+test('a window shows its last frame when its subsurface unmaps while that frame is presented', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await installBinary(page, '/home/user/wl-sub', await buildSubsurfaceUnmapGuestWasm())
+  await submit(page, './wl-sub')
+  await expect(page.locator('.wayland-window .wayland-title')).toHaveText('waffle-wat-subsurface')
+
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
+    .toEqual([0xff, 0x20, 0x10, 0xff])
+  // The unmap still applies, after the frame.
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
+    .toEqual([0, 0, 0, 0])
+  await expect(page.locator('.wayland-subsurface-canvas')).toHaveCount(1)
+
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')
 })

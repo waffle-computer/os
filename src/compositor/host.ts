@@ -136,17 +136,17 @@ interface MountedSurface {
   readonly surfaceIncarnation: number
   readonly canvas: HTMLCanvasElement
   readonly displaySurface: DisplayHostSurface
-  /** Aborts when the surface unmaps or is disposed, which cancels its presents in flight. */
-  presentation: AbortController
+  /** Set before its display surface is disposed, which cancels its presents in flight. */
+  disposed: boolean
   logicalWidth: number
   logicalHeight: number
   inputRegion: readonly Rect[] | null
 }
 
-/** One surface's part in a present; an aborted signal means the compositor cancelled it. */
+/** One surface's part in a present. */
 interface PresentedSurface {
   readonly payload: SurfaceCommitPayload
-  readonly signal: AbortSignal
+  readonly surface: MountedSurface
 }
 
 interface MountedWindow {
@@ -308,6 +308,7 @@ export class CompositorHost {
   readonly #windowBySurface = new Map<string, MountedWindow>()
   readonly #parentWindowBySubsurface = new Map<string, MountedWindow>()
   readonly #surfaces = new Map<string, MountedSurface>()
+  /** Per surface: settles once every present and unmap queued for it has run. */
   readonly #presentChains = new Map<string, Promise<void>>()
   readonly #selectionWaiters = new Map<
     number,
@@ -720,7 +721,7 @@ export class CompositorHost {
     this.#worker.onerror = null
     this.#worker.terminate()
     for (const surface of this.#surfaces.values()) {
-      surface.presentation.abort()
+      surface.disposed = true
       surface.displaySurface.unmap()
       surface.displaySurface.dispose()
     }
@@ -1172,17 +1173,22 @@ export class CompositorHost {
     this.#presentChains.set(key, next)
   }
 
+  /**
+   * A tree takes its turn on every surface it covers, not only the root. Otherwise a
+   * subsurface's own unmap could cancel the revision in flight and lose the parent's frame.
+   */
   #enqueueTreeCommit(
     group: number,
     revision: number,
     updates: readonly SurfaceCommitPayload[],
   ): void {
-    const root = updates[0]
-    if (!root) return
-    const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
-    const prev = this.#presentChains.get(key) ?? Promise.resolve()
-    const next = prev.then(() => this.#applyTreeCommit(group, revision, updates)).catch(() => {})
-    this.#presentChains.set(key, next)
+    const keys = updates.map((update) =>
+      surfaceKey(update.connectionGen, update.surfaceId, update.surfaceIncarnation),
+    )
+    const next = Promise.all(keys.map((key) => this.#presentChains.get(key)))
+      .then(() => this.#applyTreeCommit(group, revision, updates))
+      .catch(() => {})
+    for (const key of keys) this.#presentChains.set(key, next)
   }
 
   async #applySurfaceCommit(payload: SurfaceCommitPayload): Promise<void> {
@@ -1207,11 +1213,10 @@ export class CompositorHost {
     if (!surface || this.#disposed) return
     this.#syncSurfaceGeometry(surface, payload, win)
     if (win) this.#layoutSubsurfaces(win, payload)
-    const { signal } = surface.presentation
     try {
       await surface.displaySurface.presentShm(frame)
     } catch (error) {
-      this.#handlePresentError(error, [{ payload, signal }], payload.hasFrameCallbacks)
+      this.#handlePresentError(error, [{ payload, surface }], payload.hasFrameCallbacks)
       return
     }
     if (win) this.#mapWindowInTree(win)
@@ -1281,7 +1286,7 @@ export class CompositorHost {
       }
       this.#syncSurfaceGeometry(surface, payload, i === 0 ? win : undefined)
       groupUpdates.push({ surface: surface.displaySurface, frame })
-      presented.push({ payload, signal: surface.presentation.signal })
+      presented.push({ payload, surface })
     }
     if (win) {
       this.#trackSubsurfaces(win, rootPayload)
@@ -1300,15 +1305,15 @@ export class CompositorHost {
   }
 
   /**
-   * A present the compositor cancelled by unmapping or disposing one of its surfaces is no
-   * error. The surfaces that stay lost the same frame, so their next one uploads in full.
+   * A present the compositor cancelled by disposing one of its surfaces is no error. The
+   * surfaces that stay lost the same frame, so their next one uploads in full.
    */
   #handlePresentError(
     error: unknown,
     presented: readonly PresentedSurface[],
     wantsFrame: boolean,
   ): void {
-    const staying = presented.filter(({ signal }) => !signal.aborted)
+    const staying = presented.filter(({ surface }) => !surface.disposed)
     const cancelled = staying.length < presented.length
     if (!cancelled && !isFullRefreshError(error)) {
       this.#onError?.(error instanceof Error ? error.message : String(error))
@@ -1327,11 +1332,7 @@ export class CompositorHost {
 
   #unmapSurface(key: string, win?: MountedWindow, popup?: MountedPopup): void {
     const mounted = this.#surfaces.get(key)
-    if (mounted) {
-      mounted.presentation.abort()
-      mounted.presentation = new AbortController()
-      mounted.displaySurface.unmap()
-    }
+    mounted?.displaySurface.unmap()
     if (popup) this.#popups.markMapped(popup, false)
     if (win) this.#unmapWindow(win)
   }
@@ -1389,7 +1390,7 @@ export class CompositorHost {
       surfaceIncarnation: payload.surfaceIncarnation,
       canvas,
       displaySurface,
-      presentation: new AbortController(),
+      disposed: false,
       logicalWidth: Math.max(1, payload.logicalWidth),
       logicalHeight: Math.max(1, payload.logicalHeight),
       inputRegion: payload.inputRegion,
@@ -1620,7 +1621,7 @@ export class CompositorHost {
     const mounted = this.#surfaces.get(key)
     if (!mounted) return
     this.#surfaces.delete(key)
-    mounted.presentation.abort()
+    mounted.disposed = true
     mounted.displaySurface.unmap()
     mounted.displaySurface.dispose()
     mounted.canvas.remove()
