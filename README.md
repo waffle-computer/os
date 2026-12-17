@@ -15,6 +15,34 @@ Use `pkg list` to see what is installed and `pkg install NAME` to retry a downlo
 
 Waffle OS runs in one tab at a time. Other tabs show that it is running elsewhere and start from the saved disk once that tab closes. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
 
+## Desktop and Console modes
+
+The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the URL to switch; the browser remembers the last choice.
+
+**Desktop mode.** Terminal 1 opens in a window under a top bar. The Waffle OS menu opens new terminals and the console and switches layouts (Float, Scroll, Tile); it also reboots and powers off. Windows have maximize, full screen (terminals only) and close buttons, and a double-click on a title bar maximizes. Closing the last window leaves an empty desktop with the machine still running. The Console button drops `/dev/console` down over the windows, where boot messages and errors appear.
+
+**Console mode.** `/dev/console` fills the page with no chrome. A GUI program takes the whole page while it runs, one window at a time. Typing `exit` at the console powers off.
+
+**On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Swipe the handle at the bottom of the screen sideways to go back to the previous app, or up to see every app as a card. Tap a card to open it, flick it up to close it, or tap `+ Term` for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
+
+### Keyboard shortcuts
+
+Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the browser and plain Alt stays with the terminal. Button tooltips show the same chords, as `⌥ ⇧ ↵` on macOS.
+
+| Keys                     | Action                                        | Modes              |
+| ------------------------ | --------------------------------------------- | ------------------ |
+| Alt+Shift+H, Alt+Shift+L | Previous or next window                       | Desktop, Console   |
+| Alt+Shift+Q              | Close the focused window                      | Desktop, Console   |
+| Alt+Shift+Enter          | New terminal                                  | Desktop            |
+| Alt+Shift+Space          | Next layout                                   | Desktop            |
+| Alt+Shift+M              | Maximize or restore                           | Desktop            |
+| Alt+Shift+F              | Full screen                                   | Desktop            |
+| Alt+Shift+C              | Show or hide the console                      | Desktop            |
+| Alt+Shift+O              | Show or hide every app                        | Desktop on a phone |
+| Escape                   | Close the menu, console, app cards or a popup | Desktop, Console   |
+
+In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window in the order they opened.
+
 ## Tests on a real GPU
 
 `bun run e2e` runs Chromium, Firefox and WebKit on software rendering. Specs tagged `@hardware-gpu` need a real WebGPU adapter and run only when you opt in:

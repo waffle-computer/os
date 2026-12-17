@@ -151,6 +151,8 @@ export class PhoneView {
   /** Windows in strip order: least recently used first, the front app last. */
   #order: readonly string[] = EMPTY_IDS
   #drag: Drag | null = null
+  /** The overview is giving focus to its front card, which must not move the strip. */
+  #focusingFront = false
   /** Commands that run once the strip comes to rest. */
   #pending: readonly WmCommand[] | null = null
   #tick: number | null = null
@@ -178,6 +180,7 @@ export class PhoneView {
     this.#handleSensor = new GestureSensor(handle, this.#handleGestures(), signal)
     this.#deckSensor = new GestureSensor(this.#deck.element, this.#deckGestures(), signal)
     this.#deck.element.addEventListener('click', (event) => this.#onDeckClick(event), { signal })
+    this.#deck.element.addEventListener('focusin', (event) => this.#onDeckFocus(event), { signal })
     signal.addEventListener('abort', () => this.#stopTicking(), { once: true })
   }
 
@@ -357,7 +360,9 @@ export class PhoneView {
   #focusFront(): void {
     const active = this.#doc.activeElement as HTMLElement | null
     if (active && this.#layer.contains(active)) active.blur()
+    this.#focusingFront = true
     this.#deck.focus(this.#frontCard ?? null)
+    this.#focusingFront = false
   }
 
   #deactivate(): void {
@@ -684,6 +689,17 @@ export class PhoneView {
       return
     }
     this.#returnToFront()
+  }
+
+  /** Focus that moves to another card (Tab, a screen reader) pans the strip to it. */
+  #onDeckFocus(event: FocusEvent): void {
+    if (this.#focusingFront || !this.#overview || this.#drag || this.#pending) return
+    const target = this.#deck.target(event.target)
+    if (target.kind === DeckTargetKind.Glass) return
+    const isCard = target.kind === DeckTargetKind.Card
+    const slot = isCard ? this.#order.indexOf(target.id) : this.#order.length
+    if (slot < 0 || slot === this.#motion.slot.target) return
+    this.#settle({ progress: 1, slot }, null)
   }
 
   /** Zooms card `id` back to the app and focuses it there. */

@@ -312,7 +312,8 @@
   position: absolute;
   inset: 0;
   z-index: 1001;
-  overflow: hidden;
+  /* Not `hidden`, which focus and scrollIntoView can scroll away from the windows below. */
+  overflow: clip;
   pointer-events: auto;
   touch-action: none;
   overscroll-behavior: none;

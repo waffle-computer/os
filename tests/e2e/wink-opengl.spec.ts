@@ -530,7 +530,8 @@ async function exerciseStudioInput(
   const win1Id = await windowIdOf(page, WindowTitle.StudioViewport)
   // Focus Window 1 once and keep it focused through keyboard, orbit drag, reset, and click-pick.
   // While a Wayland window is focused, `screen(page)` reads primary terminal-1 without stealing focus.
-  await focusWindow(page, desktop, win1Id)
+  // A terminal in front may cover its whole title bar, so reach it by key.
+  await focusByChord(page, desktop, win1Id)
   await page.keyboard.press('Space')
   await expect
     .poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS })
@@ -760,16 +761,10 @@ async function verifyRetinaGears(page: Page, desktop: Desktop): Promise<void> {
 
   await closeWaylandByTitle(page, WindowTitle.WinkGears, desktop)
   await focusByChord(page, desktop, FIRST_TERMINAL)
+  // The verdict line alone: the command above it may have scrolled out of the window.
   await expect
-    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
-      timeout: OUTPUT_POLL_TIMEOUT_MS,
-    })
-    .toContain('GEARS_OK')
-  await expect
-    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkGears), {
-      timeout: OUTPUT_POLL_TIMEOUT_MS,
-    })
-    .toContain('webgpu_errors=0 device_lost=0')
+    .poll(() => screen(page), { timeout: OUTPUT_POLL_TIMEOUT_MS })
+    .toMatch(/GEARS_OK frames=\d+ webgpu_errors=0 device_lost=0/)
   await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }
@@ -791,12 +786,12 @@ async function verifyRetinaScene(page: Page, desktop: Desktop): Promise<void> {
   expect(await readCanvasTokens(page, [sceneCanvas])).toEqual(['canvas-0'])
 
   await closeWaylandByTitle(page, WindowTitle.WinkScene, desktop)
-  await focusByChord(page, desktop, FIRST_TERMINAL)
-  await expect
-    .poll(async () => outputAfterCommand(await screen(page), DemoCommand.WinkScene), {
-      timeout: OUTPUT_POLL_TIMEOUT_MS,
-    })
-    .toContain('SCENE_OK webgpu_errors=0 device_lost=0')
+  await waitTerminalContains(
+    page,
+    desktop,
+    FIRST_TERMINAL,
+    'SCENE_OK webgpu_errors=0 device_lost=0',
+  )
   await waitTerminalPrompt(page, desktop, FIRST_TERMINAL)
   await expectNoWaylandLeaks(page, desktop)
 }
