@@ -63,7 +63,10 @@ function setupToplevel(options: { readonly mapWithBuffer?: boolean } = {}) {
   /** Which of the window manager's configures each surface commit answered. */
   const answers: number[] = []
   const server = new WaylandServer({
-    sink: { closeFd: () => {}, onSurfaceCommitted: (event) => answers.push(event.answers) },
+    sink: {
+      closeFd: () => {},
+      onSurfaceCommitted: (events) => answers.push(...events.map((event) => event.answers)),
+    },
   })
   const client = new MockWaylandClient()
   const conn = server.accept(client.transport)

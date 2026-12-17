@@ -154,6 +154,17 @@ describe('CompositorHost and a window that closed first', () => {
       expect(h.errors).toEqual([])
     }))
 
+  test("a subsurface's own frame is not drawn when its window closes while the display opens", () =>
+    withSlowDisplay(async (h, open) => {
+      commit(h, { pixels: null, subsurfacesAbove: [CHILD_SNAPSHOT] })
+      commit(h, { surfaceId: CHILD_SURFACE })
+      await h.flush()
+      h.deliver(CLOSE_WINDOW)
+      await open()
+      expect(h.host.surfaceCount).toBe(0)
+      expect(h.errors).toEqual([])
+    }))
+
   test('a late tree of a closed window does not take back a subsurface that moved away', () =>
     withSlowDisplay(async (h, open) => {
       h.deliver(OPEN_OTHER)
@@ -249,6 +260,14 @@ describe('CompositorHost presents that fail', () => {
     {
       name: 'a surface with no window',
       present: (h: HostHarness) => commit(h, { surfaceId: 99, hasFrameCallbacks: true }),
+    },
+    {
+      name: 'a tree where only the subsurface asks',
+      present: (h: HostHarness) =>
+        commitTree(h, 1, {
+          root: { hasFrameCallbacks: false },
+          child: { hasFrameCallbacks: true },
+        }),
     },
   ]) {
     test(`${name} answers its frame callbacks`, () =>

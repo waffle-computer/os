@@ -50,7 +50,7 @@ function harness(
     output,
     sink: {
       closeFd() {},
-      onSurfaceCommitted: (event) => commits.push(event),
+      onSurfaceCommitted: (events) => commits.push(...events),
       onWebGpuBind: (target) => binds.push(target),
       onWebGpuUnbind: (...args) => unbinds.push(args),
       onWebGpuAbandonTicket: (...args) => abandons.push(args),

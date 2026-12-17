@@ -148,6 +148,8 @@ export interface SurfaceCommitEvent {
   readonly answers: number
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
+  /** This commit added or reordered subsurfaces. */
+  readonly stackChanged: boolean
   readonly hasFrameCallbacks: boolean
 }
 
@@ -231,7 +233,8 @@ export interface PointerLockTarget {
 
 export interface CompositorSink {
   closeFd(handle: number): void
-  onSurfaceCommitted?(event: SurfaceCommitEvent): void
+  /** One `wl_surface.commit`: the surface, then every synchronized descendant it applied. */
+  onSurfaceCommitted?(events: readonly SurfaceCommitEvent[]): void
   onToplevelRegistered?(registration: ToplevelRegistration): void
   /** Metadata changed (title, app id, size limits, parent); never window state. */
   onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void
