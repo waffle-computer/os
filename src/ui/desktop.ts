@@ -16,13 +16,15 @@ import {
 import { TouchKeys } from './accessory'
 import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
 import { setController, type ShellController, type ShellSnapshot } from './controller'
+import { HeldInput } from './held-input'
+import { PageKeys } from './page-keys'
 import { bindLiveConfirmations, LiveConfirm, Recovery, StatusLine } from './recovery'
 import { ConsoleUi } from './shell/console-mode'
 import { DesktopUi } from './shell/desktop-mode'
 import { resolveShellMode } from './shell/mode'
 import { PowerMode, type PowerModeValue, type ShellUi, type ShellUiContext } from './shell/ui'
 import { ShellWm, type ShellWmCallbacks } from './shell/wm'
-import { openConsole, Terminals } from './terminals'
+import { openConsole, Terminals, type ConsoleOptions } from './terminals'
 import { fitViewport } from './viewport'
 
 export {
@@ -91,13 +93,27 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
   elements.main.dataset.shell = mode
+  const typing: Typing = { held: new HeldInput(), pageKeys: new PageKeys(document) }
+  typing.pageKeys.record()
   let shell: Shell | undefined
-  const console = await openConsole(document.querySelector<HTMLElement>('#terminal')!, {
+  const options: ConsoleOptions = {
     session: () => shell?.session,
+    held: typing.held,
     controlChanged: (armed) => shell?.controlChanged(armed),
+  }
+  const mount = document.querySelector<HTMLElement>('#terminal')!
+  const console = await openConsole(mount, options).catch((error: unknown) => {
+    typing.pageKeys.drop()
+    throw error
   })
-  shell = new Shell(mode, elements, console)
+  shell = new Shell(mode, elements, console, typing)
   void shell.load()
+}
+
+/** Where typing waits while no terminal can take it. */
+interface Typing {
+  readonly held: HeldInput
+  readonly pageKeys: PageKeys
 }
 
 /**
@@ -118,8 +134,10 @@ class Shell implements ShellWmCallbacks {
   #compositor: CompositorHost | undefined
   #compositorGeneration = 0
   #activeBootId: number | undefined
+  /** The active boot's first shell can be typed into. */
+  #shellReady = false
 
-  constructor(mode: ShellModeValue, elements: ShellElements, console: View) {
+  constructor(mode: ShellModeValue, elements: ShellElements, console: View, typing: Typing) {
     this.#mode = mode
     this.#elements = elements
     this.#wm = new ShellWm(elements.stage, mode, this, this.#abort.signal)
@@ -141,6 +159,7 @@ class Shell implements ShellWmCallbacks {
       report: (message) => this.#report(message),
     })
     this.#terminals = new Terminals(console, {
+      ...typing,
       wm: this.#wm,
       session: () => this.#session,
       controlChanged: (armed) => this.controlChanged(armed),
@@ -168,7 +187,9 @@ class Shell implements ShellWmCallbacks {
     this.#keys.render(frame.get())
     fitViewport(() => this.#fit())
     setController(this.#controller())
+    this.#awaitShell()
     console.focus()
+    typing.pageKeys.replay()
   }
 
   get session(): Session | undefined {
@@ -182,12 +203,13 @@ class Shell implements ShellWmCallbacks {
   /** Loads the session module, then boots; a failure offers a retry in the confirm bar. */
   async load(): Promise<void> {
     this.#bar.cancelAll()
-    this.#recovery.booting()
+    this.#awaitShell()
     let session: Session
     try {
       checkContext(globalThis.isSecureContext, globalThis.crossOriginIsolated, self === top)
       session = (await import('../session/browser')).session
     } catch (error) {
+      this.#terminals.dropInput()
       this.#recovery.unavailable(`${describe(error)} ${LOAD_HINT}`)
       return
     }
@@ -279,9 +301,11 @@ class Shell implements ShellWmCallbacks {
     if (state.phase === Phase.Booting) {
       this.#activeBootId = undefined
       this.#terminals.console.clear()
-      this.#recovery.booting(state)
+      this.#awaitShell(state)
+      if (document.activeElement === document.body) this.#restoreFocus()
       return
     }
+    if (state.phase !== Phase.Ready) this.#terminals.dropInput()
     if (state.phase === Phase.Resetting) {
       this.#activeBootId = undefined
       this.#bar.cancelAll()
@@ -297,18 +321,42 @@ class Shell implements ShellWmCallbacks {
       this.#recovery.render(state)
       return
     }
-    this.#recovery.ready(state)
     // `onChange(Ready)` fires again for the same boot (save errors); only a new boot opens.
-    if (state.bootId === this.#activeBootId) return
+    if (state.bootId === this.#activeBootId) {
+      this.#showProgress(state)
+      return
+    }
     this.#activeBootId = state.bootId
+    this.#shellReady = false
+    this.#showProgress(state)
     this.#recovery.opened(state)
-    this.#terminals.resetNumbering()
+    this.#terminals.newBoot()
     void this.#startCompositor()
-    this.#ui.booted()
+    void this.#ui.booted().then(() => this.#firstShellReady(state.bootId))
+  }
+
+  /** A shell is on its way: typing waits for it from here on. */
+  #awaitShell(state?: State): void {
+    this.#terminals.holdInput()
+    this.#recovery.booting(state)
+  }
+
+  #firstShellReady(bootId: number | undefined): void {
+    const session = this.#session
+    if (!session || bootId !== this.#activeBootId || !isLive(session.state)) return
+    this.#shellReady = true
+    this.#showProgress(session.state)
+  }
+
+  /** "Ready" is for the user: it waits for the first shell, not only for the system to boot. */
+  #showProgress(state: State): void {
+    if (this.#shellReady) this.#recovery.ready(state)
+    else this.#recovery.startingShell(state)
   }
 
   #stopping(): void {
     this.#activeBootId = undefined
+    this.#terminals.dropInput()
     this.#recovery.cancel()
     this.#bar.cancelAll()
     this.#stopCompositor()
@@ -350,19 +398,20 @@ class Shell implements ShellWmCallbacks {
       void this.load()
       return
     }
-    this.#bar.cancelAll()
-    this.#terminals.console.clear()
-    this.#recovery.booting()
-    this.#terminals.console.focus()
+    this.#bootAgain()
     void session.open()
   }
 
   #eraseWorkspace(): void {
+    this.#bootAgain()
+    void this.#session?.eraseWorkspace()
+  }
+
+  #bootAgain(): void {
     this.#bar.cancelAll()
     this.#terminals.console.clear()
-    this.#recovery.booting()
+    this.#awaitShell()
     this.#terminals.console.focus()
-    void this.#session?.eraseWorkspace()
   }
 
   async #settleFailedReset(retry: boolean): Promise<void> {

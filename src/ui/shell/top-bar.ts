@@ -78,7 +78,7 @@ function appPill(doc: Document, label: string | null): AppPill {
 
 /**
  * Desktop mode's 32 px top bar: the launcher, the focused window's title (or the session status
- * while no shell is live), and quiet controls for terminals, the console and the layout. On a
+ * until a shell is ready), and quiet controls for terminals, the console and the layout. On a
  * phone it is the status bar: the launcher, an app pill that opens the overview, and the console.
  */
 export class TopBar {
@@ -178,17 +178,18 @@ export class TopBar {
     this.#app = app
   }
 
-  /** A shell is live: windows can open and the title follows focus. */
+  /** A boot is live: windows can open. */
   setLive(live: boolean): void {
     this.#live = live
     this.#newTerminal.disabled = !live
-    this.#renderTitle()
     if (this.#frame) this.#renderApp(this.#frame)
   }
 
+  /** Shown in place of the front window's name; with `''`, the title follows focus again. */
   setStatus(text: string): void {
     this.#status = text
     this.#renderTitle()
+    if (this.#frame) this.#renderApp(this.#frame)
   }
 
   setPendingClipboard(pending: boolean): void {
@@ -227,7 +228,8 @@ export class TopBar {
     const { pill, title, count: badge } = this.#app
     pill.hidden = !this.#live || label === undefined
     if (label === undefined) return
-    if (title.textContent !== label) title.textContent = label
+    const text = this.#status || label
+    if (title.textContent !== text) title.textContent = text
     const countText = String(count)
     if (badge.textContent !== countText) badge.textContent = countText
     const overview = frame.layers.some((layer) => layer.kind === LayerKind.Overview)
@@ -238,7 +240,7 @@ export class TopBar {
   #renderTitle(): void {
     const frame = this.#frame
     const focused = frame?.focusedId ? frame.windows.get(frame.focusedId) : undefined
-    const text = this.#live ? (focused?.label ?? '') : this.#status
+    const text = this.#status || (focused?.label ?? '')
     if (this.#title.textContent !== text) this.#title.textContent = text
   }
 }

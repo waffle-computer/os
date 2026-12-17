@@ -249,6 +249,15 @@ describe('Recovery', () => {
     expect(bar.activeId).toBe(LiveConfirm.Clipboard)
   })
 
+  test('the status says a shell is starting until it can be typed into', () => {
+    const { statusEl, recovery } = setup()
+    const state: State = { phase: Phase.Ready, backend: 'opfs', message: 'Home reset.' }
+    recovery.startingShell(state)
+    expect(statusEl.textContent).toBe('Home reset. Starting shell…')
+    recovery.ready(state)
+    expect(statusEl.textContent).toBe('Home reset. Ready · /home/user · OPFS')
+  })
+
   test('a boot with something to say shows it once, until dismissed or the next boot', () => {
     const { bar, recovery } = setup()
     const message = 'Waffle OS ran in another tab; restarted from its saved disk.'

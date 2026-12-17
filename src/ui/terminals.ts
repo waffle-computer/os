@@ -2,7 +2,10 @@ import type { ManagedTerminalPort, Session } from '../session/session'
 import { Phase } from '../session/state'
 import { describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
+import type { HeldInput, InputSink } from './held-input'
+import type { PageKeys } from './page-keys'
 import type { ShellWm } from './shell/wm'
+import { consoleShellReady, windowShellReady } from './shell-ready'
 
 const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
@@ -25,11 +28,15 @@ interface TerminalWindow {
 
 export interface ConsoleOptions {
   readonly session: () => Session | undefined
+  /** What is typed into the console while the boot's first shell has no terminal yet. */
+  readonly held: HeldInput
   readonly controlChanged: (armed: boolean) => void
 }
 
 export interface TerminalsOptions extends ConsoleOptions {
   readonly wm: ShellWm
+  /** Keys pressed while a terminal opens and nothing else has the keyboard. */
+  readonly pageKeys: PageKeys
   /** Reports an error on the console. */
   readonly report: (message: string) => void
 }
@@ -41,11 +48,16 @@ function isLive(session: Session, bootId: number | undefined): boolean {
 
 /** Opens the `/dev/console` view in `mount` before any session exists. */
 export async function openConsole(mount: HTMLElement, options: ConsoleOptions): Promise<View> {
+  const { held } = options
   const live = () => options.session()
+  const attached = () => live()?.state.phase === Phase.Ready && Boolean(live()?.attached)
   const console = await openTerminal(mount, {
     resize: (cols, rows) => live()?.resize(cols, rows),
-    attached: () => live()?.state.phase === Phase.Ready && Boolean(live()?.attached),
-    writeInput: (bytes) => live()?.writeInput(bytes) ?? Promise.resolve(),
+    attached: () => held.holding || attached(),
+    writeInput: (bytes) => {
+      if (held.holding) return held.push(bytes)
+      return live()?.writeInput(bytes) ?? Promise.resolve()
+    },
     controlChanged: (armed) => options.controlChanged(armed),
     report: (error) => console.notice(describe(error)),
   })
@@ -77,6 +89,8 @@ export class Terminals {
   /** Terminal windows, most recently focused first. */
   #recent: readonly string[] = []
   #next = 1
+  /** Settles with the first terminal window of the boot whose shell can be typed into. */
+  #firstReady = Promise.withResolvers<void>()
 
   constructor(console: View, options: TerminalsOptions) {
     this.console = console
@@ -104,13 +118,61 @@ export class Terminals {
     return (recent === undefined ? undefined : this.#windows.get(recent)?.view) ?? this.console
   }
 
-  /** Window numbers restart with each boot, so every boot opens Terminal 1 first. */
-  resetNumbering(): void {
+  /** A new boot: window numbers restart, so every boot opens Terminal 1 first. */
+  newBoot(): void {
     this.#next = 1
+    this.#firstReady = Promise.withResolvers<void>()
   }
 
-  /** Opens a terminal window on the live boot and focuses it; `null` when it could not open. */
+  /** A terminal window's shell can be typed into, or one ended before it ever could. */
+  windowReady(): Promise<void> {
+    return this.#firstReady.promise
+  }
+
+  /** The console's shell can be typed into, or ended before it ever could. */
+  consoleReady(): Promise<void> {
+    const session = this.#options.session()
+    return session ? consoleShellReady(session) : Promise.resolve()
+  }
+
+  /** The console is the boot's first shell: it takes what was typed before it. */
+  deliverToConsole(): void {
+    this.#deliver((bytes) => this.#options.session()?.writeInput(bytes) ?? Promise.resolve())
+  }
+
+  /** Typing on the console is held for the boot's first shell. */
+  get holdingInput(): boolean {
+    return this.#options.held.holding
+  }
+
+  /** The boot's first shell is on its way. */
+  holdInput(): void {
+    this.#options.held.hold()
+  }
+
+  /** No shell is on its way any more. */
+  dropInput(): void {
+    this.#options.held.drop()
+  }
+
+  #deliver(sink: InputSink): void {
+    void this.#options.held.deliver(sink).catch((error) => this.#options.report(describe(error)))
+  }
+
+  /**
+   * Opens a terminal window on the live boot and focuses it; `null` when it could not open. With
+   * no window focused, keys pressed meanwhile are for it.
+   */
   async open(): Promise<string | null> {
+    const { pageKeys, wm } = this.#options
+    if (wm.engine.focusedId === null) pageKeys.record()
+    const id = await this.#open()
+    if (id === null) pageKeys.drop()
+    else pageKeys.replay()
+    return id
+  }
+
+  async #open(): Promise<string | null> {
     const session = this.#options.session()
     if (!session || session.state.phase !== Phase.Ready) return null
     if (session.state.closing) return null
@@ -170,6 +232,9 @@ export class Terminals {
     lifecycle.port = port
     this.#windows.set(id, { id, view, mount, port, lifecycle })
     this.#options.wm.addTerminal({ id, title: `${TERMINAL_TITLE_PREFIX}${number}`, mount })
+    // The window has taken focus from the console, which commits a word still being composed there.
+    this.#deliver((bytes) => port.io.send(bytes))
+    void windowShellReady(port).then(() => this.#firstReady.resolve())
     return id
   }
 

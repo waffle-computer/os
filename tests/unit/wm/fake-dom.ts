@@ -320,6 +320,10 @@ export class FakeElement extends FakeTarget {
     }
   }
 
+  prepend(node: FakeElement): void {
+    this.insertBefore(node, this.children[0] ?? null)
+  }
+
   insertBefore(node: FakeElement, ref: FakeElement | null): void {
     node.remove()
     node.parentElement = this

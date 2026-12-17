@@ -4,7 +4,7 @@ import { command, installBinary, sampleCanvasPixel, screen, start, submit } from
 import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { current, open, ready, reset, test } from './workspace'
+import { current, holdAsset, open, ready, reset, test } from './workspace'
 
 const TOTAL_PROGRAMS = 46
 const MISSING_ONE = TOTAL_PROGRAMS - 1
@@ -43,17 +43,6 @@ const PIXEL_TOLERANCE = 2
 const NON_BLACK_MIN = 100
 const LONG_TIMEOUT_MS = 180_000
 const POLL_TIMEOUT_MS = 120_000
-
-async function holdAsset(page: Page, glob: string) {
-  const gate = Promise.withResolvers<void>()
-  let count = 0
-  await page.route(glob, async (route) => {
-    count++
-    await gate.promise
-    await route.continue()
-  })
-  return { count: () => count, release: gate.resolve }
-}
 
 function recordReplayRequests(page: Page) {
   const hits: string[] = []

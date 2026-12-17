@@ -15,8 +15,12 @@ export class ConsoleUi implements ShellUi {
     ctx.console.dataset.placement = ConsolePlacement.Stage
   }
 
-  booted(): void {
-    if (this.consoleInFront()) this.#ctx.terminals.console.focus()
+  /** The console is the first shell. */
+  booted(): Promise<void> {
+    const { terminals } = this.#ctx
+    if (this.consoleInFront()) terminals.console.focus()
+    terminals.deliverToConsole()
+    return terminals.consoleReady()
   }
 
   stopped(): void {}

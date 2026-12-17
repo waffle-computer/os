@@ -47,6 +47,7 @@ const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
 
 const Text = {
   Booting: 'Booting',
+  StartingShell: 'Starting shell…',
   Resetting: 'Resetting home',
   Following: 'Waffle OS is running in another tab.',
   FollowingDetail: 'It starts here when that tab closes.',
@@ -88,10 +89,13 @@ export interface RecoveryActions {
   report(message: string): void
 }
 
+function withMessage({ message }: State, status: string): string {
+  return message ? `${message} ${status}` : status
+}
+
 function readyStatus(state: State): string {
   const backend = (state.backend ?? 'opfs').toUpperCase()
-  const ready = `Ready · /home/user · ${backend}`
-  return state.message ? `${state.message} ${ready}` : ready
+  return withMessage(state, `Ready · /home/user · ${backend}`)
 }
 
 /** `detail` is shown under the title unless the title already says it. */
@@ -137,6 +141,12 @@ export class Recovery {
     this.#progress(Text.Resetting)
   }
 
+  /** The system booted, but its first shell cannot be typed into yet. */
+  startingShell(state: State): void {
+    this.#progress(withMessage(state, Text.StartingShell))
+  }
+
+  /** The first shell can be typed into. */
   ready(state: State): void {
     this.#progress(readyStatus(state))
   }

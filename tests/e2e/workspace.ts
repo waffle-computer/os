@@ -64,6 +64,7 @@ export interface Fixture extends Pick<
   | 'status'
   | 'listPrograms'
   | 'installProgram'
+  | 'openExtraTerminal'
   | 'openWayland'
   | 'eraseWorkspace'
 > {
@@ -113,6 +114,18 @@ export async function follower(leader: Page, url = '/') {
   await loaded(page)
   await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Following)
   return page
+}
+
+/** Holds every request for `glob` until `release`, so a test can act while the page waits for it. */
+export async function holdAsset(page: Page, glob: string) {
+  const gate = Promise.withResolvers<void>()
+  let count = 0
+  await page.route(glob, async (route) => {
+    count++
+    await gate.promise
+    await route.continue()
+  })
+  return { count: () => count, release: gate.resolve }
 }
 
 export function confirmBar(page: Page, id?: string) {

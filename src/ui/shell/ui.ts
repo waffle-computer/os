@@ -34,8 +34,8 @@ export interface ShellUiContext {
 
 /** The parts of the shell that differ between Console mode and Desktop mode. */
 export interface ShellUi {
-  /** A new boot is live. */
-  booted(): void
+  /** A new boot is live. Resolves once its first shell can be typed into, or never will be. */
+  booted(): Promise<void>
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void
   /** The session status changed. */

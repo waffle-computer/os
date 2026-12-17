@@ -24,15 +24,23 @@ function emptyHint(doc: Document, newTerminal: () => void, signal: AbortSignal):
   open.type = 'button'
   open.className = 'wos-btn'
   open.textContent = 'New terminal'
-  open.addEventListener('click', () => newTerminal(), { signal })
+  open.addEventListener(
+    'click',
+    () => {
+      // The button is done: keys pressed from here on are for the terminal that is opening.
+      open.blur()
+      newTerminal()
+    },
+    { signal },
+  )
   hint.append(text, open)
   return hint
 }
 
 /**
  * Desktop mode: a top bar and launcher above real terminal windows. `/dev/console` fills the
- * stage while no shell is live and moves into a drop-down panel once one is; closing the last
- * window leaves the desktop up.
+ * stage until Terminal 1 opens, then moves into a drop-down panel; closing the last window leaves
+ * the desktop up.
  */
 export class DesktopUi implements ShellUi {
   readonly #ctx: ShellUiContext
@@ -40,9 +48,10 @@ export class DesktopUi implements ShellUi {
   readonly #launcher: Launcher
   readonly #panel: ConsolePanel
   readonly #hint: HTMLElement
+  /** The boot's first terminal window opened (or could not), so the windows have the stage. */
   #live = false
-  /** Terminal 1 is opening, so the empty-desktop hint must not flash first. */
-  #opening = false
+  /** A shell can be typed into. Until then the top bar shows the status instead of a window. */
+  #shellReady = false
   /** Counts boots and stops, so a stopped boot's late Terminal 1 never settles a newer one. */
   #bootGeneration = 0
 
@@ -73,7 +82,7 @@ export class DesktopUi implements ShellUi {
         setLayout: (layout) => wm.setLayout(layout),
         reboot: () => ctx.power(PowerMode.Reboot, true),
         powerOff: () => ctx.power(PowerMode.PowerOff, true),
-        openChanged: (open) => this.#topBar.setLauncherOpen(open),
+        openChanged: (open) => this.#launcherChanged(open),
       },
       signal,
     )
@@ -88,23 +97,28 @@ export class DesktopUi implements ShellUi {
     this.#render(wm.engine.frame.get())
   }
 
-  /** The console moves into its panel and Terminal 1 opens in a window. */
-  booted(): void {
+  /**
+   * Terminal 1 opens in a window, then the console moves into its panel. The console keeps the
+   * stage and the keyboard until then, so typing always has somewhere to go.
+   */
+  async booted(): Promise<void> {
+    const { newTerminal, terminals } = this.#ctx
     const generation = ++this.#bootGeneration
-    this.#opening = true
+    const opened = await newTerminal()
+    if (generation !== this.#bootGeneration) return
     this.#setLive(true)
     this.#panel.toPanel()
-    void this.#ctx.newTerminal().finally(() => {
-      if (generation !== this.#bootGeneration) return
-      this.#opening = false
-      this.#render(this.#ctx.wm.engine.frame.get())
-    })
+    if (opened === null) terminals.dropInput()
+    else await terminals.windowReady()
+    if (generation !== this.#bootGeneration) return
+    this.#shellReady = true
+    this.#topBar.setStatus('')
   }
 
   /** The console takes the stage back, so boot output and recovery stay in view. */
   stopped(): void {
     this.#bootGeneration++
-    this.#opening = false
+    this.#shellReady = false
     this.#setLive(false)
     this.#launcher.hide()
     this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
@@ -112,7 +126,7 @@ export class DesktopUi implements ShellUi {
   }
 
   status(text: string): void {
-    this.#topBar.setStatus(text)
+    if (!this.#shellReady) this.#topBar.setStatus(text)
   }
 
   consoleExited(): void {
@@ -176,6 +190,13 @@ export class DesktopUi implements ShellUi {
     this.#topBar.setPendingClipboard(pending)
   }
 
+  /** Closed over a console that is holding typing, the launcher gives the keyboard back to it. */
+  #launcherChanged(open: boolean): void {
+    const { terminals } = this.#ctx
+    this.#topBar.setLauncherOpen(open)
+    if (!open && terminals.holdingInput) terminals.console.focus()
+  }
+
   #setLive(live: boolean): void {
     this.#live = live
     this.#topBar.setLive(live)
@@ -190,6 +211,6 @@ export class DesktopUi implements ShellUi {
     if (output && this.#ctx.main.dataset.formFactor !== output.formFactor) {
       this.#ctx.main.dataset.formFactor = output.formFactor
     }
-    this.#hint.hidden = !this.#live || this.#opening || frame.windows.size > 0
+    this.#hint.hidden = !this.#live || frame.windows.size > 0
   }
 }
