@@ -795,10 +795,7 @@ export class Session {
     return runtime
   }
 
-  private filesystemChanged(
-    attempt: Attempt,
-    { error, parked = false }: SharedFilesystemState,
-  ): void {
+  private filesystemChanged(attempt: Attempt, { parked = false }: SharedFilesystemState): void {
     const { runtime } = attempt
     if (attempt !== this.attempt || !runtime) return
     // Only disposal ends a parked runtime's held disk waits, and the park already saved the disk.
@@ -807,14 +804,10 @@ export class Session {
       return
     }
     if (attempt.signal.aborted || this.closing || this.state.releasing) return
-    // The loss handler that follows owns what the session shows.
-    if (runtime.filesystem.ownershipLost) return
-    if (error) {
-      this.update({ message: describe(error) })
-      return
-    }
-    if (this.state.phase === Phase.Ready && (this.state.parked ?? false) !== parked)
-      this.update({ parked })
+    // Only parking shows here. A failed startup also rejects `ready()`, so the boot reports it, or
+    // boots again when the page hid meanwhile; a loss goes to the loss handler that follows.
+    if (this.state.phase !== Phase.Ready || runtime.filesystem.ownershipLost) return
+    if ((this.state.parked ?? false) !== parked) this.update({ parked })
   }
 
   /**
