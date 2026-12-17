@@ -42,6 +42,16 @@ const PATCH_COMMIT = concatWaylandBytes([
   surfaceReq(10, WlSurfaceRequest.Commit),
 ])
 
+/**
+ * Asks for a frame callback without drawing. The compositor answers it only once the frame
+ * before it is on screen, so what follows does not queue behind the window's first frame.
+ */
+const FRAME_SHOWN_CALLBACK = 31
+const AWAIT_FRAME_SHOWN = concatWaylandBytes([
+  surfaceReq(10, WlSurfaceRequest.Frame, [FRAME_SHOWN_CALLBACK]),
+  surfaceReq(10, WlSurfaceRequest.Commit),
+])
+
 interface ShmGuestScript {
   readonly title: string
   /** Sent once the red patch is painted. */
@@ -170,6 +180,12 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
 
   const batch3 = script.patch
   const batch4 = script.onRelease?.batch ?? new Uint8Array()
+  const batch5 = script.onRelease ? AWAIT_FRAME_SHOWN : new Uint8Array()
+  const awaitFrameShown = script.onRelease
+    ? `
+    (call $send_all (local.get $sock) (i32.const 0x0f00) (i32.const ${batch5.byteLength}) (i32.const 0) (i32.const 0))
+    (drop (call $wait_event (local.get $sock) (i32.const ${FRAME_SHOWN_CALLBACK}) (i32.const 0)))`
+    : ''
   const sendOnRelease = script.onRelease
     ? `
     (local.set $repeat (i32.const ${script.onRelease.times ?? 1}))
@@ -214,6 +230,8 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   (data (i32.const 0x0900) "${toWatHex(batch3)}")
   ;; 0x0c00: batch4 (${batch4.byteLength} bytes)
   (data (i32.const 0x0c00) "${toWatHex(batch4)}")
+  ;; 0x0f00: batch5 (${batch5.byteLength} bytes)
+  (data (i32.const 0x0f00) "${toWatHex(batch5)}")
 
   ;; Scratch:
   ;; 0x0100: sockFd, 0x0104: memfd, 0x0108: outLen, 0x010c: outFlags, 0x0110: outCount
@@ -376,6 +394,7 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
 
     ;; Wait for wl_callback(30).done(0)
     (drop (call $wait_event (local.get $sock) (i32.const 30) (i32.const 0)))
+${awaitFrameShown}
 
     ;; Frame 2: paint red center patch (16..48, 16..48) BGRA = [0x10, 0x20, 0xff, 0xff] => LE u32 0xffff2010
     (call $fill_rect (i32.const 16) (i32.const 16) (i32.const 32) (i32.const 32) (i32.const 0xffff2010))
