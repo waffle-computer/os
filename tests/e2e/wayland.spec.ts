@@ -13,6 +13,7 @@ import {
   buildMalformedWaylandGuestWasm,
   buildSubsurfaceUnmapGuestWasm,
   buildWaylandShmGuestWasm,
+  UnmapTiming,
 } from './wayland-client'
 import { test } from './workspace'
 
@@ -60,26 +61,34 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   await command(page, 'pwd', '/home/user')
 })
 
-test('a window shows its last frame when its subsurface unmaps while that frame is presented', async ({
-  page,
-}) => {
-  await openDesktop(page)
-  await installBinary(page, '/home/user/wl-sub', await buildSubsurfaceUnmapGuestWasm())
-  await submit(page, './wl-sub')
-  await expect(page.locator('.wayland-window .wayland-title')).toHaveText('waffle-wat-subsurface')
+const UNMAP_CASES = [
+  ['sent with that frame', UnmapTiming.SameWrite],
+  ['sent right after that frame', UnmapTiming.NextWrite],
+  ['sent while that frame is presented', UnmapTiming.OnRelease],
+] as const
 
-  await expect
-    .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
-    .toEqual([0xff, 0x20, 0x10, 0xff])
-  // The unmap still applies, after the frame.
-  await expect
-    .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
-    .toEqual([0, 0, 0, 0])
-  await expect(page.locator('.wayland-subsurface-canvas')).toHaveCount(1)
+for (const [when, timing] of UNMAP_CASES) {
+  test(`a window shows its last frame without the subsurface whose unmap is ${when}`, async ({
+    page,
+  }) => {
+    await openDesktop(page)
+    await installBinary(page, '/home/user/wl-sub', await buildSubsurfaceUnmapGuestWasm(timing))
+    await submit(page, './wl-sub')
+    await expect(page.locator('.wayland-window .wayland-title')).toHaveText('waffle-wat-subsurface')
 
-  await closeWaylandWindow(page)
-  await command(page, 'pwd', '/home/user')
-})
+    await expect
+      .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
+      .toEqual([0xff, 0x20, 0x10, 0xff])
+    // The unmap still applies, after the frame.
+    await expect
+      .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
+      .toEqual([0, 0, 0, 0])
+    await expect(page.locator('.wayland-subsurface-canvas')).toHaveCount(1)
+
+    await closeWaylandWindow(page)
+    await command(page, 'pwd', '/home/user')
+  })
+}
 
 const westonWasmPath = process.env.WESTON_SIMPLE_SHM_WASM
 

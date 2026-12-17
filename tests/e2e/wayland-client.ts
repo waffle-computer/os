@@ -40,12 +40,24 @@ const PATCH_COMMIT = concatWaylandBytes([
   surfaceReq(10, WlSurfaceRequest.Commit),
 ])
 
+/** When the guest sends its subsurface unmap, relative to the commit that shows the subsurface. */
+export const UnmapTiming = {
+  /** In the same socket write as the commit. */
+  SameWrite: 'same-write',
+  /** In the next socket write, while the compositor may still read the commit's pixels. */
+  NextWrite: 'next-write',
+  /** Once the compositor has read the commit and presents it. */
+  OnRelease: 'on-release',
+} as const
+
+export type UnmapTimingValue = (typeof UnmapTiming)[keyof typeof UnmapTiming]
+
 interface ShmGuestScript {
   readonly title: string
   /** Sent once the red patch is painted. */
   readonly patch: Uint8Array
-  /** Sent as soon as the compositor releases `buffer`, while it still presents the patch. */
-  readonly onRelease?: { readonly buffer: number; readonly batch: Uint8Array }
+  /** Sent next, or once the compositor releases `releasedBuffer`. */
+  readonly followUp?: { readonly batch: Uint8Array; readonly releasedBuffer: number | null }
 }
 
 /**
@@ -60,9 +72,9 @@ export function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
 
 /**
  * The same guest, but its red patch is one commit with a new synchronized subsurface, which it
- * unmaps while the compositor still presents that commit. It never draws again.
+ * then unmaps at `timing`. It never draws again.
  */
-export function buildSubsurfaceUnmapGuestWasm(): Promise<Uint8Array> {
+export function buildSubsurfaceUnmapGuestWasm(timing: UnmapTimingValue): Promise<Uint8Array> {
   const subcompositor = 6
   const surface = 13
   const subsurface = 14
@@ -93,11 +105,12 @@ export function buildSubsurfaceUnmapGuestWasm(): Promise<Uint8Array> {
     surfaceReq(surface, WlSurfaceRequest.Attach, [0, 0, 0]),
     surfaceReq(surface, WlSurfaceRequest.Commit),
   ])
-  return assembleShmGuest({
-    title: 'waffle-wat-subsurface',
-    patch,
-    onRelease: { buffer, batch: unmap },
-  })
+  const title = 'waffle-wat-subsurface'
+  if (timing === UnmapTiming.SameWrite) {
+    return assembleShmGuest({ title, patch: concatWaylandBytes([patch, unmap]) })
+  }
+  const releasedBuffer = timing === UnmapTiming.OnRelease ? buffer : null
+  return assembleShmGuest({ title, patch, followUp: { batch: unmap, releasedBuffer } })
 }
 
 async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
@@ -115,11 +128,16 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   const batch2 = buildShmFrameBatch(0, 64, [0, 0, 64, 64])
 
   const batch3 = script.patch
-  const batch4 = script.onRelease?.batch ?? new Uint8Array()
-  const sendOnRelease = script.onRelease
+  const batch4 = script.followUp?.batch ?? new Uint8Array()
+  const releasedBuffer = script.followUp?.releasedBuffer ?? null
+  const awaitRelease =
+    releasedBuffer === null
+      ? ''
+      : `(drop (call $wait_event (local.get $sock)
+      (i32.const ${releasedBuffer}) (i32.const ${WlBufferEvent.Release})))`
+  const sendFollowUp = script.followUp
     ? `
-    (drop (call $wait_event (local.get $sock)
-      (i32.const ${script.onRelease.buffer}) (i32.const ${WlBufferEvent.Release})))
+    ${awaitRelease}
     (call $send_all (local.get $sock) (i32.const 0x0c00) (i32.const ${batch4.byteLength}) (i32.const 0) (i32.const 0))`
     : ''
 
@@ -316,7 +334,7 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
     (call $fill_rect (i32.const 16) (i32.const 16) (i32.const 32) (i32.const 32) (i32.const 0xffff2010))
     (call $flush_pixels (local.get $memfd))
     (call $send_all (local.get $sock) (i32.const 0x0900) (i32.const ${batch3.byteLength}) (i32.const 0) (i32.const 0))
-${sendOnRelease}
+${sendFollowUp}
 
     ;; Wait for xdg_toplevel(12).close(1)
     (drop (call $wait_event (local.get $sock) (i32.const 12) (i32.const 1)))
