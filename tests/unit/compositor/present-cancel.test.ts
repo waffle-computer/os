@@ -3,77 +3,39 @@ import { WaffleWebgpuSurfaceV1RevokeReason } from '../../../src/compositor/proto
 import {
   WorkerInType,
   WorkerOutType,
-  type SurfaceCommitPayload,
   type WorkerOutMessage,
 } from '../../../src/compositor/worker-protocol'
+import {
+  CHILD_DISPLAY,
+  CHILD_SURFACE,
+  CLOSE_WINDOW,
+  commit,
+  commitTree,
+  DISCONNECT,
+  postedOf,
+  refreshedSurfaces,
+  ROOT_DISPLAY,
+  ROOT_SURFACE,
+  UNMAPPED,
+  unmapSurface,
+  withWindow,
+} from './host-commits'
 import {
   createHostHarness,
   installHostGlobals,
   makeRegistration,
-  makeShmCommit,
   mapToplevel,
   WINDOW_ID,
   type HostHarness,
 } from './host-harness'
 
-const ROOT_SURFACE = 10
-const CHILD_SURFACE = 11
 const POPUP_SURFACE = 30
 const POPUP_ID = 31
 
-/** Display surfaces are numbered as the host mounts them: the window's root, then its subsurface. */
-const ROOT_DISPLAY = 1
-const CHILD_DISPLAY = 2
-
-const CLOSE_WINDOW: WorkerOutMessage = {
-  type: WorkerOutType.ToplevelUnmapped,
-  connectionGen: 1,
-  toplevelId: 20,
-}
 const CLOSE_POPUP: WorkerOutMessage = {
   type: WorkerOutType.PopupUnmapped,
   connectionGen: 1,
   popupId: POPUP_ID,
-}
-const DISCONNECT: WorkerOutMessage = {
-  type: WorkerOutType.ClientDisconnected,
-  connectionGen: 1,
-}
-
-function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {}): void {
-  h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240, patch) })
-}
-
-const UNMAPPED = { unmapped: true, pixels: null } as const
-
-const CHILD_SNAPSHOT = {
-  surfaceId: CHILD_SURFACE,
-  incarnation: 1,
-  x: 0,
-  y: 0,
-  synchronized: true,
-} as const
-
-interface TreePatch {
-  readonly root?: Partial<SurfaceCommitPayload>
-  readonly child?: Partial<SurfaceCommitPayload>
-}
-
-/** The window's root, waiting on a frame callback, and one subsurface in a single revision. */
-function commitTree(h: HostHarness, revision = 1, patch: TreePatch = {}): void {
-  h.deliver({
-    type: WorkerOutType.SurfaceTreeCommit,
-    group: 1,
-    revision,
-    updates: [
-      makeShmCommit(320, 240, {
-        subsurfacesAbove: [CHILD_SNAPSHOT],
-        hasFrameCallbacks: true,
-        ...patch.root,
-      }),
-      makeShmCommit(64, 64, { surfaceId: CHILD_SURFACE, ...patch.child }),
-    ],
-  })
 }
 
 function commitPopup(h: HostHarness): void {
@@ -92,21 +54,6 @@ function commitPopup(h: HostHarness): void {
   commit(h, { surfaceId: POPUP_SURFACE })
 }
 
-function unmapSurface(h: HostHarness, surfaceId: number): void {
-  commit(h, { surfaceId, ...UNMAPPED })
-}
-
-/** Runs against a mapped window and disposes the host afterwards. */
-async function withWindow(run: (h: HostHarness) => Promise<void>): Promise<void> {
-  const h = createHostHarness()
-  try {
-    await mapToplevel(h)
-    await run(h)
-  } finally {
-    h.dispose()
-  }
-}
-
 /** Mounts the subsurface, then leaves one present of its own in flight. */
 async function holdChildFrame(h: HostHarness): Promise<void> {
   commitTree(h)
@@ -115,16 +62,6 @@ async function holdChildFrame(h: HostHarness): Promise<void> {
   commit(h, { surfaceId: CHILD_SURFACE })
   await h.flush()
   expect(h.display.inFlight).toBe(1)
-}
-
-function postedOf(h: HostHarness, type: (typeof WorkerInType)[keyof typeof WorkerInType]) {
-  return h.posted.filter((message) => message.type === type)
-}
-
-function refreshedSurfaces(h: HostHarness): number[] {
-  return h.posted.flatMap((message) =>
-    message.type === WorkerInType.SurfaceFullRefresh ? [message.surfaceId] : [],
-  )
 }
 
 interface Teardown {

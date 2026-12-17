@@ -77,12 +77,21 @@ test('a window is as large as its client says, with the shadow outside', async (
   const win = await launch(page, 'wl-shadow', await buildWaylandResizableGuestWasm(SHADOW))
   const settledAt = (frame: object) => ({ frame, surface: surfaceAround(OWN_FRAME) })
   await expect.poll(() => settled(win)).toMatchObject(settledAt(OWN_FRAME))
+  // It opens over the terminal, which would cover all of it once focused.
+  const opened = (await settled(win))!.frame
+  const grip = { x: opened.x + 20, y: opened.y + TITLE / 2 }
+  await page.mouse.move(grip.x, grip.y)
+  await page.mouse.down()
+  await page.mouse.move(grip.x + 600, grip.y, { steps: 4 })
+  await page.mouse.up()
+  await expect.poll(async () => (await settled(win))?.frame.x).toBe(opened.x + 600)
   const own = (await settled(win))!.frame
+  const id = (await win.getAttribute('data-window-id'))!
 
   // Each focus change is a configure the client answers.
   for (let i = 0; i < 3; i++) {
     await focusWindow(page, desktop, FIRST_TERMINAL)
-    await win.locator('.wayland-title').click()
+    await focusWindow(page, desktop, id)
   }
   for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
     await setLayout(page, layout)

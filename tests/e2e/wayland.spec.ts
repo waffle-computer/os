@@ -10,12 +10,15 @@ import {
 } from './console'
 import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop } from './desktop'
 import {
+  buildCloseMidRevisionGuestWasm,
   buildMalformedWaylandGuestWasm,
   buildNestedSubsurfaceGuestWasm,
+  buildSubsurfaceReshowGuestWasm,
   buildSubsurfaceUnmapGuestWasm,
   buildWaylandShmGuestWasm,
   UnmapTiming,
 } from './wayland-client'
+import { closeBeforeLatchAnswer } from './worker-messages'
 import { test } from './workspace'
 
 function trackGpuReplayRequests(page: Page): () => boolean {
@@ -114,6 +117,36 @@ test('a subsurface hidden below its parent subsurface neither appears nor takes 
 
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')
+})
+
+test('a subsurface hidden and shown again during its first frame keeps its place', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await installBinary(page, '/home/user/wl-reshow', await buildSubsurfaceReshowGuestWasm(40, 30))
+  await submit(page, './wl-reshow')
+  const subsurface = page.locator('.wayland-subsurface-canvas')
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
+    .toEqual([0x10, 0x20, 0xff, 0xff])
+  await expect(subsurface).toHaveCSS('left', '40px')
+  await expect(subsurface).toHaveCSS('top', '30px')
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
+test('a window that closes while the display shows its last frame stays closed', async ({
+  page,
+}) => {
+  await closeBeforeLatchAnswer(page)
+  await openDesktop(page)
+  await installBinary(page, '/home/user/wl-close', await buildCloseMidRevisionGuestWasm())
+  await command(page, './wl-close', '')
+  await expect.poll(() => page.evaluate(() => window.latchAnsweredAfterClose)).toBe(true)
+
+  await command(page, 'pwd', '/home/user')
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
 })
 
 const westonWasmPath = process.env.WESTON_SIMPLE_SHM_WASM

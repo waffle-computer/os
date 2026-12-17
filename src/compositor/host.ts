@@ -150,6 +150,8 @@ interface MountedWindow {
   /** Which of the window manager's configures the last commit answered. */
   answers: ConfigureSerial
   mapped: boolean
+  /** Set once, when its toplevel goes away. Nothing that arrives later may map or draw it. */
+  closed: boolean
   /** State requests accumulated until the window maps. */
   requested: WindowStateSet
   stateReply: boolean
@@ -161,6 +163,10 @@ export interface ClipboardExportResult {
   readonly denied?: boolean
   readonly text?: string
   readonly error?: string
+}
+
+function payloadKey(payload: SurfaceCommitPayload): string {
+  return surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
 }
 
 function toplevelKey(connectionGen: number, toplevelId: number): string {
@@ -706,6 +712,7 @@ export class CompositorHost {
     }
     this.#wm.run(removals)
     for (const win of this.#windows.values()) {
+      win.closed = true
       this.#wm.unregisterMount(win.windowId)
       win.surfaceHost.remove()
     }
@@ -965,6 +972,7 @@ export class CompositorHost {
       committed: { width: 0, height: 0 },
       answers: NO_CONFIGURE,
       mapped: false,
+      closed: false,
       requested: snapshot.requested,
       stateReply: snapshot.stateReply,
       restoreKey: null,
@@ -1020,7 +1028,7 @@ export class CompositorHost {
   }
 
   #mapWindowInTree(win: MountedWindow): void {
-    if (win.mapped) return
+    if (win.mapped || win.closed) return
     win.mapped = true
     const snap = win.snapshot
     const cursor = this.#cursors.getApplied(win.connectionGen)
@@ -1095,13 +1103,14 @@ export class CompositorHost {
     const key = toplevelKey(connectionGen, toplevelId)
     const win = this.#windows.get(key)
     if (!win) return
+    win.closed = true
     const surfKey = surfaceKey(win.connectionGen, win.surfaceId, win.surfaceIncarnation)
     this.#disposeSurface(surfKey)
-    for (const subKey of win.subCanvases.keys()) {
-      this.#disposeSurface(subKey)
-      this.#parentWindowBySubsurface.delete(subKey)
-    }
+    for (const subKey of win.subCanvases.keys()) this.#disposeSurface(subKey)
     win.subCanvases.clear()
+    for (const [subKey, parent] of this.#parentWindowBySubsurface) {
+      if (parent === win) this.#parentWindowBySubsurface.delete(subKey)
+    }
     this.#windows.delete(key)
     this.#windowById.delete(win.windowId)
     this.#windowBySurface.delete(surfKey)
@@ -1169,6 +1178,7 @@ export class CompositorHost {
     const popup = win ? undefined : this.#popups.getBySurfaceKey(key)
     const parentWin = win || popup ? undefined : this.#parentWindowBySubsurface.get(key)
     if (win) this.#trackSubsurfaces(win, payload)
+    if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
     if (payload.unmapped) {
       this.#unmapSurface(key, win, popup)
       return
@@ -1177,7 +1187,6 @@ export class CompositorHost {
       await this.#publishGpu(payload, win, popup)
       return
     }
-    if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
     const frame = toShmFrame(payload)
     if (!frame) {
       this.#applyGeometryOnly(payload, win)
@@ -1190,7 +1199,7 @@ export class CompositorHost {
     try {
       await surface.displaySurface.presentShm(frame)
     } catch (error) {
-      this.#handlePresentError(error, [{ payload, surface }], payload.hasFrameCallbacks)
+      this.#handlePresentError(error, [{ payload, surface }])
       return
     }
     if (win) this.#mapWindowInTree(win)
@@ -1214,87 +1223,76 @@ export class CompositorHost {
     if (popup) this.#popups.markMapped(popup, true)
   }
 
+  /** Answers the tree's frame callbacks after its turn, whatever became of it. */
   async #applyTreeCommit(
+    group: number,
+    revision: number,
+    updates: readonly SurfaceCommitPayload[],
+  ): Promise<void> {
+    try {
+      await this.#presentTree(group, revision, updates)
+    } finally {
+      if (updates.some((payload) => payload.hasFrameCallbacks)) this.#scheduleFrameTick()
+    }
+  }
+
+  async #presentTree(
     group: number,
     revision: number,
     updates: readonly SurfaceCommitPayload[],
   ): Promise<void> {
     if (this.#disposed || updates.length === 0) return
     const rootPayload = updates[0]!
-    const rootKey = surfaceKey(
-      rootPayload.connectionGen,
-      rootPayload.surfaceId,
-      rootPayload.surfaceIncarnation,
-    )
-    const win = this.#windowBySurface.get(rootKey)
+    const win = this.#windowBySurface.get(payloadKey(rootPayload))
     const display = await this.#ensureDisplay()
     if (this.#disposed) return
 
     const groupUpdates: DisplayHostGroupUpdate[] = []
     const presented: PresentedSurface[] = []
-    const wantsFrame = updates.some((payload) => payload.hasFrameCallbacks)
-    for (let i = 0; i < updates.length; i++) {
-      const payload = updates[i]!
-      const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
+    for (const payload of updates) {
+      const owner = payload === rootPayload ? win : undefined
       if (payload.unmapped) {
-        this.#unmapSurface(key, i === 0 ? win : undefined, undefined)
+        this.#unmapSurface(payloadKey(payload), owner, undefined)
         continue
       }
       if (payload.gpu) {
-        await this.#publishGpu(payload, i === 0 ? win : undefined)
+        await this.#publishGpu(payload, owner)
         continue
       }
       const frame = toShmFrame(payload)
       if (!frame) {
-        this.#applyGeometryOnly(payload, i === 0 ? win : undefined)
+        this.#applyGeometryOnly(payload, owner)
         continue
       }
-      const surface = await this.#ensureMountedSurface(
-        payload,
-        i === 0 ? win : undefined,
-        win,
-        undefined,
-      )
-      if (this.#disposed) return
-      if (!surface) {
-        // The window closed first; its client may still wait on the commit's frame callbacks.
-        if (wantsFrame) this.#scheduleFrameTick()
-        return
-      }
-      this.#syncSurfaceGeometry(surface, payload, i === 0 ? win : undefined)
+      const surface = await this.#ensureMountedSurface(payload, owner, win, undefined)
+      if (!surface || this.#disposed) return
+      this.#syncSurfaceGeometry(surface, payload, owner)
       groupUpdates.push({ surface: surface.displaySurface, frame })
       presented.push({ payload, surface })
     }
-    if (win) {
+    if (win && !win.closed) {
       this.#trackSubsurfaces(win, rootPayload)
       this.#layoutSubsurfaces(win, rootPayload)
     }
-    if (groupUpdates.length > 0) {
-      try {
-        await display.stageRevision(group, revision, groupUpdates)
-      } catch (error) {
-        this.#handlePresentError(error, presented, wantsFrame)
-        return
-      }
-      if (win) this.#mapWindowInTree(win)
+    if (groupUpdates.length === 0) return
+    try {
+      await display.stageRevision(group, revision, groupUpdates)
+    } catch (error) {
+      this.#handlePresentError(error, presented)
+      return
     }
-    if (wantsFrame) this.#scheduleFrameTick()
+    if (win && !rootPayload.unmapped) this.#mapWindowInTree(win)
   }
 
   /**
-   * A present the compositor cancelled by disposing one of its surfaces is no error. The
-   * surfaces that stay lost the same frame, so their next one uploads in full.
+   * A present the compositor cancelled by disposing one of its surfaces is no error. Whatever
+   * the reason, the surfaces that stay lost a frame, so their next one uploads in full.
    */
-  #handlePresentError(
-    error: unknown,
-    presented: readonly PresentedSurface[],
-    wantsFrame: boolean,
-  ): void {
+  #handlePresentError(error: unknown, presented: readonly PresentedSurface[]): void {
     const staying = presented.filter(({ surface }) => !surface.disposed)
     const cancelled = staying.length < presented.length
     if (!cancelled && !isFullRefreshError(error)) {
       this.#onError?.(error instanceof Error ? error.message : String(error))
-      return
     }
     for (const { payload } of staying) {
       this.#worker.postMessage({
@@ -1304,7 +1302,6 @@ export class CompositorHost {
         surfaceIncarnation: payload.surfaceIncarnation,
       })
     }
-    if (wantsFrame) this.#scheduleFrameTick()
   }
 
   #unmapSurface(key: string, win?: MountedWindow, popup?: MountedPopup): void {
@@ -1344,10 +1341,8 @@ export class CompositorHost {
     const mountParent = ownerWindow?.surfaceHost ?? popup?.root ?? parentWindow?.surfaceHost
     if (!mountParent) return null
     const display = await this.#ensureDisplay()
-    if (this.#disposed) return null
-    if (ownerWindow && this.#windowBySurface.get(key) !== ownerWindow) return null
+    if (this.#disposed || (ownerWindow ?? parentWindow)?.closed) return null
     if (popup && this.#popups.getBySurfaceKey(key) !== popup) return null
-    if (parentWindow && !ownerWindow && !this.#windows.has(parentWindow.key)) return null
     const again = this.#surfaces.get(key)
     if (again) return again
 
@@ -1400,8 +1395,7 @@ export class CompositorHost {
 
   /** A commit without new pixels can still move or resize the window within its surface. */
   #applyGeometryOnly(payload: SurfaceCommitPayload, win?: MountedWindow): void {
-    const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
-    const mounted = this.#surfaces.get(key)
+    const mounted = this.#surfaces.get(payloadKey(payload))
     const geometry = payload.windowGeometry
     if (!mounted || !geometry || sameRect(mounted.geometry, geometry)) return
     this.#syncSurfaceGeometry(mounted, payload, win)
