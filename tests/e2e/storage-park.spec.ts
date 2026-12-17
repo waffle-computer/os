@@ -1,10 +1,11 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { RuntimeStartupStage } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
-import { command } from './console'
+import { command, submit } from './console'
 import { Phase } from '../../src/session/state'
-import { RecoveryBanner } from '../../src/ui/recovery'
-import { closeSession, current, open, ready, test } from './workspace'
+import { BOOT_NOTICE, RecoveryBanner } from '../../src/ui/recovery'
+import { ShellMode } from '../../src/wm'
+import { closeSession, confirmBar, current, halted, open, ready, test } from './workspace'
 
 const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const SECOND_FILE = '/home/user/written-by-second-tab'
@@ -21,6 +22,17 @@ const OPENING_STAGE = RuntimeStartupStage.Opening
 const SHELL_LOG = '__shellLog'
 const OPENING_EVENT = 'test:storage-opening'
 
+/** Every shell a session can become ready in. */
+const SHELLS = [
+  { name: 'Console mode', mode: ShellMode.Console, use: {} },
+  { name: 'Desktop mode', mode: ShellMode.Desktop, use: {} },
+  {
+    name: 'Desktop mode on a phone',
+    mode: ShellMode.Desktop,
+    use: { viewport: { width: 390, height: 844 }, hasTouch: true },
+  },
+] as const
+
 test.describe.configure({ timeout: 180_000 })
 
 /** Reboot the page's session with runtimes that park whenever the page is hidden. */
@@ -31,7 +43,9 @@ async function parkWhenHidden(page: Page) {
     s.platform.createRuntime = (options) =>
       create({ ...options, workspaceOwnership: { ...options.workspaceOwnership, park } })
   }, PARK_ON_HIDDEN)
-  await closeSession(page)
+  // `exit` closes only its own window in Desktop mode; this ends the session in every mode.
+  await submit(page, 'poweroff')
+  await halted(page)
   await page.keyboard.press('Enter')
   await ready(page)
 }
@@ -162,13 +176,8 @@ test('a hidden page parks and resumes in place with the same boot', async ({ pag
   await command(page, 'cat ~/park-note', 'before')
 })
 
-test('a parked page another tab wrote reboots from the saved disk and says so', async ({
-  page,
-}) => {
-  await open(page)
-  await parkWhenHidden(page)
-  const { bootId } = await sessionState(page)
-
+/** Park `page`, then boot the workspace in a second tab that writes it and closes. */
+async function runInAnotherTab(page: Page) {
   await setVisibility(page, Visibility.Hidden)
   await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
 
@@ -185,18 +194,54 @@ test('a parked page another tab wrote reboots from the saved disk and says so', 
     { path: SECOND_FILE, text: SECOND_TEXT },
   )
   await second.close()
+}
 
-  await setVisibility(page, Visibility.Visible)
-  await expect(page.getByRole('status')).toContainText(SUPERSEDED, { timeout: 60_000 })
-  await ready(page)
-  const rebooted = await sessionState(page)
-  expect(rebooted).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED, parked: false })
-  expect(rebooted.bootId).not.toBe(bootId)
-  const session = await current(page)
-  expect(
-    await session.evaluate((s, path) => s.runtime.filesystem.readText(path), SECOND_FILE),
-  ).toBe(SECOND_TEXT)
-})
+for (const { name, mode, use } of SHELLS) {
+  test.describe(name, () => {
+    test.use(use)
+
+    test('a parked page another tab wrote reboots from the saved disk and says so', async ({
+      page,
+    }) => {
+      await open(page, '/', mode)
+      await parkWhenHidden(page)
+      const { bootId } = await sessionState(page)
+      await runInAnotherTab(page)
+
+      await setVisibility(page, Visibility.Visible)
+      // The status line is behind the window title by now: the notice is what the user sees.
+      const notice = confirmBar(page, BOOT_NOTICE)
+      await expect(notice.getByText(SUPERSEDED)).toBeInViewport({ ratio: 1, timeout: 60_000 })
+      await ready(page)
+      const rebooted = await sessionState(page)
+      expect(rebooted).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED, parked: false })
+      expect(rebooted.bootId).not.toBe(bootId)
+      const session = await current(page)
+      expect(
+        await session.evaluate((s, path) => s.runtime.filesystem.readText(path), SECOND_FILE),
+      ).toBe(SECOND_TEXT)
+
+      // It leaves the keyboard with the shell, and stays until it is dismissed.
+      await command(page, 'echo typed', 'typed')
+      await expect(notice).toBeVisible()
+      await notice.getByRole('button', { name: 'Dismiss' }).click()
+      await expect(notice).toBeHidden()
+      await command(page, 'echo after', 'after')
+
+      // Parking and resuming publishes Ready again for the same boot: it stays dismissed.
+      await setVisibility(page, Visibility.Hidden)
+      await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
+      await setVisibility(page, Visibility.Visible)
+      await expect.poll(async () => (await sessionState(page)).parked).toBe(false)
+      expect(await sessionState(page)).toMatchObject({
+        bootId: rebooted.bootId,
+        message: SUPERSEDED,
+      })
+      await command(page, 'echo resumed', 'resumed')
+      await expect(notice).toBeHidden()
+    })
+  })
+}
 
 test('closing a parked page with work held at its disk ends that work, and the page boots again', async ({
   page,
