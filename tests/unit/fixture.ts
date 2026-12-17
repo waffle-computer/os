@@ -332,12 +332,32 @@ export class FakePresence implements WorkspacePresence {
   private attempt?: AbortController
   runtime?: LeaderRuntime
 
+  private readonly leaving = Promise.withResolvers<void>()
+  private leaveGate?: Promise<void>
+  /** `leave()` finished: presence's locks and channel are gone. */
+  left = false
+
   constructor(
     readonly workspace: string,
     private readonly options: JoinWorkspaceOptions,
-    autoStart: boolean,
+    private readonly control: PresenceControl,
   ) {
-    if (autoStart) queueMicrotask(() => this.start())
+    if (control.autoStart) queueMicrotask(() => this.start())
+  }
+
+  /** Resolves once the page asked to leave. */
+  get leaveCalled(): Promise<void> {
+    return this.leaving.promise
+  }
+
+  /**
+   * As the runtime's presence: `Ended` is reported at once, but leaving finishes only when the
+   * returned release runs.
+   */
+  holdLeave(): () => void {
+    const gate = Promise.withResolvers<void>()
+    this.leaveGate = gate.promise
+    return () => gate.resolve()
   }
 
   start(): void {
@@ -353,7 +373,14 @@ export class FakePresence implements WorkspacePresence {
         this.set({ role: PresenceRole.Leader })
       },
       (error: unknown) => {
-        if (!attempt.signal.aborted) this.end(error as Error)
+        if (attempt.signal.aborted) return
+        // The page hid mid-start: presence joins again instead of ending.
+        if (this.control.abandonStarts > 0) {
+          this.control.abandonStarts--
+          this.rejoin()
+          return
+        }
+        this.end(error as Error)
       },
     )
   }
@@ -384,7 +411,16 @@ export class FakePresence implements WorkspacePresence {
 
   async leave(): Promise<void> {
     this.end()
+    this.leaving.resolve()
+    await this.leaveGate
+    this.left = true
   }
+}
+
+export interface PresenceControl {
+  autoStart: boolean
+  /** How many of the next failed starts presence abandons and starts again. */
+  abandonStarts: number
 }
 
 export function fixture(
@@ -405,6 +441,7 @@ export function fixture(
       payloadBytes: 0,
     },
   },
+  prepareImage?: ConstructorParameters<typeof Session>[1],
 ) {
   const disk = createTestFilesystem({ storage: 'disk' })
   disks.add(disk)
@@ -422,7 +459,7 @@ export function fixture(
   let nextPts = 1
   let nextGen = 1
   const presences: FakePresence[] = []
-  const presenceControl = { autoStart: true }
+  const presenceControl: PresenceControl = { autoStart: true, abandonStarts: 0 }
 
   const root = {
     async unlink(path: string, { recursive }: { recursive: boolean }) {
@@ -635,12 +672,12 @@ export function fixture(
       events.push(`erase ${name}`)
     },
     joinWorkspace(workspace, options) {
-      const presence = new FakePresence(workspace, options, presenceControl.autoStart)
+      const presence = new FakePresence(workspace, options, presenceControl)
       presences.push(presence)
       return presence
     },
   }
-  const session = new Session(platform)
+  const session = new Session(platform, prepareImage)
   function release(signal = new AbortController().signal) {
     const request: WorkspaceReleaseRequest = { workspace: WORKSPACE, signal }
     return options.at(-1)!.workspaceOwnership!.onReleaseRequest!(request)

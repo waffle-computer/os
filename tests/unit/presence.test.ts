@@ -1,9 +1,85 @@
 import { test, expect } from 'bun:test'
+import { OwnerLossReason, VfsError } from '@waffle-os/runtime'
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
+import type { bootImage } from '../../src/session/boot'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { Phase, Wait, type State } from '../../src/session/state'
-import { WORKSPACE } from '../../src/session/storage'
-import { fixture } from './fixture'
+import { StorageCode, WORKSPACE } from '../../src/session/storage'
+import { fixture, type FakePresence } from './fixture'
+
+type Harness = ReturnType<typeof fixture>
+
+const OPFS_VFS = 'waffle-vfs-opfs'
+const Order = { Leaving: 'leaving', Settled: 'settled', Pending: 'pending' } as const
+
+/** Which comes first: the page asking presence to leave, or `task` settling. */
+function first(presence: FakePresence, task: Promise<unknown>) {
+  return Promise.race([
+    presence.leaveCalled.then(() => Order.Leaving),
+    task.then(() => Order.Settled),
+  ])
+}
+
+/**
+ * Whether `task` settled once every queued microtask ran. What is left of a close after its
+ * teardown runs on microtasks alone, so one that is still pending waits on something else.
+ */
+function settledByNextTask(task: Promise<unknown>) {
+  const next = new Promise<string>((resolve) => setTimeout(() => resolve(Order.Pending), 0))
+  return Promise.race([task.then(() => Order.Settled), next])
+}
+
+/** As the runtime: disposing the page's runtime ends its presence before presence tears down. */
+function endPresenceOnDispose(harness: Harness, presence: FakePresence) {
+  const dispose = harness.runtime.dispose
+  harness.runtime.dispose = async () => {
+    presence.end()
+    return dispose()
+  }
+}
+
+/** Resolves when the session disposes its runtime. */
+function disposal(harness: Harness) {
+  const disposed = Promise.withResolvers<void>()
+  const dispose = harness.runtime.dispose
+  harness.runtime.dispose = async () => {
+    disposed.resolve()
+    return dispose()
+  }
+  return disposed.promise
+}
+
+/** Fail the next filesystem readiness check with `error`. */
+function failReadyOnce(harness: Harness, error: Error) {
+  const ready = harness.fs.ready.bind(harness.fs)
+  harness.fs.ready = async () => {
+    harness.fs.ready = ready
+    throw error
+  }
+}
+
+/** Generous: a runtime the session never disposes keeps the test waiting until this cap. */
+const HANG_CAP_MS = 10_000
+const TEST_TIMEOUT_MS = 30_000
+
+async function settles(task: Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hung = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(Order.Pending), HANG_CAP_MS)
+  })
+  try {
+    return await Promise.race([task.then(() => Order.Settled), hung])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+const handoffTimeout = () =>
+  new VfsError(
+    StorageCode.HandoffTimeout,
+    OPFS_VFS,
+    'OPFS file meta is still held by another handle',
+  )
 
 function reached(harness: ReturnType<typeof fixture>, done: (state: State) => boolean) {
   const seen: State[] = []
@@ -83,13 +159,14 @@ test('another tab that leads mid-boot stops this boot and the page follows it', 
       signal.addEventListener('abort', () => reject(signal.reason)),
     )
   }
+  const disposed = disposal(harness)
   const opened = harness.session.open()
   await starting.promise
   harness.presences[0]!.follow(PresenceWait.Leader)
   await opened
   expect(harness.session.state.phase).toBe(Phase.Following)
   // The aborted boot disposes its runtime on its own turn.
-  for (let turn = 0; turn < 100 && !harness.events.includes('dispose'); turn++) await Bun.sleep(1)
+  await disposed
   expect(harness.events).toContain('dispose')
   expect(harness.boots).toHaveLength(0)
   expect(harness.session.state.phase).toBe(Phase.Following)
@@ -150,3 +227,171 @@ test('presence that fails while following is shown as a failure', async () => {
   expect(harness.presences).toHaveLength(2)
   await harness.session.close()
 })
+
+test('closing waits for presence to finish leaving, even after it reported Ended', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  const release = presence.holdLeave()
+  endPresenceOnDispose(harness, presence)
+
+  const closing = harness.session.close()
+  expect(await first(presence, closing)).toBe(Order.Leaving)
+  expect(presence.left).toBe(false)
+  release()
+  await closing
+  expect(presence.left).toBe(true)
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+})
+
+test('a reset joins presence again only once the old membership finished leaving', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  const release = presence.holdLeave()
+  endPresenceOnDispose(harness, presence)
+
+  const resetting = harness.session.resetHome()
+  expect(await first(presence, resetting)).toBe(Order.Leaving)
+  expect(harness.presences).toHaveLength(1)
+  release()
+  await resetting
+  expect(presence.left).toBe(true)
+  expect(harness.presences).toHaveLength(2)
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: 'Home reset.' })
+  await harness.session.close()
+})
+
+test('a page that cannot join presence fails with the storage code instead of hanging', async () => {
+  const harness = fixture()
+  harness.platform.joinWorkspace = () => {
+    throw new VfsError(StorageCode.Unavailable, OPFS_VFS, 'Web Locks are unavailable')
+  }
+  await harness.session.open()
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: StorageCode.Unavailable,
+  })
+  expect(harness.session.state.message).toContain('Web Locks are unavailable')
+})
+
+test('closing while a handoff retry waits for presence to leave keeps the session closed', async () => {
+  const harness = fixture()
+  failReadyOnce(harness, handoffTimeout())
+  const opened = harness.session.open()
+  const presence = harness.presences[0]!
+  const release = presence.holdLeave()
+  // The failed start ended presence; the retry is leaving it before joining again.
+  await presence.leaveCalled
+
+  const closing = harness.session.close()
+  expect(await settledByNextTask(closing)).toBe(Order.Pending)
+  release()
+  await closing
+  await opened
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+  expect(harness.presences).toHaveLength(1)
+  expect(harness.options).toHaveLength(1)
+})
+
+test('a start the page abandoned boots again with its plan, without showing a failure', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  harness.presenceControl.abandonStarts = 1
+  failReadyOnce(
+    harness,
+    new Error('The page was hidden while its persistent filesystem was opening'),
+  )
+  const phases: Phase[] = []
+  harness.session.onChange = (state) => phases.push(state.phase)
+
+  await harness.session.resetHome()
+  expect(phases).not.toContain(Phase.Failed)
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: 'Home reset.' })
+  expect(harness.presences.at(-1)!.starts).toBe(2)
+  await harness.session.close()
+})
+
+test('a loss from a boot that another tab stopped leaves the page following', async () => {
+  const harness = fixture()
+  const held = Promise.withResolvers<void>()
+  const reached = Promise.withResolvers<void>()
+  harness.fs.ready = async () => {
+    reached.resolve()
+    await held.promise
+  }
+  const disposed = disposal(harness)
+  const opened = harness.session.open()
+  await reached.promise
+  const presence = harness.presences[0]!
+  presence.follow()
+  await opened
+
+  harness.fs.ownershipLost = true
+  harness.fs.onOwnershipLost!({ reason: OwnerLossReason.StorageLost, message: 'gone' })
+  held.reject(new Error('Filesystem owner was terminated or replaced'))
+  await disposed
+  expect(await settledByNextTask(Promise.resolve())).toBe(Order.Settled)
+
+  expect(harness.session.state.phase).toBe(Phase.Following)
+  expect(presence.state.role).toBe(PresenceRole.Follower)
+  expect(presence.left).toBe(false)
+})
+
+test('closing while an erase waits for the failed presence to leave erases nothing', async () => {
+  const harness = fixture()
+  failReadyOnce(harness, new VfsError(StorageCode.CorruptDisk, OPFS_VFS, 'extent files, no meta'))
+  await harness.session.open()
+  expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+  const release = harness.presences[0]!.holdLeave()
+
+  const erasing = harness.session.eraseWorkspace()
+  const closing = harness.session.close()
+  release()
+  await Promise.all([erasing, closing])
+  expect(harness.events).not.toContain(`erase ${WORKSPACE}`)
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+  expect(harness.presences).toHaveLength(1)
+})
+
+test('a reset whose runtime fails to close shows the failure once presence has left', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  const release = presence.holdLeave()
+  harness.runtime.dispose = async () => {
+    throw new Error('the worker did not stop')
+  }
+
+  const resetting = harness.session.resetHome()
+  expect(await first(presence, resetting)).toBe(Order.Leaving)
+  expect(harness.session.state.phase).toBe(Phase.Resetting)
+  release()
+  await resetting
+  expect(presence.left).toBe(true)
+  expect(harness.session.state.phase).toBe(Phase.Failed)
+  expect(harness.session.state.message).toContain('the worker did not stop')
+  expect(harness.presences).toHaveLength(1)
+})
+
+test(
+  'a boot that another tab stops just as its image is ready disposes its runtime',
+  async () => {
+    let follow = () => {}
+    // Another tab answers in the turn between the image step finishing and the boot going on.
+    const harness = fixture(undefined, async () => {
+      queueMicrotask(() => follow())
+      return { held: [] } as unknown as Awaited<ReturnType<typeof bootImage>>
+    })
+    follow = () => harness.presences[0]!.follow()
+    const disposed = disposal(harness)
+
+    await harness.session.open()
+    expect(harness.session.state.phase).toBe(Phase.Following)
+    expect(await settles(disposed)).toBe(Order.Settled)
+    expect(harness.boots).toHaveLength(0)
+    // Nothing of the stopped boot stays behind to block the next start.
+    expect(harness.presences[0]!.state.role).toBe(PresenceRole.Follower)
+  },
+  TEST_TIMEOUT_MS,
+)

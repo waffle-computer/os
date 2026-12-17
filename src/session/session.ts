@@ -15,12 +15,10 @@ import {
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import {
-  PresenceRole,
   type joinWorkspace,
   type LeaderRuntime,
   type PresenceStartup,
   type PresenceState,
-  type WorkspacePresence,
   type WorkspacesApi,
 } from '@waffle-os/runtime/workspaces'
 import { Attempt } from './attempt'
@@ -36,6 +34,7 @@ import { HostControlServer, LifecycleEvent, type InitLifecycleEvent } from './ho
 import { registerCatalogLazyPaths, specForCommittedUnits } from './lazy-paths'
 import type { Confirmation } from './ownership'
 import { LEADER_CLOSED_MESSAGE, presenceFields } from './presence'
+import { PresenceMembership } from './presence-membership'
 import { Provisioner } from './provision'
 import {
   BUSY_POLICY,
@@ -128,6 +127,19 @@ function aborted(signal: AbortSignal): Promise<void> {
 }
 
 function ignore(): void {}
+
+/** What a failed boot shows. A teardown that failed is reported with the boot error, even a busy one. */
+function failedState(
+  error: unknown,
+  fields: ReturnType<typeof failedFields>,
+  disposeFailure: string | undefined,
+): State {
+  if (disposeFailure)
+    return { phase: Phase.Failed, ...fields, message: `${fields.message} ${disposeFailure}` }
+  if (error instanceof VfsError && error.code === WORKSPACE_BUSY)
+    return { phase: Phase.Busy, message: BUSY_MESSAGE }
+  return { phase: Phase.Failed, ...fields }
+}
 
 function joined(first?: string, second?: string): string | undefined {
   if (!first) return second
@@ -232,7 +244,10 @@ export class Session {
   private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
   private snapshot: State = { phase: Phase.Closed }
   private ownerTeardown = false
-  private presence?: WorkspacePresence
+  /** This page's part in the workspace's presence; boots it starts run within it. */
+  private membership?: PresenceMembership
+  /** A failed boot's end state, shown once presence ends rather than going on. */
+  private failed?: State
   /** What the presence's next start boots; after it, starts boot from disk with `restart`. */
   private plan?: BootPlan
   /** The message the next presence-driven boot shows, after a successor or a gone leader. */
@@ -252,7 +267,11 @@ export class Session {
   onPrimaryExited?: () => void
   confirmations?: HostConfirmationPort
 
-  constructor(private readonly platform: Platform) {}
+  constructor(
+    private readonly platform: Platform,
+    /** Reads, upgrades and seeds the workspace image for a boot; tests stand in for it. */
+    private readonly prepareImage: typeof bootImage = bootImage,
+  ) {}
 
   get state(): State {
     return this.snapshot
@@ -321,20 +340,25 @@ export class Session {
     return this.start(() => this.eraseAndBoot())
   }
 
-  /** Boot by joining presence now, or after `action`'s work (an erase) when it returns a promise. */
+  /**
+   * Begin a new attempt with `action`: join presence now, or after an erase. A membership whose
+   * start failed is ending; the new attempt acts only once it has left.
+   */
   private start(action: () => Promise<void> | void): Promise<void> {
-    // A presence whose start failed is ending, or joining again after the page hid mid-start.
-    const stale = this.presence && FAILED.includes(this.state.phase) ? this.presence : undefined
-    if (this.closing || this.transition || this.runtime || (this.presence && !stale)) {
+    const { membership } = this
+    const stale = membership?.ended || FAILED.includes(this.state.phase) ? membership : undefined
+    if (this.closing || this.transition || this.runtime || (membership && !stale)) {
       return this.closing ?? this.settling?.promise ?? this.transition ?? Promise.resolve()
     }
-    this.renew()
+    const attempt = this.renew()
     this.ownerTeardown = false
     this.restart = undefined
-    this.presence = undefined
+    this.retry = undefined
+    this.failed = undefined
+    this.membership = undefined
     const settled = this.settled()
     this.publish({ phase: Phase.Booting })
-    const pending = stale ? stale.leave().then(action) : action()
+    const pending = stale ? this.after(stale.leave(), attempt, action) : action()
     if (!pending) return settled
     const transition = pending.finally(() => {
       if (this.transition === transition) this.transition = undefined
@@ -350,57 +374,85 @@ export class Session {
     return this.attempt
   }
 
-  private join(plan: BootPlan): void {
-    this.plan = plan
-    const presence = this.platform.joinWorkspace(WORKSPACE, {
-      start: (startup) => this.lead(presence, startup),
-    })
-    this.presence = presence
-    presence.onChange = (state) => this.presenceChanged(presence, state)
+  /** Run `action` once `ending` settled, unless a close or a newer attempt came first. */
+  private async after(
+    ending: Promise<void>,
+    attempt: Attempt,
+    action: () => Promise<void> | void,
+  ): Promise<void> {
+    await ending
+    if (attempt === this.attempt && !attempt.signal.aborted) await action()
   }
 
-  private async leavePresence(): Promise<void> {
-    const presence = this.presence
-    this.presence = undefined
+  private join(plan: BootPlan): void {
+    this.plan = plan
+    try {
+      this.membership = new PresenceMembership(this.platform.joinWorkspace, {
+        lead: (membership, startup) => this.lead(membership, startup),
+        changed: (membership, state) => this.presenceChanged(membership, state),
+        ended: (membership, error) => this.presenceEnded(membership, error),
+      })
+    } catch (error) {
+      this.plan = undefined
+      this.publish({ phase: Phase.Failed, ...failedFields(error) })
+    }
+  }
+
+  /** Leave the membership and wait for its presence to tear down, even one that already ended. */
+  private async leaveMembership(): Promise<void> {
+    const { membership } = this
+    this.membership = undefined
     this.retry = undefined
-    await presence?.leave().catch(ignore)
+    await membership?.leave()
+  }
+
+  /** Leave an ended membership, then join again unless something else took over meanwhile. */
+  private async rejoin(membership: PresenceMembership | undefined, plan: BootPlan): Promise<void> {
+    await membership?.leave()
+    if (this.closing || this.runtime || this.membership !== membership) return
+    this.join(plan)
+  }
+
+  private belongs(membership: PresenceMembership): boolean {
+    return membership === this.membership && !membership.signal.aborted
   }
 
   /** Presence found no leader: boot this page's runtime as the leader. */
   private async lead(
-    presence: WorkspacePresence,
+    membership: PresenceMembership,
     startup: PresenceStartup,
   ): Promise<LeaderRuntime> {
-    // A successor's restart waits for the lost runtime's teardown; leaving presence ends the wait.
-    await Promise.race([this.closing?.catch(ignore), aborted(startup.signal)])
+    // A successor's restart waits for the lost runtime's teardown, which another close may
+    // follow; leaving presence ends the wait.
+    while (this.closing && !startup.signal.aborted)
+      await Promise.race([this.closing.catch(ignore), aborted(startup.signal)])
     startup.signal.throwIfAborted()
-    if (presence !== this.presence) throw new Error(BOOT_FAILED)
-    // Each boot is an attempt of its own; one after a close is no longer the owner's teardown.
-    if (this.attempt.signal.aborted) this.ownerTeardown = false
+    if (!this.belongs(membership)) throw new Error(BOOT_FAILED)
     const attempt = this.renew()
+    this.ownerTeardown = false
+    // Until it leads, the attempt ends when presence stops its start because another tab leads.
+    const follow = () => attempt.abort()
+    startup.signal.addEventListener('abort', follow, { once: true })
+    // The plan stays until a boot reaches Ready: a start the page abandoned boots it again.
     const plan = this.plan ?? { message: this.restart }
-    this.plan = undefined
-    this.restart = undefined
-    const run = this.boot(attempt, plan, startup)
-    this.leading = run
+    const booting = this.boot(attempt, plan, startup.onStartupStage)
+    this.leading = booting
     try {
-      const runtime = await run
+      const runtime = await booting
       if (!runtime) throw new Error(BOOT_FAILED)
       return runtime
     } finally {
-      if (this.leading === run) this.leading = undefined
+      startup.signal.removeEventListener('abort', follow)
+      if (this.leading === booting) this.leading = undefined
     }
   }
 
-  private presenceChanged(presence: WorkspacePresence, state: PresenceState): void {
-    if (presence !== this.presence) return
-    if (state.role === PresenceRole.Ended) {
-      this.presenceEnded(presence, state.error)
-      return
-    }
-    if (this.closing) return
+  private presenceChanged(membership: PresenceMembership, state: PresenceState): void {
+    if (!this.belongs(membership) || this.closing) return
     const fields = presenceFields(state)
     if (!fields) return
+    // Presence went on after a failed start: the page hid mid-start, or another tab leads.
+    this.failed = undefined
     if (fields.phase === Phase.Following) {
       // Whatever this page meant to boot, the next boot follows the leader's going.
       this.plan = undefined
@@ -418,28 +470,33 @@ export class Session {
   }
 
   /**
-   * Presence ended: a handoff retry joins again; an error while following or leading is a
-   * failure. Endings the session caused itself, a failed boot included, were already shown.
+   * Presence ended. A handoff retry joins again, a failed boot shows its failure now, a
+   * superseded runtime's recovery joins again, and another error while following or leading is a
+   * failure. Endings
+   * the session caused itself were already shown; a close under way settles the rest.
    */
-  private presenceEnded(presence: WorkspacePresence, error: Error | undefined): void {
-    this.presence = undefined
-    const retry = this.retry
+  private presenceEnded(membership: PresenceMembership, error: Error | undefined): void {
+    if (!this.belongs(membership) || this.closing) return
+    const { failed, retry } = this
+    this.failed = undefined
     this.retry = undefined
     if (retry) {
-      void presence.leave().then(() => {
-        if (!this.closing && !this.presence && !this.runtime) this.join(retry)
-      })
+      void this.rejoin(membership, retry)
       return
     }
-    if (this.closing) return
+    if (failed) {
+      this.publish(failed)
+      return
+    }
     if (this.restart === SUPERSEDED_MESSAGE && !this.runtime) {
-      // Recovery from a superseded runtime goes through presence. A presence that gave up, such
-      // as when the boot that lost its storage failed first, is joined again.
-      void presence.leave().then(() => {
-        if (!this.closing && !this.presence && !this.runtime) this.join({ message: this.restart })
-      })
+      // A presence that gave up, such as when the boot that lost its storage failed first.
+      void this.rejoin(membership, { message: SUPERSEDED_MESSAGE })
       return
     }
+    this.presenceFailed(error)
+  }
+
+  private presenceFailed(error: Error | undefined): void {
     if (!error) return
     const { phase } = this.state
     if (phase === Phase.Ready) {
@@ -508,10 +565,10 @@ export class Session {
   private async boot(
     attempt: Attempt,
     plan: BootPlan,
-    startup: PresenceStartup,
+    observe: PresenceStartup['onStartupStage'],
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
-    const signal = AbortSignal.any([attempt.signal, startup.signal])
+    const { signal } = attempt
     try {
       signal.throwIfAborted()
       checkSupport(await this.platform.probeRuntimeSupport())
@@ -519,14 +576,15 @@ export class Session {
       if (plan.takeover && !(await this.requestRelease(signal))) return undefined
       if (signal.aborted) return undefined
 
-      const runtime = this.create(attempt, signal, startup.onStartupStage)
-      const { record, held, storage } = await bootImage(
+      const runtime = this.create(attempt, observe)
+      const { record, held, storage } = await this.prepareImage(
         runtime,
         this.platform.image,
         signal,
         pinned,
       )
-      if (signal.aborted) return undefined
+      // The runtime exists now: an abort goes through `bootFailed`, which disposes it.
+      signal.throwIfAborted()
 
       this.waiting = new AbortController()
       this.demos = new PreviewDemos()
@@ -611,10 +669,12 @@ export class Session {
         message,
         parked: runtime.filesystem.state.parked ?? false,
       })
+      this.plan = undefined
+      this.restart = undefined
       if (!pinned && !signal.aborted) this.image.start()
       return runtime
     } catch (error) {
-      await this.bootFailed(error, attempt, signal, plan)
+      await this.bootFailed(error, attempt, plan)
       return undefined
     }
   }
@@ -642,11 +702,8 @@ export class Session {
     return hostControl
   }
 
-  private create(
-    attempt: Attempt,
-    signal: AbortSignal,
-    observe: PresenceStartup['onStartupStage'],
-  ): Runtime {
+  private create(attempt: Attempt, observe: PresenceStartup['onStartupStage']): Runtime {
+    const { signal } = attempt
     const runtime: Runtime = this.platform.createRuntime({
       preparedReceipts: this.platform.image.units.map((unit) => unit.receipt),
       onStartupStage: (stage, detail) => {
@@ -701,8 +758,9 @@ export class Session {
   private lose(attempt: Attempt, loss: OwnerLoss): void {
     if (attempt !== this.attempt) return
     attempt.recordLoss(loss)
-    // A close or disposal under way settles the loss once the runtime is gone.
-    if (this.closing || !attempt.runtime) return
+    // A close or disposal under way settles the loss once the runtime is gone, and a boot that
+    // presence stopped because another tab leads is already being disposed.
+    if (this.closing || !attempt.runtime || attempt.signal.aborted) return
     void this.runClose({
       flush: false,
       haltReason: HaltReason.Stopped,
@@ -732,10 +790,13 @@ export class Session {
       synced: false,
     })
     // Presence went on while the runtime was torn down: show where it is now. One that already
-    // ended is joined again.
-    const { presence } = this
-    if (presence) this.presenceChanged(presence, presence.state)
-    else this.join({ message: SUPERSEDED_MESSAGE })
+    // ended is left, then joined again.
+    const { membership } = this
+    if (membership && !membership.ended) {
+      this.presenceChanged(membership, membership.state)
+      return
+    }
+    void this.rejoin(membership, { message: SUPERSEDED_MESSAGE })
   }
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
@@ -750,18 +811,13 @@ export class Session {
     if (this.state.wait && endsWait(stage)) this.update({ wait: undefined, message: undefined })
   }
 
-  private async bootFailed(
-    error: unknown,
-    attempt: Attempt,
-    signal: AbortSignal,
-    plan: BootPlan,
-  ): Promise<void> {
+  private async bootFailed(error: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
     this.hostControl?.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
     const disposeFailure = await this.dispose()
-    // A close that aborted the attempt settles its loss.
-    if (signal.aborted) return
+    // A close, a newer attempt or another tab leading ended the attempt and owns what follows.
+    if (attempt.signal.aborted) return
     // Requests held at a gate fail before the runtime reports why; the reason decides.
     if (this.settleLoss(attempt)) return
     const fields = failedFields(error)
@@ -775,20 +831,9 @@ export class Session {
       this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
       return
     }
-    // A teardown that failed is reported with the boot error, even a busy one.
-    if (disposeFailure) {
-      this.publish({
-        phase: Phase.Failed,
-        ...fields,
-        message: `${fields.message} ${disposeFailure}`,
-      })
-      return
-    }
-    if (error instanceof VfsError && error.code === WORKSPACE_BUSY) {
-      this.publish({ phase: Phase.Busy, message: BUSY_MESSAGE })
-      return
-    }
-    this.publish({ phase: Phase.Failed, ...fields })
+    // Presence decides when this shows: once it ends, unless it goes on because the page hid
+    // mid-start or another tab leads.
+    this.failed = failedState(error, fields, disposeFailure)
   }
 
   private handleReleaseRequest(
@@ -820,7 +865,7 @@ export class Session {
       const flushed = !stopFailure && attempt.canSave
       const saved: CheckpointResult = flushed ? await this.save() : { ok: true }
       const failure = await this.dispose()
-      await this.leavePresence()
+      await this.leaveMembership()
       this.closing = undefined
       const loss = attempt.takeLoss()
       if (loss) {
@@ -1305,7 +1350,9 @@ export class Session {
 
   resetHome(): Promise<void> {
     if (this.closing) return this.closing
-    if (this.transition) return this.resetting ?? this.transition
+    // The reset settles once its reboot does, after its own transition ended.
+    if (this.resetting) return this.resetting
+    if (this.transition) return this.transition
     const { phase, releasing, resetFailed } = this.state
     if (!this.runtime || releasing) return Promise.resolve()
     if (phase !== Phase.Ready && !resetFailed) return Promise.resolve()
@@ -1334,13 +1381,7 @@ export class Session {
         true,
       )
     } catch (error) {
-      const failure = await this.dispose()
-      if (signal.aborted || this.settleLoss(attempt)) return
-      const detail = failure ? `${describe(error)} ${failure}` : describe(error)
-      this.publish({
-        phase: Phase.Failed,
-        message: `Could not stop guest before reset. ${detail}`,
-      })
+      await this.letGo(attempt, `Could not stop guest before reset. ${describe(error)}`)
       return
     }
     if (signal.aborted) return
@@ -1356,17 +1397,31 @@ export class Session {
       })
       return
     }
-    const failure = await this.dispose()
-    if (signal.aborted || this.settleLoss(attempt)) return
-    if (failure) {
-      this.publish({ phase: Phase.Failed, message: failure })
-      return
-    }
-    await this.leavePresence()
-    if (signal.aborted) return
+    if (!(await this.letGo(attempt))) return
     this.ownerTeardown = false
     this.publish({ phase: Phase.Booting })
     this.join({ pinned: record, message: 'Home reset.' })
+  }
+
+  /**
+   * Let a reset's runtime and presence go. A loss met meanwhile decides what follows, and a
+   * superseded one keeps presence to recover through it; otherwise any `failure` or disposal
+   * failure is shown once presence has left. True when the reset may boot again.
+   */
+  private async letGo(attempt: Attempt, failure?: string): Promise<boolean> {
+    const disposeFailure = await this.dispose()
+    if (attempt.signal.aborted) return false
+    const loss = attempt.takeLoss()
+    if (loss?.reason !== OwnerLossReason.Superseded) await this.leaveMembership()
+    if (attempt.signal.aborted) return false
+    if (loss) {
+      this.afterLoss(loss)
+      return false
+    }
+    const message = joined(failure, disposeFailure)
+    if (!message) return true
+    this.publish({ phase: Phase.Failed, message })
+    return false
   }
 
   close(): Promise<void> {
@@ -1417,7 +1472,7 @@ export class Session {
       const loss = attempt.takeLoss()
       const recovering = loss && options.yieldsToLoss ? loss : undefined
       // A superseded runtime's presence goes on: it follows the new leader or boots from disk.
-      if (recovering?.reason !== OwnerLossReason.Superseded) await this.leavePresence()
+      if (recovering?.reason !== OwnerLossReason.Superseded) await this.leaveMembership()
       this.closing = undefined
       if (recovering) {
         this.afterLoss(recovering)
