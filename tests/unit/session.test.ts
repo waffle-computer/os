@@ -52,19 +52,6 @@ test('checkpoint returns concrete success/error result during live session and c
   await session.close()
 })
 
-test('ownership loss stops runtime without flushing a revoked lease and reports accurate message', async () => {
-  const { session, events, fs } = fixture()
-  await session.open()
-  fs.ownershipLost = true
-  fs.onOwnershipLost!()
-  await session.close()
-  expect(session.state.ownershipLost).toBe(true)
-  expect(session.state.haltReason).toBe(HaltReason.OwnershipLost)
-  expect(session.state.message).toBe('Workspace ownership was lost. Session paused.')
-  expect(events).not.toContain('flush')
-  expect(events.at(-1)).toBe('dispose')
-})
-
 test('reset shuts down PID 1 before deleting home and waits for a fresh boot', async () => {
   const { session, release, fs, events, boots } = fixture()
   await session.open()

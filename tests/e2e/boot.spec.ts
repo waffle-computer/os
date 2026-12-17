@@ -6,32 +6,44 @@ import { closeSession, confirmBar, current, halted, open, ready, screen, test } 
 const TOTAL_PROGRAMS = 46
 const HTTP_UNAVAILABLE = 503
 
-async function injectOneShotFlushFailure(session: Awaited<ReturnType<typeof current>>) {
+/**
+ * Boot the next runtime through the session's runtime factory with a filesystem whose first flush
+ * fails; every later flush reaches the disk. The runtime and its filesystem are frozen, so the
+ * failure goes in through a proxy around the runtime the factory returns.
+ */
+async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof current>>) {
   await session.evaluate((s) => {
-    const origRuntime = s.runtime
-    const origFs = origRuntime.filesystem
+    const { platform } = s
+    type Runtime = ReturnType<typeof platform.createRuntime>
+    type Flush = Runtime['filesystem']['flush']
     let failOnce = true
-    const failOnceFlush = async (path?: string) => {
-      if (!failOnce) return origFs.flush(path)
-      failOnce = false
-      throw new Error('injected flush failure')
-    }
-    const bindMember = <T extends object>(target: T, prop: PropertyKey): unknown => {
+    const failFirst =
+      (flush: Flush): Flush =>
+      async (path) => {
+        if (!failOnce) return flush(path)
+        failOnce = false
+        throw new Error('injected flush failure')
+      }
+    const forward = <T extends object>(target: T, prop: PropertyKey): unknown => {
       const value: unknown = Reflect.get(target, prop, target)
       return typeof value === 'function' ? value.bind(target) : value
     }
-    const proxiedFs = new Proxy({} as typeof origFs, {
-      get(_target, prop) {
-        return prop === 'flush' ? failOnceFlush : bindMember(origFs, prop)
-      },
-    })
-    const proxiedRuntime = new Proxy({} as typeof origRuntime, {
-      get(_target, prop) {
-        return prop === 'filesystem' ? proxiedFs : bindMember(origRuntime, prop)
-      },
-    })
-    Reflect.set(s, 'runtime', proxiedRuntime)
-    Reflect.set(s, '__restoreRuntime', () => Reflect.set(s, 'runtime', origRuntime))
+    const wrapRuntime = (runtime: Runtime): Runtime => {
+      const { filesystem } = runtime
+      const flush = failFirst((path) => filesystem.flush(path))
+      const failing = new Proxy({} as typeof filesystem, {
+        get: (_target, prop) => (prop === 'flush' ? flush : forward(filesystem, prop)),
+        set: (_target, prop, value) => Reflect.set(filesystem, prop, value),
+      })
+      return new Proxy({} as Runtime, {
+        get: (_target, prop) => (prop === 'filesystem' ? failing : forward(runtime, prop)),
+      })
+    }
+    const create = platform.createRuntime
+    platform.createRuntime = (options) => {
+      platform.createRuntime = create
+      return wrapRuntime(create(options))
+    }
   })
 }
 
@@ -101,20 +113,19 @@ test('cold boot starts real PID 1 /sbin/init -> /bin/bash with zero synthetic TS
   await command(page, 'sync')
 
   // Verify filesystem flush failure sets visible saveError and retry clears it during live shell.
-  await injectOneShotFlushFailure(session)
-  try {
-    const saveFail = await runShellCapture(page, 'save')
-    expect(saveFail.code).toBe(1)
-    expect(saveFail.stderr).toContain('injected flush failure')
-    expect(await session.evaluate((s) => s.state.saveError)).toContain('injected flush failure')
-    await expect.poll(() => screen(page)).toContain('injected flush failure')
-    const saveRetry = await runShellCapture(page, 'save')
-    expect(saveRetry.code).toBe(0)
-    expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
-    expect(await session.evaluate((s) => s.state.saveError)).toBeUndefined()
-  } finally {
-    await session.evaluate((s) => (Reflect.get(s, '__restoreRuntime') as () => void)())
-  }
+  await failNextRuntimeFlushOnce(session)
+  await closeSession(page)
+  await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
+  await ready(page)
+  const saveFail = await runShellCapture(page, 'save')
+  expect(saveFail.code).toBe(1)
+  expect(saveFail.stderr).toContain('injected flush failure')
+  expect(await session.evaluate((s) => s.state.saveError)).toContain('injected flush failure')
+  await expect.poll(() => screen(page)).toContain('injected flush failure')
+  const saveRetry = await runShellCapture(page, 'save')
+  expect(saveRetry.code).toBe(0)
+  expect(saveRetry.stdout).toContain('Synced /home/user to OPFS')
+  expect(await session.evaluate((s) => s.state.saveError)).toBeUndefined()
 })
 
 async function hold(page: Page, pattern: string) {
