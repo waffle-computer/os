@@ -8,7 +8,13 @@ import {
   type ConfirmBar,
   type ConfirmRequestOptions,
 } from '../../src/ui/confirm-bar'
-import { LiveConfirm, Recovery, RecoveryBanner, StatusLine } from '../../src/ui/recovery'
+import {
+  BOOT_NOTICE,
+  LiveConfirm,
+  Recovery,
+  RecoveryBanner,
+  StatusLine,
+} from '../../src/ui/recovery'
 
 /** Records what Recovery shows; the real bar's DOM is covered by its own tests. */
 class BarSpy {
@@ -241,6 +247,29 @@ describe('Recovery', () => {
     bar.activeId = LiveConfirm.Clipboard
     recovery.ready({ phase: Phase.Ready, backend: 'opfs' })
     expect(bar.activeId).toBe(LiveConfirm.Clipboard)
+  })
+
+  test('a boot with something to say shows it once, until dismissed or the next boot', () => {
+    const { bar, recovery } = setup()
+    const message = 'Waffle OS ran in another tab; restarted from its saved disk.'
+    const state: State = { phase: Phase.Ready, backend: 'opfs', message }
+    recovery.ready(state)
+    recovery.opened(state)
+    const notice = only(bar)
+    expect(notice).toMatchObject({ id: BOOT_NOTICE, title: message })
+    expect(notice.takeFocus).toBeUndefined()
+    // Ready is published again for the same boot: an open notice stays, a dismissed one is gone.
+    recovery.ready(state)
+    expect(bar.activeId).toBe(BOOT_NOTICE)
+    run(notice.actions[0])
+    recovery.ready(state)
+    expect(bar.activeId).toBeUndefined()
+
+    recovery.opened(state)
+    recovery.booting()
+    expect(bar.activeId).toBeUndefined()
+    recovery.opened({ phase: Phase.Ready, backend: 'opfs' })
+    expect(bar.activeId).toBeUndefined()
   })
 
   test('an unavailable session offers a retry', () => {
