@@ -289,8 +289,14 @@ test('a window that opens in front while the handle is held takes it when it lif
   await drag(page, '.wos-home-handle', { x: 60, y }, { ...SLOW, to, stayDown: true })
   await page.keyboard.press('Alt+Shift+Enter')
   await expect.poll(async () => (await snapshot(page)).focusedId).toBe('terminal-4')
+  // The engine publishes a frame per animation frame: the phone has drawn it after two.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  )
   await liftTouch(page, to)
   await expectFront(page, 'terminal-4')
+  // Its neighbour stays out of sight: the strip went nowhere.
+  await expect(windowFrame(page, 'terminal-3')).toBeHidden()
 })
 
 test('Escape that abandons a mouse pan keeps the picker open when the button lifts', async ({
