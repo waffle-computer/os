@@ -50,11 +50,14 @@ export class Attempt {
   }
 
   /**
-   * The user asked the guest to power off, halt or reboot. A forced stop that ends this boot then
-   * completes that action rather than halting the session.
+   * Claim this boot's one power action. Init acts on the first request it gets, so the first claim
+   * stands: false means another request already owns how the boot ends. A forced stop that ends the
+   * boot completes the claimed action.
    */
-  requestPower(action: PowerAction): void {
+  claimPower(action: PowerAction): boolean {
+    if (this.power) return false
     this.power = action
+    return true
   }
 
   get requestedPower(): PowerAction | undefined {

@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test'
-import { VfsError } from '@waffle-os/runtime'
+import { VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, type State } from '../../src/session/state'
-import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
@@ -59,15 +58,15 @@ test('an erase that a failed erase prompts erases again', async () => {
   const ready = harness.fs.ready.bind(harness.fs)
   harness.fs.ready = async () => {
     harness.fs.ready = ready
-    throw new VfsError(StorageCode.CorruptDisk, 'waffle-vfs-opfs', 'extent files, no meta')
+    throw new VfsError(VfsErrorCode.CorruptDisk, 'waffle-vfs-opfs', 'extent files, no meta')
   }
   await harness.session.open()
-  expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+  expect(harness.session.state.code).toBe(VfsErrorCode.CorruptDisk)
   const erase = harness.platform.eraseCorrupt
   harness.platform.eraseCorrupt = async (name) => {
     harness.platform.eraseCorrupt = erase
     harness.events.push(`erase ${name}`)
-    throw new VfsError(StorageCode.CorruptDisk, 'waffle-vfs-opfs', ERASE_FAILURE)
+    throw new VfsError(VfsErrorCode.CorruptDisk, 'waffle-vfs-opfs', ERASE_FAILURE)
   }
   const erasedAgain = onFirst(
     harness,
