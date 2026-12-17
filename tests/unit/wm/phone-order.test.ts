@@ -1,5 +1,13 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_VIEWPORT, MAIN_OUTPUT, ShellMode, WmCommandKind } from '../../../src/wm'
+import {
+  DEFAULT_VIEWPORT,
+  LayoutMode,
+  MAIN_OUTPUT,
+  ShellMode,
+  WindowStateKey,
+  WmCommandKind,
+  type WmCommand,
+} from '../../../src/wm'
 import { addTerminal, type ViewHarness } from './harness'
 import {
   HANDLE_Y,
@@ -309,6 +317,30 @@ describe('Phone handle switch', () => {
     expect(offset(closed, 't1')).toBeCloseTo(-100, 6)
     closed.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X - 100, y: HANDLE_Y }, 1000))
     expectApp(closed, 't1')
+  })
+
+  test('a window filling the screen or a new layout leaves a swipe under the finger', () => {
+    const side = { ...DEFAULT_VIEWPORT, width: 1000 }
+    const fill = { kind: WmCommandKind.StateRequest, id: 't3', value: true } as const
+    const changes: readonly WmCommand[] = [
+      { ...fill, state: WindowStateKey.Maximized },
+      { ...fill, state: WindowStateKey.Fullscreen },
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
+      { kind: WmCommandKind.SetLayout, output: 'side', layout: LayoutMode.Tiling },
+      { kind: WmCommandKind.SetViewport, output: 'side', viewport: side },
+    ]
+    const h = phone('t1', 't2', 't3')
+    h.engine.run([{ kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT }])
+    holdHandle(h, { x: MID_X + 240, y: HANDLE_Y })
+    for (const change of changes) {
+      h.engine.run([change])
+      h.engine.frame.flush()
+      expect(visible(h)).toEqual(['t2', 't3'])
+      expect(offset(h, 't3')).toBeCloseTo(240, 6)
+      expect(offset(h, 't2')).toBeCloseTo(240 - APP_PITCH, 6)
+    }
+    h.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X + 240, y: HANDLE_Y }, 1000))
+    expectApp(h, 't2')
   })
 
   test('a switch whose app closes on the way returns to the one in front', () => {
