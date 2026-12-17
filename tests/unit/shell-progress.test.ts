@@ -95,6 +95,11 @@ test('Desktop keeps the console on the stage and typable until Terminal 1 opens'
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
   // The window is up, but its shell is not: the bar still says so.
   expect(title.textContent).toBe(STARTING)
+  // An app in front of it keeps its own name.
+  h.mount(addWayland('wayland-1', { width: 320, height: 200 }, { title: 'Clock', focus: true }))
+  expect(title.textContent).toBe('Clock')
+  h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'wayland-1' }])
+  expect(title.textContent).toBe(STARTING)
 
   ui.shellChanged(ShellReadiness.Ready)
   expect(title.textContent).toBe('Terminal 1')
@@ -121,20 +126,6 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
   pill.click()
   ui.shellChanged(ShellReadiness.Ready)
   expect(name.textContent).toBe('Terminal 1')
-})
-
-test('an app in front keeps its name while a terminal behind it starts', async () => {
-  const { h, main, ctx, opening } = context(ShellMode.Desktop)
-  const ui = new DesktopUi(ctx)
-  const title = byClass(main, 'wos-top-title')
-  ui.status(STARTING)
-  ui.booted()
-  h.mount(addTerminal('terminal-1', { title: 'Terminal 1', focus: true }))
-  opening.resolve('terminal-1')
-  await settled()
-  expect(title.textContent).toBe(STARTING)
-  h.mount(addWayland('wayland-1', { width: 320, height: 200 }, { title: 'Clock', focus: true }))
-  expect(title.textContent).toBe('Clock')
 })
 
 test('when Terminal 1 cannot open, the console stays in front and a later one shows progress', async () => {
