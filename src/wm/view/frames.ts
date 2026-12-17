@@ -6,17 +6,21 @@ import {
   type ResizeEdgeValue,
   type WindowStateKeyValue,
 } from '../contract'
+import type { WmCommand } from '../engine/commands'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
+import { Presentation } from '../engine/model'
 import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
 import { withShortcut, WmShortcut, type WmShortcutValue } from '../sensors/shortcuts'
 import { WindowMotion, type Offset } from './motion'
-import { TabBar } from './tab-bar'
+import { PhoneView, type PhoneClock } from './phone'
 
 export interface MountLookup {
   get(id: string): HTMLElement | undefined
 }
 
 export interface FrameViewActions {
+  /** Runs commands and draws their frame before returning. */
+  run(commands: readonly WmCommand[]): void
   focus(id: string): void
   close(id: string): void
   toggle(id: string, state: WindowStateKeyValue): void
@@ -107,6 +111,8 @@ interface PendingSlide {
 /** One `render`: what its windows share. */
 interface RenderPass {
   readonly relaid: boolean
+  /** Phone windows never slide: the strip draws all their motion. */
+  readonly single: boolean
   /** Where the strip was scrolled before this render wrote anything. */
   readonly scrollBefore: number
   readonly slides: PendingSlide[]
@@ -270,10 +276,10 @@ function movedFrom(prev: WindowView | null, view: WindowView): boolean {
  * A window slides (translate-only FLIP from engine deltas) when its position changed because it
  * was maximized, restored, made fullscreen or re-laid out, never while it follows the pointer.
  */
-function slides(view: WindowView, prev: WindowView | null, relaid: boolean): boolean {
-  if (!prev?.visible || !view.visible) return false
+function slides(view: WindowView, prev: WindowView | null, pass: RenderPass): boolean {
+  if (pass.single || !prev?.visible || !view.visible) return false
   if (prev.rect.x === view.rect.x && prev.rect.y === view.rect.y) return false
-  return relaid || prev.maximized !== view.maximized || prev.fullscreen !== view.fullscreen
+  return pass.relaid || prev.maximized !== view.maximized || prev.fullscreen !== view.fullscreen
 }
 
 /**
@@ -284,7 +290,7 @@ export class FrameView {
   readonly #outputId: string
   readonly #doc: Document
   readonly #layer: HTMLElement
-  readonly #tabBar: TabBar
+  readonly #phone: PhoneView
   /** Holds the Scrolling strip at its full width, however its frames are drawn. */
   readonly #strip: HTMLElement
   readonly #mounts: MountLookup
@@ -299,6 +305,7 @@ export class FrameView {
     outputId: string,
     mounts: MountLookup,
     actions: FrameViewActions,
+    clock: PhoneClock,
     signal: AbortSignal,
   ) {
     this.#outputId = outputId
@@ -309,15 +316,22 @@ export class FrameView {
     this.#motion = new WindowMotion(this.#doc)
     const layer = this.#doc.createElement('div')
     layer.className = 'wos-wm'
-    this.#tabBar = new TabBar(
-      this.#doc,
-      { select: (id) => actions.focus(id), newTerminal: () => actions.newTerminal() },
-      signal,
-    )
     this.#strip = this.#doc.createElement('div')
     this.#strip.className = 'wos-wm-strip'
     this.#strip.setAttribute('aria-hidden', 'true')
-    layer.append(this.#strip, this.#tabBar.element)
+    layer.append(this.#strip)
+    this.#phone = new PhoneView(
+      layer,
+      outputId,
+      {
+        run: (commands) => actions.run(commands),
+        newTerminal: () => actions.newTerminal(),
+        frame: (id) => this.#frames.get(id)?.frame,
+        animated: () => this.#motion.enabled,
+      },
+      clock,
+      signal,
+    )
     layer.addEventListener(FrameDomEvent.Click, (event) => this.#onClick(event), { signal })
     layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
       signal,
@@ -333,6 +347,21 @@ export class FrameView {
     return this.#layer
   }
 
+  /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
+  toggleOverview(): boolean {
+    return this.#phone.toggle()
+  }
+
+  /** A phone handle or strip drag is in progress. */
+  get gesturing(): boolean {
+    return this.#phone.dragging
+  }
+
+  /** Abandons any phone handle or strip press; returns whether one was a drag. */
+  cancelGestures(): boolean {
+    return this.#phone.cancelGestures()
+  }
+
   render(frame: WmFrame): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
@@ -342,6 +371,7 @@ export class FrameView {
     const scrolling = output.scrollLeft !== null || (prev?.scrollLeft ?? null) !== null
     const pass: RenderPass = {
       relaid: prev !== null && prev.layout !== output.layout,
+      single: output.presentation === Presentation.Single,
       scrollBefore: scrolling ? this.#layer.scrollLeft : 0,
       slides: [],
     }
@@ -358,7 +388,7 @@ export class FrameView {
       const start = { x: from.x + scrolled, y: from.y }
       this.#motion.slide(el, start, () => this.#actions.layoutApplied())
     }
-    this.#tabBar.render(output, frame.windows)
+    this.#phone.render(frame, output)
     if (wrote) this.#actions.layoutApplied()
   }
 
@@ -403,7 +433,7 @@ export class FrameView {
     if (!nodes || nodes.view === view) return false
     const prev = nodes.view
     nodes.view = view
-    const from = slides(view, prev, pass.relaid) ? this.#slideOrigin(nodes, prev!, pass) : null
+    const from = slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
     // A moved frame drops an older slide: a drag follows the pointer, a new slide is queued.
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
@@ -424,7 +454,7 @@ export class FrameView {
     if (!mount) return undefined
     const nodes = buildFrame(this.#doc, view, mount, this.#titles)
     this.#frames.set(view.id, nodes)
-    this.#layer.insertBefore(nodes.frame, this.#tabBar.element)
+    this.#layer.insertBefore(nodes.frame, this.#phone.handle)
     return nodes
   }
 
@@ -434,7 +464,8 @@ export class FrameView {
       if (live.has(id)) continue
       this.#frames.delete(id)
       removed = true
-      if (!nodes.view?.visible) {
+      // A card already left (flicked away, or out of the overview): no fade where it was.
+      if (!nodes.view?.visible || this.#phone.posed(id)) {
         detach(nodes)
         continue
       }

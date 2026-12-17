@@ -27,6 +27,10 @@ export interface FakeEventInit {
   shiftKey?: boolean
   ctrlKey?: boolean
   metaKey?: boolean
+  /** Milliseconds; gestures read their velocity from it. */
+  timeStamp?: number
+  /** A click's press count: 0 for keyboard and scripted clicks, as `el.click()` makes. */
+  detail?: number
 }
 
 export class FakeEvent {
@@ -48,7 +52,8 @@ export class FakeEvent {
   readonly shiftKey: boolean
   readonly ctrlKey: boolean
   readonly metaKey: boolean
-  readonly timeStamp = 0
+  readonly timeStamp: number
+  readonly detail: number
   target: FakeElement | FakeWindow | null = null
   defaultPrevented = false
   propagationStopped = false
@@ -75,6 +80,8 @@ export class FakeEvent {
     this.shiftKey = init.shiftKey ?? false
     this.ctrlKey = init.ctrlKey ?? false
     this.metaKey = init.metaKey ?? false
+    this.timeStamp = init.timeStamp ?? 0
+    this.detail = init.detail ?? 0
   }
 
   getModifierState(): boolean {
@@ -262,6 +269,7 @@ export class FakeElement extends FakeTarget {
   parentElement: FakeElement | null = null
   textContent = ''
   hidden = false
+  inert = false
   scrollLeft = 0
   /** How the last `scrollTo` asked to scroll. */
   scrollBehavior: string | null = null
@@ -291,6 +299,17 @@ export class FakeElement extends FakeTarget {
 
   removeAttribute(name: string): void {
     this.attributes.delete(name)
+  }
+
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name)
+  }
+
+  toggleAttribute(name: string, force?: boolean): boolean {
+    const present = force ?? !this.attributes.has(name)
+    if (present) this.attributes.set(name, '')
+    else this.attributes.delete(name)
+    return present
   }
 
   append(...nodes: FakeElement[]): void {

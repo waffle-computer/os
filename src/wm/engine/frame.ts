@@ -1,5 +1,5 @@
 import type { LayoutModeValue, WindowKindValue, WindowRect } from '../contract'
-import { sameRect } from './geometry'
+import { sameRect, type FormFactorValue } from './geometry'
 import type { LayerEntry } from './layers'
 import {
   WindowFill,
@@ -35,8 +35,10 @@ export interface WindowView {
 export interface OutputView {
   readonly id: string
   readonly layout: LayoutModeValue
+  readonly formFactor: FormFactorValue
   readonly presentation: PresentationValue
-  readonly tabBarVisible: boolean
+  /** The area every window fills (Single only); the home handle sits right under it. */
+  readonly appRect: WindowRect | null
   readonly activeId: string | null
   readonly scrollLeft: number | null
   /** How wide the scrolled strip is (Scrolling only). */
@@ -48,6 +50,8 @@ export interface OutputView {
   readonly scrollPinned: boolean
   /** Windows on this output, open order. */
   readonly windowIds: readonly string[]
+  /** Windows on this output, most recently focused first. */
+  readonly recentIds: readonly string[]
 }
 
 export interface WmFrame {
@@ -55,6 +59,11 @@ export interface WmFrame {
   readonly focusedId: string | null
   /** Console mode with `/dev/console` in front: the UI focuses the console view. */
   readonly consoleFocused: boolean
+  /**
+   * The touch-key row has a terminal to type into: the front window is a terminal, or
+   * `/dev/console` is in front (Console mode) or open in its panel.
+   */
+  readonly keysVisible: boolean
   /** Every window, open order. */
   readonly windows: ReadonlyMap<string, WindowView>
   readonly outputs: ReadonlyMap<string, OutputView>
@@ -99,16 +108,23 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i])
 }
 
+function sameOptionalRect(a: WindowRect | null, b: WindowRect | null): boolean {
+  if (a === null || b === null) return a === b
+  return sameRect(a, b)
+}
+
 function sameOutputView(a: OutputView, b: OutputView): boolean {
   return (
     a.layout === b.layout &&
+    a.formFactor === b.formFactor &&
     a.presentation === b.presentation &&
-    a.tabBarVisible === b.tabBarVisible &&
+    sameOptionalRect(a.appRect, b.appRect) &&
     a.activeId === b.activeId &&
     a.scrollLeft === b.scrollLeft &&
     a.stripWidth === b.stripWidth &&
     a.scrollPinned === b.scrollPinned &&
-    sameIds(a.windowIds, b.windowIds)
+    sameIds(a.windowIds, b.windowIds) &&
+    sameIds(a.recentIds, b.recentIds)
   )
 }
 
@@ -145,23 +161,32 @@ function scrollPinned(result: PolicyResult): boolean {
   return false
 }
 
+/** What an output's view is built from, besides its policy's result. */
+export interface OutputViewInput {
+  readonly id: string
+  readonly layout: LayoutModeValue
+  readonly formFactor: FormFactorValue
+  readonly windowIds: readonly string[]
+  readonly recentIds: readonly string[]
+}
+
 export function buildOutputView(
-  id: string,
-  layout: LayoutModeValue,
+  input: OutputViewInput,
   result: PolicyResult,
-  windowIds: readonly string[],
   prev: OutputView | undefined,
 ): OutputView {
   const next: OutputView = {
-    id,
-    layout,
+    id: input.id,
+    layout: input.layout,
+    formFactor: input.formFactor,
     presentation: result.presentation,
-    tabBarVisible: result.tabBarVisible,
+    appRect: result.appRect,
     activeId: result.activeId,
     scrollLeft: result.scrollLeft,
     stripWidth: result.stripWidth,
     scrollPinned: scrollPinned(result),
-    windowIds,
+    windowIds: input.windowIds,
+    recentIds: input.recentIds,
   }
   return prev && sameOutputView(prev, next) ? prev : next
 }
@@ -179,6 +204,7 @@ export function shareFrame(prev: WmFrame, next: WmFrame): WmFrame {
     prev.shell === next.shell &&
     prev.focusedId === next.focusedId &&
     prev.consoleFocused === next.consoleFocused &&
+    prev.keysVisible === next.keysVisible &&
     prev.layers === next.layers &&
     prev.persistEpoch === next.persistEpoch &&
     sameEntries(prev.windows, next.windows) &&

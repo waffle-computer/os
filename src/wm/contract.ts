@@ -78,6 +78,8 @@ export interface ViewportMetrics {
   readonly safeLeft: number
   readonly keyboardInsetBottom: number
   readonly scale: number
+  /** Any input is a coarse pointer (`(any-pointer: coarse)`), so the output may be a phone. */
+  readonly coarsePointer: boolean
 }
 
 export const DEFAULT_CONSTRAINTS: WindowConstraints = {
@@ -102,4 +104,5 @@ export const DEFAULT_VIEWPORT: ViewportMetrics = {
   safeLeft: 0,
   keyboardInsetBottom: 0,
   scale: 1,
+  coarsePointer: false,
 }

@@ -113,6 +113,17 @@ main {
   #keys {
     display: flex;
   }
+  /* Without the key row, the stage keeps clear of the home indicator. */
+  main[data-keys='hidden'] #desktop-stage {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+/* No terminal to type into, or none in reach under the overview. */
+#keys[hidden] {
+  display: none;
+}
+#keys[inert] {
+  visibility: hidden;
 }
 @media (hover: hover) and (pointer: fine) {
   #keys button:hover {

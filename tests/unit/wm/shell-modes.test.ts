@@ -328,7 +328,7 @@ describe('maximize and full screen in every layout', () => {
     expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.activeId).toBe('terminal-2')
   })
 
-  test('on a phone, a layer holding keyboard focus keeps the active tab', () => {
+  test('on a phone, a layer holding keyboard focus keeps the front app', () => {
     const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2')])
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'terminal-1' }])
@@ -340,25 +340,20 @@ describe('maximize and full screen in every layout', () => {
     expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.activeId).toBe('terminal-1')
   })
 
-  test('on a phone, full screen covers the tab bar; maximize changes nothing and reports nothing', () => {
+  test('on a phone, maximize and full screen change nothing and report nothing', () => {
     const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
     h.engine.run([addTerminal('terminal-1'), addTerminal('terminal-2')])
     const output = () => h.engine.frame.get().outputs.get(MAIN_OUTPUT)!
-    expect(output().tabBarVisible).toBe(true)
-    const placed = viewOf(h, 'terminal-2').rect
-    h.engine.run([toggle('terminal-2', WindowStateKey.Maximized)])
-    expect(viewOf(h, 'terminal-2').maximized).toBe(false)
-    expect(viewOf(h, 'terminal-2').rect).toEqual(placed)
-    h.engine.run([toggle('terminal-2', WindowStateKey.Fullscreen)])
-    const view = viewOf(h, 'terminal-2')
-    expect(view.fullscreen).toBe(true)
-    expect(view.borderless).toBe(true)
-    expect(view.rect).toEqual({
-      x: 0,
-      y: 0,
-      width: MOBILE_VIEWPORT.width,
-      height: MOBILE_VIEWPORT.height,
-    })
-    expect(output().tabBarVisible).toBe(false)
+    const app = output().appRect!
+    expect(viewOf(h, 'terminal-2').rect).toEqual(app)
+    for (const state of [WindowStateKey.Maximized, WindowStateKey.Fullscreen]) {
+      h.engine.run([toggle('terminal-2', state)])
+      const view = viewOf(h, 'terminal-2')
+      expect(view.maximized).toBe(false)
+      expect(view.fullscreen).toBe(false)
+      expect(view.borderless).toBe(true)
+      expect(view.rect).toEqual(app)
+    }
+    expect(output().appRect).toEqual(app)
   })
 })
