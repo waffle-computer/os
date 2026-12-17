@@ -14,10 +14,12 @@ const HTTP_UNAVAILABLE = 503
 async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof current>>) {
   await session.evaluate((s) => {
     const { platform } = s
-    const create = platform.createRuntime
-    platform.createRuntime = (options) => {
-      platform.createRuntime = create
-      const runtime = create(options)
+    type Runtime = ReturnType<typeof platform.createRuntime>
+    const forward = <T extends object>(target: T, prop: PropertyKey): unknown => {
+      const value: unknown = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+    const wrapRuntime = (runtime: Runtime): Runtime => {
       const { filesystem } = runtime
       let failOnce = true
       const flush = async (path?: string) => {
@@ -25,17 +27,18 @@ async function failNextRuntimeFlushOnce(session: Awaited<ReturnType<typeof curre
         failOnce = false
         throw new Error('injected flush failure')
       }
-      const forward = <T extends object>(target: T, prop: PropertyKey): unknown => {
-        const value: unknown = Reflect.get(target, prop, target)
-        return typeof value === 'function' ? value.bind(target) : value
-      }
       const failing = new Proxy({} as typeof filesystem, {
         get: (_target, prop) => (prop === 'flush' ? flush : forward(filesystem, prop)),
         set: (_target, prop, value) => Reflect.set(filesystem, prop, value),
       })
-      return new Proxy({} as typeof runtime, {
+      return new Proxy({} as Runtime, {
         get: (_target, prop) => (prop === 'filesystem' ? failing : forward(runtime, prop)),
       })
+    }
+    const create = platform.createRuntime
+    platform.createRuntime = (options) => {
+      platform.createRuntime = create
+      return wrapRuntime(create(options))
     }
   })
 }

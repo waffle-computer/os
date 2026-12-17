@@ -2,6 +2,7 @@ import { test, expect } from 'bun:test'
 import {
   BootOutcomeKind,
   OwnerLossReason,
+  PowerAction,
   type OwnerLoss,
   type Runtime,
   type SharedFilesystemState,
@@ -76,19 +77,28 @@ function disposeLikeRuntime(harness: Harness, endParkedWaits: () => void = () =>
 }
 
 /**
- * Park the runtime with a checkpoint held at its closed disk gate. As in the runtime, only the
- * runtime's disposal ends that wait.
+ * Hold the next flush at a disk gate that only the runtime's disposal ends, as in the runtime: a
+ * park closes the gate and disposal fails its waits with ECANCELED. Resolves once the flush
+ * reached the gate.
  */
-function parkWithHeldWrite(harness: Harness) {
-  park(harness)
+function holdFlushUntilDisposed(harness: Harness) {
+  const reached = Promise.withResolvers<void>()
   const gate = Promise.withResolvers<void>()
-  // The checkpoint may reach the gate only after the disposal ended it.
+  // The flush may reach the gate only after the disposal ended it.
   void gate.promise.catch(() => {})
   disposeLikeRuntime(harness, () => gate.reject(new Error('ECANCELED: parked waits ended')))
   harness.fs.flush = async () => {
     harness.events.push('flush')
+    reached.resolve()
     await gate.promise
   }
+  return reached.promise
+}
+
+/** Park the runtime with a checkpoint held at its closed disk gate. */
+function parkWithHeldWrite(harness: Harness) {
+  park(harness)
+  void holdFlushUntilDisposed(harness)
   return harness.session.checkpoint()
 }
 
@@ -519,3 +529,39 @@ test('a superseded loss while a reset lets its runtime go boots again from disk'
   expectRebootedFromDisk(harness, seen)
   await harness.session.close()
 })
+
+const REBOOT = { kind: BootOutcomeKind.POWER_ACTION, action: PowerAction.Reboot } as const
+
+for (const [name, closing, expected] of [
+  ['close', (harness: Harness) => harness.session.close(), { haltReason: HaltReason.PowerOff }],
+  [
+    'release',
+    (harness: Harness) => harness.session.releaseWorkspace(),
+    { haltReason: HaltReason.Released },
+  ],
+  [
+    'reboot',
+    (harness: Harness) => {
+      const closed = settled(harness, (state) => state.phase === Phase.Closed)
+      harness.boots[0]!.resolveOutcome(REBOOT)
+      return closed
+    },
+    { haltReason: HaltReason.Reboot },
+  ],
+] as const) {
+  test(`a park that cuts a ${name}'s flush short skips the save instead of failing it`, async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const reached = holdFlushUntilDisposed(harness)
+    const closed = closing(harness)
+    await reached
+
+    park(harness)
+    expect(await settles(closed)).toBe(Outcome.Settled)
+    expect(harness.session.state).toMatchObject({ phase: Phase.Closed, synced: false, ...expected })
+    // A reboot that shows a save error or message waits for the user instead of reopening.
+    expect(harness.session.state.saveError).toBeUndefined()
+    expect(harness.session.state.message).toBeUndefined()
+    expect(flushes(harness)).toBe(1)
+  })
+}
