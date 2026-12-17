@@ -140,8 +140,10 @@ async function terminalIds(page: Page) {
 
 /** `commands` are all the terminal shows as typed: each at a prompt, once and in order. */
 async function expectTyped(page: Page, commands: readonly string[]) {
+  // The display may still be drawing the last line when its command has already run.
+  const atPrompts = async () => (await screen(page)).match(/(?<=^~ \$ ).+$/gm)
+  await expect.poll(atPrompts).toEqual(commands)
   const shown = await screen(page)
-  expect(shown.match(/(?<=^~ \$ ).+$/gm)).toEqual(commands)
   for (const line of commands) expect(shown.split(line)).toHaveLength(2)
 }
 
