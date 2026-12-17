@@ -80,7 +80,8 @@ describe('Window manager layouts', () => {
     state.raise('w1')
     expect(state.getZOrder()).toEqual(['w2', 'w1'])
 
-    const moved = state.move('w1', -5000, -5000, WORK)!
+    state.move('w1', -5000, -5000, r1, WORK)
+    const moved = state.getRect('w1')!
     expect(moved.y).toBe(0)
     expect(moved.x + moved.width).toBeGreaterThanOrEqual(80)
 

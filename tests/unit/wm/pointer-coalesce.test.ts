@@ -8,7 +8,7 @@ import {
   WmCommandKind,
 } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
-import { clearLog, createViews, rectOf, type ViewHarness } from './harness'
+import { clearLog, commitSize, createViews, rectOf, type ViewHarness } from './harness'
 
 function createWmHarness() {
   const h = createViews()
@@ -49,7 +49,7 @@ function up(h: ViewHarness, x = 0, y = 0): void {
 
 /** A resize edge of a Wayland window renders the committed size; follow the client like it would. */
 function commit(h: ViewHarness, width: number, height: number): void {
-  h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl-1', width, height }])
+  commitSize(h, 'wl-1', width, height)
   h.engine.frame.flush()
 }
 

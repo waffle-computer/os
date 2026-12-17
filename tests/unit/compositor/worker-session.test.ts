@@ -562,6 +562,7 @@ describe('CompositorWorkerSession', () => {
           height: 300 + i * 5,
           states: [XdgToplevelState.Activated, XdgToplevelState.Resizing],
           force: false,
+          wmSerial: i + 1,
         })
       }
       await h.waitFor(() => decodeConfigureSerials().length === beforeCount + 1)
@@ -617,6 +618,7 @@ describe('xdg_toplevel state requests', () => {
       height: 300,
       states: [XdgToplevelState.Activated],
       force,
+      wmSerial: 1,
     })
   }
 

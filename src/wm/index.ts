@@ -3,6 +3,7 @@ export {
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   LayoutMode,
+  NO_CONFIGURE,
   ResizeEdge,
   WindowKind,
   WindowStateFlag,

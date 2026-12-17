@@ -22,18 +22,6 @@ export interface FloatingPreferred {
   readonly height: number
 }
 
-export interface FloatingWindowJson {
-  readonly id: string
-  readonly rect: WindowRect
-  readonly userSized: boolean
-}
-
-/** JSON form of the floating policy state; `windows` is bottom-to-top. */
-export interface FloatingStateJson {
-  readonly cascade: number
-  readonly windows: readonly FloatingWindowJson[]
-}
-
 const MAX_CASCADE_SLOTS = 8
 const MIN_DEFAULT_WIDTH = 240
 const MIN_DEFAULT_HEIGHT = 200
@@ -62,25 +50,17 @@ function firstWindowSize(workArea: WindowRect, preferred: FloatingPreferred | un
   }
 }
 
-function isFiniteRect(value: WindowRect): boolean {
-  return (
-    Number.isFinite(value.x) &&
-    Number.isFinite(value.y) &&
-    Number.isFinite(value.width) &&
-    Number.isFinite(value.height) &&
-    value.width > 0 &&
-    value.height > 0
-  )
-}
-
+/**
+ * Where each window floats, and at what size: the last one the user, a restored session or the
+ * window's own client chose. Other layouts leave it alone, so a window comes back to it.
+ */
 export class FloatingLayoutState {
   readonly #rects = new Map<string, WindowRect>()
   readonly #zOrder: string[] = []
-  readonly #userSized = new Set<string>()
   #cascadeIndex = 0
   #revision = 0
 
-  /** Bumps whenever a stored rect or user-sized mark changes (z-order is not persisted). */
+  /** Bumps whenever a stored rect changes (z-order is not persisted). */
   get revision(): number {
     return this.#revision
   }
@@ -91,17 +71,6 @@ export class FloatingLayoutState {
 
   getZOrder(): readonly string[] {
     return this.#zOrder
-  }
-
-  /** The user or a restored session chose the window's size, so it stops following its client. */
-  isUserSized(id: string): boolean {
-    return this.#userSized.has(id)
-  }
-
-  markUserSized(id: string): void {
-    if (this.#userSized.has(id)) return
-    this.#userSized.add(id)
-    this.#revision++
   }
 
   ensureWindow(
@@ -192,12 +161,13 @@ export class FloatingLayoutState {
     this.#zOrder.push(id)
   }
 
-  move(id: string, dx: number, dy: number, workArea: WindowRect): WindowRect | undefined {
+  /** Moves a window whose frame is drawn at size `drawn`, keeping its title bar within reach. */
+  move(id: string, dx: number, dy: number, drawn: Size, workArea: WindowRect): void {
     const rect = this.#rects.get(id)
-    if (!rect) return undefined
-    const next = clampPosition(rect, rect.x + dx, rect.y + dy, workArea)
-    this.#store(id, next)
-    return next
+    if (!rect) return
+    const frame = { x: rect.x + dx, y: rect.y + dy, width: drawn.width, height: drawn.height }
+    const { x, y } = clampPosition(frame, workArea)
+    this.setPosition(id, x, y)
   }
 
   resize(
@@ -233,7 +203,7 @@ export class FloatingLayoutState {
     return next
   }
 
-  /** Installs a restored rect, clamped into the work area, and keeps its size. */
+  /** Installs a restored rect, clamped into the work area. */
   placeRestored(
     id: string,
     rect: WindowRect,
@@ -246,38 +216,14 @@ export class FloatingLayoutState {
       constraints,
     )
     const sized: WindowRect = { x: rect.x, y: rect.y, width: size.width, height: size.height }
-    this.setRect(id, clampPosition(sized, rect.x, rect.y, workArea))
-    this.markUserSized(id)
+    this.setRect(id, clampPosition(sized, workArea))
   }
 
   remove(id: string): void {
     this.#rects.delete(id)
-    this.#userSized.delete(id)
     const idx = this.#zOrder.indexOf(id)
     if (idx >= 0) this.#zOrder.splice(idx, 1)
     this.#revision++
-  }
-
-  toJSON(): FloatingStateJson {
-    return {
-      cascade: this.#cascadeIndex,
-      windows: Array.from(this.#zOrder, (id) => ({
-        id,
-        rect: this.#rects.get(id)!,
-        userSized: this.#userSized.has(id),
-      })),
-    }
-  }
-
-  static fromJSON(json: FloatingStateJson): FloatingLayoutState {
-    const state = new FloatingLayoutState()
-    state.#cascadeIndex = Number.isInteger(json.cascade) && json.cascade >= 0 ? json.cascade : 0
-    for (const entry of json.windows) {
-      if (state.#rects.has(entry.id) || !isFiniteRect(entry.rect)) continue
-      state.setRect(entry.id, entry.rect)
-      if (entry.userSized) state.#userSized.add(entry.id)
-    }
-    return state
   }
 
   #store(id: string, rect: WindowRect): void {
@@ -288,15 +234,15 @@ export class FloatingLayoutState {
   }
 }
 
-/** Moves `rect` to (`x`, `y`), or as near as keeps its title bar within the user's reach. */
-function clampPosition(rect: WindowRect, x: number, y: number, workArea: WindowRect): WindowRect {
+/** `rect`, moved no further than it takes to keep its title bar within the user's reach. */
+function clampPosition(rect: WindowRect, workArea: WindowRect): WindowRect {
   const minX = workArea.x - rect.width + LayoutConst.MinVisibleTitlePx
   const maxX = workArea.x + workArea.width - LayoutConst.MinVisibleTitlePx
   const minY = workArea.y
   const maxY = Math.max(minY, workArea.y + workArea.height - LayoutConst.TitleBarHeightPx)
   return {
-    x: Math.round(Math.min(maxX, Math.max(minX, x))),
-    y: Math.round(Math.min(maxY, Math.max(minY, y))),
+    x: Math.round(Math.min(maxX, Math.max(minX, rect.x))),
+    y: Math.round(Math.min(maxY, Math.max(minY, rect.y))),
     width: rect.width,
     height: rect.height,
   }
@@ -307,7 +253,7 @@ function hasCommittedSize(win: WmWindow): boolean {
 }
 
 function preferredFor(win: WmWindow): FloatingPreferred | undefined {
-  const { width, height } = win.natural
+  const { width, height } = win.mappedSize
   if (width <= 0 || height <= 0) return undefined
   return { width, height: height + LayoutConst.TitleBarHeightPx }
 }
@@ -336,10 +282,20 @@ export function renderedFloatingRect(
 }
 
 /**
- * A filled window covers the work area at its place in the stack; others are drawn at their rect.
- * One that the work area no longer reaches is drawn at its edge, and its stored place is kept for
- * when the area grows back.
+ * Where a floating window is drawn. One that the work area no longer reaches is drawn at its
+ * edge, and its stored place is kept for when the area grows back.
  */
+export function drawnFloatingRect(
+  win: WmWindow,
+  state: FloatingLayoutState,
+  anchor: ResizeAnchor | null,
+  workArea: WindowRect,
+): WindowRect {
+  const stored = state.ensureWindow(win.id, workArea, win.constraints, preferredFor(win))
+  return clampPosition(renderedFloatingRect(win, stored, anchor), workArea)
+}
+
+/** A filled window covers the work area at its place in the stack; others are drawn at their rect. */
 function floatingPlacement(
   win: WmWindow,
   state: FloatingLayoutState,
@@ -348,26 +304,22 @@ function floatingPlacement(
 ): Placement {
   const fill = requestedFill(win)
   if (fill !== WindowFill.None) return fillPlacement(fill, input.work, zIndex)
-  const stored = state.getRect(win.id)!
-  const rendered = renderedFloatingRect(win, stored, input.anchor)
   return {
-    rect: clampPosition(rendered, rendered.x, rendered.y, input.work),
+    rect: drawnFloatingRect(win, state, input.anchor, input.work),
     zIndex,
     visible: true,
     borderless: false,
-    configure: contentSize(stored, false),
+    configure: contentSize(state.getRect(win.id)!, false),
     baseStates: [],
     fill,
   }
 }
 
-/** Every window has a rect of the size the user gave it or its client chose, within its limits. */
+/** Every window has a rect, starting at the size its client mapped with, within its limits. */
 function syncFloatingRects(input: OutputPolicyInput, state: FloatingLayoutState): void {
   for (const win of input.windows) {
-    const preferred = preferredFor(win)
-    const rect = state.ensureWindow(win.id, input.work, win.constraints, preferred)
-    const size = state.isUserSized(win.id) || !preferred ? rect : preferred
-    state.setSize(win.id, size, win.constraints)
+    const rect = state.ensureWindow(win.id, input.work, win.constraints, preferredFor(win))
+    state.setSize(win.id, rect, win.constraints)
   }
 }
 

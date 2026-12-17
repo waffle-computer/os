@@ -1,5 +1,6 @@
 import {
   DEFAULT_WINDOW_STATE,
+  NO_CONFIGURE,
   WindowStateKey,
   type WindowStateKeyValue,
   type WindowStateSet,
@@ -242,6 +243,13 @@ export interface XdgWmBaseState {
   pendingPings: Set<number>
 }
 
+export interface PendingConfigure {
+  readonly serial: number
+  readonly width: number
+  readonly height: number
+  readonly wmSerial: number
+}
+
 export interface XdgSurfaceState {
   readonly id: number
   readonly wmBase: XdgWmBaseState
@@ -249,10 +257,11 @@ export interface XdgSurfaceState {
   destroyed: boolean
   toplevel: XdgToplevelState | null
   popup: XdgPopupState | null
-  pendingConfigures: { serial: number; width: number; height: number }[]
+  pendingConfigures: PendingConfigure[]
   initialConfigureSent: boolean
   initialAcked: boolean
-  lastAckedSerial: number | null
+  /** The window manager's serial of the configure this surface's next commit answers. */
+  answers: number
   pendingGeometry: Rect | null
   committedGeometry: Rect | null
   mapped: boolean
@@ -264,6 +273,8 @@ export interface ToplevelConfigureSpec {
   readonly states: readonly number[]
   /** A reply to a client state request: sent even when it repeats the last configure. */
   readonly force: boolean
+  /** Orders the window manager's configures; protocol serials are the client's. */
+  readonly wmSerial: number
 }
 
 export interface XdgToplevelState {
@@ -336,7 +347,7 @@ export function createXdgSurface(
     pendingConfigures: [],
     initialConfigureSent: false,
     initialAcked: false,
-    lastAckedSerial: null,
+    answers: NO_CONFIGURE,
     pendingGeometry: null,
     committedGeometry: null,
     mapped: false,
@@ -438,7 +449,7 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   }
   const accepted = xdgSurface.pendingConfigures[idx]!
   xdgSurface.pendingConfigures.splice(0, idx + 1)
-  xdgSurface.lastAckedSerial = serial
+  xdgSurface.answers = accepted.wmSerial
   xdgSurface.initialAcked = true
   return accepted
 }

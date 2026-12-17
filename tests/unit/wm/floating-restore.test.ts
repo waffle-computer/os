@@ -14,7 +14,14 @@ import {
   type WindowStateKeyValue,
   type WmCommand,
 } from '../../../src/wm'
-import { addTerminal, addWayland, createEngine, MOBILE_VIEWPORT, rectOf } from './harness'
+import {
+  addTerminal,
+  addWayland,
+  commitSize,
+  createEngine,
+  MOBILE_VIEWPORT,
+  rectOf,
+} from './harness'
 
 const SIZE = { width: 320, height: 240 }
 const FRAME = { width: 320, height: 240 + LayoutConst.TitleBarHeightPx }
@@ -37,13 +44,6 @@ const toggle = (state: WindowStateKeyValue): WmCommand => ({
   state,
 })
 
-const commit = (width: number, height: number): WmCommand => ({
-  kind: WmCommandKind.CommitSize,
-  id: 'wl',
-  width,
-  height,
-})
-
 const resizeBy = (dx: number, dy: number): readonly WmCommand[] => [
   { kind: WmCommandKind.BeginResize, id: 'wl', edge: ResizeEdge.BottomRight },
   { kind: WmCommandKind.PointerDelta, dx, dy },
@@ -56,18 +56,35 @@ const moveBy = (dx: number, dy: number): readonly WmCommand[] => [
   { kind: WmCommandKind.EndInteraction },
 ]
 
+interface Asked {
+  readonly width: number
+  readonly height: number
+  readonly serial: number
+}
+
 /** A window `wl` whose client takes every size it is configured to, once `answer()` runs. */
 function withClient(layout: LayoutModeValue, extra: Partial<AddWindowCommand> = {}) {
   const h = createEngine({ layout })
-  const asked = () => h.log.configures.findLast((call) => call.id === 'wl')!
-  const answer = () => h.engine.run([commit(asked().width, asked().height)])
+  /** Every configure the client was sent, oldest first. */
+  const inbox: Asked[] = []
+  h.onEffect = (effect) => {
+    const call = h.log.configures.at(-1)
+    if (effect !== 'configure' || call?.id !== 'wl') return
+    inbox.push({ width: call.width, height: call.height, serial: h.serials.get('wl')! })
+  }
+  const asked = () => inbox.at(-1)!
+  const answerTo = ({ width, height, serial: answers }: Asked) =>
+    h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl', width, height, answers }])
+  const answer = () => answerTo(asked())
+  /** The client answers the last configure, with a size of its own. */
+  const pick = (width: number, height: number) => commitSize(h, 'wl', width, height)
   /** Runs commands, then lets the client answer. */
   const settle = (...commands: readonly WmCommand[]) => {
     h.engine.run(commands)
     answer()
   }
   settle(addWayland('wl', SIZE, extra))
-  return { h, asked, answer, settle, rect: () => rectOf(h, 'wl')! }
+  return { h, inbox, asked, answer, answerTo, pick, settle, rect: () => rectOf(h, 'wl')! }
 }
 
 describe('A window that comes back to Floating', () => {
@@ -126,7 +143,9 @@ describe('A window that comes back to Floating', () => {
       c.h.engine.run([away])
       const late = c.asked()
       c.h.engine.run([back])
-      c.h.engine.run([commit(late.width, late.height)])
+      c.answerTo(late)
+      // Losing focus sends another configure, still with the window's own size.
+      c.h.engine.run([addTerminal('front')])
       expect(c.asked()).toMatchObject(SIZE)
       c.answer()
       expect(c.rect()).toEqual(own)
@@ -146,11 +165,38 @@ describe('A window that comes back to Floating', () => {
     }
   })
 
+  test('has the size its client picks right after a trip the client never saw', () => {
+    const c = withClient(LayoutMode.Floating)
+    const { x, y } = c.rect()
+    c.h.engine.run([setLayout(LayoutMode.Tiling)])
+    c.h.engine.run([setLayout(LayoutMode.Floating)])
+    c.answer()
+    c.pick(400, 300)
+    c.settle(setLayout(LayoutMode.Tiling))
+    c.settle(setLayout(LayoutMode.Floating))
+    expect(c.rect()).toEqual({ x, y, width: 400, height: 300 + LayoutConst.TitleBarHeightPx })
+  })
+
+  test('has the size its client rounds the asked one to', () => {
+    const c = withClient(LayoutMode.Floating)
+    /** Commits the asked size rounded down to whole character cells. */
+    const round = () => c.pick(c.asked().width - (c.asked().width % 7), c.asked().height - 2)
+    c.h.engine.run([setLayout(LayoutMode.Tiling)])
+    round()
+    c.h.engine.run([setLayout(LayoutMode.Floating)])
+    round()
+    expect(c.rect()).toMatchObject({ width: 315, height: FRAME.height - 2 })
+    const configures = c.inbox.length
+    c.pick(476, 350)
+    expect(c.rect()).toMatchObject({ width: 476, height: 350 + LayoutConst.TitleBarHeightPx })
+    expect(c.inbox).toHaveLength(configures)
+  })
+
   test('ignores sizes its client picked inside a tile', () => {
     const c = withClient(LayoutMode.Floating)
     const own = c.rect()
     c.settle(setLayout(LayoutMode.Tiling))
-    c.h.engine.run([commit(800, 600)])
+    c.pick(800, 600)
     c.settle(setLayout(LayoutMode.Floating))
     expect(c.rect()).toEqual(own)
   })
@@ -160,14 +206,14 @@ describe('A window that comes back to Floating', () => {
     const { x, y } = c.rect()
     const grown = { x, y, width: 500, height: 300 + LayoutConst.TitleBarHeightPx }
     for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
-      c.h.engine.run([commit(500, 300)])
+      c.pick(500, 300)
       expect(c.rect()).toEqual(grown)
       c.settle(setLayout(layout))
       c.settle(setLayout(LayoutMode.Floating))
       expect(c.rect()).toEqual(grown)
       // After the trip its client is free to pick again.
-      c.h.engine.run([commit(SIZE.width, SIZE.height)])
-      expect(c.asked()).toMatchObject(SIZE)
+      c.pick(SIZE.width, SIZE.height)
+      expect(c.rect()).toEqual({ x, y, ...FRAME })
     }
   })
 
@@ -192,7 +238,7 @@ describe('A window that comes back to Floating', () => {
     const c = withClient(LayoutMode.Floating)
     c.settle(...moveBy(-70, 25))
     const { x, y } = c.rect()
-    c.h.engine.run([commit(500, 300)])
+    c.pick(500, 300)
     c.settle(setLayout(LayoutMode.Tiling))
     c.settle(setLayout(LayoutMode.Floating))
     expect(c.rect()).toEqual({ x, y, width: 500, height: 300 + LayoutConst.TitleBarHeightPx })
@@ -215,14 +261,21 @@ describe('A window that comes back to Floating', () => {
   })
 
   test('keeps the size the user gave it when it changes output', () => {
-    const c = withClient(LayoutMode.Floating)
-    c.settle(...resizeBy(90, 40))
-    const { width, height } = c.rect()
-    c.settle(
-      { kind: WmCommandKind.AttachOutput, id: 'popout', viewport: DEFAULT_VIEWPORT },
-      { kind: WmCommandKind.MoveToOutput, windowId: 'wl', output: 'popout' },
-    )
-    expect(c.rect()).toMatchObject({ width, height })
+    for (const layout of [LayoutMode.Floating, LayoutMode.Tiling]) {
+      const c = withClient(LayoutMode.Floating)
+      c.settle(...resizeBy(90, 40))
+      const { width, height } = c.rect()
+      c.settle(
+        setLayout(layout),
+        { kind: WmCommandKind.AttachOutput, id: 'popout', viewport: DEFAULT_VIEWPORT },
+        { kind: WmCommandKind.MoveToOutput, windowId: 'wl', output: 'popout' },
+      )
+      expect(c.rect()).toMatchObject({ width, height })
+      expect(c.asked()).toMatchObject({ width, height: height - LayoutConst.TitleBarHeightPx })
+      // The client is still free to pick a size there.
+      c.pick(500, 300)
+      expect(c.rect()).toMatchObject({ width: 500, height: 300 + LayoutConst.TitleBarHeightPx })
+    }
   })
 
   test('a snapshot taken while tiled restores the floating size, not the tile', () => {
@@ -251,7 +304,100 @@ describe('A window that comes back to Floating', () => {
   })
 })
 
-describe('A work area that shrinks under a floating window', () => {
+describe('A client that sizes its floating window itself', () => {
+  test('is not sent its own sizes back, however quickly it changes them', () => {
+    const c = withClient(LayoutMode.Floating)
+    const configures = c.inbox.length
+    c.pick(400, 300)
+    c.pick(500, 350)
+    expect(c.inbox).toHaveLength(configures)
+    expect(c.rect()).toMatchObject({ width: 500, height: 350 + LayoutConst.TitleBarHeightPx })
+    // The next configure, here for lost focus, repeats the size it has.
+    c.h.engine.run([addTerminal('front')])
+    expect(c.inbox).toHaveLength(configures + 1)
+    expect(c.asked()).toMatchObject({ width: 500, height: 350 })
+  })
+
+  test('settles when it changes size while a configure is on its way', () => {
+    const c = withClient(LayoutMode.Floating)
+    const seen = c.asked()
+    c.h.engine.run([addTerminal('front')])
+    const configures = c.inbox.length
+    c.answerTo({ ...seen, width: 400, height: 300 })
+    c.answerTo({ ...seen, width: 500, height: 350 })
+    c.answer()
+    expect(c.rect()).toMatchObject(FRAME)
+    expect(c.inbox).toHaveLength(configures)
+  })
+
+  test('is asked to fit its limits once', () => {
+    const c = withClient(LayoutMode.Floating)
+    c.pick(64, 64)
+    const asked = { width: 160, height: 120 - LayoutConst.TitleBarHeightPx }
+    expect(c.asked()).toMatchObject(asked)
+    const configures = c.inbox.length
+    c.pick(64, 64)
+    c.pick(48, 48)
+    expect(c.inbox).toHaveLength(configures)
+    expect(c.rect()).toMatchObject({ width: 160, height: 120 })
+  })
+
+  test('is asked for the size again when its limits bring back the last asked one', () => {
+    const c = withClient(LayoutMode.Floating)
+    c.pick(400, 300)
+    c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', constraints: { maxWidth: 320 } })
+    expect(c.asked()).toMatchObject({ width: 320, height: 300 })
+    expect(c.rect()).toMatchObject({ width: 320, height: 300 + LayoutConst.TitleBarHeightPx })
+  })
+})
+
+describe('A resize by the user', () => {
+  test('starts from the size the client picked, also after a trip it never saw', () => {
+    for (const trip of [[], [setLayout(LayoutMode.Tiling), setLayout(LayoutMode.Floating)]]) {
+      const c = withClient(LayoutMode.Floating)
+      for (const command of trip) c.h.engine.run([command])
+      c.answer()
+      c.pick(400, 300)
+      c.h.engine.run(resizeBy(10, 10))
+      expect(c.asked()).toMatchObject({ width: 410, height: 310 })
+      c.answer()
+      expect(c.rect()).toMatchObject({ width: 410, height: 310 + LayoutConst.TitleBarHeightPx })
+    }
+  })
+
+  test('keeps growing a client that rounds its size down', () => {
+    const c = withClient(LayoutMode.Floating)
+    c.h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl', edge: ResizeEdge.BottomRight }])
+    for (let i = 0; i < 20; i++) {
+      c.h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 1, dy: 0 }])
+      c.pick(c.asked().width - (c.asked().width % 8), SIZE.height)
+    }
+    c.h.engine.run([{ kind: WmCommandKind.EndInteraction }])
+    expect(c.asked()).toMatchObject({ width: 340 })
+    const configures = c.inbox.length
+    c.pick(336, SIZE.height)
+    expect(c.rect()).toMatchObject({ width: 336 })
+    expect(c.inbox).toHaveLength(configures)
+  })
+
+  test('keeps the far edge still while the client works through the sizes it was asked for', () => {
+    const c = withClient(LayoutMode.Floating)
+    const start = c.rect()
+    c.h.engine.run([
+      { kind: WmCommandKind.BeginResize, id: 'wl', edge: ResizeEdge.Left },
+      { kind: WmCommandKind.PointerDelta, dx: -40, dy: 0 },
+    ])
+    const behind = c.asked()
+    c.h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: -40, dy: 0 }])
+    c.h.engine.run([{ kind: WmCommandKind.EndInteraction }])
+    c.answerTo(behind)
+    expect(c.rect()).toMatchObject({ x: start.x - 40, width: start.width + 40 })
+    c.answer()
+    expect(c.rect()).toMatchObject({ x: start.x - 80, width: start.width + 80 })
+  })
+})
+
+describe('A floating window near or past the edge of its work area', () => {
   const small: ViewportMetrics = { ...DEFAULT_VIEWPORT, width: 500, height: 300 }
   const edge = {
     x: small.width - LayoutConst.MinVisibleTitlePx,
@@ -286,5 +432,42 @@ describe('A work area that shrinks under a floating window', () => {
     c.h.engine.run([setViewport(small)])
     c.h.engine.run(moveBy(-30, -20))
     expect(c.rect()).toEqual({ x: edge.x - 30, y: edge.y - 20, ...FRAME })
+  })
+
+  test('a drag starts from where a narrower frame is drawn past the left edge', () => {
+    const c = withClient(LayoutMode.Floating)
+    c.h.engine.run(resizeBy(200, 0))
+    c.h.engine.run(moveBy(-5000, 0))
+    // The client has yet to answer the wider size, so its frame still has the old one.
+    const x = LayoutConst.MinVisibleTitlePx - FRAME.width
+    expect(c.rect()).toMatchObject({ x, width: FRAME.width })
+    c.h.engine.run(moveBy(30, 0))
+    expect(c.rect()).toMatchObject({ x: x + 30, width: FRAME.width })
+    // Nor does a drag that overshoots the edge have to come all the way back.
+    c.h.engine.run([
+      { kind: WmCommandKind.BeginMove, id: 'wl' },
+      { kind: WmCommandKind.PointerDelta, dx: -5000, dy: 0 },
+      { kind: WmCommandKind.PointerDelta, dx: 40, dy: 0 },
+    ])
+    expect(c.rect()).toMatchObject({ x: x + 40, width: FRAME.width })
+  })
+
+  test('a window dragged before its client leaves the tile size still gets its own', () => {
+    const c = withClient(LayoutMode.Floating)
+    const { x, y } = c.rect()
+    c.settle(setLayout(LayoutMode.Tiling))
+    c.h.engine.run([setLayout(LayoutMode.Floating)])
+    c.h.engine.run(moveBy(-30, 20))
+    c.answer()
+    expect(c.rect()).toEqual({ x: x - 30, y: y + 20, ...FRAME })
+  })
+
+  test('a resize starts from the size that is drawn', () => {
+    const c = withClient(LayoutMode.Floating)
+    c.settle(setLayout(LayoutMode.Tiling))
+    c.h.engine.run([setLayout(LayoutMode.Floating)])
+    const drawn = c.rect()
+    c.settle(...resizeBy(-20, -10))
+    expect(c.rect()).toEqual({ ...drawn, width: drawn.width - 20, height: drawn.height - 10 })
   })
 })
