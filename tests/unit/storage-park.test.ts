@@ -52,24 +52,47 @@ async function settles(task: Promise<unknown>) {
   }
 }
 
+function park(harness: Harness) {
+  harness.fs.state = { status: 'ready', parked: true }
+  storage(harness, { status: 'ready', parked: true })
+}
+
+/**
+ * As the runtime's dispose, from its first synchronous step: it ends parked waits, then seals the
+ * filesystem, which no longer reports a park and refuses every later flush.
+ */
+function disposeLikeRuntime(harness: Harness, endParkedWaits: () => void = () => {}) {
+  const dispose = harness.runtime.dispose
+  harness.runtime.dispose = async () => {
+    endParkedWaits()
+    harness.fs.state = { status: 'disposed' }
+    harness.fs.flush = async () => {
+      harness.events.push('flush')
+      throw new Error('The filesystem was disposed')
+    }
+    return dispose()
+  }
+}
+
 /**
  * Park the runtime with a checkpoint held at its closed disk gate. As in the runtime, only the
  * runtime's disposal ends that wait.
  */
 function parkWithHeldWrite(harness: Harness) {
-  harness.fs.state = { status: 'ready', parked: true }
-  storage(harness, { status: 'ready', parked: true })
+  park(harness)
   const gate = Promise.withResolvers<void>()
-  const dispose = harness.runtime.dispose
-  harness.runtime.dispose = async () => {
-    gate.reject(new Error('ECANCELED: parked waits ended'))
-    return dispose()
-  }
+  // The checkpoint may reach the gate only after the disposal ended it.
+  void gate.promise.catch(() => {})
+  disposeLikeRuntime(harness, () => gate.reject(new Error('ECANCELED: parked waits ended')))
   harness.fs.flush = async () => {
     harness.events.push('flush')
     await gate.promise
   }
   return harness.session.checkpoint()
+}
+
+function flushes(harness: Harness) {
+  return harness.events.filter((event) => event === 'flush').length
 }
 
 /** Hold the close's flush until the returned release runs; resolves once the close reached it. */
@@ -84,6 +107,15 @@ async function holdCloseFlush(harness: Harness) {
   harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
   await reached.promise
   return () => release.resolve()
+}
+
+/** The superseded session closed, then booted again from disk without failing on the way. */
+function expectRebootedFromDisk(harness: Harness, seen: readonly State[]) {
+  expect(seen.find((state) => state.phase === Phase.Closed && !state.closing)).toMatchObject({
+    haltReason: HaltReason.Superseded,
+  })
+  expect(seen.map((state) => state.phase)).not.toContain(Phase.Failed)
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
 }
 
 /** A distinct runtime object per boot, so a callback can tell which runtime it belongs to. */
@@ -221,8 +253,9 @@ test(
       haltReason: HaltReason.PowerOff,
       synced: false,
     })
+    expect(harness.session.state.saveError).toBeUndefined()
     // Only the held checkpoint flushed: the park already saved what the disk keeps.
-    expect(harness.events.filter((event) => event === 'flush')).toHaveLength(1)
+    expect(flushes(harness)).toBe(1)
     expect(harness.events).toContain('forceStop')
   },
   TEST_TIMEOUT_MS,
@@ -240,10 +273,49 @@ test(
     expect(await settles(closed)).toBe(Outcome.Settled)
     expect(await checkpoint).toMatchObject({ ok: false })
     expect(harness.session.state).toMatchObject({ haltReason: HaltReason.Stopped, synced: false })
-    expect(harness.events.filter((event) => event === 'flush')).toHaveLength(1)
+    // Its disposal took the park away, which is no reason to save into a sealed filesystem.
+    expect(harness.session.state.saveError).toBeUndefined()
+    expect(flushes(harness)).toBe(1)
   },
   TEST_TIMEOUT_MS,
 )
+
+test(
+  'releasing a parked session lets go without saving and says the disk may miss its last writes',
+  async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const checkpoint = parkWithHeldWrite(harness)
+
+    expect(await settles(harness.session.releaseWorkspace())).toBe(Outcome.Settled)
+    expect(await checkpoint).toMatchObject({ ok: false })
+    expect(harness.session.state).toMatchObject({
+      phase: Phase.Closed,
+      haltReason: HaltReason.Released,
+      synced: false,
+    })
+    expect(harness.session.state.saveError).toBeUndefined()
+    expect(flushes(harness)).toBe(1)
+  },
+  TEST_TIMEOUT_MS,
+)
+
+for (const [name, closing] of [
+  ['close', (harness: Harness) => harness.session.close()],
+  ['release', (harness: Harness) => harness.session.releaseWorkspace()],
+] as const) {
+  test(`a page that parks while a ${name} stops its guest is let go without a save`, async () => {
+    const harness = fixture()
+    await harness.session.open()
+    disposeLikeRuntime(harness)
+    harness.session.onStopping = async () => park(harness)
+
+    expect(await settles(closing(harness))).toBe(Outcome.Settled)
+    expect(harness.session.state).toMatchObject({ phase: Phase.Closed, synced: false })
+    expect(harness.session.state.saveError).toBeUndefined()
+    expect(flushes(harness)).toBe(0)
+  })
+}
 
 test('a superseded loss during a close the session did not choose reboots from disk', async () => {
   const harness = fixture()
@@ -319,11 +391,7 @@ test('a loss reported while a failed boot disposes its runtime decides the outco
   await harness.session.open()
   const seen = await states
 
-  expect(seen.find((state) => state.phase === Phase.Closed)).toMatchObject({
-    haltReason: HaltReason.Superseded,
-  })
-  expect(seen.map((state) => state.phase)).not.toContain(Phase.Failed)
-  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expectRebootedFromDisk(harness, seen)
   expect(harness.options).toHaveLength(2)
   await harness.session.close()
 })
@@ -375,5 +443,54 @@ test('callbacks from a runtime the session already let go change nothing', async
   expect(harness.session.state).toMatchObject({ phase: Phase.Ready, parked: false, bootId })
   expect(harness.session.state.message).toBeUndefined()
   expect(harness.options).toHaveLength(2)
+  await harness.session.close()
+})
+
+/** Fail the next disposal with `loss`, reported first as the runtime's `failOwner` does. */
+function loseWhileDisposing(harness: Harness, loss: OwnerLoss) {
+  const dispose = harness.runtime.dispose
+  harness.runtime.dispose = async () => {
+    harness.runtime.dispose = dispose
+    lose(harness, loss)
+    throw new Error(loss.message)
+  }
+}
+
+test('a storage loss while a reset lets its runtime go fails with the loss, and only once', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const detail = 'The workspace volume is gone'
+  loseWhileDisposing(harness, { reason: OwnerLossReason.StorageLost, message: detail })
+
+  await harness.session.resetHome()
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: StorageCode.OwnerLost,
+    detail,
+    remedy: Remedy.Retry,
+  })
+
+  // The loss belonged to the reset's runtime: a later open fails with its own error.
+  const probe = harness.platform.probeRuntimeSupport
+  harness.platform.probeRuntimeSupport = async () => {
+    throw new Error('The browser lost its worker support')
+  }
+  await harness.session.open()
+  expect(harness.session.state.phase).toBe(Phase.Failed)
+  expect(harness.session.state.code).toBeUndefined()
+  expect(harness.session.state.message).toContain('lost its worker support')
+  harness.platform.probeRuntimeSupport = probe
+})
+
+test('a superseded loss while a reset lets its runtime go boots again from disk', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  loseWhileDisposing(harness, SUPERSEDED_LOSS)
+  const states = settled(harness, (state) => state.phase === Phase.Ready)
+
+  await harness.session.resetHome()
+  const seen = await states
+
+  expectRebootedFromDisk(harness, seen)
   await harness.session.close()
 })

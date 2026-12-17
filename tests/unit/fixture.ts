@@ -15,6 +15,7 @@ import {
   type Runtime,
   type RuntimeOptions,
   type RuntimeSupport,
+  type SharedFilesystemState,
   VfsError,
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
@@ -360,7 +361,7 @@ export function fixture(
     vfs: { storage: 'opfs' },
     ownershipLost: false,
     onOwnershipLost: undefined as ((loss: OwnerLoss) => void) | undefined,
-    state: { status: 'ready', parked: false },
+    state: { status: 'ready', parked: false } as SharedFilesystemState,
     async ready() {
       if (!fs.onOwnershipLost) throw new Error('Missing loss handler')
       events.push('ready')
