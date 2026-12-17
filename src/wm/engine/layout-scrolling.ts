@@ -26,6 +26,7 @@ const SCROLLING_STATES: readonly WindowStateFlagValue[] = [
 export interface ScrollingLayoutResult {
   readonly rects: ReadonlyMap<string, WindowRect>
   readonly totalWidth: number
+  readonly maxScroll: number
   readonly scrollLeftForFocus: number
 }
 
@@ -60,6 +61,7 @@ export function computeScrollingColumns(
   return {
     rects,
     totalWidth,
+    maxScroll,
     scrollLeftForFocus: Math.min(scrollLeftForFocus, maxScroll),
   }
 }
@@ -69,7 +71,7 @@ export function solveScrolling(
   fractions: ReadonlyMap<string, number>,
 ): PolicyResult {
   const ids = input.windows.map((w) => w.id)
-  const layout = computeScrollingColumns(ids, input.focusedId, input.work, fractions)
+  const layout = computeScrollingColumns(ids, input.frontId, input.work, fractions)
   const placements = new Map<string, Placement>()
   for (let i = 0; i < ids.length; i++) {
     const rect = layout.rects.get(ids[i]!)!
@@ -91,7 +93,8 @@ export function solveScrolling(
     placements,
     presentation: Presentation.Windows,
     tabBarVisible: false,
-    activeId: input.focusedId,
+    activeId: input.frontId,
     scrollLeft: layout.scrollLeftForFocus,
+    stripWidth: input.viewport.width + layout.maxScroll,
   }
 }

@@ -246,7 +246,7 @@ export function syncTilingTree(input: OutputPolicyInput, tree: TilingSplitTree):
   const initialPopulate = tree.root === null
   for (const win of input.windows) {
     if (tree.contains(win.id)) continue
-    tree.insert(win.id, initialPopulate ? null : input.focusedId, input.work)
+    tree.insert(win.id, initialPopulate ? null : input.frontId, input.work)
   }
 }
 
@@ -276,7 +276,8 @@ export function solveTiling(input: OutputPolicyInput, tree: TilingSplitTree): Po
     placements,
     presentation: Presentation.Windows,
     tabBarVisible: false,
-    activeId: input.focusedId,
+    activeId: input.frontId,
     scrollLeft: null,
+    stripWidth: null,
   }
 }

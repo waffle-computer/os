@@ -38,6 +38,7 @@ export function solveKiosk(input: OutputPolicyInput, activeId: string | null): P
     tabBarVisible: false,
     activeId,
     scrollLeft: null,
+    stripWidth: null,
   }
 }
 

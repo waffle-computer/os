@@ -38,8 +38,9 @@ export function fillPlacement(fill: WindowFillValue, area: WindowRect, zIndex: n
 /**
  * Tiling and Scrolling honor maximize and fullscreen the way Floating does. A filled window
  * covers the work area as the user sees it (`scrollLeft` into a scrolled strip) above the tiles,
- * and the focused window stacks above everything, since every window raises on focus. With no
- * filled window the tiles are left exactly as the layout placed them.
+ * and the front window stacks above everything, since every window raises on focus and stays
+ * raised while a layer holds keyboard focus. With no filled window the tiles are left exactly as
+ * the layout placed them.
  */
 export function overlayFills(
   input: OutputPolicyInput,
@@ -54,7 +55,7 @@ export function overlayFills(
     const placement = placements.get(win.id)
     if (!placement) continue
     const fill = requestedFill(win)
-    const raised = win.id === input.focusedId
+    const raised = win.id === input.frontId
     if (fill !== WindowFill.None) {
       placements.set(win.id, fillPlacement(fill, area, raised ? count * 2 + 1 : count + i + 1))
       continue

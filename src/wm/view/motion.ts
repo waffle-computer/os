@@ -81,16 +81,16 @@ export class WindowMotion {
   }
 
   /**
-   * The offset of where `el` is drawn now inside `layer` from `base`, if a slide is still
-   * running; otherwise `null`. Only an interrupted slide reads layout.
+   * The offset of where `el` is drawn now inside `layer`, scrolled by `scrollLeft`, from `base`,
+   * if a slide is still running; otherwise `null`. Only an interrupted slide reads layout.
    */
-  liveOffset(el: HTMLElement, layer: HTMLElement, base: Offset): Offset | null {
+  liveOffset(el: HTMLElement, layer: HTMLElement, scrollLeft: number, base: Offset): Offset | null {
     const running = this.#slides.get(el)
     if (running?.playState !== RUNNING) return null
     const box = (el as Animatable).getBoundingClientRect()
     const origin = (layer as Animatable).getBoundingClientRect()
     return {
-      x: box.left - origin.left + layer.scrollLeft - base.x,
+      x: box.left - origin.left + scrollLeft - base.x,
       y: box.top - origin.top - base.y,
     }
   }
