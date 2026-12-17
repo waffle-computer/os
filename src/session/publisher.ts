@@ -22,7 +22,7 @@ export type Scan = Awaited<ReturnType<typeof inspect>>
 export interface Plan {
   image: Image
   previous?: Manifest
-  additions: Payload[]
+  additions: readonly Payload[]
   signal: AbortSignal
   scan?: Scan
 }

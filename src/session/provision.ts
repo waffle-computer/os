@@ -22,6 +22,17 @@ const State = { Installed: 'installed', Pending: 'pending', Failed: 'failed' } a
 const rank = (unit: Unit) => (FIRST.includes(unit.name) ? FIRST.indexOf(unit.name) : FIRST.length)
 export type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 
+/**
+ * The downloaded units the next commit publishes. Publishing the Python standard library takes
+ * seconds, and a command waiting on a unit in the same commit would wait for all of it. So
+ * Python publishes alone, after every other unit has been downloaded and published.
+ */
+export function nextBatch(complete: readonly Payload[], drained: boolean): readonly Payload[] {
+  const rest = complete.filter((payload) => payload.unit.name !== PYTHON)
+  if (rest.length || !drained) return rest
+  return complete
+}
+
 export class Provisioner {
   private controller = new AbortController()
   private queue: Unit[] = []
@@ -193,8 +204,7 @@ export class Provisioner {
     }, BATCH_WINDOW_MS)
   }
   private ready() {
-    if (!this.queue.length && !this.active) return this.complete
-    return this.complete.filter((p) => p.unit.name !== PYTHON)
+    return nextBatch(this.complete, !this.queue.length && !this.active)
   }
   private async download(unit: Unit) {
     const { signal } = this.controller
