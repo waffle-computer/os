@@ -541,7 +541,10 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
       ok: true,
       text: 'from-guest',
     })
-    expect(h.sentPayloads.some((p) => p.handles?.includes('pipe-w-1'))).toBe(true)
+    // Socket sends go out one at a time, so the fake pipe can be read to its end before this one.
+    const writeEndSent = () => h.sentPayloads.some((p) => p.handles?.includes('pipe-w-1'))
+    await h.waitUntil(writeEndSent)
+    expect(writeEndSent()).toBe(true)
     await h.waitUntil(() => h.released.includes('pipe-r-1'))
     expect(h.released).toContain('pipe-r-1')
 
