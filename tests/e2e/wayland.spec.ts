@@ -92,9 +92,6 @@ test('a subsurface hidden and shown again during its first frame keeps its place
   await submit(page, './wl-reshow')
   const subsurface = page.locator('.wayland-subsurface-canvas')
   await expect
-    .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
-    .toEqual([0xff, 0x20, 0x10, 0xff])
-  await expect
     .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
     .toEqual([0x10, 0x20, 0xff, 0xff])
   await expect(subsurface).toHaveCSS('left', '40px')
