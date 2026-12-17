@@ -18,7 +18,29 @@ export async function closeWaylandWindow(page: Page): Promise<void> {
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
+/**
+ * Waits until the page has rendered its current layout, so every terminal has fitted its grid
+ * and resized its PTY. Ghostty fits from a `ResizeObserver` callback, and observers report in
+ * creation order within one rendering step, so a new observer's first report comes after those
+ * fits. A click can resize a window at once while the fit waits for the next rendering step;
+ * keys typed in between race the resize, and when the shell's SIGWINCH lands just after Enter,
+ * readline (as on Linux) redraws the accepted line before the command prints its output.
+ */
+export async function rendered(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect()
+          resolve()
+        })
+        observer.observe(document.documentElement)
+      }),
+  )
+}
+
 export async function submit(page: Page, line: string) {
+  await rendered(page)
   await page.keyboard.type(line)
   await page.keyboard.press('Enter')
 }
