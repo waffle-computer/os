@@ -12,12 +12,15 @@ import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
+import { SurfaceTurns } from './surface-turns'
+import type { ShmBuffer } from './shm'
 import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
 import {
   PixelFormatName,
   WorkerInType,
   WorkerOutType,
+  type CursorImagePayload,
   type PackedDamageRect,
   type PixelFormatNameValue,
   type SurfaceCommitPayload,
@@ -56,6 +59,27 @@ export type WorkerEmit = (message: WorkerOutMessage, transfer?: Transferable[]) 
 
 function surfaceKey(connectionGen: number, surfaceId: number, incarnation: number): string {
   return `${connectionGen}:${surfaceId}:${incarnation}`
+}
+
+/** Every surface a commit updates or places. */
+function commitTurnKeys(event: SurfaceCommitEvent): string[] {
+  const { connectionGen } = event
+  const own = surfaceKey(connectionGen, event.surfaceId, event.surfaceIncarnation)
+  if (!event.stackChanged) return [own]
+  const placed = event.subsurfacesBelow.concat(event.subsurfacesAbove)
+  return [own].concat(
+    placed.map((sub) => surfaceKey(connectionGen, sub.surfaceId, sub.incarnation)),
+  )
+}
+
+/** A client has one cursor, so its images and hides share one turn whatever surface draws them. */
+function cursorTurnKey(connectionGen: number): string {
+  return `${connectionGen}:cursor`
+}
+
+/** A binding is named by its key alone once its surface is gone. */
+function bindingTurnKey(connectionGen: number, bindingKey: number): string {
+  return `${connectionGen}:binding:${bindingKey}`
 }
 
 function toPixelFormatName(format: number): PixelFormatNameValue {
@@ -118,12 +142,11 @@ export class CompositorWorkerSession {
   readonly #emit: WorkerEmit
   readonly #fds = new Map<number, TrackedFd>()
   readonly #surfaceStates = new Map<string, SurfaceReadState>()
-  readonly #chains = new Map<string, Promise<void>>()
+  readonly #turns = new SurfaceTurns()
   readonly #groupIds = new Map<string, number>()
   readonly #groupRevisions = new Map<number, number>()
   readonly #activeCursors = new Map<number, ActiveCursorState>()
   readonly #selectionPipes = new SelectionPipeBridge()
-  readonly #turnCommits: SurfaceCommitEvent[] = []
   #listener: LocalListenerClient | null = null
   #readRects: ReadRectsPortClient | null = null
   #server: WaylandServer | null = null
@@ -275,7 +298,6 @@ export class CompositorWorkerSession {
       this.#closeFd(fdNum, true)
     }
     this.#surfaceStates.clear()
-    this.#chains.clear()
     this.#groupIds.clear()
     this.#groupRevisions.clear()
     this.#activeCursors.clear()
@@ -309,9 +331,19 @@ export class CompositorWorkerSession {
       keymap,
       sink: {
         closeFd: (handle) => this.#closeFd(handle),
-        onWebGpuBind: (target) => this.#emit({ type: WorkerOutType.GpuBind, ...target }),
+        onWebGpuBind: (target) => {
+          const { connectionGen, surfaceId, surfaceIncarnation, bindingKey } = target
+          this.#emitInTurn(
+            connectionGen,
+            [
+              surfaceKey(connectionGen, surfaceId, surfaceIncarnation),
+              bindingTurnKey(connectionGen, bindingKey),
+            ],
+            { type: WorkerOutType.GpuBind, ...target },
+          )
+        },
         onWebGpuAbandonTicket: (connectionGen, bindingKey, resizeGeneration, ticket) => {
-          this.#emit({
+          this.#emitInTurn(connectionGen, [bindingTurnKey(connectionGen, bindingKey)], {
             type: WorkerOutType.GpuAbandon,
             connectionGen,
             bindingKey,
@@ -320,10 +352,16 @@ export class CompositorWorkerSession {
           })
         },
         onWebGpuUnbind: (connectionGen, bindingKey, resizeGeneration) => {
-          this.#emit({ type: WorkerOutType.GpuUnbind, connectionGen, bindingKey, resizeGeneration })
+          this.#emitInTurn(connectionGen, [bindingTurnKey(connectionGen, bindingKey)], {
+            type: WorkerOutType.GpuUnbind,
+            connectionGen,
+            bindingKey,
+            resizeGeneration,
+          })
         },
-        onSurfaceCommitted: (event) => {
-          this.#turnCommits.push(event)
+        onSurfaceCommitted: (events) => {
+          const isCursor = this.#tryQueueCursorCommit(events[0]!)
+          this.#queueCommit(isCursor ? events.slice(1) : events)
         },
         onToplevelRegistered: (registration) => {
           this.#emit({ type: WorkerOutType.ToplevelRegistered, registration })
@@ -367,7 +405,7 @@ export class CompositorWorkerSession {
           this.#emit({ type: WorkerOutType.PopupUnmapped, connectionGen, popupId })
         },
         onCursorUpdated: (event) => {
-          void this.#handleCursorUpdated(event)
+          this.#handleCursorUpdated(event)
         },
         onSelectionChanged: (event) => {
           this.#emit({ type: WorkerOutType.SelectionChanged, event })
@@ -418,7 +456,6 @@ export class CompositorWorkerSession {
   #runDispatchTurn(): void {
     if (this.#disposed || !this.#server) return
     this.#server.dispatchTurn()
-    this.#flushTurnCommits()
     if (this.#server.hasPendingMessages()) {
       this.#scheduleDispatch()
     }
@@ -530,29 +567,30 @@ export class CompositorWorkerSession {
     void listener.releaseTransfer(entry.transferId).catch(() => {})
   }
 
-  #flushTurnCommits(): void {
-    if (this.#turnCommits.length === 0) return
-    const batch = this.#turnCommits.splice(0, this.#turnCommits.length)
-    const consumed = new Set<number>()
-    for (let i = 0; i < batch.length; i++) {
-      if (consumed.has(i)) continue
-      const root = batch[i]!
-      if (this.#tryEmitCursorCommit(root)) continue
-      const childIndices = this.#collectTreeChildren(batch, root, i + 1, consumed)
-      if (childIndices.length === 0) {
-        this.#enqueueCommitGroup(root, [root])
-        continue
-      }
-      const groupEvents = [root]
-      for (const idx of childIndices) {
-        consumed.add(idx)
-        groupEvents.push(batch[idx]!)
-      }
-      this.#enqueueCommitGroup(root, groupEvents)
-    }
+  /** The host drops everything a client had when it disconnects, so nothing follows that. */
+  #emitInTurn(connectionGen: number, keys: readonly string[], message: WorkerOutMessage): void {
+    this.#turns.run(keys, async () => {
+      if (this.#server?.getConnection(connectionGen)) this.#emit(message)
+    })
   }
 
-  #tryEmitCursorCommit(event: SurfaceCommitEvent): boolean {
+  /**
+   * The events of one `wl_surface.commit` reach the host together, and after everything their
+   * surfaces sent before. A commit also takes its turn on the subsurfaces it places, because
+   * the host needs the parent's commit to know where they belong.
+   */
+  #queueCommit(events: readonly SurfaceCommitEvent[]): void {
+    const root = events[0]
+    const conn = root && this.#server?.getConnection(root.connectionGen)
+    if (!conn || conn.dead) return
+    const pinned = events.map((event) => {
+      const shouldRead = Boolean(event.buffer && event.bufferNeedsRead)
+      return shouldRead ? (conn.retainShmBuffer(event.buffer!.bufferId) ?? null) : null
+    })
+    this.#turns.run(events.flatMap(commitTurnKeys), () => this.#processCommit(conn, events, pinned))
+  }
+
+  #tryQueueCursorCommit(event: SurfaceCommitEvent): boolean {
     const active = this.#activeCursors.get(event.connectionGen)
     if (
       !active ||
@@ -561,27 +599,25 @@ export class CompositorWorkerSession {
     ) {
       return false
     }
-    void this.#emitCursorSurfacePixels(event.connectionGen, active)
+    this.#queueCursorImage(event.connectionGen, active)
     return true
   }
 
-  async #handleCursorUpdated(event: CursorUpdateEvent): Promise<void> {
+  #handleCursorUpdated(event: CursorUpdateEvent): void {
+    const { connectionGen } = event
     if (event.surfaceId === null || event.surfaceIncarnation === null) {
-      this.#activeCursors.delete(event.connectionGen)
-      this.#emit({
-        type: WorkerOutType.CursorUpdated,
-        cursor: {
-          connectionGen: event.connectionGen,
-          hidden: true,
-          hotspotX: 0,
-          hotspotY: 0,
-          width: 0,
-          height: 0,
-          scale: 1,
-          format: PixelFormatName.Argb8888,
-          pixels: null,
-        },
-      })
+      this.#activeCursors.delete(connectionGen)
+      this.#queueCursor(connectionGen, async () => ({
+        connectionGen,
+        hidden: true,
+        hotspotX: 0,
+        hotspotY: 0,
+        width: 0,
+        height: 0,
+        scale: 1,
+        format: PixelFormatName.Argb8888,
+        pixels: null,
+      }))
       return
     }
     const active: ActiveCursorState = {
@@ -590,73 +626,67 @@ export class CompositorWorkerSession {
       hotspotX: event.hotspotX,
       hotspotY: event.hotspotY,
     }
-    this.#activeCursors.set(event.connectionGen, active)
-    await this.#emitCursorSurfacePixels(event.connectionGen, active)
+    this.#activeCursors.set(connectionGen, active)
+    this.#queueCursorImage(connectionGen, active)
   }
 
-  async #emitCursorSurfacePixels(connectionGen: number, cursor: ActiveCursorState): Promise<void> {
+  #queueCursorImage(connectionGen: number, cursor: ActiveCursorState): void {
     const conn = this.#server?.getConnection(connectionGen)
     if (!conn || conn.dead) return
     const surface = conn.surfaces.get(cursor.surfaceId)
     const buf = surface?.committedBuffer
     if (!surface || buf?.kind !== BufferKind.Shm || buf.destroyed) return
     const scale = surface.committedScale > 0 ? surface.committedScale : 1
+    const image: CursorImagePayload = {
+      connectionGen,
+      hidden: false,
+      hotspotX: cursor.hotspotX,
+      hotspotY: cursor.hotspotY,
+      width: buf.width,
+      height: buf.height,
+      scale,
+      format: toPixelFormatName(buf.format),
+      pixels: null,
+    }
     if (buf.width / scale > MAX_CURSOR_LOGICAL_PX || buf.height / scale > MAX_CURSOR_LOGICAL_PX) {
       conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
-      this.#emit({
-        type: WorkerOutType.CursorUpdated,
-        cursor: {
-          connectionGen,
-          hidden: false,
-          hotspotX: cursor.hotspotX,
-          hotspotY: cursor.hotspotY,
-          width: buf.width,
-          height: buf.height,
-          scale,
-          format: toPixelFormatName(buf.format),
-          pixels: null,
-        },
-      })
+      this.#queueCursor(connectionGen, async () => image)
       return
     }
     const pin = conn.retainShmBuffer(buf.id)
     if (!pin) return
-    try {
-      const readHandle = await this.#ensureReadFileHandle(buf.pool.fdHandle)
-      if (!this.#readRects || this.#disposed || conn.dead) return
-      const pixels = await this.#readRects.readRects({
-        handle: readHandle,
-        offset: buf.offset,
-        width: buf.width,
-        height: buf.height,
-        stride: buf.stride,
-        bytesPerPixel: BYTES_PER_PIXEL,
-        rects: [{ x: 0, y: 0, width: buf.width, height: buf.height }],
-      })
-      if (this.#disposed || conn.dead) return
-      this.#emit(
-        {
-          type: WorkerOutType.CursorUpdated,
-          cursor: {
-            connectionGen,
-            hidden: false,
-            hotspotX: cursor.hotspotX,
-            hotspotY: cursor.hotspotY,
-            width: buf.width,
-            height: buf.height,
-            scale: surface.committedScale,
-            format: toPixelFormatName(buf.format),
-            pixels,
-          },
-        },
-        [pixels],
-      )
-    } catch {
-      // Invalid cursor backing falls back to native browser cursor.
-    } finally {
-      conn.releaseShmBuffer(pin)
-      conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
-    }
+    this.#queueCursor(connectionGen, async () => {
+      try {
+        return { ...image, pixels: await this.#readCursorPixels(conn, buf) }
+      } finally {
+        conn.releaseShmBuffer(pin)
+        conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
+      }
+    })
+  }
+
+  /** An image that cannot be read is skipped, which leaves the cursor as it was. */
+  #queueCursor(connectionGen: number, read: () => Promise<CursorImagePayload>): void {
+    this.#turns.run([cursorTurnKey(connectionGen)], async () => {
+      const cursor = await read()
+      if (this.#disposed || !this.#server?.getConnection(connectionGen)) return
+      const transfer = cursor.pixels ? [cursor.pixels] : []
+      this.#emit({ type: WorkerOutType.CursorUpdated, cursor }, transfer)
+    })
+  }
+
+  async #readCursorPixels(conn: WaylandConnection, buf: ShmBuffer): Promise<ArrayBuffer> {
+    const handle = await this.#ensureReadFileHandle(buf.pool.fdHandle)
+    if (!this.#readRects || conn.dead) throw new Error('cursor client closed')
+    return this.#readRects.readRects({
+      handle,
+      offset: buf.offset,
+      width: buf.width,
+      height: buf.height,
+      stride: buf.stride,
+      bytesPerPixel: BYTES_PER_PIXEL,
+      rects: [{ x: 0, y: 0, width: buf.width, height: buf.height }],
+    })
   }
 
   #setHostSelection(text: string | null): void {
@@ -733,48 +763,8 @@ export class CompositorWorkerSession {
     })
   }
 
-  #collectTreeChildren(
-    batch: readonly SurfaceCommitEvent[],
-    root: SurfaceCommitEvent,
-    startIndex: number,
-    consumed: ReadonlySet<number>,
-  ): number[] {
-    const children = root.subsurfacesBelow.concat(root.subsurfacesAbove)
-    if (children.length === 0) return []
-    const syncIds = new Set<number>()
-    for (const child of children) {
-      if (child.synchronized) syncIds.add(child.surfaceId)
-    }
-    if (syncIds.size === 0) return []
-    const indices: number[] = []
-    for (let j = startIndex; j < batch.length; j++) {
-      if (consumed.has(j)) continue
-      const candidate = batch[j]!
-      if (candidate.connectionGen === root.connectionGen && syncIds.has(candidate.surfaceId)) {
-        indices.push(j)
-      }
-    }
-    return indices
-  }
-
-  #enqueueCommitGroup(root: SurfaceCommitEvent, events: readonly SurfaceCommitEvent[]): void {
-    const conn = this.#server?.getConnection(root.connectionGen)
-    if (!conn || conn.dead) return
-    const pinned = events.map((event) => {
-      const shouldRead = Boolean(event.buffer && event.bufferNeedsRead)
-      return shouldRead ? (conn.retainShmBuffer(event.buffer!.bufferId) ?? null) : null
-    })
-    const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
-    const prev = this.#chains.get(key) ?? Promise.resolve()
-    const next = prev
-      .then(() => this.#processCommitGroup(conn, root, events, pinned))
-      .catch(() => {})
-    this.#chains.set(key, next)
-  }
-
-  async #processCommitGroup(
+  async #processCommit(
     conn: WaylandConnection,
-    root: SurfaceCommitEvent,
     events: readonly SurfaceCommitEvent[],
     pinned: readonly (ReturnType<WaylandConnection['retainShmBuffer']> | null)[],
   ): Promise<void> {
@@ -793,6 +783,7 @@ export class CompositorWorkerSession {
         this.#emit({ type: WorkerOutType.SurfaceCommit, payload: payloads[0]! }, transfers)
         return
       }
+      const root = events[0]!
       const groupKey = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
       const group = this.#ensureGroupId(groupKey)
       const revision = (this.#groupRevisions.get(group) ?? 0) + 1
@@ -995,9 +986,6 @@ export class CompositorWorkerSession {
     const prefix = `${connectionGen}:`
     for (const key of Array.from(this.#surfaceStates.keys())) {
       if (key.startsWith(prefix)) this.#surfaceStates.delete(key)
-    }
-    for (const key of Array.from(this.#chains.keys())) {
-      if (key.startsWith(prefix)) this.#chains.delete(key)
     }
     for (const [key, group] of Array.from(this.#groupIds.entries())) {
       if (!key.startsWith(prefix)) continue

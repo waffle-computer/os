@@ -90,7 +90,8 @@ function emptyPendingState(): PendingSurfaceState {
 
 export interface SurfaceState {
   readonly id: number
-  readonly incarnation: number
+  /** Names the surface to the host; see `renewIncarnations`. */
+  incarnation: number
   destroyed: boolean
   role: SurfaceRoleValue | null
   roleObjectId: number | null
@@ -486,6 +487,7 @@ function applyStateToSurface(
   webGpu: WebGpuManager,
   windowGeometry: Rect | null,
 ): SurfaceCommitEvent {
+  const stackChanged = surface.pendingBelow !== null || surface.pendingAbove !== null
   if (surface.pendingBelow !== null) {
     surface.subsurfacesBelow = surface.pendingBelow
     surface.pendingBelow = null
@@ -565,6 +567,7 @@ function applyStateToSurface(
     windowGeometry,
     subsurfacesBelow: surface.subsurfacesBelow.map(toSubSnap),
     subsurfacesAbove: surface.subsurfacesAbove.map(toSubSnap),
+    stackChanged,
     hasFrameCallbacks: surface.committedFrameCallbacks.length > 0,
   }
 }
@@ -615,6 +618,18 @@ function applyCachedChildren(
       out.push(applyStateToSurface(connectionGen, child.surface, cached, shm, webGpu, null))
     }
     applyCachedChildren(connectionGen, child.surface, shm, webGpu, out)
+  }
+}
+
+/**
+ * Gives a window's surfaces new identities once the host has dropped the window. Commits still
+ * being read then name surfaces the host no longer has, so they cannot draw in the window the
+ * client opens next on the same objects.
+ */
+export function renewIncarnations(surface: SurfaceState, next: () => number): void {
+  surface.incarnation = next()
+  for (const sub of surface.subsurfacesBelow.concat(surface.subsurfacesAbove)) {
+    renewIncarnations(sub.surface, next)
   }
 }
 
