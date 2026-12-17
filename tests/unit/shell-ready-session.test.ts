@@ -1,0 +1,192 @@
+import { BootOutcomeKind } from '@waffle-os/runtime'
+import { expect, test } from 'bun:test'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
+import { Phase } from '../../src/session/state'
+import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+
+const encode = (text: string) => new TextEncoder().encode(text)
+const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
+const COMMAND = encode('ls\r')
+
+type Harness = ReturnType<typeof fixture>
+
+async function booted(harness = fixture()) {
+  await harness.session.open()
+  return harness
+}
+
+async function init({ hostHub }: Harness): Promise<MockLocalClient> {
+  const peer = hostHub!.connect({ pid: 1, generation: 1 })
+  peer.send('{"role":"init-lifecycle"}\n')
+  await peer.readLine()
+  return peer
+}
+
+/** Opens a terminal window; `exited` settles when the session reports its shell gone. */
+async function opened({ session, boots }: Harness, peer: MockLocalClient) {
+  const exited = Promise.withResolvers<void>()
+  const port = await session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    { output: () => {}, onExited: exited.resolve },
+  )
+  await peer.readLine() // open-tty
+  return { port: port!, tty: boots.at(-1)!.extraHandles.at(-1)!, exited: exited.promise }
+}
+
+function report(
+  peer: MockLocalClient,
+  event: string,
+  { slavePath, generation }: MockBootedTerminalHandle,
+  fields: object,
+) {
+  peer.send(`${JSON.stringify({ event, tty: slavePath, generation, ...fields })}\n`)
+}
+
+/** Ends the guest, so the session closes without asking init. */
+async function halt({ session, boots }: Harness) {
+  const closed = Promise.withResolvers<void>()
+  session.onChange = ({ phase, closing }) => {
+    if (phase === Phase.Closed && !closing) closed.resolve()
+  }
+  boots.at(-1)!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  await closed.promise
+}
+
+test('Ready comes before the console shell is ready, and typing waits for its prompt', async () => {
+  const harness = await booted()
+  const { session, boots } = harness
+  const { consoleHandle } = boots[0]!
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(session.attached).toBe(true)
+  expect(session.console.readiness).toBe(ShellReadiness.Starting)
+  const sent = session.writeInput(COMMAND)
+  expect(consoleHandle.writes).toEqual([])
+
+  consoleHandle.pushOutput(PROMPT)
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await sent
+  expect(consoleHandle.writes).toEqual([COMMAND])
+  await halt(harness)
+})
+
+test('each terminal waits for its own shell, not for init reporting the process started', async () => {
+  const harness = await booted()
+  const peer = await init(harness)
+  const first = await opened(harness, peer)
+  const second = await opened(harness, peer)
+  const sent = first.port.io.send(COMMAND)
+  report(peer, 'tty-started', first.tty, { pid: 7 })
+  second.tty.pushOutput(PROMPT)
+  expect(await second.port.io.ready).toBe(ShellReadiness.Ready)
+  expect(first.port.io.readiness).toBe(ShellReadiness.Starting)
+  expect(harness.session.console.readiness).toBe(ShellReadiness.Starting)
+  expect(first.tty.writes).toEqual([])
+
+  first.tty.pushOutput(PROMPT)
+  await sent
+  expect(first.tty.writes).toEqual([COMMAND])
+  expect(second.tty.writes).toEqual([])
+  await halt(harness)
+})
+
+for (const { name, lose } of [
+  {
+    name: 'exits',
+    lose: (peer: MockLocalClient, tty: MockBootedTerminalHandle) =>
+      report(peer, 'tty-exited', tty, { pid: 7, status: 1 }),
+  },
+  {
+    name: 'fails to start',
+    lose: (peer: MockLocalClient, tty: MockBootedTerminalHandle) =>
+      report(peer, 'tty-failed', tty, { error: 'spawn failed' }),
+  },
+  { name: 'loses init', lose: (peer: MockLocalClient) => peer.close() },
+]) {
+  test(`a terminal whose shell ${name} while input is held ends and drops it`, async () => {
+    const harness = await booted()
+    const peer = await init(harness)
+    const { port, tty, exited } = await opened(harness, peer)
+    const { ready } = port.io
+    const sent = port.io.send(COMMAND)
+    lose(peer, tty)
+    expect(await ready).toBe(ShellReadiness.Ended)
+    await Promise.all([sent, exited])
+    expect(tty.writes).toEqual([])
+    await halt(harness)
+  })
+}
+
+test('a terminal closed before init started its shell ends at once and drops held input', async () => {
+  const harness = await booted()
+  const peer = await init(harness)
+  const { port, tty } = await opened(harness, peer)
+  const sent = port.io.send(COMMAND)
+  await port.close()
+  expect(tty.closed).toBe(false)
+  expect(await port.io.ready).toBe(ShellReadiness.Ended)
+  await sent
+
+  tty.pushOutput(PROMPT)
+  report(peer, 'tty-started', tty, { pid: 7 })
+  await peer.readLine() // close-tty
+  expect(tty.writes).toEqual([])
+  await halt(harness)
+})
+
+test('closing the session ends a shell that never got ready', async () => {
+  const harness = await booted()
+  const { ready } = harness.session.console
+  const sent = harness.session.writeInput(COMMAND)
+  await halt(harness)
+  expect(await ready).toBe(ShellReadiness.Ended)
+  await sent
+  expect(harness.boots[0]!.consoleHandle.writes).toEqual([])
+})
+
+test('a second boot waits for its own console prompt and gets none of the first one’s input', async () => {
+  const harness = await booted()
+  const { session, boots } = harness
+  boots[0]!.consoleHandle.pushOutput(PROMPT)
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await halt(harness)
+  expect(session.console.readiness).toBe(ShellReadiness.Ended)
+  await session.writeInput(encode('lost\r'))
+
+  await session.open()
+  expect(session.console.readiness).toBe(ShellReadiness.Starting)
+  const sent = session.writeInput(COMMAND)
+  const second = boots[1]!.consoleHandle
+  expect(second.writes).toEqual([])
+  second.pushOutput(PROMPT)
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await sent
+  expect(second.writes).toEqual([COMMAND])
+  await halt(harness)
+})
+
+test('a parked session keeps held input for the prompt, and closing it ends the shell', async () => {
+  const harness = await booted()
+  const { session, fs, options, boots } = harness
+  const setParked = (parked: boolean) => {
+    fs.state = { status: 'ready', parked }
+    options.at(-1)!.filesystem!.onStateChange!(fs.state)
+  }
+  setParked(true)
+  const sent = session.writeInput(COMMAND)
+  expect(session.console.readiness).toBe(ShellReadiness.Starting)
+  setParked(false)
+  boots[0]!.consoleHandle.pushOutput(PROMPT)
+  expect(await session.console.ready).toBe(ShellReadiness.Ready)
+  await sent
+  expect(boots[0]!.consoleHandle.writes).toEqual([COMMAND])
+  await halt(harness)
+
+  await session.open()
+  setParked(true)
+  const { ready } = session.console
+  const dropped = session.writeInput(COMMAND)
+  await session.close()
+  expect(await ready).toBe(ShellReadiness.Ended)
+  await dropped
+  expect(boots[1]!.consoleHandle.writes).toEqual([])
+})

@@ -1,5 +1,6 @@
 import { CompositorHost } from '../compositor/host'
 import type { Session } from '../session/session'
+import { ShellReadiness } from '../session/shell-startup'
 import { Phase, type State } from '../session/state'
 import { checkContext, describe } from '../session/storage'
 import type { View } from '../terminal/terminal'
@@ -134,8 +135,8 @@ class Shell implements ShellWmCallbacks {
   #compositor: CompositorHost | undefined
   #compositorGeneration = 0
   #activeBootId: number | undefined
-  /** The active boot's first shell can be typed into. */
-  #shellReady = false
+  /** Whether the active boot has a shell to type into. */
+  #shell: ShellReadiness = ShellReadiness.Starting
 
   constructor(mode: ShellModeValue, elements: ShellElements, console: View, typing: Typing) {
     this.#mode = mode
@@ -163,6 +164,7 @@ class Shell implements ShellWmCallbacks {
       wm: this.#wm,
       session: () => this.#session,
       controlChanged: (armed) => this.controlChanged(armed),
+      shellChanged: (readiness) => this.#shellChanged(readiness),
       report: (message) => this.#report(message),
     })
     const context: ShellUiContext = {
@@ -323,16 +325,16 @@ class Shell implements ShellWmCallbacks {
     }
     // `onChange(Ready)` fires again for the same boot (save errors); only a new boot opens.
     if (state.bootId === this.#activeBootId) {
-      this.#showProgress(state)
+      this.#recovery.live(state, this.#shell)
       return
     }
     this.#activeBootId = state.bootId
-    this.#shellReady = false
-    this.#showProgress(state)
+    this.#shell = ShellReadiness.Starting
+    this.#recovery.live(state, this.#shell)
     this.#recovery.opened(state)
-    this.#terminals.newBoot()
+    this.#terminals.newBoot(this.#session!)
     void this.#startCompositor()
-    void this.#ui.booted().then(() => this.#firstShellReady(state.bootId))
+    this.#ui.booted()
   }
 
   /** A shell is on its way: typing waits for it from here on. */
@@ -341,17 +343,13 @@ class Shell implements ShellWmCallbacks {
     this.#recovery.booting(state)
   }
 
-  #firstShellReady(bootId: number | undefined): void {
+  /** "Ready" is for the user: it waits for a shell, not only for the system to boot. */
+  #shellChanged(readiness: ShellReadiness): void {
     const session = this.#session
-    if (!session || bootId !== this.#activeBootId || !isLive(session.state)) return
-    this.#shellReady = true
-    this.#showProgress(session.state)
-  }
-
-  /** "Ready" is for the user: it waits for the first shell, not only for the system to boot. */
-  #showProgress(state: State): void {
-    if (this.#shellReady) this.#recovery.ready(state)
-    else this.#recovery.startingShell(state)
+    if (!session) return
+    this.#shell = readiness
+    this.#ui.shellChanged(readiness)
+    this.#recovery.live(session.state, readiness)
   }
 
   #stopping(): void {

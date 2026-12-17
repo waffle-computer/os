@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
+import { ShellReadiness } from '../../src/session/shell-startup'
 import type { View } from '../../src/terminal/terminal'
 import type { ConfirmBar } from '../../src/ui/confirm-bar'
+import { FirstShell } from '../../src/ui/first-shell'
 import { ConsoleUi } from '../../src/ui/shell/console-mode'
 import { ConsolePlacement } from '../../src/ui/shell/console-panel'
 import { DesktopUi } from '../../src/ui/shell/desktop-mode'
@@ -24,7 +26,7 @@ const STARTING = 'Starting shell…'
 beforeAll(() => Reflect.set(globalThis, 'HTMLElement', FakeElement))
 afterAll(() => Reflect.deleteProperty(globalThis, 'HTMLElement'))
 
-/** A mode's `ShellUiContext`, with terminals that open and become ready when the test says so. */
+/** A mode's `ShellUiContext`, with a Terminal 1 that opens when the test says so. */
 function context(shell: ShellModeValue, phone = false) {
   const h = createViews({ shell, ...(phone ? { viewport: MOBILE_VIEWPORT } : {}) })
   const main = h.doc.createElement('main')
@@ -34,15 +36,11 @@ function context(shell: ShellModeValue, phone = false) {
   h.root.append(console)
   h.doc.body.append(main)
   const opening = Promise.withResolvers<string | null>()
-  const ready = Promise.withResolvers<void>()
   const calls: string[] = []
   const terminals = {
     console: { focus: () => consoleInput.focus() } as unknown as View,
     holdingInput: true,
-    windowReady: () => ready.promise,
-    consoleReady: () => ready.promise,
-    dropInput: () => calls.push('drop'),
-    deliverToConsole: () => calls.push('deliver'),
+    useConsole: () => calls.push('console'),
   }
   const wm = {
     engine: h.engine,
@@ -66,7 +64,7 @@ function context(shell: ShellModeValue, phone = false) {
     confirmClipboard: () => {},
     power: () => {},
   }
-  return { h, main, console, consoleInput, ctx, opening, ready, calls }
+  return { h, main, console, consoleInput, ctx, opening, calls }
 }
 
 const byClass = (root: FakeElement, name: string) =>
@@ -78,15 +76,12 @@ const byAction = (root: FakeElement, action: string) =>
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 test('Desktop keeps the console on the stage and typable until Terminal 1 opens', async () => {
-  const { h, main, console, consoleInput, ctx, opening, ready, calls } = context(ShellMode.Desktop)
+  const { h, main, console, consoleInput, ctx, opening } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
   consoleInput.focus()
   ui.status(STARTING)
-  let booted = false
-  void ui.booted().then(() => {
-    booted = true
-  })
+  ui.booted()
   expect(console.dataset.placement).toBe(ConsolePlacement.Stage)
   expect(h.doc.activeElement).toBe(consoleInput)
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: true })
@@ -101,23 +96,19 @@ test('Desktop keeps the console on the stage and typable until Terminal 1 opens'
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
   // The window is up, but its shell is not: the bar still says so.
   expect(title.textContent).toBe(STARTING)
-  expect(booted).toBe(false)
 
-  ready.resolve()
-  await settled()
-  expect(booted).toBe(true)
+  ui.shellChanged(ShellReadiness.Ready)
   expect(title.textContent).toBe('Terminal 1')
   // "Ready" and later notes go to the status line; the bar follows the windows from here on.
   ui.status('Ready · /home/user · OPFS')
   expect(title.textContent).toBe('Terminal 1')
-  expect(calls).toEqual([])
 })
 
 test('a phone shows progress in the app pill, which stays usable', async () => {
-  const { h, main, ctx, opening, ready } = context(ShellMode.Desktop, true)
+  const { h, main, ctx, opening } = context(ShellMode.Desktop, true)
   const ui = new DesktopUi(ctx)
   ui.status(STARTING)
-  void ui.booted()
+  ui.booted()
   h.mount(addTerminal('terminal-1', { title: 'Terminal 1', focus: true }))
   opening.resolve('terminal-1')
   await settled()
@@ -129,33 +120,38 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
   pill.click()
   expect(h.engine.layers).toHaveLength(1)
   pill.click()
-  ready.resolve()
-  await settled()
+  ui.shellChanged(ShellReadiness.Ready)
   expect(name.textContent).toBe('Terminal 1')
 })
 
-test('when Terminal 1 cannot open, the desktop is live and its typing is dropped', async () => {
-  const { h, main, ctx, opening, calls } = context(ShellMode.Desktop)
+test('when Terminal 1 cannot open, the desktop is live and a later one shows its progress', async () => {
+  const { h, main, ctx, opening } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
-  const booted = ui.booted()
+  const title = byClass(main, 'wos-top-title')
+  ui.status(STARTING)
+  ui.booted()
   opening.resolve(null)
-  await booted
-  expect(calls).toEqual(['drop'])
+  await settled()
+  ui.shellChanged(ShellReadiness.Ended)
+  expect(title.textContent).toBe('')
   expect(byClass(h.root, 'wos-desktop-hint').hidden).toBe(false)
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
+
+  ui.shellChanged(ShellReadiness.Starting)
+  ui.status(STARTING)
+  expect(title.textContent).toBe(STARTING)
 })
 
 test('a boot that stops while Terminal 1 opens leaves the console on the stage', async () => {
-  const { main, console, ctx, opening, calls } = context(ShellMode.Desktop)
+  const { main, console, ctx, opening } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
-  const booted = ui.booted()
+  ui.booted()
   ui.stopped()
   ui.status('System halted.')
   opening.resolve(null)
-  await booted
+  await settled()
   expect(console.dataset.placement).toBe(ConsolePlacement.Stage)
   expect(byClass(main, 'wos-top-title').textContent).toBe('System halted.')
-  expect(calls).toEqual([])
 })
 
 test('closing the launcher during a boot gives the keyboard back to the console', () => {
@@ -170,18 +166,52 @@ test('closing the launcher during a boot gives the keyboard back to the console'
   expect(ui.consoleInFront()).toBe(true)
 })
 
-test('in Console mode the console takes the typing and decides when the boot is ready', async () => {
-  const { h, consoleInput, ctx, ready, calls } = context(ShellMode.Console)
-  const ui = new ConsoleUi(ctx)
-  let booted = false
-  void ui.booted().then(() => {
-    booted = true
-  })
-  expect(calls).toEqual(['deliver'])
+test('in Console mode the console is the first shell', () => {
+  const { h, consoleInput, ctx, calls } = context(ShellMode.Console)
+  new ConsoleUi(ctx).booted()
+  expect(calls).toEqual(['console'])
   expect(h.doc.activeElement).toBe(consoleInput)
-  await settled()
-  expect(booted).toBe(false)
-  ready.resolve()
-  await settled()
-  expect(booted).toBe(true)
+})
+
+/** One boot's `FirstShell`, what it reported, and shells that settle when the test says so. */
+function boot() {
+  const changes: ShellReadiness[] = []
+  const first = new FirstShell((readiness) => changes.push(readiness))
+  const shell = () => {
+    const { promise, resolve } = Promise.withResolvers<ShellReadiness>()
+    const followed = first.follow(promise)
+    return async (readiness: ShellReadiness) => {
+      resolve(readiness)
+      await followed
+    }
+  }
+  return { changes, shell }
+}
+
+const { Starting, Ready, Ended } = ShellReadiness
+
+test('a boot has a shell from the first one that is ready, whatever comes later', async () => {
+  const { changes, shell } = boot()
+  const one = shell()
+  const two = shell()
+  expect(changes).toEqual([])
+  await two(Ready)
+  expect(changes).toEqual([Ready])
+  await one(Ended)
+  await shell()(Ended)
+  expect(changes).toEqual([Ready])
+})
+
+test('a boot has no shell only while none is on its way', async () => {
+  const { changes, shell } = boot()
+  const one = shell()
+  const two = shell()
+  await one(Ended)
+  expect(changes).toEqual([])
+  await two(Ended)
+  expect(changes).toEqual([Ended])
+  const three = shell()
+  expect(changes).toEqual([Ended, Starting])
+  await three(Ready)
+  expect(changes).toEqual([Ended, Starting, Ready])
 })

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { VfsErrorCode } from '@waffle-os/runtime'
+import { ShellReadiness } from '../../src/session/shell-startup'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import {
   BannerCommand,
@@ -172,7 +173,7 @@ describe('Recovery', () => {
     recovery.booting({ message: restarted })
     expect(bar.activeId).toBeUndefined()
     expect(statusEl.textContent).toBe(restarted)
-    recovery.ready({ phase: Phase.Ready, backend: 'opfs', message: restarted })
+    recovery.live({ phase: Phase.Ready, backend: 'opfs', message: restarted }, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
     expect(statusEl.textContent).toBe(`${restarted} Ready · /home/user · OPFS`)
   })
@@ -241,20 +242,22 @@ describe('Recovery', () => {
     const { bar, doc, recovery } = setup()
     recovery.render({ phase: Phase.Failed, message: 'Boot failed.' })
     expect(doc.title).toBe('Waffle OS · Error')
-    recovery.ready({ phase: Phase.Ready, backend: 'opfs' })
+    recovery.live({ phase: Phase.Ready, backend: 'opfs' }, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
     expect(doc.title).toBe('Waffle OS')
     bar.activeId = LiveConfirm.Clipboard
-    recovery.ready({ phase: Phase.Ready, backend: 'opfs' })
+    recovery.live({ phase: Phase.Ready, backend: 'opfs' }, ShellReadiness.Ready)
     expect(bar.activeId).toBe(LiveConfirm.Clipboard)
   })
 
-  test('the status says a shell is starting until it can be typed into', () => {
+  test('the status says Ready only with a shell to type into', () => {
     const { statusEl, recovery } = setup()
     const state: State = { phase: Phase.Ready, backend: 'opfs', message: 'Home reset.' }
-    recovery.startingShell(state)
+    recovery.live(state, ShellReadiness.Starting)
     expect(statusEl.textContent).toBe('Home reset. Starting shell…')
-    recovery.ready(state)
+    recovery.live(state, ShellReadiness.Ended)
+    expect(statusEl.textContent).toBe('Home reset. No shell running')
+    recovery.live(state, ShellReadiness.Ready)
     expect(statusEl.textContent).toBe('Home reset. Ready · /home/user · OPFS')
   })
 
@@ -262,16 +265,16 @@ describe('Recovery', () => {
     const { bar, recovery } = setup()
     const message = 'Waffle OS ran in another tab; restarted from its saved disk.'
     const state: State = { phase: Phase.Ready, backend: 'opfs', message }
-    recovery.ready(state)
+    recovery.live(state, ShellReadiness.Ready)
     recovery.opened(state)
     const notice = only(bar)
     expect(notice).toMatchObject({ id: BOOT_NOTICE, title: message })
     expect(notice.takeFocus).toBeUndefined()
     // Ready is published again for the same boot: an open notice stays, a dismissed one is gone.
-    recovery.ready(state)
+    recovery.live(state, ShellReadiness.Ready)
     expect(bar.activeId).toBe(BOOT_NOTICE)
     run(notice.actions[0])
-    recovery.ready(state)
+    recovery.live(state, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
 
     recovery.opened(state)

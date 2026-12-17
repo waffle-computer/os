@@ -1,3 +1,4 @@
+import { ShellReadiness } from '../../session/shell-startup'
 import type { View } from '../../terminal/terminal'
 import {
   MAIN_OUTPUT,
@@ -50,8 +51,8 @@ export class DesktopUi implements ShellUi {
   readonly #hint: HTMLElement
   /** The boot's first terminal window opened (or could not), so the windows have the stage. */
   #live = false
-  /** A shell can be typed into. Until then the top bar shows the status instead of a window. */
-  #shellReady = false
+  /** While a boot's first shell is on its way, the top bar shows the status, not a window. */
+  #showsStatus = true
   /** Counts boots and stops, so a stopped boot's late Terminal 1 never settles a newer one. */
   #bootGeneration = 0
 
@@ -101,24 +102,24 @@ export class DesktopUi implements ShellUi {
    * Terminal 1 opens in a window, then the console moves into its panel. The console keeps the
    * stage and the keyboard until then, so typing always has somewhere to go.
    */
-  async booted(): Promise<void> {
-    const { newTerminal, terminals } = this.#ctx
+  booted(): void {
     const generation = ++this.#bootGeneration
-    const opened = await newTerminal()
-    if (generation !== this.#bootGeneration) return
-    this.#setLive(true)
-    this.#panel.toPanel()
-    if (opened === null) terminals.dropInput()
-    else await terminals.windowReady()
-    if (generation !== this.#bootGeneration) return
-    this.#shellReady = true
-    this.#topBar.setStatus('')
+    void this.#ctx.newTerminal().then(() => {
+      if (generation !== this.#bootGeneration) return
+      this.#setLive(true)
+      this.#panel.toPanel()
+    })
+  }
+
+  shellChanged(readiness: ShellReadiness): void {
+    this.#showsStatus = readiness === ShellReadiness.Starting
+    if (!this.#showsStatus) this.#topBar.setStatus('')
   }
 
   /** The console takes the stage back, so boot output and recovery stay in view. */
   stopped(): void {
     this.#bootGeneration++
-    this.#shellReady = false
+    this.#showsStatus = true
     this.#setLive(false)
     this.#launcher.hide()
     this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
@@ -126,7 +127,7 @@ export class DesktopUi implements ShellUi {
   }
 
   status(text: string): void {
-    if (!this.#shellReady) this.#topBar.setStatus(text)
+    if (this.#showsStatus) this.#topBar.setStatus(text)
   }
 
   consoleExited(): void {

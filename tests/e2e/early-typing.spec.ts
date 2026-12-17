@@ -12,6 +12,7 @@ import {
   loaded,
   phase,
   ready,
+  screen,
   sessionState,
   shellUrl,
   test,
@@ -22,8 +23,12 @@ const TERMINAL_WASM = '**/ghostty-vt-*.wasm'
 const BOOT_PACKAGE = '**/bash.wasm'
 const LOG = '~/typed'
 const LOG_PATH = '/home/user/typed'
-const CONSOLE_TTY = '/dev/console'
-const WINDOW_TTY = /^\/dev\/pts\/\d+$/
+const STARTUP_FILE = '/home/user/.bashrc'
+const STARTING = 'Starting shell…'
+const NO_SHELL = 'No shell running'
+const GATE = '/tmp/go'
+/** A startup file's slow part, which lasts until `openGate`. */
+const WAIT_FOR_GATE = `until [ -e ${GATE} ]; do sleep 0.05; done`
 
 test.describe.configure({ timeout: 180_000 })
 
@@ -42,13 +47,40 @@ async function holdTerminals(page: Page) {
   return () => page.evaluate(() => (Reflect.get(globalThis, 'releaseTerminals') as () => void)())
 }
 
-async function logged(page: Page): Promise<readonly string[]> {
+async function readLines(page: Page, path: string): Promise<readonly string[]> {
   const session = await current(page)
   const text = await session.evaluate(
-    (s, path) => s.runtime.filesystem.readText(path).catch(() => ''),
-    LOG_PATH,
+    (s, file) => s.runtime.filesystem.readText(file).catch(() => ''),
+    path,
   )
   return (text ?? '').split('\n').filter(Boolean)
+}
+
+const logged = (page: Page) => readLines(page, LOG_PATH)
+
+async function writeFile(page: Page, path: string, text: string) {
+  const session = await current(page)
+  await session.evaluate(
+    (s, file) =>
+      s.runtime.filesystem.writeFile(file.path, new TextEncoder().encode(file.text), {
+        mode: 0o644,
+      }),
+    { path, text },
+  )
+}
+
+const openGate = (page: Page) => writeFile(page, GATE, '')
+
+/** Boots `mode` with `lines` as the user's bash startup file, up to when its shells run them. */
+async function bootWithStartupFile(page: Page, mode: ShellModeValue, lines: readonly string[]) {
+  await page.goto(shellUrl('/', mode))
+  await ready(page)
+  await writeFile(page, STARTUP_FILE, `${lines.join('\n')}\n`)
+  const session = await current(page)
+  expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
+  await page.reload()
+  await loaded(page)
+  await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Ready)
 }
 
 const enter = async (page: Page, line: string) => {
@@ -56,9 +88,18 @@ const enter = async (page: Page, line: string) => {
   await page.keyboard.press('Enter')
 }
 
+const status = (page: Page) => page.getByRole('status')
+
 async function terminalIds(page: Page) {
   const desktop = await loadDesktopModule(page)
   return desktop.evaluate((d) => d.desktopSnapshot().windowIds)
+}
+
+/** `commands` are all the terminal shows as typed: each at a prompt, once and in order. */
+async function expectTyped(page: Page, commands: readonly string[]) {
+  const shown = await screen(page)
+  expect(shown.match(/(?<=^~ \$ ).+$/gm)).toEqual(commands)
+  for (const line of commands) expect(shown.split(line)).toHaveLength(2)
 }
 
 /** Opens `mode`, typing at each moment before its first shell has a terminal. */
@@ -69,7 +110,7 @@ async function typeThroughBoot(page: Page, mode: ShellModeValue) {
 
   // No terminal exists anywhere on the page.
   await expect.poll(() => wasm.count()).toBeGreaterThan(0)
-  await enter(page, `tty >${LOG}; echo none >>${LOG}`)
+  await enter(page, 'time true')
   await page.keyboard.type('echo half')
   wasm.release()
 
@@ -89,11 +130,14 @@ async function typeThroughBoot(page: Page, mode: ShellModeValue) {
   const release = await holdTerminals(page)
   boot.release()
   await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Ready)
+  await expect(status(page)).toHaveText(STARTING)
+  await expect(page.locator('#terminal textarea')).toBeFocused()
   await enter(page, `echo opening >>${LOG}`)
   await release()
 }
 
-const TYPED = ['none', 'half', 'pasted'] as const
+const commandsFor = (words: readonly string[]) =>
+  ['time true'].concat(words.map((word) => `echo ${word} >>${LOG}`))
 
 test('Desktop: typing at any moment of a boot runs in Terminal 1, once and in order', async ({
   page,
@@ -101,9 +145,10 @@ test('Desktop: typing at any moment of a boot runs in Terminal 1, once and in or
   await typeThroughBoot(page, ShellMode.Desktop)
   await ready(page)
   await enter(page, `echo ready >>${LOG}`)
-  const expected = [...TYPED, 'opening', 'ready']
-  await expect.poll(async () => (await logged(page)).slice(1)).toEqual(expected)
-  expect((await logged(page))[0]).toMatch(WINDOW_TTY)
+  const words = ['half', 'pasted', 'opening', 'ready']
+  await expect.poll(() => logged(page)).toEqual(words)
+  await expectTyped(page, commandsFor(words))
+  expect(await screen(page)).toMatch(/^real\s+0m0\./m)
   expect(await terminalIds(page)).toEqual([FIRST_TERMINAL])
 })
 
@@ -113,7 +158,91 @@ test('Console: typing at any moment of a boot runs on the console, once and in o
   await typeThroughBoot(page, ShellMode.Console)
   await ready(page)
   await enter(page, `echo ready >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual([CONSOLE_TTY, ...TYPED, 'ready'])
+  const words = ['half', 'pasted', 'ready']
+  await expect.poll(() => logged(page)).toEqual(words)
+  await expectTyped(page, commandsFor(words))
+  expect(await screen(page)).toMatch(/^real\s+0m0\./m)
+})
+
+for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
+  test(`${mode}: "Ready" and typing wait for a shell whose startup file is slow`, async ({
+    page,
+  }) => {
+    await bootWithStartupFile(page, mode, [WAIT_FOR_GATE])
+    if (mode === ShellMode.Desktop) {
+      await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
+      await expect(page.locator('.wos-top-title')).toHaveText(STARTING)
+    }
+    await enter(page, `echo held >>${LOG}`)
+    await expect(status(page)).toHaveText(STARTING)
+    expect(await screen(page)).not.toContain('held')
+    expect(await logged(page)).toEqual([])
+
+    await openGate(page)
+    await ready(page)
+    await expect.poll(() => logged(page)).toEqual(['held'])
+    await expectTyped(page, [`echo held >>${LOG}`])
+  })
+
+  test(`${mode}: a startup file that asks the terminal gets its answer, not the typing`, async ({
+    page,
+  }) => {
+    const answers = '/tmp/answers'
+    await bootWithStartupFile(page, mode, [
+      WAIT_FOR_GATE,
+      "printf '\\033[6n'",
+      'IFS= read -rsd R answer',
+      `printf '%s\\n' "\${answer#?}" >>${answers}`,
+    ])
+    await enter(page, `echo typed >>${LOG}`)
+    await openGate(page)
+    await ready(page)
+    await expect.poll(() => logged(page)).toEqual(['typed'])
+    await expectTyped(page, [`echo typed >>${LOG}`])
+    // In Desktop mode the console's shell asks too.
+    const asked = mode === ShellMode.Desktop ? 2 : 1
+    await expect.poll(() => readLines(page, answers)).toHaveLength(asked)
+    for (const answer of await readLines(page, answers)) expect(answer).toMatch(/^\[\d+;\d+$/)
+  })
+}
+
+test('a startup file that prompts for something takes the typing', async ({ page }) => {
+  await bootWithStartupFile(page, ShellMode.Console, [
+    "printf 'Name? '",
+    'read -r name',
+    `echo "name $name" >>${LOG}`,
+  ])
+  await enter(page, 'maple')
+  await expect.poll(() => logged(page)).toEqual(['name maple'])
+  await ready(page)
+})
+
+test('a program that never prompts still gets the keyboard', async ({ page, browserName }) => {
+  test.skip(browserName !== 'chromium', 'It waits out the longest hold, the same in every engine.')
+  await bootWithStartupFile(page, ShellMode.Desktop, [
+    'read -r line',
+    `echo "line $line" >>/tmp/lines`,
+  ])
+  await enter(page, 'quiet')
+  await expect(status(page)).toHaveText(STARTING)
+  await expect
+    .poll(() => readLines(page, '/tmp/lines'), { timeout: 90_000 })
+    .toEqual(['line quiet'])
+  await ready(page)
+})
+
+test('with no shell left the page says so, until a new terminal has one', async ({ page }) => {
+  await bootWithStartupFile(page, ShellMode.Desktop, [WAIT_FOR_GATE, 'exit'])
+  await enter(page, `echo lost >>${LOG}`)
+  await openGate(page)
+  await expect(status(page)).toHaveText(NO_SHELL)
+  await expect(page.getByText('No windows open')).toBeVisible()
+
+  await writeFile(page, STARTUP_FILE, '')
+  await page.getByRole('button', { name: 'New terminal', exact: true }).click()
+  await enter(page, `echo fresh >>${LOG}`)
+  await ready(page)
+  await expect.poll(() => logged(page)).toEqual(['fresh'])
 })
 
 test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => {
@@ -125,11 +254,11 @@ test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => 
   await expect
     .poll(() => sessionState(page), { timeout: 60_000 })
     .toMatchObject({ phase: Phase.Ready, bootId: bootId! + 1 })
-  await enter(page, `tty >${LOG}; echo rebooted >>${LOG}`)
+  await enter(page, `echo rebooted >>${LOG}`)
   await release()
   await ready(page)
-  await expect.poll(async () => (await logged(page)).slice(1)).toEqual(['rebooted'])
-  expect((await logged(page))[0]).toMatch(WINDOW_TTY)
+  await expect.poll(() => logged(page)).toEqual(['rebooted'])
+  await expectTyped(page, [`echo rebooted >>${LOG}`])
 })
 
 test('a later terminal takes typing only when no window has the keyboard', async ({ page }) => {

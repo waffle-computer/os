@@ -49,6 +49,7 @@ import {
   storageInfo,
   WORKSPACE,
 } from './storage'
+import type { ShellSignal, StartupOptions } from './shell-startup'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
 
@@ -68,6 +69,7 @@ export interface HostConfirmationPort {
 export interface ManagedTerminalPort {
   readonly tty: string
   readonly generation: number
+  /** Takes input at once; `io.ready` says when the shell takes it. */
   readonly io: TerminalIo
   close(): Promise<void>
 }
@@ -211,7 +213,8 @@ const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
  * `onChange` hears of each state only once the operation publishing it yields (`Announcer`).
  */
 export class Session {
-  private readonly primaryIo = new TerminalIo()
+  private readonly startup: StartupOptions = { parked: () => this.attempt.parked }
+  private readonly primaryIo = new TerminalIo(undefined, this.startup)
   private readonly terminals = new Map<string, TrackedTerminal>()
   private readonly terminalDrains = new Set<Promise<void>>()
   private nextBootId = 1
@@ -274,6 +277,11 @@ export class Session {
 
   get attached(): boolean {
     return this.primaryIo.attached
+  }
+
+  /** Whether the console's shell takes input. Each boot's console settles its own `ready`. */
+  get console(): ShellSignal {
+    return this.primaryIo
   }
 
   get geometry(): TerminalGeometry {
@@ -973,6 +981,7 @@ export class Session {
     entry.callerClosed = true
     if (entry.closed) return entry.drainPromise ?? Promise.resolve()
     if (!entry.handshakeDone && entry.hostControl.lifecycleAvailable) {
+      entry.io.stopInput()
       return Promise.resolve()
     }
     entry.closed = true
@@ -1023,7 +1032,7 @@ export class Session {
       tty.close()
       return null
     }
-    const io = new TerminalIo(geometry)
+    const io = new TerminalIo(geometry, this.startup)
     io.output = callbacks.output
     const key = terminalKey(ready.slavePath, ready.generation)
     const entry: TrackedTerminal = {

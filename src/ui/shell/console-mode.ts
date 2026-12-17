@@ -16,12 +16,13 @@ export class ConsoleUi implements ShellUi {
   }
 
   /** The console is the first shell. */
-  booted(): Promise<void> {
+  booted(): void {
     const { terminals } = this.#ctx
     if (this.consoleInFront()) terminals.console.focus()
-    terminals.deliverToConsole()
-    return terminals.consoleReady()
+    terminals.useConsole()
   }
+
+  shellChanged(): void {}
 
   stopped(): void {}
 
