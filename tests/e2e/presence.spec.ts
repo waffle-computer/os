@@ -2,7 +2,9 @@ import { expect, type Page } from '@playwright/test'
 import { command, runShellCapture, submit } from './console'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { Phase, Wait } from '../../src/session/state'
+import { RecoveryBanner } from '../../src/ui/recovery'
 import {
+  confirmBar,
   current,
   follower,
   halted,
@@ -20,6 +22,7 @@ const LifecycleState = { Frozen: 'frozen', Active: 'active' } as const
 const WORKSPACE_LOCK = 'waffle-diskfs-lock-waffle-os'
 /** A same-origin page that does not boot Waffle OS. */
 const QUIET_PAGE = '/notices/runtime/LICENSE'
+const FOLLOWING = 'Waffle OS is running in another tab.'
 
 test.describe.configure({ timeout: 180_000 })
 
@@ -87,6 +90,26 @@ test('closing the leader makes the follower boot from the saved disk and say so'
     message: LEADER_CLOSED_MESSAGE,
   })
   await command(other, 'cat ~/leader-note', 'from-leader')
+})
+
+test('a following tab shows a notice with nothing to act on, then boots once the leader closes', async ({
+  page,
+}) => {
+  await open(page)
+  const other = await follower(page)
+  const notice = confirmBar(other, RecoveryBanner.Following)
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText(FOLLOWING)
+  await expect(notice.getByRole('button')).toHaveCount(0)
+  await expect(other.getByRole('status')).toHaveText(FOLLOWING)
+  // A notice, not a failure: no error title, and focus stays where it was.
+  await expect(other).toHaveTitle('Waffle OS')
+  expect(await notice.evaluate((bar) => bar.contains(document.activeElement))).toBe(false)
+
+  await page.close()
+  await ready(other)
+  await expect(confirmBar(other)).toBeHidden()
+  await command(other, 'echo took-over', 'took-over')
 })
 
 test('powering off the leader hands Waffle OS to the follower', async ({ page }) => {

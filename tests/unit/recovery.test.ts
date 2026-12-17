@@ -3,7 +3,6 @@ import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/s
 import {
   BannerCommand,
   type BannerAction,
-  type BannerCommandValue,
   type BannerOptions,
   type ConfirmBar,
   type ConfirmRequestOptions,
@@ -42,7 +41,6 @@ function setup() {
   const calls: string[] = []
   const recovery = new Recovery(bar as unknown as ConfirmBar, new StatusLine(statusEl), {
     reopen: () => calls.push('reopen'),
-    takeOver: () => calls.push('takeover'),
     eraseWorkspace: () => calls.push('erase'),
     settleFailedReset: async (retry) => {
       calls.push(retry ? 'retry-reset' : 'close')
@@ -53,6 +51,13 @@ function setup() {
 }
 
 const closed = (fields: Partial<State>): State => ({ phase: Phase.Closed, ...fields })
+
+const FOLLOWING = 'Waffle OS is running in another tab.'
+const following = (fields: Partial<State> = {}): State => ({
+  phase: Phase.Following,
+  message: FOLLOWING,
+  ...fields,
+})
 
 function only(bar: BarSpy): BannerOptions {
   expect(bar.banners).toHaveLength(1)
@@ -108,8 +113,8 @@ describe('Recovery', () => {
 
   test('a boot the session starts by itself clears a recovery banner it no longer needs', () => {
     const { bar, statusEl, recovery } = setup()
-    recovery.render({ phase: Phase.Busy })
-    expect(bar.activeId).toBe(RecoveryBanner.Busy)
+    recovery.render(following())
+    expect(bar.activeId).toBe(RecoveryBanner.Following)
     recovery.booting()
     expect(bar.activeId).toBeUndefined()
     expect(statusEl.textContent).toBe('Booting')
@@ -124,36 +129,71 @@ describe('Recovery', () => {
     expect(bar.activeId).toBe(LiveConfirm.Reset)
   })
 
-  test('busy shows one focused banner whose keys retry or take over', () => {
-    const { bar, doc, calls, recovery } = setup()
-    recovery.render({ phase: Phase.Busy })
+  test('following another tab is a notice with nothing to act on, not a failure', () => {
+    const { bar, doc, statusEl, calls, recovery } = setup()
+    recovery.render(following())
     const banner = only(bar)
-    expect(banner.id).toBe(RecoveryBanner.Busy)
-    expect(banner.takeFocus).toBe(true)
-    expect(doc.title).toBe('Waffle OS · Busy')
-    const byCommand = (command: BannerCommandValue) =>
-      banner.actions.find((action) => action.commands?.includes(command))
-    run(byCommand(BannerCommand.TakeOver))
-    run(byCommand(BannerCommand.Retry))
-    expect(calls).toEqual(['takeover', 'reopen'])
+    expect(banner).toMatchObject({
+      id: RecoveryBanner.Following,
+      title: FOLLOWING,
+      detail: 'It starts here when that tab closes.',
+      actions: [],
+    })
+    // No focus, so no key the banner would swallow and no Retry that could do nothing.
+    expect(banner.takeFocus).toBeUndefined()
+    expect(statusEl.textContent).toBe(FOLLOWING)
+    expect(doc.title).toBe('Waffle OS')
+    expect(calls).toEqual([])
+
+    // The leader still starting is the same notice with its own words.
+    const starting = 'Waffle OS is starting in another tab.'
+    recovery.render(following({ wait: Wait.Leader, message: starting }))
+    expect(bar.banners.at(-1)).toMatchObject({ id: RecoveryBanner.Following, title: starting })
+
+    // Another version only runs here once its tab closes, which the message already says.
+    const other =
+      'Another tab runs a different version of Waffle OS. Close that tab to run it here.'
+    recovery.render(following({ wait: Wait.OtherVersion, message: other }))
+    expect(bar.banners.at(-1)).toMatchObject({ title: other, detail: undefined, actions: [] })
+    expect(calls).toEqual([])
   })
 
-  test('halts, releases and lost ownership each offer Enter to boot or reopen', () => {
+  test('the leading tab closing clears the notice as this tab boots', () => {
+    const { bar, statusEl, recovery } = setup()
+    recovery.render(following())
+    const restarted = 'The tab running Waffle OS closed; restarted here from its saved disk.'
+    recovery.booting({ message: restarted })
+    expect(bar.activeId).toBeUndefined()
+    expect(statusEl.textContent).toBe(restarted)
+    recovery.ready({ phase: Phase.Ready, backend: 'opfs', message: restarted })
+    expect(bar.activeId).toBeUndefined()
+    expect(statusEl.textContent).toBe(`${restarted} Ready · /home/user · OPFS`)
+  })
+
+  test('a superseded runtime returning through presence shows progress, not a failure', () => {
+    const { bar, doc, statusEl, calls, recovery } = setup()
+    recovery.render(following())
+    const superseded = 'Waffle OS ran in another tab; restarted from its saved disk.'
+    recovery.render(
+      closed({ haltReason: HaltReason.Superseded, message: superseded, synced: false }),
+    )
+    expect(bar.activeId).toBeUndefined()
+    expect(statusEl.textContent).toBe(superseded)
+    expect(doc.title).toBe('Waffle OS')
+    expect(calls).toEqual([])
+  })
+
+  test('halts and an exited init each offer Enter to boot', () => {
     const cases = [
-      { state: closed({ haltReason: HaltReason.Halt }), id: RecoveryBanner.Halted },
-      { state: closed({ haltReason: HaltReason.PowerOff }), id: RecoveryBanner.Halted },
-      { state: closed({ haltReason: HaltReason.Released }), id: RecoveryBanner.Released },
-      { state: closed({ ownershipLost: true }), id: RecoveryBanner.Paused },
-      {
-        state: closed({ haltReason: HaltReason.InitExited, message: 'Kernel panic: init exited' }),
-        id: RecoveryBanner.Halted,
-      },
+      closed({ haltReason: HaltReason.Halt }),
+      closed({ haltReason: HaltReason.PowerOff }),
+      closed({ haltReason: HaltReason.InitExited, message: 'Kernel panic: init exited' }),
     ]
-    for (const { state, id } of cases) {
+    for (const state of cases) {
       const { bar, calls, recovery } = setup()
       recovery.render(state)
       const banner = only(bar)
-      expect(banner.id).toBe(id)
+      expect(banner.id).toBe(RecoveryBanner.Halted)
       expect(banner.takeFocus).toBe(true)
       run(banner.actions.find((action) => action.commands?.includes(BannerCommand.Accept)))
       expect(calls).toEqual(['reopen'])
@@ -192,17 +232,14 @@ describe('Recovery', () => {
 
   test('ready dismisses recovery banners and leaves live ones', () => {
     const { bar, doc, recovery } = setup()
-    recovery.render({ phase: Phase.Busy })
+    recovery.render({ phase: Phase.Failed, message: 'Boot failed.' })
+    expect(doc.title).toBe('Waffle OS · Error')
     recovery.ready({ phase: Phase.Ready, backend: 'opfs' })
     expect(bar.activeId).toBeUndefined()
     expect(doc.title).toBe('Waffle OS')
-    bar.showBanner({
-      id: LiveConfirm.Release,
-      title: 'Another tab requested /home/user.',
-      actions: [],
-    })
+    bar.activeId = LiveConfirm.Clipboard
     recovery.ready({ phase: Phase.Ready, backend: 'opfs' })
-    expect(bar.activeId).toBe(LiveConfirm.Release)
+    expect(bar.activeId).toBe(LiveConfirm.Clipboard)
   })
 
   test('an unavailable session offers a retry', () => {

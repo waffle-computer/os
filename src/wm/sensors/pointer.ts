@@ -413,12 +413,16 @@ export class PointerSensor implements EventListenerObject {
     if (chrome || padding) event.preventDefault()
   }
 
+  /**
+   * The click right after a drag's pointerup is eaten. A keyboard click (`detail` 0) never
+   * follows a drag, so it always goes through, even when the drag produced no click of its own.
+   */
   #onClick(event: Event): void {
     const hit = hitPart(event.target)
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
     if (!hit) return
-    if (suppressed === hit.windowId) {
+    if (suppressed === hit.windowId && (event as MouseEvent).detail !== 0) {
       event.preventDefault()
       event.stopPropagation()
       return
