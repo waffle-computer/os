@@ -261,6 +261,14 @@
   cursor: nwse-resize;
 }
 
+/*
+ * A phone's cards reach past both edges of the screen. `clip` leaves nothing to scroll, so moving
+ * focus to a card off the screen can never push the strip aside.
+ */
+.wos-wm[data-wm-presentation='single'] {
+  overflow: clip;
+}
+
 /* A phone draws one app at a time; its terminal sits under the status bar, not the notch. */
 .wos-wm[data-wm-presentation='single'] .wos-terminal-mount {
   padding: 6px var(--right) 0 var(--left);
