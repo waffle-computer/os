@@ -404,6 +404,18 @@ describe('Phone overview', () => {
     expect(h.engine.focusedId).toBe('t1')
   })
 
+  test('only a drag takes the pointer, so a click still lands on the card it pressed', () => {
+    const h = phone('t1', 't2')
+    h.views.toggleOverview()
+    const glass = find(h, 'wos-overview')
+    const mouse = { pointerId: 1, pointerType: 'mouse', buttons: 1 }
+    card(h, 't1').dispatchEvent(pointer('pointerdown', { x: 60, y: 400 }, 0, mouse))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: 62, y: 400 }, 20, mouse))
+    expect(glass.pointerCaptures).toEqual([])
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: 90, y: 400 }, 40, mouse))
+    expect(glass.pointerCaptures).toEqual([1])
+  })
+
   test('Alt+Shift+O toggles it on a phone and passes through elsewhere', () => {
     const h = phone('t1', 't2')
     expect(chord(h, 'KeyO').defaultPrevented).toBe(true)

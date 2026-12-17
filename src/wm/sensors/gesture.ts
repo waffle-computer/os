@@ -144,10 +144,13 @@ export class GestureSensor implements EventListenerObject {
     this.#doc.addEventListener(PointerDomEvent.PointerUp, this, options)
     this.#doc.addEventListener(PointerDomEvent.PointerCancel, this, options)
     this.#doc.addEventListener(PointerDomEvent.VisibilityChange, this, options)
-    this.#capture(event.pointerId)
   }
 
-  /** Capture keeps a mouse drag alive outside the window; synthetic pointers cannot be captured. */
+  /**
+   * Capture keeps a mouse drag alive outside the window. Only a drag takes it: the browser sends a
+   * captured press's click to the surface, so a tap would never reach what it landed on. Synthetic
+   * pointers cannot be captured.
+   */
   #capture(pointerId: number): void {
     const target = this.#el as CaptureTarget
     if (typeof target.setPointerCapture !== 'function') return
@@ -174,6 +177,7 @@ export class GestureSensor implements EventListenerObject {
       const axis = axisIntent(dx, dy)
       if (axis === null) return
       press.dragging = true
+      this.#capture(press.pointerId)
       this.#handler.start(axis)
     }
     this.#handler.move(dx, dy)

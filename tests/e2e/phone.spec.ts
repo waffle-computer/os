@@ -1,125 +1,34 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { LauncherItem } from '../../src/ui/shell/launcher'
 import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
-import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
+import {
+  appPill,
+  card,
+  centre,
+  drag,
+  expectCentred,
+  expectNear,
+  FLICK,
+  glass,
+  handle,
+  keys,
+  PHONE,
+  restingBox,
+  SLOW,
+  snapshot,
+  swipeHandle,
+  visiblePart,
+  WIDTH,
+} from './phone'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { confirmBar, halted, test } from './workspace'
 
-test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+test.use(PHONE)
 
 const WAYLAND = '.wayland-window'
 const SHM_RED = [0xff, 0x20, 0x10, 0xff]
-
-interface Point {
-  readonly x: number
-  readonly y: number
-}
-
-interface DragPlan {
-  readonly to: Point
-  /** Moves after the press, each `stepMs` apart. */
-  readonly steps: number
-  readonly stepMs: number
-  /** How long the finger rests before it lifts (a rest leaves no velocity). */
-  readonly holdMs: number
-}
-
-const SLOW: Omit<DragPlan, 'to'> = { steps: 12, stepMs: 16, holdMs: 200 }
-const FLICK: Omit<DragPlan, 'to'> = { steps: 4, stepMs: 16, holdMs: 0 }
-
-/** Presses this close to a side edge belong to the browser's back swipe. */
-const EDGE_GUARD_PX = 20
-const WIDTH = 390
-
-const handle = (page: Page) => page.locator('.wos-home-handle')
-const glass = (page: Page) => page.locator('.wos-overview')
-const card = (page: Page, id: string) => glass(page).locator(`[data-card-id="${id}"]`)
-const keys = (page: Page) => page.getByRole('group', { name: 'Terminal keys' })
-const appPill = (page: Page) => page.locator('.wos-top-bar [data-action="overview"]')
-
-async function centre(locator: Locator): Promise<Point> {
-  const box = (await locator.boundingBox())!
-  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-}
-
-/** The box once two samples apart agree: the strip's springs have come to rest. */
-async function restingBox(locator: Locator) {
-  let last = ''
-  await expect
-    .poll(async () => {
-      const box = JSON.stringify(await locator.boundingBox())
-      const resting = box === last
-      last = box
-      return resting
-    })
-    .toBe(true)
-  return (await locator.boundingBox())!
-}
-
-/** The middle of the part of a card on screen: neighbours of the centred card peek in. */
-async function visiblePart(locator: Locator): Promise<Point> {
-  const box = await restingBox(locator)
-  const left = Math.max(box.x, EDGE_GUARD_PX)
-  const right = Math.min(box.x + box.width, WIDTH - EDGE_GUARD_PX)
-  expect(right).toBeGreaterThan(left)
-  return { x: (left + right) / 2, y: box.y + box.height / 2 }
-}
-
-/** Layout rounds the stage to whole pixels. */
-function expectNear(actual: number, expected: number): void {
-  expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1)
-}
-
-/**
- * Drags a touch pointer from `from` on `selector`, as a finger does: Playwright's touchscreen
- * only taps, so the pointer events are dispatched in the page, with real time between moves.
- */
-async function drag(page: Page, selector: string, from: Point, plan: DragPlan): Promise<void> {
-  await page.evaluate(
-    async ({ selector, from, plan }) => {
-      const target = document.querySelector(selector)!
-      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-      const send = (type: string, at: { x: number; y: number }) =>
-        target.dispatchEvent(
-          new PointerEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            pointerId: 41,
-            pointerType: 'touch',
-            isPrimary: true,
-            button: type === 'pointermove' ? -1 : 0,
-            buttons: type === 'pointerup' ? 0 : 1,
-            clientX: at.x,
-            clientY: at.y,
-          }),
-        )
-      send('pointerdown', from)
-      for (let i = 1; i <= plan.steps; i++) {
-        await wait(plan.stepMs)
-        const t = i / plan.steps
-        send('pointermove', {
-          x: from.x + (plan.to.x - from.x) * t,
-          y: from.y + (plan.to.y - from.y) * t,
-        })
-      }
-      await wait(plan.holdMs)
-      send('pointerup', plan.to)
-    },
-    { selector, from, plan },
-  )
-}
-
-async function swipeHandle(page: Page, dx: number, dy: number): Promise<void> {
-  const from = await centre(handle(page))
-  await drag(page, '.wos-home-handle', from, { ...SLOW, to: { x: from.x + dx, y: from.y + dy } })
-}
-
-async function snapshot(page: Page) {
-  const desktop = await loadDesktopModule(page)
-  return desktop.evaluate((d) => d.desktopSnapshot())
-}
 
 async function launchShm(page: Page): Promise<void> {
   await installBinary(page, '/home/user/wl-shm', await buildWaylandShmGuestWasm())
@@ -293,8 +202,8 @@ test('moving focus to a card off the screen brings it to the middle, with its wi
   const front = 'terminal-2'
   await expect.poll(async () => (await snapshot(page)).focusedId).toBe(front)
   const plus = glass(page).locator('[data-action="new-terminal"]')
-  const expectCentred = async (locator: Locator) => {
-    await expect.poll(async () => Math.round((await centre(locator)).x)).toBe(WIDTH / 2)
+  const expectInPlace = async (locator: Locator) => {
+    await expectCentred(locator)
     // The card buttons stay over the windows they stand for.
     for (const id of [FIRST_TERMINAL, front]) {
       const button = await restingBox(card(page, id))
@@ -306,20 +215,20 @@ test('moving focus to a card off the screen brings it to the middle, with its wi
 
   await page.keyboard.press('Alt+Shift+O')
   await expect(card(page, front)).toBeFocused()
-  await expectCentred(card(page, front))
+  await expectInPlace(card(page, front))
   await plus.focus()
-  await expectCentred(plus)
+  await expectInPlace(plus)
   await card(page, FIRST_TERMINAL).focus()
-  await expectCentred(card(page, FIRST_TERMINAL))
+  await expectInPlace(card(page, FIRST_TERMINAL))
   // Two cards away, + Term is wholly off the screen.
   await plus.focus()
-  await expectCentred(plus)
+  await expectInPlace(plus)
 
   await page.keyboard.press('Escape')
   await expect(glass(page)).toBeHidden()
   await page.keyboard.press('Alt+Shift+O')
   await expect(card(page, front)).toBeFocused()
-  await expectCentred(card(page, front))
+  await expectInPlace(card(page, front))
 })
 
 test('the console button keeps the right edge of the status bar with no app open', async ({
