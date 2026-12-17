@@ -178,10 +178,10 @@ function parking({ fs, options }: Harness) {
 const LONG = 10 * 60_000
 
 test('no shell becomes ready while parked; each has its own wait left afterwards', async () => {
+  jest.useFakeTimers()
   const harness = await booted()
   const peer = await init(harness)
   const setParked = parking(harness)
-  jest.useFakeTimers()
   try {
     const before = (await opened(harness, peer)).port.io
     setParked(true)

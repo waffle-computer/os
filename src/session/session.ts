@@ -747,7 +747,6 @@ export class Session {
   private filesystemChanged(attempt: Attempt, { parked = false }: SharedFilesystemState): void {
     const { runtime } = attempt
     if (attempt !== this.attempt || !runtime) return
-    this.primaryIo.parkedChanged()
     for (const { io } of this.terminals.values()) io.parkedChanged()
     // Only disposal ends a parked runtime's held disk waits, and the park already saved the disk.
     if (parked && this.closing) {
