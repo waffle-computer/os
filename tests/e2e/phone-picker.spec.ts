@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { command } from './console'
+import { command, installBinary, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import {
   cancelTouch,
@@ -71,6 +71,19 @@ async function pick(page: Page, id: string): Promise<void> {
   await expectFront(page, id)
 }
 
+/**
+ * Taps card `id` until the picker closes. This spec keeps Firefox's own limit on how long a tap may
+ * take (`SLOW_TAPS` lifts it elsewhere): a busy machine may hold one tap past it, so the finger
+ * tries again, but a handler of ours that held every tap too long would fail here.
+ */
+async function tapOpen(page: Page, id: string): Promise<void> {
+  const at = await visiblePart(card(page, id))
+  await expect(async () => {
+    await page.touchscreen.tap(at.x, at.y)
+    await expect(glass(page)).toBeHidden({ timeout: 2_000 })
+  }).toPass({ timeout: 20_000 })
+}
+
 /** Flicks card `id` up and waits for its window to close. */
 async function flickAway(page: Page, id: string): Promise<void> {
   const from = await visiblePart(card(page, id))
@@ -92,8 +105,7 @@ test('cards keep their place, and the picker opens on the app in front', async (
   expect(await focusOrder(page)).toEqual(order)
   expect(await screenOrder(page)).toEqual(order)
   // A finger opens the card it taps, off the middle too.
-  const beside = await visiblePart(card(page, 'terminal-2'))
-  await page.touchscreen.tap(beside.x, beside.y)
+  await tapOpen(page, 'terminal-2')
   await expectFront(page, 'terminal-2')
 
   // A new window joins at the right end, whichever app it opened from.
@@ -201,6 +213,67 @@ test('a closed card gives its place to the next one, or the one before it at the
   await flickAway(page, 'terminal-5')
   await expectCentred(card(page, 'terminal-4'))
   expect(await focusOrder(page)).toEqual(['terminal-3', 'terminal-4', NEW_TERMINAL])
+})
+
+test('a strip pulled past the first card stays on it while another app exits', async ({ page }) => {
+  await openDesktop(page)
+  await openTerminals(page, 2)
+  await submit(page, 'until [ -e go ]; do sleep 1; done; exit')
+  await openTerminals(page, 4, 3)
+  await openOverview(page)
+  await card(page, FIRST_TERMINAL).focus()
+  await expectCentred(card(page, FIRST_TERMINAL))
+  const y = (await centre(glass(page))).y
+  const to = { x: 380, y }
+  await drag(page, '.wos-overview', { x: 25, y }, { ...SLOW, to, stayDown: true })
+  const pulled = (await centre(card(page, FIRST_TERMINAL))).x
+  expect(pulled).toBeGreaterThan(WIDTH / 2)
+  await installBinary(page, '/home/user/go', new Uint8Array())
+  await expect(card(page, 'terminal-2')).toHaveCount(0)
+  expectNear((await centre(card(page, FIRST_TERMINAL))).x, pulled)
+  await liftTouch(page, to)
+  await expectCentred(card(page, FIRST_TERMINAL))
+})
+
+test('a swipe counts the travel that arrives only with the release', async ({ page }) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await swipeHandle(page, 240, 0)
+  await expectFront(page, 'terminal-2')
+  const from = await centre(handle(page))
+  const swipe = (moved: number, lifted: number) =>
+    drag(page, '.wos-home-handle', from, {
+      ...SLOW,
+      to: { x: from.x + moved, y: from.y },
+      liftAt: { x: from.x + lifted, y: from.y },
+    })
+  await swipe(150, 260)
+  await expectFront(page, FIRST_TERMINAL)
+  await swipe(-150, -260)
+  await expectFront(page, 'terminal-2')
+  // Back where it came from, it goes nowhere.
+  await swipe(-260, -60)
+  await expectFront(page, 'terminal-2')
+})
+
+test('Escape that abandons a mouse pan keeps the picker open when the button lifts', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await openOn(page, 'terminal-3')
+  const from = await centre(glass(page))
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(from.x + 80, from.y, { steps: 4 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expectCentred(card(page, 'terminal-3'))
+  expect((await snapshot(page)).overviewOpen).toBe(true)
+  // The next click is one of its own.
+  const at = await visiblePart(card(page, 'terminal-2'))
+  await page.mouse.click(at.x, at.y)
+  await expectFront(page, 'terminal-2')
 })
 
 test('a mouse click opens the card under it, wherever the card is', async ({ page }) => {

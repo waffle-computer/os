@@ -35,7 +35,8 @@ import {
 } from './cards'
 import { DeckTargetKind, OverviewDeck } from './deck'
 import { SpringPreset, type SpringParams } from './spring'
-import { GapSide, StripMotion, type StripTarget, type StripVelocity } from './strip'
+import { StripMotion, type StripTarget, type StripVelocity } from './strip'
+import { cardMoves, followCard } from './strip-order'
 
 /** What the phone view asks of the window manager. */
 export interface PhoneActions {
@@ -254,7 +255,8 @@ export class PhoneView {
   /** Follows the engine's windows: their order, and which of them is in front. */
   #follow(output: OutputView, wasActive: boolean): void {
     const prev = this.#order
-    const front = this.#recent[0]
+    // The engine only falls back to the last used app still there: any other front was brought.
+    const fallback = this.#recent.find((id) => output.recentIds.includes(id))
     this.#order = output.windowIds
     this.#recent = output.recentIds
     if (!wasActive) {
@@ -267,9 +269,8 @@ export class PhoneView {
       if (reordered) this.#keepCentred(prev)
       return
     }
-    const fronted = front !== this.#recent[0]
-    const closed = front !== undefined && !this.#order.includes(front)
-    if (reordered || fronted) this.#followApp(prev, fronted && !closed)
+    const brought = this.#recent[0] !== fallback
+    if (reordered || brought) this.#followApp(prev, brought)
   }
 
   /**
@@ -294,28 +295,23 @@ export class PhoneView {
   }
 
   /**
-   * The overview stays on its centred card while others come and go, and the neighbours of a
-   * closed card slide into its place. When the centred card closes, the next one takes its place,
-   * or the one before it at the end of the strip.
+   * The overview stays on its centred card while others come and go, and every card slides from
+   * where it was drawn. A finger keeps the strip where it pulled it.
    */
   #keepCentred(prev: readonly string[]): void {
     const order = this.#order
-    const centred = Math.round(this.#motion.slot.target)
-    const anchor = prev[centred]
-    const removed = prev.findIndex((id) => !order.includes(id))
-    const kept = anchor === undefined || order.includes(anchor)
-    const moved = anchor === undefined ? order.length : order.indexOf(anchor)
-    const shift = kept ? moved - centred : 0
-    this.#motion.shift(shift)
-    if (this.#drag) this.#drag.slot += shift
-    if (removed >= 0 && this.#actions.animated() && this.#app) {
-      const side = shift < 0 ? GapSide.Before : GapSide.After
-      this.#motion.closeGap(removed, side, this.#motion.pitch(this.#app.width))
+    // A strip pulled past an end is still on the card there.
+    const from = snapSlot(this.#motion.slot.target, 0, prev.length + 1)
+    const to = followCard(prev, order, from)
+    if (this.#actions.animated()) {
+      const drawn = (slot: number) => this.#motion.slideOf(slot)
+      this.#motion.slide(cardMoves(prev, order, from, to, drawn))
     }
-    const slot = Math.min(this.#motion.slot.target, kept ? order.length : this.#lastSlot)
+    this.#motion.shift(to - from)
+    if (this.#drag) this.#drag.slot += to - from
     // The picked app closed on the way in: the overview stays.
-    const lost = this.#going !== null && !order.includes(this.#going)
-    if (lost || slot !== this.#motion.slot.target) this.#settle({ progress: 1, slot }, null)
+    if (this.#going === null || order.includes(this.#going)) return
+    this.#settle({ progress: 1, slot: to }, null)
   }
 
   /** Drops what was kept for windows that are gone. */
@@ -410,9 +406,7 @@ export class PhoneView {
   }
 
   #place(app: WindowRect, pose: StripPose, slot: number, lift: number): CardPlacement {
-    const card = placeCard(app, pose, slot, lift)
-    const gap = this.#motion.gapOffset(slot)
-    return gap === 0 ? card : { ...card, x: card.x + gap }
+    return placeCard(app, pose, slot + this.#motion.slideOf(slot), lift)
   }
 
   /** Heads for `target`, then brings `going` to the front; without motion both happen at once. */

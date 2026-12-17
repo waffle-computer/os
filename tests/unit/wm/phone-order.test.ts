@@ -8,6 +8,7 @@ import {
   WmCommandKind,
   type WmCommand,
 } from '../../../src/wm'
+import { FakeEvent } from './fake-dom'
 import { addTerminal, type ViewHarness } from './harness'
 import {
   HANDLE_Y,
@@ -34,6 +35,13 @@ import {
   closeWhenAsked,
   expectApp,
   flick,
+  animatedOverview,
+  batch,
+  expectDrawnAt,
+  offsets,
+  hold,
+  lift,
+  CARD_PITCH,
 } from './phone-harness'
 
 describe('Phone window order', () => {
@@ -114,6 +122,94 @@ describe('Phone window order', () => {
         expect(centred(h)).toBe(rests)
       }
     }
+  })
+
+  test('a strip pulled past the first card stays on it while another closes', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    h.doc.defaultView.prefersReducedMotion = false
+    closeWhenAsked(h)
+    focus(h, 't1')
+    h.views.toggleOverview()
+    settle(h)
+    flick(h, 't2')
+    hold(h, find(h, 'wos-overview'), { x: 25, y: 700 }, { x: 380, y: 700 })
+    const pulled = offset(h, 't1')
+    settle(h)
+    expect(h.engine.windowIds).toEqual(['t1', 't3', 't4'])
+    expect(offset(h, 't1')).toBeCloseTo(pulled, 6)
+    lift(h, { x: 380, y: 700 })
+    settle(h)
+    expect(centred(h)).toBe('t1')
+  })
+
+  test('a strip pulled past + Term stays on it while another closes', () => {
+    const h = animatedOverview('t1', 't2', 't3', 't4')
+    closeWhenAsked(h)
+    const overview = find(h, 'wos-overview')
+    const plus = overview.children.find((el) => el.dataset.action !== undefined)!
+    plus.dispatchEvent(new FakeEvent('focusin'))
+    settle(h)
+    expect(offset(h, 't4')).toBeCloseTo(-CARD_PITCH, 6)
+    flick(h, 't4')
+    hold(h, overview, { x: 365, y: 700 }, { x: 10, y: 700 })
+    const pulled = offset(h, 't4')
+    settle(h)
+    expect(h.engine.windowIds).toEqual(['t1', 't2', 't3'])
+    expect(offset(h, 't3')).toBeCloseTo(pulled, 6)
+    // The finger goes on from there.
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: 10, y: 700 }, 1000))
+    expect(offset(h, 't3')).toBeCloseTo(pulled, 6)
+    lift(h, { x: 10, y: 700 })
+    settle(h)
+    expect(offset(h, 't3')).toBeCloseTo(-CARD_PITCH, 6)
+  })
+
+  test('cards that close in one frame leave the strip on the next one still there', () => {
+    const batches = [
+      { centre: 't3', closed: ['t1', 't3'], rests: 't4' },
+      { centre: 't3', closed: ['t1', 't2', 't3', 't4'], rests: 't5' },
+      { centre: 't4', closed: ['t1', 't4', 't5'], rests: 't3' },
+      { centre: 't3', closed: ['t1', 't5'], rests: 't3' },
+    ]
+    const runs = batches.flatMap((run) => [
+      { ...run, reducedMotion: true },
+      { ...run, reducedMotion: false },
+    ])
+    for (const { centre, closed, rests, reducedMotion } of runs) {
+      const h = phone('t1', 't2', 't3', 't4', 't5')
+      h.doc.defaultView.prefersReducedMotion = reducedMotion
+      focus(h, centre)
+      h.views.toggleOverview()
+      settle(h)
+      const before = offsets(h)
+      batch(h, ...closed.map((id) => ({ kind: WmCommandKind.RemoveWindow, id }) as const))
+      // With motion, every card that is left slides from where it was drawn.
+      if (!reducedMotion) expectDrawnAt(h, before)
+      settle(h)
+      expect(centred(h)).toBe(rests)
+    }
+  })
+
+  test('a window that opens or closes while cards slide never makes one jump', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    h.doc.defaultView.prefersReducedMotion = false
+    focus(h, 't3')
+    h.views.toggleOverview()
+    settle(h)
+    const changes: readonly WmCommand[] = [
+      { kind: WmCommandKind.RemoveWindow, id: 't2' },
+      addTerminal('t5', { focus: false }),
+      { kind: WmCommandKind.RemoveWindow, id: 't3' },
+    ]
+    for (const change of changes) {
+      const before = offsets(h)
+      batch(h, change)
+      expectDrawnAt(h, before)
+      step(h)
+      step(h)
+    }
+    settle(h)
+    expect(centred(h)).toBe('t4')
   })
 
   test('closing the front card leaves the last used app to return to', () => {
@@ -352,6 +448,61 @@ describe('Phone handle switch', () => {
     remove(h, 't3')
     settle(h)
     expectApp(h, 't2')
+  })
+
+  test('a window that opens as the front one closes keeps the front from a switch under way', () => {
+    const replace = [{ kind: WmCommandKind.RemoveWindow, id: 't3' } as const, addTerminal('t4')]
+    const settling = phone('t1', 't2', 't3')
+    settling.doc.defaultView.prefersReducedMotion = false
+    swipeSideways(settling, 240)
+    step(settling)
+    batch(settling, ...replace)
+    settle(settling)
+    expectApp(settling, 't4')
+
+    // The same with a finger that caught the switch on its way.
+    const caught = phone('t1', 't2', 't3')
+    caught.doc.defaultView.prefersReducedMotion = false
+    swipeSideways(caught, 240)
+    step(caught)
+    holdHandle(caught, { x: MID_X + 20, y: HANDLE_Y })
+    batch(caught, ...replace)
+    lift(caught, { x: MID_X + 20, y: HANDLE_Y })
+    settle(caught)
+    expectApp(caught, 't4')
+  })
+
+  test('a switch carries on when the front app closes behind it', () => {
+    const h = phone('t1', 't2', 't3')
+    h.doc.defaultView.prefersReducedMotion = false
+    focus(h, 't1')
+    focus(h, 't3')
+    swipeSideways(h, 240)
+    step(h)
+    remove(h, 't3')
+    settle(h)
+    expectApp(h, 't2')
+  })
+
+  test('an app pulled past either end stays under the finger while others close', () => {
+    const pulls = [
+      { front: 't1', dx: 150, closed: ['t2', 't3'] },
+      { front: 't4', dx: -150, closed: ['t1', 't3'] },
+    ]
+    for (const { front, dx, closed } of pulls) {
+      const h = phone('t1', 't2', 't3', 't4')
+      focus(h, front)
+      const at = { x: MID_X + dx, y: HANDLE_Y }
+      holdHandle(h, at)
+      const pulled = offset(h, front)
+      expect(Math.abs(pulled)).toBeGreaterThan(0)
+      for (const id of closed) {
+        remove(h, id)
+        expect(offset(h, front)).toBeCloseTo(pulled, 6)
+      }
+      lift(h, at)
+      expectApp(h, front)
+    }
   })
 
   test('a window that opens during a switch takes the front', () => {

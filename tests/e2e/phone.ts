@@ -16,8 +16,10 @@ export interface DragPlan {
   readonly stepMs: number
   /** How long the finger rests before it lifts (a rest leaves no velocity). */
   readonly holdMs: number
-  /** Leaves the finger down; `touchEnd` ends the drag. */
+  /** Leaves the finger down; `liftTouch` or `cancelTouch` ends the drag. */
   readonly stayDown?: boolean
+  /** Where the finger lifts, when its last travel comes only with the release. */
+  readonly liftAt?: Point
 }
 
 export const SLOW: Omit<DragPlan, 'to'> = { steps: 12, stepMs: 16, holdMs: 200 }
@@ -109,7 +111,7 @@ export async function drag(
         })
       }
       await wait(plan.holdMs)
-      if (!plan.stayDown) send('pointerup', plan.to)
+      if (!plan.stayDown) send('pointerup', plan.liftAt ?? plan.to)
     },
     { selector, from, plan, pointerId: POINTER_ID },
   )
@@ -147,9 +149,9 @@ export async function openOverview(page: Page): Promise<void> {
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
 }
 
-/** Opens terminals until `count` windows are open, the last one in front. */
-export async function openTerminals(page: Page, count: number): Promise<void> {
-  for (let next = 2; next <= count; next++) {
+/** Opens terminals `first` to `last`, each in front of the one before it. */
+export async function openTerminals(page: Page, last: number, first = 2): Promise<void> {
+  for (let next = first; next <= last; next++) {
     await page.keyboard.press('Alt+Shift+Enter')
     await expect.poll(async () => (await snapshot(page)).focusedId).toBe(`terminal-${next}`)
   }
