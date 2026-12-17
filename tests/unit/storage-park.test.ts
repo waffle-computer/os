@@ -154,6 +154,8 @@ test('a superseded runtime closes, then boots again from the saved disk with the
   await harness.session.open()
   const { bootId } = harness.session.state
   storage(harness, { status: 'ready', parked: true })
+  // The parked state reaches listeners once this turn yields; watch only what follows it.
+  await Promise.resolve()
   const states = settled(harness, (state) => state.phase === Phase.Ready)
 
   lose(harness, SUPERSEDED_LOSS)
