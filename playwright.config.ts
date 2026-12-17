@@ -12,11 +12,6 @@ const port = process.env.PREVIEW_PORT ?? String(await getPort({ host }))
 process.env.PREVIEW_PORT = port
 const baseURL = `http://${host}:${port}`
 const hardwareTag = new RegExp(HARDWARE_GPU_TAG)
-/**
- * Firefox clicks only when a touch lifts within 300 ms. A page that stalls between the two events
- * of a `tap()` would hold it for longer, and the tap would do nothing.
- */
-const MAX_TAP_MS = 60_000
 
 // `WAFFLE_E2E_GPU=hardware` runs only the hardware-adapter specs on a real GPU.
 const projects: Project[] =
@@ -33,14 +28,7 @@ const projects: Project[] =
       ]
     : [
         { name: 'chromium', grepInvert: hardwareTag, use: { browserName: 'chromium' } },
-        {
-          name: 'firefox',
-          grepInvert: hardwareTag,
-          use: {
-            browserName: 'firefox',
-            launchOptions: { firefoxUserPrefs: { 'apz.max_tap_time': MAX_TAP_MS } },
-          },
-        },
+        { name: 'firefox', grepInvert: hardwareTag, use: { browserName: 'firefox' } },
         { name: 'webkit', grepInvert: hardwareTag, use: { browserName: 'webkit' } },
       ]
 

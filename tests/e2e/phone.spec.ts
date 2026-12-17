@@ -21,11 +21,13 @@ import {
   visiblePart,
   WIDTH,
 } from './phone'
+import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { confirmBar, halted, test } from './workspace'
 
 test.use(PHONE)
+test.use(SLOW_TAPS)
 
 const WAYLAND = '.wayland-window'
 const SHM_RED = [0xff, 0x20, 0x10, 0xff]
