@@ -1,0 +1,293 @@
+import { NO_CONFIGURE } from '../wm/contract'
+import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
+import { WlDisplayError } from './protocol/enums'
+import type { ShmManager } from './shm'
+import { childrenOf, isEffectivelySynchronized, removeSubsurface } from './subsurfaces'
+import {
+  emptyPendingState,
+  requestedViewport,
+  SurfaceRole,
+  type ContentUpdate,
+  type PendingSurfaceState,
+  type PlacedSubsurface,
+  type SubsurfaceState,
+  type SurfaceBuffer,
+  type SurfaceRoleValue,
+  type SurfaceState,
+} from './surface'
+import { BufferKind, type WebGpuManager } from './webgpu'
+import { ProtocolError } from './wire'
+
+/** What a content update needs of its connection. */
+export interface UpdateContext {
+  readonly connectionGen: number
+  readonly shm: ShmManager
+  readonly webGpu: WebGpuManager
+}
+
+/**
+ * What one update changed: its surface first, then every subsurface it took along. Each list
+ * names a surface at most once, so a later update of the same surface needs a list of its own.
+ */
+export type AppliedUpdate = readonly SurfaceCommitEvent[]
+
+/** Surfaces the page draws. Others keep their buffer, unread, until they get such a role. */
+const DRAWN_ROLES: ReadonlySet<SurfaceRoleValue> = new Set([
+  SurfaceRole.Toplevel,
+  SurfaceRole.Popup,
+  SurfaceRole.Subsurface,
+])
+
+/** `wl_surface.commit`. A synchronized surface waits for its parent, so it changes nothing yet. */
+export function commitSurfaceTree(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate {
+  const update = takeUpdate(ctx, surface)
+  const sub = surface.subsurface
+  if (!sub || !isEffectivelySynchronized(surface)) return applyUpdate(ctx, update)
+  if (sub.waiting) mergeUpdate(ctx, sub.waiting, update)
+  else sub.waiting = update
+  return []
+}
+
+/** Holds the buffer and takes along what the subsurfaces have waiting at this moment. */
+function takeUpdate({ shm }: UpdateContext, surface: SurfaceState): ContentUpdate {
+  const state = surface.pending
+  surface.pending = emptyPendingState()
+  state.viewport = requestedViewport(surface)
+  if (state.pendingBuffer?.kind === BufferKind.Shm) shm.acquireBuffer(state.pendingBuffer)
+  const children = new Map<SurfaceState, ContentUpdate>()
+  for (const child of childrenOf(surface)) {
+    if (child.waiting) children.set(child.surface, child.waiting)
+    child.waiting = null
+  }
+  return { surface, state, children }
+}
+
+/** Folds a newer update of the same surface into one that still waits. */
+function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentUpdate): void {
+  mergeState(ctx, waiting.state, newer.state)
+  for (const [surface, update] of newer.children) {
+    const earlier = waiting.children.get(surface)
+    if (earlier) mergeUpdate(ctx, earlier, update)
+    else waiting.children.set(surface, update)
+  }
+}
+
+function mergeState(
+  ctx: UpdateContext,
+  target: PendingSurfaceState,
+  newer: PendingSurfaceState,
+): void {
+  if (newer.attachChanged) {
+    if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
+    target.attachChanged = true
+    target.pendingBuffer = newer.pendingBuffer
+  }
+  target.offsetX += newer.offsetX
+  target.offsetY += newer.offsetY
+  for (const rect of newer.surfaceDamage) target.surfaceDamage.push(rect)
+  for (const rect of newer.bufferDamage) target.bufferDamage.push(rect)
+  for (const callback of newer.frameCallbacks) target.frameCallbacks.push(callback)
+  if (newer.opaqueRegionChanged) {
+    target.opaqueRegionChanged = true
+    target.opaqueRegion = newer.opaqueRegion
+  }
+  if (newer.inputRegionChanged) {
+    target.inputRegionChanged = true
+    target.inputRegion = newer.inputRegion
+  }
+  target.bufferScale = newer.bufferScale ?? target.bufferScale
+  target.bufferTransform = newer.bufferTransform ?? target.bufferTransform
+  target.viewport = newer.viewport
+  target.stack = newer.stack ?? target.stack
+}
+
+function supersedeBuffer(
+  { shm, webGpu }: UpdateContext,
+  waiting: SurfaceBuffer,
+  next: SurfaceBuffer | null,
+): void {
+  if (waiting.kind === BufferKind.Shm) {
+    shm.releaseBuffer(waiting)
+    return
+  }
+  if (waiting !== next) webGpu.replaceAttachment(waiting)
+}
+
+function applyUpdate(ctx: UpdateContext, update: ContentUpdate): AppliedUpdate {
+  const events = [applyState(ctx, update.surface, update.state)]
+  for (const child of update.children.values()) {
+    for (const event of applyUpdate(ctx, child)) events.push(event)
+  }
+  return events
+}
+
+function applyState(
+  ctx: UpdateContext,
+  surface: SurfaceState,
+  state: PendingSurfaceState,
+): SurfaceCommitEvent {
+  if (state.stack) {
+    const exists = ({ sub }: PlacedSubsurface) => !sub.destroyed
+    const { below, above } = state.stack
+    surface.committedStack = { below: below.filter(exists), above: above.filter(exists) }
+  }
+  if (state.attachChanged) replaceCommittedBuffer(ctx, surface, state.pendingBuffer)
+  if (state.bufferScale !== null) surface.committedScale = state.bufferScale
+  if (state.bufferTransform !== null) surface.committedTransform = state.bufferTransform
+  if (state.opaqueRegionChanged) surface.committedOpaqueRegion = state.opaqueRegion
+  if (state.inputRegionChanged) surface.committedInputRegion = state.inputRegion
+  surface.committedViewport = state.viewport
+  for (const callback of state.frameCallbacks) surface.committedFrameCallbacks.push(callback)
+  if (surface.committedBuffer?.kind === BufferKind.WebGpu) {
+    ctx.webGpu.commitBuffer(surface.committedBuffer, state.attachChanged)
+  }
+  return describeCommit(ctx, surface, state)
+}
+
+/** The update held the next buffer since its commit, so only the previous one changes hands. */
+function replaceCommittedBuffer(
+  { shm }: UpdateContext,
+  surface: SurfaceState,
+  next: SurfaceBuffer | null,
+): void {
+  const previous = surface.committedBuffer
+  const released = surface.committedBufferReleased
+  surface.committedBuffer = next
+  surface.committedBufferReleased = false
+  if (previous?.kind === BufferKind.Shm && !released) shm.releaseBuffer(previous)
+}
+
+function isDrawn({ role, roleObjectId }: SurfaceState): boolean {
+  return role !== null && roleObjectId !== null && DRAWN_ROLES.has(role)
+}
+
+function snapshotSubsurface({ sub, x, y }: PlacedSubsurface): SubsurfaceSnapshot {
+  const { surface, link } = sub
+  return { surfaceId: surface.id, incarnation: surface.incarnation, link, x, y }
+}
+
+function describeCommit(
+  { connectionGen, shm, webGpu }: UpdateContext,
+  surface: SurfaceState,
+  state: PendingSurfaceState,
+): SurfaceCommitEvent {
+  surface.commitSeq++
+  const committed = surface.committedBuffer
+  const unread = committed !== null && !surface.committedBufferReleased
+  return {
+    connectionGen,
+    surfaceId: surface.id,
+    surfaceIncarnation: surface.incarnation,
+    commitSeq: surface.commitSeq,
+    buffer: committed?.kind === BufferKind.Shm ? shm.snapshotBuffer(committed) : null,
+    webGpuBuffer: committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null,
+    bufferChanged: state.attachChanged,
+    bufferNeedsRead: unread && isDrawn(surface),
+    surfaceDamage: state.surfaceDamage,
+    bufferDamage: state.bufferDamage,
+    bufferScale: surface.committedScale,
+    bufferTransform: surface.committedTransform,
+    offsetX: state.offsetX,
+    offsetY: state.offsetY,
+    opaqueRegion: surface.committedOpaqueRegion,
+    inputRegion: surface.committedInputRegion,
+    viewport: surface.committedViewport,
+    windowGeometry: null,
+    answers: NO_CONFIGURE,
+    subsurfacesBelow: surface.committedStack.below.map(snapshotSubsurface),
+    subsurfacesAbove: surface.committedStack.above.map(snapshotSubsurface),
+    hasFrameCallbacks: surface.committedFrameCallbacks.length > 0,
+  }
+}
+
+/** A buffer the surface committed before it became a subsurface, which nothing has read yet. */
+export function showUnreadBuffer(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate {
+  const buffer = surface.committedBuffer
+  if (buffer?.kind !== BufferKind.Shm || surface.committedBufferReleased) return []
+  const state = emptyPendingState()
+  state.attachChanged = true
+  state.bufferDamage.push({ x: 0, y: 0, width: buffer.width, height: buffer.height })
+  return [describeCommit(ctx, surface, state)]
+}
+
+/** Applies what waits on the surface, or below it, if no parent synchronizes that any more. */
+export function releaseUpdates(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate[] {
+  if (isEffectivelySynchronized(surface)) return []
+  const applied: AppliedUpdate[] = []
+  const sub = surface.subsurface
+  if (sub?.waiting) {
+    const update = sub.waiting
+    sub.waiting = null
+    applied.push(applyUpdate(ctx, update))
+  }
+  for (const child of childrenOf(surface)) {
+    for (const update of releaseUpdates(ctx, child.surface)) applied.push(update)
+  }
+  return applied
+}
+
+/**
+ * Everything the surface committed that still waits, the oldest first: what each waiting update
+ * of its parent took along, and then what came after the last of those.
+ */
+function waitingUpdates(surface: SurfaceState): ContentUpdate[] {
+  const sub = surface.subsurface
+  if (!sub) return []
+  const taken = waitingUpdates(sub.parent).flatMap((update) => update.children.get(surface) ?? [])
+  return sub.waiting ? taken.concat(sub.waiting) : taken
+}
+
+export function waitingStates(surface: SurfaceState): PendingSurfaceState[] {
+  return waitingUpdates(surface).map((update) => update.state)
+}
+
+function withdrawUpdates(sub: SubsurfaceState): ContentUpdate[] {
+  const updates = waitingUpdates(sub.surface)
+  for (const update of waitingUpdates(sub.parent)) update.children.delete(sub.surface)
+  sub.waiting = null
+  return updates
+}
+
+/** Ends a subsurface. Its surface lives on by itself, so what it has waiting applies at once. */
+export function endSubsurface(ctx: UpdateContext, sub: SubsurfaceState): AppliedUpdate[] {
+  const waiting = withdrawUpdates(sub)
+  removeSubsurface(sub)
+  return waiting.map((update) => applyUpdate(ctx, update)).concat(releaseUpdates(ctx, sub.surface))
+}
+
+/** Lets go of every buffer of a surface that is being destroyed and no longer has children. */
+export function dropSurfaceContent(ctx: UpdateContext, surface: SurfaceState): void {
+  const { subsurface } = surface
+  const waiting = subsurface ? withdrawUpdates(subsurface) : []
+  for (const { state } of waiting) dropWaitingBuffer(ctx, state.pendingBuffer)
+  if (surface.pending.pendingBuffer?.kind === BufferKind.WebGpu) {
+    ctx.webGpu.abandonPendingBuffer(surface.pending.pendingBuffer)
+  }
+  surface.pending = emptyPendingState()
+  replaceCommittedBuffer(ctx, surface, null)
+}
+
+function dropWaitingBuffer({ shm, webGpu }: UpdateContext, buffer: SurfaceBuffer | null): void {
+  if (buffer?.kind === BufferKind.Shm) shm.releaseBuffer(buffer)
+  if (buffer?.kind === BufferKind.WebGpu) webGpu.abandonPendingBuffer(buffer)
+}
+
+export function queueSurfaceFrameCallback(
+  surface: SurfaceState,
+  callbackId: number,
+  maxCallbacks: number,
+): void {
+  let total =
+    surface.pending.frameCallbacks.length +
+    surface.committedFrameCallbacks.length +
+    surface.publishingCallbacks
+  for (const state of waitingStates(surface)) total += state.frameCallbacks.length
+  if (total >= maxCallbacks) {
+    throw new ProtocolError(
+      surface.id,
+      WlDisplayError.NoMemory,
+      `frame callback quota ${maxCallbacks} exceeded`,
+    )
+  }
+  surface.pending.frameCallbacks.push(callbackId)
+}

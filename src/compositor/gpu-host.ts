@@ -5,6 +5,7 @@ import type {
 } from '../session/wayland'
 import type { GpuKey, GpuTarget } from './ports'
 import { WaffleWebgpuSurfaceV1RevokeReason as Reason } from './protocol/enums'
+import { surfaceKey } from './surface-turns'
 import { WorkerInType, type WorkerInMessage, type SurfaceCommitPayload } from './worker-protocol'
 
 interface OpenClient {
@@ -20,10 +21,6 @@ interface Reservation {
 
 function keyOf(key: GpuKey): string {
   return `${key.connectionGen}:${key.bindingKey}:${key.resizeGeneration}`
-}
-
-export function surfaceKey(connectionGen: number, surfaceId: number, incarnation: number): string {
-  return `${connectionGen}:${surfaceId}:${incarnation}`
 }
 
 function targetKey(target: GpuTarget): string {

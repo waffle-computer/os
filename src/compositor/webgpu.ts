@@ -56,6 +56,8 @@ export interface WebGpuManagerCallbacks {
   abandonTicket(bindingKey: number, resizeGeneration: number, ticket: number): void
   sendBufferRelease(bufferId: number): void
   sendRevoked(objectId: number, reason: number): void
+  /** What the surface has committed but not applied. */
+  waitingStates(surface: SurfaceState): readonly PendingSurfaceState[]
 }
 
 function previousLogicalSize(surface: SurfaceState): { width: number; height: number } | null {
@@ -394,8 +396,9 @@ export class WebGpuManager {
     const now = Math.round(performance.now())
     for (const buffer of binding.publishing.values()) this.#finishPublication(buffer, now)
     binding.publishing.clear()
-    const cached = binding.surface.subsurface?.cachedState
-    if (cached) this.discardRevokedAttachment(cached)
+    for (const state of this.#callbacks.waitingStates(binding.surface)) {
+      this.discardRevokedAttachment(state)
+    }
     for (const buf of binding.liveBuffers) {
       this.abandonPendingBuffer(buf)
     }

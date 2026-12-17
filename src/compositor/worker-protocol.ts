@@ -9,6 +9,7 @@ import type {
   PopupStateSnapshot,
   Rect,
   SelectionOfferEvent,
+  SubsurfaceLink,
   SubsurfaceSnapshot,
   TextInputCommitPayload,
   TextInputStateEvent,
@@ -64,6 +65,8 @@ export const WorkerOutType = {
   PopupUnmapped: 'popup-unmapped',
   SurfaceCommit: 'surface-commit',
   SurfaceTreeCommit: 'surface-tree-commit',
+  SubsurfaceRemoved: 'subsurface-removed',
+  SurfaceRetired: 'surface-retired',
   CursorUpdated: 'cursor-updated',
   PointerLockRequest: 'pointer-lock-request',
   PointerLockCancel: 'pointer-lock-cancel',
@@ -335,6 +338,19 @@ export type WorkerOutMessage =
       readonly group: number
       readonly revision: number
       readonly updates: readonly SurfaceCommitPayload[]
+    }
+  | {
+      /** Hides the surface at once, ahead of commits that are still in its queue. */
+      readonly type: typeof WorkerOutType.SubsurfaceRemoved
+      readonly connectionGen: number
+      readonly subsurface: SubsurfaceLink
+    }
+  | {
+      /** The last message about the surface. */
+      readonly type: typeof WorkerOutType.SurfaceRetired
+      readonly connectionGen: number
+      readonly surfaceId: number
+      readonly surfaceIncarnation: number
     }
   | {
       readonly type: typeof WorkerOutType.CursorUpdated

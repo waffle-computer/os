@@ -103,12 +103,19 @@ export interface CommittedWebGpuBufferSnapshot {
   readonly height: number
 }
 
-export interface SubsurfaceSnapshot {
+/**
+ * A surface in its role as a subsurface. Every `get_subsurface` gets a higher `link`, so a commit
+ * that still names an ended role cannot take the surface back from its next parent.
+ */
+export interface SubsurfaceLink {
   readonly surfaceId: number
   readonly incarnation: number
+  readonly link: number
+}
+
+export interface SubsurfaceSnapshot extends SubsurfaceLink {
   readonly x: number
   readonly y: number
-  readonly synchronized: boolean
 }
 
 export interface ViewportSnapshot {
@@ -148,8 +155,6 @@ export interface SurfaceCommitEvent {
   readonly answers: number
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
-  /** This commit added or reordered subsurfaces. */
-  readonly stackChanged: boolean
   readonly hasFrameCallbacks: boolean
 }
 
@@ -233,8 +238,12 @@ export interface PointerLockTarget {
 
 export interface CompositorSink {
   closeFd(handle: number): void
-  /** One `wl_surface.commit`: the surface, then every synchronized descendant it applied. */
+  /** One content update: the surface, then every synchronized descendant it took along. */
   onSurfaceCommitted?(events: readonly SurfaceCommitEvent[]): void
+  /** The role object or a parent is gone, which hides the surface whatever is committed. */
+  onSubsurfaceRemoved?(connectionGen: number, subsurface: SubsurfaceLink): void
+  /** No later event names the surface as this incarnation. */
+  onSurfaceRetired?(connectionGen: number, surfaceId: number, incarnation: number): void
   onToplevelRegistered?(registration: ToplevelRegistration): void
   /** Metadata changed (title, app id, size limits, parent); never window state. */
   onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void

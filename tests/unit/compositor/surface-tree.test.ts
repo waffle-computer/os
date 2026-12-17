@@ -1,0 +1,186 @@
+import { beforeEach, describe, expect, test } from 'bun:test'
+import type { SubsurfaceSnapshot } from '../../../src/compositor/index'
+import {
+  SurfaceTrees,
+  type CommittedSurface,
+  type Placement,
+} from '../../../src/compositor/surface-tree'
+
+const CONNECTION = 1
+const WINDOW = 'window'
+const keyOf = (surfaceId: number) => `${CONNECTION}:${surfaceId}:1`
+
+let trees: SurfaceTrees<string>
+/** Every placement reported since the last call of `reported`. */
+let moves: string[] = []
+
+function describePlacement({ root, x, y, z, visible }: Placement<string>): string {
+  if (root === null) return 'nowhere'
+  return `${root} ${x},${y} z${z}${visible ? '' : ' hidden'}`
+}
+
+const where = (surfaceId: number) => describePlacement(trees.placementOf(keyOf(surfaceId)))
+const reported = () => moves.splice(0)
+
+const child = (surfaceId: number, link = 1, x = 0, y = 0): SubsurfaceSnapshot => ({
+  surfaceId,
+  incarnation: 1,
+  link,
+  x,
+  y,
+})
+
+/** What the host does for a commit with a frame. */
+function show(surfaceId: number, state: Partial<CommittedSurface> = {}): void {
+  trees.announce(keyOf(surfaceId))
+  place(surfaceId, state)
+  trees.setDrawn(keyOf(surfaceId), true)
+}
+
+function place(surfaceId: number, state: Partial<CommittedSurface> = {}): boolean {
+  return trees.commit(keyOf(surfaceId), {
+    connectionGen: CONNECTION,
+    logicalWidth: 10,
+    logicalHeight: 10,
+    inputRegion: null,
+    subsurfacesBelow: [],
+    subsurfacesAbove: [],
+    ...state,
+  })
+}
+
+const unlink = (surfaceId: number, link: number) =>
+  trees.unlink(CONNECTION, { surfaceId, incarnation: 1, link })
+
+beforeEach(() => {
+  moves = []
+  trees = new SurfaceTrees((key, placement) => {
+    moves.push(`${key.split(':')[1]} ${describePlacement(placement)}`)
+  })
+  trees.openRoot(keyOf(1), WINDOW)
+})
+
+describe('places in a tree', () => {
+  test('add up over every level, and each surface stays with its own subsurfaces', () => {
+    show(4)
+    show(3, { subsurfacesBelow: [child(4, 1, 1, 2)] })
+    show(2)
+    show(1, { subsurfacesBelow: [child(2, 1, 5, 5)], subsurfacesAbove: [child(3, 1, 10, 20)] })
+    expect([1, 2, 3, 4].map(where)).toEqual([
+      'window 0,0 z0',
+      'window 5,5 z-1',
+      'window 10,20 z2',
+      'window 11,22 z1',
+    ])
+  })
+
+  test('are hidden below a surface without a frame, and come back with it', () => {
+    show(3)
+    show(2, { subsurfacesAbove: [child(3)] })
+    show(1, { subsurfacesAbove: [child(2)] })
+    trees.setDrawn(keyOf(2), false)
+    expect([2, 3].map(where)).toEqual(['window 0,0 z1 hidden', 'window 0,0 z2 hidden'])
+    trees.setDrawn(keyOf(2), true)
+    expect([2, 3].map(where)).toEqual(['window 0,0 z1', 'window 0,0 z2'])
+  })
+
+  test('are reported only when they change', () => {
+    show(2)
+    show(3)
+    show(1, { subsurfacesAbove: [child(2), child(3)] })
+    reported()
+    place(1, { subsurfacesAbove: [child(2), child(3)] })
+    place(2)
+    expect(reported()).toEqual([])
+    place(1, { subsurfacesAbove: [child(2), child(3, 1, 7, 8)] })
+    expect(reported()).toEqual(['3 window 7,8 z2'])
+  })
+})
+
+describe('a surface that loses its role', () => {
+  test('goes at once, with its own subsurfaces', () => {
+    show(3)
+    show(2, { subsurfacesAbove: [child(3)] })
+    show(1, { subsurfacesAbove: [child(2)] })
+    unlink(2, 1)
+    expect([1, 2, 3].map(where)).toEqual(['window 0,0 z0', 'nowhere', 'nowhere'])
+    expect(trees.hitTest(keyOf(1), 1, 1)?.key).toBe(keyOf(1))
+  })
+
+  test('is not brought back by a commit from before', () => {
+    show(2)
+    unlink(2, 1)
+    show(1, { subsurfacesAbove: [child(2, 1)] })
+    expect(where(2)).toBe('nowhere')
+    place(1, { subsurfacesAbove: [child(2, 2)] })
+    expect(where(2)).toBe('window 0,0 z1')
+  })
+
+  test('stays in its new window when the old window commits late', () => {
+    trees.openRoot(keyOf(5), 'other')
+    show(2)
+    show(5, { subsurfacesAbove: [child(2, 2)] })
+    show(1, { subsurfacesAbove: [child(2, 1)] })
+    expect(where(2)).toBe('other 0,0 z1')
+  })
+})
+
+describe('a closed window', () => {
+  test('lets go of its subsurfaces, and its late commits place nothing', () => {
+    show(2)
+    show(1, { subsurfacesAbove: [child(2)] })
+    trees.closeRoot(keyOf(1))
+    expect([1, 2].map(where)).toEqual(['nowhere', 'nowhere'])
+    expect(place(1, { subsurfacesAbove: [child(2)] })).toBe(false)
+    expect(where(2)).toBe('nowhere')
+  })
+
+  test('gives its subsurfaces to the next window, with the frames they have', () => {
+    show(2)
+    show(1, { subsurfacesAbove: [child(2, 1, 3, 4)] })
+    trees.closeRoot(keyOf(1))
+    trees.openRoot(keyOf(6), 'next')
+    show(6, { subsurfacesAbove: [child(2, 1, 3, 4)] })
+    expect(where(2)).toBe('next 3,4 z1')
+  })
+})
+
+describe('what is remembered', () => {
+  test('is nothing of a surface that is only named and then dropped', () => {
+    place(1, { subsurfacesAbove: [child(2)] })
+    expect(trees.has(keyOf(2))).toBe(true)
+    place(1)
+    expect(trees.has(keyOf(2))).toBe(false)
+  })
+
+  test('is a surface with frames until it is gone', () => {
+    show(2)
+    show(1, { subsurfacesAbove: [child(2)] })
+    place(1)
+    expect(trees.has(keyOf(2))).toBe(true)
+    trees.forget(keyOf(2))
+    expect(trees.has(keyOf(2))).toBe(false)
+  })
+
+  test('is nothing of a client that disconnects', () => {
+    show(2)
+    trees.forgetConnection(CONNECTION)
+    expect([1, 2].map((id) => trees.has(keyOf(id)))).toEqual([false, false])
+  })
+})
+
+describe('a hit test', () => {
+  test('finds the topmost surface that takes input there', () => {
+    show(2, { inputRegion: [{ x: 0, y: 0, width: 2, height: 2 }] })
+    show(1, { subsurfacesAbove: [child(2, 1, 4, 4)] })
+    expect(trees.hitTest(keyOf(1), 5, 5)).toEqual({ key: keyOf(2), x: 1, y: 1 })
+    expect(trees.hitTest(keyOf(1), 8, 8)).toEqual({ key: keyOf(1), x: 8, y: 8 })
+    expect(trees.hitTest(keyOf(1), 12, 12)).toBeNull()
+  })
+
+  test('also gives positions outside the surface that is asked for', () => {
+    show(2)
+    show(1, { subsurfacesAbove: [child(2, 1, 4, 4)] })
+    expect(trees.toSurface(keyOf(2), 1, 2)).toEqual({ x: -3, y: -2 })
+  })
+})

@@ -38,7 +38,7 @@ describe('a client cursor', () => {
         .events(CLIENT)
         .find((e) => e.objectId === Id.Pointer && e.opcode === WlPointerEvent.Enter)
     await gate.waitFor(() => entered() !== undefined, 'pointer focus')
-    serial = entered()!.firstArg
+    serial = entered()!.args[0]!
   })
 
   afterEach(() => gate.dispose())

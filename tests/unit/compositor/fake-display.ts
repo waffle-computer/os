@@ -37,6 +37,8 @@ export class FakeDisplay implements DisplayHost {
   presents = 0
   /** The frame each display surface shows, by surface id in creation order from 1. */
   readonly visible = new Map<number, DisplayHostShmFrame>()
+  /** The canvas of each display surface that is not disposed. */
+  readonly canvases = new Map<number, HTMLCanvasElement>()
   readonly #pending = new Set<PendingPresent>()
   readonly #disposed = new Set<number>()
   #nextSurfaceId = 1
@@ -45,8 +47,9 @@ export class FakeDisplay implements DisplayHost {
     return this.#pending.size
   }
 
-  createSurface(): DisplayHostSurface {
+  createSurface(canvas: HTMLCanvasElement): DisplayHostSurface {
     const id = this.#nextSurfaceId++
+    this.canvases.set(id, canvas)
     return {
       id,
       presentShm: (frame) => {
@@ -62,6 +65,7 @@ export class FakeDisplay implements DisplayHost {
       dispose: () => {
         if (this.#disposed.has(id)) return
         this.#disposed.add(id)
+        this.canvases.delete(id)
         this.#reject(id, 'Surface disposed', [PresentStage.Staged, PresentStage.Posted])
         this.#hide(id)
       },

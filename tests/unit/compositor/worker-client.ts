@@ -2,15 +2,19 @@ import {
   InterfaceName,
   WlCompositorRequest,
   WlPointerRequest,
+  WlRegionRequest,
   WlSeatRequest,
   WlShmFormat,
   WlShmPoolRequest,
   WlShmRequest,
   WlSubcompositorRequest,
+  WlSubsurfaceRequest,
   WlSurfaceRequest,
+  XdgPopupRequest,
   XdgPositionerRequest,
   XdgSurfaceEvent,
   XdgSurfaceRequest,
+  XdgToplevelRequest,
   XdgWmBaseRequest,
 } from '../../../src/compositor/index'
 import { bindWaylandGlobal, buildCoreGlobalsBatch, encodeWaylandReq } from '../../wayland-helpers'
@@ -46,6 +50,12 @@ export const Id = {
   FrameCallback: 25,
   Inner: 26,
   InnerSub: 27,
+  Other: 28,
+  OtherXdg: 29,
+  OtherRole: 30,
+  Region: 31,
+  ParentSub: 32,
+  Touch: 33,
 } as const
 
 /** Buffer widths, which tell the pixel reads and the frames on screen apart. */
@@ -60,7 +70,7 @@ const wmBase = (opcode: number, args: number[]) =>
   encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, opcode, args)
 const positioner = (opcode: number, args: number[]) =>
   encodeWaylandReq(Id.Positioner, InterfaceName.XdgPositioner, opcode, args)
-const createBuffer = (id: number, size: number) =>
+export const createBuffer = (id: number, size: number) =>
   encodeWaylandReq(Id.Pool, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
     id,
     0,
@@ -92,16 +102,31 @@ export const makeSubsurface = (id: number, child: number, parent: number) =>
     [id, child, parent],
   )
 
+export const createSurface = (id: number) => compositor(WlCompositorRequest.CreateSurface, [id])
+
+/** The requests of a `wl_subsurface`, by its own id. Siblings are named by their surface. */
+export const place = (id: number, x: number, y: number) =>
+  subsurface(id, WlSubsurfaceRequest.SetPosition, [x, y])
+export const setDesync = (id: number) => subsurface(id, WlSubsurfaceRequest.SetDesync)
+export const setSync = (id: number) => subsurface(id, WlSubsurfaceRequest.SetSync)
+export const leave = (id: number) => subsurface(id, WlSubsurfaceRequest.Destroy)
+export const below = (id: number, sibling: number) =>
+  subsurface(id, WlSubsurfaceRequest.PlaceBelow, [sibling])
+export const above = (id: number, sibling: number) =>
+  subsurface(id, WlSubsurfaceRequest.PlaceAbove, [sibling])
+export const destroySurface = (id: number) => surface(id, WlSurfaceRequest.Destroy)
+
 /** Globals, the surfaces, and one buffer of each width. */
 export const setup = [
   buildCoreGlobalsBatch(),
   bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, Id.Subcompositor),
   bindWaylandGlobal(4, InterfaceName.XdgWmBase, 6, Id.WmBase),
   bindWaylandGlobal(6, InterfaceName.WlSeat, 7, Id.Seat),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Parent]),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Child]),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Grandchild]),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Inner]),
+  createSurface(Id.Parent),
+  createSurface(Id.Child),
+  createSurface(Id.Grandchild),
+  createSurface(Id.Inner),
+  createSurface(Id.Other),
   encodeWaylandReq(Id.Shm, InterfaceName.WlShm, WlShmRequest.CreatePool, [
     Id.Pool,
     0,
@@ -112,14 +137,32 @@ export const setup = [
   createBuffer(Id.TinyBuffer, TINY),
 ]
 
-/** Makes the parent surface a window. It maps once its configure is acknowledged. */
-export const openWindow = [
-  wmBase(XdgWmBaseRequest.GetXdgSurface, [Id.ParentXdg, Id.Parent]),
-  encodeWaylandReq(Id.ParentXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [
-    Id.ParentRole,
-  ]),
-  commit(Id.Parent),
+/**
+ * The parent surface as a desynchronized subsurface of one that never draws. The worker reads its
+ * frames as it does a window's, and there is no configure to wait for.
+ */
+export const setupDrawn = setup.concat(
+  makeSubsurface(Id.ParentSub, Id.Parent, Id.Other),
+  subsurface(Id.ParentSub, WlSubsurfaceRequest.SetDesync),
+)
+
+/** Makes a surface a window. It maps once its configure is acknowledged. */
+const openToplevel = (id: number, xdgId: number, roleId: number) => [
+  wmBase(XdgWmBaseRequest.GetXdgSurface, [xdgId, id]),
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [roleId]),
+  commit(id),
 ]
+export const openWindow = openToplevel(Id.Parent, Id.ParentXdg, Id.ParentRole)
+export const openOther = openToplevel(Id.Other, Id.OtherXdg, Id.OtherRole)
+
+/** Destroys a window's role objects and leaves its surface without a buffer, as GTK does. */
+const hideToplevel = (id: number, xdgId: number, roleId: number) => [
+  encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.Destroy),
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.Destroy),
+  ...unmap(id),
+]
+export const hideWindow = hideToplevel(Id.Parent, Id.ParentXdg, Id.ParentRole)
+export const hideOther = hideToplevel(Id.Other, Id.OtherXdg, Id.OtherRole)
 
 /** Makes the child surface a popup of that window. */
 export const openPopup = [
@@ -135,13 +178,21 @@ export const openPopup = [
   commit(Id.Child),
 ]
 
+/** Destroys the popup's role objects and its positioner, and leaves its surface without a buffer. */
+export const closePopup = [
+  encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Destroy),
+  encodeWaylandReq(Id.ChildXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.Destroy),
+  positioner(XdgPositionerRequest.Destroy, []),
+  ...unmap(Id.Child),
+]
+
 export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void> {
   const configures = () =>
     gate
       .events(CLIENT)
       .filter((e) => e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure)
   await gate.waitFor(() => configures().length > 0, 'a configure')
-  const serial = configures().at(-1)!.firstArg
+  const serial = configures().at(-1)!.args[0]!
   await gate.send(CLIENT, [
     encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial]),
   ])
@@ -153,6 +204,21 @@ export const getPointer = encodeWaylandReq(
   WlSeatRequest.GetPointer,
   [Id.Pointer],
 )
+
+export const getTouch = encodeWaylandReq(Id.Seat, InterfaceName.WlSeat, WlSeatRequest.GetTouch, [
+  Id.Touch,
+])
+
+/** Lets the surface take input in this rectangle only. The next commit applies it. */
+export const setInputRegion = (
+  id: number,
+  rect: readonly [x: number, y: number, width: number, height: number],
+) => [
+  compositor(WlCompositorRequest.CreateRegion, [Id.Region]),
+  encodeWaylandReq(Id.Region, InterfaceName.WlRegion, WlRegionRequest.Add, rect.slice()),
+  surface(id, WlSurfaceRequest.SetInputRegion, [Id.Region]),
+  encodeWaylandReq(Id.Region, InterfaceName.WlRegion, WlRegionRequest.Destroy),
+]
 
 export const setCursor = (serial: number, id: number) =>
   encodeWaylandReq(Id.Pointer, InterfaceName.WlPointer, WlPointerRequest.SetCursor, [

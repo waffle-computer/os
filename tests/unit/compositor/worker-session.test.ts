@@ -37,9 +37,19 @@ import {
   encodeWaylandReq,
 } from '../../wayland-helpers'
 
+/** One frame of surface 10, a desynchronized subsurface, which is read without a configure. */
 function buildSimpleShmCommit(size: number, format: number): Uint8Array {
   return buildCoreGlobalsBatch([
     encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [10]),
+    encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [11]),
+    bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, 12),
+    encodeWaylandReq(
+      12,
+      InterfaceName.WlSubcompositor,
+      WlSubcompositorRequest.GetSubsurface,
+      [13, 10, 11],
+    ),
+    encodeWaylandReq(13, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
     encodeWaylandReq(4, InterfaceName.WlShm, WlShmRequest.CreatePool, [20, 0, size * size * 4]),
     encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
       21,

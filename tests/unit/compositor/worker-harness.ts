@@ -12,7 +12,8 @@ import {
 import { concatWaylandBytes, encodeWaylandReq } from '../../wayland-helpers'
 
 const BYTES_PER_PIXEL = 4
-const FRAME_HEADER_BYTES = 8
+const WORD_BYTES = 4
+const FRAME_HEADER_WORDS = 2
 const HANG_CAP_MS = 4000
 
 interface ReadRequest {
@@ -21,6 +22,12 @@ interface ReadRequest {
     readonly width: number
     readonly rects: readonly { readonly width: number; readonly height: number }[]
   }
+}
+
+interface ClientEvent {
+  readonly objectId: number
+  readonly opcode: number
+  readonly args: readonly number[]
 }
 
 interface ListenerRequest {
@@ -93,10 +100,12 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     output: DEFAULT_OUTPUT_CONFIG,
   })
 
-  async function waitFor(condition: () => boolean, what: string): Promise<void> {
+  async function waitFor(condition: () => boolean, what: string | (() => string)): Promise<void> {
     const deadline = Date.now() + HANG_CAP_MS
     while (!condition()) {
-      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${typeof what === 'string' ? what : what()}`)
+      }
       await new Promise((resolve) => setTimeout(resolve, 1))
     }
   }
@@ -113,18 +122,20 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     })
   }
 
-  function events(client: number): { objectId: number; opcode: number; firstArg: number }[] {
+  /** What the client was sent. The arguments are whole words, so a string is several of them. */
+  function events(client: number): ClientEvent[] {
     const bytes = concatWaylandBytes(sent.get(client) ?? [])
-    const view = new DataView(bytes.buffer)
-    const out = []
-    for (let at = 0; at < bytes.byteLength; at += view.getUint32(at + 4, true) >>> 16) {
-      const word = view.getUint32(at + 4, true)
-      const hasArgs = word >>> 16 > FRAME_HEADER_BYTES
+    const words = new Uint32Array(bytes.buffer)
+    const out: ClientEvent[] = []
+    for (let at = 0; at < words.length;) {
+      const word = words[at + 1]!
+      const end = at + (word >>> 16) / WORD_BYTES
       out.push({
-        objectId: view.getUint32(at, true),
+        objectId: words[at]!,
         opcode: word & 0xffff,
-        firstArg: hasArgs ? view.getUint32(at + FRAME_HEADER_BYTES, true) : 0,
+        args: Array.from(words.subarray(at + FRAME_HEADER_WORDS, end)),
       })
+      at = end
     }
     return out
   }

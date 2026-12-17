@@ -20,7 +20,7 @@ import {
   type WmCommand,
   type WmCommandKindValue,
 } from '../../../src/wm'
-import { FakeDocument, stubGlobalWindow } from '../wm/fake-dom'
+import { FakeDocument, stubGlobalWindow, type FakeElement } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
 import { FakeDisplay } from './fake-display'
 
@@ -32,6 +32,8 @@ export interface HostHarness {
   /** Every command batch the host ran, by command kind. */
   readonly runs: WmCommandKindValue[][]
   readonly mounts: Map<string, HTMLElement>
+  /** Where the host puts popups. */
+  readonly overlay: FakeElement
   readonly posted: WorkerInMessage[]
   readonly display: FakeDisplay
   /** What the host reported as an error, in order. */
@@ -188,6 +190,7 @@ export function createHostHarness(
     engine,
     runs,
     mounts,
+    overlay: overlayRoot,
     posted,
     display,
     errors,

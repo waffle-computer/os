@@ -1,5 +1,13 @@
-import { NO_CONFIGURE } from '../wm/contract'
 import type { WaylandConnection } from './connection'
+import {
+  commitSurfaceTree,
+  dropSurfaceContent,
+  endSubsurface,
+  queueSurfaceFrameCallback,
+  releaseUpdates,
+  showUnreadBuffer,
+  type AppliedUpdate,
+} from './content-updates'
 import type { ProtocolObject } from './objects'
 import {
   InterfaceName,
@@ -30,15 +38,8 @@ import type { ShmPool } from './shm'
 import {
   addSurfaceDamage,
   attachBufferToSurface,
-  commitSurfaceTree,
-  createSubsurface,
   createSurfaceState,
   createViewport,
-  destroySubsurface,
-  queueSurfaceFrameCallback,
-  releaseSurfaceBuffers,
-  renewIncarnations,
-  reorderSubsurface,
   setSurfaceBufferScale,
   setSurfaceBufferTransform,
   setSurfaceOffset,
@@ -50,6 +51,13 @@ import {
   type SurfaceState,
   type ViewportState,
 } from './surface'
+import {
+  childrenOf,
+  createSubsurface,
+  removeSubsurface,
+  reorderSubsurface,
+  setSubsurfacePosition,
+} from './subsurfaces'
 import { BufferKind, type WebGpuBinding } from './webgpu'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
@@ -248,13 +256,7 @@ function handleSurface(
 ): void {
   const surface = obj.data
   if (opcode === WlSurfaceRequest.Destroy) {
-    surface.destroyed = true
-    releaseSurfaceBuffers(surface, conn.shm, conn.webGpu)
-    const gpuBinding = conn.webGpu.getBindingForSurface(surface.id)
-    if (gpuBinding) conn.webGpu.revokeBinding(gpuBinding.bindingKey)
-    conn.surfaces.delete(surface.id)
-    conn.pointerConstraints.surfaceDestroyed(surface.id)
-    conn.destroyClientObject(surface.id)
+    destroySurface(conn, surface)
     return
   }
   if (opcode === WlSurfaceRequest.Attach) {
@@ -322,6 +324,49 @@ function handleSurface(
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown wl_surface#${opcode}`)
 }
 
+function destroySurface(conn: WaylandConnection, surface: SurfaceState): void {
+  const { subsurface } = surface
+  for (const child of childrenOf(surface)) endRole(conn, child)
+  dropSurfaceContent(conn, surface)
+  if (subsurface) {
+    removeSubsurface(subsurface)
+    reportRemoved(conn, subsurface)
+  }
+  surface.destroyed = true
+  const gpuBinding = conn.webGpu.getBindingForSurface(surface.id)
+  if (gpuBinding) conn.webGpu.revokeBinding(gpuBinding.bindingKey)
+  conn.surfaces.delete(surface.id)
+  conn.xdgSurfacesBySurface.delete(surface.id)
+  conn.dropFocus(surface.id)
+  conn.pointerConstraints.surfaceDestroyed(surface.id)
+  conn.retireSurface(surface)
+  conn.destroyClientObject(surface.id)
+}
+
+/** Takes a subsurface off the page, and applies what its surface had waiting for the parent. */
+function endRole(conn: WaylandConnection, sub: SubsurfaceState): void {
+  const applied = endSubsurface(conn, sub)
+  reportRemoved(conn, sub)
+  reportApplied(conn, applied)
+}
+
+function reportRemoved(conn: WaylandConnection, { surface, link }: SubsurfaceState): void {
+  conn.sink.onSubsurfaceRemoved?.(conn.connectionGen, {
+    surfaceId: surface.id,
+    incarnation: surface.incarnation,
+    link,
+  })
+}
+
+/** Reports updates that some other request than `wl_surface.commit` applied. */
+function reportApplied(conn: WaylandConnection, applied: readonly AppliedUpdate[]): void {
+  for (const events of applied) {
+    if (events.length === 0) continue
+    conn.sink.onSurfaceCommitted?.(events)
+    conn.pointerConstraints.updatesApplied(events.map((event) => event.surfaceId))
+  }
+}
+
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
   // Geometry for a discarded frame cannot map an empty window or resize the retained image.
@@ -335,14 +380,12 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     willUnmap = result.willUnmap
   }
 
-  const events = commitSurfaceTree(
-    conn.connectionGen,
-    surface,
-    conn.shm,
-    conn.webGpu,
-    xdgSurface?.committedGeometry ?? null,
-    xdgSurface?.answers ?? NO_CONFIGURE,
-  )
+  const events = commitSurfaceTree(conn, surface).slice()
+  const root = events[0]
+  if (root && xdgSurface) {
+    const { committedGeometry: windowGeometry, answers } = xdgSurface
+    events[0] = { ...root, windowGeometry, answers }
+  }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   conn.pointerConstraints.surfaceCommitted(
     surface.id,
@@ -364,7 +407,7 @@ function notifyXdgCommitOutcome(
     if (xdgSurface.toplevel)
       conn.sink.onToplevelUnmapped?.(conn.connectionGen, xdgSurface.toplevel.id)
     if (xdgSurface.popup) conn.sink.onPopupUnmapped?.(conn.connectionGen, xdgSurface.popup.id)
-    renewIncarnations(xdgSurface.surface, conn.nextIncarnation)
+    conn.retireSurface(xdgSurface.surface)
     return
   }
   if (needsInitialConfigure) {
@@ -434,8 +477,9 @@ function handleSubcompositor(
       InterfaceName.WlSurface,
       obj.id,
     ).data
-    const sub = createSubsurface(subId, surface, parent, obj.id)
+    const sub = createSubsurface(subId, surface, parent, obj.id, conn.nextIncarnation())
     conn.objects.registerClient(subId, InterfaceName.WlSubsurface, obj.version, sub, obj.id)
+    reportApplied(conn, [showUnreadBuffer(conn, surface)])
     return
   }
   throw new ProtocolError(
@@ -453,14 +497,13 @@ function handleSubsurface(
 ): void {
   const sub = obj.data
   if (opcode === WlSubsurfaceRequest.Destroy) {
-    destroySubsurface(sub)
+    if (!sub.destroyed) endRole(conn, sub)
     conn.pointerConstraints.subsurfaceDestroyed()
     conn.destroyClientObject(sub.id)
     return
   }
   if (opcode === WlSubsurfaceRequest.SetPosition) {
-    sub.pendingX = asInt(args[0])
-    sub.pendingY = asInt(args[1])
+    setSubsurfacePosition(sub, asInt(args[0]), asInt(args[1]))
     return
   }
   if (opcode === WlSubsurfaceRequest.PlaceAbove || opcode === WlSubsurfaceRequest.PlaceBelow) {
@@ -478,6 +521,7 @@ function handleSubsurface(
   }
   if (opcode === WlSubsurfaceRequest.SetDesync) {
     sub.synchronized = false
+    if (!sub.destroyed) reportApplied(conn, releaseUpdates(conn, sub.surface))
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown wl_subsurface#${opcode}`)

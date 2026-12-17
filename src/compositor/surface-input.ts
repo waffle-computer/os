@@ -1,0 +1,272 @@
+import { eventMicroseconds } from './pointer-lock'
+import { WlPointerAxis, WlPointerAxisSource, WlPointerButtonState } from './protocol/enums'
+import type { SurfaceHit } from './surface-tree'
+import { WorkerInType, type WorkerInMessage } from './worker-protocol'
+
+const BrowserButton = {
+  Primary: 0,
+  Auxiliary: 1,
+  Secondary: 2,
+  Back: 3,
+  Forward: 4,
+} as const
+
+const LinuxButton = {
+  Left: 0x110,
+  Right: 0x111,
+  Middle: 0x112,
+  Side: 0x113,
+  Extra: 0x114,
+} as const
+
+const TOUCH_POINTER = 'touch'
+const WHEEL_LINE_PX = 16
+const WHEEL_PAGE_PX = 120
+
+function mapPointerButton(button: number): number | null {
+  switch (button) {
+    case BrowserButton.Primary:
+      return LinuxButton.Left
+    case BrowserButton.Auxiliary:
+      return LinuxButton.Middle
+    case BrowserButton.Secondary:
+      return LinuxButton.Right
+    case BrowserButton.Back:
+      return LinuxButton.Side
+    case BrowserButton.Forward:
+      return LinuxButton.Extra
+    default:
+      return null
+  }
+}
+
+function normalizeWheelDelta(delta: number, deltaMode: number): number {
+  if (deltaMode === WheelEvent.DOM_DELTA_LINE) return delta * WHEEL_LINE_PX
+  if (deltaMode === WheelEvent.DOM_DELTA_PAGE) return delta * WHEEL_PAGE_PX
+  return delta
+}
+
+function isHeld(event: PointerEvent): boolean {
+  return event.buttons !== 0
+}
+
+/** A surface under a point, by its name on the page and its `wl_surface` id. */
+export interface InputHit extends SurfaceHit {
+  readonly surfaceId: number
+}
+
+/** The surfaces of one window or popup, as its input sees them. */
+export interface InputSurfaces {
+  readonly connectionGen: number
+  /** The topmost surface that takes input at a point of the root. */
+  hitTest(x: number, y: number): InputHit | null
+  /** The same point in the coordinates of a surface, also outside it. */
+  toSurface(key: string, x: number, y: number): { x: number; y: number } | null
+  /** Whether the surface holds the page's Pointer Lock. */
+  isLocked(key: string): boolean
+}
+
+type PointerEventName =
+  | 'pointerover'
+  | 'pointermove'
+  | 'pointerdown'
+  | 'pointerup'
+  | 'pointercancel'
+  | 'pointerleave'
+
+const ignore = () => {}
+
+/**
+ * Pointer, touch and wheel input of one window or popup. It listens on the root element, because
+ * the canvas under the pointer need not be the surface that takes the input: a surface with a
+ * hole in its input region passes it on to the one below.
+ */
+export class SurfaceInput {
+  readonly #element: HTMLElement
+  readonly #surfaces: InputSurfaces
+  readonly #post: (message: WorkerInMessage) => void
+  /** The surface each touch began on. */
+  readonly #touches = new Map<number, string>()
+  /** The surface the pointer is in, and the last position reported there. */
+  #focus: InputHit | null = null
+
+  constructor(
+    element: HTMLElement,
+    surfaces: InputSurfaces,
+    post: (message: WorkerInMessage) => void,
+  ) {
+    this.#element = element
+    this.#surfaces = surfaces
+    this.#post = post
+    const pressed = WlPointerButtonState.Pressed
+    // `pointerover` also fires for a still pointer when the canvas under it changes.
+    this.#on('pointerover', (event) => void this.#updateFocus(event, isHeld(event)), ignore)
+    this.#on('pointermove', this.#pointerMove, this.#touchMove)
+    this.#on(
+      'pointerdown',
+      (event) => {
+        if (this.#updateFocus(event, false)) this.#button(event, pressed)
+      },
+      this.#touchDown,
+    )
+    this.#on('pointerup', this.#pointerUp, this.#touchUp)
+    this.#on('pointercancel', ignore, this.#touchCancel)
+    this.#on('pointerleave', () => void this.#setFocus(null), ignore)
+    element.addEventListener('wheel', this.#wheel, { passive: true })
+  }
+
+  /** The window or popup closed. The page sends no event for an element that is taken away. */
+  leave(): void {
+    this.#setFocus(null)
+  }
+
+  #on(
+    type: PointerEventName,
+    pointer: (event: PointerEvent) => void,
+    touch: (event: PointerEvent) => void,
+  ): void {
+    this.#element.addEventListener(type, (event) => {
+      if (event.pointerType === TOUCH_POINTER) touch(event)
+      else pointer(event)
+    })
+  }
+
+  #pointOf(event: MouseEvent): { x: number; y: number } {
+    const rect = this.#element.getBoundingClientRect()
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  }
+
+  /**
+   * Which surface has the pointer, and where. A locked pointer stays where the lock began, even
+   * if the canvas moves underneath. While a button is held, the pointer stays with the surface
+   * that was pressed and may be outside it.
+   */
+  #updateFocus(event: PointerEvent, held: boolean): InputHit | null {
+    const focus = this.#focus
+    if (focus && this.#surfaces.isLocked(focus.key)) return focus
+    const { x, y } = this.#pointOf(event)
+    if (focus && held) {
+      const pos = this.#surfaces.toSurface(focus.key, x, y)
+      if (pos) return this.#setFocus({ ...focus, ...pos })
+    }
+    return this.#setFocus(this.#surfaces.hitTest(x, y))
+  }
+
+  #setFocus(next: InputHit | null): InputHit | null {
+    const { connectionGen } = this.#surfaces
+    const previous = this.#focus
+    this.#focus = next
+    if (previous?.key === next?.key) return next
+    if (previous) {
+      const { surfaceId } = previous
+      this.#post({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
+    }
+    if (next) {
+      const { surfaceId, x, y } = next
+      this.#post({ type: WorkerInType.PointerEnter, connectionGen, surfaceId, x, y })
+    }
+    return next
+  }
+
+  readonly #pointerMove = (event: PointerEvent): void => {
+    const focus = this.#updateFocus(event, isHeld(event))
+    if (!focus) return
+    this.#post({
+      type: WorkerInType.PointerMotion,
+      connectionGen: this.#surfaces.connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      x: focus.x,
+      y: focus.y,
+      relative: {
+        utimeUs: eventMicroseconds(event.timeStamp),
+        dx: event.movementX,
+        dy: event.movementY,
+      },
+    })
+  }
+
+  /** Once every button is up, the pointer moves on to the surface that is under it. */
+  readonly #pointerUp = (event: PointerEvent): void => {
+    if (this.#focus) this.#button(event, WlPointerButtonState.Released)
+    if (!isHeld(event)) this.#updateFocus(event, false)
+  }
+
+  #button(event: PointerEvent, state: number): void {
+    const button = mapPointerButton(event.button)
+    if (button === null) return
+    this.#post({
+      type: WorkerInType.PointerButton,
+      connectionGen: this.#surfaces.connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      button,
+      state,
+    })
+  }
+
+  readonly #touchDown = (event: PointerEvent): void => {
+    const { x, y } = this.#pointOf(event)
+    const hit = this.#surfaces.hitTest(x, y)
+    if (!hit) return
+    this.#touches.set(event.pointerId, hit.key)
+    this.#post({
+      type: WorkerInType.TouchDown,
+      connectionGen: this.#surfaces.connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      surfaceId: hit.surfaceId,
+      touchId: event.pointerId,
+      x: hit.x,
+      y: hit.y,
+    })
+  }
+
+  /** A touch belongs to the surface it began on until it ends. */
+  readonly #touchMove = (event: PointerEvent): void => {
+    const key = this.#touches.get(event.pointerId)
+    const point = this.#pointOf(event)
+    const pos = key === undefined ? null : this.#surfaces.toSurface(key, point.x, point.y)
+    if (!pos) return
+    this.#post({
+      type: WorkerInType.TouchMotion,
+      connectionGen: this.#surfaces.connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      touchId: event.pointerId,
+      x: pos.x,
+      y: pos.y,
+    })
+  }
+
+  readonly #touchUp = (event: PointerEvent): void => {
+    if (!this.#touches.delete(event.pointerId)) return
+    this.#post({
+      type: WorkerInType.TouchUp,
+      connectionGen: this.#surfaces.connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      touchId: event.pointerId,
+    })
+  }
+
+  readonly #touchCancel = (): void => {
+    this.#touches.clear()
+    const { connectionGen } = this.#surfaces
+    this.#post({ type: WorkerInType.TouchCancel, connectionGen })
+  }
+
+  readonly #wheel = (event: WheelEvent): void => {
+    this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
+    this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
+  }
+
+  #scroll(event: WheelEvent, axis: number, delta: number): void {
+    const value = normalizeWheelDelta(delta, event.deltaMode)
+    if (value === 0) return
+    this.#post({
+      type: WorkerInType.PointerAxis,
+      connectionGen: this.#surfaces.connectionGen,
+      timeMs: Math.round(event.timeStamp),
+      axis,
+      value,
+      discrete: Math.sign(value),
+      source: WlPointerAxisSource.Wheel,
+    })
+  }
+}
