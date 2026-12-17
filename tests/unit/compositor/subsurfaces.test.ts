@@ -285,6 +285,14 @@ describe('subsurfaces that move', () => {
     })
   })
 
+  test('only with a commit of the window, also when they are desynchronized', async () => {
+    await page().send(childInWindow, setDesync(Id.ChildSub), drawChild, drawWindow)
+    await page().send(place(Id.ChildSub, 10, 20), draw(Id.Child, Id.TinyBuffer))
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER, layer(Id.Child, TINY, 40, 30)] })
+    await page().send(commit(Id.Parent))
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER, layer(Id.Child, TINY, 10, 20)] })
+  })
+
   test('with a commit of the window that has no damage', async () => {
     await page().send(childInWindow, drawChild, drawWindow)
     await page().send(place(Id.ChildSub, 10, 20), commit(Id.Parent))
@@ -352,7 +360,9 @@ describe('synchronized subsurfaces', () => {
     await page().send(childInWindow, grandchildInChild, setDesync(Id.GrandchildSub))
     await page().send(drawChild, drawWindow)
     await page().shows({ [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER] })
-    await page().send(drawGrandchild, commit(Id.Child), commit(Id.Parent))
+    await page().send(drawGrandchild, draw(Id.Parent, Id.SmallBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, SMALL), CHILD_LAYER] })
+    await page().send(commit(Id.Child), drawWindow)
     await page().shows({ [Id.Parent]: ALL_LAYERS })
   })
 
@@ -394,6 +404,24 @@ describe('synchronized subsurfaces', () => {
     await page().send(drawWindow)
     await page().shows({ [Id.Parent]: [WINDOW_LAYER, layer(Id.Child, TINY, 40, 30)] })
     expect(releases(page(), Id.SmallBuffer)).toBe(1)
+  })
+
+  test('release two waiting buffers once each when both apply together', async () => {
+    const wide = draw(Id.Grandchild, Id.WideBuffer)
+    await page().send(drawAll)
+    await page().send(draw(Id.Grandchild, Id.SmallBuffer), commit(Id.Child), wide)
+    const before = [Id.SmallBuffer, Id.WideBuffer].map((id) => releases(page(), id))
+    page().gate.hold(SMALL)
+    await page().send(setDesync(Id.GrandchildSub), setDesync(Id.ChildSub))
+    await page().gate.reading()
+    expect(releases(page(), Id.SmallBuffer)).toBe(before[0]!)
+    page().gate.release()
+    await page().shows({
+      [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER, layer(Id.Grandchild, WIDE, 44, 36)],
+    })
+    await page().send()
+    const after = [Id.SmallBuffer, Id.WideBuffer].map((id) => releases(page(), id))
+    expect(after).toEqual(before.map((count) => count + 1))
   })
 
   test('are synchronized again after set_sync', async () => {

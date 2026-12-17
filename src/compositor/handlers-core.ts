@@ -345,9 +345,8 @@ function destroySurface(conn: WaylandConnection, surface: SurfaceState): void {
 
 /** Takes a subsurface off the page, and applies what its surface had waiting for the parent. */
 function endRole(conn: WaylandConnection, sub: SubsurfaceState): void {
-  const applied = endSubsurface(conn, sub)
   reportRemoved(conn, sub)
-  reportApplied(conn, applied)
+  endSubsurface(conn, sub, (applied) => reportApplied(conn, applied))
 }
 
 function reportRemoved(conn: WaylandConnection, { surface, link }: SubsurfaceState): void {
@@ -358,13 +357,11 @@ function reportRemoved(conn: WaylandConnection, { surface, link }: SubsurfaceSta
   })
 }
 
-/** Reports updates that some other request than `wl_surface.commit` applied. */
-function reportApplied(conn: WaylandConnection, applied: readonly AppliedUpdate[]): void {
-  for (const events of applied) {
-    if (events.length === 0) continue
-    conn.sink.onSurfaceCommitted?.(events)
-    conn.pointerConstraints.updatesApplied(events.map((event) => event.surfaceId))
-  }
+/** Reports an update that some other request than `wl_surface.commit` applied. */
+function reportApplied(conn: WaylandConnection, events: AppliedUpdate): void {
+  if (events.length === 0) return
+  conn.sink.onSurfaceCommitted?.(events)
+  conn.pointerConstraints.updatesApplied(events.map((event) => event.surfaceId))
 }
 
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
@@ -479,7 +476,7 @@ function handleSubcompositor(
     ).data
     const sub = createSubsurface(subId, surface, parent, obj.id, conn.nextIncarnation())
     conn.objects.registerClient(subId, InterfaceName.WlSubsurface, obj.version, sub, obj.id)
-    reportApplied(conn, [showUnreadBuffer(conn, surface)])
+    reportApplied(conn, showUnreadBuffer(conn, surface))
     return
   }
   throw new ProtocolError(
@@ -521,7 +518,8 @@ function handleSubsurface(
   }
   if (opcode === WlSubsurfaceRequest.SetDesync) {
     sub.synchronized = false
-    if (!sub.destroyed) reportApplied(conn, releaseUpdates(conn, sub.surface))
+    if (sub.destroyed) return
+    releaseUpdates(conn, sub.surface, (applied) => reportApplied(conn, applied))
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown wl_subsurface#${opcode}`)

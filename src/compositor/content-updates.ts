@@ -31,6 +31,12 @@ export interface UpdateContext {
  */
 export type AppliedUpdate = readonly SurfaceCommitEvent[]
 
+/**
+ * Takes an update before the next one applies. That may replace a buffer of this one, which the
+ * client must not get back before it is read.
+ */
+export type ReportUpdate = (applied: AppliedUpdate) => void
+
 /** Surfaces the page draws. Others keep their buffer, unread, until they get such a role. */
 const DRAWN_ROLES: ReadonlySet<SurfaceRoleValue> = new Set([
   SurfaceRole.Toplevel,
@@ -211,19 +217,19 @@ export function showUnreadBuffer(ctx: UpdateContext, surface: SurfaceState): App
 }
 
 /** Applies what waits on the surface, or below it, if no parent synchronizes that any more. */
-export function releaseUpdates(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate[] {
-  if (isEffectivelySynchronized(surface)) return []
-  const applied: AppliedUpdate[] = []
+export function releaseUpdates(
+  ctx: UpdateContext,
+  surface: SurfaceState,
+  report: ReportUpdate,
+): void {
+  if (isEffectivelySynchronized(surface)) return
   const sub = surface.subsurface
   if (sub?.waiting) {
     const update = sub.waiting
     sub.waiting = null
-    applied.push(applyUpdate(ctx, update))
+    report(applyUpdate(ctx, update))
   }
-  for (const child of childrenOf(surface)) {
-    for (const update of releaseUpdates(ctx, child.surface)) applied.push(update)
-  }
-  return applied
+  for (const child of childrenOf(surface)) releaseUpdates(ctx, child.surface, report)
 }
 
 /**
@@ -249,10 +255,15 @@ function withdrawUpdates(sub: SubsurfaceState): ContentUpdate[] {
 }
 
 /** Ends a subsurface. Its surface lives on by itself, so what it has waiting applies at once. */
-export function endSubsurface(ctx: UpdateContext, sub: SubsurfaceState): AppliedUpdate[] {
+export function endSubsurface(
+  ctx: UpdateContext,
+  sub: SubsurfaceState,
+  report: ReportUpdate,
+): void {
   const waiting = withdrawUpdates(sub)
   removeSubsurface(sub)
-  return waiting.map((update) => applyUpdate(ctx, update)).concat(releaseUpdates(ctx, sub.surface))
+  for (const update of waiting) report(applyUpdate(ctx, update))
+  releaseUpdates(ctx, sub.surface, report)
 }
 
 /** Lets go of every buffer of a surface that is being destroyed and no longer has children. */
