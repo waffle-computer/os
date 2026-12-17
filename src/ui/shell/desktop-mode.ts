@@ -1,5 +1,12 @@
 import type { View } from '../../terminal/terminal'
-import { MAIN_OUTPUT, WindowStateKey, type LayerEntry, type WmFrame } from '../../wm'
+import {
+  MAIN_OUTPUT,
+  OVERVIEW_LAYER,
+  Presentation,
+  WindowStateKey,
+  type LayerEntry,
+  type WmFrame,
+} from '../../wm'
 import { CONSOLE_PANEL_LAYER, ConsolePanel } from './console-panel'
 import { LAUNCHER_LAYER, Launcher } from './launcher'
 import { TopBar } from './top-bar'
@@ -52,6 +59,7 @@ export class DesktopUi implements ShellUi {
         setLayout: (layout) => wm.setLayout(layout),
         confirmClipboard: () => ctx.confirmClipboard(),
         exitFullscreen: (id) => wm.toggleState(id, WindowStateKey.Fullscreen),
+        toggleOverview: () => this.toggleOverview(),
       },
       wm.keys,
       signal,
@@ -99,6 +107,7 @@ export class DesktopUi implements ShellUi {
     this.#opening = false
     this.#setLive(false)
     this.#launcher.hide()
+    this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
     this.#panel.toStage()
   }
 
@@ -127,6 +136,18 @@ export class DesktopUi implements ShellUi {
   newTerminal(): void {
     this.#launcher.hide()
     void this.#ctx.newTerminal()
+  }
+
+  /**
+   * The overview comes forward over the launcher and the console panel, which close first. It
+   * belongs to a live shell's windows, like the console panel.
+   */
+  toggleOverview(): boolean {
+    const output = this.#ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
+    if (!this.#live || output?.presentation !== Presentation.Single) return false
+    this.#launcher.hide()
+    this.#panel.hide()
+    return this.#ctx.wm.toggleOverview()
   }
 
   layerDismissed(layer: LayerEntry): boolean {
@@ -164,8 +185,11 @@ export class DesktopUi implements ShellUi {
 
   #render(frame: WmFrame): void {
     this.#topBar.render(frame)
-    const layout = frame.outputs.get(MAIN_OUTPUT)?.layout
-    if (layout !== undefined) this.#launcher.setLayout(layout)
+    const output = frame.outputs.get(MAIN_OUTPUT)
+    if (output) this.#launcher.setLayout(output.layout)
+    if (output && this.#ctx.main.dataset.formFactor !== output.formFactor) {
+      this.#ctx.main.dataset.formFactor = output.formFactor
+    }
     this.#hint.hidden = !this.#live || this.#opening || frame.windows.size > 0
   }
 }

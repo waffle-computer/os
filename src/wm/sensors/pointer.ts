@@ -24,11 +24,16 @@ export const PointerDomEvent = {
   PointerLockChange: 'pointerlockchange',
 } as const
 
+/** DOM pointer values the WM sensors read. */
+export const DomPointer = {
+  Touch: 'touch',
+  PrimaryButton: 0,
+  /** `PointerEvent.buttons` bit for the primary button. */
+  PrimaryButtonMask: 1,
+  HiddenVisibility: 'hidden',
+} as const
+
 const LISTENED: readonly string[] = Object.values(PointerDomEvent)
-const TOUCH_POINTER = 'touch'
-const PRIMARY_BUTTON = 0
-const PRIMARY_BUTTON_MASK = 1
-const HIDDEN_VISIBILITY = 'hidden'
 
 /** What sensors need from the engine; `WmEngine` satisfies it structurally. */
 export interface SensorEngine {
@@ -93,7 +98,7 @@ interface TrackedPointer {
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
-  return event.button === PRIMARY_BUTTON && event.isPrimary
+  return event.button === DomPointer.PrimaryButton && event.isPrimary
 }
 
 function asCaptureTarget(node: PartNode): CaptureTarget {
@@ -148,7 +153,7 @@ export class PointerSensor implements EventListenerObject {
       case PointerDomEvent.Click:
         return this.#onClick(event)
       case PointerDomEvent.VisibilityChange:
-        if (this.#doc.visibilityState === HIDDEN_VISIBILITY) this.cancel()
+        if (this.#doc.visibilityState === DomPointer.HiddenVisibility) this.cancel()
         return
       case PointerDomEvent.PointerLockChange:
         if (this.#locked) this.cancel()
@@ -218,7 +223,7 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onDown(event: PointerEvent): void {
-    this.#track(event, event.button === PRIMARY_BUTTON)
+    this.#track(event, event.button === DomPointer.PrimaryButton)
     this.#suppressClickIn = null
     const hit = hitPart(event.target)
     if (!hit) return
@@ -230,7 +235,7 @@ export class PointerSensor implements EventListenerObject {
     if (kind === undefined) return
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     if (chrome) event.preventDefault()
-    const touch = event.pointerType === TOUCH_POINTER
+    const touch = event.pointerType === DomPointer.Touch
     const startable = chrome && this.#gesture === null && isPrimaryPress(event) && !this.#locked
     const commands: WmCommand[] = []
     // Terminals take touch focus on pointerup so Ghostty keeps tap and scroll ownership.
@@ -317,7 +322,7 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onMove(event: PointerEvent): void {
-    const down = (event.buttons & PRIMARY_BUTTON_MASK) === PRIMARY_BUTTON_MASK
+    const down = (event.buttons & DomPointer.PrimaryButtonMask) === DomPointer.PrimaryButtonMask
     this.#track(event, down)
     const gesture = this.#gesture
     if (!gesture || gesture.pointerId !== event.pointerId) return
@@ -327,7 +332,7 @@ export class PointerSensor implements EventListenerObject {
     }
     // The button came up where this document saw no pointerup (an uncaptured drag released
     // outside the viewport): end the gesture without the buttonless move.
-    if (!down && event.pointerType !== TOUCH_POINTER) {
+    if (!down && event.pointerType !== DomPointer.Touch) {
       this.#run(this.#finish(gesture))
       return
     }
@@ -377,7 +382,7 @@ export class PointerSensor implements EventListenerObject {
   /** Terminals take touch focus from their title bar on pointerup, not pointerdown. */
   #touchTitleFocus(event: PointerEvent): WmCommand[] {
     const hit = hitPart(event.target)
-    if (event.pointerType !== TOUCH_POINTER || hit?.part !== WmPart.Title) return []
+    if (event.pointerType !== DomPointer.Touch || hit?.part !== WmPart.Title) return []
     if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return []
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
   }

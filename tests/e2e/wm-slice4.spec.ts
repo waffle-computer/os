@@ -8,7 +8,7 @@ import {
   submit,
 } from './console'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
+import { openDesktop, type loadDesktopModule } from './desktop'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { current, halted, test } from './workspace'
 
@@ -415,99 +415,4 @@ test('EOF closes only one terminal when a sibling lives while explicit poweroff 
   await submit(page, 'poweroff')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
   await halted(page)
-})
-
-function tagMobileSwitcherButtons(): void {
-  const buttons = document.querySelectorAll<HTMLButtonElement>('.wos-mobile-switcher button')
-  for (const btn of buttons) {
-    btn.dataset.identityToken = btn.dataset.windowId ?? btn.dataset.action ?? 'unknown'
-  }
-}
-
-test.describe('mobile multi-window switcher', () => {
-  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
-
-  test('shows one active window plus switcher bar while preserving background client and pinch-zoom immunity', async ({
-    page,
-  }) => {
-    await openDesktop(page)
-    const shmBytes = await buildWaylandShmGuestWasm()
-    await installBinary(page, '/home/user/wl-shm', shmBytes)
-    await submit(page, './wl-shm')
-
-    const switcher = page.locator('.wos-mobile-switcher')
-    const newTermBtn = switcher.locator('[data-action="new-terminal"]')
-    await expect(switcher).toBeVisible()
-    await expect(switcher.locator('.wos-switch-btn')).toHaveCount(2)
-    await expect(newTermBtn).toBeVisible()
-    await expect(page.locator('.wayland-window')).toBeVisible()
-
-    // Tag switcher buttons to assert DOM element identity survives switching and new windows.
-    await page.evaluate(tagMobileSwitcherButtons)
-
-    // Switch to Terminal 1 via mobile switcher bar; Wayland client stays alive in background.
-    await switcher.locator('.wos-switch-btn', { hasText: 'Terminal 1' }).tap()
-    await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
-    await expect(page.locator('.wayland-window')).toBeHidden()
-    await expect(page.locator('#keys')).toBeVisible()
-
-    // Switch back to Wayland window and confirm its pixels are still live.
-    await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).tap()
-    await expect(page.locator('.wayland-window')).toBeVisible()
-    await expect
-      .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
-      .toEqual([0xff, 0x20, 0x10, 0xff])
-
-    // Tap + Term in the mobile switcher bar to open a second terminal window.
-    const desktopApi = await loadDesktopModule(page)
-    await newTermBtn.tap()
-    await waitTerminalReady(page, desktopApi, 3)
-    await expect(switcher.locator('.wos-switch-btn')).toHaveCount(3)
-    await expect(switcher.locator('.wos-switch-btn', { hasText: 'Terminal 2' })).toHaveClass(
-      /is-active/,
-    )
-    await command(page, 'echo MOBILE_NEW_TERM_OK', 'MOBILE_NEW_TERM_OK')
-
-    // Assert original window buttons and + Term kept their exact DOM elements.
-    const preservedTokens = await page.evaluate(() => ({
-      first:
-        document.querySelector<HTMLButtonElement>(
-          '.wos-mobile-switcher .wos-switch-btn[data-window-id="terminal-1"]',
-        )?.dataset.identityToken ?? null,
-      newTerm:
-        document.querySelector<HTMLButtonElement>(
-          '.wos-mobile-switcher [data-action="new-terminal"]',
-        )?.dataset.identityToken ?? null,
-    }))
-    expect(preservedTokens).toEqual({
-      first: 'terminal-1',
-      newTerm: 'new-terminal',
-    })
-
-    // Exit Terminal 2 and switch back to the Wayland window.
-    await submit(page, 'exit')
-    await expect(switcher.locator('.wos-switch-btn')).toHaveCount(2)
-    await switcher.locator('.wos-switch-btn', { hasText: 'waffle-wat-shm' }).tap()
-    await expect(page.locator('.wayland-window')).toBeVisible()
-
-    // Assert pinch-zoom immunity: visualViewport scale > 1.01 leaves <main> bounds unchanged.
-    const beforeZoom = await page.locator('main').boundingBox()
-    await page.evaluate(() => {
-      const vp = window.visualViewport
-      if (!vp) return
-      Object.defineProperties(vp, {
-        height: { value: 320, configurable: true },
-        offsetTop: { value: 90, configurable: true },
-        scale: { value: 2, configurable: true },
-      })
-      vp.dispatchEvent(new Event('resize'))
-    })
-    expect(await page.locator('main').boundingBox()).toEqual(beforeZoom)
-
-    // Close Wayland window -> switcher hides and Terminal 1 fills the stage again.
-    await page.locator('.wayland-window .wayland-close').click()
-    await expect(page.locator('.wayland-window')).toHaveCount(0)
-    await expect(switcher).toBeHidden()
-    await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible()
-  })
 })

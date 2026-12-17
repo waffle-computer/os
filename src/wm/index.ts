@@ -35,19 +35,22 @@ export { windowLabel, type OutputView, type WindowView, type WmFrame } from './e
 export {
   clampSizeToConstraints,
   computeWorkArea,
-  isMobileViewport,
+  FormFactor,
+  formFactorOf,
   LayoutConst,
+  type FormFactorValue,
   type Size,
 } from './engine/geometry'
 export {
   DismissReason,
   LayerKind,
+  OVERVIEW_LAYER,
   type DismissReasonValue,
   type LayerEntry,
   type LayerKindValue,
 } from './engine/layers'
 export { FloatingLayoutState } from './engine/layout-floating'
-export { computeMobileLayout, type MobileLayoutResult } from './engine/layout-mobile'
+export { singleAppRect } from './engine/layout-single'
 export {
   computeScrollingColumns,
   SCROLL_WIDTH_PRESETS,

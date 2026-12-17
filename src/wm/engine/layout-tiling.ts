@@ -275,7 +275,7 @@ export function solveTiling(input: OutputPolicyInput, tree: TilingSplitTree): Po
   return {
     placements,
     presentation: Presentation.Windows,
-    tabBarVisible: false,
+    appRect: null,
     activeId: input.frontId,
     scrollLeft: null,
     stripWidth: null,
