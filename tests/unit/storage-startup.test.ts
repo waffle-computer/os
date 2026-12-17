@@ -1,8 +1,14 @@
 import { test, expect } from 'bun:test'
-import { Errno, VfsErrnoError, VfsError, type RuntimeStartupStage } from '@waffle-os/runtime'
+import {
+  Errno,
+  RuntimeStartupStage,
+  VfsErrnoError,
+  VfsError,
+  VfsErrorCode,
+} from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { Phase, Remedy, Wait, type State } from '../../src/session/state'
-import { StartupStage, StorageCode, WORKSPACE } from '../../src/session/storage'
+import { WORKSPACE } from '../../src/session/storage'
 import { fixture, busy } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
@@ -14,13 +20,13 @@ const CONTENDED = {
 }
 const handoffTimeout = () =>
   new VfsError(
-    StorageCode.HandoffTimeout,
+    VfsErrorCode.StorageHandoffTimeout,
     OPFS_VFS,
     `OPFS file ${CONTENDED.file} is still held by another handle after the handoff window (${CONTENDED.name}: ${CONTENDED.message})`,
     { detail: CONTENDED },
   )
 const CORRUPT_TEXT = 'Workspace waffle-os has extent files but no meta file'
-const corrupt = () => new VfsError(StorageCode.CorruptDisk, OPFS_VFS, CORRUPT_TEXT)
+const corrupt = () => new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, CORRUPT_TEXT)
 
 function failingReady(harness: ReturnType<typeof fixture>, failures: readonly (() => Error)[]) {
   const ready = harness.fs.ready.bind(harness.fs)
@@ -44,7 +50,7 @@ test('a storage handoff timeout retries once, then reports the browser text and 
   expect(options).toHaveLength(2)
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.HandoffTimeout,
+    code: VfsErrorCode.StorageHandoffTimeout,
     detail: `${CONTENDED.name}: ${CONTENDED.message}`,
     remedy: Remedy.Retry,
   })
@@ -66,7 +72,7 @@ test('an EIO at startup fails at once with the browser text', async () => {
   expect(options).toHaveLength(1)
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.IoError,
+    code: VfsErrorCode.IoError,
     detail: text,
     remedy: Remedy.Retry,
   })
@@ -76,12 +82,62 @@ test('an EIO at startup fails at once with the browser text', async () => {
 test('denied OPFS keeps its text and says how to enable storage', async () => {
   const { session, options } = await openThrough([
     () =>
-      new VfsError(StorageCode.Unavailable, OPFS_VFS, 'OPFS storage is unavailable: OPFS blocked'),
+      new VfsError(
+        VfsErrorCode.StorageUnavailable,
+        OPFS_VFS,
+        'OPFS storage is unavailable: OPFS blocked',
+      ),
   ])
   expect(options).toHaveLength(1)
-  expect(session.state).toMatchObject({ phase: Phase.Failed, code: StorageCode.Unavailable })
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: VfsErrorCode.StorageUnavailable,
+  })
   expect(session.state.message).toContain('OPFS blocked')
   expect(session.state.message).toContain('OPFS storage enabled')
+  expect(session.state.remedy).toBeUndefined()
+})
+
+const BROKEN_STORAGE = {
+  name: 'InvalidStateError',
+  message:
+    'An operation that depends on state cached in an interface object was made but the state had changed since it was read from disk.',
+  file: 'waffle-disks/waffle-os',
+}
+const restartRequired = () =>
+  new VfsError(
+    VfsErrorCode.StorageRestartRequired,
+    OPFS_VFS,
+    `OPFS directory ${BROKEN_STORAGE.file} could not be resolved (${BROKEN_STORAGE.name}: ${BROKEN_STORAGE.message})`,
+    { detail: BROKEN_STORAGE },
+  )
+
+test('storage the browser broke fails at once, asks for a browser restart and offers no remedy', async () => {
+  const { session, options } = await openThrough([restartRequired])
+  expect(options).toHaveLength(1)
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: VfsErrorCode.StorageRestartRequired,
+    detail: `${BROKEN_STORAGE.name}: ${BROKEN_STORAGE.message}`,
+  })
+  expect(session.state.remedy).toBeUndefined()
+  const { message } = session.state
+  expect(message).toStartWith("The browser's storage for this site stopped working.")
+  expect(message).toContain(BROKEN_STORAGE.message)
+  expect(message).toEndWith('Close every tab of this site and restart the browser.')
+  expect(message).not.toContain('another tab')
+})
+
+test('storage the browser broke is never erased, and opening again meets it again', async () => {
+  const { session, options } = await openThrough([restartRequired, restartRequired])
+  await session.eraseWorkspace()
+  expect(options).toHaveLength(1)
+  await session.open()
+  expect(options).toHaveLength(2)
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: VfsErrorCode.StorageRestartRequired,
+  })
   expect(session.state.remedy).toBeUndefined()
 })
 
@@ -112,7 +168,7 @@ test('a teardown failure after a storage error keeps the storage error', async (
   expect(harness.options).toHaveLength(1)
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.HandoffTimeout,
+    code: VfsErrorCode.StorageHandoffTimeout,
     detail: `${CONTENDED.name}: ${CONTENDED.message}`,
     remedy: Remedy.Retry,
   })
@@ -138,10 +194,10 @@ async function bootThroughStages(stages: readonly [RuntimeStartupStage, unknown?
 
 test('a previous owner still closing storage shows as a handoff wait until storage is ready', async () => {
   const { session, seen } = await bootThroughStages([
-    ['opening'],
-    [StartupStage.LockAcquired],
-    [StartupStage.StorageHandoff, CONTENDED],
-    [StartupStage.StorageReady],
+    [RuntimeStartupStage.Opening],
+    [RuntimeStartupStage.LockAcquired],
+    [RuntimeStartupStage.StorageHandoff, CONTENDED],
+    [RuntimeStartupStage.StorageReady],
   ])
   expect(seen.map(({ phase, wait }) => ({ phase, wait }))).toEqual([
     { phase: Phase.Booting, wait: undefined },
@@ -158,8 +214,8 @@ test('a previous owner still closing storage shows as a handoff wait until stora
 
 test('waiting for the workspace lock shows the previous owner until the lock is granted', async () => {
   const { session, seen } = await bootThroughStages([
-    [StartupStage.LockWaiting],
-    [StartupStage.LockAcquired],
+    [RuntimeStartupStage.LockWaiting],
+    [RuntimeStartupStage.LockAcquired],
   ])
   expect(seen.map(({ wait }) => wait)).toEqual([Wait.PreviousOwner, undefined])
   expect(seen[0]?.message).toContain('previous Waffle OS session')
@@ -171,7 +227,7 @@ test('a startup stage after boot leaves the ready state alone', async () => {
   const { session, options } = fixture()
   await session.open()
   const ready = session.state
-  options.at(-1)!.onStartupStage!(StartupStage.StorageHandoff, CONTENDED)
+  options.at(-1)!.onStartupStage!(RuntimeStartupStage.StorageHandoff, CONTENDED)
   expect(session.state).toBe(ready)
   await session.close()
 })
@@ -181,7 +237,7 @@ test('a corrupt workspace offers erase, which erases after teardown and boots fr
   expect(options).toHaveLength(1)
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.CorruptDisk,
+    code: VfsErrorCode.CorruptDisk,
     remedy: Remedy.EraseWorkspace,
   })
   expect(session.state.message).toContain(CORRUPT_TEXT)
@@ -213,7 +269,7 @@ test('an erase that finds the workspace still held reports the hold and claims n
   expect(options).toHaveLength(1)
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.HandoffTimeout,
+    code: VfsErrorCode.StorageHandoffTimeout,
     remedy: Remedy.Retry,
   })
   expect(session.state.message).toContain('not erased')
@@ -241,11 +297,14 @@ test('erase is offered only for a corrupt workspace', async () => {
     handoffTimeout,
   ])
   await session.eraseWorkspace()
-  expect(session.state.code).toBe(StorageCode.IoError)
+  expect(session.state.code).toBe(VfsErrorCode.IoError)
   await session.open()
-  expect(session.state).toMatchObject({ code: StorageCode.HandoffTimeout, remedy: Remedy.Retry })
+  expect(session.state).toMatchObject({
+    code: VfsErrorCode.StorageHandoffTimeout,
+    remedy: Remedy.Retry,
+  })
   await session.eraseWorkspace()
-  expect(session.state.code).toBe(StorageCode.HandoffTimeout)
+  expect(session.state.code).toBe(VfsErrorCode.StorageHandoffTimeout)
   await session.open()
   await session.eraseWorkspace()
   expect(session.state.phase).toBe(Phase.Ready)

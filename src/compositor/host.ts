@@ -136,9 +136,17 @@ interface MountedSurface {
   readonly surfaceIncarnation: number
   readonly canvas: HTMLCanvasElement
   readonly displaySurface: DisplayHostSurface
+  /** Aborts when the surface unmaps or is disposed, which cancels its presents in flight. */
+  presentation: AbortController
   logicalWidth: number
   logicalHeight: number
   inputRegion: readonly Rect[] | null
+}
+
+/** One surface's part in a present; an aborted signal means the compositor cancelled it. */
+interface PresentedSurface {
+  readonly payload: SurfaceCommitPayload
+  readonly signal: AbortSignal
 }
 
 interface MountedWindow {
@@ -712,6 +720,7 @@ export class CompositorHost {
     this.#worker.onerror = null
     this.#worker.terminate()
     for (const surface of this.#surfaces.values()) {
+      surface.presentation.abort()
       surface.displaySurface.unmap()
       surface.displaySurface.dispose()
     }
@@ -1198,10 +1207,11 @@ export class CompositorHost {
     if (!surface || this.#disposed) return
     this.#syncSurfaceGeometry(surface, payload, win)
     if (win) this.#layoutSubsurfaces(win, payload)
+    const { signal } = surface.presentation
     try {
       await surface.displaySurface.presentShm(frame)
     } catch (error) {
-      this.#handlePresentError(error, [payload], payload.hasFrameCallbacks)
+      this.#handlePresentError(error, [{ payload, signal }], payload.hasFrameCallbacks)
       return
     }
     if (win) this.#mapWindowInTree(win)
@@ -1242,10 +1252,10 @@ export class CompositorHost {
     if (this.#disposed) return
 
     const groupUpdates: DisplayHostGroupUpdate[] = []
-    let wantsFrame = false
+    const presented: PresentedSurface[] = []
+    const wantsFrame = updates.some((payload) => payload.hasFrameCallbacks)
     for (let i = 0; i < updates.length; i++) {
       const payload = updates[i]!
-      if (payload.hasFrameCallbacks) wantsFrame = true
       const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
       if (payload.unmapped) {
         this.#unmapSurface(key, i === 0 ? win : undefined, undefined)
@@ -1263,9 +1273,15 @@ export class CompositorHost {
         win,
         undefined,
       )
-      if (!surface || this.#disposed) return
+      if (this.#disposed) return
+      if (!surface) {
+        // The window closed first; its client may still wait on the commit's frame callbacks.
+        if (wantsFrame) this.#scheduleFrameTick()
+        return
+      }
       this.#syncSurfaceGeometry(surface, payload, i === 0 ? win : undefined)
       groupUpdates.push({ surface: surface.displaySurface, frame })
+      presented.push({ payload, signal: surface.presentation.signal })
     }
     if (win) {
       this.#trackSubsurfaces(win, rootPayload)
@@ -1275,7 +1291,7 @@ export class CompositorHost {
       try {
         await display.stageRevision(group, revision, groupUpdates)
       } catch (error) {
-        this.#handlePresentError(error, updates, wantsFrame)
+        this.#handlePresentError(error, presented, wantsFrame)
         return
       }
       if (win) this.#mapWindowInTree(win)
@@ -1283,16 +1299,22 @@ export class CompositorHost {
     if (wantsFrame) this.#scheduleFrameTick()
   }
 
+  /**
+   * A present the compositor cancelled by unmapping or disposing one of its surfaces is no
+   * error. The surfaces that stay lost the same frame, so their next one uploads in full.
+   */
   #handlePresentError(
     error: unknown,
-    payloads: readonly SurfaceCommitPayload[],
+    presented: readonly PresentedSurface[],
     wantsFrame: boolean,
   ): void {
-    if (!isFullRefreshError(error)) {
+    const staying = presented.filter(({ signal }) => !signal.aborted)
+    const cancelled = staying.length < presented.length
+    if (!cancelled && !isFullRefreshError(error)) {
       this.#onError?.(error instanceof Error ? error.message : String(error))
       return
     }
-    for (const payload of payloads) {
+    for (const { payload } of staying) {
       this.#worker.postMessage({
         type: WorkerInType.SurfaceFullRefresh,
         connectionGen: payload.connectionGen,
@@ -1305,7 +1327,11 @@ export class CompositorHost {
 
   #unmapSurface(key: string, win?: MountedWindow, popup?: MountedPopup): void {
     const mounted = this.#surfaces.get(key)
-    if (mounted) mounted.displaySurface.unmap()
+    if (mounted) {
+      mounted.presentation.abort()
+      mounted.presentation = new AbortController()
+      mounted.displaySurface.unmap()
+    }
     if (popup) this.#popups.markMapped(popup, false)
     if (win) this.#unmapWindow(win)
   }
@@ -1363,6 +1389,7 @@ export class CompositorHost {
       surfaceIncarnation: payload.surfaceIncarnation,
       canvas,
       displaySurface,
+      presentation: new AbortController(),
       logicalWidth: Math.max(1, payload.logicalWidth),
       logicalHeight: Math.max(1, payload.logicalHeight),
       inputRegion: payload.inputRegion,
@@ -1593,6 +1620,7 @@ export class CompositorHost {
     const mounted = this.#surfaces.get(key)
     if (!mounted) return
     this.#surfaces.delete(key)
+    mounted.presentation.abort()
     mounted.displaySurface.unmap()
     mounted.displaySurface.dispose()
     mounted.canvas.remove()

@@ -1,4 +1,5 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { RuntimeStartupStage } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { command } from './console'
 import { Phase } from '../../src/session/state'
@@ -15,10 +16,10 @@ const Outcome = { Closed: 'closed', Hung: 'hung' } as const
 /** Generous: a close held by the parked disk never settles at all. */
 const CLOSE_CAP_MS = 30_000
 type Visibility = (typeof Visibility)[keyof typeof Visibility]
-/** The runtime's first startup stage, reported from inside `createRuntime`. */
-const OPENING_STAGE = 'opening'
+/** Reported from inside `createRuntime`. */
+const OPENING_STAGE = RuntimeStartupStage.Opening
 const SHELL_LOG = '__shellLog'
-const HIDDEN_FLAG = '__hiddenMidStart'
+const OPENING_EVENT = 'test:storage-opening'
 
 test.describe.configure({ timeout: 180_000 })
 
@@ -44,6 +45,38 @@ async function setVisibility(page: Page, visibility: Visibility) {
       document.dispatchEvent(new Event('visibilitychange'))
     },
     { value: visibility, hidden: Visibility.Hidden },
+  )
+}
+
+/** Hide the page, once, as the next runtime's filesystem starts to open. */
+async function hideWhileOpening(page: Page) {
+  await page.evaluate(
+    ({ event, hidden }) => {
+      const hide = () => {
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          get: () => hidden,
+        })
+        Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      window.addEventListener(event, hide, { once: true })
+    },
+    { event: OPENING_EVENT, hidden: Visibility.Hidden },
+  )
+  const session = await current(page)
+  await session.evaluate(
+    (s, { event, opening }) => {
+      const create = s.platform.createRuntime
+      s.platform.createRuntime = (options) => {
+        const onStartupStage: typeof options.onStartupStage = (stage, detail) => {
+          if (stage === opening) window.dispatchEvent(new Event(event))
+          options.onStartupStage?.(stage, detail)
+        }
+        return create({ ...options, onStartupStage })
+      }
+    },
+    { event: OPENING_EVENT, opening: OPENING_STAGE },
   )
 }
 
@@ -85,43 +118,21 @@ test('a page hidden while its storage opens shows no failure and boots once show
   await recordShell(context)
   await open(page)
   await parkWhenHidden(page)
-  const session = await current(page)
-  // The next runtime hides the page as its filesystem starts to open, once.
-  await session.evaluate(
-    (s, { opening, flag, hidden }) => {
-      const create = s.platform.createRuntime
-      s.platform.createRuntime = (options) =>
-        create({
-          ...options,
-          onStartupStage: (stage, detail) => {
-            if (stage === opening && !Reflect.get(window, flag)) {
-              Reflect.set(window, flag, true)
-              Object.defineProperty(document, 'visibilityState', {
-                configurable: true,
-                get: () => hidden,
-              })
-              Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
-              document.dispatchEvent(new Event('visibilitychange'))
-            }
-            options.onStartupStage?.(stage, detail)
-          },
-        })
-    },
-    { opening: OPENING_STAGE, flag: HIDDEN_FLAG, hidden: Visibility.Hidden },
-  )
+  await hideWhileOpening(page)
   await closeSession(page)
   await shellLog(page)
   await page.keyboard.press('Enter')
 
   // The abandoned start let its runtime go, and presence waits for the page to be shown.
+  const session = await current(page)
   await expect
     .poll(() =>
       session.evaluate(
-        (s, flag) =>
-          Boolean(Reflect.get(window, flag)) &&
+        (s, hidden) =>
+          document.visibilityState === hidden &&
           !Reflect.get(s, 'runtime') &&
           Reflect.get(s, 'membership')?.state.role,
-        HIDDEN_FLAG,
+        Visibility.Hidden,
       ),
     )
     .toBe(PresenceRole.Joining)

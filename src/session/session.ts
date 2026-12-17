@@ -11,6 +11,7 @@ import {
   type RuntimeStartupStage,
   type RuntimeSupport,
   type SharedFilesystemState,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import {
   type joinWorkspace,
@@ -45,7 +46,6 @@ import {
   OPFS,
   replaceHome,
   startupWait,
-  StorageCode,
   storageInfo,
   WORKSPACE,
 } from './storage'
@@ -332,7 +332,7 @@ export class Session {
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
   eraseWorkspace(): Promise<void> {
     const { phase, code } = this.state
-    if (phase !== Phase.Failed || code !== StorageCode.CorruptDisk) return Promise.resolve()
+    if (phase !== Phase.Failed || code !== VfsErrorCode.CorruptDisk) return Promise.resolve()
     return this.start(() => this.eraseAndBoot())
   }
 
@@ -831,7 +831,7 @@ export class Session {
     if (
       !disposeFailure &&
       plan.retryHandoff !== false &&
-      fields.code === StorageCode.HandoffTimeout
+      fields.code === VfsErrorCode.StorageHandoffTimeout
     ) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
       this.retry = { ...plan, retryHandoff: false }
@@ -1065,14 +1065,22 @@ export class Session {
     }
   }
 
+  /**
+   * Ask init to power off, halt or reboot, and stop it by force if it hangs. The boot's first
+   * request decides; a later one waits for that boot to end. It never sends or stops anything: init
+   * closes its channel before its last `sync(2)`, which a forced stop then would cut short.
+   */
   async requestPowerAction(
     mode: PowerAction,
     timeoutMs = POWER_SHUTDOWN_TIMEOUT_MS,
   ): Promise<void> {
     const boot = this.booted
     if (!boot || this.closing) return
-    // Recorded first: the guest may stop by force, on either path below, before init completes it.
-    this.attempt.requestPower(mode)
+    // Claimed first: the guest may stop by force, on either path below, before init completes it.
+    if (!this.attempt.claimPower(mode)) {
+      await boot.result.catch(ignore)
+      return
+    }
     const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
     if (!sent) {
       await boot.forceStop().catch(() => {})

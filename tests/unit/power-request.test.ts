@@ -34,6 +34,7 @@ function closedState(harness: Harness) {
 for (const [mode, haltReason] of [
   [PowerAction.Reboot, HaltReason.Reboot],
   [PowerAction.PowerOff, HaltReason.PowerOff],
+  [PowerAction.Halt, HaltReason.Halt],
 ] as const) {
   for (const init of Object.values(Init) as Init[]) {
     test(`a requested ${mode} that ${init} forces down ends as that ${mode}`, async () => {
@@ -66,6 +67,87 @@ for (const [mode, haltReason] of [
     })
   }
 }
+
+for (const later of [PowerAction.Reboot, PowerAction.PowerOff]) {
+  test(`a ${later} requested while init powers off joins the power-off`, async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const peer = await registerInit(harness)
+    const closed = closedState(harness)
+
+    const first = harness.session.requestPowerAction(PowerAction.PowerOff, SHUTDOWN_TIMEOUT_MS)
+    expect(JSON.parse((await peer.readLine())!)).toMatchObject({ mode: PowerAction.PowerOff })
+    const nextLine = peer.readLine()
+    const second = harness.session.requestPowerAction(later, SHUTDOWN_TIMEOUT_MS)
+
+    // Init hangs, so the first request's force timer ends the boot for both.
+    await Promise.all([first, second])
+    expect(await closed).toMatchObject({ haltReason: HaltReason.PowerOff, synced: true })
+    expect(harness.events.filter((event) => event === 'forceStop')).toHaveLength(1)
+    // The channel closed without a second request on it.
+    expect(await nextLine).toBeUndefined()
+  })
+}
+
+test('a power request after init closed its channel does not cut its final sync short', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const peer = await registerInit(harness)
+  const closed = closedState(harness)
+  const first = harness.session.requestPowerAction(PowerAction.PowerOff)
+  await peer.readLine()
+  // As init: it closes its host channel, then syncs, then calls reboot(2).
+  peer.close()
+  await peer.closed
+
+  const second = harness.session.requestPowerAction(PowerAction.Reboot)
+  await Bun.sleep(0)
+  expect(harness.events).not.toContain('forceStop')
+  harness.boots[0]!.resolveOutcome({
+    kind: BootOutcomeKind.POWER_ACTION,
+    action: PowerAction.PowerOff,
+  })
+  await Promise.all([first, second])
+  expect(await closed).toMatchObject({ haltReason: HaltReason.PowerOff })
+  expect(harness.events).not.toContain('forceStop')
+})
+
+test('a close during a pending power request ends the boot as a close', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const peer = await registerInit(harness)
+  const requests = [PowerAction.Reboot, PowerAction.Halt].map((mode) =>
+    harness.session.requestPowerAction(mode),
+  )
+  await peer.readLine()
+
+  const closing = harness.session.close()
+  // The close still asks init itself to power off.
+  expect(JSON.parse((await peer.readLine())!)).toMatchObject({ mode: PowerAction.PowerOff })
+  harness.boots[0]!.resolveOutcome({
+    kind: BootOutcomeKind.POWER_ACTION,
+    action: PowerAction.Reboot,
+  })
+  await Promise.all([closing, ...requests])
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Closed,
+    haltReason: HaltReason.PowerOff,
+  })
+  expect(harness.boots).toHaveLength(1)
+})
+
+test('the boot after a requested reboot starts with no power action', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const rebooted = closedState(harness)
+  await harness.session.requestPowerAction(PowerAction.Reboot)
+  expect(await rebooted).toMatchObject({ haltReason: HaltReason.Reboot })
+
+  await harness.session.open()
+  const closed = closedState(harness)
+  harness.boots[1]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  expect(await closed).toMatchObject({ haltReason: HaltReason.Stopped })
+})
 
 test('a guest the session stops by force, unrequested, still halts as stopped', async () => {
   const harness = fixture()

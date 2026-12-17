@@ -1,4 +1,13 @@
-import { test as base, expect, type Page } from '@playwright/test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  test as base,
+  expect,
+  type BrowserContext,
+  type BrowserType,
+  type Page,
+} from '@playwright/test'
 import type { Runtime } from '@waffle-os/runtime'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
@@ -141,18 +150,44 @@ export async function closeSession(page: Page) {
   await halted(page)
 }
 
-// Exercise each engine’s disk-backed OPFS. Playwright deletes the profile on close.
-export const test = base.extend({
-  context: async ({ browserName, playwright, baseURL, hasTouch, viewport }, use) => {
-    const persistent = await playwright[browserName].launchPersistentContext('', {
-      baseURL,
-      hasTouch,
-      viewport,
-    })
+type PersistentOptions = NonNullable<Parameters<BrowserType['launchPersistentContext']>[1]>
+
+/**
+ * A home directory for one persistent context, where its engine needs one. Playwright's macOS
+ * WebKit keeps OPFS under the user's home instead of the profile, so without its own home every
+ * context of an origin shares one workspace, even across browsers that run at the same time.
+ */
+async function storageHome(browser: BrowserType): Promise<string | undefined> {
+  if (process.platform !== 'darwin' || browser.name() !== 'webkit') return undefined
+  return mkdtemp(join(tmpdir(), 'waffle-os-webkit-home-'))
+}
+
+/**
+ * Runs `use` in a context with storage of its own on disk, then closes it. Playwright deletes the
+ * profile on close; a storage home goes after that, or when the launch fails.
+ */
+export async function withPersistentContext(
+  browser: BrowserType,
+  options: PersistentOptions,
+  use: (context: BrowserContext) => Promise<void>,
+): Promise<void> {
+  const home = await storageHome(browser)
+  const env = home ? { env: { ...process.env, CFFIXED_USER_HOME: home } } : {}
+  try {
+    const context = await browser.launchPersistentContext('', { ...options, ...env })
     try {
-      await use(persistent)
+      await use(context)
     } finally {
-      await persistent.close()
+      await context.close()
     }
-  },
+  } finally {
+    // A closing browser's helper processes may still be writing, so retry as Playwright does.
+    if (home) await rm(home, { recursive: true, force: true, maxRetries: 10 })
+  }
+}
+
+// Exercise each engine’s disk-backed OPFS.
+export const test = base.extend({
+  context: ({ browserName, playwright, baseURL, hasTouch, viewport }, use) =>
+    withPersistentContext(playwright[browserName], { baseURL, hasTouch, viewport }, use),
 })

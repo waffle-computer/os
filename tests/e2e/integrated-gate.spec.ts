@@ -1,10 +1,4 @@
-import {
-  expect,
-  type BrowserContext,
-  type Page,
-  type PlaywrightWorkerOptions,
-  type PlaywrightWorkerArgs,
-} from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { LayoutMode, type LayoutModeValue } from '../../src/wm'
 import { command, installBinary, sampleCanvasPixel, screen, submit } from './console'
@@ -21,7 +15,7 @@ import {
 } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { test } from './workspace'
+import { test, withPersistentContext } from './workspace'
 
 // Real compiled clients run when their paths are set. Otherwise the built-in guests keep the
 // three-window gate running everywhere.
@@ -229,15 +223,6 @@ test('SHM client and Ghostty run together across floating and scrolling layouts'
   await command(page, 'pwd', '/home/user')
 })
 
-async function launchWebGpuContext(
-  browserName: PlaywrightWorkerOptions['browserName'],
-  playwright: PlaywrightWorkerArgs['playwright'],
-  baseURL: string | undefined,
-) {
-  const args = browserName === 'chromium' ? SOFTWARE_WEBGPU_ARGS : []
-  return playwright[browserName].launchPersistentContext('', { baseURL, args })
-}
-
 async function runThreeWindowGate(page: Page) {
   const shm = shmApp()
   const gpu = gpuApp()
@@ -291,9 +276,8 @@ test('WebGPU client, SHM client and Ghostty run together across layouts', async 
   baseURL,
 }) => {
   test.setTimeout(300_000)
-  let context: BrowserContext | undefined
-  try {
-    context = await launchWebGpuContext(browserName, playwright, baseURL)
+  const args = browserName === 'chromium' ? SOFTWARE_WEBGPU_ARGS : []
+  await withPersistentContext(playwright[browserName], { baseURL, args }, async (context) => {
     const page = await context.newPage()
     await openDesktop(page)
     test.skip(
@@ -301,7 +285,5 @@ test('WebGPU client, SHM client and Ghostty run together across layouts', async 
       `${browserName} offers no WebGPU adapter in Workers`,
     )
     await runThreeWindowGate(page)
-  } finally {
-    await context?.close()
-  }
+  })
 })

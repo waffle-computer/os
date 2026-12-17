@@ -14,9 +14,11 @@ import {
   type RootedFilesystem,
   type Runtime,
   type RuntimeOptions,
+  RuntimeStartupStage,
   type RuntimeSupport,
   type SharedFilesystemState,
   VfsError,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import {
@@ -34,7 +36,7 @@ import { Session } from '../../src/session/session'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = new VfsError(
-  'WORKSPACE_BUSY',
+  VfsErrorCode.WorkspaceBusy,
   'waffle-vfs-opfs',
   'Workspace is open in another owner',
 )
@@ -324,6 +326,8 @@ const FOLLOWED = 'another page leads'
 export class FakePresence implements WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
   readonly lease = undefined
+  // The session does not attach to a leader's terminals, so no test needs a view.
+  readonly view = undefined
   state: PresenceState = { role: PresenceRole.Joining }
   starts = 0
   private attempt?: AbortController
@@ -656,7 +660,7 @@ export function fixture(
       fs.ownershipLost = false
       fs.state = { status: 'ready', parked: false }
       // The real runtime reports `opening` before createRuntime returns.
-      config.onStartupStage?.('opening')
+      config.onStartupStage?.(RuntimeStartupStage.Opening)
       return runtime as unknown as Runtime
     },
     async probeRuntimeSupport(): Promise<RuntimeSupport> {
