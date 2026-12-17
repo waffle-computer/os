@@ -431,10 +431,11 @@ describe('CompositorWorkerSession', () => {
       await h.waitFor(() =>
         h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected && m.connectionGen === 1),
       )
-      expect(
+      // The session reports the disconnect at once; what it sends the client arrives by message.
+      await h.waitFor(() =>
         h.decodeClientEvents(1).some((e) => e.objectId === 1 && e.opcode === WlDisplayEvent.Error),
-      ).toBe(true)
-      expect(h.releasedTransfers).toContain('pipe-bad')
+      )
+      await h.waitFor(() => h.releasedTransfers.includes('pipe-bad'))
 
       // Client 2 fails on truncated readRects
       h.setFailReadRects(true)
@@ -444,7 +445,7 @@ describe('CompositorWorkerSession', () => {
       await h.waitFor(() =>
         h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected && m.connectionGen === 2),
       )
-      expect(h.releasedTransfers).toContain('memfd-trunc')
+      await h.waitFor(() => h.releasedTransfers.includes('memfd-trunc'))
       expect(WlShmError.InvalidFd).toBe(2)
     } finally {
       h.dispose()
