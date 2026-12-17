@@ -36,9 +36,7 @@ export interface TerminalsOptions extends ConsoleOptions {
 
 function isLive(session: Session, bootId: number | undefined): boolean {
   const { state } = session
-  return (
-    state.phase === Phase.Ready && !state.closing && !state.releasing && state.bootId === bootId
-  )
+  return state.phase === Phase.Ready && !state.closing && state.bootId === bootId
 }
 
 /** Opens the `/dev/console` view in `mount` before any session exists. */
@@ -115,7 +113,7 @@ export class Terminals {
   async open(): Promise<string | null> {
     const session = this.#options.session()
     if (!session || session.state.phase !== Phase.Ready) return null
-    if (session.state.closing || session.state.releasing) return null
+    if (session.state.closing) return null
     const { bootId } = session.state
     const number = this.#next++
     const id = `${TERMINAL_ID_PREFIX}${number}`

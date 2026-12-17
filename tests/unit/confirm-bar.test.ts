@@ -66,20 +66,15 @@ function barBeforeStage() {
   return { h, doc: h.doc, main, bar, barEl }
 }
 
-/** The busy banner: retry on `retry`'s commands, take over on T; each run is logged in `runs`. */
-function busyBanner(runs: string[], retry: readonly BannerCommandValue[]): BannerOptions {
+/** The error banner: retry on `retry`'s commands, erase by button only; runs land in `runs`. */
+function errorBanner(runs: string[], retry: readonly BannerCommandValue[]): BannerOptions {
   return {
-    id: 'busy',
-    title: '/home/user is held by another tab',
+    id: 'error',
+    title: 'The Waffle OS workspace is damaged.',
     takeFocus: true,
     actions: [
       { id: 'retry', label: 'Retry', commands: retry, onClick: () => runs.push('retry') },
-      {
-        id: 'takeover',
-        label: 'Take over',
-        commands: [BannerCommand.TakeOver],
-        onClick: () => runs.push('takeover'),
-      },
+      { id: 'erase', label: 'Erase workspace', danger: true, onClick: () => runs.push('erase') },
     ],
   }
 }
@@ -166,34 +161,35 @@ test('recovery banners take focus and run their keys; live banners leave focus a
   expect(main.children[1]).toBe(h.root)
 
   const runs: string[] = []
-  bar.showBanner(busyBanner(runs, [BannerCommand.Retry]))
+  bar.showBanner(errorBanner(runs, [BannerCommand.Retry]))
   expect(doc.activeElement).toBe(barEl)
-  expect(keyDown(barEl, 'T', { shiftKey: true }).defaultPrevented).toBe(true)
   expect(keyDown(barEl, 'r').defaultPrevented).toBe(true)
+  // Keys no action answers stay with the page, and a button-only action has no key.
   expect(keyDown(barEl, 'x').defaultPrevented).toBe(false)
-  expect(runs).toEqual(['takeover', 'retry'])
+  expect(keyDown(barEl, 't').defaultPrevented).toBe(false)
+  expect(runs).toEqual(['retry'])
 
   bar.showBanner(haltedBanner(runs))
   keyDown(barEl, 'Enter')
-  expect(runs).toEqual(['takeover', 'retry', 'boot'])
+  expect(runs).toEqual(['retry', 'boot'])
   // Enter on the bar's own button is the button's native activation; it must not run twice.
   const button = barEl.children[1]!.children[0]!
   expect(keyDown(button, 'Enter').defaultPrevented).toBe(false)
-  expect(runs).toEqual(['takeover', 'retry', 'boot'])
+  expect(runs).toEqual(['retry', 'boot'])
 
   // A browser can drop focus to <body> (another window closed): the banner takes focus back
   // and handles the key.
   doc.activeElement = doc.body
   expect(keyDown(doc.body, 'Enter').defaultPrevented).toBe(true)
   expect(doc.activeElement).toBe(barEl)
-  expect(runs).toEqual(['takeover', 'retry', 'boot', 'boot'])
+  expect(runs).toEqual(['retry', 'boot', 'boot'])
 
   // Keys typed into a terminal on the stage stay the terminal's, banner or not.
   const terminal = doc.createElement('textarea')
   h.root.append(terminal)
   terminal.focus()
   expect(keyDown(terminal, 'Enter').defaultPrevented).toBe(false)
-  expect(runs).toEqual(['takeover', 'retry', 'boot', 'boot'])
+  expect(runs).toEqual(['retry', 'boot', 'boot'])
 
   bar.dismissBanner('halted')
   expect(barEl.hidden).toBe(true)
@@ -202,26 +198,25 @@ test('recovery banners take focus and run their keys; live banners leave focus a
 
   doc.activeElement = null
   bar.showBanner({
-    id: 'release-workspace',
-    title: 'Another tab requested /home/user.',
-    actions: [{ id: 'release', label: 'Release workspace', onClick: () => runs.push('release') }],
+    id: 'following',
+    title: 'Waffle OS is running in another tab.',
+    actions: [{ id: 'notice', label: 'Notice', onClick: () => runs.push('notice') }],
   })
   expect(doc.activeElement).toBeNull()
   // A live banner never takes keys from the page.
   expect(keyDown(doc.body, 'Enter').defaultPrevented).toBe(false)
-  expect(runs).toEqual(['takeover', 'retry', 'boot', 'boot'])
+  expect(runs).toEqual(['retry', 'boot', 'boot'])
   bar.dispose()
 })
 
 test('recovery banner keys leave browser shortcuts and IME composition alone', () => {
   const { doc, bar, barEl } = barBeforeStage()
   const runs: string[] = []
-  bar.showBanner(busyBanner(runs, [BannerCommand.Accept, BannerCommand.Retry]))
-  // Ctrl/Cmd+R reloads the tab and Ctrl/Cmd/Alt+T never takes the workspace over.
+  bar.showBanner(errorBanner(runs, [BannerCommand.Accept, BannerCommand.Retry]))
+  // Ctrl/Cmd+R reloads the tab, and Alt+R is a chord: neither retries.
   expect(keyDown(barEl, 'r', { ctrlKey: true }).defaultPrevented).toBe(false)
   expect(keyDown(barEl, 'r', { metaKey: true }).defaultPrevented).toBe(false)
-  expect(keyDown(barEl, 't', { ctrlKey: true }).defaultPrevented).toBe(false)
-  expect(keyDown(barEl, 't', { altKey: true }).defaultPrevented).toBe(false)
+  expect(keyDown(barEl, 'r', { altKey: true }).defaultPrevented).toBe(false)
   // Enter that confirms an IME composition is the input method's, not the banner's.
   expect(keyDown(barEl, 'Enter', { isComposing: true }).defaultPrevented).toBe(false)
   expect(keyDown(barEl, 'Enter', { keyCode: 229 }).defaultPrevented).toBe(false)
@@ -235,10 +230,10 @@ test('recovery banner keys leave browser shortcuts and IME composition alone', (
   expect(doc.activeElement).toBe(doc.body)
   expect(runs).toEqual([])
 
-  // Shift and Caps Lock stay plain keys, so an uppercase T or R still acts.
-  expect(keyDown(barEl, 'T', { shiftKey: true }).defaultPrevented).toBe(true)
+  // Shift and Caps Lock stay plain keys, so an uppercase R still acts.
+  expect(keyDown(barEl, 'R', { shiftKey: true }).defaultPrevented).toBe(true)
   expect(keyDown(barEl, 'R').defaultPrevented).toBe(true)
-  expect(runs).toEqual(['takeover', 'retry'])
+  expect(runs).toEqual(['retry', 'retry'])
   bar.dispose()
 })
 

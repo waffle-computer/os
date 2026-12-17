@@ -6,7 +6,7 @@ import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
-const HOST_PROMPT = /Press Enter to|Take over or retry/
+const HOST_PROMPT = /Press Enter to/
 const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
 export async function screen(page: Page) {
@@ -56,7 +56,6 @@ export interface Fixture extends Pick<
   | 'listPrograms'
   | 'installProgram'
   | 'openWayland'
-  | 'releaseWorkspace'
   | 'eraseWorkspace'
 > {
   runtime: Runtime
