@@ -1,6 +1,17 @@
 import wabt from 'wabt'
-import { InterfaceName, WlShmRequest, WlSurfaceRequest } from '../../src/compositor/index'
 import {
+  InterfaceName,
+  WlBufferEvent,
+  WlCompositorRequest,
+  WlShmFormat,
+  WlShmPoolRequest,
+  WlShmRequest,
+  WlSubcompositorRequest,
+  WlSubsurfaceRequest,
+  WlSurfaceRequest,
+} from '../../src/compositor/index'
+import {
+  bindWaylandGlobal,
   buildShmFrameBatch,
   buildToplevelSetupBatch,
   concatWaylandBytes,
@@ -19,16 +30,80 @@ export function buildWaylandUnixAddr(): Uint8Array {
   return addrBytes
 }
 
+const surfaceReq = (surface: number, opcode: number, args: readonly number[] = []) =>
+  encodeWaylandReq(surface, InterfaceName.WlSurface, opcode, args)
+
+/** Commits the red centre patch of the toplevel. */
+const PATCH_COMMIT = concatWaylandBytes([
+  surfaceReq(10, WlSurfaceRequest.Attach, [21, 0, 0]),
+  surfaceReq(10, WlSurfaceRequest.DamageBuffer, [16, 16, 32, 32]),
+  surfaceReq(10, WlSurfaceRequest.Commit),
+])
+
+interface ShmGuestScript {
+  readonly title: string
+  /** Sent once the red patch is painted. */
+  readonly patch: Uint8Array
+  /** Sent as soon as the compositor releases `buffer`, while it still presents the patch. */
+  readonly onRelease?: { readonly buffer: number; readonly batch: Uint8Array }
+}
+
 /**
  * Assemble a real Wasm Wayland SHM client guest (no mocks, real AF_UNIX + memfd + SCM_RIGHTS)
  * that connects to `/run/user/1000/wayland-0`, maps a 64x64 blue toplevel, waits for the
  * compositor's rAF `wl_callback.done`, paints a red 32x32 center damage patch, then waits
  * for `xdg_toplevel.close` and exits cleanly.
  */
-export async function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
+export function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
+  return assembleShmGuest({ title: 'waffle-wat-shm', patch: PATCH_COMMIT })
+}
+
+/**
+ * The same guest, but its red patch is one commit with a new synchronized subsurface, which it
+ * unmaps while the compositor still presents that commit. It never draws again.
+ */
+export function buildSubsurfaceUnmapGuestWasm(): Promise<Uint8Array> {
+  const subcompositor = 6
+  const surface = 13
+  const subsurface = 14
+  const buffer = 23
+  const patch = concatWaylandBytes([
+    bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, subcompositor),
+    encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [surface]),
+    encodeWaylandReq(
+      subcompositor,
+      InterfaceName.WlSubcompositor,
+      WlSubcompositorRequest.GetSubsurface,
+      [subsurface, surface, 10],
+    ),
+    encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+      buffer,
+      0,
+      16,
+      16,
+      64 * 4,
+      WlShmFormat.Xrgb8888,
+    ]),
+    surfaceReq(surface, WlSurfaceRequest.Attach, [buffer, 0, 0]),
+    surfaceReq(surface, WlSurfaceRequest.Commit),
+    PATCH_COMMIT,
+  ])
+  const unmap = concatWaylandBytes([
+    encodeWaylandReq(subsurface, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
+    surfaceReq(surface, WlSurfaceRequest.Attach, [0, 0, 0]),
+    surfaceReq(surface, WlSurfaceRequest.Commit),
+  ])
+  return assembleShmGuest({
+    title: 'waffle-wat-subsurface',
+    patch,
+    onRelease: { buffer, batch: unmap },
+  })
+}
+
+async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
-  const batch1 = buildToplevelSetupBatch('waffle-wat-shm')
+  const batch1 = buildToplevelSetupBatch(script.title)
 
   const createPoolMsg = encodeWaylandReq(4, InterfaceName.WlShm, WlShmRequest.CreatePool, [
     20,
@@ -39,11 +114,14 @@ export async function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
   // Serial at offset 8 inside ackConfigureMsg is patched at runtime from xdg_surface.configure.
   const batch2 = buildShmFrameBatch(0, 64, [0, 0, 64, 64])
 
-  const batch3 = concatWaylandBytes([
-    encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
-    encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.DamageBuffer, [16, 16, 32, 32]),
-    encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
-  ])
+  const batch3 = script.patch
+  const batch4 = script.onRelease?.batch ?? new Uint8Array()
+  const sendOnRelease = script.onRelease
+    ? `
+    (drop (call $wait_event (local.get $sock)
+      (i32.const ${script.onRelease.buffer}) (i32.const ${WlBufferEvent.Release})))
+    (call $send_all (local.get $sock) (i32.const 0x0c00) (i32.const ${batch4.byteLength}) (i32.const 0) (i32.const 0))`
+    : ''
 
   const wat = `
 (module
@@ -70,6 +148,8 @@ export async function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
   (data (i32.const 0x0700) "${toWatHex(batch2)}")
   ;; 0x0900: batch3 (${batch3.byteLength} bytes)
   (data (i32.const 0x0900) "${toWatHex(batch3)}")
+  ;; 0x0c00: batch4 (${batch4.byteLength} bytes)
+  (data (i32.const 0x0c00) "${toWatHex(batch4)}")
 
   ;; Scratch:
   ;; 0x0100: sockFd, 0x0104: memfd, 0x0108: outLen, 0x010c: outFlags, 0x0110: outCount
@@ -236,6 +316,7 @@ export async function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
     (call $fill_rect (i32.const 16) (i32.const 16) (i32.const 32) (i32.const 32) (i32.const 0xffff2010))
     (call $flush_pixels (local.get $memfd))
     (call $send_all (local.get $sock) (i32.const 0x0900) (i32.const ${batch3.byteLength}) (i32.const 0) (i32.const 0))
+${sendOnRelease}
 
     ;; Wait for xdg_toplevel(12).close(1)
     (drop (call $wait_event (local.get $sock) (i32.const 12) (i32.const 1)))
