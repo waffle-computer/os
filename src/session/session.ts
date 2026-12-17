@@ -53,7 +53,6 @@ import {
   failure as failedFields,
   lossFailure,
   OPFS,
-  RELOAD_GRACE_MS,
   replaceHome,
   startupWait,
   StorageCode,
@@ -717,7 +716,6 @@ export class Session {
         onStateChange: (state) => this.filesystemChanged(attempt, state),
       },
       workspaceOwnership: {
-        reloadGraceMs: RELOAD_GRACE_MS,
         signal,
         onReleaseRequest: (request) => this.handleReleaseRequest(attempt, request),
       },
