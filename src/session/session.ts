@@ -435,9 +435,14 @@ export class Session {
     await membership?.leave()
   }
 
-  /** Leave an ended membership, then join again unless a close or a new start came meanwhile. */
+  /**
+   * Leave an ended membership, then join again. The transition in flight ends first: it may be the
+   * reset that met the loss. A user's close, a close or start begun since, or a runtime or
+   * membership that came meanwhile owns what follows instead.
+   */
   private async rejoin(membership: PresenceMembership | undefined, plan: BootPlan): Promise<void> {
-    await membership?.leave()
+    const prior = this.transition
+    await Promise.all([membership?.leave(), prior?.catch(ignore)])
     if (this.stopped || this.closing || this.transition || this.runtime) return
     if (this.membership !== membership) return
     this.join(plan)

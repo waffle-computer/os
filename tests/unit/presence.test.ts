@@ -398,6 +398,7 @@ test(
   TEST_TIMEOUT_MS,
 )
 
+const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const SUPERSEDED_LOSS = { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' }
 const PRESENCE_FAILURE = 'Web Locks failed'
 
@@ -655,3 +656,29 @@ test('a loss the pre-reset runtime reports late does not reach a later close', a
   expect(harness.session.state.phase).toBe(Phase.Closed)
   expect(harness.session.state.message).toBeUndefined()
 })
+
+test(
+  'a superseded loss a reset meets while presence already ended boots again from disk',
+  async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const presence = harness.presences[0]!
+    const dispose = harness.runtime.dispose
+    // As the runtime: the reset's disposal ends presence and reports that another tab wrote the disk.
+    harness.runtime.dispose = async () => {
+      harness.runtime.dispose = dispose
+      presence.end()
+      supersede(harness)
+      return dispose()
+    }
+    const recovered = reached(harness, (state) => state.phase === Phase.Ready)
+
+    void harness.session.resetHome()
+    expect(await settles(recovered)).toBe(Order.Settled)
+    expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+    expect(harness.presences).toHaveLength(2)
+    expect(presence.left).toBe(true)
+    await harness.session.close()
+  },
+  TEST_TIMEOUT_MS,
+)
