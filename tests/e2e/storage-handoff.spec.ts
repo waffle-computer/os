@@ -210,18 +210,82 @@ test('a stale meta handle released during the wait boots to Ready', async ({ con
   await expectNeverBusy(app)
 })
 
-async function clearSiteDataAndReload(context: BrowserContext, page: Page, storageTypes: string) {
-  await recordStatus(context)
-  await open(page)
+async function clearSiteData(context: BrowserContext, page: Page, storageTypes: string) {
   const cdp = await context.newCDPSession(page)
   const { origin } = new URL(page.url())
   await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes })
+  await cdp.detach()
+}
+
+async function clearSiteDataAndReload(context: BrowserContext, page: Page, storageTypes: string) {
+  await recordStatus(context)
+  await open(page)
+  await clearSiteData(context, page, storageTypes)
   await page.reload({ waitUntil: 'commit' })
 }
 
-test('clearing all site data and reloading at once reaches Ready', async ({ context, page }) => {
-  await clearSiteDataAndReload(context, page, 'all')
+// Clearing everything deletes the origin's storage bucket and gives it a new one, so a sync
+// handle that a closing page still holds in the old bucket does not block the reload.
+test('clearing all site data under a stale handle and reloading at once reaches Ready', async ({
+  context,
+  page,
+}) => {
+  await recordStatus(context)
+  await open(page)
+  // The helper gets `meta` only once the app's runtime has let go of it, so after the clear
+  // nothing but the held handle is left in the old bucket.
+  expect(await holdHandle(page, 'meta')).toBe(HelperReply.Held)
+  await clearSiteData(context, page, 'all')
+  await page.goto('/', { waitUntil: 'commit' })
   await ready(page)
+  await expectNeverBusy(page)
+})
+
+const STALE_DIRECTORY = '__staleWorkspaceDirectory'
+const PROBE_FILE = 'probe'
+const CHROMIUM_STALE_STATE = 'the state had changed since it was read from disk'
+
+// A running workspace opens extent files as it writes, through directory handles from before any
+// clear. Chromium 159 breaks the origin's OPFS when such a handle creates a file after all site
+// data is cleared: every later directory create fails with `InvalidStateError` until the browser
+// restarts, and retrying does not help. The reload must show the browser's text and never claim
+// another tab holds the workspace.
+test('an OPFS create through a handle from before clearing all site data fails the reload', async ({
+  context,
+  page,
+}) => {
+  await recordStatus(context)
+  await open(page)
+  await page.evaluate(
+    async ({ dir, key }) => {
+      let directory = await navigator.storage.getDirectory()
+      for (const name of dir) directory = await directory.getDirectoryHandle(name)
+      Reflect.set(window, key, directory)
+    },
+    { dir: WORKSPACE_DIR, key: STALE_DIRECTORY },
+  )
+  await clearSiteData(context, page, 'all')
+  const created = await page.evaluate(
+    ({ key, file }) =>
+      (Reflect.get(window, key) as FileSystemDirectoryHandle)
+        .getFileHandle(file, { create: true })
+        .then(
+          () => 'created',
+          (error: unknown) => (error as DOMException).name,
+        ),
+    { key: STALE_DIRECTORY, file: PROBE_FILE },
+  )
+  expect(created).toBe('NotFoundError')
+
+  await page.reload({ waitUntil: 'commit' })
+  await phase(page).toBe('failed')
+  const state = await settled(page)
+  expect(state.code).toBe('IO_ERROR')
+  expect(state.remedy).toBe('retry')
+  expect(state.detail).toContain(CHROMIUM_STALE_STATE)
+  expect(state.message).toContain(state.detail)
+  await expect(confirmBar(page, 'error')).toContainText(CHROMIUM_STALE_STATE)
+  await expectNoHostPrompt(page)
   await expectNeverBusy(page)
 })
 
