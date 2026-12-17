@@ -7,7 +7,6 @@ export const session = new Session({
   image,
   createRuntime,
   probeRuntimeSupport,
-  requestTakeover: (id, options) => workspaces.requestTakeover(id, options),
   eraseCorrupt: (name) => workspaces.eraseCorrupt(name),
   joinWorkspace,
 })

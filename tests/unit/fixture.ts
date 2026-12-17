@@ -18,7 +18,7 @@ import {
   type RuntimeSupport,
   type SharedFilesystemState,
   VfsError,
-  type WorkspaceReleaseRequest,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
 import {
@@ -33,12 +33,10 @@ import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
-import { Refusal } from '../../src/session/state'
-import { WORKSPACE } from '../../src/session/storage'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = new VfsError(
-  'WORKSPACE_BUSY',
+  VfsErrorCode.WorkspaceBusy,
   'waffle-vfs-opfs',
   'Workspace is open in another owner',
 )
@@ -668,9 +666,6 @@ export function fixture(
     async probeRuntimeSupport(): Promise<RuntimeSupport> {
       return support
     },
-    async requestTakeover() {
-      return { status: 'busy', reason: Refusal.Unresponsive }
-    },
     async eraseCorrupt(name) {
       events.push(`erase ${name}`)
     },
@@ -681,10 +676,6 @@ export function fixture(
     },
   }
   const session = new Session(platform, prepareImage)
-  function release(signal = new AbortController().signal) {
-    const request: WorkspaceReleaseRequest = { workspace: WORKSPACE, signal }
-    return options.at(-1)!.workspaceOwnership!.onReleaseRequest!(request)
-  }
   return {
     disk,
     session,
@@ -694,7 +685,6 @@ export function fixture(
     fs,
     root,
     events,
-    release,
     boots,
     lazyCalls,
     get hostHub() {

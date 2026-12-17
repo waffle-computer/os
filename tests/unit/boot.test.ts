@@ -4,9 +4,9 @@ import { imagePath, STAMP } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
-import { HaltReason, Phase, Refusal } from '../../src/session/state'
+import { HaltReason, Phase } from '../../src/session/state'
 import { checkContext } from '../../src/session/storage'
-import { fixture, busy, support } from './fixture'
+import { fixture, support } from './fixture'
 
 test('only isolated secure top-level pages may start', () => {
   expect(() => checkContext(false, true, true)).toThrow('secure')
@@ -112,24 +112,6 @@ test('close abandons startup and joins failed setup exactly once', async () => {
   expect(events).toEqual(['dispose'])
   expect(session.state.phase).toBe(Phase.Closed)
 })
-
-for (const reason of Object.values(Refusal)) {
-  test(`busy / ${reason} keeps the session busy without opening a second runtime`, async () => {
-    const { session, fs, platform, options } = fixture()
-    fs.ready = async () => {
-      throw busy
-    }
-    platform.requestTakeover = async (id) => {
-      expect(id).toBe('waffle-os')
-      return { status: 'busy', reason }
-    }
-    await session.open()
-    expect(session.state.phase).toBe(Phase.Busy)
-    await session.takeOver()
-    expect(session.state.phase).toBe(Phase.Busy)
-    expect(options).toHaveLength(1)
-  })
-}
 
 test('malformed system inventories report the conflicting manifest path', async () => {
   const { session, disk } = fixture()

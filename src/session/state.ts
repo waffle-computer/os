@@ -3,7 +3,6 @@ import type { storageInfo } from './storage'
 
 export const Phase = {
   Booting: 'booting',
-  Busy: 'busy',
   Ready: 'ready',
   /** Another tab runs Waffle OS; this one waits to take over when that tab goes. */
   Following: 'following',
@@ -18,8 +17,6 @@ export const HaltReason = {
   Halt: 'halt',
   Reboot: 'reboot',
   InitExited: 'init-exited',
-  Released: 'released',
-  OwnershipLost: 'ownership-lost',
   Stopped: 'stopped',
   /** Another tab wrote the workspace while this one was parked; a reboot from disk follows. */
   Superseded: 'superseded',
@@ -50,11 +47,9 @@ export interface State {
   readonly backend?: string
   readonly storage?: Awaited<ReturnType<typeof storageInfo>>
   readonly saveError?: string
-  readonly ownershipLost?: boolean
   readonly haltReason?: HaltReason
   readonly synced?: boolean
   readonly closing?: boolean
-  readonly releasing?: boolean
   readonly resetFailed?: boolean
   /** Booting or Following: what the tab is waiting for; `message` says it for the user. */
   readonly wait?: Wait
@@ -68,13 +63,5 @@ export interface State {
   readonly parked?: boolean
 }
 
-export const Consent = { Release: 'release', Decline: 'decline' } as const
-export const TakeoverStatus = { Busy: 'busy' } as const
-export const Refusal = {
-  Unresponsive: 'unresponsive',
-  FlushFailed: 'flush-failed',
-  Declined: 'declined',
-} as const
-export const WORKSPACE_BUSY = 'WORKSPACE_BUSY'
 // Under presence a refused lock is a wait: the page that holds it leads, and this one follows.
 export const BUSY_POLICY = 'wait'
