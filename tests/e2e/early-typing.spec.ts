@@ -138,13 +138,17 @@ async function terminalIds(page: Page) {
   return desktop.evaluate((d) => d.desktopSnapshot().windowIds)
 }
 
-/** `commands` are all the terminal shows as typed: each at a prompt, once and in order. */
+const PROMPT = '~ $ '
+
+/** The terminal shows each of `commands` once, at a prompt and in order, and nothing typed elsewhere. */
 async function expectTyped(page: Page, commands: readonly string[]) {
+  const names = commands.map((line) => line.split(' ', 1)[0]!)
+  const typed = async () => {
+    const lines = (await screen(page)).split('\n')
+    return lines.filter((line) => names.some((name) => line.includes(name)))
+  }
   // The display may still be drawing the last line when its command has already run.
-  const atPrompts = async () => (await screen(page)).match(/(?<=^~ \$ ).+$/gm)
-  await expect.poll(atPrompts).toEqual(commands)
-  const shown = await screen(page)
-  for (const line of commands) expect(shown.split(line)).toHaveLength(2)
+  await expect.poll(typed).toEqual(commands.map((line) => PROMPT + line))
 }
 
 /** Opens `mode`, typing at each moment before its first shell has a terminal. */
@@ -181,16 +185,28 @@ async function typeThroughBoot(page: Page, mode: ShellModeValue) {
 const commandsFor = (words: readonly string[]) =>
   ['time true'].concat(words.map((word) => `echo ${word} >>${LOG}`))
 
+/**
+ * Checks that what was typed during the boot ran, and that typing goes on as usual after it. It
+ * waits for the last prompt first: as on Linux, a line typed while a command runs is echoed there
+ * and then, and again at its prompt.
+ */
+async function expectEarlyTyping(page: Page, words: readonly string[]) {
+  await ready(page)
+  const early = commandsFor(words)
+  const idle = `${PROMPT}${early.at(-1)}\n${PROMPT.trimEnd()}`
+  await expect.poll(async () => (await screen(page)).endsWith(idle)).toBe(true)
+  await enter(page, `echo ready >>${LOG}`)
+  const all = words.concat('ready')
+  await expect.poll(() => logged(page)).toEqual(all)
+  await expectTyped(page, commandsFor(all))
+  expect(await screen(page)).toMatch(/^real\s+0m0\./m)
+}
+
 test('Desktop: typing at any moment of a boot runs in Terminal 1, once and in order', async ({
   page,
 }) => {
   await typeThroughBoot(page, ShellMode.Desktop)
-  await ready(page)
-  await enter(page, `echo ready >>${LOG}`)
-  const words = ['half', 'pasted', 'opening', 'ready']
-  await expect.poll(() => logged(page)).toEqual(words)
-  await expectTyped(page, commandsFor(words))
-  expect(await screen(page)).toMatch(/^real\s+0m0\./m)
+  await expectEarlyTyping(page, ['half', 'pasted', 'opening'])
   expect(await terminalIds(page)).toEqual([FIRST_TERMINAL])
 })
 
@@ -198,12 +214,7 @@ test('Console: typing at any moment of a boot runs on the console, once and in o
   page,
 }) => {
   await typeThroughBoot(page, ShellMode.Console)
-  await ready(page)
-  await enter(page, `echo ready >>${LOG}`)
-  const words = ['half', 'pasted', 'ready']
-  await expect.poll(() => logged(page)).toEqual(words)
-  await expectTyped(page, commandsFor(words))
-  expect(await screen(page)).toMatch(/^real\s+0m0\./m)
+  await expectEarlyTyping(page, ['half', 'pasted'])
 })
 
 test('Desktop: no key is lost while the console gives way to Terminal 1', async ({ page }) => {
