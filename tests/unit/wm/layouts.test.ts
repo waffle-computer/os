@@ -80,7 +80,8 @@ describe('Window manager layouts', () => {
     state.raise('w1')
     expect(state.getZOrder()).toEqual(['w2', 'w1'])
 
-    const moved = state.move('w1', -5000, -5000, WORK)!
+    state.move('w1', -5000, -5000, r1, WORK)
+    const moved = state.getRect('w1')!
     expect(moved.y).toBe(0)
     expect(moved.x + moved.width).toBeGreaterThanOrEqual(80)
 
@@ -112,13 +113,13 @@ describe('Window manager layouts', () => {
     // A 64x64 client with a title bar is smaller than the default minimum.
     const preferred = { width: 64, height: 97 }
     const added = state.ensureWindow('wl', WORK, DEFAULT_CONSTRAINTS, preferred)
-    state.followPreferred('wl', preferred, DEFAULT_CONSTRAINTS)
+    state.setSize('wl', preferred, DEFAULT_CONSTRAINTS)
     expect(state.getRect('wl')).toEqual(added)
     expect(added).toMatchObject({ width: 160, height: 120 })
 
-    state.followPreferred('wl', { width: 300, height: 233 }, DEFAULT_CONSTRAINTS)
+    state.setSize('wl', { width: 300, height: 233 }, DEFAULT_CONSTRAINTS)
     expect(state.getRect('wl')).toEqual({ x: added.x, y: added.y, width: 300, height: 233 })
-    state.followPreferred('missing', preferred, DEFAULT_CONSTRAINTS)
+    state.setSize('missing', preferred, DEFAULT_CONSTRAINTS)
     expect(state.getRect('missing')).toBeUndefined()
   })
 

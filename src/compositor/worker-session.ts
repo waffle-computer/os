@@ -91,6 +91,7 @@ function createCommitPayload(
     | 'subsurfacesBelow'
     | 'subsurfacesAbove'
     | 'windowGeometry'
+    | 'answers'
     | 'hasFrameCallbacks'
   >,
 ): SurfaceCommitPayload {
@@ -103,6 +104,7 @@ function createCommitPayload(
     subsurfacesBelow: event.subsurfacesBelow,
     subsurfacesAbove: event.subsurfacesAbove,
     windowGeometry: event.windowGeometry,
+    answers: event.answers,
     hasFrameCallbacks: event.hasFrameCallbacks,
     ...fields,
   }
@@ -171,6 +173,7 @@ export class CompositorWorkerSession {
           msg.height,
           msg.states,
           msg.force,
+          msg.wmSerial,
         )
         return
       case WorkerInType.CloseToplevel:
@@ -949,11 +952,12 @@ export class CompositorWorkerSession {
     height: number,
     states: readonly number[],
     force: boolean,
+    wmSerial: number,
   ): void {
     const conn = this.#server?.getConnection(connectionGen)
     const toplevel = conn?.getToplevel(toplevelId)
     if (!conn || !toplevel || toplevel.destroyed) return
-    conn.requestToplevelConfigure(toplevel, width, height, states, force)
+    conn.requestToplevelConfigure(toplevel, width, height, states, force, wmSerial)
   }
 
   #closeToplevel(connectionGen: number, toplevelId: number): void {

@@ -202,8 +202,14 @@ class Shell implements ShellWmCallbacks {
     void session.open()
   }
 
-  configure(id: string, size: Size, states: readonly WindowStateFlagValue[], force: boolean): void {
-    this.#compositor?.handleWindowConfigure(id, size, states, force)
+  configure(
+    id: string,
+    size: Size,
+    states: readonly WindowStateFlagValue[],
+    force: boolean,
+    serial: number,
+  ): void {
+    this.#compositor?.handleWindowConfigure(id, size, states, force, serial)
   }
 
   focusChanged(focusedId: string | null): void {

@@ -3,6 +3,7 @@ import {
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   LayoutMode,
+  NO_CONFIGURE,
   ResizeEdge,
   WindowKind,
   WindowStateFlag,
@@ -10,6 +11,7 @@ import {
   type LayoutModeValue,
   type ResizeEdgeValue,
   type ViewportMetrics,
+  type WindowRect,
   type WindowStateFlagValue,
   type WindowStateKeyValue,
 } from '../contract'
@@ -27,7 +29,15 @@ import {
   type WindowView,
   type WmFrame,
 } from './frame'
-import { computeWorkArea, FormFactor, formFactorOf, sameConstraints, type Size } from './geometry'
+import {
+  computeWorkArea,
+  FormFactor,
+  formFactorOf,
+  LayoutConst,
+  sameConstraints,
+  sameSize,
+  type Size,
+} from './geometry'
 import {
   DismissReason,
   LayerKind,
@@ -36,7 +46,8 @@ import {
   type DismissReasonValue,
   type LayerEntry,
 } from './layers'
-import { renderedFloatingRect, solveFloating } from './layout-floating'
+import { contentSize, requestedFill } from './layout-fill'
+import { drawnFloatingRect, renderedFloatingRect, solveFloating } from './layout-floating'
 import { kioskCycle, solveKiosk } from './layout-kiosk'
 import { DEFAULT_SCROLL_FRACTION, solveScrolling } from './layout-scrolling'
 import { solveSingle } from './layout-single'
@@ -45,6 +56,7 @@ import {
   InteractionKind,
   MAIN_OUTPUT,
   ShellMode,
+  WindowFill,
   type Interaction,
   type InteractionKindValue,
   type OutputPolicyInput,
@@ -60,7 +72,14 @@ import { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './snap
 
 /** Protocol effects of one solve, applied synchronously in this order. */
 export interface WmEffectsPort {
-  configure(id: string, size: Size, states: readonly WindowStateFlagValue[], force: boolean): void
+  /** `serial` grows with every configure; the client's commits report back which one they answer. */
+  configure(
+    id: string,
+    size: Size,
+    states: readonly WindowStateFlagValue[],
+    force: boolean,
+    serial: number,
+  ): void
   /** Logical focus moved. */
   focusChanged(focusedId: string | null): void
   /** The focused window was focused again; DOM focus may have left it. */
@@ -93,10 +112,12 @@ const RunPhase = {
 
 type RunPhaseValue = (typeof RunPhase)[keyof typeof RunPhase]
 
+/** What the client has to go by: the last configure, or the size it chose itself since. */
 interface LastConfigure {
   readonly width: number
   readonly height: number
   readonly statesKey: string
+  readonly serial: number
 }
 
 interface ConfigureEffect {
@@ -104,6 +125,7 @@ interface ConfigureEffect {
   readonly size: Size
   readonly states: readonly WindowStateFlagValue[]
   readonly force: boolean
+  readonly serial: number
 }
 
 interface PassEffects {
@@ -169,8 +191,8 @@ export class WmEngine {
   readonly #outputs = new Map<string, OutputState>()
   readonly #layers = new LayerStack()
   readonly #lastConfigure = new Map<string, LastConfigure>()
+  #configureSerial = NO_CONFIGURE
   readonly #restore = new OutputRestore()
-  #placements: ReadonlyMap<string, Placement> = new Map()
   #focusMru: readonly string[] = []
   #focusedId: string | null = null
   #shell: ShellModeValue
@@ -310,7 +332,9 @@ export class WmEngine {
   }
 
   #emit(configures: readonly ConfigureEffect[], prevFocus: string | null, fx: PassEffects): void {
-    for (const c of configures) this.#port.configure(c.id, c.size, c.states, c.force)
+    for (const c of configures) {
+      this.#port.configure(c.id, c.size, c.states, c.force, c.serial)
+    }
     const focus = this.#focusedId
     if (focus !== prevFocus) {
       this.#port.focusChanged(focus)
@@ -349,7 +373,6 @@ export class WmEngine {
       }
       outputs.set(output.id, buildOutputView(input, result, prev.outputs.get(output.id)))
     }
-    this.#placements = placements
     const views = new Map<string, WindowView>()
     const configures: ConfigureEffect[] = []
     const interaction = this.#interaction
@@ -422,9 +445,8 @@ export class WmEngine {
 
   #configureFor(win: WmWindow, placement: Placement): ConfigureEffect | null {
     if (win.kind !== WindowKind.Wayland) return null
-    const resizing =
-      this.#interaction?.kind === InteractionKind.Resize && this.#interaction.windowId === win.id
-    const states = statesFor(win, placement.baseStates, win.id === this.#focusedId, resizing)
+    const focused = win.id === this.#focusedId
+    const states = statesFor(win, placement.baseStates, focused, this.#resizing(win.id))
     const width = Math.max(0, Math.round(placement.configure.width))
     const height = Math.max(0, Math.round(placement.configure.height))
     const statesKey = states.toSorted((a, b) => a - b).join(',')
@@ -436,9 +458,10 @@ export class WmEngine {
       prev.height === height &&
       prev.statesKey === statesKey
     if (same && !force) return null
-    this.#lastConfigure.set(win.id, { width, height, statesKey })
     if (force) this.#windows.set(win.id, { ...win, pendingStateReply: false })
-    return { id: win.id, size: { width, height }, states, force }
+    const serial = ++this.#configureSerial
+    this.#lastConfigure.set(win.id, { width, height, statesKey, serial })
+    return { id: win.id, size: { width, height }, states, force, serial }
   }
 
   #currentPersistKey(): string {
@@ -463,7 +486,7 @@ export class WmEngine {
       case WmCommandKind.UpdateWindow:
         return this.#updateWindow(command)
       case WmCommandKind.CommitSize:
-        return this.#commitSize(command.id, command.width, command.height)
+        return this.#commitSize(command.id, command, command.answers)
       case WmCommandKind.StateRequest:
         return this.#setRequested(command.id, command.state, command.value, true)
       case WmCommandKind.ToggleState: {
@@ -536,6 +559,7 @@ export class WmEngine {
         ? command.output
         : MAIN_OUTPUT
     const output = this.#outputs.get(outputId)!
+    const committed = command.committed ?? { width: 0, height: 0 }
     const win: WmWindow = {
       id: command.id,
       kind: command.windowKind,
@@ -545,7 +569,8 @@ export class WmEngine {
       title: command.title ?? '',
       appId: command.appId ?? '',
       constraints: { ...DEFAULT_CONSTRAINTS, ...command.constraints },
-      committed: command.committed ?? { width: 0, height: 0 },
+      committed,
+      mappedSize: committed,
       requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
       pendingStateReply: command.stateReply ?? false,
     }
@@ -587,13 +612,42 @@ export class WmEngine {
     return true
   }
 
-  #commitSize(id: string, width: number, height: number): boolean {
+  #commitSize(id: string, { width, height }: Size, answers: number): boolean {
     const win = this.#windows.get(id)
     if (!win) return false
-    if (win.committed.width === width && win.committed.height === height) return false
-    this.#windows.set(id, { ...win, committed: { width, height } })
-    if (this.#anchor?.windowId === id && this.#anchor.ended) this.#bakeAnchor()
-    return true
+    const committed = { width, height }
+    const resized = !sameSize(win.committed, committed)
+    if (resized) this.#windows.set(id, { ...win, committed })
+    // Until a commit answers the last configure, its size may be one the window has moved on from.
+    const last = this.#lastConfigure.get(id)
+    if (!last || answers < last.serial) return resized
+    const chosen = this.#followClient(win, committed, last)
+    const settled = this.#anchor?.windowId === id && this.#anchor.ended
+    if (settled) this.#bakeAnchor()
+    return resized || chosen || settled
+  }
+
+  /**
+   * A window that floats free keeps the size its client answers with, whether that is the one it
+   * was asked for or its own. The client already has that size, so it is not configured with it:
+   * two quick resizes would otherwise send it back and forth between them.
+   */
+  #followClient(win: WmWindow, committed: Size, last: LastConfigure): boolean {
+    if (requestedFill(win) !== WindowFill.None || this.#resizing(win.id)) return false
+    const output = this.#floatingDesktop(win)
+    const before = output?.floating.getRect(win.id)
+    if (!output || !before) return false
+    const frame = {
+      width: committed.width,
+      height: committed.height + LayoutConst.TitleBarHeightPx,
+    }
+    output.floating.setSize(win.id, frame, win.constraints)
+    const after = output.floating.getRect(win.id)!
+    // A size outside the window's limits is still asked to fit them, once.
+    if (sameSize(contentSize(after, false), committed)) {
+      this.#lastConfigure.set(win.id, { ...last, ...committed })
+    }
+    return after !== before
   }
 
   #setRequested(
@@ -717,6 +771,10 @@ export class WmEngine {
     return interaction?.windowId === id && interaction.kind !== InteractionKind.Swipe
   }
 
+  #resizing(id: string): boolean {
+    return this.#interaction?.kind === InteractionKind.Resize && this.#interaction.windowId === id
+  }
+
   /**
    * Window `win` leaves its output: a move or resize of it ends, and a swipe that started on it
    * carries on with the output's next front window (the finger is still on the handle).
@@ -734,17 +792,28 @@ export class WmEngine {
     const output = win ? this.#floatingDesktop(win) : null
     if (!win || !output || !canInteract(win, kind, edge)) return false
     this.#bakeAnchor()
+    const drawn = this.#drawnRect(win, output)
     this.#interaction = { kind, windowId: id, edge }
-    output.floating.markUserPositioned(id)
-    if (kind === InteractionKind.Resize) this.#armAnchor(win, edge)
+    // The pointer takes the window as it is drawn. A move takes only the place, so a client that
+    // has yet to answer its floating size still gets it.
+    if (kind !== InteractionKind.Resize) {
+      output.floating.setPosition(id, drawn.x, drawn.y)
+      return true
+    }
+    output.floating.setRect(id, drawn)
+    this.#armAnchor(win, edge, drawn)
     return true
   }
 
-  #armAnchor(win: WmWindow, edge: ResizeEdgeValue): void {
-    const rendered = this.#placements.get(win.id)?.rect
-    if (win.kind !== WindowKind.Wayland || !rendered) return
-    const right = (edge & ResizeEdge.Left) === 0 ? null : rendered.x + rendered.width
-    const bottom = (edge & ResizeEdge.Top) === 0 ? null : rendered.y + rendered.height
+  #drawnRect(win: WmWindow, output: OutputState): WindowRect {
+    const work = computeWorkArea(output.viewport)
+    return drawnFloatingRect(win, output.floating, this.#anchor, work)
+  }
+
+  #armAnchor(win: WmWindow, edge: ResizeEdgeValue, drawn: WindowRect): void {
+    if (win.kind !== WindowKind.Wayland) return
+    const right = (edge & ResizeEdge.Left) === 0 ? null : drawn.x + drawn.width
+    const bottom = (edge & ResizeEdge.Top) === 0 ? null : drawn.y + drawn.height
     if (right === null && bottom === null) return
     this.#anchor = { windowId: win.id, right, bottom, ended: false }
   }
@@ -768,7 +837,8 @@ export class WmEngine {
     const win = this.#windows.get(interaction.windowId)!
     const output = this.#outputs.get(win.output)!
     if (interaction.kind === InteractionKind.Move) {
-      output.floating.move(win.id, dx, dy, computeWorkArea(output.viewport))
+      const drawn = this.#drawnRect(win, output)
+      output.floating.move(win.id, dx, dy, drawn, computeWorkArea(output.viewport))
       return true
     }
     // A swipe's motion belongs to the view; the engine only draws the windows it reveals.

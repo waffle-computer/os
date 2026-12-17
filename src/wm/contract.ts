@@ -26,6 +26,9 @@ export const WindowStateFlag = {
 
 export type WindowStateFlagValue = (typeof WindowStateFlag)[keyof typeof WindowStateFlag]
 
+/** What a commit answers until the window manager has configured its window. */
+export const NO_CONFIGURE = 0
+
 /** The window states a client or the user can request, keyed like `WindowStateSet`. */
 export const WindowStateKey = {
   Maximized: 'maximized',
