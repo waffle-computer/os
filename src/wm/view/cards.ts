@@ -3,9 +3,9 @@ import { rubberband, rubberClamp, SwipeConst, type SwipeRelease } from '../senso
 
 /**
  * Where the phone's app cards are drawn. Every window fills the same app rect, so a card is that
- * rect scaled about its centre and moved along one horizontal strip: oldest on the left, the
- * front app last, then the `+ Term` card. One pose describes the whole strip, from the app
- * (progress 0, the front card fills the screen) to the overview (progress 1).
+ * rect scaled about its centre and moved along one horizontal strip: the windows in the engine's
+ * order, then the `+ Term` card. One pose describes the whole strip, from the app (progress 0, the
+ * centred card fills the screen) to the overview (progress 1).
  */
 export const CardConst = {
   /** Cards in the overview are drawn at this share of the app's size. */
@@ -71,6 +71,14 @@ export function isIdentity(card: CardPlacement): boolean {
 }
 
 /**
+ * Whether any of `card`, or the gap beside it, is on screen. Beside the app at rest no card is, and
+ * a neighbour's is from the first pixel the strip moves toward it.
+ */
+export function cardInView(app: WindowRect, card: CardPlacement): boolean {
+  return Math.abs(card.x) < (app.width * (1 + card.scale)) / 2 + CardConst.GapPx
+}
+
+/**
  * The `transform` that draws an element laid out on the app rect at `card`, with the card's
  * scale in the `scale` property (both about the element's centre, so the translation is divided
  * by the scale it is applied under).
@@ -91,17 +99,17 @@ export function handleTravel(app: WindowRect): number {
 }
 
 /**
- * The strip pose for a handle drag at (`x`, `y`) px from where the app rests. Dragging up shrinks
- * the cards with their bottom edge under the finger until they reach overview size, then
- * rubberbands; dragging right brings the previous app in from the left when there is one
- * (`adjacent`). `front` is the front app's slot.
+ * The strip pose for a handle drag at (`x`, `y`) px from where the app in slot `from` rests.
+ * Dragging up shrinks the cards with their bottom edge under the finger until they reach overview
+ * size, then rubberbands. Dragging sideways brings in the app beside it, as far as that app, and
+ * rubberbands past it and past either end of the strip (`last` is its last app's slot).
  */
 export function handlePose(
   x: number,
   y: number,
   app: WindowRect,
-  front: number,
-  adjacent: boolean,
+  from: number,
+  last: number,
 ): StripPose {
   const travel = handleTravel(app)
   const up = Math.min(Math.max(0, -y), travel)
@@ -109,18 +117,20 @@ export function handlePose(
   const bottom = -up + (progress * (1 - CardConst.Scale) * app.height) / 2
   const beyond = y > 0 ? y : y + up
   const pitch = cardPitch(app.width, progress)
-  const offset = rubberClamp(x, 0, adjacent ? pitch : 0, app.width)
-  return { progress, slot: front - offset / pitch, y: bottom + rubberband(beyond, app.height) }
+  const left = Math.min(from, 1) * pitch
+  const right = Math.min(last - from, 1) * pitch
+  const offset = rubberClamp(x, -right, left, app.width)
+  return { progress, slot: from - offset / pitch, y: bottom + rubberband(beyond, app.height) }
 }
 
 /** Where a handle drag would be for `pose`: the inverse of `handlePose` without rubberband. */
 export function handleOrigin(
   pose: StripPose,
   app: WindowRect,
-  front: number,
+  from: number,
 ): { x: number; y: number } {
   return {
-    x: (front - pose.slot) * cardPitch(app.width, pose.progress),
+    x: (from - pose.slot) * cardPitch(app.width, pose.progress),
     y: -drawnProgress(pose.progress) * handleTravel(app),
   }
 }

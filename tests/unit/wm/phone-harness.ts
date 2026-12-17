@@ -1,0 +1,185 @@
+import { expect } from 'bun:test'
+import { LayerKind, WmCommandKind } from '../../../src/wm'
+import { CardConst } from '../../../src/wm/view/cards'
+import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
+import { addTerminal, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
+
+export const HANDLE_Y = MOBILE_VIEWPORT.height - 10
+export const MID_X = MOBILE_VIEWPORT.width / 2
+const STEP_MS = 50
+/** From one app to the one beside it, while apps fill the screen. */
+export const APP_PITCH = MOBILE_VIEWPORT.width + CardConst.GapPx
+
+interface Point {
+  readonly x: number
+  readonly y: number
+}
+
+export function phone(...ids: string[]): ViewHarness {
+  const h = createViews({ viewport: MOBILE_VIEWPORT })
+  for (const id of ids) h.mount(addTerminal(id))
+  return h
+}
+
+export function find(h: ViewHarness, className: string): FakeElement {
+  return h.root.findFirst((el) => el.classList.contains(className))!
+}
+
+export function card(h: ViewHarness, id: string): FakeElement {
+  return find(h, 'wos-overview').findFirst((el) => el.dataset.cardId === id)!
+}
+
+export function overviewOpen(h: ViewHarness): boolean {
+  return h.engine.layers.some((layer) => layer.kind === LayerKind.Overview)
+}
+
+export function pointer(
+  type: string,
+  at: Point,
+  time: number,
+  init: FakeEventInit = {},
+): FakeEvent {
+  return new FakeEvent(type, {
+    pointerId: 7,
+    pointerType: 'touch',
+    clientX: at.x,
+    clientY: at.y,
+    timeStamp: time,
+    ...init,
+  })
+}
+
+/** Presses `target` at `from`, moves in even steps to `to` over `ms`, and lifts there. */
+export function swipe(
+  h: ViewHarness,
+  target: FakeElement,
+  from: Point,
+  to: Point,
+  ms: number,
+): void {
+  let time = 1000
+  target.dispatchEvent(pointer('pointerdown', from, time))
+  const steps = Math.max(1, Math.round(ms / STEP_MS))
+  for (let i = 1; i <= steps; i++) {
+    const at = {
+      x: from.x + ((to.x - from.x) * i) / steps,
+      y: from.y + ((to.y - from.y) * i) / steps,
+    }
+    time += ms / steps
+    h.doc.body.dispatchEvent(pointer('pointermove', at, time))
+  }
+  h.doc.body.dispatchEvent(pointer('pointerup', to, time))
+}
+
+export function escape(h: ViewHarness): { down: FakeEvent; up: FakeEvent } {
+  const target = h.doc.activeElement ?? h.doc.body
+  const down = new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
+  target.dispatchEvent(down)
+  const up = new FakeEvent('keyup', { key: 'Escape', code: 'Escape' })
+  target.dispatchEvent(up)
+  return { down, up }
+}
+
+/** Presses the handle and drags it to `to` without letting go. */
+export function holdHandle(h: ViewHarness, to: Point, init: FakeEventInit = {}): void {
+  const handle = find(h, 'wos-home-handle')
+  handle.dispatchEvent(pointer('pointerdown', { x: MID_X, y: HANDLE_Y }, 0, init))
+  h.doc.body.dispatchEvent(pointer('pointermove', to, 500, init))
+}
+
+export function chord(h: ViewHarness, code: string): FakeEvent {
+  const event = new FakeEvent('keydown', { altKey: true, shiftKey: true, code, key: 'O' })
+  h.doc.body.dispatchEvent(event)
+  h.doc.body.dispatchEvent(new FakeEvent('keyup', { altKey: true, shiftKey: true, code }))
+  return event
+}
+
+/** Advances the motion clock until nothing is scheduled. */
+export function settle(h: ViewHarness): void {
+  for (let i = 0; i < 600 && h.clock.pending > 0; i++) {
+    step(h)
+  }
+  expect(h.clock.pending).toBe(0)
+}
+
+/** Advances the motion clock by one frame. */
+export function step(h: ViewHarness): void {
+  h.time += 16
+  h.clock.tick()
+}
+
+/** The windows drawn on the screen, in strip order. */
+export function visible(h: ViewHarness): string[] {
+  return h.engine.windowIds.filter((id) => !h.frameOf(id).hidden)
+}
+
+/** How far right of the screen's middle the window `id` is drawn, in px. */
+export function offset(h: ViewHarness, id: string): number {
+  const { transform, scale } = h.frameOf(id).style
+  if (!transform) return 0
+  return Number.parseFloat(transform.slice('translate('.length)) * Number(scale)
+}
+
+/** The window whose card is in the middle of the screen, if one is. */
+export function centred(h: ViewHarness): string | undefined {
+  return visible(h).find((id) => Math.abs(offset(h, id)) < 1)
+}
+
+/** The overview's buttons in document order, which is the order focus moves in. */
+export function focusOrder(h: ViewHarness): string[] {
+  const buttons = find(h, 'wos-overview').children.filter((el) => el.tagName === 'BUTTON')
+  return buttons.map((el) => el.dataset.cardId ?? '+')
+}
+
+/** Swipes the handle sideways, from the middle of the screen. */
+export function swipeSideways(h: ViewHarness, dx: number, ms = 1000): void {
+  const from = { x: MID_X - dx / 2, y: HANDLE_Y }
+  swipe(h, find(h, 'wos-home-handle'), from, { x: from.x + dx, y: HANDLE_Y }, ms)
+}
+
+export function focus(h: ViewHarness, id: string): void {
+  h.engine.run([{ kind: WmCommandKind.Focus, id }])
+  h.engine.frame.flush()
+}
+
+export function remove(h: ViewHarness, id: string): void {
+  h.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
+  h.engine.frame.flush()
+}
+
+/** Closes each window as soon as it is asked to. */
+export function closeWhenAsked(h: ViewHarness): void {
+  const flush = h.onEffect
+  h.onEffect = (name) => {
+    flush?.(name)
+    if (name !== 'closeRequested') return
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: h.log.closes.at(-1)! }])
+  }
+}
+
+/** The overview is closed and `id` fills the screen alone, drawn as itself. */
+export function expectApp(h: ViewHarness, id: string): void {
+  expect(overviewOpen(h)).toBe(false)
+  expect(h.engine.focusedId).toBe(id)
+  expect(visible(h)).toEqual([id])
+  expect(h.frameOf(id).style.scale ?? '').toBe('')
+}
+
+/** A phone with motion on and the overview open at rest. */
+export function animatedOverview(...ids: string[]): ViewHarness {
+  const h = phone(...ids)
+  h.doc.defaultView.prefersReducedMotion = false
+  h.views.toggleOverview()
+  settle(h)
+  return h
+}
+
+/** The vertical part of the card transform drawn for `id`. */
+export function cardY(h: ViewHarness, id: string): string | undefined {
+  return h.frameOf(id).style.transform?.split(', ')[1]
+}
+
+/** Flicks card `id` up and lets go. */
+export function flick(h: ViewHarness, id: string): void {
+  swipe(h, card(h, id), { x: MID_X, y: 400 }, { x: MID_X, y: 300 }, 100)
+}

@@ -1,0 +1,351 @@
+import { describe, expect, test } from 'bun:test'
+import { DEFAULT_VIEWPORT, MAIN_OUTPUT, ShellMode, WmCommandKind } from '../../../src/wm'
+import { addTerminal, type ViewHarness } from './harness'
+import {
+  HANDLE_Y,
+  MID_X,
+  APP_PITCH,
+  phone,
+  find,
+  card,
+  overviewOpen,
+  pointer,
+  swipe,
+  escape,
+  holdHandle,
+  chord,
+  settle,
+  step,
+  visible,
+  offset,
+  centred,
+  focusOrder,
+  swipeSideways,
+  focus,
+  remove,
+  closeWhenAsked,
+  expectApp,
+  flick,
+} from './phone-harness'
+
+describe('Phone window order', () => {
+  test('opening a card never moves it, and the picker opens on the app in front', () => {
+    const h = phone('t1', 't2', 't3')
+    for (const id of ['t1', 't3', 't2', 't1']) {
+      h.views.toggleOverview()
+      card(h, id).click()
+      expectApp(h, id)
+      h.views.toggleOverview()
+      expect(focusOrder(h)).toEqual(['t1', 't2', 't3', '+'])
+      expect(visible(h)).toEqual(['t1', 't2', 't3'])
+      expect(offset(h, 't2') - offset(h, 't1')).toBeCloseTo(offset(h, 't3') - offset(h, 't2'), 6)
+      expect(centred(h)).toBe(id)
+      expect(h.doc.activeElement).toBe(card(h, id))
+      h.views.toggleOverview()
+    }
+  })
+
+  test('a new window goes to the right end, beside + Term', () => {
+    const h = phone('t1', 't2')
+    focus(h, 't1')
+    h.mount(addTerminal('t3'))
+    expectApp(h, 't3')
+    h.views.toggleOverview()
+    expect(focusOrder(h)).toEqual(['t1', 't2', 't3', '+'])
+    expect(centred(h)).toBe('t3')
+    // One that opens behind the open picker joins there too, and the strip stays where it was.
+    h.mount(addTerminal('t4', { focus: false }))
+    expect(focusOrder(h)).toEqual(['t1', 't2', 't3', 't4', '+'])
+    expect(centred(h)).toBe('t3')
+  })
+
+  test('a window that comes back into the middle of the order takes focus there too', () => {
+    const h = phone('t1', 't2')
+    const move = (output: string): void => {
+      h.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 't1', output }])
+      h.engine.frame.flush()
+    }
+    h.engine.run([{ kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT }])
+    move('side')
+    expect(focusOrder(h)).toEqual(['t2', '+'])
+    move(MAIN_OUTPUT)
+    expect(focusOrder(h)).toEqual(['t1', 't2', '+'])
+  })
+
+  test('closing the front app falls back to the last used one, wherever its card is', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    focus(h, 't1')
+    focus(h, 't3')
+    remove(h, 't3')
+    expectApp(h, 't1')
+    remove(h, 't1')
+    expectApp(h, 't4')
+  })
+
+  test('a card closed in the picker gives its place to the next one, or the one before it', () => {
+    const closed = [
+      { centre: 't1', flicked: 't1', rests: 't2' },
+      { centre: 't2', flicked: 't2', rests: 't3' },
+      { centre: 't3', flicked: 't3', rests: 't2' },
+      // The centred card stays when another closes on either side of it.
+      { centre: 't2', flicked: 't1', rests: 't2' },
+      { centre: 't2', flicked: 't3', rests: 't2' },
+    ]
+    for (const { centre, flicked, rests } of closed) {
+      for (const reducedMotion of [true, false]) {
+        const h = phone('t1', 't2', 't3')
+        h.doc.defaultView.prefersReducedMotion = reducedMotion
+        closeWhenAsked(h)
+        focus(h, centre)
+        h.views.toggleOverview()
+        settle(h)
+        flick(h, flicked)
+        settle(h)
+        expect(h.engine.windowIds).not.toContain(flicked)
+        expect(overviewOpen(h)).toBe(true)
+        expect(centred(h)).toBe(rests)
+      }
+    }
+  })
+
+  test('closing the front card leaves the last used app to return to', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    closeWhenAsked(h)
+    focus(h, 't1')
+    focus(h, 't3')
+    h.views.toggleOverview()
+    flick(h, 't3')
+    expect(centred(h)).toBe('t4')
+    find(h, 'wos-overview').click()
+    expectApp(h, 't1')
+  })
+
+  test('closing the last window leaves + Term in the middle', () => {
+    const h = phone('t1')
+    closeWhenAsked(h)
+    h.views.toggleOverview()
+    flick(h, 't1')
+    expect(overviewOpen(h)).toBe(true)
+    const plus = find(h, 'wos-overview').findFirst((el) => el.dataset.action === 'new-terminal')!
+    expect(plus.style.transform).toMatch(/^translate\(0px, /)
+  })
+})
+
+describe('Phone handle switch', () => {
+  test('a swipe right goes to the card on the left, a swipe left to the one on the right', () => {
+    for (const reducedMotion of [true, false]) {
+      const h = phone('t1', 't2', 't3')
+      h.doc.defaultView.prefersReducedMotion = reducedMotion
+      const steps: [number, string][] = [
+        [240, 't2'],
+        [240, 't1'],
+        [-240, 't2'],
+        [-240, 't3'],
+      ]
+      for (const [dx, id] of steps) {
+        swipeSideways(h, dx)
+        settle(h)
+        expectApp(h, id)
+      }
+    }
+  })
+
+  test('the app beside it follows the finger, on the side the finger leaves', () => {
+    const h = phone('t1', 't2', 't3')
+    focus(h, 't2')
+    const handle = find(h, 'wos-home-handle')
+    handle.dispatchEvent(pointer('pointerdown', { x: MID_X, y: HANDLE_Y }, 0))
+    for (const dx of [40, 120, -30, -150]) {
+      h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X + dx, y: HANDLE_Y }, 100))
+      const [beside, side] = dx > 0 ? ['t1', -1] : ['t3', 1]
+      expect(visible(h).toSorted()).toEqual(['t2', beside].toSorted())
+      expect(offset(h, 't2')).toBeCloseTo(dx, 6)
+      expect(offset(h, beside)).toBeCloseTo(dx + side * APP_PITCH, 6)
+    }
+  })
+
+  test('both ends rubberband, however many windows there are', () => {
+    const ends: { ids: string[]; front: string; dx: number }[] = [
+      { ids: ['t1'], front: 't1', dx: 300 },
+      { ids: ['t1'], front: 't1', dx: -300 },
+      { ids: ['t1', 't2'], front: 't1', dx: 300 },
+      { ids: ['t1', 't2'], front: 't2', dx: -300 },
+      { ids: ['t1', 't2', 't3'], front: 't1', dx: 300 },
+      { ids: ['t1', 't2', 't3'], front: 't3', dx: -300 },
+    ]
+    for (const { ids, front, dx } of ends) {
+      const h = phone(...ids)
+      focus(h, front)
+      const to = { x: MID_X + dx, y: HANDLE_Y }
+      holdHandle(h, to)
+      expect(visible(h)).toEqual([front])
+      expect(offset(h, front) * Math.sign(dx)).toBeGreaterThan(0)
+      expect(Math.abs(offset(h, front))).toBeLessThan(Math.abs(dx) / 1.2)
+      h.doc.body.dispatchEvent(pointer('pointerup', to, 510))
+      expectApp(h, front)
+    }
+  })
+
+  test('a swipe that is cancelled returns to the app it started on, from either side', () => {
+    for (const dx of [240, -240]) {
+      const h = phone('t1', 't2', 't3')
+      h.doc.defaultView.prefersReducedMotion = false
+      focus(h, 't2')
+      const to = { x: MID_X + dx, y: HANDLE_Y }
+      holdHandle(h, to)
+      h.doc.body.dispatchEvent(pointer('pointercancel', to, 510))
+      settle(h)
+      expectApp(h, 't2')
+    }
+  })
+
+  test('a swipe that catches the last one goes on from the app it was heading to', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    h.doc.defaultView.prefersReducedMotion = false
+    swipeSideways(h, 240)
+    step(h)
+    step(h)
+    expect(h.engine.focusedId).toBe('t4')
+    swipeSideways(h, 240, 200)
+    settle(h)
+    expectApp(h, 't2')
+    // However hard it is thrown, one swipe goes one app.
+    swipeSideways(h, -300, 50)
+    settle(h)
+    expectApp(h, 't3')
+  })
+
+  test('the engine solves nothing while the finger moves', () => {
+    const h = phone('t1', 't2', 't3')
+    const runs: unknown[] = []
+    const run = h.engine.run.bind(h.engine)
+    h.engine.run = (commands) => {
+      runs.push(commands)
+      return run(commands)
+    }
+    const frame = h.engine.frame.get()
+    const handle = find(h, 'wos-home-handle')
+    handle.dispatchEvent(pointer('pointerdown', { x: 60, y: HANDLE_Y }, 0))
+    for (let x = 60; x <= 300; x += 20) {
+      h.doc.body.dispatchEvent(pointer('pointermove', { x, y: HANDLE_Y - x / 4 }, x * 4))
+    }
+    expect(runs).toEqual([])
+    expect(h.engine.frame.get()).toBe(frame)
+    h.doc.body.dispatchEvent(pointer('pointerup', { x: 300, y: HANDLE_Y }, 1400))
+    expect(runs).toHaveLength(1)
+  })
+
+  test('a swipe up opens the picker on the app it started on, however much it drifts', () => {
+    for (const reducedMotion of [true, false]) {
+      const h = phone('t1', 't2', 't3')
+      h.doc.defaultView.prefersReducedMotion = reducedMotion
+      focus(h, 't2')
+      const from = { x: MID_X, y: HANDLE_Y }
+      const to = { x: MID_X + 150, y: HANDLE_Y - 300 }
+      swipe(h, find(h, 'wos-home-handle'), from, to, 100)
+      settle(h)
+      expect(overviewOpen(h)).toBe(true)
+      expect(centred(h)).toBe('t2')
+      expect(h.doc.activeElement).toBe(card(h, 't2'))
+    }
+  })
+
+  test('the picker opened during a switch opens on the app the swipe was heading to', () => {
+    for (const open of [
+      (h: ViewHarness) => chord(h, 'KeyO'),
+      (h: ViewHarness) =>
+        swipe(
+          h,
+          find(h, 'wos-home-handle'),
+          { x: MID_X, y: HANDLE_Y },
+          { x: MID_X, y: HANDLE_Y - 300 },
+          1000,
+        ),
+    ]) {
+      const h = phone('t1', 't2', 't3')
+      h.doc.defaultView.prefersReducedMotion = false
+      swipeSideways(h, 240)
+      step(h)
+      open(h)
+      settle(h)
+      expect(overviewOpen(h)).toBe(true)
+      expect(centred(h)).toBe('t2')
+      expect(h.doc.activeElement).toBe(card(h, 't2'))
+      escape(h)
+      settle(h)
+      expectApp(h, 't2')
+    }
+  })
+
+  test('windows that come and go during a swipe leave it on the same app', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    focus(h, 't3')
+    holdHandle(h, { x: MID_X + 100, y: HANDLE_Y })
+    remove(h, 't1')
+    h.mount(addTerminal('t5', { focus: false }))
+    expect(offset(h, 't3')).toBeCloseTo(100, 6)
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X + 120, y: HANDLE_Y }, 600))
+    expect(offset(h, 't3')).toBeCloseTo(120, 6)
+    expect(offset(h, 't2')).toBeCloseTo(120 - APP_PITCH, 6)
+    h.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X + 120, y: HANDLE_Y }, 1000))
+    expectApp(h, 't3')
+  })
+
+  test('an app that takes the front, or the last, during a swipe is the one under the finger', () => {
+    const opened = phone('t1', 't2', 't3')
+    focus(opened, 't2')
+    holdHandle(opened, { x: MID_X + 100, y: HANDLE_Y })
+    opened.mount(addTerminal('t4'))
+    opened.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X + 120, y: HANDLE_Y }, 600))
+    expect(offset(opened, 't4')).toBeCloseTo(120, 6)
+    opened.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X + 120, y: HANDLE_Y }, 1000))
+    expectApp(opened, 't4')
+
+    const closed = phone('t1', 't2', 't3')
+    focus(closed, 't1')
+    focus(closed, 't2')
+    holdHandle(closed, { x: MID_X - 100, y: HANDLE_Y })
+    remove(closed, 't2')
+    expect(offset(closed, 't1')).toBeCloseTo(-100, 6)
+    closed.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X - 100, y: HANDLE_Y }, 1000))
+    expectApp(closed, 't1')
+  })
+
+  test('a switch whose app closes on the way returns to the one in front', () => {
+    const h = phone('t1', 't2', 't3', 't4')
+    h.doc.defaultView.prefersReducedMotion = false
+    focus(h, 't2')
+    swipeSideways(h, -240)
+    step(h)
+    remove(h, 't3')
+    settle(h)
+    expectApp(h, 't2')
+  })
+
+  test('a window that opens during a switch takes the front', () => {
+    const h = phone('t1', 't2', 't3')
+    h.doc.defaultView.prefersReducedMotion = false
+    swipeSideways(h, 240)
+    step(h)
+    h.mount(addTerminal('t4'))
+    settle(h)
+    expectApp(h, 't4')
+  })
+
+  test('a layout that stops being a phone mid-swipe shows only what it should', () => {
+    const wide = phone('t1', 't2', 't3')
+    holdHandle(wide, { x: MID_X + 100, y: HANDLE_Y })
+    expect(visible(wide)).toEqual(['t2', 't3'])
+    wide.engine.run([
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT },
+    ])
+    wide.engine.frame.flush()
+    expect(visible(wide)).toEqual(['t1', 't2', 't3'])
+
+    const console = phone('t1', 't2', 't3')
+    holdHandle(console, { x: MID_X + 100, y: HANDLE_Y })
+    console.engine.run([{ kind: WmCommandKind.SetShell, shell: ShellMode.Console }])
+    console.engine.frame.flush()
+    expect(visible(console)).toEqual(['t3'])
+  })
+})

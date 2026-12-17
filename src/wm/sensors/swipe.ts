@@ -22,8 +22,6 @@ export const SwipeConst = {
   FlickMs: 250,
   /** The handle opens the overview when its release coasts past this share of the height. */
   OverviewFraction: 0.28,
-  /** The handle switches apps when its release coasts past this share of the width. */
-  AdjacentFraction: 0.5,
   /** A card closes when its release coasts past this share of the card's height. */
   CloseFraction: 0.5,
 } as const
@@ -135,34 +133,10 @@ export function isFlickUp(release: SwipeRelease): boolean {
   )
 }
 
-/** Where the home handle's release takes the user. */
-export const HandleRelease = {
-  Overview: 'overview',
-  /** The previous app (the front app's MRU neighbor), which waits to the left. */
-  Adjacent: 'adjacent',
-  /** Spring back to the app. */
-  Back: 'back',
-} as const
-
-export type HandleReleaseValue = (typeof HandleRelease)[keyof typeof HandleRelease]
-
-/**
- * The handle's state machine at release: a flick up or a release that coasts past 28 % of the
- * height opens the overview; one that coasts right past half the width switches to the previous
- * app; anything else springs back.
- */
-export function classifyHandleRelease(
-  release: SwipeRelease,
-  width: number,
-  height: number,
-): HandleReleaseValue {
+/** The handle opens the overview on a flick up, or a release that coasts past 28 % of the height. */
+export function opensOverview(release: SwipeRelease, height: number): boolean {
   const coastY = project(release.dy, release.velocity.y)
-  if (isFlickUp(release) || -coastY > height * SwipeConst.OverviewFraction) {
-    return HandleRelease.Overview
-  }
-  const coastX = project(release.dx, release.velocity.x)
-  if (coastX > width * SwipeConst.AdjacentFraction) return HandleRelease.Adjacent
-  return HandleRelease.Back
+  return isFlickUp(release) || -coastY > height * SwipeConst.OverviewFraction
 }
 
 /** A card dragged up in the overview closes on a flick or a release that coasts past half of it. */

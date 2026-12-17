@@ -1,11 +1,16 @@
-import { expect } from '@playwright/test'
-import { FIRST_TERMINAL, openDesktop } from './desktop'
+import { expect, type Page } from '@playwright/test'
+import { command } from './console'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import {
+  cancelTouch,
   card,
   centre,
   drag,
   expectCentred,
+  expectNear,
+  FLICK,
   glass,
+  handle,
   liftTouch,
   openOverview,
   openTerminals,
@@ -13,11 +18,190 @@ import {
   restingBox,
   SLOW,
   snapshot,
+  swipeHandle,
   visiblePart,
+  WIDTH,
 } from './phone'
 import { test } from './workspace'
 
 test.use(PHONE)
+
+const NEW_TERMINAL = 'new-terminal'
+
+/** The overview's buttons in document order, which is the order focus moves in. */
+const focusOrder = (page: Page) =>
+  glass(page)
+    .locator('button')
+    .evaluateAll(
+      (buttons, plus) => buttons.map((el) => (el as HTMLElement).dataset.cardId ?? plus),
+      NEW_TERMINAL,
+    )
+
+/** The same buttons from left to right on screen. */
+async function screenOrder(page: Page): Promise<string[]> {
+  const ids = await focusOrder(page)
+  const places = await Promise.all(
+    ids.map(async (id) => ({ id, x: (await centre(button(page, id))).x })),
+  )
+  return places.toSorted((a, b) => a.x - b.x).map(({ id }) => id)
+}
+
+const button = (page: Page, id: string) =>
+  id === NEW_TERMINAL ? glass(page).locator('[data-action="new-terminal"]') : card(page, id)
+
+async function expectFront(page: Page, id: string): Promise<void> {
+  await expect(glass(page)).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).focusedId).toBe(id)
+  await expect(windowFrame(page, id)).toBeVisible()
+  await expect.poll(async () => (await windowFrame(page, id).boundingBox())!.x).toBe(0)
+}
+
+/** Opens the picker and waits for it to rest on the card of `id`. */
+async function openOn(page: Page, id: string): Promise<void> {
+  await openOverview(page)
+  await expect(card(page, id)).toBeFocused()
+  await expectCentred(card(page, id))
+}
+
+/** Pans the picker to card `id` and opens it. */
+async function pick(page: Page, id: string): Promise<void> {
+  await card(page, id).focus()
+  await expectCentred(card(page, id))
+  await page.keyboard.press('Enter')
+  await expectFront(page, id)
+}
+
+/** Flicks card `id` up and waits for its window to close. */
+async function flickAway(page: Page, id: string): Promise<void> {
+  const from = await visiblePart(card(page, id))
+  const to = { x: from.x, y: from.y - 320 }
+  await drag(page, `.wos-overview [data-card-id="${id}"]`, from, { ...FLICK, to })
+  await expect(card(page, id)).toHaveCount(0)
+}
+
+test('cards keep their place, and the picker opens on the app in front', async ({ page }) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  const order = [FIRST_TERMINAL, 'terminal-2', 'terminal-3', NEW_TERMINAL]
+  await openOn(page, 'terminal-3')
+  expect(await focusOrder(page)).toEqual(order)
+  expect(await screenOrder(page)).toEqual(order)
+  await pick(page, FIRST_TERMINAL)
+
+  await openOn(page, FIRST_TERMINAL)
+  expect(await focusOrder(page)).toEqual(order)
+  expect(await screenOrder(page)).toEqual(order)
+  // A finger opens the card it taps, off the middle too.
+  const beside = await visiblePart(card(page, 'terminal-2'))
+  await page.touchscreen.tap(beside.x, beside.y)
+  await expectFront(page, 'terminal-2')
+
+  // A new window joins at the right end, whichever app it opened from.
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expectFront(page, 'terminal-4')
+  await openOn(page, 'terminal-4')
+  const longer = [FIRST_TERMINAL, 'terminal-2', 'terminal-3', 'terminal-4', NEW_TERMINAL]
+  expect(await focusOrder(page)).toEqual(longer)
+  expect(await screenOrder(page)).toEqual(longer)
+})
+
+test('focus moves through the cards from left to right', async ({ page }) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await openOn(page, 'terminal-3')
+  await pick(page, 'terminal-2')
+  await openOn(page, 'terminal-2')
+  for (const [key, id] of [
+    ['Tab', 'terminal-3'],
+    ['Tab', NEW_TERMINAL],
+    ['Shift+Tab', 'terminal-3'],
+    ['Shift+Tab', 'terminal-2'],
+    ['Shift+Tab', FIRST_TERMINAL],
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(button(page, id)).toBeFocused()
+    await expectCentred(button(page, id))
+  }
+})
+
+for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+  test(`the handle goes one app either way and stops at the ends (motion: ${reducedMotion})`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion })
+    await openDesktop(page)
+    // With one window there is nowhere to go.
+    await swipeHandle(page, 240, 0)
+    await expectFront(page, FIRST_TERMINAL)
+    await swipeHandle(page, -240, 0)
+    await expectFront(page, FIRST_TERMINAL)
+
+    await openTerminals(page, 3)
+    await swipeHandle(page, 240, 0)
+    await expectFront(page, 'terminal-2')
+    await swipeHandle(page, 240, 0)
+    await expectFront(page, FIRST_TERMINAL)
+    await swipeHandle(page, 240, 0)
+    await expectFront(page, FIRST_TERMINAL)
+    await swipeHandle(page, -240, 0)
+    await expectFront(page, 'terminal-2')
+    await swipeHandle(page, -240, 0)
+    await expectFront(page, 'terminal-3')
+    await swipeHandle(page, -240, 0)
+    await expectFront(page, 'terminal-3')
+  })
+}
+
+test('the app beside it follows the finger live, and a cancelled swipe changes nothing', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await swipeHandle(page, 240, 0)
+  await expectFront(page, 'terminal-2')
+  const x = async (id: string) => (await windowFrame(page, id).boundingBox())!.x
+  const sides = [
+    { dx: 150, beside: FIRST_TERMINAL, away: 'terminal-3' },
+    { dx: -150, beside: 'terminal-3', away: FIRST_TERMINAL },
+  ]
+  for (const { dx, beside, away } of sides) {
+    const from = await centre(handle(page))
+    const to = { x: from.x + dx, y: from.y }
+    await drag(page, '.wos-home-handle', from, { ...SLOW, to, stayDown: true })
+    await expect(windowFrame(page, beside)).toBeVisible()
+    await expect(windowFrame(page, away)).toBeHidden()
+    expectNear(await x('terminal-2'), dx)
+    expect(Math.sign((await x(beside)) - dx)).toBe(-Math.sign(dx))
+    expect(Math.abs((await x(beside)) - dx)).toBeGreaterThan(WIDTH)
+    await cancelTouch(page, to)
+    await expectFront(page, 'terminal-2')
+    await expect(windowFrame(page, beside)).toBeHidden()
+  }
+  // It is the app that shows, not a picture of it: typing still reaches it.
+  await command(page, 'echo STILL_HERE', 'STILL_HERE')
+})
+
+test('a closed card gives its place to the next one, or the one before it at the end', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await openTerminals(page, 5)
+  await openOn(page, 'terminal-5')
+  await pick(page, 'terminal-2')
+  await openOn(page, 'terminal-2')
+  // The app in front, in the middle of the strip…
+  await flickAway(page, 'terminal-2')
+  await expectCentred(card(page, 'terminal-3'))
+  // …a card beside the centred one, which stays…
+  await flickAway(page, FIRST_TERMINAL)
+  await expectCentred(card(page, 'terminal-3'))
+  // …and the last one.
+  await card(page, 'terminal-5').focus()
+  await expectCentred(card(page, 'terminal-5'))
+  await flickAway(page, 'terminal-5')
+  await expectCentred(card(page, 'terminal-4'))
+  expect(await focusOrder(page)).toEqual(['terminal-3', 'terminal-4', NEW_TERMINAL])
+})
 
 test('a mouse click opens the card under it, wherever the card is', async ({ page }) => {
   await openDesktop(page)

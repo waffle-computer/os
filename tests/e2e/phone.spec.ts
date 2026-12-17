@@ -86,12 +86,12 @@ test('the handle switches apps and opens the overview; cards pick, close and ope
   await expect(keys(page)).toBeHidden()
   await expect(appPill(page).locator('.wos-top-app-count')).toHaveText('2')
 
-  // Swiping right brings back the previous app; the Wayland client lives on behind it.
+  // Swiping right goes to the app on the left; the Wayland client lives on behind it.
   await swipeHandle(page, 240, 0)
   await expect.poll(async () => (await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
   await expect(page.locator(WAYLAND)).toBeHidden()
   await expect(keys(page)).toBeVisible()
-  await swipeHandle(page, 240, 0)
+  await swipeHandle(page, -240, 0)
   await expect.poll(async () => (await snapshot(page)).focusedId).toMatch(/^wl-/)
   await expect(page.locator(WAYLAND)).toBeVisible()
   await expect
@@ -107,7 +107,7 @@ test('the handle switches apps and opens the overview; cards pick, close and ope
   await expect(handle(page)).toBeHidden()
   await expect(keys(page)).toBeHidden()
 
-  // The strip pans to the previous app, and tapping its card zooms back into it.
+  // The strip pans to the app on the left, and tapping its card zooms back into it.
   const strip = await centre(glass(page))
   await drag(page, '.wos-overview', strip, { ...SLOW, to: { x: strip.x + 200, y: strip.y } })
   await expect
