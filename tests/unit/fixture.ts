@@ -20,6 +20,14 @@ import {
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import { createTestFilesystem } from '@waffle-os/runtime/testing/filesystem'
+import {
+  PresenceRole,
+  type JoinWorkspaceOptions,
+  type LeaderRuntime,
+  type PresenceState,
+  type PresenceWait,
+  type WorkspacePresence,
+} from '@waffle-os/runtime/workspaces'
 import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
@@ -309,6 +317,112 @@ export interface MockBootHandle {
   rejectOutcome(error: unknown): void
 }
 
+const LEFT = 'left the presence'
+const FOLLOWED = 'another page leads'
+
+/**
+ * A presence the test drives. By default nobody else leads, so it starts this page's runtime a
+ * turn after joining; `follow`, `leaderGone` and `supersede` stand in for other pages.
+ */
+export class FakePresence implements WorkspacePresence {
+  onChange: ((state: PresenceState) => void) | undefined
+  readonly lease = undefined
+  state: PresenceState = { role: PresenceRole.Joining }
+  starts = 0
+  private attempt?: AbortController
+  runtime?: LeaderRuntime
+
+  private readonly leaving = Promise.withResolvers<void>()
+  private leaveGate?: Promise<void>
+  /** `leave()` finished: presence's locks and channel are gone. */
+  left = false
+
+  constructor(
+    readonly workspace: string,
+    private readonly options: JoinWorkspaceOptions,
+    private readonly control: PresenceControl,
+  ) {
+    if (control.autoStart) queueMicrotask(() => this.start())
+  }
+
+  /** Resolves once the page asked to leave. */
+  get leaveCalled(): Promise<void> {
+    return this.leaving.promise
+  }
+
+  /**
+   * As the runtime's presence: `Ended` is reported at once, but leaving finishes only when the
+   * returned release runs.
+   */
+  holdLeave(): () => void {
+    const gate = Promise.withResolvers<void>()
+    this.leaveGate = gate.promise
+    return () => gate.resolve()
+  }
+
+  start(): void {
+    if (this.state.role === PresenceRole.Ended) return
+    const attempt = new AbortController()
+    this.attempt = attempt
+    this.starts++
+    this.set({ role: PresenceRole.Starting })
+    this.options.start({ signal: attempt.signal, onStartupStage: () => {} }).then(
+      (runtime) => {
+        if (attempt.signal.aborted) return
+        this.runtime = runtime
+        this.set({ role: PresenceRole.Leader })
+      },
+      (error: unknown) => {
+        if (attempt.signal.aborted) return
+        // The page hid mid-start: presence joins again instead of ending.
+        if (this.control.abandonStarts > 0) {
+          this.control.abandonStarts--
+          this.rejoin()
+          return
+        }
+        this.end(error as Error)
+      },
+    )
+  }
+
+  set(state: PresenceState): void {
+    this.state = state
+    this.onChange?.(state)
+  }
+
+  /** Another page answered: abort any start and follow it. */
+  follow(wait?: PresenceWait): void {
+    this.attempt?.abort(new Error(FOLLOWED))
+    this.set(wait ? { role: PresenceRole.Follower, wait } : { role: PresenceRole.Follower })
+  }
+
+  /** The leader went, or this page's runtime was superseded: join again and start. */
+  rejoin(autoStart = true): void {
+    this.runtime = undefined
+    this.set({ role: PresenceRole.Joining })
+    if (autoStart) queueMicrotask(() => this.start())
+  }
+
+  end(error?: Error): void {
+    if (this.state.role === PresenceRole.Ended) return
+    this.attempt?.abort(new Error(LEFT))
+    this.set(error ? { role: PresenceRole.Ended, error } : { role: PresenceRole.Ended })
+  }
+
+  async leave(): Promise<void> {
+    this.end()
+    this.leaving.resolve()
+    await this.leaveGate
+    this.left = true
+  }
+}
+
+export interface PresenceControl {
+  autoStart: boolean
+  /** How many of the next failed starts presence abandons and starts again. */
+  abandonStarts: number
+}
+
 export function fixture(
   image: Image = {
     units: [],
@@ -327,6 +441,7 @@ export function fixture(
       payloadBytes: 0,
     },
   },
+  prepareImage?: ConstructorParameters<typeof Session>[1],
 ) {
   const disk = createTestFilesystem({ storage: 'disk' })
   disks.add(disk)
@@ -343,6 +458,8 @@ export function fixture(
   const hostHubs: MockLocalListenerHub[] = []
   let nextPts = 1
   let nextGen = 1
+  const presences: FakePresence[] = []
+  const presenceControl: PresenceControl = { autoStart: true, abandonStarts: 0 }
 
   const root = {
     async unlink(path: string, { recursive }: { recursive: boolean }) {
@@ -554,8 +671,13 @@ export function fixture(
     async eraseCorrupt(name) {
       events.push(`erase ${name}`)
     },
+    joinWorkspace(workspace, options) {
+      const presence = new FakePresence(workspace, options, presenceControl)
+      presences.push(presence)
+      return presence
+    },
   }
-  const session = new Session(platform)
+  const session = new Session(platform, prepareImage)
   function release(signal = new AbortController().signal) {
     const request: WorkspaceReleaseRequest = { workspace: WORKSPACE, signal }
     return options.at(-1)!.workspaceOwnership!.onReleaseRequest!(request)
@@ -576,5 +698,7 @@ export function fixture(
       return hostHub
     },
     hostHubs,
+    presences,
+    presenceControl,
   }
 }

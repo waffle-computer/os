@@ -7,6 +7,7 @@ import {
   type Runtime,
   type SharedFilesystemState,
 } from '@waffle-os/runtime'
+import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
 import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
@@ -149,35 +150,51 @@ test('parked mirrors the filesystem and keeps the boot across a reattach in plac
   await harness.session.close()
 })
 
-test('a superseded runtime closes, then boots again from the saved disk with the restart message', async () => {
+function closedSuperseded(state: State) {
+  return state.phase === Phase.Closed && state.haltReason === HaltReason.Superseded
+}
+
+test('a superseded runtime closes, then boots again through presence with the restart message', async () => {
   const harness = fixture()
   await harness.session.open()
   const { bootId } = harness.session.state
   storage(harness, { status: 'ready', parked: true })
   // The parked state reaches listeners once this turn yields; watch only what follows it.
   await Promise.resolve()
-  const states = settled(harness, (state) => state.phase === Phase.Ready)
-
+  const closed = settled(harness, closedSuperseded)
   lose(harness, SUPERSEDED_LOSS)
-  const seen = await states
+  const [presence] = harness.presences
+  expect((await closed).at(-1)).toMatchObject({ message: SUPERSEDED })
+  // Presence stays joined: it boots again or follows whoever replaced this page.
+  expect(presence!.state.role).not.toBe(PresenceRole.Ended)
 
-  const phases = seen.filter((state) => !state.closing).map((state) => state.phase)
-  expect(phases).toEqual([Phase.Closed, Phase.Booting, Phase.Ready])
-  expect(seen.find((state) => state.phase === Phase.Closed && !state.closing)).toMatchObject({
-    haltReason: HaltReason.Superseded,
-    message: SUPERSEDED,
-  })
-  expect(seen.find((state) => state.phase === Phase.Booting)).toMatchObject({
-    message: SUPERSEDED,
-  })
+  const states = settled(harness, (state) => state.phase === Phase.Ready)
+  presence!.rejoin()
+  const seen = await states
+  expect(seen[0]).toMatchObject({ phase: Phase.Booting, message: SUPERSEDED })
   expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
   expect(harness.session.state.parked).toBe(false)
   expect(harness.session.state.bootId).not.toBe(bootId)
   expect(harness.boots).toHaveLength(2)
-  expect(harness.options).toHaveLength(2)
+  expect(harness.presences).toHaveLength(1)
   // A runtime that lost its storage has nothing to flush.
   expect(harness.events).not.toContain('flush')
   await harness.session.close()
+})
+
+test('a superseded page follows the tab that replaced it', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const closed = settled(harness, closedSuperseded)
+  lose(harness, { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' })
+  await closed
+  const [presence] = harness.presences
+  presence!.rejoin(false)
+  presence!.follow()
+  expect(harness.session.state.phase).toBe(Phase.Following)
+  expect(harness.boots).toHaveLength(1)
+  await harness.session.close()
+  expect(presence!.state.role).toBe(PresenceRole.Ended)
 })
 
 test('a superseded reboot ignores the loss its disposal reports, and fails if the page stays held', async () => {
@@ -190,13 +207,12 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
   harness.platform.createRuntime = () => {
     throw new Error('A live page runtime already owns this page')
   }
-  const states = settled(harness, (state) => state.phase === Phase.Failed)
+  const closed = settled(harness, closedSuperseded)
   lose(harness, SUPERSEDED_LOSS)
-  const seen = await states
-  expect(seen.find((state) => state.phase === Phase.Closed && !state.closing)).toMatchObject({
-    haltReason: HaltReason.Superseded,
-    message: SUPERSEDED,
-  })
+  await closed
+  const failed = settled(harness, (state) => state.phase === Phase.Failed)
+  harness.presences[0]!.rejoin()
+  await failed
   expect(harness.session.state.message).toContain('already owns this page')
   expect(harness.boots).toHaveLength(1)
   harness.platform.createRuntime = create
@@ -230,6 +246,8 @@ for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
     expect(harness.events.at(-1)).toBe('dispose')
     expect(harness.boots).toHaveLength(1)
     expect(takeovers).toBe(0)
+    // Presence would boot again on a lost volume; the session leaves it to show the failure.
+    expect(harness.presences[0]!.state.role).toBe(PresenceRole.Ended)
 
     // Retry boots a fresh runtime from what is stored.
     harness.fs.ownershipLost = false
@@ -244,7 +262,7 @@ test("a loss shows no Ready state carrying the runtime's raw error first", async
   const harness = fixture()
   await harness.session.open()
   const message = 'Workspace waffle-os was opened by another owner while this page was parked'
-  const states = settled(harness, (state) => state.phase === Phase.Ready)
+  const states = settled(harness, closedSuperseded)
   lose(harness, { reason: OwnerLossReason.Superseded, message })
   const seen = await states
   expect(seen.some((state) => state.phase === Phase.Ready && state.message === message)).toBe(false)
@@ -339,8 +357,11 @@ test('a superseded loss during a close the session did not choose reboots from d
   lose(harness, SUPERSEDED_LOSS)
   release()
   expect((await closed).at(-1)).toMatchObject({ haltReason: HaltReason.Superseded })
+  const [presence] = harness.presences
+  expect(presence!.state.role).not.toBe(PresenceRole.Ended)
 
   const ready = settled(harness, (state) => state.phase === Phase.Ready)
+  presence!.rejoin()
   await ready
   expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
   expect(harness.session.state.bootId).not.toBe(bootId)
@@ -403,6 +424,8 @@ test('a loss reported while a failed boot disposes its runtime decides the outco
   await harness.session.open()
   const seen = await states
 
+  // The failed start ended that presence; recovery joined a fresh one.
+  expect(harness.presences).toHaveLength(2)
   expectRebootedFromDisk(harness, seen)
   expect(harness.options).toHaveLength(2)
   await harness.session.close()
@@ -501,6 +524,8 @@ test('a superseded loss while a reset lets its runtime go boots again from disk'
   const states = settled(harness, (state) => state.phase === Phase.Ready)
 
   await harness.session.resetHome()
+  // Presence stays joined and boots this page again once it finds no leader.
+  harness.presences[0]!.rejoin()
   const seen = await states
 
   expectRebootedFromDisk(harness, seen)

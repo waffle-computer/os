@@ -1,9 +1,9 @@
 import { expect } from '@playwright/test'
-import { confirmBar, current, open, ready, test } from './workspace'
+import { submit } from './console'
+import { current, follower, halted, open, ready, test } from './workspace'
 
-test('a second owner can acquire after deliberate release during library writes and finish the same install', async ({
+test('a follower finishes the install the leader powered off during library writes', async ({
   page,
-  context,
 }) => {
   test.setTimeout(180_000)
   const permit = Promise.withResolvers<void>()
@@ -13,9 +13,7 @@ test('a second owner can acquire after deliberate release during library writes 
   })
   await open(page)
   const owner = await current(page)
-  const other = await context.newPage()
-  await other.goto('/')
-  await expect(confirmBar(other, 'busy')).toBeFocused()
+  const other = await follower(page)
   await owner.evaluate((s) => s.runtime.filesystem.writeFile('/home/user/note', 'handoff'))
   const writing = owner.evaluate(async (s) => {
     const root = await s.runtime.filesystem.root('/', { symlinks: 'reject' })
@@ -41,13 +39,8 @@ test('a second owner can acquire after deliberate release during library writes 
   })
   permit.resolve()
   await writing
-  await other.keyboard.press('t')
-  await expect(other.getByRole('status')).toContainText('declined')
-  const releaseBar = confirmBar(page, 'release-workspace')
-  await expect(releaseBar).toBeVisible()
-  await releaseBar.locator('[data-action="release"]').click()
-  await expect(confirmBar(page, 'released')).toContainText('Workspace released')
-  await other.keyboard.press('r')
+  await submit(page, 'poweroff')
+  await halted(page)
   await ready(other)
   const successor = await current(other)
   const result = await successor.evaluate(async (s) => {
@@ -87,9 +80,8 @@ function pauseInflation() {
   globalThis.DecompressionStream = Paused
 }
 
-test('deliberate release cancels active archive inflation before releasing the disk', async ({
+test('powering off cancels active archive inflation before the follower takes the disk', async ({
   page,
-  context,
 }) => {
   test.setTimeout(180_000)
   await page.addInitScript(pauseInflation)
@@ -97,16 +89,10 @@ test('deliberate release cancels active archive inflation before releasing the d
   await page.waitForFunction(() => performance.getEntriesByName('inflating').length > 0, null, {
     timeout: 120_000,
   })
-  const other = await context.newPage()
-  await other.goto('/')
-  await expect(confirmBar(other, 'busy')).toBeFocused()
-  await other.keyboard.press('t')
-  const releaseBar = confirmBar(page, 'release-workspace')
-  await expect(releaseBar).toBeVisible()
-  await releaseBar.locator('[data-action="release"]').click()
-  await expect(confirmBar(page, 'released')).toContainText('Workspace released')
+  const other = await follower(page)
+  await submit(page, 'poweroff')
+  await halted(page)
   expect(await page.evaluate(() => performance.getEntriesByName('cancelled').length)).toBe(1)
-  await other.keyboard.press('r')
   await ready(other)
   const owner = await current(other)
   await owner.evaluate((s) => s.installProgram('python'))

@@ -1,4 +1,4 @@
-import type { OwnerLoss, Runtime } from '@waffle-os/runtime'
+import { OwnerLossReason, type OwnerLoss, type Runtime } from '@waffle-os/runtime'
 
 /**
  * One boot, retry or reset of the session. Its object identity is the generation token: callbacks
@@ -84,6 +84,11 @@ export class Attempt {
     const { failure } = this
     this.failure = undefined
     return failure
+  }
+
+  /** Another tab wrote the workspace: presence goes on to recover through the loss. */
+  get superseded(): boolean {
+    return this.loss?.reason === OwnerLossReason.Superseded
   }
 
   recordLoss(loss: OwnerLoss): void {

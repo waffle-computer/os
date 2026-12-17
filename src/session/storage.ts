@@ -18,7 +18,6 @@ import { Remedy, Wait, type State } from './state'
 
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
-export const RELOAD_GRACE_MS = 1_200
 const HOME_PARENT = 'home'
 const HOME_ENTRY = 'home/user'
 export const DIRECTORY = 'dir'
@@ -131,7 +130,10 @@ export const StartupStage = {
   StorageReady: 'storage-ready',
 } as const satisfies Record<string, RuntimeStartupStage>
 
-const STAGE_WAIT: Partial<Record<RuntimeStartupStage, Wait>> = {
+/** The waits a startup stage reports; presence reports the others. */
+type StageWait = typeof Wait.PreviousOwner | typeof Wait.StorageHandoff
+
+const STAGE_WAIT: Partial<Record<RuntimeStartupStage, StageWait>> = {
   [StartupStage.LockWaiting]: Wait.PreviousOwner,
   [StartupStage.StorageHandoff]: Wait.StorageHandoff,
 }
@@ -148,7 +150,7 @@ function heldFile(detail: unknown): string {
   return typeof detail.file === 'string' && detail.file !== '' ? detail.file : UNNAMED_FILE
 }
 
-const WAIT_MESSAGE: Record<Wait, (detail: unknown) => string> = {
+const WAIT_MESSAGE: Record<StageWait, (detail: unknown) => string> = {
   [Wait.PreviousOwner]: () => 'Waiting for the previous Waffle OS session to close.',
   [Wait.StorageHandoff]: (detail) =>
     `Waiting for a closing tab or worker to release ${heldFile(detail)}.`,

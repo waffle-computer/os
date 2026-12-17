@@ -39,9 +39,10 @@ test('one owner boots /sbin/init, seeds /etc, and tears down cleanly', async () 
   expect(options[0]?.filesystem).toMatchObject({
     storage: 'opfs',
     name: 'waffle-os',
-    onBusy: 'error',
+    onBusy: 'wait',
   })
-  expect(options[0]?.workspaceOwnership?.reloadGraceMs).toBe(1200)
+  // Waiting for the lock leaves no reload grace for the runtime to read.
+  expect(options[0]?.workspaceOwnership).not.toHaveProperty('reloadGraceMs')
   expect(options[0]?.preparedReceipts).toEqual([])
 
   const initToml = await rooted(await disk, async (root) =>

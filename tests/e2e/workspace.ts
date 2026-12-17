@@ -1,11 +1,13 @@
 import { test as base, expect, type Page } from '@playwright/test'
 import type { Runtime } from '@waffle-os/runtime'
 import type { Session } from '../../src/session/session'
+import { Phase } from '../../src/session/state'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to|Take over or retry/
+const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
 export async function screen(page: Page) {
   return page.evaluate(async () => {
@@ -62,14 +64,47 @@ export interface Fixture extends Pick<
 }
 
 export function current(page: Page) {
-  return page.evaluateHandle(async () => {
+  return page.evaluateHandle(async (source) => {
     const url = performance
       .getEntriesByType('resource')
-      .find((entry) => /\/assets\/browser-(?!workspace-disk-)/.test(entry.name))?.name
+      .find((entry) => new RegExp(source).test(entry.name))?.name
     if (!url) throw new Error('Session module did not load')
     const app = (await import(url)) as { session: Fixture }
     return app.session
-  })
+  }, SESSION_MODULE.source)
+}
+
+/** Wait until a freshly opened page has loaded the session module that `current` reads. */
+export async function loaded(page: Page) {
+  await page.waitForFunction(
+    (source) =>
+      performance.getEntriesByType('resource').some((entry) => new RegExp(source).test(entry.name)),
+    SESSION_MODULE.source,
+    { timeout: 60_000 },
+  )
+}
+
+export async function sessionState(page: Page) {
+  const session = await current(page)
+  return session.evaluate(({ state }) => ({
+    phase: state.phase,
+    wait: state.wait,
+    bootId: state.bootId,
+    message: state.message,
+  }))
+}
+
+export async function phase(page: Page) {
+  return (await sessionState(page)).phase
+}
+
+/** Opens `url` in a second page of the leader's browser and waits until it follows the leader. */
+export async function follower(leader: Page, url = '/') {
+  const page = await leader.context().newPage()
+  await page.goto(url)
+  await loaded(page)
+  await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Following)
+  return page
 }
 
 export function confirmBar(page: Page, id?: string) {
