@@ -25,7 +25,7 @@ const LOG = '~/typed'
 const LOG_PATH = '/home/user/typed'
 const STARTUP_FILE = '/home/user/.bashrc'
 const STARTING = 'Starting shell…'
-const NO_SHELL = 'No shell running'
+const NO_TERMINAL = 'No terminal running'
 const GATE = '/tmp/go'
 /** A startup file's slow part, which lasts until `openGate`. */
 const WAIT_FOR_GATE = `until [ -e ${GATE} ]; do sleep 0.05; done`
@@ -231,11 +231,11 @@ test('a program that never prompts still gets the keyboard', async ({ page, brow
   await ready(page)
 })
 
-test('with no shell left the page says so, until a new terminal has one', async ({ page }) => {
+test('with no terminal left the page says so, until a new terminal has one', async ({ page }) => {
   await bootWithStartupFile(page, ShellMode.Desktop, [WAIT_FOR_GATE, 'exit'])
   await enter(page, `echo lost >>${LOG}`)
   await openGate(page)
-  await expect(status(page)).toHaveText(NO_SHELL)
+  await expect(status(page)).toHaveText(NO_TERMINAL)
   await expect(page.getByText('No windows open')).toBeVisible()
 
   await writeFile(page, STARTUP_FILE, '')

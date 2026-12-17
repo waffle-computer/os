@@ -256,7 +256,7 @@ describe('Recovery', () => {
     recovery.live(state, ShellReadiness.Starting)
     expect(statusEl.textContent).toBe('Home reset. Starting shell…')
     recovery.live(state, ShellReadiness.Ended)
-    expect(statusEl.textContent).toBe('Home reset. No shell running')
+    expect(statusEl.textContent).toBe('Home reset. No terminal running')
     recovery.live(state, ShellReadiness.Ready)
     expect(statusEl.textContent).toBe('Home reset. Ready · /home/user · OPFS')
   })

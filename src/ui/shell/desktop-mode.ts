@@ -100,14 +100,16 @@ export class DesktopUi implements ShellUi {
 
   /**
    * Terminal 1 opens in a window, then the console moves into its panel. The console keeps the
-   * stage and the keyboard until then, so typing always has somewhere to go.
+   * stage and the keyboard until then, so typing always has somewhere to go. If no terminal
+   * opens, the console stays in front: it says why, and it has a shell.
    */
   booted(): void {
     const generation = ++this.#bootGeneration
-    void this.#ctx.newTerminal().then(() => {
+    void this.#ctx.newTerminal().then((opened) => {
       if (generation !== this.#bootGeneration) return
       this.#setLive(true)
       this.#panel.toPanel()
+      if (opened === null) this.#panel.show()
     })
   }
 

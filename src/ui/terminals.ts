@@ -217,16 +217,19 @@ export class Terminals {
       return null
     }
     const { columns, rows } = view.geometry()
-    const port = await session.openExtraTerminal(
-      { cols: columns, rows },
-      {
-        output: view.write,
-        onExited: () => this.exited(id),
-        onFailed: (message) => {
-          if (!lifecycle.disposed) view.notice(message)
-        },
+    const callbacks = {
+      output: view.write,
+      onExited: () => this.exited(id),
+      onFailed: (message: string) => {
+        if (!lifecycle.disposed) view.notice(message)
       },
-    )
+    }
+    const port = await session
+      .openExtraTerminal({ cols: columns, rows }, callbacks)
+      .catch((error: unknown) => {
+        this.#options.report(describe(error))
+        return null
+      })
     if (!port) {
       discard()
       return null

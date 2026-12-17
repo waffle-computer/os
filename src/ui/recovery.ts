@@ -49,7 +49,7 @@ const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
 const Text = {
   Booting: 'Booting',
   StartingShell: 'Starting shell…',
-  NoShell: 'No shell running',
+  NoTerminal: 'No terminal running',
   Resetting: 'Resetting home',
   Following: 'Waffle OS is running in another tab.',
   FollowingDetail: 'It starts here when that tab closes.',
@@ -97,7 +97,7 @@ function withMessage({ message }: State, status: string): string {
 
 function liveStatus({ backend = 'opfs' }: State, shell: ShellReadiness): string {
   if (shell === ShellReadiness.Starting) return Text.StartingShell
-  if (shell === ShellReadiness.Ended) return Text.NoShell
+  if (shell === ShellReadiness.Ended) return Text.NoTerminal
   return `Ready · /home/user · ${backend.toUpperCase()}`
 }
 

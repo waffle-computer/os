@@ -124,7 +124,7 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
   expect(name.textContent).toBe('Terminal 1')
 })
 
-test('when Terminal 1 cannot open, the desktop is live and a later one shows its progress', async () => {
+test('when Terminal 1 cannot open, the console stays in front and a later one shows progress', async () => {
   const { h, main, ctx, opening } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
@@ -134,6 +134,7 @@ test('when Terminal 1 cannot open, the desktop is live and a later one shows its
   await settled()
   ui.shellChanged(ShellReadiness.Ended)
   expect(title.textContent).toBe('')
+  expect(ui.consoleInFront()).toBe(true)
   expect(byClass(h.root, 'wos-desktop-hint').hidden).toBe(false)
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
 
