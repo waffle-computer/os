@@ -6,10 +6,10 @@ import {
   type OwnerLoss,
   type Runtime,
   type SharedFilesystemState,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
-import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
 
 const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
@@ -235,7 +235,7 @@ for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
 
     expect(harness.session.state).toMatchObject({
       phase: Phase.Failed,
-      code: StorageCode.OwnerLost,
+      code: VfsErrorCode.OwnerLost,
       detail,
       remedy: Remedy.Retry,
     })
@@ -381,7 +381,7 @@ test('a storage-lost loss during a close the session did not choose fails with i
 
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.OwnerLost,
+    code: VfsErrorCode.OwnerLost,
     detail,
     remedy: Remedy.Retry,
   })
@@ -500,7 +500,7 @@ test('a storage loss while a reset lets its runtime go fails with the loss, and 
   await harness.session.resetHome()
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.OwnerLost,
+    code: VfsErrorCode.OwnerLost,
     detail,
     remedy: Remedy.Retry,
   })

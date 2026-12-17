@@ -1,5 +1,6 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { Phase, Remedy } from '../../src/session/state'
+import { VfsErrorCode } from '@waffle-os/runtime'
+import { Phase, Remedy, Wait } from '../../src/session/state'
 import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
 
 const BUSY = 'held by another tab'
@@ -144,21 +145,18 @@ async function removeMeta(helper: Page) {
   )
 }
 
-const HANDOFF_TIMEOUT = 'STORAGE_HANDOFF_TIMEOUT'
-const STORAGE_HANDOFF = 'storage-handoff'
-
 function untilHandoffWait(page: Page) {
   return expect
     .poll(async () => (await settled(page).catch(() => undefined))?.wait, {
       timeout: SETTLE_TIMEOUT_MS,
     })
-    .toBe(STORAGE_HANDOFF)
+    .toBe(Wait.StorageHandoff)
 }
 
 async function expectHandoffTimeout(app: Page, file: string) {
   await phase(app).toBe(Phase.Failed)
   const state = await settled(app)
-  expect(state.code).toBe(HANDOFF_TIMEOUT)
+  expect(state.code).toBe(VfsErrorCode.StorageHandoffTimeout)
   expect(state.remedy).toBe(Remedy.Retry)
   expect(state.detail).toContain('NoModificationAllowedError: ')
   expect(state.message).toContain(state.detail)
@@ -244,15 +242,16 @@ test('clearing all site data under a stale handle and reloading at once reaches 
 
 const PROBE_FILE = 'probe'
 const CHROMIUM_STALE_STATE = 'the state had changed since it was read from disk'
+const RESTART_BROWSER = 'Close every tab of this site and restart the browser.'
 
 // A running workspace opens extent files as it writes, through directory handles from before any
 // clear. Chromium 159 breaks the origin's OPFS when such a handle creates a file after all site
 // data is cleared: every later directory create fails with `InvalidStateError` until the browser
-// restarts, and retrying does not help. The reload must show the browser's text and never claim
-// another tab holds the workspace. It still offers the generic `IO_ERROR` remedy, Retry, which this
-// test pins: the browser state cannot be told apart from other I/O failures yet. If Chromium fixes
-// the bug, the create no longer breaks OPFS and this test should expect Ready instead.
-test('an OPFS create through a handle from before clearing all site data fails the reload', async ({
+// restarts, and retrying does not help. The runtime reports that as `STORAGE_RESTART_REQUIRED`, so
+// the reload tells the user to restart the browser, offers no remedy, shows the browser's text and
+// never claims another tab holds the workspace. This is a Chromium bug: if Chromium fixes it, the
+// create no longer breaks OPFS and this test should expect Ready instead.
+test('an OPFS create through a handle from before clearing all site data asks for a browser restart', async ({
   context,
   page,
 }) => {
@@ -278,11 +277,16 @@ test('an OPFS create through a handle from before clearing all site data fails t
   await page.reload({ waitUntil: 'commit' })
   await phase(page).toBe(Phase.Failed)
   const state = await settled(page)
-  expect(state.code).toBe('IO_ERROR')
-  expect(state.remedy).toBe(Remedy.Retry)
+  expect(state.code).toBe(VfsErrorCode.StorageRestartRequired)
+  expect(state.remedy).toBeUndefined()
+  expect(state.detail).toContain('InvalidStateError: ')
   expect(state.detail).toContain(CHROMIUM_STALE_STATE)
   expect(state.message).toContain(state.detail)
-  await expect(confirmBar(page, 'error')).toContainText(CHROMIUM_STALE_STATE)
+  expect(state.message).toContain(RESTART_BROWSER)
+  const banner = confirmBar(page, 'error')
+  await expect(banner).toContainText(CHROMIUM_STALE_STATE)
+  await expect(banner).toContainText(RESTART_BROWSER)
+  await expect(banner.getByRole('button', { name: 'Erase workspace' })).toHaveCount(0)
   await expectNoHostPrompt(page)
   await expectNeverBusy(page)
 })
@@ -318,7 +322,7 @@ test('a workspace with extents but no meta offers erase, which boots an empty wo
   await app.goto('/')
   await phase(app).toBe(Phase.Failed)
   const failed = await settled(app)
-  expect(failed.code).toBe('CORRUPT_DISK')
+  expect(failed.code).toBe(VfsErrorCode.CorruptDisk)
   expect(failed.remedy).toBe(Remedy.EraseWorkspace)
   await expect(app.getByRole('status')).toContainText('damaged')
   const banner = confirmBar(app, 'error')
