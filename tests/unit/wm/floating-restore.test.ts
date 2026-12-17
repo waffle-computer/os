@@ -9,6 +9,7 @@ import {
   WindowStateKey,
   WmCommandKind,
   type AddWindowCommand,
+  type ConfigureSerial,
   type LayoutModeValue,
   type ViewportMetrics,
   type WindowStateKeyValue,
@@ -59,7 +60,7 @@ const moveBy = (dx: number, dy: number): readonly WmCommand[] => [
 interface Asked {
   readonly width: number
   readonly height: number
-  readonly serial: number
+  readonly serial: ConfigureSerial
 }
 
 /** A window `wl` whose client takes every size it is configured to, once `answer()` runs. */
@@ -395,6 +396,75 @@ describe('A resize by the user', () => {
     c.answer()
     expect(c.rect()).toMatchObject({ x: start.x - 80, width: start.width + 80 })
   })
+})
+
+describe('A resize past the reach of the title bar', () => {
+  const work = { width: DEFAULT_VIEWPORT.width, height: DEFAULT_VIEWPORT.height }
+  const far = 5000
+  /** Where the window starts, the edge dragged and how far; then the edges that must hold. */
+  const drags = [
+    { name: 'top, up', from: [0, 0], edge: ResizeEdge.Top, by: [0, -far], holds: ['bottom'] },
+    { name: 'top, down', from: [0, far], edge: ResizeEdge.Top, by: [0, far], holds: ['bottom'] },
+    { name: 'left, out', from: [0, 0], edge: ResizeEdge.Left, by: [-far, 0], holds: ['right'] },
+    { name: 'left, in', from: [far, 0], edge: ResizeEdge.Left, by: [far, 0], holds: ['right'] },
+    { name: 'right, in', from: [-far, 0], edge: ResizeEdge.Right, by: [-far, 0], holds: ['left'] },
+    { name: 'bottom, up', from: [0, far], edge: ResizeEdge.Bottom, by: [0, -far], holds: ['top'] },
+    {
+      name: 'top left corner, out',
+      from: [0, 0],
+      edge: ResizeEdge.TopLeft,
+      by: [-far, -far],
+      holds: ['bottom', 'right'],
+    },
+    {
+      name: 'top left corner, in',
+      from: [far, far],
+      edge: ResizeEdge.TopLeft,
+      by: [far, far],
+      holds: ['bottom', 'right'],
+    },
+  ] as const
+
+  const edges = (rect: { x: number; y: number; width: number; height: number }) => ({
+    left: rect.x,
+    top: rect.y,
+    right: rect.x + rect.width,
+    bottom: rect.y + rect.height,
+  })
+
+  for (const add of [addWayland('wl', SIZE), addTerminal('wl')]) {
+    for (const { name, from, edge, by, holds } of drags) {
+      test(`keeps the far edge of a ${add.windowKind} window still: ${name}`, () => {
+        const h = createEngine()
+        /** A client that draws each size it is asked for. */
+        const answer = () => {
+          const asked = h.log.configures.at(-1)
+          if (asked) commitSize(h, 'wl', asked.width, asked.height)
+        }
+        h.engine.run([add])
+        h.engine.run(resizeBy(200, 200))
+        answer()
+        h.engine.run(moveBy(from[0], from[1]))
+        const before = edges(rectOf(h, 'wl')!)
+        h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl', edge }])
+        for (let step = 1; step <= 20; step++) {
+          h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: by[0] * 0.02, dy: by[1] * 0.02 }])
+          answer()
+          const now = edges(rectOf(h, 'wl')!)
+          for (const side of holds) expect(now[side]).toBe(before[side])
+        }
+        h.engine.run([{ kind: WmCommandKind.EndInteraction }])
+        answer()
+        const after = edges(rectOf(h, 'wl')!)
+        for (const side of holds) expect(after[side]).toBe(before[side])
+        // The title bar is still within the user's reach.
+        expect(after.top).toBeGreaterThanOrEqual(0)
+        expect(after.top).toBeLessThanOrEqual(work.height - LayoutConst.TitleBarHeightPx)
+        expect(after.left).toBeLessThanOrEqual(work.width - LayoutConst.MinVisibleTitlePx)
+        expect(after.right).toBeGreaterThanOrEqual(LayoutConst.MinVisibleTitlePx)
+      })
+    }
+  }
 })
 
 describe('A floating window near or past the edge of its work area', () => {

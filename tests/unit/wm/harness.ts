@@ -7,6 +7,7 @@ import {
   WmEngine,
   WmViews,
   type AddWindowCommand,
+  type ConfigureSerial,
   type DismissReasonValue,
   type FrameClock,
   type KeyboardClient,
@@ -91,7 +92,7 @@ export interface EngineHarness {
   readonly clock: ManualClock
   readonly log: EffectLog
   /** The serial of the last configure each window was sent. */
-  readonly serials: Map<string, number>
+  readonly serials: Map<string, ConfigureSerial>
   /** Runs inside a port effect, to exercise re-entry. */
   onEffect: ((name: string) => void) | null
 }
@@ -105,7 +106,7 @@ export interface EngineHarnessInit {
 export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
   const clock = new ManualClock()
   const log = emptyLog()
-  const serials = new Map<string, number>()
+  const serials = new Map<string, ConfigureSerial>()
   const harness: EngineHarness = {
     engine: undefined as unknown as WmEngine,
     clock,
@@ -119,7 +120,7 @@ export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
   }
   const engine = new WmEngine(
     {
-      configure: (id, { width, height }, states, force, serial) => {
+      configure: ({ id, size: { width, height }, states, force, serial }) => {
         log.configures.push({ id, width, height, states, force })
         serials.set(id, serial)
         note('configure')

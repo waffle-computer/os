@@ -15,7 +15,7 @@ import {
   XdgToplevelState,
   XdgWmBaseRequest,
 } from '../../../src/compositor'
-import { NO_CONFIGURE } from '../../../src/wm'
+import { NO_CONFIGURE, type ConfigureSerial } from '../../../src/wm'
 import { MockWaylandClient } from './mock-client'
 
 interface DecodedToplevelConfigure {
@@ -129,10 +129,16 @@ function setupToplevel(options: { readonly mapWithBuffer?: boolean } = {}) {
     mapBuffer()
   }
 
-  let wmSerial = NO_CONFIGURE
+  let wmSerial: number = NO_CONFIGURE
   /** The window manager asks for a size and states; its serials count from 1. */
   const request = (width: number, height: number, states: readonly number[], force: boolean) =>
-    conn.requestToplevelConfigure(conn.getToplevel(22)!, width, height, states, force, ++wmSerial)
+    conn.requestToplevelConfigure(conn.getToplevel(22)!, {
+      width,
+      height,
+      states,
+      force,
+      wmSerial: ++wmSerial as ConfigureSerial,
+    })
 
   return {
     server,

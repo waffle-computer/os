@@ -10,6 +10,7 @@ import {
   WindowStateFlag,
   WindowStateKey,
   WmCommandKind,
+  type ConfigureSerial,
   type WindowStateKeyValue,
 } from '../../../src/wm'
 import {
@@ -136,7 +137,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     const h = createHostHarness()
     try {
       await mapToplevel(h)
-      const { wmSerial } = configures(h).at(-1)!
+      const { wmSerial } = configures(h).at(-1)!.configure
       h.runs.length = 0
       h.deliver({
         type: WorkerOutType.SurfaceCommit,
@@ -178,7 +179,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
       await h.flush()
       expect(h.engine.get(WINDOW_ID)?.requested.minimized).toBe(true)
-      expect(configures(h).map((message) => message.force)).toEqual([false])
+      expect(configures(h).map(({ configure }) => configure.force)).toEqual([false])
     } finally {
       h.dispose()
     }
@@ -210,11 +211,13 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
           type: WorkerInType.ConfigureToplevel,
           connectionGen: 1,
           toplevelId: 20,
-          width: 1280,
-          height: 688,
-          states: [WindowStateFlag.Activated, WindowStateFlag.Maximized],
-          force: true,
-          wmSerial: 1,
+          configure: {
+            width: 1280,
+            height: 688,
+            states: [WindowStateFlag.Activated, WindowStateFlag.Maximized],
+            force: true,
+            wmSerial: 1 as ConfigureSerial,
+          },
         },
       ])
 
@@ -222,7 +225,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       h.posted.length = 0
       requestState(h, WindowStateKey.Maximized, true)
       expect(configures(h)).toHaveLength(1)
-      expect(configures(h)[0]).toMatchObject({ width: 1280, height: 688, force: true })
+      expect(configures(h)[0]!.configure).toMatchObject({ width: 1280, height: 688, force: true })
     } finally {
       h.dispose()
     }

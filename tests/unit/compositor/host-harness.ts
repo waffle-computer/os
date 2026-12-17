@@ -28,6 +28,8 @@ export const WINDOW_ID = 'wl-1-20'
 
 export interface HostHarness {
   readonly host: CompositorHost
+  /** Where the host puts its popups. */
+  readonly overlay: HTMLElement
   readonly engine: WmEngine
   /** Every command batch the host ran, by command kind. */
   readonly runs: WmCommandKindValue[][]
@@ -102,8 +104,7 @@ export function createHostHarness(): HostHarness {
   const hostRef: { current: CompositorHost | null } = { current: null }
   const engine = new WmEngine(
     {
-      configure: (id, size, states, force, serial) =>
-        hostRef.current?.handleWindowConfigure(id, size, states, force, serial),
+      configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
       focusChanged: () => {},
       focusRefreshed: () => {},
       closeRequested: () => {},
@@ -182,6 +183,7 @@ export function createHostHarness(): HostHarness {
 
   return {
     host,
+    overlay: overlayRoot as unknown as HTMLElement,
     engine,
     runs,
     mounts,

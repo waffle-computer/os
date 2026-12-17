@@ -159,8 +159,8 @@ test('explicit and replaced tickets are abandoned once, resize retires only one 
     h.request(20, Surface.Attach, [id, 0, 0])
   }
   const surface = h.conn.surfaces.get(20)!
-  h.conn.webGpu.resize(surface, 640, 480)
-  h.conn.webGpu.resize(surface, 800, 600)
+  h.conn.webGpu.resize(surface, 640, 480, null)
+  h.conn.webGpu.resize(surface, 800, 600, null)
   expect(h.abandons).toEqual([
     [1, 1, 1, 100],
     [1, 1, 1, 101],
@@ -311,7 +311,7 @@ for (const cause of ['resize', 'abort'] as const) {
   test(`${cause} finishes publishing buffers and live frame callbacks once`, () => {
     const h = publishingFrame()
     const surface = h.conn.surfaces.get(20)!
-    if (cause === 'resize') h.conn.webGpu.resize(surface, 800, 600)
+    if (cause === 'resize') h.conn.webGpu.resize(surface, 800, 600, { width: 640, height: 480 })
     else h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
     const events = h.client.drainEvents()
     expect(events.filter((e) => e.objectId === 40)).toEqual([
@@ -344,7 +344,7 @@ test('destroyed surfaces retire callbacks without done, and destroyed buffers ne
   h.server.dispose()
 })
 
-test('a revoked first frame discards its geometry and releases replaced and committed buffers', () => {
+test('a revoked first frame maps no window, keeps its geometry and releases its buffers', () => {
   const h = harness()
   h.bind(20, 1)
   h.conn.feed(h.client.bind(4, I.XdgWmBase, 6, 12).bytes)
@@ -367,7 +367,10 @@ test('a revoked first frame discards its geometry and releases replaced and comm
   h.request(20, Surface.Frame, [60])
   h.request(20, Surface.Commit)
   expect(h.conn.dead).toBe(false)
-  expect(h.conn.xdgSurfacesBySurface.get(20)?.committedGeometry).toBeNull()
+  expect(h.conn.xdgSurfacesBySurface.get(20)).toMatchObject({
+    mapped: false,
+    committedGeometry: { x: 0, y: 0, width: 640, height: 480 },
+  })
   const events = h.client.drainEvents().filter((e) => e.objectId >= 40)
   expect(events).toEqual([
     { objectId: 40, opcode: WlBufferEvent.Release, args: [] },
@@ -384,6 +387,7 @@ function setupMappedWebGpuToplevel(options: {
   readonly scale?: number
   readonly transform?: number
   readonly viewportDestination?: { readonly width: number; readonly height: number }
+  readonly windowGeometry?: readonly [number, number, number, number]
 }) {
   const h = harness()
   h.bind(20, 1)
@@ -416,6 +420,9 @@ function setupMappedWebGpuToplevel(options: {
     ])
   }
 
+  if (options.windowGeometry) {
+    h.request(22, XdgSurfaceRequest.SetWindowGeometry, options.windowGeometry.slice())
+  }
   h.redeem(40, 101, 1, options.bufferWidth, options.bufferHeight)
   h.request(20, Surface.Attach, [40, 0, 0])
   h.request(20, Surface.Commit)
@@ -431,6 +438,20 @@ function setupMappedWebGpuToplevel(options: {
   return { h, configureAndAck }
 }
 
+test('a revoked frame leaves the window as it is drawn, and its geometry to the next frame', () => {
+  const { h } = setupMappedWebGpuToplevel({ bufferWidth: 640, bufferHeight: 480 })
+  const window = h.conn.xdgSurfacesBySurface.get(20)!
+  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 400, 300])
+  h.redeem(41, 102, 1, 420, 320)
+  h.request(20, Surface.Attach, [41, 0, 0])
+  h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
+  h.request(20, Surface.Commit)
+  expect(window.committedGeometry).toBeNull()
+  h.request(20, Surface.Commit)
+  expect(window.committedGeometry).toEqual({ x: 10, y: 10, width: 400, height: 300 })
+  h.server.dispose()
+})
+
 for (const scenario of [
   {
     name: 'HiDPI buffer_scale=2 ack_configure matching logical size preserves binding until real resize',
@@ -444,6 +465,11 @@ for (const scenario of [
       bufferHeight: 480,
       viewportDestination: { width: 320, height: 240 },
     },
+    verifyRealResize: true,
+  },
+  {
+    name: 'a client-drawn shadow outside the window geometry preserves the binding until real resize',
+    options: { bufferWidth: 360, bufferHeight: 280, windowGeometry: [20, 15, 320, 240] },
     verifyRealResize: true,
   },
   {

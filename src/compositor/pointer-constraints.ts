@@ -1,4 +1,5 @@
 import type { WaylandConnection } from './connection'
+import { intersectRect } from './damage'
 import type { ProtocolObject } from './objects'
 import type { PointerLockOutcomeValue, Rect } from './ports'
 import { PointerLockOutcome } from './ports'
@@ -90,14 +91,6 @@ export function intersectRegions(
   if (a === null) return b
   if (b === null) return a
   return a.flatMap((ra) => b.flatMap((rb) => intersectRect(ra, rb) ?? []))
-}
-
-function intersectRect(a: Rect, b: Rect): Rect | null {
-  const x = Math.max(a.x, b.x)
-  const y = Math.max(a.y, b.y)
-  const width = Math.min(a.x + a.width, b.x + b.width) - x
-  const height = Math.min(a.y + a.height, b.y + b.height) - y
-  return width > 0 && height > 0 ? { x, y, width, height } : null
 }
 
 export function regionContains(region: readonly Rect[] | null, x: number, y: number): boolean {

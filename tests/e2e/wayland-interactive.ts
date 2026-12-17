@@ -27,7 +27,24 @@ import {
   concatWaylandBytes,
   encodeWaylandReq,
 } from '../wayland-helpers'
+import type { Rect } from '../../src/compositor'
 import { buildWaylandUnixAddr, toWatHex } from './wayland-client'
+
+/** Which part of each surface the guest declares as its window, when not all of it. */
+export interface InteractiveGuestGeometry {
+  readonly window: Rect
+  readonly popup: Rect
+}
+
+const setGeometry = (xdgSurface: number, rect: Rect | undefined) =>
+  rect
+    ? encodeWaylandReq(xdgSurface, InterfaceName.XdgSurface, XdgSurfaceRequest.SetWindowGeometry, [
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+      ])
+    : new Uint8Array()
 
 /**
  * Assemble a real Wasm Wayland interactive guest exercising:
@@ -37,7 +54,9 @@ import { buildWaylandUnixAddr, toWatHex } from './wayland-client'
  * - zwp_text_input_v3 (enable + cursor rect + UTF-8 commit_string echoed to stdout)
  * - wl_data_device selection (exports "GUEST_CLIP_PAYLOAD" over host clipboard pipe FD)
  */
-export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
+export async function buildWaylandInteractiveGuestWasm(
+  geometry?: InteractiveGuestGeometry,
+): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
   const batch1 = concatWaylandBytes([
@@ -99,6 +118,7 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
     ]),
     encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
     encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, 64, 64]),
+    setGeometry(11, geometry?.window),
     encodeWaylandReq(10, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
     encodeWaylandReq(17, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [22, 0, 0]),
     encodeWaylandReq(17, InterfaceName.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, 16, 16]),
@@ -127,6 +147,7 @@ export async function buildWaylandInteractiveGuestWasm(): Promise<Uint8Array> {
     encodeWaylandReq(23, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [0]),
     encodeWaylandReq(18, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [26, 0, 0]),
     encodeWaylandReq(18, InterfaceName.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, 32, 32]),
+    setGeometry(23, geometry?.popup),
     encodeWaylandReq(18, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
   ])
 

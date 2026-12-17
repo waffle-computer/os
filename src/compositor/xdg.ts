@@ -2,6 +2,7 @@ import {
   DEFAULT_WINDOW_STATE,
   NO_CONFIGURE,
   WindowStateKey,
+  type ConfigureSerial,
   type WindowStateKeyValue,
   type WindowStateSet,
 } from '../wm/contract'
@@ -247,7 +248,7 @@ export interface PendingConfigure {
   readonly serial: number
   readonly width: number
   readonly height: number
-  readonly wmSerial: number
+  readonly wmSerial: ConfigureSerial
 }
 
 export interface XdgSurfaceState {
@@ -261,8 +262,9 @@ export interface XdgSurfaceState {
   initialConfigureSent: boolean
   initialAcked: boolean
   /** The window manager's serial of the configure this surface's next commit answers. */
-  answers: number
+  answers: ConfigureSerial
   pendingGeometry: Rect | null
+  /** What the client set; `effectiveWindowGeometry` is the window it makes. */
   committedGeometry: Rect | null
   mapped: boolean
 }
@@ -273,8 +275,11 @@ export interface ToplevelConfigureSpec {
   readonly states: readonly number[]
   /** A reply to a client state request: sent even when it repeats the last configure. */
   readonly force: boolean
-  /** Orders the window manager's configures; protocol serials are the client's. */
-  readonly wmSerial: number
+  /**
+   * The window manager's own serial, which comes back as `answers` on the commits that answer this
+   * configure. Protocol serials are the client's.
+   */
+  readonly wmSerial: ConfigureSerial
 }
 
 export interface XdgToplevelState {
@@ -454,7 +459,32 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   return accepted
 }
 
-export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
+/**
+ * A frame the server discarded leaves the old image on screen. Its geometry waits for the next
+ * frame, as the client will not set it twice.
+ */
+function applyPendingGeometry(
+  xdgSurface: XdgSurfaceState,
+  willHaveBuffer: boolean,
+  frameDiscarded: boolean,
+): void {
+  if (xdgSurface.pendingGeometry === null) return
+  if (frameDiscarded && xdgSurface.mapped) return
+  if (!frameDiscarded && !willHaveBuffer && !xdgSurface.mapped) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.InvalidSize,
+      'set_window_geometry committed without buffer',
+    )
+  }
+  xdgSurface.committedGeometry = xdgSurface.pendingGeometry
+  xdgSurface.pendingGeometry = null
+}
+
+export function validateXdgCommitBeforeApply(
+  xdgSurface: XdgSurfaceState,
+  frameDiscarded: boolean,
+): {
   needsInitialConfigure: boolean
   willUnmap: boolean
 } {
@@ -473,20 +503,11 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): {
     )
   }
 
-  if (xdgSurface.pendingGeometry !== null) {
-    if (!willHaveBuffer && !xdgSurface.mapped) {
-      throw new ProtocolError(
-        xdgSurface.id,
-        XdgSurfaceError.InvalidSize,
-        'set_window_geometry committed without buffer',
-      )
-    }
-    xdgSurface.committedGeometry = xdgSurface.pendingGeometry
-    xdgSurface.pendingGeometry = null
-  }
+  applyPendingGeometry(xdgSurface, willHaveBuffer, frameDiscarded)
 
   if (explicitNull && xdgSurface.mapped) {
     xdgSurface.mapped = false
+    xdgSurface.committedGeometry = null
     xdgSurface.initialConfigureSent = false
     xdgSurface.initialAcked = false
     xdgSurface.pendingConfigures = []

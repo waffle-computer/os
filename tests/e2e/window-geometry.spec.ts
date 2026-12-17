@@ -1,0 +1,164 @@
+import { expect, type Locator, type Page } from '@playwright/test'
+import { LayoutConst, LayoutMode, type LayoutModeValue } from '../../src/wm'
+import { closeWaylandWindow, installBinary, submit } from './console'
+import { FIRST_TERMINAL, focusWindow, openDesktop } from './desktop'
+import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
+import { buildWaylandResizableGuestWasm, RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
+import { test } from './workspace'
+
+const SHADOW = { left: 40, top: 30, right: 60, bottom: 50 }
+const TITLE = LayoutConst.TitleBarHeightPx
+const OWN_FRAME = {
+  width: RESIZABLE_CLIENT_SIZE.width,
+  height: RESIZABLE_CLIENT_SIZE.height + TITLE,
+}
+
+async function launch(page: Page, name: string, wasm: Uint8Array): Promise<Locator> {
+  const path = `/home/user/${name}`
+  await installBinary(page, path, wasm)
+  await submit(page, path)
+  const win = page.locator('.wayland-window')
+  await expect(win).toBeVisible()
+  return win
+}
+
+async function setLayout(page: Page, layout: LayoutModeValue) {
+  await page.locator(`.wos-top-layout[data-layout="${layout}"]`).click()
+}
+
+interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+/** The frame's box once it stopped moving, and the client's surface relative to its window area. */
+async function settled(win: Locator): Promise<{ frame: Box; surface: Box } | null> {
+  return win.evaluate((el) => {
+    if (el.getAnimations().length > 0) return null
+    const box = (target: Element) => {
+      const { x, y, width, height } = target.getBoundingClientRect()
+      return { x, y, width, height }
+    }
+    const body = el.querySelector('.wos-win-body')!
+    const area = box(body)
+    const canvas = box(el.querySelector('.wayland-canvas')!)
+    const x = canvas.x - area.x - body.clientLeft
+    const y = canvas.y - area.y - body.clientTop
+    return { frame: box(el), surface: { x, y, width: canvas.width, height: canvas.height } }
+  })
+}
+
+/** A surface whose window has the size of the frame's client area, its shadow lying outside. */
+function surfaceAround(frame: { readonly width: number; readonly height: number }): Box {
+  return {
+    x: -SHADOW.left,
+    y: -SHADOW.top,
+    width: frame.width + SHADOW.left + SHADOW.right,
+    height: frame.height - TITLE + SHADOW.top + SHADOW.bottom,
+  }
+}
+
+/** Waits until the client has answered with a frame of a size other than `own`. */
+async function expectFilled(win: Locator, own: Box) {
+  await expect
+    .poll(async () => {
+      const now = await settled(win)
+      if (!now || now.frame.width <= own.width) return 'not filled yet'
+      const wanted = surfaceAround(now.frame)
+      return JSON.stringify(now.surface) === JSON.stringify(wanted) ? 'filled' : now
+    })
+    .toBe('filled')
+}
+
+test('a window is as large as its client says, with the shadow outside', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const win = await launch(page, 'wl-shadow', await buildWaylandResizableGuestWasm(SHADOW))
+  const settledAt = (frame: object) => ({ frame, surface: surfaceAround(OWN_FRAME) })
+  await expect.poll(() => settled(win)).toMatchObject(settledAt(OWN_FRAME))
+  const own = (await settled(win))!.frame
+
+  // Each focus change is a configure the client answers.
+  for (let i = 0; i < 3; i++) {
+    await focusWindow(page, desktop, FIRST_TERMINAL)
+    await win.locator('.wayland-title').click()
+  }
+  for (const layout of [LayoutMode.Tiling, LayoutMode.Scrolling]) {
+    await setLayout(page, layout)
+    await expectFilled(win, own)
+    await setLayout(page, LayoutMode.Floating)
+    await expect.poll(() => settled(win)).toEqual(settledAt(own))
+  }
+  const title = win.locator('.wayland-title')
+  await title.dblclick()
+  await expectFilled(win, own)
+  await title.dblclick()
+  await expect.poll(() => settled(win)).toEqual(settledAt(own))
+
+  // Nothing of the window is drawn or takes input past its frame.
+  const beside = { x: own.x + own.width + SHADOW.right / 2, y: own.y + own.height / 2 }
+  const hit = await page.evaluate(
+    ({ x, y }) => document.elementFromPoint(x, y)?.closest('.wayland-window') ?? null,
+    beside,
+  )
+  expect(hit).toBeNull()
+  await closeWaylandWindow(page)
+})
+
+test('a size the client picks itself survives a layout trip', async ({ page }) => {
+  for (const shadow of [undefined, SHADOW]) {
+    await openDesktop(page)
+    const win = await launch(page, 'wl-picks', await buildWaylandResizableGuestWasm(shadow))
+    await expect.poll(async () => (await settled(win))?.frame).toMatchObject(OWN_FRAME)
+    const { x, y } = (await settled(win))!.frame
+
+    // The client puts its bottom right corner where it is told the press was.
+    const area = (await win.locator('.wos-win-body').boundingBox())!
+    await page.mouse.click(area.x + 240, area.y + 180)
+    const picked = { x, y, width: 240, height: 180 + TITLE }
+    await expect.poll(async () => (await settled(win))?.frame).toEqual(picked)
+
+    await setLayout(page, LayoutMode.Tiling)
+    await expect
+      .poll(async () => (await settled(win))?.surface.width)
+      .toBeGreaterThan(RESIZABLE_CLIENT_SIZE.width + 100)
+    await setLayout(page, LayoutMode.Floating)
+    await expect.poll(async () => (await settled(win))?.frame).toEqual(picked)
+    await closeWaylandWindow(page)
+  }
+})
+
+test('a popup opens against the window geometry, its own shadow outside', async ({ page }) => {
+  await openDesktop(page)
+  const guest = await buildWaylandInteractiveGuestWasm({
+    window: { x: 6, y: 10, width: 48, height: 44 },
+    popup: { x: 4, y: 3, width: 24, height: 26 },
+  })
+  const win = await launch(page, 'wl-popup', guest)
+  const popup = page.locator('.wos-popup-layer .wayland-popup')
+  await expect(popup).toBeVisible()
+  // The popup hangs off the corner of a rectangle that ends 64 px into the window.
+  await expect
+    .poll(async () => {
+      const at = await settled(win)
+      const box = await popup.boundingBox()
+      const canvas = await popup.locator('.wayland-canvas').boundingBox()
+      if (!at || !box || !canvas) return null
+      const area = (await win.locator('.wos-win-body').boundingBox())!
+      const border = await popup.evaluate((el) => el.clientLeft)
+      return {
+        surface: { x: at.surface.x, y: at.surface.y },
+        popup: { x: box.x - area.x, y: box.y - area.y },
+        popupSurface: { x: canvas.x - box.x - border, y: canvas.y - box.y - border },
+      }
+    })
+    .toEqual({
+      surface: { x: -6, y: -10 },
+      popup: { x: 64, y: 64 },
+      popupSurface: { x: -4, y: -3 },
+    })
+  await page.keyboard.press('Escape')
+  await expect(popup).toHaveCount(0)
+  await closeWaylandWindow(page)
+})

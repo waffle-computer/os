@@ -8,6 +8,7 @@ export {
   WindowKind,
   WindowStateFlag,
   WindowStateKey,
+  type ConfigureSerial,
   type LayoutModeValue,
   type ResizeEdgeValue,
   type ViewportMetrics,
@@ -31,7 +32,13 @@ export {
   type WmCommand,
   type WmCommandKindValue,
 } from './engine/commands'
-export { WmEngine, WmReentryError, type EngineInit, type WmEffectsPort } from './engine/engine'
+export {
+  WmEngine,
+  WmReentryError,
+  type EngineInit,
+  type WindowConfigure,
+  type WmEffectsPort,
+} from './engine/engine'
 export { windowLabel, type OutputView, type WindowView, type WmFrame } from './engine/frame'
 export {
   clampSizeToConstraints,
@@ -39,6 +46,8 @@ export {
   FormFactor,
   formFactorOf,
   LayoutConst,
+  sameRect,
+  sameSize,
   type FormFactorValue,
   type Size,
 } from './engine/geometry'
@@ -50,6 +59,7 @@ export {
   type LayerEntry,
   type LayerKindValue,
 } from './engine/layers'
+export { frameConstraints } from './engine/layout-fill'
 export { FloatingLayoutState } from './engine/layout-floating'
 export { singleAppRect } from './engine/layout-single'
 export {
