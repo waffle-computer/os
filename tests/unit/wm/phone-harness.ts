@@ -1,5 +1,5 @@
 import { expect } from 'bun:test'
-import { LayerKind, WmCommandKind } from '../../../src/wm'
+import { LayerKind, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { CardConst } from '../../../src/wm/view/cards'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import { addTerminal, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
@@ -9,6 +9,8 @@ export const MID_X = MOBILE_VIEWPORT.width / 2
 const STEP_MS = 50
 /** From one app to the one beside it, while apps fill the screen. */
 export const APP_PITCH = MOBILE_VIEWPORT.width + CardConst.GapPx
+/** From one card to the one beside it in the overview. */
+export const CARD_PITCH = MOBILE_VIEWPORT.width * CardConst.Scale + CardConst.GapPx
 
 interface Point {
   readonly x: number
@@ -80,11 +82,26 @@ export function escape(h: ViewHarness): { down: FakeEvent; up: FakeEvent } {
   return { down, up }
 }
 
+/** Presses `target` at `from` and drags it to `to` without letting go. */
+export function hold(
+  h: ViewHarness,
+  target: FakeElement,
+  from: Point,
+  to: Point,
+  init: FakeEventInit = {},
+): void {
+  target.dispatchEvent(pointer('pointerdown', from, 0, init))
+  h.doc.body.dispatchEvent(pointer('pointermove', to, 500, init))
+}
+
+/** Lifts the pointer at `at`, long after its last move: no speed is left in it. */
+export function lift(h: ViewHarness, at: Point, init: FakeEventInit = {}): void {
+  h.doc.body.dispatchEvent(pointer('pointerup', at, 1500, init))
+}
+
 /** Presses the handle and drags it to `to` without letting go. */
 export function holdHandle(h: ViewHarness, to: Point, init: FakeEventInit = {}): void {
-  const handle = find(h, 'wos-home-handle')
-  handle.dispatchEvent(pointer('pointerdown', { x: MID_X, y: HANDLE_Y }, 0, init))
-  h.doc.body.dispatchEvent(pointer('pointermove', to, 500, init))
+  hold(h, find(h, 'wos-home-handle'), { x: MID_X, y: HANDLE_Y }, to, init)
 }
 
 export function chord(h: ViewHarness, code: string): FakeEvent {
@@ -120,6 +137,17 @@ export function offset(h: ViewHarness, id: string): number {
   return Number.parseFloat(transform.slice('translate('.length)) * Number(scale)
 }
 
+/** Where every window in the strip is drawn, as `offset` has it. */
+export function offsets(h: ViewHarness): Map<string, number> {
+  return new Map(h.engine.windowIds.map((id) => [id, offset(h, id)]))
+}
+
+/** Every window of `before` that is still there is drawn where it was. */
+export function expectDrawnAt(h: ViewHarness, before: ReadonlyMap<string, number>): void {
+  const still = Array.from(offsets(h)).filter(([id]) => before.has(id))
+  for (const [id, x] of still) expect(x).toBeCloseTo(before.get(id)!, 6)
+}
+
 /** The window whose card is in the middle of the screen, if one is. */
 export function centred(h: ViewHarness): string | undefined {
   return visible(h).find((id) => Math.abs(offset(h, id)) < 1)
@@ -144,6 +172,16 @@ export function focus(h: ViewHarness, id: string): void {
 
 export function remove(h: ViewHarness, id: string): void {
   h.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
+  h.engine.frame.flush()
+}
+
+/** Runs `commands` as one engine run, so the views see all they changed in one frame. */
+export function batch(h: ViewHarness, ...commands: WmCommand[]): void {
+  for (const command of commands) {
+    if (command.kind !== WmCommandKind.AddWindow) continue
+    h.views.registerMount(command.id, h.doc.createElement('div') as unknown as HTMLElement)
+  }
+  h.engine.run(commands)
   h.engine.frame.flush()
 }
 

@@ -86,6 +86,8 @@ export class GestureSensor implements EventListenerObject {
   cancel(): boolean {
     const press = this.#press
     if (!press) return false
+    // A mouse whose button is still down clicks when it lets go, and that click is the drag's.
+    this.#suppressClick = press.dragging
     this.#end(press)
     this.#handler.end(CANCEL)
     return press.dragging
@@ -119,11 +121,11 @@ export class GestureSensor implements EventListenerObject {
   }
 
   #onDown(event: PointerEvent): void {
-    this.#suppressClick = false
-    if (this.#disposed || !event.isPrimary || event.button !== DomPointer.PrimaryButton) return
+    const primary = event.isPrimary && event.button === DomPointer.PrimaryButton
     // A new primary press means the last one was let go where no pointerup reached us.
-    this.cancel()
-    if (!this.#handler.press(event)) return
+    if (primary) this.cancel()
+    this.#suppressClick = false
+    if (this.#disposed || !primary || !this.#handler.press(event)) return
     // No compatibility mousedown: the terminal keeps its input focus until the drag decides.
     event.preventDefault()
     const press: Press = {
@@ -170,7 +172,23 @@ export class GestureSensor implements EventListenerObject {
       this.#finish(press, event.timeStamp, CANCEL)
       return
     }
-    this.#see(press, event)
+    this.#follow(press, event)
+  }
+
+  #onUp(event: PointerEvent): void {
+    const press = this.#press
+    if (!press || event.pointerId !== press.pointerId) return
+    // The release may bring travel no move reported: it counts like any other.
+    this.#follow(press, event)
+    this.#suppressClick = press.dragging
+    this.#finish(press, event.timeStamp, TAP)
+  }
+
+  /** The pointer is at `event`: the press becomes a drag once it is far enough, and follows it. */
+  #follow(press: Press, event: PointerEvent): void {
+    press.lastX = event.clientX
+    press.lastY = event.clientY
+    press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
     const dx = event.clientX - press.x
     const dy = event.clientY - press.y
     if (!press.dragging) {
@@ -181,20 +199,6 @@ export class GestureSensor implements EventListenerObject {
       this.#handler.start(axis)
     }
     this.#handler.move(dx, dy)
-  }
-
-  #onUp(event: PointerEvent): void {
-    const press = this.#press
-    if (!press || event.pointerId !== press.pointerId) return
-    this.#see(press, event)
-    this.#suppressClick = press.dragging
-    this.#finish(press, event.timeStamp, TAP)
-  }
-
-  #see(press: Press, event: PointerEvent): void {
-    press.lastX = event.clientX
-    press.lastY = event.clientY
-    press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
   }
 
   /** Ends `press` where the pointer was last seen at `time`: a drag is released. */
