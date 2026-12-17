@@ -44,18 +44,20 @@ function configures(h: HostHarness) {
   return h.posted.filter((message) => message.type === WorkerInType.ConfigureToplevel)
 }
 
-function deliverShmCommitRange(
+/** Commits one frame after another, each once the last is presented. */
+async function deliverShmCommitRange(
   h: ReturnType<typeof createHostHarness>,
   width: number,
   height: number,
   fromSeq: number,
   toSeq: number,
-): void {
+): Promise<void> {
   for (let seq = fromSeq; seq <= toSeq; seq++) {
     h.deliver({
       type: WorkerOutType.SurfaceCommit,
       payload: makeShmCommit(width, height, { commitSeq: seq }),
     })
+    await h.flush()
   }
 }
 
@@ -85,8 +87,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       h.runs.length = 0
 
       // 20 consecutive frames at 320x240 run no commands.
-      deliverShmCommitRange(h, 320, 240, 2, 21)
-      await h.flush()
+      await deliverShmCommitRange(h, 320, 240, 2, 21)
       expect(h.display.presents).toBe(21)
       expect(h.runs).toEqual([])
 

@@ -90,7 +90,9 @@ export function makeShmCommit(
   }
 }
 
-export function createHostHarness(): HostHarness {
+export function createHostHarness(
+  overrides: Partial<Pick<WaylandRuntimePort, 'openDisplay'>> = {},
+): HostHarness {
   const doc = new FakeDocument()
   const container = doc.createElement('div')
   const overlayRoot = doc.createElement('div')
@@ -139,6 +141,7 @@ export function createHostHarness(): HostHarness {
         onGpuClientOpen = null
       }
     },
+    ...overrides,
   }
 
   const worker: WorkerPort = {

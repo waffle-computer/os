@@ -9,6 +9,8 @@ import {
   WlSubcompositorRequest,
   WlSubsurfaceRequest,
   WlSurfaceRequest,
+  XdgSurfaceRequest,
+  XdgToplevelRequest,
 } from '../../src/compositor/index'
 import {
   bindWaylandGlobal,
@@ -45,7 +47,14 @@ interface ShmGuestScript {
   /** Sent once the red patch is painted. */
   readonly patch: Uint8Array
   /** Sent as soon as the compositor releases `buffer`, while it still presents the patch. */
-  readonly onRelease?: { readonly buffer: number; readonly batch: Uint8Array }
+  readonly onRelease?: {
+    readonly buffer: number
+    readonly batch: Uint8Array
+    /** How often to wait for the release and send the batch; once by default. */
+    readonly times?: number
+  }
+  /** Exits after its last message instead of waiting for `xdg_toplevel.close`. */
+  readonly exits?: boolean
 }
 
 /**
@@ -58,45 +67,90 @@ export function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
   return assembleShmGuest({ title: 'waffle-wat-shm', patch: PATCH_COMMIT })
 }
 
+const SUBCOMPOSITOR = 6
+const CHILD_BUFFER = 23
+const CHILD_SUBSURFACE = 14
+export const CHILD_SURFACE = 13
+
+const commitChild = (buffer: number) =>
+  concatWaylandBytes([
+    surfaceReq(CHILD_SURFACE, WlSurfaceRequest.Attach, [buffer, 0, 0]),
+    surfaceReq(CHILD_SURFACE, WlSurfaceRequest.DamageBuffer, [0, 0, 16, 16]),
+    surfaceReq(CHILD_SURFACE, WlSurfaceRequest.Commit),
+  ])
+
+/** The red patch in one commit with a new synchronized 16x16 subsurface. */
+const TREE_COMMIT = concatWaylandBytes([
+  bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, SUBCOMPOSITOR),
+  encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [
+    CHILD_SURFACE,
+  ]),
+  encodeWaylandReq(
+    SUBCOMPOSITOR,
+    InterfaceName.WlSubcompositor,
+    WlSubcompositorRequest.GetSubsurface,
+    [CHILD_SUBSURFACE, CHILD_SURFACE, 10],
+  ),
+  encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+    CHILD_BUFFER,
+    0,
+    16,
+    16,
+    64 * 4,
+    WlShmFormat.Xrgb8888,
+  ]),
+  commitChild(CHILD_BUFFER),
+  PATCH_COMMIT,
+])
+
+const SET_DESYNC = encodeWaylandReq(
+  CHILD_SUBSURFACE,
+  InterfaceName.WlSubsurface,
+  WlSubsurfaceRequest.SetDesync,
+)
+
 /**
  * The same guest, but its red patch is one commit with a new synchronized subsurface, which it
  * unmaps while the compositor still presents that commit. It never draws again.
  */
 export function buildSubsurfaceUnmapGuestWasm(): Promise<Uint8Array> {
-  const subcompositor = 6
-  const surface = 13
-  const subsurface = 14
-  const buffer = 23
-  const patch = concatWaylandBytes([
-    bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, subcompositor),
-    encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [surface]),
-    encodeWaylandReq(
-      subcompositor,
-      InterfaceName.WlSubcompositor,
-      WlSubcompositorRequest.GetSubsurface,
-      [subsurface, surface, 10],
-    ),
-    encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
-      buffer,
-      0,
-      16,
-      16,
-      64 * 4,
-      WlShmFormat.Xrgb8888,
-    ]),
-    surfaceReq(surface, WlSurfaceRequest.Attach, [buffer, 0, 0]),
-    surfaceReq(surface, WlSurfaceRequest.Commit),
-    PATCH_COMMIT,
-  ])
-  const unmap = concatWaylandBytes([
-    encodeWaylandReq(subsurface, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
-    surfaceReq(surface, WlSurfaceRequest.Attach, [0, 0, 0]),
-    surfaceReq(surface, WlSurfaceRequest.Commit),
-  ])
   return assembleShmGuest({
     title: 'waffle-wat-subsurface',
-    patch,
-    onRelease: { buffer, batch: unmap },
+    patch: TREE_COMMIT,
+    onRelease: { buffer: CHILD_BUFFER, batch: concatWaylandBytes([SET_DESYNC, commitChild(0)]) },
+  })
+}
+
+/** Draws its window and a subsurface in one commit, then destroys the window and exits. */
+export function buildCloseMidRevisionGuestWasm(): Promise<Uint8Array> {
+  return assembleShmGuest({
+    title: 'waffle-wat-close',
+    patch: TREE_COMMIT,
+    onRelease: {
+      buffer: CHILD_BUFFER,
+      batch: concatWaylandBytes([
+        encodeWaylandReq(12, InterfaceName.XdgToplevel, XdgToplevelRequest.Destroy),
+        encodeWaylandReq(11, InterfaceName.XdgSurface, XdgSurfaceRequest.Destroy),
+        surfaceReq(10, WlSurfaceRequest.Destroy),
+      ]),
+    },
+    exits: true,
+  })
+}
+
+/**
+ * Keeps drawing a desynchronized subsurface without asking for frame callbacks: each time the
+ * compositor releases its buffer, it commits that buffer again.
+ */
+export function buildUnthrottledSubsurfaceGuestWasm(commits: number): Promise<Uint8Array> {
+  return assembleShmGuest({
+    title: 'waffle-wat-unthrottled',
+    patch: TREE_COMMIT,
+    onRelease: {
+      buffer: CHILD_BUFFER,
+      batch: concatWaylandBytes([SET_DESYNC, commitChild(CHILD_BUFFER)]),
+      times: commits,
+    },
   })
 }
 
@@ -118,10 +172,20 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   const batch4 = script.onRelease?.batch ?? new Uint8Array()
   const sendOnRelease = script.onRelease
     ? `
-    (drop (call $wait_event (local.get $sock)
-      (i32.const ${script.onRelease.buffer}) (i32.const ${WlBufferEvent.Release})))
-    (call $send_all (local.get $sock) (i32.const 0x0c00) (i32.const ${batch4.byteLength}) (i32.const 0) (i32.const 0))`
+    (local.set $repeat (i32.const ${script.onRelease.times ?? 1}))
+    (loop $redraw
+      (drop (call $wait_event (local.get $sock)
+        (i32.const ${script.onRelease.buffer}) (i32.const ${WlBufferEvent.Release})))
+      (call $send_all (local.get $sock) (i32.const 0x0c00) (i32.const ${batch4.byteLength}) (i32.const 0) (i32.const 0))
+      (local.set $repeat (i32.sub (local.get $repeat) (i32.const 1)))
+      (br_if $redraw (local.get $repeat))
+    )`
     : ''
+  const waitForClose = script.exits
+    ? ''
+    : `
+    ;; Wait for xdg_toplevel(12).close(1)
+    (drop (call $wait_event (local.get $sock) (i32.const 12) (i32.const 1)))`
 
   const wat = `
 (module
@@ -280,6 +344,7 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
     (local $sock i32)
     (local $memfd i32)
     (local $serial i32)
+    (local $repeat i32)
     (if (call $socket (i32.const 3) (i32.const 1) (i32.const 0) (i32.const 0x0100))
       (then (call $proc_exit (i32.const 1)))
     )
@@ -317,9 +382,7 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
     (call $flush_pixels (local.get $memfd))
     (call $send_all (local.get $sock) (i32.const 0x0900) (i32.const ${batch3.byteLength}) (i32.const 0) (i32.const 0))
 ${sendOnRelease}
-
-    ;; Wait for xdg_toplevel(12).close(1)
-    (drop (call $wait_event (local.get $sock) (i32.const 12) (i32.const 1)))
+${waitForClose}
 
     (drop (call $fd_close (local.get $memfd)))
     (drop (call $fd_close (local.get $sock)))
