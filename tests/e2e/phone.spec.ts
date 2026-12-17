@@ -279,6 +279,44 @@ test('Alt+Shift+O and Escape open and close the overview from a keyboard', async
   await expect(appPill(page)).toContainText('Terminal 2')
 })
 
+test('moving focus to a card off the screen brings it to the middle, with its window', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect.poll(async () => (await snapshot(page)).windowIds.length).toBe(2)
+  const front = 'terminal-2'
+  await expect.poll(async () => (await snapshot(page)).focusedId).toBe(front)
+  const plus = glass(page).locator('[data-action="new-terminal"]')
+  const expectCentred = async (locator: Locator) => {
+    await expect.poll(async () => Math.round((await centre(locator)).x)).toBe(WIDTH / 2)
+    // The card buttons stay over the windows they stand for.
+    for (const id of [FIRST_TERMINAL, front]) {
+      const button = await restingBox(card(page, id))
+      const frame = (await windowFrame(page, id).boundingBox())!
+      expectNear(button.x, frame.x)
+      expectNear(button.y, frame.y)
+    }
+  }
+
+  await page.keyboard.press('Alt+Shift+O')
+  await expect(card(page, front)).toBeFocused()
+  await expectCentred(card(page, front))
+  await plus.focus()
+  await expectCentred(plus)
+  await card(page, FIRST_TERMINAL).focus()
+  await expectCentred(card(page, FIRST_TERMINAL))
+  // Two cards away, + Term is wholly off the screen.
+  await plus.focus()
+  await expectCentred(plus)
+
+  await page.keyboard.press('Escape')
+  await expect(glass(page)).toBeHidden()
+  await page.keyboard.press('Alt+Shift+O')
+  await expect(card(page, front)).toBeFocused()
+  await expectCentred(card(page, front))
+})
+
 test('the console button keeps the right edge of the status bar with no app open', async ({
   page,
 }) => {
