@@ -1,5 +1,6 @@
 import { test, expect } from 'bun:test'
 import { Errno, VfsErrnoError, VfsError, type RuntimeStartupStage } from '@waffle-os/runtime'
+import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { StartupStage, StorageCode, WORKSPACE } from '../../src/session/storage'
 import { fixture, busy } from './fixture'
@@ -34,14 +35,11 @@ function failingReady(harness: ReturnType<typeof fixture>, failures: readonly ((
 async function openThrough(failures: readonly (() => Error)[]) {
   const harness = fixture()
   failingReady(harness, failures)
-  const seen: Phase[] = []
-  harness.session.onChange = (state) => seen.push(state.phase)
   await harness.session.open()
-  expect(seen).not.toContain(Phase.Busy)
   return harness
 }
 
-test('a storage handoff timeout retries once, then reports the browser text without takeover', async () => {
+test('a storage handoff timeout retries once, then reports the browser text and blames no other tab', async () => {
   const { session, options } = await openThrough([handoffTimeout, handoffTimeout])
   expect(options).toHaveLength(2)
   expect(session.state).toMatchObject({
@@ -52,7 +50,7 @@ test('a storage handoff timeout retries once, then reports the browser text with
   })
   expect(session.state.message).toContain(CONTENDED.message)
   expect(session.state.message).toContain('restart the browser')
-  expect(session.state.message).not.toContain('held by another tab')
+  expect(session.state.message).not.toContain('another tab')
 })
 
 test('a storage handoff timeout that clears on the automatic retry boots', async () => {
@@ -87,15 +85,21 @@ test('denied OPFS keeps its text and says how to enable storage', async () => {
   expect(session.state.remedy).toBeUndefined()
 })
 
-test('only a refused workspace lock offers takeover', async () => {
-  const { session, fs, options } = fixture()
-  fs.ready = async () => {
-    throw busy
-  }
-  await session.open()
+test('a refused workspace lock fails with its code, and opening again boots', async () => {
+  const { session, options, presences } = await openThrough([() => busy])
   expect(options).toHaveLength(1)
-  expect(session.state.phase).toBe(Phase.Busy)
-  expect(session.state.code).toBeUndefined()
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: busy.code,
+    message: busy.message,
+  })
+  expect(session.state.remedy).toBeUndefined()
+  expect(presences[0]!.state.role).toBe(PresenceRole.Ended)
+
+  await session.open()
+  expect(options).toHaveLength(2)
+  expect(session.state.phase).toBe(Phase.Ready)
+  await session.close()
 })
 
 test('a teardown failure after a storage error keeps the storage error', async () => {
@@ -113,19 +117,6 @@ test('a teardown failure after a storage error keeps the storage error', async (
     remedy: Remedy.Retry,
   })
   expect(harness.session.state.message).toContain(CONTENDED.message)
-  expect(harness.session.state.message).toContain('the storage worker did not stop')
-})
-
-test('a teardown failure after a refused workspace lock is reported, not hidden behind takeover', async () => {
-  const harness = fixture()
-  harness.runtime.dispose = async () => {
-    throw new Error('the storage worker did not stop')
-  }
-  harness.fs.ready = async () => {
-    throw busy
-  }
-  await harness.session.open()
-  expect(harness.session.state.phase).toBe(Phase.Failed)
   expect(harness.session.state.message).toContain('the storage worker did not stop')
 })
 

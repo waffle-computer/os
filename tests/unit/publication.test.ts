@@ -221,7 +221,7 @@ test('fixed links and the selected manifest must still match before home deletio
   expect(session.state.message).toContain('/bin')
 })
 
-test('an uncertain first install closes admission and reopens the selected image without claiming takeover', async () => {
+test('an uncertain first install closes admission and reopens the selected image', async () => {
   const { session, fs } = fixture(release('d', ['echo']))
   const closed = Promise.withResolvers<void>()
   session.onChange = (state) => {

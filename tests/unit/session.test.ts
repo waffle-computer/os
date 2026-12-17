@@ -1,37 +1,68 @@
 import { test, expect } from 'bun:test'
-import { Consent, HaltReason, Phase } from '../../src/session/state'
+import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
+import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
-test('live PID 1 declines automatic takeover and notifies host consent bar, then explicit release shuts down and flushes', async () => {
-  const { session, release, events } = fixture()
-  let releasePrompted = 0
-  session.onReleaseRequested = () => {
-    releasePrompted++
-  }
-  await session.open()
-  expect(await release()).toBe(Consent.Decline)
-  expect(releasePrompted).toBe(1)
-  expect(session.state.phase).toBe(Phase.Ready)
+type Harness = ReturnType<typeof fixture>
 
-  await session.releaseWorkspace()
-  expect(session.state.phase).toBe(Phase.Closed)
-  expect(session.state.haltReason).toBe(HaltReason.Released)
-  expect(session.state.synced).toBe(true)
-  expect(events.slice(-2)).toEqual(['flush', 'dispose'])
-})
-
-test('failed flush during releaseWorkspace reports saveError and never claims release succeeded', async () => {
-  const { session, fs } = fixture()
-  fs.flush = async () => {
-    throw new Error('disk full')
+/** Settles once the session shows its end state, which a guest exit reaches on its own. */
+function closedState({ session }: Harness) {
+  const closed = Promise.withResolvers<void>()
+  session.onChange = (state) => {
+    if (state.phase === Phase.Closed && !state.closing) closed.resolve()
   }
-  await session.open()
-  await session.releaseWorkspace()
-  expect(session.state.phase).toBe(Phase.Closed)
-  expect(session.state.haltReason).not.toBe(HaltReason.Released)
-  expect(session.state.saveError).toContain('disk full')
-  expect(session.state.synced).toBe(false)
-})
+  return closed.promise
+}
+
+const CLOSES = [
+  ['close', ({ session }: Harness) => session.close()],
+  [
+    'power-off request',
+    async (harness: Harness) => {
+      const closed = closedState(harness)
+      await harness.session.requestPowerAction(PowerAction.PowerOff, 0)
+      await closed
+    },
+  ],
+  [
+    'guest power-off',
+    (harness: Harness) => {
+      const closed = closedState(harness)
+      harness.boots[0]!.resolveOutcome({
+        kind: BootOutcomeKind.POWER_ACTION,
+        action: PowerAction.PowerOff,
+      })
+      return closed
+    },
+  ],
+] as const
+
+for (const [name, end] of CLOSES) {
+  test(`a ${name} flushes, then lets the runtime go and reports the disk saved`, async () => {
+    const harness = fixture()
+    await harness.session.open()
+    await end(harness)
+    expect(harness.session.state).toMatchObject({
+      phase: Phase.Closed,
+      haltReason: HaltReason.PowerOff,
+      synced: true,
+    })
+    expect(harness.session.state.saveError).toBeUndefined()
+    expect(harness.events.slice(-2)).toEqual(['flush', 'dispose'])
+  })
+
+  test(`a failed flush during a ${name} reports saveError and never claims the disk is saved`, async () => {
+    const harness = fixture()
+    harness.fs.flush = async () => {
+      throw new Error('disk full')
+    }
+    await harness.session.open()
+    await end(harness)
+    expect(harness.session.state).toMatchObject({ phase: Phase.Closed, synced: false })
+    expect(harness.session.state.saveError).toContain('disk full')
+    expect(harness.events.at(-1)).toBe('dispose')
+  })
+}
 
 test('checkpoint returns concrete success/error result during live session and clears saveError on retry', async () => {
   const { session, fs } = fixture()
@@ -53,10 +84,9 @@ test('checkpoint returns concrete success/error result during live session and c
 })
 
 test('reset shuts down PID 1 before deleting home and waits for a fresh boot', async () => {
-  const { session, release, fs, events, boots } = fixture()
+  const { session, fs, events, boots } = fixture()
   await session.open()
   expect(boots).toHaveLength(1)
-  expect(await release()).toBe(Consent.Decline)
 
   const starting = Promise.withResolvers<void>()
   const reopen = Promise.withResolvers<void>()
@@ -66,7 +96,6 @@ test('reset shuts down PID 1 before deleting home and waits for a fresh boot', a
   }
   const resetting = session.resetHome()
   expect(session.resetHome()).toBe(resetting)
-  expect(await release()).toBe(Consent.Decline)
   await starting.promise
   expect(session.state.phase).toBe(Phase.Booting)
   expect(events.slice(-7)).toEqual([
@@ -175,7 +204,7 @@ test('reset aborts without deleting home when boot.result rejects during gracefu
   initPeer.close()
 })
 
-test('bootId stays constant across checkpoint, increments on reboot, and release emits no Ready updates after stopping', async () => {
+test('bootId stays constant across checkpoint, increments on reboot, and close emits no Ready updates after stopping', async () => {
   const { session, fs } = fixture()
   const seenStates: (typeof session.state)[] = []
   let stoppingStarted = false
@@ -202,10 +231,10 @@ test('bootId stays constant across checkpoint, increments on reboot, and release
   expect((await session.checkpoint()).ok).toBe(true)
   expect(session.state.bootId).toBe(firstBootId)
 
-  await session.releaseWorkspace()
+  await session.close()
   expect(readyAfterStopping).toBe(0)
   expect(session.state.phase).toBe(Phase.Closed)
-  expect(session.state.haltReason).toBe(HaltReason.Released)
+  expect(session.state.haltReason).toBe(HaltReason.PowerOff)
 
   stoppingStarted = false
   await session.open()
@@ -214,18 +243,16 @@ test('bootId stays constant across checkpoint, increments on reboot, and release
   await session.close()
 })
 
-test('releaseWorkspace treats an empty-message forceStop rejection as a shutdown failure', async () => {
+test('reset treats an empty-message forceStop rejection as a shutdown failure', async () => {
   const { session, boots, events } = fixture()
   await session.open()
   boots[0]!.system.forceStop = async () => {
     throw new Error()
   }
-  await session.releaseWorkspace()
-  expect(session.state.phase).toBe(Phase.Closed)
-  expect(session.state.haltReason).toBe(HaltReason.Stopped)
-  expect(session.state.synced).toBe(false)
-  expect(session.state.message).toBeTruthy()
-  expect(events).not.toContain('flush')
+  await session.resetHome()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.message).toContain('Could not stop guest before reset.')
+  expect(events).not.toContain('unlink home/user true')
   expect(events.at(-1)).toBe('dispose')
 })
 

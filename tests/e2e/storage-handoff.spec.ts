@@ -2,7 +2,7 @@ import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { Phase, Remedy } from '../../src/session/state'
 import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
 
-const BUSY = 'held by another tab'
+const OTHER_TAB = 'another tab'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
 const STALE_WORKER = '__staleHandleWorker'
@@ -63,8 +63,8 @@ function phase(page: Page) {
   })
 }
 
-async function expectNeverBusy(page: Page) {
-  expect(await statusLog(page)).not.toContain(BUSY)
+async function expectNoOtherTabBlamed(page: Page) {
+  expect(await statusLog(page)).not.toContain(OTHER_TAB)
 }
 
 // A same-origin dedicated worker holds a sync access handle without any Web Lock, as a closing
@@ -171,7 +171,7 @@ async function expectHandoffTimeout(app: Page, file: string) {
   await expect(banner.getByRole('button', { name: 'Erase workspace' })).toHaveCount(0)
   await expect(confirmBar(app, 'waiting')).toHaveCount(0)
   await expectNoHostPrompt(app)
-  await expectNeverBusy(app)
+  await expectNoOtherTabBlamed(app)
 }
 
 // Hold `file` from a stale worker, open the app in a new page and wait until it reports the wait.
@@ -207,7 +207,7 @@ test('a stale meta handle released during the wait boots to Ready', async ({ con
   expect(state.wait).toBeUndefined()
   expect(state.code).toBeUndefined()
   await expect(confirmBar(app, 'waiting')).toHaveCount(0)
-  await expectNeverBusy(app)
+  await expectNoOtherTabBlamed(app)
 })
 
 async function clearSiteData(context: BrowserContext, page: Page, storageTypes: string) {
@@ -238,7 +238,7 @@ test('clearing all site data under a stale handle and reloading at once reaches 
   await clearSiteData(context, page, 'all')
   await page.goto('/', { waitUntil: 'commit' })
   await ready(page)
-  await expectNeverBusy(page)
+  await expectNoOtherTabBlamed(page)
 })
 
 const PROBE_FILE = 'probe'
@@ -283,7 +283,7 @@ test('an OPFS create through a handle from before clearing all site data fails t
   expect(state.message).toContain(state.detail)
   await expect(confirmBar(page, 'error')).toContainText(CHROMIUM_STALE_STATE)
   await expectNoHostPrompt(page)
-  await expectNeverBusy(page)
+  await expectNoOtherTabBlamed(page)
 })
 
 // Chromium keeps the lock of a sync access handle open while `file_systems` is cleared without
