@@ -10,6 +10,7 @@ import {
   openOverview,
   openTerminals,
   PHONE,
+  restingBox,
   SLOW,
   snapshot,
   visiblePart,
@@ -47,4 +48,23 @@ test('focus that moves to a card off the screen mid-drag never scrolls the strip
   expect(await scroll()).toEqual({ left: 0, top: 0 })
   await liftTouch(page, to)
   await expectCentred(card(page, FIRST_TERMINAL))
+})
+
+test('focus never follows a card that was flicked away', async ({ page }) => {
+  await openDesktop(page)
+  await openTerminals(page, 4)
+  await openOverview(page)
+  await card(page, 'terminal-2').focus()
+  await expectCentred(card(page, 'terminal-2'))
+  const flicked = card(page, 'terminal-3')
+  const from = await visiblePart(flicked)
+  const to = { x: from.x, y: from.y - 300 }
+  const selector = '.wos-overview [data-card-id="terminal-3"]'
+  await drag(page, selector, from, { ...SLOW, to, stayDown: true })
+  // Focus moves to the card as it starts to fly off.
+  await liftTouch(page, to, selector)
+  await expect(flicked).toHaveCount(0)
+  await expectCentred(card(page, 'terminal-2'))
+  await restingBox(card(page, 'terminal-2'))
+  await expectCentred(card(page, 'terminal-2'))
 })

@@ -120,6 +120,12 @@ export class OverviewDeck {
     return GLASS_TARGET
   }
 
+  /** A withdrawn card takes no focus, click or screen reader, until it is brought back. */
+  withdraw(id: string, withdrawn: boolean): void {
+    const button = this.#cards.get(id)?.button
+    if (button) button.inert = withdrawn
+  }
+
   /** Moves keyboard focus to the card for `id` (the new-terminal card for `null`). */
   focus(id: string | null): void {
     const button = id === null ? this.#newTerminal : this.#cards.get(id)?.button

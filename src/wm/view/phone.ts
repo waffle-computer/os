@@ -351,9 +351,20 @@ export class PhoneView {
   #dropLifts(): void {
     for (const id of Array.from(this.#motion.lifts.keys())) {
       if (this.#flicked.get(id) === FlickState.Flying) continue
-      this.#flicked.delete(id)
+      this.#unflick(id)
       this.#motion.lifts.delete(id)
     }
+  }
+
+  /** Card `id` flies off: it is gone for focus and screen readers while its window closes. */
+  #flick(id: string): void {
+    this.#flicked.set(id, FlickState.Flying)
+    this.#deck.withdraw(id, true)
+  }
+
+  /** The window behind a flicked card is still there: its card is back in the overview. */
+  #unflick(id: string): void {
+    if (this.#flicked.delete(id)) this.#deck.withdraw(id, false)
   }
 
   /** The overview takes keyboard focus from the app, which also closes a phone's keyboard. */
@@ -380,7 +391,7 @@ export class PhoneView {
       clearPose(el)
     }
     this.#posed.clear()
-    this.#flicked.clear()
+    for (const id of Array.from(this.#flicked.keys())) this.#unflick(id)
     this.#motion.lifts.clear()
     this.#order = EMPTY_IDS
     this.#overview = false
@@ -494,7 +505,7 @@ export class PhoneView {
       this.#actions.run([{ kind: WmCommandKind.Close, id }])
       // Out of the overview, a window still there (a slow or declined close) is drawn in place.
       if (this.#overview) continue
-      this.#flicked.delete(id)
+      this.#unflick(id)
       restored = this.#motion.lifts.delete(id) || restored
     }
     if (restored) this.#draw()
@@ -671,7 +682,7 @@ export class PhoneView {
       return
     }
     lift.retarget(-(app.y + app.height), Math.min(0, speed))
-    this.#flicked.set(id, FlickState.Flying)
+    this.#flick(id)
     if (this.#actions.animated()) return
     lift.jump(lift.target)
     this.#landFlicks()

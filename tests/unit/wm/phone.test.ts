@@ -593,6 +593,21 @@ describe('Phone motion', () => {
     expect(cardY(h, 't1')).toBe(cardY(h, 't2'))
   })
 
+  test('a flicked card takes no focus until the overview closes without its window', () => {
+    const h = animatedOverview('t1', 't2')
+    flick(h, 't1')
+    expect(card(h, 't1').inert).toBe(true)
+    settle(h)
+    // The window was asked to close and is slow to, or declined.
+    expect(h.log.closes).toEqual(['t1'])
+    expect(card(h, 't1').inert).toBe(true)
+    expect(card(h, 't2').inert).toBe(false)
+    escape(h)
+    settle(h)
+    h.views.toggleOverview()
+    expect(card(h, 't1').inert).toBe(false)
+  })
+
   test('returning from the overview skips a front card that was flicked away', () => {
     for (const leave of [
       (h: ViewHarness) => find(h, 'wos-overview').click(),
