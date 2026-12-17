@@ -367,7 +367,7 @@ describe('Floating interactions', () => {
     ])
     expect(mobile.engine.interacting).toBe(false)
     expect(mobile.engine.frame.get().outputs.get(MAIN_OUTPUT)!.presentation).toBe(
-      Presentation.TabBar,
+      Presentation.Single,
     )
   })
 

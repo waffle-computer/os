@@ -36,6 +36,13 @@ export interface TerminalWindowOptions {
   readonly mount: HTMLElement
 }
 
+const COARSE_POINTER_QUERY = '(any-pointer: coarse)'
+
+function cssPx(value: string): number {
+  const px = Number.parseFloat(value)
+  return Number.isFinite(px) ? Math.max(0, px) : 0
+}
+
 function frameClock(view: Window): FrameClock {
   return {
     requestFrame: (callback) => view.requestAnimationFrame(callback),
@@ -52,6 +59,8 @@ export class ShellWm {
   /** How the shell binds keys and shows shortcuts on the stage's document. */
   readonly keys: HostedKeys
   readonly #stage: HTMLElement
+  /** Any coarse pointer: with a narrow stage, the output is a phone. */
+  readonly #coarse: MediaQueryList
 
   /** Draws into `stage` and watches its size for as long as `signal` is live. */
   constructor(
@@ -62,6 +71,7 @@ export class ShellWm {
   ) {
     this.#stage = stage
     const view = stage.ownerDocument.defaultView!
+    this.#coarse = view.matchMedia(COARSE_POINTER_QUERY)
     const clock = frameClock(view)
     this.engine = new WmEngine(
       {
@@ -102,10 +112,16 @@ export class ShellWm {
     const resize = new ResizeObserver(() => this.updateViewport())
     resize.observe(stage)
     signal.addEventListener('abort', () => resize.disconnect(), { once: true })
+    this.#coarse.addEventListener('change', () => this.updateViewport(), { signal })
   }
 
   get layout(): LayoutModeValue {
     return this.engine.layoutOf(MAIN_OUTPUT) ?? LayoutMode.Floating
+  }
+
+  /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
+  toggleOverview(): boolean {
+    return this.views.toggleOverview()
   }
 
   setLayout(layout: LayoutModeValue): void {
@@ -165,18 +181,21 @@ export class ShellWm {
     this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
   }
 
+  /** The stage's padding is the part of it the screen keeps (the home indicator, notches). */
   #measureViewport(): ViewportMetrics {
     const view = this.#stage.ownerDocument.defaultView!
     const rect = this.#stage.getBoundingClientRect()
+    const style = view.getComputedStyle(this.#stage)
     return {
       width: Math.max(1, Math.round(rect.width || view.innerWidth)),
       height: Math.max(1, Math.round(rect.height || view.innerHeight)),
-      safeTop: 0,
-      safeRight: 0,
-      safeBottom: 0,
-      safeLeft: 0,
+      safeTop: cssPx(style.paddingTop),
+      safeRight: cssPx(style.paddingRight),
+      safeBottom: cssPx(style.paddingBottom),
+      safeLeft: cssPx(style.paddingLeft),
       keyboardInsetBottom: 0,
       scale: Math.max(1, view.devicePixelRatio || 1),
+      coarsePointer: this.#coarse.matches,
     }
   }
 }

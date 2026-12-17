@@ -52,6 +52,7 @@ export class DesktopUi implements ShellUi {
         setLayout: (layout) => wm.setLayout(layout),
         confirmClipboard: () => ctx.confirmClipboard(),
         exitFullscreen: (id) => wm.toggleState(id, WindowStateKey.Fullscreen),
+        toggleOverview: () => this.#toggleOverview(),
       },
       wm.keys,
       signal,
@@ -162,10 +163,20 @@ export class DesktopUi implements ShellUi {
     this.#render(this.#ctx.wm.engine.frame.get())
   }
 
+  /** The overview comes forward over the launcher and the console panel, which close first. */
+  #toggleOverview(): void {
+    this.#launcher.hide()
+    this.#panel.hide()
+    this.#ctx.wm.toggleOverview()
+  }
+
   #render(frame: WmFrame): void {
     this.#topBar.render(frame)
-    const layout = frame.outputs.get(MAIN_OUTPUT)?.layout
-    if (layout !== undefined) this.#launcher.setLayout(layout)
+    const output = frame.outputs.get(MAIN_OUTPUT)
+    if (output) this.#launcher.setLayout(output.layout)
+    if (output && this.#ctx.main.dataset.formFactor !== output.formFactor) {
+      this.#ctx.main.dataset.formFactor = output.formFactor
+    }
     this.#hint.hidden = !this.#live || this.#opening || frame.windows.size > 0
   }
 }

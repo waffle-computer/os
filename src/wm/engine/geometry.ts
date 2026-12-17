@@ -2,7 +2,8 @@ import type { ViewportMetrics, WindowConstraints, WindowRect } from '../contract
 
 export const LayoutConst = {
   MobileBreakpointPx: 720,
-  MobileBarHeightPx: 44,
+  /** The phone's home handle: a strip under the app that is page content, not the screen edge. */
+  HomeHandlePx: 20,
   DesktopGapPx: 12,
   DesktopPaddingPx: 12,
   TitleBarHeightPx: 32,
@@ -30,8 +31,18 @@ export function computeWorkArea(viewport: ViewportMetrics): WindowRect {
   return { x, y, width, height }
 }
 
-export function isMobileViewport(viewport: ViewportMetrics): boolean {
-  return viewport.width < LayoutConst.MobileBreakpointPx
+/** What kind of device an output is drawn on. */
+export const FormFactor = {
+  Desktop: 'desktop',
+  Mobile: 'mobile',
+} as const
+
+export type FormFactorValue = (typeof FormFactor)[keyof typeof FormFactor]
+
+/** A phone: some input is a coarse pointer and the output is narrower than the breakpoint. */
+export function formFactorOf(viewport: ViewportMetrics): FormFactorValue {
+  const phone = viewport.coarsePointer && viewport.width < LayoutConst.MobileBreakpointPx
+  return phone ? FormFactor.Mobile : FormFactor.Desktop
 }
 
 export function clampSizeToConstraints(

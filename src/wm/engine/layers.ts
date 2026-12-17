@@ -32,6 +32,20 @@ export interface LayerEntry {
   readonly dismissOnOutside: boolean
 }
 
+/**
+ * The phone's app overview: every window as a card. It holds keyboard focus, so no client or
+ * terminal takes keys while it is open, and only `Escape` or the overview itself closes it.
+ */
+export const OVERVIEW_LAYER: LayerEntry = {
+  id: 'overview',
+  kind: LayerKind.Overview,
+  parentId: null,
+  connectionGen: null,
+  holdsFocus: true,
+  dismissOnEscape: true,
+  dismissOnOutside: false,
+}
+
 export interface RemovedLayer {
   readonly layer: LayerEntry
   readonly reason: DismissReasonValue

@@ -23,6 +23,8 @@ export const TopBarAction = {
   ConfirmClipboard: 'confirm-clipboard',
   ExitFullscreen: 'exit-fullscreen',
   Layout: 'layout',
+  /** The phone's app pill: the front app and how many are open, opening the overview. */
+  Overview: 'overview',
 } as const
 
 const ACTIVE_CLASS = 'is-active'
@@ -36,6 +38,7 @@ export interface TopBarActions {
   setLayout(layout: LayoutModeValue): void
   confirmClipboard(): void
   exitFullscreen(id: string): void
+  toggleOverview(): void
 }
 
 function button(doc: Document, action: string, label: string, className: string) {
@@ -47,9 +50,36 @@ function button(doc: Document, action: string, label: string, className: string)
   return el
 }
 
+interface AppPill {
+  readonly pill: HTMLButtonElement
+  readonly title: HTMLElement
+  readonly count: HTMLElement
+}
+
+function span(doc: Document, className: string): HTMLElement {
+  const el = doc.createElement('span')
+  el.className = className
+  return el
+}
+
+function appPill(doc: Document, label: string | null): AppPill {
+  const pill = button(doc, TopBarAction.Overview, '', 'wos-top-app')
+  pill.title = withShortcut('Open windows', label)
+  pill.setAttribute(ARIA_EXPANDED, 'false')
+  pill.hidden = true
+  // The face is the visible pill; the button around it is the 44 px target.
+  const face = span(doc, 'wos-top-app-face')
+  const title = span(doc, 'wos-top-app-title')
+  const count = span(doc, 'wos-top-app-count')
+  face.append(title, count)
+  pill.append(face)
+  return { pill, title, count }
+}
+
 /**
  * Desktop mode's 32 px top bar: the launcher, the focused window's title (or the session status
- * while no shell is live), and quiet controls for terminals, the console and the layout.
+ * while no shell is live), and quiet controls for terminals, the console and the layout. On a
+ * phone it is the status bar: the launcher, an app pill that opens the overview, and the console.
  */
 export class TopBar {
   readonly element: HTMLElement
@@ -60,6 +90,7 @@ export class TopBar {
   readonly #newTerminal: HTMLButtonElement
   readonly #copy: HTMLButtonElement
   readonly #exitFullscreen: HTMLButtonElement
+  readonly #app: AppPill
   readonly #layouts = new Map<LayoutModeValue, HTMLButtonElement>()
   #status = ''
   #live = false
@@ -87,6 +118,9 @@ export class TopBar {
 
     const title = doc.createElement('span')
     title.className = 'wos-top-title'
+
+    const app = appPill(doc, keys.label(WmShortcut.ToggleOverview))
+    app.pill.addEventListener('click', () => actions.toggleOverview(), { signal })
 
     const exitFullscreen = button(
       doc,
@@ -132,7 +166,7 @@ export class TopBar {
     const end = doc.createElement('div')
     end.className = 'wos-top-end'
     end.append(exitFullscreen, copy, newTerminal, consoleButton, layouts)
-    bar.append(launcher, title, end)
+    bar.append(launcher, title, app.pill, end)
 
     this.element = bar
     this.launcherButton = launcher
@@ -141,6 +175,7 @@ export class TopBar {
     this.#newTerminal = newTerminal
     this.#copy = copy
     this.#exitFullscreen = exitFullscreen
+    this.#app = app
   }
 
   /** A shell is live: windows can open and the title follows focus. */
@@ -148,6 +183,7 @@ export class TopBar {
     this.#live = live
     this.#newTerminal.disabled = !live
     this.#renderTitle()
+    if (this.#frame) this.#renderApp(this.#frame)
   }
 
   setStatus(text: string): void {
@@ -179,6 +215,24 @@ export class TopBar {
     this.#fullscreenId = focused?.fullscreen ? focused.id : null
     this.#exitFullscreen.hidden = this.#fullscreenId === null
     this.#renderTitle()
+    this.#renderApp(frame)
+  }
+
+  /** The pill names the front app (focused, or behind the overview) and counts the open ones. */
+  #renderApp(frame: WmFrame): void {
+    const output = frame.outputs.get(MAIN_OUTPUT)
+    const front = output?.recentIds[0]
+    const label = front === undefined ? undefined : frame.windows.get(front)?.label
+    const count = output?.windowIds.length ?? 0
+    const { pill, title, count: badge } = this.#app
+    pill.hidden = !this.#live || label === undefined
+    if (label === undefined) return
+    if (title.textContent !== label) title.textContent = label
+    const countText = String(count)
+    if (badge.textContent !== countText) badge.textContent = countText
+    const overview = frame.layers.some((layer) => layer.kind === LayerKind.Overview)
+    pill.setAttribute(ARIA_EXPANDED, String(overview))
+    pill.setAttribute('aria-label', `${label}, ${count} open: show open windows`)
   }
 
   #renderTitle(): void {

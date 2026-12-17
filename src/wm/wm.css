@@ -193,12 +193,7 @@
 
 .wos-win.is-borderless .wos-resize-handle,
 .wos-wm:not(.wos-wm-floating) .wos-resize-handle,
-.wos-wm[data-wm-presentation='tab-bar'] .wos-resize-handle {
-  display: none;
-}
-
-/* A phone window already fills the stage, so there is nothing to maximize. */
-.wos-wm[data-wm-presentation='tab-bar'] .wos-win-max {
+.wos-wm[data-wm-presentation='single'] .wos-resize-handle {
   display: none;
 }
 
@@ -266,45 +261,120 @@
   cursor: nwse-resize;
 }
 
-.wos-mobile-switcher {
-  pointer-events: auto;
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 44px;
-  display: flex;
-  gap: 6px;
-  padding: 6px 8px;
-  background: #14171f;
-  border-top: 1px solid #343948;
-  overflow-x: auto;
-  z-index: 100;
+/* A phone draws one app at a time; its terminal sits under the status bar, not the notch. */
+.wos-wm[data-wm-presentation='single'] .wos-terminal-mount {
+  padding: 6px var(--right) 0 var(--left);
 }
 
-.wos-mobile-switcher[hidden] {
+/* While frames are cards (a handle swipe or the overview), each composites on its own layer. */
+.wos-wm[data-wm-cards] .wos-win:not([hidden]) {
+  border-radius: 20px;
+  box-shadow: 0 24px 60px rgb(0 0 0 / 55%);
+  will-change: transform, scale;
+}
+
+/* The overview dims the stage behind the cards and takes their input. */
+.wos-wm[data-wm-overview] {
+  background: #0b0d12;
+}
+
+.wos-wm[data-wm-overview] .wos-win {
+  pointer-events: none;
+}
+
+.wos-home-handle {
+  position: absolute;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.wos-home-handle[hidden] {
   display: none;
 }
 
-.wos-switch-btn,
-.wos-switch-new-term {
-  flex: 0 0 auto;
-  padding: 0 12px;
-  border: 1px solid #343948;
-  border-radius: 6px;
-  background: #1c202b;
-  color: #dcdfea;
-  font-size: 12px;
+.wos-home-handle::after {
+  content: '';
+  width: min(134px, 40%);
+  height: 5px;
+  border-radius: 3px;
+  background: rgb(220 223 234 / 70%);
+}
+
+/* The glass over the cards: hit targets, focus rings and titles; the frames draw the cards. */
+.wos-overview {
+  position: absolute;
+  inset: 0;
+  z-index: 1001;
+  overflow: hidden;
+  pointer-events: auto;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.wos-overview[hidden] {
+  display: none;
+}
+
+.wos-card {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 20px;
+  background: transparent;
+  color: inherit;
   cursor: pointer;
-  touch-action: manipulation;
 }
 
-.wos-switch-new-term {
-  margin-left: auto;
+.wos-card:focus-visible {
+  outline: 3px solid #ffc53d;
+  outline-offset: 6px;
 }
 
-.wos-switch-btn.is-active {
-  border-color: #ffc53d;
-  background: #27324d;
-  color: #ffffff;
+.wos-card-new {
+  border: 2px dashed #3a4050;
+  background: #14171f;
+  color: #a9b0c2;
+  font:
+    600 32px/1 system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  transition: background-color 120ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.wos-card-new:active {
+  background: #1c202b;
+}
+
+.wos-card-title {
+  position: absolute;
+  box-sizing: border-box;
+  height: 18px;
+  /* The card is 60 % of the app's width, centred: its title stays inside it. */
+  padding: 0 22%;
+  overflow: hidden;
+  color: #dcdfea;
+  font:
+    500 13px/18px system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
 }

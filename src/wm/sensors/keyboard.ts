@@ -61,6 +61,8 @@ export interface KeyboardRouterOptions {
   readonly onNewTerminal: () => void
   /** Shows or hides the `/dev/console` panel (Desktop mode). */
   readonly onToggleConsole: () => void
+  /** Opens or closes the phone overview; `false` leaves the key to the page. */
+  readonly onToggleOverview: () => boolean
 }
 
 type WmHandlers = Readonly<Record<WmShortcutValue, CommandHandler<KeyboardEvent>>>
@@ -207,11 +209,12 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #handlers(): WmHandlers {
-    const { onNewTerminal, onToggleConsole } = this.#options
+    const { onNewTerminal, onToggleConsole, onToggleOverview } = this.#options
     const run = (command: () => WmCommand | null) => once(() => this.#run(command()))
     return {
       [WmShortcut.NewTerminal]: once(() => onNewTerminal()),
       [WmShortcut.ToggleConsole]: once(() => onToggleConsole()),
+      [WmShortcut.ToggleOverview]: (event) => !event.input?.repeat && onToggleOverview(),
       [WmShortcut.CloseFocused]: run(() => this.#closeFocused()),
       [WmShortcut.FocusPrev]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: -1 })),
       [WmShortcut.FocusNext]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: 1 })),

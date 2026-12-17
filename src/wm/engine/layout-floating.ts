@@ -382,7 +382,7 @@ export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutSta
   return {
     placements,
     presentation: Presentation.Windows,
-    tabBarVisible: false,
+    appRect: null,
     activeId: input.frontId,
     scrollLeft: null,
     stripWidth: null,

@@ -27,6 +27,8 @@ export interface WmViewsOptions {
   readonly timers?: SensorTimers
   /** Overrides the detected platform for shortcut matching and labels (tests). */
   readonly platform?: Platform
+  /** Overrides the document's clock for motion, in ms (tests). */
+  readonly now?: () => number
 }
 
 interface DocumentSensors {
@@ -42,6 +44,11 @@ function windowTimers(doc: Document): SensorTimers {
   }
 }
 
+function documentNow(doc: Document): () => number {
+  const performance = doc.defaultView?.performance
+  return performance ? () => performance.now() : () => Date.now()
+}
+
 /**
  * The DOM side of the window manager: the mount registry, layer elements, one set of sensors
  * per document and one `FrameView` per attached output.
@@ -53,6 +60,7 @@ export class WmViews {
   readonly #options: WmViewsOptions
   readonly #mounts = new Map<string, HTMLElement>()
   readonly #documents = new Map<Document, DocumentSensors>()
+  readonly #views = new Map<string, FrameView>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -78,14 +86,26 @@ export class WmViews {
     this.layerElements.register(layerId, element, signal)
   }
 
+  /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
+  toggleOverview(): boolean {
+    for (const view of this.#views.values()) {
+      if (view.toggleOverview()) return true
+    }
+    return false
+  }
+
   /** Draws `outputId` into `root` and binds sensors to its document until `signal` aborts. */
   attachOutput(outputId: string, root: HTMLElement, signal: AbortSignal): FrameView {
-    const { engine } = this.#options
+    const { engine, clock } = this.#options
     const view = new FrameView(
       root,
       outputId,
       this.#mounts,
       {
+        run: (commands) => {
+          engine.run(commands)
+          engine.frame.flush()
+        },
         focus: (id) => engine.run([{ kind: WmCommandKind.Focus, id }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
         // A window is focused before it fills the output, so it never fills it from behind.
@@ -99,8 +119,15 @@ export class WmViews {
         layoutApplied: () => this.#options.onLayoutApplied(),
         shortcut: (command) => this.keymap.label(command),
       },
+      {
+        requestFrame: (callback) => clock.requestFrame(callback),
+        cancelFrame: (handle) => clock.cancelFrame(handle),
+        now: this.#options.now ?? documentNow(root.ownerDocument),
+      },
       signal,
     )
+    this.#views.set(outputId, view)
+    signal.addEventListener('abort', () => this.#views.delete(outputId), { once: true })
     this.#bindDocument(root.ownerDocument, outputId, signal)
     engine.frame.subscribe((frame) => view.render(frame), signal)
     view.render(engine.frame.get())
@@ -131,6 +158,7 @@ export class WmViews {
         keymap: this.keymap,
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
+        onToggleOverview: () => this.toggleOverview(),
       },
       signal,
     )

@@ -92,7 +92,7 @@ export function solveScrolling(
   return {
     placements,
     presentation: Presentation.Windows,
-    tabBarVisible: false,
+    appRect: null,
     activeId: input.frontId,
     scrollLeft: layout.scrollLeftForFocus,
     stripWidth: input.viewport.width + layout.maxScroll,
