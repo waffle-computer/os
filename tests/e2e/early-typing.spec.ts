@@ -249,8 +249,7 @@ for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
     const answers = '/tmp/answers'
     await bootWithStartupFile(page, mode, [
       WAIT_FOR_GATE,
-      "printf '\\033[6n'",
-      'IFS= read -rsd R answer',
+      "IFS= read -rsd R -p $'\\033[6n' answer",
       `printf '%s\\n' "\${answer#?}" >>${answers}`,
     ])
     await enter(page, `echo typed >>${LOG}`)
@@ -372,7 +371,7 @@ test('a word still being composed goes to Terminal 1 with the rest', async ({
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Input.imeSetComposition', { text: 'word', selectionStart: 4, selectionEnd: 4 })
   boot.release()
-  await ready(page)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$ echo word$/)
   await enter(page, ` >>${LOG}`)
   await expect.poll(() => logged(page)).toEqual(['word'])
 })
