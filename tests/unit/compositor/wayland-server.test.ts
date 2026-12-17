@@ -63,7 +63,7 @@ function createHarness() {
 
   const sink: CompositorSink = {
     closeFd: (fd) => closedFds.push(fd),
-    onSurfaceCommitted: (ev) => commits.push(ev),
+    onSurfaceCommitted: (events) => commits.push(...events),
     onToplevelRegistered: (snap) => toplevels.push(snap),
     onToplevelUpdated: (snap) => toplevels.push(snap),
     onToplevelUnmapped: (_gen, id) => unmappedToplevels.push(id),
