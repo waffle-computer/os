@@ -156,6 +156,10 @@ test('a phone shows one app under a status bar, with the handle and touch keys b
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
   }
 
+  // The pill is drawn in the middle of its target, level with the buttons beside it.
+  const pill = await centre(appPill(page).locator('.wos-top-app-face'))
+  expectNear(pill.y, (await centre(page.locator('.wos-top-launcher'))).y)
+
   // The keys type into the app in front.
   await command(page, 'echo PHONE_KEYS_OK', 'PHONE_KEYS_OK')
   await keys(page).getByRole('button', { name: '↑', exact: true }).tap()

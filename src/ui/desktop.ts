@@ -295,6 +295,7 @@ class Shell implements ShellWmCallbacks {
     // `onChange(Ready)` fires again for the same boot (save errors); only a new boot opens.
     if (state.bootId === this.#activeBootId) return
     this.#activeBootId = state.bootId
+    this.#recovery.opened(state)
     this.#terminals.resetNumbering()
     void this.#startCompositor()
     this.#ui.booted()

@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { command, runShellCapture, submit } from './console'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { Phase, Wait } from '../../src/session/state'
-import { RecoveryBanner } from '../../src/ui/recovery'
+import { BOOT_NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import {
   confirmBar,
   current,
@@ -108,7 +108,9 @@ test('a following tab shows a notice with nothing to act on, then boots once the
 
   await page.close()
   await ready(other)
-  await expect(confirmBar(other)).toBeHidden()
+  // The notice of the other tab gives way to why this one just started.
+  await expect(confirmBar(other, BOOT_NOTICE)).toContainText(LEADER_CLOSED_MESSAGE)
+  await expect(notice).toBeHidden()
   await command(other, 'echo took-over', 'took-over')
 })
 

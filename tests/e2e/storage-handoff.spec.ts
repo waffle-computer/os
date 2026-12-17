@@ -1,6 +1,7 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, Remedy, Wait } from '../../src/session/state'
+import { BOOT_NOTICE } from '../../src/ui/recovery'
 import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
 
 const OTHER_TAB = 'another tab'
@@ -330,7 +331,8 @@ test('a workspace with extents but no meta offers erase, which boots an empty wo
 
   await banner.getByRole('button', { name: 'Erase workspace' }).click()
   await ready(app)
-  await expect(confirmBar(app)).toBeHidden()
+  await expect(banner).toBeHidden()
+  await expect(confirmBar(app, BOOT_NOTICE)).toContainText('Erased the damaged workspace.')
   const fresh = await current(app)
   const survivor = await fresh.evaluate((s) => s.runtime.filesystem.stat('/home/user/before-erase'))
   expect(survivor).toBeUndefined()

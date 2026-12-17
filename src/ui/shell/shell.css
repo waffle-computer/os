@@ -156,6 +156,7 @@ main[data-form-factor='mobile'] .wos-top-layouts {
 main[data-form-factor='mobile'] .wos-top-app:not([hidden]) {
   display: flex;
   flex: 1;
+  align-items: center;
   justify-content: center;
   min-width: 0;
   padding: 0;

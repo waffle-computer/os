@@ -33,10 +33,14 @@ export const LiveConfirm = {
   Clipboard: 'clipboard',
 } as const
 
+/** What a boot has to tell the user, shown over the live shell until it is dismissed. */
+export const BOOT_NOTICE = 'boot-notice'
+
 const RecoveryAction = {
   Boot: 'boot',
   Retry: 'retry',
   Erase: 'erase',
+  Dismiss: 'dismiss',
 } as const
 
 const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
@@ -119,6 +123,7 @@ export class Recovery {
    * every shell mode. A boot the session started by itself leaves no older banner behind.
    */
   booting(state?: Pick<State, 'message' | 'wait'>): void {
+    this.#bar.dismissBanner(BOOT_NOTICE)
     const message = state?.message ?? Text.Booting
     if (state?.wait === undefined) {
       this.#progress(message)
@@ -134,6 +139,26 @@ export class Recovery {
 
   ready(state: State): void {
     this.#progress(readyStatus(state))
+  }
+
+  /**
+   * A new boot reached Ready. Its message says why the user has a fresh shell (another tab ran the
+   * workspace, say), and the status line is hidden behind the window title by then. Call it once
+   * per boot: Ready is published again for the same one, which must not bring the notice back.
+   */
+  opened(state: State): void {
+    if (!state.message) return
+    this.#bar.showBanner({
+      id: BOOT_NOTICE,
+      title: state.message,
+      actions: [
+        {
+          id: RecoveryAction.Dismiss,
+          label: 'Dismiss',
+          onClick: () => this.#bar.dismissBanner(BOOT_NOTICE),
+        },
+      ],
+    })
   }
 
   /** The session module could not load (no isolation, no secure context, ...). */
