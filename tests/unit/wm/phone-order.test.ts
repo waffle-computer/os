@@ -44,6 +44,23 @@ import {
   CARD_PITCH,
 } from './phone-harness'
 
+/** Swipes the handle sideways by each `dx` in turn; each lands on its app. */
+function swipeThrough(h: ViewHarness, steps: readonly (readonly [number, string])[]): void {
+  for (const [dx, id] of steps) {
+    swipeSideways(h, dx)
+    settle(h)
+    expectApp(h, id)
+  }
+}
+
+/** Closes the windows `ids` one at a time, with `check` after each. */
+function closeEach(h: ViewHarness, ids: readonly string[], check: () => void): void {
+  for (const id of ids) {
+    remove(h, id)
+    check()
+  }
+}
+
 describe('Phone window order', () => {
   test('opening a card never moves it, and the picker opens on the app in front', () => {
     const h = phone('t1', 't2', 't3')
@@ -107,20 +124,22 @@ describe('Phone window order', () => {
       { centre: 't2', flicked: 't1', rests: 't2' },
       { centre: 't2', flicked: 't3', rests: 't2' },
     ]
-    for (const { centre, flicked, rests } of closed) {
-      for (const reducedMotion of [true, false]) {
-        const h = phone('t1', 't2', 't3')
-        h.doc.defaultView.prefersReducedMotion = reducedMotion
-        closeWhenAsked(h)
-        focus(h, centre)
-        h.views.toggleOverview()
-        settle(h)
-        flick(h, flicked)
-        settle(h)
-        expect(h.engine.windowIds).not.toContain(flicked)
-        expect(overviewOpen(h)).toBe(true)
-        expect(centred(h)).toBe(rests)
-      }
+    const runs = closed.flatMap((run) => [
+      { ...run, reducedMotion: true },
+      { ...run, reducedMotion: false },
+    ])
+    for (const { centre, flicked, rests, reducedMotion } of runs) {
+      const h = phone('t1', 't2', 't3')
+      h.doc.defaultView.prefersReducedMotion = reducedMotion
+      closeWhenAsked(h)
+      focus(h, centre)
+      h.views.toggleOverview()
+      settle(h)
+      flick(h, flicked)
+      settle(h)
+      expect(h.engine.windowIds).not.toContain(flicked)
+      expect(overviewOpen(h)).toBe(true)
+      expect(centred(h)).toBe(rests)
     }
   })
 
@@ -240,17 +259,12 @@ describe('Phone handle switch', () => {
     for (const reducedMotion of [true, false]) {
       const h = phone('t1', 't2', 't3')
       h.doc.defaultView.prefersReducedMotion = reducedMotion
-      const steps: [number, string][] = [
+      swipeThrough(h, [
         [240, 't2'],
         [240, 't1'],
         [-240, 't2'],
         [-240, 't3'],
-      ]
-      for (const [dx, id] of steps) {
-        swipeSideways(h, dx)
-        settle(h)
-        expectApp(h, id)
-      }
+      ])
     }
   })
 
@@ -496,10 +510,7 @@ describe('Phone handle switch', () => {
       holdHandle(h, at)
       const pulled = offset(h, front)
       expect(Math.abs(pulled)).toBeGreaterThan(0)
-      for (const id of closed) {
-        remove(h, id)
-        expect(offset(h, front)).toBeCloseTo(pulled, 6)
-      }
+      closeEach(h, closed, () => expect(offset(h, front)).toBeCloseTo(pulled, 6))
       lift(h, at)
       expectApp(h, front)
     }
