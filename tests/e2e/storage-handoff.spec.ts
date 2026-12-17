@@ -1,4 +1,5 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { Phase, Remedy } from '../../src/session/state'
 import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
 
 const BUSY = 'held by another tab'
@@ -155,10 +156,10 @@ function untilHandoffWait(page: Page) {
 }
 
 async function expectHandoffTimeout(app: Page, file: string) {
-  await phase(app).toBe('failed')
+  await phase(app).toBe(Phase.Failed)
   const state = await settled(app)
   expect(state.code).toBe(HANDOFF_TIMEOUT)
-  expect(state.remedy).toBe('retry')
+  expect(state.remedy).toBe(Remedy.Retry)
   expect(state.detail).toContain('NoModificationAllowedError: ')
   expect(state.message).toContain(state.detail)
   expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
@@ -210,18 +211,79 @@ test('a stale meta handle released during the wait boots to Ready', async ({ con
   await expectNeverBusy(app)
 })
 
-async function clearSiteDataAndReload(context: BrowserContext, page: Page, storageTypes: string) {
-  await recordStatus(context)
-  await open(page)
+async function clearSiteData(context: BrowserContext, page: Page, storageTypes: string) {
   const cdp = await context.newCDPSession(page)
   const { origin } = new URL(page.url())
   await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes })
+  await cdp.detach()
+}
+
+async function clearSiteDataAndReload(context: BrowserContext, page: Page, storageTypes: string) {
+  await recordStatus(context)
+  await open(page)
+  await clearSiteData(context, page, storageTypes)
   await page.reload({ waitUntil: 'commit' })
 }
 
-test('clearing all site data and reloading at once reaches Ready', async ({ context, page }) => {
-  await clearSiteDataAndReload(context, page, 'all')
+// Clearing everything deletes the origin's storage bucket and gives it a new one, so a sync
+// handle that a closing page still holds in the old bucket does not block the reload.
+test('clearing all site data under a stale handle and reloading at once reaches Ready', async ({
+  context,
+  page,
+}) => {
+  await recordStatus(context)
+  await open(page)
+  // The helper gets `meta` only once the app's runtime has let go of it, so after the clear
+  // nothing but the held handle is left in the old bucket.
+  expect(await holdHandle(page, 'meta')).toBe(HelperReply.Held)
+  await clearSiteData(context, page, 'all')
+  await page.goto('/', { waitUntil: 'commit' })
   await ready(page)
+  await expectNeverBusy(page)
+})
+
+const PROBE_FILE = 'probe'
+const CHROMIUM_STALE_STATE = 'the state had changed since it was read from disk'
+
+// A running workspace opens extent files as it writes, through directory handles from before any
+// clear. Chromium 159 breaks the origin's OPFS when such a handle creates a file after all site
+// data is cleared: every later directory create fails with `InvalidStateError` until the browser
+// restarts, and retrying does not help. The reload must show the browser's text and never claim
+// another tab holds the workspace. It still offers the generic `IO_ERROR` remedy, Retry, which this
+// test pins: the browser state cannot be told apart from other I/O failures yet. If Chromium fixes
+// the bug, the create no longer breaks OPFS and this test should expect Ready instead.
+test('an OPFS create through a handle from before clearing all site data fails the reload', async ({
+  context,
+  page,
+}) => {
+  await recordStatus(context)
+  await open(page)
+  const staleDirectory = await page.evaluateHandle(async (dir) => {
+    let directory = await navigator.storage.getDirectory()
+    for (const name of dir) directory = await directory.getDirectoryHandle(name)
+    return directory
+  }, WORKSPACE_DIR)
+  await clearSiteData(context, page, 'all')
+  const created = await staleDirectory.evaluate(
+    (directory, file) =>
+      directory.getFileHandle(file, { create: true }).then(
+        () => 'created',
+        (error: unknown) => (error as DOMException).name,
+      ),
+    PROBE_FILE,
+  )
+  await staleDirectory.dispose()
+  expect(created).toBe('NotFoundError')
+
+  await page.reload({ waitUntil: 'commit' })
+  await phase(page).toBe(Phase.Failed)
+  const state = await settled(page)
+  expect(state.code).toBe('IO_ERROR')
+  expect(state.remedy).toBe(Remedy.Retry)
+  expect(state.detail).toContain(CHROMIUM_STALE_STATE)
+  expect(state.message).toContain(state.detail)
+  await expect(confirmBar(page, 'error')).toContainText(CHROMIUM_STALE_STATE)
+  await expectNoHostPrompt(page)
   await expectNeverBusy(page)
 })
 
@@ -254,10 +316,10 @@ test('a workspace with extents but no meta offers erase, which boots an empty wo
 
   const app = await context.newPage()
   await app.goto('/')
-  await phase(app).toBe('failed')
+  await phase(app).toBe(Phase.Failed)
   const failed = await settled(app)
   expect(failed.code).toBe('CORRUPT_DISK')
-  expect(failed.remedy).toBe('erase-workspace')
+  expect(failed.remedy).toBe(Remedy.EraseWorkspace)
   await expect(app.getByRole('status')).toContainText('damaged')
   const banner = confirmBar(app, 'error')
   await expect(banner).toContainText('damaged')
