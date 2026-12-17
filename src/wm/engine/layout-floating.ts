@@ -370,7 +370,7 @@ function syncFloatingRects(input: OutputPolicyInput, state: FloatingLayoutState)
 export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutState): PolicyResult {
   syncFloatingRects(input, state)
   // Every window raises on focus, however it got focus or whatever opened since.
-  if (input.focusedId !== null) state.raise(input.focusedId)
+  if (input.frontId !== null) state.raise(input.frontId)
   const byId = new Map(input.windows.map((w) => [w.id, w]))
   const placements = new Map<string, Placement>()
   const zOrder = state.getZOrder()
@@ -383,7 +383,8 @@ export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutSta
     placements,
     presentation: Presentation.Windows,
     tabBarVisible: false,
-    activeId: input.focusedId,
+    activeId: input.frontId,
     scrollLeft: null,
+    stripWidth: null,
   }
 }
