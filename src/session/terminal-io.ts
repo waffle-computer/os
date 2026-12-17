@@ -2,6 +2,7 @@ import type { BootedTerminal } from '@waffle-os/runtime'
 import {
   ShellReadiness,
   ShellStartup,
+  StartupEnd,
   type ShellSignal,
   type StartupOptions,
 } from './shell-startup'
@@ -70,20 +71,25 @@ class BoundedInput {
     return this.write(bytes)
   }
 
-  /** Write what was held, then everything sent after it as it comes. */
-  release(): void {
+  /**
+   * Write what was held, then everything sent after it as it comes. With `interruptSpent`, an
+   * interrupt that leads the held input has done its work and is left out.
+   */
+  release(interruptSpent: boolean): void {
     const held = this.held ?? []
     this.held = undefined
     for (const { bytes, sent } of held) {
       this.pending -= bytes.length
-      sent.resolve(this.write(bytes))
+      const spent = interruptSpent && bytes[0] === INTERRUPT
+      sent.resolve(this.write(spent ? bytes.subarray(1) : bytes))
     }
   }
 
   /**
    * An interrupt discards the input before it, as the terminal's line discipline does, so a
-   * command the user took back never runs. The interrupt itself waits like any other key: until a
-   * shell has set up its signals, SIGINT would kill it instead of giving a clean prompt.
+   * command the user took back never runs. The interrupt itself waits, because SIGINT kills a
+   * shell that has not set up its signals yet. A shell that then reaches its prompt has nothing
+   * left to interrupt; a program that did not gets it when the wait runs out.
    */
   private hold(held: HeldChunk[], bytes: Uint8Array): Promise<void> {
     const interrupt = bytes.lastIndexOf(INTERRUPT)
@@ -218,9 +224,9 @@ export class TerminalIo implements ShellSignal {
     tty.resize(this.grid.cols, this.grid.rows)
     const abort = new AbortController()
     const input = new BoundedInput(tty, abort.signal)
-    const startup = new ShellStartup(this.startupOptions, (readiness) => {
-      if (readiness === ShellReadiness.Ready) input.release()
-      else void input.stop()
+    const startup = new ShellStartup(this.startupOptions, (end) => {
+      if (end === StartupEnd.Gone) void input.stop()
+      else input.release(end === StartupEnd.LineEditor)
     })
     let readerFailed = false
     let readerError: unknown

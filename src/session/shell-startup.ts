@@ -9,6 +9,17 @@ export const ShellReadiness = {
 } as const
 export type ShellReadiness = (typeof ShellReadiness)[keyof typeof ShellReadiness]
 
+/** How the wait for a program ended. */
+export const StartupEnd = {
+  /** Its line editor is reading: the program is at its prompt. */
+  LineEditor: 'line-editor',
+  /** A wait ran out, so it may be at a plain prompt or still busy. */
+  Waited: 'waited',
+  /** The terminal went first. */
+  Gone: 'gone',
+} as const
+export type StartupEnd = (typeof StartupEnd)[keyof typeof StartupEnd]
+
 /** What each terminal says about its program, the same for the console and a terminal window. */
 export interface ShellSignal {
   readonly readiness: ShellReadiness
@@ -60,7 +71,7 @@ export class ShellStartup implements ShellSignal {
   constructor(
     private readonly options: StartupOptions,
     /** Runs before `ready` settles. */
-    private readonly onSettled: (readiness: ShellReadiness) => void,
+    private readonly onSettled: (end: StartupEnd) => void,
   ) {
     this.waits = options.waits ?? DEFAULT_WAITS
     this.stopLimit = this.readyAfter(this.waits.limitMs)
@@ -79,7 +90,7 @@ export class ShellStartup implements ShellSignal {
     if (this.state !== ShellReadiness.Starting || !bytes.length) return
     const text = this.tail + this.decoder.decode(bytes)
     if (text.includes(LINE_EDITOR_READS)) {
-      this.settle(ShellReadiness.Ready)
+      this.settle(StartupEnd.LineEditor)
       return
     }
     this.tail = text.slice(1 - LINE_EDITOR_READS.length)
@@ -90,7 +101,7 @@ export class ShellStartup implements ShellSignal {
 
   /** The terminal is going. Does nothing once its program was ready. */
   end(): void {
-    this.settle(ShellReadiness.Ended)
+    this.settle(StartupEnd.Gone)
   }
 
   private readyAfter(ms: number): () => void {
@@ -98,19 +109,19 @@ export class ShellStartup implements ShellSignal {
     const wait = () => {
       timer = setTimeout(() => {
         if (this.options.parked?.()) wait()
-        else this.settle(ShellReadiness.Ready)
+        else this.settle(StartupEnd.Waited)
       }, ms)
     }
     wait()
     return () => clearTimeout(timer)
   }
 
-  private settle(readiness: ShellReadiness): void {
+  private settle(end: StartupEnd): void {
     if (this.state !== ShellReadiness.Starting) return
-    this.state = readiness
+    this.state = end === StartupEnd.Gone ? ShellReadiness.Ended : ShellReadiness.Ready
     this.stopLimit()
     this.stopPrompt?.()
-    this.onSettled(readiness)
-    this.settled.resolve(readiness)
+    this.onSettled(end)
+    this.settled.resolve(this.state)
   }
 }
