@@ -135,30 +135,38 @@ test('a close the superseded state prompts keeps the session from booting again'
   expect(harness.options).toHaveLength(1)
 })
 
-test('a user close during a close the session did not choose stays closed after a loss', async () => {
-  const harness = fixture()
-  await harness.session.open()
-  const flushing = Promise.withResolvers<void>()
-  const flushed = Promise.withResolvers<void>()
-  harness.fs.flush = async () => {
-    flushing.resolve()
-    await flushed.promise
-  }
-  harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
-  await flushing.promise
+for (const [name, leave] of [
+  ['close', (harness: Harness) => harness.session.close()],
+  ['release', (harness: Harness) => harness.session.releaseWorkspace()],
+] as const) {
+  test(`a user ${name} during a close the session did not choose stays closed after a loss`, async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const flushing = Promise.withResolvers<void>()
+    const flushed = Promise.withResolvers<void>()
+    harness.fs.flush = async () => {
+      flushing.resolve()
+      await flushed.promise
+    }
+    harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+    await flushing.promise
 
-  supersede(harness)
-  const closing = harness.session.close()
-  flushed.resolve()
-  await closing
-  await Bun.sleep(0)
-  expect(harness.session.state).toMatchObject({
-    phase: Phase.Closed,
-    haltReason: HaltReason.Stopped,
-    message: SUPERSEDED_LOSS.message,
+    supersede(harness)
+    const closing = leave(harness)
+    // It joins the close in flight rather than wrapping it.
+    expect(leave(harness)).toBe(closing)
+    flushed.resolve()
+    await closing
+    await Bun.sleep(0)
+    expect(harness.session.state).toMatchObject({
+      phase: Phase.Closed,
+      haltReason: HaltReason.Stopped,
+      message: SUPERSEDED_LOSS.message,
+    })
+    expect(harness.options).toHaveLength(1)
+    expect(harness.presences.every((presence) => presence.left)).toBe(true)
   })
-  expect(harness.options).toHaveLength(1)
-})
+}
 
 for (const [name, reenter] of [
   ['close', (harness: Harness) => harness.session.close()],
@@ -202,4 +210,17 @@ test('a close in the same turn as an erase erases nothing', async () => {
   expect(harness.events.filter((event) => event.startsWith('erase'))).toHaveLength(0)
   expect(harness.session.state.phase).toBe(Phase.Closed)
   expect(harness.options).toHaveLength(1)
+})
+
+test('a release returns the close in flight to every caller', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const releasing = harness.session.releaseWorkspace()
+  expect(harness.session.releaseWorkspace()).toBe(releasing)
+  expect(harness.session.close()).toBe(releasing)
+  await releasing
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Closed,
+    haltReason: HaltReason.Released,
+  })
 })

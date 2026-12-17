@@ -314,6 +314,28 @@ test('a start the page abandoned boots again with its plan, without showing a fa
   await harness.session.close()
 })
 
+test('a start abandoned while storage opens never shows its error as progress', async () => {
+  const harness = fixture()
+  harness.presenceControl.abandonStarts = 1
+  const abandoned = new Error('Filesystem startup was abandoned')
+  const ready = harness.fs.ready.bind(harness.fs)
+  // As the runtime: it reports the failed state, then its readiness rejects.
+  harness.fs.ready = async () => {
+    harness.fs.ready = ready
+    harness.options.at(-1)!.filesystem!.onStateChange!({ status: 'failed', error: abandoned })
+    throw abandoned
+  }
+  const seen: State[] = []
+  harness.session.onChange = (state) => seen.push(state)
+
+  await harness.session.open()
+  expect(harness.presences[0]!.starts).toBe(2)
+  expect(seen.map((state) => state.phase)).not.toContain(Phase.Failed)
+  expect(seen.filter((state) => state.message !== undefined)).toEqual([])
+  expect(harness.session.state.phase).toBe(Phase.Ready)
+  await harness.session.close()
+})
+
 test('a loss from a boot that another tab stopped leaves the page following', async () => {
   const harness = fixture()
   const held = Promise.withResolvers<void>()
