@@ -21,6 +21,10 @@ const CHILD_SURFACE = 11
 const POPUP_SURFACE = 30
 const POPUP_ID = 31
 
+/** Display surfaces are numbered as the host mounts them: the window's root, then its subsurface. */
+const ROOT_DISPLAY = 1
+const CHILD_DISPLAY = 2
+
 const CLOSE_WINDOW: WorkerOutMessage = {
   type: WorkerOutType.ToplevelUnmapped,
   connectionGen: 1,
@@ -40,16 +44,34 @@ function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {}): void
   h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240, patch) })
 }
 
+const UNMAPPED = { unmapped: true, pixels: null } as const
+
+const CHILD_SNAPSHOT = {
+  surfaceId: CHILD_SURFACE,
+  incarnation: 1,
+  x: 0,
+  y: 0,
+  synchronized: true,
+} as const
+
+interface TreePatch {
+  readonly root?: Partial<SurfaceCommitPayload>
+  readonly child?: Partial<SurfaceCommitPayload>
+}
+
 /** The window's root, waiting on a frame callback, and one subsurface in a single revision. */
-function commitTree(h: HostHarness, revision = 1): void {
-  const child = { surfaceId: CHILD_SURFACE, incarnation: 1, x: 0, y: 0, synchronized: true }
+function commitTree(h: HostHarness, revision = 1, patch: TreePatch = {}): void {
   h.deliver({
     type: WorkerOutType.SurfaceTreeCommit,
     group: 1,
     revision,
     updates: [
-      makeShmCommit(320, 240, { subsurfacesAbove: [child], hasFrameCallbacks: true }),
-      makeShmCommit(64, 64, { surfaceId: CHILD_SURFACE }),
+      makeShmCommit(320, 240, {
+        subsurfacesAbove: [CHILD_SNAPSHOT],
+        hasFrameCallbacks: true,
+        ...patch.root,
+      }),
+      makeShmCommit(64, 64, { surfaceId: CHILD_SURFACE, ...patch.child }),
     ],
   })
 }
@@ -71,7 +93,28 @@ function commitPopup(h: HostHarness): void {
 }
 
 function unmapSurface(h: HostHarness, surfaceId: number): void {
-  commit(h, { surfaceId, unmapped: true, pixels: null })
+  commit(h, { surfaceId, ...UNMAPPED })
+}
+
+/** Runs against a mapped window and disposes the host afterwards. */
+async function withWindow(run: (h: HostHarness) => Promise<void>): Promise<void> {
+  const h = createHostHarness()
+  try {
+    await mapToplevel(h)
+    await run(h)
+  } finally {
+    h.dispose()
+  }
+}
+
+/** Mounts the subsurface, then leaves one present of its own in flight. */
+async function holdChildFrame(h: HostHarness): Promise<void> {
+  commitTree(h)
+  await h.flush()
+  h.display.hold = true
+  commit(h, { surfaceId: CHILD_SURFACE })
+  await h.flush()
+  expect(h.display.inFlight).toBe(1)
 }
 
 function postedOf(h: HostHarness, type: (typeof WorkerInType)[keyof typeof WorkerInType]) {
@@ -148,25 +191,14 @@ describe('CompositorHost presents cut short by a teardown', () => {
     })
   }
 
-  test("closing a window cancels its desynchronized subsurface's frame silently", async () => {
-    const h = createHostHarness()
-    try {
-      await mapToplevel(h)
-      commitTree(h)
-      await h.flush()
-      h.display.hold = true
-      commit(h, { surfaceId: CHILD_SURFACE })
-      await h.flush()
-      expect(h.display.inFlight).toBe(1)
-
+  test("closing a window cancels its desynchronized subsurface's frame silently", () =>
+    withWindow(async (h) => {
+      await holdChildFrame(h)
       h.deliver(CLOSE_WINDOW)
       await h.flush()
       expect(h.display.inFlight).toBe(0)
       expect(h.errors).toEqual([])
-    } finally {
-      h.dispose()
-    }
-  })
+    }))
 
   test('closing a window with a WebGPU frame in flight only revokes its binding', async () => {
     const h = createHostHarness()
@@ -238,34 +270,65 @@ describe('CompositorHost presents cut short by a teardown', () => {
     })
   }
 
-  test('unmapping a subsurface mid-revision redraws the surfaces that stay', async () => {
-    const h = createHostHarness()
-    try {
-      await mapToplevel(h)
-      h.display.hold = true
+  test('unmapping a subsurface mid-revision still shows the window its new frame', () =>
+    withWindow(async (h) => {
       commitTree(h)
+      await h.flush()
+      frames.tick()
+      h.display.hold = true
+      const pixels = new ArrayBuffer(320 * 240 * 4)
+      commitTree(h, 2, { root: { pixels } })
       await h.flush()
       expect(h.display.inFlight).toBe(1)
 
       unmapSurface(h, CHILD_SURFACE)
       await h.flush()
-      expect(h.display.inFlight).toBe(0)
+      h.display.settle()
+      await h.flush()
+      expect(h.display.visible.get(ROOT_DISPLAY)?.pixels === pixels).toBe(true)
+      expect(h.display.visible.has(CHILD_DISPLAY)).toBe(false)
       expect(h.errors).toEqual([])
-      expect(refreshedSurfaces(h)).toEqual([ROOT_SURFACE])
+      expect(refreshedSurfaces(h)).toEqual([])
       frames.tick()
-      expect(postedOf(h, WorkerInType.FrameTick)).toHaveLength(1)
+      expect(postedOf(h, WorkerInType.FrameTick)).toHaveLength(2)
       expect(h.engine.get(WINDOW_ID)).toBeDefined()
+    }))
 
-      // The unmap cancelled only that revision: a failure after it is reported.
-      commitTree(h, 2)
+  test('a revision that fails while its subsurface waits to unmap is reported', () =>
+    withWindow(async (h) => {
+      h.display.hold = true
+      commitTree(h)
+      await h.flush()
+      unmapSurface(h, CHILD_SURFACE)
       await h.flush()
       h.display.fail(new Error('Pixel memory limit'))
       await h.flush()
       expect(h.errors).toEqual(['Pixel memory limit'])
-    } finally {
-      h.dispose()
-    }
-  })
+    }))
+
+  test("a subsurface's own failed frame is reported when the next revision unmaps it", () =>
+    withWindow(async (h) => {
+      await holdChildFrame(h)
+      commitTree(h, 2, { root: { pixels: null }, child: UNMAPPED })
+      await h.flush()
+      h.display.fail(new Error('Pixel memory limit'))
+      await h.flush()
+      expect(h.errors).toEqual(['Pixel memory limit'])
+      expect(h.display.visible.has(CHILD_DISPLAY)).toBe(false)
+    }))
+
+  test('a subsurface stays unmapped when an earlier frame of its own was still queued', () =>
+    withWindow(async (h) => {
+      await holdChildFrame(h)
+      commit(h, { surfaceId: CHILD_SURFACE })
+      commitTree(h, 2, { child: UNMAPPED })
+      await h.flush()
+      h.display.hold = false
+      h.display.settle()
+      await h.flush()
+      expect(h.display.visible.has(ROOT_DISPLAY)).toBe(true)
+      expect(h.display.visible.has(CHILD_DISPLAY)).toBe(false)
+    }))
 
   for (const [name, present] of [
     ['a surface', (h: HostHarness) => commit(h)],

@@ -2,13 +2,14 @@ import type {
   DisplayHost,
   DisplayHostGroupUpdate,
   DisplayHostRevisionCommit,
+  DisplayHostShmFrame,
   DisplayHostSurface,
 } from '../../../src/session/wayland'
 
 interface PendingPresent {
-  readonly surfaceIds: readonly number[]
+  readonly frames: ReadonlyMap<number, DisplayHostShmFrame>
   readonly unmapCancels: boolean
-  readonly settle: () => void
+  readonly apply: () => void
   readonly reject: (error: Error) => void
 }
 
@@ -20,6 +21,8 @@ export class FakeDisplay implements DisplayHost {
   /** Keep presents in flight until `settle` or `fail`. */
   hold = false
   presents = 0
+  /** The frame each display surface shows, by surface id in creation order from 1. */
+  readonly visible = new Map<number, DisplayHostShmFrame>()
   readonly #pending = new Set<PendingPresent>()
   #nextSurfaceId = 1
 
@@ -31,12 +34,18 @@ export class FakeDisplay implements DisplayHost {
     const id = this.#nextSurfaceId++
     return {
       id,
-      presentShm: () => {
+      presentShm: (frame) => {
         this.presents++
-        return this.#present([id], false, undefined)
+        return this.#present(new Map([[id, frame]]), false, undefined)
       },
-      unmap: () => this.#cancel(id, 'Surface unmapped', (present) => present.unmapCancels),
-      dispose: () => this.#cancel(id, 'Surface disposed', () => true),
+      unmap: () => {
+        this.visible.delete(id)
+        this.#cancel(id, 'Surface unmapped', (present) => present.unmapCancels)
+      },
+      dispose: () => {
+        this.visible.delete(id)
+        this.#cancel(id, 'Surface disposed', () => true)
+      },
     }
   }
 
@@ -45,28 +54,39 @@ export class FakeDisplay implements DisplayHost {
     revision: number,
     updates: readonly DisplayHostGroupUpdate[],
   ): Promise<DisplayHostRevisionCommit> {
-    const ids = updates.map((update) => update.surface.id)
+    const frames = new Map(updates.map(({ surface, frame }) => [surface.id, frame]))
     const commit = { group, revision, latchedRevision: revision, applied: true }
-    return this.#present(ids, true, commit)
+    return this.#present(frames, true, commit)
   }
 
   settle(): void {
-    for (const present of this.#take(() => true)) present.settle()
+    for (const present of this.#take(() => true)) present.apply()
   }
 
   fail(error: Error): void {
     for (const present of this.#take(() => true)) present.reject(error)
   }
 
-  #present<T>(surfaceIds: readonly number[], unmapCancels: boolean, value: T): Promise<T> {
-    if (!this.hold) return Promise.resolve(value)
+  #present<T>(
+    frames: ReadonlyMap<number, DisplayHostShmFrame>,
+    unmapCancels: boolean,
+    value: T,
+  ): Promise<T> {
     const { promise, resolve, reject } = Promise.withResolvers<T>()
-    this.#pending.add({ surfaceIds, unmapCancels, settle: () => resolve(value), reject })
+    const apply = () => {
+      for (const [id, frame] of frames) this.visible.set(id, frame)
+      resolve(value)
+    }
+    if (!this.hold) {
+      apply()
+      return promise
+    }
+    this.#pending.add({ frames, unmapCancels, apply, reject })
     return promise
   }
 
   #cancel(id: number, reason: string, cancels: (present: PendingPresent) => boolean): void {
-    const hit = this.#take((present) => present.surfaceIds.includes(id) && cancels(present))
+    const hit = this.#take((present) => present.frames.has(id) && cancels(present))
     for (const present of hit) present.reject(new Error(reason))
   }
 
