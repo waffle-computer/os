@@ -114,6 +114,80 @@ test('Ctrl+C frees the capacity of the input it discards', async () => {
   await sent
 })
 
+/** Makes the terminal take `step` bytes at a time, and none until the returned call runs. */
+function blocked({ terminal }: ReturnType<typeof createMockBootedTerminal>, step: number) {
+  const gate = Promise.withResolvers<void>()
+  const write = terminal.write.bind(terminal)
+  let open = false
+  terminal.write = (bytes) => (open ? write(bytes.subarray(0, step)) : 0)
+  terminal.writable = () => gate.promise
+  return () => {
+    open = true
+    gate.resolve()
+  }
+}
+
+const QUERY = '\x1b[6n\r\n'
+const ANSWER = '\x1b[1;1R'
+const REPLY_BYTES = 10
+
+test('a reply reaches a starting program at once, ahead of held typing', async () => {
+  const { io, events, show } = attached()
+  const typed = io.send(encode('ls\r'))
+  show(QUERY)
+  await io.reply(encode(ANSWER))
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+  expect(events.filter((event) => event.startsWith('in:'))).toEqual([`in:${ANSWER}`])
+
+  show(prompt)
+  await typed
+  expect(events.filter((event) => event.startsWith('in:'))).toEqual([`in:${ANSWER}`, 'in:ls\r'])
+})
+
+test('a reply being written keeps its share of the capacity when Ctrl+C discards', async () => {
+  const { io, tty } = attached()
+  const unblock = blocked(tty, INPUT_CAPACITY)
+  const reply = io.reply(new Uint8Array(REPLY_BYTES))
+  await expect(io.reply(new Uint8Array(INPUT_CAPACITY))).rejects.toThrow('Input queue full')
+  void io.send(new Uint8Array(INPUT_CAPACITY - REPLY_BYTES))
+  void io.send(encode(CTRL_C))
+  const room = INPUT_CAPACITY - REPLY_BYTES - CTRL_C.length
+  await expect(io.send(new Uint8Array(room + 1))).rejects.toThrow('Input queue full')
+  const sent = io.send(new Uint8Array(room))
+  unblock()
+  await reply
+  expect(tty.writes.map((bytes) => bytes.length)).toEqual([REPLY_BYTES])
+  await io.closeAndDrain()
+  await sent
+})
+
+test('a reply being written keeps its share of the capacity when the hold ends', async () => {
+  const { io, tty, show } = attached()
+  const unblock = blocked(tty, INPUT_CAPACITY)
+  const reply = io.reply(new Uint8Array(REPLY_BYTES))
+  const typed = io.send(new Uint8Array(1))
+  show(prompt)
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  const room = INPUT_CAPACITY - REPLY_BYTES - 1
+  await expect(io.send(new Uint8Array(room + 1))).rejects.toThrow('Input queue full')
+  const rest = io.send(new Uint8Array(room))
+  unblock()
+  await Promise.all([reply, typed, rest])
+  expect(tty.writes.map((bytes) => bytes.length)).toEqual([REPLY_BYTES, 1, room])
+  await io.send(new Uint8Array(INPUT_CAPACITY))
+})
+
+test('a reply waits its turn behind input that is partly written', async () => {
+  const { io, tty, show } = attached()
+  const unblock = blocked(tty, 2)
+  show(prompt)
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  const written = [io.send(encode('abcde')), io.reply(encode('XYZ')), io.send(encode('fg'))]
+  unblock()
+  await Promise.all(written)
+  expect(tty.writes.map((bytes) => new TextDecoder().decode(bytes)).join('')).toBe('abcdeXYZfg')
+})
+
 for (const [name, end] of [
   ['closed at once', (io: TerminalIo) => io.closeImmediate()],
   ['drained and closed', (io: TerminalIo) => io.closeAndDrain()],
@@ -130,6 +204,7 @@ for (const [name, end] of [
     show(prompt)
     await ending
     await io.send(encode('pwd\r'))
+    await io.reply(encode(ANSWER))
     await settled()
     expect(events.filter((event) => event.startsWith('in:'))).toEqual([])
   })

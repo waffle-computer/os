@@ -7,6 +7,8 @@ import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './
 const encode = (text: string) => new TextEncoder().encode(text)
 const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
 const COMMAND = encode('ls\r')
+/** The display's answer to a cursor position query. */
+const ANSWER = encode('\x1b[1;1R')
 
 type Harness = ReturnType<typeof fixture>
 
@@ -60,12 +62,13 @@ test('Ready comes before the console shell is ready, and typing waits for its pr
   expect(session.attached).toBe(true)
   expect(session.console.readiness).toBe(ShellReadiness.Starting)
   const sent = session.writeInput(COMMAND)
-  expect(consoleHandle.writes).toEqual([])
+  await session.writeReply(ANSWER)
+  expect(consoleHandle.writes).toEqual([ANSWER])
 
   consoleHandle.pushOutput(PROMPT)
   expect(await session.console.ready).toBe(ShellReadiness.Ready)
   await sent
-  expect(consoleHandle.writes).toEqual([COMMAND])
+  expect(consoleHandle.writes).toEqual([ANSWER, COMMAND])
   await halt(harness)
 })
 

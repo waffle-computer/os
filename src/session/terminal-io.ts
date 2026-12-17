@@ -64,12 +64,20 @@ class BoundedInput {
     return this.held ? this.hold(this.held, bytes) : this.write(bytes)
   }
 
+  /** Write an answer the program waits for: ahead of held input, else in its turn. */
+  reply(bytes: Uint8Array): Promise<void> {
+    if (this.closed || this.signal.aborted || !bytes.length) return Promise.resolve()
+    return this.write(bytes)
+  }
+
   /** Write what was held, then everything sent after it as it comes. */
   release(): void {
     const held = this.held ?? []
     this.held = undefined
-    this.pending = 0
-    for (const { bytes, sent } of held) sent.resolve(this.write(bytes))
+    for (const { bytes, sent } of held) {
+      this.pending -= bytes.length
+      sent.resolve(this.write(bytes))
+    }
   }
 
   /**
@@ -89,8 +97,10 @@ class BoundedInput {
   }
 
   private discard(held: HeldChunk[]): void {
-    this.pending = 0
-    for (const { sent } of held.splice(0)) sent.resolve()
+    for (const { bytes, sent } of held.splice(0)) {
+      this.pending -= bytes.length
+      sent.resolve()
+    }
   }
 
   private full(bytes: Uint8Array): boolean {
@@ -191,8 +201,14 @@ export class TerminalIo implements ShellSignal {
     this.active?.tty.resize(cols, rows)
   }
 
+  /** Typing: held until the shell is ready. */
   send(bytes: Uint8Array): Promise<void> {
     return this.active?.input.send(bytes) ?? Promise.resolve()
+  }
+
+  /** The display's answer to a query from the program, which may wait for it before it is ready. */
+  reply(bytes: Uint8Array): Promise<void> {
+    return this.active?.input.reply(bytes) ?? Promise.resolve()
   }
 
   attach(tty: BootedTerminal): void {
