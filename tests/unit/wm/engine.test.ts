@@ -5,6 +5,7 @@ import {
   LayerKind,
   LayoutConst,
   LayoutMode,
+  NO_CONFIGURE,
   MAIN_OUTPUT,
   Presentation,
   ResizeEdge,
@@ -18,6 +19,7 @@ import {
   addTerminal,
   addWayland,
   clearLog,
+  commitSize,
   createEngine,
   MOBILE_VIEWPORT,
   rectOf,
@@ -43,7 +45,7 @@ describe('WmEngine single pass', () => {
       [],
       [{ kind: WmCommandKind.UpdateWindow, id: 'wl-1' }],
       [{ kind: WmCommandKind.UpdateWindow, id: 'wl-1', title: '', appId: '' }],
-      [{ kind: WmCommandKind.CommitSize, id: 'wl-1', ...SIZE }],
+      [{ kind: WmCommandKind.CommitSize, id: 'wl-1', ...SIZE, answers: NO_CONFIGURE }],
       [{ kind: WmCommandKind.Focus, id: 'missing' }],
       [{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Floating }],
       [{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT }],
@@ -409,16 +411,16 @@ describe('Floating interactions', () => {
     expect(h.log.configures.at(-1)).toMatchObject({ width: 450 })
 
     // Each changed commit is positioned against the anchored right edge.
-    h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl-1', width: 430, height: 300 }])
+    commitSize(h, 'wl-1', 430, 300)
     expect(rectOf(h, 'wl-1')).toEqual({ x: right - 430, y: start.y, width: 430, height: 332 })
 
-    // After the gesture ends, the first changed commit settles the window and drops the anchor.
+    // After the gesture ends, the commit that answers it settles the window and drops the anchor.
     h.engine.run([{ kind: WmCommandKind.EndInteraction }])
-    h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl-1', width: 450, height: 300 }])
+    commitSize(h, 'wl-1', 450, 300)
     expect(rectOf(h, 'wl-1')).toEqual({ x: right - 450, y: start.y, width: 450, height: 332 })
 
     // Later commits (client-driven resizes) grow rightwards from the settled position.
-    h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl-1', width: 500, height: 300 }])
+    commitSize(h, 'wl-1', 500, 300)
     expect(rectOf(h, 'wl-1')).toEqual({ x: right - 450, y: start.y, width: 500, height: 332 })
   })
 
@@ -436,7 +438,7 @@ describe('Floating interactions', () => {
       { kind: WmCommandKind.BeginMove, id: 'wl-1' },
       { kind: WmCommandKind.EndInteraction },
     ])
-    h.engine.run([{ kind: WmCommandKind.CommitSize, id: 'wl-1', width: 410, height: 300 }])
+    commitSize(h, 'wl-1', 410, 300)
     expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x, y: start.y, width: 410 })
   })
 })

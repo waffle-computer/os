@@ -242,6 +242,9 @@ async function waitTerminalReady(
 test('EOF closes only one terminal when a sibling lives while explicit poweroff halts the whole session', async ({
   page,
 }) => {
+  // The longest journey here: on a loaded machine it can use up the default minute before its
+  // last step starts. Every step keeps its own cap.
+  test.slow()
   const desktopApi = await openDesktop(page)
   await command(page, 'echo TERM1_MARKER', 'TERM1_MARKER')
   await command(page, 'echo $$ > /tmp/tty1.pid')

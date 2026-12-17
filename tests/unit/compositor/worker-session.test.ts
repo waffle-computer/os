@@ -358,6 +358,7 @@ describe('CompositorWorkerSession', () => {
       // Disconnect client via EOF -> releases retained readFileHandle and transfer handle
       h.pushClientData(1, new Uint8Array(0))
       await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected))
+      await h.waitFor(() => h.closedFiles.length > 0 && h.releasedTransfers.length > 0)
       expect(h.closedFiles).toEqual([100])
       expect(h.releasedTransfers).toEqual(['memfd-1'])
     } finally {
@@ -431,10 +432,11 @@ describe('CompositorWorkerSession', () => {
       await h.waitFor(() =>
         h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected && m.connectionGen === 1),
       )
-      expect(
+      // The error and the released handle cross the listener port after the disconnect is emitted.
+      await h.waitFor(() =>
         h.decodeClientEvents(1).some((e) => e.objectId === 1 && e.opcode === WlDisplayEvent.Error),
-      ).toBe(true)
-      expect(h.releasedTransfers).toContain('pipe-bad')
+      )
+      await h.waitFor(() => h.releasedTransfers.includes('pipe-bad'))
 
       // Client 2 fails on truncated readRects
       h.setFailReadRects(true)
@@ -444,7 +446,7 @@ describe('CompositorWorkerSession', () => {
       await h.waitFor(() =>
         h.emitted.some((m) => m.type === WorkerOutType.ClientDisconnected && m.connectionGen === 2),
       )
-      expect(h.releasedTransfers).toContain('memfd-trunc')
+      await h.waitFor(() => h.releasedTransfers.includes('memfd-trunc'))
       expect(WlShmError.InvalidFd).toBe(2)
     } finally {
       h.dispose()
@@ -561,6 +563,7 @@ describe('CompositorWorkerSession', () => {
           height: 300 + i * 5,
           states: [XdgToplevelState.Activated, XdgToplevelState.Resizing],
           force: false,
+          wmSerial: i + 1,
         })
       }
       await h.waitFor(() => decodeConfigureSerials().length === beforeCount + 1)
@@ -616,6 +619,7 @@ describe('xdg_toplevel state requests', () => {
       height: 300,
       states: [XdgToplevelState.Activated],
       force,
+      wmSerial: 1,
     })
   }
 
