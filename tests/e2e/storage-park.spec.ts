@@ -9,6 +9,9 @@ const SECOND_TEXT = 'second tab'
 // Desktop engines resolve the default `auto` policy to never parking, so these tests ask for it.
 const PARK_ON_HIDDEN = 'hidden' as const
 const Visibility = { Hidden: 'hidden', Visible: 'visible' } as const
+const Outcome = { Closed: 'closed', Hung: 'hung' } as const
+/** Generous: a close held by the parked disk never settles at all. */
+const CLOSE_CAP_MS = 30_000
 type Visibility = (typeof Visibility)[keyof typeof Visibility]
 
 test.describe.configure({ timeout: 180_000 })
@@ -98,4 +101,32 @@ test('a parked page another tab wrote reboots from the saved disk and says so', 
   expect(
     await session.evaluate((s, path) => s.runtime.filesystem.readText(path), SECOND_FILE),
   ).toBe(SECOND_TEXT)
+})
+
+test('closing a parked page with work held at its disk ends that work, and the page boots again', async ({
+  page,
+}) => {
+  await open(page)
+  await parkWhenHidden(page)
+  await setVisibility(page, Visibility.Hidden)
+  await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
+
+  const session = await current(page)
+  const outcome = await session.evaluate(
+    async (s, { path, capMs, outcomes }) => {
+      void s.runtime.filesystem.writeFile(path, 'held').catch(() => {})
+      void s.checkpoint()
+      const closed = s.close().then(() => outcomes.Closed)
+      const hung = new Promise<string>((resolve) => setTimeout(() => resolve(outcomes.Hung), capMs))
+      return Promise.race([closed, hung])
+    },
+    { path: '/home/user/held-while-parked', capMs: CLOSE_CAP_MS, outcomes: Outcome },
+  )
+  expect(outcome).toBe(Outcome.Closed)
+  expect((await sessionState(page)).phase).toBe(Phase.Closed)
+
+  await setVisibility(page, Visibility.Visible)
+  await page.keyboard.press('Enter')
+  await ready(page)
+  await command(page, 'echo back', 'back')
 })
