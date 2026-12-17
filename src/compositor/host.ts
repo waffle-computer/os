@@ -35,7 +35,6 @@ import { GpuHost, surfaceKey } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
 import { eventMicroseconds, PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup } from './popup-layer'
-import { payloadKey, PresentQueue, type Present, type TreeRevision } from './present-queue'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
@@ -181,6 +180,10 @@ export interface ClipboardExportResult {
   readonly error?: string
 }
 
+function payloadKey(payload: SurfaceCommitPayload): string {
+  return surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
+}
+
 function toplevelKey(connectionGen: number, toplevelId: number): string {
   return `${connectionGen}:${toplevelId}`
 }
@@ -314,10 +317,8 @@ export class CompositorHost {
   readonly #windowBySurface = new Map<string, MountedWindow>()
   readonly #parentWindowBySubsurface = new Map<string, MountedWindow>()
   readonly #surfaces = new Map<string, MountedSurface>()
-  readonly #presents = new PresentQueue(
-    (present) => this.#present(present),
-    (payload) => this.#requestFullFrame(payload),
-  )
+  /** Per surface: settles once every present and unmap queued for it has run. */
+  readonly #presentChains = new Map<string, Promise<void>>()
   readonly #selectionWaiters = new Map<
     number,
     (res: { readonly ok: boolean; readonly text?: string; readonly error?: string }) => void
@@ -753,7 +754,7 @@ export class CompositorHost {
     this.#windowById.clear()
     this.#windowBySurface.clear()
     this.#parentWindowBySubsurface.clear()
-    this.#presents.clear()
+    this.#presentChains.clear()
     this.#textInputStates.clear()
     this.#focusedWayland = null
     this.#clearPendingPasteKey()
@@ -900,10 +901,10 @@ export class CompositorHost {
         return
       }
       case WorkerOutType.SurfaceCommit:
-        this.#presents.push(null, [msg.payload])
+        this.#enqueueSurfaceCommit(msg.payload)
         return
       case WorkerOutType.SurfaceTreeCommit:
-        this.#presents.push({ group: msg.group, revision: msg.revision }, msg.updates)
+        this.#enqueueTreeCommit(msg.group, msg.revision, msg.updates)
         return
       case WorkerOutType.CursorUpdated:
         this.#applyCursor(msg.cursor)
@@ -1175,14 +1176,34 @@ export class CompositorHost {
     for (const key of Array.from(this.#surfaces.keys())) {
       if (key.startsWith(prefix)) this.#disposeSurface(key)
     }
+    for (const key of Array.from(this.#presentChains.keys())) {
+      if (key.startsWith(prefix)) this.#presentChains.delete(key)
+    }
   }
 
-  async #present({ tree, updates }: Present): Promise<void> {
-    try {
-      await (tree ? this.#applyTreeCommit(tree, updates) : this.#applySurfaceCommit(updates[0]!))
-    } catch {
-      // The display could not take the surface. The next commit tries again.
-    }
+  #enqueueSurfaceCommit(payload: SurfaceCommitPayload): void {
+    const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
+    const prev = this.#presentChains.get(key) ?? Promise.resolve()
+    const next = prev.then(() => this.#applySurfaceCommit(payload)).catch(() => {})
+    this.#presentChains.set(key, next)
+  }
+
+  /**
+   * A tree takes its turn on every surface it covers, not only the root. Otherwise a
+   * subsurface's own unmap could cancel the revision in flight and lose the parent's frame.
+   */
+  #enqueueTreeCommit(
+    group: number,
+    revision: number,
+    updates: readonly SurfaceCommitPayload[],
+  ): void {
+    const keys = updates.map((update) =>
+      surfaceKey(update.connectionGen, update.surfaceId, update.surfaceIncarnation),
+    )
+    const next = Promise.all(keys.map((key) => this.#presentChains.get(key)))
+      .then(() => this.#applyTreeCommit(group, revision, updates))
+      .catch(() => {})
+    for (const key of keys) this.#presentChains.set(key, next)
   }
 
   async #applySurfaceCommit(payload: SurfaceCommitPayload): Promise<void> {
@@ -1236,24 +1257,25 @@ export class CompositorHost {
 
   /** Answers the tree's frame callbacks after its turn, whatever became of it. */
   async #applyTreeCommit(
-    revision: TreeRevision,
+    group: number,
+    revision: number,
     updates: readonly SurfaceCommitPayload[],
   ): Promise<void> {
     try {
-      await this.#presentTree(revision, updates)
+      await this.#presentTree(group, revision, updates)
     } finally {
       if (updates.some((payload) => payload.hasFrameCallbacks)) this.#scheduleFrameTick()
     }
   }
 
   async #presentTree(
-    { group, revision }: TreeRevision,
+    group: number,
+    revision: number,
     updates: readonly SurfaceCommitPayload[],
   ): Promise<void> {
     if (this.#disposed || updates.length === 0) return
     const rootPayload = updates[0]!
     const win = this.#windowBySurface.get(payloadKey(rootPayload))
-    if (win) this.#trackSubsurfaces(win, rootPayload)
     const display = await this.#ensureDisplay()
     if (this.#disposed) return
 
@@ -1277,7 +1299,10 @@ export class CompositorHost {
       groupUpdates.push({ surface: surface.displaySurface, frame })
       presented.push({ payload, surface })
     }
-    if (win) this.#layoutSubsurfaces(win, rootPayload)
+    if (win && !win.closed) {
+      this.#trackSubsurfaces(win, rootPayload)
+      this.#layoutSubsurfaces(win, rootPayload)
+    }
     if (groupUpdates.length === 0) return
     try {
       await display.stageRevision(group, revision, groupUpdates)
@@ -1298,16 +1323,14 @@ export class CompositorHost {
     if (!cancelled && !isFullRefreshError(error)) {
       this.#onError?.(error instanceof Error ? error.message : String(error))
     }
-    for (const { payload } of staying) this.#requestFullFrame(payload)
-  }
-
-  #requestFullFrame({ connectionGen, surfaceId, surfaceIncarnation }: SurfaceCommitPayload): void {
-    this.#worker.postMessage({
-      type: WorkerInType.SurfaceFullRefresh,
-      connectionGen,
-      surfaceId,
-      surfaceIncarnation,
-    })
+    for (const { payload } of staying) {
+      this.#worker.postMessage({
+        type: WorkerInType.SurfaceFullRefresh,
+        connectionGen: payload.connectionGen,
+        surfaceId: payload.surfaceId,
+        surfaceIncarnation: payload.surfaceIncarnation,
+      })
+    }
   }
 
   #unmapSurface(key: string, win?: MountedWindow, popup?: MountedPopup): void {

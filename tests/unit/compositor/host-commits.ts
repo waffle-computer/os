@@ -26,7 +26,7 @@ export const DISCONNECT: WorkerOutMessage = {
 
 export const UNMAPPED = { unmapped: true, pixels: null } as const
 
-const CHILD_SNAPSHOT = {
+export const CHILD_SNAPSHOT = {
   surfaceId: CHILD_SURFACE,
   incarnation: 1,
   x: 0,

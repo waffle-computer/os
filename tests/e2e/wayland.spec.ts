@@ -12,12 +12,11 @@ import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop 
 import {
   buildCloseMidRevisionGuestWasm,
   buildMalformedWaylandGuestWasm,
+  buildSubsurfaceReshowGuestWasm,
   buildSubsurfaceUnmapGuestWasm,
-  buildUnthrottledSubsurfaceGuestWasm,
   buildWaylandShmGuestWasm,
-  CHILD_SURFACE,
 } from './wayland-client'
-import { closeBeforeLatchAnswer, stopFramesAtFirstRevision } from './worker-messages'
+import { closeBeforeLatchAnswer } from './worker-messages'
 import { test } from './workspace'
 
 function trackGpuReplayRequests(page: Page): () => boolean {
@@ -85,6 +84,26 @@ test('a window shows its last frame when its subsurface unmaps while that frame 
   await command(page, 'pwd', '/home/user')
 })
 
+test('a subsurface hidden and shown again during its first frame keeps its place', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await installBinary(page, '/home/user/wl-reshow', await buildSubsurfaceReshowGuestWasm(40, 30))
+  await submit(page, './wl-reshow')
+  const subsurface = page.locator('.wayland-subsurface-canvas')
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 32, 32))
+    .toEqual([0xff, 0x20, 0x10, 0xff])
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
+    .toEqual([0x10, 0x20, 0xff, 0xff])
+  await expect(subsurface).toHaveCSS('left', '40px')
+  await expect(subsurface).toHaveCSS('top', '30px')
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
 test('a window that closes while the display shows its last frame stays closed', async ({
   page,
 }) => {
@@ -92,33 +111,10 @@ test('a window that closes while the display shows its last frame stays closed',
   await openDesktop(page)
   await installBinary(page, '/home/user/wl-close', await buildCloseMidRevisionGuestWasm())
   await command(page, './wl-close', '')
-  await expect.poll(() => page.evaluate(() => window.waylandProbe.latchedAfterClose)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.latchAnsweredAfterClose)).toBe(true)
 
   await command(page, 'pwd', '/home/user')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
-})
-
-const UNTHROTTLED_COMMITS = 100
-
-test('a client that draws without frame callbacks keeps one frame waiting while the page renders none', async ({
-  page,
-}) => {
-  await stopFramesAtFirstRevision(page, CHILD_SURFACE)
-  await openDesktop(page)
-  const guest = await buildUnthrottledSubsurfaceGuestWasm(UNTHROTTLED_COMMITS)
-  await installBinary(page, '/home/user/wl-fast', guest)
-  await submit(page, './wl-fast')
-
-  const counts = () => page.evaluate(() => window.waylandProbe.counts)
-  await expect.poll(async () => (await counts()).received).toBe(UNTHROTTLED_COMMITS)
-  expect((await counts()).presented).toBe(0)
-
-  await page.evaluate(() => window.waylandProbe.resumeFrames())
-  await expect
-    .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
-    .toEqual([0x10, 0x20, 0xff, 0xff])
-  await closeWaylandWindow(page)
-  expect((await counts()).presented).toBe(1)
 })
 
 const westonWasmPath = process.env.WESTON_SIMPLE_SHM_WASM

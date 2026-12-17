@@ -1,10 +1,13 @@
 import { describe, expect, test } from 'bun:test'
+import type { DisplayHost } from '../../../src/session/wayland'
 import {
   WorkerInType,
   WorkerOutType,
   type WorkerOutMessage,
 } from '../../../src/compositor/worker-protocol'
+import { FakeDisplay } from './fake-display'
 import {
+  CHILD_SNAPSHOT,
   CHILD_SURFACE,
   CLOSE_WINDOW,
   commit,
@@ -48,6 +51,24 @@ async function withNewWindow(run: (h: HostHarness) => Promise<void>): Promise<vo
   try {
     h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
     await run(h)
+  } finally {
+    h.dispose()
+  }
+}
+
+/** Runs against a window whose display opens once `open` is called. */
+async function withSlowDisplay(
+  run: (h: HostHarness, open: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  const display = new FakeDisplay()
+  const opening = Promise.withResolvers<DisplayHost>()
+  const h = createHostHarness({ openDisplay: () => opening.promise })
+  try {
+    h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
+    await run(h, () => {
+      opening.resolve(display)
+      return h.flush()
+    })
   } finally {
     h.dispose()
   }
@@ -121,6 +142,29 @@ describe('CompositorHost and a window that closed first', () => {
       await h.flush()
       expect(h.display.presents).toBe(presents)
       expect(h.host.surfaceCount).toBe(0)
+    }))
+
+  test('a tree whose window closes while the display opens is not drawn', () =>
+    withSlowDisplay(async (h, open) => {
+      commitTree(h)
+      await h.flush()
+      h.deliver(CLOSE_WINDOW)
+      await open()
+      expect(h.host.surfaceCount).toBe(0)
+      expect(h.errors).toEqual([])
+    }))
+
+  test('a late tree of a closed window does not take back a subsurface that moved away', () =>
+    withSlowDisplay(async (h, open) => {
+      h.deliver(OPEN_OTHER)
+      commitTree(h, 1, { root: { pixels: null }, child: { pixels: null } })
+      await h.flush()
+      h.deliver(CLOSE_WINDOW)
+      commit(h, { surfaceId: OTHER_ROOT, subsurfacesAbove: [CHILD_SNAPSHOT] })
+      await open()
+      commit(h, { surfaceId: CHILD_SURFACE })
+      await h.flush()
+      expect(h.mounts.get(OTHER_WINDOW_ID)?.children).toHaveLength(2)
     }))
 
   test('a revision that unmaps the window and draws its subsurface keeps it unmapped', () =>

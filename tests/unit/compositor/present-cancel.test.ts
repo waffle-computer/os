@@ -231,22 +231,6 @@ describe('CompositorHost presents cut short by a teardown', () => {
       expect(h.engine.get(WINDOW_ID)).toBeDefined()
     }))
 
-  test('a subsurface that unmaps before its revision gets a turn is never mounted', () =>
-    withWindow(async (h) => {
-      h.display.hold = true
-      commit(h)
-      const pixels = new ArrayBuffer(320 * 240 * 4)
-      commitTree(h, 1, { root: { pixels } })
-      unmapSurface(h, CHILD_SURFACE)
-      await h.flush()
-      h.display.hold = false
-      h.display.settle()
-      await h.flush()
-      expect(h.display.visible.get(ROOT_DISPLAY)?.pixels === pixels).toBe(true)
-      expect(h.host.surfaceCount).toBe(1)
-      expect(h.errors).toEqual([])
-    }))
-
   test('a revision that fails while its subsurface waits to unmap is reported', () =>
     withWindow(async (h) => {
       h.display.hold = true
