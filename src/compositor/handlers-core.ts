@@ -37,6 +37,7 @@ import {
   destroySubsurface,
   queueSurfaceFrameCallback,
   releaseSurfaceBuffers,
+  renewIncarnations,
   reorderSubsurface,
   setSurfaceBufferScale,
   setSurfaceBufferTransform,
@@ -342,9 +343,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     xdgSurface?.committedGeometry ?? null,
     xdgSurface?.answers ?? NO_CONFIGURE,
   )
-  for (const event of events) {
-    conn.sink.onSurfaceCommitted?.(event)
-  }
+  if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   conn.pointerConstraints.surfaceCommitted(
     surface.id,
     Array.from(events, (event) => event.surfaceId),
@@ -365,6 +364,7 @@ function notifyXdgCommitOutcome(
     if (xdgSurface.toplevel)
       conn.sink.onToplevelUnmapped?.(conn.connectionGen, xdgSurface.toplevel.id)
     if (xdgSurface.popup) conn.sink.onPopupUnmapped?.(conn.connectionGen, xdgSurface.popup.id)
+    renewIncarnations(xdgSurface.surface, conn.nextIncarnation)
     return
   }
   if (needsInitialConfigure) {
