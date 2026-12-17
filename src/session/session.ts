@@ -42,6 +42,7 @@ import {
   HaltReason,
   Phase,
   Refusal,
+  Remedy,
   TakeoverStatus,
   WORKSPACE_BUSY,
   type State,
@@ -260,6 +261,10 @@ export class Session {
   private restart?: string
   /** A plan to join presence with again once the current one ends, for a handoff retry. */
   private retry?: BootPlan
+  /** A superseded loss may still join presence again, once, when its presence ends. */
+  private recovering = false
+  /** The user closed the session: nothing joins presence again until the next start. */
+  private stopped = false
   /** The boot under way inside a presence start; closing waits for it. */
   private leading?: Promise<unknown>
   private settling?: PromiseWithResolvers<void>
@@ -358,6 +363,8 @@ export class Session {
     }
     const attempt = this.renew()
     this.ownerTeardown = false
+    this.stopped = false
+    this.recovering = false
     this.restart = undefined
     this.retry = undefined
     this.failed = undefined
@@ -412,11 +419,17 @@ export class Session {
     await membership?.leave()
   }
 
-  /** Leave an ended membership, then join again unless something else took over meanwhile. */
+  /** Leave an ended membership, then join again unless a close or a new start came meanwhile. */
   private async rejoin(membership: PresenceMembership | undefined, plan: BootPlan): Promise<void> {
     await membership?.leave()
-    if (this.closing || this.runtime || this.membership !== membership) return
+    if (this.stopped || this.closing || this.runtime || this.membership !== membership) return
     this.join(plan)
+  }
+
+  /** Join again after a superseded loss, once per loss: a second ending is a failure. */
+  private recover(membership: PresenceMembership | undefined): void {
+    this.recovering = false
+    void this.rejoin(membership, { message: SUPERSEDED_MESSAGE })
   }
 
   private belongs(membership: PresenceMembership): boolean {
@@ -494,23 +507,25 @@ export class Session {
       this.publish(failed)
       return
     }
-    if (this.restart === SUPERSEDED_MESSAGE && !this.runtime) {
+    if (this.recovering && !this.runtime) {
       // A presence that gave up, such as when the boot that lost its storage failed first.
-      void this.rejoin(membership, { message: SUPERSEDED_MESSAGE })
+      this.recover(membership)
       return
     }
     this.presenceFailed(error)
   }
 
+  /** Presence failed: a running session closes, and one on its way to a runtime fails. */
   private presenceFailed(error: Error | undefined): void {
     if (!error) return
-    const { phase } = this.state
+    const { phase, haltReason } = this.state
     if (phase === Phase.Ready) {
       void this.stop(describe(error))
       return
     }
-    if (phase === Phase.Following || phase === Phase.Booting)
-      this.publish({ phase: Phase.Failed, message: describe(error) })
+    const superseded = phase === Phase.Closed && haltReason === HaltReason.Superseded
+    if (superseded || phase === Phase.Following || phase === Phase.Booting)
+      this.publish({ phase: Phase.Failed, message: describe(error), remedy: Remedy.Retry })
   }
 
   private async eraseAndBoot(): Promise<void> {
@@ -677,6 +692,7 @@ export class Session {
       })
       this.plan = undefined
       this.restart = undefined
+      this.recovering = false
       if (!pinned && !signal.aborted) this.image.start()
       return runtime
     } catch (error) {
@@ -791,6 +807,7 @@ export class Session {
       return
     }
     this.restart = SUPERSEDED_MESSAGE
+    this.recovering = true
     this.publish({
       phase: Phase.Closed,
       haltReason: HaltReason.Superseded,
@@ -798,13 +815,14 @@ export class Session {
       synced: false,
     })
     // Presence went on while the runtime was torn down: show where it is now. One that already
-    // ended is left, then joined again.
+    // ended is left, then joined again. A close the state prompted ended both.
     const { membership } = this
+    if (this.stopped) return
     if (membership && !membership.ended) {
       this.presenceChanged(membership, membership.state)
       return
     }
-    void this.rejoin(membership, { message: SUPERSEDED_MESSAGE })
+    this.recover(membership)
   }
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
@@ -1449,8 +1467,15 @@ export class Session {
     return false
   }
 
+  /**
+   * Close on request. A closed session may still be in the workspace's presence, recovering from
+   * a superseded loss; the user's close ends that presence and any join still to come.
+   */
   close(): Promise<void> {
-    return this.stop()
+    this.stopped = true
+    if (this.state.phase !== Phase.Closed) return this.stop()
+    this.recovering = false
+    return this.closing ?? this.leaveMembership()
   }
 
   /** Close on request, or with `reason` when the session failed. */
@@ -1494,7 +1519,8 @@ export class Session {
       const { flushed, saved } = await this.closingSave(attempt, options.flush && attempt.canSave)
       await this.dispose()
       const { loss, failure } = this.outcome(attempt)
-      const recovering = loss && options.yieldsToLoss ? loss : undefined
+      // The user's close, even one that came during this close, stays closed and shows the loss.
+      const recovering = loss && options.yieldsToLoss && !this.stopped ? loss : undefined
       // A superseded runtime's presence goes on: it follows the new leader or boots from disk.
       if (recovering?.reason !== OwnerLossReason.Superseded) await this.leaveMembership()
       this.closing = undefined

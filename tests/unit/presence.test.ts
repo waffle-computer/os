@@ -1,9 +1,9 @@
 import { test, expect } from 'bun:test'
-import { OwnerLossReason, VfsError } from '@waffle-os/runtime'
+import { BootOutcomeKind, OwnerLossReason, VfsError } from '@waffle-os/runtime'
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import type { bootImage } from '../../src/session/boot'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
-import { Phase, Wait, type State } from '../../src/session/state'
+import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { StorageCode, WORKSPACE } from '../../src/session/storage'
 import { fixture, type FakePresence } from './fixture'
 
@@ -395,3 +395,123 @@ test(
   },
   TEST_TIMEOUT_MS,
 )
+
+const SUPERSEDED_LOSS = { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' }
+const PRESENCE_FAILURE = 'Web Locks failed'
+
+/** As the runtime when another tab wrote the workspace under this page's running session. */
+function supersede(harness: Harness) {
+  harness.fs.ownershipLost = true
+  harness.fs.onOwnershipLost!(SUPERSEDED_LOSS)
+}
+
+function isSuperseded(state: State) {
+  return state.phase === Phase.Closed && state.haltReason === HaltReason.Superseded
+}
+
+/**
+ * Boot, then lose the runtime to another tab while disposal ends its presence, as the runtime
+ * does. The session closes Superseded and is about to join presence again.
+ */
+async function supersededWithEndedPresence(harness: Harness) {
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  endPresenceOnDispose(harness, presence)
+  harness.presenceControl.autoStart = false
+  const closed = reached(harness, isSuperseded)
+  supersede(harness)
+  await closed
+  return presence
+}
+
+test('closing a session that recovers from a superseded loss leaves its presence', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  const closed = reached(harness, isSuperseded)
+  supersede(harness)
+  await closed
+  expect(presence.state.role).toBe(PresenceRole.Leader)
+
+  await harness.session.close()
+  expect(presence.state.role).toBe(PresenceRole.Ended)
+  expect(presence.left).toBe(true)
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+  expect(harness.options).toHaveLength(1)
+})
+
+test('closing while a superseded session waits to join presence again joins nothing', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  const release = presence.holdLeave()
+  endPresenceOnDispose(harness, presence)
+  const closed = reached(harness, isSuperseded)
+  supersede(harness)
+  await closed
+  // The ended presence is leaving before the session joins again.
+  await presence.leaveCalled
+
+  const closing = harness.session.close()
+  release()
+  await closing
+  await Bun.sleep(0)
+  expect(harness.presences).toHaveLength(1)
+  expect(harness.options).toHaveLength(1)
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+})
+
+test('a user close during a close the session did not choose stays closed after a superseded loss', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  const flushing = Promise.withResolvers<void>()
+  const flushed = Promise.withResolvers<void>()
+  harness.fs.flush = async () => {
+    flushing.resolve()
+    await flushed.promise
+  }
+  harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  await flushing.promise
+
+  supersede(harness)
+  const closing = harness.session.close()
+  flushed.resolve()
+  await closing
+  await Bun.sleep(0)
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Closed,
+    haltReason: HaltReason.Stopped,
+    message: SUPERSEDED_LOSS.message,
+  })
+  expect(presence.left).toBe(true)
+  expect(harness.options).toHaveLength(1)
+})
+
+test('a superseded loss joins presence again once, however often presence then fails', async () => {
+  const harness = fixture()
+  await supersededWithEndedPresence(harness)
+  await Bun.sleep(0)
+  expect(harness.presences).toHaveLength(2)
+
+  harness.presences[1]!.end(new Error(PRESENCE_FAILURE))
+  await Bun.sleep(0)
+  expect(harness.presences).toHaveLength(2)
+})
+
+test('presence failing while a superseded session joins again shows a failure to retry', async () => {
+  const harness = fixture()
+  await supersededWithEndedPresence(harness)
+  await Bun.sleep(0)
+
+  harness.presences[1]!.end(new Error(PRESENCE_FAILURE))
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    message: PRESENCE_FAILURE,
+    remedy: Remedy.Retry,
+  })
+  harness.presenceControl.autoStart = true
+  await harness.session.open()
+  expect(harness.session.state.phase).toBe(Phase.Ready)
+  await harness.session.close()
+})
