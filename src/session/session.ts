@@ -169,6 +169,13 @@ interface CloseOptions {
 
 function ignore(): void {}
 
+interface ClosingSave {
+  readonly flushed: boolean
+  readonly saved: CheckpointResult
+}
+
+const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
+
 function joined(first?: string, second?: string): string | undefined {
   if (!first) return second
   return second ? `${first} ${second}` : first
@@ -444,7 +451,7 @@ export class Session {
       if (!pinned && !signal.aborted) this.image.start()
     } catch (error) {
       const retry = retryHandoff
-        ? () => this.boot(this.renew(), false, pinned, message, false)
+        ? (next: Attempt) => this.boot(next, false, pinned, message, false)
         : undefined
       await this.bootFailed(error, attempt, retry)
     }
@@ -503,7 +510,7 @@ export class Session {
     if (attempt !== this.attempt || !runtime) return
     // Only disposal ends a parked runtime's held disk waits, and the park already saved the disk.
     if (parked && this.closing) {
-      void attempt.release().catch(ignore)
+      attempt.releaseParked()
       return
     }
     if (attempt.signal.aborted || this.closing || this.state.releasing) return
@@ -535,12 +542,15 @@ export class Session {
     })
   }
 
-  /** Settle a loss the attempt's runtime reported while it was let go. */
-  private settleLoss(attempt: Attempt): boolean {
+  /**
+   * What letting the attempt's runtime go left to report: a loss, or else a failed disposal. Only
+   * the caller that settles the attempt takes it, so neither is reported twice.
+   */
+  private outcome(attempt: Attempt): { readonly loss?: OwnerLoss; readonly failure?: string } {
     const loss = attempt.takeLoss()
-    if (!loss) return false
-    this.afterLoss(loss)
-    return true
+    const failed = attempt.takeFailure()
+    if (loss || !failed) return { loss }
+    return { failure: `Could not close the workspace. ${describe(failed.error)}` }
   }
 
   private afterLoss({ reason, message }: OwnerLoss): void {
@@ -580,16 +590,20 @@ export class Session {
   private async bootFailed(
     error: unknown,
     attempt: Attempt,
-    retry?: () => Promise<void>,
+    retry?: (next: Attempt) => Promise<void>,
   ): Promise<void> {
     this.hostControl?.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
-    const disposeFailure = await this.dispose()
-    // A close that aborted the attempt settles its loss.
+    await this.dispose()
+    // A close that aborted the attempt settles what its disposal left.
     if (attempt.signal.aborted) return
     // Requests held at a gate fail before the runtime reports why; the reason decides.
-    if (this.settleLoss(attempt)) return
+    const { loss, failure: disposeFailure } = this.outcome(attempt)
+    if (loss) {
+      this.afterLoss(loss)
+      return
+    }
     const fields = failedFields(error)
     // A teardown that failed is reported with the boot error, even a busy one.
     if (disposeFailure) {
@@ -605,8 +619,10 @@ export class Session {
       return
     }
     if (retry && fields.code === StorageCode.HandoffTimeout) {
+      // The retry's attempt exists before Booting shows, so a close it prompts stops the retry.
+      const next = this.renew()
       this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
-      await retry()
+      await retry(next)
       return
     }
     this.publish({ phase: Phase.Failed, ...fields })
@@ -638,11 +654,10 @@ export class Session {
       await this.transition
       const stopFailure = await this.stopForRelease()
       // Decided now: the runtime may have parked, lost its disk or been let go meanwhile.
-      const flushed = !stopFailure && attempt.canSave
-      const saved: CheckpointResult = flushed ? await this.save() : { ok: true }
-      const failure = await this.dispose()
+      const { flushed, saved } = await this.closingSave(attempt, !stopFailure && attempt.canSave)
+      await this.dispose()
       this.closing = undefined
-      const loss = attempt.takeLoss()
+      const { loss, failure } = this.outcome(attempt)
       if (loss) {
         this.publish({
           phase: Phase.Closed,
@@ -656,8 +671,19 @@ export class Session {
     })
     this.waiting.abort()
     attempt.abort()
-    if (attempt.parked) void attempt.release().catch(ignore)
+    if (attempt.parked) attempt.releaseParked()
     return this.closing
+  }
+
+  /**
+   * A close's flush. One that a park cut short, by letting the runtime go, was skipped rather
+   * than failed: the park already committed the disk.
+   */
+  private async closingSave(attempt: Attempt, flush: boolean): Promise<ClosingSave> {
+    if (!flush) return SKIPPED_SAVE
+    const saved = await this.save()
+    if (saved.ok || !attempt.endedByPark) return { flushed: true, saved }
+    return SKIPPED_SAVE
   }
 
   /** What stopped the guest from shutting down before release, if anything did. */
@@ -1145,13 +1171,7 @@ export class Session {
         true,
       )
     } catch (error) {
-      const failure = await this.dispose()
-      if (signal.aborted || this.settleLoss(attempt)) return
-      const detail = failure ? `${describe(error)} ${failure}` : describe(error)
-      this.publish({
-        phase: Phase.Failed,
-        message: `Could not stop guest before reset. ${detail}`,
-      })
+      await this.letGo(attempt, `Could not stop guest before reset. ${describe(error)}`)
       return
     }
     if (signal.aborted) return
@@ -1167,15 +1187,30 @@ export class Session {
       })
       return
     }
-    const failure = await this.dispose()
-    if (signal.aborted || this.settleLoss(attempt)) return
-    if (failure) {
-      this.publish({ phase: Phase.Failed, message: failure })
-      return
-    }
+    if (!(await this.letGo(attempt))) return
+    // The reboot's attempt exists before Booting shows, so a close it prompts stops the reboot.
+    const next = this.renew()
     this.ownerTeardown = false
     this.publish({ phase: Phase.Booting })
-    await this.boot(this.renew(), false, record, 'Home reset.')
+    await this.boot(next, false, record, 'Home reset.')
+  }
+
+  /**
+   * Let a reset's runtime go. A loss met meanwhile decides what follows; otherwise `failure` or a
+   * failed disposal is shown. True when the reset may boot again.
+   */
+  private async letGo(attempt: Attempt, failure?: string): Promise<boolean> {
+    await this.dispose()
+    if (attempt.signal.aborted) return false
+    const { loss, failure: disposeFailure } = this.outcome(attempt)
+    if (loss) {
+      this.afterLoss(loss)
+      return false
+    }
+    const message = joined(failure, disposeFailure)
+    if (!message) return true
+    this.publish({ phase: Phase.Failed, message })
+    return false
   }
 
   close(): Promise<void> {
@@ -1219,11 +1254,10 @@ export class Session {
       await this.transition
       await options.teardown()
       // Decided now: the runtime may have parked, lost its disk or been let go during teardown.
-      const flushed = options.flush && attempt.canSave
-      const saved: CheckpointResult = flushed ? await this.save() : { ok: true }
-      const failure = await this.dispose()
+      const { flushed, saved } = await this.closingSave(attempt, options.flush && attempt.canSave)
+      await this.dispose()
       this.closing = undefined
-      const loss = attempt.takeLoss()
+      const { loss, failure } = this.outcome(attempt)
       if (loss && options.yieldsToLoss) {
         this.afterLoss(loss)
         return
@@ -1233,7 +1267,7 @@ export class Session {
     this.waiting.abort()
     attempt.abort()
     this.publish({ phase: Phase.Closed, closing: true, saveError: this.state.saveError })
-    if (attempt.parked) void attempt.release().catch(ignore)
+    if (attempt.parked) attempt.releaseParked()
     return this.closing
   }
 
@@ -1259,9 +1293,10 @@ export class Session {
     })
   }
 
-  private async dispose(): Promise<string | undefined> {
+  /** Let the attempt's runtime go; `outcome` reports what the disposal left. */
+  private async dispose(): Promise<void> {
     const { attempt, hostControl, lazyRegistration, waylandPort, waylandPending } = this
-    const settles = attempt.retire()
+    attempt.retire()
     this.booted = undefined
     this.image = undefined
     this.lazyRegistration = undefined
@@ -1279,12 +1314,6 @@ export class Session {
       const late = await waylandPending.catch(() => undefined)
       await late?.close().catch(() => {})
     }
-    if (!settles) return undefined
-    try {
-      await attempt.release()
-    } catch (error) {
-      return `Could not close the workspace. ${describe(error)}`
-    }
-    return undefined
+    await attempt.release()
   }
 }

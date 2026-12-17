@@ -10,9 +10,10 @@ export class Attempt {
   private readonly controller = new AbortController()
   private held?: Runtime
   private ending = false
-  private retired = false
+  private parkEnded = false
   private disposal?: Promise<void>
   private loss?: OwnerLoss
+  private failure?: { readonly error: unknown }
 
   get signal(): AbortSignal {
     return this.controller.signal
@@ -47,25 +48,42 @@ export class Attempt {
     return !ownershipLost && !(state.parked ?? false)
   }
 
-  /**
-   * Stop offering the runtime to new work; `release` disposes it. True only the first time, so
-   * one caller settles the disposal and a later close does not report it again.
-   */
-  retire(): boolean {
+  /** Stop offering the runtime to new work; `release` disposes it. */
+  retire(): void {
     this.ending = true
-    if (this.retired) return false
-    this.retired = true
-    return true
   }
 
   /**
-   * Dispose the runtime, once. A parked runtime's held disk waits end only here, failing with
-   * ECANCELED, so a close calls this as soon as it sees the park.
+   * Dispose the runtime, once; every caller waits for the same disposal, which never rejects. A
+   * failure is kept for the one caller that settles the attempt (`takeFailure`).
    */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= this.held?.dispose() ?? Promise.resolve()
+    this.disposal ??= (this.held?.dispose() ?? Promise.resolve()).catch((error: unknown) => {
+      this.failure = { error }
+    })
     return this.disposal
+  }
+
+  /**
+   * A close saw the runtime park. Its held disk waits end only with its disposal, failing with
+   * ECANCELED; a flush among them was cut short by the park, which already committed the disk.
+   */
+  releaseParked(): void {
+    this.parkEnded = true
+    void this.release()
+  }
+
+  /** A park ended the runtime while a close let it go: a flush it cancelled was skipped. */
+  get endedByPark(): boolean {
+    return this.parkEnded
+  }
+
+  /** Why disposal failed, taken once by the caller that settles the attempt. */
+  takeFailure(): { readonly error: unknown } | undefined {
+    const { failure } = this
+    this.failure = undefined
+    return failure
   }
 
   recordLoss(loss: OwnerLoss): void {
