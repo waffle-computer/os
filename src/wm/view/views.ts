@@ -3,7 +3,12 @@ import { WmCommandKind } from '../engine/commands'
 import type { WmFrame } from '../engine/frame'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
-import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
+import {
+  KeyboardRouter,
+  type CancellableDrag,
+  type KeyboardClient,
+  type RouterEngine,
+} from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
@@ -21,6 +26,11 @@ export interface WmViewsOptions {
   readonly onNewTerminal: () => void
   /** Shows or hides the `/dev/console` panel (Desktop mode chord). */
   readonly onToggleConsole: () => void
+  /**
+   * The overview chord: the shell clears what it draws over the windows, then calls
+   * `toggleOverview()`. `false` leaves the key to the page.
+   */
+  readonly onToggleOverview: () => boolean
   /** Runs after a frame moved, resized, showed or hid windows in the DOM. */
   readonly onLayoutApplied: () => void
   /** Overrides the document's own timers (tests). */
@@ -153,16 +163,31 @@ export class WmViews {
       {
         engine,
         output: outputId,
-        pointer,
+        drags: [pointer, this.#gestures(doc)],
         client: this.#options.client,
         keymap: this.keymap,
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
-        onToggleOverview: () => this.toggleOverview(),
+        onToggleOverview: this.#options.onToggleOverview,
       },
       signal,
     )
     this.#documents.set(doc, { pointer, keys: router.keys })
     signal.addEventListener('abort', () => this.#documents.delete(doc), { once: true })
+  }
+
+  /** The phone gestures of every output drawn on `doc`, as one drag. */
+  #gestures(doc: Document): CancellableDrag {
+    const views = () =>
+      Array.from(this.#views.values()).filter((view) => view.element.ownerDocument === doc)
+    return {
+      get active() {
+        return views().some((view) => view.gesturing)
+      },
+      cancel: () =>
+        views()
+          .map((view) => view.cancelGestures())
+          .includes(true),
+    }
   }
 }

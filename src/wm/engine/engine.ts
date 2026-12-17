@@ -134,7 +134,8 @@ function sameViewport(a: ViewportMetrics, b: ViewportMetrics): boolean {
     a.safeBottom === b.safeBottom &&
     a.safeLeft === b.safeLeft &&
     a.keyboardInsetBottom === b.keyboardInsetBottom &&
-    a.scale === b.scale
+    a.scale === b.scale &&
+    a.coarsePointer === b.coarsePointer
   )
 }
 
@@ -458,7 +459,7 @@ export class WmEngine {
   #apply(command: WmCommand, fx: PassEffects): boolean {
     switch (command.kind) {
       case WmCommandKind.AddWindow:
-        return this.#addWindow(command)
+        return this.#addWindow(command, fx)
       case WmCommandKind.UpdateWindow:
         return this.#updateWindow(command)
       case WmCommandKind.CommitSize:
@@ -528,7 +529,7 @@ export class WmEngine {
     }
   }
 
-  #addWindow(command: AddWindowCommand): boolean {
+  #addWindow(command: AddWindowCommand, fx: PassEffects): boolean {
     if (this.#windows.has(command.id)) return false
     const outputId =
       command.output !== undefined && this.#outputs.has(command.output)
@@ -555,8 +556,11 @@ export class WmEngine {
     this.#windows.set(win.id, win)
     const focus = command.focus ?? true
     this.#focusMru = focus ? [win.id].concat(this.#focusMru) : this.#focusMru.concat(win.id)
-    // A client that opens focused in Console mode presents at once.
-    if (focus) this.#consoleActive = false
+    // A client that opens focused presents at once: over the console, or out of the overview.
+    if (focus) {
+      this.#consoleActive = false
+      this.#dismissLayer(OVERVIEW_LAYER.id, DismissReason.Owner, fx)
+    }
     this.#revision++
     this.#applyRestore(win.id)
     return true
@@ -606,7 +610,7 @@ export class WmEngine {
     const fillsWorkArea = changed && REPLY_STATES.includes(state)
     if (fillsWorkArea) this.#bakeAnchor()
     // A window that starts filling the work area stops following the pointer.
-    if (fillsWorkArea && value && this.#interaction?.windowId === id) this.#interaction = null
+    if (fillsWorkArea && value && this.#dragging(id)) this.#interaction = null
     this.#windows.set(id, {
       ...win,
       requested: { ...win.requested, [state]: value },
@@ -626,7 +630,7 @@ export class WmEngine {
     output.floating.remove(id)
     output.tiling.remove(id)
     output.scroll.delete(id)
-    if (this.#interaction?.windowId === id) this.#interaction = null
+    this.#leaveInteraction(win)
     if (this.#anchor?.windowId === id) this.#anchor = null
     if (this.#windows.size === 0) this.#consoleActive = true
     this.#revision++
@@ -685,14 +689,37 @@ export class WmEngine {
     return floating ? output : null
   }
 
+  /** The most recently focused window on output `outputId` other than `except`. */
+  #frontOf(outputId: string, except: string | null = null): string | undefined {
+    return this.#focusMru.find((id) => id !== except && this.#windows.get(id)?.output === outputId)
+  }
+
   /** The front window on a single-app output starts a handle swipe. */
   #beginSwipe(outputId: string): boolean {
     const output = this.#outputs.get(outputId)
     if (!output || !this.#single(output) || this.#interaction) return false
-    const front = this.#focusMru.find((id) => this.#windows.get(id)?.output === outputId)
+    const front = this.#frontOf(outputId)
     if (front === undefined) return false
     this.#interaction = { kind: InteractionKind.Swipe, windowId: front, edge: ResizeEdge.None }
     return true
+  }
+
+  /** Whether the pointer moves or resizes window `id` (a swipe moves the whole output). */
+  #dragging(id: string): boolean {
+    const interaction = this.#interaction
+    return interaction?.windowId === id && interaction.kind !== InteractionKind.Swipe
+  }
+
+  /**
+   * Window `win` leaves its output: a move or resize of it ends, and a swipe that started on it
+   * carries on with the output's next front window (the finger is still on the handle).
+   */
+  #leaveInteraction(win: WmWindow): void {
+    const interaction = this.#interaction
+    if (interaction?.windowId !== win.id) return
+    const next =
+      interaction.kind === InteractionKind.Swipe ? this.#frontOf(win.output, win.id) : undefined
+    this.#interaction = next === undefined ? null : { ...interaction, windowId: next }
   }
 
   #beginInteraction(id: string, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
@@ -737,6 +764,8 @@ export class WmEngine {
       output.floating.move(win.id, dx, dy, computeWorkArea(output.viewport))
       return true
     }
+    // A swipe's motion belongs to the view; the engine only draws the windows it reveals.
+    if (interaction.kind !== InteractionKind.Resize) return false
     output.floating.resize(win.id, interaction.edge, dx, dy, win.constraints)
     return true
   }
@@ -762,7 +791,8 @@ export class WmEngine {
     const output = this.#outputs.get(outputId)
     if (!output || output.layout === layout) return false
     this.#bakeAnchor()
-    this.#interaction = null
+    // A swipe outlives the change: a single-app output draws the same whatever its layout.
+    if (this.#interaction?.kind !== InteractionKind.Swipe) this.#interaction = null
     output.layout = layout
     this.#revision++
     return true
@@ -842,7 +872,7 @@ export class WmEngine {
     from.floating.remove(win.id)
     from.tiling.remove(win.id)
     from.scroll.delete(win.id)
-    if (this.#interaction?.windowId === win.id) this.#interaction = null
+    this.#leaveInteraction(win)
     if (this.#anchor?.windowId === win.id) this.#anchor = null
     this.#windows.set(win.id, { ...win, output: outputId })
     to.scroll.set(win.id, fraction)

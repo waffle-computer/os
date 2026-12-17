@@ -1,5 +1,5 @@
 import type { View } from '../../terminal/terminal'
-import { MAIN_OUTPUT, WindowStateKey, type LayerEntry, type WmFrame } from '../../wm'
+import { MAIN_OUTPUT, Presentation, WindowStateKey, type LayerEntry, type WmFrame } from '../../wm'
 import { CONSOLE_PANEL_LAYER, ConsolePanel } from './console-panel'
 import { LAUNCHER_LAYER, Launcher } from './launcher'
 import { TopBar } from './top-bar'
@@ -52,7 +52,7 @@ export class DesktopUi implements ShellUi {
         setLayout: (layout) => wm.setLayout(layout),
         confirmClipboard: () => ctx.confirmClipboard(),
         exitFullscreen: (id) => wm.toggleState(id, WindowStateKey.Fullscreen),
-        toggleOverview: () => this.#toggleOverview(),
+        toggleOverview: () => this.toggleOverview(),
       },
       wm.keys,
       signal,
@@ -130,6 +130,15 @@ export class DesktopUi implements ShellUi {
     void this.#ctx.newTerminal()
   }
 
+  /** The overview comes forward over the launcher and the console panel, which close first. */
+  toggleOverview(): boolean {
+    const output = this.#ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
+    if (output?.presentation !== Presentation.Single) return false
+    this.#launcher.hide()
+    this.#panel.hide()
+    return this.#ctx.wm.toggleOverview()
+  }
+
   layerDismissed(layer: LayerEntry): boolean {
     if (layer.id === CONSOLE_PANEL_LAYER) {
       this.#panel.dismissed()
@@ -161,13 +170,6 @@ export class DesktopUi implements ShellUi {
     this.#topBar.setLive(live)
     this.#launcher.setLive(live)
     this.#render(this.#ctx.wm.engine.frame.get())
-  }
-
-  /** The overview comes forward over the launcher and the console panel, which close first. */
-  #toggleOverview(): void {
-    this.#launcher.hide()
-    this.#panel.hide()
-    this.#ctx.wm.toggleOverview()
   }
 
   #render(frame: WmFrame): void {

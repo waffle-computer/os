@@ -186,10 +186,24 @@ export class PhoneView {
     return this.#posed.has(id)
   }
 
+  /** A handle or strip drag (not just a press) is in progress. */
+  get dragging(): boolean {
+    return this.#handleSensor.dragging || this.#deckSensor.dragging
+  }
+
+  /** Abandons any press on the handle or the strip; returns whether one was a drag. */
+  cancelGestures(): boolean {
+    const handle = this.#handleSensor.cancel()
+    const deck = this.#deckSensor.cancel()
+    return handle || deck
+  }
+
   /** Opens the overview, or returns from it to the front app. */
   toggle(): boolean {
     if (!this.#active) return false
     if (this.#overview) {
+      // A strip drag still under the finger would take the return back when it lets go.
+      this.#deckSensor.cancel()
       this.#returnToFront()
       return true
     }
@@ -308,20 +322,27 @@ export class PhoneView {
   }
 
   #opened(): void {
-    this.#resetLifts()
+    this.#dropLifts()
     if (this.#motion.progress.target !== 1) this.#settle({ progress: 1, slot: this.#front }, null)
   }
 
+  /**
+   * However the overview closed (a pick that ran, Escape mid-zoom, a new window), the strip
+   * settles on the engine's front app, and a pick still on its way is dropped.
+   */
   #closed(): void {
     this.#deckSensor.cancel()
-    this.#resetLifts()
-    if (this.#pending === null) this.#settle(this.#appRest, null)
+    this.#dropLifts()
+    this.#settle(this.#appRest, null)
   }
 
-  #resetLifts(): void {
-    this.#flicked.clear()
-    for (const lift of this.#motion.lifts.values()) lift.jump(0)
-    this.#motion.lifts.clear()
+  /** Flicked cards fly on until their windows are asked to close; the rest drop back. */
+  #dropLifts(): void {
+    for (const id of Array.from(this.#motion.lifts.keys())) {
+      if (this.#flicked.get(id) === FlickState.Flying) continue
+      this.#flicked.delete(id)
+      this.#motion.lifts.delete(id)
+    }
   }
 
   /** The overview takes keyboard focus from the app, which also closes a phone's keyboard. */
@@ -346,7 +367,8 @@ export class PhoneView {
       clearPose(el)
     }
     this.#posed.clear()
-    this.#resetLifts()
+    this.#flicked.clear()
+    this.#motion.lifts.clear()
     this.#order = EMPTY_IDS
     this.#overview = false
     this.#motion.jump({ progress: 0, slot: 0 })
@@ -427,13 +449,16 @@ export class PhoneView {
 
   #step(): void {
     this.#tick = null
+    if (!this.#active) return
     const now = this.#clock.now()
     const moving = this.#motion.step(Math.min(MAX_STEP_MS, Math.max(0, now - this.#last)))
     this.#last = now
     this.#draw()
+    // Landing a flick closes a window; its render may leave the phone or start ticking.
     this.#landFlicks()
-    if (moving) {
-      this.#tick = this.#clock.requestFrame(() => this.#step())
+    if (!this.#active) return
+    if (moving || !this.#motion.resting) {
+      this.#startTicking()
       return
     }
     this.#rest()
@@ -505,9 +530,11 @@ export class PhoneView {
     if (drag?.kind !== DragKind.Handle || !app) return
     this.#drag = null
     if (end.kind !== GestureEndKind.Release) {
-      // A press that caught a switch midway and let go finishes on the nearer app.
+      // A tap that caught a switch midway finishes on the nearer app; an abandoned press or
+      // drag decides nothing and returns to the engine's front app.
       const switching = Math.round(this.#motion.slot.value) < this.#front
-      this.#finishHandle(switching ? HandleRelease.Adjacent : HandleRelease.Back, null)
+      const nearer = end.kind === GestureEndKind.Tap && switching
+      this.#finishHandle(nearer ? HandleRelease.Adjacent : HandleRelease.Back, null)
       return
     }
     const release: SwipeRelease = {
@@ -599,7 +626,7 @@ export class PhoneView {
     if (!this.#overview) return
     const release = end.kind === GestureEndKind.Release ? end.release : null
     // A flick may close its window at once, without motion: snap on the strip that is left.
-    if (release && drag.kind === DragKind.Lift) this.#releaseLift(drag.id!, release, app)
+    if (drag.kind === DragKind.Lift) this.#releaseLift(drag.id!, release, app)
     const pitch = this.#motion.pitch(app.width)
     const slotSpeed = release && drag.kind === DragKind.Pan ? -release.velocity.x / pitch : 0
     const ySpeed = release && drag.kind === DragKind.Nudge ? release.velocity.y : 0
@@ -607,9 +634,16 @@ export class PhoneView {
     this.#settle({ progress: 1, slot }, { progress: 0, slot: slotSpeed, y: ySpeed })
   }
 
-  /** A card flicked or dragged past half its height flies off and closes; others drop back. */
-  #releaseLift(id: string, release: SwipeRelease, app: WindowRect): void {
+  /**
+   * A card flicked or dragged past half its height flies off and closes; others drop back, as
+   * does an abandoned lift (no `release`).
+   */
+  #releaseLift(id: string, release: SwipeRelease | null, app: WindowRect): void {
     const lift = this.#motion.lift(id)
+    if (!release) {
+      lift.retarget(0, 0)
+      return
+    }
     const speed = release.velocity.y * MS_PER_SECOND
     const height = app.height * cardScale(this.#motion.progress.value)
     const travelled = { ...release, dy: lift.value }

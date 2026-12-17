@@ -35,8 +35,16 @@ export interface CardPlacement {
 
 export const IDENTITY_CARD: CardPlacement = { x: 0, y: 0, scale: 1 }
 
+/**
+ * A spring carrying a fast flick may overshoot progress past either end; the cards stop at the
+ * app's size and the overview's, so they never invert or grow past the screen.
+ */
+function drawnProgress(progress: number): number {
+  return Math.min(1, Math.max(0, progress))
+}
+
 export function cardScale(progress: number): number {
-  return 1 - progress * (1 - CardConst.Scale)
+  return 1 - drawnProgress(progress) * (1 - CardConst.Scale)
 }
 
 /** The distance between neighbouring card centres. */
@@ -113,7 +121,7 @@ export function handleOrigin(
 ): { x: number; y: number } {
   return {
     x: (front - pose.slot) * cardPitch(app.width, pose.progress),
-    y: -pose.progress * handleTravel(app),
+    y: -drawnProgress(pose.progress) * handleTravel(app),
   }
 }
 

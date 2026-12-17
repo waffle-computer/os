@@ -184,6 +184,8 @@ export interface ViewHarness extends EngineHarness {
   consoleToggles: number
   /** What the views read as the current time, in ms. */
   time: number
+  /** The shell's overview chord handler; the views' own toggle unless a test replaces it. */
+  toggleOverview: () => boolean
   client: KeyboardClient | null
   /** Creates a mount (with a child canvas), registers it and adds the window. */
   mount(command: AddWindowCommand): {
@@ -231,6 +233,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     onToggleConsole: () => {
       harness.consoleToggles++
     },
+    onToggleOverview: () => harness.toggleOverview(),
     onLayoutApplied: () => {
       harness.layoutApplied++
     },
@@ -241,7 +244,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     platform: init.platform ?? 'linux',
     now: () => harness.time,
   })
-  Object.assign(harness, { views })
+  Object.assign(harness, { views, toggleOverview: () => views.toggleOverview() })
   views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
   harness.mount = (command) => {
     const mount = doc.createElement('div')

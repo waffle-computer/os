@@ -160,6 +160,10 @@ main[data-form-factor='mobile'] .wos-top-app:not([hidden]) {
   min-width: 0;
   padding: 0;
 }
+/* The console button keeps the right edge while the pill is hidden (no app open). */
+main[data-form-factor='mobile'] .wos-top-end {
+  margin-left: auto;
+}
 main[data-form-factor='mobile'] .wos-launcher {
   top: calc(48px + env(safe-area-inset-top));
 }

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { DEFAULT_VIEWPORT, LayerKind, MAIN_OUTPUT, WmCommandKind } from '../../../src/wm'
-import { FakeEvent, type FakeElement } from './fake-dom'
+import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
 
 const HANDLE_Y = MOBILE_VIEWPORT.height - 10
@@ -30,13 +30,14 @@ function overviewOpen(h: ViewHarness): boolean {
   return h.engine.layers.some((layer) => layer.kind === LayerKind.Overview)
 }
 
-function pointer(type: string, at: Point, time: number): FakeEvent {
+function pointer(type: string, at: Point, time: number, init: FakeEventInit = {}): FakeEvent {
   return new FakeEvent(type, {
     pointerId: 7,
     pointerType: 'touch',
     clientX: at.x,
     clientY: at.y,
     timeStamp: time,
+    ...init,
   })
 }
 
@@ -56,6 +57,22 @@ function swipe(h: ViewHarness, target: FakeElement, from: Point, to: Point, ms: 
   h.doc.body.dispatchEvent(pointer('pointerup', to, time))
 }
 
+function escape(h: ViewHarness): { down: FakeEvent; up: FakeEvent } {
+  const target = h.doc.activeElement ?? h.doc.body
+  const down = new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
+  target.dispatchEvent(down)
+  const up = new FakeEvent('keyup', { key: 'Escape', code: 'Escape' })
+  target.dispatchEvent(up)
+  return { down, up }
+}
+
+/** Presses the handle and drags it to `to` without letting go. */
+function holdHandle(h: ViewHarness, to: Point, init: FakeEventInit = {}): void {
+  const handle = find(h, 'wos-home-handle')
+  handle.dispatchEvent(pointer('pointerdown', { x: MID_X, y: HANDLE_Y }, 0, init))
+  h.doc.body.dispatchEvent(pointer('pointermove', to, 500, init))
+}
+
 function chord(h: ViewHarness, code: string): FakeEvent {
   const event = new FakeEvent('keydown', { altKey: true, shiftKey: true, code, key: 'O' })
   h.doc.body.dispatchEvent(event)
@@ -66,15 +83,42 @@ function chord(h: ViewHarness, code: string): FakeEvent {
 /** Advances the motion clock until nothing is scheduled. */
 function settle(h: ViewHarness): void {
   for (let i = 0; i < 600 && h.clock.pending > 0; i++) {
-    h.time += 16
-    h.clock.tick()
+    step(h)
   }
   expect(h.clock.pending).toBe(0)
+}
+
+/** Advances the motion clock by one frame. */
+function step(h: ViewHarness): void {
+  h.time += 16
+  h.clock.tick()
 }
 
 function visible(h: ViewHarness): string[] {
   const windows = Array.from(h.engine.frame.get().windows.values())
   return windows.filter((view) => view.visible).map((view) => view.id)
+}
+
+/** The overview is closed and `id` fills the screen alone, drawn as itself. */
+function expectApp(h: ViewHarness, id: string): void {
+  expect(overviewOpen(h)).toBe(false)
+  expect(h.engine.focusedId).toBe(id)
+  expect(visible(h)).toEqual([id])
+  expect(h.frameOf(id).style.scale ?? '').toBe('')
+}
+
+/** A phone with motion on and the overview open at rest. */
+function animatedOverview(...ids: string[]): ViewHarness {
+  const h = phone(...ids)
+  h.doc.defaultView.prefersReducedMotion = false
+  h.views.toggleOverview()
+  settle(h)
+  return h
+}
+
+/** Flicks card `id` up and lets go. */
+function flick(h: ViewHarness, id: string): void {
+  swipe(h, card(h, id), { x: MID_X, y: 400 }, { x: MID_X, y: 300 }, 100)
 }
 
 describe('Phone home handle', () => {
@@ -122,10 +166,7 @@ describe('Phone home handle', () => {
       { x: MID_X, y: HANDLE_Y - 60 },
       1000,
     )
-    expect(overviewOpen(h)).toBe(false)
-    expect(h.engine.focusedId).toBe('t2')
-    expect(visible(h)).toEqual(['t2'])
-    expect(h.frameOf('t2').style.scale ?? '').toBe('')
+    expectApp(h, 't2')
   })
 
   test('a drag right past half the width switches to the previous app', () => {
@@ -141,6 +182,97 @@ describe('Phone home handle', () => {
     expect(h.engine.focusedId).toBe('t1')
     expect(visible(h)).toEqual(['t1'])
     expect(h.frameOf('t1').style.transform ?? '').toBe('')
+  })
+
+  test('a cancelled drag past half the width keeps the front app', () => {
+    const h = phone('t1', 't2')
+    const handle = find(h, 'wos-home-handle')
+    handle.dispatchEvent(pointer('pointerdown', { x: 60, y: HANDLE_Y }, 0))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: 300, y: HANDLE_Y }, 300))
+    h.doc.body.dispatchEvent(pointer('pointercancel', { x: 300, y: HANDLE_Y }, 400))
+    expect(h.engine.focusedId).toBe('t2')
+    expect(visible(h)).toEqual(['t2'])
+    expect(h.frameOf('t2').style.transform ?? '').toBe('')
+  })
+
+  test('Escape abandons a handle drag and is consumed with its release', () => {
+    const h = phone('t1', 't2')
+    holdHandle(h, { x: MID_X, y: HANDLE_Y - 300 })
+    expect(visible(h).toSorted()).toEqual(['t1', 't2'])
+    const { down, up } = escape(h)
+    expect(down.defaultPrevented).toBe(true)
+    expect(up.defaultPrevented).toBe(true)
+    expect(visible(h)).toEqual(['t2'])
+    expect(h.frameOf('t2').style.scale ?? '').toBe('')
+    // The finger lifting later decides nothing.
+    h.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X, y: HANDLE_Y - 300 }, 600))
+    expect(overviewOpen(h)).toBe(false)
+    expect(h.engine.focusedId).toBe('t2')
+  })
+
+  test('Escape that abandons a handle drag also ends a half-typed scope chord', () => {
+    const h = phone('t1', 't2')
+    const keys = h.views.keys(h.doc as unknown as Document)!
+    const calls: string[] = []
+    const node = keys.dispatcher.createNode({
+      parent: keys.root,
+      context: 'Scope',
+      commands: {
+        'test.chord': () => {
+          calls.push('chord')
+          return true
+        },
+      },
+    })
+    const element = h.doc.createElement('div')
+    h.doc.body.append(element)
+    keys.dispatcher.attachElement(node, element as unknown as HTMLElement)
+    keys.addKeymap([{ keys: 'Mod+K Mod+C', command: 'test.chord', context: 'Scope' }])
+    element.focus()
+    element.dispatchEvent(new FakeEvent('keydown', { ctrlKey: true, key: 'k', code: 'KeyK' }))
+    holdHandle(h, { x: MID_X, y: HANDLE_Y - 300 })
+    expect(escape(h).down.defaultPrevented).toBe(true)
+    element.dispatchEvent(new FakeEvent('keydown', { ctrlKey: true, key: 'c', code: 'KeyC' }))
+    expect(calls).toEqual([])
+  })
+
+  test('losing window focus abandons a handle drag', () => {
+    const h = phone('t1', 't2')
+    holdHandle(h, { x: MID_X, y: HANDLE_Y - 300 })
+    h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+    expect(visible(h)).toEqual(['t2'])
+    expect(h.frameOf('t2').style.scale ?? '').toBe('')
+    swipe(
+      h,
+      find(h, 'wos-home-handle'),
+      { x: MID_X, y: HANDLE_Y },
+      { x: MID_X, y: HANDLE_Y - 300 },
+      1000,
+    )
+    expect(overviewOpen(h)).toBe(true)
+  })
+
+  test('a new press replaces one whose pointerup never came', () => {
+    const h = phone('t1', 't2')
+    holdHandle(h, { x: MID_X, y: HANDLE_Y - 100 })
+    const handle = find(h, 'wos-home-handle')
+    const next = { pointerId: 8 }
+    handle.dispatchEvent(pointer('pointerdown', { x: MID_X, y: HANDLE_Y }, 1000, next))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X, y: HANDLE_Y - 150 }, 1500, next))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X, y: HANDLE_Y - 300 }, 2000, next))
+    h.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X, y: HANDLE_Y - 300 }, 2000, next))
+    expect(overviewOpen(h)).toBe(true)
+  })
+
+  test('a mouse that moves with its button up lets go of the drag where it last was', () => {
+    const h = phone('t1', 't2')
+    const mouse = { pointerId: 1, pointerType: 'mouse', buttons: 1 }
+    holdHandle(h, { x: MID_X, y: HANDLE_Y - 300 }, mouse)
+    expect(overviewOpen(h)).toBe(false)
+    h.doc.body.dispatchEvent(
+      pointer('pointermove', { x: MID_X, y: HANDLE_Y }, 1500, { ...mouse, buttons: 0 }),
+    )
+    expect(overviewOpen(h)).toBe(true)
   })
 
   test('presses at the screen edge belong to the browser', () => {
@@ -204,6 +336,70 @@ describe('Phone overview', () => {
     expect(h.engine.focusedId).toBe('t2')
   })
 
+  test('Alt+Shift+O mid-swipe opens it without switching apps', () => {
+    const h = phone('t1', 't2')
+    const handle = find(h, 'wos-home-handle')
+    handle.dispatchEvent(pointer('pointerdown', { x: 60, y: HANDLE_Y }, 0))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: 300, y: HANDLE_Y }, 300))
+    chord(h, 'KeyO')
+    expect(overviewOpen(h)).toBe(true)
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.recentIds[0]).toBe('t2')
+    chord(h, 'KeyO')
+    expect(h.engine.focusedId).toBe('t2')
+  })
+
+  test('Alt+Shift+O mid-drag on the strip still returns to the front app', () => {
+    const h = phone('t1', 't2')
+    h.views.toggleOverview()
+    const strip = find(h, 'wos-overview')
+    strip.dispatchEvent(pointer('pointerdown', { x: MID_X, y: 300 }, 0))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X + 200, y: 300 }, 300))
+    chord(h, 'KeyO')
+    h.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X + 200, y: 300 }, 400))
+    expect(overviewOpen(h)).toBe(false)
+    expect(h.engine.focusedId).toBe('t2')
+  })
+
+  test('the overview chord goes through the shell, which may clear its own layers first', () => {
+    const h = phone('t1', 't2')
+    const asked: boolean[] = []
+    h.toggleOverview = () => {
+      asked.push(true)
+      return true
+    }
+    expect(chord(h, 'KeyO').defaultPrevented).toBe(true)
+    expect(asked).toEqual([true])
+    expect(overviewOpen(h)).toBe(false)
+  })
+
+  test('a lift abandoned mid-drag drops the card back', () => {
+    const h = phone('t1', 't2')
+    h.views.toggleOverview()
+    const lift = (id: string) => h.frameOf(id).style.transform?.split(', ')[1]
+    card(h, 't1').dispatchEvent(pointer('pointerdown', { x: MID_X, y: 400 }, 0))
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X, y: 250 }, 300))
+    expect(lift('t1')).not.toBe(lift('t2'))
+    h.doc.body.dispatchEvent(pointer('pointercancel', { x: MID_X, y: 250 }, 300))
+    expect(h.log.closes).toEqual([])
+    expect(lift('t1')).toBe(lift('t2'))
+  })
+
+  test('a drag let go outside the strip never eats a later keyboard click', () => {
+    const h = phone('t1', 't2')
+    h.views.toggleOverview()
+    const pan = (): void =>
+      swipe(h, card(h, 't1'), { x: MID_X, y: 400 }, { x: MID_X + 40, y: 400 }, 200)
+    pan()
+    // The click a drag's own pointerup makes is eaten…
+    card(h, 't1').dispatchEvent(new FakeEvent('click', { detail: 1 }))
+    expect(overviewOpen(h)).toBe(true)
+    pan()
+    // …but one from the keyboard picks the card.
+    card(h, 't1').click()
+    expect(overviewOpen(h)).toBe(false)
+    expect(h.engine.focusedId).toBe('t1')
+  })
+
   test('Alt+Shift+O toggles it on a phone and passes through elsewhere', () => {
     const h = phone('t1', 't2')
     expect(chord(h, 'KeyO').defaultPrevented).toBe(true)
@@ -244,8 +440,7 @@ describe('Phone motion', () => {
     expect(h.frameOf('t2').style.scale).toBe('0.6')
     card(h, 't1').click()
     expect(overviewOpen(h)).toBe(true)
-    h.time += 16
-    h.clock.tick()
+    step(h)
     const scale = Number(h.frameOf('t1').style.scale)
     expect(scale).toBeGreaterThan(0.6)
     expect(scale).toBeLessThan(1)
@@ -256,13 +451,9 @@ describe('Phone motion', () => {
   })
 
   test('a press on the glass catches the strip mid-zoom and keeps the overview', () => {
-    const h = phone('t1', 't2')
-    h.doc.defaultView.prefersReducedMotion = false
-    h.views.toggleOverview()
-    settle(h)
+    const h = animatedOverview('t1', 't2')
     card(h, 't1').click()
-    h.time += 16
-    h.clock.tick()
+    step(h)
     swipe(h, find(h, 'wos-overview'), { x: MID_X, y: 300 }, { x: MID_X - 30, y: 300 }, 200)
     settle(h)
     expect(overviewOpen(h)).toBe(true)
@@ -275,8 +466,7 @@ describe('Phone motion', () => {
     h.doc.defaultView.prefersReducedMotion = false
     const handle = find(h, 'wos-home-handle')
     swipe(h, handle, { x: 60, y: HANDLE_Y }, { x: 300, y: HANDLE_Y }, 1000)
-    h.time += 16
-    h.clock.tick()
+    step(h)
     expect(h.engine.focusedId).toBe('t2')
     handle.dispatchEvent(pointer('pointerdown', { x: MID_X, y: HANDLE_Y }, 5000))
     h.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X, y: HANDLE_Y }, 5050))
@@ -285,12 +475,69 @@ describe('Phone motion', () => {
     expect(visible(h)).toEqual(['t1'])
   })
 
-  test('a flicked card closes its window only once it is out of sight', () => {
-    const h = phone('t1', 't2')
-    h.doc.defaultView.prefersReducedMotion = false
-    h.views.toggleOverview()
+  test('Escape mid-zoom returns to the front app and drops the pick', () => {
+    const h = animatedOverview('t1', 't2')
+    card(h, 't1').click()
+    step(h)
+    expect(escape(h).down.defaultPrevented).toBe(true)
+    expect(overviewOpen(h)).toBe(false)
     settle(h)
-    swipe(h, card(h, 't1'), { x: MID_X, y: 400 }, { x: MID_X, y: 300 }, 100)
+    expectApp(h, 't2')
+  })
+
+  test('a card flicked just before the overview closes still closes its window', () => {
+    const h = animatedOverview('t1', 't2')
+    flick(h, 't1')
+    escape(h)
+    expect(overviewOpen(h)).toBe(false)
+    settle(h)
+    expect(h.log.closes).toEqual(['t1'])
+    expect(h.engine.focusedId).toBe('t2')
+  })
+
+  test('cards that close while others still fly keep one animation loop', () => {
+    const h = animatedOverview('t1', 't2', 't3')
+    const flush = h.onEffect
+    h.onEffect = (name) => {
+      flush?.(name)
+      if (name !== 'closeRequested') return
+      h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: h.log.closes.at(-1)! }])
+    }
+    flick(h, 't1')
+    for (let i = 0; i < 3; i++) {
+      step(h)
+    }
+    flick(h, 't2')
+    for (let i = 0; i < 600 && h.clock.pending > 0; i++) {
+      step(h)
+      expect(h.clock.pending).toBeLessThanOrEqual(1)
+    }
+    expect(h.log.closes).toEqual(['t1', 't2'])
+    expect(h.engine.windowIds).toEqual(['t3'])
+  })
+
+  test('a fast flick in a short window never turns the cards inside out', () => {
+    const h = createViews({ viewport: { ...MOBILE_VIEWPORT, height: 300 } })
+    h.mount(addTerminal('t1'))
+    h.mount(addTerminal('t2'))
+    h.doc.defaultView.prefersReducedMotion = false
+    swipe(h, find(h, 'wos-home-handle'), { x: MID_X, y: 290 }, { x: MID_X, y: 230 }, 3)
+    expect(overviewOpen(h)).toBe(true)
+    const scales: number[] = []
+    for (let i = 0; i < 600 && h.clock.pending > 0; i++) {
+      step(h)
+      for (const id of ['t1', 't2']) {
+        const scale = h.frameOf(id).style.scale
+        scales.push(scale ? Number(scale) : 1)
+      }
+    }
+    expect(Math.min(...scales)).toBeGreaterThanOrEqual(0.6)
+    expect(Math.max(...scales)).toBeLessThanOrEqual(1)
+  })
+
+  test('a flicked card closes its window only once it is out of sight', () => {
+    const h = animatedOverview('t1', 't2')
+    flick(h, 't1')
     expect(h.log.closes).toEqual([])
     settle(h)
     expect(h.log.closes).toEqual(['t1'])

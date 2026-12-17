@@ -1,3 +1,4 @@
+import { DomPointer, PointerDomEvent } from './pointer'
 import { axisIntent, SwipeTracker, type GestureAxisValue, type SwipeRelease } from './swipe'
 
 export const GestureEndKind = {
@@ -5,7 +6,10 @@ export const GestureEndKind = {
   Release: 'release',
   /** The press lifted before it became a drag. */
   Tap: 'tap',
-  /** The press or drag was abandoned: pointer cancel, a hidden page, the owner. */
+  /**
+   * The press or drag was abandoned: pointer cancel, a hidden page, the owner, or a press whose
+   * pointerup never arrived.
+   */
   Cancel: 'cancel',
 } as const
 
@@ -27,18 +31,6 @@ export interface GestureHandler {
 const TAP: GestureEnd = { kind: GestureEndKind.Tap }
 const CANCEL: GestureEnd = { kind: GestureEndKind.Cancel }
 
-const GestureDomEvent = {
-  PointerDown: 'pointerdown',
-  PointerMove: 'pointermove',
-  PointerUp: 'pointerup',
-  PointerCancel: 'pointercancel',
-  Click: 'click',
-  VisibilityChange: 'visibilitychange',
-} as const
-
-const PRIMARY_BUTTON = 0
-const HIDDEN_VISIBILITY = 'hidden'
-
 interface CaptureTarget {
   setPointerCapture?(pointerId: number): void
 }
@@ -51,6 +43,9 @@ interface Press {
   readonly tracker: SwipeTracker
   readonly abort: AbortController
   dragging: boolean
+  /** Where the pointer was last seen. */
+  lastX: number
+  lastY: number
 }
 
 /**
@@ -58,7 +53,8 @@ interface Press {
  * `GestureHandler`: one primary pointer at a time, an 8 px axis-intent threshold, every move fed
  * to a `SwipeTracker`, and the click after a drag suppressed. Moves are read from the document
  * for the press's lifetime, so a drag keeps going outside the surface even where pointer capture
- * is unavailable.
+ * is unavailable. A press whose pointerup never arrived ends at the next sign of it: a mouse
+ * moving with its button up, or a new primary press.
  */
 export class GestureSensor implements EventListenerObject {
   readonly #el: HTMLElement
@@ -76,8 +72,8 @@ export class GestureSensor implements EventListenerObject {
       this.#disposed = true
       return
     }
-    el.addEventListener(GestureDomEvent.PointerDown, this, { signal })
-    el.addEventListener(GestureDomEvent.Click, this, { capture: true, signal })
+    el.addEventListener(PointerDomEvent.PointerDown, this, { signal })
+    el.addEventListener(PointerDomEvent.Click, this, { capture: true, signal })
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
   }
 
@@ -97,26 +93,36 @@ export class GestureSensor implements EventListenerObject {
 
   handleEvent(event: Event): void {
     switch (event.type) {
-      case GestureDomEvent.PointerDown:
+      // The surface's own listeners…
+      case PointerDomEvent.PointerDown:
         return this.#onDown(event as PointerEvent)
-      case GestureDomEvent.PointerMove:
-        return this.#onMove(event as PointerEvent)
-      case GestureDomEvent.PointerUp:
-        return this.#onUp(event as PointerEvent)
-      case GestureDomEvent.PointerCancel:
-        if ((event as PointerEvent).pointerId === this.#press?.pointerId) this.cancel()
-        return
-      case GestureDomEvent.Click:
+      case PointerDomEvent.Click:
         return this.#onClick(event)
-      case GestureDomEvent.VisibilityChange:
-        if (this.#doc.visibilityState === HIDDEN_VISIBILITY) this.cancel()
+      // …and the document's, for the press's lifetime.
+      case PointerDomEvent.PointerMove:
+        return this.#onMove(event as PointerEvent)
+      case PointerDomEvent.PointerUp:
+        return this.#onUp(event as PointerEvent)
+      case PointerDomEvent.PointerCancel:
+      case PointerDomEvent.VisibilityChange:
+        if (this.#abandons(event)) this.cancel()
         return
     }
   }
 
+  /** The browser took the press's pointer, or the page was hidden. */
+  #abandons(event: Event): boolean {
+    if (event.type === PointerDomEvent.VisibilityChange) {
+      return this.#doc.visibilityState === DomPointer.HiddenVisibility
+    }
+    return (event as PointerEvent).pointerId === this.#press?.pointerId
+  }
+
   #onDown(event: PointerEvent): void {
     this.#suppressClick = false
-    if (this.#disposed || this.#press || !event.isPrimary || event.button !== PRIMARY_BUTTON) return
+    if (this.#disposed || !event.isPrimary || event.button !== DomPointer.PrimaryButton) return
+    // A new primary press means the last one was let go where no pointerup reached us.
+    this.cancel()
     if (!this.#handler.press(event)) return
     // No compatibility mousedown: the terminal keeps its input focus until the drag decides.
     event.preventDefault()
@@ -128,14 +134,16 @@ export class GestureSensor implements EventListenerObject {
       tracker: new SwipeTracker(),
       abort: new AbortController(),
       dragging: false,
+      lastX: event.clientX,
+      lastY: event.clientY,
     }
     press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
     this.#press = press
     const options = { capture: true, signal: press.abort.signal }
-    this.#doc.addEventListener(GestureDomEvent.PointerMove, this, options)
-    this.#doc.addEventListener(GestureDomEvent.PointerUp, this, options)
-    this.#doc.addEventListener(GestureDomEvent.PointerCancel, this, options)
-    this.#doc.addEventListener(GestureDomEvent.VisibilityChange, this, options)
+    this.#doc.addEventListener(PointerDomEvent.PointerMove, this, options)
+    this.#doc.addEventListener(PointerDomEvent.PointerUp, this, options)
+    this.#doc.addEventListener(PointerDomEvent.PointerCancel, this, options)
+    this.#doc.addEventListener(PointerDomEvent.VisibilityChange, this, options)
     this.#capture(event.pointerId)
   }
 
@@ -153,9 +161,15 @@ export class GestureSensor implements EventListenerObject {
   #onMove(event: PointerEvent): void {
     const press = this.#press
     if (!press || event.pointerId !== press.pointerId) return
+    const released = (event.buttons & DomPointer.PrimaryButtonMask) === 0
+    // A mouse or pen moving with its button up was let go where no pointerup reached us.
+    if (released && event.pointerType !== DomPointer.Touch) {
+      this.#finish(press, event.timeStamp, CANCEL)
+      return
+    }
+    this.#see(press, event)
     const dx = event.clientX - press.x
     const dy = event.clientY - press.y
-    press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
     if (!press.dragging) {
       const axis = axisIntent(dx, dy)
       if (axis === null) return
@@ -168,26 +182,41 @@ export class GestureSensor implements EventListenerObject {
   #onUp(event: PointerEvent): void {
     const press = this.#press
     if (!press || event.pointerId !== press.pointerId) return
+    this.#see(press, event)
+    this.#suppressClick = press.dragging
+    this.#finish(press, event.timeStamp, TAP)
+  }
+
+  #see(press: Press, event: PointerEvent): void {
+    press.lastX = event.clientX
+    press.lastY = event.clientY
+    press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
+  }
+
+  /** Ends `press` where the pointer was last seen at `time`: a drag is released. */
+  #finish(press: Press, time: number, undragged: GestureEnd): void {
     this.#end(press)
     if (!press.dragging) {
-      this.#handler.end(TAP)
+      this.#handler.end(undragged)
       return
     }
-    this.#suppressClick = true
-    press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
     const release: SwipeRelease = {
-      dx: event.clientX - press.x,
-      dy: event.clientY - press.y,
-      velocity: press.tracker.velocity(event.timeStamp),
-      durationMs: Math.max(0, event.timeStamp - press.time),
+      dx: press.lastX - press.x,
+      dy: press.lastY - press.y,
+      velocity: press.tracker.velocity(time),
+      durationMs: Math.max(0, time - press.time),
     }
     this.#handler.end({ kind: GestureEndKind.Release, release })
   }
 
-  /** A drag is not a tap: the click that may follow it never reaches a card. */
+  /**
+   * A drag is not a tap: the click that may follow it never reaches a card. Only the click right
+   * after the drag's pointerup is eaten; a keyboard click (`detail` 0) never follows a drag.
+   */
   #onClick(event: Event): void {
-    if (!this.#suppressClick) return
+    const suppress = this.#suppressClick && (event as MouseEvent).detail !== 0
     this.#suppressClick = false
+    if (!suppress) return
     event.preventDefault()
     event.stopPropagation()
   }

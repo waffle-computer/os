@@ -246,6 +246,10 @@ class Shell implements ShellWmCallbacks {
     this.#ui.toggleConsole()
   }
 
+  toggleOverview(): boolean {
+    return this.#ui.toggleOverview()
+  }
+
   keyboard(): KeyboardClient | null {
     const host = this.#compositor
     if (!host) return null

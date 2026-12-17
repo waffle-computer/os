@@ -27,6 +27,8 @@ export interface ShellWmCallbacks extends WmEffectsPort {
   layoutApplied(): void
   newTerminal(): void
   toggleConsole(): void
+  /** The overview chord; `false` leaves the key to the page. */
+  toggleOverview(): boolean
   keyboard(): KeyboardClient | null
 }
 
@@ -95,6 +97,7 @@ export class ShellWm {
       client: () => callbacks.keyboard(),
       onNewTerminal: () => callbacks.newTerminal(),
       onToggleConsole: () => callbacks.toggleConsole(),
+      onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
     })
     this.compositorPort = {

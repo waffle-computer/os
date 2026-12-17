@@ -47,6 +47,8 @@ export interface ShellUi {
   toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */
   newTerminal(): void
+  /** The overview chord: opens or closes the phone overview; `false` leaves the key alone. */
+  toggleOverview(): boolean
   /** A layer this mode owns closed; `false` when it is not one of its own. */
   layerDismissed(layer: LayerEntry): boolean
   /** No window has focus any more. */

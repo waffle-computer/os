@@ -352,6 +352,16 @@ export class FrameView {
     return this.#phone.toggle()
   }
 
+  /** A phone handle or strip drag is in progress. */
+  get gesturing(): boolean {
+    return this.#phone.dragging
+  }
+
+  /** Abandons any phone handle or strip press; returns whether one was a drag. */
+  cancelGestures(): boolean {
+    return this.#phone.cancelGestures()
+  }
+
   render(frame: WmFrame): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return

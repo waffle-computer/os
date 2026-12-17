@@ -5,10 +5,12 @@ import {
   FormFactor,
   LayerKind,
   LayoutConst,
+  LayoutMode,
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   Presentation,
   ShellMode,
+  WindowStateKey,
   WmCommandKind,
   type LayerEntry,
   type WmCommand,
@@ -83,6 +85,22 @@ describe('Single-app presentation', () => {
     expect(output(wide).appRect).toBeNull()
   })
 
+  test('a pointer that turns coarse on an unchanged size makes the output a phone', () => {
+    const fine = { ...MOBILE_VIEWPORT, coarsePointer: false }
+    const h = createEngine({ shell: ShellMode.Desktop, viewport: fine })
+    h.engine.run([addTerminal('t1'), addTerminal('t2')])
+    expect(output(h).presentation).toBe(Presentation.Windows)
+    h.engine.run([
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
+    ])
+    expect(output(h).formFactor).toBe(FormFactor.Mobile)
+    expect(output(h).presentation).toBe(Presentation.Single)
+    expect(visibleIds(h)).toEqual(['t2'])
+    h.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: fine }])
+    expect(output(h).presentation).toBe(Presentation.Windows)
+    expect(visibleIds(h).toSorted()).toEqual(['t1', 't2'])
+  })
+
   test('hidden windows are configured at the app size and told they are maximized', () => {
     const h = createEngine({ shell: ShellMode.Desktop, viewport: MOBILE_VIEWPORT })
     h.engine.run([addWayland('wl-1', SIZE), addWayland('wl-2', SIZE)])
@@ -115,6 +133,62 @@ describe('Single-app presentation', () => {
     expect(desktop.engine.interacting).toBe(true)
   })
 
+  test('a swipe outlives a client filling the screen and a layout change', () => {
+    const h = phone(addWayland('wl-1', SIZE), addWayland('wl-2', SIZE))
+    h.engine.run([BEGIN_SWIPE])
+    h.engine.run([
+      {
+        kind: WmCommandKind.StateRequest,
+        id: 'wl-2',
+        state: WindowStateKey.Maximized,
+        value: true,
+      },
+      {
+        kind: WmCommandKind.StateRequest,
+        id: 'wl-2',
+        state: WindowStateKey.Fullscreen,
+        value: true,
+      },
+    ])
+    expect(visibleIds(h).toSorted()).toEqual(['wl-1', 'wl-2'])
+    h.engine.run([
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
+    ])
+    expect(visibleIds(h).toSorted()).toEqual(['wl-1', 'wl-2'])
+    h.engine.run([END_SWIPE])
+    expect(visibleIds(h)).toEqual(['wl-2'])
+  })
+
+  test('a swipe whose app closes carries on with the next one in front', () => {
+    const h = phone(addTerminal('t1'), addTerminal('t2'), addTerminal('t3'))
+    h.engine.run([BEGIN_SWIPE, { kind: WmCommandKind.RemoveWindow, id: 't3' }])
+    expect(visibleIds(h).toSorted()).toEqual(['t1', 't2'])
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't2' }])
+    expect(visibleIds(h)).toEqual(['t1'])
+    h.engine.run([END_SWIPE, addTerminal('t4'), BEGIN_SWIPE])
+    expect(visibleIds(h).toSorted()).toEqual(['t1', 't4'])
+  })
+
+  test('pointer deltas during a swipe never resize the front window', () => {
+    const h = createEngine({ shell: ShellMode.Desktop })
+    h.engine.run([addWayland('wl-1', SIZE, { restoreKey: 'app' })])
+    const rect = () => h.engine.serialize().windows[0]!.rect
+    const before = rect()
+    expect(before).not.toBeNull()
+    h.engine.run([
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
+      {
+        kind: WmCommandKind.UpdateWindow,
+        id: 'wl-1',
+        constraints: { minWidth: 600, minHeight: 500 },
+      },
+      BEGIN_SWIPE,
+      { kind: WmCommandKind.PointerDelta, dx: 30, dy: -40 },
+      END_SWIPE,
+    ])
+    expect(rect()).toEqual(before)
+  })
+
   test('leaving the phone ends a swipe', () => {
     const h = phone(addTerminal('t1'), addTerminal('t2'))
     h.engine.run([BEGIN_SWIPE])
@@ -143,6 +217,17 @@ describe('Overview', () => {
     ])
     expect(h.engine.focusedId).toBe('t1')
     expect(visibleIds(h)).toEqual(['t1'])
+    expect(h.log.dismissed).toEqual([])
+  })
+
+  test('an app that opens focused closes it; one that opens behind does not', () => {
+    const h = phone(addTerminal('t1'))
+    h.engine.run([OPEN_OVERVIEW, addTerminal('t2', { focus: false })])
+    expect(h.engine.layers.map((layer) => layer.id)).toEqual([OVERVIEW_LAYER.id])
+    h.engine.run([addTerminal('t3')])
+    expect(h.engine.layers).toEqual([])
+    expect(h.engine.focusedId).toBe('t3')
+    expect(visibleIds(h)).toEqual(['t3'])
     expect(h.log.dismissed).toEqual([])
   })
 

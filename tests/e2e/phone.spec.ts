@@ -255,11 +255,38 @@ test('the app stays fitted above the keyboard and ignores pinch zoom', async ({ 
 
 test('Alt+Shift+O and Escape open and close the overview from a keyboard', async ({ page }) => {
   await openDesktop(page)
+  // The overview comes forward over an open launcher, which closes first.
+  await page.locator('.wos-top-launcher').click()
+  await expect(page.locator('.wos-launcher')).toBeVisible()
   await page.keyboard.press('Alt+Shift+O')
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
+  await expect(page.locator('.wos-launcher')).toBeHidden()
   await expect(card(page, FIRST_TERMINAL)).toBeFocused()
   await page.keyboard.press('Escape')
   await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
   await expect.poll(async () => (await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
   await command(page, 'echo KEYBOARD_OVERVIEW_OK', 'KEYBOARD_OVERVIEW_OK')
+
+  // A new terminal opened from the overview takes the screen.
+  await page.keyboard.press('Alt+Shift+O')
+  await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(true)
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect.poll(async () => (await snapshot(page)).windowIds.length).toBe(2)
+  await expect.poll(async () => (await snapshot(page)).overviewOpen).toBe(false)
+  await expect(glass(page)).toBeHidden()
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect(appPill(page)).toContainText('Terminal 2')
+})
+
+test('the console button keeps the right edge of the status bar with no app open', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  const consoleButton = page.locator('.wos-top-console')
+  await expect(appPill(page)).toBeVisible()
+  const withApp = (await consoleButton.boundingBox())!
+  await submit(page, 'exit')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  await expect(appPill(page)).toBeHidden()
+  expect(await consoleButton.boundingBox()).toEqual(withApp)
 })

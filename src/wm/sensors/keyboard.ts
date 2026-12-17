@@ -51,10 +51,19 @@ export interface KeyboardClient {
   blur(): void
 }
 
+/** A pointer drag that Escape and a lost window focus abandon. */
+export interface CancellableDrag {
+  /** A drag (not just a press) is in progress. */
+  readonly active: boolean
+  /** Abandons the press or drag; returns whether a drag was in progress. */
+  cancel(): boolean
+}
+
 export interface KeyboardRouterOptions {
   readonly engine: RouterEngine
   readonly output: string
-  readonly pointer: { readonly active: boolean; cancel(): boolean }
+  /** Window-chrome drags and the phone's gestures on this document. */
+  readonly drags: readonly CancellableDrag[]
   readonly client: () => KeyboardClient | null
   /** The shared keymap; the router owns this document's dispatcher for it. */
   readonly keymap: Keymap
@@ -138,7 +147,7 @@ export class KeyboardRouter implements EventListenerObject {
     if (event.type !== KeyboardDomEvent.Blur) return
     this.#consumedCodes.clear()
     this.#options.client()?.blur()
-    this.#options.pointer.cancel()
+    for (const drag of this.#options.drags) drag.cancel()
   }
 
   #onKeyDown(event: KeyboardEvent): void {
@@ -174,15 +183,24 @@ export class KeyboardRouter implements EventListenerObject {
 
   #routeEscape(event: KeyboardEvent): boolean {
     if (event.key !== ESCAPE_KEY) return false
-    const { engine, pointer } = this.#options
-    if (pointer.active && pointer.cancel()) {
+    if (this.#cancelDrags()) {
       this.#consume(event)
       return true
     }
+    const { engine } = this.#options
     if (!engine.layers.some((layer) => layer.dismissOnEscape)) return false
     this.#consume(event)
     engine.run([{ kind: WmCommandKind.LayerEscape }])
     return true
+  }
+
+  /** Escape abandons every drag in progress; returns whether there was one. */
+  #cancelDrags(): boolean {
+    let cancelled = false
+    for (const drag of this.#options.drags) {
+      if (drag.active && drag.cancel()) cancelled = true
+    }
+    return cancelled
   }
 
   #onKeyUp(event: KeyboardEvent): void {

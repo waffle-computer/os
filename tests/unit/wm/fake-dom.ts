@@ -29,6 +29,8 @@ export interface FakeEventInit {
   metaKey?: boolean
   /** Milliseconds; gestures read their velocity from it. */
   timeStamp?: number
+  /** A click's press count: 0 for keyboard and scripted clicks, as `el.click()` makes. */
+  detail?: number
 }
 
 export class FakeEvent {
@@ -51,6 +53,7 @@ export class FakeEvent {
   readonly ctrlKey: boolean
   readonly metaKey: boolean
   readonly timeStamp: number
+  readonly detail: number
   target: FakeElement | FakeWindow | null = null
   defaultPrevented = false
   propagationStopped = false
@@ -78,6 +81,7 @@ export class FakeEvent {
     this.ctrlKey = init.ctrlKey ?? false
     this.metaKey = init.metaKey ?? false
     this.timeStamp = init.timeStamp ?? 0
+    this.detail = init.detail ?? 0
   }
 
   getModifierState(): boolean {
