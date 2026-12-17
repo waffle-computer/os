@@ -16,6 +16,9 @@ const Visibility = { Hidden: 'hidden', Visible: 'visible' } as const
 const Outcome = { Closed: 'closed', Hung: 'hung' } as const
 /** Generous: a close held by the parked disk never settles at all. */
 const CLOSE_CAP_MS = 30_000
+/** A park that has not finished by now gave up. */
+const PARK_ATTEMPT_MS = 15_000
+const PARK_CAP_MS = 90_000
 type Visibility = (typeof Visibility)[keyof typeof Visibility]
 /** Reported from inside `createRuntime`. */
 const OPENING_STAGE = RuntimeStartupStage.Opening
@@ -60,6 +63,20 @@ async function setVisibility(page: Page, visibility: Visibility) {
     },
     { value: visibility, hidden: Visibility.Hidden },
   )
+}
+
+/**
+ * Hide the page until it parks. A park gives up when a busy disk cannot commit within its budget,
+ * and packages still install after the prompt, so the page may have to come back and hide again.
+ */
+async function park(page: Page) {
+  await expect(async () => {
+    await setVisibility(page, Visibility.Visible)
+    await setVisibility(page, Visibility.Hidden)
+    await expect
+      .poll(async () => (await sessionState(page)).parked, { timeout: PARK_ATTEMPT_MS })
+      .toBe(true)
+  }).toPass({ timeout: PARK_CAP_MS })
 }
 
 /** Hide the page, once, as the next runtime's filesystem starts to open. */
@@ -166,8 +183,7 @@ test('a hidden page parks and resumes in place with the same boot', async ({ pag
   await command(page, 'echo before > ~/park-note')
   const { bootId } = await sessionState(page)
 
-  await setVisibility(page, Visibility.Hidden)
-  await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
+  await park(page)
   expect(await sessionState(page)).toMatchObject({ phase: Phase.Ready, bootId })
 
   await setVisibility(page, Visibility.Visible)
@@ -178,8 +194,7 @@ test('a hidden page parks and resumes in place with the same boot', async ({ pag
 
 /** Park `page`, then boot the workspace in a second tab that writes it and closes. */
 async function runInAnotherTab(page: Page) {
-  await setVisibility(page, Visibility.Hidden)
-  await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
+  await park(page)
 
   // The parked page holds no lock, so a second tab boots and writes the workspace.
   const second = await page.context().newPage()
@@ -229,8 +244,7 @@ for (const { name, mode, use } of SHELLS) {
       await command(page, 'echo after', 'after')
 
       // Parking and resuming publishes Ready again for the same boot: it stays dismissed.
-      await setVisibility(page, Visibility.Hidden)
-      await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
+      await park(page)
       await setVisibility(page, Visibility.Visible)
       await expect.poll(async () => (await sessionState(page)).parked).toBe(false)
       expect(await sessionState(page)).toMatchObject({
@@ -248,8 +262,7 @@ test('closing a parked page with work held at its disk ends that work, and the p
 }) => {
   await open(page)
   await parkWhenHidden(page)
-  await setVisibility(page, Visibility.Hidden)
-  await expect.poll(async () => (await sessionState(page)).parked).toBe(true)
+  await park(page)
 
   const session = await current(page)
   const outcome = await session.evaluate(
