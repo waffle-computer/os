@@ -1,5 +1,5 @@
 import type { Session } from '../session/session'
-import { HaltReason, Phase, Remedy, type State } from '../session/state'
+import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
 import { describe } from '../session/storage'
 import {
   BannerCommand,
@@ -14,11 +14,10 @@ const TITLE_BASE = 'Waffle OS'
 export const RecoveryBanner = {
   /** Booting waits on a previous owner of the workspace; it has nothing to act on. */
   Waiting: 'waiting',
+  /** Another tab runs Waffle OS; this one starts by itself once that tab closes. */
+  Following: 'following',
   Halted: 'halted',
-  Released: 'released',
-  Paused: 'paused',
   Error: 'error',
-  Busy: 'busy',
 } as const
 
 /** Host confirmations requested while a shell is live; they never take focus. */
@@ -26,7 +25,6 @@ export const LiveConfirm = {
   Reset: 'reset-home',
   Clean: 'pkg-clean',
   RetryReset: 'retry-reset',
-  Release: 'release-workspace',
   PowerOff: 'power-off',
   Reboot: 'reboot',
   Clipboard: 'clipboard',
@@ -34,11 +32,7 @@ export const LiveConfirm = {
 
 const RecoveryAction = {
   Boot: 'boot',
-  Reopen: 'reopen',
   Retry: 'retry',
-  TakeOver: 'takeover',
-  Dismiss: 'dismiss',
-  Release: 'release',
   Erase: 'erase',
 } as const
 
@@ -47,22 +41,17 @@ const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
 const Text = {
   Booting: 'Booting',
   Resetting: 'Resetting home',
-  TakingOver: 'Taking over workspace',
-  Busy: '/home/user is held by another tab',
+  Following: 'Waffle OS is running in another tab.',
+  FollowingDetail: 'It starts here when that tab closes.',
   BootFailed: 'Boot failed.',
-  OwnershipLost: 'Workspace ownership was lost. Session paused.',
-  Released: 'Workspace released.',
   Panic: 'Kernel panic: init exited',
   CpuStopped: 'System halted (CPU stopped).',
   Halted: 'System halted.',
 } as const
 
 const TitleSuffix = {
-  Busy: 'Busy',
   Error: 'Error',
   Halted: 'Halted',
-  Paused: 'Paused',
-  Released: 'Released',
 } as const
 
 /** The live status region and the document title; the top bar mirrors it in Desktop mode. */
@@ -84,8 +73,6 @@ export class StatusLine {
 export interface RecoveryActions {
   /** Boots the workspace again from a clean console. */
   reopen(): void
-  /** Takes the workspace over from another tab. */
-  takeOver(): void
   /** Erases a damaged workspace, then boots an empty one. */
   eraseWorkspace(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
@@ -142,10 +129,6 @@ export class Recovery {
     this.#progress(Text.Resetting)
   }
 
-  takingOver(): void {
-    this.#progress(Text.TakingOver)
-  }
-
   ready(state: State): void {
     this.#progress(readyStatus(state))
   }
@@ -162,8 +145,8 @@ export class Recovery {
       this.#closed(state)
       return
     }
-    if (state.phase === Phase.Busy) {
-      this.#busy(state)
+    if (state.phase === Phase.Following) {
+      this.#following(state)
       return
     }
     const message = state.message ?? Text.BootFailed
@@ -209,24 +192,15 @@ export class Recovery {
     if (shown !== undefined && RECOVERY_IDS.has(shown)) this.#bar.dismissBanner(shown)
   }
 
-  #busy(state: State): void {
-    const message = state.message ?? Text.Busy
-    this.#status.announce(message, TitleSuffix.Busy)
-    this.#banner(RecoveryBanner.Busy, message, undefined, [
-      {
-        id: RecoveryAction.Retry,
-        label: 'Retry',
-        commands: [BannerCommand.Retry],
-        onClick: () => this.#actions.reopen(),
-      },
-      {
-        id: RecoveryAction.TakeOver,
-        label: 'Take over',
-        primary: true,
-        commands: [BannerCommand.TakeOver],
-        onClick: () => this.#actions.takeOver(),
-      },
-    ])
+  /**
+   * Following another tab is not a failure: nothing to retry or act on, so the banner neither
+   * takes focus nor keys. It clears once this tab boots, when the leading tab closes.
+   */
+  #following(state: State): void {
+    const message = state.message ?? Text.Following
+    this.#status.announce(message)
+    const detail = state.wait === Wait.OtherVersion ? undefined : Text.FollowingDetail
+    this.#bar.showBanner({ id: RecoveryBanner.Following, title: message, detail, actions: [] })
   }
 
   #closed(state: State): void {
@@ -234,12 +208,9 @@ export class Recovery {
       this.#actions.reopen()
       return
     }
-    if (state.ownershipLost || state.haltReason === HaltReason.OwnershipLost) {
-      this.#halt(RecoveryBanner.Paused, Text.OwnershipLost, TitleSuffix.Paused, 'Reopen')
-      return
-    }
-    if (state.haltReason === HaltReason.Released) {
-      this.#halt(RecoveryBanner.Released, Text.Released, TitleSuffix.Released, 'Reopen')
+    // A superseded runtime is on its way back through presence: it follows or boots from disk.
+    if (state.haltReason === HaltReason.Superseded && !state.saveError) {
+      this.#progress(state.message ?? Text.Booting)
       return
     }
     if (state.saveError || (state.message && state.haltReason !== HaltReason.InitExited)) {
@@ -252,19 +223,18 @@ export class Recovery {
     }
     if (state.haltReason === HaltReason.InitExited) {
       const panic = state.message ?? Text.Panic
-      this.#halt(RecoveryBanner.Halted, panic, TitleSuffix.Halted, 'Reboot')
+      this.#halt(panic, 'Reboot')
       return
     }
     const halted = state.haltReason === HaltReason.Halt ? Text.CpuStopped : Text.Halted
-    this.#halt(RecoveryBanner.Halted, halted, TitleSuffix.Halted, 'Boot')
+    this.#halt(halted, 'Boot')
   }
 
-  #halt(id: string, title: string, suffix: string, label: string): void {
-    this.#status.announce(title, suffix)
-    const action = id === RecoveryBanner.Halted ? RecoveryAction.Boot : RecoveryAction.Reopen
-    this.#banner(id, title, undefined, [
+  #halt(title: string, label: string): void {
+    this.#status.announce(title, TitleSuffix.Halted)
+    this.#banner(RecoveryBanner.Halted, title, undefined, [
       {
-        id: action,
+        id: RecoveryAction.Boot,
         label,
         primary: true,
         commands: [BannerCommand.Accept],
@@ -316,7 +286,7 @@ export class Recovery {
   }
 }
 
-/** Host confirmations a live session asks for: reset, clean, and the release request. */
+/** Host confirmations a live session asks for: reset and clean. */
 export function bindLiveConfirmations(session: Session, bar: ConfirmBar): void {
   session.confirmations = {
     confirmReset: (signal) =>
@@ -341,29 +311,5 @@ export function bindLiveConfirmations(session: Session, bar: ConfirmBar): void {
         },
         signal,
       ),
-  }
-  session.onReleaseRequested = () => {
-    bar.showBanner({
-      id: LiveConfirm.Release,
-      title: 'Another tab requested /home/user.',
-      detail: 'Releasing will power off this session and save OPFS.',
-      actions: [
-        {
-          id: RecoveryAction.Dismiss,
-          label: 'Dismiss',
-          onClick: () => bar.dismissBanner(LiveConfirm.Release),
-        },
-        {
-          id: RecoveryAction.Release,
-          label: 'Release workspace',
-          primary: true,
-          danger: true,
-          onClick: () => {
-            bar.dismissBanner(LiveConfirm.Release)
-            void session.releaseWorkspace()
-          },
-        },
-      ],
-    })
   }
 }
