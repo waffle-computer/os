@@ -12,6 +12,7 @@ import {
   type RuntimeSupport,
   type SharedFilesystemState,
   VfsError,
+  VfsErrorCode,
   type WorkspaceReleaseRequest,
 } from '@waffle-os/runtime'
 import {
@@ -57,7 +58,6 @@ import {
   OPFS,
   replaceHome,
   startupWait,
-  StorageCode,
   storageInfo,
   WORKSPACE,
 } from './storage'
@@ -381,7 +381,7 @@ export class Session {
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
   eraseWorkspace(): Promise<void> {
     const { phase, code } = this.state
-    if (phase !== Phase.Failed || code !== StorageCode.CorruptDisk) return Promise.resolve()
+    if (phase !== Phase.Failed || code !== VfsErrorCode.CorruptDisk) return Promise.resolve()
     return this.start(() => this.eraseAndBoot())
   }
 
@@ -894,7 +894,7 @@ export class Session {
     if (
       !disposeFailure &&
       plan.retryHandoff !== false &&
-      fields.code === StorageCode.HandoffTimeout
+      fields.code === VfsErrorCode.StorageHandoffTimeout
     ) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
       this.retry = { ...plan, retryHandoff: false }

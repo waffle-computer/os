@@ -1,7 +1,6 @@
 import { test, expect } from 'bun:test'
-import { BootOutcomeKind, OwnerLossReason, VfsError, type VfsErrorCode } from '@waffle-os/runtime'
+import { BootOutcomeKind, OwnerLossReason, VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { HaltReason, Phase, type State } from '../../src/session/state'
-import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
@@ -103,7 +102,7 @@ test('a close the reset reboot prompts stops that reboot', async () => {
 
 test('a close the handoff retry prompts stops that retry', async () => {
   const harness = fixture()
-  failReadyOnce(harness, StorageCode.HandoffTimeout, 'still held after handoff')
+  failReadyOnce(harness, VfsErrorCode.StorageHandoffTimeout, 'still held after handoff')
   const { seen, closed } = closeOnBooting(harness, 2)
 
   await harness.session.open()
@@ -201,9 +200,9 @@ for (const [name, reenter] of [
 
 test('a close in the same turn as an erase erases nothing', async () => {
   const harness = fixture()
-  failReadyOnce(harness, StorageCode.CorruptDisk, 'extent files, no meta')
+  failReadyOnce(harness, VfsErrorCode.CorruptDisk, 'extent files, no meta')
   await harness.session.open()
-  expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+  expect(harness.session.state.code).toBe(VfsErrorCode.CorruptDisk)
 
   const erasing = harness.session.eraseWorkspace()
   await harness.session.close()
