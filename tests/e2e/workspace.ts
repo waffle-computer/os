@@ -57,6 +57,8 @@ export async function open(page: Page, url = '/', mode: ShellModeValue = ShellMo
 export interface Fixture extends Pick<
   Session,
   | 'attached'
+  | 'console'
+  | 'openExtraTerminal'
   | 'resetHome'
   | 'close'
   | 'state'
@@ -64,7 +66,6 @@ export interface Fixture extends Pick<
   | 'status'
   | 'listPrograms'
   | 'installProgram'
-  | 'openExtraTerminal'
   | 'openWayland'
   | 'eraseWorkspace'
 > {

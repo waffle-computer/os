@@ -91,7 +91,7 @@ test('held input keeps to the input capacity, and what was held still arrives', 
   await io.send(new Uint8Array(INPUT_CAPACITY))
 })
 
-test('Ctrl+C discards the input held before it and reaches the shell at its prompt', async () => {
+test('Ctrl+C discards the input held before it, and is spent once the shell prompts', async () => {
   const { io, events, show } = attached()
   const taken = [io.send(encode('rm -r work\r')), io.send(encode(`more${CTRL_C}echo`))]
   // The discarded command settles at once; the capacity it took is free again.
@@ -102,7 +102,7 @@ test('Ctrl+C discards the input held before it and reaches the shell at its prom
 
   show(prompt)
   await Promise.all(taken.concat(next))
-  expect(events).toEqual([`out:${prompt}`, `in:${CTRL_C}echo`, 'in: kept\r'])
+  expect(events).toEqual([`out:${prompt}`, 'in:echo', 'in: kept\r'])
 })
 
 test('Ctrl+C frees the capacity of the input it discards', async () => {
@@ -260,12 +260,12 @@ test('finished lines are not a prompt, however long they stand', async () => {
   await io.closeAndDrain()
 })
 
-test('a program that never prompts still gets the input in the end', async () => {
+test('a program that never prompts still gets Ctrl+C in the end', async () => {
   const { io, events } = attached({ waits: { limitMs: QUICK, promptMs: NEVER } })
-  const sent = io.send(encode(`ls\r${CTRL_C}`))
+  const sent = io.send(encode(`ls\r${CTRL_C}pwd\r`))
   expect(await io.ready).toBe(ShellReadiness.Ready)
   await sent
-  expect(events).toEqual([`in:${CTRL_C}`])
+  expect(events).toEqual([`in:${CTRL_C}pwd\r`])
 })
 
 test('no wait runs out while the storage is parked', async () => {
