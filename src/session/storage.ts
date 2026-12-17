@@ -11,8 +11,8 @@ import {
   type RuntimeFilesystem,
   type RuntimeSupport,
   type RootedFilesystem,
-  type RuntimeStartupStage,
-  type VfsErrorCode,
+  RuntimeStartupStage,
+  VfsErrorCode,
 } from '@waffle-os/runtime'
 import { Remedy, Wait, type State } from './state'
 
@@ -39,14 +39,6 @@ export function describe(error: unknown) {
   return typeof error === 'string' && error ? error : 'Unknown error'
 }
 
-export const StorageCode = {
-  CorruptDisk: 'CORRUPT_DISK',
-  HandoffTimeout: 'STORAGE_HANDOFF_TIMEOUT',
-  IoError: 'IO_ERROR',
-  OwnerLost: 'OWNER_LOST',
-  Unavailable: 'STORAGE_UNAVAILABLE',
-} as const satisfies Record<string, VfsErrorCode>
-
 const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
 
 interface Advice {
@@ -56,20 +48,26 @@ interface Advice {
 }
 
 const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
-  [StorageCode.CorruptDisk]: {
+  [VfsErrorCode.CorruptDisk]: {
     lead: 'The Waffle OS workspace is damaged.',
     hint: 'Erase it to start again with an empty /home/user.',
     remedy: Remedy.EraseWorkspace,
   },
   // The error cannot tell a slow handoff from a lock the browser never releases, so both get
   // the advice that works for the second.
-  [StorageCode.HandoffTimeout]: {
+  [VfsErrorCode.StorageHandoffTimeout]: {
     lead: "The browser is still holding this workspace's storage.",
     hint: 'Close every tab of this site and restart the browser, then retry.',
     remedy: Remedy.Retry,
   },
-  [StorageCode.IoError]: { lead: 'Waffle OS storage failed.', remedy: Remedy.Retry },
-  [StorageCode.Unavailable]: { hint: OPFS_HINT },
+  // The browser broke this origin's storage, as Chromium does after site data is cleared under a
+  // page still using it. Only a browser restart clears it, so no remedy here can help.
+  [VfsErrorCode.StorageRestartRequired]: {
+    lead: "The browser's storage for this site stopped working.",
+    hint: 'Close every tab of this site and restart the browser.',
+  },
+  [VfsErrorCode.IoError]: { lead: 'Waffle OS storage failed.', remedy: Remedy.Retry },
+  [VfsErrorCode.StorageUnavailable]: { hint: OPFS_HINT },
 }
 
 interface StorageVerdict {
@@ -80,7 +78,7 @@ interface StorageVerdict {
 function classify(error: unknown): StorageVerdict | undefined {
   if (error instanceof VfsErrnoError) {
     return error.errno === Errno.EIO
-      ? { code: StorageCode.IoError, detail: error.message }
+      ? { code: VfsErrorCode.IoError, detail: error.message }
       : undefined
   }
   if (!(error instanceof VfsError)) return undefined
@@ -117,30 +115,23 @@ export function lossFailure(
   const { lead, hint } = LOSS_ADVICE[loss.reason]
   return {
     message: [lead, loss.message, hint].filter(Boolean).join(' '),
-    code: StorageCode.OwnerLost,
+    code: VfsErrorCode.OwnerLost,
     detail: loss.message,
     remedy: Remedy.Retry,
   }
 }
 
-export const StartupStage = {
-  LockWaiting: 'lock-waiting',
-  LockAcquired: 'lock-acquired',
-  StorageHandoff: 'storage-handoff',
-  StorageReady: 'storage-ready',
-} as const satisfies Record<string, RuntimeStartupStage>
-
 /** The waits a startup stage reports; presence reports the others. */
 type StageWait = typeof Wait.PreviousOwner | typeof Wait.StorageHandoff
 
 const STAGE_WAIT: Partial<Record<RuntimeStartupStage, StageWait>> = {
-  [StartupStage.LockWaiting]: Wait.PreviousOwner,
-  [StartupStage.StorageHandoff]: Wait.StorageHandoff,
+  [RuntimeStartupStage.LockWaiting]: Wait.PreviousOwner,
+  [RuntimeStartupStage.StorageHandoff]: Wait.StorageHandoff,
 }
 
 const WAIT_OVER: readonly RuntimeStartupStage[] = [
-  StartupStage.LockAcquired,
-  StartupStage.StorageReady,
+  RuntimeStartupStage.LockAcquired,
+  RuntimeStartupStage.StorageReady,
 ]
 
 const UNNAMED_FILE = 'Waffle OS storage'

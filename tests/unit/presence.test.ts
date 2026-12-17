@@ -1,10 +1,10 @@
 import { test, expect } from 'bun:test'
-import { OwnerLossReason, VfsError } from '@waffle-os/runtime'
+import { OwnerLossReason, VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import type { bootImage } from '../../src/session/boot'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
-import { StorageCode, WORKSPACE } from '../../src/session/storage'
+import { WORKSPACE } from '../../src/session/storage'
 import { fixture, type FakePresence } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
@@ -76,7 +76,7 @@ async function settles(task: Promise<unknown>) {
 
 const handoffTimeout = () =>
   new VfsError(
-    StorageCode.HandoffTimeout,
+    VfsErrorCode.StorageHandoffTimeout,
     OPFS_VFS,
     'OPFS file meta is still held by another handle',
   )
@@ -265,12 +265,12 @@ test('a reset joins presence again only once the old membership finished leaving
 test('a page that cannot join presence fails with the storage code instead of hanging', async () => {
   const harness = fixture()
   harness.platform.joinWorkspace = () => {
-    throw new VfsError(StorageCode.Unavailable, OPFS_VFS, 'Web Locks are unavailable')
+    throw new VfsError(VfsErrorCode.StorageUnavailable, OPFS_VFS, 'Web Locks are unavailable')
   }
   await harness.session.open()
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    code: StorageCode.Unavailable,
+    code: VfsErrorCode.StorageUnavailable,
   })
   expect(harness.session.state.message).toContain('Web Locks are unavailable')
 })
@@ -342,9 +342,9 @@ test('a loss from a boot that another tab stopped leaves the page following', as
 
 test('closing while an erase waits for the failed presence to leave erases nothing', async () => {
   const harness = fixture()
-  failReadyOnce(harness, new VfsError(StorageCode.CorruptDisk, OPFS_VFS, 'extent files, no meta'))
+  failReadyOnce(harness, new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, 'extent files, no meta'))
   await harness.session.open()
-  expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+  expect(harness.session.state.code).toBe(VfsErrorCode.CorruptDisk)
   const release = harness.presences[0]!.holdLeave()
 
   const erasing = harness.session.eraseWorkspace()
@@ -560,7 +560,7 @@ for (const [name, method, prepare, begin] of [
     'joinWorkspace',
     (harness: Harness) => {
       harness.platform.joinWorkspace = () => {
-        throw new VfsError(StorageCode.Unavailable, OPFS_VFS, 'Web Locks are unavailable')
+        throw new VfsError(VfsErrorCode.StorageUnavailable, OPFS_VFS, 'Web Locks are unavailable')
       }
       return Promise.resolve()
     },
@@ -570,15 +570,15 @@ for (const [name, method, prepare, begin] of [
     'erase',
     'eraseCorrupt',
     async (harness: Harness) => {
-      failReadyOnce(harness, new VfsError(StorageCode.CorruptDisk, OPFS_VFS, 'no meta'))
+      failReadyOnce(harness, new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, 'no meta'))
       await harness.session.open()
       harness.platform.eraseCorrupt = async () => {
-        throw new VfsError(StorageCode.CorruptDisk, OPFS_VFS, 'still corrupt')
+        throw new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, 'still corrupt')
       }
       // A failed erase leaves no membership behind: the next erase starts without leaving one.
       await harness.session.eraseWorkspace()
       await Bun.sleep(0)
-      expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+      expect(harness.session.state.code).toBe(VfsErrorCode.CorruptDisk)
     },
     (harness: Harness) => harness.session.eraseWorkspace(),
   ],

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { VfsErrorCode } from '@waffle-os/runtime'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import {
   BannerCommand,
@@ -88,7 +89,7 @@ describe('Recovery', () => {
     const { bar, calls, recovery } = setup()
     recovery.render({
       phase: Phase.Failed,
-      code: 'CORRUPT_DISK',
+      code: VfsErrorCode.CorruptDisk,
       remedy: Remedy.EraseWorkspace,
       message: 'The Waffle OS workspace is damaged. Erase it to start again.',
     })
