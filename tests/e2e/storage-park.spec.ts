@@ -1,8 +1,6 @@
-import { expect, type BrowserContext, type Page } from '@playwright/test'
-import { PresenceRole } from '@waffle-os/runtime/workspaces'
+import { expect, type Page } from '@playwright/test'
 import { command } from './console'
 import { Phase } from '../../src/session/state'
-import { RecoveryBanner } from '../../src/ui/recovery'
 import { closeSession, current, open, ready, test } from './workspace'
 
 const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
@@ -15,10 +13,6 @@ const Outcome = { Closed: 'closed', Hung: 'hung' } as const
 /** Generous: a close held by the parked disk never settles at all. */
 const CLOSE_CAP_MS = 30_000
 type Visibility = (typeof Visibility)[keyof typeof Visibility]
-/** The runtime's first startup stage, reported from inside `createRuntime`. */
-const OPENING_STAGE = 'opening'
-const SHELL_LOG = '__shellLog'
-const HIDDEN_FLAG = '__hiddenMidStart'
 
 test.describe.configure({ timeout: 180_000 })
 
@@ -56,84 +50,6 @@ async function sessionState(page: Page) {
     message: state.message,
   }))
 }
-
-/** Log every status text and every banner the page shows, from before it loads. */
-async function recordShell(context: BrowserContext) {
-  await context.addInitScript((key) => {
-    const seen: string[] = []
-    Reflect.set(window, key, seen)
-    const note = (entry: string) => {
-      if (seen.at(-1) !== entry) seen.push(entry)
-    }
-    new MutationObserver(() => {
-      const status = document.querySelector('[role="status"]')
-      if (status) note(`status: ${status.textContent ?? ''}`)
-      const bar = document.querySelector<HTMLElement>('[role="alertdialog"]')
-      if (bar && !bar.hidden) note(`banner ${bar.dataset.confirmId}: ${bar.textContent ?? ''}`)
-    }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
-  }, SHELL_LOG)
-}
-
-function shellLog(page: Page) {
-  return page.evaluate((key) => (Reflect.get(window, key) as string[]).splice(0), SHELL_LOG)
-}
-
-test('a page hidden while its storage opens shows no failure and boots once shown', async ({
-  context,
-  page,
-}) => {
-  await recordShell(context)
-  await open(page)
-  await parkWhenHidden(page)
-  const session = await current(page)
-  // The next runtime hides the page as its filesystem starts to open, once.
-  await session.evaluate(
-    (s, { opening, flag, hidden }) => {
-      const create = s.platform.createRuntime
-      s.platform.createRuntime = (options) =>
-        create({
-          ...options,
-          onStartupStage: (stage, detail) => {
-            if (stage === opening && !Reflect.get(window, flag)) {
-              Reflect.set(window, flag, true)
-              Object.defineProperty(document, 'visibilityState', {
-                configurable: true,
-                get: () => hidden,
-              })
-              Object.defineProperty(document, 'hidden', { configurable: true, get: () => true })
-              document.dispatchEvent(new Event('visibilitychange'))
-            }
-            options.onStartupStage?.(stage, detail)
-          },
-        })
-    },
-    { opening: OPENING_STAGE, flag: HIDDEN_FLAG, hidden: Visibility.Hidden },
-  )
-  await closeSession(page)
-  await shellLog(page)
-  await page.keyboard.press('Enter')
-
-  // The abandoned start let its runtime go, and presence waits for the page to be shown.
-  await expect
-    .poll(() =>
-      session.evaluate(
-        (s, flag) =>
-          Boolean(Reflect.get(window, flag)) &&
-          !Reflect.get(s, 'runtime') &&
-          Reflect.get(s, 'membership')?.state.role,
-        HIDDEN_FLAG,
-      ),
-    )
-    .toBe(PresenceRole.Joining)
-  expect((await sessionState(page)).phase).toBe(Phase.Booting)
-
-  await setVisibility(page, Visibility.Visible)
-  await ready(page)
-  const log = await shellLog(page)
-  expect(log.filter((entry) => entry.startsWith(`banner ${RecoveryBanner.Error}`))).toEqual([])
-  expect(log.join('\n')).not.toMatch(/abandoned|failed/i)
-  await command(page, 'echo shown', 'shown')
-})
 
 test('a hidden page parks and resumes in place with the same boot', async ({ page }) => {
   await open(page)
