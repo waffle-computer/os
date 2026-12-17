@@ -38,8 +38,10 @@ function context(shell: ShellModeValue, phone = false) {
   const calls: string[] = []
   const terminals = {
     console: { focus: () => consoleInput.focus() } as unknown as View,
-    holdingInput: true,
+    first: {},
     useConsole: () => calls.push('console'),
+    openFirst: () => opening.promise,
+    consoleMoved: () => {},
   }
   const wm = {
     engine: h.engine,
@@ -59,7 +61,7 @@ function context(shell: ShellModeValue, phone = false) {
     terminals: terminals as unknown as Terminals,
     bar: {} as ConfirmBar,
     signal: h.abort.signal,
-    newTerminal: () => opening.promise,
+    newTerminal: () => Promise.resolve(null),
     confirmClipboard: () => {},
     power: () => {},
   }
@@ -74,26 +76,18 @@ const byAction = (root: FakeElement, action: string) =>
 /** Lets the mode react to a promise the test settled. */
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
-test('Desktop keeps the console on the stage and typable until Terminal 1 opens', async () => {
-  const { h, main, console, consoleInput, ctx, opening } = context(ShellMode.Desktop)
+test('Desktop puts Terminal 1 in front at once, with its progress in place of its name', async () => {
+  const { h, main, console, ctx, opening } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
-  consoleInput.focus()
   ui.status(STARTING)
+  // Terminal 1's window is added as the boot asks for it.
   ui.booted()
-  expect(console.dataset.placement).toBe(ConsolePlacement.Stage)
-  expect(h.doc.activeElement).toBe(consoleInput)
-  expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: true })
-  expect(title.textContent).toBe(STARTING)
-  // Nothing has opened yet, and the empty desktop's hint would say it never will.
-  expect(byClass(h.root, 'wos-desktop-hint').hidden).toBe(true)
-
   h.mount(addTerminal('terminal-1', { title: 'Terminal 1', focus: true }))
-  opening.resolve('terminal-1')
-  await settled()
   expect(console.dataset.placement).toBe(ConsolePlacement.Panel)
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
-  // The window is up, but its shell is not: the bar still says so.
+  expect(byClass(h.root, 'wos-desktop-hint').hidden).toBe(true)
+  // The window is up, but its shell is not: the bar says so.
   expect(title.textContent).toBe(STARTING)
   // An app in front of it keeps its own name.
   h.mount(addWayland('wayland-1', { width: 320, height: 200 }, { title: 'Clock', focus: true }))
@@ -101,6 +95,9 @@ test('Desktop keeps the console on the stage and typable until Terminal 1 opens'
   h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'wayland-1' }])
   expect(title.textContent).toBe(STARTING)
 
+  opening.resolve('terminal-1')
+  await settled()
+  expect(ui.consoleInFront()).toBe(false)
   ui.shellChanged(ShellReadiness.Ready)
   expect(title.textContent).toBe('Terminal 1')
   // "Ready" and later notes go to the status line; the bar follows the windows from here on.

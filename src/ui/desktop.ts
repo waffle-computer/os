@@ -14,11 +14,11 @@ import {
   type Size,
   type WindowStateFlagValue,
 } from '../wm'
-import { TouchKeys } from './accessory'
+import { TouchKeys, type KeyTarget } from './accessory'
 import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
 import { setController, type ShellController, type ShellSnapshot } from './controller'
-import { EarlyKeys } from './early-keys'
-import { HeldInput } from './held-input'
+import { EarlyField } from './early-field'
+import { EarlyInput, type InputSink } from './early-input'
 import { bindLiveConfirmations, LiveConfirm, Recovery, StatusLine } from './recovery'
 import { ConsoleUi } from './shell/console-mode'
 import { DesktopUi } from './shell/desktop-mode'
@@ -94,27 +94,29 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
   elements.main.dataset.shell = mode
-  const typing: Typing = { held: new HeldInput(), earlyKeys: new EarlyKeys(elements.main) }
-  typing.earlyKeys.catch()
+  const mount = document.querySelector<HTMLElement>('#terminal')!
+  const first = new EarlyInput()
+  const field = new EarlyField(mount, first)
+  field.focus()
+  const toFirst: InputSink = (bytes) => first.write(bytes)
   let shell: Shell | undefined
   const options: ConsoleOptions = {
     session: () => shell?.session,
-    held: typing.held,
+    standIn: () => (shell ? shell.consoleTyping : toFirst),
     controlChanged: (armed) => shell?.controlChanged(armed),
   }
-  const mount = document.querySelector<HTMLElement>('#terminal')!
   const console = await openConsole(mount, options).catch((error: unknown) => {
-    typing.earlyKeys.drop()
+    field.remove()
     throw error
   })
-  shell = new Shell(mode, elements, console, typing)
+  shell = new Shell(mode, elements, console, { first, field })
   void shell.load()
 }
 
-/** Where typing waits while no terminal can take it. */
+/** What was typed before the console opened, and where. */
 interface Typing {
-  readonly held: HeldInput
-  readonly earlyKeys: EarlyKeys
+  readonly first: EarlyInput
+  readonly field: EarlyField
 }
 
 /**
@@ -158,9 +160,10 @@ class Shell implements ShellWmCallbacks {
       report: (message) => this.#report(message),
     })
     this.#terminals = new Terminals(console, {
-      ...typing,
+      first: typing.first,
       wm: this.#wm,
       session: () => this.#session,
+      consoleInFront: () => this.#ui.consoleInFront(),
       controlChanged: (armed) => this.controlChanged(armed),
       shellChanged: (readiness) => this.#shellChanged(readiness),
       report: (message) => this.#report(message),
@@ -180,7 +183,7 @@ class Shell implements ShellWmCallbacks {
     this.#ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
     status.onChange = (text) => this.#ui.status(text)
     this.#keys = new TouchKeys(document.querySelector<HTMLElement>('#keys')!, elements.main, () =>
-      this.#ui.visibleView(),
+      this.#keyTarget(),
     )
     const { frame } = this.#wm.engine
     frame.subscribe((next) => this.#keys.render(next), this.#abort.signal)
@@ -188,12 +191,16 @@ class Shell implements ShellWmCallbacks {
     fitViewport(() => this.#fit())
     setController(this.#controller())
     this.#awaitShell()
-    console.focus()
-    typing.earlyKeys.replay(elements.console)
+    typing.field.handTo(console)
   }
 
   get session(): Session | undefined {
     return this.#session
+  }
+
+  /** Where typing on the console goes while it stands in for a shell with no terminal yet. */
+  get consoleTyping(): InputSink | undefined {
+    return this.#terminals.consoleTyping
   }
 
   controlChanged(armed: boolean): void {
@@ -209,7 +216,7 @@ class Shell implements ShellWmCallbacks {
       checkContext(globalThis.isSecureContext, globalThis.crossOriginIsolated, self === top)
       session = (await import('../session/browser')).session
     } catch (error) {
-      this.#terminals.dropInput()
+      this.#terminals.forgetFirst()
       this.#recovery.unavailable(`${describe(error)} ${LOAD_HINT}`)
       return
     }
@@ -287,7 +294,10 @@ class Shell implements ShellWmCallbacks {
 
   #connect(session: Session): void {
     bindLiveConfirmations(session, this.#bar)
-    session.onPrimaryExited = () => this.#ui.consoleExited()
+    session.onPrimaryExited = () => {
+      this.#terminals.consoleExited()
+      this.#ui.consoleExited()
+    }
     session.onOutputError = (error) => this.#report(describe(error))
     session.onSaveError = (message) => this.#report(message)
     session.onStopping = async () => this.#stopping()
@@ -303,7 +313,7 @@ class Shell implements ShellWmCallbacks {
       if (document.activeElement === document.body) this.#restoreFocus()
       return
     }
-    if (state.phase !== Phase.Ready) this.#terminals.dropInput()
+    if (state.phase !== Phase.Ready) this.#terminals.forgetFirst()
     if (state.phase === Phase.Resetting) {
       this.#activeBootId = undefined
       this.#bar.cancelAll()
@@ -334,7 +344,7 @@ class Shell implements ShellWmCallbacks {
 
   /** A shell is on its way: typing waits for it from here on. */
   #awaitShell(state?: State): void {
-    this.#terminals.holdInput()
+    this.#terminals.awaitFirst()
     this.#recovery.booting(state)
   }
 
@@ -348,7 +358,7 @@ class Shell implements ShellWmCallbacks {
 
   #stopping(): void {
     this.#activeBootId = undefined
-    this.#terminals.dropInput()
+    this.#terminals.forgetFirst()
     this.#recovery.cancel()
     this.#bar.cancelAll()
     this.#stopCompositor()
@@ -421,6 +431,12 @@ class Shell implements ShellWmCallbacks {
       if (!accepted) return
     }
     await session.requestPowerAction(mode)
+  }
+
+  /** What the touch keys type into. */
+  #keyTarget(): KeyTarget {
+    if (this.#ui.consoleInFront()) return this.#terminals.console
+    return this.#terminals.keyTarget(this.#wm.engine.focusedId)
   }
 
   /** Errors go to the console, which the mode makes visible. */

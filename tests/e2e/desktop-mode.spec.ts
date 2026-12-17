@@ -276,7 +276,7 @@ test('closing the last window leaves the desktop up', async ({ page }) => {
   await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
   await expect(hint).toBeVisible()
   await expect(page.locator('.wos-top-bar')).toBeVisible()
-  await expect(page.getByRole('status')).toHaveText('No terminal running')
+  await expect(page.getByRole('status')).toHaveText('Shell ended')
   expect(await snapshot(desktop)).toMatchObject({ windowIds: [], consoleInFront: false })
 
   await hint.getByRole('button', { name: 'New terminal' }).click()

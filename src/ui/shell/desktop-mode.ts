@@ -49,7 +49,7 @@ export class DesktopUi implements ShellUi {
   readonly #launcher: Launcher
   readonly #panel: ConsolePanel
   readonly #hint: HTMLElement
-  /** The boot's first terminal window opened (or could not), so the windows have the stage. */
+  /** The boot is live, so the windows have the stage. */
   #live = false
   /** Until the terminal in view takes typing, the top bar shows the status in place of its name. */
   #showsStatus = true
@@ -88,7 +88,9 @@ export class DesktopUi implements ShellUi {
       signal,
     )
     this.#launcher.registerToggle(this.#topBar.launcherButton)
-    this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal)
+    this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal, () =>
+      ctx.terminals.consoleMoved(),
+    )
     this.#panel.registerToggle(this.#topBar.consoleButton)
     this.#hint = emptyHint(doc, () => this.newTerminal(), signal)
     ctx.main.prepend(this.#topBar.element)
@@ -99,17 +101,17 @@ export class DesktopUi implements ShellUi {
   }
 
   /**
-   * Terminal 1 opens in a window, then the console moves into its panel. The console keeps the
-   * stage and the keyboard until then, so typing always has somewhere to go. If no terminal
-   * opens, the console stays in front: it says why, and it has a shell.
+   * Terminal 1's window opens at once and takes the keyboard, and what was typed on the console
+   * for it, while its terminal starts; the console moves into its panel. If no terminal opens,
+   * the console comes back in front: it says why, and it has a shell.
    */
   booted(): void {
     const generation = ++this.#bootGeneration
-    void this.#ctx.newTerminal().then((opened) => {
-      if (generation !== this.#bootGeneration) return
-      this.#setLive(true)
-      this.#panel.toPanel()
-      if (opened === null) this.#panel.show()
+    const opened = this.#ctx.terminals.openFirst()
+    this.#setLive(true)
+    this.#panel.toPanel()
+    void opened.then((id) => {
+      if (id === null && generation === this.#bootGeneration) this.#panel.show()
     })
   }
 
@@ -197,7 +199,7 @@ export class DesktopUi implements ShellUi {
   #launcherChanged(open: boolean): void {
     const { terminals } = this.#ctx
     this.#topBar.setLauncherOpen(open)
-    if (!open && terminals.holdingInput) terminals.console.focus()
+    if (!open && terminals.first) terminals.console.focus()
   }
 
   #setLive(live: boolean): void {

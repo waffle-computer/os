@@ -1,4 +1,3 @@
-import type { View } from '../terminal/terminal'
 import { LayerKind, type WmFrame } from '../wm'
 
 const keys = [
@@ -12,6 +11,15 @@ const keys = [
   ['←', 'ArrowLeft'],
   ['→', 'ArrowRight'],
 ] as const
+
+/** What the touch keys type into: a terminal's view, or what stands in for it while it opens. */
+export interface KeyTarget {
+  focus(): void
+  readonly keys: {
+    press(code: string, control?: boolean): unknown
+    toggleControl(): void
+  }
+}
 
 /** `data-keys` on `<main>`: whether the row takes its place at the bottom of the screen. */
 const KeysState = {
@@ -29,7 +37,7 @@ export class TouchKeys {
   readonly #main: HTMLElement
   readonly #ctrl: HTMLButtonElement
 
-  constructor(row: HTMLElement, main: HTMLElement, view: () => View | undefined) {
+  constructor(row: HTMLElement, main: HTMLElement, view: () => KeyTarget | undefined) {
     this.#row = row
     this.#main = main
     const doc = row.ownerDocument
