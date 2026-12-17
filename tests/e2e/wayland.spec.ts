@@ -11,6 +11,7 @@ import {
 import { canvasDigest, FIRST_TERMINAL, focusWindow, isGpuReplayUrl, openDesktop } from './desktop'
 import {
   buildMalformedWaylandGuestWasm,
+  buildNestedSubsurfaceGuestWasm,
   buildSubsurfaceUnmapGuestWasm,
   buildWaylandShmGuestWasm,
   UnmapTiming,
@@ -89,6 +90,31 @@ for (const [when, timing] of UNMAP_CASES) {
     await command(page, 'pwd', '/home/user')
   })
 }
+
+test('a subsurface hidden below its parent subsurface neither appears nor takes input', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await installBinary(page, '/home/user/wl-nested', await buildNestedSubsurfaceGuestWasm())
+  await submit(page, './wl-nested')
+  await expect
+    .poll(() => sampleCanvasPixel(page, '.wayland-window .wayland-canvas', 20, 40))
+    .toEqual([0xff, 0x20, 0x10, 0xff])
+
+  const subsurfaces = page.locator('.wayland-subsurface-canvas')
+  await expect(subsurfaces).toHaveCount(1)
+  await expect(subsurfaces).toHaveCSS('width', '24px')
+  // The window's own 64 pixel surface ends here, and nothing may follow it.
+  const below = await page.locator('.wayland-window .wayland-canvas').evaluate((canvas) => {
+    const { left, bottom } = canvas.getBoundingClientRect()
+    return document.elementFromPoint(left + 4, bottom + 4)?.tagName
+  })
+  expect(below).toBeDefined()
+  expect(below).not.toBe('CANVAS')
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
 
 const westonWasmPath = process.env.WESTON_SIMPLE_SHM_WASM
 

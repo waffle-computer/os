@@ -70,47 +70,87 @@ export function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
   return assembleShmGuest({ title: 'waffle-wat-shm', patch: PATCH_COMMIT })
 }
 
-/**
- * The same guest, but its red patch is one commit with a new synchronized subsurface, which it
- * then unmaps at `timing`. It never draws again.
- */
-export function buildSubsurfaceUnmapGuestWasm(timing: UnmapTimingValue): Promise<Uint8Array> {
-  const subcompositor = 6
-  const surface = 13
-  const subsurface = 14
-  const buffer = 23
-  const patch = concatWaylandBytes([
-    bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, subcompositor),
+const SUBCOMPOSITOR = 6
+const BIND_SUBCOMPOSITOR = bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, SUBCOMPOSITOR)
+
+interface GuestSubsurface {
+  readonly surface: number
+  readonly subsurface: number
+  readonly parent: number
+  readonly buffer: number
+  readonly size: number
+  /** Where it goes in its parent, the top left corner when absent. */
+  readonly position?: readonly [number, number]
+  readonly belowParent?: boolean
+}
+
+const subsurfaceReq = (id: number, opcode: number, args: readonly number[] = []) =>
+  encodeWaylandReq(id, InterfaceName.WlSubsurface, opcode, args)
+
+/** Creates a synchronized subsurface. Its first frame shows with its parent's next commit. */
+function createSubsurface(sub: GuestSubsurface): Uint8Array {
+  const { surface, subsurface, parent, buffer, size } = sub
+  const below = subsurfaceReq(subsurface, WlSubsurfaceRequest.PlaceBelow, [parent])
+  return concatWaylandBytes([
     encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [surface]),
     encodeWaylandReq(
-      subcompositor,
+      SUBCOMPOSITOR,
       InterfaceName.WlSubcompositor,
       WlSubcompositorRequest.GetSubsurface,
-      [subsurface, surface, 10],
+      [subsurface, surface, parent],
     ),
+    subsurfaceReq(subsurface, WlSubsurfaceRequest.SetPosition, sub.position ?? [0, 0]),
+    sub.belowParent ? below : new Uint8Array(),
     encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
       buffer,
       0,
-      16,
-      16,
+      size,
+      size,
       64 * 4,
       WlShmFormat.Xrgb8888,
     ]),
     surfaceReq(surface, WlSurfaceRequest.Attach, [buffer, 0, 0]),
     surfaceReq(surface, WlSurfaceRequest.Commit),
-    PATCH_COMMIT,
   ])
+}
+
+/**
+ * The same guest, but its red patch is one commit with a new synchronized subsurface, which it
+ * then unmaps at `timing`. It never draws again.
+ */
+export function buildSubsurfaceUnmapGuestWasm(timing: UnmapTimingValue): Promise<Uint8Array> {
+  const child = { surface: 13, subsurface: 14, parent: 10, buffer: 23, size: 16 }
+  const patch = concatWaylandBytes([BIND_SUBCOMPOSITOR, createSubsurface(child), PATCH_COMMIT])
   const unmap = concatWaylandBytes([
-    encodeWaylandReq(subsurface, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
-    surfaceReq(surface, WlSurfaceRequest.Attach, [0, 0, 0]),
-    surfaceReq(surface, WlSurfaceRequest.Commit),
+    subsurfaceReq(child.subsurface, WlSubsurfaceRequest.SetDesync),
+    surfaceReq(child.surface, WlSurfaceRequest.Attach, [0, 0, 0]),
+    surfaceReq(child.surface, WlSurfaceRequest.Commit),
   ])
   const title = 'waffle-wat-subsurface'
   if (timing === UnmapTiming.SameWrite) {
     return assembleShmGuest({ title, patch: concatWaylandBytes([patch, unmap]) })
   }
-  const releasedBuffer = timing === UnmapTiming.OnRelease ? buffer : null
+  const releasedBuffer = timing === UnmapTiming.OnRelease ? child.buffer : null
   return assembleShmGuest({ title, patch, followUp: { batch: unmap, releasedBuffer } })
+}
+
+/**
+ * The same guest, but its red patch is one commit with a subsurface and, below that and hidden
+ * by it, a subsurface of the subsurface.
+ */
+export function buildNestedSubsurfaceGuestWasm(): Promise<Uint8Array> {
+  const child = { surface: 13, subsurface: 14, parent: 10, buffer: 23, size: 24 }
+  const grandchild = { surface: 15, subsurface: 16, parent: 13, buffer: 24, size: 12 }
+  return assembleShmGuest({
+    title: 'waffle-wat-nested',
+    patch: concatWaylandBytes([
+      BIND_SUBCOMPOSITOR,
+      createSubsurface({ ...child, position: [32, 8] }),
+      createSubsurface({ ...grandchild, position: [4, 4], belowParent: true }),
+      surfaceReq(child.surface, WlSurfaceRequest.Commit),
+      PATCH_COMMIT,
+    ]),
+  })
 }
 
 async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {

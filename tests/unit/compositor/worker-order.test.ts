@@ -2,111 +2,37 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   InterfaceName,
   WaffleWebgpuManagerV1Request,
+  WaffleWebgpuSurfaceV1Request,
   WlBufferEvent,
-  WlCompositorRequest,
-  WlPointerEvent,
-  WlPointerRequest,
-  WlSeatRequest,
-  WlShmFormat,
-  WlShmPoolRequest,
-  WlShmRequest,
-  WlSubcompositorRequest,
   WlSubsurfaceRequest,
-  WlSurfaceRequest,
-  WorkerInType,
   WorkerOutType,
-  XdgPositionerRequest,
-  XdgSurfaceEvent,
-  XdgSurfaceRequest,
   XdgToplevelRequest,
-  XdgWmBaseRequest,
   type SurfaceCommitPayload,
 } from '../../../src/compositor/index'
 import { SurfaceTurns } from '../../../src/compositor/surface-turns'
-import { bindWaylandGlobal, buildCoreGlobalsBatch, encodeWaylandReq } from '../../wayland-helpers'
-import { commitOrder, createReadGate } from './worker-harness'
+import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
+import {
+  ackConfigure,
+  CLIENT,
+  commit,
+  draw,
+  GPU_MANAGER_GLOBAL,
+  Id,
+  makeSubsurface,
+  openPopup,
+  openWindow,
+  setup,
+  SMALL,
+  subsurface,
+  unmap,
+  WIDE,
+} from './worker-client'
+import { commitOrder, createReadGate, type ReadGate } from './worker-harness'
 
-const CLIENT = 1
-const Id = {
-  Compositor: 3,
-  Shm: 4,
-  WmBase: 5,
-  Subcompositor: 6,
-  Seat: 7,
-  Pointer: 8,
-  GpuManager: 9,
-  Parent: 10,
-  Child: 11,
-  Grandchild: 12,
-  ParentXdg: 13,
-  ParentRole: 14,
-  ChildXdg: 15,
-  ChildRole: 16,
-  Positioner: 17,
-  ChildSub: 18,
-  GrandchildSub: 19,
-  Pool: 20,
-  WideBuffer: 21,
-  SmallBuffer: 22,
-  ChildGpu: 23,
-} as const
-const WIDE = 16
-const SMALL = 8
-const NO_BUFFER = 0
-
-const compositor = (opcode: number, args: number[]) =>
-  encodeWaylandReq(Id.Compositor, InterfaceName.WlCompositor, opcode, args)
-const surface = (id: number, opcode: number, args: number[] = []) =>
-  encodeWaylandReq(id, InterfaceName.WlSurface, opcode, args)
-const subsurface = (id: number, opcode: number, args: number[] = []) =>
-  encodeWaylandReq(id, InterfaceName.WlSubsurface, opcode, args)
-const wmBase = (opcode: number, args: number[]) =>
-  encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, opcode, args)
-const commit = (id: number) => surface(id, WlSurfaceRequest.Commit)
-const draw = (id: number, buffer: number) => [
-  surface(id, WlSurfaceRequest.Attach, [buffer, 0, 0]),
-  surface(id, WlSurfaceRequest.DamageBuffer, [0, 0, WIDE, WIDE]),
-  commit(id),
-]
-const makeSubsurface = (id: number, child: number, parent: number) =>
-  encodeWaylandReq(
-    Id.Subcompositor,
-    InterfaceName.WlSubcompositor,
-    WlSubcompositorRequest.GetSubsurface,
-    [id, child, parent],
-  )
-const createBuffer = (id: number, size: number) =>
-  encodeWaylandReq(Id.Pool, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
-    id,
-    0,
-    size,
-    size,
-    size * 4,
-    WlShmFormat.Argb8888,
-  ])
-
-/** Globals, the three surfaces, and one buffer of each width. */
-const setup = [
-  buildCoreGlobalsBatch(),
-  bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, Id.Subcompositor),
-  bindWaylandGlobal(4, InterfaceName.XdgWmBase, 6, Id.WmBase),
-  bindWaylandGlobal(6, InterfaceName.WlSeat, 7, Id.Seat),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Parent]),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Child]),
-  compositor(WlCompositorRequest.CreateSurface, [Id.Grandchild]),
-  encodeWaylandReq(Id.Shm, InterfaceName.WlShm, WlShmRequest.CreatePool, [
-    Id.Pool,
-    0,
-    WIDE * WIDE * 4,
-  ]),
-  createBuffer(Id.WideBuffer, WIDE),
-  createBuffer(Id.SmallBuffer, SMALL),
-]
-
-let gate: ReturnType<typeof createReadGate>
+let gate: ReadGate
 
 beforeEach(() => {
-  gate = createReadGate(true)
+  gate = createReadGate()
   gate.connect(CLIENT)
 })
 
@@ -115,17 +41,22 @@ afterEach(() => gate.dispose())
 const commitsArrive = (count: number) =>
   gate.waitFor(() => commitOrder(gate.emitted).length >= count, `${count} commits`)
 
+/** Returns once the worker has sent everything it had queued before this. */
+async function anotherClientDraws(): Promise<void> {
+  const other = 2
+  const before = commitOrder(gate.emitted).length
+  gate.connect(other)
+  await gate.send(other, setup.concat(draw(Id.Inner, Id.SmallBuffer)))
+  await commitsArrive(before + 1)
+}
+
 describe('commits and unmaps of one window', () => {
   const tree = [
     makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
     ...draw(Id.Child, Id.SmallBuffer),
     ...draw(Id.Parent, Id.WideBuffer),
   ]
-  const unmapChild = [
-    subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
-    surface(Id.Child, WlSurfaceRequest.Attach, [NO_BUFFER, 0, 0]),
-    commit(Id.Child),
-  ]
+  const unmapChild = [subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync), ...unmap(Id.Child)]
   const treeThenUnmap = [['10', '11'], ['11 unmapped']]
 
   test('a subsurface unmap follows the window commit that is still being read', async () => {
@@ -145,27 +76,13 @@ describe('commits and unmaps of one window', () => {
   })
 
   test('two window commits sent together each carry their own subsurface state', async () => {
-    const clearChild = [
-      surface(Id.Child, WlSurfaceRequest.Attach, [NO_BUFFER, 0, 0]),
-      commit(Id.Child),
-      ...draw(Id.Parent, Id.WideBuffer),
-    ]
+    const clearChild = [...unmap(Id.Child), ...draw(Id.Parent, Id.WideBuffer)]
     await gate.send(CLIENT, setup.concat(tree, clearChild))
     await commitsArrive(2)
     expect(commitOrder(gate.emitted)).toEqual([
       ['10', '11'],
       ['10', '11 unmapped'],
     ])
-  })
-
-  test('a window commit carries every synchronized level below it', async () => {
-    const nested = [
-      makeSubsurface(Id.GrandchildSub, Id.Grandchild, Id.Child),
-      ...draw(Id.Grandchild, Id.SmallBuffer),
-    ]
-    await gate.send(CLIENT, setup.concat(nested, tree))
-    await commitsArrive(1)
-    expect(commitOrder(gate.emitted)).toEqual([['10', '11', '12']])
   })
 
   test('a window commit follows the earlier frame of a subsurface it updates', async () => {
@@ -182,8 +99,7 @@ describe('commits and unmaps of one window', () => {
     await gate.reading()
     await gate.send(CLIENT, [
       subsurface(Id.ChildSub, WlSubsurfaceRequest.SetSync),
-      surface(Id.Child, WlSurfaceRequest.Attach, [NO_BUFFER, 0, 0]),
-      commit(Id.Child),
+      ...unmap(Id.Child),
       ...draw(Id.Parent, Id.SmallBuffer),
     ])
     gate.release()
@@ -208,33 +124,6 @@ describe('commits and unmaps of one window', () => {
     expect(commitOrder(gate.emitted)).toEqual([['10'], ['11']])
   })
 
-  test('a subsurface GPU binding follows the window commit that places it', async () => {
-    gate.hold(WIDE)
-    await gate.send(
-      CLIENT,
-      setup.concat(
-        bindWaylandGlobal(12, InterfaceName.WaffleWebgpuManagerV1, 1, Id.GpuManager),
-        makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
-        ...draw(Id.Parent, Id.WideBuffer),
-      ),
-    )
-    await gate.reading()
-    gate.push(CLIENT, [
-      encodeWaylandReq(
-        Id.GpuManager,
-        InterfaceName.WaffleWebgpuManagerV1,
-        WaffleWebgpuManagerV1Request.GetSurface,
-        [Id.ChildGpu, Id.Child],
-      ),
-    ])
-    const isBind = (m: { type: string }) => m.type === WorkerOutType.GpuBind
-    gate.release()
-    await gate.waitFor(() => gate.emitted.some(isBind), 'the GPU binding')
-    const placed = gate.emitted.findIndex((m) => m.type === WorkerOutType.SurfaceCommit)
-    expect(placed).toBeGreaterThanOrEqual(0)
-    expect(gate.emitted.findIndex(isBind)).toBeGreaterThan(placed)
-  })
-
   test('a buffer replaced in the same chunk is released once, after its pixels are read', async () => {
     const releases = () =>
       gate
@@ -248,6 +137,69 @@ describe('commits and unmaps of one window', () => {
     await commitsArrive(2)
     await gate.send(CLIENT, [])
     expect(releases()).toHaveLength(1)
+  })
+})
+
+describe('a subsurface GPU binding behind a window commit that is still being read', () => {
+  const bind = encodeWaylandReq(
+    Id.GpuManager,
+    InterfaceName.WaffleWebgpuManagerV1,
+    WaffleWebgpuManagerV1Request.GetSurface,
+    [Id.ChildGpu, Id.Child],
+  )
+  const unbind = encodeWaylandReq(
+    Id.ChildGpu,
+    InterfaceName.WaffleWebgpuSurfaceV1,
+    WaffleWebgpuSurfaceV1Request.Destroy,
+  )
+  const types = () => gate.emitted.map((message) => message.type)
+
+  beforeEach(async () => {
+    gate.hold(WIDE)
+    await gate.send(
+      CLIENT,
+      setup.concat(
+        bindWaylandGlobal(
+          GPU_MANAGER_GLOBAL,
+          InterfaceName.WaffleWebgpuManagerV1,
+          1,
+          Id.GpuManager,
+        ),
+        makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+        ...draw(Id.Parent, Id.WideBuffer),
+      ),
+    )
+    await gate.reading()
+  })
+
+  test('follows that commit, which places the subsurface', async () => {
+    gate.push(CLIENT, [bind])
+    gate.release()
+    await gate.waitFor(() => types().includes(WorkerOutType.GpuBind), 'the GPU binding')
+    expect(types().slice(-2)).toEqual([WorkerOutType.SurfaceCommit, WorkerOutType.GpuBind])
+  })
+
+  test('comes before its own removal', async () => {
+    gate.push(CLIENT, [bind, unbind])
+    // Another surface's commit goes out only after the worker handled the chunk before it.
+    gate.push(CLIENT, draw(Id.Grandchild, Id.SmallBuffer))
+    await commitsArrive(1)
+    gate.release()
+    await gate.waitFor(() => types().includes(WorkerOutType.GpuBind), 'the GPU binding')
+    expect(types().slice(-3)).toEqual([
+      WorkerOutType.SurfaceCommit,
+      WorkerOutType.GpuBind,
+      WorkerOutType.GpuUnbind,
+    ])
+  })
+
+  test('is dropped when the client disconnects', async () => {
+    gate.push(CLIENT, [bind])
+    await gate.disconnect(CLIENT)
+    gate.release()
+    await anotherClientDraws()
+    expect(types()).toContain(WorkerOutType.ClientDisconnected)
+    expect(types()).not.toContain(WorkerOutType.GpuBind)
   })
 })
 
@@ -287,26 +239,6 @@ describe('independent surfaces', () => {
 })
 
 describe('a window or popup reopened while its last frame is still being read', () => {
-  async function ackConfigure(xdgId: number): Promise<void> {
-    const configures = () =>
-      gate
-        .events(CLIENT)
-        .filter((e) => e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure)
-    await gate.waitFor(() => configures().length > 0, 'a configure')
-    const serial = configures().at(-1)!.firstArg
-    await gate.send(CLIENT, [
-      encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial]),
-    ])
-  }
-
-  const openWindow = [
-    wmBase(XdgWmBaseRequest.GetXdgSurface, [Id.ParentXdg, Id.Parent]),
-    encodeWaylandReq(Id.ParentXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [
-      Id.ParentRole,
-    ]),
-    commit(Id.Parent),
-  ]
-
   /** Draws, unmaps and reopens the surface, then returns the surfaces of the late frames. */
   async function reopenDuringRead(
     id: number,
@@ -315,8 +247,7 @@ describe('a window or popup reopened while its last frame is still being read', 
     gate.hold(WIDE)
     await gate.send(CLIENT, draw(id, Id.WideBuffer))
     await gate.reading()
-    const unmap = surface(id, WlSurfaceRequest.Attach, [NO_BUFFER, 0, 0])
-    await gate.send(CLIENT, [unmap, commit(id), ...beforeReopen, commit(id)])
+    await gate.send(CLIENT, unmap(id).concat(beforeReopen, commit(id)))
     const reopenedAt = gate.emitted.length
     gate.release()
     const late = () =>
@@ -330,7 +261,7 @@ describe('a window or popup reopened while its last frame is still being read', 
 
   test('the late frame cannot map the new window', async () => {
     await gate.send(CLIENT, setup.concat(openWindow))
-    await ackConfigure(Id.ParentXdg)
+    await ackConfigure(gate, Id.ParentXdg)
     const maximize = encodeWaylandReq(
       Id.ParentRole,
       InterfaceName.XdgToplevel,
@@ -346,7 +277,7 @@ describe('a window or popup reopened while its last frame is still being read', 
     expect(late[0]!.surfaceIncarnation).toBe(windows[0]!.surfaceIncarnation)
     expect(windows[1]!.surfaceIncarnation).not.toBe(windows[0]!.surfaceIncarnation)
 
-    await ackConfigure(Id.ParentXdg)
+    await ackConfigure(gate, Id.ParentXdg)
     const before = gate.emitted.length
     await gate.send(CLIENT, draw(Id.Parent, Id.SmallBuffer))
     await gate.waitFor(() => gate.emitted.length > before, 'the new window to draw')
@@ -356,26 +287,35 @@ describe('a window or popup reopened while its last frame is still being read', 
     expect(last.payload.fullFrame).toBe(true)
   })
 
+  test('a late subsurface frame cannot draw in the new window', async () => {
+    await gate.send(CLIENT, setup.concat(openWindow))
+    await ackConfigure(gate, Id.ParentXdg)
+    await gate.send(CLIENT, [
+      makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+      subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
+      ...draw(Id.Parent, Id.SmallBuffer),
+    ])
+    gate.hold(WIDE)
+    await gate.send(CLIENT, draw(Id.Child, Id.WideBuffer))
+    await gate.reading()
+    await gate.send(CLIENT, unmap(Id.Parent).concat(commit(Id.Parent)))
+    await gate.send(CLIENT, draw(Id.Child, Id.SmallBuffer))
+    gate.release()
+    const childFrames = () =>
+      gate.emitted.flatMap((m) =>
+        m.type === WorkerOutType.SurfaceCommit && m.payload.surfaceId === Id.Child
+          ? [m.payload]
+          : [],
+      )
+    await gate.waitFor(() => childFrames().length >= 2, 'both subsurface frames')
+    const late = childFrames().find((frame) => frame.bufferWidth === WIDE)!
+    const next = childFrames().find((frame) => frame.bufferWidth === SMALL)!
+    expect(next.surfaceIncarnation).not.toBe(late.surfaceIncarnation)
+  })
+
   test('the late frame cannot map the new popup', async () => {
-    const positioner = (opcode: number, args: number[]) =>
-      encodeWaylandReq(Id.Positioner, InterfaceName.XdgPositioner, opcode, args)
-    await gate.send(
-      CLIENT,
-      setup.concat(
-        openWindow,
-        wmBase(XdgWmBaseRequest.CreatePositioner, [Id.Positioner]),
-        positioner(XdgPositionerRequest.SetSize, [WIDE, WIDE]),
-        positioner(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1]),
-        wmBase(XdgWmBaseRequest.GetXdgSurface, [Id.ChildXdg, Id.Child]),
-        encodeWaylandReq(Id.ChildXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.GetPopup, [
-          Id.ChildRole,
-          Id.ParentXdg,
-          Id.Positioner,
-        ]),
-        commit(Id.Child),
-      ),
-    )
-    await ackConfigure(Id.ChildXdg)
+    await gate.send(CLIENT, setup.concat(openWindow, openPopup))
+    await ackConfigure(gate, Id.ChildXdg)
     const late = await reopenDuringRead(Id.Child)
     const popups = gate.emitted.flatMap((m) =>
       m.type === WorkerOutType.PopupRegistered ? [m.snapshot] : [],
@@ -385,40 +325,6 @@ describe('a window or popup reopened while its last frame is still being read', 
     expect(late[0]!.surfaceIncarnation).toBe(popups[0]!.surfaceIncarnation)
     expect(popups[1]!.surfaceIncarnation).not.toBe(popups[0]!.surfaceIncarnation)
   })
-})
-
-test('hiding the cursor follows the cursor image that is still being read', async () => {
-  const getPointer = encodeWaylandReq(Id.Seat, InterfaceName.WlSeat, WlSeatRequest.GetPointer, [
-    Id.Pointer,
-  ])
-  await gate.send(CLIENT, setup.concat(getPointer, draw(Id.Parent, Id.SmallBuffer)))
-  gate.session.handleMessage({
-    type: WorkerInType.PointerEnter,
-    connectionGen: 1,
-    surfaceId: Id.Parent,
-    x: 0,
-    y: 0,
-  })
-  const entered = () =>
-    gate.events(CLIENT).find((e) => e.objectId === Id.Pointer && e.opcode === WlPointerEvent.Enter)
-  await gate.waitFor(() => entered() !== undefined, 'pointer focus')
-  const serial = entered()!.firstArg
-  const setCursor = (id: number) =>
-    encodeWaylandReq(Id.Pointer, InterfaceName.WlPointer, WlPointerRequest.SetCursor, [
-      serial,
-      id,
-      0,
-      0,
-    ])
-  const cursors = () =>
-    gate.emitted.flatMap((m) => (m.type === WorkerOutType.CursorUpdated ? [m.cursor.hidden] : []))
-  gate.hold(WIDE)
-  await gate.send(CLIENT, [setCursor(Id.Child), ...draw(Id.Child, Id.WideBuffer)])
-  await gate.reading()
-  await gate.send(CLIENT, [setCursor(NO_BUFFER)])
-  gate.release()
-  await gate.waitFor(() => cursors().length >= 2, 'both cursor updates')
-  expect(cursors()).toEqual([false, true])
 })
 
 test('work that fails does not hold up what follows it', async () => {

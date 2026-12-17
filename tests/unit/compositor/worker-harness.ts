@@ -33,8 +33,9 @@ interface ListenerRequest {
 /**
  * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
  * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release()`.
+ * `onEmit` sees each message as the worker sends it.
  */
-export function createReadGate(webGpuCapable = false) {
+export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () => {}) {
   const listener = new MessageChannel()
   const readRects = new MessageChannel()
   const emitted: WorkerOutMessage[] = []
@@ -80,10 +81,13 @@ export function createReadGate(webGpuCapable = false) {
     reply(read)
   }
 
-  const session = new CompositorWorkerSession((message) => emitted.push(message))
+  const session = new CompositorWorkerSession((message) => {
+    emitted.push(message)
+    onEmit(message)
+  })
   session.handleMessage({
     type: WorkerInType.Init,
-    webGpuCapable,
+    webGpuCapable: true,
     listenerPort: listener.port2,
     readRectsPort: readRects.port2,
     output: DEFAULT_OUTPUT_CONFIG,
@@ -104,7 +108,7 @@ export function createReadGate(webGpuCapable = false) {
       op: 'accepted',
       client,
       generation: 1,
-      graphicsEligible: webGpuCapable,
+      graphicsEligible: true,
       credentials: { pid: 10 + client, uid: 1000, gid: 1000 },
     })
   }
@@ -141,10 +145,18 @@ export function createReadGate(webGpuCapable = false) {
     await waitFor(done, 'the worker to handle the requests')
   }
 
+  /** Closes the client's socket, and returns once the worker has dropped the client. */
+  async function disconnect(client: number): Promise<void> {
+    push(client, [])
+    const gone = () => emitted.some((m) => m.type === WorkerOutType.ClientDisconnected)
+    await waitFor(gone, 'the client to disconnect')
+  }
+
   return {
     session,
     emitted,
     connect,
+    disconnect,
     push,
     send,
     events,
@@ -162,6 +174,8 @@ export function createReadGate(webGpuCapable = false) {
     },
   }
 }
+
+export type ReadGate = ReturnType<typeof createReadGate>
 
 function describeUpdate(update: SurfaceCommitPayload): string {
   return update.unmapped ? `${update.surfaceId} unmapped` : String(update.surfaceId)

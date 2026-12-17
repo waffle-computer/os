@@ -8,6 +8,7 @@ import {
   type ReceivedHandleInfo,
 } from './local-port'
 import type { CursorUpdateEvent, KeymapSpec, Rect, SurfaceCommitEvent } from './ports'
+import { withholdNestedSubsurfaces } from './nested-subsurfaces'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './selection-pipes'
@@ -362,10 +363,7 @@ export class CompositorWorkerSession {
             resizeGeneration,
           })
         },
-        onSurfaceCommitted: (events) => {
-          const isCursor = this.#tryQueueCursorCommit(events[0]!)
-          this.#queueCommit(isCursor ? events.slice(1) : events)
-        },
+        onSurfaceCommitted: (events) => this.#handleSurfaceCommitted(events),
         onToplevelRegistered: (registration) => {
           this.#emit({ type: WorkerOutType.ToplevelRegistered, registration })
         },
@@ -577,15 +575,24 @@ export class CompositorWorkerSession {
     })
   }
 
+  #handleSurfaceCommitted(events: readonly SurfaceCommitEvent[]): void {
+    const root = events[0]!
+    const conn = this.#server?.getConnection(root.connectionGen)
+    if (!conn) return
+    const isCursor = this.#tryQueueCursorCommit(root)
+    const placed = withholdNestedSubsurfaces(conn, isCursor ? events.slice(1) : events, (event) =>
+      this.#queueCommit(conn, [event]),
+    )
+    this.#queueCommit(conn, placed)
+  }
+
   /**
    * The events of one `wl_surface.commit` reach the host together, and after everything their
    * surfaces sent before. A commit also takes its turn on the subsurfaces it places, because
    * the host needs the parent's commit to know where they belong.
    */
-  #queueCommit(events: readonly SurfaceCommitEvent[]): void {
-    const root = events[0]
-    const conn = root && this.#server?.getConnection(root.connectionGen)
-    if (!conn || conn.dead) return
+  #queueCommit(conn: WaylandConnection, events: readonly SurfaceCommitEvent[]): void {
+    if (events.length === 0) return
     const pinned = events.map((event) => {
       const shouldRead = Boolean(event.buffer && event.bufferNeedsRead)
       return shouldRead ? (conn.retainShmBuffer(event.buffer!.bufferId) ?? null) : null
@@ -672,7 +679,7 @@ export class CompositorWorkerSession {
   #queueCursor(connectionGen: number, read: () => Promise<CursorImagePayload>): void {
     this.#turns.run([cursorTurnKey(connectionGen)], async () => {
       const cursor = await read()
-      if (this.#disposed || !this.#server?.getConnection(connectionGen)) return
+      if (!this.#server?.getConnection(connectionGen)) return
       const transfer = cursor.pixels ? [cursor.pixels] : []
       this.#emit({ type: WorkerOutType.CursorUpdated, cursor }, transfer)
     })
