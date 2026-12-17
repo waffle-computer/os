@@ -1,10 +1,23 @@
 import { test, expect } from 'bun:test'
-import { OwnerLossReason, type OwnerLoss, type SharedFilesystemState } from '@waffle-os/runtime'
+import {
+  BootOutcomeKind,
+  OwnerLossReason,
+  type OwnerLoss,
+  type Runtime,
+  type SharedFilesystemState,
+} from '@waffle-os/runtime'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
 import { StorageCode } from '../../src/session/storage'
 import { fixture } from './fixture'
 
 const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
+const SUPERSEDED_LOSS = { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' }
+/** Generous: a close that waits on a parked gate never settles at all. */
+const HANG_CAP_MS = 10_000
+const TEST_TIMEOUT_MS = 30_000
+const Outcome = { Settled: 'settled', Hung: 'hung' } as const
+
+type Harness = ReturnType<typeof fixture>
 
 function storage(harness: ReturnType<typeof fixture>, state: SharedFilesystemState) {
   harness.options.at(-1)!.filesystem!.onStateChange!(state)
@@ -20,9 +33,63 @@ function settled(harness: ReturnType<typeof fixture>, done: (state: State) => bo
   return reached.promise
 }
 
-function lose(harness: ReturnType<typeof fixture>, loss: OwnerLoss) {
+/** As the runtime's `failOwner`: mark the loss, report a failed state, then call the handler. */
+function lose(harness: Harness, loss: OwnerLoss, handler = harness.fs.onOwnershipLost!) {
   harness.fs.ownershipLost = true
-  harness.fs.onOwnershipLost!(loss)
+  storage(harness, { status: 'failed', error: new Error(loss.message) })
+  handler(loss)
+}
+
+async function settles(task: Promise<unknown>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hung = new Promise<string>((resolve) => {
+    timer = setTimeout(() => resolve(Outcome.Hung), HANG_CAP_MS)
+  })
+  try {
+    return await Promise.race([task.then(() => Outcome.Settled), hung])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Park the runtime with a checkpoint held at its closed disk gate. As in the runtime, only the
+ * runtime's disposal ends that wait.
+ */
+function parkWithHeldWrite(harness: Harness) {
+  harness.fs.state = { status: 'ready', parked: true }
+  storage(harness, { status: 'ready', parked: true })
+  const gate = Promise.withResolvers<void>()
+  const dispose = harness.runtime.dispose
+  harness.runtime.dispose = async () => {
+    gate.reject(new Error('ECANCELED: parked waits ended'))
+    return dispose()
+  }
+  harness.fs.flush = async () => {
+    harness.events.push('flush')
+    await gate.promise
+  }
+  return harness.session.checkpoint()
+}
+
+/** Hold the close's flush until the returned release runs; resolves once the close reached it. */
+async function holdCloseFlush(harness: Harness) {
+  const reached = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  harness.fs.flush = async () => {
+    harness.events.push('flush')
+    reached.resolve()
+    await release.promise
+  }
+  harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  await reached.promise
+  return () => release.resolve()
+}
+
+/** A distinct runtime object per boot, so a callback can tell which runtime it belongs to. */
+function distinctRuntimes(harness: Harness) {
+  const create = harness.platform.createRuntime
+  harness.platform.createRuntime = (config) => ({ ...create(config) }) as Runtime
 }
 
 test('parked mirrors the filesystem and keeps the boot across a reattach in place', async () => {
@@ -47,7 +114,7 @@ test('a superseded runtime closes, then boots again from the saved disk with the
   storage(harness, { status: 'ready', parked: true })
   const states = settled(harness, (state) => state.phase === Phase.Ready)
 
-  lose(harness, { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' })
+  lose(harness, SUPERSEDED_LOSS)
   const seen = await states
 
   const phases = seen.filter((state) => !state.closing).map((state) => state.phase)
@@ -80,7 +147,7 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
     throw new Error('A live page runtime already owns this page')
   }
   const states = settled(harness, (state) => state.phase === Phase.Failed)
-  lose(harness, { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' })
+  lose(harness, SUPERSEDED_LOSS)
   const seen = await states
   expect(seen.find((state) => state.phase === Phase.Closed && !state.closing)).toMatchObject({
     haltReason: HaltReason.Superseded,
@@ -128,3 +195,185 @@ for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
     await harness.session.close()
   })
 }
+
+test("a loss shows no Ready state carrying the runtime's raw error first", async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const message = 'Workspace waffle-os was opened by another owner while this page was parked'
+  const states = settled(harness, (state) => state.phase === Phase.Ready)
+  lose(harness, { reason: OwnerLossReason.Superseded, message })
+  const seen = await states
+  expect(seen.some((state) => state.phase === Phase.Ready && state.message === message)).toBe(false)
+  await harness.session.close()
+})
+
+test(
+  'closing a parked session ends its parked waits instead of hanging on them',
+  async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const checkpoint = parkWithHeldWrite(harness)
+
+    expect(await settles(harness.session.close())).toBe(Outcome.Settled)
+    expect(await checkpoint).toMatchObject({ ok: false })
+    expect(harness.session.state).toMatchObject({
+      phase: Phase.Closed,
+      haltReason: HaltReason.PowerOff,
+      synced: false,
+    })
+    // Only the held checkpoint flushed: the park already saved what the disk keeps.
+    expect(harness.events.filter((event) => event === 'flush')).toHaveLength(1)
+    expect(harness.events).toContain('forceStop')
+  },
+  TEST_TIMEOUT_MS,
+)
+
+test(
+  'init exiting while parked closes without waiting on the parked disk',
+  async () => {
+    const harness = fixture()
+    await harness.session.open()
+    const checkpoint = parkWithHeldWrite(harness)
+    const closed = settled(harness, (state) => state.phase === Phase.Closed)
+
+    harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+    expect(await settles(closed)).toBe(Outcome.Settled)
+    expect(await checkpoint).toMatchObject({ ok: false })
+    expect(harness.session.state).toMatchObject({ haltReason: HaltReason.Stopped, synced: false })
+    expect(harness.events.filter((event) => event === 'flush')).toHaveLength(1)
+  },
+  TEST_TIMEOUT_MS,
+)
+
+test('a superseded loss during a close the session did not choose reboots from disk', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const { bootId } = harness.session.state
+  const closed = settled(harness, (state) => state.phase === Phase.Closed)
+
+  const release = await holdCloseFlush(harness)
+  lose(harness, SUPERSEDED_LOSS)
+  release()
+  expect((await closed).at(-1)).toMatchObject({ haltReason: HaltReason.Superseded })
+
+  const ready = settled(harness, (state) => state.phase === Phase.Ready)
+  await ready
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(harness.session.state.bootId).not.toBe(bootId)
+  await harness.session.close()
+})
+
+test('a storage-lost loss during a close the session did not choose fails with its code', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const ended = settled(harness, (state) => state.phase !== Phase.Booting)
+
+  const release = await holdCloseFlush(harness)
+  const detail = 'The workspace volume is gone'
+  lose(harness, { reason: OwnerLossReason.StorageLost, message: detail })
+  release()
+  await ended
+
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: StorageCode.OwnerLost,
+    detail,
+    remedy: Remedy.Retry,
+  })
+  expect(harness.options).toHaveLength(1)
+})
+
+test('a loss during a requested close stays closed and shows the loss', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const close = harness.session.close()
+  lose(harness, SUPERSEDED_LOSS)
+  await close
+  await Bun.sleep(0)
+
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Closed,
+    haltReason: HaltReason.PowerOff,
+    message: SUPERSEDED_LOSS.message,
+    synced: false,
+  })
+  expect(harness.options).toHaveLength(1)
+  expect(harness.events).not.toContain('flush')
+})
+
+test('a loss reported while a failed boot disposes its runtime decides the outcome', async () => {
+  const harness = fixture()
+  const ready = harness.fs.ready
+  const dispose = harness.runtime.dispose
+  // The gate fails the boot's first request before the runtime reports why.
+  harness.fs.ready = async () => {
+    throw new Error('Filesystem owner was terminated or replaced')
+  }
+  harness.runtime.dispose = async () => {
+    harness.fs.ready = ready
+    harness.runtime.dispose = dispose
+    lose(harness, SUPERSEDED_LOSS)
+    return dispose()
+  }
+  const states = settled(harness, (state) => state.phase === Phase.Ready)
+  await harness.session.open()
+  const seen = await states
+
+  expect(seen.find((state) => state.phase === Phase.Closed)).toMatchObject({
+    haltReason: HaltReason.Superseded,
+  })
+  expect(seen.map((state) => state.phase)).not.toContain(Phase.Failed)
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(harness.options).toHaveLength(2)
+  await harness.session.close()
+})
+
+test('a loss while booting closes the boot and boots again from disk', async () => {
+  const harness = fixture()
+  const ready = harness.fs.ready
+  const held = Promise.withResolvers<void>()
+  const reached = Promise.withResolvers<void>()
+  harness.fs.ready = async () => {
+    harness.fs.ready = ready
+    reached.resolve()
+    await held.promise
+  }
+  const states = settled(harness, (state) => state.phase === Phase.Ready)
+  const opening = harness.session.open()
+  await reached.promise
+  expect(harness.session.state.phase).toBe(Phase.Booting)
+
+  lose(harness, SUPERSEDED_LOSS)
+  held.reject(new Error('Filesystem owner was terminated or replaced'))
+  await opening
+  const seen = await states
+
+  expect(seen.find((state) => state.phase === Phase.Closed && !state.closing)).toMatchObject({
+    haltReason: HaltReason.Superseded,
+  })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(harness.options).toHaveLength(2)
+  expect(harness.boots).toHaveLength(1)
+  await harness.session.close()
+})
+
+test('callbacks from a runtime the session already let go change nothing', async () => {
+  const harness = fixture()
+  distinctRuntimes(harness)
+  await harness.session.open()
+  const first = harness.options[0]!.filesystem!.onStateChange!
+  const firstLoss = harness.fs.onOwnershipLost!
+  await harness.session.close()
+  await harness.session.open()
+  const { bootId } = harness.session.state
+
+  first({ status: 'ready', parked: true })
+  first({ status: 'failed', error: new Error('stale') })
+  firstLoss(SUPERSEDED_LOSS)
+  await Bun.sleep(0)
+
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, parked: false, bootId })
+  expect(harness.session.state.message).toBeUndefined()
+  expect(harness.options).toHaveLength(2)
+  await harness.session.close()
+})

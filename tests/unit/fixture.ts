@@ -537,6 +537,9 @@ export function fixture(
     image,
     createRuntime(config) {
       options.push(config)
+      // Each runtime has a filesystem of its own: a loss or a park does not outlive it.
+      fs.ownershipLost = false
+      fs.state = { status: 'ready', parked: false }
       // The real runtime reports `opening` before createRuntime returns.
       config.onStartupStage?.('opening')
       return runtime as unknown as Runtime
