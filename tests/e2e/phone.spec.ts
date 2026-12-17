@@ -240,8 +240,9 @@ test('the app stays fitted above the keyboard and ignores pinch zoom', async ({ 
       async () => (await keys(page).boundingBox())!.y + (await keys(page).boundingBox())!.height,
     )
     .toBe(500)
+  // The keys move with the page; the window follows in the window manager's next frame.
+  await expect.poll(async () => (await frame.boundingBox())!.height).toBeLessThan(full.height)
   const fitted = (await frame.boundingBox())!
-  expect(fitted.height).toBeLessThan(full.height)
   const bottom = (await handle(page).boundingBox())!
   expectNear(bottom.y, fitted.y + fitted.height)
   expectNear(bottom.y + bottom.height, (await keys(page).boundingBox())!.y)
