@@ -10,7 +10,10 @@ import {
 
 const TITLE_BASE = 'Waffle OS'
 
-/** Banners shown while no shell is live. They take focus and handle their own keys. */
+/**
+ * Banners shown while no shell is live. `Halted` and `Error` take focus and answer their keys;
+ * `Waiting` and `Following` are notices with nothing to act on and take neither.
+ */
 export const RecoveryBanner = {
   /** Booting waits on a previous owner of the workspace; it has nothing to act on. */
   Waiting: 'waiting',
