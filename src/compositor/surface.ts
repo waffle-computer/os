@@ -1,3 +1,4 @@
+import { NO_CONFIGURE } from '../wm/contract'
 import type { Rect, SubsurfaceSnapshot, SurfaceCommitEvent, ViewportSnapshot } from './ports'
 import {
   WlDisplayError,
@@ -486,6 +487,7 @@ function applyStateToSurface(
   shm: ShmManager,
   webGpu: WebGpuManager,
   windowGeometry: Rect | null,
+  answers: number,
 ): SurfaceCommitEvent {
   const stackChanged = surface.pendingBelow !== null || surface.pendingAbove !== null
   if (surface.pendingBelow !== null) {
@@ -565,6 +567,7 @@ function applyStateToSurface(
     inputRegion: surface.committedInputRegion,
     viewport,
     windowGeometry,
+    answers,
     subsurfacesBelow: surface.subsurfacesBelow.map(toSubSnap),
     subsurfacesAbove: surface.subsurfacesAbove.map(toSubSnap),
     stackChanged,
@@ -578,6 +581,7 @@ export function commitSurfaceTree(
   shm: ShmManager,
   webGpu: WebGpuManager,
   windowGeometry: Rect | null,
+  answers: number,
 ): SurfaceCommitEvent[] {
   const pending = takePendingState(surface)
   if (isEffectivelySynchronized(surface) && surface.subsurface) {
@@ -597,7 +601,9 @@ export function commitSurfaceTree(
   }
 
   const events: SurfaceCommitEvent[] = []
-  events.push(applyStateToSurface(connectionGen, surface, pending, shm, webGpu, windowGeometry))
+  events.push(
+    applyStateToSurface(connectionGen, surface, pending, shm, webGpu, windowGeometry, answers),
+  )
   applyCachedChildren(connectionGen, surface, shm, webGpu, events)
   return events
 }
@@ -615,7 +621,9 @@ function applyCachedChildren(
     const cached = child.cachedState
     if (cached !== null) {
       child.cachedState = null
-      out.push(applyStateToSurface(connectionGen, child.surface, cached, shm, webGpu, null))
+      out.push(
+        applyStateToSurface(connectionGen, child.surface, cached, shm, webGpu, null, NO_CONFIGURE),
+      )
     }
     applyCachedChildren(connectionGen, child.surface, shm, webGpu, out)
   }

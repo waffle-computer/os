@@ -63,6 +63,10 @@ export function sameRect(a: WindowRect, b: WindowRect): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }
 
+export function sameSize(a: Size, b: Size): boolean {
+  return a.width === b.width && a.height === b.height
+}
+
 export function sameConstraints(a: WindowConstraints, b: WindowConstraints): boolean {
   return (
     a.minWidth === b.minWidth &&

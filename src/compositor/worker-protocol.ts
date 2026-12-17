@@ -105,6 +105,7 @@ export interface SurfaceCommitPayload {
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   readonly windowGeometry: Rect | null
+  readonly answers: number
   readonly hasFrameCallbacks: boolean
 }
 
@@ -147,6 +148,8 @@ export type WorkerInMessage =
       readonly states: readonly number[]
       /** Replies to a client state request: never deduplicated away. */
       readonly force: boolean
+      /** Comes back as `answers` on the commits that answer this configure. */
+      readonly wmSerial: number
     }
   | {
       readonly type: typeof WorkerInType.CloseToplevel

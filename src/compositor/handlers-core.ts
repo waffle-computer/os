@@ -1,3 +1,4 @@
+import { NO_CONFIGURE } from '../wm/contract'
 import type { WaylandConnection } from './connection'
 import type { ProtocolObject } from './objects'
 import {
@@ -340,6 +341,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     conn.shm,
     conn.webGpu,
     xdgSurface?.committedGeometry ?? null,
+    xdgSurface?.answers ?? NO_CONFIGURE,
   )
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   conn.pointerConstraints.surfaceCommitted(
