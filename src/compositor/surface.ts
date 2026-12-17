@@ -1,4 +1,4 @@
-import { NO_CONFIGURE } from '../wm/contract'
+import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
 import type { Rect, SubsurfaceSnapshot, SurfaceCommitEvent, ViewportSnapshot } from './ports'
 import {
   WlDisplayError,
@@ -480,13 +480,19 @@ function takePendingState(surface: SurfaceState): PendingSurfaceState {
   return pending
 }
 
+/** A commit of any surface. The caller fills in what only an `xdg_surface` knows. */
+export interface AppliedCommit extends SurfaceCommitEvent {
+  windowGeometry: Rect | null
+  answers: ConfigureSerial
+}
+
 function applyStateToSurface(
   connectionGen: number,
   surface: SurfaceState,
   pending: PendingSurfaceState,
   shm: ShmManager,
   webGpu: WebGpuManager,
-): SurfaceCommitEvent {
+): AppliedCommit {
   const stackChanged = surface.pendingBelow !== null || surface.pendingAbove !== null
   if (surface.pendingBelow !== null) {
     surface.subsurfacesBelow = surface.pendingBelow
@@ -578,7 +584,7 @@ export function commitSurfaceTree(
   surface: SurfaceState,
   shm: ShmManager,
   webGpu: WebGpuManager,
-): SurfaceCommitEvent[] {
+): AppliedCommit[] {
   const pending = takePendingState(surface)
   if (isEffectivelySynchronized(surface) && surface.subsurface) {
     if (surface.subsurface.cachedState === null) {
@@ -596,7 +602,7 @@ export function commitSurfaceTree(
     return []
   }
 
-  const events: SurfaceCommitEvent[] = []
+  const events: AppliedCommit[] = []
   events.push(applyStateToSurface(connectionGen, surface, pending, shm, webGpu))
   applyCachedChildren(connectionGen, surface, shm, webGpu, events)
   return events
@@ -607,7 +613,7 @@ function applyCachedChildren(
   parent: SurfaceState,
   shm: ShmManager,
   webGpu: WebGpuManager,
-  out: SurfaceCommitEvent[],
+  out: AppliedCommit[],
 ): void {
   const children = parent.subsurfacesBelow.concat(parent.subsurfacesAbove)
   for (const child of children) {

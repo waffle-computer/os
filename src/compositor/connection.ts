@@ -452,7 +452,7 @@ export class WaylandConnection {
     width: number,
     height: number,
     states: readonly number[],
-    wmSerial: ConfigureSerial = NO_CONFIGURE,
+    wmSerial: ConfigureSerial,
   ): number {
     const statesBytes = new Uint8Array(states.length * 4)
     const view = new DataView(statesBytes.buffer)

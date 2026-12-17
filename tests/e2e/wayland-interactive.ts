@@ -124,12 +124,12 @@ export async function buildWaylandInteractiveGuestWasm(
     encodeWaylandReq(17, InterfaceName.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, 16, 16]),
     encodeWaylandReq(17, InterfaceName.WlSurface, WlSurfaceRequest.Commit),
     encodeWaylandReq(5, InterfaceName.XdgWmBase, XdgWmBaseRequest.CreatePositioner, [19]),
-    encodeWaylandReq(19, InterfaceName.XdgPositioner, XdgPositionerRequest.SetSize, [32, 32]),
+    encodeWaylandReq(19, InterfaceName.XdgPositioner, XdgPositionerRequest.SetSize, [24, 26]),
     encodeWaylandReq(
       19,
       InterfaceName.XdgPositioner,
       XdgPositionerRequest.SetAnchorRect,
-      [48, 48, 16, 16],
+      [32, 28, 16, 16],
     ),
     encodeWaylandReq(19, InterfaceName.XdgPositioner, XdgPositionerRequest.SetAnchor, [
       XdgPositionerAnchor.BottomRight,

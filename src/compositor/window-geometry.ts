@@ -1,6 +1,10 @@
+import { sameRect } from '../wm/engine/geometry'
 import { intersectRect, logicalSurfaceSize } from './damage'
 import type { Rect } from './ports'
+import { XdgSurfaceError } from './protocol/enums'
 import type { SurfaceState } from './surface'
+import { ProtocolError } from './wire'
+import type { XdgSurfaceState } from './xdg'
 
 /** The area a committed surface and its subsurfaces cover, or `null` without a buffer. */
 function treeBounds(surface: SurfaceState): Rect | null {
@@ -41,16 +45,62 @@ function union(a: Rect, b: Rect): Rect {
   }
 }
 
+interface CommittedFrame {
+  /** The commit put another buffer on the surface, or took it away. */
+  readonly frameChanged: boolean
+  /** The server dropped the commit's buffer, so the old image stays on screen. */
+  readonly frameDiscarded: boolean
+}
+
+/** Takes the client's request, unless it waits for a frame that this commit did not bring. */
+function takeRequest(xdgSurface: XdgSurfaceState, commit: CommittedFrame): Rect | null {
+  const request = xdgSurface.pendingGeometry
+  if (commit.frameDiscarded) {
+    xdgSurface.geometryAwaitsFrame = request !== null
+    return null
+  }
+  if (xdgSurface.geometryAwaitsFrame && !commit.frameChanged) return null
+  xdgSurface.pendingGeometry = null
+  xdgSurface.geometryAwaitsFrame = false
+  return request
+}
+
 /**
- * The part of a surface that is the window: what the client set with `set_window_geometry`, cut
- * to what its surfaces cover, or all they cover if it set nothing. The rest is the client's own
- * shadow. `null` while the surface has no buffer.
+ * Works out which part of a surface is the window, once a commit has applied to the whole tree.
+ * The rest is the client's own shadow.
  *
- * The cut is made anew on every commit, as smithay does. xdg-shell has it made once, when the
- * geometry is set, but then one that arrives a frame ahead of its buffer would stay too small.
+ * What the client sets is cut to what its surfaces cover at that moment, and then holds until it
+ * is set again. A geometry sent with a discarded frame waits for the next one, as it was not
+ * meant for the image still on screen. Until the client sets one, the window is all it covers.
  */
-export function effectiveWindowGeometry(surface: SurfaceState, set: Rect | null): Rect | null {
+export function commitWindowGeometry(xdgSurface: XdgSurfaceState, commit: CommittedFrame): void {
+  const request = takeRequest(xdgSurface, commit)
+  if (!request) {
+    if (!xdgSurface.geometrySet) xdgSurface.windowGeometry = treeBounds(xdgSurface.surface)
+    return
+  }
+  const bounds = treeBounds(xdgSurface.surface)
+  const window = bounds && intersectRect(request, bounds)
+  if (!window) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.InvalidSize,
+      'window geometry covers no part of the surface',
+    )
+  }
+  xdgSurface.geometrySet = true
+  xdgSurface.windowGeometry = window
+}
+
+/**
+ * Follows a subsurface that changed without a commit of its window. Returns the geometry that
+ * gives the window, or `null` if it stays as it is.
+ */
+export function followTreeBounds(xdgSurface: XdgSurfaceState): Rect | null {
+  const { surface, geometrySet, windowGeometry } = xdgSurface
+  if (geometrySet || !windowGeometry) return null
   const bounds = treeBounds(surface)
-  if (!bounds || !set) return bounds
-  return intersectRect(set, bounds) ?? bounds
+  if (!bounds || sameRect(bounds, windowGeometry)) return null
+  xdgSurface.windowGeometry = bounds
+  return bounds
 }

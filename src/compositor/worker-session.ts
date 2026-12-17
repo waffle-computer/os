@@ -357,6 +357,14 @@ export class CompositorWorkerSession {
           })
         },
         onSurfaceCommitted: (events) => this.#handleSurfaceCommitted(events),
+        onWindowGeometryChanged: (event) => {
+          const { connectionGen, surfaceId, surfaceIncarnation } = event
+          const key = surfaceKey(connectionGen, surfaceId, surfaceIncarnation)
+          this.#emitInTurn(connectionGen, [key], {
+            type: WorkerOutType.WindowGeometryChanged,
+            ...event,
+          })
+        },
         onToplevelRegistered: (registration) => {
           this.#emit({ type: WorkerOutType.ToplevelRegistered, registration })
         },

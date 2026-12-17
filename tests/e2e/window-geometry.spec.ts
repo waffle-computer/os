@@ -149,7 +149,7 @@ test('a popup opens against the window geometry, its own shadow outside', async 
   const win = await launch(page, 'wl-popup', guest)
   const popup = page.locator('.wos-popup-layer .wayland-popup')
   await expect(popup).toBeVisible()
-  // The popup hangs off the corner of a rectangle that ends 64 px into the window.
+  // The popup hangs off the corner of a rectangle that ends where the window does.
   await expect
     .poll(async () => {
       const at = await settled(win)
@@ -166,7 +166,7 @@ test('a popup opens against the window geometry, its own shadow outside', async 
     })
     .toEqual({
       surface: { x: -6, y: -10 },
-      popup: { x: 64, y: 64 },
+      popup: { x: 48, y: 44 },
       popupSurface: { x: -4, y: -3 },
     })
   await page.keyboard.press('Escape')

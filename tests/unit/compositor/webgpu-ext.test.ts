@@ -32,6 +32,7 @@ import {
   type SurfaceCommitEvent,
 } from '../../../src/compositor'
 import type { GpuTarget } from '../../../src/compositor/ports'
+import { NO_CONFIGURE } from '../../../src/wm'
 import { MockWaylandClient } from './mock-client'
 
 function harness(
@@ -92,9 +93,35 @@ function harness(
     client.ifaceById.set(buffer, I.WlBuffer)
     request(30, Gpu.RedeemTicket, [buffer, ticket, generation, width, height])
   }
+  /** Draws a surface whose binding was revoked, on a new one. */
+  function drawRebound(id: number, key: number, width: number, height: number) {
+    const gpu = id + 11
+    const buffer = 49
+    request(id + 10, Gpu.Destroy)
+    client.ifaceById.set(gpu, I.WaffleWebgpuSurfaceV1)
+    client.ifaceById.set(buffer, I.WlBuffer)
+    request(15, Manager.GetSurface, [gpu, id])
+    conn.webGpu.acknowledge(key, 1, 80 + key)
+    request(gpu, Gpu.RedeemTicket, [buffer, 900, 1, width, height])
+    request(id, Surface.Attach, [buffer, 0, 0])
+    request(id, Surface.Commit)
+  }
   const error = () =>
     client.drainEvents().find((e) => e.objectId === 1 && e.opcode === WlDisplayEvent.Error)?.args[1]
-  return { server, conn, client, bind, redeem, request, binds, unbinds, abandons, commits, error }
+  return {
+    server,
+    conn,
+    client,
+    bind,
+    redeem,
+    drawRebound,
+    request,
+    binds,
+    unbinds,
+    abandons,
+    commits,
+    error,
+  }
 }
 
 test('ineligible peers cannot discover or guess the GPU global', () => {
@@ -367,10 +394,8 @@ test('a revoked first frame maps no window, keeps its geometry and releases its 
   h.request(20, Surface.Frame, [60])
   h.request(20, Surface.Commit)
   expect(h.conn.dead).toBe(false)
-  expect(h.conn.xdgSurfacesBySurface.get(20)).toMatchObject({
-    mapped: false,
-    committedGeometry: { x: 0, y: 0, width: 640, height: 480 },
-  })
+  expect(h.conn.xdgSurfacesBySurface.get(20)).toMatchObject({ mapped: false })
+  expect(h.commits.at(-1)?.windowGeometry).toBeNull()
   const events = h.client.drainEvents().filter((e) => e.objectId >= 40)
   expect(events).toEqual([
     { objectId: 40, opcode: WlBufferEvent.Release, args: [] },
@@ -378,6 +403,12 @@ test('a revoked first frame maps no window, keeps its geometry and releases its 
     { objectId: 60, opcode: WlCallbackEvent.Done, args: [expect.any(Number)] },
   ])
   expect(h.abandons).toEqual([])
+
+  // To the client that frame was drawn, so it may commit without a buffer from here on.
+  h.request(20, Surface.Commit)
+  expect(h.conn.dead).toBe(false)
+  h.drawRebound(20, 2, 600, 400)
+  expect(h.commits.at(-1)?.windowGeometry).toEqual({ x: 0, y: 0, width: 600, height: 400 })
   h.server.dispose()
 })
 
@@ -430,7 +461,7 @@ function setupMappedWebGpuToplevel(options: {
 
   function configureAndAck(width: number, height: number) {
     const toplevel = h.conn.getToplevel(23)!
-    const serial = h.conn.sendToplevelConfigure(toplevel, width, height, [])
+    const serial = h.conn.sendToplevelConfigure(toplevel, width, height, [], NO_CONFIGURE)
     h.client.drainEvents()
     h.request(22, XdgSurfaceRequest.AckConfigure, [serial])
   }
@@ -440,15 +471,18 @@ function setupMappedWebGpuToplevel(options: {
 
 test('a revoked frame leaves the window as it is drawn, and its geometry to the next frame', () => {
   const { h } = setupMappedWebGpuToplevel({ bufferWidth: 640, bufferHeight: 480 })
-  const window = h.conn.xdgSurfacesBySurface.get(20)!
-  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 400, 300])
-  h.redeem(41, 102, 1, 420, 320)
+  const window = () => h.commits.at(-1)?.windowGeometry
+  const drawn = { x: 0, y: 0, width: 640, height: 480 }
+  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 700, 500])
+  h.redeem(41, 102, 1, 720, 520)
   h.request(20, Surface.Attach, [41, 0, 0])
   h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
   h.request(20, Surface.Commit)
-  expect(window.committedGeometry).toBeNull()
+  expect(window()).toEqual(drawn)
   h.request(20, Surface.Commit)
-  expect(window.committedGeometry).toEqual({ x: 10, y: 10, width: 400, height: 300 })
+  expect(window()).toEqual(drawn)
+  h.drawRebound(20, 2, 720, 520)
+  expect(window()).toEqual({ x: 10, y: 10, width: 700, height: 500 })
   h.server.dispose()
 })
 

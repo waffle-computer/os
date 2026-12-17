@@ -153,6 +153,14 @@ export interface SurfaceCommitEvent {
   readonly hasFrameCallbacks: boolean
 }
 
+/** The window geometry of a surface that did not commit, after one of its subsurfaces did. */
+export interface WindowGeometryEvent {
+  readonly connectionGen: number
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
+  readonly windowGeometry: Rect
+}
+
 export interface ToplevelStateSnapshot {
   readonly connectionGen: number
   readonly surfaceId: number
@@ -235,6 +243,7 @@ export interface CompositorSink {
   closeFd(handle: number): void
   /** One `wl_surface.commit`: the surface, then every synchronized descendant it applied. */
   onSurfaceCommitted?(events: readonly SurfaceCommitEvent[]): void
+  onWindowGeometryChanged?(event: WindowGeometryEvent): void
   onToplevelRegistered?(registration: ToplevelRegistration): void
   /** Metadata changed (title, app id, size limits, parent); never window state. */
   onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void

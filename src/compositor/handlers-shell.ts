@@ -34,7 +34,6 @@ import {
 } from './seat-output'
 import { handleTextInput, handleTextInputManager, type TextInputState } from './text-input'
 import { assignSurfaceRole, SurfaceRole, type SurfaceState } from './surface'
-import { effectiveWindowGeometry } from './window-geometry'
 import { asInt, asNullableString, asString, asUint, ProtocolError, type DecodedArg } from './wire'
 import {
   ackXdgConfigure,
@@ -272,9 +271,7 @@ function handleXdgSurface(
   }
   if (opcode === XdgSurfaceRequest.AckConfigure) {
     const { width, height } = ackXdgConfigure(xdgSurface, asUint(args[0]))
-    const { surface, committedGeometry } = xdgSurface
-    const current = effectiveWindowGeometry(surface, committedGeometry)
-    conn.webGpu.resize(surface, width, height, current)
+    conn.webGpu.resize(xdgSurface.surface, width, height, xdgSurface.windowGeometry)
     if (xdgSurface.pendingConfigures.length === 0 && xdgSurface.toplevel) {
       conn.flushCoalescedToplevelConfigure(xdgSurface.toplevel)
     }

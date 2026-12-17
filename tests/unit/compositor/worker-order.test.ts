@@ -327,6 +327,30 @@ describe('a window or popup reopened while its last frame is still being read', 
   })
 })
 
+test('a window that a subsurface resizes hears of it after the window commit still being read', async () => {
+  await gate.send(CLIENT, setup.concat(openWindow))
+  await ackConfigure(gate, Id.ParentXdg)
+  gate.hold(WIDE)
+  await gate.send(CLIENT, [
+    makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+    ...draw(Id.Child, Id.WideBuffer),
+    ...draw(Id.Parent, Id.SmallBuffer),
+  ])
+  await gate.reading()
+  await gate.send(CLIENT, [
+    subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
+    ...draw(Id.Child, Id.TinyBuffer),
+  ])
+  gate.release()
+  const widths = () =>
+    gate.emitted.flatMap((m) => {
+      if (m.type === WorkerOutType.SurfaceTreeCommit) return m.updates[0]!.windowGeometry!.width
+      return m.type === WorkerOutType.WindowGeometryChanged ? m.windowGeometry.width : []
+    })
+  await gate.waitFor(() => widths().length >= 2, 'both sizes of the window')
+  expect(widths()).toEqual([WIDE, SMALL])
+})
+
 test('work that fails does not hold up what follows it', async () => {
   const turns = new SurfaceTurns()
   const ran: string[] = []

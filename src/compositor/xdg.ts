@@ -263,9 +263,14 @@ export interface XdgSurfaceState {
   initialAcked: boolean
   /** The window manager's serial of the configure this surface's next commit answers. */
   answers: ConfigureSerial
+  /** What the client asked for with `set_window_geometry` and no commit has applied yet. */
   pendingGeometry: Rect | null
-  /** What the client set; `effectiveWindowGeometry` is the window it makes. */
-  committedGeometry: Rect | null
+  /** The pending geometry came with a frame the server discarded, so it goes with the next one. */
+  geometryAwaitsFrame: boolean
+  /** The client set the window geometry, so it no longer follows what the surfaces cover. */
+  geometrySet: boolean
+  /** The part of the surface that is the window, or `null` without a buffer. */
+  windowGeometry: Rect | null
   mapped: boolean
 }
 
@@ -354,7 +359,9 @@ export function createXdgSurface(
     initialAcked: false,
     answers: NO_CONFIGURE,
     pendingGeometry: null,
-    committedGeometry: null,
+    geometryAwaitsFrame: false,
+    geometrySet: false,
+    windowGeometry: null,
     mapped: false,
   }
 }
@@ -441,6 +448,7 @@ export function setXdgWindowGeometry(
     )
   }
   xdgSurface.pendingGeometry = { x, y, width, height }
+  xdgSurface.geometryAwaitsFrame = false
 }
 
 export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
@@ -459,26 +467,20 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   return accepted
 }
 
-/**
- * A frame the server discarded leaves the old image on screen. Its geometry waits for the next
- * frame, as the client will not set it twice.
- */
-function applyPendingGeometry(
+/** To the client, a discarded frame is a buffer like any other. */
+function requireBufferForGeometry(
   xdgSurface: XdgSurfaceState,
   willHaveBuffer: boolean,
   frameDiscarded: boolean,
 ): void {
-  if (xdgSurface.pendingGeometry === null) return
-  if (frameDiscarded && xdgSurface.mapped) return
-  if (!frameDiscarded && !willHaveBuffer && !xdgSurface.mapped) {
-    throw new ProtocolError(
-      xdgSurface.id,
-      XdgSurfaceError.InvalidSize,
-      'set_window_geometry committed without buffer',
-    )
-  }
-  xdgSurface.committedGeometry = xdgSurface.pendingGeometry
-  xdgSurface.pendingGeometry = null
+  const { pendingGeometry, geometryAwaitsFrame, mapped } = xdgSurface
+  if (pendingGeometry === null || geometryAwaitsFrame) return
+  if (willHaveBuffer || frameDiscarded || mapped) return
+  throw new ProtocolError(
+    xdgSurface.id,
+    XdgSurfaceError.InvalidSize,
+    'set_window_geometry committed without buffer',
+  )
 }
 
 export function validateXdgCommitBeforeApply(
@@ -503,11 +505,13 @@ export function validateXdgCommitBeforeApply(
     )
   }
 
-  applyPendingGeometry(xdgSurface, willHaveBuffer, frameDiscarded)
+  requireBufferForGeometry(xdgSurface, willHaveBuffer, frameDiscarded)
 
   if (explicitNull && xdgSurface.mapped) {
     xdgSurface.mapped = false
-    xdgSurface.committedGeometry = null
+    xdgSurface.pendingGeometry = null
+    xdgSurface.geometryAwaitsFrame = false
+    xdgSurface.geometrySet = false
     xdgSurface.initialConfigureSent = false
     xdgSurface.initialAcked = false
     xdgSurface.pendingConfigures = []

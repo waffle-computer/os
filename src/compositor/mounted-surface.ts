@@ -37,26 +37,31 @@ function cropToGeometry(element: HTMLElement, surface: Size, { x, y, width, heig
   element.style.clipPath = whole ? '' : `inset(${y}px ${right}px ${bottom}px ${x}px)`
 }
 
-/** Sizes a surface, and puts the part that is its window where the window belongs. */
+/**
+ * Sizes a surface, and puts the part that is its window where the window belongs. Returns
+ * whether that moved the surface.
+ */
 export function placeSurface(
   mounted: MountedSurface,
   payload: Pick<SurfaceCommitPayload, 'logicalWidth' | 'logicalHeight' | 'windowGeometry'>,
-): void {
+): boolean {
   const width = Math.max(1, payload.logicalWidth)
   const height = Math.max(1, payload.logicalHeight)
   const geometry = payload.windowGeometry ?? { x: 0, y: 0, width, height }
   const resized = mounted.logicalWidth !== width || mounted.logicalHeight !== height
-  if (!resized && sameRect(mounted.geometry, geometry)) return
+  if (!resized && sameRect(mounted.geometry, geometry)) return false
+  const moved = mounted.geometry.x !== geometry.x || mounted.geometry.y !== geometry.y
   mounted.logicalWidth = width
   mounted.logicalHeight = height
   mounted.geometry = geometry
   const { canvas, placed } = mounted
   canvas.style.width = `${width}px`
   canvas.style.height = `${height}px`
-  if (!placed) return
+  if (!placed) return moved
   placed.style.width = `${width}px`
   placed.style.height = `${height}px`
   cropToGeometry(placed, { width, height }, geometry)
+  return moved
 }
 
 /** Where the window geometry of a surface starts on the page. */

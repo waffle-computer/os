@@ -3,6 +3,7 @@ import {
   InterfaceName,
   WaylandServer,
   WlCompositorRequest,
+  WlDisplayEvent,
   WlDisplayRequest,
   WlShmFormat,
   WlShmPoolRequest,
@@ -10,6 +11,7 @@ import {
   WlSubcompositorRequest,
   WlSubsurfaceRequest,
   WlSurfaceRequest,
+  XdgSurfaceError,
   XdgSurfaceEvent,
   XdgSurfaceRequest,
   XdgWmBaseRequest,
@@ -26,15 +28,19 @@ const FIRST_BUFFER = 40
 
 /** A client whose window is drawn with buffers of any size, on one subsurface if it wants. */
 function setupClient() {
-  /** The window geometry each commit of the root reached the host with. */
+  /** The window geometry as the host is told it, by commits of the root and between them. */
   const geometries: (Rect | null)[] = []
+  let rootCommits = 0
   const server = new WaylandServer({
     sink: {
       closeFd: () => {},
       onSurfaceCommitted: (events) => {
         const root = events.find((event) => event.surfaceId === ROOT)
-        if (root) geometries.push(root.windowGeometry)
+        if (!root) return
+        rootCommits++
+        geometries.push(root.windowGeometry)
       },
+      onWindowGeometryChanged: ({ windowGeometry }) => geometries.push(windowGeometry),
     },
   })
   const client = new MockWaylandClient()
@@ -86,26 +92,39 @@ function setupClient() {
   open()
   create(POOL, InterfaceName.WlShmPool, 11, WlShmRequest.CreatePool, [POOL, 701, 1 << 20])
 
+  const attach = (width: number, height: number, surface = ROOT) => {
+    const id = nextBuffer++
+    create(id, InterfaceName.WlBuffer, POOL, WlShmPoolRequest.CreateBuffer, [
+      id,
+      0,
+      width,
+      height,
+      width * 4,
+      WlShmFormat.Argb8888,
+    ])
+    send(surface, WlSurfaceRequest.Attach, [id, 0, 0])
+  }
+  const draw = (width: number, height: number, surface = ROOT) => {
+    attach(width, height, surface)
+    commit(surface)
+  }
+
   return {
     conn,
     open,
     commit,
+    attach,
+    draw,
+    geometries,
+    rootCommits: () => rootCommits,
     last: () => geometries.at(-1),
+    /** The code of the protocol error the client was killed with. */
+    error: () =>
+      client
+        .drainEvents()
+        .find((event) => event.objectId === 1 && event.opcode === WlDisplayEvent.Error)?.args[1],
     set: (x: number, y: number, width: number, height: number) =>
       send(XDG_SURFACE, XdgSurfaceRequest.SetWindowGeometry, [x, y, width, height]),
-    draw: (width: number, height: number, surface = ROOT) => {
-      const id = nextBuffer++
-      create(id, InterfaceName.WlBuffer, POOL, WlShmPoolRequest.CreateBuffer, [
-        id,
-        0,
-        width,
-        height,
-        width * 4,
-        WlShmFormat.Argb8888,
-      ])
-      send(surface, WlSurfaceRequest.Attach, [id, 0, 0])
-      commit(surface)
-    },
     unmap: () => {
       send(ROOT, WlSurfaceRequest.Attach, [0, 0, 0])
       commit()
@@ -119,18 +138,9 @@ function setupClient() {
         ROOT,
       ])
       send(SUBSURFACE, WlSubsurfaceRequest.SetPosition, [x, y])
-      const id = nextBuffer++
-      create(id, InterfaceName.WlBuffer, POOL, WlShmPoolRequest.CreateBuffer, [
-        id,
-        0,
-        width,
-        height,
-        width * 4,
-        WlShmFormat.Argb8888,
-      ])
-      send(CHILD, WlSurfaceRequest.Attach, [id, 0, 0])
-      commit(CHILD)
+      draw(width, height, CHILD)
     },
+    desyncChild: () => send(SUBSURFACE, WlSubsurfaceRequest.SetDesync),
     moveChild: (x: number, y: number) => send(SUBSURFACE, WlSubsurfaceRequest.SetPosition, [x, y]),
     dispose: () => server.dispose(),
   }
@@ -182,22 +192,25 @@ describe('The window geometry a commit reports', () => {
       expected: { x: 0, y: 20, width: 200, height: 80 },
     },
     {
-      name: 'is whole again once the buffer it was set for arrives',
+      name: 'is cut once, to the image on screen when the client set it',
       run: (client) => {
         client.draw(200, 100)
         client.set(10, 10, 280, 180)
         client.commit()
         client.draw(300, 200)
       },
-      expected: { x: 10, y: 10, width: 280, height: 180 },
+      expected: { x: 10, y: 10, width: 190, height: 90 },
     },
     {
-      name: 'is the whole surface when the client set a part that it does not cover',
+      name: 'is cut again when the client sets it again',
       run: (client) => {
-        client.set(500, 500, 10, 10)
         client.draw(200, 100)
+        client.set(10, 10, 280, 180)
+        client.commit()
+        client.set(10, 10, 280, 180)
+        client.draw(300, 200)
       },
-      expected: { x: 0, y: 0, width: 200, height: 100 },
+      expected: { x: 10, y: 10, width: 280, height: 180 },
     },
     {
       name: 'covers the subsurfaces of a client that never set one',
@@ -252,4 +265,76 @@ describe('The window geometry a commit reports', () => {
       }
     })
   }
+
+  test('holds its size while the buffer shrinks and grows around it', () => {
+    const client = setupClient()
+    const window = { x: 12, y: 10, width: 320, height: 240 }
+    client.set(12, 10, 320, 240)
+    client.draw(350, 270)
+    client.draw(300, 220)
+    client.draw(350, 270)
+    expect(client.geometries.slice(-3)).toEqual([window, window, window])
+    client.dispose()
+  })
+
+  test('may not lie outside everything the client draws', () => {
+    const client = setupClient()
+    client.set(500, 500, 10, 10)
+    client.draw(200, 100)
+    expect(client.error()).toBe(XdgSurfaceError.InvalidSize)
+    client.dispose()
+  })
+})
+
+describe('A subsurface that draws without its window', () => {
+  function setupDesynchronizedChild() {
+    const client = setupClient()
+    client.addChild(280, 0, 140, 50)
+    client.draw(320, 240)
+    client.desyncChild()
+    expect(client.last()).toEqual({ x: 0, y: 0, width: 420, height: 240 })
+    return client
+  }
+
+  test('resizes a window that never set its geometry', () => {
+    const client = setupDesynchronizedChild()
+    const commits = client.rootCommits()
+    client.draw(20, 50, CHILD)
+    expect(client.last()).toEqual({ x: 0, y: 0, width: 320, height: 240 })
+    client.draw(200, 50, CHILD)
+    expect(client.last()).toEqual({ x: 0, y: 0, width: 480, height: 240 })
+    expect(client.rootCommits()).toBe(commits)
+    client.dispose()
+  })
+
+  test('says nothing when the window stays as it is', () => {
+    const client = setupDesynchronizedChild()
+    const told = client.geometries.length
+    client.draw(140, 60, CHILD)
+    expect(client.geometries).toHaveLength(told)
+    client.dispose()
+  })
+
+  test('leaves a geometry the client set alone', () => {
+    const client = setupDesynchronizedChild()
+    client.set(0, 0, 320, 240)
+    client.commit()
+    client.draw(20, 50, CHILD)
+    expect(client.last()).toEqual({ x: 0, y: 0, width: 320, height: 240 })
+    client.draw(200, 50, CHILD)
+    expect(client.last()).toEqual({ x: 0, y: 0, width: 320, height: 240 })
+    client.dispose()
+  })
+
+  test('leaves what the window has not committed yet to its own commit', () => {
+    const client = setupDesynchronizedChild()
+    client.attach(600, 400)
+    client.set(5, 5, 590, 390)
+    client.moveChild(0, 0)
+    client.draw(60, 50, CHILD)
+    expect(client.last()).toEqual({ x: 0, y: 0, width: 340, height: 240 })
+    client.commit()
+    expect(client.last()).toEqual({ x: 5, y: 5, width: 590, height: 390 })
+    client.dispose()
+  })
 })

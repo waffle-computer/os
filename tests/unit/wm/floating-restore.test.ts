@@ -432,38 +432,43 @@ describe('A resize past the reach of the title bar', () => {
     bottom: rect.y + rect.height,
   })
 
-  for (const add of [addWayland('wl', SIZE), addTerminal('wl')]) {
-    for (const { name, from, edge, by, holds } of drags) {
-      test(`keeps the far edge of a ${add.windowKind} window still: ${name}`, () => {
-        const h = createEngine()
-        /** A client that draws each size it is asked for. */
-        const answer = () => {
-          const asked = h.log.configures.at(-1)
-          if (asked) commitSize(h, 'wl', asked.width, asked.height)
-        }
-        h.engine.run([add])
-        h.engine.run(resizeBy(200, 200))
-        answer()
-        h.engine.run(moveBy(from[0], from[1]))
-        const before = edges(rectOf(h, 'wl')!)
-        h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl', edge }])
-        for (let step = 1; step <= 20; step++) {
-          h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: by[0] * 0.02, dy: by[1] * 0.02 }])
-          answer()
-          const now = edges(rectOf(h, 'wl')!)
-          for (const side of holds) expect(now[side]).toBe(before[side])
-        }
-        h.engine.run([{ kind: WmCommandKind.EndInteraction }])
-        answer()
-        const after = edges(rectOf(h, 'wl')!)
-        for (const side of holds) expect(after[side]).toBe(before[side])
-        // The title bar is still within the user's reach.
-        expect(after.top).toBeGreaterThanOrEqual(0)
-        expect(after.top).toBeLessThanOrEqual(work.height - LayoutConst.TitleBarHeightPx)
-        expect(after.left).toBeLessThanOrEqual(work.width - LayoutConst.MinVisibleTitlePx)
-        expect(after.right).toBeGreaterThanOrEqual(LayoutConst.MinVisibleTitlePx)
-      })
+  /**
+   * Drags the edge in small steps, against a client that draws each size it is asked for.
+   * Returns where the window's edges were before the drag, at each step and after it.
+   */
+  function drag(add: ReturnType<typeof addTerminal>, { from, edge, by }: (typeof drags)[number]) {
+    const h = createEngine()
+    const run = (commands: readonly WmCommand[]) => {
+      h.engine.run(commands)
+      const asked = h.log.configures.at(-1)
+      if (asked) commitSize(h, 'wl', asked.width, asked.height)
+      return edges(rectOf(h, 'wl')!)
     }
+    h.engine.run([add])
+    run(resizeBy(200, 200))
+    const before = run(moveBy(from[0], from[1]))
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl', edge }])
+    const step = { kind: WmCommandKind.PointerDelta, dx: by[0] * 0.02, dy: by[1] * 0.02 } as const
+    const during = Array.from({ length: 20 }, () => run([step]))
+    return { before, during, after: run([{ kind: WmCommandKind.EndInteraction }]) }
+  }
+
+  const cases = [addWayland('wl', SIZE), addTerminal('wl')].flatMap((add) =>
+    drags.map((dragged) => ({ add, dragged })),
+  )
+  for (const { add, dragged } of cases) {
+    test(`keeps the far edge of a ${add.windowKind} window still: ${dragged.name}`, () => {
+      const { before, during, after } = drag(add, dragged)
+      for (const side of dragged.holds) {
+        expect(new Set(during.map((at) => at[side]))).toEqual(new Set([before[side]]))
+        expect(after[side]).toBe(before[side])
+      }
+      // The title bar is still within the user's reach.
+      expect(after.top).toBeGreaterThanOrEqual(0)
+      expect(after.top).toBeLessThanOrEqual(work.height - LayoutConst.TitleBarHeightPx)
+      expect(after.left).toBeLessThanOrEqual(work.width - LayoutConst.MinVisibleTitlePx)
+      expect(after.right).toBeGreaterThanOrEqual(LayoutConst.MinVisibleTitlePx)
+    })
   }
 })
 
