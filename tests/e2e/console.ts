@@ -19,23 +19,42 @@ export async function closeWaylandWindow(page: Page): Promise<void> {
 }
 
 /**
+ * Rendering steps `rendered` waits through. The shell's own `ResizeObserver` (the stage) queues
+ * window geometry for the next frame, so a stage resize without a window resize (a confirm bar
+ * appearing) reaches a terminal one rendering step after the stage changed.
+ */
+const LAYOUT_SETTLE_STEPS = 2
+
+/**
  * Waits until the page has rendered its current layout, so every terminal has fitted its grid
  * and resized its PTY. Ghostty fits from a `ResizeObserver` callback, and observers report in
  * creation order within one rendering step, so a new observer's first report comes after those
- * fits. A click can resize a window at once while the fit waits for the next rendering step;
- * keys typed in between race the resize, and when the shell's SIGWINCH lands just after Enter,
- * readline (as on Linux) redraws the accepted line before the command prints its output.
+ * fits. The next step's observer is created from a frame callback queued after the shell's
+ * geometry write, so it reports after that write's fits too. A click can resize a window at once
+ * while the fit waits for the next rendering step; keys typed in between race the resize, and
+ * when the shell's SIGWINCH lands just after Enter, readline (as on Linux) redraws the accepted
+ * line before the command prints its output. A hidden document renders nothing (Ghostty's
+ * observer waits too), so there is nothing to wait for.
  */
 export async function rendered(page: Page): Promise<void> {
   await page.evaluate(
-    () =>
+    (steps) =>
       new Promise<void>((resolve) => {
-        const observer = new ResizeObserver(() => {
-          observer.disconnect()
+        if (document.hidden) {
           resolve()
-        })
-        observer.observe(document.documentElement)
+          return
+        }
+        const step = (left: number) => {
+          const observer = new ResizeObserver(() => {
+            observer.disconnect()
+            if (left <= 1) resolve()
+            else requestAnimationFrame(() => step(left - 1))
+          })
+          observer.observe(document.documentElement)
+        }
+        step(steps)
       }),
+    LAYOUT_SETTLE_STEPS,
   )
 }
 
