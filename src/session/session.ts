@@ -383,13 +383,11 @@ export class Session {
     this.failed = undefined
     this.membership = undefined
     const settled = this.settled()
-    this.publish({ phase: Phase.Booting })
-    const pending = stale ? this.after(stale.leave(), attempt, action) : action()
-    if (!pending) return settled
-    const transition = pending.finally(() => {
+    const transition = this.after(stale?.leave(), attempt, action).finally(() => {
       if (this.transition === transition) this.transition = undefined
     })
     this.transition = transition
+    this.publish({ phase: Phase.Booting })
     return settled
   }
 
@@ -407,7 +405,7 @@ export class Session {
 
   /** Run `action` once `ending` settled, unless a close or a newer attempt came first. */
   private async after(
-    ending: Promise<void>,
+    ending: Promise<void> | undefined,
     attempt: Attempt,
     action: () => Promise<void> | void,
   ): Promise<void> {
@@ -440,7 +438,8 @@ export class Session {
   /** Leave an ended membership, then join again unless a close or a new start came meanwhile. */
   private async rejoin(membership: PresenceMembership | undefined, plan: BootPlan): Promise<void> {
     await membership?.leave()
-    if (this.stopped || this.closing || this.runtime || this.membership !== membership) return
+    if (this.stopped || this.closing || this.transition || this.runtime) return
+    if (this.membership !== membership) return
     this.join(plan)
   }
 
@@ -494,6 +493,8 @@ export class Session {
       // Whatever this page meant to boot, the next boot follows the leader's going.
       this.plan = undefined
       this.restart = LEADER_CLOSED_MESSAGE
+      // Following is where a superseded loss's recovery ends; presence failing later is a failure.
+      this.recovering = false
       this.publish(fields)
       return
     }
@@ -1461,10 +1462,12 @@ export class Session {
       return
     }
     if (!(await this.letGo(attempt))) return
+    // The reboot's attempt replaces the old one before Booting shows, so a loss the old runtime
+    // reports late reaches nothing; one begun during a close starts aborted.
+    const next = this.renew()
     this.ownerTeardown = false
     this.publish({ phase: Phase.Booting })
-    // A close that Booting prompted owns what follows.
-    if (attempt.signal.aborted) return
+    if (next.signal.aborted) return
     this.join({ pinned: record, message: 'Home reset.' })
   }
 
@@ -1498,7 +1501,13 @@ export class Session {
     this.stopped = true
     if (this.state.phase !== Phase.Closed) return this.stop()
     this.recovering = false
-    return this.closing ?? this.leaveMembership()
+    if (this.closing || !this.membership) return this.closing ?? Promise.resolve()
+    // The leave is this close: another close or an open meanwhile waits for it.
+    const leaving: Promise<void> = this.leaveMembership().finally(() => {
+      if (this.closing === leaving) this.closing = undefined
+    })
+    this.closing = leaving
+    return leaving
   }
 
   /** Close on request, or with `reason` when the session failed. */
@@ -1544,12 +1553,13 @@ export class Session {
       await this.dispose()
       const { loss, failure } = this.outcome(attempt)
       // The user's close, even one that came during this close, stays closed and shows the loss.
-      const recovering = loss && options.yieldsToLoss && !this.stopped ? loss : undefined
       // A superseded runtime's presence goes on: it follows the new leader or boots from disk.
-      if (recovering?.reason !== OwnerLossReason.Superseded) await this.leaveMembership()
+      const superseded = loss?.reason === OwnerLossReason.Superseded
+      if (!(superseded && options.yieldsToLoss && !this.stopped)) await this.leaveMembership()
       this.closing = undefined
-      if (recovering) {
-        this.afterLoss(recovering)
+      // Decided once presence left: a user's close meanwhile stays closed.
+      if (loss && options.yieldsToLoss && !this.stopped) {
+        this.afterLoss(loss)
         return
       }
       this.publishClosed(options, flushed, saved, loss ? loss.message : failure)

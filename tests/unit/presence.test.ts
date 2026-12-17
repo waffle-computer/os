@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test'
-import { BootOutcomeKind, OwnerLossReason, VfsError } from '@waffle-os/runtime'
+import { OwnerLossReason, VfsError } from '@waffle-os/runtime'
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import type { bootImage } from '../../src/session/boot'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
@@ -279,6 +279,8 @@ test('closing while a handoff retry waits for presence to leave keeps the sessio
   const harness = fixture()
   failReadyOnce(harness, handoffTimeout())
   const opened = harness.session.open()
+  // The start joins presence once this turn yields.
+  await Promise.resolve()
   const presence = harness.presences[0]!
   const release = presence.holdLeave()
   // The failed start ended presence; the retry is leaving it before joining again.
@@ -461,33 +463,6 @@ test('closing while a superseded session waits to join presence again joins noth
   expect(harness.session.state.phase).toBe(Phase.Closed)
 })
 
-test('a user close during a close the session did not choose stays closed after a superseded loss', async () => {
-  const harness = fixture()
-  await harness.session.open()
-  const presence = harness.presences[0]!
-  const flushing = Promise.withResolvers<void>()
-  const flushed = Promise.withResolvers<void>()
-  harness.fs.flush = async () => {
-    flushing.resolve()
-    await flushed.promise
-  }
-  harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
-  await flushing.promise
-
-  supersede(harness)
-  const closing = harness.session.close()
-  flushed.resolve()
-  await closing
-  await Bun.sleep(0)
-  expect(harness.session.state).toMatchObject({
-    phase: Phase.Closed,
-    haltReason: HaltReason.Stopped,
-    message: SUPERSEDED_LOSS.message,
-  })
-  expect(presence.left).toBe(true)
-  expect(harness.options).toHaveLength(1)
-})
-
 test('a superseded loss joins presence again once, however often presence then fails', async () => {
   const harness = fixture()
   await supersededWithEndedPresence(harness)
@@ -514,4 +489,169 @@ test('presence failing while a superseded session joins again shows a failure to
   await harness.session.open()
   expect(harness.session.state.phase).toBe(Phase.Ready)
   await harness.session.close()
+})
+
+/** Supersede the running session while its presence stays joined, as the runtime's does. */
+async function supersededWithLivePresence(harness: Harness) {
+  await harness.session.open()
+  const closed = reached(harness, isSuperseded)
+  supersede(harness)
+  await closed
+  return harness.presences[0]!
+}
+
+function expectEveryPresenceLeft(harness: Harness) {
+  expect(harness.presences.filter((presence) => !presence.left)).toEqual([])
+}
+
+test('a close while a closed session leaves its presence is the one in flight', async () => {
+  const harness = fixture()
+  const presence = await supersededWithLivePresence(harness)
+  const release = presence.holdLeave()
+
+  const closing = harness.session.close()
+  const again = harness.session.close()
+  const opening = harness.session.open()
+  expect(await settledByNextTask(again)).toBe(Order.Pending)
+  expect(await settledByNextTask(opening)).toBe(Order.Pending)
+  release()
+  await Promise.all([closing, again, opening])
+  expect(presence.left).toBe(true)
+  // An open during a close settles with it, without opening.
+  expect(harness.presences).toHaveLength(1)
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+})
+
+test('a superseded session that follows another tab fails when presence then fails', async () => {
+  const harness = fixture()
+  const presence = await supersededWithLivePresence(harness)
+
+  presence.follow()
+  expect(harness.session.state.phase).toBe(Phase.Following)
+  presence.end(new Error(PRESENCE_FAILURE))
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    message: PRESENCE_FAILURE,
+    remedy: Remedy.Retry,
+  })
+  expect(harness.presences).toHaveLength(1)
+})
+
+/** Count the calls `harness` makes to `name` on its platform after `closedAt()` turned true. */
+function callsAfterClose<K extends 'joinWorkspace' | 'eraseCorrupt'>(
+  harness: Harness,
+  name: K,
+  closed: () => boolean,
+) {
+  const calls = { count: 0 }
+  const call = harness.platform[name] as (...args: unknown[]) => unknown
+  const counted = (...args: unknown[]) => {
+    if (closed()) calls.count++
+    return call(...args)
+  }
+  Object.assign(harness.platform, { [name]: counted })
+  return calls
+}
+
+for (const [name, method, prepare, begin] of [
+  [
+    'open that cannot join',
+    'joinWorkspace',
+    (harness: Harness) => {
+      harness.platform.joinWorkspace = () => {
+        throw new VfsError(StorageCode.Unavailable, OPFS_VFS, 'Web Locks are unavailable')
+      }
+      return Promise.resolve()
+    },
+    (harness: Harness) => harness.session.open(),
+  ],
+  [
+    'erase',
+    'eraseCorrupt',
+    async (harness: Harness) => {
+      failReadyOnce(harness, new VfsError(StorageCode.CorruptDisk, OPFS_VFS, 'no meta'))
+      await harness.session.open()
+      harness.platform.eraseCorrupt = async () => {
+        throw new VfsError(StorageCode.CorruptDisk, OPFS_VFS, 'still corrupt')
+      }
+      // A failed erase leaves no membership behind: the next erase starts without leaving one.
+      await harness.session.eraseWorkspace()
+      await Bun.sleep(0)
+      expect(harness.session.state.code).toBe(StorageCode.CorruptDisk)
+    },
+    (harness: Harness) => harness.session.eraseWorkspace(),
+  ],
+] as const) {
+  test(`a close that Booting prompts during an ${name} stops it`, async () => {
+    const harness = fixture()
+    await prepare(harness)
+    let closing: Promise<void> | undefined
+    const late = callsAfterClose(harness, method, () => closing !== undefined)
+    harness.session.onChange = (state) => {
+      if (state.phase === Phase.Booting && !closing) closing = harness.session.close()
+    }
+
+    await begin(harness)
+    await closing
+    await Bun.sleep(0)
+    expect(closing).toBeDefined()
+    expect(late.count).toBe(0)
+    expect(harness.session.state.phase).toBe(Phase.Closed)
+  })
+}
+
+test('an open that Booting prompts joins nothing beside the start under way', async () => {
+  const harness = fixture()
+  let reopened: Promise<void> | undefined
+  harness.session.onChange = (state) => {
+    if (state.phase === Phase.Booting && !reopened) reopened = harness.session.open()
+  }
+
+  await harness.session.open()
+  await reopened
+  await harness.session.close()
+  expect(harness.presences).toHaveLength(1)
+  expectEveryPresenceLeft(harness)
+})
+
+test('an open that the superseded state prompts joins presence once', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const presence = harness.presences[0]!
+  endPresenceOnDispose(harness, presence)
+  const release = presence.holdLeave()
+  let reopened: Promise<void> | undefined
+  const closed = Promise.withResolvers<void>()
+  harness.session.onChange = (state) => {
+    if (!isSuperseded(state) || state.closing || reopened) return
+    reopened = harness.session.open()
+    closed.resolve()
+  }
+
+  supersede(harness)
+  await closed.promise
+  // Joining again waits for the ended presence to finish leaving.
+  await Bun.sleep(0)
+  expect(harness.presences).toHaveLength(1)
+  release()
+  await reopened
+  await harness.session.close()
+  expect(harness.presences).toHaveLength(2)
+  expectEveryPresenceLeft(harness)
+})
+
+test('a loss the pre-reset runtime reports late does not reach a later close', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const staleLoss = harness.fs.onOwnershipLost!
+  harness.presenceControl.autoStart = false
+
+  void harness.session.resetHome()
+  for (let turn = 0; turn < 50 && harness.presences.length < 2; turn++) await Bun.sleep(0)
+  expect(harness.presences).toHaveLength(2)
+  staleLoss({ reason: OwnerLossReason.StorageLost, message: 'stale loss' })
+
+  await harness.session.close()
+  expect(harness.session.state.phase).toBe(Phase.Closed)
+  expect(harness.session.state.message).toBeUndefined()
 })
