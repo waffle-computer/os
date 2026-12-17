@@ -153,6 +153,29 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     }
   })
 
+  test('a size the client answers a configure with is the one it is asked for again', async () => {
+    const h = createHostHarness()
+    try {
+      await mapToplevel(h)
+      const { wmSerial } = configures(h).at(-1)!.configure
+      h.deliver({
+        type: WorkerOutType.SurfaceCommit,
+        payload: makeShmCommit(500, 400, { commitSeq: 2, answers: wmSerial }),
+      })
+      await h.flush()
+      const toggle = {
+        kind: WmCommandKind.ToggleState,
+        id: WINDOW_ID,
+        state: WindowStateKey.Maximized,
+      } as const
+      h.engine.run([toggle])
+      h.engine.run([toggle])
+      expect(configures(h).at(-1)!.configure).toMatchObject({ width: 500, height: 400 })
+    } finally {
+      h.dispose()
+    }
+  })
+
   test('set_title after a user maximize keeps the window maximized', async () => {
     const h = createHostHarness()
     try {
