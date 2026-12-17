@@ -35,9 +35,9 @@ export interface ShellUiContext {
 
 /** The parts of the shell that differ between Console mode and Desktop mode. */
 export interface ShellUi {
-  /** A new boot is live, and its first shell is `Starting`. */
+  /** A new boot is live, and its first terminal's shell is `Starting`. */
   booted(): void
-  /** Whether the boot has a shell to type into changed. */
+  /** Whether the terminal in view takes typing changed. */
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void

@@ -51,7 +51,7 @@ export class DesktopUi implements ShellUi {
   readonly #hint: HTMLElement
   /** The boot's first terminal window opened (or could not), so the windows have the stage. */
   #live = false
-  /** While a boot's first shell is on its way, the top bar shows the status, not a window. */
+  /** Until the terminal in view takes typing, the top bar shows the status in place of its name. */
   #showsStatus = true
   /** Counts boots and stops, so a stopped boot's late Terminal 1 never settles a newer one. */
   #bootGeneration = 0

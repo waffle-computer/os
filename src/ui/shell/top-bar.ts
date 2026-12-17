@@ -3,10 +3,12 @@ import {
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
+  WindowKind,
   withShortcut,
   WmShortcut,
   type HostedKeys,
   type LayoutModeValue,
+  type WindowView,
   type WmFrame,
 } from '../../wm'
 
@@ -185,7 +187,7 @@ export class TopBar {
     if (this.#frame) this.#renderApp(this.#frame)
   }
 
-  /** Shown in place of the front window's name; with `''`, the title follows focus again. */
+  /** Shown in place of a terminal's name, or of none; with `''`, names show again. */
   setStatus(text: string): void {
     this.#status = text
     this.#renderTitle()
@@ -223,24 +225,30 @@ export class TopBar {
   #renderApp(frame: WmFrame): void {
     const output = frame.outputs.get(MAIN_OUTPUT)
     const front = output?.recentIds[0]
-    const label = front === undefined ? undefined : frame.windows.get(front)?.label
+    const view = front === undefined ? undefined : frame.windows.get(front)
     const count = output?.windowIds.length ?? 0
     const { pill, title, count: badge } = this.#app
-    pill.hidden = !this.#live || label === undefined
-    if (label === undefined) return
-    const text = this.#status || label
+    pill.hidden = !this.#live || view === undefined
+    if (view === undefined) return
+    const text = this.#nameOrStatus(view)
     if (title.textContent !== text) title.textContent = text
     const countText = String(count)
     if (badge.textContent !== countText) badge.textContent = countText
     const overview = frame.layers.some((layer) => layer.kind === LayerKind.Overview)
     pill.setAttribute(ARIA_EXPANDED, String(overview))
-    pill.setAttribute('aria-label', `${label}, ${count} open: show open windows`)
+    pill.setAttribute('aria-label', `${view.label}, ${count} open: show open windows`)
+  }
+
+  /** The status is about the terminals, so an app in front keeps its name. */
+  #nameOrStatus(view: WindowView | undefined): string {
+    if (view?.kind === WindowKind.Wayland) return view.label
+    return this.#status || (view?.label ?? '')
   }
 
   #renderTitle(): void {
     const frame = this.#frame
     const focused = frame?.focusedId ? frame.windows.get(frame.focusedId) : undefined
-    const text = this.#status || (focused?.label ?? '')
+    const text = this.#nameOrStatus(focused)
     if (this.#title.textContent !== text) this.#title.textContent = text
   }
 }

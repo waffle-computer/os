@@ -144,7 +144,7 @@ export class Recovery {
     this.#progress(Text.Resetting)
   }
 
-  /** The system is up. "Ready" says more: the user has a `shell` to type into. */
+  /** The system is up. "Ready" says more: the terminal in view has a `shell` that takes typing. */
   live(state: State, shell: ShellReadiness): void {
     this.#progress(withMessage(state, liveStatus(state, shell)))
   }

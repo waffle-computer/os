@@ -2,7 +2,6 @@ import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import type { View } from '../../src/terminal/terminal'
 import type { ConfirmBar } from '../../src/ui/confirm-bar'
-import { FirstShell } from '../../src/ui/first-shell'
 import { ConsoleUi } from '../../src/ui/shell/console-mode'
 import { ConsolePlacement } from '../../src/ui/shell/console-panel'
 import { DesktopUi } from '../../src/ui/shell/desktop-mode'
@@ -18,7 +17,7 @@ import {
   type ShellModeValue,
 } from '../../src/wm'
 import { FakeElement } from './wm/fake-dom'
-import { addTerminal, createViews, MOBILE_VIEWPORT } from './wm/harness'
+import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT } from './wm/harness'
 
 const STARTING = 'Starting shell…'
 
@@ -124,6 +123,20 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
   expect(name.textContent).toBe('Terminal 1')
 })
 
+test('an app in front keeps its name while a terminal behind it starts', async () => {
+  const { h, main, ctx, opening } = context(ShellMode.Desktop)
+  const ui = new DesktopUi(ctx)
+  const title = byClass(main, 'wos-top-title')
+  ui.status(STARTING)
+  ui.booted()
+  h.mount(addTerminal('terminal-1', { title: 'Terminal 1', focus: true }))
+  opening.resolve('terminal-1')
+  await settled()
+  expect(title.textContent).toBe(STARTING)
+  h.mount(addWayland('wayland-1', { width: 320, height: 200 }, { title: 'Clock', focus: true }))
+  expect(title.textContent).toBe('Clock')
+})
+
 test('when Terminal 1 cannot open, the console stays in front and a later one shows progress', async () => {
   const { h, main, ctx, opening } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
@@ -172,47 +185,4 @@ test('in Console mode the console is the first shell', () => {
   new ConsoleUi(ctx).booted()
   expect(calls).toEqual(['console'])
   expect(h.doc.activeElement).toBe(consoleInput)
-})
-
-/** One boot's `FirstShell`, what it reported, and shells that settle when the test says so. */
-function boot() {
-  const changes: ShellReadiness[] = []
-  const first = new FirstShell((readiness) => changes.push(readiness))
-  const shell = () => {
-    const { promise, resolve } = Promise.withResolvers<ShellReadiness>()
-    const followed = first.follow(promise)
-    return async (readiness: ShellReadiness) => {
-      resolve(readiness)
-      await followed
-    }
-  }
-  return { changes, shell }
-}
-
-const { Starting, Ready, Ended } = ShellReadiness
-
-test('a boot has a shell from the first one that is ready, whatever comes later', async () => {
-  const { changes, shell } = boot()
-  const one = shell()
-  const two = shell()
-  expect(changes).toEqual([])
-  await two(Ready)
-  expect(changes).toEqual([Ready])
-  await one(Ended)
-  await shell()(Ended)
-  expect(changes).toEqual([Ready])
-})
-
-test('a boot has no shell only while none is on its way', async () => {
-  const { changes, shell } = boot()
-  const one = shell()
-  const two = shell()
-  await one(Ended)
-  expect(changes).toEqual([])
-  await two(Ended)
-  expect(changes).toEqual([Ended])
-  const three = shell()
-  expect(changes).toEqual([Ended, Starting])
-  await three(Ready)
-  expect(changes).toEqual([Ended, Starting, Ready])
 })

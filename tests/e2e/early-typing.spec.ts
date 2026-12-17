@@ -26,6 +26,7 @@ const LOG_PATH = '/home/user/typed'
 const STARTUP_FILE = '/home/user/.bashrc'
 const STARTING = 'Starting shell…'
 const NO_TERMINAL = 'No terminal running'
+const SECOND_TERMINAL = 'terminal-2'
 const GATE = '/tmp/go'
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz'
 /** A startup file's slow part, which lasts until `openGate`. */
@@ -314,6 +315,44 @@ test('with no terminal left the page says so, until a new terminal has one', asy
   await enter(page, `echo fresh >>${LOG}`)
   await ready(page)
   await expect.poll(() => logged(page)).toEqual(['fresh'])
+})
+
+const closeWindow = async (page: Page, id: string) => {
+  await windowFrame(page, id).locator('.wos-win-close').click()
+  await expect(windowFrame(page, id)).toHaveCount(0)
+}
+
+test('closing Terminal 1, the only one, takes "Ready" away until another is ready', async ({
+  page,
+}) => {
+  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await ready(page)
+  await closeWindow(page, FIRST_TERMINAL)
+  await expect(status(page)).toHaveText(NO_TERMINAL)
+  await page.keyboard.press('Alt+Shift+Enter')
+  await ready(page)
+})
+
+test('closing a ready Terminal 1 shows how far the second one is', async ({ page }) => {
+  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await ready(page)
+  await writeFile(page, STARTUP_FILE, `${WAIT_FOR_GATE}\n`)
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect(windowFrame(page, SECOND_TERMINAL)).toBeVisible()
+  await expect(status(page)).toHaveText(STARTING)
+  await closeWindow(page, FIRST_TERMINAL)
+  await expect(status(page)).toHaveText(STARTING)
+  await expect(page.locator('.wos-top-title')).toHaveText(STARTING)
+  await openGate(page)
+  await ready(page)
+  await expect(page.locator('.wos-top-title')).toHaveText('Terminal 2')
+
+  // With another one ready in front, closing it changes nothing.
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect(windowFrame(page, 'terminal-3')).toBeVisible()
+  await ready(page)
+  await closeWindow(page, SECOND_TERMINAL)
+  await expect(status(page)).toContainText('Ready')
 })
 
 test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => {

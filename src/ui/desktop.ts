@@ -1,6 +1,6 @@
 import { CompositorHost } from '../compositor/host'
 import type { Session } from '../session/session'
-import { ShellReadiness } from '../session/shell-startup'
+import type { ShellReadiness } from '../session/shell-startup'
 import { Phase, type State } from '../session/state'
 import { checkContext, describe } from '../session/storage'
 import type { View } from '../terminal/terminal'
@@ -135,8 +135,6 @@ class Shell implements ShellWmCallbacks {
   #compositor: CompositorHost | undefined
   #compositorGeneration = 0
   #activeBootId: number | undefined
-  /** Whether the active boot has a shell to type into. */
-  #shell: ShellReadiness = ShellReadiness.Starting
 
   constructor(mode: ShellModeValue, elements: ShellElements, console: View, typing: Typing) {
     this.#mode = mode
@@ -238,11 +236,9 @@ class Shell implements ShellWmCallbacks {
 
   focusChanged(focusedId: string | null): void {
     this.#compositor?.handleWindowFocusChanged(focusedId)
-    if (focusedId === null) {
-      this.#ui.focusCleared()
-      return
-    }
-    this.#terminals.focus(focusedId)
+    if (focusedId === null) this.#ui.focusCleared()
+    else this.#terminals.focus(focusedId)
+    this.#terminals.checkShell()
   }
 
   focusRefreshed(focusedId: string): void {
@@ -325,14 +321,13 @@ class Shell implements ShellWmCallbacks {
     }
     // `onChange(Ready)` fires again for the same boot (save errors); only a new boot opens.
     if (state.bootId === this.#activeBootId) {
-      this.#recovery.live(state, this.#shell)
+      this.#recovery.live(state, this.#terminals.shell)
       return
     }
     this.#activeBootId = state.bootId
-    this.#shell = ShellReadiness.Starting
-    this.#recovery.live(state, this.#shell)
+    this.#terminals.newBoot(state.bootId)
+    this.#recovery.live(state, this.#terminals.shell)
     this.#recovery.opened(state)
-    this.#terminals.newBoot(this.#session!)
     void this.#startCompositor()
     this.#ui.booted()
   }
@@ -343,11 +338,10 @@ class Shell implements ShellWmCallbacks {
     this.#recovery.booting(state)
   }
 
-  /** "Ready" is for the user: it waits for a shell, not only for the system to boot. */
+  /** "Ready" is for the user: the terminal in view takes typing, not only has the system booted. */
   #shellChanged(readiness: ShellReadiness): void {
     const session = this.#session
     if (!session) return
-    this.#shell = readiness
     this.#ui.shellChanged(readiness)
     this.#recovery.live(session.state, readiness)
   }

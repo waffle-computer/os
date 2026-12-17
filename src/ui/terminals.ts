@@ -4,7 +4,6 @@ import { Phase } from '../session/state'
 import { describe } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
 import type { EarlyKeys } from './early-keys'
-import { FirstShell } from './first-shell'
 import type { HeldInput, InputSink } from './held-input'
 import type { ShellWm } from './shell/wm'
 
@@ -38,7 +37,7 @@ export interface TerminalsOptions extends ConsoleOptions {
   readonly wm: ShellWm
   /** Takes the keyboard while a terminal opens and nothing else has it. */
   readonly earlyKeys: EarlyKeys
-  /** Whether the live boot has a shell to type into changed; a boot starts at `Starting`. */
+  /** `Terminals.shell` changed; a boot starts at `Starting`. */
   readonly shellChanged: (readiness: ShellReadiness) => void
   /** Reports an error on the console. */
   readonly report: (message: string) => void
@@ -94,8 +93,13 @@ export class Terminals {
   /** Terminal windows, most recently focused first. */
   #recent: readonly string[] = []
   #next = 1
-  /** The live boot's; each boot has its own, so a late answer never counts for the next one. */
-  #firstShell: FirstShell | undefined
+  /** The boot whose terminals these are, until it stops. */
+  #bootId: number | undefined
+  /** Terminals on their way to a window. */
+  #opening = 0
+  /** The console is the boot's first terminal, not only where the system writes. */
+  #usesConsole = false
+  #shell: ShellReadiness = ShellReadiness.Starting
 
   constructor(console: View, options: TerminalsOptions) {
     this.console = console
@@ -117,29 +121,56 @@ export class Terminals {
 
   /** The focused terminal window, else the most recently focused one, else the console. */
   visible(focusedId: string | null): View {
-    const focused = focusedId === null ? undefined : this.#windows.get(focusedId)
-    if (focused) return focused.view
-    const recent = this.#recent.find((id) => this.#windows.has(id))
-    return (recent === undefined ? undefined : this.#windows.get(recent)?.view) ?? this.console
+    return (this.#focused(focusedId) ?? this.#latest())?.view ?? this.console
+  }
+
+  #focused(focusedId: string | null): TerminalWindow | undefined {
+    return focusedId === null ? undefined : this.#windows.get(focusedId)
+  }
+
+  #latest(): TerminalWindow | undefined {
+    const [latest] = this.#recent
+    return latest === undefined ? undefined : this.#windows.get(latest)
+  }
+
+  /** Whether the terminal in view takes typing. With none open or opening it is `Ended`. */
+  get shell(): ShellReadiness {
+    return this.#shell
+  }
+
+  /** Looks again at the terminal in view: another one is, or its shell got further. */
+  checkShell(): void {
+    const session = this.#options.session()
+    if (!session || !isLive(session, this.#bootId)) return
+    const shell = this.#shellInView(session)
+    if (shell === this.#shell) return
+    this.#shell = shell
+    // With no shell on its way, what was typed for one goes nowhere.
+    if (shell === ShellReadiness.Ended) this.dropInput()
+    this.#options.shellChanged(shell)
+  }
+
+  #shellInView(session: Session): ShellReadiness {
+    const { focusedId } = this.#options.wm.engine
+    const fallback = this.#usesConsole ? session.console : this.#latest()?.port.io
+    const shell = this.#focused(focusedId)?.port.io ?? fallback
+    if (shell && shell.readiness !== ShellReadiness.Ended) return shell.readiness
+    return this.#opening > 0 ? ShellReadiness.Starting : ShellReadiness.Ended
   }
 
   /** A new boot: window numbers restart, so every boot opens Terminal 1 first. */
-  newBoot(session: Session): void {
-    const { bootId } = session.state
+  newBoot(bootId: number | undefined): void {
+    this.#bootId = bootId
     this.#next = 1
-    this.#firstShell = new FirstShell((readiness) => {
-      if (!isLive(session, bootId)) return
-      // With no shell on its way, what was typed for one goes nowhere.
-      if (readiness === ShellReadiness.Ended) this.dropInput()
-      this.#options.shellChanged(readiness)
-    })
+    this.#shell = ShellReadiness.Starting
   }
 
   /** The console is the boot's first shell: it takes what was typed before it. */
   useConsole(): void {
     const session = this.#options.session()
     if (!session) return
-    void this.#firstShell?.follow(session.console.ready)
+    this.#usesConsole = true
+    void session.console.ready.then(() => this.checkShell())
     this.#deliver((bytes) => session.writeInput(bytes))
   }
 
@@ -171,10 +202,11 @@ export class Terminals {
     const session = this.#options.session()
     if (!session || !isLive(session, session.state.bootId)) return null
     earlyKeys.catch()
-    const opening = this.#open(session)
-    const ready = opening.then((term) => term?.port.io.ready ?? ShellReadiness.Ended)
-    void this.#firstShell?.follow(ready)
-    const term = await opening
+    this.#opening++
+    this.checkShell()
+    const term = await this.#open(session)
+    this.#opening--
+    this.checkShell()
     if (!term) {
       earlyKeys.drop()
       return null
@@ -244,9 +276,11 @@ export class Terminals {
     lifecycle.port = port
     const term: TerminalWindow = { id, view, mount, port, lifecycle }
     this.#windows.set(id, term)
+    this.#recent = this.#recent.concat(id)
     this.#options.wm.addTerminal({ id, title: `${TERMINAL_TITLE_PREFIX}${number}`, mount })
     // The window has taken focus from the console, which commits a word still being composed there.
     this.#deliver((bytes) => port.io.send(bytes))
+    void port.io.ready.then(() => this.checkShell())
     return term
   }
 
@@ -269,6 +303,7 @@ export class Terminals {
 
   /** The session is stopping: every terminal window goes with it. */
   disposeWindows(): void {
+    this.#bootId = undefined
     for (const term of Array.from(this.#windows.values())) {
       this.#retire(term)
       this.#dispose(term)
@@ -281,6 +316,7 @@ export class Terminals {
     this.#windows.delete(term.id)
     this.#recent = this.#recent.filter((other) => other !== term.id)
     this.#options.wm.removeWindow(term.id)
+    this.checkShell()
   }
 
   #dispose(term: TerminalWindow): void {
