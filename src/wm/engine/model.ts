@@ -99,8 +99,14 @@ export interface PolicyResult {
   readonly placements: ReadonlyMap<string, Placement>
   readonly presentation: PresentationValue
   readonly tabBarVisible: boolean
+  /** The window in front: the active tab, the centred column, the top of the stack. */
   readonly activeId: string | null
   readonly scrollLeft: number | null
+  /**
+   * How wide the scrolled strip is (Scrolling only): the output's width plus the furthest it
+   * scrolls, so the browser can always scroll to `scrollLeft` wherever frames are drawn.
+   */
+  readonly stripWidth: number | null
 }
 
 export interface OutputPolicyInput {
@@ -109,7 +115,13 @@ export interface OutputPolicyInput {
   readonly work: WindowRect
   /** Windows on this output in open order. */
   readonly windows: readonly WmWindow[]
+  /** Keyboard focus; `null` while a layer holds it. */
   readonly focusedId: string | null
+  /**
+   * The most recently focused window. It stays in front and keeps the strip's scroll while a
+   * layer holds keyboard focus, so opening the launcher or console panel restacks nothing.
+   */
+  readonly frontId: string | null
   readonly interaction: Interaction | null
   readonly anchor: ResizeAnchor | null
 }

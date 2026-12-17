@@ -1,4 +1,5 @@
 import {
+  compileKeymap,
   createBrowserDispatcher,
   detectPlatform,
   formatForDisplay,
@@ -83,7 +84,7 @@ export function withShortcut(text: string, label: string | null): string {
  */
 export class Keymap {
   readonly platform: Platform
-  readonly #tables: (readonly KeymapEntry[])[] = [WM_KEYMAP]
+  #tables: readonly (readonly KeymapEntry[])[] = [WM_KEYMAP]
   readonly #dispatchers = new Set<BrowserDispatcher>()
   #entries: readonly KeymapEntry[] = WM_KEYMAP
 
@@ -93,13 +94,10 @@ export class Keymap {
 
   add(entries: readonly KeymapEntry[]): () => void {
     const table = entries.slice()
-    this.#tables.push(table)
-    this.#publish()
+    this.#publish(this.#tables.concat([table]))
     return () => {
-      const index = this.#tables.indexOf(table)
-      if (index < 0) return
-      this.#tables.splice(index, 1)
-      this.#publish()
+      if (!this.#tables.includes(table)) return
+      this.#publish(this.#tables.filter((other) => other !== table))
     }
   }
 
@@ -133,8 +131,12 @@ export class Keymap {
     return dispatcher
   }
 
-  #publish(): void {
-    this.#entries = this.#tables.flat()
-    for (const dispatcher of this.#dispatchers) dispatcher.setKeymap(this.#entries)
+  /** Compiling first means a rejected table leaves the keymap and every dispatcher unchanged. */
+  #publish(tables: readonly (readonly KeymapEntry[])[]): void {
+    const entries = tables.flat()
+    compileKeymap(entries, this.platform)
+    for (const dispatcher of this.#dispatchers) dispatcher.setKeymap(entries)
+    this.#tables = tables
+    this.#entries = entries
   }
 }

@@ -45,7 +45,7 @@ Use Bun's file responses and HTTP server for the staged build. Vite preview rema
 
 The build reads the package descriptors, checks the Wasm and archive digests, and hashes the layout and receipts independently of asset URLs. Only the bundled receipts authorize prepared execution. Waffle follows the chosen command path, checks permissions, and runs its bytes.
 
-Cold boot installs only boot-critical units (`init`, `hostctl`, `dash`, `bash`) before starting PID 1. Remaining units download in the background (up to four at once) while `registerLazyPaths` materializes any invoked command or `/Lib/` file on demand and calls `markMaterialized` after each committed generation. Staged preview demos resolve on demand under `/run/waffle-demos/` into `/var/cache/waffle-demos/`.
+Cold boot installs only boot-critical units (`init`, `hostctl`, `dash`, `bash`) before starting PID 1. Remaining units download in the background (up to four at once) while `registerLazyPaths` materializes any invoked command or `/Lib/` file on demand and calls `markMaterialized` after each committed generation. The Python standard library commits alone after every other unit, so a command waiting on its own unit never waits for that publish. Staged preview demos resolve on demand under `/run/waffle-demos/` into `/var/cache/waffle-demos/`.
 
 Each generation under `/.waffle/images` has a completion manifest. The fixed links for `/usr`, `/bin`, `/sbin`, `/Lib`, and `/cross-build` pass through `/.waffle/current`. Upgrades from pre-`/sbin` workspaces create `/sbin -> /.waffle/current/sbin` durably when absent and derive required directories from each historical manifest so clean workspaces upgrade without holding old generations.
 

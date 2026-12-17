@@ -393,6 +393,37 @@ describe('KeyboardRouter priority with hosted scopes', () => {
     expect(h.engine.focusedId).toBe('wl-1')
   })
 
+  test.each([
+    ['a layer Escape', null],
+    ['a Pointer Lock Escape', 'lock'],
+  ] as const)('%s also ends a half-typed scope chord', (_name, lock) => {
+    const { h, log, keys, calls } = withScope(layer('confirm:1', LayerKind.Confirm, false))
+    keys.addKeymap([{ keys: 'Mod+K Mod+C', command: ScopeCommand.Key, context: SCOPE_CONTEXT }])
+    const first = press(h, { ctrlKey: true, key: 'k', code: 'KeyK' })
+    expect(log.downs).toEqual([])
+    expect(first.down.defaultPrevented).toBe(true)
+    if (lock)
+      h.doc.pointerLockElement = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')
+    press(h, { key: 'Escape', code: 'Escape' })
+
+    // The second stroke no longer completes the chord; it is an ordinary key for the client.
+    press(h, { ctrlKey: true, key: 'c', code: 'KeyC' })
+    expect(calls).toEqual([])
+    expect(log.downs.at(-1)).toBe('KeyC')
+  })
+
+  test('the auto-repeat of a held window manager chord is swallowed, not run again', () => {
+    const { h, log } = withClient()
+    key(h, 'keydown', { ...CHORD, code: 'KeyL', key: 'L' })
+    const focused = h.engine.focusedId
+    expect(focused).not.toBe('wl-1')
+    const held = key(h, 'keydown', { ...CHORD, code: 'KeyL', key: 'L', repeat: true })
+    key(h, 'keyup', { ...CHORD, code: 'KeyL', key: 'L' })
+    expect(h.engine.focusedId).toBe(focused)
+    expect(held.defaultPrevented).toBe(true)
+    expect(log.downs).toEqual([])
+  })
+
   test('a removed keymap stops matching on live documents', () => {
     const { h, log, keys, calls } = withScope()
     const remove = keys.addKeymap([
@@ -421,6 +452,21 @@ describe('Keymap labels', () => {
     expect(keymap.label('scope.palette')).toBe('Ctrl+K')
     remove()
     expect(keymap.label('scope.palette')).toBeNull()
+  })
+
+  test('a rejected table leaves the keymap and live documents unchanged', () => {
+    const { h, keys, calls } = withScope()
+    expect(() =>
+      keys.addKeymap([{ keys: 'Nope+B', command: ScopeCommand.Key, context: SCOPE_CONTEXT }]),
+    ).toThrow()
+    press(h, { key: 'a', code: 'KeyA' })
+    expect(calls).toEqual([ScopeCommand.Key])
+    expect(keys.label(WmShortcut.NewTerminal)).not.toBeNull()
+
+    const keymap = new Keymap('linux')
+    expect(() => keymap.add([{ keys: 'Mod+', command: 'scope.bad' }])).toThrow()
+    keymap.add([{ keys: 'Mod+K', command: 'scope.palette' }])
+    expect(keymap.label('scope.palette')).toBe('Ctrl+K')
   })
 
   test('frame controls label their shortcuts from the keymap', () => {
