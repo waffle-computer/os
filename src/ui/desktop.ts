@@ -74,7 +74,7 @@ function confirmLayer(id: string): LayerEntry {
 }
 
 function isLive(state: State): boolean {
-  return state.phase === Phase.Ready && !state.closing && !state.releasing
+  return state.phase === Phase.Ready && !state.closing
 }
 
 /** Starts the shell in the mode `?shell=` asks for, else the last choice, else Desktop. */
@@ -136,7 +136,6 @@ class Shell implements ShellWmCallbacks {
     const status = new StatusLine(elements.status)
     this.#recovery = new Recovery(this.#bar, status, {
       reopen: () => this.#reopen(),
-      takeOver: () => this.#takeOver(),
       eraseWorkspace: () => this.#eraseWorkspace(),
       settleFailedReset: (retry) => this.#settleFailedReset(retry),
       report: (message) => this.#report(message),
@@ -257,7 +256,7 @@ class Shell implements ShellWmCallbacks {
   }
 
   #changed(state: State): void {
-    if (state.closing || state.releasing) return
+    if (state.closing) return
     if (state.phase === Phase.Booting) {
       this.#activeBootId = undefined
       this.#terminals.console.clear()
@@ -336,14 +335,6 @@ class Shell implements ShellWmCallbacks {
     this.#recovery.booting()
     this.#terminals.console.focus()
     void session.open()
-  }
-
-  #takeOver(): void {
-    this.#bar.cancelAll()
-    this.#terminals.console.clear()
-    this.#recovery.takingOver()
-    this.#terminals.console.focus()
-    void this.#session?.takeOver()
   }
 
   #eraseWorkspace(): void {

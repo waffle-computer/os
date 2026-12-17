@@ -65,7 +65,6 @@ function phase(page: Page) {
 
 async function expectNeverBusy(page: Page) {
   expect(await statusLog(page)).not.toContain(BUSY)
-  await expect(confirmBar(page, 'busy')).toHaveCount(0)
 }
 
 // A same-origin dedicated worker holds a sync access handle without any Web Lock, as a closing

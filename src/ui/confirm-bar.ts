@@ -61,7 +61,6 @@ export const BannerCommand = {
   /** `Enter`: the banner's main action. */
   Accept: 'banner.accept',
   Retry: 'banner.retry',
-  TakeOver: 'banner.take-over',
 } as const
 
 export type BannerCommandValue = (typeof BannerCommand)[keyof typeof BannerCommand]
@@ -78,8 +77,6 @@ const BANNER_KEYMAP: readonly KeymapEntry[] = [
   { keys: 'Shift+Enter', command: BannerCommand.Accept, context: BANNER_CONTEXT },
   { keys: 'R', command: BannerCommand.Retry, context: BANNER_CONTEXT },
   { keys: 'Shift+R', command: BannerCommand.Retry, context: BANNER_CONTEXT },
-  { keys: 'T', command: BannerCommand.TakeOver, context: BANNER_CONTEXT },
-  { keys: 'Shift+T', command: BannerCommand.TakeOver, context: BANNER_CONTEXT },
 ]
 
 const DEFAULT_CANCEL_LABEL = 'Cancel'
@@ -152,7 +149,6 @@ export class ConfirmBar {
       commands: {
         [BannerCommand.Accept]: (event) => this.#runKey(BannerCommand.Accept, event.source),
         [BannerCommand.Retry]: (event) => this.#runKey(BannerCommand.Retry, event.source),
-        [BannerCommand.TakeOver]: (event) => this.#runKey(BannerCommand.TakeOver, event.source),
       },
     })
     this.#releaseKeys.push(
