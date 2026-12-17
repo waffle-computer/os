@@ -409,13 +409,14 @@ describe('Phone handle switch', () => {
     expectApp(h, 't3')
   })
 
-  test('an app that takes the front, or the last, during a swipe is the one under the finger', () => {
+  test('a swipe whose app opens in front of it, or closes, goes on from the app in front', () => {
     const opened = phone('t1', 't2', 't3')
     focus(opened, 't2')
     holdHandle(opened, { x: MID_X + 100, y: HANDLE_Y })
     opened.mount(addTerminal('t4'))
+    expect(offset(opened, 't4')).toBeCloseTo(0, 6)
     opened.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X + 120, y: HANDLE_Y }, 600))
-    expect(offset(opened, 't4')).toBeCloseTo(120, 6)
+    expect(offset(opened, 't4')).toBeCloseTo(20, 6)
     opened.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X + 120, y: HANDLE_Y }, 1000))
     expectApp(opened, 't4')
 
@@ -424,8 +425,10 @@ describe('Phone handle switch', () => {
     focus(closed, 't2')
     holdHandle(closed, { x: MID_X - 100, y: HANDLE_Y })
     remove(closed, 't2')
-    expect(offset(closed, 't1')).toBeCloseTo(-100, 6)
-    closed.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X - 100, y: HANDLE_Y }, 1000))
+    expect(offset(closed, 't1')).toBeCloseTo(0, 6)
+    closed.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X - 120, y: HANDLE_Y }, 600))
+    expect(offset(closed, 't1')).toBeCloseTo(-20, 6)
+    closed.doc.body.dispatchEvent(pointer('pointerup', { x: MID_X - 120, y: HANDLE_Y }, 1000))
     expectApp(closed, 't1')
   })
 

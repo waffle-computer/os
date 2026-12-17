@@ -256,6 +256,43 @@ test('a swipe counts the travel that arrives only with the release', async ({ pa
   await expectFront(page, 'terminal-2')
 })
 
+test('a throw caught on its way drops what it carried when its app exits', async ({ page }) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await submit(page, 'until [ -e go ]; do sleep 1; done; exit')
+  await swipeHandle(page, 240, 0)
+  await expectFront(page, 'terminal-2')
+  const { y } = await centre(handle(page))
+  const at = { x: 195, y }
+  const plan = { ...FLICK, steps: 6, to: { x: 155, y }, catchAt: at }
+  await drag(page, '.wos-home-handle', { x: 235, y }, plan)
+  expect((await windowFrame(page, 'terminal-2').boundingBox())!.x).toBeLessThan(0)
+  await installBinary(page, '/home/user/go', new Uint8Array())
+  await expect(windowFrame(page, 'terminal-3')).toHaveCount(0)
+  // The app in front fills the screen under the finger that holds it.
+  await expect.poll(async () => (await windowFrame(page, 'terminal-2').boundingBox())!.x).toBe(0)
+  await liftTouch(page, at)
+  await expectFront(page, 'terminal-2')
+})
+
+test('a window that opens in front while the handle is held takes it when it lifts', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await swipeHandle(page, 240, 0)
+  await expectFront(page, 'terminal-2')
+  await swipeHandle(page, 240, 0)
+  await expectFront(page, FIRST_TERMINAL)
+  const { y } = await centre(handle(page))
+  const to = { x: 320, y }
+  await drag(page, '.wos-home-handle', { x: 60, y }, { ...SLOW, to, stayDown: true })
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect.poll(async () => (await snapshot(page)).focusedId).toBe('terminal-4')
+  await liftTouch(page, to)
+  await expectFront(page, 'terminal-4')
+})
+
 test('Escape that abandons a mouse pan keeps the picker open when the button lifts', async ({
   page,
 }) => {

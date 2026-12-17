@@ -11,6 +11,8 @@ import {
   snapSlot,
   SwipeConst,
   SwipeTracker,
+  unrubberband,
+  unrubberClamp,
   type SwipeRelease,
 } from '../../../src/wm/sensors/swipe'
 import {
@@ -65,6 +67,17 @@ describe('Gesture math', () => {
     expect(rubberband(1e9, HEIGHT)).toBeLessThan(HEIGHT)
     expect(rubberClamp(50, 0, 100, HEIGHT)).toBe(50)
     expect(rubberClamp(120, 0, 100, HEIGHT)).toBeCloseTo(100 + rubberband(20, HEIGHT), 9)
+  })
+
+  test('undoing a rubberband finds the value that drew it', () => {
+    for (const value of [-900, -260, -40, 0, 40, 260, 900]) {
+      expect(unrubberband(rubberband(value, HEIGHT), HEIGHT)).toBeCloseTo(value, 6)
+      const drawn = rubberClamp(value + 50, 0, 100, HEIGHT)
+      expect(unrubberClamp(drawn, 0, 100, HEIGHT)).toBeCloseTo(value + 50, 6)
+    }
+    // Further than a rubberband ever draws, it is taken from as far as it reaches.
+    const far = unrubberband(-2 * HEIGHT, HEIGHT)
+    expect(rubberband(far, HEIGHT)).toBeCloseTo(-HEIGHT * SwipeConst.RubberbandReach, 6)
   })
 
   test('a drag picks its axis past the intent distance', () => {
@@ -136,7 +149,7 @@ describe('Cards', () => {
     const pose = handlePose(100, 0, APP, 1, 2)
     expect(pose.slot).toBeCloseTo(1 - 100 / pitch, 9)
     expect(handlePose(-100, 0, APP, 1, 2).slot).toBeCloseTo(1 + 100 / pitch, 9)
-    const origin = handleOrigin(pose, APP, 1)
+    const origin = handleOrigin(pose, APP, 1, 2)
     expect(origin.x).toBeCloseTo(100, 9)
     expect(origin.y).toBe(-0)
   })
@@ -154,6 +167,21 @@ describe('Cards', () => {
     expectRubberband(-100, 2, 2, 2)
     expectRubberband(1.5 * pitch, 3, 4, 2)
     expectRubberband(-1.5 * pitch, 3, 8, 4)
+  })
+
+  test('a handle drag found from the pose it drew goes on from there, rubberband and all', () => {
+    const pitch = WIDTH + CardConst.GapPx
+    const drags = [
+      { dx: 100, from: 1, last: 2 },
+      { dx: -100, from: 2, last: 2 },
+      { dx: 260, from: 0, last: 2 },
+      { dx: 1.5 * pitch, from: 3, last: 4 },
+      { dx: -1.5 * pitch, from: 3, last: 8 },
+    ]
+    for (const { dx, from, last } of drags) {
+      const pose = handlePose(dx, 0, APP, from, last)
+      expect(handleOrigin(pose, APP, from, last).x).toBeCloseTo(dx, 6)
+    }
   })
 
   test('the neighbours of the app at rest are out of view until the strip moves toward them', () => {

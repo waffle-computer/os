@@ -14,6 +14,8 @@ export const SwipeConst = {
   EdgeGuardPx: 20,
   /** iOS rubberband constant (use-gesture, Nathan Gitter). */
   Rubberband: 0.55,
+  /** The share of its dimension a rubberband is taken to reach when undoing it. */
+  RubberbandReach: 0.99,
   /** A flick: faster than this… */
   FlickSpeedPxPerMs: 0.5,
   /** …over more than this distance… */
@@ -101,6 +103,23 @@ export function rubberClamp(value: number, min: number, max: number, dimension: 
   if (value < min) return min + rubberband(value - min, dimension)
   if (value > max) return max + rubberband(value - max, dimension)
   return value
+}
+
+/**
+ * The overshoot that `rubberband` draws `drawn` px past a bound: its inverse. A rubberband never
+ * reaches `dimension`; anything drawn further is taken as drawn at `RubberbandReach` of it.
+ */
+export function unrubberband(drawn: number, dimension: number): number {
+  const c = SwipeConst.Rubberband
+  const d = Math.min(Math.abs(drawn), dimension * SwipeConst.RubberbandReach)
+  return (Math.sign(drawn) * d * dimension) / (c * (dimension - d))
+}
+
+/** The value that `rubberClamp` draws at `drawn`: its inverse. */
+export function unrubberClamp(drawn: number, min: number, max: number, dimension: number): number {
+  if (drawn < min) return min + unrubberband(drawn - min, dimension)
+  if (drawn > max) return max + unrubberband(drawn - max, dimension)
+  return drawn
 }
 
 export const GestureAxis = {

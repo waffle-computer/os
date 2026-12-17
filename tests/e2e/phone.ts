@@ -20,6 +20,8 @@ export interface DragPlan {
   readonly stayDown?: boolean
   /** Where the finger lifts, when its last travel comes only with the release. */
   readonly liftAt?: Point
+  /** Presses again here as soon as the finger lifts, catching the strip on its way. */
+  readonly catchAt?: Point
 }
 
 export const SLOW: Omit<DragPlan, 'to'> = { steps: 12, stepMs: 16, holdMs: 200 }
@@ -112,6 +114,7 @@ export async function drag(
       }
       await wait(plan.holdMs)
       if (!plan.stayDown) send('pointerup', plan.liftAt ?? plan.to)
+      if (plan.catchAt) send('pointerdown', plan.catchAt)
     },
     { selector, from, plan, pointerId: POINTER_ID },
   )

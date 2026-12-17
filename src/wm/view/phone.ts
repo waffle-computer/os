@@ -19,6 +19,7 @@ import {
   rubberClamp,
   snapSlot,
   SwipeConst,
+  unrubberClamp,
   type GestureAxisValue,
   type SwipeRelease,
 } from '../sensors/swipe'
@@ -76,9 +77,15 @@ interface Drag {
   kind: DragKindValue
   /** The slot the drag is measured from; it stays with its card when others come or go. */
   slot: number
-  /** Where the drag's deltas start from (px): an interrupted settle continues from its pose. */
+  /**
+   * Where the finger's travel starts from (px): an interrupted settle continues from its pose, and
+   * windows that change go on from the pose drawn then.
+   */
   baseX: number
   baseY: number
+  /** How far the finger has moved since the press (px). */
+  dx: number
+  dy: number
   /** The card pressed, if any. */
   readonly id: string | null
 }
@@ -264,34 +271,56 @@ export class PhoneView {
       return
     }
     const reordered = !sameIds(prev, this.#order)
-    if (reordered) this.#forget(new Set(this.#order))
-    if (this.#overview) {
-      if (reordered) this.#keepCentred(prev)
-      return
-    }
     const brought = this.#recent[0] !== fallback
-    if (reordered || brought) this.#followApp(prev, brought)
+    if (!reordered && !brought) return
+    if (reordered) this.#forget(new Set(this.#order))
+    if (this.#overview && reordered) this.#keepCentred(prev)
+    if (!this.#overview) this.#followApp(prev, brought)
+    this.#regrip()
   }
 
   /**
    * Outside the overview the strip shows the front app at once, whatever opened or closed. A
-   * switch under way carries on, unless its app closed or another was `brought` to the front; a
-   * finger on the handle then goes on from the front app.
+   * switch or handle drag under way stays on its app, unless that app closed or another was
+   * `brought` to the front: the strip then centres the front app.
    */
   #followApp(prev: readonly string[], brought: boolean): void {
-    const drag = this.#drag
+    const drag = this.#drag?.kind === DragKind.Handle ? this.#drag : null
     const from = Math.round(drag ? drag.slot : this.#motion.slot.target)
     const app = prev[from]
     const switching = !brought && (drag !== null || this.#going !== null)
     const kept = switching && app !== undefined ? this.#order.indexOf(app) : -1
-    if (!drag && kept < 0) {
-      this.#going = null
-      this.#motion.jump(this.#appRest)
+    if (kept >= 0) {
+      this.#motion.shift(kept - from)
+      if (drag) drag.slot = kept
       return
     }
-    const slot = kept < 0 ? this.#appRest.slot : kept
-    this.#motion.shift(slot - from)
-    if (drag) drag.slot = slot
+    this.#going = null
+    const front = this.#appRest
+    if (!drag) {
+      this.#motion.jump(front)
+      return
+    }
+    // What the strip carried when the finger caught it, and what the finger pulled, were measured
+    // from an app that is gone from there.
+    this.#motion.slot.jump(front.slot)
+    drag.slot = front.slot
+  }
+
+  /** The windows changed under a drag: the finger goes on from what the strip draws now. */
+  #regrip(): void {
+    const drag = this.#drag
+    const app = this.#app
+    if (!drag || !app) return
+    const pose = this.#motion.pose
+    if (drag.kind === DragKind.Handle) {
+      drag.baseX = handleOrigin(pose, app, drag.slot, this.#lastSlot).x - drag.dx
+      return
+    }
+    if (drag.kind !== DragKind.Pan) return
+    const pitch = this.#motion.pitch(app.width)
+    const drawn = unrubberClamp(pose.slot * pitch, 0, this.#order.length * pitch, app.width)
+    drag.slot = (drawn + drag.dx) / pitch
   }
 
   /**
@@ -308,7 +337,6 @@ export class PhoneView {
       this.#motion.slide(cardMoves(prev, order, from, to, drawn))
     }
     this.#motion.shift(to - from)
-    if (this.#drag) this.#drag.slot += to - from
     // The picked app closed on the way in: the overview stays.
     if (this.#going === null || order.includes(this.#going)) return
     this.#settle({ progress: 1, slot: to }, null)
@@ -490,7 +518,7 @@ export class PhoneView {
     const slot = Math.round(this.#motion.slot.target)
     this.#going = null
     this.#motion.hold()
-    const drag: Drag = { kind, slot, baseX: 0, baseY: 0, id }
+    const drag: Drag = { kind, slot, baseX: 0, baseY: 0, dx: 0, dy: 0, id }
     this.#drag = drag
     return drag
   }
@@ -510,7 +538,7 @@ export class PhoneView {
     if (!this.#active || this.#overview || !app || this.#order.length === 0) return false
     if (this.#nearEdge(event.clientX)) return false
     const drag = this.#grab(DragKind.Handle, null)
-    const origin = handleOrigin(this.#motion.pose, app, drag.slot)
+    const origin = handleOrigin(this.#motion.pose, app, drag.slot, this.#lastSlot)
     drag.baseX = origin.x
     drag.baseY = origin.y
     return true
@@ -520,6 +548,8 @@ export class PhoneView {
     const drag = this.#drag
     const app = this.#app
     if (drag?.kind !== DragKind.Handle || !app) return
+    drag.dx = dx
+    drag.dy = dy
     const pose = handlePose(drag.baseX + dx, drag.baseY + dy, app, drag.slot, this.#lastSlot)
     this.#jumpPose(pose)
     this.#draw()
@@ -615,6 +645,8 @@ export class PhoneView {
     const drag = this.#drag
     const app = this.#app
     if (!drag || !app) return
+    drag.dx = dx
+    drag.dy = dy
     if (drag.kind === DragKind.Pan) {
       const pitch = this.#motion.pitch(app.width)
       const max = this.#order.length * pitch

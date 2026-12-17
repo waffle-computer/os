@@ -1,5 +1,11 @@
 import type { WindowRect } from '../contract'
-import { rubberband, rubberClamp, SwipeConst, type SwipeRelease } from '../sensors/swipe'
+import {
+  rubberband,
+  rubberClamp,
+  SwipeConst,
+  unrubberClamp,
+  type SwipeRelease,
+} from '../sensors/swipe'
 
 /**
  * Where the phone's app cards are drawn. Every window fills the same app rect, so a card is that
@@ -117,20 +123,30 @@ export function handlePose(
   const bottom = -up + (progress * (1 - CardConst.Scale) * app.height) / 2
   const beyond = y > 0 ? y : y + up
   const pitch = cardPitch(app.width, progress)
-  const left = Math.min(from, 1) * pitch
-  const right = Math.min(last - from, 1) * pitch
+  const { left, right } = handleReach(pitch, from, last)
   const offset = rubberClamp(x, -right, left, app.width)
   return { progress, slot: from - offset / pitch, y: bottom + rubberband(beyond, app.height) }
 }
 
-/** Where a handle drag would be for `pose`: the inverse of `handlePose` without rubberband. */
+/** How far (px) a handle drag from slot `from` goes each way before it rubberbands. */
+function handleReach(pitch: number, from: number, last: number): { left: number; right: number } {
+  return { left: Math.min(from, 1) * pitch, right: Math.min(last - from, 1) * pitch }
+}
+
+/**
+ * Where a handle drag from slot `from` would be for `pose`: the inverse of `handlePose`, apart from
+ * the rubberband up and down.
+ */
 export function handleOrigin(
   pose: StripPose,
   app: WindowRect,
   from: number,
+  last: number,
 ): { x: number; y: number } {
+  const pitch = cardPitch(app.width, pose.progress)
+  const { left, right } = handleReach(pitch, from, last)
   return {
-    x: (from - pose.slot) * cardPitch(app.width, pose.progress),
+    x: unrubberClamp((from - pose.slot) * pitch, -right, left, app.width),
     y: -drawnProgress(pose.progress) * handleTravel(app),
   }
 }

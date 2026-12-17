@@ -7,15 +7,14 @@
 
 /**
  * The slot in `next` of the card in `slot` of `prev`. A card that closed gives its place to the
- * next one still there, or to the one before it at the end of the strip.
+ * next one still there, or to the one before it at the end of the strip, wherever windows that
+ * opened or came back put them.
  */
 export function followCard(prev: readonly string[], next: readonly string[], slot: number): number {
-  const id = prev[slot]
-  if (id === undefined) return next.length
-  const kept = next.indexOf(id)
-  if (kept >= 0) return kept
-  const before = prev.slice(0, slot).filter((other) => next.includes(other))
-  return Math.min(before.length, Math.max(0, next.length - 1))
+  if (prev[slot] === undefined) return next.length
+  const kept = (id: string) => next.includes(id)
+  const card = prev.slice(slot).find(kept) ?? prev.slice(0, slot).findLast(kept)
+  return card === undefined ? 0 : next.indexOf(card)
 }
 
 /**
