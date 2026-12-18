@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { BootedTerminal } from '@waffle-os/runtime'
+import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { INPUT_CAPACITY, TerminalIo } from '../../src/session/terminal-io'
 
 test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit, resize, and closeAndDrain', async () => {
@@ -59,6 +60,8 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
     { cols: 120, rows: 40 },
   ])
 
+  await writer.write(new TextEncoder().encode(LINE_EDITOR_READS))
+  expect(await io.ready).toBe(ShellReadiness.Ready)
   const sendPromise = io.send(new Uint8Array([1, 2, 3, 4]))
   await expect(io.send(new Uint8Array(INPUT_CAPACITY))).rejects.toThrow('Input queue full')
 
@@ -73,7 +76,7 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
   await io.closeAndDrain()
   expect(drained).toBe(true)
   expect(io.attached).toBe(false)
-  expect(out.join('')).toBe('final-drain')
+  expect(out.join('')).toBe(`${LINE_EDITOR_READS}final-drain`)
 })
 
 test('TerminalIo closes itself and drops future input when the output sink rejects', async () => {
@@ -109,10 +112,12 @@ test('TerminalIo closes itself and drops future input when the output sink rejec
   io.onError = (error) => {
     errors.push(error)
   }
-  io.output = async () => {
-    throw new Error('sink exploded')
+  io.output = async (bytes) => {
+    if (new TextDecoder().decode(bytes) === 'trigger') throw new Error('sink exploded')
   }
   io.attach(tty)
+  await writer.write(new TextEncoder().encode(LINE_EDITOR_READS))
+  expect(await io.ready).toBe(ShellReadiness.Ready)
   const inFlightSend = io.send(new Uint8Array([65, 66]))
   await writer.write(new TextEncoder().encode('trigger'))
 

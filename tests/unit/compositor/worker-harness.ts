@@ -12,8 +12,11 @@ import {
 import { concatWaylandBytes, encodeWaylandReq } from '../../wayland-helpers'
 
 const BYTES_PER_PIXEL = 4
-const FRAME_HEADER_BYTES = 8
+const WORD_BYTES = 4
+const FRAME_HEADER_WORDS = 2
 const HANG_CAP_MS = 4000
+/** Above every id that a test gives its objects. */
+const FIRST_SYNC_ID = 100_000
 
 interface ReadRequest {
   readonly id: number
@@ -23,6 +26,12 @@ interface ReadRequest {
   }
 }
 
+interface ClientEvent {
+  readonly objectId: number
+  readonly opcode: number
+  readonly args: readonly number[]
+}
+
 interface ListenerRequest {
   readonly op: string
   readonly id: number
@@ -30,9 +39,11 @@ interface ListenerRequest {
   readonly data: Uint8Array
 }
 
+export const pidOf = (client: number) => 10 + client
+
 /**
  * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
- * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release()`.
+ * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release(16)`.
  * `onEmit` sees each message as the worker sends it.
  */
 export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () => {}) {
@@ -45,7 +56,7 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
   const heldWidths = new Set<number>()
   const held: ReadRequest[] = []
   let nextFile = 100
-  let nextSync = 1000
+  let nextSync = FIRST_SYNC_ID
 
   function deliver(client: number): void {
     const id = receivers.get(client)
@@ -93,10 +104,12 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     output: DEFAULT_OUTPUT_CONFIG,
   })
 
-  async function waitFor(condition: () => boolean, what: string): Promise<void> {
+  async function waitFor(condition: () => boolean, what: string | (() => string)): Promise<void> {
     const deadline = Date.now() + HANG_CAP_MS
     while (!condition()) {
-      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`)
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${typeof what === 'string' ? what : what()}`)
+      }
       await new Promise((resolve) => setTimeout(resolve, 1))
     }
   }
@@ -109,22 +122,24 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
       client,
       generation: 1,
       graphicsEligible: true,
-      credentials: { pid: 10 + client, uid: 1000, gid: 1000 },
+      credentials: { pid: pidOf(client), uid: 1000, gid: 1000 },
     })
   }
 
-  function events(client: number): { objectId: number; opcode: number; firstArg: number }[] {
+  /** What the client was sent. The arguments are whole words, so a string is several of them. */
+  function events(client: number): ClientEvent[] {
     const bytes = concatWaylandBytes(sent.get(client) ?? [])
-    const view = new DataView(bytes.buffer)
-    const out = []
-    for (let at = 0; at < bytes.byteLength; at += view.getUint32(at + 4, true) >>> 16) {
-      const word = view.getUint32(at + 4, true)
-      const hasArgs = word >>> 16 > FRAME_HEADER_BYTES
+    const words = new Uint32Array(bytes.buffer)
+    const out: ClientEvent[] = []
+    for (let at = 0; at < words.length;) {
+      const word = words[at + 1]!
+      const end = at + (word >>> 16) / WORD_BYTES
       out.push({
-        objectId: view.getUint32(at, true),
+        objectId: words[at]!,
         opcode: word & 0xffff,
-        firstArg: hasArgs ? view.getUint32(at + FRAME_HEADER_BYTES, true) : 0,
+        args: Array.from(words.subarray(at + FRAME_HEADER_WORDS, end)),
       })
+      at = end
     }
     return out
   }
@@ -135,13 +150,24 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     deliver(client)
   }
 
-  /** Sends the requests in one chunk and returns once the worker has handled all of them. */
-  async function send(client: number, requests: readonly Uint8Array[]): Promise<void> {
+  /**
+   * Sends the requests in one chunk and returns once the worker has handled all of them. `pass`
+   * hands it what it waits for meanwhile.
+   */
+  async function send(
+    client: number,
+    requests: readonly Uint8Array[],
+    pass: () => void = () => {},
+  ): Promise<void> {
     const callback = nextSync++
     const sync = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [callback])
     push(client, requests.concat(sync))
-    const done = () =>
-      events(client).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
+    const done = () => {
+      pass()
+      return events(client).some(
+        (e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done,
+      )
+    }
     await waitFor(done, 'the worker to handle the requests')
   }
 
@@ -163,9 +189,13 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     waitFor,
     hold: (width: number) => heldWidths.add(width),
     reading: (count = 1) => waitFor(() => held.length >= count, `${count} held reads`),
-    release: () => {
-      heldWidths.clear()
-      for (const read of held.splice(0)) reply(read)
+    /** Lets the reads of one width go on, or all of them. */
+    release: (width?: number) => {
+      if (width === undefined) heldWidths.clear()
+      else heldWidths.delete(width)
+      const waiting = held.splice(0)
+      held.push(...waiting.filter((read) => heldWidths.has(read.request.width)))
+      for (const read of waiting) if (!heldWidths.has(read.request.width)) reply(read)
     },
     dispose: () => {
       session.dispose()
