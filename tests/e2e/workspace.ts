@@ -16,7 +16,7 @@ import { ShellMode, type ShellModeValue } from '../../src/wm'
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
-const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
+export const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
 export async function screen(page: Page) {
   return page.evaluate(async () => {

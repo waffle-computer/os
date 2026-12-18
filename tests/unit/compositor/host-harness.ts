@@ -1,6 +1,7 @@
 import { afterEach, beforeEach } from 'bun:test'
 import {
   CompositorHost,
+  type CompositorHostOptions,
   type CompositorWmPort,
   type WorkerPort,
 } from '../../../src/compositor/host'
@@ -101,8 +102,11 @@ export function makeShmCommit(
 
 export function createHostHarness(
   overrides: Partial<Pick<WaylandRuntimePort, 'openDisplay'>> = {},
+  options: Pick<CompositorHostOptions, 'onTextFieldKnown'> = {},
 ): HostHarness {
-  const doc = new FakeDocument()
+  // The page's own document, which the host makes its windows in.
+  const page: unknown = Reflect.get(globalThis, 'document')
+  const doc = page instanceof FakeDocument ? page : new FakeDocument()
   const container = doc.createElement('div')
   const overlayRoot = doc.createElement('div')
   const runs: WmCommandKindValue[][] = []
@@ -172,6 +176,7 @@ export function createHostHarness(
     webGpuCapable: true,
     onError: (message) => errors.push(message),
     createWorker: () => worker,
+    ...options,
   })
   hostRef.current = host
 

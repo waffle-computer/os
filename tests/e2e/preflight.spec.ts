@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { confirmBar, expectNoHostPrompt, ready, test } from './workspace'
+import { confirmBar, expectNoHostPrompt, ready, SESSION_MODULE, test } from './workspace'
 
 /** The failure is offered once, in the confirm bar, with a Retry that holds keyboard focus. */
 async function expectRetryBanner(page: Page, text: string | RegExp) {
@@ -22,6 +22,17 @@ test('no isolation refuses startup with recovery instructions', async ({ page })
   await expect(page.getByRole('status')).toContainText('Cross-origin isolation')
   await expect(page.getByRole('status')).toContainText('HTTPS')
   await expectRetryBanner(page, 'Cross-origin isolation')
+})
+
+test('a system that cannot load says why, then what to do, each in its own sentence', async ({
+  page,
+}) => {
+  await page.route(SESSION_MODULE, (route) => route.abort())
+  await page.goto('/')
+  // The browser's own message, which may lack a full stop.
+  const message = /\S[.!?] Open this page in its own HTTPS tab and retry\.$/
+  await expect(page.getByRole('status')).toHaveText(message)
+  await expectRetryBanner(page, await page.getByRole('status').innerText())
 })
 
 test('the live support probe requires shared memory', async ({ page }) => {

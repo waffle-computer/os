@@ -195,6 +195,18 @@ export function sendTextInputLeave(
   }
 }
 
+/** Reports that the client, which has the keyboard, has no text field that takes typing. */
+export function reportNoTextField(conn: WaylandConnection): void {
+  const surfaceId = conn.focus.keyboardSurfaceId
+  if (surfaceId === null || Array.from(conn.textInputs.values()).some((ti) => ti.enabled)) return
+  conn.sink.onTextInputStateChanged?.({
+    connectionGen: conn.connectionGen,
+    surfaceId,
+    enabled: false,
+    cursorRect: EMPTY_RECT,
+  })
+}
+
 export function sendTextInputCommit(
   conn: WaylandConnection,
   ti: TextInputState,
