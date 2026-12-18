@@ -46,7 +46,7 @@ function normalizeWheelDelta(delta: number, deltaMode: number): number {
   return delta
 }
 
-function isHeld(event: PointerEvent): boolean {
+function isHeld(event: MouseEvent): boolean {
   return event.buttons !== 0
 }
 
@@ -60,7 +60,7 @@ export interface InputSurfaces {
   readonly connectionGen: number
   /** The topmost surface that takes input at a point of the root. */
   hitTest(x: number, y: number): InputHit | null
-  /** The same point in the coordinates of a surface, also outside it. */
+  /** The same point in the coordinates of a surface, also outside it. `null` if it is not shown. */
   toSurface(key: string, x: number, y: number): { x: number; y: number } | null
   /** Whether the surface holds the page's Pointer Lock. */
   isLocked(key: string): boolean
@@ -89,6 +89,8 @@ export class SurfaceInput {
   readonly #touches = new Map<number, string>()
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
+  /** The pressed surface has gone, so nobody has the pointer until the button is up. */
+  #lostPressed = false
 
   constructor(
     element: HTMLElement,
@@ -139,17 +141,19 @@ export class SurfaceInput {
   /**
    * Which surface has the pointer, and where. A locked pointer stays where the lock began, even
    * if the canvas moves underneath. While a button is held, the pointer stays with the surface
-   * that was pressed and may be outside it.
+   * that was pressed and may be outside it. If that surface goes away, no other one gets the rest
+   * of its drag.
    */
-  #updateFocus(event: PointerEvent, held: boolean): InputHit | null {
+  #updateFocus(event: MouseEvent, held: boolean): InputHit | null {
     const focus = this.#focus
     if (focus && this.#surfaces.isLocked(focus.key)) return focus
+    if (!held) this.#lostPressed = false
+    if (this.#lostPressed) return null
     const { x, y } = this.#pointOf(event)
-    if (focus && held) {
-      const pos = this.#surfaces.toSurface(focus.key, x, y)
-      if (pos) return this.#setFocus({ ...focus, ...pos })
-    }
-    return this.#setFocus(this.#surfaces.hitTest(x, y))
+    if (!focus || !held) return this.#setFocus(this.#surfaces.hitTest(x, y))
+    const pos = this.#surfaces.toSurface(focus.key, x, y)
+    this.#lostPressed = pos === null
+    return this.#setFocus(pos && { ...focus, ...pos })
   }
 
   #setFocus(next: InputHit | null): InputHit | null {
@@ -187,7 +191,9 @@ export class SurfaceInput {
 
   /** Once every button is up, the pointer moves on to the surface that is under it. */
   readonly #pointerUp = (event: PointerEvent): void => {
-    if (this.#focus) this.#button(event, WlPointerButtonState.Released)
+    if (this.#focus && this.#updateFocus(event, true)) {
+      this.#button(event, WlPointerButtonState.Released)
+    }
     if (!isHeld(event)) this.#updateFocus(event, false)
   }
 
@@ -207,6 +213,7 @@ export class SurfaceInput {
     const { x, y } = this.#pointOf(event)
     const hit = this.#surfaces.hitTest(x, y)
     if (!hit) return
+    this.#capture(event.pointerId)
     this.#touches.set(event.pointerId, hit.key)
     this.#post({
       type: WorkerInType.TouchDown,
@@ -219,7 +226,19 @@ export class SurfaceInput {
     })
   }
 
-  /** A touch belongs to the surface it began on until it ends. */
+  /**
+   * The browser ties a touch to the canvas it began on, so this element would miss its end once
+   * that canvas is gone or in another window. A pointer made by a script cannot be captured.
+   */
+  #capture(pointerId: number): void {
+    try {
+      this.#element.setPointerCapture(pointerId)
+    } catch {
+      // Its events still bubble up from the canvas.
+    }
+  }
+
+  /** A touch belongs to the surface it began on until it ends, and moves only while that shows. */
   readonly #touchMove = (event: PointerEvent): void => {
     const key = this.#touches.get(event.pointerId)
     const point = this.#pointOf(event)
@@ -252,6 +271,7 @@ export class SurfaceInput {
   }
 
   readonly #wheel = (event: WheelEvent): void => {
+    if (!this.#updateFocus(event, isHeld(event))) return
     this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
     this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
   }

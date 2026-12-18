@@ -9,6 +9,7 @@ import {
   WlSubcompositorRequest,
   WlSubsurfaceRequest,
   WlSurfaceRequest,
+  WlTouchEvent,
   XdgPositionerRequest,
   XdgSurfaceEvent,
   XdgSurfaceRequest,
@@ -24,6 +25,7 @@ const WM_BASE = 5
 const SUBCOMPOSITOR = 6
 const SEAT = 7
 const POINTER = 8
+const TOUCH = 9
 const POOL = 20
 const WINDOW = { surface: 10, xdg: 11, role: 12, buffer: 21 } as const
 const CHILD = { surface: 13, subsurface: 14, buffer: 23 } as const
@@ -31,7 +33,8 @@ const GRANDCHILD = { surface: 15, subsurface: 16, buffer: 24 } as const
 const OTHER_WINDOW = { surface: 40, xdg: 41, role: 42, buffer: 43 } as const
 const POPUP = { surface: 50, xdg: 51, role: 52, buffer: 53, positioner: 54 } as const
 
-const PICTURE_SIZE = 64
+/** The size of a guest's windows. */
+export const PICTURE_SIZE = 64
 const BYTES_PER_PIXEL = 4
 /** Where a buffer of one colour begins in the window's picture, a red patch on blue. */
 const Colour = { Blue: 0, Red: (16 * PICTURE_SIZE + 16) * BYTES_PER_PIXEL } as const
@@ -41,6 +44,7 @@ const BIND_POINTER = concatWaylandBytes([
   bindWaylandGlobal(6, InterfaceName.WlSeat, 7, SEAT),
   encodeWaylandReq(SEAT, InterfaceName.WlSeat, WlSeatRequest.GetPointer, [POINTER]),
 ])
+const GET_TOUCH = encodeWaylandReq(SEAT, InterfaceName.WlSeat, WlSeatRequest.GetTouch, [TOUCH])
 /** The test goes on with the guest by clicking in one of its windows. */
 const CLICK = { object: POINTER, opcode: WlPointerEvent.Button }
 const released = (buffer: number) => ({ object: buffer, opcode: WlBufferEvent.Release })
@@ -229,6 +233,38 @@ export function buildSubsurfaceRemovalGuestWasm(removal: RemovalValue): Promise<
 }
 
 /**
+ * Shows a red subsurface at (40, 30), and ends its role when a button is pressed. Once the pointer
+ * leaves that surface, it shows a red one at (8, 40).
+ */
+export function buildHeldSubsurfaceGuestWasm(): Promise<Uint8Array> {
+  const child = { parent: WINDOW.surface, size: 16, colour: Colour.Red }
+  return assembleShmGuest({
+    title: 'waffle-wat-held',
+    steps: [
+      {
+        requests: [
+          BIND_SUBCOMPOSITOR,
+          BIND_POINTER,
+          createSubsurface({ ...CHILD, ...child, position: [40, 30] }),
+          PATCH_COMMIT,
+        ],
+      },
+      {
+        after: CLICK,
+        requests: [subsurfaceReq(CHILD.subsurface, WlSubsurfaceRequest.Destroy)],
+      },
+      {
+        after: { object: POINTER, opcode: WlPointerEvent.Leave },
+        requests: [
+          createSubsurface({ ...GRANDCHILD, ...child, position: [8, 40] }),
+          commit(WINDOW.surface),
+        ],
+      },
+    ],
+  })
+}
+
+/**
  * Its red patch is one commit with a blue subsurface at (32, 8) and, below that and hidden by it,
  * a red subsurface of the subsurface. A click raises the red one.
  */
@@ -303,11 +339,20 @@ export function buildPopupSubsurfaceGuestWasm(): Promise<Uint8Array> {
   })
 }
 
+/** What makes a guest move its subsurface. */
+export const MovesOn = {
+  Click: CLICK,
+  Touch: { object: TOUCH, opcode: WlTouchEvent.Down },
+} as const
+
 /**
- * Opens a second window beside the first, which has a red subsurface at (40, 30). A click
- * moves the subsurface to (4, 6) in the second window, without a new frame for it.
+ * Opens a second window beside the first, which has a red subsurface at (40, 30). The event
+ * moves the subsurface to (4, 6) in the second window, without a new frame for it. Once a touch
+ * ends, the first window shows another red one at (8, 40).
  */
-export function buildSubsurfaceMoveGuestWasm(): Promise<Uint8Array> {
+export function buildSubsurfaceMoveGuestWasm(
+  event: (typeof MovesOn)[keyof typeof MovesOn],
+): Promise<Uint8Array> {
   const child = { ...CHILD, parent: WINDOW.surface, size: 16, colour: Colour.Red } as const
   const { surface, xdg, buffer } = OTHER_WINDOW
   const newRole = 17
@@ -318,6 +363,7 @@ export function buildSubsurfaceMoveGuestWasm(): Promise<Uint8Array> {
         requests: [
           BIND_SUBCOMPOSITOR,
           BIND_POINTER,
+          GET_TOUCH,
           createSubsurface({ ...child, position: [40, 30] }),
           PATCH_COMMIT,
           createSurface(surface),
@@ -334,12 +380,19 @@ export function buildSubsurfaceMoveGuestWasm(): Promise<Uint8Array> {
         ],
       },
       {
-        after: CLICK,
+        after: event,
         requests: [
           subsurfaceReq(CHILD.subsurface, WlSubsurfaceRequest.Destroy),
           getSubsurface(newRole, CHILD.surface, surface),
           place(newRole, 4, 6),
           commit(surface),
+        ],
+      },
+      {
+        after: { object: TOUCH, opcode: WlTouchEvent.Up },
+        requests: [
+          createSubsurface({ ...child, ...GRANDCHILD, position: [8, 40] }),
+          commit(WINDOW.surface),
         ],
       },
     ],

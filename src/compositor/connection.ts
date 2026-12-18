@@ -704,14 +704,13 @@ export class WaylandConnection {
     return serial
   }
 
+  /** Does nothing for a surface without the focus: its id may name a newer one by now. */
   sendPointerLeave(surfaceId: number): number | null {
-    if (!this.#takesInput(surfaceId)) return null
+    if (this.focus.pointerSurfaceId !== surfaceId) return null
     this.pointerConstraints.pointerLeft(surfaceId)
     const serial = this.nextSerial()
-    if (this.focus.pointerSurfaceId === surfaceId) {
-      this.focus.pointerSurfaceId = null
-      this.focus.pointerEnterSerial = null
-    }
+    this.focus.pointerSurfaceId = null
+    this.focus.pointerEnterSerial = null
     for (const seat of this.seats.values()) {
       for (const ptrId of seat.pointers) {
         this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Leave, [serial, surfaceId])
@@ -887,14 +886,13 @@ export class WaylandConnection {
     return serial
   }
 
+  /** Does nothing for a surface without the focus, as `sendPointerLeave`. */
   sendKeyboardLeave(surfaceId: number): number | null {
-    if (!this.#takesInput(surfaceId)) return null
+    if (this.focus.keyboardSurfaceId !== surfaceId) return null
     const serial = this.nextSerial()
-    if (this.focus.keyboardSurfaceId === surfaceId) {
-      this.focus.keyboardSurfaceId = null
-      this.focus.keyboardEnterSerial = null
-      this.pointerConstraints.keyboardLeft()
-    }
+    this.focus.keyboardSurfaceId = null
+    this.focus.keyboardEnterSerial = null
+    this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) {
       sendTextInputLeave(this, ti, surfaceId)
     }

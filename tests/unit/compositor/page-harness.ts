@@ -24,6 +24,11 @@ function px(value: string | undefined): number {
   return Number.parseInt(value ?? '', 10) || 0
 }
 
+interface ShownLayer {
+  readonly z: number
+  readonly shown: string
+}
+
 export class Page {
   readonly gate: ReadGate
   readonly host: HostHarness
@@ -41,9 +46,27 @@ export class Page {
     return this.gate.send(CLIENT, requests.flat() as Uint8Array[])
   }
 
-  /** What the page shows. Canvases are found through the display, so a lost one is missing here. */
+  /** What the page shows. */
   screen(): Screen {
-    const roots = new Map<FakeElement, { z: number; shown: string }[]>()
+    return Object.fromEntries(
+      Array.from(this.#shown(), ([surfaceId, layers]) => [
+        surfaceId,
+        layers.map(({ shown }) => shown),
+      ]),
+    )
+  }
+
+  /**
+   * Where each canvas that a window or popup shows is in its order. The window's surface has 0,
+   * and surfaces that do not show take a place too.
+   */
+  order(rootSurface: number): readonly number[] {
+    return (this.#shown().get(rootSurface) ?? []).map(({ z }) => z)
+  }
+
+  /** Canvases are found through the display, so a lost one is missing here. */
+  #shown(): Map<number, readonly ShownLayer[]> {
+    const roots = new Map<FakeElement, ShownLayer[]>()
     for (const element of this.#roots()) if (!isHidden(element)) roots.set(element, [])
     for (const [id, frame] of this.host.display.visible) {
       const canvas = this.host.display.canvases.get(id) as unknown as FakeElement | undefined
@@ -54,10 +77,10 @@ export class Page {
       const surfaceId = Number(canvas.dataset.surface)
       layers?.push({ z: px(zIndex), shown: layer(surfaceId, frame.width, px(left), px(top)) })
     }
-    return Object.fromEntries(
+    return new Map(
       Array.from(roots, ([element, layers]) => [
         Number(element.dataset.surface),
-        layers.toSorted((a, b) => a.z - b.z).map(({ shown }) => shown),
+        layers.toSorted((a, b) => a.z - b.z),
       ]),
     )
   }
@@ -85,10 +108,6 @@ export class Page {
     for (const message of this.host.posted.splice(0)) {
       if (message.type !== WorkerInType.Init) this.gate.session.handleMessage(message)
     }
-  }
-
-  hasRoot(rootSurface: number): boolean {
-    return this.#rootOf(rootSurface) !== undefined
   }
 
   /** Sends a pointer event to a window or popup, at a point from the corner of its surface. */

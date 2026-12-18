@@ -70,6 +70,10 @@ function isSynchronized(surface: ModelSurface): boolean {
   return role !== null && (role.synchronized || isSynchronized(role.parent))
 }
 
+function isCurrent(role: Role): boolean {
+  return role.surface.role === role
+}
+
 function isTaken(commit: Commit): boolean {
   const { role } = commit.surface
   return role !== null && role.parent.waiting.some((other) => other.brings.includes(commit))
@@ -180,20 +184,29 @@ export class WaylandModel {
     if (buffer === null) return []
     return surface.stack.flatMap((entry) => {
       if (entry === null) return [{ surface, size: buffer, x, y }]
-      const isCurrent = entry.role.surface.role === entry.role
-      return isCurrent ? this.shown(entry.role.surface.id, x + entry.x, y + entry.y) : []
+      const { role } = entry
+      return isCurrent(role) ? this.shown(role.surface.id, x + entry.x, y + entry.y) : []
+    })
+  }
+
+  /** Every surface in a window or popup from the bottom to the top, also those that do not show. */
+  placed(id: number): ModelSurface[] {
+    const surface = this.get(id)
+    return surface.stack.flatMap((entry) => {
+      if (entry === null) return [surface]
+      return isCurrent(entry.role) ? this.placed(entry.role.surface.id) : []
     })
   }
 
   /** The surface that takes input at a point of a window or popup. */
-  inputAt(id: number, x: number, y: number): number | null {
+  inputAt(id: number, x: number, y: number): Shown | null {
     const hit = this.shown(id).findLast((shown) => {
       const inside = { x: 0, y: 0, width: shown.size, height: shown.size }
       const at = { x: x - shown.x, y: y - shown.y }
       const region = shown.surface.input
       return contains(inside, at) && (region === null || contains(region, at))
     })
-    return hit?.surface.id ?? null
+    return hit ?? null
   }
 
   #applyWhatNothingHolds(): void {

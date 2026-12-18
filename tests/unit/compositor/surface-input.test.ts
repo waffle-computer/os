@@ -1,16 +1,21 @@
-import { describe, expect, test } from 'bun:test'
-import { WlPointerEvent, WlTouchEvent, WorkerInType } from '../../../src/compositor/index'
-import { installPage, layer, type Page } from './page-harness'
+import { beforeEach, describe, expect, test } from 'bun:test'
+import { WorkerInType } from '../../../src/compositor/index'
+import { clientGets } from './input-events'
+import { installPage, layer } from './page-harness'
 import {
   ackConfigure,
   CLIENT,
   commit,
+  createSurface,
   destroySurface,
   draw,
+  getKeyboard,
   getPointer,
   getTouch,
   Id,
+  leave,
   makeSubsurface,
+  openOther,
   openPopup,
   place,
   setInputRegion,
@@ -20,7 +25,6 @@ import {
   WIDE,
 } from './worker-client'
 
-const FIXED_ONE = 256
 const LEFT_HELD = { buttons: 1 }
 const TOUCH = { pointerType: 'touch', pointerId: 5 }
 
@@ -36,50 +40,6 @@ const drawAll = [
 ]
 const WINDOW_LAYER = layer(Id.Parent, WIDE)
 const ALL_LAYERS = [WINDOW_LAYER, layer(Id.Child, SMALL, 4, 2), layer(Id.Grandchild, TINY, 6, 4)]
-
-function describePointer(opcode: number, args: readonly number[]): readonly string[] {
-  const at = (from: number) => `${args[from]! / FIXED_ONE},${args[from + 1]! / FIXED_ONE}`
-  switch (opcode) {
-    case WlPointerEvent.Enter:
-      return [`enter ${args[1]} at ${at(2)}`]
-    case WlPointerEvent.Leave:
-      return [`leave ${args[1]}`]
-    case WlPointerEvent.Motion:
-      return [`motion to ${(args[1]! | 0) / FIXED_ONE},${(args[2]! | 0) / FIXED_ONE}`]
-    case WlPointerEvent.Button:
-      return [args[3] ? 'press' : 'release']
-    default:
-      return []
-  }
-}
-
-function describeTouch(opcode: number, args: readonly number[]): readonly string[] {
-  switch (opcode) {
-    case WlTouchEvent.Down:
-      return [`touch ${args[2]} at ${args[4]! / FIXED_ONE},${args[5]! / FIXED_ONE}`]
-    case WlTouchEvent.Motion:
-      return [`touch to ${(args[2]! | 0) / FIXED_ONE},${(args[3]! | 0) / FIXED_ONE}`]
-    case WlTouchEvent.Up:
-      return ['touch up']
-    default:
-      return []
-  }
-}
-
-/** The input events the client gets for what the block does. */
-async function clientGets(page: Page, act: () => void): Promise<readonly string[]> {
-  const before = page.gate.events(CLIENT).length
-  act()
-  page.step()
-  await page.send()
-  return page.gate
-    .events(CLIENT)
-    .slice(before)
-    .flatMap(({ objectId, opcode, args }) => {
-      if (objectId === Id.Pointer) return describePointer(opcode, args)
-      return objectId === Id.Touch ? describeTouch(opcode, args) : []
-    })
-}
 
 describe('input of a window with subsurfaces', () => {
   const page = installPage()
@@ -116,12 +76,22 @@ describe('input of a window with subsurfaces', () => {
     await page().send(setInputRegion(Id.Parent, [0, 0, 2, 2]), commit(Id.Parent))
     expect(await move(15, 15)).toEqual([])
     const press = () => {
+      page().pointer('wheel', Id.Parent, 15, 15, { deltaY: 3 })
       page().pointer('pointerdown', Id.Parent, 15, 15, LEFT_HELD)
       page().pointer('pointerup', Id.Parent, 15, 15)
       page().pointer('pointerdown', Id.Parent, 15, 15, TOUCH)
       page().pointer('pointerup', Id.Parent, 15, 15, TOUCH)
     }
     expect(await clientGets(page(), press)).toEqual([])
+  })
+
+  test('of a wheel goes to the topmost surface, also before the pointer moves there', async () => {
+    await showAll()
+    const scroll = (x: number, y: number, init = {}) =>
+      clientGets(page(), () => page().pointer('wheel', Id.Parent, x, y, { deltaY: 3, ...init }))
+    expect(await scroll(7, 6)).toEqual(['enter 12 at 1,2', 'scroll 3'])
+    expect(await scroll(1, 1, LEFT_HELD)).toEqual(['scroll 3'])
+    expect(await scroll(1, 1)).toEqual(['leave 12', 'enter 10 at 1,1', 'scroll 3'])
   })
 
   test('does not go to surfaces whose parent is hidden', async () => {
@@ -172,6 +142,43 @@ describe('input of a window with subsurfaces', () => {
     expect(await clientGets(page(), over)).toEqual(['enter 11 at 3,4'])
   })
 
+  test('does not leave a new surface that has the id of the one it was in', async () => {
+    await showAll()
+    await move(7, 6)
+    await page().send(destroySurface(Id.Grandchild), createSurface(Id.Grandchild))
+    await page().shows({ [Id.Parent]: ALL_LAYERS.slice(0, 2) })
+    expect(await move(7, 6)).toEqual(['enter 11 at 3,4', 'motion to 3,4'])
+  })
+
+  describe('from the keyboard', () => {
+    const keys = (type: 'KeyboardEnter' | 'KeyboardLeave', surfaceId: number) =>
+      clientGets(page(), () =>
+        page().gate.session.handleMessage({
+          type: WorkerInType[type],
+          connectionGen: CLIENT,
+          surfaceId,
+          keys: [],
+        }),
+      )
+
+    beforeEach(async () => {
+      await page().send([getKeyboard])
+      await showAll()
+      expect(await keys('KeyboardEnter', Id.Grandchild)).toEqual(['keys enter 12'])
+    })
+
+    test('leaves only the surface that has it', async () => {
+      expect(await keys('KeyboardLeave', Id.Parent)).toEqual([])
+      expect(await keys('KeyboardLeave', Id.Grandchild)).toEqual(['keys leave 12'])
+      expect(await keys('KeyboardLeave', Id.Grandchild)).toEqual([])
+    })
+
+    test('does not leave a new surface that has the id of the one it was in', async () => {
+      await page().send(destroySurface(Id.Grandchild), createSurface(Id.Grandchild))
+      expect(await keys('KeyboardLeave', Id.Grandchild)).toEqual([])
+    })
+  })
+
   test('for a surface that is gone by the time it arrives is dropped', async () => {
     await showAll()
     await page().send(destroySurface(Id.Grandchild))
@@ -184,6 +191,89 @@ describe('input of a window with subsurfaces', () => {
       session.handleMessage({ type: WorkerInType.TouchDown, ...target, ...touch })
     }
     expect(await clientGets(page(), late)).toEqual([])
+  })
+})
+
+/** What takes the grandchild off the window it is in while its `wl_surface` lives on. */
+const LOSSES = [
+  { what: 'is a subsurface no more', requests: [leave(Id.GrandchildSub)], other: [] },
+  {
+    what: 'is unmapped',
+    requests: [unmap(Id.Grandchild), commit(Id.Child), commit(Id.Parent)].flat(),
+    other: [],
+  },
+  {
+    what: 'moves to another window',
+    requests: [
+      leave(Id.GrandchildSub),
+      makeSubsurface(Id.InnerSub, Id.Grandchild, Id.Other),
+      place(Id.InnerSub, 9, 9),
+      commit(Id.Other),
+    ],
+    other: [layer(Id.Grandchild, TINY, 9, 9)],
+  },
+]
+
+describe('input held on a surface that goes away', () => {
+  const page = installPage()
+  const gets = (type: string, x: number, y: number, init = {}) =>
+    clientGets(page(), () => page().pointer(type, Id.Parent, x, y, init))
+
+  async function showBothWindows(): Promise<void> {
+    await page().send([getPointer, getTouch], drawAll, openOther)
+    await ackConfigure(page().gate, Id.OtherXdg)
+    await page().send(draw(Id.Other, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: ALL_LAYERS, [Id.Other]: [layer(Id.Other, WIDE)] })
+  }
+
+  for (const { what, requests, other } of LOSSES) {
+    const after = {
+      [Id.Parent]: ALL_LAYERS.slice(0, 2),
+      [Id.Other]: [layer(Id.Other, WIDE)].concat(other),
+    }
+
+    async function loseIt(): Promise<void> {
+      await page().send(requests)
+      await page().shows(after)
+    }
+
+    test(`leaves one that ${what}, and enters no other before the button is up`, async () => {
+      await showBothWindows()
+      await gets('pointermove', 7, 6)
+      expect(await gets('pointerdown', 7, 6, LEFT_HELD)).toEqual(['press'])
+      await loseIt()
+      expect(await gets('pointermove', 5, 5, LEFT_HELD)).toEqual(['leave 12'])
+      expect(await gets('pointerover', 1, 1, LEFT_HELD)).toEqual([])
+      expect(await gets('wheel', 1, 1, { deltaY: 3, ...LEFT_HELD })).toEqual([])
+      expect(await gets('pointerup', 1, 1)).toEqual(['enter 10 at 1,1'])
+      expect(await gets('pointerdown', 1, 1, LEFT_HELD)).toEqual(['press'])
+    })
+
+    test(`releases no button on one that ${what}`, async () => {
+      await showBothWindows()
+      await gets('pointermove', 7, 6)
+      await gets('pointerdown', 7, 6, LEFT_HELD)
+      await loseIt()
+      expect(await gets('pointerup', 1, 1)).toEqual(['leave 12', 'enter 10 at 1,1'])
+    })
+
+    test(`moves no touch on one that ${what}, but ends it`, async () => {
+      await showBothWindows()
+      expect(await gets('pointerdown', 7, 6, TOUCH)).toEqual(['touch 12 at 1,2'])
+      await loseIt()
+      expect(await gets('pointermove', 5, 5, TOUCH)).toEqual([])
+      expect(await gets('pointerup', 5, 5, TOUCH)).toEqual(['touch up'])
+    })
+  }
+
+  test('is free again when the button went up outside the window', async () => {
+    await showBothWindows()
+    await gets('pointermove', 7, 6)
+    await gets('pointerdown', 7, 6, LEFT_HELD)
+    await page().send(leave(Id.GrandchildSub))
+    expect(await gets('pointermove', 7, 6, LEFT_HELD)).toEqual(['leave 12'])
+    expect(await gets('pointerleave', 20, 20, LEFT_HELD)).toEqual([])
+    expect(await gets('pointermove', 1, 1)).toEqual(['enter 10 at 1,1', 'motion to 1,1'])
   })
 })
 

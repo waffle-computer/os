@@ -377,11 +377,11 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     willUnmap = result.willUnmap
   }
 
-  const events = commitSurfaceTree(conn, surface).slice()
+  const events = commitSurfaceTree(conn, surface)
   const root = events[0]
   if (root && xdgSurface) {
-    const { committedGeometry: windowGeometry, answers } = xdgSurface
-    events[0] = { ...root, windowGeometry, answers }
+    root.windowGeometry = xdgSurface.committedGeometry
+    root.answers = xdgSurface.answers
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   conn.pointerConstraints.surfaceCommitted(

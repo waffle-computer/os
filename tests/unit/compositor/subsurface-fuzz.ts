@@ -1,14 +1,18 @@
+import { expect } from 'bun:test'
 import {
   InterfaceName,
   WlBufferEvent,
   WlBufferRequest,
   WlCallbackEvent,
   WlDisplayEvent,
-  WlPointerEvent,
   WlSurfaceRequest,
+  WorkerOutType,
+  type WorkerOutMessage,
 } from '../../../src/compositor/index'
 import { encodeWaylandReq } from '../../wayland-helpers'
+import { InputFuzz } from './input-fuzz'
 import { layer, type Page, type Screen } from './page-harness'
+import { createRandom, type Random } from './seeded-random'
 import { WaylandModel, type ModelRect, type ModelSurface } from './wayland-model'
 import {
   above,
@@ -21,6 +25,7 @@ import {
   createSurface,
   destroySurface,
   getPointer,
+  getTouch,
   hideOther,
   hideWindow,
   Id,
@@ -46,7 +51,7 @@ const SIZES = [2, 4, 6, 8, 10, 12, 14, WIDE]
 const ROUNDS = 12
 const CHUNKS_PER_ROUND = 5
 const MAX_OPS_PER_CHUNK = 7
-const PROBES = 3
+const PROBES = 5
 
 interface Root {
   readonly id: number
@@ -56,19 +61,17 @@ interface Root {
   isOpen: boolean
 }
 
-/** A linear generator, so that a seed names its run. */
-function createRandom(seed: number) {
-  let state = seed >>> 0
-  const next = () => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
-    return state / 2 ** 32
-  }
-  const below = (limit: number) => Math.floor(next() * limit)
-  return {
-    below,
-    chance: (probability: number) => next() < probability,
-    pick: <T>(from: readonly T[]): T => from[below(from.length)]!,
-  }
+const nameOf = (surfaceId: number, incarnation: number) => `${surfaceId}:${incarnation}`
+
+/** Every surface that the commits in a message draw or list. */
+function namedSurfaces(message: WorkerOutMessage): readonly string[] {
+  const commits = message.type === WorkerOutType.SurfaceTreeCommit ? message.updates : []
+  const all = message.type === WorkerOutType.SurfaceCommit ? [message.payload] : commits
+  return all.flatMap((commit) => {
+    const own = nameOf(commit.surfaceId, commit.surfaceIncarnation)
+    const children = commit.subsurfacesBelow.concat(commit.subsurfacesAbove)
+    return children.map((child) => nameOf(child.surfaceId, child.incarnation)).concat(own)
+  })
 }
 
 /**
@@ -78,13 +81,15 @@ function createRandom(seed: number) {
 export class SubsurfaceFuzz {
   readonly #page: Page
   readonly #model = new WaylandModel()
-  readonly #random: ReturnType<typeof createRandom>
+  readonly #random: Random
+  readonly #input: InputFuzz
   readonly #log: string[] = []
   /** The live `wl_subsurface` of each surface, also after its parent was destroyed. */
   readonly #roles = new Map<number, number>()
   readonly #buffers = new Set<number>()
-  /** How many events the client had when it destroyed each surface, after which none names it. */
-  readonly #destroyedAt = new Map<number, number>()
+  /** The surfaces that the worker said are gone, in the messages up to this one. */
+  readonly #retired = new Set<string>()
+  #seenMessages = 0
   readonly #roots: readonly Root[] = [
     { id: Id.Parent, xdgId: Id.ParentXdg, open: openWindow, close: hideWindow, isOpen: true },
     { id: Id.Other, xdgId: Id.OtherXdg, open: openOther, close: hideOther, isOpen: false },
@@ -93,18 +98,18 @@ export class SubsurfaceFuzz {
   #missing: number[] = [40, 41, 42]
   #nextId = FIRST_NEW_ID
   #chunk: Uint8Array[] = []
-  #pointerRoot: number | null = null
 
   constructor(page: Page, seed: number) {
     this.#page = page
     this.#random = createRandom(seed)
+    this.#input = new InputFuzz(page, this.#model, this.#random)
     for (const id of [Id.Parent, Id.Other, Id.Child, Id.Grandchild, Id.Inner]) {
       this.#model.create(id)
     }
   }
 
   async run(): Promise<void> {
-    await this.#page.send([getPointer])
+    await this.#page.send([getPointer, getTouch])
     for (let round = 0; round < ROUNDS; round++) await this.#round()
     await this.#destroyAll()
   }
@@ -262,7 +267,6 @@ export class SubsurfaceFuzz {
     this.#roles.delete(id)
     this.#model.destroy(id)
     this.#missing.push(id)
-    this.#destroyedAt.set(id, this.#events().length)
   }
 
   #move({ id }: ModelSurface): void {
@@ -312,6 +316,7 @@ export class SubsurfaceFuzz {
   }
 
   #close(root: Root): void {
+    this.#input.rootCloses(root.id)
     this.#do(`close ${root.id}`, root.close)
     this.#model.commit(root.id, { buffer: null })
     root.isOpen = false
@@ -320,6 +325,7 @@ export class SubsurfaceFuzz {
   /** Unmaps the window and starts it again on the same role objects. */
   async #remap(root: Root): Promise<void> {
     if (this.#model.get(root.id).buffer === null) return
+    this.#input.rootCloses(root.id)
     this.#do(`remap ${root.id}`, unmap(root.id), commit(root.id))
     this.#model.commit(root.id, { buffer: null })
     this.#model.commit(root.id, {})
@@ -357,8 +363,11 @@ export class SubsurfaceFuzz {
     host.display.hold = false
     host.display.settle()
     await this.#page.shows(this.#expectedScreen())
+    this.#checkOrder()
+    this.#checkRetired()
     await this.#checkCallbacks()
-    for (let probe = 0; probe < PROBES; probe++) await this.#checkInput()
+    const roots = this.#mapped().map(({ id }) => id)
+    for (let probe = 0; probe < PROBES; probe++) this.#log.push(await this.#input.probe(roots))
     await this.#dropReleasedBuffers()
   }
 
@@ -373,6 +382,28 @@ export class SubsurfaceFuzz {
         this.#model.shown(id).map((shown) => layer(shown.surface.id, shown.size, shown.x, shown.y)),
       ]),
     )
+  }
+
+  /** The page keeps no place for a surface that has gone. */
+  #checkOrder(): void {
+    for (const { id } of this.#mapped()) {
+      const placed = this.#model.placed(id)
+      const root = placed.indexOf(this.#model.get(id))
+      const expected = this.#model.shown(id).map((shown) => placed.indexOf(shown.surface) - root)
+      expect(this.#page.order(id)).toEqual(expected)
+    }
+  }
+
+  /** `SurfaceRetired` is the last message that names a surface. */
+  #checkRetired(): void {
+    const { emitted } = this.#page.gate
+    for (const message of emitted.slice(this.#seenMessages)) {
+      const late = namedSurfaces(message).find((name) => this.#retired.has(name))
+      if (late) throw new Error(`surface ${late} is named after it was retired`)
+      if (message.type !== WorkerOutType.SurfaceRetired) continue
+      this.#retired.add(nameOf(message.surfaceId, message.surfaceIncarnation))
+    }
+    this.#seenMessages = emitted.length
   }
 
   /** Commits that apply get their frame callback, and those that wait do not. */
@@ -397,41 +428,6 @@ export class SubsurfaceFuzz {
       if (early) throw new Error(`callback ${early.change.callback} of ${id} came too early`)
     }
     due.clear()
-  }
-
-  async #checkInput(): Promise<void> {
-    const roots = this.#mapped()
-    if (roots.length === 0) return
-    const root = this.#random.pick(roots).id
-    const x = this.#random.below(30) - 6
-    const y = this.#random.below(30) - 6
-    if (this.#pointerRoot !== null && this.#pointerRoot !== root) this.#leavePointerRoot()
-    this.#pointerRoot = root
-    this.#page.pointer('pointermove', root, x, y)
-    this.#page.step()
-    await this.#page.send()
-    const expected = this.#model.inputAt(root, x, y)
-    const focus = this.#pointerFocus()
-    if (focus === expected) return
-    throw new Error(`the pointer at ${x},${y} of ${root} is in ${focus}, not ${expected}`)
-  }
-
-  #leavePointerRoot(): void {
-    if (!this.#page.hasRoot(this.#pointerRoot!)) return
-    this.#page.pointer('pointerleave', this.#pointerRoot!, 0, 0)
-  }
-
-  #pointerFocus(): number | null {
-    const events = this.#events()
-    const at = events.findLastIndex(
-      ({ objectId, opcode }) =>
-        objectId === Id.Pointer &&
-        (opcode === WlPointerEvent.Enter || opcode === WlPointerEvent.Leave),
-    )
-    const last = events[at]
-    if (last?.opcode !== WlPointerEvent.Enter) return null
-    const id = last.args[1]!
-    return at < (this.#destroyedAt.get(id) ?? 0) ? null : id
   }
 
   /** No buffer is released twice. A client destroys one after its release. */

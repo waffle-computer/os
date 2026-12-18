@@ -4,6 +4,7 @@ import { openDesktop } from './desktop'
 import {
   buildCloseMidRevisionGuestWasm,
   buildDesynchronizedSubsurfaceGuestWasm,
+  buildHeldSubsurfaceGuestWasm,
   buildNestedSubsurfaceGuestWasm,
   buildPopupSubsurfaceGuestWasm,
   buildSubsurfaceMoveGuestWasm,
@@ -11,6 +12,8 @@ import {
   buildSubsurfaceReshowGuestWasm,
   buildSubsurfaceUnmapGuestWasm,
   buildWindowReopenGuestWasm,
+  MovesOn,
+  PICTURE_SIZE,
   Removal,
   UnmapTiming,
 } from './subsurface-guests'
@@ -18,6 +21,11 @@ import { closeBeforeLatchAnswer } from './worker-messages'
 import { test } from './workspace'
 
 const WINDOW_CANVAS = '.wayland-window .wayland-canvas'
+
+interface Point {
+  readonly x: number
+  readonly y: number
+}
 
 /**
  * Each window and popup by its surface, with the canvases it shows from the bottom to the top:
@@ -60,6 +68,13 @@ async function runGuest(page: Page, guest: Uint8Array): Promise<void> {
   await submit(page, './wl-guest')
 }
 
+/** The middle of a surface's canvas, in the browser's window. */
+async function centreOf(page: Page, surface: number): Promise<Point> {
+  const canvas = page.locator(`.wayland-window canvas[data-surface="${surface}"]`)
+  const { x, y, width, height } = (await canvas.boundingBox())!
+  return { x: x + width / 2, y: y + height / 2 }
+}
+
 /** Tells the guest to go on, with a click at a place in its window that has no subsurface. */
 async function clickWindow(page: Page, surface = 10): Promise<void> {
   const canvas = page.locator(`.wayland-window .wayland-canvas[data-surface="${surface}"]`)
@@ -79,6 +94,22 @@ for (const removal of Object.values(Removal)) {
     await command(page, 'pwd', '/home/user')
   })
 }
+
+test('a held pointer leaves a subsurface that goes away', async ({ page }) => {
+  await runGuest(page, await buildHeldSubsurfaceGuestWasm())
+  const held = '13 red at 40,30'
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0', held] })
+  const { x, y } = await centreOf(page, 13)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await expect.poll(async () => (await shownSurfaces(page))[10]).not.toContain(held)
+  await page.mouse.move(x - 2, y - 2)
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0', '15 red at 8,40'] })
+  await page.mouse.up()
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
 
 test('a subsurface of a subsurface shows at its place and in its order', async ({ page }) => {
   await runGuest(page, await buildNestedSubsurfaceGuestWasm())
@@ -106,7 +137,7 @@ test('a popup shows the subsurfaces that its first commit brings', async ({ page
 })
 
 test('a subsurface that moves to another window takes its frame along', async ({ page }) => {
-  await runGuest(page, await buildSubsurfaceMoveGuestWasm())
+  await runGuest(page, await buildSubsurfaceMoveGuestWasm(MovesOn.Click))
   await expect
     .poll(() => shownSurfaces(page))
     .toEqual({ 10: ['10 red at 0,0', '13 red at 40,30'], 40: ['40 red at 0,0'] })
@@ -114,6 +145,33 @@ test('a subsurface that moves to another window takes its frame along', async ({
   await expect
     .poll(() => shownSurfaces(page))
     .toEqual({ 10: ['10 red at 0,0'], 40: ['40 red at 0,0', '13 red at 4,6'] })
+})
+
+test('a touch ends outside its window though its subsurface moved to another', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'only Chromium lets a test hold a finger down')
+  await runGuest(page, await buildSubsurfaceMoveGuestWasm(MovesOn.Touch))
+  const [first, second] = ['10 red at 0,0', '40 red at 0,0']
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({ 10: [first, '13 red at 40,30'], 40: [second] })
+  // The second window opened over the subsurface, so this raises the first.
+  await clickWindow(page)
+  // The browser would take a drag of this length for a pan, and cancel the touch.
+  await page.addStyleTag({ content: '.wayland-surface-host { touch-action: none }' })
+  const devtools = await page.context().newCDPSession(page)
+  const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: Point[]) =>
+    devtools.send('Input.dispatchTouchEvent', { type, touchPoints })
+  const { x, y } = await centreOf(page, 13)
+  await touch('touchStart', [{ x, y }])
+  const moved = [second, '13 red at 4,6']
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [first], 40: moved })
+  await touch('touchMove', [{ x: x + 10, y }])
+  await touch('touchMove', [{ x: x + PICTURE_SIZE, y }])
+  await touch('touchEnd', [])
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [first, '15 red at 8,40'], 40: moved })
 })
 
 test('a desynchronized subsurface shows what it drew before its window placed it', async ({

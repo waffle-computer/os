@@ -15,6 +15,7 @@ import {
   ackConfigure,
   CLIENT,
   commit,
+  destroySurface,
   draw,
   GPU_MANAGER_GLOBAL,
   Id,
@@ -122,6 +123,33 @@ describe('commits and unmaps of one window', () => {
     await gate.send(CLIENT, [])
     expect(releases()).toHaveLength(1)
   })
+})
+
+test('a subsurface is retired after the last window commit that names it', async () => {
+  await gate.send(
+    CLIENT,
+    setupDrawn.concat(
+      makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+      ...draw(Id.Child, Id.SmallBuffer),
+      ...draw(Id.Parent, Id.WideBuffer),
+    ),
+  )
+  await commitsArrive(1)
+  gate.hold(WIDE)
+  await gate.send(CLIENT, draw(Id.Parent, Id.WideBuffer))
+  await gate.reading()
+  await gate.send(CLIENT, [destroySurface(Id.Child)])
+  gate.release()
+  await commitsArrive(2)
+  const retiredAt = () => gate.emitted.findIndex((m) => m.type === WorkerOutType.SurfaceRetired)
+  await gate.waitFor(() => retiredAt() >= 0, 'the subsurface to retire')
+  const namedAt = gate.emitted.findLastIndex(
+    (m) =>
+      m.type === WorkerOutType.SurfaceCommit &&
+      m.payload.subsurfacesAbove.some(({ surfaceId }) => surfaceId === Id.Child),
+  )
+  expect(namedAt).toBeGreaterThan(0)
+  expect(retiredAt()).toBeGreaterThan(namedAt)
 })
 
 describe('a GPU binding behind a commit of its surface that is still being read', () => {
@@ -345,4 +373,24 @@ test('work that fails does not hold up what follows it', async () => {
   })
   await last.promise
   expect(ran).toEqual(['after the failure'])
+})
+
+test('the last work of a surface waits for all work of its client, and holds none up', async () => {
+  const turns = new SurfaceTurns()
+  const ran: string[] = []
+  const reading = Promise.withResolvers<void>()
+  const last = Promise.withResolvers<void>()
+  const work = (what: string) => async () => void ran.push(what)
+  turns.run(['1:10:1'], () => reading.promise.then(work('the window')))
+  turns.runLast(1, '1:11:2', async () => {
+    ran.push('the last of the subsurface')
+    last.resolve()
+  })
+  turns.run(['1:12:3'], work('another surface'))
+  turns.runLast(2, '2:11:2', work('another client'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(ran).toEqual(['another surface', 'another client'])
+  reading.resolve()
+  await last.promise
+  expect(ran.slice(2)).toEqual(['the window', 'the last of the subsurface'])
 })

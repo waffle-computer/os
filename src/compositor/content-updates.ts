@@ -25,11 +25,17 @@ export interface UpdateContext {
   readonly webGpu: WebGpuManager
 }
 
+/** An applied commit. Its window's role object fills in what only that knows. */
+export interface AppliedCommit extends SurfaceCommitEvent {
+  windowGeometry: SurfaceCommitEvent['windowGeometry']
+  answers: SurfaceCommitEvent['answers']
+}
+
 /**
  * What one update changed: its surface first, then every subsurface it took along. Each list
  * names a surface at most once, so a later update of the same surface needs a list of its own.
  */
-export type AppliedUpdate = readonly SurfaceCommitEvent[]
+export type AppliedUpdate = readonly AppliedCommit[]
 
 /**
  * Takes an update before the next one applies. That may replace a buffer of this one, which the
@@ -60,17 +66,28 @@ function takeUpdate({ shm }: UpdateContext, surface: SurfaceState): ContentUpdat
   surface.pending = emptyPendingState()
   state.viewport = requestedViewport(surface)
   if (state.pendingBuffer?.kind === BufferKind.Shm) shm.acquireBuffer(state.pendingBuffer)
-  const children = new Map<SurfaceState, ContentUpdate>()
+  return { surface, state, children: takeWaiting(surface) }
+}
+
+function takeWaiting(surface: SurfaceState): Map<SurfaceState, ContentUpdate> | null {
+  const { below, above } = surface.requestedStack
+  if (below.length + above.length === 0) return null
+  const taken = new Map<SurfaceState, ContentUpdate>()
   for (const child of childrenOf(surface)) {
-    if (child.waiting) children.set(child.surface, child.waiting)
+    if (child.waiting) taken.set(child.surface, child.waiting)
     child.waiting = null
   }
-  return { surface, state, children }
+  return taken
 }
 
 /** Folds a newer update of the same surface into one that still waits. */
 function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentUpdate): void {
   mergeState(ctx, waiting.state, newer.state)
+  if (!newer.children) return
+  if (!waiting.children) {
+    waiting.children = newer.children
+    return
+  }
   for (const [surface, update] of newer.children) {
     const earlier = waiting.children.get(surface)
     if (earlier) mergeUpdate(ctx, earlier, update)
@@ -121,6 +138,7 @@ function supersedeBuffer(
 
 function applyUpdate(ctx: UpdateContext, update: ContentUpdate): AppliedUpdate {
   const events = [applyState(ctx, update.surface, update.state)]
+  if (!update.children) return events
   for (const child of update.children.values()) {
     for (const event of applyUpdate(ctx, child)) events.push(event)
   }
@@ -131,7 +149,7 @@ function applyState(
   ctx: UpdateContext,
   surface: SurfaceState,
   state: PendingSurfaceState,
-): SurfaceCommitEvent {
+): AppliedCommit {
   if (state.stack) {
     const exists = ({ sub }: PlacedSubsurface) => !sub.destroyed
     const { below, above } = state.stack
@@ -176,7 +194,7 @@ function describeCommit(
   { connectionGen, shm, webGpu }: UpdateContext,
   surface: SurfaceState,
   state: PendingSurfaceState,
-): SurfaceCommitEvent {
+): AppliedCommit {
   surface.commitSeq++
   const committed = surface.committedBuffer
   const unread = committed !== null && !surface.committedBufferReleased
@@ -239,7 +257,7 @@ export function releaseUpdates(
 function waitingUpdates(surface: SurfaceState): ContentUpdate[] {
   const sub = surface.subsurface
   if (!sub) return []
-  const taken = waitingUpdates(sub.parent).flatMap((update) => update.children.get(surface) ?? [])
+  const taken = waitingUpdates(sub.parent).flatMap((update) => update.children?.get(surface) ?? [])
   return sub.waiting ? taken.concat(sub.waiting) : taken
 }
 
@@ -249,7 +267,7 @@ export function waitingStates(surface: SurfaceState): PendingSurfaceState[] {
 
 function withdrawUpdates(sub: SubsurfaceState): ContentUpdate[] {
   const updates = waitingUpdates(sub.surface)
-  for (const update of waitingUpdates(sub.parent)) update.children.delete(sub.surface)
+  for (const update of waitingUpdates(sub.parent)) update.children?.delete(sub.surface)
   sub.waiting = null
   return updates
 }

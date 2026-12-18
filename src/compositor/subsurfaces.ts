@@ -94,7 +94,8 @@ export function reorderSubsurface(
   }
   const insert = (list: readonly PlacedSubsurface[]) => {
     const at = list.findIndex((placed) => placed.sub === siblingSub)
-    return at < 0 ? list : list.toSpliced(placeAbove ? at + 1 : at, 0, own)
+    if (at < 0) return list
+    return list.toSpliced(placeAbove ? at + 1 : at, 0, own)
   }
   requestStack(parent, { below: insert(rest.below), above: insert(rest.above) })
 }

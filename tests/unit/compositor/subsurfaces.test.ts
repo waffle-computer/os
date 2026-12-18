@@ -4,6 +4,7 @@ import {
   WlCallbackEvent,
   WlSurfaceRequest,
   WorkerInType,
+  WorkerOutType,
 } from '../../../src/compositor/index'
 import { installPage, layer, type Page } from './page-harness'
 import {
@@ -206,6 +207,52 @@ describe('subsurfaces that go away', () => {
     await page().shows({ [Id.Parent]: [WINDOW_LAYER] })
   })
 
+  /** The child, and another subsurface above it. */
+  const drawSiblings = [
+    childInWindow,
+    drawChild,
+    makeSubsurface(Id.InnerSub, Id.Inner, Id.Parent),
+    draw(Id.Inner, Id.TinyBuffer),
+    drawWindow,
+  ].flat()
+  const SIBLING_LAYER = layer(Id.Inner, TINY)
+  const drawSmallWindow = draw(Id.Parent, Id.SmallBuffer)
+  const WITHOUT_CHILD = { [Id.Parent]: [layer(Id.Parent, SMALL), SIBLING_LAYER] }
+
+  async function showSiblings(): Promise<void> {
+    await page().send(drawSiblings)
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER, SIBLING_LAYER] })
+    expect(page().order(Id.Parent)).toEqual([0, 1, 2])
+  }
+
+  test('one destroyed while its window is read takes no place in the order', async () => {
+    await showSiblings()
+    page().gate.hold(SMALL)
+    await page().send(drawSmallWindow)
+    await page().gate.reading()
+    await page().send(destroySurface(Id.Child))
+    page().gate.release()
+    await page().shows(WITHOUT_CHILD)
+    expect(page().order(Id.Parent)).toEqual([0, 1])
+  })
+
+  test('one destroyed while its window is presented takes no place in the order', async () => {
+    await showSiblings()
+    const { display } = page().host
+    display.hold = true
+    await page().send(drawWindow)
+    await page().until(
+      () => display.inFlight > 0,
+      () => 'a present',
+    )
+    await page().send(drawSmallWindow)
+    await page().send(destroySurface(Id.Child))
+    display.hold = false
+    display.settle()
+    await page().shows(WITHOUT_CHILD)
+    expect(page().order(Id.Parent)).toEqual([0, 1])
+  })
+
   test('a window that hides and shows again shows its subsurfaces as they were', async () => {
     await page().send(drawTwo)
     await page().shows({ [Id.Parent]: TWO_LAYERS })
@@ -386,6 +433,18 @@ describe('synchronized subsurfaces', () => {
     })
   })
 
+  test('take along a child that they got while an earlier commit waits', async () => {
+    await page().send(
+      childInWindow,
+      drawChild,
+      grandchildInChild,
+      drawGrandchild,
+      drawChild,
+      drawWindow,
+    )
+    await page().shows({ [Id.Parent]: ALL_LAYERS })
+  })
+
   test('take the place of a child along from when they committed', async () => {
     await page().send(drawAll)
     await page().send(
@@ -472,7 +531,9 @@ describe('what a subsurface needs from the worker', () => {
     await page().gate.reading()
     const shownBefore = page().host.display.presents
     const [incarnation] = page().gate.emitted.flatMap((message) =>
-      message.type === 'toplevel-registered' ? [message.registration.surfaceIncarnation] : [],
+      message.type === WorkerOutType.ToplevelRegistered
+        ? [message.registration.surfaceIncarnation]
+        : [],
     )
     page().gate.session.handleMessage({
       type: WorkerInType.SurfaceFullRefresh,

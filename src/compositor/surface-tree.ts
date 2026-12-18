@@ -6,7 +6,7 @@ import {
   type HitTestableSurface,
 } from '../wm'
 import type { Rect, SubsurfaceLink, SubsurfaceSnapshot } from './ports'
-import { surfaceKey } from './surface-turns'
+import { connectionPrefix, surfaceKey } from './surface-turns'
 
 /** Where a surface is on the page. */
 export interface Placement<Root> {
@@ -152,6 +152,7 @@ export class SurfaceTrees<Root> {
     this.#detach(node)
   }
 
+  /** The surface is gone, and no commit that names it is still to come. */
   forget(key: string): void {
     const node = this.#nodes.get(key)
     if (!node) return
@@ -161,7 +162,7 @@ export class SurfaceTrees<Root> {
   }
 
   forgetConnection(connectionGen: number): void {
-    const prefix = `${connectionGen}:`
+    const prefix = connectionPrefix(connectionGen)
     for (const key of Array.from(this.#nodes.keys())) {
       if (key.startsWith(prefix)) this.#nodes.delete(key)
     }
@@ -174,10 +175,17 @@ export class SurfaceTrees<Root> {
     return hit ? { key: hit.id, x: hit.localX, y: hit.localY } : null
   }
 
-  /** A point of the root in the coordinates of a surface in it, also outside the surface. */
-  toSurface(key: string, x: number, y: number): { x: number; y: number } | null {
+  /**
+   * A point of the root in the coordinates of a surface that shows in it, also outside that
+   * surface.
+   */
+  toSurface(rootKey: string, key: string, x: number, y: number): { x: number; y: number } | null {
+    const root = this.#nodes.get(rootKey)?.root
     const node = this.#nodes.get(key)
-    return node ? invertAffinePoint(node.transform, x, y) : null
+    if (!root || !node) return null
+    const { placement, transform } = node
+    if (!placement.visible || placement.root !== root.value) return null
+    return invertAffinePoint(transform, x, y)
   }
 
   #ensure(key: string): SurfaceNode<Root> {

@@ -56,6 +56,7 @@ export const Id = {
   Region: 31,
   ParentSub: 32,
   Touch: 33,
+  Keyboard: 34,
 } as const
 
 /** Buffer widths, which tell the pixel reads and the frames on screen apart. */
@@ -208,6 +209,13 @@ export const getPointer = encodeWaylandReq(
 export const getTouch = encodeWaylandReq(Id.Seat, InterfaceName.WlSeat, WlSeatRequest.GetTouch, [
   Id.Touch,
 ])
+
+export const getKeyboard = encodeWaylandReq(
+  Id.Seat,
+  InterfaceName.WlSeat,
+  WlSeatRequest.GetKeyboard,
+  [Id.Keyboard],
+)
 
 /** Lets the surface take input in this rectangle only. The next commit applies it. */
 export const setInputRegion = (

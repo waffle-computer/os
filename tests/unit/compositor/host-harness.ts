@@ -25,6 +25,8 @@ import { ManualClock } from '../wm/harness'
 import { FakeDisplay } from './fake-display'
 
 export const WINDOW_ID = 'wl-1-20'
+/** The constants of the browser's `WheelEvent`. */
+const WHEEL_DELTA_MODES = { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 } as const
 
 export interface HostHarness {
   readonly host: CompositorHost
@@ -215,6 +217,7 @@ export async function mapToplevel(h: HostHarness): Promise<void> {
 export function installHostGlobals(): ManualClock {
   const frames = new ManualClock()
   let prevDocument: unknown
+  let prevWheelEvent: unknown
   let restoreWindow: (() => void) | undefined
 
   beforeEach(() => {
@@ -223,6 +226,8 @@ export function installHostGlobals(): ManualClock {
     globalThis.cancelAnimationFrame = (handle) => frames.cancelFrame(handle)
     prevDocument = Reflect.get(globalThis, 'document')
     Reflect.set(globalThis, 'document', new FakeDocument())
+    prevWheelEvent = Reflect.get(globalThis, 'WheelEvent')
+    Reflect.set(globalThis, 'WheelEvent', WHEEL_DELTA_MODES)
     restoreWindow = stubGlobalWindow({
       innerWidth: 1280,
       innerHeight: 720,
@@ -237,6 +242,8 @@ export function installHostGlobals(): ManualClock {
     Reflect.deleteProperty(globalThis, 'cancelAnimationFrame')
     if (prevDocument === undefined) Reflect.deleteProperty(globalThis, 'document')
     else Reflect.set(globalThis, 'document', prevDocument)
+    if (prevWheelEvent === undefined) Reflect.deleteProperty(globalThis, 'WheelEvent')
+    else Reflect.set(globalThis, 'WheelEvent', prevWheelEvent)
     restoreWindow?.()
   })
 

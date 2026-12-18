@@ -64,7 +64,8 @@ export const EMPTY_STACK: SubsurfaceStack = { below: [], above: [] }
 export interface ContentUpdate {
   readonly surface: SurfaceState
   readonly state: PendingSurfaceState
-  readonly children: Map<SurfaceState, ContentUpdate>
+  /** What it takes along from its subsurfaces, if it has any. */
+  children: Map<SurfaceState, ContentUpdate> | null
 }
 
 export interface PendingSurfaceState {

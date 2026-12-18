@@ -587,10 +587,10 @@ export class CompositorWorkerSession {
     this.#queueCommit(conn, isCursor ? events.slice(1) : events)
   }
 
-  /** The surface's last message, so it follows every commit of the surface. */
+  /** The last message that names the surface, so it follows every commit the client has queued. */
   #handleSurfaceRetired(connectionGen: number, surfaceId: number, incarnation: number): void {
     const key = surfaceKey(connectionGen, surfaceId, incarnation)
-    this.#turns.run([key], async () => {
+    this.#turns.runLast(connectionGen, key, async () => {
       this.#forgetSurface(key)
       if (!this.#server?.getConnection(connectionGen)) return
       this.#emit({

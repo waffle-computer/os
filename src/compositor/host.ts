@@ -870,7 +870,7 @@ export class CompositorHost {
         return
       case WorkerOutType.SurfaceRetired: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
-        this.#turns.run([key], async () => this.#disposeSurface(key))
+        this.#turns.runLast(msg.connectionGen, key, async () => this.#disposeSurface(key))
         return
       }
       case WorkerOutType.CursorUpdated:
@@ -997,7 +997,7 @@ export class CompositorHost {
       {
         connectionGen,
         hitTest: (x, y) => this.#hitTest(key, x, y),
-        toSurface: (hit, x, y) => this.#trees.toSurface(hit, x, y),
+        toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
           const canvas = this.#surfaces.get(hit)?.canvas
           return canvas !== undefined && this.#pointerLock.isLockedTo(canvas)
