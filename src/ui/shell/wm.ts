@@ -77,8 +77,7 @@ export class ShellWm {
     const clock = frameClock(view)
     this.engine = new WmEngine(
       {
-        configure: (id, size, states, force, serial) =>
-          callbacks.configure(id, size, states, force, serial),
+        configure: (configure) => callbacks.configure(configure),
         focusChanged: (id) => {
           this.engine.frame.flush()
           callbacks.focusChanged(id)

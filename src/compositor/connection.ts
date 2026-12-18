@@ -1,4 +1,4 @@
-import { NO_CONFIGURE } from '../wm/contract'
+import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {
   ClientTransport,
@@ -452,7 +452,7 @@ export class WaylandConnection {
     width: number,
     height: number,
     states: readonly number[],
-    wmSerial: number = NO_CONFIGURE,
+    wmSerial: ConfigureSerial,
   ): number {
     const statesBytes = new Uint8Array(states.length * 4)
     const view = new DataView(statesBytes.buffer)
@@ -474,17 +474,10 @@ export class WaylandConnection {
     return serial
   }
 
-  requestToplevelConfigure(
-    toplevel: XdgToplevelState,
-    width: number,
-    height: number,
-    states: readonly number[],
-    force: boolean,
-    wmSerial: number,
-  ): number | null {
+  requestToplevelConfigure(toplevel: XdgToplevelState, next: ToplevelConfigureSpec): number | null {
     if (this.#dead || toplevel.destroyed || toplevel.xdgSurface.destroyed) return null
     if (!toplevel.xdgSurface.initialConfigureSent) return null
-    const next: ToplevelConfigureSpec = { width, height, states: states.slice(), force, wmSerial }
+    const { width, height, states, force, wmSerial } = next
     // Maximize and fullscreen transitions bypass resize coalescing once the initial handshake
     // is acknowledged, superseding any older queued geometry regardless of ack ordering.
     if (
