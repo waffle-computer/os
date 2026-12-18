@@ -3,29 +3,28 @@ import type {
   DisplayHost,
   DisplayHostGroupUpdate,
   DisplayHostShmFrame,
-  DisplayHostSurface,
   WaylandRuntimePort,
 } from '../session/wayland'
 import {
-  DEFAULT_CONSTRAINTS,
   DEFAULT_WINDOW_STATE,
   DismissReason,
-  hitTestSurfaces,
-  IDENTITY_AFFINE,
+  frameConstraints,
   KeyForwardResult,
   KeyboardStateTracker,
   LayerKind,
   mapKeyboardCodeToEvdev,
   NO_CONFIGURE,
+  sameRect,
+  sameSize,
   WindowKind,
   WindowStateKey,
   WmCommandKind,
+  type ConfigureSerial,
   type KeyForwardResultValue,
   type LayerEntry,
   type ResizeEdgeValue,
   type Size,
-  type WindowConstraints,
-  type WindowStateFlagValue,
+  type WindowConfigure,
   type WindowStateKeyValue,
   type WindowStateSet,
   type WmCommand,
@@ -33,12 +32,13 @@ import {
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost, surfaceKey } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
+import { placeSurface, surfacePoint, windowOrigin, type MountedSurface } from './mounted-surface'
+import type { RelativeMotion } from './pointer-constraints'
 import { eventMicroseconds, PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
-  type Rect,
   type TextInputStateEvent,
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
@@ -130,20 +130,6 @@ export interface CompositorHostOptions {
   readonly onError?: (message: string) => void
 }
 
-interface MountedSurface {
-  readonly key: string
-  readonly connectionGen: number
-  readonly surfaceId: number
-  readonly surfaceIncarnation: number
-  readonly canvas: HTMLCanvasElement
-  readonly displaySurface: DisplayHostSurface
-  /** Set before its display surface is disposed, which cancels its presents in flight. */
-  disposed: boolean
-  logicalWidth: number
-  logicalHeight: number
-  inputRegion: readonly Rect[] | null
-}
-
 /** One surface's part in a present. */
 interface PresentedSurface {
   readonly payload: SurfaceCommitPayload
@@ -160,10 +146,10 @@ interface MountedWindow {
   readonly surfaceHost: HTMLElement
   readonly subCanvases: Map<string, HTMLElement>
   snapshot: ToplevelStateSnapshot
-  logicalWidth: number
-  logicalHeight: number
+  /** The window's size at its last commit. */
+  committed: Size
   /** Which of the window manager's configures the last commit answered. */
-  answers: number
+  answers: ConfigureSerial
   mapped: boolean
   /** Set once, when its toplevel goes away. Nothing that arrives later may map or draw it. */
   closed: boolean
@@ -247,15 +233,6 @@ function normalizeWheelDelta(delta: number, deltaMode: number): number {
 
 function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
   return snapshot.title || snapshot.appId || 'Wayland Window'
-}
-
-function toplevelConstraints(snapshot: ToplevelStateSnapshot): WindowConstraints {
-  return {
-    minWidth: snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth,
-    minHeight: snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight,
-    maxWidth: snapshot.maxWidth,
-    maxHeight: snapshot.maxHeight,
-  }
 }
 
 function parentWindowId(snapshot: ToplevelStateSnapshot): string | null {
@@ -387,7 +364,7 @@ export class CompositorHost {
         const popup = this.#popups.getBySurfaceKey(key)
         if (!win && !parent && !popup) return
         const mounted = await this.#ensureMountedSurface(
-          { ...target, logicalWidth: 1, logicalHeight: 1, inputRegion: null },
+          { ...target, logicalWidth: 1, logicalHeight: 1, windowGeometry: null, inputRegion: null },
           win,
           parent,
           popup,
@@ -471,25 +448,15 @@ export class CompositorHost {
     this.#worker.postMessage({ type: WorkerInType.CloseToplevel, connectionGen, toplevelId })
   }
 
-  handleWindowConfigure(
-    windowId: string,
-    size: Size,
-    states: readonly WindowStateFlagValue[],
-    force: boolean,
-    serial: number,
-  ): void {
+  handleWindowConfigure({ id, size, states, force, serial }: WindowConfigure): void {
     if (this.#disposed) return
-    const win = this.#windowById.get(windowId)
+    const win = this.#windowById.get(id)
     if (!win) return
     this.#worker.postMessage({
       type: WorkerInType.ConfigureToplevel,
       connectionGen: win.connectionGen,
       toplevelId: win.toplevelId,
-      width: size.width,
-      height: size.height,
-      states,
-      force,
-      wmSerial: serial,
+      configure: { width: size.width, height: size.height, states, force, wmSerial: serial },
     })
   }
 
@@ -964,12 +931,12 @@ export class CompositorHost {
     this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
   }
 
+  /** Where the window geometry of a surface starts on the page: popups are placed from there. */
   #resolveSurfaceOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
     if (surfaceId !== null) {
       for (const surf of this.#surfaces.values()) {
         if (surf.connectionGen === connectionGen && surf.surfaceId === surfaceId) {
-          const rect = surf.canvas.getBoundingClientRect()
-          return { x: rect.left, y: rect.top }
+          return windowOrigin(surf)
         }
       }
       for (const win of this.#windows.values()) {
@@ -1003,8 +970,7 @@ export class CompositorHost {
       surfaceHost,
       subCanvases: new Map(),
       snapshot,
-      logicalWidth: 0,
-      logicalHeight: 0,
+      committed: { width: 0, height: 0 },
       answers: NO_CONFIGURE,
       mapped: false,
       closed: false,
@@ -1034,7 +1000,7 @@ export class CompositorHost {
         title: toplevelTitle(snapshot),
         appId: snapshot.appId,
         parentId: parentWindowId(snapshot),
-        constraints: toplevelConstraints(snapshot),
+        constraints: frameConstraints(snapshot),
       },
     ])
   }
@@ -1079,8 +1045,8 @@ export class CompositorHost {
         parentId: parentWindowId(snap),
         title: toplevelTitle(snap),
         appId: snap.appId,
-        constraints: toplevelConstraints(snap),
-        committed: { width: win.logicalWidth, height: win.logicalHeight },
+        constraints: frameConstraints(snap),
+        committed: win.committed,
         requested: win.requested,
         stateReply: win.stateReply,
         focus: true,
@@ -1223,7 +1189,10 @@ export class CompositorHost {
       return
     }
     const frame = toShmFrame(payload)
-    if (!frame) return
+    if (!frame) {
+      this.#applyGeometryOnly(payload, win)
+      return
+    }
     const surface = await this.#ensureMountedSurface(payload, win, parentWin, popup)
     if (!surface || this.#disposed) return
     this.#syncSurfaceGeometry(surface, payload, win)
@@ -1292,7 +1261,10 @@ export class CompositorHost {
         continue
       }
       const frame = toShmFrame(payload)
-      if (!frame) continue
+      if (!frame) {
+        this.#applyGeometryOnly(payload, owner)
+        continue
+      }
       const surface = await this.#ensureMountedSurface(payload, owner, win, undefined)
       if (!surface || this.#disposed) return
       this.#syncSurfaceGeometry(surface, payload, owner)
@@ -1357,6 +1329,7 @@ export class CompositorHost {
       | 'surfaceIncarnation'
       | 'logicalWidth'
       | 'logicalHeight'
+      | 'windowGeometry'
       | 'inputRegion'
     >,
     ownerWindow?: MountedWindow,
@@ -1377,8 +1350,6 @@ export class CompositorHost {
     const canvas = document.createElement('canvas')
     canvas.className = ownerWindow || popup ? 'wayland-canvas' : 'wayland-subsurface-canvas'
     canvas.dataset.surface = String(payload.surfaceId)
-    canvas.style.width = `${Math.max(1, payload.logicalWidth)}px`
-    canvas.style.height = `${Math.max(1, payload.logicalHeight)}px`
     const displaySurface = display.createSurface(canvas, { imageId: payload.connectionGen })
     mountParent.append(canvas)
     if (!ownerWindow && !popup && parentWindow) {
@@ -1391,11 +1362,14 @@ export class CompositorHost {
       surfaceIncarnation: payload.surfaceIncarnation,
       canvas,
       displaySurface,
+      placed: ownerWindow?.surfaceHost ?? (popup ? canvas : null),
       disposed: false,
-      logicalWidth: Math.max(1, payload.logicalWidth),
-      logicalHeight: Math.max(1, payload.logicalHeight),
+      logicalWidth: 0,
+      logicalHeight: 0,
+      geometry: { x: 0, y: 0, width: 0, height: 0 },
       inputRegion: payload.inputRegion,
     }
+    placeSurface(mounted, payload)
     this.#surfaces.set(key, mounted)
     this.#bindSurfaceInput(mounted)
     return mounted
@@ -1406,28 +1380,29 @@ export class CompositorHost {
     payload: SurfaceCommitPayload,
     ownerWindow?: MountedWindow,
   ): void {
-    const width = Math.max(1, payload.logicalWidth)
-    const height = Math.max(1, payload.logicalHeight)
     mounted.inputRegion = payload.inputRegion
-    if (mounted.logicalWidth !== width || mounted.logicalHeight !== height) {
-      mounted.logicalWidth = width
-      mounted.logicalHeight = height
-      mounted.canvas.style.width = `${width}px`
-      mounted.canvas.style.height = `${height}px`
-    }
+    const moved = placeSurface(mounted, payload)
     if (!ownerWindow) return
+    // The text caret goes with the surface, also when the window manager hears nothing below.
+    if (moved && ownerWindow === this.#focusedWayland) this.#syncImeOrigin(ownerWindow)
     // Frames that change nothing stop here: a 60 FPS client must not cost a WM solve each (#22).
     const { answers } = payload
-    const sameSize = ownerWindow.logicalWidth === width && ownerWindow.logicalHeight === height
-    if (sameSize && ownerWindow.answers === answers) return
-    ownerWindow.logicalWidth = width
-    ownerWindow.logicalHeight = height
+    const { width, height } = mounted.geometry
+    if (sameSize(ownerWindow.committed, mounted.geometry) && ownerWindow.answers === answers) return
+    ownerWindow.committed = { width, height }
     ownerWindow.answers = answers
-    ownerWindow.surfaceHost.style.width = `${width}px`
-    ownerWindow.surfaceHost.style.height = `${height}px`
     if (!ownerWindow.mapped) return
     const id = ownerWindow.windowId
     this.#wm.run([{ kind: WmCommandKind.CommitSize, id, width, height, answers }])
+  }
+
+  /** A commit without new pixels can still move or resize the window within its surface. */
+  #applyGeometryOnly(payload: SurfaceCommitPayload, win?: MountedWindow): void {
+    const mounted = this.#surfaces.get(payloadKey(payload))
+    const geometry = payload.windowGeometry
+    if (!mounted || !geometry || sameRect(mounted.geometry, geometry)) return
+    this.#syncSurfaceGeometry(mounted, payload, win)
+    if (win) this.#layoutSubsurfaces(win, payload)
   }
 
   #trackSubsurfaces(win: MountedWindow, rootPayload: SurfaceCommitPayload): void {
@@ -1462,25 +1437,7 @@ export class CompositorHost {
 
   #bindSurfaceInput(mounted: MountedSurface): void {
     const { canvas, connectionGen, surfaceId } = mounted
-    const coords = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect()
-      const localX = clientX - rect.left
-      const localY = clientY - rect.top
-      const hit = hitTestSurfaces(
-        [
-          {
-            id: mounted.key,
-            width: mounted.logicalWidth,
-            height: mounted.logicalHeight,
-            transform: IDENTITY_AFFINE,
-            inputRegion: mounted.inputRegion,
-          },
-        ],
-        localX,
-        localY,
-      )
-      return hit ? { x: hit.localX, y: hit.localY } : null
-    }
+    const coords = (clientX: number, clientY: number) => surfacePoint(mounted, clientX, clientY)
 
     let lastPos = { x: 0, y: 0 }
     // Engines may fire pointerleave when a Pointer Lock ends without a matching pointerenter
@@ -1495,6 +1452,17 @@ export class CompositorHost {
         surfaceId,
         x: pos.x,
         y: pos.y,
+      })
+    }
+    const moveTo = (pos: { x: number; y: number }, event: Event, relative?: RelativeMotion) => {
+      lastPos = pos
+      this.#worker.postMessage({
+        type: WorkerInType.PointerMotion,
+        connectionGen,
+        timeMs: Math.round(event.timeStamp),
+        x: pos.x,
+        y: pos.y,
+        relative,
       })
     }
     // A locked pointer keeps its client position, so only the deltas carry movement, and
@@ -1523,18 +1491,10 @@ export class CompositorHost {
       const pos = pointerPos(event)
       if (!pos) return
       if (!entered) enter(pos)
-      lastPos = pos
-      this.#worker.postMessage({
-        type: WorkerInType.PointerMotion,
-        connectionGen,
-        timeMs: Math.round(event.timeStamp),
-        x: pos.x,
-        y: pos.y,
-        relative: {
-          utimeUs: eventMicroseconds(event.timeStamp),
-          dx: event.movementX,
-          dy: event.movementY,
-        },
+      moveTo(pos, event, {
+        utimeUs: eventMicroseconds(event.timeStamp),
+        dx: event.movementX,
+        dy: event.movementY,
       })
     })
     const sendButton = (event: PointerEvent, state: number) => {
@@ -1565,6 +1525,8 @@ export class CompositorHost {
         return
       }
       if (!entered) enter(pos)
+      // The surface may have moved under a pointer that did not.
+      if (pos.x !== lastPos.x || pos.y !== lastPos.y) moveTo(pos, event)
       sendButton(event, WlPointerButtonState.Pressed)
     })
     canvas.addEventListener('pointerup', (event) => {

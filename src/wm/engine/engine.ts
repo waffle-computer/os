@@ -8,6 +8,7 @@ import {
   WindowKind,
   WindowStateFlag,
   WindowStateKey,
+  type ConfigureSerial,
   type LayoutModeValue,
   type ResizeEdgeValue,
   type ViewportMetrics,
@@ -70,16 +71,20 @@ import { BatchedOutput, type FrameClock, type OutputStore } from './output'
 import { createOutputState, OutputRestore, type OutputState } from './outputs'
 import { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './snapshot'
 
+/** What a window's client is asked to be. It travels whole, so no step on the way can lose a part. */
+export interface WindowConfigure {
+  readonly id: string
+  readonly size: Size
+  readonly states: readonly WindowStateFlagValue[]
+  /** A reply to a client state request: sent even when it repeats the last configure. */
+  readonly force: boolean
+  /** Grows with every configure; the client's commits report back which one they answer. */
+  readonly serial: ConfigureSerial
+}
+
 /** Protocol effects of one solve, applied synchronously in this order. */
 export interface WmEffectsPort {
-  /** `serial` grows with every configure; the client's commits report back which one they answer. */
-  configure(
-    id: string,
-    size: Size,
-    states: readonly WindowStateFlagValue[],
-    force: boolean,
-    serial: number,
-  ): void
+  configure(configure: WindowConfigure): void
   /** Logical focus moved. */
   focusChanged(focusedId: string | null): void
   /** The focused window was focused again; DOM focus may have left it. */
@@ -117,15 +122,7 @@ interface LastConfigure {
   readonly width: number
   readonly height: number
   readonly statesKey: string
-  readonly serial: number
-}
-
-interface ConfigureEffect {
-  readonly id: string
-  readonly size: Size
-  readonly states: readonly WindowStateFlagValue[]
-  readonly force: boolean
-  readonly serial: number
+  readonly serial: ConfigureSerial
 }
 
 interface PassEffects {
@@ -331,10 +328,8 @@ export class WmEngine {
     this.#emit(solved.configures, prevFocus, fx)
   }
 
-  #emit(configures: readonly ConfigureEffect[], prevFocus: string | null, fx: PassEffects): void {
-    for (const c of configures) {
-      this.#port.configure(c.id, c.size, c.states, c.force, c.serial)
-    }
+  #emit(configures: readonly WindowConfigure[], prevFocus: string | null, fx: PassEffects): void {
+    for (const configure of configures) this.#port.configure(configure)
     const focus = this.#focusedId
     if (focus !== prevFocus) {
       this.#port.focusChanged(focus)
@@ -352,7 +347,7 @@ export class WmEngine {
     return this.#shell === ShellMode.Console && (this.#consoleActive || this.#windows.size === 0)
   }
 
-  #computeFrame(prev: WmFrame): { frame: WmFrame; configures: ConfigureEffect[] } {
+  #computeFrame(prev: WmFrame): { frame: WmFrame; configures: WindowConfigure[] } {
     const kioskConsole = this.#kioskConsole
     const blocked = this.#layers.holdsFocus || kioskConsole
     const nextFocus = blocked ? null : (this.#focusMru[0] ?? null)
@@ -374,7 +369,7 @@ export class WmEngine {
       outputs.set(output.id, buildOutputView(input, result, prev.outputs.get(output.id)))
     }
     const views = new Map<string, WindowView>()
-    const configures: ConfigureEffect[] = []
+    const configures: WindowConfigure[] = []
     const interaction = this.#interaction
     const interactingId =
       interaction && interaction.kind !== InteractionKind.Swipe ? interaction.windowId : null
@@ -443,7 +438,7 @@ export class WmEngine {
     }
   }
 
-  #configureFor(win: WmWindow, placement: Placement): ConfigureEffect | null {
+  #configureFor(win: WmWindow, placement: Placement): WindowConfigure | null {
     if (win.kind !== WindowKind.Wayland) return null
     const focused = win.id === this.#focusedId
     const states = statesFor(win, placement.baseStates, focused, this.#resizing(win.id))
@@ -459,7 +454,7 @@ export class WmEngine {
       prev.statesKey === statesKey
     if (same && !force) return null
     if (force) this.#windows.set(win.id, { ...win, pendingStateReply: false })
-    const serial = ++this.#configureSerial
+    const serial = ++this.#configureSerial as ConfigureSerial
     this.#lastConfigure.set(win.id, { width, height, statesKey, serial })
     return { id: win.id, size: { width, height }, states, force, serial }
   }
@@ -612,7 +607,7 @@ export class WmEngine {
     return true
   }
 
-  #commitSize(id: string, { width, height }: Size, answers: number): boolean {
+  #commitSize(id: string, { width, height }: Size, answers: ConfigureSerial): boolean {
     const win = this.#windows.get(id)
     if (!win) return false
     const committed = { width, height }
@@ -836,14 +831,14 @@ export class WmEngine {
     if (!interaction || (dx === 0 && dy === 0)) return false
     const win = this.#windows.get(interaction.windowId)!
     const output = this.#outputs.get(win.output)!
+    const work = computeWorkArea(output.viewport)
     if (interaction.kind === InteractionKind.Move) {
-      const drawn = this.#drawnRect(win, output)
-      output.floating.move(win.id, dx, dy, drawn, computeWorkArea(output.viewport))
+      output.floating.move(win.id, dx, dy, this.#drawnRect(win, output), work)
       return true
     }
     // A swipe's motion belongs to the view; the engine only draws the windows it reveals.
     if (interaction.kind !== InteractionKind.Resize) return false
-    output.floating.resize(win.id, interaction.edge, dx, dy, win.constraints)
+    output.floating.resize(win.id, interaction.edge, dx, dy, win.constraints, work)
     return true
   }
 
