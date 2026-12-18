@@ -42,12 +42,12 @@ export function solveKiosk(input: OutputPolicyInput, activeId: string | null): P
   }
 }
 
-/** The console takes slot 0 of the kiosk focus cycle; windows follow in open order. */
+/** The console takes slot 0 of the kiosk focus cycle; windows follow in window order. */
 const CONSOLE_SLOT = 0
 
 /**
  * The next kiosk target from `current` (`null` for the console) over `[console, ...windowIds]`
- * in open order, so repeated steps visit every target instead of alternating between two.
+ * in window order, so repeated steps visit every target instead of alternating between two.
  * Returns `null` for the console.
  */
 export function kioskCycle(

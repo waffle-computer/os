@@ -11,7 +11,7 @@ import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import { Presentation } from '../engine/model'
 import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
 import { withShortcut, WmShortcut, type WmShortcutValue } from '../sensors/shortcuts'
-import { WindowMotion, type Offset } from './motion'
+import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { PhoneView, type PhoneClock } from './phone'
 
 export interface MountLookup {
@@ -327,6 +327,7 @@ export class FrameView {
         newTerminal: () => actions.newTerminal(),
         frame: (id) => this.#frames.get(id)?.frame,
         animated: () => this.#motion.enabled,
+        layoutApplied: () => actions.layoutApplied(),
       },
       clock,
       signal,
@@ -349,6 +350,11 @@ export class FrameView {
   /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
   toggleOverview(): boolean {
     return this.#phone.toggle()
+  }
+
+  /** Moves the focused card along the phone overview; `false` where that is not open. */
+  moveCard(delta: number): boolean {
+    return this.#phone.moveCard(delta)
   }
 
   /** A phone handle or strip drag is in progress. */
@@ -437,8 +443,14 @@ export class FrameView {
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
     if (from) pass.slides.push({ el: nodes.frame, from })
-    if (!prev && view.visible) this.#motion.enter(nodes.frame, () => this.#actions.layoutApplied())
+    if (!prev && view.visible) this.#enter(nodes.frame, pass)
     return wrote
+  }
+
+  /** A phone's strip draws where a window is, so there a new one only fades in. */
+  #enter(frame: HTMLElement, pass: RenderPass): void {
+    const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
+    this.#motion.enter(frame, rise, () => this.#actions.layoutApplied())
   }
 
   /** Where the frame is drawn now relative to its new base position (`nodes.view`). */
