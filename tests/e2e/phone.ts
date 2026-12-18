@@ -241,7 +241,7 @@ export async function coversOf(page: Page, id: string, frames: number): Promise<
         // Clear of the corners, which are rounded.
         for (const share of [0.15, 0.3, 0.5, 0.7, 0.85]) {
           const x = box.x + box.width * share
-          look(title, x, text.y + text.height / 2)
+          look(title, text.x + text.width * share, text.y + text.height / 2)
           look(button, x, box.y + 1)
           look(button, x, box.bottom - 1)
         }
