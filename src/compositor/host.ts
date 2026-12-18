@@ -1194,9 +1194,10 @@ export class CompositorHost {
     const arrivals = await Promise.all(updates.map((payload) => this.#receive(payload)))
     if (this.#disposed) return false
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
-    const { key, payload: first, frame } = arrivals[0]!
+    const { key, payload: first } = arrivals[0]!
     this.#fitRoots(arrivals[0])
-    const win = frame === CommitFrame.Arrived && this.#windowBySurface.get(key)
+    // The commit that answers a configure need not change the window, or bring a frame at all.
+    const win = !this.#trees.isOutdated(key) && this.#windowBySurface.get(key)
     if (win) this.#commitSize(win, win.committed, first.answers)
     if (first.gpu) this.#mapRoot(key)
     if (presented.length === 0) return false

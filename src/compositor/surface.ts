@@ -1,3 +1,4 @@
+import type { Size } from '../wm/engine/geometry'
 import type { Rect, ViewportSnapshot } from './ports'
 import { WlSurfaceError, WpViewportError, WpViewporterError } from './protocol/enums'
 import type { ShmBuffer } from './shm'
@@ -91,8 +92,8 @@ export interface ContentUpdate {
 export interface PendingSurfaceState {
   attachChanged: boolean
   pendingBuffer: SurfaceBuffer | null
-  /** Its WebGPU frame was taken out, because the binding ended before the commit applied. */
-  frameDiscarded: boolean
+  /** The size of its WebGPU frame, if the binding ended before the commit applied. */
+  lostFrame: Size | null
   offsetX: number
   offsetY: number
   surfaceDamage: Rect[]
@@ -114,7 +115,7 @@ export function emptyPendingState(): PendingSurfaceState {
   return {
     attachChanged: false,
     pendingBuffer: null,
-    frameDiscarded: false,
+    lostFrame: null,
     offsetX: 0,
     offsetY: 0,
     surfaceDamage: [],
@@ -131,6 +132,11 @@ export function emptyPendingState(): PendingSurfaceState {
   }
 }
 
+export interface ConfiguredSize extends Size {
+  /** The client has drawn since, at this size or at one of its own. */
+  isAnswered: boolean
+}
+
 export interface SurfaceState {
   readonly id: number
   /** Names the surface to the host; see `WaylandConnection.retireSurface`. */
@@ -139,11 +145,18 @@ export interface SurfaceState {
   role: SurfaceRoleValue | null
   roleObjectId: number | null
   resizeGeneration: number
-  configuredSize: { width: number; height: number } | null
+  /** What the client last agreed to make its window. */
+  configuredSize: ConfiguredSize | null
   publishingCallbacks: number
   commitSeq: number
   pending: PendingSurfaceState
   committedBuffer: SurfaceBuffer | null
+  /**
+   * The size of the last frame that the client committed, or `null` without one, or once its
+   * window or popup is gone. A WebGPU frame that got lost counts too: to the client it shows, and
+   * what the client says next is about that one.
+   */
+  drawnSize: Size | null
   /** On the committed buffer, if it is an SHM one. */
   hold: BufferHold | null
   committedScale: number
@@ -175,6 +188,7 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     commitSeq: 0,
     pending: emptyPendingState(),
     committedBuffer: null,
+    drawnSize: null,
     hold: null,
     committedScale: 1,
     committedTransform: 0,

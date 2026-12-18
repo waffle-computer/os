@@ -1,4 +1,5 @@
 import { NO_CONFIGURE } from '../wm/contract'
+import type { Size } from '../wm/engine/geometry'
 import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
 import { WlDisplayError } from './protocol/enums'
 import type { ShmManager } from './shm'
@@ -106,9 +107,9 @@ function mergeState(
     if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
     target.attachChanged = true
     target.pendingBuffer = newer.pendingBuffer
-    target.frameDiscarded = false
+    target.lostFrame = null
   }
-  if (newer.frameDiscarded) discardFrame(ctx, target)
+  if (newer.lostFrame) loseFrame(ctx, target, newer.lostFrame)
   target.offsetX += newer.offsetX
   target.offsetY += newer.offsetY
   for (const rect of newer.surfaceDamage) target.surfaceDamage.push(rect)
@@ -129,11 +130,11 @@ function mergeState(
 }
 
 /** The lost frame replaced the one before, which would show at the size and scale of the lost one. */
-function discardFrame(ctx: UpdateContext, state: PendingSurfaceState): void {
+function loseFrame(ctx: UpdateContext, state: PendingSurfaceState, size: Size): void {
   if (state.pendingBuffer) supersedeBuffer(ctx, state.pendingBuffer, null)
   state.pendingBuffer = null
   state.attachChanged = false
-  state.frameDiscarded = true
+  state.lostFrame = size
 }
 
 function supersedeBuffer(
@@ -169,7 +170,10 @@ function applyState(
   }
   if (state.attachChanged) replaceCommittedBuffer(ctx, surface, state.pendingBuffer)
   // The client has replaced the buffer, even though its new frame got lost.
-  if (state.frameDiscarded && surface.hold) endHold(ctx, surface.hold)
+  if (state.lostFrame && surface.hold) endHold(ctx, surface.hold)
+  if (state.attachChanged || state.lostFrame) {
+    noteFrame(surface, state.lostFrame ?? state.pendingBuffer)
+  }
   if (state.bufferScale !== null) surface.committedScale = state.bufferScale
   if (state.bufferTransform !== null) surface.committedTransform = state.bufferTransform
   if (state.opaqueRegionChanged) surface.committedOpaqueRegion = state.opaqueRegion
@@ -180,6 +184,11 @@ function applyState(
     ctx.webGpu.commitBuffer(surface.committedBuffer, state.attachChanged)
   }
   return describeCommit(ctx, surface, state)
+}
+
+function noteFrame(surface: SurfaceState, frame: Size | null): void {
+  surface.drawnSize = frame && { width: frame.width, height: frame.height }
+  if (frame && surface.configuredSize) surface.configuredSize.isAnswered = true
 }
 
 /** The update held the next buffer since its commit, so only the previous one changes hands. */
@@ -234,7 +243,7 @@ function describeCommit(
     webGpuBuffer: committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null,
     bufferChanged: state.attachChanged,
     toRead,
-    frameMissing: state.frameDiscarded || surface.hold?.stage === HoldStage.Unread,
+    frameMissing: state.lostFrame !== null || surface.hold?.stage === HoldStage.Unread,
     surfaceDamage: state.surfaceDamage,
     bufferDamage: state.bufferDamage,
     bufferScale: surface.committedScale,

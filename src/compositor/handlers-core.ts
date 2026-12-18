@@ -378,11 +378,11 @@ function reportApplied(conn: WaylandConnection, events: AppliedUpdate): void {
 
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
-  const frameDiscarded = conn.webGpu.discardRevokedAttachment(surface.pending)
+  conn.webGpu.discardRevokedAttachment(surface.pending)
   let needsInitialConfigure = false
   let willUnmap = false
   if (xdgSurface && !xdgSurface.destroyed) {
-    const result = validateXdgCommitBeforeApply(xdgSurface, frameDiscarded)
+    const result = validateXdgCommitBeforeApply(xdgSurface)
     needsInitialConfigure = result.needsInitialConfigure
     willUnmap = result.willUnmap
   }
@@ -390,8 +390,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const events = commitSurfaceTree(conn, surface)
   const root = events[0]
   if (root && xdgSurface) {
-    const frameArrived = root.bufferChanged && surface.committedBuffer !== null
-    commitWindowGeometry(xdgSurface, { frameArrived, frameDiscarded })
+    commitWindowGeometry(xdgSurface)
     root.windowGeometry = xdgSurface.setGeometry
     root.answers = xdgSurface.answers
   }
