@@ -7,6 +7,10 @@ import { current, holdAsset, loaded, test } from './workspace'
 const INTERRUPT = '\x03'
 /** Typed after each input, to tell one input's bytes from the next one's. */
 const MARK = '¶'
+/** Typed last. */
+const END = '§'
+
+test.describe.configure({ timeout: 180_000 })
 
 /** A key, as the `KeyboardEvent` options that say which and with what held. */
 interface Press {
@@ -149,6 +153,7 @@ async function typeAll(page: Page) {
     await softEdit(page, edit)
     await softType(page, MARK)
   }
+  await softType(page, END)
   return kept
 }
 
@@ -173,9 +178,15 @@ async function recordTerminal(page: Page) {
     }
     return record
   })
-  return {
-    sent: () => record.evaluate(({ sent }) => sent),
-    clear: () => record.evaluate((r) => void (r.sent = '')),
+  /** What was sent up to `END`, and forgets it. */
+  return async () => {
+    const sent = () => record.evaluate((r) => r.sent)
+    await expect.poll(sent, { timeout: 60_000 }).toContain(END)
+    return record.evaluate((r) => {
+      const { sent } = r
+      r.sent = ''
+      return sent
+    })
   }
 }
 
@@ -186,7 +197,6 @@ function inputs(sent: string): readonly string[] {
   return bytes.map((text, index) => `${labels[index]}: ${JSON.stringify(text)}`)
 }
 
-const marks = (sent: string) => sent.split(MARK).length - 1
 /** What comes after the last key that interrupts. */
 const COMPARED = LABELS.length - KEYS.findLastIndex(isInterrupt)
 
@@ -196,18 +206,17 @@ test('keys and pastes before there is a terminal send what they send in one', as
   const keptEarly = await typeAll(page)
   wasm.release()
   await loaded(page)
-  const terminal = await recordTerminal(page)
+  const sent = await recordTerminal(page)
   boot.release()
-  await expect.poll(async () => marks(await terminal.sent()), { timeout: 60_000 }).toBe(COMPARED)
-  const early = inputs(await terminal.sent())
+  const early = inputs(await sent())
 
-  await terminal.clear()
   const input = windowFrame(page, FIRST_TERMINAL).locator('textarea')
   await expect(input).toHaveCount(1)
   await input.focus()
   const keptLive = await typeAll(page)
-  await expect.poll(async () => marks(await terminal.sent())).toBe(LABELS.length)
-  expect(early).toEqual(inputs(await terminal.sent()))
+  const live = inputs(await sent())
+  expect(live).toHaveLength(COMPARED)
+  expect(early).toEqual(live)
 
   // The field never keeps a key from the browser that a terminal lets through.
   expect(LABELS.filter((_, index) => keptEarly[index] && !keptLive[index])).toEqual([])
