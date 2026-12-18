@@ -1,18 +1,30 @@
-import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
-import type { Rect, SubsurfaceSnapshot, SurfaceCommitEvent, ViewportSnapshot } from './ports'
-import {
-  WlDisplayError,
-  WlSubcompositorError,
-  WlSubsurfaceError,
-  WlSurfaceError,
-  WpViewportError,
-  WpViewporterError,
-} from './protocol/enums'
-import type { ShmBuffer, ShmManager } from './shm'
+import type { Rect, ViewportSnapshot } from './ports'
+import { WlSurfaceError, WpViewportError, WpViewporterError } from './protocol/enums'
+import type { ShmBuffer } from './shm'
 import { BufferKind, type WebGpuBuffer, type WebGpuManager } from './webgpu'
 import { fixedToFloat, ProtocolError } from './wire'
 
 export type SurfaceBuffer = ShmBuffer | WebGpuBuffer
+
+/** How far the pixels of a held buffer have got. */
+export const HoldStage = {
+  /** Nothing reads them, because the surface has no role that shows them yet. */
+  Unread: 'unread',
+  /** They are on their way to the page. */
+  Reading: 'reading',
+  /** Nobody needs them in the buffer any more. */
+  Ended: 'ended',
+} as const
+
+/**
+ * What keeps a committed SHM buffer from its client until the pixels are read or the surface gets
+ * another buffer. Each commit of a buffer has its own hold. Ids would not do to tell them apart: a
+ * client may commit the same buffer again, or use the id of a surface or a buffer for a new one.
+ */
+export interface BufferHold {
+  readonly buffer: ShmBuffer
+  stage: (typeof HoldStage)[keyof typeof HoldStage]
+}
 
 export const SurfaceRole = {
   Toplevel: 'xdg_toplevel',
@@ -39,25 +51,48 @@ export interface ViewportState {
   pendingSrcHeight: number
   pendingDstWidth: number
   pendingDstHeight: number
-  committed: ViewportSnapshot | null
 }
 
 export interface SubsurfaceState {
   readonly id: number
+  /** Names this subsurface to the page; see `SubsurfaceLink`. */
+  readonly link: number
   readonly surface: SurfaceState
   readonly parent: SurfaceState
   destroyed: boolean
   synchronized: boolean
-  pendingX: number
-  pendingY: number
-  x: number
-  y: number
-  cachedState: PendingSurfaceState | null
+  /** What the surface committed while it has to wait for its parent. */
+  waiting: ContentUpdate | null
+}
+
+/** A subsurface at its place in its parent. */
+export interface PlacedSubsurface {
+  readonly sub: SubsurfaceState
+  readonly x: number
+  readonly y: number
+}
+
+/** A surface's subsurfaces, each list from the bottom to the top. Replaced, never changed. */
+export interface SubsurfaceStack {
+  readonly below: readonly PlacedSubsurface[]
+  readonly above: readonly PlacedSubsurface[]
+}
+
+export const EMPTY_STACK: SubsurfaceStack = { below: [], above: [] }
+
+/** One commit: the state of its surface, and the updates of the subsurfaces that waited for it. */
+export interface ContentUpdate {
+  readonly surface: SurfaceState
+  readonly state: PendingSurfaceState
+  /** What it takes along from its subsurfaces, if it has any. */
+  children: Map<SurfaceState, ContentUpdate> | null
 }
 
 export interface PendingSurfaceState {
   attachChanged: boolean
   pendingBuffer: SurfaceBuffer | null
+  /** Its WebGPU frame was taken out, because the binding ended before the commit applied. */
+  frameDiscarded: boolean
   offsetX: number
   offsetY: number
   surfaceDamage: Rect[]
@@ -69,12 +104,17 @@ export interface PendingSurfaceState {
   inputRegion: Rect[] | null
   bufferScale: number | null
   bufferTransform: number | null
+  /** The `wp_viewport` at the time of the commit. */
+  viewport: ViewportSnapshot | null
+  /** Set when a subsurface was added, moved or reordered. */
+  stack: SubsurfaceStack | null
 }
 
-function emptyPendingState(): PendingSurfaceState {
+export function emptyPendingState(): PendingSurfaceState {
   return {
     attachChanged: false,
     pendingBuffer: null,
+    frameDiscarded: false,
     offsetX: 0,
     offsetY: 0,
     surfaceDamage: [],
@@ -86,12 +126,14 @@ function emptyPendingState(): PendingSurfaceState {
     inputRegion: null,
     bufferScale: null,
     bufferTransform: null,
+    viewport: null,
+    stack: null,
   }
 }
 
 export interface SurfaceState {
   readonly id: number
-  /** Names the surface to the host; see `renewIncarnations`. */
+  /** Names the surface to the host; see `WaylandConnection.retireSurface`. */
   incarnation: number
   destroyed: boolean
   role: SurfaceRoleValue | null
@@ -101,8 +143,9 @@ export interface SurfaceState {
   publishingCallbacks: number
   commitSeq: number
   pending: PendingSurfaceState
-  committedBufferReleased: boolean
   committedBuffer: SurfaceBuffer | null
+  /** On the committed buffer, if it is an SHM one. */
+  hold: BufferHold | null
   committedScale: number
   committedTransform: number
   committedOpaqueRegion: Rect[] | null
@@ -112,10 +155,9 @@ export interface SurfaceState {
   viewport: ViewportState | null
   fractionalScaleId: number | null
   subsurface: SubsurfaceState | null
-  subsurfacesBelow: SubsurfaceState[]
-  subsurfacesAbove: SubsurfaceState[]
-  pendingBelow: SubsurfaceState[] | null
-  pendingAbove: SubsurfaceState[] | null
+  committedStack: SubsurfaceStack
+  /** What the client last asked for, which a synchronized surface may not have applied yet. */
+  requestedStack: SubsurfaceStack
 }
 
 const MAX_BUFFER_TRANSFORM = 7
@@ -133,7 +175,7 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     commitSeq: 0,
     pending: emptyPendingState(),
     committedBuffer: null,
-    committedBufferReleased: false,
+    hold: null,
     committedScale: 1,
     committedTransform: 0,
     committedOpaqueRegion: null,
@@ -143,10 +185,8 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     viewport: null,
     fractionalScaleId: null,
     subsurface: null,
-    subsurfacesBelow: [],
-    subsurfacesAbove: [],
-    pendingBelow: null,
-    pendingAbove: null,
+    committedStack: EMPTY_STACK,
+    requestedStack: EMPTY_STACK,
   }
 }
 
@@ -179,15 +219,6 @@ export function clearSurfaceRoleObject(surface: SurfaceState, roleObjectId: numb
   if (surface.roleObjectId === roleObjectId) {
     surface.roleObjectId = null
   }
-}
-
-export function isEffectivelySynchronized(surface: SurfaceState): boolean {
-  let cursor: SurfaceState | null = surface
-  while (cursor && cursor.subsurface && !cursor.subsurface.destroyed) {
-    if (cursor.subsurface.synchronized) return true
-    cursor = cursor.subsurface.parent
-  }
-  return false
 }
 
 export function attachBufferToSurface(
@@ -257,140 +288,6 @@ export function addSurfaceDamage(
   target.push({ x, y, width, height })
 }
 
-export function queueSurfaceFrameCallback(
-  surface: SurfaceState,
-  callbackId: number,
-  maxCallbacks: number,
-): void {
-  const total =
-    surface.pending.frameCallbacks.length +
-    surface.committedFrameCallbacks.length +
-    surface.publishingCallbacks +
-    (surface.subsurface?.cachedState?.frameCallbacks.length ?? 0)
-  if (total >= maxCallbacks) {
-    throw new ProtocolError(
-      surface.id,
-      WlDisplayError.NoMemory,
-      `frame callback quota ${maxCallbacks} exceeded`,
-    )
-  }
-  surface.pending.frameCallbacks.push(callbackId)
-}
-
-export function createSubsurface(
-  subsurfaceId: number,
-  surface: SurfaceState,
-  parent: SurfaceState,
-  subcompositorId: number,
-): SubsurfaceState {
-  if (surface === parent || isAncestorOf(surface, parent)) {
-    throw new ProtocolError(
-      subcompositorId,
-      WlSubcompositorError.BadSurface,
-      'subsurface cannot be its own ancestor',
-    )
-  }
-  assignSurfaceRole(
-    surface,
-    SurfaceRole.Subsurface,
-    subsurfaceId,
-    subcompositorId,
-    WlSubcompositorError.BadSurface,
-  )
-  const sub: SubsurfaceState = {
-    id: subsurfaceId,
-    surface,
-    parent,
-    destroyed: false,
-    synchronized: true,
-    pendingX: 0,
-    pendingY: 0,
-    x: 0,
-    y: 0,
-    cachedState: null,
-  }
-  surface.subsurface = sub
-  const above = ensurePendingList(parent, true)
-  above.push(sub)
-  return sub
-}
-
-function isAncestorOf(candidate: SurfaceState, descendant: SurfaceState): boolean {
-  let cursor = descendant.subsurface?.parent ?? null
-  while (cursor) {
-    if (cursor === candidate) return true
-    cursor = cursor.subsurface?.parent ?? null
-  }
-  return false
-}
-
-function ensurePendingList(parent: SurfaceState, above: boolean): SubsurfaceState[] {
-  if (above) {
-    parent.pendingAbove ??= parent.subsurfacesAbove.slice()
-    return parent.pendingAbove
-  }
-  parent.pendingBelow ??= parent.subsurfacesBelow.slice()
-  return parent.pendingBelow
-}
-
-function removeFromList(list: SubsurfaceState[], target: SubsurfaceState): void {
-  const idx = list.indexOf(target)
-  if (idx >= 0) list.splice(idx, 1)
-}
-
-export function reorderSubsurface(
-  sub: SubsurfaceState,
-  sibling: SurfaceState,
-  placeAbove: boolean,
-): void {
-  const parent = sub.parent
-  const pendingBelow = ensurePendingList(parent, false)
-  const pendingAbove = ensurePendingList(parent, true)
-  if (sibling === parent) {
-    removeFromList(pendingBelow, sub)
-    removeFromList(pendingAbove, sub)
-    if (placeAbove) {
-      pendingAbove.unshift(sub)
-      return
-    }
-    pendingBelow.push(sub)
-    return
-  }
-  const siblingSub = sibling.subsurface
-  if (!siblingSub || siblingSub.parent !== parent || siblingSub === sub) {
-    throw new ProtocolError(
-      sub.id,
-      WlSubsurfaceError.BadSurface,
-      `surface ${sibling.id} is not a valid sibling of subsurface ${sub.id}`,
-    )
-  }
-  removeFromList(pendingBelow, sub)
-  removeFromList(pendingAbove, sub)
-  const inAbove = pendingAbove.indexOf(siblingSub)
-  if (inAbove >= 0) {
-    pendingAbove.splice(placeAbove ? inAbove + 1 : inAbove, 0, sub)
-    return
-  }
-  const inBelow = pendingBelow.indexOf(siblingSub)
-  if (inBelow >= 0) {
-    pendingBelow.splice(placeAbove ? inBelow + 1 : inBelow, 0, sub)
-    return
-  }
-  throw new ProtocolError(sub.id, WlSubsurfaceError.BadSurface, 'sibling not attached to parent')
-}
-
-export function destroySubsurface(sub: SubsurfaceState): void {
-  if (sub.destroyed) return
-  sub.destroyed = true
-  sub.surface.subsurface = null
-  clearSurfaceRoleObject(sub.surface, sub.id)
-  removeFromList(sub.parent.subsurfacesBelow, sub)
-  removeFromList(sub.parent.subsurfacesAbove, sub)
-  if (sub.parent.pendingBelow) removeFromList(sub.parent.pendingBelow, sub)
-  if (sub.parent.pendingAbove) removeFromList(sub.parent.pendingAbove, sub)
-  sub.cachedState = null
-}
-
 export function createViewport(
   viewportId: number,
   surface: SurfaceState,
@@ -413,7 +310,6 @@ export function createViewport(
     pendingSrcHeight: -1,
     pendingDstWidth: -1,
     pendingDstHeight: -1,
-    committed: null,
   }
   surface.viewport = vp
   return vp
@@ -449,217 +345,16 @@ export function setViewportDestination(vp: ViewportState, width: number, height:
   vp.pendingDstHeight = height
 }
 
-export function mergePendingIntoCached(
-  target: PendingSurfaceState,
-  incoming: PendingSurfaceState,
-): void {
-  if (incoming.attachChanged) {
-    target.attachChanged = true
-    target.pendingBuffer = incoming.pendingBuffer
-  }
-  target.offsetX += incoming.offsetX
-  target.offsetY += incoming.offsetY
-  for (const rect of incoming.surfaceDamage) target.surfaceDamage.push(rect)
-  for (const rect of incoming.bufferDamage) target.bufferDamage.push(rect)
-  for (const cb of incoming.frameCallbacks) target.frameCallbacks.push(cb)
-  if (incoming.opaqueRegionChanged) {
-    target.opaqueRegionChanged = true
-    target.opaqueRegion = incoming.opaqueRegion
-  }
-  if (incoming.inputRegionChanged) {
-    target.inputRegionChanged = true
-    target.inputRegion = incoming.inputRegion
-  }
-  if (incoming.bufferScale !== null) target.bufferScale = incoming.bufferScale
-  if (incoming.bufferTransform !== null) target.bufferTransform = incoming.bufferTransform
-}
-
-function takePendingState(surface: SurfaceState): PendingSurfaceState {
-  const pending = surface.pending
-  surface.pending = emptyPendingState()
-  return pending
-}
-
-/** A commit of any surface. The caller fills in what only an `xdg_surface` knows. */
-export interface AppliedCommit extends SurfaceCommitEvent {
-  windowGeometry: Rect | null
-  answers: ConfigureSerial
-}
-
-function applyStateToSurface(
-  connectionGen: number,
-  surface: SurfaceState,
-  pending: PendingSurfaceState,
-  shm: ShmManager,
-  webGpu: WebGpuManager,
-): AppliedCommit {
-  const stackChanged = surface.pendingBelow !== null || surface.pendingAbove !== null
-  if (surface.pendingBelow !== null) {
-    surface.subsurfacesBelow = surface.pendingBelow
-    surface.pendingBelow = null
-  }
-  if (surface.pendingAbove !== null) {
-    surface.subsurfacesAbove = surface.pendingAbove
-    surface.pendingAbove = null
-  }
-  for (const child of surface.subsurfacesBelow) {
-    child.x = child.pendingX
-    child.y = child.pendingY
-  }
-  for (const child of surface.subsurfacesAbove) {
-    child.x = child.pendingX
-    child.y = child.pendingY
-  }
-
-  const prevBuffer = surface.committedBuffer
-  const prevReleased = surface.committedBufferReleased
-  if (pending.attachChanged) {
-    const nextBuffer = pending.pendingBuffer
-    if (nextBuffer?.kind === BufferKind.Shm) shm.acquireBuffer(nextBuffer)
-    surface.committedBuffer = nextBuffer
-    surface.committedBufferReleased = false
-    if (prevBuffer?.kind === BufferKind.Shm && !prevReleased) shm.releaseBuffer(prevBuffer)
-  }
-  if (pending.bufferScale !== null) surface.committedScale = pending.bufferScale
-  if (pending.bufferTransform !== null) surface.committedTransform = pending.bufferTransform
-  if (pending.opaqueRegionChanged) surface.committedOpaqueRegion = pending.opaqueRegion
-  if (pending.inputRegionChanged) surface.committedInputRegion = pending.inputRegion
-  for (const cb of pending.frameCallbacks) surface.committedFrameCallbacks.push(cb)
-
-  let viewport: ViewportSnapshot | null = null
-  if (surface.viewport && !surface.viewport.destroyed) {
-    viewport = {
-      srcX: surface.viewport.pendingSrcX,
-      srcY: surface.viewport.pendingSrcY,
-      srcWidth: surface.viewport.pendingSrcWidth,
-      srcHeight: surface.viewport.pendingSrcHeight,
-      dstWidth: surface.viewport.pendingDstWidth,
-      dstHeight: surface.viewport.pendingDstHeight,
-    }
-    surface.viewport.committed = viewport
-  }
-  surface.committedViewport = viewport
-
-  surface.commitSeq++
-  const toSubSnap = (sub: SubsurfaceState): SubsurfaceSnapshot => ({
-    surfaceId: sub.surface.id,
-    incarnation: sub.surface.incarnation,
-    x: sub.x,
-    y: sub.y,
-    synchronized: sub.synchronized,
-  })
-  const committed = surface.committedBuffer
-  if (committed?.kind === BufferKind.WebGpu) webGpu.commitBuffer(committed, pending.attachChanged)
-  const shmSnap = committed?.kind === BufferKind.Shm ? shm.snapshotBuffer(committed) : null
-  const webGpuSnap = committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null
+/** What the surface's `wp_viewport`, if it has one, asks of the next commit. */
+export function requestedViewport(surface: SurfaceState): ViewportSnapshot | null {
+  const vp = surface.viewport
+  if (!vp || vp.destroyed) return null
   return {
-    connectionGen,
-    surfaceId: surface.id,
-    surfaceIncarnation: surface.incarnation,
-    commitSeq: surface.commitSeq,
-    buffer: shmSnap,
-    webGpuBuffer: webGpuSnap,
-    bufferChanged: pending.attachChanged,
-    bufferNeedsRead: surface.committedBuffer !== null && !surface.committedBufferReleased,
-    surfaceDamage: pending.surfaceDamage,
-    bufferDamage: pending.bufferDamage,
-    bufferScale: surface.committedScale,
-    bufferTransform: surface.committedTransform,
-    offsetX: pending.offsetX,
-    offsetY: pending.offsetY,
-    opaqueRegion: surface.committedOpaqueRegion,
-    inputRegion: surface.committedInputRegion,
-    viewport,
-    windowGeometry: null,
-    answers: NO_CONFIGURE,
-    subsurfacesBelow: surface.subsurfacesBelow.map(toSubSnap),
-    subsurfacesAbove: surface.subsurfacesAbove.map(toSubSnap),
-    stackChanged,
-    hasFrameCallbacks: surface.committedFrameCallbacks.length > 0,
-  }
-}
-
-export function commitSurfaceTree(
-  connectionGen: number,
-  surface: SurfaceState,
-  shm: ShmManager,
-  webGpu: WebGpuManager,
-): AppliedCommit[] {
-  const pending = takePendingState(surface)
-  if (isEffectivelySynchronized(surface) && surface.subsurface) {
-    if (surface.subsurface.cachedState === null) {
-      surface.subsurface.cachedState = pending
-    } else {
-      const cached = surface.subsurface.cachedState.pendingBuffer
-      if (
-        pending.attachChanged &&
-        cached?.kind === BufferKind.WebGpu &&
-        cached !== pending.pendingBuffer
-      )
-        webGpu.replaceAttachment(cached)
-      mergePendingIntoCached(surface.subsurface.cachedState, pending)
-    }
-    return []
-  }
-
-  const events: AppliedCommit[] = []
-  events.push(applyStateToSurface(connectionGen, surface, pending, shm, webGpu))
-  applyCachedChildren(connectionGen, surface, shm, webGpu, events)
-  return events
-}
-
-function applyCachedChildren(
-  connectionGen: number,
-  parent: SurfaceState,
-  shm: ShmManager,
-  webGpu: WebGpuManager,
-  out: AppliedCommit[],
-): void {
-  const children = parent.subsurfacesBelow.concat(parent.subsurfacesAbove)
-  for (const child of children) {
-    if (child.destroyed || !child.synchronized) continue
-    const cached = child.cachedState
-    if (cached !== null) {
-      child.cachedState = null
-      out.push(applyStateToSurface(connectionGen, child.surface, cached, shm, webGpu))
-    }
-    applyCachedChildren(connectionGen, child.surface, shm, webGpu, out)
-  }
-}
-
-/**
- * Gives a window's surfaces new identities once the host has dropped the window. Commits still
- * being read then name surfaces the host no longer has, so they cannot draw in the window the
- * client opens next on the same objects.
- */
-export function renewIncarnations(surface: SurfaceState, next: () => number): void {
-  surface.incarnation = next()
-  for (const sub of surface.subsurfacesBelow.concat(surface.subsurfacesAbove)) {
-    renewIncarnations(sub.surface, next)
-  }
-}
-
-export function releaseSurfaceBuffers(
-  surface: SurfaceState,
-  shm: ShmManager,
-  webGpu: WebGpuManager,
-): void {
-  if (surface.committedBuffer) {
-    const buf = surface.committedBuffer
-    const alreadyReleased = surface.committedBufferReleased
-    surface.committedBuffer = null
-    surface.committedBufferReleased = false
-    if (buf.kind === BufferKind.Shm && !alreadyReleased) shm.releaseBuffer(buf)
-  }
-  if (surface.pending.pendingBuffer?.kind === BufferKind.WebGpu) {
-    webGpu.abandonPendingBuffer(surface.pending.pendingBuffer)
-  }
-  surface.pending.pendingBuffer = null
-  surface.pending.attachChanged = false
-  if (surface.subsurface?.cachedState) {
-    if (surface.subsurface.cachedState.pendingBuffer?.kind === BufferKind.WebGpu) {
-      webGpu.abandonPendingBuffer(surface.subsurface.cachedState.pendingBuffer)
-    }
-    surface.subsurface.cachedState.pendingBuffer = null
+    srcX: vp.pendingSrcX,
+    srcY: vp.pendingSrcY,
+    srcWidth: vp.pendingSrcWidth,
+    srcHeight: vp.pendingSrcHeight,
+    dstWidth: vp.pendingDstWidth,
+    dstHeight: vp.pendingDstHeight,
   }
 }

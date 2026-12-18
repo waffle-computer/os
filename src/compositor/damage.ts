@@ -80,6 +80,18 @@ export function intersectRect(a: Rect, b: Rect): Rect | null {
   return width > 0 && height > 0 ? { x, y, width, height } : null
 }
 
+/** The smallest rectangle around both. */
+export function unionRect(a: Rect, b: Rect): Rect {
+  const x = Math.min(a.x, b.x)
+  const y = Math.min(a.y, b.y)
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  }
+}
+
 function mapThroughViewport(rect: Rect, geom: BufferGeometry): Rect {
   const vp = geom.viewport
   if (!vp) return rect

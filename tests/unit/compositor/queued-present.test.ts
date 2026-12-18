@@ -3,7 +3,7 @@ import { WorkerOutType, type SurfaceCommitPayload } from '../../../src/composito
 import {
   CHILD_DISPLAY,
   CHILD_SURFACE,
-  CLOSE_WINDOW,
+  closeWindow,
   commit,
   commitTree,
   ROOT_SURFACE,
@@ -24,9 +24,9 @@ const OTHER_ROOT = 40
 const OTHER_TOPLEVEL = 41
 
 /** A parent's commit that places one subsurface at (40, 30). */
-function placing(surfaceId: number): Partial<SurfaceCommitPayload> {
+function placing(surfaceId: number, link = 1): Partial<SurfaceCommitPayload> {
   return {
-    subsurfacesAbove: [{ surfaceId, incarnation: 1, x: 40, y: 30, synchronized: true }],
+    subsurfacesAbove: [{ surfaceId, incarnation: 1, link, x: 40, y: 30 }],
   }
 }
 
@@ -123,10 +123,10 @@ describe('CompositorHost commits that wait behind a held frame', () => {
 
       await holdFrame(h)
       commitTree(h, 2)
-      commit(h, { surfaceId: OTHER_ROOT, ...placing(CHILD_SURFACE) })
+      commit(h, { surfaceId: OTHER_ROOT, ...placing(CHILD_SURFACE, 2) })
       await h.flush()
       commit(h, { surfaceId: CHILD_SURFACE })
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await drain(h)
       expect(canvasOf(h, `wl-1-${OTHER_TOPLEVEL}`, CHILD_SURFACE)).toBeDefined()
       expect(h.errors).toEqual([])

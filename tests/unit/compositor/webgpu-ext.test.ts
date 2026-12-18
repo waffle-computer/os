@@ -352,7 +352,6 @@ for (const cause of ['resize', 'abort'] as const) {
       })),
     )
     expect(surface.publishingCallbacks).toBe(0)
-    expect(surface.committedBufferReleased).toBe(true)
     h.conn.webGpu.published(1, 1, 5, 100)
     h.conn.tickFrame(101)
     expect(h.client.drainEvents()).toEqual([])
@@ -503,15 +502,14 @@ function setupMappedWebGpuToplevel(options: {
 test('a revoked frame leaves the window as it is drawn, and its geometry to the next frame', () => {
   const { h } = setupMappedWebGpuToplevel({ bufferWidth: 640, bufferHeight: 480 })
   const window = () => h.commits.at(-1)?.windowGeometry
-  const drawn = { x: 0, y: 0, width: 640, height: 480 }
   h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 700, 500])
   h.redeem(41, 102, 1, 720, 520)
   h.request(20, Surface.Attach, [41, 0, 0])
   h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
   h.request(20, Surface.Commit)
-  expect(window()).toEqual(drawn)
+  expect(h.commits.at(-1)).toMatchObject({ windowGeometry: null, frameMissing: true })
   h.request(20, Surface.Commit)
-  expect(window()).toEqual(drawn)
+  expect(window()).toBeNull()
   h.drawRebound(20, 2, 720, 520)
   expect(window()).toEqual({ x: 10, y: 10, width: 700, height: 500 })
   h.server.dispose()
@@ -520,7 +518,6 @@ test('a revoked frame leaves the window as it is drawn, and its geometry to the 
 test('a geometry set again before the frame after a revoked one is not cut to the old image', () => {
   const { h } = setupMappedWebGpuToplevel({ bufferWidth: 200, bufferHeight: 200 })
   const window = () => h.commits.at(-1)?.windowGeometry
-  const drawn = { x: 0, y: 0, width: 200, height: 200 }
   h.request(22, XdgSurfaceRequest.SetWindowGeometry, [250, 250, 400, 300])
   h.redeem(41, 102, 1, 800, 600)
   h.request(20, Surface.Attach, [41, 0, 0])
@@ -529,13 +526,13 @@ test('a geometry set again before the frame after a revoked one is not cut to th
   h.request(22, XdgSurfaceRequest.SetWindowGeometry, [260, 250, 400, 300])
   h.request(20, Surface.Commit)
   expect(h.conn.dead).toBe(false)
-  expect(window()).toEqual(drawn)
+  expect(window()).toBeNull()
   // A later frame that is revoked too, without a geometry, leaves the request waiting.
   h.redeem(42, 103, 1, 800, 600)
   h.request(20, Surface.Attach, [42, 0, 0])
   h.request(20, Surface.Commit)
   h.request(20, Surface.Commit)
-  expect(window()).toEqual(drawn)
+  expect(window()).toBeNull()
   h.drawRebound(20, 2, 800, 600)
   expect(window()).toEqual({ x: 260, y: 250, width: 400, height: 300 })
   h.server.dispose()
