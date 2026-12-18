@@ -21,6 +21,7 @@ import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
+import { HoldStage, type BufferHold } from './surface'
 import { ProtocolError } from './wire'
 import type { ToplevelConfigureSpec } from './xdg'
 import {
@@ -151,6 +152,11 @@ export class CompositorWorkerSession {
   readonly #groupIds = new Map<string, number>()
   readonly #groupRevisions = new Map<number, number>()
   readonly #activeCursors = new Map<number, ActiveCursorState>()
+  /**
+   * The pixels of the frames that a cursor was read from. The client has those buffers back, but
+   * may show the same frame again.
+   */
+  readonly #cursorPixels = new WeakMap<BufferHold, ArrayBuffer>()
   readonly #selectionPipes = new SelectionPipeBridge()
   #listener: LocalListenerClient | null = null
   #readRects: ReadRectsPortClient | null = null
@@ -670,7 +676,7 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(connectionGen)
     if (!conn || conn.dead) return
     const surface = conn.surfaces.get(cursor.surfaceId)
-    if (!surface?.hold || surface.hold.buffer.destroyed) return
+    if (!surface?.hold) return
     const { hold } = surface
     const buf = hold.buffer
     const scale = surface.committedScale > 0 ? surface.committedScale : 1
@@ -690,14 +696,29 @@ export class CompositorWorkerSession {
       this.#queueCursor(connectionGen, async () => image)
       return
     }
-    conn.beginRead(hold)
+    const isHeld = hold.stage !== HoldStage.Ended && !buf.destroyed
+    if (isHeld) conn.beginRead(hold)
     this.#queueCursor(connectionGen, async () => {
       try {
-        return { ...image, pixels: await this.#readCursorPixels(conn, buf) }
+        return { ...image, pixels: await this.#cursorFrame(conn, hold, isHeld) }
       } finally {
-        conn.endRead(hold)
+        if (isHeld) conn.endRead(hold)
       }
     })
+  }
+
+  /** Reads a frame once, however often the client sets it as its cursor. */
+  async #cursorFrame(
+    conn: WaylandConnection,
+    hold: BufferHold,
+    isHeld: boolean,
+  ): Promise<ArrayBuffer> {
+    const known = this.#cursorPixels.get(hold)
+    if (known) return known
+    if (!isHeld) throw new Error('the client has its cursor buffer back')
+    const pixels = await this.#readCursorPixels(conn, hold.buffer)
+    this.#cursorPixels.set(hold, pixels)
+    return pixels
   }
 
   /** An image that cannot be read is skipped, which leaves the cursor as it was. */
@@ -705,8 +726,8 @@ export class CompositorWorkerSession {
     this.#turns.run([cursorTurnKey(connectionGen)], async () => {
       const cursor = await read()
       if (!this.#server?.getConnection(connectionGen)) return
-      const transfer = cursor.pixels ? [cursor.pixels] : []
-      this.#emit({ type: WorkerOutType.CursorUpdated, cursor }, transfer)
+      // Copied and not transferred, because `#cursorPixels` keeps them. They are small.
+      this.#emit({ type: WorkerOutType.CursorUpdated, cursor })
     })
   }
 
