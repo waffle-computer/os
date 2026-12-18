@@ -20,9 +20,11 @@ import {
   MID_X,
   middleOf,
   offset,
+  offsetY,
   overviewOpen,
   phone,
   pickUp,
+  pointer,
   settle,
   step,
   swipe,
@@ -190,6 +192,41 @@ describe('Changing the look', () => {
     expect(offset(h, 't1')).toBeCloseTo(cardX(-1, CardLook.Overlap), 6)
   })
 
+  test('takes the titles along, and their icons', () => {
+    const h = picker(CardLook.Stacked, 2)
+    const at = () => {
+      const { translate } = titleOf(h, 't2').style
+      const [x, anchor] = Array.from(translate!.matchAll(/-?[\d.]+/g), Number)
+      return { x: x!, anchor: anchor!, icon: Number(titleOf(h, 't2').children[0]!.style.opacity) }
+    }
+    const seen = [at()]
+    h.views.setCardLook(CardLook.Overlap)
+    seen.push(at())
+    while (h.clock.pending > 0) {
+      step(h)
+      seen.push(at())
+    }
+    expect(seen[1]).toEqual(seen[0]!)
+    expect(seen[0]).toMatchObject({ icon: 1 })
+    expect(seen.at(-1)).toMatchObject({ x: WIDTH / 2, icon: 0 })
+    for (const [i, { x, icon }] of seen.slice(1).entries()) {
+      expect(Math.abs(x - seen[i]!.x)).toBeLessThan(40)
+      expect(Math.abs(icon - seen[i]!.icon)).toBeLessThan(0.3)
+    }
+  })
+
+  test('leaves the strip where a finger holds it', () => {
+    const h = picker(CardLook.Stacked, 4)
+    const from = { x: MID_X, y: 400 }
+    card(h, 't4').dispatchEvent(pointer('pointerdown', from, 0))
+    drag(h, { x: MID_X + 200, y: 400 }, 100)
+    h.views.setCardLook(CardLook.SideBySide)
+    settle(h)
+    const held = offset(h, 't3')
+    drag(h, { x: MID_X + 201, y: 400 }, 1000)
+    expect(offset(h, 't3') - held).toBeCloseTo(1, 1)
+  })
+
   test('outside the picker moves nothing, and the picker opens in it', () => {
     const h = phone('t1', 't2')
     h.views.setCardLook(CardLook.Overlap)
@@ -260,6 +297,80 @@ describe('What a card shows', () => {
     h.views.toggleOverview()
     const level = (id: string) => Number(h.frameOf(id).style.getPropertyValue('--wos-card-level'))
     expect(level('t1')).toBeLessThan(level('t2'))
+  })
+})
+
+/** The windows that show somewhere on the screen, with each card lying over the one to its left. */
+function uncovered(h: ViewHarness): Set<string> {
+  const { width, height } = cardsOf().box
+  const ids = h.engine.windowIds
+  const raised = ids.filter((id) => h.frameOf(id).hasAttribute('data-wm-raised'))
+  const topFirst = ids
+    .filter((id) => !raised.includes(id))
+    .concat(raised)
+    .toReversed()
+  const boxes = topFirst.map((id) => {
+    const scale = Number(card(h, id).style.scale)
+    return { id, x: offset(h, id), y: offsetY(h, id), half: scale / 2 }
+  })
+  const top = (x: number, y: number) =>
+    boxes.find((box) => {
+      const inside = Math.abs(x - box.x) < width * box.half
+      return inside && Math.abs(y - box.y) < height * box.half
+    })
+  const seen = new Set<string>()
+  for (let x = 1 - width / 2; x < width / 2; x += 2) {
+    for (const y of [-height / 4, 0, height / 4]) seen.add(top(x, y)?.id ?? '')
+  }
+  seen.delete('')
+  return seen
+}
+
+/** Steps `count` frames; in each, the windows drawn are those that show, and next to no others. */
+function expectDrawnAsShown(h: ViewHarness, count: number): void {
+  for (let i = 0; i < count; i++) {
+    const shows = uncovered(h)
+    const drawn = visible(h)
+    expect(Array.from(shows).filter((id) => !drawn.includes(id))).toEqual([])
+    expect(drawn.length).toBeLessThanOrEqual(shows.size + 1)
+    step(h)
+  }
+}
+
+describe.each(LOOKS)('While cards move in the %s picker', (look) => {
+  test.each([8, 20])('closing one of %i windows draws only those that show', (count) => {
+    const h = picker(look, count)
+    closeWhenAsked(h)
+    const rest = visible(h).length
+    flick(h, `t${count}`)
+    for (let i = 0; i < 60; i++) {
+      expectDrawnAsShown(h, 1)
+      expect(visible(h).length).toBeLessThanOrEqual(rest + 2)
+    }
+    settle(h)
+    expect(h.engine.windowIds).toHaveLength(count - 1)
+  })
+
+  test.each([
+    { name: 'the one on the left', held: 't3', dx: 260 },
+    { name: 'the middle one', held: 't4', dx: 180 },
+  ])('carrying $name away leaves no gap behind it', ({ held, dx }) => {
+    const h = phone(...names(8))
+    h.doc.defaultView.prefersReducedMotion = false
+    h.views.setCardLook(look)
+    focus(h, 't4')
+    h.views.toggleOverview()
+    settle(h)
+    expect(centred(h)).toBe('t4')
+    const from = middleOf(h, held)
+    pickUp(h, held, from)
+    for (let i = 1; i <= 8; i++) {
+      drag(h, { x: from.x + (dx * i) / 8, y: from.y }, 500 + 16 * i)
+      expectDrawnAsShown(h, 1)
+    }
+    expectDrawnAsShown(h, 60)
+    lift(h, { x: from.x + dx, y: from.y })
+    expectDrawnAsShown(h, 60)
   })
 })
 

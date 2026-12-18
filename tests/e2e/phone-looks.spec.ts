@@ -32,7 +32,7 @@ import {
   WIDTH,
 } from './phone'
 import { SLOW_TAPS } from './touch'
-import { test } from './workspace'
+import { screen, test } from './workspace'
 
 test.use(PHONE)
 test.use(SLOW_TAPS)
@@ -193,6 +193,46 @@ test('a card has the touch keys under its terminal, where they are in the app', 
   const row = (await frame.locator('.wos-card-under .touch-keys').boundingBox())!
   expect(row.y).toBeGreaterThanOrEqual(small.y + small.height)
   expect(row.y + row.height).toBeCloseTo(box.y + box.height, 0)
+})
+
+test('the touch keys type into a console opened over the picker', async ({ page }) => {
+  await openDesktop(page)
+  await openOverview(page)
+  await restingBox(card(page, FIRST_TERMINAL))
+  const panel = page.locator('#console')
+  await expect(keys(page)).toBeHidden()
+  await page.locator('.wos-top-console').tap()
+  await expect(panel).toBeVisible()
+  await expect(keys(page)).toBeVisible()
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  // A tap on the row, where the picker's cards reach down to as well.
+  await keys(page).getByRole('button', { name: 'Ctrl-C', exact: true }).tap()
+  await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
+  await expect(panel).toBeVisible()
+
+  await page.locator('.wos-top-console').tap()
+  await expect(panel).toBeHidden()
+  await expect(keys(page)).toBeHidden()
+  await expect(glass(page)).toBeVisible()
+})
+
+test('a card’s name stands over its middle, or after its icon in a stack', async ({ page }) => {
+  await openDesktop(page)
+  await openOverview(page)
+  const name = glass(page).locator('.wos-card-name')
+  const beside = async () => {
+    const over = await restingBox(card(page, FIRST_TERMINAL))
+    const box = await restingBox(name)
+    return { left: box.x - over.x, right: over.x + over.width - box.x - box.width }
+  }
+  const icon = glass(page).locator('.wos-card-icon')
+  expect((await beside()).left).toBeCloseTo(35, 0)
+  await expect(icon).toHaveCSS('opacity', '1')
+  await chooseLook(page, CardLook.SideBySide)
+  await expect(icon).toHaveCSS('opacity', '0')
+  const { left, right } = await beside()
+  expect(left).toBeCloseTo(right, 0)
+  expect(left).toBeGreaterThan(35)
 })
 
 test('the card with focus is marked for a keyboard, and not for a finger', async ({ page }) => {

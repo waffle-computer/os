@@ -24,12 +24,13 @@ import {
   type SwipeRelease,
 } from '../sensors/swipe'
 import { CardFrames, type CardFooter } from './card-frames'
-import { CardLayout, drawnShare, type HandlePose } from './cards'
+import type { CardKey } from './card-springs'
+import { CardLayout, drawnShare, type CardPlacement, type HandlePose } from './cards'
 import { DeckTargetKind, OverviewDeck } from './deck'
 import { FocusMark } from './focus-mark'
 import { Rearrange } from './rearrange'
 import { SpringPreset, type SpringParams } from './spring'
-import { StripMotion, type StripTarget, type StripVelocity } from './strip'
+import { cardsOf, StripMotion, type StripTarget, type StripVelocity } from './strip'
 import { followCard } from './strip-order'
 
 /** What the phone view asks of the window manager. */
@@ -409,7 +410,7 @@ export class PhoneView {
     this.#handleSensor.restart()
   }
 
-  /** The windows changed under a drag: the finger goes on from what the strip draws now. */
+  /** The windows or the look changed under a drag: the finger goes on from what the strip draws now. */
   #regrip(): void {
     const drag = this.#drag
     const cards = this.#cards
@@ -536,23 +537,29 @@ export class PhoneView {
   #draw(): void {
     const cards = this.#cards
     if (!this.#active || !cards) return
-    const pose = this.#motion.pose
+    const { pose, raised } = this.#motion
     const order = this.#rearrange?.order ?? this.#order
+    const keys = this.#overview ? cardsOf(order) : order
+    const placed = keys.map((key, slot) => cards.place(pose, slot, this.#motion.away(key)))
+    const showing = cards.showing(placed, raised === null ? -1 : keys.indexOf(raised))
     for (const [slot, id] of order.entries()) {
-      const card = cards.place(pose, slot, this.#motion.away(id))
-      this.#frames.draw(id, card, slot + 1)
-      if (this.#overview) this.#deck.draw(id, card)
+      this.#frames.draw(id, placed[slot]!, slot + 1, showing[slot]!)
     }
-    if (this.#overview) {
-      this.#deck.draw(null, cards.place(pose, order.length, this.#motion.away(null)))
-    }
-    const { raised } = this.#motion
+    if (this.#overview) this.#drawDeck(keys, placed, cards.titlesAtEdge(pose.morph))
     this.#frames.raise(raised)
     this.#deck.raise(raised)
     this.#drawFocus()
     this.#frames.drawn(pose.progress)
     // The app carries the handle away with it.
     this.handle.style.opacity = String(1 - drawnShare(pose.progress))
+  }
+
+  #drawDeck(
+    keys: readonly CardKey[],
+    placed: readonly CardPlacement[],
+    titlesAtEdge: number,
+  ): void {
+    for (const [slot, key] of keys.entries()) this.#deck.draw(key, placed[slot]!, titlesAtEdge)
   }
 
   /** The card with keyboard focus is marked where it is drawn, under the ones that lie over it. */
@@ -598,7 +605,10 @@ export class PhoneView {
     const now = this.#clock.now()
     const dtMs = Math.min(MAX_STEP_MS, Math.max(0, now - this.#last))
     this.#last = now
+    const changing = !this.#motion.morph.resting
     const settling = this.#motion.step(dtMs)
+    // Another look's cards are further apart: a finger keeps the strip where it has pulled it.
+    if (changing) this.#regrip()
     const scrolling = this.#rearrange?.step(dtMs) ?? false
     this.#draw()
     // Landing a flick closes a window; its render may leave the phone or start ticking.

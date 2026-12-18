@@ -4,8 +4,9 @@ import {
   CardConst,
   cardTransform,
   drawnShare,
+  mix,
   RAISED,
-  titleOffset,
+  titlePlace,
   type CardLayout,
   type CardPlacement,
 } from './cards'
@@ -27,11 +28,8 @@ const NEW_TERMINAL_TARGET: DeckTarget = { kind: DeckTargetKind.NewTerminal }
 
 const NEW_TERMINAL_ACTION = 'new-terminal'
 
-/** The share of the box a card is wide, which its title stays inside. */
-const SHARE_PROPERTY = '--wos-card-share'
-
-/** `data-wm-titles` on the glass: where titles stand over their cards. */
-const TitlePlace = { Edge: 'edge', Centre: 'centre' } as const
+/** How wide a card's name may be: it stays inside its card. */
+const NAME_WIDTH_PROPERTY = '--wos-card-name-width'
 
 interface DeckCard {
   readonly button: HTMLButtonElement
@@ -75,7 +73,8 @@ function pose(el: HTMLElement, card: CardPlacement): void {
  * The overview's glass: it sits above the window frames (which draw the cards) and holds one
  * transparent button per card, so taps, keyboard focus and screen readers reach the cards while
  * input to the windows themselves stays suspended. Titles are drawn unscaled above each card; a stack
- * shows only the icons of the cards tucked away in it.
+ * shows only the icons of the cards tucked away in it. They move with `translate` alone, also from
+ * one look's place to another's.
  */
 export class OverviewDeck {
   readonly element: HTMLElement
@@ -168,8 +167,11 @@ export class OverviewDeck {
     for (const card of this.#cards.values()) this.#layOutCard(card, layout.box)
   }
 
-  /** Draws the card for window `id`, or the new-terminal card for `null`, at `card`. */
-  draw(id: string | null, card: CardPlacement): void {
+  /**
+   * Draws the card for window `id`, or the new-terminal card for `null`, at `card`, with its title
+   * `atEdge` of the way from its middle to its left edge.
+   */
+  draw(id: string | null, card: CardPlacement, atEdge: number): void {
     if (id === null) {
       pose(this.#newTerminal, card)
       return
@@ -178,9 +180,10 @@ export class OverviewDeck {
     const layout = this.#layout
     if (!deckCard || !layout) return
     pose(deckCard.button, card)
-    const { title, name } = deckCard
-    const at = titleOffset(layout.box, card, layout.titlesAtEdge)
-    title.style.translate = `${at.x}px ${at.y}px`
+    const { title, icon, name } = deckCard
+    const at = titlePlace(layout.box, card, atEdge)
+    title.style.translate = `calc(${at.x}px - ${100 * at.anchor}%) ${at.y}px`
+    icon.style.opacity = String(atEdge)
     title.style.opacity = opacity(card.depth, IconFade)
     name.style.opacity = opacity(card.depth, NameFade)
   }
@@ -243,15 +246,16 @@ export class OverviewDeck {
     layOut(card.button, box)
     card.title.style.left = px(box.x)
     card.title.style.top = px(box.y)
-    card.title.style.width = px(box.width)
   }
 
-  /** Titles are cut short at the width of their cards. */
+  /** Names are cut short at the width of their cards, in the look the cards are in or going to. */
   #fitTitles(): void {
-    if (!this.#layout) return
-    this.element.dataset.wmTitles = this.#layout.titlesAtEdge ? TitlePlace.Edge : TitlePlace.Centre
-    const share = this.#rearranging ? CardConst.RearrangeScale : this.#layout.pickerScale
-    this.element.style.setProperty(SHARE_PROPERTY, String(share))
+    const layout = this.#layout
+    if (!layout) return
+    const share = this.#rearranging ? CardConst.RearrangeScale : layout.pickerScale
+    const before = mix(CardConst.TitleMarginPx, CardConst.TitleIndentPx, layout.titlesAtEdge(1))
+    const width = layout.box.width * share - before - CardConst.TitleMarginPx
+    this.element.style.setProperty(NAME_WIDTH_PROPERTY, px(width))
   }
 
   #label(card: DeckCard, label: string): void {

@@ -97,7 +97,8 @@ export class DesktopUi implements ShellUi {
     this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal, () =>
       ctx.terminals.consoleMoved(),
     )
-    this.#panel.registerToggle(this.#topBar.consoleButton)
+    this.#panel.registerControl(this.#topBar.consoleButton)
+    this.#panel.registerControl(ctx.touchKeys)
     this.#hint = emptyHint(doc, () => this.newTerminal(), signal)
     ctx.main.prepend(this.#topBar.element)
     ctx.main.append(this.#launcher.element)

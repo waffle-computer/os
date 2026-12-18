@@ -34,12 +34,17 @@ const COVERED = 'data-covered'
  * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
  * frame has a terminal to type into, and stays in place but out of reach while the overview
  * covers the windows, so opening the overview never resizes them. The overview's cards show it
- * under their terminals, where it moves with them.
+ * under their terminals, where it moves with them. The console may open over the overview: the row
+ * is then in use for it, in its own place over the cards.
  */
 export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl: HTMLButtonElement
+  /** Cards draw the row. */
+  #onCards = false
+  /** The console is open over the windows, and the row types into it. */
+  #underConsole = false
 
   constructor(row: HTMLElement, main: HTMLElement, view: () => KeyTarget | undefined) {
     this.#row = row
@@ -82,7 +87,8 @@ export class TouchKeys implements CardFooter {
   }
 
   cover(covered: boolean): void {
-    this.#row.toggleAttribute(COVERED, covered)
+    this.#onCards = covered
+    this.#drawCovered()
   }
 
   render(frame: WmFrame): void {
@@ -91,7 +97,14 @@ export class TouchKeys implements CardFooter {
     const state = shown ? KeysState.Shown : KeysState.Hidden
     if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state
     const kinds = new Set(frame.layers.map((layer) => layer.kind))
-    const suspended = kinds.has(LayerKind.Overview) && !kinds.has(LayerKind.ConsolePanel)
+    this.#underConsole = kinds.has(LayerKind.ConsolePanel)
+    const suspended = kinds.has(LayerKind.Overview) && !this.#underConsole
     if (this.#row.inert !== suspended) this.#row.inert = suspended
+    this.#drawCovered()
+  }
+
+  /** The row gives way to the cards' pictures of it, unless it is in use for the console. */
+  #drawCovered(): void {
+    this.#row.toggleAttribute(COVERED, this.#onCards && !this.#underConsole)
   }
 }

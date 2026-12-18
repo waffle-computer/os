@@ -442,12 +442,10 @@
 
 .wos-card-title {
   position: absolute;
-  box-sizing: border-box;
-  display: flex;
-  justify-content: center;
+  /* As wide as its name, so it is placed by its start or its middle without measuring it. */
+  width: max-content;
+  max-width: var(--wos-card-name-width);
   height: 22px;
-  /* A title stays inside its card, which is centred. */
-  padding: 0 calc((100% - 100% * var(--wos-card-share)) / 2 + 8px);
   color: #e6e9f2;
   font:
     500 14px/22px system-ui,
@@ -460,19 +458,20 @@
 }
 
 .wos-card-name {
-  min-width: 0;
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+/* In a stack the left edge is what shows of a card: names start there, after an icon. */
 .wos-card-icon {
-  display: none;
-  flex: none;
+  position: absolute;
+  right: 100%;
   box-sizing: border-box;
   min-width: 22px;
   height: 22px;
   margin-right: 7px;
-  padding: 0 5px;
+  padding: 0 3px;
   border-radius: 6px;
   background: #3a4256;
   box-shadow: 0 0 0 1px rgb(220 228 250 / 18%);
@@ -480,16 +479,6 @@
   font-size: 12px;
   font-weight: 600;
   text-align: center;
-}
-
-/* In a stack the left edge is what shows of a card: titles start there, with an icon. */
-.wos-overview[data-wm-titles='edge'] .wos-card-title {
-  justify-content: flex-start;
-  padding: 0 calc(100% - 100% * var(--wos-card-share)) 0 6px;
-}
-
-.wos-overview[data-wm-titles='edge'] .wos-card-icon {
-  display: block;
 }
 
 /* The border and title of the held card go with its window, over every other card and + Term. */

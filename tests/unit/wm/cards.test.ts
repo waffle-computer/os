@@ -5,7 +5,8 @@ import {
   CardConst,
   CardLayout,
   cardTransform,
-  titleOffset,
+  titlePlace,
+  type CardAway,
   type CardPlacement,
   type StripPose,
 } from '../../../src/wm/view/cards'
@@ -30,10 +31,20 @@ const right = ({ x, scale }: CardPlacement) => WIDTH / 2 + x + (WIDTH * scale) /
 const top = ({ y, scale }: CardPlacement) => BOX.height / 2 + y - (BOX.height * scale) / 2
 const bottom = ({ y, scale }: CardPlacement) => BOX.height / 2 + y + (BOX.height * scale) / 2
 
-/** The cards in slots 0 to `count - 1` that are drawn. */
-function drawn(cards: CardLayout, pose: StripPose, count: number): number[] {
-  const slots = Array.from({ length: count }, (_, slot) => slot)
-  return slots.filter((slot) => cards.place(pose, slot).inView)
+const IN_PLACE: CardAway = { aside: 0, pull: 0, lift: 0, raise: 0 }
+
+/** The cards in slots 0 to `count - 1` that are drawn, with those in `away` out of their places. */
+function drawn(
+  cards: CardLayout,
+  pose: StripPose,
+  count: number,
+  away: Readonly<Record<number, Partial<CardAway>>> = {},
+  raised = -1,
+): number[] {
+  const slots = Array.from({ length: count + 1 }, (_, slot) => slot)
+  const placed = slots.map((slot) => cards.place(pose, slot, { ...IN_PLACE, ...away[slot] }))
+  const showing = cards.showing(placed, raised)
+  return slots.slice(0, count).filter((slot) => showing[slot])
 }
 
 /** How much of each card in slots 0 to `count - 1` shows on the screen, under the ones over it. */
@@ -54,7 +65,7 @@ describe('Cards in every look', () => {
     'the app fills the screen at rest, with its neighbours out of sight beside it',
     each((cards) => {
       const app = cards.place(at({ slot: 2 }), 2)
-      expect(app).toMatchObject({ x: 0, y: 0, scale: 1, depth: 0, dim: 0, inView: true })
+      expect(app).toMatchObject({ x: 0, y: 0, scale: 1, depth: 0, dim: 0 })
       expect(cards.place(at({ slot: 2 }), 1).x).toBeCloseTo(-APP_PITCH, 9)
       expect(drawn(cards, at({ slot: 2 }), 5)).toEqual([2])
       expect(drawn(cards, at({ slot: 1.999 }), 5)).toEqual([1, 2])
@@ -134,14 +145,36 @@ describe('Cards in every look', () => {
   )
 
   test(
-    'a card that is held or thrown is drawn wherever it is',
+    'a card out of its place shows what it hid, and hides what it is drawn over',
     each((cards) => {
       const pose = { ...PICKER, slot: 6 }
-      expect(cards.place(pose, 1).inView).toBe(false)
-      const away = { aside: 0, pull: 0, lift: -300, raise: 0 }
-      expect(cards.place(pose, 3, away).inView).toBe(left(cards.place(pose, 3)) > -WIDTH)
-      const held = cards.place(pose, 5, { aside: 0, pull: 0, lift: 0, raise: 1 })
-      expect(held).toMatchObject({ depth: 0, dim: 0, inView: true })
+      const rest = drawn(cards, pose, 8)
+      const [first] = rest
+      const behind = first! - 1
+      const peeks = left(cards.place(pose, behind)) > -WIDTH
+      for (const away of [{ lift: -300 }, { pull: 200 }]) {
+        const shown = drawn(cards, pose, 8, { [first!]: away })
+        expect(shown).toEqual(
+          peeks && cards.look === CardLook.Stacked ? [behind].concat(rest) : rest,
+        )
+      }
+      // Held right over the middle card, which is smaller.
+      const pull = -cards.place(pose, 7, { ...IN_PLACE, raise: 1 }).x
+      const over = drawn(cards, pose, 8, { 7: { pull, raise: 1 } }, 7)
+      expect(over).not.toContain(6)
+      expect(over).toContain(7)
+    }),
+  )
+
+  test(
+    'cards on their way to other places are drawn where some of them shows, and nowhere else',
+    each((cards) => {
+      const pose = { ...PICKER, slot: 18 }
+      const rest = drawn(cards, pose, 20)
+      for (let aside = -1; aside <= 0; aside += 0.05) {
+        const away = Object.fromEntries(Array.from({ length: 20 }, (_, slot) => [slot, { aside }]))
+        expect(drawn(cards, pose, 20, away).length).toBeLessThanOrEqual(rest.length + 1)
+      }
     }),
   )
 
@@ -197,17 +230,25 @@ describe('What tells the looks apart', () => {
 
   test('titles start at the edge a stack shows, and are centred otherwise', () => {
     const middle = card(CardLook.Stacked, 0)
-    const stacked = new CardLayout(BOX, CardLook.Stacked)
-    expect(stacked.titlesAtEdge).toBe(true)
-    expect(titleOffset(BOX, middle, true).x).toBeCloseTo(left(middle), 9)
-    expect(new CardLayout(BOX, CardLook.Overlap).titlesAtEdge).toBe(false)
-    const { x, y } = titleOffset(BOX, middle, false)
-    expect(x).toBe(0)
+    expect(new CardLayout(BOX, CardLook.Stacked).titlesAtEdge(1)).toBe(1)
+    const edge = titlePlace(BOX, middle, 1)
+    expect(edge.x).toBeCloseTo(left(middle) + CardConst.TitleIndentPx, 9)
+    expect(edge.anchor).toBe(0)
+    expect(new CardLayout(BOX, CardLook.Overlap).titlesAtEdge(1)).toBe(0)
+    const { x, y, anchor } = titlePlace(BOX, middle, 0)
+    expect({ x, anchor }).toEqual({ x: WIDTH / 2, anchor: 0.5 })
     expect(y + CardConst.TitleHeightPx + CardConst.TitleGapPx).toBeCloseTo(top(middle), 9)
   })
 
+  test('titles go from one place to the other with the cards', () => {
+    const cards = new CardLayout(BOX, CardLook.SideBySide, CardLook.Stacked)
+    expect([0, 0.25, 1].map((morph) => cards.titlesAtEdge(morph))).toEqual([1, 0.75, 0])
+    const level = new CardLayout(BOX, CardLook.SideBySide, CardLook.Overlap)
+    expect(level.titlesAtEdge(0.5)).toBe(0)
+  })
+
   test('a transform applies under the scale, so the offset is divided by it', () => {
-    const placed = { x: 30, y: -60, scale: 0.5, depth: 0, dim: 0, inView: true }
+    const placed = { x: 30, y: -60, scale: 0.5, depth: 0, dim: 0 }
     expect(cardTransform(placed)).toBe('translate(60px, -120px)')
   })
 })

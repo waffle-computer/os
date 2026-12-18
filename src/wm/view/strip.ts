@@ -19,7 +19,7 @@ export interface StripVelocity extends StripTarget {
 }
 
 /** Every card of a strip of windows `order`: theirs, then `+ Term`. */
-function cardsOf(order: readonly string[]): readonly CardKey[] {
+export function cardsOf(order: readonly string[]): readonly CardKey[] {
   const cards: CardKey[] = order.slice()
   cards.push(null)
   return cards

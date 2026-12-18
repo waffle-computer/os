@@ -100,14 +100,14 @@ export class CardFrames {
     }
   }
 
-  /** Draws the frame for `id` at `card`, `level` cards from the left, or hides it out of view. */
-  draw(id: string, card: CardPlacement, level: number): void {
+  /** Draws the frame for `id` at `card`, `level` cards from the left, if any of it is `showing`. */
+  draw(id: string, card: CardPlacement, level: number, showing: boolean): void {
     const el = this.#frame(id)
     if (!el) return
-    setHidden(el, !card.inView)
+    setHidden(el, !showing)
     const inPlace = isIdentity(card)
-    if (card.inView && (this.#overview || !inPlace)) this.#dress(id, el, card, level)
-    if (!card.inView || inPlace) {
+    if (showing && (this.#overview || !inPlace)) this.#dress(id, el, card, level)
+    if (!showing || inPlace) {
       if (this.#posed.delete(id)) clearPose(el)
       return
     }

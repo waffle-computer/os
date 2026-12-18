@@ -19,6 +19,10 @@ export const CardConst = {
   TitleGapPx: 8,
   /** …in a line this tall. */
   TitleHeightPx: 22,
+  /** At a card's left edge its name starts this far in, after the icon… */
+  TitleIndentPx: 35,
+  /** …and a name is cut short this far before the other edge. */
+  TitleMarginPx: 8,
   /** The picker keeps this much of the screen above its cards, for the titles, and below them. */
   AbovePx: 40,
   BelowPx: 20,
@@ -57,8 +61,6 @@ export interface CardPlacement {
   readonly depth: number
   /** How dark it is drawn, from 0 to 1. */
   readonly dim: number
-  /** Whether any of it shows on the screen. */
-  readonly inView: boolean
 }
 
 /** Where a card's place in the strip is drawn. */
@@ -74,6 +76,27 @@ export interface CardAway {
   readonly lift: number
   /** From 0, in the strip, to 1, held above it. */
   readonly raise: number
+}
+
+/** The part of a card that is on the screen, from the middle of the cards' box, in px. */
+interface Bounds {
+  readonly left: number
+  readonly right: number
+  readonly top: number
+  readonly bottom: number
+}
+
+/** Edges this close (px) are the same edge, computed two ways. */
+const SAME_EDGE_PX = 0.01
+
+/** Whether a card drawn at `over` hides all of one drawn under it. */
+function covers(over: Bounds, under: Bounds): boolean {
+  return (
+    over.left <= under.left + SAME_EDGE_PX &&
+    over.right >= under.right - SAME_EDGE_PX &&
+    over.top <= under.top + SAME_EDGE_PX &&
+    over.bottom >= under.bottom - SAME_EDGE_PX
+  )
 }
 
 const IN_PLACE: CardAway = { aside: 0, pull: 0, lift: 0, raise: 0 }
@@ -133,9 +156,12 @@ export class CardLayout {
     this.#from = from === look ? this.#to : new FittedLook(from, box)
   }
 
-  /** Titles start where a stack shows its cards, at their left edge, or are centred over them. */
-  get titlesAtEdge(): boolean {
-    return this.#to.spec.tuck !== null
+  /**
+   * Titles start where a stack shows its cards, at their left edge (1), or are centred over them
+   * (0); in between they are on their way from the last look's place to this one's.
+   */
+  titlesAtEdge(morph: number): number {
+    return mix(titlesAtEdge(this.#from.spec), titlesAtEdge(this.#to.spec), drawnShare(morph))
   }
 
   /** The size of the picker's cards at rest, as a share of the app's. */
@@ -167,16 +193,28 @@ export class CardLayout {
     const d = slot + aside - pose.slot
     const at = this.#place(pose, d, 1 - drawnShare(raise))
     const picker = drawnShare(pose.progress) * (1 - drawnShare(pose.zoom))
-    const card = {
+    return {
       x: at.x + pull,
       y: pose.y + picker * this.#restY + lift,
       scale: at.scale * (1 + raise * CardConst.HeldGrowth),
       depth: at.depth,
       dim: at.dim,
     }
-    const inPlace = aside === 0 && pull === 0 && lift === 0 && raise === 0
-    const inView = this.#onScreen(card) && !(inPlace && this.#covered(pose, d))
-    return { ...card, inView }
+  }
+
+  /**
+   * Which of `cards`, in strip order, show where they are drawn now. Each lies over the ones to its
+   * left, and the `raised` one (an index, or -1) over them all: one that is on the screen hides
+   * those that are behind it altogether.
+   */
+  showing(cards: readonly CardPlacement[], raised: number): readonly boolean[] {
+    const bounds = cards.map((card) => (this.#onScreen(card) ? this.#bounds(card) : null))
+    const isOver = (over: number, under: number) =>
+      under !== raised && (over === raised || over > under)
+    return bounds.map((card, at) => {
+      if (!card) return false
+      return !bounds.some((other, over) => other && isOver(over, at) && covers(other, card))
+    })
   }
 
   /** How far up the handle travels until the cards reach the picker's size: as far as their bottom. */
@@ -264,15 +302,16 @@ export class CardLayout {
     }
   }
 
-  /**
-   * Whether all of the card `d` places right of the middle is off the screen or behind the card to
-   * its right. What shows of a card is to the left of that one's left edge, so nothing does once
-   * the edge has left the screen.
-   */
-  #covered(pose: StripPose, d: number): boolean {
-    const { width } = this.box
-    const over = this.#place(pose, d + 1, 1)
-    return d < 0 && over.x - (width * over.scale) / 2 <= -width / 2
+  #bounds({ x, y, scale }: CardPlacement): Bounds {
+    const middle = this.box.width / 2
+    const halfWidth = middle * scale
+    const halfHeight = (this.box.height * scale) / 2
+    return {
+      left: Math.max(x - halfWidth, -middle),
+      right: Math.min(x + halfWidth, middle),
+      top: y - halfHeight,
+      bottom: y + halfHeight,
+    }
   }
 
   /**
@@ -297,20 +336,32 @@ export function cardTransform(card: CardPlacement): string {
   return `translate(${card.x / card.scale}px, ${card.y / card.scale}px)`
 }
 
+/** Where a card's title is drawn: unscaled, above the card, relative to the cards' box. */
+export interface TitlePlacement {
+  /** The point of the card its name is held at, in px. */
+  readonly x: number
+  /** The point of the name held there, as a share of its own width. */
+  readonly anchor: number
+  readonly y: number
+}
+
 /**
- * Where a card's title is drawn: unscaled, above the card, relative to the cards' box. It starts at
- * the card's left edge, or is centred over it.
+ * The title of a card drawn at `card`: `atEdge` of the way (0 to 1) from centred over the card to
+ * starting at its left edge, where there is room for its icon before the name.
  */
-export function titleOffset(
-  box: WindowRect,
-  card: CardPlacement,
-  atEdge: boolean,
-): { x: number; y: number } {
+export function titlePlace(box: WindowRect, card: CardPlacement, atEdge: number): TitlePlacement {
+  const centre = box.width / 2 + card.x
+  const start = centre - (box.width * card.scale) / 2 + CardConst.TitleIndentPx
   const top = (box.height * (1 - card.scale)) / 2 + card.y
   return {
-    x: atEdge ? card.x + (box.width * (1 - card.scale)) / 2 : card.x,
+    x: mix(centre, start, atEdge),
+    anchor: mix(0.5, 0, atEdge),
     y: top - CardConst.TitleGapPx - CardConst.TitleHeightPx,
   }
+}
+
+function titlesAtEdge(spec: LookSpec): number {
+  return spec.tuck ? 1 : 0
 }
 
 /** How far (px) a handle drag from slot `from` goes each way before it rubberbands. */
