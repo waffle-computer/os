@@ -6,6 +6,26 @@ import { fixedToFloat, ProtocolError } from './wire'
 
 export type SurfaceBuffer = ShmBuffer | WebGpuBuffer
 
+/** How far the pixels of a held buffer have got. */
+export const HoldStage = {
+  /** Nothing reads them, because the surface has no role that shows them yet. */
+  Unread: 'unread',
+  /** They are on their way to the page. */
+  Reading: 'reading',
+  /** Nobody needs them in the buffer any more. */
+  Ended: 'ended',
+} as const
+
+/**
+ * What keeps a committed SHM buffer from its client until the pixels are read or the surface gets
+ * another buffer. Each commit of a buffer has its own hold. Ids would not do to tell them apart: a
+ * client may commit the same buffer again, or use the id of a surface or a buffer for a new one.
+ */
+export interface BufferHold {
+  readonly buffer: ShmBuffer
+  stage: (typeof HoldStage)[keyof typeof HoldStage]
+}
+
 export const SurfaceRole = {
   Toplevel: 'xdg_toplevel',
   Popup: 'xdg_popup',
@@ -71,6 +91,8 @@ export interface ContentUpdate {
 export interface PendingSurfaceState {
   attachChanged: boolean
   pendingBuffer: SurfaceBuffer | null
+  /** Its WebGPU frame was taken out, because the binding ended before the commit applied. */
+  frameDiscarded: boolean
   offsetX: number
   offsetY: number
   surfaceDamage: Rect[]
@@ -92,6 +114,7 @@ export function emptyPendingState(): PendingSurfaceState {
   return {
     attachChanged: false,
     pendingBuffer: null,
+    frameDiscarded: false,
     offsetX: 0,
     offsetY: 0,
     surfaceDamage: [],
@@ -120,8 +143,9 @@ export interface SurfaceState {
   publishingCallbacks: number
   commitSeq: number
   pending: PendingSurfaceState
-  committedBufferReleased: boolean
   committedBuffer: SurfaceBuffer | null
+  /** On the committed buffer, if it is an SHM one. */
+  hold: BufferHold | null
   committedScale: number
   committedTransform: number
   committedOpaqueRegion: Rect[] | null
@@ -151,7 +175,7 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     commitSeq: 0,
     pending: emptyPendingState(),
     committedBuffer: null,
-    committedBufferReleased: false,
+    hold: null,
     committedScale: 1,
     committedTransform: 0,
     committedOpaqueRegion: null,

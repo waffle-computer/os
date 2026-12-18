@@ -1,5 +1,5 @@
 import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
-import { dropSurfaceContent, waitingStates } from './content-updates'
+import { dropSurfaceContent, endHold, waitingStates } from './content-updates'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {
   ClientTransport,
@@ -57,9 +57,9 @@ import {
   type InputFocusState,
 } from './seat-output'
 import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './pointer-constraints'
-import { ShmManager, type ShmBuffer } from './shm'
-import type { SurfaceState } from './surface'
-import { BufferKind, WebGpuManager } from './webgpu'
+import { ShmManager } from './shm'
+import type { BufferHold, SurfaceState } from './surface'
+import { WebGpuManager } from './webgpu'
 import {
   encodeMessage,
   floatToFixed,
@@ -226,24 +226,14 @@ export class WaylandConnection {
     return this.#outputConfig
   }
 
-  retainShmBuffer(bufferId: number): ShmBuffer | undefined {
-    const buf = this.shm.getBuffer(bufferId)
-    if (!buf) return undefined
-    this.shm.acquireBuffer(buf)
-    return buf
+  /** Keeps the client's hands off the pixels until `endRead`, also if the hold ends before. */
+  beginRead({ buffer }: BufferHold): void {
+    this.shm.acquireBuffer(buffer)
   }
 
-  releaseShmBuffer(buffer: ShmBuffer): void {
-    this.shm.releaseBuffer(buffer)
-  }
-
-  releaseCommittedSurfaceBuffer(surfaceId: number, bufferId: number): void {
-    const surface = this.surfaces.get(surfaceId)
-    if (!surface || surface.committedBufferReleased) return
-    const buf = surface.committedBuffer
-    if (buf?.kind !== BufferKind.Shm || buf.id !== bufferId) return
-    surface.committedBufferReleased = true
-    this.shm.releaseBuffer(buf)
+  endRead(hold: BufferHold): void {
+    this.shm.releaseBuffer(hold.buffer)
+    endHold(this, hold)
   }
 
   /**

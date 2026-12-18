@@ -281,7 +281,6 @@ export class WebGpuManager {
   #finishPublication(buffer: WebGpuBuffer, timestampMs: number): void {
     const surface = buffer.binding.surface
     surface.publishingCallbacks -= buffer.callbacks.length
-    if (surface.committedBuffer === buffer) surface.committedBufferReleased = true
     if (buffer.destroyed) this.#buffers.delete(buffer)
     this.#release(buffer)
     this.#callbacks.retire(buffer.callbacks, surface.destroyed ? undefined : timestampMs)
@@ -299,6 +298,7 @@ export class WebGpuManager {
     if (buffer?.kind !== BufferKind.WebGpu || buffer.binding.active) return false
     state.pendingBuffer = null
     state.attachChanged = false
+    state.frameDiscarded = true
     state.surfaceDamage = []
     state.bufferDamage = []
     this.#release(buffer)

@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, expect } from 'bun:test'
-import { WorkerInType } from '../../../src/compositor/index'
+import { afterEach, beforeEach, expect, spyOn } from 'bun:test'
+import { WlBufferEvent, WorkerInType } from '../../../src/compositor/index'
+import { WindowStateKey, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
+import { FakeGpuClient } from './fake-gpu'
 import { createHostHarness, installHostGlobals, type HostHarness } from './host-harness'
-import { ackConfigure, CLIENT, Id, openWindow, setup } from './worker-client'
+import { ackConfigure, bindGpuManager, CLIENT, Id, openWindow, setup } from './worker-client'
 import { type ModelRect } from './wayland-model'
-import { createReadGate, type ReadGate } from './worker-harness'
+import { createReadGate, pidOf, type ReadGate } from './worker-harness'
 
 /** Each window and popup by its surface, with what it shows from the bottom to the top. */
 export type Screen = Readonly<Record<number, readonly string[]>>
@@ -53,18 +55,39 @@ function surfaceHostIn(root: FakeElement): FakeElement | null {
 export class Page {
   readonly gate: ReadGate
   readonly host: HostHarness
+  /** What draws the client's WebGPU frames. */
+  readonly gpu: FakeGpuClient
   readonly #runFrame: () => void
 
   constructor(runFrame: () => void) {
     this.#runFrame = runFrame
     this.host = createHostHarness()
+    this.gpu = new FakeGpuClient(this.host.display, pidOf(CLIENT))
+    this.host.openGpuClient(this.gpu)
     this.gate = createReadGate((message) => this.host.deliver(message))
     this.gate.connect(CLIENT)
   }
 
   /** Sends requests and returns once the worker has handled all of them. */
   send(...requests: readonly (Uint8Array | readonly Uint8Array[])[]): Promise<void> {
-    return this.gate.send(CLIENT, requests.flat() as Uint8Array[])
+    const pass = () => this.#passBindings()
+    return this.gate.send(CLIENT, requests.flat() as Uint8Array[], pass)
+  }
+
+  /** How often the client has got the buffer back. */
+  releases(buffer: number): number {
+    const isRelease = ({ objectId, opcode }: { objectId: number; opcode: number }) =>
+      objectId === buffer && opcode === WlBufferEvent.Release
+    return this.gate.events(CLIENT).filter(isRelease).length
+  }
+
+  /** A client that asked for a WebGPU binding hears nothing else until the page has made it. */
+  #passBindings(): void {
+    const { posted } = this.host
+    const at = posted.findIndex(({ type }) => type === WorkerInType.GpuBound)
+    for (const message of at < 0 ? [] : posted.splice(at, 1)) {
+      this.gate.session.handleMessage(message)
+    }
   }
 
   /** What the page shows. */
@@ -85,17 +108,24 @@ export class Page {
     return (this.#shown().get(rootSurface) ?? []).map(({ z }) => z)
   }
 
-  /** The canvases that the page lays out in a window or popup, also before their frames arrive. */
+  /**
+   * The canvases that the page lays out in a window or popup, from the bottom to the top, also
+   * before their frames arrive.
+   */
   boxes(rootSurface: number): readonly Box[] {
     const root = this.#rootOf(rootSurface)
     if (!root || isHidden(root)) return []
     const { canvases, visible } = this.host.display
     const here = new Map([[root, true]])
-    return Array.from(canvases).flatMap(([id, element]) => {
-      const canvas = element as unknown as FakeElement
-      if (isHidden(canvas) || !this.#layersAround(here, canvas)) return []
-      return [{ box: boxOf(canvas), frameWidth: visible.get(id)?.width }]
-    })
+    return Array.from(canvases)
+      .flatMap(([id, element]) => {
+        const canvas = element as unknown as FakeElement
+        if (isHidden(canvas) || !this.#layersAround(here, canvas)) return []
+        const z = px(canvas.style.zIndex)
+        return [{ z, box: boxOf(canvas), frameWidth: visible.get(id)?.width }]
+      })
+      .toSorted((a, b) => a.z - b.z)
+      .map(({ box, frameWidth }) => ({ box, frameWidth }))
   }
 
   /**
@@ -173,6 +203,16 @@ export class Page {
     host.dispatchEvent(new FakeEvent(type, { ...init, ...at }))
   }
 
+  /** Asks the window to be maximized or not, and returns once the client has agreed to it. */
+  async maximize(value: boolean): Promise<void> {
+    const [id] = this.host.mounts.keys()
+    const state = WindowStateKey.Maximized
+    this.host.engine.run([{ kind: WmCommandKind.StateRequest, id: id!, state, value }])
+    this.step()
+    await this.send()
+    await ackConfigure(this.gate, Id.ParentXdg)
+  }
+
   dispose(): void {
     this.gate.dispose()
     this.host.dispose()
@@ -202,6 +242,15 @@ export class Page {
   }
 }
 
+/** Every size the window manager is told, with the configure it answers. */
+export function recordSizes({ host }: Page) {
+  const run = spyOn(host.engine, 'run')
+  return () =>
+    run.mock.calls
+      .flatMap(([commands]) => commands)
+      .flatMap((command) => (command.kind === WmCommandKind.CommitSize ? [command] : []))
+}
+
 /**
  * Gives each test of the enclosing `describe` a client with an unmapped window, whose requests go
  * through the real worker to the real host.
@@ -212,7 +261,7 @@ export function installPage(): () => Page {
 
   beforeEach(async () => {
     page = new Page(() => frames.tick())
-    await page.send(setup, openWindow)
+    await page.send(setup, bindGpuManager, openWindow)
     await ackConfigure(page.gate, Id.ParentXdg)
   })
 

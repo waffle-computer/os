@@ -1,7 +1,7 @@
-import { beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { beforeEach, describe, expect, test } from 'bun:test'
 import { WlSurfaceRequest } from '../../../src/compositor/index'
-import { NO_CONFIGURE, WindowStateKey, WmCommandKind } from '../../../src/wm'
-import { installPage, layer, type Page } from './page-harness'
+import { NO_CONFIGURE } from '../../../src/wm'
+import { installPage, layer, recordSizes } from './page-harness'
 import {
   ackConfigure,
   commit,
@@ -40,15 +40,6 @@ const WINDOW_LAYER = layer(Id.Parent, WIDE)
 const child = (width: number) => layer(Id.Child, width, 10, 0)
 const square = (size: number) => ({ x: 0, y: 0, width: size, height: size })
 const widened = (width: number) => ({ x: 0, y: 0, width, height: WIDE })
-
-/** Every size the window manager is told, with the configure it answers. */
-function recordSizes(page: Page) {
-  const run = spyOn(page.host.engine, 'run')
-  return () =>
-    run.mock.calls
-      .flatMap(([commands]) => commands)
-      .flatMap((command) => (command.kind === WmCommandKind.CommitSize ? [command] : []))
-}
 
 describe('a window that never set its geometry', () => {
   const page = installPage()
@@ -192,14 +183,6 @@ describe('a window that never set its geometry', () => {
 
   test('answers no configure with a commit of its subsurface', async () => {
     const sizes = recordSizes(page())
-    const configure = async (isMaximized: boolean) => {
-      const [id] = page().host.mounts.keys()
-      const request = { state: WindowStateKey.Maximized, value: isMaximized }
-      page().host.engine.run([{ kind: WmCommandKind.StateRequest, id: id!, ...request }])
-      page().step()
-      await page().send()
-      await ackConfigure(page().gate, Id.ParentXdg)
-    }
     const answer = async (count: number) => {
       await page().send(drawWindow)
       await page().until(
@@ -207,9 +190,9 @@ describe('a window that never set its geometry', () => {
         () => 'the window to answer its configure',
       )
     }
-    await configure(true)
+    await page().maximize(true)
     await answer(1)
-    await configure(false)
+    await page().maximize(false)
     await page().send(draw(Id.Child, Id.SmallBuffer))
     await page().shows({ [Id.Parent]: [WINDOW_LAYER, child(SMALL)] })
     await answer(3)

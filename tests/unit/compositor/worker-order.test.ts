@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   InterfaceName,
-  WaffleWebgpuManagerV1Request,
-  WaffleWebgpuSurfaceV1Request,
   WlBufferEvent,
   WlSubsurfaceRequest,
   WorkerOutType,
@@ -10,14 +8,15 @@ import {
   type SurfaceCommitPayload,
 } from '../../../src/compositor/index'
 import { SurfaceTurns } from '../../../src/compositor/surface-turns'
-import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
+import { encodeWaylandReq } from '../../wayland-helpers'
 import {
   ackConfigure,
+  bindGpu,
+  bindGpuManager,
   CLIENT,
   commit,
   destroySurface,
   draw,
-  GPU_MANAGER_GLOBAL,
   Id,
   makeSubsurface,
   openPopup,
@@ -26,6 +25,7 @@ import {
   setupDrawn,
   SMALL,
   subsurface,
+  unbindGpu,
   unmap,
   WIDE,
 } from './worker-client'
@@ -153,17 +153,7 @@ test('a subsurface is retired after the last window commit that names it', async
 })
 
 describe('a GPU binding behind a commit of its surface that is still being read', () => {
-  const bind = encodeWaylandReq(
-    Id.GpuManager,
-    InterfaceName.WaffleWebgpuManagerV1,
-    WaffleWebgpuManagerV1Request.GetSurface,
-    [Id.ChildGpu, Id.Child],
-  )
-  const unbind = encodeWaylandReq(
-    Id.ChildGpu,
-    InterfaceName.WaffleWebgpuSurfaceV1,
-    WaffleWebgpuSurfaceV1Request.Destroy,
-  )
+  const bind = bindGpu(Id.ChildGpu, Id.Child)
   const types = () => gate.emitted.map((message) => message.type)
 
   beforeEach(async () => {
@@ -171,12 +161,7 @@ describe('a GPU binding behind a commit of its surface that is still being read'
     await gate.send(
       CLIENT,
       setupDrawn.concat(
-        bindWaylandGlobal(
-          GPU_MANAGER_GLOBAL,
-          InterfaceName.WaffleWebgpuManagerV1,
-          1,
-          Id.GpuManager,
-        ),
+        bindGpuManager,
         makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
         subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
         ...draw(Id.Child, Id.WideBuffer),
@@ -193,7 +178,7 @@ describe('a GPU binding behind a commit of its surface that is still being read'
   })
 
   test('comes before its own removal', async () => {
-    gate.push(CLIENT, [bind, unbind])
+    gate.push(CLIENT, [bind, unbindGpu(Id.ChildGpu)])
     // Another surface's commit goes out only after the worker handled the chunk before it.
     gate.push(CLIENT, draw(Id.Parent, Id.SmallBuffer))
     await commitsArrive(1)

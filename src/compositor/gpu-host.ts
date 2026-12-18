@@ -103,6 +103,10 @@ export class GpuHost {
     return this.#reservations.get(keyOf(entry.target)) === entry
   }
 
+  /**
+   * Returns whether the frame got on screen. It may also do so just before its binding ends, and
+   * then the page keeps it, but the worker has written it off.
+   */
   async commit(
     payload: Pick<
       SurfaceCommitPayload,
@@ -121,7 +125,7 @@ export class GpuHost {
       return false
     try {
       await entry.binding.commit(gpu.ticket)
-      if (!this.#live(entry)) return false
+      if (!this.#live(entry)) return true
       this.post({
         ...target,
         type: WorkerInType.GpuPublished,

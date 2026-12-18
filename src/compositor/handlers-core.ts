@@ -60,7 +60,7 @@ import {
   setSubsurfacePosition,
 } from './subsurfaces'
 import { BufferKind, type WebGpuBinding } from './webgpu'
-import { commitWindowGeometry, windowGeometry } from './window-geometry'
+import { commitWindowGeometry } from './window-geometry'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
 
@@ -382,8 +382,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   if (root && xdgSurface) {
     const frameArrived = root.bufferChanged && surface.committedBuffer !== null
     commitWindowGeometry(xdgSurface, { frameArrived, frameDiscarded })
-    root.windowGeometry = windowGeometry(xdgSurface)
-    root.geometrySet = xdgSurface.setGeometry !== null
+    root.windowGeometry = xdgSurface.setGeometry
     root.answers = xdgSurface.answers
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)

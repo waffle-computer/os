@@ -7,6 +7,8 @@ import {
 } from '../../../src/compositor/index'
 import {
   CLIENT,
+  createSurface,
+  destroySurface,
   draw,
   getPointer,
   Id,
@@ -73,6 +75,20 @@ describe('a client cursor', () => {
     await gate.waitFor(released, 'the release of the subsurface buffer')
     expect(cursors().map((cursor) => cursor.width)).toEqual([WIDE])
     expect(commitOrder(gate.emitted).flat()).not.toContain(String(Id.Child))
+  })
+
+  test('reading its image does not release the buffer of a new surface with its id', async () => {
+    gate.hold(WIDE)
+    const drawCursor = draw(Id.Child, Id.WideBuffer)
+    await gate.send(CLIENT, [setCursor(serial, Id.Child), ...drawCursor])
+    await gate.reading()
+    await gate.send(CLIENT, [destroySurface(Id.Child), createSurface(Id.Child), ...drawCursor])
+    gate.release()
+    await cursorsArrive(1)
+    await gate.send(CLIENT, [makeSubsurface(Id.ChildSub, Id.Child, Id.Parent)])
+    const hasPixels = () =>
+      gate.emitted.some((m) => m.type === WorkerOutType.SurfaceCommit && m.payload.pixels !== null)
+    await gate.waitFor(hasPixels, 'the frame of the new surface')
   })
 
   test('an image still being read when the client disconnects is dropped', async () => {

@@ -38,11 +38,27 @@ export interface FittedRoot<Root> {
 /** What a commit says about its surface's place in the tree. */
 export interface CommittedSurface {
   readonly connectionGen: number
-  /** What the client set as the window, or `null` for all that the tree covers. */
-  readonly windowGeometry: Rect | null
   readonly inputRegion: readonly Rect[] | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
+}
+
+/** What became of the frame of a commit. */
+export const CommitFrame = {
+  /** The page has it. */
+  Arrived: 'arrived',
+  /** There was none, so the commit is about the frame before. */
+  None: 'none',
+  /** The page does not get it. */
+  Missing: 'missing',
+} as const
+
+export type CommitFrameValue = (typeof CommitFrame)[keyof typeof CommitFrame]
+
+/** What a commit says about its surface's last frame. */
+export interface FrameExtent extends Size {
+  /** What the client set as the window, or `null` for all that the tree covers. */
+  readonly windowGeometry: Rect | null
 }
 
 export interface SurfaceHit {
@@ -69,6 +85,8 @@ interface SurfaceNode<Root> extends HitTestableSurface {
   announced: boolean
   /** Has a frame to show. */
   drawn: boolean
+  /** The client has drawn another since, which the page does not have. */
+  outdated: boolean
   root: OpenRoot<Root> | null
   /** A window or popup that closed. Its commits may still arrive, and place nothing. */
   closed: boolean
@@ -154,30 +172,34 @@ export class SurfaceTrees<Root> {
     const node = this.#nodes.get(key)
     if (!node || node.closed) return false
     node.inputRegion = state.inputRegion
-    if (!sameGeometry(node.windowGeometry, state.windowGeometry)) {
-      node.windowGeometry = state.windowGeometry
-      this.#unfitted.add(node)
-    }
     const listed = state.subsurfacesBelow.length + state.subsurfacesAbove.length
     if (listed + node.below.length + node.above.length === 0) return true
     if (this.#setChildren(node, state)) this.#layout(node)
     return true
   }
 
-  resize(key: string, { width, height }: Size): void {
+  /**
+   * Gives the surface the size and the window of a commit, which go with its frame. Without the
+   * frame that they are about, the surface keeps its old picture, and all that goes with that.
+   */
+  draw(key: string, frame: CommitFrameValue, extent: FrameExtent): void {
     const node = this.#nodes.get(key)
-    if (!node || (node.width === width && node.height === height)) return
-    node.width = width
-    node.height = height
-    this.#unfitted.add(topOf(node))
-    this.#move(node, { ...node.placement, width, height })
+    if (!node) return
+    if (frame !== CommitFrame.None) node.outdated = frame === CommitFrame.Missing
+    if (node.outdated) return
+    this.#resize(node, extent)
+    if (frame === CommitFrame.Arrived) this.#setDrawn(node, true)
   }
 
-  setDrawn(key: string, drawn: boolean): void {
+  /** The client took the frame away. */
+  clear(key: string): void {
     const node = this.#nodes.get(key)
-    if (!node || node.drawn === drawn) return
-    node.drawn = drawn
-    this.#layout(node)
+    if (node) this.#setDrawn(node, false)
+  }
+
+  /** Whether the page lacks the last frame that the client drew. */
+  isOutdated(key: string): boolean {
+    return this.#nodes.get(key)?.outdated ?? false
   }
 
   /** The surface is no subsurface any more, even if commits that name it are still to come. */
@@ -254,6 +276,7 @@ export class SurfaceTrees<Root> {
       windowGeometry: null,
       announced: false,
       drawn: false,
+      outdated: false,
       root: null,
       closed: false,
       parent: null,
@@ -266,6 +289,24 @@ export class SurfaceTrees<Root> {
     }
     this.#nodes.set(key, node)
     return node
+  }
+
+  #resize(node: SurfaceNode<Root>, { width, height, windowGeometry }: FrameExtent): void {
+    if (!sameGeometry(node.windowGeometry, windowGeometry)) {
+      node.windowGeometry = windowGeometry
+      this.#unfitted.add(node)
+    }
+    if (node.width === width && node.height === height) return
+    node.width = width
+    node.height = height
+    this.#unfitted.add(topOf(node))
+    this.#move(node, { ...node.placement, width, height })
+  }
+
+  #setDrawn(node: SurfaceNode<Root>, drawn: boolean): void {
+    if (node.drawn === drawn) return
+    node.drawn = drawn
+    this.#layout(node)
   }
 
   /** Returns whether anything changed. */

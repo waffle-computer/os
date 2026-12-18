@@ -42,7 +42,7 @@ import {
 } from './ports'
 import { WlKeyboardKeyState } from './protocol/enums'
 import { SurfaceInput, type InputHit } from './surface-input'
-import { SurfaceTrees } from './surface-tree'
+import { CommitFrame, SurfaceTrees, type CommitFrameValue } from './surface-tree'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import {
   WorkerInType,
@@ -120,8 +120,7 @@ interface PresentedSurface {
 interface ArrivedCommit {
   readonly key: string
   readonly payload: SurfaceCommitPayload
-  /** The page has new pixels for it, or its WebGPU frame. */
-  readonly hasImage: boolean
+  readonly frame: CommitFrameValue
 }
 
 interface MountedWindow {
@@ -1189,18 +1188,14 @@ export class CompositorHost {
     updates: readonly SurfaceCommitPayload[],
     present: (surfaces: readonly PresentedSurface[]) => Promise<unknown>,
   ): Promise<boolean> {
-    const arrivals: ArrivedCommit[] = []
-    for (const payload of updates) {
-      const key = keyOf(payload)
-      arrivals.push({ key, payload, hasImage: await this.#receiveImage(key, payload) })
-    }
+    const arrivals = await Promise.all(updates.map((payload) => this.#receive(payload)))
     if (this.#disposed) return false
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
-    const { key, payload: first, hasImage } = arrivals[0]!
+    const { key, payload: first, frame } = arrivals[0]!
     this.#fitRoots(arrivals[0])
-    const win = hasImage && this.#windowBySurface.get(key)
+    const win = frame === CommitFrame.Arrived && this.#windowBySurface.get(key)
     if (win) this.#commitSize(win, win.committed, first.answers)
-    if (hasImage && first.gpu) this.#mapRoot(key)
+    if (first.gpu) this.#mapRoot(key)
     if (presented.length === 0) return false
     try {
       await present(presented)
@@ -1208,41 +1203,48 @@ export class CompositorHost {
       this.#handlePresentError(error, presented)
       return false
     }
-    if (!first.unmapped) this.#mapRoot(key)
+    this.#mapRoot(key)
     return true
   }
 
-  /** Waits for a canvas for the commit's pixels, or for the page to have its WebGPU frame. */
-  async #receiveImage(key: string, payload: SurfaceCommitPayload): Promise<boolean> {
-    if (payload.pixels)
-      return this.#surfaces.has(key) || (await this.#mountSurface(payload)) !== null
-    return payload.gpu !== undefined && this.#gpu.commit(payload)
+  /** Waits for a canvas for the commit's pixels, or for its WebGPU frame to be on screen. */
+  async #receive(payload: SurfaceCommitPayload): Promise<ArrivedCommit> {
+    const key = keyOf(payload)
+    if (payload.gpu) {
+      const isShown = await this.#gpu.commit(payload)
+      return { key, payload, frame: isShown ? CommitFrame.Arrived : CommitFrame.Missing }
+    }
+    if (payload.pixels) {
+      const hasCanvas = this.#surfaces.has(key) || (await this.#mountSurface(payload)) !== null
+      return { key, payload, frame: hasCanvas ? CommitFrame.Arrived : CommitFrame.Missing }
+    }
+    return { key, payload, frame: payload.frameMissing ? CommitFrame.Missing : CommitFrame.None }
   }
 
   /**
    * Applies all of a commit but its pixels, and returns those if there are any to show. The frame
    * of a closed window or popup is dropped, because its canvas is about to go.
    */
-  #takeCommit({ key, payload, hasImage }: ArrivedCommit): PresentedSurface | null {
+  #takeCommit({ key, payload, frame }: ArrivedCommit): PresentedSurface | null {
     if (!this.#trees.commit(key, payload)) return null
     if (payload.unmapped) {
       this.#unmapSurface(key)
       return null
     }
-    // The last frame stays on screen, at its own size, while the page does not have the new one.
-    if (!hasImage && (payload.gpu || payload.bufferWaits)) return null
-    this.#trees.resize(key, { width: payload.logicalWidth, height: payload.logicalHeight })
-    if (!hasImage) return null
-    this.#trees.setDrawn(key, true)
+    this.#trees.draw(key, frame, {
+      width: payload.logicalWidth,
+      height: payload.logicalHeight,
+      windowGeometry: payload.windowGeometry,
+    })
     const surface = this.#surfaces.get(key)
-    const frame = toShmFrame(payload)
-    return surface && frame ? { payload, surface, frame } : null
+    const pixels = toShmFrame(payload)
+    return surface && pixels ? { payload, surface, frame: pixels } : null
   }
 
   /**
    * Fits each window and popup that changed to what its surfaces cover now. Only the commit of a
-   * window itself answers a configure: when another surface changes the window's size, that comes
-   * with the old answer.
+   * window itself answers a configure, and only with the frame that it is about: when something
+   * else changes the window's size, that comes with the old answer.
    */
   #fitRoots(commit?: ArrivedCommit): void {
     for (const fitted of this.#trees.fit()) {
@@ -1251,7 +1253,8 @@ export class CompositorHost {
       if (!win) continue
       // The text caret goes with the surface, also when the window manager hears nothing below.
       if (fitted.moved && win === this.#focusedWayland) this.#syncImeOrigin(win)
-      const answers = commit?.key === fitted.key ? commit.payload.answers : win.answers
+      const isAnswer = commit?.key === fitted.key && !this.#trees.isOutdated(fitted.key)
+      const answers = isAnswer ? commit.payload.answers : win.answers
       this.#commitSize(win, fitted.window, answers)
     }
   }
@@ -1265,8 +1268,9 @@ export class CompositorHost {
     this.#wm.run([{ kind: WmCommandKind.CommitSize, id: win.windowId, width, height, answers }])
   }
 
-  /** Shows the window or popup of this surface, if it has one, now that there is a frame in it. */
+  /** Shows the window or popup of this surface, if it has one, once there is a frame in it. */
   #mapRoot(key: string): void {
+    if (!this.#trees.placementOf(key).visible) return
     const win = this.#windowBySurface.get(key)
     if (win) this.#mapWindowInTree(win)
     const popup = this.#popups.getBySurfaceKey(key)
@@ -1295,7 +1299,7 @@ export class CompositorHost {
 
   #unmapSurface(key: string): void {
     this.#surfaces.get(key)?.displaySurface.unmap()
-    this.#trees.setDrawn(key, false)
+    this.#trees.clear(key)
     const popup = this.#popups.getBySurfaceKey(key)
     if (popup) this.#popups.markMapped(popup, false)
     const win = this.#windowBySurface.get(key)

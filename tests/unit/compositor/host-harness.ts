@@ -78,7 +78,7 @@ export function makeShmCommit(
     surfaceIncarnation: 1,
     commitSeq: 1,
     unmapped: false,
-    bufferWaits: false,
+    frameMissing: false,
     logicalWidth: width,
     logicalHeight: height,
     bufferWidth: width,

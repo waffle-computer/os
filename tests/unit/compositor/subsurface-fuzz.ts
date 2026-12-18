@@ -1,15 +1,13 @@
 import { expect } from 'bun:test'
 import {
-  InterfaceName,
-  WlBufferEvent,
-  WlBufferRequest,
   WlCallbackEvent,
   WlDisplayEvent,
   WlSurfaceRequest,
   WorkerOutType,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
-import { encodeWaylandReq } from '../../wayland-helpers'
+import { FuzzBuffers } from './fuzz-buffers'
+import { FuzzGpu } from './fuzz-gpu'
 import { InputFuzz } from './input-fuzz'
 import { layer, type Page, type Screen } from './page-harness'
 import { createRandom, type Random } from './seeded-random'
@@ -21,7 +19,6 @@ import {
   CLIENT,
   closePopup,
   commit,
-  createBuffer,
   createSurface,
   destroySurface,
   getPointer,
@@ -38,6 +35,7 @@ import {
   setDesync,
   setGeometry,
   setInputRegion,
+  setScale,
   setSync,
   surface,
   unmap,
@@ -49,6 +47,9 @@ const FIRST_NEW_ID = 100
 /** Surfaces that are subsurfaces of each other and of the windows and the popup. */
 const LOOSE = [Id.Grandchild, Id.Inner, 40, 41, 42]
 const SIZES = [2, 4, 6, 8, 10, 12, 14, WIDE]
+const SCALES = [1, 2]
+/** How many of its surfaces a client draws with WebGPU. */
+const GPU_SHARES = [0, 0.4, 0.4, 1]
 const ROUNDS = 12
 const CHUNKS_PER_ROUND = 5
 const MAX_OPS_PER_CHUNK = 7
@@ -83,13 +84,15 @@ function namedSurfaces(message: WorkerOutMessage): readonly string[] {
  */
 export class SubsurfaceFuzz {
   readonly #page: Page
-  readonly #model = new WaylandModel()
+  readonly #model: WaylandModel
+  readonly #gpu: FuzzGpu
+  readonly #gpuShare: number
   readonly #random: Random
   readonly #input: InputFuzz
   readonly #log: string[] = []
   /** The live `wl_subsurface` of each surface, also after its parent was destroyed. */
   readonly #roles = new Map<number, number>()
-  readonly #buffers = new Set<number>()
+  readonly #buffers: FuzzBuffers
   /** The surfaces that the worker said are gone, in the messages up to this one. */
   readonly #retired = new Set<string>()
   #seenMessages = 0
@@ -101,6 +104,10 @@ export class SubsurfaceFuzz {
   constructor(page: Page, seed: number) {
     this.#page = page
     this.#random = createRandom(seed)
+    this.#model = new WaylandModel((ticket) => page.gpu.shown.has(ticket))
+    this.#gpu = new FuzzGpu(page, this.#model, () => this.#newId())
+    this.#buffers = new FuzzBuffers(page, this.#gpu, this.#random, () => this.#newId())
+    this.#gpuShare = this.#random.pick(GPU_SHARES)
     this.#input = new InputFuzz(page, this.#model, this.#random)
     const setsGeometry = () => this.#random.chance(0.5)
     this.#roots = [
@@ -129,9 +136,12 @@ export class SubsurfaceFuzz {
         isOpen: false,
       },
     ]
-    for (const id of [Id.Parent, Id.Other, Id.Child, Id.Grandchild, Id.Inner]) {
-      this.#model.create(id)
-    }
+    for (const id of [Id.Parent, Id.Other, Id.Child, Id.Grandchild, Id.Inner]) this.#create(id)
+  }
+
+  #create(id: number): void {
+    this.#model.create(id)
+    this.#gpu.setUse(id, this.#random.chance(this.#gpuShare))
   }
 
   async run(): Promise<void> {
@@ -152,13 +162,14 @@ export class SubsurfaceFuzz {
   async #sendChunk(): Promise<void> {
     for (const id of this.#missing.splice(0)) {
       this.#do(`create ${id}`, createSurface(id))
-      this.#model.create(id)
+      this.#create(id)
     }
+    this.#gpu.listen()
     const ops = 1 + this.#random.below(MAX_OPS_PER_CHUNK)
     for (let op = 0; op < ops; op++) this.#clientStep()
     await this.#flush()
     if (this.#random.chance(0.3)) await this.#toggleRoot(this.#random.pick(this.#roots))
-    this.#pageStep()
+    await this.#pageStep()
   }
 
   async #flush(): Promise<void> {
@@ -168,6 +179,7 @@ export class SubsurfaceFuzz {
       (e) => e.objectId === DISPLAY_OBJECT && e.opcode === WlDisplayEvent.Error,
     )
     if (failed) throw new Error(`protocol error on object ${failed.args[0]}`)
+    this.#gpu.listen()
   }
 
   #events() {
@@ -187,6 +199,10 @@ export class SubsurfaceFuzz {
   #clientStep(): void {
     const { pick, below: roll } = this.#random
     const target = this.#model.get(pick(this.#alive()))
+    if (this.#gpu.canDraw(target.id) && roll(15) === 0) {
+      this.#do(`unbind ${target.id}`, this.#gpu.unbind(target.id))
+      return
+    }
     if (!LOOSE.includes(target.id) || roll(10) < 5) {
       this.#commit(target)
       return
@@ -215,15 +231,18 @@ export class SubsurfaceFuzz {
 
   #commit({ id }: ModelSurface): void {
     const { chance } = this.#random
+    if (chance(0.05)) this.#switchKind(id)
     const root = this.#roots.find((candidate) => candidate.id === id)
-    const buffer = this.#pickBuffer(root)
+    const { size: buffer, requests, ticket } = this.#buffers.attach(id, this.#pickBuffer(id, root))
+    const scale = chance(0.15) ? this.#random.pick(SCALES) : undefined
     const input = chance(0.2) ? this.#randomRect() : undefined
     const callback = chance(0.3) ? this.#newId() : undefined
-    const geometry = root && this.#pickGeometry(root, buffer)
-    const what = { buffer, input, geometry, callback }
+    const geometry = root && this.#pickGeometry(root, buffer, scale)
+    const what = { buffer, ticket, scale, input, geometry, callback }
     this.#do(
       `commit ${id} ${JSON.stringify(what)}`,
-      this.#attach(id, buffer),
+      requests,
+      scale ? setScale(id, scale) : [],
       input ? setInputRegion(id, [input.x, input.y, input.width, input.height]) : [],
       root && geometry ? setGeometry(root.xdgId, geometry) : [],
       callback ? surface(id, WlSurfaceRequest.Frame, [callback]) : [],
@@ -232,35 +251,44 @@ export class SubsurfaceFuzz {
     this.#model.commit(id, what)
   }
 
+  /** The client goes on to draw the surface with the other kind of buffers. */
+  #switchKind(id: number): void {
+    const isGpu = !this.#gpu.isUsedBy(id)
+    this.#do(`${id} uses ${isGpu ? 'WebGPU' : 'SHM'}`, this.#gpu.unbind(id))
+    this.#gpu.setUse(id, isGpu)
+  }
+
   /** A client may only set one with a buffer, and where its surface is. */
-  #pickGeometry(root: Root, buffer: number | null | undefined): ModelRect | undefined {
+  #pickGeometry(
+    { id, setsGeometry }: Root,
+    buffer: number | null | undefined,
+    scale: number | undefined,
+  ): ModelRect | undefined {
     const { below: roll, chance } = this.#random
-    const size = buffer ?? this.#model.get(root.id).buffer
-    if (!root.setsGeometry || size === null || chance(0.6)) return undefined
+    const before = this.#model.get(id)
+    const drawn = buffer ?? before.buffer
+    if (!setsGeometry || drawn === null || chance(0.6)) return undefined
+    const size = drawn / (scale ?? before.scale)
     const x = roll(size + 6) - 6
     const y = roll(size + 6) - 6
     return { x, y, width: Math.max(1, 1 - x) + roll(16), height: Math.max(1, 1 - y) + roll(16) }
   }
 
   /** Windows and popups take no buffer before they are open, and are closed some other way. */
-  #pickBuffer(root: Root | undefined): number | null | undefined {
+  #pickBuffer(id: number, root: Root | undefined): number | null | undefined {
     const { chance, pick } = this.#random
     if (root && !root.isOpen) return undefined
     if (chance(0.35)) return undefined
     if (!root && chance(0.15)) return null
-    return pick(SIZES)
+    if (!this.#gpu.isUsedBy(id)) return pick(SIZES)
+    if (!this.#gpu.hasBinding(id)) this.#bind(id)
+    return this.#gpu.canDraw(id) ? pick(SIZES) : undefined
   }
 
-  #attach(id: number, size: number | null | undefined): readonly Uint8Array[] {
-    if (size === undefined) return []
-    if (size === null) return [surface(id, WlSurfaceRequest.Attach, [0, 0, 0])]
-    const buffer = this.#newId()
-    this.#buffers.add(buffer)
-    return [
-      createBuffer(buffer, size),
-      surface(id, WlSurfaceRequest.Attach, [buffer, 0, 0]),
-      surface(id, WlSurfaceRequest.DamageBuffer, [0, 0, size, size]),
-    ]
+  /** The worker answers in the surface's turn, so nothing may hold that up. */
+  #bind(id: number): void {
+    this.#page.gate.release()
+    this.#do(`bind ${id}`, this.#gpu.bind(id))
   }
 
   #randomRect(): ModelRect {
@@ -301,6 +329,8 @@ export class SubsurfaceFuzz {
       roleFirst ? leaves : [],
       destroySurface(id),
       !roleFirst && roleLast ? leaves : [],
+      this.#gpu.unbind(id),
+      this.#buffers.dropOf(id),
     )
     this.#roles.delete(id)
     this.#model.destroy(id)
@@ -347,7 +377,7 @@ export class SubsurfaceFuzz {
       await this.#flush()
       return
     }
-    if (root === popup && this.#model.get(window!.id).buffer === null) return
+    if (root === popup && this.#model.shown(window!.id).length === 0) return
     this.#do(`open ${root.id}`, root.open)
     this.#model.commit(root.id, {})
     await this.#configure(root)
@@ -355,7 +385,7 @@ export class SubsurfaceFuzz {
 
   #close(root: Root): void {
     this.#input.rootCloses(root.id)
-    this.#do(`close ${root.id}`, root.close)
+    this.#do(`close ${root.id}`, this.#gpu.unbind(root.id), root.close)
     this.#model.commit(root.id, { buffer: null })
     root.isOpen = false
   }
@@ -364,7 +394,7 @@ export class SubsurfaceFuzz {
   async #remap(root: Root): Promise<void> {
     if (this.#model.get(root.id).buffer === null) return
     this.#input.rootCloses(root.id)
-    this.#do(`remap ${root.id}`, unmap(root.id), commit(root.id))
+    this.#do(`remap ${root.id}`, this.#gpu.unbind(root.id), unmap(root.id), commit(root.id))
     this.#model.commit(root.id, { buffer: null })
     this.#model.commit(root.id, {})
     await this.#configure(root)
@@ -377,8 +407,8 @@ export class SubsurfaceFuzz {
   }
 
   /** Holds work back, or lets some of it go on. */
-  #pageStep(): void {
-    const { gate, host } = this.#page
+  async #pageStep(): Promise<void> {
+    const { gate, gpu, host } = this.#page
     const size = this.#random.pick(SIZES)
     const steps: readonly (readonly [string, () => void])[] = [
       [`hold reads of ${size}`, () => gate.hold(size)],
@@ -386,18 +416,26 @@ export class SubsurfaceFuzz {
       ['hold frames', () => (host.display.hold = true)],
       ['latch frames', () => host.display.latch()],
       ['show frames', () => host.display.settle()],
+      ['hold WebGPU frames', () => (gpu.hold = true)],
+      ['show WebGPU frames', () => gpu.show()],
+      ['show WebGPU frames, and tell nobody', () => gpu.publish()],
+      ['lose WebGPU frames', () => gpu.drop()],
       ['animation frame', () => this.#page.step()],
       ['nothing', () => {}],
     ]
     const [what, step] = this.#random.pick(steps)
     this.#log.push(`(${what})`)
+    const mayShowGpu = gpu.inFlight > 0
     step()
+    if (!mayShowGpu) this.#checkFit()
+    await new Promise((resolve) => setTimeout(resolve, 0))
     this.#checkFit()
   }
 
   /**
    * At every moment, a canvas has the size of the frame in it, and a window without a geometry of
-   * its own is what its canvases cover. So none is ever ahead of its pixels.
+   * its own is what its canvases cover. So none is ever ahead of its pixels. WebGPU frames are on
+   * screen a moment before the page hears of it.
    */
   #checkFit(): void {
     for (const { id, setsGeometry } of this.#roots) {
@@ -405,38 +443,64 @@ export class SubsurfaceFuzz {
       if (boxes.length === 0) continue
       const covered = boxAround(boxes.map((b) => b.box))
       if (!setsGeometry) expect(this.#page.window(id)).toEqual(covered)
-      if (this.#page.host.display.inFlight > 0) continue
-      expect(boxes.map((b) => b.frameWidth)).toEqual(boxes.map((b) => b.box.width))
+      if (this.#page.host.display.inFlight + this.#page.gpu.inFlight > 0) continue
+      for (const { box, frameWidth } of boxes) expect(SCALES).toContain(frameWidth! / box.width)
     }
   }
 
   async #checkRound(): Promise<void> {
-    const { gate, host } = this.#page
+    const { gate, gpu, host } = this.#page
     this.#log.push('(check)')
     gate.release()
     host.display.hold = false
     host.display.settle()
+    gpu.hold = false
+    gpu.show()
+    await this.#gpuSettles()
     await this.#page.shows(this.#expectedScreen())
     this.#checkFit()
+    await this.#checkSizes()
     await this.#checkWindows()
     await this.#checkOrder()
     this.#checkRetired()
     await this.#checkCallbacks()
     const roots = this.#mapped().map(({ id }) => id)
     for (let probe = 0; probe < PROBES; probe++) this.#log.push(await this.#input.probe(roots))
-    await this.#dropReleasedBuffers()
+    this.#chunk.push(...this.#buffers.dropReleased())
+    await this.#flush()
+  }
+
+  /** Waits until each WebGPU frame is either on screen or lost for good. */
+  async #gpuSettles(): Promise<void> {
+    const owed = () =>
+      Array.from(this.#model.surfaces.values()).filter((surface) => this.#gpu.isOwed(surface))
+    const isSettled = () => {
+      this.#gpu.listen()
+      return owed().length === 0
+    }
+    await this.#page.until(isSettled, () => `the WebGPU frames of ${owed().map(({ id }) => id)}`)
   }
 
   #mapped(): Root[] {
-    return this.#roots.filter((root) => root.isOpen && this.#model.get(root.id).buffer !== null)
+    return this.#roots.filter((root) => root.isOpen && this.#model.shown(root.id).length > 0)
   }
 
   #expectedScreen(): Screen {
     return Object.fromEntries(
       this.#mapped().map(({ id }) => [
         id,
-        this.#model.shown(id).map((shown) => layer(shown.surface.id, shown.size, shown.x, shown.y)),
+        this.#model
+          .shown(id)
+          .map((shown) => layer(shown.surface.id, shown.buffer, shown.x, shown.y)),
       ]),
+    )
+  }
+
+  async #checkSizes(): Promise<void> {
+    await this.#matches(
+      'sizes',
+      (id) => this.#page.boxes(id).map(({ box }) => box.width),
+      (id) => this.#model.shown(id).map(({ size }) => size),
     )
   }
 
@@ -503,42 +567,28 @@ export class SubsurfaceFuzz {
     )
     const done = answered()
     for (const { id, waiting } of this.#model.surfaces.values()) {
-      const early = waiting.find(({ change }) => change.callback && done.has(change.callback))
+      const early = waiting.find(
+        ({ change, mayAnswerEarly }) =>
+          !mayAnswerEarly && change.callback && done.has(change.callback),
+      )
       if (early) throw new Error(`callback ${early.change.callback} of ${id} came too early`)
     }
     due.clear()
   }
 
-  /** No buffer is released twice. A client destroys one after its release. */
-  async #dropReleasedBuffers(): Promise<void> {
-    for (const buffer of this.#buffers) {
-      const count = this.#releases(buffer)
-      if (count > 1) throw new Error(`buffer ${buffer} was released ${count} times`)
-      if (count === 0) continue
-      this.#buffers.delete(buffer)
-      const request = WlBufferRequest.Destroy
-      this.#chunk.push(encodeWaylandReq(buffer, InterfaceName.WlBuffer, request))
-    }
-    await this.#flush()
-  }
-
-  #releases(buffer: number): number {
-    return this.#events().filter(
-      ({ objectId, opcode }) => objectId === buffer && opcode === WlBufferEvent.Release,
-    ).length
-  }
-
   /** In the end the page keeps nothing, and the client has every buffer back. */
   async #destroyAll(): Promise<void> {
     for (const root of this.#roots.toReversed()) if (root.isOpen) this.#close(root)
-    for (const id of this.#alive()) this.#do(`destroy ${id}`, destroySurface(id))
+    for (const id of this.#alive()) {
+      this.#do(`destroy ${id}`, destroySurface(id), this.#gpu.unbind(id), this.#buffers.dropOf(id))
+    }
     await this.#flush()
-    const { host } = this.#page
-    const kept = () => Array.from(this.#buffers).filter((buffer) => this.#releases(buffer) !== 1)
+    const { host } = this.#page.host
+    const kept = () => this.#buffers.unreleased()
     await this.#page.until(
-      () => host.host.surfaceCount === 0 && kept().length === 0,
+      () => host.surfaceCount + host.gpuBindingCount + kept().length === 0,
       () =>
-        `${this.#log.join('\n')}\n${host.host.surfaceCount} canvases and buffers ${kept()} to go`,
+        `${this.#log.join('\n')}\n${host.surfaceCount} canvases, ${host.gpuBindingCount} bindings and buffers ${kept()} to go`,
     )
   }
 }

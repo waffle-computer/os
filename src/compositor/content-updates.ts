@@ -5,8 +5,10 @@ import type { ShmManager } from './shm'
 import { childrenOf, isEffectivelySynchronized, removeSubsurface } from './subsurfaces'
 import {
   emptyPendingState,
+  HoldStage,
   requestedViewport,
   SurfaceRole,
+  type BufferHold,
   type ContentUpdate,
   type PendingSurfaceState,
   type PlacedSubsurface,
@@ -28,7 +30,6 @@ export interface UpdateContext {
 /** An applied commit. Its window's role object fills in what only that knows. */
 export interface AppliedCommit extends SurfaceCommitEvent {
   windowGeometry: SurfaceCommitEvent['windowGeometry']
-  geometrySet: boolean
   answers: SurfaceCommitEvent['answers']
 }
 
@@ -105,7 +106,9 @@ function mergeState(
     if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
     target.attachChanged = true
     target.pendingBuffer = newer.pendingBuffer
+    target.frameDiscarded = false
   }
+  if (newer.frameDiscarded) discardFrame(ctx, target)
   target.offsetX += newer.offsetX
   target.offsetY += newer.offsetY
   for (const rect of newer.surfaceDamage) target.surfaceDamage.push(rect)
@@ -123,6 +126,14 @@ function mergeState(
   target.bufferTransform = newer.bufferTransform ?? target.bufferTransform
   target.viewport = newer.viewport
   target.stack = newer.stack ?? target.stack
+}
+
+/** The lost frame replaced the one before, which would show at the size and scale of the lost one. */
+function discardFrame(ctx: UpdateContext, state: PendingSurfaceState): void {
+  if (state.pendingBuffer) supersedeBuffer(ctx, state.pendingBuffer, null)
+  state.pendingBuffer = null
+  state.attachChanged = false
+  state.frameDiscarded = true
 }
 
 function supersedeBuffer(
@@ -157,6 +168,8 @@ function applyState(
     surface.committedStack = { below: below.filter(exists), above: above.filter(exists) }
   }
   if (state.attachChanged) replaceCommittedBuffer(ctx, surface, state.pendingBuffer)
+  // The client has replaced the buffer, even though its new frame got lost.
+  if (state.frameDiscarded && surface.hold) endHold(ctx, surface.hold)
   if (state.bufferScale !== null) surface.committedScale = state.bufferScale
   if (state.bufferTransform !== null) surface.committedTransform = state.bufferTransform
   if (state.opaqueRegionChanged) surface.committedOpaqueRegion = state.opaqueRegion
@@ -171,15 +184,28 @@ function applyState(
 
 /** The update held the next buffer since its commit, so only the previous one changes hands. */
 function replaceCommittedBuffer(
-  { shm }: UpdateContext,
+  ctx: UpdateContext,
   surface: SurfaceState,
   next: SurfaceBuffer | null,
 ): void {
-  const previous = surface.committedBuffer
-  const released = surface.committedBufferReleased
+  const previous = surface.hold
   surface.committedBuffer = next
-  surface.committedBufferReleased = false
-  if (previous?.kind === BufferKind.Shm && !released) shm.releaseBuffer(previous)
+  surface.hold = next?.kind === BufferKind.Shm ? { buffer: next, stage: HoldStage.Unread } : null
+  if (previous) endHold(ctx, previous)
+}
+
+export function endHold({ shm }: Pick<UpdateContext, 'shm'>, hold: BufferHold): void {
+  if (hold.stage === HoldStage.Ended) return
+  hold.stage = HoldStage.Ended
+  shm.releaseBuffer(hold.buffer)
+}
+
+/** Has the page get the pixels of a surface that it draws, unless it has them already. */
+function readHold(surface: SurfaceState): BufferHold | null {
+  const { hold } = surface
+  if (!hold || hold.stage === HoldStage.Ended || !isDrawn(surface)) return null
+  hold.stage = HoldStage.Reading
+  return hold
 }
 
 function isDrawn({ role, roleObjectId }: SurfaceState): boolean {
@@ -198,7 +224,7 @@ function describeCommit(
 ): AppliedCommit {
   surface.commitSeq++
   const committed = surface.committedBuffer
-  const unread = committed !== null && !surface.committedBufferReleased
+  const toRead = readHold(surface)
   return {
     connectionGen,
     surfaceId: surface.id,
@@ -207,8 +233,8 @@ function describeCommit(
     buffer: committed?.kind === BufferKind.Shm ? shm.snapshotBuffer(committed) : null,
     webGpuBuffer: committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null,
     bufferChanged: state.attachChanged,
-    bufferNeedsRead: unread && isDrawn(surface),
-    bufferWaits: unread && committed.kind === BufferKind.Shm && !isDrawn(surface),
+    toRead,
+    frameMissing: state.frameDiscarded || surface.hold?.stage === HoldStage.Unread,
     surfaceDamage: state.surfaceDamage,
     bufferDamage: state.bufferDamage,
     bufferScale: surface.committedScale,
@@ -219,7 +245,6 @@ function describeCommit(
     inputRegion: surface.committedInputRegion,
     viewport: surface.committedViewport,
     windowGeometry: null,
-    geometrySet: false,
     answers: NO_CONFIGURE,
     subsurfacesBelow: surface.committedStack.below.map(snapshotSubsurface),
     subsurfacesAbove: surface.committedStack.above.map(snapshotSubsurface),
@@ -229,11 +254,12 @@ function describeCommit(
 
 /** A buffer the surface committed before it became a subsurface, which nothing has read yet. */
 export function showUnreadBuffer(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate {
-  const buffer = surface.committedBuffer
-  if (buffer?.kind !== BufferKind.Shm || surface.committedBufferReleased) return []
+  const { hold } = surface
+  if (hold?.stage !== HoldStage.Unread) return []
+  const { width, height } = hold.buffer
   const state = emptyPendingState()
   state.attachChanged = true
-  state.bufferDamage.push({ x: 0, y: 0, width: buffer.width, height: buffer.height })
+  state.bufferDamage.push({ x: 0, y: 0, width, height })
   return [describeCommit(ctx, surface, state)]
 }
 

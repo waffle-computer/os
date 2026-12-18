@@ -1,4 +1,6 @@
 import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { BufferHold } from './surface'
+
 export const FdKind = {
   File: 'file',
   PipeRead: 'pipe-read',
@@ -140,9 +142,13 @@ export interface SurfaceCommitEvent {
   readonly buffer: CommittedBufferSnapshot | null
   readonly webGpuBuffer: CommittedWebGpuBufferSnapshot | null
   readonly bufferChanged: boolean
-  readonly bufferNeedsRead: boolean
-  /** Nobody has read the buffer, because the surface has no role that shows it yet. */
-  readonly bufferWaits: boolean
+  /** The hold on `buffer` if the page is to get its pixels, for `WaylandConnection.beginRead`. */
+  readonly toRead: BufferHold | null
+  /**
+   * The page does not get the frame that the commit is about. Nothing shows the surface yet, or its
+   * WebGPU binding ended before the commit applied.
+   */
+  readonly frameMissing: boolean
   readonly surfaceDamage: readonly Rect[]
   readonly bufferDamage: readonly Rect[]
   readonly bufferScale: number
@@ -152,10 +158,8 @@ export interface SurfaceCommitEvent {
   readonly opaqueRegion: readonly Rect[] | null
   readonly inputRegion: readonly Rect[] | null
   readonly viewport: ViewportSnapshot | null
-  /** The part of the surface that is the window, or `null` without a buffer or a window. */
+  /** The part of the surface that the client set as its window. */
   readonly windowGeometry: Rect | null
-  /** The client set that itself. Otherwise the window is all that the surface's tree covers. */
-  readonly geometrySet: boolean
   /** The window manager's serial of the configure this commit answers. */
   readonly answers: ConfigureSerial
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]

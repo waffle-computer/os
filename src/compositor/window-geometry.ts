@@ -70,8 +70,8 @@ export function commitWindowGeometry(xdgSurface: XdgSurfaceState, commit: Commit
 }
 
 /**
- * The part of a surface that is the window, or `null` without a buffer. The rest is the client's
- * own shadow. Until the client sets one, the window is all that its surfaces cover now.
+ * The part of a surface that is the window as of its last commit, or `null` without a buffer. The
+ * page works out its own for a client that never set one, from the frames that it has.
  */
 export function windowGeometry(xdgSurface: XdgSurfaceState): Rect | null {
   return xdgSurface.setGeometry ?? treeBounds(xdgSurface.surface)

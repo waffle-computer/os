@@ -1,14 +1,18 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import type { SubsurfaceSnapshot } from '../../../src/compositor/index'
+import type { Rect, SubsurfaceSnapshot } from '../../../src/compositor/index'
 import {
+  CommitFrame,
   SurfaceTrees,
   type CommittedSurface,
+  type FrameExtent,
   type Placement,
 } from '../../../src/compositor/surface-tree'
+import type { Size } from '../../../src/wm'
 
 const CONNECTION = 1
 const WINDOW = 'window'
 const keyOf = (surfaceId: number) => `${CONNECTION}:${surfaceId}:1`
+const square = (size: number): Size => ({ width: size, height: size })
 
 let trees: SurfaceTrees<string>
 /** Every placement reported since the last call of `reported`. */
@@ -31,17 +35,20 @@ const child = (surfaceId: number, link = 1, x = 0, y = 0): SubsurfaceSnapshot =>
 })
 
 /** What the host does for a commit with a frame of 10 by 10. */
-function show(surfaceId: number, state: Partial<CommittedSurface> = {}): void {
+function show(surfaceId: number, state: Partial<CommittedSurface & FrameExtent> = {}): void {
+  const { windowGeometry = null, ...surface } = state
   trees.announce(keyOf(surfaceId))
-  place(surfaceId, state)
-  trees.resize(keyOf(surfaceId), { width: 10, height: 10 })
-  trees.setDrawn(keyOf(surfaceId), true)
+  place(surfaceId, surface)
+  trees.draw(keyOf(surfaceId), CommitFrame.Arrived, { ...square(10), windowGeometry })
 }
+
+/** A commit without a frame that gives the surface another size. */
+const resize = (surfaceId: number, extent: Size, windowGeometry: Rect | null = null) =>
+  trees.draw(keyOf(surfaceId), CommitFrame.None, { ...extent, windowGeometry })
 
 function place(surfaceId: number, state: Partial<CommittedSurface> = {}): boolean {
   return trees.commit(keyOf(surfaceId), {
     connectionGen: CONNECTION,
-    windowGeometry: null,
     inputRegion: null,
     subsurfacesBelow: [],
     subsurfacesAbove: [],
@@ -78,9 +85,9 @@ describe('places in a tree', () => {
     show(3)
     show(2, { subsurfacesAbove: [child(3)] })
     show(1, { subsurfacesAbove: [child(2)] })
-    trees.setDrawn(keyOf(2), false)
+    trees.clear(keyOf(2))
     expect([2, 3].map(where)).toEqual(['window 0,0 z1 hidden', 'window 0,0 z2 hidden'])
-    trees.setDrawn(keyOf(2), true)
+    show(2, { subsurfacesAbove: [child(3)] })
     expect([2, 3].map(where)).toEqual(['window 0,0 z1', 'window 0,0 z2'])
   })
 
@@ -199,14 +206,14 @@ describe('the rectangle of a window', () => {
     expect(fitted()).toEqual(['window 0,0 12x12'])
     show(1, { subsurfacesAbove: [child(2, 1, 2, 2)] })
     expect(fitted()).toEqual([])
-    trees.resize(keyOf(2), { width: 6, height: 20 })
+    resize(2, { width: 6, height: 20 })
     expect(fitted()).toEqual(['window 0,0 10x22'])
-    trees.resize(keyOf(2), { width: 4, height: 20 })
+    resize(2, { width: 4, height: 20 })
     expect(fitted()).toEqual([])
   })
 
   const removals: readonly (readonly [string, () => void])[] = [
-    ['its subsurface is hidden', () => trees.setDrawn(keyOf(2), false)],
+    ['its subsurface is hidden', () => trees.clear(keyOf(2))],
     ['its subsurface loses its role', () => unlink(2, 1)],
     ['its subsurface is destroyed', () => trees.forget(keyOf(2))],
     ['the window leaves its subsurface out', () => void place(1)],
@@ -240,18 +247,30 @@ describe('the rectangle of a window', () => {
     show(1, { windowGeometry, subsurfacesAbove: [child(2, 1, -20, -20)] })
     unlink(2, 1)
     expect(fitted()).toEqual([])
-    trees.resize(keyOf(1), { width: 30, height: 30 })
+    resize(1, square(30), windowGeometry)
     expect(trees.fit()).toMatchObject([
       { surface: { width: 30, height: 30 }, window: windowGeometry, moved: false },
     ])
   })
 
+  test('stays as it is while the page lacks the frame that a commit is about', () => {
+    const windowGeometry = { x: 1, y: 2, width: 18, height: 17 }
+    trees.draw(keyOf(1), CommitFrame.Missing, { ...square(20), windowGeometry })
+    resize(1, square(30), windowGeometry)
+    expect(fitted()).toEqual([])
+    expect(trees.isOutdated(keyOf(1))).toBe(true)
+    show(1, { windowGeometry })
+    expect(fitted()).toEqual(['window 1,2 18x17 moved'])
+    expect(trees.isOutdated(keyOf(1))).toBe(false)
+  })
+
   test('is not known before the window has a frame, nor after it closed', () => {
     trees.openRoot(keyOf(5), 'other')
-    place(5, { windowGeometry: { x: 1, y: 1, width: 5, height: 5 } })
+    const windowGeometry = { x: 1, y: 1, width: 5, height: 5 }
+    resize(5, square(10), windowGeometry)
     expect(fitted()).toEqual([])
     expect(trees.windowOf(keyOf(5))).toBeNull()
-    show(5, { windowGeometry: { x: 1, y: 1, width: 5, height: 5 } })
+    show(5, { windowGeometry })
     expect(fitted()).toEqual(['other 1,1 5x5 moved'])
     trees.closeRoot(keyOf(5))
     expect(fitted()).toEqual([])
@@ -282,9 +301,9 @@ describe('a hit test', () => {
     expect(inWindow()).toBeNull()
     show(1, { subsurfacesAbove: [child(2, 1, 4, 4)] })
     expect(inWindow()).toEqual({ x: 1, y: 1 })
-    trees.setDrawn(keyOf(2), false)
+    trees.clear(keyOf(2))
     expect(inWindow()).toBeNull()
-    trees.setDrawn(keyOf(2), true)
+    show(2)
     unlink(2, 1)
     expect(inWindow()).toBeNull()
     show(5, { subsurfacesAbove: [child(2, 2, 4, 4)] })

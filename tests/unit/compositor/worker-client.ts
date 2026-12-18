@@ -1,5 +1,8 @@
 import {
   InterfaceName,
+  WaffleWebgpuManagerV1Request,
+  WaffleWebgpuSurfaceV1Request,
+  WlBufferRequest,
   WlCompositorRequest,
   WlPointerRequest,
   WlRegionRequest,
@@ -22,7 +25,7 @@ import type { ReadGate } from './worker-harness'
 
 export const CLIENT = 1
 /** The name of the GPU manager global, the last one a graphics client is offered. */
-export const GPU_MANAGER_GLOBAL = 12
+const GPU_MANAGER_GLOBAL = 12
 
 export const Id = {
   Compositor: 3,
@@ -116,6 +119,49 @@ export const below = (id: number, sibling: number) =>
 export const above = (id: number, sibling: number) =>
   subsurface(id, WlSubsurfaceRequest.PlaceAbove, [sibling])
 export const destroySurface = (id: number) => surface(id, WlSurfaceRequest.Destroy)
+export const setScale = (id: number, scale: number) =>
+  surface(id, WlSurfaceRequest.SetBufferScale, [scale])
+export const destroyBuffer = (id: number) =>
+  encodeWaylandReq(id, InterfaceName.WlBuffer, WlBufferRequest.Destroy)
+
+export const bindGpuManager = bindWaylandGlobal(
+  GPU_MANAGER_GLOBAL,
+  InterfaceName.WaffleWebgpuManagerV1,
+  1,
+  Id.GpuManager,
+)
+/** Binds a surface to the client's WebGPU. Its frames may come once the worker has answered. */
+export const bindGpu = (id: number, surfaceId: number) =>
+  encodeWaylandReq(
+    Id.GpuManager,
+    InterfaceName.WaffleWebgpuManagerV1,
+    WaffleWebgpuManagerV1Request.GetSurface,
+    [id, surfaceId],
+  )
+export const unbindGpu = (id: number) =>
+  encodeWaylandReq(id, InterfaceName.WaffleWebgpuSurfaceV1, WaffleWebgpuSurfaceV1Request.Destroy)
+
+export interface GpuFrame {
+  readonly buffer: number
+  readonly ticket: number
+  readonly size: number
+}
+
+/** Makes a square frame of a binding the next buffer of its surface. */
+export const attachGpu = (
+  gpu: number,
+  surfaceId: number,
+  { buffer, ticket, size }: GpuFrame,
+  generation = 1,
+) => [
+  encodeWaylandReq(
+    gpu,
+    InterfaceName.WaffleWebgpuSurfaceV1,
+    WaffleWebgpuSurfaceV1Request.RedeemTicket,
+    [buffer, ticket, generation, size, size],
+  ),
+  surface(surfaceId, WlSurfaceRequest.Attach, [buffer, 0, 0]),
+]
 
 /** Globals, the surfaces, and one buffer of each width. */
 export const setup = [

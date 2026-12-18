@@ -1,4 +1,5 @@
 import type { WaylandConnection } from './connection'
+import { endHold } from './content-updates'
 import { logicalSurfaceSize, resolveBufferDamage, type BufferGeometry } from './damage'
 import {
   LocalListenerClient,
@@ -20,7 +21,6 @@ import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
-import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
 import type { ToplevelConfigureSpec } from './xdg'
 import {
@@ -117,7 +117,7 @@ function createCommitPayload(
     | 'windowGeometry'
     | 'answers'
     | 'hasFrameCallbacks'
-    | 'bufferWaits'
+    | 'frameMissing'
   >,
 ): SurfaceCommitPayload {
   return {
@@ -128,10 +128,10 @@ function createCommitPayload(
     inputRegion: event.inputRegion,
     subsurfacesBelow: event.subsurfacesBelow,
     subsurfacesAbove: event.subsurfacesAbove,
-    windowGeometry: event.geometrySet ? event.windowGeometry : null,
+    windowGeometry: event.windowGeometry,
     answers: event.answers,
     hasFrameCallbacks: event.hasFrameCallbacks,
-    bufferWaits: event.bufferWaits,
+    frameMissing: event.frameMissing,
     ...fields,
   }
 }
@@ -608,11 +608,8 @@ export class CompositorWorkerSession {
   /** The events of one update reach the host together, after all their surfaces sent before. */
   #queueCommit(conn: WaylandConnection, events: readonly SurfaceCommitEvent[]): void {
     if (events.length === 0) return
-    const pinned = events.map((event) => {
-      const shouldRead = Boolean(event.buffer && event.bufferNeedsRead)
-      return shouldRead ? (conn.retainShmBuffer(event.buffer!.bufferId) ?? null) : null
-    })
-    this.#turns.run(events.map(eventKey), () => this.#processCommit(conn, events, pinned))
+    for (const { toRead } of events) if (toRead) conn.beginRead(toRead)
+    this.#turns.run(events.map(eventKey), () => this.#processCommit(conn, events))
   }
 
   #tryQueueCursorCommit(event: SurfaceCommitEvent): boolean {
@@ -659,8 +656,9 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(connectionGen)
     if (!conn || conn.dead) return
     const surface = conn.surfaces.get(cursor.surfaceId)
-    const buf = surface?.committedBuffer
-    if (!surface || buf?.kind !== BufferKind.Shm || buf.destroyed) return
+    if (!surface?.hold || surface.hold.buffer.destroyed) return
+    const { hold } = surface
+    const buf = hold.buffer
     const scale = surface.committedScale > 0 ? surface.committedScale : 1
     const image: CursorImagePayload = {
       connectionGen,
@@ -674,18 +672,16 @@ export class CompositorWorkerSession {
       pixels: null,
     }
     if (buf.width / scale > MAX_CURSOR_LOGICAL_PX || buf.height / scale > MAX_CURSOR_LOGICAL_PX) {
-      conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
+      endHold(conn, hold)
       this.#queueCursor(connectionGen, async () => image)
       return
     }
-    const pin = conn.retainShmBuffer(buf.id)
-    if (!pin) return
+    conn.beginRead(hold)
     this.#queueCursor(connectionGen, async () => {
       try {
         return { ...image, pixels: await this.#readCursorPixels(conn, buf) }
       } finally {
-        conn.releaseShmBuffer(pin)
-        conn.releaseCommittedSurfaceBuffer(surface.id, buf.id)
+        conn.endRead(hold)
       }
     })
   }
@@ -791,7 +787,6 @@ export class CompositorWorkerSession {
   async #processCommit(
     conn: WaylandConnection,
     events: readonly SurfaceCommitEvent[],
-    pinned: readonly (ReturnType<WaylandConnection['retainShmBuffer']> | null)[],
   ): Promise<void> {
     try {
       if (this.#disposed || conn.dead) return
@@ -816,13 +811,7 @@ export class CompositorWorkerSession {
         transfers,
       )
     } finally {
-      for (let i = 0; i < events.length; i++) {
-        const pin = pinned[i]
-        if (!pin) continue
-        conn.releaseShmBuffer(pin)
-        const buf = events[i]!.buffer
-        if (buf) conn.releaseCommittedSurfaceBuffer(events[i]!.surfaceId, buf.bufferId)
-      }
+      for (const { toRead } of events) if (toRead) conn.endRead(toRead)
     }
   }
 
@@ -831,6 +820,7 @@ export class CompositorWorkerSession {
     event: SurfaceCommitEvent,
   ): Promise<SurfaceCommitPayload | null> {
     const key = eventKey(event)
+    if (event.frameMissing) this.#surfaceStates.delete(key)
     if (event.webGpuBuffer) {
       this.#surfaceStates.delete(key)
       const { width, height } = event.webGpuBuffer
@@ -880,7 +870,7 @@ export class CompositorWorkerSession {
     const logical = logicalSurfaceSize(nextGeom)
     const format = toPixelFormatName(buf.format)
     const state = this.#ensureSurfaceState(key)
-    const rects = event.bufferNeedsRead
+    const rects = event.toRead
       ? resolveBufferDamage(state.prevGeom, nextGeom, event.surfaceDamage, event.bufferDamage)
       : []
     if (rects.length === 0) {

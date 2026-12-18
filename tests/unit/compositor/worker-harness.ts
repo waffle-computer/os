@@ -15,6 +15,8 @@ const BYTES_PER_PIXEL = 4
 const WORD_BYTES = 4
 const FRAME_HEADER_WORDS = 2
 const HANG_CAP_MS = 4000
+/** Above every id that a test gives its objects. */
+const FIRST_SYNC_ID = 100_000
 
 interface ReadRequest {
   readonly id: number
@@ -37,6 +39,8 @@ interface ListenerRequest {
   readonly data: Uint8Array
 }
 
+export const pidOf = (client: number) => 10 + client
+
 /**
  * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
  * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release(16)`.
@@ -52,7 +56,7 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
   const heldWidths = new Set<number>()
   const held: ReadRequest[] = []
   let nextFile = 100
-  let nextSync = 1000
+  let nextSync = FIRST_SYNC_ID
 
   function deliver(client: number): void {
     const id = receivers.get(client)
@@ -118,7 +122,7 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
       client,
       generation: 1,
       graphicsEligible: true,
-      credentials: { pid: 10 + client, uid: 1000, gid: 1000 },
+      credentials: { pid: pidOf(client), uid: 1000, gid: 1000 },
     })
   }
 
@@ -146,13 +150,24 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     deliver(client)
   }
 
-  /** Sends the requests in one chunk and returns once the worker has handled all of them. */
-  async function send(client: number, requests: readonly Uint8Array[]): Promise<void> {
+  /**
+   * Sends the requests in one chunk and returns once the worker has handled all of them. `pass`
+   * hands it what it waits for meanwhile.
+   */
+  async function send(
+    client: number,
+    requests: readonly Uint8Array[],
+    pass: () => void = () => {},
+  ): Promise<void> {
     const callback = nextSync++
     const sync = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [callback])
     push(client, requests.concat(sync))
-    const done = () =>
-      events(client).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
+    const done = () => {
+      pass()
+      return events(client).some(
+        (e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done,
+      )
+    }
     await waitFor(done, 'the worker to handle the requests')
   }
 
