@@ -13,10 +13,27 @@ export const CHILD_SURFACE = 11
 export const ROOT_DISPLAY = 1
 export const CHILD_DISPLAY = 2
 
-export const CLOSE_WINDOW: WorkerOutMessage = {
-  type: WorkerOutType.ToplevelUnmapped,
-  connectionGen: 1,
-  toplevelId: 20,
+/** The last message about a surface, which the worker sends once nothing names it any more. */
+export function retire(h: HostHarness, surfaceId: number): void {
+  h.deliver({
+    type: WorkerOutType.SurfaceRetired,
+    connectionGen: 1,
+    surfaceId,
+    surfaceIncarnation: 1,
+  })
+}
+
+export function closeWindow(h: HostHarness): void {
+  h.deliver({ type: WorkerOutType.ToplevelUnmapped, connectionGen: 1, toplevelId: 20 })
+  retire(h, ROOT_SURFACE)
+}
+
+/** The surfaces whose canvases are in a window or popup. */
+export function surfacesOnPage(h: HostHarness): number[] {
+  const canvases = Array.from(h.display.canvases.values())
+  return canvases
+    .filter((canvas) => canvas.parentElement !== null)
+    .map((canvas) => Number(canvas.dataset.surface))
 }
 
 export const DISCONNECT: WorkerOutMessage = {
@@ -31,7 +48,7 @@ export const CHILD_SNAPSHOT = {
   incarnation: 1,
   x: 0,
   y: 0,
-  synchronized: true,
+  link: 1,
 } as const
 
 export function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {}): void {

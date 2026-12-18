@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   CompositorWorkerSession,
   InterfaceName,
+  WlCompositorRequest,
   WaylandServer,
   WlDataDeviceManagerRequest,
   WlDataDeviceRequest,
@@ -388,12 +389,16 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
           [5, 3],
         ),
       )
+      c.feed(bindWaylandGlobal(1, InterfaceName.WlCompositor, 6, 8))
+      c.feed(
+        encodeWaylandReq(8, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [10]),
+      )
     }
     server.dispatchTurn()
     tA.drainBytes()
     tB.drainBytes()
 
-    const serialA = cA.sendKeyboardEnter(10, [])
+    const serialA = cA.sendKeyboardEnter(10, [])!
     server.notifyKeyboardFocus(cA.connectionGen)
     cA.feed(
       encodeWaylandReq(
@@ -415,7 +420,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
     server.dispatchTurn()
     tA.drainBytes()
 
-    cB.sendKeyboardEnter(20, [])
+    cB.sendKeyboardEnter(10, [])
     server.notifyKeyboardFocus(cB.connectionGen)
     const eventsB = decodeWaylandEvents(tB.drainBytes(), {
       5: InterfaceName.WlDataDevice,

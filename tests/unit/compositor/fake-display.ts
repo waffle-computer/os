@@ -1,9 +1,10 @@
-import type {
-  DisplayHost,
-  DisplayHostGroupUpdate,
-  DisplayHostRevisionCommit,
-  DisplayHostShmFrame,
-  DisplayHostSurface,
+import {
+  DisplayFormat,
+  type DisplayHost,
+  type DisplayHostGroupUpdate,
+  type DisplayHostRevisionCommit,
+  type DisplayHostShmFrame,
+  type DisplayHostSurface,
 } from '../../../src/session/wayland'
 
 const PresentStage = {
@@ -37,6 +38,8 @@ export class FakeDisplay implements DisplayHost {
   presents = 0
   /** The frame each display surface shows, by surface id in creation order from 1. */
   readonly visible = new Map<number, DisplayHostShmFrame>()
+  /** The canvas of each display surface that is not disposed. */
+  readonly canvases = new Map<number, HTMLCanvasElement>()
   readonly #pending = new Set<PendingPresent>()
   readonly #disposed = new Set<number>()
   #nextSurfaceId = 1
@@ -45,8 +48,9 @@ export class FakeDisplay implements DisplayHost {
     return this.#pending.size
   }
 
-  createSurface(): DisplayHostSurface {
+  createSurface(canvas: HTMLCanvasElement): DisplayHostSurface {
     const id = this.#nextSurfaceId++
+    this.canvases.set(id, canvas)
     return {
       id,
       presentShm: (frame) => {
@@ -62,6 +66,7 @@ export class FakeDisplay implements DisplayHost {
       dispose: () => {
         if (this.#disposed.has(id)) return
         this.#disposed.add(id)
+        this.canvases.delete(id)
         this.#reject(id, 'Surface disposed', [PresentStage.Staged, PresentStage.Posted])
         this.#hide(id)
       },
@@ -80,6 +85,12 @@ export class FakeDisplay implements DisplayHost {
     if (frames.size !== updates.length) throw new Error('Duplicate surface in revision')
     const commit = { group, revision, latchedRevision: revision, applied: true }
     return this.#present(frames, PresentStage.Staged, commit)
+  }
+
+  /** A square WebGPU frame is on screen. Those come from the client, so the page has no pixels. */
+  showGpu(id: number, size: number): void {
+    const pixels = new ArrayBuffer(0)
+    this.visible.set(id, { width: size, height: size, format: DisplayFormat.Xrgb8888, pixels })
   }
 
   /** The page's animation frame: asks the worker to show every staged revision. */
