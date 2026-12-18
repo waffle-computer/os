@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   InterfaceName,
-  WaffleWebgpuManagerV1Request,
-  WaffleWebgpuSurfaceV1Request,
   WlBufferEvent,
   WlSubsurfaceRequest,
   WorkerOutType,
@@ -10,20 +8,24 @@ import {
   type SurfaceCommitPayload,
 } from '../../../src/compositor/index'
 import { SurfaceTurns } from '../../../src/compositor/surface-turns'
-import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
+import { encodeWaylandReq } from '../../wayland-helpers'
 import {
   ackConfigure,
+  bindGpu,
+  bindGpuManager,
   CLIENT,
   commit,
+  destroySurface,
   draw,
-  GPU_MANAGER_GLOBAL,
   Id,
   makeSubsurface,
   openPopup,
   openWindow,
   setup,
+  setupDrawn,
   SMALL,
   subsurface,
+  unbindGpu,
   unmap,
   WIDE,
 } from './worker-client'
@@ -46,7 +48,7 @@ async function anotherClientDraws(): Promise<void> {
   const other = 2
   const before = commitOrder(gate.emitted).length
   gate.connect(other)
-  await gate.send(other, setup.concat(draw(Id.Inner, Id.SmallBuffer)))
+  await gate.send(other, setupDrawn.concat(draw(Id.Inner, Id.SmallBuffer)))
   await commitsArrive(before + 1)
 }
 
@@ -61,7 +63,7 @@ describe('commits and unmaps of one window', () => {
 
   test('a subsurface unmap follows the window commit that is still being read', async () => {
     gate.hold(WIDE)
-    await gate.send(CLIENT, setup.concat(tree))
+    await gate.send(CLIENT, setupDrawn.concat(tree))
     await gate.reading()
     await gate.send(CLIENT, unmapChild)
     gate.release()
@@ -70,14 +72,14 @@ describe('commits and unmaps of one window', () => {
   })
 
   test('a subsurface unmap sent together with the window commit stays its own commit', async () => {
-    await gate.send(CLIENT, setup.concat(tree, unmapChild))
+    await gate.send(CLIENT, setupDrawn.concat(tree, unmapChild))
     await commitsArrive(2)
     expect(commitOrder(gate.emitted)).toEqual(treeThenUnmap)
   })
 
   test('two window commits sent together each carry their own subsurface state', async () => {
     const clearChild = [...unmap(Id.Child), ...draw(Id.Parent, Id.WideBuffer)]
-    await gate.send(CLIENT, setup.concat(tree, clearChild))
+    await gate.send(CLIENT, setupDrawn.concat(tree, clearChild))
     await commitsArrive(2)
     expect(commitOrder(gate.emitted)).toEqual([
       ['10', '11'],
@@ -89,7 +91,7 @@ describe('commits and unmaps of one window', () => {
     gate.hold(WIDE)
     await gate.send(
       CLIENT,
-      setup.concat(
+      setupDrawn.concat(
         makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
         ...draw(Id.Parent, Id.SmallBuffer),
         subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
@@ -107,30 +109,13 @@ describe('commits and unmaps of one window', () => {
     expect(commitOrder(gate.emitted)).toEqual([['10'], ['11'], ['10', '11 unmapped']])
   })
 
-  test('a new subsurface follows the window commit that places it', async () => {
-    gate.hold(WIDE)
-    await gate.send(
-      CLIENT,
-      setup.concat(
-        makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
-        subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
-        ...draw(Id.Parent, Id.WideBuffer),
-        ...draw(Id.Child, Id.SmallBuffer),
-      ),
-    )
-    await gate.reading()
-    gate.release()
-    await commitsArrive(2)
-    expect(commitOrder(gate.emitted)).toEqual([['10'], ['11']])
-  })
-
   test('a buffer replaced in the same chunk is released once, after its pixels are read', async () => {
     const releases = () =>
       gate
         .events(CLIENT)
         .filter((e) => e.objectId === Id.SmallBuffer && e.opcode === WlBufferEvent.Release)
     gate.hold(SMALL)
-    await gate.send(CLIENT, setup.concat(tree, unmapChild))
+    await gate.send(CLIENT, setupDrawn.concat(tree, unmapChild))
     await gate.reading()
     expect(releases()).toHaveLength(0)
     gate.release()
@@ -140,39 +125,52 @@ describe('commits and unmaps of one window', () => {
   })
 })
 
-describe('a subsurface GPU binding behind a window commit that is still being read', () => {
-  const bind = encodeWaylandReq(
-    Id.GpuManager,
-    InterfaceName.WaffleWebgpuManagerV1,
-    WaffleWebgpuManagerV1Request.GetSurface,
-    [Id.ChildGpu, Id.Child],
+test('a subsurface is retired after the last window commit that names it', async () => {
+  await gate.send(
+    CLIENT,
+    setupDrawn.concat(
+      makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+      ...draw(Id.Child, Id.SmallBuffer),
+      ...draw(Id.Parent, Id.WideBuffer),
+    ),
   )
-  const unbind = encodeWaylandReq(
-    Id.ChildGpu,
-    InterfaceName.WaffleWebgpuSurfaceV1,
-    WaffleWebgpuSurfaceV1Request.Destroy,
+  await commitsArrive(1)
+  gate.hold(WIDE)
+  await gate.send(CLIENT, draw(Id.Parent, Id.WideBuffer))
+  await gate.reading()
+  await gate.send(CLIENT, [destroySurface(Id.Child)])
+  gate.release()
+  await commitsArrive(2)
+  const retiredAt = () => gate.emitted.findIndex((m) => m.type === WorkerOutType.SurfaceRetired)
+  await gate.waitFor(() => retiredAt() >= 0, 'the subsurface to retire')
+  const namedAt = gate.emitted.findLastIndex(
+    (m) =>
+      m.type === WorkerOutType.SurfaceCommit &&
+      m.payload.subsurfacesAbove.some(({ surfaceId }) => surfaceId === Id.Child),
   )
+  expect(namedAt).toBeGreaterThan(0)
+  expect(retiredAt()).toBeGreaterThan(namedAt)
+})
+
+describe('a GPU binding behind a commit of its surface that is still being read', () => {
+  const bind = bindGpu(Id.ChildGpu, Id.Child)
   const types = () => gate.emitted.map((message) => message.type)
 
   beforeEach(async () => {
     gate.hold(WIDE)
     await gate.send(
       CLIENT,
-      setup.concat(
-        bindWaylandGlobal(
-          GPU_MANAGER_GLOBAL,
-          InterfaceName.WaffleWebgpuManagerV1,
-          1,
-          Id.GpuManager,
-        ),
+      setupDrawn.concat(
+        bindGpuManager,
         makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
-        ...draw(Id.Parent, Id.WideBuffer),
+        subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
+        ...draw(Id.Child, Id.WideBuffer),
       ),
     )
     await gate.reading()
   })
 
-  test('follows that commit, which places the subsurface', async () => {
+  test('follows that commit', async () => {
     gate.push(CLIENT, [bind])
     gate.release()
     await gate.waitFor(() => types().includes(WorkerOutType.GpuBind), 'the GPU binding')
@@ -180,9 +178,9 @@ describe('a subsurface GPU binding behind a window commit that is still being re
   })
 
   test('comes before its own removal', async () => {
-    gate.push(CLIENT, [bind, unbind])
+    gate.push(CLIENT, [bind, unbindGpu(Id.ChildGpu)])
     // Another surface's commit goes out only after the worker handled the chunk before it.
-    gate.push(CLIENT, draw(Id.Grandchild, Id.SmallBuffer))
+    gate.push(CLIENT, draw(Id.Parent, Id.SmallBuffer))
     await commitsArrive(1)
     gate.release()
     await gate.waitFor(() => types().includes(WorkerOutType.GpuBind), 'the GPU binding')
@@ -204,10 +202,28 @@ describe('a subsurface GPU binding behind a window commit that is still being re
 })
 
 describe('independent surfaces', () => {
+  test('a new subsurface does not wait for the window commit that places it', async () => {
+    gate.hold(WIDE)
+    await gate.send(
+      CLIENT,
+      setupDrawn.concat(
+        makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+        subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
+        ...draw(Id.Parent, Id.WideBuffer),
+        ...draw(Id.Child, Id.SmallBuffer),
+      ),
+    )
+    await gate.reading()
+    await commitsArrive(1)
+    gate.release()
+    await commitsArrive(2)
+    expect(commitOrder(gate.emitted)).toEqual([['11'], ['10']])
+  })
+
   test('a subsurface and other surfaces do not wait for a window that is still being read', async () => {
     await gate.send(
       CLIENT,
-      setup.concat(
+      setupDrawn.concat(
         makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
         subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
         ...draw(Id.Parent, Id.SmallBuffer),
@@ -220,7 +236,7 @@ describe('independent surfaces', () => {
     const others = draw(Id.Child, Id.SmallBuffer).concat(draw(Id.Grandchild, Id.SmallBuffer))
     await gate.send(CLIENT, others)
     await commitsArrive(3)
-    expect(commitOrder(gate.emitted)).toEqual([['10'], ['11'], ['12']])
+    expect(commitOrder(gate.emitted).toSorted()).toEqual([['10'], ['11'], ['12']])
     gate.release()
     await commitsArrive(4)
     expect(commitOrder(gate.emitted).at(-1)).toEqual(['10'])
@@ -230,9 +246,9 @@ describe('independent surfaces', () => {
     const other = 2
     gate.connect(other)
     gate.hold(WIDE)
-    await gate.send(CLIENT, setup.concat(draw(Id.Parent, Id.WideBuffer)))
+    await gate.send(CLIENT, setupDrawn.concat(draw(Id.Parent, Id.WideBuffer)))
     await gate.reading()
-    await gate.send(other, setup.concat(draw(Id.Child, Id.SmallBuffer)))
+    await gate.send(other, setupDrawn.concat(draw(Id.Child, Id.SmallBuffer)))
     await commitsArrive(1)
     expect(commitOrder(gate.emitted)).toEqual([['11']])
   })
@@ -253,7 +269,10 @@ describe('a window or popup reopened while its last frame is still being read', 
     const late = () =>
       gate.emitted
         .slice(reopenedAt)
-        .flatMap((m) => (m.type === WorkerOutType.SurfaceCommit ? [m.payload] : []))
+        .flatMap((m) => {
+          if (m.type === WorkerOutType.SurfaceTreeCommit) return m.updates
+          return m.type === WorkerOutType.SurfaceCommit ? [m.payload] : []
+        })
         .filter((payload) => payload.surfaceId === id)
     await gate.waitFor(() => late().length >= 2, 'the frame and the unmap')
     return late().filter((payload) => !payload.unmapped)
@@ -287,30 +306,29 @@ describe('a window or popup reopened while its last frame is still being read', 
     expect(last.payload.fullFrame).toBe(true)
   })
 
-  test('a late subsurface frame cannot draw in the new window', async () => {
+  test('its surface is retired after its last commit, and its subsurface is not', async () => {
     await gate.send(CLIENT, setup.concat(openWindow))
     await ackConfigure(gate, Id.ParentXdg)
     await gate.send(CLIENT, [
       makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
-      subsurface(Id.ChildSub, WlSubsurfaceRequest.SetDesync),
-      ...draw(Id.Parent, Id.SmallBuffer),
+      ...draw(Id.Child, Id.SmallBuffer),
     ])
-    gate.hold(WIDE)
-    await gate.send(CLIENT, draw(Id.Child, Id.WideBuffer))
-    await gate.reading()
-    await gate.send(CLIENT, unmap(Id.Parent).concat(commit(Id.Parent)))
-    await gate.send(CLIENT, draw(Id.Child, Id.SmallBuffer))
-    gate.release()
-    const childFrames = () =>
-      gate.emitted.flatMap((m) =>
-        m.type === WorkerOutType.SurfaceCommit && m.payload.surfaceId === Id.Child
-          ? [m.payload]
-          : [],
-      )
-    await gate.waitFor(() => childFrames().length >= 2, 'both subsurface frames')
-    const late = childFrames().find((frame) => frame.bufferWidth === WIDE)!
-    const next = childFrames().find((frame) => frame.bufferWidth === SMALL)!
-    expect(next.surfaceIncarnation).not.toBe(late.surfaceIncarnation)
+    const [late] = await reopenDuringRead(Id.Parent)
+    const last = gate.emitted.findLastIndex(
+      (m) =>
+        m.type === WorkerOutType.SurfaceTreeCommit &&
+        m.updates[0]!.surfaceIncarnation === late!.surfaceIncarnation,
+    )
+    const retired = gate.emitted.flatMap((m, index) =>
+      m.type === WorkerOutType.SurfaceRetired ? [{ ...m, index }] : [],
+    )
+    expect(retired).toEqual([
+      expect.objectContaining({
+        surfaceId: Id.Parent,
+        surfaceIncarnation: late!.surfaceIncarnation,
+      }),
+    ])
+    expect(retired[0]!.index).toBeGreaterThan(last)
   })
 
   test('the late frame cannot map the new popup', async () => {
@@ -340,4 +358,24 @@ test('work that fails does not hold up what follows it', async () => {
   })
   await last.promise
   expect(ran).toEqual(['after the failure'])
+})
+
+test('the last work of a surface waits for all work of its client, and holds none up', async () => {
+  const turns = new SurfaceTurns()
+  const ran: string[] = []
+  const reading = Promise.withResolvers<void>()
+  const last = Promise.withResolvers<void>()
+  const work = (what: string) => async () => void ran.push(what)
+  turns.run(['1:10:1'], () => reading.promise.then(work('the window')))
+  turns.runLast(1, '1:11:2', async () => {
+    ran.push('the last of the subsurface')
+    last.resolve()
+  })
+  turns.run(['1:12:3'], work('another surface'))
+  turns.runLast(2, '2:11:2', work('another client'))
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(ran).toEqual(['another surface', 'another client'])
+  reading.resolve()
+  await last.promise
+  expect(ran.slice(2)).toEqual(['the window', 'the last of the subsurface'])
 })

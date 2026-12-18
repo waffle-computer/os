@@ -1,4 +1,4 @@
-import { intersectRect, logicalSurfaceSize } from './damage'
+import { intersectRect, logicalSurfaceSize, unionRect } from './damage'
 import type { Rect } from './ports'
 import { XdgSurfaceError } from './protocol/enums'
 import type { SurfaceState } from './surface'
@@ -17,31 +17,14 @@ function treeBounds(surface: SurfaceState): Rect | null {
     viewport: surface.committedViewport,
   })
   const own: Rect = { x: 0, y: 0, width: size.width, height: size.height }
-  if (surface.subsurfacesBelow.length + surface.subsurfacesAbove.length === 0) return own
+  const { below, above } = surface.committedStack
+  if (below.length + above.length === 0) return own
   let bounds = own
-  for (const child of surface.subsurfacesBelow.concat(surface.subsurfacesAbove)) {
-    const inner = treeBounds(child.surface)
-    if (!inner) continue
-    const placed = {
-      x: child.x + inner.x,
-      y: child.y + inner.y,
-      width: inner.width,
-      height: inner.height,
-    }
-    bounds = union(bounds, placed)
+  for (const { sub, x, y } of below.concat(above)) {
+    const inner = treeBounds(sub.surface)
+    if (inner) bounds = unionRect(bounds, { ...inner, x: x + inner.x, y: y + inner.y })
   }
   return bounds
-}
-
-function union(a: Rect, b: Rect): Rect {
-  const x = Math.min(a.x, b.x)
-  const y = Math.min(a.y, b.y)
-  return {
-    x,
-    y,
-    width: Math.max(a.x + a.width, b.x + b.width) - x,
-    height: Math.max(a.y + a.height, b.y + b.height) - y,
-  }
 }
 
 interface CommittedFrame {
@@ -65,19 +48,15 @@ function takeRequest(xdgSurface: XdgSurfaceState, commit: CommittedFrame): Rect 
 }
 
 /**
- * Works out which part of a surface is the window, once a commit has applied to the whole tree.
- * The rest is the client's own shadow.
+ * Takes the window geometry that the client set, once a commit has applied to the whole tree.
  *
- * What the client sets is cut to what its surfaces cover at that moment, and then holds until it
- * is set again. A geometry sent with a discarded frame waits for the next frame, as it was not
- * meant for the image still on screen. Until the client sets one, the window is all it covers.
+ * It is cut to what the client's surfaces cover at that moment, and then holds until it is set
+ * again. One sent with a discarded frame waits for the next frame, as it was not meant for the
+ * image still on screen.
  */
 export function commitWindowGeometry(xdgSurface: XdgSurfaceState, commit: CommittedFrame): void {
   const request = takeRequest(xdgSurface, commit)
-  if (!request) {
-    followTreeBounds(xdgSurface)
-    return
-  }
+  if (!request) return
   const bounds = treeBounds(xdgSurface.surface)
   const window = bounds && intersectRect(request, bounds)
   if (!window) {
@@ -87,15 +66,13 @@ export function commitWindowGeometry(xdgSurface: XdgSurfaceState, commit: Commit
       'window geometry covers no part of the surface',
     )
   }
-  xdgSurface.geometrySet = true
-  xdgSurface.windowGeometry = window
+  xdgSurface.setGeometry = window
 }
 
 /**
- * Makes a window whose client never set its geometry all that its surface tree covers, as the
- * tree is now. Called after every change to the tree that the window's own commit applied.
+ * The part of a surface that is the window as of its last commit, or `null` without a buffer. The
+ * page works out its own for a client that never set one, from the frames that it has.
  */
-export function followTreeBounds(xdgSurface: XdgSurfaceState): void {
-  if (xdgSurface.geometrySet) return
-  xdgSurface.windowGeometry = treeBounds(xdgSurface.surface)
+export function windowGeometry(xdgSurface: XdgSurfaceState): Rect | null {
+  return xdgSurface.setGeometry ?? treeBounds(xdgSurface.surface)
 }

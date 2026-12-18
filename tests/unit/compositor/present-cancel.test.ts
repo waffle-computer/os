@@ -1,21 +1,19 @@
 import { describe, expect, test } from 'bun:test'
 import { WaffleWebgpuSurfaceV1RevokeReason } from '../../../src/compositor/protocol/enums'
-import {
-  WorkerInType,
-  WorkerOutType,
-  type WorkerOutMessage,
-} from '../../../src/compositor/worker-protocol'
+import { WorkerInType, WorkerOutType } from '../../../src/compositor/worker-protocol'
 import {
   CHILD_DISPLAY,
   CHILD_SURFACE,
-  CLOSE_WINDOW,
+  closeWindow,
   commit,
   commitTree,
   DISCONNECT,
   postedOf,
   refreshedSurfaces,
+  retire,
   ROOT_DISPLAY,
   ROOT_SURFACE,
+  surfacesOnPage,
   UNMAPPED,
   unmapSurface,
   withWindow,
@@ -32,10 +30,9 @@ import {
 const POPUP_SURFACE = 30
 const POPUP_ID = 31
 
-const CLOSE_POPUP: WorkerOutMessage = {
-  type: WorkerOutType.PopupUnmapped,
-  connectionGen: 1,
-  popupId: POPUP_ID,
+function closePopup(h: HostHarness): void {
+  h.deliver({ type: WorkerOutType.PopupUnmapped, connectionGen: 1, popupId: POPUP_ID })
+  retire(h, POPUP_SURFACE)
 }
 
 function commitPopup(h: HostHarness): void {
@@ -68,23 +65,28 @@ interface Teardown {
   readonly name: string
   readonly present: (h: HostHarness) => void
   readonly tearDown: (h: HostHarness) => void
+  /** Whether the frame in flight is cancelled, or finishes before its canvas goes. */
+  readonly cancels: boolean
 }
 
 const TEARDOWNS: readonly Teardown[] = [
   {
     name: 'closing a window',
     present: (h) => commit(h),
-    tearDown: (h) => h.deliver(CLOSE_WINDOW),
+    tearDown: closeWindow,
+    cancels: false,
   },
   {
     name: 'closing a window presenting a surface tree',
     present: (h) => commitTree(h),
-    tearDown: (h) => h.deliver(CLOSE_WINDOW),
+    tearDown: closeWindow,
+    cancels: false,
   },
   {
     name: 'closing a popup',
     present: commitPopup,
-    tearDown: (h) => h.deliver(CLOSE_POPUP),
+    tearDown: closePopup,
+    cancels: false,
   },
   {
     name: 'a client disconnect',
@@ -93,6 +95,7 @@ const TEARDOWNS: readonly Teardown[] = [
       commitPopup(h)
     },
     tearDown: (h) => h.deliver(DISCONNECT),
+    cancels: true,
   },
   {
     name: 'stopping the compositor',
@@ -101,13 +104,14 @@ const TEARDOWNS: readonly Teardown[] = [
       commitPopup(h)
     },
     tearDown: (h) => h.host.dispose(),
+    cancels: true,
   },
 ]
 
 describe('CompositorHost presents cut short by a teardown', () => {
   const frames = installHostGlobals()
 
-  for (const { name, present, tearDown } of TEARDOWNS) {
+  for (const { name, present, tearDown, cancels } of TEARDOWNS) {
     test(`${name} with a frame in flight reports no error`, async () => {
       const h = createHostHarness()
       try {
@@ -115,11 +119,16 @@ describe('CompositorHost presents cut short by a teardown', () => {
         h.display.hold = true
         present(h)
         await h.flush()
-        expect(h.display.inFlight).toBeGreaterThan(0)
+        const inFlight = h.display.inFlight
+        expect(inFlight).toBeGreaterThan(0)
+        const presented = h.host.surfaceCount
 
         tearDown(h)
         await h.flush()
-        expect(h.display.inFlight).toBe(0)
+        expect(h.display.inFlight).toBe(cancels ? 0 : inFlight)
+        h.display.settle()
+        await h.flush()
+        expect(h.host.surfaceCount).toBe(cancels ? 0 : presented - 1)
         expect(h.errors).toEqual([])
         expect(refreshedSurfaces(h)).toEqual([])
       } finally {
@@ -128,13 +137,17 @@ describe('CompositorHost presents cut short by a teardown', () => {
     })
   }
 
-  test("closing a window cancels its desynchronized subsurface's frame silently", () =>
+  test("closing a window keeps its desynchronized subsurface's frame for the next window", () =>
     withWindow(async (h) => {
       await holdChildFrame(h)
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await h.flush()
-      expect(h.display.inFlight).toBe(0)
+      h.display.settle()
+      await h.flush()
+      expect(h.display.visible.has(CHILD_DISPLAY)).toBe(true)
+      expect(surfacesOnPage(h)).toEqual([])
       expect(h.errors).toEqual([])
+      expect(refreshedSurfaces(h)).toEqual([])
     }))
 
   test('closing a window with a WebGPU frame in flight only revokes its binding', async () => {
@@ -168,7 +181,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
       commit(h, { pixels: null, gpu })
       await h.flush()
 
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await h.flush()
       expect(h.errors).toEqual([])
       expect(postedOf(h, WorkerInType.GpuPublished)).toEqual([])
@@ -186,7 +199,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
 
   for (const inFlight of [true, false]) {
     const when = inFlight ? 'in flight' : 'still queued'
-    test(`frame callbacks run after a close cancels a tree ${when}`, async () => {
+    test(`a window that closes with a tree ${when} still gets its frame callbacks`, async () => {
       const h = createHostHarness()
       try {
         await mapToplevel(h)
@@ -196,9 +209,11 @@ describe('CompositorHost presents cut short by a teardown', () => {
         expect(h.display.inFlight).toBe(inFlight ? 1 : 0)
         expect(frames.pending).toBe(0)
 
-        h.deliver(CLOSE_WINDOW)
+        closeWindow(h)
         await h.flush()
-        expect(h.display.inFlight).toBe(0)
+        h.display.settle()
+        await h.flush()
+        expect(surfacesOnPage(h)).toEqual([])
         frames.tick()
         expect(postedOf(h, WorkerInType.FrameTick)).toHaveLength(1)
       } finally {
@@ -287,15 +302,17 @@ describe('CompositorHost presents cut short by a teardown', () => {
     })
   }
 
-  test("closing a popup hides nothing about its window's own failure", async () => {
+  test("a client's disconnect hides nothing about another client's failure", async () => {
     const h = createHostHarness()
+    const other = { connectionGen: 2, surfaceId: 50 }
     try {
       await mapToplevel(h)
+      h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration(other) })
       h.display.hold = true
       commit(h)
-      commitPopup(h)
+      commit(h, other)
       await h.flush()
-      h.deliver(CLOSE_POPUP)
+      h.deliver(DISCONNECT)
       h.display.fail(new Error('Display service retired'))
       await h.flush()
       expect(h.errors).toEqual(['Display service retired'])

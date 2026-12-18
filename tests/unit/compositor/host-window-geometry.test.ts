@@ -212,7 +212,7 @@ describe('A window geometry that moves within its surface', () => {
   async function openUnderPointer(h: HostHarness): Promise<FakeElement> {
     await openWindow(h, SHADOWED)
     const canvas = layOut(h)
-    canvas.dispatchEvent(new FakeEvent('pointerenter', POINTER))
+    canvas.dispatchEvent(new FakeEvent('pointerover', POINTER))
     return canvas
   }
 
