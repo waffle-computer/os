@@ -2,7 +2,7 @@ import type { Runtime, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode, PYTHON, type Image, type Manifest } from './catalog'
 import { rooted } from './disk'
 import { fetchUnit, SLOTS, type Payload } from './download'
-import { seedEtc } from './etc'
+import { writeEtc } from './etc'
 import { checkMembership, inspect, readManifest } from './inventory'
 import { management, recover, selection } from './ownership'
 import { publish, settle } from './publisher'
@@ -67,7 +67,7 @@ export async function bootImage(
     const selected = record.generation
     held = await rooted(fs, (root) => management(root, selected))
   }
-  await seedEtc(fs, image.release, signal)
+  await writeEtc(fs, image.release, signal)
   signal.throwIfAborted()
   return { record, held, storage }
 }
