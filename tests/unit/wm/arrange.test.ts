@@ -299,6 +299,20 @@ describe('Arranging in Tiling', () => {
     expect(rectOf(tall, 'c')!.height).toBeLessThan(155)
   })
 
+  test('a divider less than a pixel from its limit has nowhere to go', () => {
+    const h = open(LayoutMode.Tiling, 'a', 'b')
+    const narrower = size('a', SplitAxis.Horizontal, -1)
+    while (h.engine.check(narrower) === null) run(h, narrower)
+    expect(rectOf(h, 'a')!.width).toBe(240)
+    // The wider desktop's limit is a smaller share of it: less, but by no whole pixel.
+    const viewport = { ...DEFAULT_VIEWPORT, width: DEFAULT_VIEWPORT.width + 1 }
+    h.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
+    expect(rectOf(h, 'a')!.width).toBe(240)
+    expect(run(h, narrower)).toEqual(refused(Refusal.AtLimit))
+    expect(run(h, size('b', SplitAxis.Horizontal, 1))).toEqual(refused(Refusal.AtLimit))
+    expect(run(h, size('a', SplitAxis.Horizontal, 1)).kind).toBe(ArrangeResultKind.Sized)
+  })
+
   test('tiles that have no more room than that stay as they are', () => {
     const h = createEngine({
       layout: LayoutMode.Tiling,

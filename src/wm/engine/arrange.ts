@@ -13,7 +13,7 @@ import {
   type StepCommand,
   type SwapCommand,
 } from './commands'
-import type { Size } from './geometry'
+import { sameSize, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
 import { sizedFrame, steppedFrame, type FloatingFrame } from './layout-floating'
 import { DEFAULT_SCROLL_FRACTION, nextScrollFraction } from './layout-scrolling'
@@ -283,10 +283,17 @@ function placedAt(to: Destination): Arranged {
 
 function sizeInTiles(tiles: Tiles, { id, axis, delta }: SizeCommand): ArrangePlan {
   const { output, work } = tiles.group
-  const next = sizeTile(tiles.root, id, axis, delta, output.tiling.computeRects(work))
+  const rects = output.tiling.computeRects(work)
+  const next = sizeTile(tiles.root, id, axis, delta, rects)
   if (next === null) return refuse(Refusal.AtLimit)
-  const share = shareOf(tileRects(next, work).get(id)!, work, axis)
-  return retile(tiles, next, { kind: ArrangeResultKind.Sized, axis, share })
+  const sized = tileRects(next, work).get(id)!
+  // What is left before the limit can be a fraction of a pixel, which moves no edge.
+  if (sameSize(sized, rects.get(id)!)) return refuse(Refusal.AtLimit)
+  return retile(tiles, next, {
+    kind: ArrangeResultKind.Sized,
+    axis,
+    share: shareOf(sized, work, axis),
+  })
 }
 
 /** How much of `work` a window of this size takes along `axis`. */
