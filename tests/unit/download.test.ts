@@ -9,6 +9,7 @@ const HTTP_NOT_FOUND = 404
 const HTTP_UNAVAILABLE = 503
 const ATTEMPTS = 3
 const FAST: RetryPolicy = { attempts: ATTEMPTS, stallMs: 100, backoffMs: 10 }
+const PATIENT: RetryPolicy = { attempts: ATTEMPTS, stallMs: 1_000, backoffMs: 10 }
 const SLOW_BACKOFF: RetryPolicy = { attempts: ATTEMPTS, stallMs: 100, backoffMs: 60_000 }
 const BODY = new TextEncoder().encode('payload bytes for the retry contract')
 const HALF = BODY.length / 2
@@ -69,6 +70,27 @@ test.each([
   const bytes = await download(origin.url, BODY.length, new AbortController().signal, FAST)
   expect(bytes).toEqual(BODY)
   expect(origin.requests()).toBe(2)
+})
+
+test('a blocked thread is not a stall', async () => {
+  const worker = new Worker(new URL('./fixtures/slow-origin.ts', import.meta.url))
+  const requests = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const listening = Promise.withResolvers<string>()
+  worker.onmessage = (event: MessageEvent<string>) => listening.resolve(event.data)
+  worker.postMessage({ requests, body: BODY })
+  try {
+    const url = await listening.promise
+    const pending = download(url, BODY.length, new AbortController().signal, PATIENT)
+    while (!Atomics.load(requests, 0)) await Bun.sleep(1)
+    Bun.sleepSync(PATIENT.stallMs * 2)
+    // Timers that came due during the block run first; only then may the origin answer.
+    await Bun.sleep(1)
+    worker.postMessage(undefined)
+    expect(await pending).toEqual(BODY)
+    expect(Atomics.load(requests, 0)).toBe(1)
+  } finally {
+    worker.terminate()
+  }
 })
 
 test('attempts are bounded and the last failure surfaces', async () => {
