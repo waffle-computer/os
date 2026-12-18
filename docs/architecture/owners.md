@@ -93,7 +93,7 @@ Owners talk to the window manager through these types and nothing else. The last
 | `WmStateSnapshot`    | `src/wm/engine/snapshot.ts`                        | session restore (not built)                                             | `engine.serialize()`, the `Restore` and `DiscardPendingRestore` commands, and `frame.persistEpoch`, which bumps only when a persisted field changes. Windows match by restore key.                                |
 | Outputs              | `src/wm/engine/outputs.ts`, `src/wm/view/views.ts` | pop-out windows (not built)                                             | `AttachOutput`, `MoveToOutput` and `DetachOutput` commands, and `WmViews.attachOutput(id, root, signal)`, which draws an output into another document and binds its sensors there. Only `main` is attached today. |
 
-`vite.config.ts` disables `singleFileWorkers` while keeping ES worker output so the display worker's lazy GPU replay chunk stays code-split and is never fetched during terminal or SHM sessions.
+`waffle()` in `vite.config.ts` ships every Worker as one file except the display service Worker, whose lazy GPU replay chunk stays split and is never fetched during terminal or SHM sessions. An external command starts two Workers, one for the fork child and one for the program, so a split command Worker would load its chunks twice per command. The content-hashed scripts are served `immutable`, so a repeated command makes no network requests. On a host that answers `no-store`, each of those Workers fetches its one script again.
 
 ### Threat model and non-goals
 
