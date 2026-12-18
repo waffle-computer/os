@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { WM_CATALOGUE } from '../../src/wm'
 import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
@@ -76,9 +77,9 @@ const combinations = HELD.flatMap((ctrlKey) =>
 )
 
 /** The window manager's Alt+Shift chords, which no terminal sees. */
-const WM_CODES = /^(Key[CFHLMOQ]|Enter|Space)$/
+const WM_CHORDS = new Set(WM_CATALOGUE.map(({ keys }) => keys))
 const isWmChord = ({ code, ctrlKey, altKey, shiftKey }: Press) =>
-  Boolean(altKey && shiftKey && !ctrlKey && WM_CODES.test(code))
+  Boolean(altKey && shiftKey && !ctrlKey && WM_CHORDS.has(`Alt+Shift+[${code}]`))
 const isInterrupt = ({ code, ctrlKey }: Press) => Boolean(ctrlKey && code === 'KeyC')
 
 const presses: readonly Press[] = keys
