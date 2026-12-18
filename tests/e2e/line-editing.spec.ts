@@ -114,6 +114,14 @@ test('a long line fills the last column before it wraps, and stays editable', as
     .toContain(`echo A${digits.slice(1)}A${digits.slice(1)}~ $`)
 })
 
+async function resizeBothWays(page: Page) {
+  const { width, height } = page.viewportSize()!
+  await page.setViewportSize({ width: width - 200, height: height - 100 })
+  await rendered(page)
+  await page.setViewportSize({ width, height })
+  await rendered(page)
+}
+
 test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await start(page)
   await page.keyboard.type('echo middle')
@@ -128,6 +136,33 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await line(page, 'echo middl-e')
   await page.keyboard.press('Enter')
   await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n~ \$$/)
+})
+
+test('a resize at the prompt keeps what a background job printed', async ({ page }) => {
+  await start(page)
+  await submit(page, '(until [ -e /tmp/go ]; do ls >/dev/null; done; echo one; echo two) &')
+  await page.keyboard.type('kept')
+  await line(page, 'kept')
+  const session = await current(page)
+  await session.evaluate((s) => s.runtime.filesystem.writeFile('/tmp/go', ''))
+  await expect.poll(() => screen(page)).toMatch(/one\ntwo/)
+  await resizeBothWays(page)
+  await page.keyboard.type('!')
+  await expect.poll(() => screen(page)).toMatch(/one\ntwo\n(.*\n)*.*kept!$/)
+})
+
+test('a resize keeps every line of the command being typed', async ({ page }) => {
+  await start(page)
+  await submit(page, 'for i in 1; do')
+  await expect.poll(() => screen(page)).toMatch(/\n> ?$/)
+  await submit(page, 'echo first$i')
+  await expect.poll(() => screen(page)).toMatch(/first\$i\n> ?$/)
+  await page.keyboard.type('echo second')
+  const typed = '~ $ for i in 1; do\n> echo first$i\n> echo second'
+  await expect.poll(() => screen(page)).toContain(typed)
+  await resizeBothWays(page)
+  await page.keyboard.type('$i')
+  await expect.poll(() => screen(page)).toContain(`${typed}$i`)
 })
 
 for (const mode of ['emacs', 'vi']) {
