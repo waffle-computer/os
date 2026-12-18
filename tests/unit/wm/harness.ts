@@ -205,6 +205,8 @@ export interface ViewHarness extends EngineHarness {
   /** The screen under the output, and whether cards draw it now. */
   readonly footer: { height: number; covered: boolean }
   newTerminals: number
+  /** Opens the window the shell would, when one is asked for. */
+  openTerminal: (() => void) | null
   consoleToggles: number
   /** What the views read as the current time, in ms. */
   time: number
@@ -254,6 +256,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     layoutApplied: 0,
     footer: { height: 0, covered: false },
     newTerminals: 0,
+    openTerminal: null,
     consoleToggles: 0,
     time: 0,
     client: null,
@@ -269,6 +272,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     client: () => harness.client,
     onNewTerminal: () => {
       harness.newTerminals++
+      harness.openTerminal?.()
     },
     onToggleConsole: () => {
       harness.consoleToggles++

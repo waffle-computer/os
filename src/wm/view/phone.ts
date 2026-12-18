@@ -29,6 +29,7 @@ import {
   type GestureAxisValue,
   type SwipeRelease,
 } from '../sensors/swipe'
+import { appsAt, arrivalOrder, type Arrival } from './arrival'
 import { CardFrames, type CardFooter } from './card-frames'
 import type { CardKey } from './card-springs'
 import { CardLayout, drawnShare, type CardPlacement, type HandlePose } from './cards'
@@ -178,6 +179,8 @@ export class PhoneView {
   #focusingFront = false
   /** The app the strip is settling on, which comes to the front once it rests. */
   #going: string | null = null
+  /** The window that opened in front, until the strip rests on it or a finger drags it away. */
+  #arrival: Arrival | null = null
   #tick: number | null = null
   #last = 0
 
@@ -213,6 +216,11 @@ export class PhoneView {
   /** Whether the frame for `id` is drawn as a card (it then leaves without an exit fade). */
   posed(id: string): boolean {
     return this.#frames.posed(id)
+  }
+
+  /** Whether the strip is bringing in window `id`, which just opened: it needs no entrance of its own. */
+  arriving(id: string): boolean {
+    return this.#arrival?.id === id
   }
 
   /** A handle or strip drag (not just a press) is in progress. */
@@ -358,6 +366,10 @@ export class PhoneView {
       this.#motion.jump(this.#appRest)
       return
     }
+    if (this.#opensInMotion(prev)) {
+      this.#arrive(prev)
+      return
+    }
     const reordered = !sameIds(prev, this.#order)
     const brought = this.#recent[0] !== fallback
     if (!reordered && !brought) return
@@ -370,15 +382,81 @@ export class PhoneView {
   /**
    * Whether a switch may stay on its app. One under a finger does while the `front` app stays in
    * front; one let go of does until another app is `brought` there, so it still lands when the app
-   * it left closes.
+   * it left closes. So does a window on its way in.
    */
   #carriesOn(front: string | undefined, brought: boolean): boolean {
     if (this.#drag) return this.#recent[0] === front
-    return this.#going !== null && !brought
+    return (this.#going !== null || this.#arrival !== null) && !brought
   }
 
   /**
-   * Outside the overview the strip shows the front app at once, whatever opened or closed. A
+   * Whether the app in front is a window that opened since the windows `prev` were drawn, and comes
+   * in along the strip. It does not where no other app is on the screen to come in beside, nor
+   * under a finger on the handle.
+   */
+  #opensInMotion(prev: readonly string[]): boolean {
+    const front = this.#recent[0]
+    if (front === undefined || prev.includes(front)) return false
+    if (this.#overview || this.#drag?.kind === DragKind.Handle) return false
+    if (!this.#actions.animated()) return false
+    return this.#drawnAsCards || this.#onScreen(prev).length > 0
+  }
+
+  /** The apps of `prev` the strip shows, while no card does, that are still open. */
+  #onScreen(prev: readonly string[]): readonly string[] {
+    const shown = appsAt(this.#drawnOrder(prev), this.#motion.slot.value)
+    return shown.filter((id) => this.#order.includes(id))
+  }
+
+  get #drawnAsCards(): boolean {
+    return drawnShare(this.#motion.progress.value) > 0
+  }
+
+  /**
+   * The window that opened in front comes in from where the strip is drawn. Out of the overview its
+   * card zooms in from its place in the strip, as a picked one does. Over an app it slides in from
+   * its side, as a switch to the app beside it does, wherever in the strip the two are.
+   */
+  #arrive(prev: readonly string[]): void {
+    const id = this.#recent[0]!
+    this.#forget(new Set(this.#order))
+    if (this.#drawnAsCards) this.#arriveAsCard(id, prev)
+    else this.#arriveBeside(id, prev)
+    this.#settle(this.#appRest, null, null, SpringPreset.AppSwitch)
+  }
+
+  /** The new card is in its place at once: where `+ Term` was, at the end of the strip. */
+  #arriveAsCard(id: string, prev: readonly string[]): void {
+    this.#arrival = { id, beside: EMPTY_IDS }
+    const from = snapSlot(this.#motion.slot.target, 0, prev.length + 1)
+    const onTerm = from === prev.length
+    const to = onTerm ? this.#lastSlot : followCard(prev, this.#order, from)
+    this.#motion.reorder(prev, this.#order, to - from)
+  }
+
+  #arriveBeside(id: string, prev: readonly string[]): void {
+    const beside = this.#onScreen(prev)
+    const was = this.#drawnOrder(prev).indexOf(beside[0]!)
+    this.#arrival = { id, beside }
+    this.#motion.shift(this.#drawnOrder(this.#order).indexOf(beside[0]!) - was)
+  }
+
+  /** The windows `order` as the strip draws them now. */
+  #drawnOrder(order: readonly string[]): readonly string[] {
+    return this.#arrival ? arrivalOrder(order, this.#arrival) : order
+  }
+
+  /** Every window is drawn in its own place again, where a finger or the overview looks for it. */
+  #standInPlace(): void {
+    if (!this.#arrival) return
+    const drawn = this.#drawnOrder(this.#order)
+    this.#arrival = null
+    this.#motion.reorder(drawn, this.#order, 0)
+    this.#startTicking()
+  }
+
+  /**
+   * Outside the overview the strip shows the front app at once, whatever closed or was focused. A
    * switch that `carriesOn` stays on its app while that app is open; under any other the strip
    * centres the front app, and a finger on the handle starts over from there.
    */
@@ -388,7 +466,7 @@ export class PhoneView {
     const app = prev[from]
     const kept = carriesOn && app !== undefined ? this.#order.indexOf(app) : -1
     if (kept >= 0) {
-      this.#motion.shift(kept - from)
+      this.#carryStrip(prev, kept - from)
       if (!drag) return
       drag.slot = kept
       // A throw is at the app beside this one: another app there now is not what it was thrown at.
@@ -397,6 +475,7 @@ export class PhoneView {
       return
     }
     this.#going = null
+    this.#arrival = null
     const front = this.#appRest
     if (!drag) {
       this.#motion.jump(front)
@@ -409,6 +488,15 @@ export class PhoneView {
     drag.dx = 0
     drag.dy = 0
     this.#handleSensor.restart()
+  }
+
+  /** The strip goes on `shift` slots further along; the cards around a new window slide there. */
+  #carryStrip(prev: readonly string[], shift: number): void {
+    if (!this.#arrival) {
+      this.#motion.shift(shift)
+      return
+    }
+    this.#motion.reorder(this.#drawnOrder(prev), this.#drawnOrder(this.#order), shift)
   }
 
   /** The windows or the look changed under a drag: the finger goes on from what the strip draws now. */
@@ -466,6 +554,7 @@ export class PhoneView {
   }
 
   #opened(): void {
+    this.#standInPlace()
     this.#mark.hide()
     this.#dropLifts()
     const card = this.#frontCard
@@ -518,6 +607,7 @@ export class PhoneView {
     this.#drag = null
     this.#letGo()
     this.#going = null
+    this.#arrival = null
     this.#handleSensor.cancel()
     this.#deckSensor.cancel()
     this.#stopTicking()
@@ -539,12 +629,14 @@ export class PhoneView {
     const cards = this.#cards
     if (!this.#active || !cards) return
     const { pose, raised } = this.#motion
-    const order = this.#rearrange?.order ?? this.#order
+    const order = this.#rearrange?.order ?? this.#drawnOrder(this.#order)
     const keys = this.#overview ? cardsOf(order) : order
     const placed = keys.map((key, slot) => cards.place(pose, slot, this.#motion.away(key)))
     const showing = cards.showing(placed, raised === null ? -1 : keys.indexOf(raised))
     for (const [slot, id] of order.entries()) {
-      this.#frames.draw(id, placed[slot]!, slot + 1, showing[slot]!)
+      // A hidden window takes no keyboard focus, and a new one has it before it is on the screen.
+      const shown = showing[slot]! || this.arriving(id)
+      this.#frames.draw(id, placed[slot]!, slot + 1, shown)
     }
     if (this.#overview) this.#drawDeck(keys, placed, cards.titlesAtEdge(pose.morph))
     this.#frames.raise(raised)
@@ -625,6 +717,7 @@ export class PhoneView {
   /** The strip came to rest: the app it settled on comes to the front, out of the overview. */
   #rest(): void {
     if (this.#drag) return
+    this.#arrival = null
     const id = this.#going
     if (id !== null) {
       this.#going = null
@@ -669,7 +762,7 @@ export class PhoneView {
     return {
       press: (event) => this.#pressHandle(event),
       // The strip follows the finger on both axes at once, so neither is picked.
-      start: () => {},
+      start: () => this.#standInPlace(),
       move: (dx, dy) => this.#moveHandle(dx, dy),
       end: (end) => this.#endHandle(end),
     }
@@ -704,10 +797,11 @@ export class PhoneView {
     if (drag?.kind !== DragKind.Handle || !cards) return
     this.#drag = null
     if (end.kind !== GestureEndKind.Release) {
-      // A tap that caught a switch midway finishes on the nearer app; an abandoned press or drag
-      // decides nothing and returns to the front app.
+      // A tap that caught a switch midway finishes on the nearer app; one that caught a new window,
+      // or an abandoned press or drag, decides nothing and returns to the front app.
+      const decides = end.kind === GestureEndKind.Tap && !this.#arrival
       const nearer = snapSlot(this.#motion.slot.value, 0, this.#order.length)
-      this.#switchTo(end.kind === GestureEndKind.Tap ? nearer : this.#appRest.slot, null)
+      this.#switchTo(decides ? nearer : this.#appRest.slot, null)
       return
     }
     const release: SwipeRelease = {
@@ -959,10 +1053,9 @@ export class PhoneView {
     this.#pick(front)
   }
 
+  /** The new window closes the overview as it opens; when none can, the strip returns to the app. */
   #newTerminal(): void {
-    this.#going = null
-    this.#motion.jump(this.#appRest)
-    this.#actions.run([CLOSE_OVERVIEW])
     this.#actions.newTerminal()
+    this.#actions.run([CLOSE_OVERVIEW])
   }
 }

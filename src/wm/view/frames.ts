@@ -123,6 +123,8 @@ interface RenderPass {
   /** Where the strip was scrolled before this render wrote anything. */
   readonly scrollBefore: number
   readonly slides: PendingSlide[]
+  /** Frames shown for the first time, which enter once the phone has drawn its strip. */
+  readonly entering: string[]
 }
 
 /**
@@ -405,6 +407,7 @@ export class FrameView {
       single: output.presentation === Presentation.Single,
       scrollBefore: scrolling ? this.#layer.scrollLeft : 0,
       slides: [],
+      entering: [],
     }
     let wrote = prev !== output && this.#applyOutput(output, prev)
     for (const id of output.windowIds) {
@@ -420,6 +423,7 @@ export class FrameView {
       this.#motion.slide(el, start, () => this.#actions.layoutApplied())
     }
     this.#phone.render(frame, output)
+    for (const id of pass.entering) this.#enter(id, pass)
     if (wrote) this.#actions.layoutApplied()
   }
 
@@ -469,12 +473,17 @@ export class FrameView {
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
     if (from) pass.slides.push({ el: nodes.frame, from })
-    if (!prev && view.visible) this.#enter(nodes.frame, pass)
+    if (!prev && view.visible) pass.entering.push(view.id)
     return wrote
   }
 
-  /** A phone's strip draws where a window is, so there a new one only fades in. */
-  #enter(frame: HTMLElement, pass: RenderPass): void {
+  /**
+   * A phone's strip draws where a window is, so there a new one only fades in, and one the strip
+   * brings in is opaque from the start: the screen behind it never shows through.
+   */
+  #enter(id: string, pass: RenderPass): void {
+    const frame = this.#frames.get(id)?.frame
+    if (!frame || this.#phone.arriving(id)) return
     const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
     this.#motion.enter(frame, rise, () => this.#actions.layoutApplied())
   }
