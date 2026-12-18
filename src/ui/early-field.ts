@@ -1,4 +1,10 @@
-import { isInterruptKey, isPasteShortcut, keyInput, type TypedInput } from '../terminal/key-input'
+import {
+  isInterruptKey,
+  isPasteShortcut,
+  keyInput,
+  macEdit,
+  type TypedInput,
+} from '../terminal/key-input'
 import { stroke } from '../terminal/keys'
 import { TypingQueue, type EarlyInput } from './early-input'
 
@@ -97,6 +103,12 @@ export class EarlyField {
     if (event.defaultPrevented) return
     // Holding the shortcut down pastes once.
     if (event.repeat && isPasteShortcut(event)) event.preventDefault()
+    const edit = macEdit(event)
+    if (edit !== undefined) {
+      event.preventDefault()
+      this.#addText(InputKind.Text, edit)
+      return
+    }
     const input = keyInput(event)
     if (!input) return
     event.preventDefault()
