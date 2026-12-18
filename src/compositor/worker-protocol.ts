@@ -69,6 +69,7 @@ export const WorkerOutType = {
   SubsurfaceRemoved: 'subsurface-removed',
   SurfaceRetired: 'surface-retired',
   CursorUpdated: 'cursor-updated',
+  FrameTickNeeded: 'frame-tick-needed',
   PointerLockRequest: 'pointer-lock-request',
   PointerLockCancel: 'pointer-lock-cancel',
   TextInputState: 'text-input-state',
@@ -140,6 +141,13 @@ export interface InputTarget {
   readonly surfaceIncarnation: number
 }
 
+/** A window that the page talks to. Its `xdg_toplevel` id alone may name another one by then. */
+export interface ToplevelTarget {
+  readonly connectionGen: number
+  readonly toplevelId: number
+  readonly toplevelIncarnation: number
+}
+
 export type WorkerInMessage =
   | (GpuKey & { readonly type: typeof WorkerInType.GpuBound; readonly bindingId: number })
   | (GpuKey & { readonly type: typeof WorkerInType.GpuRevoked; readonly reason: number })
@@ -158,17 +166,11 @@ export type WorkerInMessage =
       readonly output: OutputConfig
     }
   | { readonly type: typeof WorkerInType.FrameTick; readonly timestampMs: number }
-  | {
+  | (ToplevelTarget & {
       readonly type: typeof WorkerInType.ConfigureToplevel
-      readonly connectionGen: number
-      readonly toplevelId: number
       readonly configure: ToplevelConfigureSpec
-    }
-  | {
-      readonly type: typeof WorkerInType.CloseToplevel
-      readonly connectionGen: number
-      readonly toplevelId: number
-    }
+    })
+  | (ToplevelTarget & { readonly type: typeof WorkerInType.CloseToplevel })
   | { readonly type: typeof WorkerInType.DismissPopups; readonly connectionGen?: number }
   | (InputTarget & {
       readonly type: typeof WorkerInType.PointerEnter
@@ -234,6 +236,7 @@ export type WorkerInMessage =
   | {
       readonly type: typeof WorkerInType.TouchCancel
       readonly connectionGen: number
+      readonly touchId: number
     }
   | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardEnter
@@ -356,6 +359,8 @@ export type WorkerOutMessage =
       readonly surfaceId: number
       readonly surfaceIncarnation: number
     }
+  /** A cursor surface waits for a frame callback, and no `SurfaceCommit` says so. */
+  | { readonly type: typeof WorkerOutType.FrameTickNeeded }
   | {
       readonly type: typeof WorkerOutType.CursorUpdated
       readonly cursor: CursorImagePayload

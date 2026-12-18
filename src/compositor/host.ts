@@ -129,6 +129,7 @@ interface MountedWindow {
   readonly windowId: string
   readonly connectionGen: number
   readonly toplevelId: number
+  readonly toplevelIncarnation: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
   readonly surfaceHost: HTMLElement
@@ -406,11 +407,6 @@ export class CompositorHost {
     this.#worker.postMessage({ type: WorkerInType.OutputUpdate, output })
   }
 
-  closeToplevel(connectionGen: number, toplevelId: number): void {
-    if (this.#disposed) return
-    this.#worker.postMessage({ type: WorkerInType.CloseToplevel, connectionGen, toplevelId })
-  }
-
   handleWindowConfigure({ id, size, states, force, serial }: WindowConfigure): void {
     if (this.#disposed) return
     const win = this.#windowById.get(id)
@@ -419,6 +415,7 @@ export class CompositorHost {
       type: WorkerInType.ConfigureToplevel,
       connectionGen: win.connectionGen,
       toplevelId: win.toplevelId,
+      toplevelIncarnation: win.toplevelIncarnation,
       configure: { width: size.width, height: size.height, states, force, wmSerial: serial },
     })
   }
@@ -492,7 +489,13 @@ export class CompositorHost {
   handleWindowCloseRequested(windowId: string): boolean {
     const win = this.#windowById.get(windowId)
     if (!win) return false
-    this.closeToplevel(win.connectionGen, win.toplevelId)
+    if (this.#disposed) return true
+    this.#worker.postMessage({
+      type: WorkerInType.CloseToplevel,
+      connectionGen: win.connectionGen,
+      toplevelId: win.toplevelId,
+      toplevelIncarnation: win.toplevelIncarnation,
+    })
     return true
   }
 
@@ -847,6 +850,9 @@ export class CompositorHost {
       case WorkerOutType.CursorUpdated:
         this.#applyCursor(msg.cursor)
         return
+      case WorkerOutType.FrameTickNeeded:
+        this.#scheduleFrameTick()
+        return
       case WorkerOutType.PointerLockRequest: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
         this.#pointerLock.request(msg, this.#surfaces.get(key)?.canvas)
@@ -932,6 +938,7 @@ export class CompositorHost {
       windowId,
       connectionGen: snapshot.connectionGen,
       toplevelId: snapshot.toplevelId,
+      toplevelIncarnation: snapshot.toplevelIncarnation,
       surfaceId: snapshot.surfaceId,
       surfaceIncarnation: snapshot.surfaceIncarnation,
       surfaceHost,

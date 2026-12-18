@@ -9,6 +9,7 @@ import {
   WorkerOutType,
   type InputTarget,
   type SurfaceCommitPayload,
+  type ToplevelTarget,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
 import { concatWaylandBytes, encodeWaylandReq } from '../../wayland-helpers'
@@ -240,6 +241,20 @@ export function inputTarget(emitted: readonly WorkerOutMessage[], surfaceId: num
   if (!last) throw new Error(`surface ${surfaceId} has not committed`)
   const { connectionGen, surfaceIncarnation } = last
   return { connectionGen, surfaceId, surfaceIncarnation }
+}
+
+/** The latest window with that `xdg_toplevel` id, as the page names it to the worker. */
+export function toplevelTarget(
+  emitted: readonly WorkerOutMessage[],
+  toplevelId: number,
+): ToplevelTarget {
+  const windows = emitted.flatMap((message) =>
+    message.type === WorkerOutType.ToplevelRegistered ? [message.registration] : [],
+  )
+  const last = windows.findLast((registration) => registration.toplevelId === toplevelId)
+  if (!last) throw new Error(`toplevel ${toplevelId} has not registered`)
+  const { connectionGen, toplevelIncarnation } = last
+  return { connectionGen, toplevelId, toplevelIncarnation }
 }
 
 /** The surfaces of each commit message, in the order the host receives them. */

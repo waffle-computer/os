@@ -174,6 +174,7 @@ export interface ToplevelStateSnapshot {
   readonly surfaceId: number
   readonly surfaceIncarnation: number
   readonly toplevelId: number
+  readonly toplevelIncarnation: number
   readonly title: string
   readonly appId: string
   readonly parentToplevelId: number | null

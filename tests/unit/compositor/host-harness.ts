@@ -52,6 +52,7 @@ export function makeSnapshot(patch: Partial<ToplevelStateSnapshot> = {}): Toplev
     surfaceId: 10,
     surfaceIncarnation: 1,
     toplevelId: 20,
+    toplevelIncarnation: 1,
     title: 'demo-app',
     appId: 'org.waffle.demo',
     parentToplevelId: null,
@@ -113,7 +114,9 @@ export function createHostHarness(
       configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
       focusChanged: () => {},
       focusRefreshed: () => {},
-      closeRequested: () => {},
+      closeRequested: (id) => {
+        hostRef.current?.handleWindowCloseRequested(id)
+      },
       layerDismissed: (layer) => hostRef.current?.handleLayerDismissed(layer),
     },
     { clock: new ManualClock() },
