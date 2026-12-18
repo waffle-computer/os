@@ -275,6 +275,7 @@ describe('a window that makes way for a new one with the same id', () => {
   }
 
   const replacements = [
+    { on: 'the same xdg_toplevel', requests: unmap(Id.Parent).concat(commit(Id.Parent)) },
     {
       on: 'the same surface',
       requests: [

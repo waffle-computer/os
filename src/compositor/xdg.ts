@@ -296,8 +296,11 @@ const NO_LIMITS: SizeLimits = { minWidth: 0, minHeight: 0, maxWidth: 0, maxHeigh
 
 export interface XdgToplevelState {
   readonly id: number
-  /** Tells it from a later one that the client gives the same id. */
-  readonly incarnation: number
+  /**
+   * Tells the window from a later one with the same id. A client may also unmap its window and open
+   * the next one on the same object.
+   */
+  incarnation: number
   readonly xdgSurface: XdgSurfaceState
   destroyed: boolean
   title: string

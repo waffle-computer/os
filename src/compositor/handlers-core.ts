@@ -422,8 +422,10 @@ function notifyXdgCommitOutcome(
   willUnmap: boolean,
 ): void {
   if (willUnmap) {
-    if (xdgSurface.toplevel)
+    if (xdgSurface.toplevel) {
+      xdgSurface.toplevel.incarnation = conn.nextIncarnation()
       conn.sink.onToplevelUnmapped?.(conn.connectionGen, xdgSurface.toplevel.id)
+    }
     if (xdgSurface.popup) conn.sink.onPopupUnmapped?.(conn.connectionGen, xdgSurface.popup.id)
     conn.retireSurface(xdgSurface.surface)
     return
