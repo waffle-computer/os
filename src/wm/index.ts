@@ -29,8 +29,22 @@ export {
   type CursorImageDescriptor,
 } from './cursor'
 export {
+  ArrangeResultKind,
+  Refusal,
+  type ArrangeReport,
+  type ArrangeResult,
+  type RefusalValue,
+} from './engine/arrange'
+export {
+  DestinationKind,
+  Direction,
+  Region,
   WmCommandKind,
   type AddWindowCommand,
+  type ArrangeCommand,
+  type Destination,
+  type DirectionValue,
+  type RegionValue,
   type UpdateWindowCommand,
   type WmCommand,
   type WmCommandKindValue,
@@ -110,15 +124,18 @@ export {
 } from './input'
 export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
 export {
-  Keymap,
-  SHELL_KEY_CONTEXT,
-  withShortcut,
+  ARRANGE_ENTRIES,
+  ArrangeAction,
+  WM_CATALOGUE,
   WmKeyContext,
   WmShortcut,
-  type HostedKeys,
+  type ArrangeActionValue,
+  type ArrangeEntry,
+  type CatalogueEntry,
   type WmKeyContextValue,
   type WmShortcutValue,
-} from './sensors/shortcuts'
+} from './sensors/catalogue'
+export { Keymap, SHELL_KEY_CONTEXT, withShortcut, type HostedKeys } from './sensors/shortcuts'
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
 export type { CardFooter } from './view/card-frames'
 export { WmViews, type WmViewsOptions } from './view/views'

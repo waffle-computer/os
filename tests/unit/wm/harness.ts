@@ -7,6 +7,7 @@ import {
   WmEngine,
   WmViews,
   type AddWindowCommand,
+  type ArrangeReport,
   type CardFooter,
   type ConfigureSerial,
   type DismissReasonValue,
@@ -64,6 +65,7 @@ export interface EffectLog {
   readonly focusRefreshed: string[]
   readonly closes: string[]
   readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
+  readonly reports: ArrangeReport[]
   /** Every effect in emission order, by port method name. */
   readonly order: string[]
 }
@@ -75,6 +77,7 @@ export function emptyLog(): EffectLog {
     focusRefreshed: [],
     closes: [],
     dismissed: [],
+    reports: [],
     order: [],
   }
 }
@@ -85,6 +88,7 @@ export function clearLog(log: EffectLog): void {
   log.focusRefreshed.length = 0
   log.closes.length = 0
   log.dismissed.length = 0
+  log.reports.length = 0
   log.order.length = 0
 }
 
@@ -141,6 +145,10 @@ export function createEngine(init: EngineHarnessInit = {}): EngineHarness {
       layerDismissed: (layer, reason) => {
         log.dismissed.push({ layer, reason })
         note('layerDismissed')
+      },
+      arranged: (report) => {
+        log.reports.push(report)
+        note('arranged')
       },
     },
     { clock, viewport: init.viewport ?? DEFAULT_VIEWPORT, layout: init.layout, shell: init.shell },
@@ -253,6 +261,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
   const focusEffects = new Set(['focusChanged', 'focusRefreshed'])
   base.onEffect = (name) => {
     if (focusEffects.has(name)) base.engine.frame.flush()
+    if (name === 'arranged') views.arranged(base.log.reports.at(-1)!)
   }
   const views = new WmViews({
     engine: base.engine,

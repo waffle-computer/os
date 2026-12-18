@@ -25,7 +25,7 @@ const TERMINAL_RESTORE_PREFIX = 'term:'
 const TERMINAL_ID_PREFIX = 'terminal-'
 
 /** Engine effects (focus effects run after the frame is in the DOM) plus shell actions. */
-export interface ShellWmCallbacks extends WmEffectsPort {
+export interface ShellWmCallbacks extends Omit<WmEffectsPort, 'arranged'> {
   layoutApplied(): void
   newTerminal(): void
   toggleConsole(): void
@@ -94,6 +94,7 @@ export class ShellWm {
         },
         closeRequested: (id) => callbacks.closeRequested(id),
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
+        arranged: (report) => this.views.arranged(report),
       },
       { clock, viewport: this.#measureViewport(), shell },
     )

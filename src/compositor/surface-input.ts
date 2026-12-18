@@ -287,12 +287,11 @@ export class SurfaceInput {
     })
   }
 
-  /** Wayland only cancels every touch at once, so one that nobody took must not count. */
+  /** The client's other touches go on if it never got this one, so they stay known here. */
   readonly #touchCancel = (event: PointerEvent): void => {
-    if (!this.#touches.has(event.pointerId)) return
-    this.#touches.clear()
+    if (!this.#touches.delete(event.pointerId)) return
     const { connectionGen } = this.#surfaces
-    this.#post({ type: WorkerInType.TouchCancel, connectionGen })
+    this.#post({ type: WorkerInType.TouchCancel, connectionGen, touchId: event.pointerId })
   }
 
   readonly #wheel = (event: WheelEvent): void => {

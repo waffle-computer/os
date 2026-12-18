@@ -23,7 +23,7 @@ import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
 import { HoldStage, type BufferHold } from './surface'
 import { ProtocolError } from './wire'
-import type { ToplevelConfigureSpec } from './xdg'
+import type { XdgToplevelState } from './xdg'
 import {
   PixelFormatName,
   WorkerInType,
@@ -33,6 +33,7 @@ import {
   type PackedDamageRect,
   type PixelFormatNameValue,
   type SurfaceCommitPayload,
+  type ToplevelTarget,
   type WorkerInMessage,
   type WorkerOutMessage,
 } from './worker-protocol'
@@ -200,10 +201,12 @@ export class CompositorWorkerSession {
         this.#server?.tickFrame(msg.timestampMs)
         return
       case WorkerInType.ConfigureToplevel:
-        this.#configureToplevel(msg.connectionGen, msg.toplevelId, msg.configure)
+        this.#withToplevel(msg, (conn, toplevel) =>
+          conn.requestToplevelConfigure(toplevel, msg.configure),
+        )
         return
       case WorkerInType.CloseToplevel:
-        this.#closeToplevel(msg.connectionGen, msg.toplevelId)
+        this.#withToplevel(msg, (conn, toplevel) => conn.sendToplevelClose(toplevel))
         return
       case WorkerInType.DismissPopups:
         this.#dismissPopups(msg.connectionGen)
@@ -246,7 +249,7 @@ export class CompositorWorkerSession {
         this.#server?.getConnection(msg.connectionGen)?.sendTouchUp(msg.timeMs, msg.touchId)
         return
       case WorkerInType.TouchCancel:
-        this.#server?.getConnection(msg.connectionGen)?.sendTouchCancel()
+        this.#server?.getConnection(msg.connectionGen)?.sendTouchCancel(msg.touchId)
         return
       case WorkerInType.KeyboardEnter:
         this.#enterKeyboard(msg, msg.keys)
@@ -298,6 +301,17 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(target.connectionGen)
     const surface = conn?.surfaces.get(target.surfaceId)
     return surface?.incarnation === target.surfaceIncarnation ? conn : undefined
+  }
+
+  /** Acts on a window, unless it is gone. Its id may belong to a new one by now. */
+  #withToplevel(
+    target: ToplevelTarget,
+    act: (conn: WaylandConnection, toplevel: XdgToplevelState) => void,
+  ): void {
+    const conn = this.#server?.getConnection(target.connectionGen)
+    const toplevel = conn?.getToplevel(target.toplevelId)
+    if (!conn || !toplevel || toplevel.destroyed) return
+    if (toplevel.incarnation === target.toplevelIncarnation) act(conn, toplevel)
   }
 
   #enterKeyboard(target: InputTarget, keys: readonly number[]): void {
@@ -643,7 +657,12 @@ export class CompositorWorkerSession {
     ) {
       return false
     }
-    this.#queueCursorImage(event.connectionGen, active)
+    const { connectionGen } = event
+    this.#queueCursorImage(connectionGen, active)
+    if (event.hasFrameCallbacks) {
+      const message = { type: WorkerOutType.FrameTickNeeded }
+      this.#emitInTurn(connectionGen, [cursorTurnKey(connectionGen)], message)
+    }
     return true
   }
 
@@ -989,24 +1008,6 @@ export class CompositorWorkerSession {
       })
     }
     return entry.retainPromise
-  }
-
-  #configureToplevel(
-    connectionGen: number,
-    toplevelId: number,
-    configure: ToplevelConfigureSpec,
-  ): void {
-    const conn = this.#server?.getConnection(connectionGen)
-    const toplevel = conn?.getToplevel(toplevelId)
-    if (!conn || !toplevel || toplevel.destroyed) return
-    conn.requestToplevelConfigure(toplevel, configure)
-  }
-
-  #closeToplevel(connectionGen: number, toplevelId: number): void {
-    const conn = this.#server?.getConnection(connectionGen)
-    const toplevel = conn?.getToplevel(toplevelId)
-    if (!conn || !toplevel || toplevel.destroyed) return
-    conn.sendToplevelClose(toplevel)
   }
 
   #dismissPopups(connectionGen?: number): void {

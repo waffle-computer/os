@@ -7,11 +7,14 @@ import {
   type ResizeEdgeValue,
   type WindowStateKeyValue,
 } from '../contract'
+import type { ArrangeReport } from '../engine/arrange'
 import type { WmCommand } from '../engine/commands'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import { Presentation } from '../engine/model'
+import { WmShortcut, type WmShortcutValue } from '../sensors/catalogue'
 import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
-import { withShortcut, WmShortcut, type WmShortcutValue } from '../sensors/shortcuts'
+import { withShortcut } from '../sensors/shortcuts'
+import { describeReport } from './announce'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import type { CardFooter } from './card-frames'
 import { PhoneView, type PhoneClock } from './phone'
@@ -297,6 +300,8 @@ export class FrameView {
   readonly #phone: PhoneView
   /** Holds the Scrolling strip at its full width, however its frames are drawn. */
   readonly #strip: HTMLElement
+  /** What became of the last arrange command, for screen readers. */
+  readonly #announcement: HTMLElement
   readonly #mounts: MountLookup
   readonly #actions: FrameViewActions
   readonly #titles: ControlTitles
@@ -324,7 +329,10 @@ export class FrameView {
     this.#strip = this.#doc.createElement('div')
     this.#strip.className = 'wos-wm-strip'
     this.#strip.setAttribute('aria-hidden', 'true')
-    layer.append(this.#strip)
+    this.#announcement = this.#doc.createElement('div')
+    this.#announcement.className = 'wos-wm-announcement'
+    this.#announcement.setAttribute('aria-live', 'polite')
+    layer.append(this.#strip, this.#announcement)
     this.#phone = new PhoneView(
       layer,
       {
@@ -359,9 +367,15 @@ export class FrameView {
     return this.#phone.toggle()
   }
 
-  /** Moves the focused card along the phone overview; `false` where that is not open. */
-  moveCard(delta: number): boolean {
-    return this.#phone.moveCard(delta)
+  /** The card with keyboard focus in the open phone overview. */
+  get focusedCard(): string | null {
+    return this.#phone.focusedCard
+  }
+
+  /** Says what became of a command in `frame`, which is drawn. */
+  arranged(report: ArrangeReport, frame: WmFrame): void {
+    this.#announcement.textContent = describeReport(report, frame)
+    this.#phone.arranged(report.command.id)
   }
 
   /** Lays the phone overview's cards out in another look. */

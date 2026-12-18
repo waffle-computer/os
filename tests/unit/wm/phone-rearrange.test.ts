@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { WmCommandKind, type WmCommand } from '../../../src/wm'
+import { DestinationKind, Direction, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { CardConst } from '../../../src/wm/view/cards'
 import { EdgeScrollConst } from '../../../src/wm/view/edge-scroll'
 import { FakeEvent, type FakeElement } from './fake-dom'
@@ -74,7 +74,7 @@ function drawnOrder(h: ViewHarness): string[] {
 }
 
 function live(h: ViewHarness): FakeElement {
-  return find(h, 'wos-overview-place')
+  return find(h, 'wos-wm-announcement')
 }
 
 /** How far (in slots) past its own a finger takes a card that goes one place over. */
@@ -175,7 +175,8 @@ describe('Holding a card', () => {
     const configures = h.log.configures.length
     lift(h, at)
     settle(h)
-    expect(sent).toEqual([{ kind: WmCommandKind.Reorder, id: 't1', before: 't3' }])
+    const beside = { kind: DestinationKind.Beside, windowId: 't3', side: Direction.Left }
+    expect(sent).toEqual([{ kind: WmCommandKind.Place, id: 't1', to: beside }])
     expect(h.log.configures.length).toBe(configures)
     expect(h.engine.windowIds).toEqual(['t2', 't1', 't3', 't4'])
     expect(focusOrder(h)).toEqual(['t2', 't1', 't3', 't4', '+'])
@@ -416,7 +417,7 @@ describe('A hold that is abandoned', () => {
   function expectPutBack(h: ViewHarness, sent: readonly WmCommand[]): void {
     expect(raised(h)).toBeUndefined()
     settle(h)
-    expect(sent.filter((command) => command.kind === WmCommandKind.Reorder)).toEqual([])
+    expect(sent.filter((command) => command.kind === WmCommandKind.Place)).toEqual([])
     expect(focusOrder(h)).toEqual(['t1', 't2', 't3', 't4', '+'])
     expect(drawnOrder(h)).toEqual(FOUR)
     expect(centred(h)).toBe('t2')
@@ -494,7 +495,7 @@ describe('Windows that change under a held card', () => {
     remove(h, 't3')
     lift(h, at)
     settle(h)
-    expect(sent.filter((command) => command.kind === WmCommandKind.Reorder)).toEqual([])
+    expect(sent.filter((command) => command.kind === WmCommandKind.Place)).toEqual([])
     expect(focusOrder(h)).toEqual(['t1', 't2', 't4', '+'])
     expect(centred(h)).toBe('t2')
   })
@@ -530,7 +531,7 @@ describe('Windows that change under a held card', () => {
     const sent = watch(h)
     lift(h, at)
     settle(h)
-    expect(sent.filter((command) => command.kind === WmCommandKind.Reorder)).toEqual([])
+    expect(sent.filter((command) => command.kind === WmCommandKind.Place)).toEqual([])
     expect(h.engine.windowIds).toEqual(['t2', 't3', 't4'])
   })
 
@@ -570,9 +571,9 @@ describe('Moving the focused card with the keyboard', () => {
   test('moves it one place, keeps focus on it and says where it is', () => {
     const h = picker('t2', ...FOUR)
     const moves = [
-      { code: 'Period', order: ['t1', 't3', 't2', 't4'], says: 't2, 3 of 4' },
-      { code: 'Period', order: ['t1', 't3', 't4', 't2'], says: 't2, 4 of 4' },
-      { code: 'Comma', order: ['t1', 't3', 't2', 't4'], says: 't2, 3 of 4' },
+      { code: 'ArrowRight', order: ['t1', 't3', 't2', 't4'], says: 't2, 3 of 4' },
+      { code: 'ArrowRight', order: ['t1', 't3', 't4', 't2'], says: 't2, 4 of 4' },
+      { code: 'ArrowLeft', order: ['t1', 't3', 't2', 't4'], says: 't2, 3 of 4' },
     ]
     for (const { code, order, says } of moves) {
       expect(key(h, code).defaultPrevented).toBe(true)
@@ -583,34 +584,34 @@ describe('Moving the focused card with the keyboard', () => {
       expect(centred(h)).toBe('t2')
       expect(live(h).textContent).toBe(says)
     }
-    h.views.toggleOverview()
-    settle(h)
-    expect(live(h).textContent).toBe('')
   })
 
-  test('stops at both ends, and leaves + Term alone', () => {
+  test('stops at both ends and says so, and leaves + Term alone', () => {
     const h = picker('t4', ...FOUR)
-    const sent = watch(h)
-    key(h, 'Period')
+    key(h, 'ArrowRight')
+    expect(live(h).textContent).toBe('Nothing right of t4')
     find(h, 'wos-card-new').focus()
-    key(h, 'Comma')
-    card(h, 't1').focus()
-    key(h, 'Comma')
+    const sent = watch(h)
+    key(h, 'ArrowLeft')
     expect(sent).toEqual([])
+    card(h, 't1').focus()
+    key(h, 'ArrowLeft')
+    expect(live(h).textContent).toBe('Nothing left of t1')
+    expect(h.engine.windowIds).toEqual(FOUR)
   })
 
   test('a window that closes in the same frame is not moved, nor counted', () => {
     const closing = picker('t2', ...FOUR)
     closing.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't2' }])
     const sent = watch(closing)
-    key(closing, 'Period')
+    key(closing, 'ArrowRight')
     settle(closing)
     expect(sent).toEqual([])
     expect(live(closing).textContent).toBe('')
 
     const beside = picker('t2', ...FOUR)
     beside.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't3' }])
-    key(beside, 'Period')
+    key(beside, 'ArrowRight')
     settle(beside)
     expect(beside.engine.windowIds).toEqual(['t1', 't4', 't2'])
     expect(live(beside).textContent).toBe('t2, 3 of 3')
@@ -621,14 +622,17 @@ describe('Moving the focused card with the keyboard', () => {
     const sent = watch(h)
     pickUp(h, 't2')
     rest(h)
-    key(h, 'Period')
+    key(h, 'ArrowRight')
     expect(sent).toEqual([])
     expect(raised(h)).toBe('t2')
   })
 
-  test('is the app’s key outside the picker', () => {
+  test('moves the app on the screen while the picker is closed', () => {
     const h = phone(...FOUR)
-    expect(key(h, 'Period').defaultPrevented).toBe(false)
-    expect(h.engine.windowIds).toEqual(FOUR)
+    expect(key(h, 'ArrowLeft').defaultPrevented).toBe(true)
+    settle(h)
+    expect(h.engine.windowIds).toEqual(['t1', 't2', 't4', 't3'])
+    expect(live(h).textContent).toBe('t4, 3 of 4')
+    expectApp(h, 't4')
   })
 })

@@ -414,6 +414,11 @@ export class FakeElement extends FakeTarget {
     return this.parentElement ? this.parentElement.#top() : this
   }
 
+  /** This page draws no images, so a client's cursor keeps the look of the one before. */
+  getContext(): null {
+    return null
+  }
+
   setPointerCapture(pointerId: number): void {
     this.pointerCaptures.push(pointerId)
   }

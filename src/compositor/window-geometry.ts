@@ -30,15 +30,16 @@ function treeBounds(surface: SurfaceState): Rect | null {
 /**
  * Takes the window geometry that the client set, once a commit has applied to the whole tree.
  *
- * It is cut to what the client's surfaces cover at that moment, and then holds until it is set
- * again. The page shows it with the frame of that commit, or with a later one if that got lost.
+ * It is cut to what the client's surfaces cover at that moment, so one that comes before the first
+ * frame waits for that. It then holds until it is set again. The page shows it with the frame of
+ * that commit, or with a later one if that got lost.
  */
 export function commitWindowGeometry(xdgSurface: XdgSurfaceState): void {
   const request = xdgSurface.pendingGeometry
-  if (!request) return
+  const bounds = request && treeBounds(xdgSurface.surface)
+  if (!bounds) return
   xdgSurface.pendingGeometry = null
-  const bounds = treeBounds(xdgSurface.surface)
-  const window = bounds && intersectRect(request, bounds)
+  const window = intersectRect(request, bounds)
   if (!window) {
     throw new ProtocolError(
       xdgSurface.id,

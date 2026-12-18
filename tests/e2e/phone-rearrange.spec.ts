@@ -76,7 +76,7 @@ test('a held card goes where it is dropped, and stays there as apps switch', asy
     .poll(async () => Math.round((await card(page, FIRST_TERMINAL).boundingBox())!.width))
     .toBeGreaterThanOrEqual(Math.round(full))
   expect(await overviewOpen(page)).toBe(true)
-  await expect(page.locator('.wos-overview-place')).toHaveText(/^.+, 2 of 4$/)
+  await expect(page.locator('.wos-wm-announcement')).toHaveText(/^.+, 2 of 4$/)
 
   for (const id of ['terminal-4', 'terminal-2']) {
     await card(page, id).focus()
@@ -183,11 +183,11 @@ test('a shortcut moves the focused card, which keeps focus and says where it is'
   await openDesktop(page)
   await openTerminals(page, 3)
   await openOn(page, 'terminal-2')
-  const place = page.locator('.wos-overview-place')
+  const place = page.locator('.wos-wm-announcement')
   for (const { key, order, says } of [
-    { key: 'Period', order: [FIRST_TERMINAL, 'terminal-3', 'terminal-2'], says: /, 3 of 3$/ },
-    { key: 'Comma', order: terminals(3), says: /, 2 of 3$/ },
-    { key: 'Comma', order: ['terminal-2', FIRST_TERMINAL, 'terminal-3'], says: /, 1 of 3$/ },
+    { key: 'ArrowRight', order: [FIRST_TERMINAL, 'terminal-3', 'terminal-2'], says: /, 3 of 3$/ },
+    { key: 'ArrowLeft', order: terminals(3), says: /, 2 of 3$/ },
+    { key: 'ArrowLeft', order: ['terminal-2', FIRST_TERMINAL, 'terminal-3'], says: /, 1 of 3$/ },
   ]) {
     await page.keyboard.press(`Alt+Shift+${key}`)
     await expect.poll(() => cardOrder(page)).toEqual(order)

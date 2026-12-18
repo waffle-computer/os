@@ -42,6 +42,7 @@ import {
   hold,
   lift,
   cardX,
+  comeBack,
 } from './phone-harness'
 
 /** Swipes the handle sideways by each `dx` in turn; each lands on its app. */
@@ -96,14 +97,13 @@ describe('Phone window order', () => {
 
   test('a window that comes back into the middle of the order takes focus there too', () => {
     const h = phone('t1', 't2')
-    const move = (output: string): void => {
-      h.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 't1', output }])
-      h.engine.frame.flush()
-    }
-    h.engine.run([{ kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT }])
-    move('side')
+    batch(
+      h,
+      { kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT },
+      { kind: WmCommandKind.MoveToOutput, windowId: 't1', output: 'side' },
+    )
     expect(focusOrder(h)).toEqual(['t2', '+'])
-    move(MAIN_OUTPUT)
+    batch(h, ...comeBack('t1', 't2'))
     expect(focusOrder(h)).toEqual(['t1', 't2', '+'])
   })
 

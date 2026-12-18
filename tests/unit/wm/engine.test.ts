@@ -553,7 +553,8 @@ describe('Outputs', () => {
 
     h.engine.run([{ kind: WmCommandKind.DetachOutput, id: 'popout' }])
     expect(h.engine.frame.get().outputs.has('popout')).toBe(false)
-    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.windowIds).toEqual(['wl-1', 'wl-2'])
+    // A window from another output goes last.
+    expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.windowIds).toEqual(['wl-2', 'wl-1'])
     // The main output can never be detached.
     h.engine.run([{ kind: WmCommandKind.DetachOutput, id: MAIN_OUTPUT }])
     expect(h.engine.frame.get().outputs.has(MAIN_OUTPUT)).toBe(true)
