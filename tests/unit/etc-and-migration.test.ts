@@ -13,7 +13,7 @@ import {
   type Manifest,
 } from '../../src/session/catalog'
 import { decode, digest, encode, rooted, stat, write } from '../../src/session/disk'
-import { DEFAULT_INIT_TOML, seedEtc } from '../../src/session/etc'
+import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, seedEtc } from '../../src/session/etc'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
@@ -176,6 +176,9 @@ test('seedEtc populates all Linux /etc files, preserves user edits, and rejects 
     expect(decode((await root.readFile('etc/profile')).bytes)).not.toContain('export PS1')
     expect(decode((await root.readFile('etc/bashrc')).bytes)).toContain('PS1=')
     expect(decode((await root.readFile('etc/bashrc')).bytes)).not.toContain('export PS1')
+    expect(decode((await root.readFile('etc/inputrc')).bytes)).toContain(
+      '"\\e[27;2;13~": accept-line\n',
+    )
     expect(decode((await root.readFile('etc/motd')).bytes)).toContain('pkg list')
 
     // User edits /etc/motd and /etc/hostname -> subsequent seedEtc must preserve both.
@@ -188,6 +191,13 @@ test('seedEtc populates all Linux /etc files, preserves user edits, and rejects 
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/motd')).bytes)).toBe('custom motd\n')
   })
+})
+
+test('init.toml carries the terminal entry unchanged and within the termcap limit', () => {
+  const { env } = Bun.TOML.parse(DEFAULT_INIT_TOML) as { env: Record<string, string> }
+  expect(env.TERMCAP).toBe(DEFAULT_TERMCAP)
+  expect(DEFAULT_TERMCAP.length).toBeLessThanOrEqual(1023)
+  expect(DEFAULT_TERMCAP).toMatch(/^xterm-256color\|xterm:([^:\n]+:)+$/)
 })
 
 test('seedEtc rejects a symlink at /etc', async () => {

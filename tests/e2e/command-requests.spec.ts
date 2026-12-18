@@ -53,12 +53,21 @@ async function recordRequests(
   }
 }
 
-/** Waits until every program is on disk: an install can load more of the page's own code. */
+/**
+ * Waits until every program is on disk: an install can load more of the page's own code. One that
+ * failed shows its reason here.
+ */
 async function installed(page: Page) {
   const session = await current(page)
-  await expect
-    .poll(() => session.evaluate((s) => s.status()), { timeout: 120_000 })
-    .toMatchObject({ pending: 0, failed: 0 })
+  const progress = () =>
+    session.evaluate(async (s) => ({
+      pending: (await s.status()).pending,
+      failures: s
+        .listPrograms()
+        .filter(({ state }) => state.reason !== undefined)
+        .map(({ name, state }) => ({ name, reason: state.reason })),
+    }))
+  await expect.poll(progress, { timeout: 120_000 }).toEqual({ pending: 0, failures: [] })
 }
 
 /** Runs `clear` and waits for the next prompt below `marker`, the only line left on screen. */

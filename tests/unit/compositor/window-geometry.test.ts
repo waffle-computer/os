@@ -135,7 +135,6 @@ function setupClient() {
       send(SUBSURFACE, WlSubsurfaceRequest.SetPosition, [x, y])
       draw(width, height, CHILD)
     },
-    moveChild: (x: number, y: number) => send(SUBSURFACE, WlSubsurfaceRequest.SetPosition, [x, y]),
     dispose: () => server.dispose(),
   }
 }
@@ -147,9 +146,12 @@ describe('The window geometry a commit reports', () => {
     readonly expected: Rect | null
   }[] = [
     {
-      name: 'is the whole surface when the client never set one',
-      run: (client) => client.draw(200, 100),
-      expected: { x: 0, y: 0, width: 200, height: 100 },
+      name: 'is left to the page when the client never set one',
+      run: (client) => {
+        client.addChild(-20, 90, 100, 50)
+        client.draw(200, 100)
+      },
+      expected: null,
     },
     {
       name: 'is the part the client set, with its shadow left out',
@@ -207,24 +209,6 @@ describe('The window geometry a commit reports', () => {
       expected: { x: 10, y: 10, width: 280, height: 180 },
     },
     {
-      name: 'covers the subsurfaces of a client that never set one',
-      run: (client) => {
-        client.addChild(-20, 90, 100, 50)
-        client.draw(200, 100)
-      },
-      expected: { x: -20, y: 0, width: 220, height: 140 },
-    },
-    {
-      name: 'follows a subsurface that moves',
-      run: (client) => {
-        client.addChild(-20, 90, 100, 50)
-        client.draw(200, 100)
-        client.moveChild(150, -30)
-        client.commit()
-      },
-      expected: { x: 0, y: -30, width: 250, height: 130 },
-    },
-    {
       name: 'may start above the surface, on a title bar drawn by a subsurface',
       run: (client) => {
         client.addChild(0, -30, 200, 30)
@@ -243,7 +227,7 @@ describe('The window geometry a commit reports', () => {
         client.open()
         client.draw(200, 100)
       },
-      expected: { x: 0, y: 0, width: 200, height: 100 },
+      expected: null,
     },
   ]
 

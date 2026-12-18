@@ -154,7 +154,6 @@ main[data-form-factor='mobile'] #desktop-stage {
   outline: none;
 }
 .wayland-canvas {
-  position: relative;
   display: block;
 }
 .wayland-subsurface-canvas {

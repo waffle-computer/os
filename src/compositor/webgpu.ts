@@ -55,6 +55,8 @@ export interface WebGpuManagerCallbacks {
   abandonTicket(bindingKey: number, resizeGeneration: number, ticket: number): void
   sendBufferRelease(bufferId: number): void
   sendRevoked(objectId: number, reason: number): void
+  /** What the surface has committed but not applied. */
+  waitingStates(surface: SurfaceState): readonly PendingSurfaceState[]
 }
 
 export class WebGpuManager {
@@ -279,7 +281,6 @@ export class WebGpuManager {
   #finishPublication(buffer: WebGpuBuffer, timestampMs: number): void {
     const surface = buffer.binding.surface
     surface.publishingCallbacks -= buffer.callbacks.length
-    if (surface.committedBuffer === buffer) surface.committedBufferReleased = true
     if (buffer.destroyed) this.#buffers.delete(buffer)
     this.#release(buffer)
     this.#callbacks.retire(buffer.callbacks, surface.destroyed ? undefined : timestampMs)
@@ -297,6 +298,7 @@ export class WebGpuManager {
     if (buffer?.kind !== BufferKind.WebGpu || buffer.binding.active) return false
     state.pendingBuffer = null
     state.attachChanged = false
+    state.frameDiscarded = true
     state.surfaceDamage = []
     state.bufferDamage = []
     this.#release(buffer)
@@ -386,8 +388,9 @@ export class WebGpuManager {
     const now = Math.round(performance.now())
     for (const buffer of binding.publishing.values()) this.#finishPublication(buffer, now)
     binding.publishing.clear()
-    const cached = binding.surface.subsurface?.cachedState
-    if (cached) this.discardRevokedAttachment(cached)
+    for (const state of this.#callbacks.waitingStates(binding.surface)) {
+      this.discardRevokedAttachment(state)
+    }
     for (const buf of binding.liveBuffers) {
       this.abandonPendingBuffer(buf)
     }
