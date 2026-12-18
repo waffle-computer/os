@@ -118,6 +118,7 @@ interface PresentedSurface {
 }
 
 interface ArrivedCommit {
+  readonly key: string
   readonly payload: SurfaceCommitPayload
   /** The page has new pixels for it, or its WebGPU frame. */
   readonly hasImage: boolean
@@ -1190,13 +1191,13 @@ export class CompositorHost {
   ): Promise<boolean> {
     const arrivals: ArrivedCommit[] = []
     for (const payload of updates) {
-      arrivals.push({ payload, hasImage: await this.#receiveImage(payload) })
+      const key = keyOf(payload)
+      arrivals.push({ key, payload, hasImage: await this.#receiveImage(key, payload) })
     }
     if (this.#disposed) return false
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
-    const { payload: first, hasImage } = arrivals[0]!
-    const key = keyOf(first)
-    this.#fitRoots(first)
+    const { key, payload: first, hasImage } = arrivals[0]!
+    this.#fitRoots(arrivals[0])
     const win = hasImage && this.#windowBySurface.get(key)
     if (win) this.#commitSize(win, win.committed, first.answers)
     if (hasImage && first.gpu) this.#mapRoot(key)
@@ -1212,8 +1213,9 @@ export class CompositorHost {
   }
 
   /** Waits for a canvas for the commit's pixels, or for the page to have its WebGPU frame. */
-  async #receiveImage(payload: SurfaceCommitPayload): Promise<boolean> {
-    if (payload.pixels) return (await this.#mountSurface(payload)) !== null
+  async #receiveImage(key: string, payload: SurfaceCommitPayload): Promise<boolean> {
+    if (payload.pixels)
+      return this.#surfaces.has(key) || (await this.#mountSurface(payload)) !== null
     return payload.gpu !== undefined && this.#gpu.commit(payload)
   }
 
@@ -1221,8 +1223,7 @@ export class CompositorHost {
    * Applies all of a commit but its pixels, and returns those if there are any to show. The frame
    * of a closed window or popup is dropped, because its canvas is about to go.
    */
-  #takeCommit({ payload, hasImage }: ArrivedCommit): PresentedSurface | null {
-    const key = keyOf(payload)
+  #takeCommit({ key, payload, hasImage }: ArrivedCommit): PresentedSurface | null {
     if (!this.#trees.commit(key, payload)) return null
     if (payload.unmapped) {
       this.#unmapSurface(key)
@@ -1243,15 +1244,15 @@ export class CompositorHost {
    * window itself answers a configure: when another surface changes the window's size, that comes
    * with the old answer.
    */
-  #fitRoots(commit?: SurfaceCommitPayload): void {
+  #fitRoots(commit?: ArrivedCommit): void {
     for (const fitted of this.#trees.fit()) {
       placeRoot(fitted)
       const win = this.#windowBySurface.get(fitted.key)
       if (!win) continue
       // The text caret goes with the surface, also when the window manager hears nothing below.
       if (fitted.moved && win === this.#focusedWayland) this.#syncImeOrigin(win)
-      const isOwn = commit !== undefined && keyOf(commit) === fitted.key
-      this.#commitSize(win, fitted.window, isOwn ? commit.answers : win.answers)
+      const answers = commit?.key === fitted.key ? commit.payload.answers : win.answers
+      this.#commitSize(win, fitted.window, answers)
     }
   }
 
