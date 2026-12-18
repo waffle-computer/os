@@ -1,3 +1,4 @@
+import { NO_CONFIGURE } from '../wm/contract'
 import type { WaylandConnection } from './connection'
 import {
   commitSurfaceTree,
@@ -59,6 +60,7 @@ import {
   setSubsurfacePosition,
 } from './subsurfaces'
 import { BufferKind, type WebGpuBinding } from './webgpu'
+import { commitWindowGeometry, windowGeometry } from './window-geometry'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
 
@@ -366,13 +368,11 @@ function reportApplied(conn: WaylandConnection, events: AppliedUpdate): void {
 
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
-  // Geometry for a discarded frame cannot map an empty window or resize the retained image.
-  if (conn.webGpu.discardRevokedAttachment(surface.pending) && xdgSurface)
-    xdgSurface.pendingGeometry = null
+  const frameDiscarded = conn.webGpu.discardRevokedAttachment(surface.pending)
   let needsInitialConfigure = false
   let willUnmap = false
   if (xdgSurface && !xdgSurface.destroyed) {
-    const result = validateXdgCommitBeforeApply(xdgSurface)
+    const result = validateXdgCommitBeforeApply(xdgSurface, frameDiscarded)
     needsInitialConfigure = result.needsInitialConfigure
     willUnmap = result.willUnmap
   }
@@ -380,7 +380,10 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const events = commitSurfaceTree(conn, surface)
   const root = events[0]
   if (root && xdgSurface) {
-    root.windowGeometry = xdgSurface.committedGeometry
+    const frameArrived = root.bufferChanged && surface.committedBuffer !== null
+    commitWindowGeometry(xdgSurface, { frameArrived, frameDiscarded })
+    root.windowGeometry = windowGeometry(xdgSurface)
+    root.geometrySet = xdgSurface.setGeometry !== null
     root.answers = xdgSurface.answers
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
@@ -410,7 +413,7 @@ function notifyXdgCommitOutcome(
   if (needsInitialConfigure) {
     if (xdgSurface.toplevel) {
       conn.sink.onToplevelRegistered?.(registerToplevel(conn.connectionGen, xdgSurface.toplevel))
-      conn.sendToplevelConfigure(xdgSurface.toplevel, 0, 0, [])
+      conn.sendToplevelConfigure(xdgSurface.toplevel, 0, 0, [], NO_CONFIGURE)
     }
     if (xdgSurface.popup) {
       conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, xdgSurface.popup))

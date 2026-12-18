@@ -33,6 +33,8 @@ export interface ModelChange {
   readonly buffer?: number | null
   /** Where the surface takes input, or `null` for everywhere. */
   readonly input?: ModelRect | null
+  /** What a window or popup sets as its window. */
+  readonly geometry?: ModelRect
   readonly callback?: number
 }
 
@@ -56,6 +58,8 @@ export interface ModelSurface {
   stack: Stack
   buffer: number | null
   input: ModelRect | null
+  /** What the client set as the window, cut to what its surfaces covered at that moment. */
+  geometry: ModelRect | null
 }
 
 export interface Shown {
@@ -94,6 +98,7 @@ export class WaylandModel {
       stack: [null],
       buffer: null,
       input: null,
+      geometry: null,
     })
   }
 
@@ -189,6 +194,15 @@ export class WaylandModel {
     })
   }
 
+  /** The window is what the client set, or else the smallest box around all that shows in it. */
+  window(id: number): ModelRect {
+    return this.get(id).geometry ?? this.#covered(id)
+  }
+
+  #covered(id: number): ModelRect {
+    return boxAround(this.shown(id).map(({ x, y, size }) => ({ x, y, width: size, height: size })))
+  }
+
   /** Every surface in a window or popup from the bottom to the top, also those that do not show. */
   placed(id: number): ModelSurface[] {
     const surface = this.get(id)
@@ -226,7 +240,25 @@ export class WaylandModel {
     if (change.callback !== undefined) this.due.set(change.callback, surface)
     surface.stack = commit.stack
     for (const brought of commit.brings) this.#apply(brought)
+    if (change.buffer === null) surface.geometry = null
+    if (change.geometry) surface.geometry = common(change.geometry, this.#covered(surface.id))
   }
+}
+
+export function boxAround(rects: readonly ModelRect[]): ModelRect {
+  const x = Math.min(...rects.map((rect) => rect.x))
+  const y = Math.min(...rects.map((rect) => rect.y))
+  const right = Math.max(...rects.map((rect) => rect.x + rect.width))
+  const bottom = Math.max(...rects.map((rect) => rect.y + rect.height))
+  return { x, y, width: right - x, height: bottom - y }
+}
+
+function common(a: ModelRect, b: ModelRect): ModelRect {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const right = Math.min(a.x + a.width, b.x + b.width)
+  const bottom = Math.min(a.y + a.height, b.y + b.height)
+  return { x, y, width: right - x, height: bottom - y }
 }
 
 function contains(rect: ModelRect, at: { readonly x: number; readonly y: number }): boolean {

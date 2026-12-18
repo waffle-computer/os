@@ -2,14 +2,17 @@ import {
   hitTestSurfaces,
   IDENTITY_AFFINE,
   invertAffinePoint,
+  sameRect,
   type Affine2D,
   type HitTestableSurface,
+  type Size,
 } from '../wm'
+import { unionRect } from './damage'
 import type { Rect, SubsurfaceLink, SubsurfaceSnapshot } from './ports'
 import { connectionPrefix, surfaceKey } from './surface-turns'
 
 /** Where a surface is on the page. */
-export interface Placement<Root> {
+export interface Placement<Root> extends Size {
   /** What the window or popup was opened with, `null` while no open one holds the surface. */
   readonly root: Root | null
   /** From the top left corner of the root surface. */
@@ -20,11 +23,23 @@ export interface Placement<Root> {
   readonly visible: boolean
 }
 
+/** A window or popup that covers something else than before. */
+export interface FittedRoot<Root> {
+  readonly key: string
+  readonly value: Root
+  /** The size of the root surface. */
+  readonly surface: Size
+  /** The part that is the window, from the top left corner of the root surface. */
+  readonly window: Rect
+  /** That begins at another point of the surface than before. */
+  readonly moved: boolean
+}
+
 /** What a commit says about its surface's place in the tree. */
 export interface CommittedSurface {
   readonly connectionGen: number
-  readonly logicalWidth: number
-  readonly logicalHeight: number
+  /** What the client set as the window, or `null` for all that the tree covers. */
+  readonly windowGeometry: Rect | null
   readonly inputRegion: readonly Rect[] | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
@@ -40,6 +55,8 @@ interface OpenRoot<Root> {
   readonly value: Root
   /** The surfaces that show, from the bottom to the top. */
   shown: readonly SurfaceNode<Root>[]
+  /** What `fit` last reported. */
+  fitted: FittedRoot<Root> | null
 }
 
 interface SurfaceNode<Root> extends HitTestableSurface {
@@ -47,6 +64,7 @@ interface SurfaceNode<Root> extends HitTestableSurface {
   height: number
   transform: Affine2D
   inputRegion: readonly Rect[] | null
+  windowGeometry: Rect | null
   /** The worker told of the surface itself, so it will also tell when the surface is gone. */
   announced: boolean
   /** Has a frame to show. */
@@ -70,21 +88,28 @@ interface PlacedChild<Root> {
 }
 
 const NO_LINK = 0
-const UNPLACED = { root: null, x: 0, y: 0, z: 0, visible: false } as const
+const UNPLACED = { root: null, x: 0, y: 0, width: 0, height: 0, z: 0, visible: false } as const
 
 function samePlacement<Root>(a: Placement<Root>, b: Placement<Root>): boolean {
-  return a.root === b.root && a.x === b.x && a.y === b.y && a.z === b.z && a.visible === b.visible
+  return a.root === b.root && a.z === b.z && a.visible === b.visible && sameRect(a, b)
+}
+
+function sameGeometry(a: Rect | null, b: Rect | null): boolean {
+  return a === b || (a !== null && b !== null && sameRect(a, b))
 }
 
 /**
- * Which surface is whose child, at what offset, in what order, and whether it shows: one tree per
- * window or popup, of any depth. Places, hit tests and input regions all come from here.
+ * Which surface is whose child, at what offset, of what size, in what order, and whether it shows:
+ * one tree per window or popup, of any depth. Places, hit tests, input regions and the rectangle
+ * of each window all come from here.
  *
  * Surfaces exist here without a tree too. One may draw before its parent places it, or lose its
  * window and get it back, so a surface only goes when the worker says that it is gone.
  */
 export class SurfaceTrees<Root> {
   readonly #nodes = new Map<string, SurfaceNode<Root>>()
+  /** The roots of trees that changed since the last `fit`. */
+  readonly #unfitted = new Set<SurfaceNode<Root>>()
   readonly #place: (key: string, placement: Placement<Root>) => void
 
   /** `place` hears of every placement that changed. */
@@ -97,10 +122,6 @@ export class SurfaceTrees<Root> {
     this.#ensure(key).announced = true
   }
 
-  has(key: string): boolean {
-    return this.#nodes.has(key)
-  }
-
   placementOf(key: string): Placement<Root> {
     return this.#nodes.get(key)?.placement ?? UNPLACED
   }
@@ -108,7 +129,7 @@ export class SurfaceTrees<Root> {
   openRoot(key: string, value: Root): void {
     this.announce(key)
     const node = this.#ensure(key)
-    node.root = { value, shown: [] }
+    node.root = { value, shown: [], fitted: null }
     this.#layout(node)
   }
 
@@ -122,17 +143,34 @@ export class SurfaceTrees<Root> {
     this.#layout(node)
   }
 
-  /** Returns whether the surface still shows anything: it may be gone, or its window closed. */
+  /** Whether the surface can still show anything. See `commit`. */
+  isLive(key: string): boolean {
+    const node = this.#nodes.get(key)
+    return node !== undefined && !node.closed
+  }
+
+  /** Returns false for a surface that shows nothing any more: it is gone, or its window closed. */
   commit(key: string, state: CommittedSurface): boolean {
     const node = this.#nodes.get(key)
     if (!node || node.closed) return false
-    node.width = state.logicalWidth
-    node.height = state.logicalHeight
     node.inputRegion = state.inputRegion
+    if (!sameGeometry(node.windowGeometry, state.windowGeometry)) {
+      node.windowGeometry = state.windowGeometry
+      this.#unfitted.add(node)
+    }
     const listed = state.subsurfacesBelow.length + state.subsurfacesAbove.length
     if (listed + node.below.length + node.above.length === 0) return true
     if (this.#setChildren(node, state)) this.#layout(node)
     return true
+  }
+
+  resize(key: string, { width, height }: Size): void {
+    const node = this.#nodes.get(key)
+    if (!node || (node.width === width && node.height === height)) return
+    node.width = width
+    node.height = height
+    this.#unfitted.add(topOf(node))
+    this.#move(node, { ...node.placement, width, height })
   }
 
   setDrawn(key: string, drawn: boolean): void {
@@ -168,6 +206,22 @@ export class SurfaceTrees<Root> {
     }
   }
 
+  /**
+   * Works out what each changed window and popup covers now. It is called once a change is
+   * complete, so that none is ever fitted to a part of one.
+   */
+  fit(): readonly FittedRoot<Root>[] {
+    if (this.#unfitted.size === 0) return []
+    const changed = Array.from(this.#unfitted).flatMap((node) => fitRoot(node) ?? [])
+    this.#unfitted.clear()
+    return changed
+  }
+
+  /** Where a window or popup begins in its surface. */
+  windowOf(rootKey: string): Rect | null {
+    return this.#nodes.get(rootKey)?.root?.fitted?.window ?? null
+  }
+
   /** The topmost surface that takes input at a point of the root. */
   hitTest(rootKey: string, x: number, y: number): SurfaceHit | null {
     const shown = this.#nodes.get(rootKey)?.root?.shown
@@ -197,6 +251,7 @@ export class SurfaceTrees<Root> {
       height: 0,
       transform: IDENTITY_AFFINE,
       inputRegion: null,
+      windowGeometry: null,
       announced: false,
       drawn: false,
       root: null,
@@ -268,15 +323,18 @@ export class SurfaceTrees<Root> {
 
   /** Works out every place in the tree that holds the surface. */
   #layout(node: SurfaceNode<Root>): void {
-    let top = node
-    while (top.parent) top = top.parent
+    const top = topOf(node)
     const spots: Spot<Root>[] = []
     collectSpots(top, 0, 0, top.root !== null, spots)
-    if (top.root) top.root.shown = spots.filter((spot) => spot.visible).map((spot) => spot.node)
+    if (top.root) {
+      top.root.shown = spots.filter((spot) => spot.visible).map((spot) => spot.node)
+      this.#unfitted.add(top)
+    }
     const root = top.root?.value ?? null
     const zOfTop = spots.findIndex((spot) => spot.node === top)
     for (const [index, { node: moved, x, y, visible }] of spots.entries()) {
-      this.#move(moved, { root, x, y, z: index - zOfTop, visible })
+      const { width, height } = moved
+      this.#move(moved, { root, x, y, width, height, z: index - zOfTop, visible })
     }
   }
 
@@ -286,6 +344,33 @@ export class SurfaceTrees<Root> {
     node.transform = { ...IDENTITY_AFFINE, e: placement.x, f: placement.y }
     this.#place(node.id, placement)
   }
+}
+
+function topOf<Root>(node: SurfaceNode<Root>): SurfaceNode<Root> {
+  let top = node
+  while (top.parent) top = top.parent
+  return top
+}
+
+/** Returns what a window or popup covers, if it shows and that has changed. */
+function fitRoot<Root>({
+  id,
+  root,
+  drawn,
+  width,
+  height,
+  windowGeometry,
+}: SurfaceNode<Root>): FittedRoot<Root> | null {
+  if (!root || !drawn) return null
+  const own: Rect = { x: 0, y: 0, width, height }
+  const window =
+    windowGeometry ?? root.shown.reduce((all, { placement }) => unionRect(all, placement), own)
+  const before = root.fitted
+  const sameSurface = before?.surface.width === width && before.surface.height === height
+  if (before && sameSurface && sameRect(before.window, window)) return null
+  const moved = before?.window.x !== window.x || before.window.y !== window.y
+  root.fitted = { key: id, value: root.value, surface: { width, height }, window, moved }
+  return root.fitted
 }
 
 interface Spot<Root> {

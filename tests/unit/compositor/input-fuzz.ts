@@ -37,6 +37,8 @@ export class InputFuzz {
   /** The window or popup the pointer is in, and the surface that has it there. */
   #root: number | null = null
   #focus: ModelSurface | null = null
+  /** Where in that surface the client last heard the pointer to be. */
+  #heardAt = ''
   #held = false
   /** The surface that was pressed went away, and the button is still down. */
   #lost = false
@@ -84,7 +86,7 @@ export class InputFuzz {
     const root = this.#held ? this.#root! : anyRoot
     const point = this.#pickPoint(root)
     const move = () => this.#move(root, point)
-    const scroll = () => this.#point('wheel', root, point, () => `scroll ${SCROLL}`)
+    const scroll = () => this.#point('wheel', root, point, () => [`scroll ${SCROLL}`])
     const press = () => this.#press(root, point)
     const release = () => this.#release(root, point)
     const steps = this.#held ? [move, move, scroll, release] : [move, scroll, press, press]
@@ -97,12 +99,16 @@ export class InputFuzz {
     return this.#startTouch(anyRoot, this.#pickPoint(anyRoot))
   }
 
+  /** A move is always reported, also one to the place that was reported last. */
   #move(root: number, point: Point): Step {
-    return this.#point('pointermove', root, point, (at) => `motion to ${inSurface(point, at)}`)
+    return this.#point('pointermove', root, point, (at, heard) => {
+      const motion = `motion to ${inSurface(point, at)}`
+      return heard.at(-1) === motion ? [] : [motion]
+    })
   }
 
   #press(root: number, point: Point): Step {
-    const step = this.#point('pointerdown', root, point, () => 'press', LEFT_HELD)
+    const step = this.#point('pointerdown', root, point, () => ['press'], LEFT_HELD)
     this.#held = true
     return step
   }
@@ -112,13 +118,13 @@ export class InputFuzz {
     type: string,
     root: number,
     point: Point,
-    then: (at: Shown) => string,
+    then: (at: Shown, heard: readonly string[]) => readonly string[],
     init = this.#held ? LEFT_HELD : {},
   ): Step {
     const old = this.#root
     const events = this.#enterRoot(root)
     const at = this.#refocus(point, events)
-    if (at) events.push(then(at))
+    if (at) events.push(...then(at, events))
     return {
       what: `${type} at ${point.x},${point.y} of ${root}`,
       expected: events,
@@ -149,12 +155,20 @@ export class InputFuzz {
     return left?.alive ? [`leave ${left.id}`] : []
   }
 
-  /** Works out which surface has the pointer now. One that is destroyed is not left. */
+  /**
+   * Works out which surface has the pointer now, and where: that may have changed under a pointer
+   * that did not move. A surface that is destroyed is not left.
+   */
   #refocus(point: Point, events: string[]): Shown | null {
     const previous = this.#focus
     const at = this.#target(point)
+    const heardAt = this.#heardAt
     this.#focus = at?.surface ?? null
-    if (previous === this.#focus) return at
+    this.#heardAt = at ? inSurface(point, at) : ''
+    if (previous === this.#focus) {
+      if (heardAt !== this.#heardAt) events.push(`motion to ${this.#heardAt}`)
+      return at
+    }
     if (previous?.alive) events.push(`leave ${previous.id}`)
     if (at) events.push(`enter ${at.surface.id} at ${inSurface(point, at)}`)
     return at

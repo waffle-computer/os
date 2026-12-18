@@ -22,6 +22,7 @@ import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
 import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
+import type { ToplevelConfigureSpec } from './xdg'
 import {
   PixelFormatName,
   WorkerInType,
@@ -126,7 +127,7 @@ function createCommitPayload(
     inputRegion: event.inputRegion,
     subsurfacesBelow: event.subsurfacesBelow,
     subsurfacesAbove: event.subsurfacesAbove,
-    windowGeometry: event.windowGeometry,
+    windowGeometry: event.geometrySet ? event.windowGeometry : null,
     answers: event.answers,
     hasFrameCallbacks: event.hasFrameCallbacks,
     ...fields,
@@ -188,15 +189,7 @@ export class CompositorWorkerSession {
         this.#server?.tickFrame(msg.timestampMs)
         return
       case WorkerInType.ConfigureToplevel:
-        this.#configureToplevel(
-          msg.connectionGen,
-          msg.toplevelId,
-          msg.width,
-          msg.height,
-          msg.states,
-          msg.force,
-          msg.wmSerial,
-        )
+        this.#configureToplevel(msg.connectionGen, msg.toplevelId, msg.configure)
         return
       case WorkerInType.CloseToplevel:
         this.#closeToplevel(msg.connectionGen, msg.toplevelId)
@@ -972,16 +965,12 @@ export class CompositorWorkerSession {
   #configureToplevel(
     connectionGen: number,
     toplevelId: number,
-    width: number,
-    height: number,
-    states: readonly number[],
-    force: boolean,
-    wmSerial: number,
+    configure: ToplevelConfigureSpec,
   ): void {
     const conn = this.#server?.getConnection(connectionGen)
     const toplevel = conn?.getToplevel(toplevelId)
     if (!conn || !toplevel || toplevel.destroyed) return
-    conn.requestToplevelConfigure(toplevel, width, height, states, force, wmSerial)
+    conn.requestToplevelConfigure(toplevel, configure)
   }
 
   #closeToplevel(connectionGen: number, toplevelId: number): void {

@@ -156,6 +156,18 @@ const openToplevel = (id: number, xdgId: number, roleId: number) => [
 export const openWindow = openToplevel(Id.Parent, Id.ParentXdg, Id.ParentRole)
 export const openOther = openToplevel(Id.Other, Id.OtherXdg, Id.OtherRole)
 
+/** The window geometry of a window or popup, by its `xdg_surface`. */
+export const setGeometry = (
+  xdgId: number,
+  { x, y, width, height }: { x: number; y: number; width: number; height: number },
+) =>
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.SetWindowGeometry, [
+    x,
+    y,
+    width,
+    height,
+  ])
+
 /** Destroys a window's role objects and leaves its surface without a buffer, as GTK does. */
 const hideToplevel = (id: number, xdgId: number, roleId: number) => [
   encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.Destroy),

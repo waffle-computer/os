@@ -1,3 +1,4 @@
+import type { RelativeMotion } from './pointer-constraints'
 import { eventMicroseconds } from './pointer-lock'
 import { WlPointerAxis, WlPointerAxisSource, WlPointerButtonState } from './protocol/enums'
 import type { SurfaceHit } from './surface-tree'
@@ -100,17 +101,10 @@ export class SurfaceInput {
     this.#element = element
     this.#surfaces = surfaces
     this.#post = post
-    const pressed = WlPointerButtonState.Pressed
     // `pointerover` also fires for a still pointer when the canvas under it changes.
     this.#on('pointerover', (event) => void this.#updateFocus(event, isHeld(event)), ignore)
     this.#on('pointermove', this.#pointerMove, this.#touchMove)
-    this.#on(
-      'pointerdown',
-      (event) => {
-        if (this.#updateFocus(event, false)) this.#button(event, pressed)
-      },
-      this.#touchDown,
-    )
+    this.#on('pointerdown', this.#pointerDown, this.#touchDown)
     this.#on('pointerup', this.#pointerUp, this.#touchUp)
     this.#on('pointercancel', ignore, this.#touchCancel)
     this.#on('pointerleave', () => void this.#setFocus(null), ignore)
@@ -159,8 +153,8 @@ export class SurfaceInput {
   #setFocus(next: InputHit | null): InputHit | null {
     const { connectionGen } = this.#surfaces
     const previous = this.#focus
-    this.#focus = next
     if (previous?.key === next?.key) return next
+    this.#focus = next
     if (previous) {
       const { surfaceId } = previous
       this.#post({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
@@ -172,29 +166,50 @@ export class SurfaceInput {
     return next
   }
 
+  /**
+   * Tells the client where the pointer is, and returns whether a surface has it. The surface may
+   * have moved under a pointer that did not, so any event can bring a new place.
+   */
+  #track(event: MouseEvent, held: boolean, relative?: RelativeMotion): boolean {
+    const before = this.#focus
+    const focus = this.#updateFocus(event, held)
+    if (!focus) return false
+    const { key, x, y } = focus
+    const isNews = before?.key === key && (before.x !== x || before.y !== y)
+    if (isNews || relative) this.#motion(event, focus, relative)
+    return true
+  }
+
   readonly #pointerMove = (event: PointerEvent): void => {
-    const focus = this.#updateFocus(event, isHeld(event))
-    if (!focus) return
+    this.#track(event, isHeld(event), {
+      utimeUs: eventMicroseconds(event.timeStamp),
+      dx: event.movementX,
+      dy: event.movementY,
+    })
+  }
+
+  readonly #pointerDown = (event: PointerEvent): void => {
+    if (this.#track(event, false)) this.#button(event, WlPointerButtonState.Pressed)
+  }
+
+  #motion(event: MouseEvent, focus: InputHit, relative?: RelativeMotion): void {
+    this.#focus = focus
     this.#post({
       type: WorkerInType.PointerMotion,
       connectionGen: this.#surfaces.connectionGen,
       timeMs: Math.round(event.timeStamp),
       x: focus.x,
       y: focus.y,
-      relative: {
-        utimeUs: eventMicroseconds(event.timeStamp),
-        dx: event.movementX,
-        dy: event.movementY,
-      },
+      relative,
     })
   }
 
   /** Once every button is up, the pointer moves on to the surface that is under it. */
   readonly #pointerUp = (event: PointerEvent): void => {
-    if (this.#focus && this.#updateFocus(event, true)) {
+    if (this.#focus && this.#track(event, true)) {
       this.#button(event, WlPointerButtonState.Released)
     }
-    if (!isHeld(event)) this.#updateFocus(event, false)
+    if (!isHeld(event)) this.#track(event, false)
   }
 
   #button(event: PointerEvent, state: number): void {
@@ -271,7 +286,7 @@ export class SurfaceInput {
   }
 
   readonly #wheel = (event: WheelEvent): void => {
-    if (!this.#updateFocus(event, isHeld(event))) return
+    if (!this.#track(event, isHeld(event))) return
     this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
     this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
   }

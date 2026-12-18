@@ -1,4 +1,4 @@
-import type { WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
 export const FdKind = {
   File: 'file',
   PipeRead: 'pipe-read',
@@ -150,9 +150,12 @@ export interface SurfaceCommitEvent {
   readonly opaqueRegion: readonly Rect[] | null
   readonly inputRegion: readonly Rect[] | null
   readonly viewport: ViewportSnapshot | null
+  /** The part of the surface that is the window, or `null` without a buffer or a window. */
   readonly windowGeometry: Rect | null
+  /** The client set that itself. Otherwise the window is all that the surface's tree covers. */
+  readonly geometrySet: boolean
   /** The window manager's serial of the configure this commit answers. */
-  readonly answers: number
+  readonly answers: ConfigureSerial
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   readonly hasFrameCallbacks: boolean

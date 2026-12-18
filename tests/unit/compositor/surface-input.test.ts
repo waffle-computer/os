@@ -119,6 +119,32 @@ describe('input of a window with subsurfaces', () => {
     ])
   })
 
+  describe('on a surface that moved under a still pointer', () => {
+    beforeEach(async () => {
+      await showAll()
+      expect(await move(7, 6)).toEqual(['enter 12 at 1,2', 'motion to 1,2'])
+      await page().send(place(Id.ChildSub, 3, 1), commit(Id.Parent))
+      await page().shows({
+        [Id.Parent]: [WINDOW_LAYER, layer(Id.Child, SMALL, 3, 1), layer(Id.Grandchild, TINY, 5, 3)],
+      })
+    })
+
+    for (const [type, event] of [
+      ['pointerdown', 'press'],
+      ['wheel', 'scroll 3'],
+    ] as const) {
+      test(`first says where the pointer is now: ${event}`, async () => {
+        const act = () => page().pointer(type, Id.Parent, 7, 6, { deltaY: 3 })
+        const heard = await clientGets(page(), () => {
+          page().pointer('pointerover', Id.Parent, 7, 6)
+          act()
+        })
+        expect(heard).toEqual(['motion to 2,3', event])
+        expect(await clientGets(page(), act)).toEqual([event])
+      })
+    }
+  })
+
   test('of a touch stays with the surface it began on', async () => {
     await showAll()
     const drag = () => {

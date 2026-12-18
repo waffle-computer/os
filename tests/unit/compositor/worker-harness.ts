@@ -39,7 +39,7 @@ interface ListenerRequest {
 
 /**
  * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
- * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release()`.
+ * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release(16)`.
  * `onEmit` sees each message as the worker sends it.
  */
 export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () => {}) {
@@ -174,9 +174,13 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     waitFor,
     hold: (width: number) => heldWidths.add(width),
     reading: (count = 1) => waitFor(() => held.length >= count, `${count} held reads`),
-    release: () => {
-      heldWidths.clear()
-      for (const read of held.splice(0)) reply(read)
+    /** Lets the reads of one width go on, or all of them. */
+    release: (width?: number) => {
+      if (width === undefined) heldWidths.clear()
+      else heldWidths.delete(width)
+      const waiting = held.splice(0)
+      held.push(...waiting.filter((read) => heldWidths.has(read.request.width)))
+      for (const read of waiting) if (!heldWidths.has(read.request.width)) reply(read)
     },
     dispose: () => {
       session.dispose()

@@ -28,6 +28,7 @@ export interface UpdateContext {
 /** An applied commit. Its window's role object fills in what only that knows. */
 export interface AppliedCommit extends SurfaceCommitEvent {
   windowGeometry: SurfaceCommitEvent['windowGeometry']
+  geometrySet: boolean
   answers: SurfaceCommitEvent['answers']
 }
 
@@ -217,6 +218,7 @@ function describeCommit(
     inputRegion: surface.committedInputRegion,
     viewport: surface.committedViewport,
     windowGeometry: null,
+    geometrySet: false,
     answers: NO_CONFIGURE,
     subsurfacesBelow: surface.committedStack.below.map(snapshotSubsurface),
     subsurfacesAbove: surface.committedStack.above.map(snapshotSubsurface),

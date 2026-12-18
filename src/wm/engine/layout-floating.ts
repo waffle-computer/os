@@ -170,34 +170,38 @@ export class FloatingLayoutState {
     this.setPosition(id, x, y)
   }
 
+  /**
+   * Moves the dragged edges and leaves the others where they are: an edge stops at the window's
+   * size limits, and where the title bar would leave the user's reach.
+   */
   resize(
     id: string,
     edge: ResizeEdgeValue,
     dx: number,
     dy: number,
     constraints: WindowConstraints,
+    workArea: WindowRect,
   ): WindowRect | undefined {
     const rect = this.#rects.get(id)
     if (!rect) return undefined
+    const reach = titleBarReach(workArea)
     const leftEdge = (edge & ResizeEdge.Left) !== 0
-    const rightEdge = (edge & ResizeEdge.Right) !== 0
     const topEdge = (edge & ResizeEdge.Top) !== 0
-    const bottomEdge = (edge & ResizeEdge.Bottom) !== 0
+    const right = rect.x + rect.width
+    const bottom = rect.y + rect.height
 
     let rawW = rect.width
-    if (leftEdge) rawW = rect.width - dx
-    if (rightEdge) rawW = rect.width + dx
+    if (leftEdge) rawW = right - Math.min(reach.maxLeft, rect.x + dx)
+    if ((edge & ResizeEdge.Right) !== 0) rawW = Math.max(reach.minRight, right + dx) - rect.x
     let rawH = rect.height
-    if (topEdge) rawH = rect.height - dy
-    if (bottomEdge) rawH = rect.height + dy
-    const clamped = clampSizeToConstraints(rawW, rawH, constraints)
-    const nextX = leftEdge ? rect.x + (rect.width - clamped.width) : rect.x
-    const nextY = topEdge ? rect.y + (rect.height - clamped.height) : rect.y
+    if (topEdge) rawH = bottom - Math.min(reach.maxTop, Math.max(reach.minTop, rect.y + dy))
+    if ((edge & ResizeEdge.Bottom) !== 0) rawH = rect.height + dy
+    const { width, height } = clampSizeToConstraints(rawW, rawH, constraints)
     const next: WindowRect = {
-      x: Math.round(nextX),
-      y: Math.round(nextY),
-      width: clamped.width,
-      height: clamped.height,
+      x: Math.round(leftEdge ? right - width : rect.x),
+      y: Math.round(topEdge ? bottom - height : rect.y),
+      width,
+      height,
     }
     this.#store(id, next)
     return next
@@ -234,15 +238,31 @@ export class FloatingLayoutState {
   }
 }
 
+interface TitleBarReach {
+  readonly maxLeft: number
+  readonly minRight: number
+  readonly minTop: number
+  readonly maxTop: number
+}
+
+/** How far a window's edges may go before the user can no longer grab its title bar. */
+function titleBarReach(workArea: WindowRect): TitleBarReach {
+  const { x, y, width, height } = workArea
+  return {
+    maxLeft: x + width - LayoutConst.MinVisibleTitlePx,
+    minRight: x + LayoutConst.MinVisibleTitlePx,
+    minTop: y,
+    maxTop: Math.max(y, y + height - LayoutConst.TitleBarHeightPx),
+  }
+}
+
 /** `rect`, moved no further than it takes to keep its title bar within the user's reach. */
 function clampPosition(rect: WindowRect, workArea: WindowRect): WindowRect {
-  const minX = workArea.x - rect.width + LayoutConst.MinVisibleTitlePx
-  const maxX = workArea.x + workArea.width - LayoutConst.MinVisibleTitlePx
-  const minY = workArea.y
-  const maxY = Math.max(minY, workArea.y + workArea.height - LayoutConst.TitleBarHeightPx)
+  const reach = titleBarReach(workArea)
+  const minLeft = reach.minRight - rect.width
   return {
-    x: Math.round(Math.min(maxX, Math.max(minX, rect.x))),
-    y: Math.round(Math.min(maxY, Math.max(minY, rect.y))),
+    x: Math.round(Math.min(reach.maxLeft, Math.max(minLeft, rect.x))),
+    y: Math.round(Math.min(reach.maxTop, Math.max(reach.minTop, rect.y))),
     width: rect.width,
     height: rect.height,
   }

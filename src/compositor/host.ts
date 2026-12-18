@@ -2,27 +2,27 @@ import type {
   DisplayFormatValue,
   DisplayHost,
   DisplayHostShmFrame,
-  DisplayHostSurface,
   WaylandRuntimePort,
 } from '../session/wayland'
 import {
-  DEFAULT_CONSTRAINTS,
   DEFAULT_WINDOW_STATE,
   DismissReason,
+  frameConstraints,
   KeyForwardResult,
   KeyboardStateTracker,
   LayerKind,
   mapKeyboardCodeToEvdev,
   NO_CONFIGURE,
+  sameSize,
   WindowKind,
   WindowStateKey,
   WmCommandKind,
+  type ConfigureSerial,
   type KeyForwardResultValue,
   type LayerEntry,
   type ResizeEdgeValue,
   type Size,
-  type WindowConstraints,
-  type WindowStateFlagValue,
+  type WindowConfigure,
   type WindowStateKeyValue,
   type WindowStateSet,
   type WmCommand,
@@ -30,6 +30,7 @@ import {
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
+import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup } from './popup-layer'
 import {
@@ -41,7 +42,7 @@ import {
 } from './ports'
 import { WlKeyboardKeyState } from './protocol/enums'
 import { SurfaceInput, type InputHit } from './surface-input'
-import { SurfaceTrees, type Placement } from './surface-tree'
+import { SurfaceTrees } from './surface-tree'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import {
   WorkerInType,
@@ -106,30 +107,20 @@ export interface CompositorHostOptions {
   readonly onError?: (message: string) => void
 }
 
-interface MountedSurface {
-  readonly key: string
-  readonly connectionGen: number
-  readonly surfaceId: number
-  readonly surfaceIncarnation: number
-  readonly canvas: HTMLCanvasElement
-  readonly displaySurface: DisplayHostSurface
-  /** Set before its display surface is disposed, which cancels its presents in flight. */
-  disposed: boolean
-  logicalWidth: number
-  logicalHeight: number
-}
-
-/** The surface a canvas belongs to, and the size to make it. */
-type CanvasRequest = Pick<
-  SurfaceCommitPayload,
-  'connectionGen' | 'surfaceId' | 'surfaceIncarnation' | 'logicalWidth' | 'logicalHeight'
->
+/** What tells one surface from all others. */
+type SurfaceName = Pick<SurfaceCommitPayload, 'connectionGen' | 'surfaceId' | 'surfaceIncarnation'>
 
 /** One surface's part in a present. */
 interface PresentedSurface {
   readonly payload: SurfaceCommitPayload
   readonly surface: MountedSurface
   readonly frame: DisplayHostShmFrame
+}
+
+interface ArrivedCommit {
+  readonly payload: SurfaceCommitPayload
+  /** The page has new pixels for it, or its WebGPU frame. */
+  readonly hasImage: boolean
 }
 
 interface MountedWindow {
@@ -141,10 +132,9 @@ interface MountedWindow {
   readonly surfaceIncarnation: number
   readonly surfaceHost: HTMLElement
   snapshot: ToplevelStateSnapshot
-  logicalWidth: number
-  logicalHeight: number
-  /** Which of the window manager's configures the last commit answered. */
-  answers: number
+  /** The size the window manager last heard, and which of its configures that answers. */
+  committed: Size
+  answers: ConfigureSerial
   mapped: boolean
   /** State requests accumulated until the window maps. */
   requested: WindowStateSet
@@ -165,8 +155,8 @@ export interface ClipboardExportResult {
   readonly error?: string
 }
 
-function payloadKey(payload: CanvasRequest): string {
-  return surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
+function keyOf(name: SurfaceName): string {
+  return surfaceKey(name.connectionGen, name.surfaceId, name.surfaceIncarnation)
 }
 
 function toplevelKey(connectionGen: number, toplevelId: number): string {
@@ -209,15 +199,6 @@ function isFullRefreshError(error: unknown): boolean {
 
 function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
   return snapshot.title || snapshot.appId || 'Wayland Window'
-}
-
-function toplevelConstraints(snapshot: ToplevelStateSnapshot): WindowConstraints {
-  return {
-    minWidth: snapshot.minWidth || DEFAULT_CONSTRAINTS.minWidth,
-    minHeight: snapshot.minHeight || DEFAULT_CONSTRAINTS.minHeight,
-    maxWidth: snapshot.maxWidth,
-    maxHeight: snapshot.maxHeight,
-  }
 }
 
 function parentWindowId(snapshot: ToplevelStateSnapshot): string | null {
@@ -280,9 +261,10 @@ export class CompositorHost {
   /** A canvas belongs to its surface: it outlives the window that shows it. */
   readonly #surfaces = new Map<string, MountedSurface>()
   /** Where each surface is. Windows and popups are roots, opened with the element for canvases. */
-  readonly #trees = new SurfaceTrees<HTMLElement>((key, placement) =>
-    this.#placeCanvas(key, placement),
-  )
+  readonly #trees = new SurfaceTrees<HTMLElement>((key, placement) => {
+    const mounted = this.#surfaces.get(key)
+    if (mounted) placeCanvas(mounted.canvas, placement)
+  })
   /** The input of each open window and popup, by its surface. */
   readonly #inputs = new Map<string, SurfaceInput>()
   readonly #turns = new SurfaceTurns()
@@ -348,11 +330,7 @@ export class CompositorHost {
     this.#gpu = new GpuHost(
       (message) => this.#worker.postMessage(message),
       async (target) => {
-        const mounted = await this.#mountSurface({
-          ...target,
-          logicalWidth: 1,
-          logicalHeight: 1,
-        })
+        const mounted = await this.#mountSurface(target)
         return mounted?.displaySurface
       },
     )
@@ -432,25 +410,15 @@ export class CompositorHost {
     this.#worker.postMessage({ type: WorkerInType.CloseToplevel, connectionGen, toplevelId })
   }
 
-  handleWindowConfigure(
-    windowId: string,
-    size: Size,
-    states: readonly WindowStateFlagValue[],
-    force: boolean,
-    serial: number,
-  ): void {
+  handleWindowConfigure({ id, size, states, force, serial }: WindowConfigure): void {
     if (this.#disposed) return
-    const win = this.#windowById.get(windowId)
+    const win = this.#windowById.get(id)
     if (!win) return
     this.#worker.postMessage({
       type: WorkerInType.ConfigureToplevel,
       connectionGen: win.connectionGen,
       toplevelId: win.toplevelId,
-      width: size.width,
-      height: size.height,
-      states,
-      force,
-      wmSerial: serial,
+      configure: { width: size.width, height: size.height, states, force, wmSerial: serial },
     })
   }
 
@@ -867,6 +835,7 @@ export class CompositorHost {
         return
       case WorkerOutType.SubsurfaceRemoved:
         this.#trees.unlink(msg.connectionGen, msg.subsurface)
+        this.#fitRoots()
         return
       case WorkerOutType.SurfaceRetired: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
@@ -931,22 +900,18 @@ export class CompositorHost {
     this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
   }
 
+  /** Where the window geometry of a surface starts on the page: popups are placed from there. */
   #resolveSurfaceOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
-    if (surfaceId !== null) {
-      for (const surf of this.#surfaces.values()) {
-        if (surf.connectionGen === connectionGen && surf.surfaceId === surfaceId) {
-          const rect = surf.canvas.getBoundingClientRect()
-          return { x: rect.left, y: rect.top }
-        }
-      }
-      for (const win of this.#windows.values()) {
-        if (win.connectionGen === connectionGen && win.surfaceId === surfaceId) {
-          const rect = win.surfaceHost.getBoundingClientRect()
-          return { x: rect.left, y: rect.top }
-        }
-      }
-    }
-    return { x: 0, y: 0 }
+    const isParent = (root: SurfaceRoot) =>
+      root.connectionGen === connectionGen && root.surfaceId === surfaceId
+    const roots = Array.from<SurfaceRoot>(this.#windows.values()).concat(
+      Array.from(this.#popups.all()),
+    )
+    const parent = roots.find(isParent)
+    if (!parent) return { x: 0, y: 0 }
+    const { left, top } = parent.surfaceHost.getBoundingClientRect()
+    const window = this.#trees.windowOf(keyOf(parent))
+    return { x: left + (window?.x ?? 0), y: top + (window?.y ?? 0) }
   }
 
   #registerToplevel(snapshot: ToplevelRegistration): void {
@@ -969,8 +934,7 @@ export class CompositorHost {
       surfaceIncarnation: snapshot.surfaceIncarnation,
       surfaceHost,
       snapshot,
-      logicalWidth: 0,
-      logicalHeight: 0,
+      committed: { width: 0, height: 0 },
       answers: NO_CONFIGURE,
       mapped: false,
       requested: snapshot.requested,
@@ -1040,7 +1004,7 @@ export class CompositorHost {
         title: toplevelTitle(snapshot),
         appId: snapshot.appId,
         parentId: parentWindowId(snapshot),
-        constraints: toplevelConstraints(snapshot),
+        constraints: frameConstraints(snapshot),
       },
     ])
   }
@@ -1085,8 +1049,8 @@ export class CompositorHost {
         parentId: parentWindowId(snap),
         title: toplevelTitle(snap),
         appId: snap.appId,
-        constraints: toplevelConstraints(snap),
-        committed: { width: win.logicalWidth, height: win.logicalHeight },
+        constraints: frameConstraints(snap),
+        committed: win.committed,
         requested: win.requested,
         stateReply: win.stateReply,
         focus: true,
@@ -1182,63 +1146,17 @@ export class CompositorHost {
    * frames.
    */
   #inTurn(updates: readonly SurfaceCommitPayload[], work: () => Promise<void>): void {
-    const keys = updates.map(payloadKey)
+    const keys = updates.map(keyOf)
     for (const key of keys) this.#trees.announce(key)
     this.#turns.run(keys, work)
   }
 
   async #applySurfaceCommit(payload: SurfaceCommitPayload): Promise<void> {
     if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
-    const presented = await this.#takeCommit(payload)
-    if (!presented) return
-    try {
-      await presented.surface.displaySurface.presentShm(presented.frame)
-    } catch (error) {
-      this.#handlePresentError(error, [presented])
-      return
-    }
-    this.#mapRoot(presented.surface.key)
-    if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
-  }
-
-  /**
-   * Applies all of a commit but its pixels, and returns those if there are any to show. The frame
-   * of a closed window or popup is dropped, because its canvas is about to go.
-   */
-  async #takeCommit(payload: SurfaceCommitPayload): Promise<PresentedSurface | null> {
-    const key = payloadKey(payload)
-    if (this.#disposed || !this.#trees.commit(key, payload)) return null
-    if (payload.unmapped) {
-      this.#unmapSurface(key)
-      return null
-    }
-    if (payload.gpu) {
-      await this.#publishGpu(key, payload)
-      return null
-    }
-    const frame = toShmFrame(payload)
-    if (!frame) return null
-    const surface = this.#surfaces.get(key) ?? (await this.#mountSurface(payload))
-    if (!surface) return null
-    this.#syncSurfaceGeometry(surface, payload)
-    this.#trees.setDrawn(key, true)
-    return { payload, surface, frame }
-  }
-
-  async #publishGpu(key: string, payload: SurfaceCommitPayload): Promise<void> {
-    const surface = this.#surfaces.get(key)
-    if (!surface || !(await this.#gpu.commit(payload)) || this.#disposed) return
-    this.#syncSurfaceGeometry(surface, payload)
-    this.#trees.setDrawn(key, true)
-    this.#mapRoot(key)
-  }
-
-  /** Shows the window or popup of this surface, if it has one, now that there is a frame in it. */
-  #mapRoot(key: string): void {
-    const win = this.#windowBySurface.get(key)
-    if (win) this.#mapWindowInTree(win)
-    const popup = this.#popups.getBySurfaceKey(key)
-    if (popup) this.#popups.markMapped(popup, true)
+    const presented = await this.#applyUpdate([payload], ([only]) =>
+      only!.surface.displaySurface.presentShm(only!.frame),
+    )
+    if (presented && payload.hasFrameCallbacks) this.#scheduleFrameTick()
   }
 
   /** Answers the tree's frame callbacks after its turn, whatever became of it. */
@@ -1248,36 +1166,110 @@ export class CompositorHost {
     updates: readonly SurfaceCommitPayload[],
   ): Promise<void> {
     try {
-      await this.#presentTree(group, revision, updates)
+      const display = await this.#ensureDisplay()
+      await this.#applyUpdate(updates, (presented) => {
+        const frames = presented.map(({ surface, frame }) => ({
+          surface: surface.displaySurface,
+          frame,
+        }))
+        return display.stageRevision(group, revision, frames)
+      })
     } finally {
       if (updates.some((payload) => payload.hasFrameCallbacks)) this.#scheduleFrameTick()
     }
   }
 
-  async #presentTree(
-    group: number,
-    revision: number,
+  /**
+   * Applies the commits of one update, the first of which brought along the others. All waiting
+   * comes first: the places and sizes then change in one go, and `present` takes the pixels at
+   * once. Returns whether there were any, and they are on their way to the screen.
+   */
+  async #applyUpdate(
     updates: readonly SurfaceCommitPayload[],
-  ): Promise<void> {
-    const display = await this.#ensureDisplay()
-    const presented: PresentedSurface[] = []
+    present: (surfaces: readonly PresentedSurface[]) => Promise<unknown>,
+  ): Promise<boolean> {
+    const arrivals: ArrivedCommit[] = []
     for (const payload of updates) {
-      const taken = await this.#takeCommit(payload)
-      if (taken) presented.push(taken)
+      arrivals.push({ payload, hasImage: await this.#receiveImage(payload) })
     }
-    if (presented.length === 0 || this.#disposed) return
-    const frames = presented.map(({ surface, frame }) => ({
-      surface: surface.displaySurface,
-      frame,
-    }))
+    if (this.#disposed) return false
+    const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
+    const { payload: first, hasImage } = arrivals[0]!
+    const key = keyOf(first)
+    this.#fitRoots(first)
+    const win = hasImage && this.#windowBySurface.get(key)
+    if (win) this.#commitSize(win, win.committed, first.answers)
+    if (hasImage && first.gpu) this.#mapRoot(key)
+    if (presented.length === 0) return false
     try {
-      await display.stageRevision(group, revision, frames)
+      await present(presented)
     } catch (error) {
       this.#handlePresentError(error, presented)
-      return
+      return false
     }
-    const root = updates[0]!
-    if (!root.unmapped) this.#mapRoot(payloadKey(root))
+    if (!first.unmapped) this.#mapRoot(key)
+    return true
+  }
+
+  /** Waits for a canvas for the commit's pixels, or for the page to have its WebGPU frame. */
+  async #receiveImage(payload: SurfaceCommitPayload): Promise<boolean> {
+    if (payload.pixels) return (await this.#mountSurface(payload)) !== null
+    return payload.gpu !== undefined && this.#gpu.commit(payload)
+  }
+
+  /**
+   * Applies all of a commit but its pixels, and returns those if there are any to show. The frame
+   * of a closed window or popup is dropped, because its canvas is about to go.
+   */
+  #takeCommit({ payload, hasImage }: ArrivedCommit): PresentedSurface | null {
+    const key = keyOf(payload)
+    if (!this.#trees.commit(key, payload)) return null
+    if (payload.unmapped) {
+      this.#unmapSurface(key)
+      return null
+    }
+    // A WebGPU frame that the page could not take leaves the last one on screen, at its own size.
+    if (payload.gpu && !hasImage) return null
+    this.#trees.resize(key, { width: payload.logicalWidth, height: payload.logicalHeight })
+    if (!hasImage) return null
+    this.#trees.setDrawn(key, true)
+    const surface = this.#surfaces.get(key)
+    const frame = toShmFrame(payload)
+    return surface && frame ? { payload, surface, frame } : null
+  }
+
+  /**
+   * Fits each window and popup that changed to what its surfaces cover now. Only the commit of a
+   * window itself answers a configure: when another surface changes the window's size, that comes
+   * with the old answer.
+   */
+  #fitRoots(commit?: SurfaceCommitPayload): void {
+    for (const fitted of this.#trees.fit()) {
+      placeRoot(fitted)
+      const win = this.#windowBySurface.get(fitted.key)
+      if (!win) continue
+      // The text caret goes with the surface, also when the window manager hears nothing below.
+      if (fitted.moved && win === this.#focusedWayland) this.#syncImeOrigin(win)
+      const isOwn = commit !== undefined && keyOf(commit) === fitted.key
+      this.#commitSize(win, fitted.window, isOwn ? commit.answers : win.answers)
+    }
+  }
+
+  /** Frames that change nothing stop here: a 60 FPS client must not cost a WM solve each (#22). */
+  #commitSize(win: MountedWindow, { width, height }: Size, answers: ConfigureSerial): void {
+    if (sameSize(win.committed, { width, height }) && win.answers === answers) return
+    win.committed = { width, height }
+    win.answers = answers
+    if (!win.mapped) return
+    this.#wm.run([{ kind: WmCommandKind.CommitSize, id: win.windowId, width, height, answers }])
+  }
+
+  /** Shows the window or popup of this surface, if it has one, now that there is a frame in it. */
+  #mapRoot(key: string): void {
+    const win = this.#windowBySurface.get(key)
+    if (win) this.#mapWindowInTree(win)
+    const popup = this.#popups.getBySurfaceKey(key)
+    if (popup) this.#popups.markMapped(popup, true)
   }
 
   /**
@@ -1319,22 +1311,18 @@ export class CompositorHost {
   }
 
   /** The surface's canvas, unless the surface has gone by the time the display is open. */
-  async #mountSurface(request: CanvasRequest): Promise<MountedSurface | null> {
-    const key = payloadKey(request)
+  async #mountSurface(name: SurfaceName): Promise<MountedSurface | null> {
+    const key = keyOf(name)
     const existing = this.#surfaces.get(key)
     if (existing) return existing
     const display = await this.#ensureDisplay()
-    if (this.#disposed || !this.#trees.has(key)) return null
+    if (this.#disposed || !this.#trees.isLive(key)) return null
     const again = this.#surfaces.get(key)
     if (again) return again
 
-    const { connectionGen, surfaceId, surfaceIncarnation } = request
-    const logicalWidth = Math.max(1, request.logicalWidth)
-    const logicalHeight = Math.max(1, request.logicalHeight)
+    const { connectionGen, surfaceId, surfaceIncarnation } = name
     const canvas = document.createElement('canvas')
     canvas.dataset.surface = String(surfaceId)
-    canvas.style.width = `${logicalWidth}px`
-    canvas.style.height = `${logicalHeight}px`
     const mounted: MountedSurface = {
       key,
       connectionGen,
@@ -1343,64 +1331,16 @@ export class CompositorHost {
       canvas,
       displaySurface: display.createSurface(canvas, { imageId: connectionGen }),
       disposed: false,
-      logicalWidth,
-      logicalHeight,
     }
     this.#surfaces.set(key, mounted)
-    this.#placeCanvas(key, this.#trees.placementOf(key))
+    placeCanvas(canvas, this.#trees.placementOf(key))
     return mounted
-  }
-
-  /**
-   * Puts a surface's canvas where the tree has it. The root's canvas is in the flow of its
-   * element, and the others are placed around it.
-   */
-  #placeCanvas(key: string, { root, x, y, z, visible }: Placement<HTMLElement>): void {
-    const canvas = this.#surfaces.get(key)?.canvas
-    if (!canvas) return
-    if (!root) {
-      canvas.remove()
-      return
-    }
-    const isRoot = z === 0
-    canvas.className = isRoot ? 'wayland-canvas' : 'wayland-subsurface-canvas'
-    canvas.style.visibility = visible ? '' : 'hidden'
-    if (!isRoot) {
-      canvas.style.left = `${x}px`
-      canvas.style.top = `${y}px`
-      canvas.style.zIndex = String(z)
-    }
-    if (canvas.parentElement !== root) root.append(canvas)
-  }
-
-  #syncSurfaceGeometry(mounted: MountedSurface, payload: SurfaceCommitPayload): void {
-    const width = Math.max(1, payload.logicalWidth)
-    const height = Math.max(1, payload.logicalHeight)
-    if (mounted.logicalWidth !== width || mounted.logicalHeight !== height) {
-      mounted.logicalWidth = width
-      mounted.logicalHeight = height
-      mounted.canvas.style.width = `${width}px`
-      mounted.canvas.style.height = `${height}px`
-    }
-    const ownerWindow = this.#windowBySurface.get(mounted.key)
-    if (!ownerWindow) return
-    // Frames that change nothing stop here: a 60 FPS client must not cost a WM solve each (#22).
-    const { answers } = payload
-    const sameSize = ownerWindow.logicalWidth === width && ownerWindow.logicalHeight === height
-    if (sameSize && ownerWindow.answers === answers) return
-    ownerWindow.logicalWidth = width
-    ownerWindow.logicalHeight = height
-    ownerWindow.answers = answers
-    ownerWindow.surfaceHost.style.width = `${width}px`
-    ownerWindow.surfaceHost.style.height = `${height}px`
-    if (!ownerWindow.mapped) return
-    const id = ownerWindow.windowId
-    this.#wm.run([{ kind: WmCommandKind.CommitSize, id, width, height, answers }])
   }
 
   #disposeSurface(key: string): void {
     this.#gpu.removeSurface(key)
     this.#trees.forget(key)
+    this.#fitRoots()
     const mounted = this.#surfaces.get(key)
     if (!mounted) return
     this.#surfaces.delete(key)

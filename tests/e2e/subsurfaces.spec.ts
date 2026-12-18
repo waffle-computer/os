@@ -6,6 +6,7 @@ import {
   buildDesynchronizedSubsurfaceGuestWasm,
   buildHeldSubsurfaceGuestWasm,
   buildNestedSubsurfaceGuestWasm,
+  buildOutgrowingSubsurfaceGuestWasm,
   buildPopupSubsurfaceGuestWasm,
   buildSubsurfaceMoveGuestWasm,
   buildSubsurfaceRemovalGuestWasm,
@@ -94,6 +95,42 @@ for (const removal of Object.values(Removal)) {
     await command(page, 'pwd', '/home/user')
   })
 }
+
+/** The part of its surface that a window shows, or `null` while its frame still moves. */
+function windowArea(page: Page) {
+  return page.locator('.wayland-window').evaluate((frame) => {
+    if (frame.getAnimations().length > 0) return null
+    const body = frame.querySelector('.wos-win-body')!
+    const area = body.getBoundingClientRect()
+    const surface = frame.querySelector('.wayland-canvas')!.getBoundingClientRect()
+    return {
+      x: area.x + body.clientLeft - surface.x,
+      y: area.y + body.clientTop - surface.y,
+      width: body.clientWidth,
+      height: body.clientHeight,
+    }
+  })
+}
+
+test('a window without a geometry of its own is as large as what it shows', async ({ page }) => {
+  await runGuest(page, await buildOutgrowingSubsurfaceGuestWasm())
+  const first = { x: 0, y: -4, width: PICTURE_SIZE, height: PICTURE_SIZE + 4 }
+  await expect.poll(() => windowArea(page)).toEqual(first)
+  await clickWindow(page)
+  await expect.poll(() => windowArea(page)).toEqual({ ...first, width: PICTURE_SIZE + 8 })
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0', '13 red at 56,-4'] })
+
+  // The part outside the window's own surface takes input too.
+  const { x, y } = await centreOf(page, 13)
+  await page.mouse.move(x + 6, y - 6)
+  await page.mouse.wheel(0, 10)
+  const alone = { x: 0, y: 0, width: PICTURE_SIZE, height: PICTURE_SIZE }
+  await expect.poll(() => windowArea(page)).toEqual(alone)
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0'] })
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
 
 test('a held pointer leaves a subsurface that goes away', async ({ page }) => {
   await runGuest(page, await buildHeldSubsurfaceGuestWasm())

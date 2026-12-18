@@ -13,7 +13,7 @@ import { encodeWaylandReq } from '../../wayland-helpers'
 import { InputFuzz } from './input-fuzz'
 import { layer, type Page, type Screen } from './page-harness'
 import { createRandom, type Random } from './seeded-random'
-import { WaylandModel, type ModelRect, type ModelSurface } from './wayland-model'
+import { boxAround, WaylandModel, type ModelRect, type ModelSurface } from './wayland-model'
 import {
   above,
   ackConfigure,
@@ -36,6 +36,7 @@ import {
   openWindow,
   place,
   setDesync,
+  setGeometry,
   setInputRegion,
   setSync,
   surface,
@@ -58,6 +59,8 @@ interface Root {
   readonly xdgId: number
   readonly open: readonly Uint8Array[]
   readonly close: readonly Uint8Array[]
+  /** Its client sets a window geometry at times. */
+  readonly setsGeometry: boolean
   isOpen: boolean
 }
 
@@ -90,11 +93,7 @@ export class SubsurfaceFuzz {
   /** The surfaces that the worker said are gone, in the messages up to this one. */
   readonly #retired = new Set<string>()
   #seenMessages = 0
-  readonly #roots: readonly Root[] = [
-    { id: Id.Parent, xdgId: Id.ParentXdg, open: openWindow, close: hideWindow, isOpen: true },
-    { id: Id.Other, xdgId: Id.OtherXdg, open: openOther, close: hideOther, isOpen: false },
-    { id: Id.Child, xdgId: Id.ChildXdg, open: openPopup, close: closePopup, isOpen: false },
-  ]
+  readonly #roots: readonly Root[]
   #missing: number[] = [40, 41, 42]
   #nextId = FIRST_NEW_ID
   #chunk: Uint8Array[] = []
@@ -103,6 +102,33 @@ export class SubsurfaceFuzz {
     this.#page = page
     this.#random = createRandom(seed)
     this.#input = new InputFuzz(page, this.#model, this.#random)
+    const setsGeometry = () => this.#random.chance(0.5)
+    this.#roots = [
+      {
+        id: Id.Parent,
+        xdgId: Id.ParentXdg,
+        open: openWindow,
+        close: hideWindow,
+        setsGeometry: setsGeometry(),
+        isOpen: true,
+      },
+      {
+        id: Id.Other,
+        xdgId: Id.OtherXdg,
+        open: openOther,
+        close: hideOther,
+        setsGeometry: setsGeometry(),
+        isOpen: false,
+      },
+      {
+        id: Id.Child,
+        xdgId: Id.ChildXdg,
+        open: openPopup,
+        close: closePopup,
+        setsGeometry: setsGeometry(),
+        isOpen: false,
+      },
+    ]
     for (const id of [Id.Parent, Id.Other, Id.Child, Id.Grandchild, Id.Inner]) {
       this.#model.create(id)
     }
@@ -193,15 +219,27 @@ export class SubsurfaceFuzz {
     const buffer = this.#pickBuffer(root)
     const input = chance(0.2) ? this.#randomRect() : undefined
     const callback = chance(0.3) ? this.#newId() : undefined
-    const what = { buffer, input, callback }
+    const geometry = root && this.#pickGeometry(root, buffer)
+    const what = { buffer, input, geometry, callback }
     this.#do(
       `commit ${id} ${JSON.stringify(what)}`,
       this.#attach(id, buffer),
       input ? setInputRegion(id, [input.x, input.y, input.width, input.height]) : [],
+      root && geometry ? setGeometry(root.xdgId, geometry) : [],
       callback ? surface(id, WlSurfaceRequest.Frame, [callback]) : [],
       commit(id),
     )
     this.#model.commit(id, what)
+  }
+
+  /** A client may only set one with a buffer, and where its surface is. */
+  #pickGeometry(root: Root, buffer: number | null | undefined): ModelRect | undefined {
+    const { below: roll, chance } = this.#random
+    const size = buffer ?? this.#model.get(root.id).buffer
+    if (!root.setsGeometry || size === null || chance(0.6)) return undefined
+    const x = roll(size + 6) - 6
+    const y = roll(size + 6) - 6
+    return { x, y, width: Math.max(1, 1 - x) + roll(16), height: Math.max(1, 1 - y) + roll(16) }
   }
 
   /** Windows and popups take no buffer before they are open, and are closed some other way. */
@@ -354,6 +392,21 @@ export class SubsurfaceFuzz {
     const [what, step] = this.#random.pick(steps)
     this.#log.push(`(${what})`)
     step()
+    this.#checkFit()
+  }
+
+  /**
+   * At every moment, a canvas has the size of the frame in it, and a window without a geometry of
+   * its own is what its canvases cover. So none is ever ahead of its pixels.
+   */
+  #checkFit(): void {
+    for (const { id, setsGeometry } of this.#roots) {
+      const boxes = this.#page.boxes(id)
+      if (boxes.length === 0) continue
+      if (!setsGeometry) expect(this.#page.window(id)).toEqual(boxAround(boxes.map((b) => b.box)))
+      if (this.#page.host.display.inFlight > 0) continue
+      expect(boxes.map(({ box }) => box.width)).toEqual(boxes.map((b) => b.frameWidth))
+    }
   }
 
   async #checkRound(): Promise<void> {
@@ -363,6 +416,8 @@ export class SubsurfaceFuzz {
     host.display.hold = false
     host.display.settle()
     await this.#page.shows(this.#expectedScreen())
+    this.#checkFit()
+    await this.#checkWindows()
     this.#checkOrder()
     this.#checkRetired()
     await this.#checkCallbacks()
@@ -381,6 +436,16 @@ export class SubsurfaceFuzz {
         id,
         this.#model.shown(id).map((shown) => layer(shown.surface.id, shown.size, shown.x, shown.y)),
       ]),
+    )
+  }
+
+  /** A commit may change nothing but the window, so this is worth a wait of its own. */
+  async #checkWindows(): Promise<void> {
+    const windows = () => this.#mapped().map(({ id }) => this.#page.window(id))
+    const expected = JSON.stringify(this.#mapped().map(({ id }) => this.#model.window(id)))
+    await this.#page.until(
+      () => JSON.stringify(windows()) === expected,
+      () => `the windows ${expected}, not ${JSON.stringify(windows())}`,
     )
   }
 

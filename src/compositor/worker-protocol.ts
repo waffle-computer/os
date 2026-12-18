@@ -1,4 +1,4 @@
-import type { WindowStateKeyValue } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue } from '../wm/contract'
 import type {
   CommittedWebGpuBufferSnapshot,
   GpuKey,
@@ -17,6 +17,7 @@ import type {
   ToplevelStateSnapshot,
 } from './ports'
 import type { RelativeMotion } from './pointer-constraints'
+import type { ToplevelConfigureSpec } from './xdg'
 
 export const WorkerInType = {
   Init: 'init',
@@ -107,8 +108,12 @@ export interface SurfaceCommitPayload {
   readonly inputRegion: readonly Rect[] | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
+  /**
+   * What the client set as its window. `null` stands for all that the surface's tree covers, which
+   * only the page can tell: the worker may be ahead of what is on screen.
+   */
   readonly windowGeometry: Rect | null
-  readonly answers: number
+  readonly answers: ConfigureSerial
   readonly hasFrameCallbacks: boolean
 }
 
@@ -146,13 +151,7 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.ConfigureToplevel
       readonly connectionGen: number
       readonly toplevelId: number
-      readonly width: number
-      readonly height: number
-      readonly states: readonly number[]
-      /** Replies to a client state request: never deduplicated away. */
-      readonly force: boolean
-      /** Comes back as `answers` on the commits that answer this configure. */
-      readonly wmSerial: number
+      readonly configure: ToplevelConfigureSpec
     }
   | {
       readonly type: typeof WorkerInType.CloseToplevel

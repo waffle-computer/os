@@ -30,12 +30,12 @@ const WHEEL_DELTA_MODES = { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAG
 
 export interface HostHarness {
   readonly host: CompositorHost
+  /** Where the host puts its popups. */
+  readonly overlay: HTMLElement
   readonly engine: WmEngine
   /** Every command batch the host ran, by command kind. */
   readonly runs: WmCommandKindValue[][]
   readonly mounts: Map<string, HTMLElement>
-  /** Where the host puts popups. */
-  readonly overlay: FakeElement
   readonly posted: WorkerInMessage[]
   readonly display: FakeDisplay
   /** What the host reported as an error, in order. */
@@ -108,8 +108,7 @@ export function createHostHarness(
   const hostRef: { current: CompositorHost | null } = { current: null }
   const engine = new WmEngine(
     {
-      configure: (id, size, states, force, serial) =>
-        hostRef.current?.handleWindowConfigure(id, size, states, force, serial),
+      configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
       focusChanged: () => {},
       focusRefreshed: () => {},
       closeRequested: () => {},
@@ -189,10 +188,10 @@ export function createHostHarness(
 
   return {
     host,
+    overlay: overlayRoot as unknown as HTMLElement,
     engine,
     runs,
     mounts,
-    overlay: overlayRoot,
     posted,
     display,
     errors,

@@ -233,6 +233,38 @@ export function buildSubsurfaceRemovalGuestWasm(removal: RemovalValue): Promise<
 }
 
 /**
+ * Shows a red desynchronized subsurface that sticks out of the window's top right corner. A click
+ * makes it twice as large, and scrolling ends its role. The window itself commits only once and
+ * never says what its geometry is.
+ */
+export function buildOutgrowingSubsurfaceGuestWasm(): Promise<Uint8Array> {
+  const child = { ...CHILD, parent: WINDOW.surface, colour: Colour.Red } as const
+  const largeBuffer = 25
+  return assembleShmGuest({
+    title: 'waffle-wat-outgrow',
+    steps: [
+      {
+        requests: [
+          BIND_SUBCOMPOSITOR,
+          BIND_POINTER,
+          createSubsurface({ ...child, size: 8, position: [PICTURE_SIZE - 8, -4] }),
+          subsurfaceReq(CHILD.subsurface, WlSubsurfaceRequest.SetDesync),
+          PATCH_COMMIT,
+        ],
+      },
+      {
+        after: CLICK,
+        requests: [createBuffer(largeBuffer, 16, Colour.Red), draw(CHILD.surface, largeBuffer)],
+      },
+      {
+        after: { object: POINTER, opcode: WlPointerEvent.Axis },
+        requests: [subsurfaceReq(CHILD.subsurface, WlSubsurfaceRequest.Destroy)],
+      },
+    ],
+  })
+}
+
+/**
  * Shows a red subsurface at (40, 30), and ends its role when a button is pressed. Once the pointer
  * leaves that surface, it shows a red one at (8, 40).
  */

@@ -30,18 +30,18 @@ const child = (surfaceId: number, link = 1, x = 0, y = 0): SubsurfaceSnapshot =>
   y,
 })
 
-/** What the host does for a commit with a frame. */
+/** What the host does for a commit with a frame of 10 by 10. */
 function show(surfaceId: number, state: Partial<CommittedSurface> = {}): void {
   trees.announce(keyOf(surfaceId))
   place(surfaceId, state)
+  trees.resize(keyOf(surfaceId), { width: 10, height: 10 })
   trees.setDrawn(keyOf(surfaceId), true)
 }
 
 function place(surfaceId: number, state: Partial<CommittedSurface> = {}): boolean {
   return trees.commit(keyOf(surfaceId), {
     connectionGen: CONNECTION,
-    logicalWidth: 10,
-    logicalHeight: 10,
+    windowGeometry: null,
     inputRegion: null,
     subsurfacesBelow: [],
     subsurfacesAbove: [],
@@ -148,24 +148,114 @@ describe('a closed window', () => {
 describe('what is remembered', () => {
   test('is nothing of a surface that is only named and then dropped', () => {
     place(1, { subsurfacesAbove: [child(2)] })
-    expect(trees.has(keyOf(2))).toBe(true)
+    expect(trees.isLive(keyOf(2))).toBe(true)
     place(1)
-    expect(trees.has(keyOf(2))).toBe(false)
+    expect(trees.isLive(keyOf(2))).toBe(false)
   })
 
   test('is a surface with frames until it is gone', () => {
     show(2)
     show(1, { subsurfacesAbove: [child(2)] })
     place(1)
-    expect(trees.has(keyOf(2))).toBe(true)
+    expect(trees.isLive(keyOf(2))).toBe(true)
     trees.forget(keyOf(2))
-    expect(trees.has(keyOf(2))).toBe(false)
+    expect(trees.isLive(keyOf(2))).toBe(false)
   })
 
   test('is nothing of a client that disconnects', () => {
     show(2)
     trees.forgetConnection(CONNECTION)
-    expect([1, 2].map((id) => trees.has(keyOf(id)))).toEqual([false, false])
+    expect([1, 2].map((id) => trees.isLive(keyOf(id)))).toEqual([false, false])
+  })
+})
+
+describe('the rectangle of a window', () => {
+  /** What `fit` reports: the window in its surface, and whether it begins somewhere else. */
+  const fitted = () =>
+    trees.fit().map(({ value, window, moved }) => {
+      const { x, y, width, height } = window
+      return `${value} ${x},${y} ${width}x${height}${moved ? ' moved' : ''}`
+    })
+  const onlyWindow = 'window 0,0 10x10 moved'
+
+  beforeEach(() => {
+    show(1)
+    expect(fitted()).toEqual([onlyWindow])
+  })
+
+  test('is all that shows in it, at any depth and on every side', () => {
+    show(3)
+    show(2, { subsurfacesAbove: [child(3, 1, 0, 20)] })
+    show(4)
+    show(1, { subsurfacesBelow: [child(2, 1, -5, 5)], subsurfacesAbove: [child(4, 1, 12, -3)] })
+    expect(fitted()).toEqual(['window -5,-3 27x38 moved'])
+  })
+
+  test('is worked out only when something in it changed', () => {
+    expect(fitted()).toEqual([])
+    show(2)
+    expect(fitted()).toEqual([])
+    show(1, { subsurfacesAbove: [child(2, 1, 2, 2)] })
+    expect(fitted()).toEqual(['window 0,0 12x12'])
+    show(1, { subsurfacesAbove: [child(2, 1, 2, 2)] })
+    expect(fitted()).toEqual([])
+    trees.resize(keyOf(2), { width: 6, height: 20 })
+    expect(fitted()).toEqual(['window 0,0 10x22'])
+    trees.resize(keyOf(2), { width: 4, height: 20 })
+    expect(fitted()).toEqual([])
+  })
+
+  const removals: readonly (readonly [string, () => void])[] = [
+    ['its subsurface is hidden', () => trees.setDrawn(keyOf(2), false)],
+    ['its subsurface loses its role', () => unlink(2, 1)],
+    ['its subsurface is destroyed', () => trees.forget(keyOf(2))],
+    ['the window leaves its subsurface out', () => void place(1)],
+  ]
+  for (const [what, remove] of removals) {
+    test(`shrinks when ${what}`, () => {
+      show(3)
+      show(2, { subsurfacesAbove: [child(3, 1, 10, 10)] })
+      show(1, { subsurfacesAbove: [child(2, 1, -4, 0)] })
+      expect(fitted()).toEqual(['window -4,0 20x20 moved'])
+      remove()
+      expect(fitted()).toEqual([onlyWindow])
+    })
+  }
+
+  test('follows a subsurface from one window to another', () => {
+    trees.openRoot(keyOf(5), 'other')
+    show(5)
+    show(2)
+    show(1, { subsurfacesAbove: [child(2, 1, 5, 5)] })
+    expect(fitted().toSorted()).toEqual(['other 0,0 10x10 moved', 'window 0,0 15x15'])
+    show(5, { subsurfacesAbove: [child(2, 2, 8, 8)] })
+    expect(fitted().toSorted()).toEqual(['other 0,0 18x18', 'window 0,0 10x10'])
+  })
+
+  test('is what the client set, until it sets another', () => {
+    const windowGeometry = { x: 1, y: 2, width: 8, height: 7 }
+    show(1, { windowGeometry })
+    expect(fitted()).toEqual(['window 1,2 8x7 moved'])
+    show(2)
+    show(1, { windowGeometry, subsurfacesAbove: [child(2, 1, -20, -20)] })
+    unlink(2, 1)
+    expect(fitted()).toEqual([])
+    trees.resize(keyOf(1), { width: 30, height: 30 })
+    expect(trees.fit()).toMatchObject([
+      { surface: { width: 30, height: 30 }, window: windowGeometry, moved: false },
+    ])
+  })
+
+  test('is not known before the window has a frame, nor after it closed', () => {
+    trees.openRoot(keyOf(5), 'other')
+    place(5, { windowGeometry: { x: 1, y: 1, width: 5, height: 5 } })
+    expect(fitted()).toEqual([])
+    expect(trees.windowOf(keyOf(5))).toBeNull()
+    show(5, { windowGeometry: { x: 1, y: 1, width: 5, height: 5 } })
+    expect(fitted()).toEqual(['other 1,1 5x5 moved'])
+    trees.closeRoot(keyOf(5))
+    expect(fitted()).toEqual([])
+    expect(trees.windowOf(keyOf(5))).toBeNull()
   })
 })
 
