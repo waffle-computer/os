@@ -209,6 +209,18 @@ describe('The window geometry a commit reports', () => {
       expected: { x: 10, y: 10, width: 280, height: 180 },
     },
     {
+      name: 'waits for the first frame when it comes with the initial commit',
+      run: (client) => {
+        client.draw(50, 50)
+        client.unmap()
+        client.set(12, 10, 500, 70)
+        client.open()
+        client.draw(200, 100)
+        client.draw(300, 100)
+      },
+      expected: { x: 12, y: 10, width: 188, height: 70 },
+    },
+    {
       name: 'may start above the surface, on a title bar drawn by a subsurface',
       run: (client) => {
         client.addChild(0, -30, 200, 30)

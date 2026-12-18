@@ -12,6 +12,8 @@ import {
   ackConfigure,
   CLIENT,
   commit,
+  createSurface,
+  destroySurface,
   destroyToplevel,
   destroyXdgSurface,
   draw,
@@ -21,6 +23,7 @@ import {
   makeSubsurface,
   openOther,
   openPopup,
+  openWindow,
   setGeometry,
   setMaxSize,
   setMinSize,
@@ -42,6 +45,14 @@ function configures({ gate }: Page): number {
   const isConfigure = ({ objectId, opcode }: { objectId: number; opcode: number }) =>
     objectId === Id.ParentXdg && opcode === XdgSurfaceEvent.Configure
   return gate.events(CLIENT).filter(isConfigure).length
+}
+
+/** The size that the client was last asked for. */
+function askedSize({ gate }: Page) {
+  const isConfigure = ({ objectId, opcode }: { objectId: number; opcode: number }) =>
+    objectId === Id.ParentRole && opcode === XdgToplevelEvent.Configure
+  const [width, height] = gate.events(CLIENT).findLast(isConfigure)!.args
+  return { width, height }
 }
 
 /** Makes the requests, and answers the one configure that they bring. */
@@ -156,14 +167,6 @@ describe('a window that commits without a frame once it has agreed to a configur
       { kind: WmCommandKind.EndInteraction },
     )
 
-  /** The size that the client was last asked for. */
-  const asked = () => {
-    const isConfigure = ({ objectId, opcode }: { objectId: number; opcode: number }) =>
-      objectId === Id.ParentRole && opcode === XdgToplevelEvent.Configure
-    const [width, height] = page().gate.events(CLIENT).findLast(isConfigure)!.args
-    return { width, height }
-  }
-
   /** Agrees to every configure that is on its way, each with a commit that brings no frame. */
   const agree = async () => {
     page().step()
@@ -208,7 +211,7 @@ describe('a window that commits without a frame once it has agreed to a configur
     const { x } = rect()
     dragLeftEdge(SIZE - WIDER)
     await agree()
-    expect(asked()).toEqual({ width: WIDER, height: SIZE })
+    expect(askedSize(page())).toEqual({ width: WIDER, height: SIZE })
     await drawAt(WIDER)
     expect(rect()).toMatchObject({ x: x + SIZE - WIDER, width: WIDER })
   })
@@ -223,7 +226,7 @@ describe('a window that commits without a frame once it has agreed to a configur
     await focusAnotherWindow()
     await agree()
     expect(configures(page())).toBe(before + 1)
-    expect(asked()).toEqual({ width: SIZE, height: SIZE })
+    expect(askedSize(page())).toEqual({ width: SIZE, height: SIZE })
   })
 
   test('hears of everything that follows, and keeps its size with its next frame', async () => {
@@ -231,20 +234,91 @@ describe('a window that commits without a frame once it has agreed to a configur
     const refused = { width: WIDER, height: SIZE }
     dragLeftEdge(SIZE - WIDER)
     await agree()
-    expect(asked()).toEqual(refused)
+    expect(askedSize(page())).toEqual(refused)
     maximize(true)
     await agree()
-    expect(asked().width).toBeGreaterThan(WIDER)
+    expect(askedSize(page()).width).toBeGreaterThan(WIDER)
     maximize(false)
     await agree()
-    expect(asked()).toEqual(refused)
+    expect(askedSize(page())).toEqual(refused)
     await focusAnotherWindow()
     await agree()
     await drawAt(SIZE)
     run({ kind: WmCommandKind.Focus, id: id() })
     await agree()
-    expect(asked()).toEqual({ width: SIZE, height: SIZE })
+    expect(askedSize(page())).toEqual({ width: SIZE, height: SIZE })
     expect(rect()).toMatchObject({ x, width: SIZE })
+  })
+})
+
+describe('a window that makes way for a new one with the same id', () => {
+  const page = installPage()
+  const id = () => Array.from(page().host.mounts.keys())[0]!
+  const run = (command: WmCommand) => page().host.engine.run([command])
+  const close = () => run({ kind: WmCommandKind.Close, id: id() })
+  const eventsOf = (objectId: number, opcode: number) =>
+    page()
+      .gate.events(CLIENT)
+      .filter((e) => e.objectId === objectId && e.opcode === opcode).length
+  const closes = () => eventsOf(Id.ParentRole, XdgToplevelEvent.Close)
+  const asks = () => eventsOf(Id.ParentRole, XdgToplevelEvent.Configure)
+
+  const settle = async () => {
+    page().step()
+    await page().send()
+  }
+
+  const drawWindow = async () => {
+    await page().send(draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
+    await settle()
+  }
+
+  const replacements = [
+    {
+      on: 'the same surface',
+      requests: [
+        destroyToplevel(Id.ParentRole),
+        getToplevel(Id.ParentXdg, Id.ParentRole),
+        commit(Id.Parent),
+      ],
+    },
+    {
+      on: 'a new surface',
+      requests: [
+        destroyToplevel(Id.ParentRole),
+        destroyXdgSurface(Id.ParentXdg),
+        destroySurface(Id.Parent),
+        createSurface(Id.Parent),
+        ...openWindow,
+      ],
+    },
+  ]
+
+  beforeEach(drawWindow)
+
+  test.each(replacements)('leaves it no close request, on $on', async ({ requests }) => {
+    close()
+    await page().send(requests)
+    await settle()
+    expect(closes()).toBe(0)
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await drawWindow()
+    close()
+    await settle()
+    expect(closes()).toBe(1)
+  })
+
+  test.each(replacements)('leaves it no configure, on $on', async ({ requests }) => {
+    const state = WindowStateKey.Maximized
+    await ackConfigure(page().gate, Id.ParentXdg)
+    run({ kind: WmCommandKind.StateRequest, id: id(), state, value: true })
+    const before = asks()
+    await page().send(requests)
+    await settle()
+    await ackConfigure(page().gate, Id.ParentXdg)
+    expect(asks()).toBe(before + 1)
+    expect(askedSize(page())).toEqual({ width: 0, height: 0 })
   })
 })
 

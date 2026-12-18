@@ -97,6 +97,7 @@ export {
   type PackedDamageRect,
   type PixelFormatNameValue,
   type SurfaceCommitPayload,
+  type ToplevelTarget,
   type WorkerInMessage,
   type WorkerOutMessage,
 } from './worker-protocol'

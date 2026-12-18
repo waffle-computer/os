@@ -36,6 +36,7 @@ import {
   concatWaylandBytes,
   encodeWaylandReq,
 } from '../../wayland-helpers'
+import { toplevelTarget } from './worker-harness'
 
 /** One frame of surface 10, a desynchronized subsurface, which is read without a configure. */
 function buildSimpleShmCommit(size: number, format: number): Uint8Array {
@@ -356,8 +357,7 @@ describe('CompositorWorkerSession', () => {
       // Close toplevel sends xdg_toplevel.close
       h.session.handleMessage({
         type: WorkerInType.CloseToplevel,
-        connectionGen: 1,
-        toplevelId: 12,
+        ...toplevelTarget(h.emitted, 12),
       })
       await h.waitFor(() =>
         h
@@ -567,8 +567,7 @@ describe('CompositorWorkerSession', () => {
       for (let i = 0; i < 20; i++) {
         h.session.handleMessage({
           type: WorkerInType.ConfigureToplevel,
-          connectionGen: 1,
-          toplevelId: 12,
+          ...toplevelTarget(h.emitted, 12),
           configure: {
             width: 400 + i * 10,
             height: 300 + i * 5,
@@ -629,8 +628,7 @@ describe('xdg_toplevel state requests', () => {
   ): void {
     h.session.handleMessage({
       type: WorkerInType.ConfigureToplevel,
-      connectionGen: 1,
-      toplevelId: 12,
+      ...toplevelTarget(h.emitted, 12),
       configure: {
         width: 400,
         height: 300,

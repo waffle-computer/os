@@ -30,6 +30,7 @@ import { inputTarget } from './worker-harness'
 
 const LEFT_HELD = { buttons: 1 }
 const TOUCH = { pointerType: 'touch', pointerId: 5 }
+const NOTHING: readonly Uint8Array[] = []
 const keyEvent = (type: 'keydown' | 'keyup') =>
   Object.assign(new FakeEvent(type, { code: 'KeyA', key: 'a' }), {
     getModifierState: () => false,
@@ -234,6 +235,18 @@ describe('input of a window with subsurfaces', () => {
         page().pointer('pointerup', Id.Parent, 8, 6, TOUCH)
       }
       expect(await clientGets(page(), use, requests)).toEqual([])
+    })
+
+    test.each(ends)('ends no other touch when that $how', async ({ requests }) => {
+      await showAll()
+      const other = { ...TOUCH, pointerId: 6 }
+      const gets = (type: string, x: number, y: number, init: FakeEventInit, meanwhile = NOTHING) =>
+        clientGets(page(), () => page().pointer(type, Id.Parent, x, y, init), meanwhile)
+      expect(await gets('pointerdown', 5, 3, TOUCH)).toEqual(['touch 11 at 1,1'])
+      expect(await gets('pointerdown', 7, 6, other, requests)).toEqual([])
+      expect(await gets('pointercancel', 7, 6, other)).toEqual([])
+      expect(await gets('pointermove', 6, 3, TOUCH)).toEqual(['touch to 2,1'])
+      expect(await gets('pointerup', 6, 3, TOUCH)).toEqual(['touch up'])
     })
 
     test('is dropped when it comes from the keyboard', async () => {

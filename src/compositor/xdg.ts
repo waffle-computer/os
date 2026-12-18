@@ -265,7 +265,7 @@ export interface XdgSurfaceState {
   initialAcked: boolean
   /** The window manager's serial of the configure this surface's next commit answers. */
   answers: ConfigureSerial
-  /** What the client asked for with `set_window_geometry` and no commit has applied yet. */
+  /** What the client asked for with `set_window_geometry`, until a commit takes it. */
   pendingGeometry: Rect | null
   /** What the client set as its window, or `null` while that is all its surfaces cover. */
   setGeometry: Rect | null
@@ -296,6 +296,8 @@ const NO_LIMITS: SizeLimits = { minWidth: 0, minHeight: 0, maxWidth: 0, maxHeigh
 
 export interface XdgToplevelState {
   readonly id: number
+  /** Tells it from a later one that the client gives the same id. */
+  readonly incarnation: number
   readonly xdgSurface: XdgSurfaceState
   destroyed: boolean
   title: string
@@ -386,7 +388,11 @@ export function createXdgSurface(
   }
 }
 
-export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgToplevelState {
+export function createXdgToplevel(
+  id: number,
+  xdgSurface: XdgSurfaceState,
+  incarnation: number,
+): XdgToplevelState {
   if (xdgSurface.toplevel || xdgSurface.popup) {
     throw new ProtocolError(
       xdgSurface.id,
@@ -403,6 +409,7 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
   )
   const toplevel: XdgToplevelState = {
     id,
+    incarnation,
     xdgSurface,
     destroyed: false,
     title: '',
@@ -506,13 +513,6 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): XdgCo
       `buffer attached to xdg_surface ${xdgSurface.id} before initial ack_configure`,
     )
   }
-  if (xdgSurface.pendingGeometry && !bringsFrame && drawnSize === null) {
-    throw new ProtocolError(
-      xdgSurface.id,
-      XdgSurfaceError.InvalidSize,
-      'set_window_geometry committed without buffer',
-    )
-  }
   if (takesFrame && drawnSize !== null) {
     unmapXdgSurface(xdgSurface)
     return { needsInitialConfigure: false, willUnmap: true }
@@ -553,6 +553,7 @@ export function snapshotToplevel(
     surfaceId: toplevel.xdgSurface.surface.id,
     surfaceIncarnation: toplevel.xdgSurface.surface.incarnation,
     toplevelId: toplevel.id,
+    toplevelIncarnation: toplevel.incarnation,
     title: toplevel.title,
     appId: toplevel.appId,
     parentToplevelId: toplevel.parentToplevelId,
