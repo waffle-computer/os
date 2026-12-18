@@ -199,3 +199,18 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
     stderr: '',
   })
 })
+
+test('an /etc the user put in place of the default one survives a reload', async ({ page }) => {
+  test.setTimeout(180_000)
+  await open(page)
+  const swap = 'cp -r /etc mine && echo edited > mine/motd && mv /etc /etc.old && mv mine /etc'
+  expect((await runShellCapture(page, `${swap} && sync`)).code).toBe(0)
+
+  await page.reload()
+  await ready(page)
+  expect(await runShellCapture(page, 'cat /etc/motd')).toEqual({
+    code: 0,
+    stdout: 'edited\n',
+    stderr: '',
+  })
+})

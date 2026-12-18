@@ -1,6 +1,6 @@
 import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
-import { conflict, decode, encode, Kind, owned, rooted, stat, sync, write } from './disk'
+import { conflict, encode, Kind, owned, rooted, stat, sync, write } from './disk'
 import { HOME } from './storage'
 
 export const ETC_DIR = 'etc'
@@ -142,16 +142,30 @@ async function ensureEtcDir(root: RootedFilesystem): Promise<boolean> {
   return false
 }
 
-async function holds(root: RootedFilesystem, path: string, content: string): Promise<boolean> {
+/** Whether `path` needs this release's bytes: it is missing, or boot wrote it and it differs. */
+async function outdated(root: RootedFilesystem, path: string, bytes: Uint8Array) {
   const entry = await stat(root, path)
-  if (!owned(entry, Kind.File, Mode.Data)) return false
-  return decode((await root.readFile(path)).bytes) === content
+  if (!entry) return true
+  // The user cannot change root's files, but can put an `/etc` of their own in place of root's.
+  if (!owned(entry, entry.kind)) return false
+  if (entry.kind === Kind.Directory) throw conflict(path)
+  if (!owned(entry, Kind.File, Mode.Data)) return true
+  const current = (await root.readFile(path)).bytes
+  return current.length !== bytes.length || current.some((byte, index) => byte !== bytes[index])
+}
+
+/** Remove a draft left by an interrupted boot, which would block the exclusive write. */
+async function clearDraft(root: RootedFilesystem): Promise<void> {
+  const draft = await stat(root, ETC_DRAFT)
+  if (!draft) return
+  if (draft.kind === Kind.Directory) throw conflict(ETC_DRAFT)
+  await root.unlink(ETC_DRAFT)
 }
 
 /**
- * Make the default `/etc/*` files those of this release. They belong to root and every program
- * runs as the user, so there are no edits to keep; other files in `/etc` are left alone.
- * Rejects symlinks on `/etc` via rooted handle.
+ * Give `/etc` this release's default files, replacing any that boot wrote before and that differ.
+ * Boot writes as root and programs run as the user, so a file root does not own is the user's and
+ * stays, as does every other file in `/etc`. Rejects symlinks on `/etc` via rooted handle.
  */
 export async function writeEtc(
   fs: Pick<RuntimeFilesystem, 'root'>,
@@ -163,10 +177,10 @@ export async function writeEtc(
     let modified = await ensureEtcDir(root)
     for (const [path, content] of buildEtcFiles(release)) {
       signal.throwIfAborted()
-      if (await holds(root, path, content)) continue
-      // A draft left by an interrupted boot would block the exclusive write.
-      if (await stat(root, ETC_DRAFT)) await root.unlink(ETC_DRAFT)
-      await write(root, ETC_DRAFT, encode(content), Mode.Data, signal)
+      const bytes = encode(content)
+      if (!(await outdated(root, path, bytes))) continue
+      await clearDraft(root)
+      await write(root, ETC_DRAFT, bytes, Mode.Data, signal)
       await root.rename(ETC_DRAFT, path)
       modified = true
     }

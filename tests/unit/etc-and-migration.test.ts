@@ -213,6 +213,41 @@ test('a new release replaces its default /etc files and leaves the rest of /etc 
   expect(await versions()).toEqual(before)
 })
 
+test('writeEtc keeps a default file the user owns and updates the ones root owns', async () => {
+  const app = fixture()
+  const fs = await app.disk
+  const signal = new AbortController().signal
+  await rooted(fs, async (root) => {
+    await root.mkdir('etc', { mode: Mode.Executable })
+    await write(root, 'etc/motd', encode('mine\n'), Mode.Data, signal)
+    await write(root, 'etc/hostname', Uint8Array.of(0xff), Mode.Data, signal)
+  })
+  const open: typeof fs.root = async (path, options) => {
+    const root = await fs.root(path, options)
+    const stat = root.stat.bind(root)
+    root.stat = async (name, opts) => {
+      const entry = await stat(name, opts)
+      return name === 'etc/motd' ? { ...entry, uid: 1000, gid: 1000 } : entry
+    }
+    return root
+  }
+
+  await writeEtc({ root: open }, 'programs-v0.0.40', signal)
+  await rooted(fs, async (root) => {
+    expect(decode((await root.readFile('etc/motd')).bytes)).toBe('mine\n')
+    expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
+  })
+})
+
+test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async (path) => {
+  const app = fixture()
+  const fs = await app.disk
+  await rooted(fs, (root) => root.mkdir(path, { mode: Mode.Executable, recursive: true }))
+  await expect(writeEtc(fs, 'programs-v0.0.40', new AbortController().signal)).rejects.toThrow(
+    `Unexpected workspace entry at /${path}`,
+  )
+})
+
 test('init.toml carries the terminal entry unchanged and within the termcap limit', () => {
   const { env } = Bun.TOML.parse(DEFAULT_INIT_TOML) as { env: Record<string, string> }
   expect(env.TERMCAP).toBe(DEFAULT_TERMCAP)
