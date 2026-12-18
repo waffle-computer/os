@@ -224,6 +224,12 @@ test('a failed install still boots and pkg install retries it', async ({ page })
     pending: 0,
     failed: 1,
   })
+  const session = await current(page)
+  const programs = await session.evaluate((s) => s.listPrograms())
+  expect(programs.find(({ name }) => name === 'jq')?.state).toEqual({
+    kind: 'failed',
+    reason: expect.stringContaining(`Download failed (${HTTP_UNAVAILABLE})`),
+  })
   unavailable = false
   await command(page, 'pkg install jq', 'jq ready')
   await command(page, 'jq -n 42', '42')
