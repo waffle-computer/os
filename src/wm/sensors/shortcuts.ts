@@ -44,13 +44,17 @@ export function withShortcut(text: string, label: string | null): string {
 
 /** Every printable ASCII character but Space, which all layouts type without Option. */
 const ASCII_CHARACTER = /^[!-~]$/
+/** The `key` of a press that only starts a character, which the next one completes. */
+const DEAD_KEY = 'Dead'
 
 /**
- * Whether Option has this press type an ASCII character on a Mac. Some layouts have no other way
- * to type `]`, `{` or `|`, so the press is the page's even where a binding has that key.
+ * Whether Option makes this press type an ASCII character on a Mac, or start a character. Some
+ * layouts have no other way to type `]`, `{`, `|` or `^`, so the press is the page's even where a
+ * binding has that key.
  */
 function typesWithOption({ altKey, ctrlKey, metaKey, key }: KeyboardEvent): boolean {
-  return altKey && !ctrlKey && !metaKey && ASCII_CHARACTER.test(key)
+  if (!altKey || ctrlKey || metaKey) return false
+  return key === DEAD_KEY || ASCII_CHARACTER.test(key)
 }
 
 /**

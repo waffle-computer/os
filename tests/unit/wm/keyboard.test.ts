@@ -509,6 +509,20 @@ describe('On a Mac', () => {
     expect(taken('mac', 'Space', ' ')).toBe(true)
   })
 
+  test('a dead key is the page’s, which Firefox reports with an ordinary key code', () => {
+    const { h, log } = onMac()
+    const faroese = { ...CHORD, code: 'BracketRight', key: 'Dead', keyCode: 221 }
+    press(h, faroese)
+    expect(log.downs).toEqual(['BracketRight'])
+    expect(log.ups).toEqual(['BracketRight'])
+
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-1' }])
+    const { down, up } = press(h, faroese)
+    expect([down.defaultPrevented, up.defaultPrevented]).toEqual([false, false])
+    expect([down.propagationStopped, up.propagationStopped]).toEqual([false, false])
+    expect(h.log.reports).toEqual([])
+  })
+
   test('a held character repeats and is let go where it was typed', () => {
     const { h, log } = onMac()
     const typed = { ...CHORD, code: 'KeyL', key: '|' }
