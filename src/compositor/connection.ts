@@ -529,7 +529,7 @@ export class WaylandConnection {
     const { width, height, states, wmSerial } = pending
     if (!pending.force && sameToplevelConfigure(toplevel.lastSentConfigure, pending)) {
       // The client acknowledged this very configure under an older serial.
-      toplevel.xdgSurface.answers = wmSerial
+      toplevel.xdgSurface.accepted = wmSerial
       return null
     }
     return this.sendToplevelConfigure(toplevel, width, height, states, wmSerial)

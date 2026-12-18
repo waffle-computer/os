@@ -216,6 +216,30 @@ describe('a window that commits without a frame once it has agreed to a configur
     expect(rect()).toMatchObject({ x: x + SIZE - WIDER, width: WIDER })
   })
 
+  test('keeps its right edge also when its window geometry comes ahead of its frame', async () => {
+    const SHADOW = 20
+    const withShadow = (width: number) => ({ x: SHADOW, y: SHADOW, width, height: SIZE })
+    const drawWithShadow = async (width: number) => {
+      await painter.bind()
+      const geometry = setGeometry(Id.ParentXdg, withShadow(width))
+      await page().send(geometry, painter.draw(width + 2 * SHADOW))
+      await page().until(
+        () => rect().width === width,
+        () => `the window to be ${width} wide`,
+      )
+    }
+    await drawWithShadow(SIZE)
+    await agree()
+    const { x } = rect()
+    dragLeftEdge(SIZE - WIDER)
+    page().step()
+    await page().send()
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await page().send(setGeometry(Id.ParentXdg, withShadow(WIDER)), commit(Id.Parent))
+    await drawWithShadow(WIDER)
+    expect(rect()).toMatchObject({ x: x + SIZE - WIDER, width: WIDER })
+  })
+
   test('is not asked for its maximized size again before it draws at the old one', async () => {
     maximize(true)
     await agree()

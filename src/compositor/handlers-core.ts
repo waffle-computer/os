@@ -392,9 +392,11 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const events = commitSurfaceTree(conn, surface)
   const root = events[0]
   if (root && xdgSurface) {
-    commitWindowGeometry(xdgSurface)
+    const isCut = commitWindowGeometry(xdgSurface)
     root.windowGeometry = xdgSurface.setGeometry
-    root.answers = xdgSurface.answers
+    // A window larger than what the client has drawn is about a frame that is still to come.
+    if (root.bufferChanged || !isCut) xdgSurface.answered = xdgSurface.accepted
+    root.answers = xdgSurface.answered
     root.popupGeometry = xdgSurface.popup?.accepted ?? null
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)

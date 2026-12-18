@@ -263,8 +263,10 @@ export interface XdgSurfaceState {
   pendingConfigures: PendingConfigure[]
   initialConfigureSent: boolean
   initialAcked: boolean
-  /** The window manager's serial of the configure this surface's next commit answers. */
-  answers: ConfigureSerial
+  /** The window manager's serial of the last configure that the client has agreed to. */
+  accepted: ConfigureSerial
+  /** The same for the last one that a commit has answered. */
+  answered: ConfigureSerial
   /** What the client asked for with `set_window_geometry`, until a commit takes it. */
   pendingGeometry: Rect | null
   /** What the client set as its window, or `null` while that is all its surfaces cover. */
@@ -385,7 +387,8 @@ export function createXdgSurface(
     pendingConfigures: [],
     initialConfigureSent: false,
     initialAcked: false,
-    answers: NO_CONFIGURE,
+    accepted: NO_CONFIGURE,
+    answered: NO_CONFIGURE,
     pendingGeometry: null,
     setGeometry: null,
   }
@@ -491,7 +494,7 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   }
   const accepted = xdgSurface.pendingConfigures[idx]!
   xdgSurface.pendingConfigures.splice(0, idx + 1)
-  xdgSurface.answers = accepted.wmSerial
+  xdgSurface.accepted = accepted.wmSerial
   if (xdgSurface.popup) xdgSurface.popup.accepted = accepted.popupGeometry
   xdgSurface.initialAcked = true
   return accepted
