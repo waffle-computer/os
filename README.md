@@ -29,6 +29,8 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 
 Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the browser and plain Alt stays with the terminal. Button tooltips show the same chords, as `⌥ ⇧ ↵` on macOS.
 
+On a Mac, Option+Shift also types characters, and which ones depends on the keyboard layout. A key that types an ASCII character this way, such as `]` on a French layout or `{` on an Italian one, types it and runs no shortcut.
+
 | Keys                     | Action                                        | Modes              |
 | ------------------------ | --------------------------------------------- | ------------------ |
 | Alt+Shift+H, Alt+Shift+L | Previous or next window                       | Desktop, Console   |
@@ -39,10 +41,14 @@ Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the b
 | Alt+Shift+F              | Full screen                                   | Desktop            |
 | Alt+Shift+C              | Show or hide the console                      | Desktop            |
 | Alt+Shift+O              | Show or hide every app                        | Desktop on a phone |
-| Alt+Shift+, Alt+Shift+.  | Move the focused app card left or right       | Desktop on a phone |
+| Alt+Shift+arrows         | Move the focused window that way              | Desktop            |
+| Alt+Shift+-, Alt+Shift+= | Make it narrower or wider                     | Desktop            |
+| Alt+Shift+[, Alt+Shift+] | Make it shorter or taller                     | Desktop            |
 | Escape                   | Close the menu, console, app cards or a popup | Desktop, Console   |
 
 In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window, in the same order as the cards on a phone.
+
+Alt+Shift+arrows move a column in Scrolling, swap two tiles in Tiling and nudge a window in Floating. On a phone they move the app along the cards, or the focused card while the cards are open. Columns have a width to change and no height. A phone app has neither.
 
 ## Tests on a real GPU
 

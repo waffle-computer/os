@@ -5,8 +5,10 @@ import {
   type WindowConstraints,
   type WindowRect,
 } from '../contract'
-import { clampSizeToConstraints, LayoutConst, sameRect, type Size } from './geometry'
+import { Direction, type DirectionValue } from './commands'
+import { clampSizeToConstraints, LayoutConst, sameRect, sameSize, type Size } from './geometry'
 import { contentSize, fillPlacement, requestedFill } from './layout-fill'
+import { SplitAxis, type SplitAxisValue } from './layout-tiling'
 import {
   Presentation,
   WindowFill,
@@ -170,10 +172,7 @@ export class FloatingLayoutState {
     this.setPosition(id, x, y)
   }
 
-  /**
-   * Moves the dragged edges and leaves the others where they are: an edge stops at the window's
-   * size limits, and where the title bar would leave the user's reach.
-   */
+  /** Moves the dragged edges of a window, as `resizedRect` does. */
   resize(
     id: string,
     edge: ResizeEdgeValue,
@@ -184,25 +183,7 @@ export class FloatingLayoutState {
   ): WindowRect | undefined {
     const rect = this.#rects.get(id)
     if (!rect) return undefined
-    const reach = titleBarReach(workArea)
-    const leftEdge = (edge & ResizeEdge.Left) !== 0
-    const topEdge = (edge & ResizeEdge.Top) !== 0
-    const right = rect.x + rect.width
-    const bottom = rect.y + rect.height
-
-    let rawW = rect.width
-    if (leftEdge) rawW = right - Math.min(reach.maxLeft, rect.x + dx)
-    if ((edge & ResizeEdge.Right) !== 0) rawW = Math.max(reach.minRight, right + dx) - rect.x
-    let rawH = rect.height
-    if (topEdge) rawH = bottom - Math.min(reach.maxTop, Math.max(reach.minTop, rect.y + dy))
-    if ((edge & ResizeEdge.Bottom) !== 0) rawH = rect.height + dy
-    const { width, height } = clampSizeToConstraints(rawW, rawH, constraints)
-    const next: WindowRect = {
-      x: Math.round(leftEdge ? right - width : rect.x),
-      y: Math.round(topEdge ? bottom - height : rect.y),
-      width,
-      height,
-    }
+    const next = resizedRect(rect, edge, dx, dy, constraints, workArea)
     this.#store(id, next)
     return next
   }
@@ -253,6 +234,39 @@ function titleBarReach(workArea: WindowRect): TitleBarReach {
     minRight: x + LayoutConst.MinVisibleTitlePx,
     minTop: y,
     maxTop: Math.max(y, y + height - LayoutConst.TitleBarHeightPx),
+  }
+}
+
+/**
+ * `rect` with the edges of `edge` moved and the others where they are: an edge stops at the
+ * window's size limits, and where the title bar would leave the user's reach.
+ */
+function resizedRect(
+  rect: WindowRect,
+  edge: ResizeEdgeValue,
+  dx: number,
+  dy: number,
+  constraints: WindowConstraints,
+  workArea: WindowRect,
+): WindowRect {
+  const reach = titleBarReach(workArea)
+  const leftEdge = (edge & ResizeEdge.Left) !== 0
+  const topEdge = (edge & ResizeEdge.Top) !== 0
+  const right = rect.x + rect.width
+  const bottom = rect.y + rect.height
+
+  let rawW = rect.width
+  if (leftEdge) rawW = right - Math.min(reach.maxLeft, rect.x + dx)
+  if ((edge & ResizeEdge.Right) !== 0) rawW = Math.max(reach.minRight, right + dx) - rect.x
+  let rawH = rect.height
+  if (topEdge) rawH = bottom - Math.min(reach.maxTop, Math.max(reach.minTop, rect.y + dy))
+  if ((edge & ResizeEdge.Bottom) !== 0) rawH = rect.height + dy
+  const { width, height } = clampSizeToConstraints(rawW, rawH, constraints)
+  return {
+    x: Math.round(leftEdge ? right - width : rect.x),
+    y: Math.round(topEdge ? bottom - height : rect.y),
+    width,
+    height,
   }
 }
 
@@ -313,6 +327,65 @@ export function drawnFloatingRect(
 ): WindowRect {
   const stored = state.ensureWindow(win.id, workArea, win.constraints, preferredFor(win))
   return clampPosition(renderedFloatingRect(win, stored, anchor), workArea)
+}
+
+/** A step of a window that a command moves or sizes. */
+const FLOATING_STEP_PX = 64
+
+const STEP_VECTOR: Readonly<Record<DirectionValue, { readonly x: number; readonly y: number }>> = {
+  [Direction.Left]: { x: -FLOATING_STEP_PX, y: 0 },
+  [Direction.Right]: { x: FLOATING_STEP_PX, y: 0 },
+  [Direction.Up]: { x: 0, y: -FLOATING_STEP_PX },
+  [Direction.Down]: { x: 0, y: FLOATING_STEP_PX },
+}
+
+/**
+ * A floating window a command may move or size: its frame as it is drawn, and as stored, whose
+ * size is the one its client was last asked for.
+ */
+export interface FloatingFrame {
+  readonly drawn: WindowRect
+  readonly stored: WindowRect
+}
+
+/** The stored frame one step that way, or `null` when the title bar would go out of reach. */
+export function steppedFrame(
+  { drawn, stored }: FloatingFrame,
+  direction: DirectionValue,
+  workArea: WindowRect,
+): WindowRect | null {
+  const by = STEP_VECTOR[direction]
+  const { x, y } = clampPosition({ ...drawn, x: drawn.x + by.x, y: drawn.y + by.y }, workArea)
+  if (x === drawn.x && y === drawn.y) return null
+  return { ...stored, x, y }
+}
+
+/** `step`, or as much of it as leaves an edge at `at` within the work area, which ends at `end`. */
+function stepWithin(step: number, at: number, end: number): number {
+  return Math.min(step, Math.max(0, end - at))
+}
+
+/**
+ * The stored frame with its right or bottom edge one step further out (`delta` 1) or in. `null`
+ * at the window's own limits, or when the edge would leave the work area.
+ */
+export function sizedFrame(
+  { drawn, stored }: FloatingFrame,
+  axis: SplitAxisValue,
+  delta: -1 | 1,
+  constraints: WindowConstraints,
+  workArea: WindowRect,
+): WindowRect | null {
+  const { x, y } = drawn
+  const { width, height } = stored
+  const from = { x, y, width, height }
+  const step = delta * FLOATING_STEP_PX
+  const wide = axis === SplitAxis.Horizontal
+  const dx = wide ? stepWithin(step, x + width, workArea.x + workArea.width) : 0
+  const dy = wide ? 0 : stepWithin(step, y + height, workArea.y + workArea.height)
+  const edge = wide ? ResizeEdge.Right : ResizeEdge.Bottom
+  const next = resizedRect(from, edge, dx, dy, constraints, workArea)
+  return sameSize(next, stored) ? null : next
 }
 
 /** A filled window covers the work area at its place in the stack; others are drawn at their rect. */

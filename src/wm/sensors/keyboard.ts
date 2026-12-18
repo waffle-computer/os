@@ -12,12 +12,13 @@ import type { ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { SensorEngine } from './pointer'
 import {
-  SHELL_KEY_CONTEXT,
+  ARRANGE_ENTRIES,
   WmShortcut,
-  type HostedKeys,
-  type Keymap,
+  type ArrangeActionValue,
+  type ArrangeEntry,
   type WmShortcutValue,
-} from './shortcuts'
+} from './catalogue'
+import { SHELL_KEY_CONTEXT, type HostedKeys, type Keymap } from './shortcuts'
 
 export const LAYOUT_CYCLE: readonly LayoutModeValue[] = [
   LayoutMode.Floating,
@@ -72,14 +73,14 @@ export interface KeyboardRouterOptions {
   readonly onToggleConsole: () => void
   /** Opens or closes the phone overview; `false` leaves the key to the page. */
   readonly onToggleOverview: () => boolean
-  /**
-   * Moves the focused card `delta` places along the open phone overview; `false` leaves the key to
-   * the page.
-   */
-  readonly onMoveCard: (delta: number) => boolean
+  /** The window that shortcuts move and size. */
+  readonly arrangeTarget: () => string | null
 }
 
-type WmHandlers = Readonly<Record<WmShortcutValue, CommandHandler<KeyboardEvent>>>
+type WmHandlers = Readonly<
+  Record<WmShortcutValue, CommandHandler<KeyboardEvent>> &
+    Partial<Record<ArrangeActionValue, CommandHandler<KeyboardEvent>>>
+>
 
 function isComposing(event: KeyboardEvent): boolean {
   return event.isComposing || event.keyCode === IME_KEY_CODE || event.key === IME_PROCESS_KEY
@@ -232,14 +233,14 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #handlers(): WmHandlers {
-    const { onNewTerminal, onToggleConsole, onToggleOverview, onMoveCard } = this.#options
+    const { onNewTerminal, onToggleConsole, onToggleOverview } = this.#options
     const run = (command: () => WmCommand | null) => once(() => this.#run(command()))
+    const arrange = ARRANGE_ENTRIES.map((entry) => [entry.id, run(() => this.#arrange(entry))])
     return {
+      ...Object.fromEntries(arrange),
       [WmShortcut.NewTerminal]: once(() => onNewTerminal()),
       [WmShortcut.ToggleConsole]: once(() => onToggleConsole()),
       [WmShortcut.ToggleOverview]: (event) => !event.input?.repeat && onToggleOverview(),
-      [WmShortcut.MoveCardLeft]: (event) => !event.input?.repeat && onMoveCard(-1),
-      [WmShortcut.MoveCardRight]: (event) => !event.input?.repeat && onMoveCard(1),
       [WmShortcut.CloseFocused]: run(() => this.#closeFocused()),
       [WmShortcut.FocusPrev]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: -1 })),
       [WmShortcut.FocusNext]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: 1 })),
@@ -251,6 +252,11 @@ export class KeyboardRouter implements EventListenerObject {
 
   #run(command: WmCommand | null): void {
     if (command) this.#options.engine.run([command])
+  }
+
+  #arrange(entry: ArrangeEntry): WmCommand | null {
+    const target = this.#options.arrangeTarget()
+    return target === null ? null : entry.command(target)
   }
 
   #closeFocused(): WmCommand | null {

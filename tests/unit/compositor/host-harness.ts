@@ -118,6 +118,7 @@ export function createHostHarness(
         hostRef.current?.handleWindowCloseRequested(id)
       },
       layerDismissed: (layer) => hostRef.current?.handleLayerDismissed(layer),
+      arranged: () => {},
     },
     { clock: new ManualClock() },
   )

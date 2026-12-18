@@ -1,6 +1,8 @@
 import type { ResizeEdgeValue } from '../contract'
+import type { ArrangeReport } from '../engine/arrange'
 import { WmCommandKind } from '../engine/commands'
 import type { WmFrame } from '../engine/frame'
+import { MAIN_OUTPUT } from '../engine/model'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
 import {
@@ -104,9 +106,13 @@ export class WmViews {
     return false
   }
 
-  /** Moves the focused card along the open phone overview; `false` where none is. */
-  moveCard(delta: number): boolean {
-    return Array.from(this.#views.values()).some((view) => view.moveCard(delta))
+  /** Announces what became of an arrange command, once its frame is drawn. */
+  arranged(report: ArrangeReport): void {
+    const { frame: output } = this.#options.engine
+    output.flush()
+    const frame = output.get()
+    const at = frame.windows.get(report.command.id)?.output ?? MAIN_OUTPUT
+    this.#views.get(at)?.arranged(report, frame)
   }
 
   /** Draws `outputId` into `root` and binds sensors to its document until `signal` aborts. */
@@ -177,12 +183,23 @@ export class WmViews {
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
         onToggleOverview: this.#options.onToggleOverview,
-        onMoveCard: (delta) => this.moveCard(delta),
+        arrangeTarget: () => this.#arrangeTarget(),
       },
       signal,
     )
     this.#documents.set(doc, { pointer, keys: router.keys })
     signal.addEventListener('abort', () => this.#documents.delete(doc), { once: true })
+  }
+
+  /** The card with keyboard focus in an open phone overview, or else the focused window. */
+  #arrangeTarget(): string | null {
+    // The overview may have closed since the last frame, or the card's window with it.
+    this.#options.engine.frame.flush()
+    for (const view of this.#views.values()) {
+      const card = view.focusedCard
+      if (card !== null) return card
+    }
+    return this.#options.engine.focusedId
   }
 
   /** The phone gestures of every output drawn on `doc`, as one drag. */

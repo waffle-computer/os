@@ -25,6 +25,18 @@
   pointer-events: none;
 }
 
+/* Read by screen readers alone. */
+.wos-wm-announcement {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* A filled window holds the strip still: no user scroll, and it moves in step with the window. */
 .wos-wm-scrolling[data-wm-scroll='pinned'] {
   overflow-x: hidden;
@@ -409,14 +421,4 @@
 /* …and while one is held, 30 %. */
 .wos-overview[data-wm-rearranging] .wos-card-title {
   padding: 0 35%;
-}
-
-/* Read by screen readers alone. */
-.wos-overview-place {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
