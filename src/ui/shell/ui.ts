@@ -1,4 +1,5 @@
 import type { Session } from '../../session/session'
+import type { ShellReadiness } from '../../session/shell-startup'
 import type { View } from '../../terminal/terminal'
 import type { LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
@@ -34,15 +35,17 @@ export interface ShellUiContext {
 
 /** The parts of the shell that differ between Console mode and Desktop mode. */
 export interface ShellUi {
-  /** A new boot is live. */
+  /** A new boot is live, and its first terminal's shell is `Starting`. */
   booted(): void
+  /** Whether the terminal in view takes typing changed. */
+  shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void
   /** The session status changed. */
   status(text: string): void
   /** The console's own shell exited. */
   consoleExited(): void
-  /** An error was printed on the console and must be seen. */
+  /** The console has something to say, or nothing else is left: it comes in front. */
   errorShown(): void
   toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */

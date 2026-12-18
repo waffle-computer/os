@@ -1,5 +1,6 @@
 import '@fontsource-variable/jetbrains-mono'
 import { Terminal } from 'ghostty-webgpu'
+import type { TypedInput } from './key-input'
 import { connectKeys } from './keys'
 import { routeInput, type InputPort } from './input'
 
@@ -73,6 +74,8 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
       else terminal.write(bytes)
     },
     focus: () => terminal.focus(),
+    /** Takes a key, a paste or text from elsewhere, as if it were typed here. */
+    type: (input: TypedInput) => void terminal.sendGeneratedInput(input),
     visibleLines: () => terminal.visibleLines(),
     dispose() {
       keys.dispose()
