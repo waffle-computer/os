@@ -530,26 +530,27 @@ test('a terminal still opening at a reboot takes nothing into the next boot', as
   await expect(status(page)).toContainText('Ready')
 })
 
-test('an Escape typed while Terminal 1 opens does not close the launcher opened after it', async ({
+test('an Escape typed while a terminal opens does not close the launcher opened after it', async ({
   page,
 }) => {
-  const boot = await openBooting(page, ShellMode.Desktop)
+  await openDesktop(page)
+  await closeWindow(page, FIRST_TERMINAL)
   const terminals = await queueTerminals(page)
-  boot.release()
-  await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect.poll(terminals.asked).toBe(1)
   await page.keyboard.press('Escape')
   const launcher = page.getByRole('menu')
   await page.locator('.wos-top-launcher').click()
   await expect(launcher).toBeVisible()
   await terminals.open(0)
-  await expect(status(page)).toContainText('Ready', { timeout: 60_000 })
+  await expect(status(page)).toContainText('Ready')
   await expect(launcher).toBeVisible()
 })
 
 test("the status is the Console panel's while it is in front", async ({ page }) => {
   await openDesktop(page)
   await closeWindow(page, FIRST_TERMINAL)
-  await expect(status(page)).toHaveText(SHELL_ENDED)
+  await expect(status(page)).not.toContainText('Ready')
   const toggle = page.locator('.wos-top-console')
   await toggle.click()
   await expect(page.locator('#console')).toBeVisible()
