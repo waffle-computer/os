@@ -177,7 +177,7 @@ test('Floating: shortcuts move a window by a step and its edges one at a time', 
   await expectRect(page, client, { x: start.x, y: start.y })
 })
 
-/** Presses Option+Shift+`code`, which types `typed` on a Mac unless the page takes the key. */
+/** Presses Option+Shift+`code` on a layout where it types `typed`, unless the page takes the key. */
 const pressOption = (page: Page, code: string, typed: string) =>
   page.evaluate(
     ([code, key]) => {
@@ -206,7 +206,7 @@ test('on a Mac, Option types ] { } | and the US layout has its shortcuts', async
   await expect(announcement(page)).toHaveText('')
 
   const start = await rectOf(page, FIRST_TERMINAL)
-  await pressOption(page, 'Minus', '—')
+  await press(page, 'Minus')
   await expect(announcement(page)).toHaveText(/% wide$/)
   await expectRect(page, FIRST_TERMINAL, { ...start, width: start.width - 64 })
   await page.keyboard.type('z')

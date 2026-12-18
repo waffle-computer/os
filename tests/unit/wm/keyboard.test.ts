@@ -16,6 +16,7 @@ import {
   type KeyForwardResultValue,
   type LayerEntry,
 } from '../../../src/wm'
+import { US_OPTION_SHIFT } from '../../mac-keyboard'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import {
   addTerminal,
@@ -460,26 +461,6 @@ describe('On a Mac', () => {
     ['French', 'KeyL', '|'],
     ['Ukrainian', 'KeyH', '{'],
   ] as const
-  /** The same on the US layout, for every shortcut. */
-  const US: Readonly<Record<string, string>> = {
-    KeyH: 'Ó',
-    KeyL: 'Ò',
-    KeyQ: 'Œ',
-    KeyM: 'Â',
-    KeyF: 'Ï',
-    KeyC: 'Ç',
-    KeyO: 'Ø',
-    Enter: 'Enter',
-    Space: '\u00a0',
-    ArrowLeft: 'ArrowLeft',
-    ArrowRight: 'ArrowRight',
-    ArrowUp: 'ArrowUp',
-    ArrowDown: 'ArrowDown',
-    Minus: '—',
-    Equal: '±',
-    BracketLeft: '”',
-    BracketRight: '’',
-  }
   const SHORTCUT_CODES = WM_CATALOGUE.flatMap(({ keys }) => keys?.match(/\[(\w+)\]$/)?.[1] ?? [])
 
   function onMac(): { h: ViewHarness; log: ClientLog } {
@@ -508,7 +489,7 @@ describe('On a Mac', () => {
   })
 
   test('every shortcut works on the US layout, and none takes an ASCII character', () => {
-    expect(Object.keys(US).toSorted()).toEqual(SHORTCUT_CODES.toSorted())
+    expect(Object.keys(US_OPTION_SHIFT).toSorted()).toEqual(SHORTCUT_CODES.toSorted())
     const taken = (platform: 'mac' | 'linux', code: string, typed: string) => {
       // A phone has the one shortcut that a desktop leaves to the page.
       const h = createViews({ platform, viewport: MOBILE_VIEWPORT })
@@ -518,7 +499,7 @@ describe('On a Mac', () => {
       return down.defaultPrevented
     }
     for (const code of SHORTCUT_CODES) {
-      expect([code, taken('mac', code, US[code]!)]).toEqual([code, true])
+      expect([code, taken('mac', code, US_OPTION_SHIFT[code]!)]).toEqual([code, true])
       for (const typed of ['!', 'A', ']', '~']) {
         expect([code, typed, taken('mac', code, typed)]).toEqual([code, typed, false])
         expect([code, typed, taken('linux', code, typed)]).toEqual([code, typed, true])
@@ -534,7 +515,7 @@ describe('On a Mac', () => {
     key(h, 'keydown', typed)
     key(h, 'keydown', { ...typed, repeat: true })
     // The layout changed under the finger: a repeat still runs nothing.
-    key(h, 'keydown', { ...typed, key: US.KeyL!, repeat: true })
+    key(h, 'keydown', { ...typed, key: US_OPTION_SHIFT.KeyL!, repeat: true })
     key(h, 'keyup', typed)
     expect(log.downs).toEqual(['KeyL', 'KeyL', 'KeyL'])
     expect(log.ups).toEqual(['KeyL'])
@@ -543,7 +524,7 @@ describe('On a Mac', () => {
 
   test('a held shortcut runs once and types nothing, whatever its key types next', () => {
     const { h, log } = onMac()
-    key(h, 'keydown', { ...CHORD, code: 'KeyL', key: US.KeyL! })
+    key(h, 'keydown', { ...CHORD, code: 'KeyL', key: US_OPTION_SHIFT.KeyL! })
     const focused = h.engine.focusedId
     expect(focused).not.toBe('wl-1')
     const repeats = [

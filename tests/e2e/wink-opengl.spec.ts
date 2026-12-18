@@ -23,7 +23,7 @@ import {
 } from './desktop'
 import { SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { test } from './workspace'
+import { test, typeLikeAMac } from './workspace'
 
 const ENV_SDL3_STUDIO = 'SDL3_GL_STUDIO_WASM'
 const ENV_WINK_GEARS = 'WINK_GEARS_WASM'
@@ -842,6 +842,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
         viewport: STUDIO_VIEWPORT,
         args: SOFTWARE_WEBGPU_ARGS,
       })
+      await typeLikeAMac(context)
       const page = await context.newPage()
       await openDesktop(page, staged.url)
       await runRealOpenGlMultiWindowGate(page, {
@@ -878,6 +879,7 @@ test.describe('Chromium software WebGPU multi-window OpenGL/SDL3 gate', () => {
         deviceScaleFactor: RETINA_SCALE_FACTOR,
         args: SOFTWARE_WEBGPU_ARGS,
       })
+      await typeLikeAMac(context)
       const page = await context.newPage()
       await openDesktop(page, staged.url)
       await runRetinaOpenGlGate(page, { scene })
