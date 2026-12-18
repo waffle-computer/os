@@ -17,8 +17,18 @@ import {
   type WindowStateKeyValue,
 } from '../contract'
 import {
+  ArrangeResultKind,
+  planArrange,
+  Refusal,
+  refuse,
+  type ArrangePlan,
+  type ArrangeReport,
+  type RefusalValue,
+} from './arrange'
+import {
   WmCommandKind,
   type AddWindowCommand,
+  type ArrangeCommand,
   type UpdateWindowCommand,
   type WmCommand,
 } from './commands'
@@ -67,9 +77,15 @@ import {
   type ShellModeValue,
   type WmWindow,
 } from './model'
-import { moveBefore, sameIds } from './order'
+import { moveBefore } from './order'
 import { BatchedOutput, type FrameClock, type OutputStore } from './output'
-import { createOutputState, OutputRestore, type OutputState } from './outputs'
+import {
+  createOutputState,
+  joinOutput,
+  leaveOutput,
+  OutputRestore,
+  type OutputState,
+} from './outputs'
 import { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './snapshot'
 
 /** What a window's client is asked to be. It travels whole, so no step on the way can lose a part. */
@@ -93,6 +109,8 @@ export interface WmEffectsPort {
   closeRequested(id: string): void
   /** A layer was dismissed by the user or with its parent; its owner settles it now. */
   layerDismissed(layer: LayerEntry, reason: DismissReasonValue): void
+  /** A window was moved or sized by a command, or why it was not. */
+  arranged(report: ArrangeReport): void
 }
 
 export interface EngineInit {
@@ -131,6 +149,7 @@ interface PassEffects {
   refreshAfterLayer: boolean
   readonly closes: string[]
   readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
+  readonly reports: ArrangeReport[]
 }
 
 /** States that fill the work area and that a client request is always answered for. */
@@ -185,14 +204,14 @@ function statesFor(
 export class WmEngine {
   readonly #port: WmEffectsPort
   readonly #output: BatchedOutput<WmFrame>
-  /** Every window, in window order: new ones go last, and only `Reorder` and a restore move one. */
   readonly #windows = new Map<string, WmWindow>()
   readonly #outputs = new Map<string, OutputState>()
   readonly #layers = new LayerStack()
   readonly #lastConfigure = new Map<string, LastConfigure>()
   #configureSerial = NO_CONFIGURE
   readonly #restore = new OutputRestore()
-  #focusMru: readonly string[] = []
+  /** The output whose window was focused last, which keyboard focus stays on while it has one. */
+  #activeId = MAIN_OUTPUT
   #focusedId: string | null = null
   #shell: ShellModeValue
   /** Kiosk policy (Console mode): `/dev/console` is in front instead of a client. */
@@ -248,9 +267,9 @@ export class WmEngine {
     return this.#windows.size
   }
 
-  /** Window ids in window order. */
+  /** Window ids in window order, output by output. */
   get windowIds(): readonly string[] {
-    return Array.from(this.#windows.keys())
+    return Array.from(this.#outputs.values()).flatMap((output) => output.order)
   }
 
   /** A move or resize is in progress. */
@@ -264,6 +283,11 @@ export class WmEngine {
 
   layoutOf(output: string): LayoutModeValue | undefined {
     return this.#outputs.get(output)?.layout
+  }
+
+  /** Why `run` would refuse `command` now, or `null` when it would not. */
+  check(command: ArrangeCommand): RefusalValue | null {
+    return this.#plan(command).refusal
   }
 
   run(commands: readonly WmCommand[]): void {
@@ -285,7 +309,7 @@ export class WmEngine {
 
   serialize(): WmStateSnapshot {
     const keyOf = (id: string) => this.#windows.get(id)?.restoreKey ?? null
-    const windows = Array.from(this.#windows.values()).filter((win) => win.restoreKey !== null)
+    const windows = this.#windowsOf(this.windowIds).filter((win) => win.restoreKey !== null)
     return {
       version: WM_SNAPSHOT_VERSION,
       shell: this.#shell,
@@ -305,20 +329,32 @@ export class WmEngine {
           scrollFraction: output.scroll.get(win.id) ?? null,
         }
       }),
-      focusOrder: this.#focusMru.map(keyOf).filter((key) => key !== null),
+      focusOrder: this.#recentIds.map(keyOf).filter((key) => key !== null),
       consoleOpen: this.#consoleOpen,
     }
   }
 
   #pass(commands: readonly WmCommand[], effectsPhase: RunPhaseValue): void {
     this.#phase = RunPhase.Applying
-    const fx: PassEffects = { refreshId: null, refreshAfterLayer: false, closes: [], dismissed: [] }
+    const fx: PassEffects = {
+      refreshId: null,
+      refreshAfterLayer: false,
+      closes: [],
+      dismissed: [],
+      reports: [],
+    }
     let dirty = false
     for (const command of commands) {
       if (this.#apply(command, fx)) dirty = true
     }
-    if (!dirty) return
     const prevFocus = this.#focusedId
+    const configures = dirty ? this.#solve() : []
+    this.#phase = effectsPhase
+    this.#emit(configures, prevFocus, fx)
+  }
+
+  /** Lays every output out and stores the frame; returns the configures it asks for. */
+  #solve(): readonly WindowConfigure[] {
     const solved = this.#computeFrame(this.#output.get())
     this.#bumpPersistEpoch()
     const frame = shareFrame(this.#output.get(), {
@@ -326,8 +362,7 @@ export class WmEngine {
       persistEpoch: this.#persistEpoch,
     })
     this.#output.set(frame)
-    this.#phase = effectsPhase
-    this.#emit(solved.configures, prevFocus, fx)
+    return solved.configures
   }
 
   #emit(configures: readonly WindowConfigure[], prevFocus: string | null, fx: PassEffects): void {
@@ -342,6 +377,31 @@ export class WmEngine {
     for (const { layer, reason } of fx.dismissed) {
       if (reason !== DismissReason.Owner) this.#port.layerDismissed(layer, reason)
     }
+    for (const report of fx.reports) this.#port.arranged(report)
+  }
+
+  /** The output that keyboard focus is on: the last one used, or another once that has no window. */
+  get #active(): OutputState {
+    const last = this.#outputs.get(this.#activeId)
+    if (last && last.recent.length > 0) return last
+    const outputs = Array.from(this.#outputs.values())
+    return outputs.find((output) => output.recent.length > 0) ?? outputs[0]!
+  }
+
+  /** The window in front on the output that has keyboard focus. */
+  get #frontId(): string | null {
+    return this.#active.recent[0] ?? null
+  }
+
+  /** Every window, the ones of the output with keyboard focus first, then most recently used. */
+  get #recentIds(): readonly string[] {
+    const active = this.#active
+    const others = Array.from(this.#outputs.values()).filter((output) => output !== active)
+    return active.recent.concat(others.flatMap((output) => output.recent))
+  }
+
+  #windowsOf(ids: readonly string[]): WmWindow[] {
+    return ids.map((id) => this.#windows.get(id)!)
   }
 
   /** `/dev/console` is in front in Console mode: no client has focus or is presented. */
@@ -352,28 +412,28 @@ export class WmEngine {
   #computeFrame(prev: WmFrame): { frame: WmFrame; configures: WindowConfigure[] } {
     const kioskConsole = this.#kioskConsole
     const blocked = this.#layers.holdsFocus || kioskConsole
-    const nextFocus = blocked ? null : (this.#focusMru[0] ?? null)
+    // Focus that left an output without windows stays away until one there asks for it.
+    this.#activeId = this.#active.id
+    const nextFocus = blocked ? null : this.#frontId
     this.#focusedId = nextFocus
     const placements = new Map<string, Placement>()
     const outputs = new Map<string, OutputView>()
     for (const output of this.#outputs.values()) {
-      const windows = Array.from(this.#windows.values()).filter((w) => w.output === output.id)
-      const recentIds = this.#focusMru.filter((id) => this.#windows.get(id)?.output === output.id)
-      const result = this.#solveOutput(output, windows, recentIds)
+      const result = this.#solveOutput(output)
       for (const [id, placement] of result.placements) placements.set(id, placement)
       const input = {
         id: output.id,
         layout: output.layout,
         formFactor: formFactorOf(output.viewport),
-        windowIds: windows.map((w) => w.id),
-        recentIds,
+        windowIds: output.order,
+        recentIds: output.recent,
       }
       outputs.set(output.id, buildOutputView(input, result, prev.outputs.get(output.id)))
     }
     const views = new Map<string, WindowView>()
     const configures: WindowConfigure[] = []
     const interactingId = this.#interaction?.windowId ?? null
-    for (const win of Array.from(this.#windows.values())) {
+    for (const win of this.#windowsOf(this.windowIds)) {
       const placement = placements.get(win.id)
       if (!placement) continue
       const prevView = prev.windows.get(win.id)
@@ -397,34 +457,29 @@ export class WmEngine {
   /** The console panel is open, or the front window is a terminal. */
   #terminalInFront(): boolean {
     if (this.#consoleOpen) return true
-    const front = this.#focusMru[0]
-    return front !== undefined && this.#windows.get(front)?.kind === WindowKind.Terminal
+    const front = this.#frontId
+    return front !== null && this.#windows.get(front)?.kind === WindowKind.Terminal
   }
 
   get #consoleOpen(): boolean {
     return this.#layers.entries.some((layer) => layer.kind === LayerKind.ConsolePanel)
   }
 
-  #solveOutput(
-    output: OutputState,
-    windows: readonly WmWindow[],
-    recentIds: readonly string[],
-  ): PolicyResult {
+  #solveOutput(output: OutputState): PolicyResult {
+    const frontId = output.recent[0] ?? null
     const input: OutputPolicyInput = {
       viewport: output.viewport,
       layout: output.layout,
       work: computeWorkArea(output.viewport),
-      windows,
+      windows: this.#windowsOf(output.order),
       focusedId: this.#focusedId,
-      frontId: this.#focusMru[0] ?? null,
-      recentIds,
+      frontId,
+      recentIds: output.recent,
       overview: this.#layers.has(OVERVIEW_LAYER.id),
       anchor: this.#anchor,
     }
     if (this.#shell === ShellMode.Console) {
-      const presented = this.#kioskConsole ? null : this.#focusMru[0]
-      const activeId = windows.find((win) => win.id === presented)?.id ?? null
-      return solveKiosk(input, activeId)
+      return solveKiosk(input, this.#kioskConsole ? null : frontId)
     }
     if (this.#single(output)) return solveSingle(input)
     switch (output.layout) {
@@ -463,7 +518,7 @@ export class WmEngine {
       this.#outputs.values(),
       (o) => `${o.id}=${o.floating.revision}.${o.tiling.revision}`,
     )
-    return `${this.#revision}|${this.#focusMru.join(',')}|${parts.join('|')}`
+    return `${this.#revision}|${this.#recentIds.join(',')}|${parts.join('|')}`
   }
 
   #bumpPersistEpoch(): void {
@@ -494,8 +549,11 @@ export class WmEngine {
         return this.#focus(command.id, fx)
       case WmCommandKind.FocusAdjacent:
         return this.#focusAdjacent(command.delta, fx)
-      case WmCommandKind.Reorder:
-        return this.#reorder(command.id, command.before)
+      case WmCommandKind.Step:
+      case WmCommandKind.Place:
+      case WmCommandKind.Swap:
+      case WmCommandKind.Size:
+        return this.#arrange(command, fx)
       case WmCommandKind.Close:
         if (!this.#windows.has(command.id)) return false
         fx.closes.push(command.id)
@@ -569,14 +627,15 @@ export class WmEngine {
       pendingStateReply: command.stateReply ?? false,
     }
     if (output.tiling.root !== null) {
-      output.tiling.insert(win.id, this.#focusMru[0] ?? null, computeWorkArea(output.viewport))
+      output.tiling.insert(win.id, output.recent[0] ?? null, computeWorkArea(output.viewport))
     }
     output.scroll.set(win.id, DEFAULT_SCROLL_FRACTION)
     this.#windows.set(win.id, win)
     const focus = command.focus ?? true
-    this.#focusMru = focus ? [win.id].concat(this.#focusMru) : this.#focusMru.concat(win.id)
+    joinOutput(output, win.id, focus)
     // A client that opens focused presents at once: over the console, or out of the overview.
     if (focus) {
+      this.#activeId = outputId
       this.#consoleActive = false
       this.#dismissLayer(OVERVIEW_LAYER.id, DismissReason.Owner, fx)
     }
@@ -672,14 +731,9 @@ export class WmEngine {
     const win = this.#windows.get(id)
     if (!win) return false
     this.#windows.delete(id)
-    this.#focusMru = this.#focusMru.filter((other) => other !== id)
     this.#lastConfigure.delete(id)
-    const output = this.#outputs.get(win.output)!
-    output.floating.remove(id)
-    output.tiling.remove(id)
-    output.scroll.delete(id)
-    if (this.#interaction?.windowId === id) this.#interaction = null
-    if (this.#anchor?.windowId === id) this.#anchor = null
+    leaveOutput(this.#outputs.get(win.output)!, id)
+    this.#letGo(id)
     if (this.#windows.size === 0) this.#consoleActive = true
     this.#revision++
     return true
@@ -696,8 +750,10 @@ export class WmEngine {
       this.#revision++
       changed = true
     }
-    if (this.#focusMru[0] !== id) {
-      this.#focusMru = [id].concat(this.#focusMru.filter((other) => other !== id))
+    if (this.#frontId !== id) {
+      const output = this.#outputs.get(win.output)!
+      output.recent = [id].concat(output.recent.filter((other) => other !== id))
+      this.#activeId = output.id
       return true
     }
     if (presents) return true
@@ -706,8 +762,9 @@ export class WmEngine {
     return true
   }
 
+  /** Steps through the windows of the output that has keyboard focus. */
   #focusAdjacent(delta: -1 | 1, fx: PassEffects): boolean {
-    const ids = this.windowIds
+    const ids = this.#active.order
     if (this.#shell === ShellMode.Console) return this.#kioskStep(ids, delta, fx)
     if (ids.length <= 1) return false
     const current = this.#focusedId === null ? -1 : ids.indexOf(this.#focusedId)
@@ -715,18 +772,43 @@ export class WmEngine {
     return this.#focus(ids[next]!, fx)
   }
 
-  /** Puts a window before another, or at the end; the others keep their order. */
-  #reorder(id: string, before: string | null): boolean {
-    const known = this.#windows.has(id) && (before === null || this.#windows.has(before))
-    if (!known || before === id) return false
-    const ids = this.windowIds
-    const order = moveBefore(ids, id, before)
-    if (sameIds(order, ids)) return false
-    const windows = order.map((other) => this.#windows.get(other)!)
-    this.#windows.clear()
-    for (const win of windows) this.#windows.set(win.id, win)
+  #plan(command: ArrangeCommand): ArrangePlan {
+    const win = this.#windows.get(command.id)
+    if (!win) return refuse(Refusal.Closed)
+    if (this.#shell === ShellMode.Console) return refuse(Refusal.WrongLayout)
+    const output = this.#outputs.get(win.output)!
+    const group = {
+      output,
+      work: computeWorkArea(output.viewport),
+      single: this.#single(output),
+      windows: this.#windowsOf(output.order),
+      floating: (each: WmWindow) => {
+        const drawn = this.#drawnRect(each, output)
+        return { drawn, stored: output.floating.getRect(each.id)! }
+      },
+    }
+    return planArrange(group, win, command)
+  }
+
+  #arrange(command: ArrangeCommand, fx: PassEffects): boolean {
+    const plan = this.#plan(command)
+    if (plan.refusal !== null) {
+      const result = { kind: ArrangeResultKind.Refused, reason: plan.refusal }
+      fx.reports.push({ command, result })
+      return false
+    }
+    plan.apply()
+    // It is where the command put it: no pointer or late answer to a resize moves it from there.
+    this.#letGo(command.id)
     this.#revision++
+    fx.reports.push({ command, result: plan.result })
     return true
+  }
+
+  /** Window `id` stops following the pointer, and an edge it was resized from. */
+  #letGo(id: string): void {
+    if (this.#interaction?.windowId === id) this.#interaction = null
+    if (this.#anchor?.windowId === id) this.#anchor = null
   }
 
   /** Console mode steps over `[console, ...windows]` in window order (not MRU). */
@@ -888,9 +970,11 @@ export class WmEngine {
 
   #detachOutput(id: string): boolean {
     if (id === MAIN_OUTPUT || !this.#outputs.has(id)) return false
-    for (const win of Array.from(this.#windows.values())) {
-      if (win.output === id) this.#relocate(win, MAIN_OUTPUT)
-    }
+    const { order, recent } = this.#outputs.get(id)!
+    const main = this.#outputs.get(MAIN_OUTPUT)!
+    const inFront = this.#active.id === id ? recent.concat(main.recent) : main.recent.concat(recent)
+    for (const win of this.#windowsOf(order)) this.#relocate(win, main)
+    main.recent = inFront
     this.#outputs.delete(id)
     this.#revision++
     return true
@@ -898,24 +982,24 @@ export class WmEngine {
 
   #moveToOutput(windowId: string, outputId: string): boolean {
     const win = this.#windows.get(windowId)
-    if (!win || win.output === outputId || !this.#outputs.has(outputId)) return false
-    this.#relocate(win, outputId)
+    const output = this.#outputs.get(outputId)
+    if (!win || win.output === outputId || !output) return false
+    this.#relocate(win, output)
     this.#revision++
     return true
   }
 
-  /** Moves a window to another output, keeping its floating size. */
-  #relocate(win: WmWindow, outputId: string): void {
+  /** Moves a window to another output, keeping its floating size, and keyboard focus if it has that. */
+  #relocate(win: WmWindow, to: OutputState): void {
     const from = this.#outputs.get(win.output)!
-    const to = this.#outputs.get(outputId)!
     const rect = from.floating.getRect(win.id)
     const fraction = from.scroll.get(win.id) ?? DEFAULT_SCROLL_FRACTION
-    from.floating.remove(win.id)
-    from.tiling.remove(win.id)
-    from.scroll.delete(win.id)
-    if (this.#interaction?.windowId === win.id) this.#interaction = null
-    if (this.#anchor?.windowId === win.id) this.#anchor = null
-    this.#windows.set(win.id, { ...win, output: outputId })
+    const inFront = this.#frontId === win.id
+    leaveOutput(from, win.id)
+    joinOutput(to, win.id, inFront)
+    if (inFront) this.#activeId = to.id
+    this.#letGo(win.id)
+    this.#windows.set(win.id, { ...win, output: to.id })
     to.scroll.set(win.id, fraction)
     if (!rect) return
     const size = { width: rect.width, height: rect.height }
@@ -940,25 +1024,32 @@ export class WmEngine {
     const win = this.#windows.get(id)
     const placement = win?.restoreKey ? this.#restore.take(win.restoreKey) : undefined
     if (!win || !placement) return
-    if (placement.output !== win.output && this.#outputs.has(placement.output)) {
-      this.#relocate(win, placement.output)
-    }
+    const placed = this.#outputs.get(placement.output)
+    if (placed && placed.id !== win.output) this.#relocate(win, placed)
     const moved = this.#windows.get(id)!
     this.#windows.set(id, { ...moved, requested: placement.requested })
     const keyOf = (wid: string) => this.#windows.get(wid)?.restoreKey ?? null
-    const next = this.#restore.follower(placement.restoreKey, this.windowIds, keyOf)
-    if (next !== undefined) this.#reorder(id, next)
     const output = this.#outputs.get(moved.output)!
+    const next = this.#restore.follower(placement.restoreKey, output.order, keyOf)
+    if (next !== undefined) output.order = moveBefore(output.order, id, next)
     const work = computeWorkArea(output.viewport)
     if (placement.rect) output.floating.placeRestored(id, placement.rect, work, moved.constraints)
     if (placement.scrollFraction !== null) output.scroll.set(id, placement.scrollFraction)
-    const onOutput = Array.from(this.#windows.values()).filter((w) => w.output === output.id)
     const keyToId = new Map<string, string>()
-    for (const other of onOutput) {
+    for (const other of this.#windowsOf(output.order)) {
       if (other.restoreKey !== null) keyToId.set(other.restoreKey, other.id)
     }
-    const ids = onOutput.map((w) => w.id)
-    this.#restore.applyTiling(output, keyToId, ids)
-    this.#focusMru = this.#restore.orderFocus(this.#focusMru, keyOf)
+    this.#restore.applyTiling(output, keyToId, output.order)
+    this.#restoreFocus(keyOf)
+  }
+
+  /** The window the snapshot had focused last, of those that are back, has keyboard focus. */
+  #restoreFocus(keyOf: (id: string) => string | null): void {
+    const recent = this.#restore.orderFocus(this.#recentIds, keyOf)
+    for (const output of this.#outputs.values()) {
+      output.recent = recent.filter((id) => this.#windows.get(id)!.output === output.id)
+    }
+    const [front] = recent
+    if (front !== undefined) this.#activeId = this.#windows.get(front)!.output
   }
 }

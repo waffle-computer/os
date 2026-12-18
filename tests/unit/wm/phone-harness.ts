@@ -1,5 +1,12 @@
 import { expect } from 'bun:test'
-import { LayerKind, WmCommandKind, type WmCommand } from '../../../src/wm'
+import {
+  DestinationKind,
+  Direction,
+  LayerKind,
+  MAIN_OUTPUT,
+  WmCommandKind,
+  type WmCommand,
+} from '../../../src/wm'
 import { CardConst } from '../../../src/wm/view/cards'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import { addTerminal, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
@@ -196,6 +203,15 @@ export function focus(h: ViewHarness, id: string): void {
 export function remove(h: ViewHarness, id: string): void {
   h.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
   h.engine.frame.flush()
+}
+
+/** Brings window `id` back from another output to its place before `next`. */
+export function comeBack(id: string, next: string): WmCommand[] {
+  const to = { kind: DestinationKind.Beside, windowId: next, side: Direction.Left }
+  return [
+    { kind: WmCommandKind.MoveToOutput, windowId: id, output: MAIN_OUTPUT },
+    { kind: WmCommandKind.Place, id, to },
+  ]
 }
 
 /** Runs `commands` as one engine run, so the views see all they changed in one frame. */

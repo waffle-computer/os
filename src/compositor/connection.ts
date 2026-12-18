@@ -812,8 +812,9 @@ export class WaylandConnection {
     return serial
   }
 
-  sendTouchCancel(): void {
-    if (this.focus.touchIds.size === 0) return
+  /** Wayland only cancels every touch at once, so one that the client never got must not count. */
+  sendTouchCancel(touchId: number): void {
+    if (!this.focus.touchIds.has(touchId)) return
     this.focus.touchIds.clear()
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {

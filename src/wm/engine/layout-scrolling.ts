@@ -18,6 +18,29 @@ const MIN_COLUMN_HEIGHT = 120
 const MIN_USABLE_WIDTH = 200
 const MIN_COLUMN_WIDTH = 240
 
+/** The width of a column that has `fraction` of `workArea`. */
+function columnWidth(workArea: WindowRect, fraction: number): number {
+  const usable = Math.max(MIN_USABLE_WIDTH, workArea.width - LayoutConst.DesktopPaddingPx * 2)
+  return Math.max(MIN_COLUMN_WIDTH, Math.round(usable * fraction))
+}
+
+/**
+ * The next preset that makes a column at `fraction` wider (`delta` 1) or narrower, or `null` when
+ * none does. On a narrow desktop several presets are as wide as the least a column can be.
+ */
+export function nextScrollFraction(
+  fraction: number,
+  delta: -1 | 1,
+  workArea: WindowRect,
+): number | null {
+  const width = columnWidth(workArea, fraction)
+  const next =
+    delta > 0
+      ? SCROLL_WIDTH_PRESETS.find((preset) => columnWidth(workArea, preset) > width)
+      : SCROLL_WIDTH_PRESETS.findLast((preset) => columnWidth(workArea, preset) < width)
+  return next ?? null
+}
+
 const SCROLLING_STATES: readonly WindowStateFlagValue[] = [
   WindowStateFlag.TiledTop,
   WindowStateFlag.TiledBottom,
@@ -40,13 +63,12 @@ export function computeScrollingColumns(
   const rects = new Map<string, WindowRect>()
   const pad = LayoutConst.DesktopPaddingPx
   const colHeight = Math.max(MIN_COLUMN_HEIGHT, workArea.height - pad * 2)
-  const usableWidth = Math.max(MIN_USABLE_WIDTH, workArea.width - pad * 2)
   let cursorX = workArea.x + pad
   let scrollLeftForFocus = 0
 
   for (const id of windowIds) {
     const frac = widthFractions.get(id) ?? DEFAULT_SCROLL_FRACTION
-    const width = Math.max(MIN_COLUMN_WIDTH, Math.round(usableWidth * frac))
+    const width = columnWidth(workArea, frac)
     const rect: WindowRect = { x: cursorX, y: workArea.y + pad, width, height: colHeight }
     rects.set(id, rect)
     if (id === focusedId) {

@@ -1,5 +1,11 @@
 import type { WindowRect } from '../contract'
-import { WmCommandKind, type WmCommand } from '../engine/commands'
+import {
+  DestinationKind,
+  Direction,
+  WmCommandKind,
+  type Destination,
+  type WmCommand,
+} from '../engine/commands'
 import type { OutputView, WmFrame } from '../engine/frame'
 import { LayoutConst, sameRect } from '../engine/geometry'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
@@ -115,9 +121,13 @@ const CLOSE_OVERVIEW: WmCommand = {
 const NO_COMMANDS: readonly WmCommand[] = []
 const EMPTY_IDS: readonly string[] = []
 
-/** Moves window `id` before the window `before`, or to the end. */
-function reorder(id: string, before: string | undefined): WmCommand {
-  return { kind: WmCommandKind.Reorder, id, before: before ?? null }
+/** Where the card in `slot` of `order` stands: before the next one, or after them all. */
+function standing(order: readonly string[], slot: number): Destination {
+  const next = order[slot + 1]
+  if (next !== undefined) {
+    return { kind: DestinationKind.Beside, windowId: next, side: Direction.Left }
+  }
+  return { kind: DestinationKind.Beside, windowId: order[slot - 1]!, side: Direction.Right }
 }
 
 /** How far up (px, negative) a vertical drag goes before it rubberbands: a lifted card, anywhere. */
@@ -133,7 +143,7 @@ function hasOverview(frame: WmFrame): boolean {
  * Desktop mode on a phone: the home handle under the app, the overview of app cards, and the
  * spring-driven strip both draw. The engine owns which windows exist, their order and focus;
  * this view owns only the continuous motion between its discrete commands (`OpenLayer`, `Focus`,
- * `Close`, `Reorder`, `DismissLayer`), so every gesture is interruptible and the engine never
+ * `Close`, `Place`, `DismissLayer`), so every gesture is interruptible and the engine never
  * solves while a finger moves. Cards keep the engine's window order whichever app is in front, and
  * a held card stands in a provisional one (`Rearrange`) until it is dropped. Frames are drawn
  * as cards with the CSS `scale` and `transform` properties over their `translate` base position:
@@ -223,24 +233,16 @@ export class PhoneView {
     return true
   }
 
-  /**
-   * Moves the card with keyboard focus `delta` places along the strip. Outside the overview the key
-   * is not the phone's (`false`).
-   */
-  moveCard(delta: number): boolean {
-    if (!this.#active) return false
-    // Windows that came or went since the last frame may be its neighbours, or the card itself.
-    this.#actions.run(NO_COMMANDS)
-    if (!this.#overview) return false
+  /** The card with keyboard focus in the open overview, unless a finger or a pick has the strip. */
+  get focusedCard(): string | null {
+    if (!this.#overview || this.#drag || this.#going !== null) return null
     const card = this.#deck.target(this.#doc.activeElement)
-    if (card.kind !== DeckTargetKind.Card || this.#drag || this.#going !== null) return true
-    const slot = this.#order.indexOf(card.id) + delta
-    if (slot < 0 || slot >= this.#order.length) return true
-    const others = this.#order.filter((id) => id !== card.id)
-    this.#actions.run([reorder(card.id, others[slot])])
-    this.#settle({ progress: 1, slot }, null)
-    this.#announcePlace(card.id)
-    return true
+    return card.kind === DeckTargetKind.Card ? card.id : null
+  }
+
+  /** A command was run for window `id`: the strip is on its card if that has keyboard focus. */
+  arranged(id: string): void {
+    if (this.focusedCard === id) this.#panTo(this.#order.indexOf(id))
   }
 
   /** Draws `output` after its frames were written. */
@@ -801,8 +803,7 @@ export class PhoneView {
     this.#order = order
     this.#settle({ progress: 1, slot }, null)
     if (!moved) return
-    this.#actions.run([reorder(id, order[slot + 1])])
-    this.#announcePlace(id)
+    this.#actions.run([{ kind: WmCommandKind.Place, id, to: standing(order, slot) }])
   }
 
   /** An abandoned hold changes nothing: the card and the strip return to where they were. */
@@ -821,12 +822,6 @@ export class PhoneView {
   #letGo(): void {
     this.#rearrange = null
     this.#deck.rearranging = false
-  }
-
-  /** Tells screen readers where in the strip card `id` is now. */
-  #announcePlace(id: string): void {
-    const label = this.#windows.get(id)?.label ?? id
-    this.#deck.announce(`${label}, ${this.#order.indexOf(id) + 1} of ${this.#order.length}`)
   }
 
   /**
@@ -870,11 +865,16 @@ export class PhoneView {
 
   /** Focus that moves to another card (Tab, a screen reader) pans the strip to it. */
   #onDeckFocus(event: FocusEvent): void {
-    if (this.#focusingFront || !this.#overview || this.#drag || this.#going !== null) return
+    if (this.#focusingFront) return
     const target = this.#deck.target(event.target)
     if (target.kind === DeckTargetKind.Glass) return
     const isCard = target.kind === DeckTargetKind.Card
-    const slot = isCard ? this.#order.indexOf(target.id) : this.#order.length
+    this.#panTo(isCard ? this.#order.indexOf(target.id) : this.#order.length)
+  }
+
+  /** Settles the open overview on `slot`, unless a finger or a pick has the strip. */
+  #panTo(slot: number): void {
+    if (!this.#overview || this.#drag || this.#going !== null) return
     if (slot < 0 || slot === this.#motion.slot.target) return
     this.#settle({ progress: 1, slot }, null)
   }

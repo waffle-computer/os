@@ -122,8 +122,9 @@ export interface OutputPolicyInput {
   /** Keyboard focus; `null` while a layer holds it. */
   readonly focusedId: string | null
   /**
-   * The most recently focused window. It stays in front and keeps the strip's scroll while a
-   * layer holds keyboard focus, so opening the launcher or console panel restacks nothing.
+   * The window on this output focused last. It stays in front and keeps the strip's scroll while
+   * a layer or another output holds keyboard focus, so opening the launcher or console panel
+   * restacks nothing.
    */
   readonly frontId: string | null
   /** Windows on this output, most recently focused first (`frontId` leads). */

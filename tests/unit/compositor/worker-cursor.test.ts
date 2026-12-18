@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   WlBufferEvent,
+  WlCallbackEvent,
   WlPointerError,
   WlPointerEvent,
   WorkerInType,
@@ -8,6 +9,7 @@ import {
 } from '../../../src/compositor/index'
 import {
   CLIENT,
+  commit,
   createSurface,
   destroyBuffer,
   destroySurface,
@@ -17,10 +19,13 @@ import {
   Id,
   makeSubsurface,
   NO_BUFFER,
+  requestFrame,
   setCursor,
   setup,
+  SMALL,
   WIDE,
 } from './worker-client'
+import { installPage, layer } from './page-harness'
 import { commitOrder, createReadGate, inputTarget, type ReadGate } from './worker-harness'
 
 describe('a client cursor', () => {
@@ -157,5 +162,38 @@ describe('a client cursor', () => {
       'another client to draw',
     )
     expect(cursors()).toEqual([])
+  })
+})
+
+describe('a frame callback of a cursor surface', () => {
+  const page = installPage()
+  const isAnswer = ({ objectId, opcode }: { objectId: number; opcode: number }) =>
+    objectId === Id.FrameCallback && opcode === WlCallbackEvent.Done
+  const answers = () => page().gate.events(CLIENT).filter(isAnswer).length
+
+  beforeEach(async () => {
+    await page().send([getPointer], draw(Id.Parent, Id.SmallBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, SMALL)] })
+    page().pointer('pointermove', Id.Parent, 1, 1)
+    page().step()
+    await page().send()
+    const { args } = page()
+      .gate.events(CLIENT)
+      .find((e) => e.objectId === Id.Pointer && e.opcode === WlPointerEvent.Enter)!
+    await page().send(setCursor(args[0]!, Id.Child))
+    page().step()
+  })
+
+  const commits = [
+    { that: 'draws its image', requests: draw(Id.Child, Id.WideBuffer) },
+    { that: 'brings no image', requests: [commit(Id.Child)] },
+  ]
+  test.each(commits)('is answered for a commit that $that', async ({ requests }) => {
+    await page().send(requestFrame(Id.Child, Id.FrameCallback), requests)
+    expect(answers()).toBe(0)
+    await page().until(
+      () => answers() === 1,
+      () => 'the frame callback',
+    )
   })
 })

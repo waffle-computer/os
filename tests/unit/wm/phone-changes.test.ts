@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_VIEWPORT, MAIN_OUTPUT, WmCommandKind, type WmCommand } from '../../../src/wm'
+import { DEFAULT_VIEWPORT, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { addTerminal, type ViewHarness } from './harness'
 import {
   APP_PITCH,
@@ -9,6 +9,7 @@ import {
   batch,
   cardY,
   centred,
+  comeBack,
   expectApp,
   find,
   focus,
@@ -65,9 +66,9 @@ function release(h: ViewHarness, x: number): void {
   h.doc.body.dispatchEvent(pointer('pointerup', { x, y: HANDLE_Y }, 3000))
 }
 
-function move(h: ViewHarness, id: string, output: string): void {
-  h.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: id, output }])
-  h.engine.frame.flush()
+/** Sends window `id` to another output. */
+function sendAway(h: ViewHarness, id: string): void {
+  batch(h, { kind: WmCommandKind.MoveToOutput, windowId: id, output: SIDE })
 }
 
 function withSide(h: ViewHarness): ViewHarness {
@@ -193,7 +194,7 @@ describe('Phone picker while windows change', () => {
     for (const reducedMotion of [true, false]) {
       const h = withSide(phone('t1', 't2', 't3', 't4', 't5'))
       h.doc.defaultView.prefersReducedMotion = reducedMotion
-      move(h, 't1', SIDE)
+      sendAway(h, 't1')
       focus(h, 't3')
       h.views.toggleOverview()
       settle(h)
@@ -202,7 +203,7 @@ describe('Phone picker while windows change', () => {
         h,
         { kind: WmCommandKind.RemoveWindow, id: 't2' },
         { kind: WmCommandKind.RemoveWindow, id: 't3' },
-        { kind: WmCommandKind.MoveToOutput, windowId: 't1', output: MAIN_OUTPUT },
+        ...comeBack('t1', 't4'),
       )
       settle(h)
       expect(overviewOpen(h)).toBe(true)
@@ -214,7 +215,7 @@ describe('Phone picker while windows change', () => {
   test('a window that comes back before a strip pulled past its start leaves it drawn there', () => {
     const h = withSide(phone('t1', 't2', 't3'))
     h.doc.defaultView.prefersReducedMotion = false
-    move(h, 't1', SIDE)
+    sendAway(h, 't1')
     focus(h, 't2')
     h.views.toggleOverview()
     settle(h)
@@ -222,7 +223,7 @@ describe('Phone picker while windows change', () => {
     hold(h, find(h, 'wos-overview'), { x: 25, y: STRIP_Y }, at)
     const pulled = offset(h, 't2')
     expect(pulled).toBeGreaterThan(0)
-    move(h, 't1', MAIN_OUTPUT)
+    batch(h, ...comeBack('t1', 't2'))
     expect(overviewOpen(h)).toBe(true)
     expect(offset(h, 't2')).toBeCloseTo(pulled, 6)
     // The finger goes on from there.

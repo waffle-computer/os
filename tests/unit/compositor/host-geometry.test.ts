@@ -234,6 +234,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
           type: WorkerInType.ConfigureToplevel,
           connectionGen: 1,
           toplevelId: 20,
+          toplevelIncarnation: 1,
           configure: {
             width: 1280,
             height: 688,

@@ -246,7 +246,7 @@ function handleXdgSurface(
   }
   if (opcode === XdgSurfaceRequest.GetToplevel) {
     const id = asUint(args[0])
-    const toplevel = createXdgToplevel(id, xdgSurface)
+    const toplevel = createXdgToplevel(id, xdgSurface, conn.nextIncarnation())
     conn.objects.registerClient(id, InterfaceName.XdgToplevel, obj.version, toplevel, obj.id)
     return
   }

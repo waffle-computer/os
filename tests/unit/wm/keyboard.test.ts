@@ -8,6 +8,7 @@ import {
   ShellMode,
   WindowKind,
   WindowStateKey,
+  WM_CATALOGUE,
   WmCommandKind,
   WmShortcut,
   type HostedKeys,
@@ -15,8 +16,16 @@ import {
   type KeyForwardResultValue,
   type LayerEntry,
 } from '../../../src/wm'
+import { US_OPTION_SHIFT } from '../../mac-keyboard'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
-import { addTerminal, addWayland, createViews, type ViewHarness } from './harness'
+import {
+  addTerminal,
+  addWayland,
+  createViews,
+  MOBILE_VIEWPORT,
+  type ViewHarness,
+  type ViewHarnessInit,
+} from './harness'
 
 const CHORD = { altKey: true, shiftKey: true }
 
@@ -67,8 +76,8 @@ function layer(id: string, kind: LayerEntry['kind'], dismissOnOutside: boolean):
   }
 }
 
-function withWindows(): ViewHarness {
-  const h = createViews()
+function withWindows(init?: ViewHarnessInit): ViewHarness {
+  const h = createViews(init)
   h.mount(addTerminal('term-1'))
   h.mount(addTerminal('term-2'))
   h.mount(addWayland('wl-1', { width: 400, height: 300 }))
@@ -293,6 +302,11 @@ interface Scope {
 /** A hosted scope (like a skin's panel) holding DOM focus while a Wayland client has WM focus. */
 function withScope(...layers: LayerEntry[]): Scope {
   const { h, log } = withClient(...layers)
+  return { h, log, ...attachScope(h) }
+}
+
+/** Gives `h` a focused scope that has Escape and the A key. */
+function attachScope(h: ViewHarness): Pick<Scope, 'keys' | 'element' | 'calls'> {
   const keys = h.views.keys(h.doc as unknown as Document)!
   const calls: string[] = []
   const record = (command: string) => () => {
@@ -315,7 +329,7 @@ function withScope(...layers: LayerEntry[]): Scope {
     { keys: 'A', command: ScopeCommand.Key, context: SCOPE_CONTEXT },
   ])
   element.focus()
-  return { h, log, keys, element, calls }
+  return { keys, element, calls }
 }
 
 describe('KeyboardRouter priority with hosted scopes', () => {
@@ -434,6 +448,115 @@ describe('KeyboardRouter priority with hosted scopes', () => {
     press(h, { key: 'b', code: 'KeyB' })
     expect(calls).toEqual([ScopeCommand.Key])
     expect(log.downs).toEqual(['KeyB'])
+  })
+})
+
+describe('On a Mac', () => {
+  /** What Option+Shift types there, where a shortcut has the key. */
+  const ASCII = [
+    ['French', 'Minus', ']'],
+    ['Italian', 'BracketLeft', '{'],
+    ['Italian', 'BracketRight', '}'],
+    ['Polish', 'BracketRight', '}'],
+    ['French', 'KeyL', '|'],
+    ['Ukrainian', 'KeyH', '{'],
+  ] as const
+  const SHORTCUT_CODES = WM_CATALOGUE.flatMap(({ keys }) => keys?.match(/\[(\w+)\]$/)?.[1] ?? [])
+
+  function onMac(): { h: ViewHarness; log: ClientLog } {
+    const h = withWindows({ platform: 'mac' })
+    const { client, log } = fakeClient(KeyForwardResult.Consumed)
+    h.client = client
+    return { h, log }
+  }
+
+  test.each(ASCII)('%s: Option+Shift+%s types %s and runs nothing', (_layout, code, typed) => {
+    const { h, log } = onMac()
+    const frame = h.engine.frame.get()
+    press(h, { ...CHORD, code, key: typed })
+    expect(log.downs).toEqual([code])
+    expect(log.ups).toEqual([code])
+    expect(h.engine.focusedId).toBe('wl-1')
+    expect(h.engine.frame.get()).toBe(frame)
+
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-1' }])
+    const inTerminal = h.engine.frame.get()
+    const { down, up } = press(h, { ...CHORD, code, key: typed })
+    expect([down.defaultPrevented, up.defaultPrevented]).toEqual([false, false])
+    expect([down.propagationStopped, up.propagationStopped]).toEqual([false, false])
+    expect(h.engine.frame.get()).toBe(inTerminal)
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('every shortcut works on the US layout, and none takes an ASCII character', () => {
+    expect(Object.keys(US_OPTION_SHIFT).toSorted()).toEqual(SHORTCUT_CODES.toSorted())
+    const taken = (platform: 'mac' | 'linux', code: string, typed: string) => {
+      // A phone has the one shortcut that a desktop leaves to the page.
+      const h = createViews({ platform, viewport: MOBILE_VIEWPORT })
+      h.mount(addTerminal('term-1'))
+      const { down, up } = press(h, { ...CHORD, code, key: typed })
+      expect(up.defaultPrevented).toBe(down.defaultPrevented)
+      return down.defaultPrevented
+    }
+    for (const code of SHORTCUT_CODES) {
+      expect([code, taken('mac', code, US_OPTION_SHIFT[code]!)]).toEqual([code, true])
+      for (const typed of ['!', 'A', ']', '~']) {
+        expect([code, typed, taken('mac', code, typed)]).toEqual([code, typed, false])
+        expect([code, typed, taken('linux', code, typed)]).toEqual([code, typed, true])
+      }
+    }
+    // Every layout types a space without Option.
+    expect(taken('mac', 'Space', ' ')).toBe(true)
+  })
+
+  test('a dead key is the page’s, which Firefox reports with an ordinary key code', () => {
+    const { h, log } = onMac()
+    const faroese = { ...CHORD, code: 'BracketRight', key: 'Dead', keyCode: 221 }
+    press(h, faroese)
+    expect(log.downs).toEqual(['BracketRight'])
+    expect(log.ups).toEqual(['BracketRight'])
+
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-1' }])
+    const { down, up } = press(h, faroese)
+    expect([down.defaultPrevented, up.defaultPrevented]).toEqual([false, false])
+    expect([down.propagationStopped, up.propagationStopped]).toEqual([false, false])
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('a held character repeats and is let go where it was typed', () => {
+    const { h, log } = onMac()
+    const typed = { ...CHORD, code: 'KeyL', key: '|' }
+    key(h, 'keydown', typed)
+    key(h, 'keydown', { ...typed, repeat: true })
+    // The layout changed under the finger: a repeat still runs nothing.
+    key(h, 'keydown', { ...typed, key: US_OPTION_SHIFT.KeyL!, repeat: true })
+    key(h, 'keyup', typed)
+    expect(log.downs).toEqual(['KeyL', 'KeyL', 'KeyL'])
+    expect(log.ups).toEqual(['KeyL'])
+    expect(h.engine.focusedId).toBe('wl-1')
+  })
+
+  test('a held shortcut runs once and types nothing, whatever its key types next', () => {
+    const { h, log } = onMac()
+    key(h, 'keydown', { ...CHORD, code: 'KeyL', key: US_OPTION_SHIFT.KeyL! })
+    const focused = h.engine.focusedId
+    expect(focused).not.toBe('wl-1')
+    const repeats = [
+      key(h, 'keydown', { ...CHORD, code: 'KeyL', key: '|', repeat: true }),
+      key(h, 'keydown', { code: 'KeyL', key: 'l', repeat: true }),
+      key(h, 'keyup', { code: 'KeyL', key: 'l' }),
+    ]
+    expect(repeats.map((event) => event.defaultPrevented)).toEqual([true, true, true])
+    expect(h.engine.focusedId).toBe(focused)
+    expect(log.downs.concat(log.ups)).toEqual([])
+  })
+
+  test('a binding without Option still has its character', () => {
+    const { h, log } = onMac()
+    const { calls } = attachScope(h)
+    press(h, { code: 'KeyA', key: 'a' })
+    expect(calls).toEqual([ScopeCommand.Key])
+    expect(log.downs).toEqual([])
   })
 })
 
