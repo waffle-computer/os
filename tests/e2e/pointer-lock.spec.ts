@@ -11,8 +11,8 @@ const CANVAS = '.wayland-window .wayland-canvas'
 const GUEST_PATH = '/home/user/wl-lock'
 const MOTION_STEPS = 6
 const WINDOW_SHIFT = 'translate(400px, 200px)'
-/** How far past the viewport origin the surface's top-left corner sits during each test. */
-const ORIGIN_INSET_PX = 8
+const OUTSIDE_SURFACE_PX = 8
+const CHROMIUM_WINDOW_BOUNDS = { left: 1, top: 1 } as const
 
 type Point = { readonly x: number; readonly y: number }
 
@@ -35,23 +35,21 @@ function shiftWindow(page: Page, transform: string | null) {
   }, transform)
 }
 
-async function canvasBox(page: Page) {
-  const box = await page.locator(CANVAS).boundingBox()
-  if (!box) throw new Error('pointer lock canvas has no box')
-  return box
-}
+// Chromium's headless shell always reports its native cursor at screen (0, 0).
+// With that point inside the window, Pointer Lock keeps trying to recenter it.
+// Each attempt synthesizes another move at the origin, starving frames even on
+// a bare canvas. Keep the origin outside the browser so only real input arrives.
+test.beforeEach(async ({ page, browserName }) => {
+  if (browserName !== 'chromium') return
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const { windowId } = await cdp.send('Browser.getWindowForTarget')
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: CHROMIUM_WINDOW_BOUNDS })
+  } finally {
+    await cdp.detach()
+  }
+})
 
-/**
- * Starts the guest and returns the surface's center and the transform that keeps the surface
- * over the viewport origin.
- *
- * Headless Chromium keeps its own cursor at the viewport origin, because Playwright's mouse
- * moves the page's pointer but not that cursor. When Pointer Lock engages, Chromium
- * dispatches a pointer move to that cursor, sometimes before the grant. A surface elsewhere
- * would really lose the pointer, and the compositor would rightly cancel the lock. Covering
- * the origin keeps Chromium's cursor and the test's pointer on the same surface. Console mode
- * presents the client from the viewport origin; Desktop mode's top bar holds the origin.
- */
 async function launchGuest(page: Page) {
   await start(page)
   await installBinary(page, GUEST_PATH, await buildPointerLockGuestWasm())
@@ -60,20 +58,14 @@ async function launchGuest(page: Page) {
   await expect(win.locator('.wayland-title')).toHaveText(POINTER_LOCK_TITLE)
   // The window maps before the guest asks for the lock; click only once the lock exists.
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Ready)
-  // The window fades in with a `transform` animation, which would override the offset below.
+  // Measure the surface once its opening transform has finished.
   await win.evaluate((el) => Promise.allSettled(el.getAnimations().map((a) => a.finished)))
-  const mapped = await canvasBox(page)
-  const cover = `translate(${-(mapped.x + ORIGIN_INSET_PX)}px, ${-(mapped.y + ORIGIN_INSET_PX)}px)`
-  await shiftWindow(page, cover)
-  const box = await canvasBox(page)
-  expect(box.x).toBeLessThan(0)
-  expect(box.y).toBeLessThan(0)
-  return { center: { x: box.x + box.width / 2, y: box.y + box.height / 2 }, cover, box }
+  const box = await page.locator(CANVAS).boundingBox()
+  if (!box) throw new Error('pointer lock canvas has no box')
+  return { center: { x: box.x + box.width / 2, y: box.y + box.height / 2 }, box }
 }
 
-/** Returns the window to where the window manager placed it and asks the client to quit. */
 async function closeGuest(page: Page) {
-  await shiftWindow(page, null)
   // A presented client has no title bar; the close chord sends it xdg_toplevel.close.
   await page.keyboard.press('Alt+Shift+Q')
   await expect(page.locator('.wayland-window')).toHaveCount(0)
@@ -102,7 +94,7 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
     browserName === 'webkit',
     'headless WebKit rejects requestPointerLock (WrongDocumentError); covered by the denial test',
   )
-  const { center, cover } = await launchGuest(page)
+  const { center } = await launchGuest(page)
 
   // The click supplies the user activation Pointer Lock needs and focuses the window.
   await clickToLock(page, center)
@@ -115,11 +107,11 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
 
   // A locked press still reaches the client after the window moves away from the
   // pointer's frozen position.
-  await shiftWindow(page, `${cover} ${WINDOW_SHIFT}`)
+  await shiftWindow(page, WINDOW_SHIFT)
   await page.mouse.down()
   await page.mouse.up()
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.LockedPress)
-  await shiftWindow(page, cover)
+  await shiftWindow(page, null)
 
   // Escape is the browser's unlock gesture. Headless engines deliver it to the page instead of
   // ending the lock, so exit the same way the browser does when Escape does not reach it.
@@ -163,7 +155,7 @@ test('a pointer that leaves the surface while Pointer Lock is being acquired is 
       page.evaluate(() => Reflect.apply(Reflect.get(window, 'heldLockCount'), window, [])),
     )
     .toBe(1)
-  await page.mouse.move(box.x + box.width + ORIGIN_INSET_PX, center.y)
+  await page.mouse.move(box.x + box.width + OUTSIDE_SURFACE_PX, center.y)
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Left)
   // The browser may still grant the abandoned request; the page exits it without reporting.
   await page.evaluate(() => Reflect.apply(Reflect.get(window, 'releaseHeldLocks'), window, []))

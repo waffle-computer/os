@@ -8,10 +8,13 @@ const WORKER_URL_PATTERN =
   /new Worker\(\s*new URL\(\s*['"`](?:\.\/|\/?assets\/)([^'"`#?]+\.js)['"`]/g
 const BARE_EXPORT_PATTERN = /^export\s*(?:\{|\*)/m
 
+/** The only Worker that ships split: its GPU replay loads when a guest opens the GPU. */
+const DISPLAY_WORKER_PREFIX = 'service-worker-'
+
 const EXPECTED_WORKER_PREFIXES = [
   'fs-worker-',
   'process-owner-worker-',
-  'service-worker-',
+  DISPLAY_WORKER_PREFIX,
   'preview1-worker-',
   'notification-worker-',
   'opfs-io-worker-',
@@ -81,6 +84,15 @@ function findWorkerBackImports(
   }
   return violations
 }
+
+test('every worker ships as one file except the display service', () => {
+  const scripts = readAssetScripts()
+  const split = discoverWorkerEntries(scripts).filter(
+    (entry) => transpiler.scan(scripts.get(entry) ?? '').imports.length > 0,
+  )
+
+  expect(split).toEqual([expect.stringMatching(new RegExp(`^${DISPLAY_WORKER_PREFIX}`))])
+})
 
 test('emitted worker entries emit zero export clauses and are never imported by other chunks', () => {
   const scripts = readAssetScripts()

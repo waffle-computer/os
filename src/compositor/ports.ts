@@ -1,4 +1,4 @@
-import type { WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
 export const FdKind = {
   File: 'file',
   PipeRead: 'pipe-read',
@@ -145,9 +145,11 @@ export interface SurfaceCommitEvent {
   readonly viewport: ViewportSnapshot | null
   readonly windowGeometry: Rect | null
   /** The window manager's serial of the configure this commit answers. */
-  readonly answers: number
+  readonly answers: ConfigureSerial
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
+  /** This commit added or reordered subsurfaces. */
+  readonly stackChanged: boolean
   readonly hasFrameCallbacks: boolean
 }
 
@@ -231,7 +233,8 @@ export interface PointerLockTarget {
 
 export interface CompositorSink {
   closeFd(handle: number): void
-  onSurfaceCommitted?(event: SurfaceCommitEvent): void
+  /** One `wl_surface.commit`: the surface, then every synchronized descendant it applied. */
+  onSurfaceCommitted?(events: readonly SurfaceCommitEvent[]): void
   onToplevelRegistered?(registration: ToplevelRegistration): void
   /** Metadata changed (title, app id, size limits, parent); never window state. */
   onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void

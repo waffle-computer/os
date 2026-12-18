@@ -37,6 +37,7 @@ import {
   destroySubsurface,
   queueSurfaceFrameCallback,
   releaseSurfaceBuffers,
+  renewIncarnations,
   reorderSubsurface,
   setSurfaceBufferScale,
   setSurfaceBufferTransform,
@@ -50,6 +51,7 @@ import {
   type ViewportState,
 } from './surface'
 import { BufferKind, type WebGpuBinding } from './webgpu'
+import { commitWindowGeometry } from './window-geometry'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
 
@@ -323,28 +325,24 @@ function handleSurface(
 
 function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
-  // Geometry for a discarded frame cannot map an empty window or resize the retained image.
-  if (conn.webGpu.discardRevokedAttachment(surface.pending) && xdgSurface)
-    xdgSurface.pendingGeometry = null
+  const frameDiscarded = conn.webGpu.discardRevokedAttachment(surface.pending)
   let needsInitialConfigure = false
   let willUnmap = false
   if (xdgSurface && !xdgSurface.destroyed) {
-    const result = validateXdgCommitBeforeApply(xdgSurface)
+    const result = validateXdgCommitBeforeApply(xdgSurface, frameDiscarded)
     needsInitialConfigure = result.needsInitialConfigure
     willUnmap = result.willUnmap
   }
 
-  const events = commitSurfaceTree(
-    conn.connectionGen,
-    surface,
-    conn.shm,
-    conn.webGpu,
-    xdgSurface?.committedGeometry ?? null,
-    xdgSurface?.answers ?? NO_CONFIGURE,
-  )
-  for (const event of events) {
-    conn.sink.onSurfaceCommitted?.(event)
+  const events = commitSurfaceTree(conn.connectionGen, surface, conn.shm, conn.webGpu)
+  const root = events[0]
+  if (root && xdgSurface) {
+    const frameArrived = root.bufferChanged && surface.committedBuffer !== null
+    commitWindowGeometry(xdgSurface, { frameArrived, frameDiscarded })
+    root.windowGeometry = xdgSurface.windowGeometry
+    root.answers = xdgSurface.answers
   }
+  if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   conn.pointerConstraints.surfaceCommitted(
     surface.id,
     Array.from(events, (event) => event.surfaceId),
@@ -365,12 +363,13 @@ function notifyXdgCommitOutcome(
     if (xdgSurface.toplevel)
       conn.sink.onToplevelUnmapped?.(conn.connectionGen, xdgSurface.toplevel.id)
     if (xdgSurface.popup) conn.sink.onPopupUnmapped?.(conn.connectionGen, xdgSurface.popup.id)
+    renewIncarnations(xdgSurface.surface, conn.nextIncarnation)
     return
   }
   if (needsInitialConfigure) {
     if (xdgSurface.toplevel) {
       conn.sink.onToplevelRegistered?.(registerToplevel(conn.connectionGen, xdgSurface.toplevel))
-      conn.sendToplevelConfigure(xdgSurface.toplevel, 0, 0, [])
+      conn.sendToplevelConfigure(xdgSurface.toplevel, 0, 0, [], NO_CONFIGURE)
     }
     if (xdgSurface.popup) {
       conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, xdgSurface.popup))

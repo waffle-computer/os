@@ -1,10 +1,12 @@
 import { expect, type Page } from '@playwright/test'
 import { command, paste, screen, submit } from './console'
 import { raw } from './raw'
+import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
 import { confirmBar, halted, open, test } from './workspace'
 
 test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+test.use(SLOW_TAPS)
 
 const keys = (page: Page) => page.getByRole('group', { name: 'Terminal keys' })
 const button = (page: Page, name: string) => keys(page).getByRole('button', { name, exact: true })
