@@ -28,6 +28,7 @@ import {
   WorkerInType,
   WorkerOutType,
   type CursorImagePayload,
+  type InputTarget,
   type PackedDamageRect,
   type PixelFormatNameValue,
   type SurfaceCommitPayload,
@@ -200,9 +201,7 @@ export class CompositorWorkerSession {
         this.#dismissPopups(msg.connectionGen)
         return
       case WorkerInType.PointerEnter:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendPointerEnter(msg.surfaceId, msg.x, msg.y)
+        this.#inputTarget(msg)?.sendPointerEnter(msg.surfaceId, msg.x, msg.y)
         return
       case WorkerInType.PointerMotion:
         this.#server
@@ -228,9 +227,7 @@ export class CompositorWorkerSession {
           ?.pointerConstraints.lockOutcome(msg.token, msg.outcome)
         return
       case WorkerInType.TouchDown:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
+        this.#inputTarget(msg)?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
         return
       case WorkerInType.TouchMotion:
         this.#server
@@ -244,8 +241,7 @@ export class CompositorWorkerSession {
         this.#server?.getConnection(msg.connectionGen)?.sendTouchCancel()
         return
       case WorkerInType.KeyboardEnter:
-        this.#server?.getConnection(msg.connectionGen)?.sendKeyboardEnter(msg.surfaceId, msg.keys)
-        this.#server?.notifyKeyboardFocus(msg.connectionGen)
+        this.#enterKeyboard(msg, msg.keys)
         return
       case WorkerInType.KeyboardModifiers:
         this.#server
@@ -283,6 +279,24 @@ export class CompositorWorkerSession {
         this.dispose()
         return
     }
+  }
+
+  /**
+   * The client of a surface that input begins on, if the surface is still there. The page can name
+   * one that has just been destroyed, and its id may belong to a new one by now. An event with a
+   * dead object id ends a libwayland client.
+   */
+  #inputTarget(target: InputTarget): WaylandConnection | undefined {
+    const conn = this.#server?.getConnection(target.connectionGen)
+    const surface = conn?.surfaces.get(target.surfaceId)
+    return surface?.incarnation === target.surfaceIncarnation ? conn : undefined
+  }
+
+  #enterKeyboard(target: InputTarget, keys: readonly number[]): void {
+    const conn = this.#inputTarget(target)
+    if (!conn) return
+    conn.sendKeyboardEnter(target.surfaceId, keys)
+    this.#server?.notifyKeyboardFocus(target.connectionGen)
   }
 
   dispose(): void {

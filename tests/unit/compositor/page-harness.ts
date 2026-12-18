@@ -256,16 +256,16 @@ export function recordSizes({ host }: Page) {
  * through the real worker to the real host.
  */
 export function installPage(): () => Page {
-  const frames = installHostGlobals()
   let page: Page
+  // Hooks run in the order they are registered, and the host still needs its globals here.
+  afterEach(() => page.dispose())
+  const frames = installHostGlobals()
 
   beforeEach(async () => {
     page = new Page(() => frames.tick())
     await page.send(setup, bindGpuManager, openWindow)
     await ackConfigure(page.gate, Id.ParentXdg)
   })
-
-  afterEach(() => page.dispose())
 
   return () => page
 }

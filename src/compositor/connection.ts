@@ -599,14 +599,6 @@ export class WaylandConnection {
     return count
   }
 
-  /**
-   * Input comes from the page, so it can name a surface the client has just destroyed. An event
-   * with a dead object id ends a libwayland client.
-   */
-  #takesInput(surfaceId: number): boolean {
-    return this.surfaces.has(surfaceId)
-  }
-
   /** Ends the surface's focus while its id may still be used in events. */
   dropFocus(surfaceId: number): void {
     if (this.focus.pointerSurfaceId === surfaceId) {
@@ -620,8 +612,7 @@ export class WaylandConnection {
     for (const ti of this.textInputs.values()) sendTextInputLeave(this, ti, surfaceId)
   }
 
-  sendPointerEnter(surfaceId: number, x: number, y: number): number | null {
-    if (!this.#takesInput(surfaceId)) return null
+  sendPointerEnter(surfaceId: number, x: number, y: number): number {
     const serial = this.nextSerial()
     this.focus.pointerSurfaceId = surfaceId
     this.focus.pointerEnterSerial = serial
@@ -646,6 +637,7 @@ export class WaylandConnection {
    * A motion that sends nothing ends no frame.
    */
   sendPointerMotion(timeMs: number, x: number, y: number, relative?: RelativeMotion): void {
+    if (this.focus.pointerSurfaceId === null) return
     const sentRelative = relative ? this.pointerConstraints.sendRelativeMotion(relative) : false
     const pos = this.pointerConstraints.filterMotion(x, y)
     if (pos || sentRelative) this.#sendMotionFrame(timeMs, pos)
@@ -669,7 +661,8 @@ export class WaylandConnection {
     this.#sendPointerFrame(ptrId)
   }
 
-  sendPointerButton(timeMs: number, button: number, state: number): number {
+  sendPointerButton(timeMs: number, button: number, state: number): number | null {
+    if (this.focus.pointerSurfaceId === null) return null
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
@@ -726,6 +719,7 @@ export class WaylandConnection {
     discrete: number,
     source: number,
   ): void {
+    if (this.focus.pointerSurfaceId === null) return
     for (const seat of this.seats.values()) {
       for (const ptrId of seat.pointers) {
         const obj = this.objects.get(ptrId)
@@ -749,16 +743,10 @@ export class WaylandConnection {
     }
   }
 
-  sendTouchDown(
-    timeMs: number,
-    surfaceId: number,
-    touchId: number,
-    x: number,
-    y: number,
-  ): number | null {
-    if (!this.#takesInput(surfaceId)) return null
+  sendTouchDown(timeMs: number, surfaceId: number, touchId: number, x: number, y: number): number {
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
+    this.focus.touchIds.add(touchId)
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {
         this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Down, [
@@ -776,6 +764,7 @@ export class WaylandConnection {
   }
 
   sendTouchMotion(timeMs: number, touchId: number, x: number, y: number): void {
+    if (!this.focus.touchIds.has(touchId)) return
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {
         this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Motion, [
@@ -789,7 +778,8 @@ export class WaylandConnection {
     }
   }
 
-  sendTouchUp(timeMs: number, touchId: number): number {
+  sendTouchUp(timeMs: number, touchId: number): number | null {
+    if (!this.focus.touchIds.delete(touchId)) return null
     const serial = this.nextSerial()
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {
@@ -805,6 +795,8 @@ export class WaylandConnection {
   }
 
   sendTouchCancel(): void {
+    if (this.focus.touchIds.size === 0) return
+    this.focus.touchIds.clear()
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {
         this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Cancel, [])
@@ -812,8 +804,7 @@ export class WaylandConnection {
     }
   }
 
-  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number | null {
-    if (!this.#takesInput(surfaceId)) return null
+  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = surfaceId
     this.focus.keyboardEnterSerial = serial
@@ -837,7 +828,13 @@ export class WaylandConnection {
     return serial
   }
 
-  sendKeyboardModifiers(depressed: number, latched: number, locked: number, group: number): number {
+  sendKeyboardModifiers(
+    depressed: number,
+    latched: number,
+    locked: number,
+    group: number,
+  ): number | null {
+    if (this.focus.keyboardSurfaceId === null) return null
     const serial = this.nextSerial()
     for (const seat of this.seats.values()) {
       for (const kbdId of seat.keyboards) {
@@ -853,7 +850,8 @@ export class WaylandConnection {
     return serial
   }
 
-  sendKeyboardKey(timeMs: number, key: number, state: number): number {
+  sendKeyboardKey(timeMs: number, key: number, state: number): number | null {
+    if (this.focus.keyboardSurfaceId === null) return null
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {

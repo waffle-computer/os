@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { WorkerInType } from '../../../src/compositor/index'
+import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { clientGets } from './input-events'
 import { installPage, layer } from './page-harness'
 import {
   ackConfigure,
-  CLIENT,
   commit,
   createSurface,
   destroySurface,
+  destroyToplevel,
+  destroyXdgSurface,
   draw,
   getKeyboard,
   getPointer,
@@ -24,9 +26,14 @@ import {
   unmap,
   WIDE,
 } from './worker-client'
+import { inputTarget } from './worker-harness'
 
 const LEFT_HELD = { buttons: 1 }
 const TOUCH = { pointerType: 'touch', pointerId: 5 }
+const keyEvent = (type: 'keydown' | 'keyup') =>
+  Object.assign(new FakeEvent(type, { code: 'KeyA', key: 'a' }), {
+    getModifierState: () => false,
+  }) as unknown as KeyboardEvent
 
 /** The child at (4, 2) in the window, and the grandchild at (2, 2) in the child. */
 const drawAll = [
@@ -181,8 +188,7 @@ describe('input of a window with subsurfaces', () => {
       clientGets(page(), () =>
         page().gate.session.handleMessage({
           type: WorkerInType[type],
-          connectionGen: CLIENT,
-          surfaceId,
+          ...inputTarget(page().gate.emitted, surfaceId),
           keys: [],
         }),
       )
@@ -205,18 +211,61 @@ describe('input of a window with subsurfaces', () => {
     })
   })
 
-  test('for a surface that is gone by the time it arrives is dropped', async () => {
+  describe('for a surface that is gone by the time it arrives', () => {
+    const ends = [
+      { how: 'is destroyed', requests: [destroySurface(Id.Grandchild)] },
+      {
+        how: 'has given its id to a new one',
+        requests: [destroySurface(Id.Grandchild), createSurface(Id.Grandchild)],
+      },
+    ]
+
+    test.each(ends)('is dropped when that $how', async ({ requests }) => {
+      await showAll()
+      await page().send([getKeyboard])
+      const use = () => {
+        page().pointer('pointermove', Id.Parent, 7, 6)
+        page().pointer('pointerdown', Id.Parent, 7, 6, LEFT_HELD)
+        page().pointer('pointermove', Id.Parent, 8, 6, LEFT_HELD)
+        page().pointer('wheel', Id.Parent, 8, 6, { deltaY: 3, ...LEFT_HELD })
+        page().pointer('pointerup', Id.Parent, 8, 6, LEFT_HELD)
+        page().pointer('pointerdown', Id.Parent, 7, 6, TOUCH)
+        page().pointer('pointermove', Id.Parent, 8, 6, TOUCH)
+        page().pointer('pointerup', Id.Parent, 8, 6, TOUCH)
+      }
+      expect(await clientGets(page(), use, requests)).toEqual([])
+    })
+
+    test('is dropped when it comes from the keyboard', async () => {
+      await showAll()
+      await page().send([getKeyboard])
+      const [windowId] = page().host.mounts.keys()
+      const press = () => {
+        const { host } = page().host
+        host.handleWindowFocusChanged(windowId!)
+        host.handleKeyDown(keyEvent('keydown'))
+        host.handleKeyUp(keyEvent('keyup'))
+      }
+      const again = [destroyToplevel(Id.ParentRole), destroyXdgSurface(Id.ParentXdg)].concat(
+        destroySurface(Id.Parent),
+        createSurface(Id.Parent),
+      )
+      expect(await clientGets(page(), press, again)).toEqual([])
+    })
+  })
+
+  test('of a touch that nobody took ends no other touch', async () => {
     await showAll()
-    await page().send(destroySurface(Id.Grandchild))
-    const target = { connectionGen: CLIENT, surfaceId: Id.Grandchild }
-    const late = () => {
-      const { session } = page().gate
-      session.handleMessage({ type: WorkerInType.PointerEnter, ...target, x: 0, y: 0 })
-      session.handleMessage({ type: WorkerInType.PointerLeave, ...target })
-      const touch = { timeMs: 0, touchId: 1, x: 0, y: 0 }
-      session.handleMessage({ type: WorkerInType.TouchDown, ...target, ...touch })
-    }
-    expect(await clientGets(page(), late)).toEqual([])
+    await page().send(setInputRegion(Id.Parent, [0, 0, 2, 2]), commit(Id.Parent))
+    const other = { ...TOUCH, pointerId: 6 }
+    const gets = (type: string, x: number, y: number, init: FakeEventInit) =>
+      clientGets(page(), () => page().pointer(type, Id.Parent, x, y, init))
+    expect(await gets('pointerdown', 7, 6, TOUCH)).toEqual(['touch 12 at 1,2'])
+    expect(await gets('pointerdown', 15, 15, other)).toEqual([])
+    expect(await gets('pointercancel', 15, 15, other)).toEqual([])
+    expect(await gets('pointermove', 8, 6, TOUCH)).toEqual(['touch to 2,2'])
+    expect(await gets('pointercancel', 8, 6, TOUCH)).toEqual(['touches cancelled'])
+    expect(await gets('pointerup', 8, 6, TOUCH)).toEqual([])
   })
 })
 

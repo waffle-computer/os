@@ -461,6 +461,7 @@ export class CompositorHost {
       type: WorkerInType.KeyboardEnter,
       connectionGen: next.connectionGen,
       surfaceId: next.surfaceId,
+      surfaceIncarnation: next.surfaceIncarnation,
       keys: this.#keyboard.heldKeycodes,
     })
     const tiState = this.#textInputStates.get(next.connectionGen)
@@ -975,7 +976,9 @@ export class CompositorHost {
   #hitTest(rootKey: string, x: number, y: number): InputHit | null {
     const hit = this.#trees.hitTest(rootKey, x, y)
     const mounted = hit && this.#surfaces.get(hit.key)
-    return mounted ? { ...hit, surfaceId: mounted.surfaceId } : null
+    if (!mounted) return null
+    const { connectionGen, surfaceId, surfaceIncarnation } = mounted
+    return { ...hit, connectionGen, surfaceId, surfaceIncarnation }
   }
 
   /**

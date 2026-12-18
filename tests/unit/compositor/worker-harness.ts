@@ -6,6 +6,7 @@ import {
   WlDisplayRequest,
   WorkerInType,
   WorkerOutType,
+  type InputTarget,
   type SurfaceCommitPayload,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
@@ -209,6 +210,18 @@ export type ReadGate = ReturnType<typeof createReadGate>
 
 function describeUpdate(update: SurfaceCommitPayload): string {
   return update.unmapped ? `${update.surfaceId} unmapped` : String(update.surfaceId)
+}
+
+/** What input for a surface names, as the host knows it from the last commit. */
+export function inputTarget(emitted: readonly WorkerOutMessage[], surfaceId: number): InputTarget {
+  const commits = emitted.flatMap((message) => {
+    if (message.type === WorkerOutType.SurfaceCommit) return [message.payload]
+    return message.type === WorkerOutType.SurfaceTreeCommit ? message.updates : []
+  })
+  const last = commits.findLast((commit) => commit.surfaceId === surfaceId)
+  if (!last) throw new Error(`surface ${surfaceId} has not committed`)
+  const { connectionGen, surfaceIncarnation } = last
+  return { connectionGen, surfaceId, surfaceIncarnation }
 }
 
 /** The surfaces of each commit message, in the order the host receives them. */
