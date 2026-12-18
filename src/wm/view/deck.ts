@@ -1,6 +1,14 @@
 import type { WindowRect } from '../contract'
 import { sameRect } from '../engine/geometry'
-import { cardTransform, RAISED, titleOffset, type CardPlacement } from './cards'
+import {
+  CardConst,
+  cardTransform,
+  drawnShare,
+  RAISED,
+  titleOffset,
+  type CardLayout,
+  type CardPlacement,
+} from './cards'
 
 /** What a press or click in the overview landed on. */
 export const DeckTargetKind = {
@@ -19,24 +27,43 @@ const NEW_TERMINAL_TARGET: DeckTarget = { kind: DeckTargetKind.NewTerminal }
 
 const NEW_TERMINAL_ACTION = 'new-terminal'
 
-/** On the glass while a card is held: the cards under it are smaller, and none opens. */
-const REARRANGING = 'data-wm-rearranging'
+/** The share of the box a card is wide, which its title stays inside. */
+const SHARE_PROPERTY = '--wos-card-share'
+
+/** `data-wm-titles` on the glass: where titles stand over their cards. */
+const TitlePlace = { Edge: 'edge', Centre: 'centre' } as const
 
 interface DeckCard {
   readonly button: HTMLButtonElement
   readonly title: HTMLElement
+  readonly icon: HTMLElement
+  readonly name: HTMLElement
+}
+
+/** How deep a card is in the stack as its name starts to give way to its icon, and has. */
+const NameFade = { From: 0.25, To: 0.6 } as const
+/** No more of a card shows than its edge this deep, and its icon goes. */
+const IconFade = { From: 2, To: 3 } as const
+
+/** A stack shows no more of a card than its left edge: a terminal's number, an app's initial. */
+function iconText(label: string): string {
+  return /\d+$/.exec(label)?.[0] ?? label.trim().charAt(0).toUpperCase()
+}
+
+function opacity(depth: number, fade: { readonly From: number; readonly To: number }): string {
+  return String(drawnShare((fade.To - depth) / (fade.To - fade.From)))
 }
 
 function px(value: number): string {
   return `${value}px`
 }
 
-/** Lays an element out on the app rect, so the card transforms scale it about the app's centre. */
-function layOut(el: HTMLElement, app: WindowRect): void {
-  el.style.left = px(app.x)
-  el.style.top = px(app.y)
-  el.style.width = px(app.width)
-  el.style.height = px(app.height)
+/** Lays an element out on the cards' box, so the card transforms scale it about the same centre. */
+function layOut(el: HTMLElement, box: WindowRect): void {
+  el.style.left = px(box.x)
+  el.style.top = px(box.y)
+  el.style.width = px(box.width)
+  el.style.height = px(box.height)
 }
 
 function pose(el: HTMLElement, card: CardPlacement): void {
@@ -47,7 +74,8 @@ function pose(el: HTMLElement, card: CardPlacement): void {
 /**
  * The overview's glass: it sits above the window frames (which draw the cards) and holds one
  * transparent button per card, so taps, keyboard focus and screen readers reach the cards while
- * input to the windows themselves stays suspended. Titles are drawn unscaled above each card.
+ * input to the windows themselves stays suspended. Titles are drawn unscaled above each card; a stack
+ * shows only the icons of the cards tucked away in it.
  */
 export class OverviewDeck {
   readonly element: HTMLElement
@@ -56,7 +84,8 @@ export class OverviewDeck {
   readonly #newTerminal: HTMLButtonElement
   /** Where a card stands after it was moved, for screen readers. */
   readonly #place: HTMLElement
-  #app: WindowRect | null = null
+  #layout: CardLayout | null = null
+  #rearranging = false
   #raised: string | null = null
 
   constructor(doc: Document) {
@@ -88,7 +117,8 @@ export class OverviewDeck {
   }
 
   set rearranging(rearranging: boolean) {
-    this.element.toggleAttribute(REARRANGING, rearranging)
+    this.#rearranging = rearranging
+    this.#fitTitles()
   }
 
   announce(place: string): void {
@@ -128,12 +158,14 @@ export class OverviewDeck {
     }
   }
 
-  /** Lays every card out on `app`; only a new app rect writes layout. */
-  layOut(app: WindowRect): void {
-    if (this.#app && sameRect(this.#app, app)) return
-    this.#app = app
-    layOut(this.#newTerminal, app)
-    for (const card of this.#cards.values()) this.#layOutCard(card, app)
+  /** Lays every card out for `layout`; only a new box writes layout. */
+  layOut(layout: CardLayout): void {
+    const prev = this.#layout
+    this.#layout = layout
+    this.#fitTitles()
+    if (prev && sameRect(prev.box, layout.box)) return
+    layOut(this.#newTerminal, layout.box)
+    for (const card of this.#cards.values()) this.#layOutCard(card, layout.box)
   }
 
   /** Draws the card for window `id`, or the new-terminal card for `null`, at `card`. */
@@ -143,11 +175,14 @@ export class OverviewDeck {
       return
     }
     const deckCard = this.#cards.get(id)
-    const app = this.#app
-    if (!deckCard || !app) return
+    const layout = this.#layout
+    if (!deckCard || !layout) return
     pose(deckCard.button, card)
-    const title = titleOffset(app, card)
-    deckCard.title.style.translate = `${title.x}px ${title.y}px`
+    const { title, name } = deckCard
+    const at = titleOffset(layout.box, card, layout.titlesAtEdge)
+    title.style.translate = `${at.x}px ${at.y}px`
+    title.style.opacity = opacity(card.depth, IconFade)
+    name.style.opacity = opacity(card.depth, NameFade)
   }
 
   /** Draws the border and title of `id` above the other cards, and `+ Term`. */
@@ -193,22 +228,36 @@ export class OverviewDeck {
     const title = this.#doc.createElement('span')
     title.className = 'wos-card-title'
     title.setAttribute('aria-hidden', 'true')
-    const card = { button, title }
-    if (this.#app) this.#layOutCard(card, this.#app)
+    const icon = this.#doc.createElement('span')
+    icon.className = 'wos-card-icon'
+    const name = this.#doc.createElement('span')
+    name.className = 'wos-card-name'
+    title.append(icon, name)
+    const card = { button, title, icon, name }
+    if (this.#layout) this.#layOutCard(card, this.#layout.box)
     this.#cards.set(id, card)
     return card
   }
 
-  #layOutCard(card: DeckCard, app: WindowRect): void {
-    layOut(card.button, app)
-    card.title.style.left = px(app.x)
-    card.title.style.top = px(app.y)
-    card.title.style.width = px(app.width)
+  #layOutCard(card: DeckCard, box: WindowRect): void {
+    layOut(card.button, box)
+    card.title.style.left = px(box.x)
+    card.title.style.top = px(box.y)
+    card.title.style.width = px(box.width)
+  }
+
+  /** Titles are cut short at the width of their cards. */
+  #fitTitles(): void {
+    if (!this.#layout) return
+    this.element.dataset.wmTitles = this.#layout.titlesAtEdge ? TitlePlace.Edge : TitlePlace.Centre
+    const share = this.#rearranging ? CardConst.RearrangeScale : this.#layout.pickerScale
+    this.element.style.setProperty(SHARE_PROPERTY, String(share))
   }
 
   #label(card: DeckCard, label: string): void {
-    if (card.title.textContent === label) return
-    card.title.textContent = label
+    if (card.name.textContent === label) return
+    card.name.textContent = label
+    card.icon.textContent = iconText(label)
     card.button.setAttribute('aria-label', label)
   }
 }

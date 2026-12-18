@@ -69,7 +69,7 @@ main {
   overflow: hidden;
   clip-path: inset(50%);
 }
-#keys {
+.touch-keys {
   display: none;
   gap: 6px;
   padding: 6px var(--right) max(6px, env(safe-area-inset-bottom)) var(--left);
@@ -81,7 +81,7 @@ main {
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
-#keys button {
+.touch-keys button {
   flex: 1 0 auto;
   min-width: 44px;
   min-height: 44px;
@@ -97,11 +97,11 @@ main {
   cursor: pointer;
   touch-action: manipulation;
 }
-#keys button:focus-visible {
+.touch-keys button:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
 }
-#keys button[aria-pressed='true'] {
+.touch-keys button[aria-pressed='true'] {
   background: var(--gold);
   color: #11131a;
 }
@@ -110,7 +110,7 @@ main {
   .wos-terminal-mount {
     padding-bottom: 0;
   }
-  #keys {
+  .touch-keys {
     display: flex;
   }
   /* Without the key row, the stage keeps clear of the home indicator. */
@@ -122,8 +122,16 @@ main {
 #keys[hidden] {
   display: none;
 }
-#keys[inert] {
+#keys[inert],
+#keys[data-covered] {
   visibility: hidden;
+}
+/* A phone's cards reach over the keys, which move with them. */
+main[data-form-factor='mobile'] #desktop-stage {
+  overflow: visible;
+}
+.wos-card-under .touch-keys {
+  overflow: visible;
 }
 @media (hover: hover) and (pointer: fine) {
   #keys button:hover {

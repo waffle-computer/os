@@ -1,8 +1,8 @@
 import { CardSprings, type CardKey } from './card-springs'
-import { cardPitch, type CardAway, type StripPose } from './cards'
+import type { CardAway, StripPose } from './cards'
 import { Spring, SpringPreset, type SpringParams } from './spring'
 
-/** Rest tolerances: lifts are in px; progress, zoom, slots and raises are unitless. */
+/** Rest tolerances: pulls and lifts are in px; the rest are unitless. */
 const UNIT_REST = 0.001
 const PX_REST = 0.5
 const MS_PER_SECOND = 1000
@@ -26,7 +26,7 @@ function cardsOf(order: readonly string[]): readonly CardKey[] {
 }
 
 /**
- * The phone strip's motion state: springs for the shared pose (progress, zoom, centred slot, lift),
+ * The phone strip's motion state: springs for the shared pose (progress, zoom, look, centred slot, lift),
  * and for each card that is away from its place. A grab freezes the pose where it is drawn; a
  * release hands the finger's velocity to the settle, so motion is continuous and interruptible.
  */
@@ -35,19 +35,29 @@ export class StripMotion {
   readonly zoom = new Spring(0, SpringPreset.Zoom, UNIT_REST)
   readonly slot = new Spring(0, SpringPreset.Gesture, UNIT_REST)
   readonly y = new Spring(0, SpringPreset.Gesture, PX_REST)
+  /** How far the picker has come from its last look to this one. */
+  readonly morph = new Spring(1, SpringPreset.Zoom, UNIT_REST)
   /** How many slots beside its own each card is drawn, on its way there. */
   readonly asides = new CardSprings(SpringPreset.Gesture, UNIT_REST)
+  /** How far (px) each card is pulled sideways from there: the one a finger holds. */
+  readonly pulls = new CardSprings(SpringPreset.Gesture, PX_REST)
   /** How far (px) each card is off the strip: lifted to close it, or held. */
   readonly lifts = new CardSprings(SpringPreset.Gesture, PX_REST)
   /** How far each card is raised above the others, from 0 to 1. */
   readonly raises = new CardSprings(SpringPreset.Raise, UNIT_REST)
-  readonly #shared: readonly Spring[] = [this.progress, this.zoom, this.slot, this.y]
-  readonly #cards: readonly CardSprings[] = [this.asides, this.lifts, this.raises]
+  readonly #shared: readonly Spring[] = [this.progress, this.zoom, this.slot, this.y, this.morph]
+  readonly #cards: readonly CardSprings[] = [this.asides, this.pulls, this.lifts, this.raises]
   #raised: CardKey = null
 
   get pose(): StripPose {
-    const { progress, zoom, slot, y } = this
-    return { progress: progress.value, zoom: zoom.value, slot: slot.value, y: y.value }
+    const { progress, zoom, morph, slot, y } = this
+    return {
+      progress: progress.value,
+      zoom: zoom.value,
+      morph: morph.value,
+      slot: slot.value,
+      y: y.value,
+    }
   }
 
   get resting(): boolean {
@@ -65,6 +75,7 @@ export class StripMotion {
   away(key: CardKey): CardAway {
     return {
       aside: this.asides.value(key),
+      pull: this.pulls.value(key),
       lift: this.lifts.value(key),
       raise: this.raises.value(key),
     }
@@ -72,7 +83,15 @@ export class StripMotion {
 
   /** Holds the pose still where it is drawn (a press may turn into a drag). */
   hold(): void {
-    for (const spring of this.#shared) spring.retarget(spring.value, 0)
+    for (const spring of [this.progress, this.zoom, this.slot, this.y]) {
+      spring.retarget(spring.value, 0)
+    }
+  }
+
+  /** The picker changes looks: every card goes from where the last one drew it. */
+  changeLook(): void {
+    this.morph.jump(0)
+    this.morph.retarget(1)
   }
 
   /**
@@ -104,6 +123,7 @@ export class StripMotion {
   /** The strip of no windows at all. */
   reset(): void {
     for (const spring of this.#shared) spring.jump(0)
+    this.morph.jump(1)
     for (const cards of this.#cards) cards.clear()
     this.#lower()
   }
@@ -160,10 +180,5 @@ export class StripMotion {
   /** The raised card stands among the others again once all of it has landed. */
   #lower(): void {
     if (this.#cards.every((cards) => !cards.has(this.#raised))) this.#raised = null
-  }
-
-  /** The px distance between neighbouring cards now. */
-  pitch(width: number): number {
-    return cardPitch(width, this.pose)
   }
 }

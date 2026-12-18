@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test'
-import { loadDesktopModule } from './desktop'
+import { loadDesktopModule, windowFrame } from './desktop'
 
 /** A phone's screen: touch, and narrow enough to show one app at a time. */
 export const PHONE = { hasTouch: true, viewport: { width: 390, height: 844 } }
@@ -60,13 +60,24 @@ export async function restingBox(locator: Locator) {
   return (await locator.boundingBox())!
 }
 
-/** The middle of the part of a card on screen: neighbours of the centred card peek in. */
+/**
+ * The middle of the part of a card that a finger can reach: what peeks in beside the centred card
+ * and is not under another one.
+ */
 export async function visiblePart(locator: Locator): Promise<Point> {
   const box = await restingBox(locator)
-  const left = Math.max(box.x, EDGE_GUARD_PX)
-  const right = Math.min(box.x + box.width, WIDTH - EDGE_GUARD_PX)
-  expect(right).toBeGreaterThan(left)
-  return { x: (left + right) / 2, y: box.y + box.height / 2 }
+  const y = box.y + box.height / 2
+  const left = Math.ceil(Math.max(box.x, EDGE_GUARD_PX))
+  const right = Math.floor(Math.min(box.x + box.width, WIDTH - EDGE_GUARD_PX))
+  const reached = await locator.evaluate(
+    (el, { left, right, y }) => {
+      const xs = Array.from({ length: Math.max(0, right - left) }, (_, i) => left + i)
+      return xs.filter((x) => document.elementFromPoint(x, y) === el)
+    },
+    { left, right, y },
+  )
+  expect(reached.length).toBeGreaterThan(0)
+  return { x: (reached[0]! + reached.at(-1)!) / 2, y }
 }
 
 /** Layout rounds the stage to whole pixels. */
@@ -155,8 +166,8 @@ const ALONE = `
 `
 
 /**
- * The share of the pixels that the title and the border of held card `id` paint, each alone on the
- * screen, that still show with the other cards there.
+ * The share of the pixels that the title and the light edge of held card `id` paint, each alone on
+ * the screen, that still show with the other cards there.
  */
 export async function heldInk(page: Page, id: string): Promise<{ title: number; border: number }> {
   const held = (await card(page, id).boundingBox())!
@@ -177,10 +188,8 @@ export async function heldInk(page: Page, id: string): Promise<{ title: number; 
         return ctx.getImageData(0, 0, img.width, img.height)
       }
       const [now, only] = [await read(drawn), await read(alone)]
-      /** How light a pixel of the title is, and how yellow one of the border. */
-      const light = ([r, , b]: number[]) => Math.min(r!, b!)
-      const yellow = ([r, , b]: number[]) => r! - b!
-      const share = (ink: (rgb: number[]) => number, top: number, bottom: number) => {
+      const ink = ([r, , b]: number[]) => Math.min(r!, b!)
+      const share = (top: number, bottom: number) => {
         let painted = 0
         let shown = 0
         for (let y = Math.max(0, Math.floor(top)); y < Math.min(bottom, only.height); y++) {
@@ -196,7 +205,7 @@ export async function heldInk(page: Page, id: string): Promise<{ title: number; 
         return painted < 40 ? Number.NaN : shown / painted
       }
       const { y, height } = held
-      return { title: share(light, y - 30, y - 6), border: share(yellow, y - 6, y + height + 6) }
+      return { title: share(y - 30, y - 6), border: share(y - 6, y + height + 6) }
     },
     { drawn, alone, held },
   )
@@ -216,14 +225,15 @@ export async function coversOf(page: Page, id: string, frames: number): Promise<
       const covers = new Set<string>()
       const look = (el: Element, x: number, y: number) => {
         const top = document.elementFromPoint(x, y)
-        if (top && top !== el) covers.add(`${top.className} over ${el.className}`)
+        if (top && !el.contains(top)) covers.add(`${top.className} over ${el.className}`)
       }
       for (let i = 0; i < frames; i++) {
         await new Promise(requestAnimationFrame)
         const title = button.previousElementSibling!
         const text = title.getBoundingClientRect()
         const box = button.getBoundingClientRect()
-        for (const share of [0.05, 0.3, 0.5, 0.7, 0.95]) {
+        // Clear of the corners, which are rounded.
+        for (const share of [0.15, 0.3, 0.5, 0.7, 0.85]) {
           const x = box.x + box.width * share
           look(title, x, text.y + text.height / 2)
           look(button, x, box.y + 1)
@@ -285,4 +295,24 @@ export async function openTerminals(page: Page, last: number, first = 2): Promis
 
 export async function expectCentred(locator: Locator): Promise<void> {
   await expect.poll(async () => Math.round((await centre(locator)).x)).toBe(WIDTH / 2)
+}
+
+/** The ids of the first `count` terminals, in the order they open. */
+export const terminals = (count: number) =>
+  Array.from({ length: count }, (_, i) => `terminal-${i + 1}`)
+
+/** Opens the picker and pans it to card `id`, where it comes to rest. */
+export async function openOn(page: Page, id: string): Promise<void> {
+  await openOverview(page)
+  await card(page, id).focus()
+  await expectCentred(card(page, id))
+  await restingBox(card(page, id))
+}
+
+/** The picker is closed and window `id` is the app on screen. */
+export async function expectFront(page: Page, id: string): Promise<void> {
+  await expect(glass(page)).toBeHidden()
+  await expect.poll(async () => (await snapshot(page)).focusedId).toBe(id)
+  await expect(windowFrame(page, id)).toBeVisible()
+  await expect.poll(async () => (await windowFrame(page, id).boundingBox())!.x).toBe(0)
 }

@@ -121,7 +121,10 @@ class Shell implements ShellWmCallbacks {
   constructor(mode: ShellModeValue, elements: ShellElements, console: View) {
     this.#mode = mode
     this.#elements = elements
-    this.#wm = new ShellWm(elements.stage, mode, this, this.#abort.signal)
+    this.#keys = new TouchKeys(document.querySelector<HTMLElement>('#keys')!, elements.main, () =>
+      this.#ui.visibleView(),
+    )
+    this.#wm = new ShellWm(elements.stage, this.#keys, mode, this, this.#abort.signal)
     this.#bar = new ConfirmBar(
       elements.main,
       {
@@ -159,9 +162,6 @@ class Shell implements ShellWmCallbacks {
     }
     this.#ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
     status.onChange = (text) => this.#ui.status(text)
-    this.#keys = new TouchKeys(document.querySelector<HTMLElement>('#keys')!, elements.main, () =>
-      this.#ui.visibleView(),
-    )
     const { frame } = this.#wm.engine
     frame.subscribe((next) => this.#keys.render(next), this.#abort.signal)
     this.#keys.render(frame.get())

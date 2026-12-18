@@ -1,4 +1,15 @@
-import { cardTransform, isIdentity, RAISED, type CardPlacement } from './cards'
+import { WindowKind } from '../contract'
+import { cardTransform, drawnShare, isIdentity, RAISED, type CardPlacement } from './cards'
+
+/** What is on the screen under a phone's windows: each card shows it under its own. */
+export interface CardFooter {
+  /** How tall it is (px), from under the home handle to the bottom of the screen. */
+  height(): number
+  /** It as it looks now under a terminal, for a card; `null` when nothing is there. */
+  picture(): HTMLElement | null
+  /** The cards draw it now, or no longer. */
+  cover(covered: boolean): void
+}
 
 /** `data-wm-*` attributes on the window layer. */
 const LayerAttr = {
@@ -7,6 +18,30 @@ const LayerAttr = {
   /** Frames are drawn as cards right now. */
   Cards: 'data-wm-cards',
 } as const
+
+/** On one frame: its card has keyboard focus. */
+const FOCUSED = 'data-wm-card-focused'
+
+/** The card's place in the strip: each lies over the one to its left. */
+const LEVEL_PROPERTY = '--wos-card-level'
+
+/** What a frame shows only while it is a card. */
+interface CardParts {
+  /** The screen under the window. */
+  readonly under: HTMLElement
+  /** The dark it is tucked away in. */
+  readonly shade: HTMLElement
+  level: number
+  dim: number
+}
+
+function part(doc: Document, className: string): HTMLElement {
+  const el = doc.createElement('div')
+  el.className = className
+  el.setAttribute('aria-hidden', 'true')
+  el.inert = true
+  return el
+}
 
 function setHidden(el: HTMLElement, hidden: boolean): void {
   if (el.hidden !== hidden) el.hidden = hidden
@@ -25,15 +60,29 @@ export class CardFrames {
   readonly #layer: HTMLElement
   /** The frame element drawn for a window. */
   readonly #frame: (id: string) => HTMLElement | undefined
+  readonly #footer: CardFooter
   /** Frames drawn with a card transform. */
   readonly #posed = new Set<string>()
+  /** Windows whose card shows the footer as it looks now. */
+  readonly #pictured = new Set<string>()
+  readonly #parts = new WeakMap<HTMLElement, CardParts>()
+  /** Behind the cards, as opaque as the strip is far from the app. */
+  readonly #backdrop: HTMLElement
   #overview = false
   #cards = false
   #raised: string | null = null
+  #focused: string | null = null
 
-  constructor(layer: HTMLElement, frame: (id: string) => HTMLElement | undefined) {
+  constructor(
+    layer: HTMLElement,
+    frame: (id: string) => HTMLElement | undefined,
+    footer: CardFooter,
+  ) {
     this.#layer = layer
     this.#frame = frame
+    this.#footer = footer
+    this.#backdrop = part(layer.ownerDocument, 'wos-card-backdrop')
+    layer.append(this.#backdrop)
   }
 
   /** Whether the frame for `id` is drawn as a card. */
@@ -51,12 +100,14 @@ export class CardFrames {
     }
   }
 
-  /** Draws the frame for `id` at `card`, or hides it when it is not `shown`. */
-  draw(id: string, card: CardPlacement, shown: boolean): void {
+  /** Draws the frame for `id` at `card`, `level` cards from the left, or hides it out of view. */
+  draw(id: string, card: CardPlacement, level: number): void {
     const el = this.#frame(id)
     if (!el) return
-    setHidden(el, !shown)
-    if (!shown || isIdentity(card)) {
+    setHidden(el, !card.inView)
+    const inPlace = isIdentity(card)
+    if (card.inView && (this.#overview || !inPlace)) this.#dress(id, el, card, level)
+    if (!card.inView || inPlace) {
       if (this.#posed.delete(id)) clearPose(el)
       return
     }
@@ -68,21 +119,67 @@ export class CardFrames {
   /** Draws the card of `id` above the others, and the one raised before it back among them. */
   raise(id: string | null): void {
     if (this.#raised === id) return
-    for (const each of [this.#raised, id]) {
-      if (each !== null) this.#frame(each)?.toggleAttribute(RAISED, each === id)
-    }
+    this.#move(RAISED, this.#raised, id)
     this.#raised = id
   }
 
-  /** Every frame is drawn: they get compositor layers of their own only while they are cards. */
-  drawn(): void {
+  /** Marks the card of `id` as the one with keyboard focus, and no other. */
+  focus(id: string | null): void {
+    if (this.#focused === id) return
+    this.#move(FOCUSED, this.#focused, id)
+    this.#focused = id
+  }
+
+  /**
+   * Every frame is drawn, `progress` of the way to the picker: they get compositor layers of their
+   * own only while they are cards.
+   */
+  drawn(progress: number): void {
     this.#mark(this.#overview || this.#posed.size > 0)
+    this.#backdrop.style.opacity = String(drawnShare(progress))
+  }
+
+  /** `attribute` goes from the frame of one window to another's. */
+  #move(attribute: string, from: string | null, to: string | null): void {
+    if (from !== null) this.#frame(from)?.toggleAttribute(attribute, false)
+    if (to !== null) this.#frame(to)?.toggleAttribute(attribute, true)
+  }
+
+  /** Writes what the frame of `id` shows as a card, apart from where it is drawn. */
+  #dress(id: string, el: HTMLElement, card: CardPlacement, level: number): void {
+    const parts = this.#parts.get(el) ?? this.#build(el)
+    if (!this.#pictured.has(id)) this.#picture(id, el, parts.under)
+    if (parts.level !== level) {
+      parts.level = level
+      el.style.setProperty(LEVEL_PROPERTY, String(level))
+    }
+    if (parts.dim === card.dim) return
+    parts.dim = card.dim
+    parts.shade.style.opacity = String(card.dim)
+  }
+
+  #build(el: HTMLElement): CardParts {
+    const under = part(el.ownerDocument, 'wos-card-under')
+    const shade = part(el.ownerDocument, 'wos-card-shade')
+    const parts = { under, shade, level: 0, dim: 0 }
+    el.append(under, shade)
+    this.#parts.set(el, parts)
+    return parts
+  }
+
+  /** A terminal's card shows the footer as it is when cards are first drawn. */
+  #picture(id: string, el: HTMLElement, under: HTMLElement): void {
+    this.#pictured.add(id)
+    under.replaceChildren()
+    const terminal = el.dataset.windowKind === WindowKind.Terminal
+    const picture = terminal ? this.#footer.picture() : null
+    if (picture) under.append(picture)
   }
 
   /** Drops what was kept for windows that are gone. */
   forget(live: ReadonlySet<string>): void {
-    for (const id of Array.from(this.#posed)) {
-      if (!live.has(id)) this.#posed.delete(id)
+    for (const ids of [this.#posed, this.#pictured]) {
+      for (const id of Array.from(ids)) if (!live.has(id)) ids.delete(id)
     }
   }
 
@@ -90,6 +187,7 @@ export class CardFrames {
   release(order: readonly string[], shown: (id: string) => boolean): void {
     this.suspend(order, false)
     this.raise(null)
+    this.focus(null)
     for (const id of order) {
       const el = this.#frame(id)
       if (!el) continue
@@ -97,12 +195,14 @@ export class CardFrames {
       clearPose(el)
     }
     this.#posed.clear()
-    this.#mark(false)
+    this.drawn(0)
   }
 
   #mark(cards: boolean): void {
     if (this.#cards === cards) return
     this.#cards = cards
+    this.#pictured.clear()
     this.#layer.toggleAttribute(LayerAttr.Cards, cards)
+    this.#footer.cover(cards)
   }
 }

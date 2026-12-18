@@ -1,4 +1,4 @@
-import type { ResizeEdgeValue } from '../contract'
+import { DEFAULT_CARD_LOOK, type CardLookValue, type ResizeEdgeValue } from '../contract'
 import { WmCommandKind } from '../engine/commands'
 import type { WmFrame } from '../engine/frame'
 import type { FrameClock, OutputStore } from '../engine/output'
@@ -12,6 +12,7 @@ import {
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
+import type { CardFooter } from './card-frames'
 import { FrameView } from './frames'
 
 export interface ViewEngine extends RouterEngine {
@@ -33,6 +34,8 @@ export interface WmViewsOptions {
   readonly onToggleOverview: () => boolean
   /** Runs after a frame moved, resized, showed or hid windows in the DOM. */
   readonly onLayoutApplied: () => void
+  /** The screen under the output, which a phone's cards show under their window. */
+  readonly footer: CardFooter
   /** Overrides the document's own timers (tests). */
   readonly timers?: SensorTimers
   /** Overrides the detected platform for shortcut matching and labels (tests). */
@@ -71,6 +74,7 @@ export class WmViews {
   readonly #mounts = new Map<string, HTMLElement>()
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
+  #cardLook: CardLookValue = DEFAULT_CARD_LOOK
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -109,6 +113,12 @@ export class WmViews {
     return Array.from(this.#views.values()).some((view) => view.moveCard(delta))
   }
 
+  /** How phones lay out the overview's cards, from now on. */
+  setCardLook(look: CardLookValue): void {
+    this.#cardLook = look
+    for (const view of this.#views.values()) view.setCardLook(look)
+  }
+
   /** Draws `outputId` into `root` and binds sensors to its document until `signal` aborts. */
   attachOutput(outputId: string, root: HTMLElement, signal: AbortSignal): FrameView {
     const { engine, clock } = this.#options
@@ -134,7 +144,9 @@ export class WmViews {
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
         shortcut: (command) => this.keymap.label(command),
+        footer: this.#options.footer,
       },
+      this.#cardLook,
       {
         requestFrame: (callback) => clock.requestFrame(callback),
         cancelFrame: (handle) => clock.cancelFrame(handle),

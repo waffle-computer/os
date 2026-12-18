@@ -1,5 +1,5 @@
 import type { View } from '../terminal/terminal'
-import { LayerKind, type WmFrame } from '../wm'
+import { LayerKind, type CardFooter, type WmFrame } from '../wm'
 
 const keys = [
   ['Esc', 'Escape'],
@@ -19,12 +19,16 @@ const KeysState = {
   Hidden: 'hidden',
 } as const
 
+/** On the row: cards draw it where they are, so it is not drawn here. */
+const COVERED = 'data-covered'
+
 /**
  * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
  * frame has a terminal to type into, and stays in place but out of reach while the overview
- * covers the windows, so opening the overview never resizes them.
+ * covers the windows, so opening the overview never resizes them. The overview's cards show it
+ * under their terminals, where it moves with them.
  */
-export class TouchKeys {
+export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl: HTMLButtonElement
@@ -54,6 +58,23 @@ export class TouchKeys {
 
   controlChanged(armed: boolean): void {
     this.#ctrl.ariaPressed = String(armed)
+  }
+
+  height(): number {
+    return this.#row.offsetHeight
+  }
+
+  picture(): HTMLElement | null {
+    if (this.#row.offsetHeight === 0) return null
+    const picture = this.#row.cloneNode(true) as HTMLElement
+    for (const name of ['id', 'role', 'aria-label', 'inert', COVERED]) picture.removeAttribute(name)
+    // Scrolled as the row is, which a copy is not.
+    picture.style.translate = `${-this.#row.scrollLeft}px`
+    return picture
+  }
+
+  cover(covered: boolean): void {
+    this.#row.toggleAttribute(COVERED, covered)
   }
 
   render(frame: WmFrame): void {

@@ -41,7 +41,7 @@ import {
   offsets,
   hold,
   lift,
-  CARD_PITCH,
+  cardX,
 } from './phone-harness'
 
 /** Swipes the handle sideways by each `dx` in turn; each lands on its app. */
@@ -70,8 +70,10 @@ describe('Phone window order', () => {
       expectApp(h, id)
       h.views.toggleOverview()
       expect(focusOrder(h)).toEqual(['t1', 't2', 't3', '+'])
-      expect(visible(h)).toEqual(['t1', 't2', 't3'])
-      expect(offset(h, 't2') - offset(h, 't1')).toBeCloseTo(offset(h, 't3') - offset(h, 't2'), 6)
+      expect(visible(h)).toContain(id)
+      const front = h.engine.windowIds.indexOf(id)
+      const places = h.engine.windowIds.map((_, slot) => cardX(slot - front))
+      for (const [slot, x] of places.entries()) expect(offset(h, `t${slot + 1}`)).toBeCloseTo(x, 6)
       expect(centred(h)).toBe(id)
       expect(h.doc.activeElement).toBe(card(h, id))
       h.views.toggleOverview()
@@ -168,7 +170,7 @@ describe('Phone window order', () => {
     const plus = overview.children.find((el) => el.dataset.action !== undefined)!
     plus.dispatchEvent(new FakeEvent('focusin'))
     settle(h)
-    expect(offset(h, 't4')).toBeCloseTo(-CARD_PITCH, 6)
+    expect(offset(h, 't4')).toBeCloseTo(cardX(-1), 6)
     flick(h, 't4')
     hold(h, overview, { x: 365, y: 700 }, { x: 10, y: 700 })
     const pulled = offset(h, 't4')
@@ -180,7 +182,7 @@ describe('Phone window order', () => {
     expect(offset(h, 't3')).toBeCloseTo(pulled, 6)
     lift(h, { x: 10, y: 700 })
     settle(h)
-    expect(offset(h, 't3')).toBeCloseTo(-CARD_PITCH, 6)
+    expect(offset(h, 't3')).toBeCloseTo(cardX(-1), 6)
   })
 
   test('cards that close in one frame leave the strip on the next one still there', () => {

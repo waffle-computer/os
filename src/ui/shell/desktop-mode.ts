@@ -4,12 +4,16 @@ import {
   OVERVIEW_LAYER,
   Presentation,
   WindowStateKey,
+  type CardLookValue,
   type LayerEntry,
+  type OutputView,
   type WmFrame,
 } from '../../wm'
+import { storedCardLook } from './card-look'
 import { CONSOLE_PANEL_LAYER, ConsolePanel } from './console-panel'
 import { LAUNCHER_LAYER, Launcher } from './launcher'
 import { TopBar } from './top-bar'
+import type { StoredChoice } from './stored-choice'
 import { PowerMode, type ShellUi, type ShellUiContext } from './ui'
 
 const CONSOLE_ENDED = 'Console session ended'
@@ -40,6 +44,7 @@ export class DesktopUi implements ShellUi {
   readonly #launcher: Launcher
   readonly #panel: ConsolePanel
   readonly #hint: HTMLElement
+  readonly #cardLook: StoredChoice<CardLookValue>
   #live = false
   /** Terminal 1 is opening, so the empty-desktop hint must not flash first. */
   #opening = false
@@ -71,12 +76,15 @@ export class DesktopUi implements ShellUi {
         newTerminal: () => void ctx.newTerminal(),
         toggleConsole: () => this.toggleConsole(),
         setLayout: (layout) => wm.setLayout(layout),
+        setCardLook: (look) => this.#setCardLook(look),
         reboot: () => ctx.power(PowerMode.Reboot, true),
         powerOff: () => ctx.power(PowerMode.PowerOff, true),
         openChanged: (open) => this.#topBar.setLauncherOpen(open),
       },
       signal,
     )
+    this.#cardLook = storedCardLook(() => localStorage)
+    this.#showCardLook(this.#cardLook.read())
     this.#launcher.registerToggle(this.#topBar.launcherButton)
     this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal)
     this.#panel.registerToggle(this.#topBar.consoleButton)
@@ -176,6 +184,16 @@ export class DesktopUi implements ShellUi {
     this.#topBar.setPendingClipboard(pending)
   }
 
+  #setCardLook(look: CardLookValue): void {
+    this.#cardLook.remember(look)
+    this.#showCardLook(look)
+  }
+
+  #showCardLook(look: CardLookValue): void {
+    this.#launcher.setCardLook(look)
+    this.#ctx.wm.setCardLook(look)
+  }
+
   #setLive(live: boolean): void {
     this.#live = live
     this.#topBar.setLive(live)
@@ -186,10 +204,14 @@ export class DesktopUi implements ShellUi {
   #render(frame: WmFrame): void {
     this.#topBar.render(frame)
     const output = frame.outputs.get(MAIN_OUTPUT)
-    if (output) this.#launcher.setLayout(output.layout)
-    if (output && this.#ctx.main.dataset.formFactor !== output.formFactor) {
-      this.#ctx.main.dataset.formFactor = output.formFactor
-    }
+    if (output) this.#renderOutput(output)
     this.#hint.hidden = !this.#live || this.#opening || frame.windows.size > 0
+  }
+
+  #renderOutput({ layout, presentation, formFactor }: OutputView): void {
+    this.#launcher.setLayout(layout)
+    this.#launcher.setPhone(presentation === Presentation.Single)
+    const { dataset } = this.#ctx.main
+    if (dataset.formFactor !== formFactor) dataset.formFactor = formFactor
   }
 }
