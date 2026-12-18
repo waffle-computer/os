@@ -49,10 +49,30 @@ interface HeldChunk {
   readonly sent: PromiseWithResolvers<void>
 }
 
-/** Writes input in order, holding what comes before `release` within the same capacity. */
+/** The bytes taken and not yet written, up to `INPUT_CAPACITY`. */
+class Room {
+  private used = 0
+
+  constructor(private readonly refusal: string) {}
+
+  take(count: number): void {
+    if (this.used + count > INPUT_CAPACITY) throw new Error(this.refusal)
+    this.used += count
+  }
+
+  free(count: number): void {
+    this.used -= count
+  }
+}
+
+/**
+ * Writes input in order, holding what comes before `release` within the same capacity. Replies
+ * have as much room of their own, so typing never keeps the display from answering.
+ */
 class BoundedInput {
   private held?: HeldChunk[] = []
-  private pending = 0
+  private readonly typed = new Room(INPUT_QUEUE_FULL)
+  private readonly replies = new Room('Reply queue full.')
   private writes = Promise.resolve()
   private closed = false
 
@@ -61,15 +81,15 @@ class BoundedInput {
     readonly signal: AbortSignal,
   ) {}
 
-  send(bytes: Uint8Array): Promise<void> {
-    if (this.closed || this.signal.aborted || !bytes.length) return Promise.resolve()
-    return this.held ? this.hold(this.held, bytes) : this.write(bytes)
+  async send(bytes: Uint8Array): Promise<void> {
+    if (this.closed || this.signal.aborted || !bytes.length) return
+    return this.held ? this.hold(this.held, bytes) : this.write(bytes, this.typed)
   }
 
   /** Write an answer the program waits for: ahead of held input, else in its turn. */
-  reply(bytes: Uint8Array): Promise<void> {
-    if (this.closed || this.signal.aborted || !bytes.length) return Promise.resolve()
-    return this.write(bytes)
+  async reply(bytes: Uint8Array): Promise<void> {
+    if (this.closed || this.signal.aborted || !bytes.length) return
+    return this.write(bytes, this.replies)
   }
 
   /**
@@ -80,9 +100,9 @@ class BoundedInput {
     const held = this.held ?? []
     this.held = undefined
     for (const { bytes, sent } of held) {
-      this.pending -= bytes.length
+      this.typed.free(bytes.length)
       const spent = interruptSpent && bytes[0] === INTERRUPT
-      sent.resolve(this.write(spent ? bytes.subarray(1) : bytes))
+      sent.resolve(this.write(spent ? bytes.subarray(1) : bytes, this.typed))
     }
   }
 
@@ -96,8 +116,7 @@ class BoundedInput {
     const interrupt = bytes.lastIndexOf(INTERRUPT)
     if (interrupt >= 0) this.discard(held)
     const kept = bytes.slice(Math.max(interrupt, 0))
-    if (this.full(kept)) return this.refuse()
-    this.pending += kept.length
+    this.typed.take(kept.length)
     const sent = Promise.withResolvers<void>()
     held.push({ bytes: kept, sent })
     return sent.promise
@@ -105,27 +124,16 @@ class BoundedInput {
 
   private discard(held: HeldChunk[]): void {
     for (const { bytes, sent } of held.splice(0)) {
-      this.pending -= bytes.length
+      this.typed.free(bytes.length)
       sent.resolve()
     }
   }
 
-  private full(bytes: Uint8Array): boolean {
-    return this.pending + bytes.length > INPUT_CAPACITY
-  }
-
-  private refuse(): Promise<void> {
-    return Promise.reject(new Error(INPUT_QUEUE_FULL))
-  }
-
-  private write(bytes: Uint8Array): Promise<void> {
-    if (this.full(bytes)) return this.refuse()
-    this.pending += bytes.length
+  private write(bytes: Uint8Array, room: Room): Promise<void> {
+    room.take(bytes.length)
     const sent = this.writes
       .then(() => this.writeChunk(bytes))
-      .finally(() => {
-        this.pending -= bytes.length
-      })
+      .finally(() => room.free(bytes.length))
     this.writes = sent.catch(() => {})
     return sent
   }
@@ -194,7 +202,7 @@ export class TerminalIo implements ShellSignal {
 
   /** Of the terminal attached now; a later boot's console attaches a new one. */
   get readiness(): ShellReadiness {
-    return this.active && this.attached ? this.active.startup.readiness : ShellReadiness.Ended
+    return this.active?.startup.readiness ?? ShellReadiness.Ended
   }
 
   /** Read it once the terminal is attached: each attachment settles its own. */
@@ -216,6 +224,11 @@ export class TerminalIo implements ShellSignal {
   /** The display's answer to a query from the program, which may wait for it before it is ready. */
   reply(bytes: Uint8Array): Promise<void> {
     return this.active?.input.reply(bytes) ?? Promise.resolve()
+  }
+
+  /** The storage `startupOptions.parked` reads was parked or came back. */
+  parkedChanged(): void {
+    this.active?.startup.parkedChanged()
   }
 
   attach(tty: BootedTerminal): void {
@@ -256,7 +269,6 @@ export class TerminalIo implements ShellSignal {
   /** Take no more input for a terminal whose close has to wait for its program to start. */
   stopInput(): void {
     this.active?.startup.end()
-    void this.active?.input.stop()
   }
 
   closeAndDrain(): Promise<void> {

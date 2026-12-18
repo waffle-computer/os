@@ -9,13 +9,13 @@ export const ShellReadiness = {
 } as const
 export type ShellReadiness = (typeof ShellReadiness)[keyof typeof ShellReadiness]
 
-/** How the wait for a program ended. */
+/** How the wait for a program, or the terminal after it, ended. */
 export const StartupEnd = {
   /** Its line editor is reading: the program is at its prompt. */
   LineEditor: 'line-editor',
   /** A wait ran out, so it may be at a plain prompt or still busy. */
   Waited: 'waited',
-  /** The terminal went first. */
+  /** The terminal went. */
   Gone: 'gone',
 } as const
 export type StartupEnd = (typeof StartupEnd)[keyof typeof StartupEnd]
@@ -23,7 +23,10 @@ export type StartupEnd = (typeof StartupEnd)[keyof typeof StartupEnd]
 /** What each terminal says about its program, the same for the console and a terminal window. */
 export interface ShellSignal {
   readonly readiness: ShellReadiness
-  /** Settles once: `Ready`, or `Ended` when the terminal went first. Never rejects. */
+  /**
+   * Settles once: `Ready`, or `Ended` when the terminal went first. Never rejects. A terminal that
+   * goes later shows only in `readiness`.
+   */
   readonly ready: Promise<ShellReadiness>
 }
 
@@ -45,11 +48,49 @@ const DEFAULT_WAITS: StartupWaits = { limitMs: 30_000, promptMs: 1_000 }
  * raw mode to read a line and before it draws the prompt, so the kernel echoes nothing sent after it.
  */
 export const LINE_EDITOR_READS = '\x1b[?2004h'
-const NEWLINE = 0x0a
+const NEWLINE = '\n'
+const ESCAPE = '\x1b'
+/**
+ * Control sequences (`ESC [` up to a final letter) and charset choices (`ESC (B`): what a colour
+ * reset is made of. They put no text on the line.
+ */
+const SILENT = new RegExp(`${ESCAPE}(?:\\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~])`, 'g')
+/** Enough to hold a silent sequence that output chunks split. */
+const LINE_KEPT = 64
+
+/** The start of what the last line of `text` shows; a sequence still incomplete counts. */
+function lastLine(text: string): string {
+  const line = text.slice(text.lastIndexOf(NEWLINE) + 1)
+  return line.replace(SILENT, '').trimStart().slice(0, LINE_KEPT)
+}
+
+/** Runs `done` once it has run for `left` ms, not counting the time it was paused. */
+class Countdown {
+  private timer?: ReturnType<typeof setTimeout>
+  private startedAt = 0
+
+  constructor(
+    private left: number,
+    private readonly done: () => void,
+  ) {}
+
+  run(): void {
+    if (this.timer !== undefined) return
+    this.startedAt = performance.now()
+    this.timer = setTimeout(this.done, this.left)
+  }
+
+  pause(): void {
+    if (this.timer === undefined) return
+    clearTimeout(this.timer)
+    this.timer = undefined
+    this.left -= performance.now() - this.startedAt
+  }
+}
 
 export interface StartupOptions {
   readonly waits?: StartupWaits
-  /** While the storage is parked the program cannot get on, so no wait runs out. */
+  /** While the storage is parked the program cannot get on, so that time counts for no wait. */
   readonly parked?: () => boolean
 }
 
@@ -63,18 +104,19 @@ export class ShellStartup implements ShellSignal {
   private readonly settled = Promise.withResolvers<ShellReadiness>()
   private readonly decoder = new TextDecoder('latin1')
   private readonly waits: StartupWaits
-  private readonly stopLimit: () => void
-  private stopPrompt?: () => void
+  private readonly limit: Countdown
+  private prompt?: Countdown
   /** The end of the output so far, which may hold the start of the sequence. */
   private tail = ''
+  private line = ''
 
   constructor(
     private readonly options: StartupOptions,
-    /** Runs before `ready` settles. */
+    /** Runs when the wait ends, before `ready` settles, and when a ready terminal goes. */
     private readonly onSettled: (end: StartupEnd) => void,
   ) {
     this.waits = options.waits ?? DEFAULT_WAITS
-    this.stopLimit = this.readyAfter(this.waits.limitMs)
+    this.limit = this.readyAfter(this.waits.limitMs)
   }
 
   get readiness(): ShellReadiness {
@@ -88,39 +130,43 @@ export class ShellStartup implements ShellSignal {
   /** The display took `bytes` of the program's output. */
   observe(bytes: Uint8Array): void {
     if (this.state !== ShellReadiness.Starting || !bytes.length) return
-    const text = this.tail + this.decoder.decode(bytes)
+    const output = this.decoder.decode(bytes)
+    const text = this.tail + output
     if (text.includes(LINE_EDITOR_READS)) {
       this.settle(StartupEnd.LineEditor)
       return
     }
     this.tail = text.slice(1 - LINE_EDITOR_READS.length)
-    this.stopPrompt?.()
-    const unfinished = bytes.at(-1) !== NEWLINE
-    this.stopPrompt = unfinished ? this.readyAfter(this.waits.promptMs) : undefined
+    this.line = lastLine(this.line + output)
+    this.prompt?.pause()
+    this.prompt = this.line ? this.readyAfter(this.waits.promptMs) : undefined
   }
 
-  /** The terminal is going. Does nothing once its program was ready. */
+  /** The storage was parked or came back: the waits stop, or go on with the time they had left. */
+  parkedChanged(): void {
+    if (this.state !== ShellReadiness.Starting) return
+    for (const wait of [this.limit, this.prompt]) {
+      if (this.options.parked?.()) wait?.pause()
+      else wait?.run()
+    }
+  }
+
+  /** The terminal is going, whether or not its program was ready. */
   end(): void {
     this.settle(StartupEnd.Gone)
   }
 
-  private readyAfter(ms: number): () => void {
-    let timer: ReturnType<typeof setTimeout>
-    const wait = () => {
-      timer = setTimeout(() => {
-        if (this.options.parked?.()) wait()
-        else this.settle(StartupEnd.Waited)
-      }, ms)
-    }
-    wait()
-    return () => clearTimeout(timer)
+  private readyAfter(ms: number): Countdown {
+    const wait = new Countdown(ms, () => this.settle(StartupEnd.Waited))
+    if (!this.options.parked?.()) wait.run()
+    return wait
   }
 
   private settle(end: StartupEnd): void {
-    if (this.state !== ShellReadiness.Starting) return
+    if (this.state === ShellReadiness.Ended) return
     this.state = end === StartupEnd.Gone ? ShellReadiness.Ended : ShellReadiness.Ready
-    this.stopLimit()
-    this.stopPrompt?.()
+    this.limit.pause()
+    this.prompt?.pause()
     this.onSettled(end)
     this.settled.resolve(this.state)
   }
