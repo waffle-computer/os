@@ -7,7 +7,7 @@ import {
   VfsErrorCode,
 } from '@waffle-os/runtime'
 import { HaltReason, Phase, type State } from '../../src/session/state'
-import { fixture } from './fixture'
+import { exitGuestHoldingFlush, fixture } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
 
@@ -145,20 +145,13 @@ test('a close the superseded state prompts keeps the session from booting again'
 test('a user close during a close the session did not choose stays closed after a loss', async () => {
   const harness = fixture()
   await harness.session.open()
-  const flushing = Promise.withResolvers<void>()
-  const flushed = Promise.withResolvers<void>()
-  harness.fs.flush = async () => {
-    flushing.resolve()
-    await flushed.promise
-  }
-  harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
-  await flushing.promise
+  const finishFlush = await exitGuestHoldingFlush(harness)
 
   supersede(harness)
   const closing = harness.session.close()
   // It joins the close in flight rather than wrapping it.
   expect(harness.session.close()).toBe(closing)
-  flushed.resolve()
+  finishFlush()
   await closing
   await Bun.sleep(0)
   expect(harness.session.state).toMatchObject({
