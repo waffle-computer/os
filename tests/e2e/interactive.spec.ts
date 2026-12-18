@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
-import { current, halted, ready, test } from './workspace'
+import { halted, ready, test } from './workspace'
+import { settle } from './settle'
 import { cat, command, screen, start, submit } from './console'
 
 test('Ctrl-D deletes forward on a nonempty line and closes an empty prompt', async ({ page }) => {
@@ -49,14 +50,13 @@ test('reset and close both interrupt blocked reads and allow another session', a
   await cat(page)
   await submit(page, 'before reset')
   await expect.poll(() => screen(page)).toContain('before reset\nbefore reset')
-  const owner = await current(page)
-  await owner.evaluate((s) => s.resetHome())
+  await settle(page, 'Reset', (s) => s.resetHome())
   await expect(page.getByRole('status')).toContainText('Home reset.')
   await ready(page)
   await cat(page)
   await submit(page, 'before close')
   await expect.poll(() => screen(page)).toContain('before close\nbefore close')
-  await owner.evaluate((s) => s.close())
+  await settle(page, 'Close', (s) => s.close())
   await halted(page)
   await page.keyboard.press('Enter')
   await ready(page)
