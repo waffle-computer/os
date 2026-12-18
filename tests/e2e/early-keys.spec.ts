@@ -111,8 +111,24 @@ const PASTES: readonly string[] = [
 ]
 const EDITS = ['deleteContentBackward', 'insertLineBreak'] as const
 
-const label = ({ code, ctrlKey, altKey, shiftKey }: Press) =>
-  [ctrlKey && 'Ctrl', altKey && 'Alt', shiftKey && 'Shift', code].filter(Boolean).join('+')
+/** The chords that edit by line and by word on a Mac, then some that stay the browser's. */
+const MAC_EDITS: readonly Press[] = [
+  { key: 'ArrowLeft', code: 'ArrowLeft', metaKey: true },
+  { key: 'ArrowRight', code: 'ArrowRight', metaKey: true },
+  { key: 'Backspace', code: 'Backspace', metaKey: true },
+  { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true },
+  { key: 'ArrowRight', code: 'ArrowRight', altKey: true },
+]
+const MAC_BROWSER_KEYS: readonly Press[] = [
+  { key: 'r', code: 'KeyR', metaKey: true },
+  { key: 'a', code: 'KeyA', metaKey: true },
+  { key: 'v', code: 'KeyV', metaKey: true },
+]
+
+const label = ({ code, ctrlKey, altKey, shiftKey, metaKey }: Press) =>
+  [ctrlKey && 'Ctrl', altKey && 'Alt', shiftKey && 'Shift', metaKey && 'Meta', code]
+    .filter(Boolean)
+    .join('+')
 
 /** What was typed, for the report of a difference, in the order `typeAll` types it. */
 const LABELS: readonly string[] = KEYS.map(label).concat(
@@ -121,10 +137,10 @@ const LABELS: readonly string[] = KEYS.map(label).concat(
 )
 
 /**
- * Presses each of `KEYS` in the focused element, and says which the browser did not get. A key
+ * Presses each of `keys` in the focused element, and says which the browser did not get. A key
  * that types a character types it unless the page took the key.
  */
-const pressAll = (page: Page) =>
+const pressAll = (page: Page, keys: readonly Press[]) =>
   page.evaluate(
     ({ keys, mark }) => {
       const target = document.activeElement!
@@ -139,12 +155,12 @@ const pressAll = (page: Page) =>
         return press.defaultPrevented
       })
     },
-    { keys: KEYS, mark: MARK },
+    { keys, mark: MARK },
   )
 
 /** Types every key, paste and edit, and says which keys the browser did not get. */
 async function typeAll(page: Page) {
-  const kept = await pressAll(page)
+  const kept = await pressAll(page, KEYS)
   for (const text of PASTES) {
     await paste(page, text)
     await softType(page, MARK)
@@ -191,33 +207,61 @@ async function recordTerminal(page: Page) {
 }
 
 /** The bytes of each input after the last interrupt, with its label. */
-function inputs(sent: string): readonly string[] {
-  const bytes = sent.slice(sent.lastIndexOf(INTERRUPT)).split(MARK).slice(0, -1)
-  const labels = LABELS.slice(-bytes.length)
+function inputs(sent: string, all: readonly string[]): readonly string[] {
+  const bytes = sent
+    .slice(Math.max(sent.lastIndexOf(INTERRUPT), 0))
+    .split(MARK)
+    .slice(0, -1)
+  const labels = all.slice(-bytes.length)
   return bytes.map((text, index) => `${labels[index]}: ${JSON.stringify(text)}`)
 }
 
 /** What comes after the last key that interrupts. */
 const COMPARED = LABELS.length - KEYS.findLastIndex(isInterrupt)
 
-test('keys and pastes before there is a terminal send what they send in one', async ({ page }) => {
+/**
+ * Does `type` before there is a terminal and again in the one that opens, each ending in `END`.
+ * Returns what was sent for each and what `type` returned.
+ */
+async function typeTwice<T>(page: Page, labels: readonly string[], type: () => Promise<T>) {
   const boot = await holdAsset(page, BOOT_PACKAGE)
   const wasm = await openWithoutTerminal(page)
-  const keptEarly = await typeAll(page)
+  const keptEarly = await type()
   wasm.release()
   await loaded(page)
   const sent = await recordTerminal(page)
   boot.release()
-  const early = inputs(await sent())
+  const early = inputs(await sent(), labels)
 
   const input = windowFrame(page, FIRST_TERMINAL).locator('textarea')
   await expect(input).toHaveCount(1)
   await input.focus()
-  const keptLive = await typeAll(page)
-  const live = inputs(await sent())
+  const keptLive = await type()
+  const live = inputs(await sent(), labels)
+  return { early, live, keptEarly, keptLive }
+}
+
+test('keys and pastes before there is a terminal send what they send in one', async ({ page }) => {
+  const { early, live, keptEarly, keptLive } = await typeTwice(page, LABELS, () => typeAll(page))
   expect(live).toHaveLength(COMPARED)
   expect(early).toEqual(live)
 
   // The field never keeps a key from the browser that a terminal lets through.
   expect(LABELS.filter((_, index) => keptEarly[index] && !keptLive[index])).toEqual([])
+})
+
+test('on a Mac, keys that edit by line and by word send the same before there is a terminal', async ({
+  page,
+}) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' }),
+  )
+  const presses = MAC_EDITS.concat(MAC_BROWSER_KEYS)
+  const { early, live, keptEarly } = await typeTwice(page, presses.map(label), async () => {
+    const kept = await pressAll(page, presses)
+    await softType(page, END)
+    return kept
+  })
+  expect(early).toEqual(live)
+  expect(keptEarly).toEqual(presses.map((press) => MAC_EDITS.includes(press)))
 })
