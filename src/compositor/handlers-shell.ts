@@ -408,7 +408,9 @@ function handleXdgPopup(
     ).data
     validatePositionerComplete(positioner, popup.xdgSurface.wmBase.id)
     popup.geometry = computePopupGeometry(positioner, 0, 0, conn.workArea)
-    conn.sendPopupConfigure(popup)
+    popup.repositionToken = asUint(args[1])
+    // A popup that is yet to open hears of it in its first configure.
+    if (popup.xdgSurface.initialConfigureSent) conn.sendPopupConfigure(popup)
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown xdg_popup#${opcode}`)

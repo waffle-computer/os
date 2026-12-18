@@ -116,6 +116,8 @@ export interface SurfaceCommitPayload {
    */
   readonly windowGeometry: Rect | null
   readonly answers: ConfigureSerial
+  /** Where a popup goes with this commit, or `null` if it stays. */
+  readonly popupGeometry: Rect | null
   readonly hasFrameCallbacks: boolean
 }
 

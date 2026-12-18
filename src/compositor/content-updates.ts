@@ -31,6 +31,7 @@ export interface UpdateContext {
 export interface AppliedCommit extends SurfaceCommitEvent {
   windowGeometry: SurfaceCommitEvent['windowGeometry']
   answers: SurfaceCommitEvent['answers']
+  popupGeometry: SurfaceCommitEvent['popupGeometry']
 }
 
 /**
@@ -246,6 +247,7 @@ function describeCommit(
     viewport: surface.committedViewport,
     windowGeometry: null,
     answers: NO_CONFIGURE,
+    popupGeometry: null,
     subsurfacesBelow: surface.committedStack.below.map(snapshotSubsurface),
     subsurfacesAbove: surface.committedStack.above.map(snapshotSubsurface),
     hasFrameCallbacks: surface.committedFrameCallbacks.length > 0,
