@@ -27,6 +27,8 @@ export interface FakeEventInit {
   shiftKey?: boolean
   ctrlKey?: boolean
   metaKey?: boolean
+  deltaX?: number
+  deltaY?: number
   /** Milliseconds; gestures read their velocity from it. */
   timeStamp?: number
   /** A click's press count: 0 for keyboard and scripted clicks, as `el.click()` makes. */
@@ -52,6 +54,10 @@ export class FakeEvent {
   readonly shiftKey: boolean
   readonly ctrlKey: boolean
   readonly metaKey: boolean
+  readonly deltaX: number
+  readonly deltaY: number
+  /** Always pixels. */
+  readonly deltaMode = 0
   readonly timeStamp: number
   readonly detail: number
   target: FakeElement | FakeWindow | null = null
@@ -80,6 +86,8 @@ export class FakeEvent {
     this.shiftKey = init.shiftKey ?? false
     this.ctrlKey = init.ctrlKey ?? false
     this.metaKey = init.metaKey ?? false
+    this.deltaX = init.deltaX ?? 0
+    this.deltaY = init.deltaY ?? 0
     this.timeStamp = init.timeStamp ?? 0
     this.detail = init.detail ?? 0
   }

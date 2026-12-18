@@ -8,6 +8,8 @@ export interface MountedPopup {
   readonly surfaceIncarnation: number
   readonly parentSurfaceId: number | null
   readonly root: HTMLElement
+  /** Holds the canvases of the popup's surface tree. */
+  readonly surfaceHost: HTMLElement
   geometry: Rect
   grabbed: boolean
   mapped: boolean
@@ -88,6 +90,9 @@ export class PopupLayer {
     root.dataset.popup = String(snapshot.popupId)
     root.dataset.surface = String(snapshot.surfaceId)
     root.hidden = true
+    const surfaceHost = this.#overlay.ownerDocument.createElement('div')
+    surfaceHost.className = 'wayland-surface-host'
+    root.append(surfaceHost)
     this.#overlay.append(root)
     const mounted: MountedPopup = {
       key,
@@ -97,6 +102,7 @@ export class PopupLayer {
       surfaceIncarnation: snapshot.surfaceIncarnation,
       parentSurfaceId: snapshot.parentSurfaceId,
       root,
+      surfaceHost,
       geometry: snapshot.geometry,
       grabbed: snapshot.grabbed,
       mapped: false,

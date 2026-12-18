@@ -5,6 +5,7 @@ import type {
 } from '../session/wayland'
 import type { GpuKey, GpuTarget } from './ports'
 import { WaffleWebgpuSurfaceV1RevokeReason as Reason } from './protocol/enums'
+import { surfaceKey } from './surface-turns'
 import { WorkerInType, type WorkerInMessage, type SurfaceCommitPayload } from './worker-protocol'
 
 interface OpenClient {
@@ -20,10 +21,6 @@ interface Reservation {
 
 function keyOf(key: GpuKey): string {
   return `${key.connectionGen}:${key.bindingKey}:${key.resizeGeneration}`
-}
-
-export function surfaceKey(connectionGen: number, surfaceId: number, incarnation: number): string {
-  return `${connectionGen}:${surfaceId}:${incarnation}`
 }
 
 function targetKey(target: GpuTarget): string {
@@ -106,6 +103,10 @@ export class GpuHost {
     return this.#reservations.get(keyOf(entry.target)) === entry
   }
 
+  /**
+   * Returns whether the frame got on screen. It may also do so just before its binding ends, and
+   * then the page keeps it, but the worker has written it off.
+   */
   async commit(
     payload: Pick<
       SurfaceCommitPayload,
@@ -124,7 +125,7 @@ export class GpuHost {
       return false
     try {
       await entry.binding.commit(gpu.ticket)
-      if (!this.#live(entry)) return false
+      if (!this.#live(entry)) return true
       this.post({
         ...target,
         type: WorkerInType.GpuPublished,

@@ -300,12 +300,22 @@ export class PointerConstraints {
       if (committed) mergeStage(committed.cached, committed.pending)
       return
     }
+    this.#applyCached(appliedIds)
+    if (committed) applyStage(committed, committed.pending)
+    this.#recheckAll()
+  }
+
+  /** Handles cached state that applied because nothing synchronizes its surface any more. */
+  updatesApplied(appliedIds: readonly number[]): void {
+    this.#applyCached(appliedIds)
+    this.#recheckAll()
+  }
+
+  #applyCached(appliedIds: readonly number[]): void {
     for (const id of appliedIds) {
       const c = this.#bySurface.get(id)
       if (c) applyStage(c, c.cached)
     }
-    if (committed) applyStage(committed, committed.pending)
-    this.#recheckAll()
   }
 
   /** `wl_subsurface.destroy` unmaps the surface and its descendants. */

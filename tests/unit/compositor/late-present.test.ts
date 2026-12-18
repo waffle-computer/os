@@ -9,12 +9,14 @@ import { FakeDisplay } from './fake-display'
 import {
   CHILD_SNAPSHOT,
   CHILD_SURFACE,
-  CLOSE_WINDOW,
+  closeWindow,
   commit,
   commitTree,
   DISCONNECT,
   postedOf,
   refreshedSurfaces,
+  ROOT_SURFACE,
+  surfacesOnPage,
   UNMAPPED,
   withWindow,
 } from './host-commits'
@@ -83,7 +85,7 @@ describe('CompositorHost and a window that closed first', () => {
   const frames = installHostGlobals()
 
   for (const { name, close } of [
-    { name: 'closing a window', close: (h: HostHarness) => h.deliver(CLOSE_WINDOW) },
+    { name: 'closing a window', close: closeWindow },
     { name: 'a client disconnect', close: (h: HostHarness) => h.deliver(DISCONNECT) },
     { name: 'stopping the compositor', close: (h: HostHarness) => h.host.dispose() },
   ]) {
@@ -102,7 +104,7 @@ describe('CompositorHost and a window that closed first', () => {
           h.display.settle()
           await h.flush()
           expectNoWindow(h)
-          expect(h.display.visible.size).toBe(0)
+          expect(surfacesOnPage(h)).toEqual([])
           expect(h.errors).toEqual([])
         }))
     }
@@ -111,7 +113,7 @@ describe('CompositorHost and a window that closed first', () => {
   test('a late revision leaves a new window with the same id alone', () =>
     withWindow(async (h) => {
       await holdLatch(h)
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       h.deliver({
         type: WorkerOutType.ToplevelRegistered,
         registration: makeRegistration({ surfaceIncarnation: 2 }),
@@ -127,41 +129,44 @@ describe('CompositorHost and a window that closed first', () => {
       expect(h.mounts.get(WINDOW_ID)?.children).toHaveLength(1)
     }))
 
-  test("a closed window's subsurface has nowhere to draw, even once the id is taken again", () =>
+  test("a closed window's subsurface shows in the next window only once that places it", () =>
     withWindow(async (h) => {
       // The root names its subsurface, which has not drawn yet.
       commitTree(h, 1, { child: { pixels: null } })
       await h.flush()
-      const presents = h.display.presents
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       h.deliver({
         type: WorkerOutType.ToplevelRegistered,
         registration: makeRegistration({ surfaceIncarnation: 2 }),
       })
       commit(h, { surfaceId: CHILD_SURFACE })
+      commit(h, { surfaceIncarnation: 2 })
       await h.flush()
-      expect(h.display.presents).toBe(presents)
-      expect(h.host.surfaceCount).toBe(0)
+      expect(surfacesOnPage(h)).toEqual([ROOT_SURFACE])
+      commit(h, { surfaceIncarnation: 2, pixels: null, subsurfacesAbove: [CHILD_SNAPSHOT] })
+      await h.flush()
+      expect(surfacesOnPage(h)).toEqual([CHILD_SURFACE, ROOT_SURFACE])
     }))
 
-  test('a tree whose window closes while the display opens is not drawn', () =>
+  test('a tree whose window closes while the display opens only keeps its subsurface', () =>
     withSlowDisplay(async (h, open) => {
       commitTree(h)
       await h.flush()
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await open()
-      expect(h.host.surfaceCount).toBe(0)
+      expect(h.host.surfaceCount).toBe(1)
+      expect(surfacesOnPage(h)).toEqual([])
       expect(h.errors).toEqual([])
     }))
 
-  test("a subsurface's own frame is not drawn when its window closes while the display opens", () =>
+  test("a subsurface's own frame is not shown when its window closes while the display opens", () =>
     withSlowDisplay(async (h, open) => {
       commit(h, { pixels: null, subsurfacesAbove: [CHILD_SNAPSHOT] })
       commit(h, { surfaceId: CHILD_SURFACE })
       await h.flush()
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await open()
-      expect(h.host.surfaceCount).toBe(0)
+      expect(surfacesOnPage(h)).toEqual([])
       expect(h.errors).toEqual([])
     }))
 
@@ -170,7 +175,7 @@ describe('CompositorHost and a window that closed first', () => {
       h.deliver(OPEN_OTHER)
       commitTree(h, 1, { root: { pixels: null }, child: { pixels: null } })
       await h.flush()
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       commit(h, { surfaceId: OTHER_ROOT, subsurfacesAbove: [CHILD_SNAPSHOT] })
       await open()
       commit(h, { surfaceId: CHILD_SURFACE })
@@ -187,7 +192,7 @@ describe('CompositorHost and a window that closed first', () => {
       expectNoWindow(h)
     }))
 
-  test('closing the window a subsurface came from refreshes the window that took it over', () =>
+  test('closing the window a subsurface came from leaves it in the window that took it over', () =>
     withWindow(async (h) => {
       commitTree(h)
       h.deliver(OPEN_OTHER)
@@ -195,23 +200,20 @@ describe('CompositorHost and a window that closed first', () => {
       await h.flush()
 
       h.display.hold = true
-      commitTree(h, 1, { group: 2, root: { surfaceId: OTHER_ROOT } })
+      const moved = { ...CHILD_SNAPSHOT, link: CHILD_SNAPSHOT.link + 1 }
+      commitTree(h, 1, { group: 2, root: { surfaceId: OTHER_ROOT, subsurfacesAbove: [moved] } })
       await h.flush()
       expect(h.display.inFlight).toBe(1)
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await h.flush()
-      expect(h.display.inFlight).toBe(0)
-      expect(refreshedSurfaces(h)).toEqual([OTHER_ROOT])
-      expect(h.errors).toEqual([])
-      expect(h.engine.get(OTHER_WINDOW_ID)).toBeDefined()
-      frames.tick()
-      expect(postedOf(h, WorkerInType.FrameTick)).toHaveLength(1)
-
-      // The subsurface still belongs to the window that stayed, and mounts there.
-      h.display.hold = false
-      commit(h, { surfaceId: CHILD_SURFACE })
+      expect(h.display.inFlight).toBe(1)
+      h.display.settle()
       await h.flush()
       expect(h.mounts.get(OTHER_WINDOW_ID)?.children).toHaveLength(2)
+      expect(refreshedSurfaces(h)).toEqual([])
+      expect(h.errors).toEqual([])
+      frames.tick()
+      expect(postedOf(h, WorkerInType.FrameTick)).toHaveLength(1)
     }))
 })
 
