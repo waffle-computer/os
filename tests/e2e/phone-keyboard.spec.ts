@@ -27,14 +27,14 @@ function heightsWhileOpening(page: Page, frames: number) {
     async ({ frames, id }) => {
       const main = document.querySelector('main')!
       const front = document.querySelector<HTMLElement>(`.wos-overview [data-card-id="${id}"]`)!
-      const win = document.querySelector<HTMLElement>(`.wos-win[data-window-id="${id}"]`)!
+      const app = document.querySelector<HTMLElement>(`[data-window-id="${id}"] .wos-win-body`)!
       document.querySelector<HTMLElement>('.wos-top-bar [data-action="overview"]')!.click()
       const samples: { main: number; app: number; card: number }[] = []
       for (let frame = 0; frame < frames; frame++) {
         await new Promise(requestAnimationFrame)
         samples.push({
           main: main.offsetHeight,
-          app: win.offsetHeight,
+          app: app.offsetHeight,
           card: front.offsetHeight,
         })
       }
@@ -80,12 +80,14 @@ test('the overview opens at full height while the closing keyboard still covers 
   page,
 }) => {
   await openDesktop(page)
-  const app = (await windowFrame(page, FIRST_TERMINAL).boundingBox())!
+  const frame = windowFrame(page, FIRST_TERMINAL)
+  const { y } = (await frame.boundingBox())!
+  const app = await frame.locator('.wos-win-body').evaluate((el: HTMLElement) => el.offsetHeight)
   await openKeyboard(page)
 
   const samples = await heightsWhileOpening(page, 5)
   // The card shows the touch keys too, down to the bottom of the screen.
-  const full = { main: FULL, app: app.height, card: FULL - app.y }
+  const full = { main: FULL, app, card: FULL - y }
   expect(samples).toEqual(samples.map(() => full))
   await expect(glass(page)).toBeVisible()
 
