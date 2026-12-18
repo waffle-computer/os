@@ -117,7 +117,7 @@ export interface OutputPolicyInput {
   readonly viewport: ViewportMetrics
   readonly layout: LayoutModeValue
   readonly work: WindowRect
-  /** Windows on this output in open order. */
+  /** Windows on this output in window order. */
   readonly windows: readonly WmWindow[]
   /** Keyboard focus; `null` while a layer holds it. */
   readonly focusedId: string | null

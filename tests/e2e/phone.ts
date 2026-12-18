@@ -137,6 +137,129 @@ export const liftTouch = (page: Page, at: Point, focus?: string) =>
 
 export const cancelTouch = (page: Page, at: Point) => endTouch(page, TouchEnd.Cancel, at)
 
+/** The window whose card is held, or still landing. */
+export const heldWindow = (page: Page) => page.locator('.wos-win[data-wm-raised]')
+
+/** Presses card `id` at `at` until it is picked up; `moveTouch` carries it. */
+export async function pickUpCard(page: Page, id: string, at: Point): Promise<void> {
+  const selector = `.wos-overview [data-card-id="${id}"]`
+  await drag(page, selector, at, { to: at, steps: 0, stepMs: 0, holdMs: 0, stayDown: true })
+  await expect(heldWindow(page)).toHaveAttribute('data-window-id', id)
+}
+
+/** Hides every card but the held one: its window, its border and its title. */
+const ALONE = `
+  .wos-win:not([data-wm-raised]),
+  .wos-card:not([data-wm-raised]),
+  .wos-card-title:not([data-wm-raised]) { visibility: hidden !important }
+`
+
+/**
+ * The share of the pixels that the title and the border of held card `id` paint, each alone on the
+ * screen, that still show with the other cards there.
+ */
+export async function heldInk(page: Page, id: string): Promise<{ title: number; border: number }> {
+  const held = (await card(page, id).boundingBox())!
+  const shot = async () => (await page.screenshot({ scale: 'css' })).toString('base64')
+  const drawn = await shot()
+  const style = await page.addStyleTag({ content: ALONE })
+  const alone = await shot()
+  await style.evaluate((el) => (el as HTMLElement).remove())
+  return page.evaluate(
+    async ({ drawn, alone, held }) => {
+      const read = async (data: string) => {
+        const img = new Image()
+        img.src = `data:image/png;base64,${data}`
+        await img.decode()
+        const canvas = new OffscreenCanvas(img.width, img.height)
+        const ctx = canvas.getContext('2d')!
+        ctx.drawImage(img, 0, 0)
+        return ctx.getImageData(0, 0, img.width, img.height)
+      }
+      const [now, only] = [await read(drawn), await read(alone)]
+      /** How light a pixel of the title is, and how yellow one of the border. */
+      const light = ([r, , b]: number[]) => Math.min(r!, b!)
+      const yellow = ([r, , b]: number[]) => r! - b!
+      const share = (ink: (rgb: number[]) => number, top: number, bottom: number) => {
+        let painted = 0
+        let shown = 0
+        for (let y = Math.max(0, Math.floor(top)); y < Math.min(bottom, only.height); y++) {
+          for (let x = 0; x < only.width; x++) {
+            const at = 4 * (y * only.width + x)
+            const full = ink(Array.from(only.data.subarray(at, at + 3)))
+            const inside = x > held.x && x < held.x + held.width && y > held.y
+            if (full < 60 || (inside && y < held.y + held.height)) continue
+            painted++
+            if (ink(Array.from(now.data.subarray(at, at + 3))) > full / 2) shown++
+          }
+        }
+        return painted < 40 ? Number.NaN : shown / painted
+      }
+      const { y, height } = held
+      return { title: share(light, y - 30, y - 6), border: share(yellow, y - 6, y + height + 6) }
+    },
+    { drawn, alone, held },
+  )
+}
+
+/**
+ * Watches `frames` frames for anything in the picker that is over the title of card `id`, or over
+ * its edges, which its border is painted with.
+ */
+export async function coversOf(page: Page, id: string, frames: number): Promise<string[]> {
+  return page.evaluate(
+    async ({ id, frames }) => {
+      const style = document.createElement('style')
+      style.textContent = '.wos-card-title { pointer-events: auto !important }'
+      document.head.append(style)
+      const button = document.querySelector(`.wos-overview [data-card-id="${id}"]`)!
+      const covers = new Set<string>()
+      const look = (el: Element, x: number, y: number) => {
+        const top = document.elementFromPoint(x, y)
+        if (top && top !== el) covers.add(`${top.className} over ${el.className}`)
+      }
+      for (let i = 0; i < frames; i++) {
+        await new Promise(requestAnimationFrame)
+        const title = button.previousElementSibling!
+        const text = title.getBoundingClientRect()
+        const box = button.getBoundingClientRect()
+        for (const share of [0.05, 0.3, 0.5, 0.7, 0.95]) {
+          const x = box.x + box.width * share
+          look(title, x, text.y + text.height / 2)
+          look(button, x, box.y + 1)
+          look(button, x, box.bottom - 1)
+        }
+      }
+      style.remove()
+      return Array.from(covers)
+    },
+    { id, frames },
+  )
+}
+
+/** Moves a finger left down from `from` to `to`, one move per frame. */
+export async function moveTouch(page: Page, from: Point, to: Point, steps = 10): Promise<void> {
+  await page.evaluate(
+    async ({ from, to, steps, pointerId }) => {
+      const init = { pointerId, pointerType: 'touch', isPrimary: true, bubbles: true, buttons: 1 }
+      for (let i = 1; i <= steps; i++) {
+        await new Promise(requestAnimationFrame)
+        const clientX = from.x + ((to.x - from.x) * i) / steps
+        const clientY = from.y + ((to.y - from.y) * i) / steps
+        const move = new PointerEvent('pointermove', { ...init, button: -1, clientX, clientY })
+        document.body.dispatchEvent(move)
+      }
+    },
+    { from, to, steps, pointerId: POINTER_ID },
+  )
+}
+
+/** The overview's window cards in document order, which is the order focus moves in. */
+export const cardOrder = (page: Page) =>
+  glass(page)
+    .locator('[data-card-id]')
+    .evaluateAll((cards) => cards.map((el) => (el as HTMLElement).dataset.cardId!))
+
 export async function swipeHandle(page: Page, dx: number, dy: number): Promise<void> {
   const from = await centre(handle(page))
   await drag(page, '.wos-home-handle', from, { ...SLOW, to: { x: from.x + dx, y: from.y + dy } })

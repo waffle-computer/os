@@ -34,6 +34,15 @@ function offsetTransform(offset: Offset): string {
   return `translate(${offset.x}px, ${offset.y}px)`
 }
 
+const FADE_IN: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }]
+
+function riseIn(px: number): Keyframe[] {
+  return [
+    { opacity: 0, transform: `translateY(${px}px)` },
+    { opacity: 1, transform: NO_TRANSFORM },
+  ]
+}
+
 export class WindowMotion {
   readonly #reduced: MediaQueryList | null
   readonly #slides = new WeakMap<object, Animation>()
@@ -49,13 +58,14 @@ export class WindowMotion {
     return this.#reduced !== null && !this.#reduced.matches
   }
 
-  enter(el: HTMLElement, done: () => void): void {
+  /**
+   * Fades `el` in as it rises `risePx`. Without a rise the animation leaves `transform` alone: a
+   * running one would draw over the element's own, and hide what a finger does with it.
+   */
+  enter(el: HTMLElement, risePx: number, done: () => void): void {
     const animation = this.#animate(
       el,
-      [
-        { opacity: 0, transform: `translateY(${WindowMotionConst.OffsetPx}px)` },
-        { opacity: 1, transform: NO_TRANSFORM },
-      ],
+      risePx === 0 ? FADE_IN : riseIn(risePx),
       WindowMotionConst.EnterMs,
     )
     if (animation) animation.onfinish = done

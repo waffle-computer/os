@@ -23,7 +23,7 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 
 **Console mode.** `/dev/console` fills the page with no chrome. A GUI program takes the whole page while it runs, one window at a time. Typing `exit` at the console powers off.
 
-**On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Apps stay in the order you opened them. Swipe the handle at the bottom of the screen sideways to go to the app on either side, or up to see every app as a card. Tap a card to open it, flick it up to close it, or tap `+ Term` at the right end for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
+**On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Apps stay in the order you opened them, or the one you put them in. Swipe the handle at the bottom of the screen sideways to go to the app on either side, or up to see every app as a card. Tap a card to open it, flick it up to close it, or hold it and drag it to another place. Tap `+ Term` at the right end for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
 
 ### Keyboard shortcuts
 
@@ -39,9 +39,10 @@ Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the b
 | Alt+Shift+F              | Full screen                                   | Desktop            |
 | Alt+Shift+C              | Show or hide the console                      | Desktop            |
 | Alt+Shift+O              | Show or hide every app                        | Desktop on a phone |
+| Alt+Shift+, Alt+Shift+.  | Move the focused app card left or right       | Desktop on a phone |
 | Escape                   | Close the menu, console, app cards or a popup | Desktop, Console   |
 
-In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window in the order they opened.
+In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window, in the same order as the cards on a phone.
 
 ## Tests on a real GPU
 
