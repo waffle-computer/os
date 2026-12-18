@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { LayoutMode } from '../../src/wm'
 import { command, submit } from './console'
 import {
   FIRST_TERMINAL,
@@ -50,6 +51,8 @@ test('a terminal window costs one WebAssembly memory and gives it back', async (
 test('terminals on one emulator keep their own screens', async ({ page }) => {
   test.setTimeout(180_000)
   const desktop = await openDesktop(page)
+  // Side by side, so that a click reaches either window.
+  await desktop.evaluate((d, layout) => d.setLayoutMode(layout), LayoutMode.Tiling)
   await command(page, 'echo first', 'first')
   const untouched = await screen(page)
 
