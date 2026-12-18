@@ -1,4 +1,4 @@
-import type { WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
 export const FdKind = {
   File: 'file',
   PipeRead: 'pipe-read',
@@ -145,7 +145,7 @@ export interface SurfaceCommitEvent {
   readonly viewport: ViewportSnapshot | null
   readonly windowGeometry: Rect | null
   /** The window manager's serial of the configure this commit answers. */
-  readonly answers: number
+  readonly answers: ConfigureSerial
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   /** This commit added or reordered subsurfaces. */
