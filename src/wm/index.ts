@@ -32,6 +32,7 @@ export {
   type ArrangeResult,
   type RefusalValue,
 } from './engine/arrange'
+export { type WindowConfigure } from './engine/configures'
 export {
   DestinationKind,
   Direction,
@@ -46,13 +47,7 @@ export {
   type WmCommand,
   type WmCommandKindValue,
 } from './engine/commands'
-export {
-  WmEngine,
-  WmReentryError,
-  type EngineInit,
-  type WindowConfigure,
-  type WmEffectsPort,
-} from './engine/engine'
+export { WmEngine, WmReentryError, type EngineInit, type WmEffectsPort } from './engine/engine'
 export { windowLabel, type OutputView, type WindowView, type WmFrame } from './engine/frame'
 export {
   clampSizeToConstraints,
