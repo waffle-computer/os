@@ -151,6 +151,23 @@ test('a resize at the prompt keeps what a background job printed', async ({ page
   await expect.poll(() => screen(page)).toMatch(/one\ntwo\n(.*\n)*.*kept!$/)
 })
 
+test('text before the prompt, such as a Python environment, stays on its line', async ({
+  page,
+}) => {
+  await start(page)
+  await submit(page, 'PS1="(env) $PS1"')
+  const prompt = async () => (await screen(page)).split('\n').slice(1).join('\n')
+  await expect.poll(prompt).toMatch(/\n\(env\) ~ \$$/)
+  await page.keyboard.type('echo one')
+  await resizeBothWays(page)
+  await page.keyboard.press('Control+r')
+  await page.keyboard.type('PS')
+  await expect.poll(prompt).toContain("(reverse-i-search)`PS'")
+  await page.keyboard.press('Control+g')
+  await page.keyboard.type('!')
+  await expect.poll(prompt).toMatch(/PS1="\(env\) \$PS1"\n\(env\) ~ \$ echo one!$/)
+})
+
 test('a resize keeps every line of the command being typed', async ({ page }) => {
   await start(page)
   await submit(page, 'for i in 1; do')
