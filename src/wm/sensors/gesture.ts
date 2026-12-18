@@ -17,7 +17,7 @@ export type GestureEnd =
   | { readonly kind: typeof GestureEndKind.Release; readonly release: SwipeRelease }
   | { readonly kind: typeof GestureEndKind.Tap | typeof GestureEndKind.Cancel }
 
-/** What a press on one surface reports; all distances are from the press. */
+/** What a press on one surface reports; all distances are from the press, or its `restart`. */
 export interface GestureHandler {
   /** A primary press landed on the surface; `false` leaves it to others. */
   press(event: PointerEvent): boolean
@@ -37,8 +37,9 @@ interface CaptureTarget {
 
 interface Press {
   readonly pointerId: number
-  readonly x: number
-  readonly y: number
+  /** Where the pointer's travel is measured from. */
+  x: number
+  y: number
   readonly time: number
   readonly tracker: SwipeTracker
   readonly abort: AbortController
@@ -91,6 +92,15 @@ export class GestureSensor implements EventListenerObject {
     this.#end(press)
     this.#handler.end(CANCEL)
     return press.dragging
+  }
+
+  /** The press goes on from where the pointer was last seen, with no travel or speed yet. */
+  restart(): void {
+    const press = this.#press
+    if (!press) return
+    press.x = press.lastX
+    press.y = press.lastY
+    press.tracker.forget()
   }
 
   handleEvent(event: Event): void {

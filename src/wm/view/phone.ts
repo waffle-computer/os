@@ -262,6 +262,7 @@ export class PhoneView {
   /** Follows the engine's windows: their order, and which of them is in front. */
   #follow(output: OutputView, wasActive: boolean): void {
     const prev = this.#order
+    const front = this.#recent[0]
     // The engine only falls back to the last used app still there: any other front was brought.
     const fallback = this.#recent.find((id) => output.recentIds.includes(id))
     this.#order = output.windowIds
@@ -275,21 +276,30 @@ export class PhoneView {
     if (!reordered && !brought) return
     if (reordered) this.#forget(new Set(this.#order))
     if (this.#overview && reordered) this.#keepCentred(prev)
-    if (!this.#overview) this.#followApp(prev, brought)
+    if (!this.#overview) this.#followApp(prev, this.#carriesOn(front, brought))
     this.#regrip()
   }
 
   /**
-   * Outside the overview the strip shows the front app at once, whatever opened or closed. A
-   * switch or handle drag under way stays on its app, unless that app closed or another was
-   * `brought` to the front: the strip then centres the front app.
+   * Whether a switch may stay on its app. One under a finger does while the `front` app stays in
+   * front; one let go of does until another app is `brought` there, so it still lands when the app
+   * it left closes.
    */
-  #followApp(prev: readonly string[], brought: boolean): void {
+  #carriesOn(front: string | undefined, brought: boolean): boolean {
+    if (this.#drag) return this.#recent[0] === front
+    return this.#going !== null && !brought
+  }
+
+  /**
+   * Outside the overview the strip shows the front app at once, whatever opened or closed. A
+   * switch that `carriesOn` stays on its app while that app is open; under any other the strip
+   * centres the front app, and a finger on the handle starts over from there.
+   */
+  #followApp(prev: readonly string[], carriesOn: boolean): void {
     const drag = this.#drag?.kind === DragKind.Handle ? this.#drag : null
     const from = Math.round(drag ? drag.slot : this.#motion.slot.target)
     const app = prev[from]
-    const switching = !brought && (drag !== null || this.#going !== null)
-    const kept = switching && app !== undefined ? this.#order.indexOf(app) : -1
+    const kept = carriesOn && app !== undefined ? this.#order.indexOf(app) : -1
     if (kept >= 0) {
       this.#motion.shift(kept - from)
       if (drag) drag.slot = kept
@@ -301,10 +311,13 @@ export class PhoneView {
       this.#motion.jump(front)
       return
     }
-    // What the strip carried when the finger caught it, and what the finger pulled, were measured
-    // from an app that is gone from there.
+    // What the strip carried, and the finger's pull and speed, were toward another app's neighbours.
     this.#motion.slot.jump(front.slot)
     drag.slot = front.slot
+    drag.baseY += drag.dy
+    drag.dx = 0
+    drag.dy = 0
+    this.#handleSensor.restart()
   }
 
   /** The windows changed under a drag: the finger goes on from what the strip draws now. */

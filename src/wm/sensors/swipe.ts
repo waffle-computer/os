@@ -60,6 +60,11 @@ export class SwipeTracker {
     this.#trim(time)
   }
 
+  /** Drops the moves so far: only those that follow count toward the velocity. */
+  forget(): void {
+    this.#samples = []
+  }
+
   /** Velocity in px/ms at `now`; a finger that rested before lifting has none. */
   velocity(now: number = this.#lastTime): Point {
     this.#trim(now)
