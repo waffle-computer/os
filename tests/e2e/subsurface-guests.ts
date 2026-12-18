@@ -384,6 +384,9 @@ export function buildPopupSubsurfaceGuestWasm(): Promise<Uint8Array> {
   })
 }
 
+/** A popup is centred on the corner of its window. */
+export const POPUP_OPENS_AT = { x: -POPUP_SIZE / 2, y: -POPUP_SIZE / 2 } as const
+
 /** How far a click moves the guest's popup. */
 export const POPUP_MOVE = { x: 90, y: 70 } as const
 

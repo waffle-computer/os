@@ -40,15 +40,18 @@ describe('a popup that is repositioned', () => {
     await page().send(openPopup.slice(0, -1), beforeCommit, openPopup.slice(-1))
     await ackConfigure(page().gate, Id.ChildXdg)
   }
+  const drawPopup = async () => {
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    await page().until(
+      () => shownFrames()?.length === 1,
+      () => 'the popup to open',
+    )
+  }
 
   describe('once it is open', () => {
     beforeEach(async () => {
       await openWindowAndPopup()
-      await page().send(draw(Id.Child, Id.SmallBuffer))
-      await page().until(
-        () => shownFrames()?.length === 1,
-        () => 'the popup to open',
-      )
+      await drawPopup()
       expect(at()).toEqual(OPENED_AT)
     })
 
@@ -157,11 +160,7 @@ describe('a popup that is repositioned', () => {
       [XdgPopupEvent.Configure, [x, y, WIDE, WIDE]],
       [XdgSurfaceEvent.Configure, [expect.any(Number)]],
     ])
-    await page().send(draw(Id.Child, Id.SmallBuffer))
-    await page().until(
-      () => shownFrames()?.length === 1,
-      () => 'the popup to open',
-    )
+    await drawPopup()
     expect(at()).toEqual(movedBy(30, 20))
   })
 })
