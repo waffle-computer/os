@@ -271,7 +271,7 @@ function handleXdgSurface(
   }
   if (opcode === XdgSurfaceRequest.AckConfigure) {
     const { width, height } = ackXdgConfigure(xdgSurface, asUint(args[0]))
-    conn.webGpu.resize(xdgSurface.surface, width, height)
+    conn.webGpu.resize(xdgSurface.surface, width, height, xdgSurface.windowGeometry)
     if (xdgSurface.pendingConfigures.length === 0 && xdgSurface.toplevel) {
       conn.flushCoalescedToplevelConfigure(xdgSurface.toplevel)
     }

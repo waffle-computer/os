@@ -39,6 +39,18 @@ export function describe(error: unknown) {
   return typeof error === 'string' && error ? error : 'Unknown error'
 }
 
+/** A full stop or the like, which a closing bracket or quote may follow. */
+const SENTENCE_END = /[.!?…][)\]"'”’]*$/
+
+/** Joins the parts there are, each ended as a sentence: an error's own text may lack a full stop. */
+export function sentences(...parts: readonly (string | undefined)[]): string {
+  return parts
+    .map((part) => part?.trim() ?? '')
+    .filter(Boolean)
+    .map((part) => (SENTENCE_END.test(part) ? part : `${part}.`))
+    .join(' ')
+}
+
 const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
 
 interface Advice {
@@ -89,9 +101,9 @@ function classify(error: unknown): StorageVerdict | undefined {
 /** The Failed state fields for a startup error: its code, the browser's text and a remedy. */
 export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detail' | 'remedy'> {
   const verdict = classify(error)
-  if (!verdict) return { message: describe(error) }
+  if (!verdict) return { message: sentences(describe(error)) }
   const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
-  const message = [lead, describe(error), hint].filter(Boolean).join(' ')
+  const message = sentences(lead, describe(error), hint)
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
 }
 
@@ -114,7 +126,7 @@ export function lossFailure(
 ): Required<Pick<State, 'message' | 'code' | 'detail' | 'remedy'>> {
   const { lead, hint } = LOSS_ADVICE[loss.reason]
   return {
-    message: [lead, loss.message, hint].filter(Boolean).join(' '),
+    message: sentences(lead, loss.message, hint),
     code: VfsErrorCode.OwnerLost,
     detail: loss.message,
     remedy: Remedy.Retry,

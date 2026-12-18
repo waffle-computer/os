@@ -1,4 +1,4 @@
-import type { WindowRect } from '../contract'
+import { DEFAULT_CONSTRAINTS, type WindowConstraints, type WindowRect } from '../contract'
 import { LayoutConst, type Size } from './geometry'
 import {
   WindowFill,
@@ -19,6 +19,18 @@ export function requestedFill(win: Pick<WmWindow, 'requested'>): WindowFillValue
 export function contentSize(rect: WindowRect, borderless: boolean): Size {
   const chrome = borderless ? 0 : LayoutConst.TitleBarHeightPx
   return { width: rect.width, height: Math.max(1, rect.height - chrome) }
+}
+
+/** The limits on a window's frame, given its client's limits on its own content (0: none). */
+export function frameConstraints(content: WindowConstraints): WindowConstraints {
+  const { minWidth, minHeight, maxWidth, maxHeight } = content
+  const chrome = LayoutConst.TitleBarHeightPx
+  return {
+    minWidth: minWidth || DEFAULT_CONSTRAINTS.minWidth,
+    minHeight: minHeight ? minHeight + chrome : DEFAULT_CONSTRAINTS.minHeight,
+    maxWidth,
+    maxHeight: maxHeight ? maxHeight + chrome : DEFAULT_CONSTRAINTS.maxHeight,
+  }
 }
 
 /** A window filling `area`: fullscreen without its title bar, maximized with it. */

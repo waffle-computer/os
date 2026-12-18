@@ -1,6 +1,9 @@
 import wabt from 'wabt'
 import {
   InterfaceName as I,
+  WlPointerButtonState,
+  WlPointerEvent,
+  WlSeatRequest,
   WlShmFormat,
   WlShmPoolRequest,
   WlShmRequest,
@@ -21,6 +24,17 @@ import { buildWaylandUnixAddr, toWatHex } from './wayland-client'
 export const RESIZABLE_CLIENT_SIZE = { width: 320, height: 240 } as const
 export const RESIZABLE_CLIENT_TITLE = 'waffle-resizable'
 
+/** Surface the client draws around its window, as toolkits do for drop shadows. */
+export interface ShadowMargins {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+const NO_SHADOW: ShadowMargins = { left: 0, top: 0, right: 0, bottom: 0 }
+
+const SEAT_GLOBAL = 6
 const VIEWPORTER_GLOBAL = 8
 const BUFFER_PX = 64
 const POOL_BYTES = BUFFER_PX * BUFFER_PX * 4
@@ -32,25 +46,30 @@ const Guest = {
   Pixels: 0x4000,
 } as const
 
-/** Where the guest patches `Frame` before sending it: request arguments start 8 bytes in. */
+/** Request arguments start 8 bytes into a message. */
+const ARGUMENTS = 8
 const ACK_BYTES = 12
-const FramePatch = {
-  Serial: Guest.Frame + 8,
-  Width: Guest.Frame + ACK_BYTES + 8,
-  Height: Guest.Frame + ACK_BYTES + 12,
-} as const
 
 /**
  * A Wayland client that takes every size it is configured to, like a toolkit window: each
  * `xdg_surface.configure` is acknowledged and answered with one frame of that size. A 64x64
  * buffer is scaled to it through `wp_viewport`, so no size needs a new buffer. It exits on
  * `xdg_toplevel.close`.
+ *
+ * A press resizes the window so that its bottom right corner is where the pointer was, which
+ * makes both the size and the pointer position the client's own. With a `shadow`, each frame is
+ * that much larger than the window and sets the window geometry to leave it out.
  */
-export async function buildWaylandResizableGuestWasm(): Promise<Uint8Array> {
+export async function buildWaylandResizableGuestWasm(shadow?: ShadowMargins): Promise<Uint8Array> {
+  const margins = shadow ?? NO_SHADOW
+  const marginX = margins.left + margins.right
+  const marginY = margins.top + margins.bottom
   const address = buildWaylandUnixAddr()
   const setup = buildToplevelSetupBatch(RESIZABLE_CLIENT_TITLE, [
     bindWaylandGlobal(VIEWPORTER_GLOBAL, I.WpViewporter, 1, 6),
     encodeWaylandReq(6, I.WpViewporter, WpViewporterRequest.GetViewport, [7, 10]),
+    bindWaylandGlobal(SEAT_GLOBAL, I.WlSeat, 7, 13),
+    encodeWaylandReq(13, I.WlSeat, WlSeatRequest.GetPointer, [14]),
   ])
   const pool = concatWaylandBytes([
     encodeWaylandReq(4, I.WlShm, WlShmRequest.CreatePool, [20, 0, POOL_BYTES]),
@@ -63,16 +82,33 @@ export async function buildWaylandResizableGuestWasm(): Promise<Uint8Array> {
       WlShmFormat.Xrgb8888,
     ]),
   ])
+  const { width, height } = RESIZABLE_CLIENT_SIZE
+  const geometry = encodeWaylandReq(11, I.XdgSurface, XdgSurfaceRequest.SetWindowGeometry, [
+    margins.left,
+    margins.top,
+    width,
+    height,
+  ])
+  const geometryBytes = shadow ? geometry.byteLength : 0
   const frame = concatWaylandBytes([
     encodeWaylandReq(11, I.XdgSurface, XdgSurfaceRequest.AckConfigure, [0]),
+    geometry.subarray(0, geometryBytes),
     encodeWaylandReq(7, I.WpViewport, WpViewportRequest.SetDestination, [
-      RESIZABLE_CLIENT_SIZE.width,
-      RESIZABLE_CLIENT_SIZE.height,
+      width + marginX,
+      height + marginY,
     ]),
     encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
     encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, BUFFER_PX, BUFFER_PX]),
     encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.Commit),
   ])
+
+  const unacked = Guest.Frame + ACK_BYTES
+  const geometrySize = unacked + ARGUMENTS + 8
+  const surfaceSize = unacked + geometryBytes + ARGUMENTS
+  const setGeometrySize = shadow
+    ? `(i32.store (i32.const ${geometrySize}) (local.get $width))
+    (i32.store (i32.const ${geometrySize + 4}) (local.get $height))`
+    : ''
 
   const wat = `
 (module
@@ -94,6 +130,9 @@ export async function buildWaylandResizableGuestWasm(): Promise<Uint8Array> {
   ;; Scratch: 0x0100 socket, 0x0104 memfd, 0x0108 length out, 0x010c flags out, 0x0110 fd count out,
   ;; 0x0120 iovec, 0x1000..0x2fff received events.
   (global $sock (mut i32) (i32.const 0))
+  ;; Where the pointer is on the surface, as 24.8 fixed-point numbers.
+  (global $x (mut i32) (i32.const 0))
+  (global $y (mut i32) (i32.const 0))
 
   (func $check (param $failed i32) (param $code i32)
     (if (local.get $failed) (then (call $proc_exit (local.get $code)))))
@@ -124,6 +163,29 @@ export async function buildWaylandResizableGuestWasm(): Promise<Uint8Array> {
       (call $fd_pwrite (i32.load (i32.const 0x0104)) (i32.const 0x0120) (i32.const 1) (i64.const 0) (i32.const 0x0108))
       (i32.const 11)))
 
+  ;; Every later frame shows a window of this size.
+  (func $resize (param $width i32) (param $height i32)
+    ${setGeometrySize}
+    (i32.store (i32.const ${surfaceSize}) (i32.add (local.get $width) (i32.const ${marginX})))
+    (i32.store (i32.const ${surfaceSize + 4}) (i32.add (local.get $height) (i32.const ${marginY}))))
+
+  (func $pointer (param $at i32) (param $opcode i32)
+    (if (i32.eq (local.get $opcode) (i32.const ${WlPointerEvent.Enter}))
+      (then
+        (global.set $x (i32.load offset=16 (local.get $at)))
+        (global.set $y (i32.load offset=20 (local.get $at)))))
+    (if (i32.eq (local.get $opcode) (i32.const ${WlPointerEvent.Motion}))
+      (then
+        (global.set $x (i32.load offset=12 (local.get $at)))
+        (global.set $y (i32.load offset=16 (local.get $at)))))
+    (if (i32.ne (local.get $opcode) (i32.const ${WlPointerEvent.Button})) (then (return)))
+    (if (i32.ne (i32.load offset=20 (local.get $at)) (i32.const ${WlPointerButtonState.Pressed}))
+      (then (return)))
+    (call $resize
+      (i32.sub (i32.shr_s (global.get $x) (i32.const 8)) (i32.const ${margins.left}))
+      (i32.sub (i32.shr_s (global.get $y) (i32.const 8)) (i32.const ${margins.top})))
+    (call $send (i32.const ${unacked}) (i32.const ${frame.byteLength - ACK_BYTES}) (i32.const 0)))
+
   ;; Handles the event at $at: its object, opcode, and arguments from $at + 8.
   (func $event (param $at i32)
     (local $object i32)
@@ -135,15 +197,18 @@ export async function buildWaylandResizableGuestWasm(): Promise<Uint8Array> {
       (then
         (if (i32.load offset=8 (local.get $at))
           (then
-            (i32.store (i32.const ${FramePatch.Width}) (i32.load offset=8 (local.get $at)))
-            (i32.store (i32.const ${FramePatch.Height}) (i32.load offset=12 (local.get $at)))))))
+            (call $resize
+              (i32.load offset=8 (local.get $at))
+              (i32.load offset=12 (local.get $at)))))))
+    (if (i32.eq (local.get $object) (i32.const 14))
+      (then (call $pointer (local.get $at) (local.get $opcode))))
     ;; xdg_toplevel.close
     (if (i32.and (i32.eq (local.get $object) (i32.const 12)) (i32.eq (local.get $opcode) (i32.const 1)))
       (then (call $proc_exit (i32.const 0))))
     ;; xdg_surface.configure
     (if (i32.and (i32.eq (local.get $object) (i32.const 11)) (i32.eqz (local.get $opcode)))
       (then
-        (i32.store (i32.const ${FramePatch.Serial}) (i32.load offset=8 (local.get $at)))
+        (i32.store (i32.const ${Guest.Frame + ARGUMENTS}) (i32.load offset=8 (local.get $at)))
         (call $send (i32.const ${Guest.Frame}) (i32.const ${frame.byteLength}) (i32.const 0)))))
 
   (func (export "_start")

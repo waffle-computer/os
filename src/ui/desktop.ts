@@ -10,8 +10,7 @@ import {
   type KeyboardClient,
   type LayerEntry,
   type ShellModeValue,
-  type Size,
-  type WindowStateFlagValue,
+  type WindowConfigure,
 } from '../wm'
 import { TouchKeys } from './accessory'
 import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
@@ -202,14 +201,8 @@ class Shell implements ShellWmCallbacks {
     void session.open()
   }
 
-  configure(
-    id: string,
-    size: Size,
-    states: readonly WindowStateFlagValue[],
-    force: boolean,
-    serial: number,
-  ): void {
-    this.#compositor?.handleWindowConfigure(id, size, states, force, serial)
+  configure(configure: WindowConfigure): void {
+    this.#compositor?.handleWindowConfigure(configure)
   }
 
   focusChanged(focusedId: string | null): void {

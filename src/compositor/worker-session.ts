@@ -17,6 +17,7 @@ import { SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
 import { BufferKind } from './webgpu'
 import { ProtocolError } from './wire'
+import type { ToplevelConfigureSpec } from './xdg'
 import {
   PixelFormatName,
   WorkerInType,
@@ -190,15 +191,7 @@ export class CompositorWorkerSession {
         this.#server?.tickFrame(msg.timestampMs)
         return
       case WorkerInType.ConfigureToplevel:
-        this.#configureToplevel(
-          msg.connectionGen,
-          msg.toplevelId,
-          msg.width,
-          msg.height,
-          msg.states,
-          msg.force,
-          msg.wmSerial,
-        )
+        this.#configureToplevel(msg.connectionGen, msg.toplevelId, msg.configure)
         return
       case WorkerInType.CloseToplevel:
         this.#closeToplevel(msg.connectionGen, msg.toplevelId)
@@ -946,16 +939,12 @@ export class CompositorWorkerSession {
   #configureToplevel(
     connectionGen: number,
     toplevelId: number,
-    width: number,
-    height: number,
-    states: readonly number[],
-    force: boolean,
-    wmSerial: number,
+    configure: ToplevelConfigureSpec,
   ): void {
     const conn = this.#server?.getConnection(connectionGen)
     const toplevel = conn?.getToplevel(toplevelId)
     if (!conn || !toplevel || toplevel.destroyed) return
-    conn.requestToplevelConfigure(toplevel, width, height, states, force, wmSerial)
+    conn.requestToplevelConfigure(toplevel, configure)
   }
 
   #closeToplevel(connectionGen: number, toplevelId: number): void {

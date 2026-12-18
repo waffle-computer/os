@@ -1,4 +1,5 @@
 import type {
+  ConfigureSerial,
   LayoutModeValue,
   ResizeEdgeValue,
   ViewportMetrics,
@@ -78,7 +79,7 @@ export type WmCommand =
       readonly width: number
       readonly height: number
       /** The serial of the last configure the client had acknowledged when it committed. */
-      readonly answers: number
+      readonly answers: ConfigureSerial
     }
   | {
       readonly kind: typeof WmCommandKind.StateRequest
