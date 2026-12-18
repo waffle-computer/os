@@ -21,17 +21,22 @@ async function openKeyboard(page: Page): Promise<void> {
   await expect.poll(() => mainHeight(page)).toBe(FITTED)
 }
 
-/** Opens the overview from the pill and samples `<main>` and the card as each frame is drawn. */
+/** Opens the overview from the pill and samples `<main>`, a window and its card in each frame. */
 function heightsWhileOpening(page: Page, frames: number) {
   return page.evaluate(
     async ({ frames, id }) => {
       const main = document.querySelector('main')!
       const front = document.querySelector<HTMLElement>(`.wos-overview [data-card-id="${id}"]`)!
+      const win = document.querySelector<HTMLElement>(`.wos-win[data-window-id="${id}"]`)!
       document.querySelector<HTMLElement>('.wos-top-bar [data-action="overview"]')!.click()
-      const samples: { main: number; card: number }[] = []
+      const samples: { main: number; app: number; card: number }[] = []
       for (let frame = 0; frame < frames; frame++) {
         await new Promise(requestAnimationFrame)
-        samples.push({ main: main.offsetHeight, card: front.offsetHeight })
+        samples.push({
+          main: main.offsetHeight,
+          app: win.offsetHeight,
+          card: front.offsetHeight,
+        })
       }
       return samples
     },
@@ -75,11 +80,13 @@ test('the overview opens at full height while the closing keyboard still covers 
   page,
 }) => {
   await openDesktop(page)
-  const app = await windowFrame(page, FIRST_TERMINAL).evaluate((el: HTMLElement) => el.offsetHeight)
+  const app = (await windowFrame(page, FIRST_TERMINAL).boundingBox())!
   await openKeyboard(page)
 
   const samples = await heightsWhileOpening(page, 5)
-  expect(samples).toEqual(samples.map(() => ({ main: FULL, card: app })))
+  // The card shows the touch keys too, down to the bottom of the screen.
+  const full = { main: FULL, app: app.height, card: FULL - app.y }
+  expect(samples).toEqual(samples.map(() => full))
   await expect(glass(page)).toBeVisible()
 
   // The old height, reported again after the keyboard closed, changes nothing.
