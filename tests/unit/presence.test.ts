@@ -203,6 +203,19 @@ test('storage a suspended tab holds shows while booting, and clears once the pag
   await harness.session.close()
 })
 
+test('a page waiting for a tab from before a clear says so until it starts', async () => {
+  const harness = fixture()
+  const { opened, presence } = await following(harness)
+  presence.set({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Booting, wait: Wait.OldPage })
+  expect(harness.session.state.message).toContain('Close that tab')
+  presence.start()
+  await opened
+  expect(harness.session.state.phase).toBe(Phase.Ready)
+  expect(harness.session.state.wait).toBeUndefined()
+  await harness.session.close()
+})
+
 test('closing a follower leaves presence and stops', async () => {
   const harness = fixture()
   const { opened, presence } = await following(harness)
