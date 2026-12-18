@@ -92,18 +92,18 @@ describe('a client cursor', () => {
     const [first] = cursors()
     const size = first!.pixels!.byteLength
 
-    // The buffer is the client's again, which may draw in it or destroy it.
+    // The buffer is the client's again, which may draw in it. Any read waits from here on.
     gate.hold(WIDE)
-    await gate.send(CLIENT, [
-      setCursor(serial, NO_BUFFER),
-      setCursor(serial, Id.Child),
-      destroyBuffer(Id.WideBuffer),
-      setCursor(serial, Id.Child),
-    ])
+    await gate.send(CLIENT, [setCursor(serial, NO_BUFFER), setCursor(serial, Id.Child)])
+    await cursorsArrive(3)
+    await gate.send(CLIENT, [])
+    expect(releases()).toBe(1)
+
+    // It may also destroy the buffer, which then can't be released or read again.
+    await gate.send(CLIENT, [destroyBuffer(Id.WideBuffer), setCursor(serial, Id.Child)])
     await cursorsArrive(4)
     expect(cursors().map(({ hidden }) => hidden)).toEqual([false, true, false, false])
     expect(cursors().at(-1)!.pixels!.byteLength).toBe(size)
-    expect(releases()).toBe(1)
   })
 
   test('set again while its image is read shows twice, for one release', async () => {

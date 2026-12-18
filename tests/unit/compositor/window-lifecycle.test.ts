@@ -5,8 +5,9 @@ import {
   XdgSurfaceEvent,
   XdgToplevelEvent,
 } from '../../../src/compositor/index'
+import { ResizeEdge, WindowStateKey, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { GpuPainter } from './gpu-painter'
-import { installPage, layer, recordSizes, type Page } from './page-harness'
+import { installPage, layer, type Page } from './page-harness'
 import {
   ackConfigure,
   CLIENT,
@@ -18,6 +19,7 @@ import {
   getXdgSurface,
   Id,
   makeSubsurface,
+  openOther,
   openPopup,
   setGeometry,
   setMaxSize,
@@ -106,20 +108,6 @@ describe('a window with a new role object on the same xdg_surface', () => {
 describe('a window that is asked for something new', () => {
   const page = installPage()
 
-  test('has answered once it commits, also without a new frame', async () => {
-    await page().send(draw(Id.Parent, Id.WideBuffer))
-    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
-    const sizes = recordSizes(page())
-    await page().maximize(true)
-    expect(sizes()).toEqual([])
-    await page().send(commit(Id.Parent))
-    await page().until(
-      () => sizes().length > 0,
-      () => 'the window to answer its configure',
-    )
-    expect(sizes()).toMatchObject([{ width: WIDE, height: WIDE }])
-  })
-
   test('takes the size limits of the client with its next commit', async () => {
     // Without a minimum of its own, the window gets one that is larger than these frames.
     await page().send(setMinSize(Id.ParentRole, 1, 1), draw(Id.Parent, Id.WideBuffer))
@@ -145,6 +133,118 @@ describe('a window that is asked for something new', () => {
     page().step()
     await page().send()
     expect(widths()).toEqual([SMALL])
+  })
+})
+
+describe('a window that commits without a frame once it has agreed to a configure', () => {
+  const page = installPage()
+  const SIZE = 400
+  const WIDER = 500
+  const FILLING = 700
+  let painter: GpuPainter
+  let agreed: number
+
+  const id = () => Array.from(page().host.mounts.keys())[0]!
+  const run = (...commands: readonly WmCommand[]) => page().host.engine.run(commands)
+  const rect = () => page().host.engine.frame.get().windows.get(id())!.rect
+  const maximize = (value: boolean) =>
+    run({ kind: WmCommandKind.StateRequest, id: id(), state: WindowStateKey.Maximized, value })
+  const dragLeftEdge = (dx: number) =>
+    run(
+      { kind: WmCommandKind.BeginResize, id: id(), edge: ResizeEdge.Left },
+      { kind: WmCommandKind.PointerDelta, dx, dy: 0 },
+      { kind: WmCommandKind.EndInteraction },
+    )
+
+  /** The size that the client was last asked for. */
+  const asked = () => {
+    const isConfigure = ({ objectId, opcode }: { objectId: number; opcode: number }) =>
+      objectId === Id.ParentRole && opcode === XdgToplevelEvent.Configure
+    const [width, height] = page().gate.events(CLIENT).findLast(isConfigure)!.args
+    return { width, height }
+  }
+
+  /** Agrees to every configure that is on its way, each with a commit that brings no frame. */
+  const agree = async () => {
+    page().step()
+    await page().send()
+    while (configures(page()) > agreed) {
+      agreed = configures(page())
+      await ackConfigure(page().gate, Id.ParentXdg)
+      await page().send(commit(Id.Parent))
+      page().step()
+      await page().send()
+    }
+  }
+
+  const drawAt = async (size: number) => {
+    await painter.bind()
+    await page().send(painter.draw(size))
+    await page().until(
+      () => page().screen()[Id.Parent]?.[0] === layer(Id.Parent, size),
+      () => `the window to show its frame of ${size}`,
+    )
+  }
+
+  const focusAnotherWindow = async () => {
+    await page().send(openOther)
+    await ackConfigure(page().gate, Id.OtherXdg)
+    await page().send(draw(Id.Other, Id.WideBuffer))
+    await page().until(
+      () => Id.Other in page().screen(),
+      () => 'the other window to open',
+    )
+    expect(page().host.engine.focusedId).not.toBe(id())
+  }
+
+  beforeEach(async () => {
+    agreed = configures(page())
+    painter = new GpuPainter(page(), Id.Parent)
+    await drawAt(SIZE)
+    await agree()
+  })
+
+  test('keeps its right edge where it was when its left one is dragged', async () => {
+    const { x } = rect()
+    dragLeftEdge(SIZE - WIDER)
+    await agree()
+    expect(asked()).toEqual({ width: WIDER, height: SIZE })
+    await drawAt(WIDER)
+    expect(rect()).toMatchObject({ x: x + SIZE - WIDER, width: WIDER })
+  })
+
+  test('is not asked for its maximized size again before it draws at the old one', async () => {
+    maximize(true)
+    await agree()
+    await drawAt(FILLING)
+    maximize(false)
+    await agree()
+    const before = configures(page())
+    await focusAnotherWindow()
+    await agree()
+    expect(configures(page())).toBe(before + 1)
+    expect(asked()).toEqual({ width: SIZE, height: SIZE })
+  })
+
+  test('hears of everything that follows, and keeps its size with its next frame', async () => {
+    const { x } = rect()
+    const refused = { width: WIDER, height: SIZE }
+    dragLeftEdge(SIZE - WIDER)
+    await agree()
+    expect(asked()).toEqual(refused)
+    maximize(true)
+    await agree()
+    expect(asked().width).toBeGreaterThan(WIDER)
+    maximize(false)
+    await agree()
+    expect(asked()).toEqual(refused)
+    await focusAnotherWindow()
+    await agree()
+    await drawAt(SIZE)
+    run({ kind: WmCommandKind.Focus, id: id() })
+    await agree()
+    expect(asked()).toEqual({ width: SIZE, height: SIZE })
+    expect(rect()).toMatchObject({ x, width: SIZE })
   })
 })
 
