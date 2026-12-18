@@ -463,14 +463,20 @@ test("a window opened while Terminal 1 starts takes none of Terminal 1's typing"
   await expect(page.locator('#console')).toBeHidden()
 })
 
-test('closing Terminal 1 while it starts leaves the keyboard with the window opened since', async ({
-  page,
-}) => {
+/** Boots Desktop and closes Terminal 1 while its port is held, with the holds for the next ones. */
+async function closeWhileStarting(page: Page) {
   const boot = await openBooting(page, ShellMode.Desktop)
   const terminals = await queueTerminals(page)
   boot.release()
   await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
   await closeWindow(page, FIRST_TERMINAL)
+  return terminals
+}
+
+test('closing Terminal 1 while it starts leaves the keyboard with the window opened since', async ({
+  page,
+}) => {
+  const terminals = await closeWhileStarting(page)
   await page.keyboard.press('Alt+Shift+Enter')
   await terminals.open(1)
   await ready(page)
@@ -487,11 +493,7 @@ test('closing Terminal 1 while it starts leaves the keyboard with the window ope
 test('the console comes forward when Terminal 1 is refused, not when it is closed', async ({
   page,
 }) => {
-  const boot = await openBooting(page, ShellMode.Desktop)
-  const terminals = await queueTerminals(page)
-  boot.release()
-  await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
-  await closeWindow(page, FIRST_TERMINAL)
+  const terminals = await closeWhileStarting(page)
   await terminals.open(0)
   await expect.poll(terminals.closed).toBe(1)
   await expect(page.getByText('No windows open')).toBeVisible()
