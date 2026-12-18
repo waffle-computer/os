@@ -146,7 +146,10 @@ test('a held card, its title and its edge are over every other card until it lan
   await openOn(page, 'terminal-3')
   const at = await visiblePart(card(page, 'terminal-3'))
   const all = { title: 1, border: 1 }
-  /** Holds the last card partly over a neighbour: `+ Term` to its right, an app to its left. */
+  /**
+   * Holds the last card partly over a neighbour: `+ Term` to its right, far enough for the name to
+   * reach it, or an app to its left.
+   */
   const holdOver = async (dx: number, dy: number) => {
     await pickUpCard(page, 'terminal-3', at)
     const to = { x: at.x + dx, y: at.y + dy }
@@ -156,8 +159,8 @@ test('a held card, its title and its edge are over every other card until it lan
     return to
   }
   for (const [dx, dy] of [
-    [60, 90],
-    [60, -40],
+    [140, 90],
+    [140, -40],
     [-60, 90],
     [-60, -40],
   ] as const) {
