@@ -2,7 +2,7 @@ import { CompositorHost } from '../compositor/host'
 import type { Session } from '../session/session'
 import type { ShellReadiness } from '../session/shell-startup'
 import { Phase, type State } from '../session/state'
-import { checkContext, describe } from '../session/storage'
+import { checkContext, describe, sentences } from '../session/storage'
 import type { View } from '../terminal/terminal'
 import {
   LayerKind,
@@ -165,6 +165,10 @@ class Shell implements ShellWmCallbacks {
       consoleInFront: () => this.#ui.consoleInFront(),
       controlChanged: (armed) => this.controlChanged(armed),
       shellChanged: (readiness) => this.#shellChanged(readiness),
+      refused: (message) => {
+        console.notice(message)
+        this.#recovery.notice(message)
+      },
       noneOpened: () => this.#ui.errorShown(),
       report: (message) => this.#report(message),
     })
@@ -186,8 +190,8 @@ class Shell implements ShellWmCallbacks {
       this.#keyTarget(),
     )
     const { frame } = this.#wm.engine
-    frame.subscribe((next) => this.#keys.render(next), this.#abort.signal)
-    this.#keys.render(frame.get())
+    frame.subscribe(() => this.#renderKeys(), this.#abort.signal)
+    this.#renderKeys()
     fitViewport(() => this.#fit())
     setController(this.#controller())
     typing.field.handTo(console)
@@ -216,7 +220,7 @@ class Shell implements ShellWmCallbacks {
       session = (await import('../session/browser')).session
     } catch (error) {
       this.#terminals.forgetFirst()
-      this.#recovery.unavailable(`${describe(error)} ${LOAD_HINT}`)
+      this.#recovery.unavailable(sentences(describe(error), LOAD_HINT))
       return
     }
     this.#session = session
@@ -378,6 +382,7 @@ class Shell implements ShellWmCallbacks {
         onClipboardStatus: (message) => this.#ui.visibleView().notice(message),
         onClipboardPending: (pending) => this.#ui.setPendingClipboard(pending),
         onError: (message) => this.#report(message),
+        onTextFieldKnown: () => this.#renderKeys(),
       })
     } catch {
       // The session closed or aborted before the Wayland listener came up.
@@ -428,6 +433,13 @@ class Shell implements ShellWmCallbacks {
       if (!accepted) return
     }
     await session.requestPowerAction(mode)
+  }
+
+  #renderKeys(): void {
+    const frame = this.#wm.engine.frame.get()
+    const { focusedId } = frame
+    const held = focusedId !== null && Boolean(this.#compositor?.awaitsTextField(focusedId))
+    this.#keys.render(frame, held)
   }
 
   /** What the touch keys type into. */
@@ -496,7 +508,7 @@ class Shell implements ShellWmCallbacks {
       overviewOpen: engine.layers.some((layer) => layer.kind === LayerKind.Overview),
       cursorCss: cursor?.css ?? null,
       cursorHotspot: cursor ? { x: cursor.hotspotX, y: cursor.hotspotY } : null,
-      imeEnabled: Boolean(compositor && compositor.imeElement === document.activeElement),
+      imeEnabled: compositor?.imeActive ?? false,
       popupCount: compositor?.popupCount ?? 0,
       waylandSurfaces: compositor?.surfaceCount ?? 0,
       gpuBindings: compositor?.gpuBindingCount ?? 0,

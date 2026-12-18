@@ -25,10 +25,10 @@ import {
   type PointerLockTarget,
 } from '../../../src/compositor'
 import {
+  acceptClient,
   bindWaylandGlobal,
   decodeWaylandEvents,
   encodeWaylandReq,
-  RecordingTransport,
 } from '../../wayland-helpers'
 
 export const Id = {
@@ -117,12 +117,7 @@ export function setup({ quotas = {}, mapped = true }: SetupOptions = {}) {
       onPointerLockCancelled: (_gen, token) => cancels.push(token),
     },
   })
-  const transport = new RecordingTransport()
-  const conn = server.accept(transport)
-  const send = (...messages: Uint8Array[]) => {
-    for (const message of messages) conn.feed(message)
-    server.dispatchTurn()
-  }
+  const { transport, conn, send } = acceptClient(server)
   send(
     encodeWaylandReq(Id.Display, InterfaceName.WlDisplay, WlDisplayRequest.GetRegistry, [
       Id.Registry,

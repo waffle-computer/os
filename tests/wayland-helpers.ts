@@ -15,6 +15,7 @@ import {
   type ClientTransport,
   type DecodedArg,
   type EncodeArg,
+  type WaylandServer,
 } from '../src/compositor/index'
 
 export interface DecodedWireEvent {
@@ -44,6 +45,17 @@ export class RecordingTransport implements ClientTransport {
   drainFds(): number[] {
     return this.sentFds.splice(0, this.sentFds.length)
   }
+}
+
+/** Connects a client. `send` hands the server some of its requests, which it handles in one turn. */
+export function acceptClient(server: WaylandServer) {
+  const transport = new RecordingTransport()
+  const conn = server.accept(transport)
+  const send = (...messages: Uint8Array[]) => {
+    for (const message of messages) conn.feed(message)
+    server.dispatchTurn()
+  }
+  return { transport, conn, send }
 }
 
 export function decodeWaylandEvents(

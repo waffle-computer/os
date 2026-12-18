@@ -76,8 +76,7 @@ test('a close that aborts a boot reports the boot runtime failing to let go', as
   await closing
 
   expect(harness.session.state).toMatchObject({ phase: Phase.Closed, synced: false })
-  expect(harness.session.state.message).toContain(CLOSE_FAILURE)
-  expect(harness.session.state.message).toContain(DISPOSE_FAILURE)
+  expect(harness.session.state.message).toBe(`${CLOSE_FAILURE} ${DISPOSE_FAILURE}.`)
 })
 
 test('a close during a reset reports the reset runtime failing to let go', async () => {

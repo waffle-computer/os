@@ -213,13 +213,22 @@ test('closing a follower leaves presence and stops', async () => {
   expect(presence.state.role).toBe(PresenceRole.Ended)
 })
 
+test('presence that fails under a running session closes it and says why', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const closed = reached(harness, ({ phase, closing }) => phase === Phase.Closed && !closing)
+  harness.presences[0]!.end(new Error('Web Locks failed'))
+  await closed
+  expect(harness.session.state.message).toBe('Web Locks failed.')
+})
+
 test('presence that fails while following is shown as a failure', async () => {
   const harness = fixture()
   const { opened, presence } = await following(harness)
   presence.follow()
   await opened
   presence.end(new Error('Web Locks failed'))
-  expect(harness.session.state).toMatchObject({ phase: Phase.Failed, message: 'Web Locks failed' })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Failed, message: 'Web Locks failed.' })
   harness.presenceControl.autoStart = true
   await harness.session.open()
   expect(harness.session.state.message).toBeUndefined()
@@ -505,7 +514,7 @@ test('presence failing while a superseded session joins again shows a failure to
   harness.presences[1]!.end(new Error(PRESENCE_FAILURE))
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    message: PRESENCE_FAILURE,
+    message: `${PRESENCE_FAILURE}.`,
     remedy: Remedy.Retry,
   })
   harness.presenceControl.autoStart = true
@@ -554,7 +563,7 @@ test('a superseded session that follows another tab fails when presence then fai
   presence.end(new Error(PRESENCE_FAILURE))
   expect(harness.session.state).toMatchObject({
     phase: Phase.Failed,
-    message: PRESENCE_FAILURE,
+    message: `${PRESENCE_FAILURE}.`,
     remedy: Remedy.Retry,
   })
   expect(harness.presences).toHaveLength(1)

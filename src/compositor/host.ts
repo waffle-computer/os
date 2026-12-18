@@ -55,6 +55,7 @@ import {
 } from './worker-protocol'
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
+const TEXT_FIELD_TAG = 'TEXTAREA'
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
 const BROWSER_DEFAULT_CHORD_CODES = new Set([
   'KeyC',
@@ -106,6 +107,8 @@ export interface CompositorHostOptions {
   readonly onClipboardStatus?: (message: string) => void
   readonly onClipboardPending?: (hasPending: boolean) => void
   readonly onError?: (message: string) => void
+  /** The app that `awaitsTextField` was true for has said whether it has one. */
+  readonly onTextFieldKnown?: () => void
 }
 
 /** What tells one surface from all others. */
@@ -257,6 +260,7 @@ export class CompositorHost {
   readonly #onClipboardStatus?: (message: string) => void
   readonly #onClipboardPending?: (hasPending: boolean) => void
   readonly #onError?: (message: string) => void
+  readonly #onTextFieldKnown?: () => void
   readonly #windows = new Map<string, MountedWindow>()
   readonly #windowById = new Map<string, MountedWindow>()
   readonly #windowBySurface = new Map<string, MountedWindow>()
@@ -286,6 +290,8 @@ export class CompositorHost {
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
   #focusedWayland: MountedWindow | null = null
+  /** The focused window, until its app says whether one of its text fields takes typing. */
+  #undecided: MountedWindow | null = null
   #pendingClipboardText: string | null = null
   #pendingPasteKey: PendingPasteKey | null = null
   #nextSelectionReqId = 1
@@ -299,6 +305,7 @@ export class CompositorHost {
     this.#onClipboardStatus = options.onClipboardStatus
     this.#onClipboardPending = options.onClipboardPending
     this.#onError = options.onError
+    this.#onTextFieldKnown = options.onTextFieldKnown
 
     const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
     this.#ime = new ImeBridge(overlayRoot, {
@@ -382,8 +389,9 @@ export class CompositorHost {
     return this.#popups.count
   }
 
-  get imeElement(): HTMLTextAreaElement {
-    return this.#ime.element
+  /** A text field of the focused app takes typing, and the page's focus is where that goes. */
+  get imeActive(): boolean {
+    return this.#ime.enabled && this.#ime.focused
   }
 
   get focusedWindowId(): string | null {
@@ -458,6 +466,8 @@ export class CompositorHost {
       })
       this.#ime.deactivate()
     }
+    const keepsTextField = next !== null && this.#keepsTextField(next)
+    this.#undecided = keepsTextField ? next : null
     this.#focusedWayland = next
     if (!next) return
     this.#worker.postMessage({
@@ -467,6 +477,10 @@ export class CompositorHost {
       surfaceIncarnation: next.surfaceIncarnation,
       keys: this.#keyboard.heldKeycodes,
     })
+    if (keepsTextField) {
+      this.#ime.focus()
+      return
+    }
     const tiState = this.#textInputStates.get(next.connectionGen)
     if (tiState && tiState.enabled) {
       this.#ime.updateState(tiState, true)
@@ -478,14 +492,37 @@ export class CompositorHost {
     }
   }
 
+  /**
+   * Whether the app in this window, which has the focus or is about to get it, has yet to say if
+   * one of its text fields takes typing. Until then the page's focus stays in a text field, so an
+   * on-screen keyboard neither closes nor opens again and nothing is laid out for it twice.
+   */
+  awaitsTextField(windowId: string): boolean {
+    const win = this.#windowById.get(windowId)
+    if (!win) return false
+    return win === this.#focusedWayland ? win === this.#undecided : this.#keepsTextField(win)
+  }
+
+  /** Focus moves from a text field to an app that is not known to have one. */
+  #keepsTextField(win: MountedWindow): boolean {
+    if (this.#textInputStates.get(win.connectionGen)?.enabled) return false
+    return win.surfaceHost.ownerDocument.activeElement?.tagName === TEXT_FIELD_TAG
+  }
+
+  /** The app has handled the focus: without a text field, the page's focus goes to its surface. */
+  #settleTextField(win: MountedWindow, enabled: boolean): void {
+    if (this.#undecided !== win) return
+    this.#undecided = null
+    if (!enabled && this.#ime.focused) win.surfaceHost.focus({ preventScroll: true })
+    this.#onTextFieldKnown?.()
+  }
+
   restoreWindowDomFocus(windowId: string): void {
     if (this.#disposed) return
     const win = this.#windowById.get(windowId)
     if (!win || this.#focusedWayland !== win) return
-    const target =
-      this.#ime.enabled && this.#ime.activeConnectionGen === win.connectionGen
-        ? this.#ime.element
-        : win.surfaceHost
+    const takesText = this.#ime.enabled && this.#ime.activeConnectionGen === win.connectionGen
+    const target = takesText || this.#undecided === win ? this.#ime.element : win.surfaceHost
     if (target.ownerDocument.activeElement !== target) {
       target.focus({ preventScroll: true })
     }
@@ -694,6 +731,7 @@ export class CompositorHost {
     this.#windowBySurface.clear()
     this.#textInputStates.clear()
     this.#focusedWayland = null
+    this.#undecided = null
     this.#clearPendingPasteKey()
     this.#pendingClipboardText = null
     this.#onClipboardPending?.(false)
@@ -901,11 +939,12 @@ export class CompositorHost {
 
   #handleTextInputState(event: TextInputStateEvent): void {
     this.#textInputStates.set(event.connectionGen, event)
-    const isFocused = this.#focusedWayland?.connectionGen === event.connectionGen
+    const focused = this.#focusedWayland
+    const isFocused = focused?.connectionGen === event.connectionGen
     this.#ime.updateState(event, isFocused)
-    if (isFocused && this.#focusedWayland) {
-      this.#syncImeOrigin(this.#focusedWayland)
-    }
+    if (!isFocused || !focused) return
+    this.#syncImeOrigin(focused)
+    if (event.surfaceId === focused.surfaceId) this.#settleTextField(focused, event.enabled)
   }
 
   #syncImeOrigin(win: MountedWindow): void {

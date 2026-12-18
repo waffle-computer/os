@@ -68,10 +68,13 @@ const DEFAULT_PROFILE = [
   '',
 ].join('\n')
 
+/** A reload ends bash before it saves its history, so the history is saved at every prompt. */
 const DEFAULT_BASHRC = [
   'case "$-" in',
   '  *i*)',
   String.raw`    PS1='\[\e[36m\]\w\[\e[0m\] \[\e[90m\]\$\[\e[0m\] '`,
+  '    shopt -s histappend',
+  "    PROMPT_COMMAND='history -a'",
   '    ;;',
   'esac',
   '',
@@ -89,15 +92,20 @@ const MODIFIED_ENTER = ['\\e\\C-m'].concat(
   ),
 )
 
+/** A key bash has no use for, such as Shift+Up, does nothing instead of typing its last letter. */
+const IGNORE_UNBOUND_KEYS = String.raw`"\e[": skip-csi-sequence`
+
 const READLINE_KEYMAPS = ['vi-insert', 'vi-command', 'emacs']
 
 /** Bindings go into the keymap set last, so end on the one a file that includes this one had. */
 const RESTORE_KEYMAP = ['$if mode=vi', 'set keymap vi-insert', '$endif']
 
-const DEFAULT_INPUTRC = ['# Enter held with a modifier runs the line, like Enter alone.']
+const DEFAULT_INPUTRC = [
+  '# Enter held with a modifier runs the line, like Enter alone. Keys nothing uses are ignored.',
+]
   .concat(
     READLINE_KEYMAPS.flatMap((keymap) =>
-      [`set keymap ${keymap}`].concat(
+      [`set keymap ${keymap}`, IGNORE_UNBOUND_KEYS].concat(
         MODIFIED_ENTER.map((sequence) => `"${sequence}": accept-line`),
       ),
     ),

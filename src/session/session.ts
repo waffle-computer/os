@@ -522,14 +522,15 @@ export class Session {
   /** Presence failed: a running session closes, and one on its way to a runtime fails. */
   private presenceFailed(error: Error | undefined): void {
     if (!error) return
+    const message = sentences(describe(error))
     const { phase, haltReason } = this.state
     if (phase === Phase.Ready) {
-      void this.stop(describe(error))
+      void this.stop(message)
       return
     }
     const superseded = phase === Phase.Closed && haltReason === HaltReason.Superseded
     if (superseded || phase === Phase.Following || phase === Phase.Booting)
-      this.publish({ phase: Phase.Failed, message: describe(error), remedy: Remedy.Retry })
+      this.publish({ phase: Phase.Failed, message, remedy: Remedy.Retry })
   }
 
   private async eraseAndBoot(): Promise<void> {
@@ -743,6 +744,7 @@ export class Session {
   private filesystemChanged(attempt: Attempt, { parked = false }: SharedFilesystemState): void {
     const { runtime } = attempt
     if (attempt !== this.attempt || !runtime) return
+    for (const { io } of this.terminals.values()) io.parkedChanged()
     // Only disposal ends a parked runtime's held disk waits, and the park already saved the disk.
     if (parked && this.closing) {
       attempt.releaseParked()
@@ -783,7 +785,7 @@ export class Session {
     const loss = attempt.takeLoss()
     const failed = attempt.takeFailure()
     if (loss || !failed) return { loss }
-    return { failure: `Could not close the workspace. ${describe(failed.error)}` }
+    return { failure: sentences('Could not close the workspace.', describe(failed.error)) }
   }
 
   private afterLoss({ reason, message }: OwnerLoss): void {

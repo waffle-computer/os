@@ -48,6 +48,11 @@ export class ImeBridge {
     return this.#enabled
   }
 
+  /** The page's focus is here, so an on-screen keyboard stays open. */
+  get focused(): boolean {
+    return this.#textarea.ownerDocument.activeElement === this.#textarea
+  }
+
   get composing(): boolean {
     return this.#composing
   }
@@ -73,9 +78,11 @@ export class ImeBridge {
     this.#activeSurfaceId = event.surfaceId
     this.#enabled = true
     this.#positionTextarea()
-    if (this.#textarea.ownerDocument.activeElement !== this.#textarea) {
-      this.#textarea.focus({ preventScroll: true })
-    }
+    this.focus()
+  }
+
+  focus(): void {
+    if (!this.focused) this.#textarea.focus({ preventScroll: true })
   }
 
   updateSurfaceOrigin(connectionGen: number, surfaceId: number, x: number, y: number): void {
