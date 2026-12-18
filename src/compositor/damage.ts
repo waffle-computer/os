@@ -175,6 +175,12 @@ export function boundingRect(rects: readonly Rect[]): Rect {
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
 }
 
+/** Damage that waits for more. A client may never stop adding to it, so the list stays short. */
+export function joinDamage(earlier: readonly Rect[], later: readonly Rect[]): Rect[] {
+  const all = earlier.concat(later)
+  return all.length > MAX_DAMAGE_RECTS ? [boundingRect(all)] : all
+}
+
 export function resolveBufferDamage(
   prevGeom: BufferGeometry | null,
   nextGeom: BufferGeometry,

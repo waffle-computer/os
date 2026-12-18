@@ -1,5 +1,6 @@
 import { NO_CONFIGURE } from '../wm/contract'
 import type { Size } from '../wm/engine/geometry'
+import { joinDamage } from './damage'
 import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
 import { WlDisplayError } from './protocol/enums'
 import type { ShmManager } from './shm'
@@ -113,8 +114,8 @@ function mergeState(
   if (newer.lostFrame) loseFrame(ctx, target, newer.lostFrame)
   target.offsetX += newer.offsetX
   target.offsetY += newer.offsetY
-  for (const rect of newer.surfaceDamage) target.surfaceDamage.push(rect)
-  for (const rect of newer.bufferDamage) target.bufferDamage.push(rect)
+  target.surfaceDamage = joinDamage(target.surfaceDamage, newer.surfaceDamage)
+  target.bufferDamage = joinDamage(target.bufferDamage, newer.bufferDamage)
   for (const callback of newer.frameCallbacks) target.frameCallbacks.push(callback)
   if (newer.opaqueRegionChanged) {
     target.opaqueRegionChanged = true
@@ -192,6 +193,34 @@ function noteFrame(surface: SurfaceState, frame: Size | null): void {
   if (frame && surface.configuredSize) surface.configuredSize.isAnswered = true
 }
 
+/**
+ * Clients swap between two to four buffers. One that reuses a buffer without waiting for it makes
+ * another hold with every frame, and those must not add up.
+ */
+const MAX_REPLACED_HOLDS = 8
+
+/**
+ * Keeps a buffer that a newer one replaced before the page could take it, until the page can take
+ * the next. A client that draws as soon as it has a buffer would otherwise draw frames that nobody
+ * sees, as fast as it can, and leave the page little time to show any.
+ */
+function replaceHold(ctx: UpdateContext, surface: SurfaceState, hold: BufferHold): void {
+  if (hold.stage !== HoldStage.Reading) {
+    endHold(ctx, hold)
+    return
+  }
+  hold.stage = HoldStage.Replaced
+  surface.replacedHolds.push(hold)
+  if (surface.replacedHolds.length > MAX_REPLACED_HOLDS)
+    endHold(ctx, surface.replacedHolds.shift()!)
+}
+
+/** The page can take another frame of the surface, or the surface has none to show any more. */
+export function endReplacedHolds(ctx: Pick<UpdateContext, 'shm'>, surface: SurfaceState): void {
+  for (const hold of surface.replacedHolds) endHold(ctx, hold)
+  surface.replacedHolds = []
+}
+
 /** The update held the next buffer since its commit, so only the previous one changes hands. */
 function replaceCommittedBuffer(
   ctx: UpdateContext,
@@ -199,9 +228,13 @@ function replaceCommittedBuffer(
   next: SurfaceBuffer | null,
 ): void {
   const previous = surface.hold
+  const replaced = surface.committedBuffer
+  if (replaced?.kind === BufferKind.WebGpu && replaced !== next) {
+    ctx.webGpu.withdraw({ bindingKey: replaced.binding.bindingKey, ticket: replaced.ticket })
+  }
   surface.committedBuffer = next
   surface.hold = next?.kind === BufferKind.Shm ? { buffer: next, stage: HoldStage.Unread } : null
-  if (previous) endHold(ctx, previous)
+  if (previous) replaceHold(ctx, surface, previous)
 }
 
 export function endHold({ shm }: Pick<UpdateContext, 'shm'>, hold: BufferHold): void {
@@ -249,9 +282,6 @@ function describeCommit(
     bufferDamage: state.bufferDamage,
     bufferScale: surface.committedScale,
     bufferTransform: surface.committedTransform,
-    offsetX: state.offsetX,
-    offsetY: state.offsetY,
-    opaqueRegion: surface.committedOpaqueRegion,
     inputRegion: surface.committedInputRegion,
     viewport: surface.committedViewport,
     windowGeometry: null,
@@ -341,6 +371,7 @@ export function dropSurfaceContent(ctx: UpdateContext, surface: SurfaceState): v
   }
   surface.pending = emptyPendingState()
   replaceCommittedBuffer(ctx, surface, null)
+  endReplacedHolds(ctx, surface)
 }
 
 function dropWaitingBuffer({ shm, webGpu }: UpdateContext, buffer: SurfaceBuffer | null): void {

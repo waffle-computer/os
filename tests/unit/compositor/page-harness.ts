@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, spyOn } from 'bun:test'
-import { WlBufferEvent, WorkerInType } from '../../../src/compositor/index'
+import {
+  WlBufferEvent,
+  WorkerInType,
+  type WorkerInMessage,
+  type WorkerOutMessage,
+} from '../../../src/compositor/index'
 import { WindowStateKey, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
 import { FakeGpuClient } from './fake-gpu'
@@ -7,6 +12,7 @@ import { createHostHarness, installHostGlobals, type HostHarness } from './host-
 import { ackConfigure, bindGpuManager, CLIENT, Id, openWindow, setup } from './worker-client'
 import { type ModelRect } from './wayland-model'
 import { createReadGate, pidOf, type ReadGate } from './worker-harness'
+import { drawnSurfaces } from './worker-turns'
 
 /** Each window and popup by its surface, with what it shows from the bottom to the top. */
 export type Screen = Readonly<Record<number, readonly string[]>>
@@ -57,20 +63,35 @@ export class Page {
   readonly host: HostHarness
   /** What draws the client's WebGPU frames. */
   readonly gpu: FakeGpuClient
+  /** Commits that came before the page was done with an earlier one of the same surface. */
+  readonly early: string[] = []
+  /** The worker hears only with the next `step` which commits the page is done with. */
+  answersLate = false
+  /** The surfaces of each commit that the worker has not heard of yet. */
+  readonly #unfinished = new Map<number, readonly string[]>()
+  readonly #done: number[] = []
   readonly #runFrame: () => void
 
   constructor(runFrame: () => void) {
     this.#runFrame = runFrame
-    this.host = createHostHarness()
+    const onCommitDone = (commitId: number) => {
+      this.#done.push(commitId)
+      if (!this.answersLate) queueMicrotask(() => this.#passDone())
+    }
+    this.host = createHostHarness({}, { onCommitDone })
     this.gpu = new FakeGpuClient(this.host.display, pidOf(CLIENT))
     this.host.openGpuClient(this.gpu)
-    this.gate = createReadGate((message) => this.host.deliver(message))
+    this.gate = createReadGate((message) => {
+      this.#checkTurn(message)
+      this.host.receive(message)
+    })
     this.gate.connect(CLIENT)
   }
 
   /** Sends requests and returns once the worker has handled all of them. */
   send(...requests: readonly (Uint8Array | readonly Uint8Array[])[]): Promise<void> {
-    const pass = () => this.#passBindings()
+    // A client that asked for a WebGPU binding hears nothing else until the page has made it.
+    const pass = () => this.#passAll(WorkerInType.GpuBound)
     return this.gate.send(CLIENT, requests.flat() as Uint8Array[], pass)
   }
 
@@ -81,13 +102,13 @@ export class Page {
     return this.gate.events(CLIENT).filter(isRelease).length
   }
 
-  /** A client that asked for a WebGPU binding hears nothing else until the page has made it. */
-  #passBindings(): void {
+  /** Passes the worker the messages of one type, and leaves the others for the next `step`. */
+  #passAll(type: WorkerInMessage['type']): void {
     const { posted } = this.host
-    const at = posted.findIndex(({ type }) => type === WorkerInType.GpuBound)
-    for (const message of at < 0 ? [] : posted.splice(at, 1)) {
-      this.gate.session.handleMessage(message)
-    }
+    const passed = posted.filter((message) => message.type === type)
+    if (passed.length === 0) return
+    posted.splice(0, posted.length, ...posted.filter((message) => message.type !== type))
+    for (const message of passed) this.gate.session.handleMessage(message)
   }
 
   /** What the page shows. */
@@ -150,6 +171,24 @@ export class Page {
     return { x: left!, y: top!, ...size }
   }
 
+  /**
+   * What a surface has on its canvas, also while that does not show, and the part of a window or
+   * popup that is its window.
+   */
+  pictureOf(surfaceId: number): {
+    readonly buffer: number | undefined
+    readonly size: number | undefined
+    readonly geometry: ModelRect | null
+  } {
+    const { canvases, visible } = this.host.display
+    const entry = Array.from(canvases).findLast(
+      ([, canvas]) => canvas.dataset.surface === String(surfaceId),
+    )
+    const size = entry && boxOf(entry[1] as unknown as FakeElement).width
+    const buffer = entry && visible.get(entry[0])?.width
+    return { buffer, size, geometry: this.window(surfaceId) }
+  }
+
   /** Where the page has put a popup, or `null` if none is open on that surface. */
   popupAt(rootSurface: number): { readonly x: number; readonly y: number } | null {
     const root = this.#rootOf(rootSurface)
@@ -178,11 +217,11 @@ export class Page {
   }
 
   /** Waits until the page shows this. */
-  async shows(expected: Screen): Promise<void> {
-    const want = JSON.stringify(expected)
+  async shows(expected: Screen | (() => Screen)): Promise<void> {
+    const want = () => JSON.stringify(typeof expected === 'function' ? expected() : expected)
     await this.until(
-      () => JSON.stringify(this.screen()) === want,
-      () => `the page to show ${want}, not ${JSON.stringify(this.screen())}`,
+      () => JSON.stringify(this.screen()) === want(),
+      () => `the page to show ${want()}, not ${JSON.stringify(this.screen())}`,
     )
   }
 
@@ -200,6 +239,24 @@ export class Page {
     for (const message of this.host.posted.splice(0)) {
       if (message.type !== WorkerInType.Init) this.gate.session.handleMessage(message)
     }
+    this.#passDone()
+  }
+
+  #passDone(): void {
+    // The page asks for what it lost before it says that it is done.
+    this.#passAll(WorkerInType.SurfaceFullRefresh)
+    for (const commitId of this.#done.splice(0)) {
+      this.#unfinished.delete(commitId)
+      this.gate.session.handleMessage({ type: WorkerInType.CommitDone, commitId })
+    }
+  }
+
+  #checkTurn(message: WorkerOutMessage): void {
+    if (!('commitId' in message)) return
+    const surfaces = drawnSurfaces(message)
+    const busy = new Set(Array.from(this.#unfinished.values()).flat())
+    this.early.push(...surfaces.filter((key) => busy.has(key)))
+    this.#unfinished.set(message.commitId, surfaces)
   }
 
   /** Sends a pointer event to a window or popup, at a point from the corner of its surface. */

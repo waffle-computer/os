@@ -60,6 +60,13 @@ interface Picture {
   readonly geometry: ModelRect | null
 }
 
+/** What the page has on the canvas of a surface. */
+interface OnPage {
+  readonly buffer: number | undefined
+  readonly size: number | undefined
+  readonly geometry: ModelRect | null
+}
+
 /**
  * What a surface got in one go. The commits of a synchronized subsurface add up until its parent
  * commits, so if the last frame in them is lost, then that goes for all they say of the picture.
@@ -99,6 +106,9 @@ export interface Shown {
   readonly y: number
 }
 
+/** Names the update that stands for all before it. */
+const SETTLED = 'settled'
+
 function isSynchronized(surface: ModelSurface): boolean {
   const { role } = surface
   return role !== null && (role.synchronized || isSynchronized(role.parent))
@@ -126,11 +136,16 @@ export class WaylandModel {
   /** The frame callbacks of commits that were applied. */
   readonly due = new Map<number, ModelSurface>()
   readonly #isOnScreen: (ticket: number) => boolean
+  readonly #onPage: (id: number) => OnPage
   #steps = 0
 
-  /** `isOnScreen` tells which WebGPU frames got there. */
-  constructor(isOnScreen: (ticket: number) => boolean) {
+  /**
+   * `isOnScreen` tells which WebGPU frames got there, and `onPage` what the page shows, where the
+   * rules leave that open.
+   */
+  constructor(isOnScreen: (ticket: number) => boolean, onPage: (id: number) => OnPage) {
     this.#isOnScreen = isOnScreen
+    this.#onPage = onPage
   }
 
   create(id: number): void {
@@ -278,14 +293,55 @@ export class WaylandModel {
    * The last picture that got on screen, as the client last described it. A commit without a
    * buffer describes the last one that the client drew, so it says nothing of an older one.
    */
-  #onScreen({ updates }: ModelSurface): Picture | null {
-    let shown: Picture | null = null
+  #onScreen(surface: ModelSurface): Picture | null {
+    const pictures = this.#possiblePictures(surface)
+    if (pictures.length === 1) return pictures[0]!
+    const picture = this.#pictureOnPage(surface, pictures)
+    // `null` is an answer too: the page may never have got a frame of this surface.
+    return picture === undefined ? pictures.at(-1)! : picture
+  }
+
+  /**
+   * The compositor may skip a commit when there is a newer one. So once the newest frame is lost,
+   * the page may have stayed with any picture since the last frame that surely got on screen.
+   */
+  #possiblePictures({ updates }: ModelSurface): readonly (Picture | null)[] {
+    let pictures: (Picture | null)[] = [null]
     let isLost = false
     for (const { frame, picture } of updates) {
-      if (frame) isLost = frame.ticket !== undefined && !this.#isOnScreen(frame.ticket)
-      if (!isLost) shown = picture
+      const ticket = frame?.ticket
+      const isShown = ticket !== undefined && this.#isOnScreen(ticket)
+      if (frame) isLost = ticket !== undefined && !isShown
+      if (isShown) pictures = []
+      if (!isLost) pictures.push(picture)
     }
-    return shown
+    return isLost ? pictures : pictures.slice(-1)
+  }
+
+  #pictureOnPage(
+    { id }: ModelSurface,
+    pictures: readonly (Picture | null)[],
+  ): Picture | null | undefined {
+    const { buffer, size, geometry } = this.#onPage(id)
+    if (buffer === undefined) return pictures.includes(null) ? null : undefined
+    const alike = pictures.filter((picture) => picture?.buffer === buffer && picture.size === size)
+    const isWindow = (picture: Picture | null) =>
+      JSON.stringify(picture?.geometry) === JSON.stringify(geometry)
+    return alike.findLast(isWindow) ?? alike.findLast((picture) => !picture?.geometry)
+  }
+
+  /** The page has shown all that it is going to, so what it shows now is what counts from here. */
+  settle(): void {
+    for (const surface of this.surfaces.values()) {
+      const pictures = this.#possiblePictures(surface)
+      const picture = pictures.length === 1 ? pictures[0] : this.#pictureOnPage(surface, pictures)
+      if (picture === undefined) continue
+      const last = surface.updates.findLast(({ frame }) => frame !== undefined)
+      const settled = { name: SETTLED, frame: undefined, picture }
+      const ticket = last?.frame?.ticket
+      const isLost = ticket !== undefined && !this.#isOnScreen(ticket)
+      surface.updates = isLost ? [settled, last!] : [{ ...settled, frame: last?.frame }]
+    }
   }
 
   /** The window is what the client set, or else the smallest box around all that shows in it. */

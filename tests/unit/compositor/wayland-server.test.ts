@@ -224,7 +224,13 @@ describe('WaylandServer protocol conformance', () => {
       ),
     ).toBe(true)
 
-    // 6. Second buffer commit releases buffer 31; destroying buffer 31 closes FD 501!
+    // 6. The client gets buffer 31 back once its pixels are read
+    conn.beginRead(lastCommit.toRead!)
+    expect(client.drainEvents()).toEqual([])
+    conn.endRead(lastCommit.toRead!)
+    expect(client.drainEvents()).toMatchObject([{ objectId: 31, opcode: WlBufferEvent.Release }])
+
+    // 7. Second buffer commit; destroying buffer 31 closes FD 501!
     client.ifaceById.set(33, InterfaceName.WlShmPool)
     client.ifaceById.set(34, InterfaceName.WlBuffer)
     feedAll(conn, [
@@ -240,23 +246,19 @@ describe('WaylandServer protocol conformance', () => {
       client.req(20, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [34, 0, 0]),
       client.req(20, InterfaceName.WlSurface, WlSurfaceRequest.Commit, []),
     ])
-    const releaseEvents = client.drainEvents()
-    expect(releaseEvents.some((e) => e.objectId === 31 && e.opcode === WlBufferEvent.Release)).toBe(
-      true,
-    )
     expect(h.closedFds).toEqual([])
 
     feedAll(conn, [client.req(31, InterfaceName.WlBuffer, WlBufferRequest.Destroy, [])])
     expect(h.closedFds).toEqual([501])
 
-    // 7. Explicit null attach unmaps toplevel
+    // 8. Explicit null attach unmaps toplevel
     feedAll(conn, [
       client.req(20, InterfaceName.WlSurface, WlSurfaceRequest.Attach, [0, 0, 0]),
       client.req(20, InterfaceName.WlSurface, WlSurfaceRequest.Commit, []),
     ])
     expect(h.unmappedToplevels).toEqual([22])
 
-    // 8. Server dispose closes all remaining FDs
+    // 9. Server dispose closes all remaining FDs
     h.server.dispose()
     expect(h.closedFds).toEqual([501, 502])
     expect(client.closed).toBe(true)
