@@ -16,7 +16,6 @@ import {
   closesCard,
   GestureAxis,
   opensOverview,
-  rubberband,
   rubberClamp,
   snapSlot,
   SwipeConst,
@@ -94,8 +93,8 @@ interface Drag {
   /** How far the finger has moved since the press, or the hold (px). */
   dx: number
   dy: number
-  /** The card pressed, if any. */
-  readonly id: string | null
+  /** The card pressed, if any: a press goes on without the card of a window that closes. */
+  id: string | null
 }
 
 /** A flicked card flies off; its window is asked to close once it is out of sight. */
@@ -119,6 +118,11 @@ const EMPTY_IDS: readonly string[] = []
 /** Moves window `id` before the window `before`, or to the end. */
 function reorder(id: string, before: string | undefined): WmCommand {
   return { kind: WmCommandKind.Reorder, id, before: before ?? null }
+}
+
+/** How far up (px, negative) a vertical drag goes before it rubberbands: a lifted card, anywhere. */
+function freeUp(kind: DragKindValue): number {
+  return kind === DragKind.Lift ? -Infinity : 0
 }
 
 function hasOverview(frame: WmFrame): boolean {
@@ -224,7 +228,10 @@ export class PhoneView {
    * is not the phone's (`false`).
    */
   moveCard(delta: number): boolean {
-    if (!this.#active || !this.#overview) return false
+    if (!this.#active) return false
+    // Windows that came or went since the last frame may be its neighbours, or the card itself.
+    this.#actions.run(NO_COMMANDS)
+    if (!this.#overview) return false
     const card = this.#deck.target(this.#doc.activeElement)
     if (card.kind !== DeckTargetKind.Card || this.#drag || this.#going !== null) return true
     const slot = this.#order.indexOf(card.id) + delta
@@ -373,6 +380,8 @@ export class PhoneView {
       drag.baseX = handleOrigin(pose, app, drag.slot, this.#lastSlot).x - drag.dx
       return
     }
+    const closed = drag.id !== null && !this.#order.includes(drag.id)
+    if (drag.kind === DragKind.Press && closed) drag.id = null
     if (drag.kind === DragKind.Pan) this.#gripStrip(drag, app)
   }
 
@@ -495,7 +504,9 @@ export class PhoneView {
     if (this.#overview) {
       this.#deck.draw(null, placeCard(app, pose, order.length, this.#motion.away(null)))
     }
-    this.#frames.raise(this.#motion.raised)
+    const { raised } = this.#motion
+    this.#frames.raise(raised)
+    this.#deck.raise(raised)
     this.#frames.drawn()
   }
 
@@ -707,7 +718,7 @@ export class PhoneView {
     drag.kind = drag.id === null ? DragKind.Nudge : DragKind.Lift
     const lift = drag.id === null ? this.#motion.y : this.#motion.lifts.of(drag.id)
     lift.retarget(lift.value, 0)
-    drag.baseY = lift.value
+    drag.baseY = unrubberClamp(lift.value, freeUp(drag.kind), 0, app.height)
   }
 
   /** A card pressed until now is picked up at the finger, to change its place in the strip. */
@@ -748,11 +759,9 @@ export class PhoneView {
       const max = this.#order.length * pitch
       this.#motion.slot.jump(rubberClamp(drag.slot * pitch - dx, 0, max, app.width) / pitch)
     }
-    const y = drag.baseY + dy
-    if (drag.kind === DragKind.Lift) {
-      this.#motion.lifts.of(drag.id!).jump(y < 0 ? y : rubberband(y, app.height))
-    }
-    if (drag.kind === DragKind.Nudge) this.#motion.y.jump(rubberband(y, app.height))
+    const y = rubberClamp(drag.baseY + dy, freeUp(drag.kind), 0, app.height)
+    if (drag.kind === DragKind.Lift) this.#motion.lifts.of(drag.id!).jump(y)
+    if (drag.kind === DragKind.Nudge) this.#motion.y.jump(y)
     this.#draw()
   }
 
@@ -845,7 +854,8 @@ export class PhoneView {
   }
 
   #onDeckClick(event: MouseEvent): void {
-    if (!this.#overview) return
+    // A tap's click follows its press; a key or a screen reader may click under a finger's drag.
+    if (!this.#overview || this.#drag) return
     const target = this.#deck.target(event.target)
     if (target.kind === DeckTargetKind.Card) {
       this.#pick(target.id)

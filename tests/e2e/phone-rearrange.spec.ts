@@ -5,9 +5,11 @@ import {
   card,
   cardOrder,
   centre,
+  coversOf,
   expectCentred,
   expectNear,
   glass,
+  heldInk,
   heldWindow,
   liftTouch,
   moveTouch,
@@ -25,6 +27,9 @@ import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { test } from './workspace'
 
 test.use(PHONE)
+
+/** Longer than a dropped card takes to settle. */
+const LANDING_FRAMES = 60
 
 const terminals = (count: number) => Array.from({ length: count }, (_, i) => `terminal-${i + 1}`)
 const overviewOpen = async (page: Page) => (await snapshot(page)).overviewOpen
@@ -142,6 +147,42 @@ test('a hold that ends where it began, or with Escape, changes nothing', async (
   expect(await overviewOpen(page)).toBe(true)
   expect(await cardOrder(page)).toEqual(terminals(3))
   expect((await snapshot(page)).windowIds).toEqual(terminals(3))
+})
+
+test('a held card, its title and its border are over every other card until it lands', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await openTerminals(page, 3)
+  await openOn(page, 'terminal-3')
+  const at = await visiblePart(card(page, 'terminal-3'))
+  const all = { title: 1, border: 1 }
+  /** Holds the last card partly over a neighbour: `+ Term` to its right, an app to its left. */
+  const holdOver = async (dx: number, dy: number) => {
+    await pickUpCard(page, 'terminal-3', at)
+    const to = { x: at.x + dx, y: at.y + dy }
+    await moveTouch(page, at, to)
+    await restingBox(card(page, 'terminal-3'))
+    await restingBox(card(page, 'terminal-2'))
+    return to
+  }
+  for (const [dx, dy] of [
+    [60, 90],
+    [60, -40],
+    [-60, 90],
+    [-60, -40],
+  ] as const) {
+    const to = await holdOver(dx, dy)
+    expect(await heldInk(page, 'terminal-3')).toEqual(all)
+    const landing = coversOf(page, 'terminal-3', LANDING_FRAMES)
+    if (dy > 0) await liftTouch(page, to)
+    else await page.keyboard.press('Escape')
+    expect(await landing).toEqual([])
+    await expect(heldWindow(page)).toHaveCount(0)
+    await liftTouch(page, to)
+    await expectCentred(card(page, 'terminal-3'))
+    await restingBox(card(page, 'terminal-3'))
+  }
 })
 
 test('a shortcut moves the focused card, which keeps focus and says where it is', async ({

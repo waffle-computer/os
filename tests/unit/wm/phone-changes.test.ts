@@ -7,6 +7,7 @@ import {
   HANDLE_Y,
   MID_X,
   batch,
+  cardY,
   centred,
   expectApp,
   find,
@@ -328,7 +329,52 @@ describe('A press that catches the picker springing back past an end', () => {
   })
 })
 
+describe('A press that catches the picker springing back up or down', () => {
+  const FROM_Y = 400
+  const at = (y: number) => ({ x: MID_X, y })
+  const drawnY = (h: ViewHarness) =>
+    Number.parseFloat(cardY(h, 't1')!) * Number(h.frameOf('t1').style.scale)
+
+  test('pulls on from where the strip or the card is drawn', () => {
+    const pulls = [
+      { on: 'wos-card-new', way: 1 },
+      { on: 'wos-card-new', way: -1 },
+      { on: 'wos-card', way: 1 },
+    ]
+    for (const { on, way } of pulls) {
+      const h = animated('t1', 't1', 't2')
+      h.views.toggleOverview()
+      settle(h)
+      const target = find(h, on)
+      swipe(h, target, at(FROM_Y), at(FROM_Y + way * 300), 400)
+      step(h)
+      const drawn = way * drawnY(h)
+      expect(drawn).toBeGreaterThan(50)
+      target.dispatchEvent(pointer('pointerdown', at(FROM_Y), 2000))
+      h.doc.body.dispatchEvent(pointer('pointermove', at(FROM_Y + way * 10), 2100))
+      // It already gives way to the finger, which pulls it by less than it moves itself.
+      expect(way * drawnY(h)).toBeGreaterThan(drawn)
+      expect(way * drawnY(h)).toBeLessThan(drawn + 10)
+    }
+  })
+})
+
 describe('Phone handle catching the strip', () => {
+  test('a press that catches the app springing back up pulls it on from there', () => {
+    const h = animated('t1', 't1', 't2')
+    const drawnY = () => Number.parseFloat(cardY(h, 't1')!)
+    const at = (y: number) => ({ x: MID_X, y: HANDLE_Y + y })
+    const handle = find(h, 'wos-home-handle')
+    swipe(h, handle, at(0), at(60), 400)
+    step(h)
+    const drawn = drawnY()
+    expect(drawn).toBeGreaterThan(5)
+    handle.dispatchEvent(pointer('pointerdown', at(0), 2000))
+    h.doc.body.dispatchEvent(pointer('pointermove', at(10), 2100))
+    expect(drawnY()).toBeGreaterThan(drawn)
+    expect(drawnY()).toBeLessThan(drawn + 10)
+  })
+
   test('a press that catches the strip springing back past an end holds it where it is', () => {
     const h = animated('t1', 't1', 't2', 't3')
     swipeSideways(h, 300)

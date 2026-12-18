@@ -3,6 +3,7 @@ import {
   rubberband,
   rubberClamp,
   SwipeConst,
+  unrubberband,
   unrubberClamp,
   type SwipeRelease,
 } from '../sensors/swipe'
@@ -26,6 +27,9 @@ export const CardConst = {
   /** …in a line this tall. */
   TitleHeightPx: 18,
 } as const
+
+/** On everything that draws one card: it is held, or landing, above the others. */
+export const RAISED = 'data-wm-raised'
 
 export interface StripPose {
   /** 0 draws the app, 1 the overview. */
@@ -162,7 +166,7 @@ function handleReach(pitch: number, from: number, last: number): { left: number;
 
 /**
  * Where a handle drag from slot `from` would be for `pose`: the inverse of `handlePose`, apart from
- * the rubberband up and down.
+ * the rubberband past overview size, which opens the overview when it is let go.
  */
 export function handleOrigin(
   pose: StripPose,
@@ -172,9 +176,10 @@ export function handleOrigin(
 ): { x: number; y: number } {
   const pitch = cardPitch(app.width, pose)
   const { left, right } = handleReach(pitch, from, last)
+  const up = drawnShare(pose.progress) * handleTravel(app)
   return {
     x: unrubberClamp((from - pose.slot) * pitch, -right, left, app.width),
-    y: -drawnShare(pose.progress) * handleTravel(app),
+    y: pose.y > 0 ? unrubberband(pose.y, app.height) : -up,
   }
 }
 

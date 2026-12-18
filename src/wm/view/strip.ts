@@ -43,6 +43,7 @@ export class StripMotion {
   readonly raises = new CardSprings(SpringPreset.Raise, UNIT_REST)
   readonly #shared: readonly Spring[] = [this.progress, this.zoom, this.slot, this.y]
   readonly #cards: readonly CardSprings[] = [this.asides, this.lifts, this.raises]
+  #raised: CardKey = null
 
   get pose(): StripPose {
     const { progress, zoom, slot, y } = this
@@ -55,9 +56,9 @@ export class StripMotion {
     )
   }
 
-  /** The card raised above the others, until it has landed: the last one picked up. */
+  /** The card raised above the others: the last one picked up, until it is back in its place. */
   get raised(): CardKey {
-    return this.raises.keys.at(-1) ?? null
+    return this.#raised
   }
 
   /** How card `key` is drawn apart from its place in the strip. */
@@ -97,12 +98,14 @@ export class StripMotion {
   land(): void {
     for (const spring of this.#shared) spring.jump(spring.target)
     for (const cards of this.#cards) cards.land()
+    this.#lower()
   }
 
   /** The strip of no windows at all. */
   reset(): void {
     for (const spring of this.#shared) spring.jump(0)
     for (const cards of this.#cards) cards.clear()
+    this.#lower()
   }
 
   /** Raises card `key` and zooms the overview out around it. */
@@ -110,6 +113,7 @@ export class StripMotion {
     this.progress.retarget(1)
     this.zoom.retarget(1)
     this.raises.of(key).retarget(1)
+    this.#raised = key
   }
 
   /**
@@ -141,6 +145,7 @@ export class StripMotion {
     for (const cards of this.#cards) {
       for (const key of cards.keys) if (key !== null && !live.has(key)) cards.delete(key)
     }
+    this.#lower()
   }
 
   /** Steps every spring; returns whether anything still moves. */
@@ -148,7 +153,13 @@ export class StripMotion {
     let moving = false
     for (const spring of this.#shared) if (spring.step(dtMs)) moving = true
     for (const cards of this.#cards) if (cards.step(dtMs)) moving = true
+    this.#lower()
     return moving
+  }
+
+  /** The raised card stands among the others again once all of it has landed. */
+  #lower(): void {
+    if (this.#cards.every((cards) => !cards.has(this.#raised))) this.#raised = null
   }
 
   /** The px distance between neighbouring cards now. */

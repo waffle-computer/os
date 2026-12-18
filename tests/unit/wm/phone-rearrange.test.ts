@@ -8,6 +8,7 @@ import {
   animatedOverview,
   batch,
   card,
+  cardY,
   centred,
   drag,
   escape,
@@ -33,6 +34,7 @@ const WIDTH = MOBILE_VIEWPORT.width
 /** From one card to the next while one is held. */
 const PITCH = cardPitch(WIDTH, { progress: 1, zoom: 1 })
 const FOUR = ['t1', 't2', 't3', 't4']
+const EIGHT = Array.from({ length: 8 }, (_, i) => `t${i + 1}`)
 
 /** Records every command the views send from now on. */
 function watch(h: ViewHarness): WmCommand[] {
@@ -81,6 +83,14 @@ function carry(h: ViewHarness, id: string, slots: number): { x: number; y: numbe
   drag(h, to)
   rest(h)
   return to
+}
+
+/** A finger that pressed the last card, whose window closes under it, and what is sent after. */
+function pressClosing(): { h: ViewHarness; sent: readonly WmCommand[] } {
+  const h = picker('t4', ...FOUR)
+  card(h, 't4').dispatchEvent(pointer('pointerdown', { x: MID_X, y: STRIP_Y }, 0))
+  remove(h, 't4')
+  return { h, sent: watch(h) }
 }
 
 /** The picker with the strip on `front`, whose windows have the order of `ids`. */
@@ -233,6 +243,62 @@ describe('Holding a card', () => {
     expect(overviewOpen(tapped)).toBe(false)
   })
 
+  test('a card whose window closes before the hold is not picked up', () => {
+    const { h, sent } = pressClosing()
+    h.doc.defaultView.runTimers()
+    rest(h)
+    expect(scaleOf(h, 't3')).toBe(CardConst.Scale)
+    // The rest of the press is on the glass: it pans, and lifts no card.
+    const to = { x: MID_X + 50, y: STRIP_Y }
+    drag(h, to)
+    expect(scaleOf(h, 't3')).toBe(CardConst.Scale)
+    lift(h, to)
+    settle(h)
+    expect(sent).toEqual([])
+    expect(centred(h)).toBe('t3')
+    expect(focusOrder(h)).toEqual(['t1', 't2', 't3', '+'])
+    expect(drawnOrder(h)).toEqual(['t1', 't2', 't3'])
+    expect(live(h).textContent).toBe('')
+  })
+
+  test('a press whose card closed pulls the strip, not a card that is gone', () => {
+    const { h, sent } = pressClosing()
+    settle(h)
+    const up = { x: MID_X, y: 0 }
+    drag(h, up, 100)
+    expect(cardY(h, 't3')).not.toBe('0px)')
+    lift(h, up)
+    settle(h)
+    expect(sent).toEqual([])
+    expect(cardY(h, 't3')).toBe('0px)')
+  })
+
+  test('Enter on a focused card does nothing while a finger holds or pans the strip', () => {
+    const h = picker('t2', ...FOUR)
+    pickUp(h, 't2')
+    rest(h)
+    // A keyboard's click has no pointer behind it.
+    card(h, 't2').dispatchEvent(new FakeEvent('click', { detail: 0 }))
+    rest(h)
+    expect(scaleOf(h, 't3')).toBeCloseTo(CardConst.RearrangeScale, 6)
+    expect(raised(h)).toBe('t2')
+    lift(h, middleOf(h, 't2'))
+    settle(h)
+
+    card(h, 't2').dispatchEvent(pointer('pointerdown', { x: MID_X, y: STRIP_Y }, 0))
+    drag(h, { x: MID_X - 50, y: STRIP_Y }, 100)
+    card(h, 't2').dispatchEvent(new FakeEvent('click', { detail: 0 }))
+    rest(h)
+    expect(scaleOf(h, 't2')).toBe(CardConst.Scale)
+    lift(h, { x: MID_X - 50, y: STRIP_Y })
+    settle(h)
+    expect(overviewOpen(h)).toBe(true)
+
+    card(h, 't2').dispatchEvent(new FakeEvent('click', { detail: 0 }))
+    settle(h)
+    expectApp(h, 't2')
+  })
+
   test('the glass and + Term are not picked up', () => {
     const h = picker('t4', ...FOUR)
     const plus = find(h, 'wos-card-new')
@@ -265,7 +331,6 @@ describe('Holding a card', () => {
 })
 
 describe('Scrolling with a held card', () => {
-  const EIGHT = Array.from({ length: 8 }, (_, i) => `t${i + 1}`)
   const LEFT = { x: 0, y: STRIP_Y }
   const RIGHT = { x: WIDTH, y: STRIP_Y }
 
@@ -307,6 +372,23 @@ describe('Scrolling with a held card', () => {
     frames(h, 10)
     expect(offset(h, 't5')).toBeLessThan(passing)
     expect(offset(h, 't1')).toBeCloseTo(x - MID_X, 6)
+  })
+
+  test('a card that rests one slot from the middle leaves the strip still', () => {
+    for (const held of [-30, 0, 15, 30]) {
+      for (const slots of [-1, 1]) {
+        const h = picker('t4', ...EIGHT)
+        const from = { x: MID_X + held, y: STRIP_Y }
+        pickUp(h, 't4', from)
+        rest(h)
+        drag(h, { x: from.x + slots * PITCH, y: STRIP_Y })
+        rest(h)
+        const still = offset(h, 't4') - offset(h, 't2')
+        frames(h, 120)
+        expect(offset(h, 't4') - offset(h, 't2')).toBe(still)
+        expect(h.clock.pending).toBe(0)
+      }
+    }
   })
 
   test('cards that all fit never scroll', () => {
@@ -505,6 +587,23 @@ describe('Moving the focused card with the keyboard', () => {
     card(h, 't1').focus()
     key(h, 'Comma')
     expect(sent).toEqual([])
+  })
+
+  test('a window that closes in the same frame is not moved, nor counted', () => {
+    const closing = picker('t2', ...FOUR)
+    closing.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't2' }])
+    const sent = watch(closing)
+    key(closing, 'Period')
+    settle(closing)
+    expect(sent).toEqual([])
+    expect(live(closing).textContent).toBe('')
+
+    const beside = picker('t2', ...FOUR)
+    beside.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't3' }])
+    key(beside, 'Period')
+    settle(beside)
+    expect(beside.engine.windowIds).toEqual(['t1', 't4', 't2'])
+    expect(live(beside).textContent).toBe('t2, 3 of 3')
   })
 
   test('does nothing while a finger holds a card', () => {

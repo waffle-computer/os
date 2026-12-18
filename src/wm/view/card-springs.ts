@@ -30,6 +30,11 @@ export class CardSprings {
     return this.#springs.get(key)
   }
 
+  /** Whether `key` is away from its place. */
+  has(key: CardKey): boolean {
+    return this.#springs.has(key)
+  }
+
   value(key: CardKey): number {
     return this.#springs.get(key)?.value ?? 0
   }

@@ -1,4 +1,4 @@
-import { cardTransform, isIdentity, type CardPlacement } from './cards'
+import { cardTransform, isIdentity, RAISED, type CardPlacement } from './cards'
 
 /** `data-wm-*` attributes on the window layer. */
 const LayerAttr = {
@@ -7,9 +7,6 @@ const LayerAttr = {
   /** Frames are drawn as cards right now. */
   Cards: 'data-wm-cards',
 } as const
-
-/** On one frame: its card is held, or landing, above the others. */
-const RAISED = 'data-wm-raised'
 
 function setHidden(el: HTMLElement, hidden: boolean): void {
   if (el.hidden !== hidden) el.hidden = hidden

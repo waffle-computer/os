@@ -112,6 +112,23 @@ describe('StripMotion', () => {
     expect(aside.velocity).toBe(velocity)
   })
 
+  test('a card picked up is raised until it has landed, and not when it moves again', () => {
+    const motion = new StripMotion()
+    motion.pickUp('a')
+    run(motion)
+    expect(motion.raised).toBe('a')
+    motion.raises.of('a').retarget(0)
+    // However far it still has to go.
+    motion.asides.of('a').value = 1e6
+    while (motion.raises.has('a')) motion.step(16)
+    expect(motion.raised).toBe('a')
+    run(motion)
+    expect(motion.raised).toBeNull()
+    motion.lifts.of('a').jump(-50)
+    motion.step(16)
+    expect(motion.raised).toBeNull()
+  })
+
   test('a shift moves the centred slot with its cards, value and target alike', () => {
     const motion = new StripMotion()
     motion.jump({ progress: 1, slot: 3 })

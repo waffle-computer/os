@@ -400,6 +400,12 @@
   pointer-events: none;
 }
 
+/* The border and title of the held card go with its window, over every other card and + Term. */
+.wos-card[data-wm-raised],
+.wos-card-title[data-wm-raised] {
+  z-index: 1;
+}
+
 /* …and while one is held, 30 %. */
 .wos-overview[data-wm-rearranging] .wos-card-title {
   padding: 0 35%;

@@ -1,7 +1,7 @@
 import type { WindowRect } from '../contract'
 import { moveBefore } from '../engine/order'
 import { rubberband, type Point } from '../sensors/swipe'
-import { CardConst, cardPitch, cardScale, raisedScale } from './cards'
+import { CardConst, cardPitch, cardScale, raisedScale, type StripZoom } from './cards'
 import { EdgeScroll } from './edge-scroll'
 import type { StripMotion } from './strip'
 import { keepHeld } from './strip-order'
@@ -12,6 +12,8 @@ import { keepHeld } from './strip-order'
  */
 const SWAP_AT = 0.5 + 0.04
 const MS_PER_SECOND = 1000
+/** The strip under a held card, once it has zoomed out. */
+const ZOOMED_OUT: StripZoom = { progress: 1, zoom: 1 }
 
 /** A card as a finger picks it up. */
 export interface PickUp {
@@ -61,7 +63,7 @@ export class Rearrange {
     const x = (this.#origin - pose.slot) * cardPitch(app.width, pose)
     this.#finger = finger
     this.#grip = { x: (finger.x - x) / scale, y: (finger.y - pose.y) / scale }
-    this.#edges = new EdgeScroll(app.width, finger.x)
+    this.#edges = new EdgeScroll(app.width, cardPitch(app.width, ZOOMED_OUT), finger.x)
     motion.pickUp(id)
     if (!animated) motion.land()
     this.#follow()

@@ -1,6 +1,6 @@
 import type { WindowRect } from '../contract'
 import { sameRect } from '../engine/geometry'
-import { cardTransform, titleOffset, type CardPlacement } from './cards'
+import { cardTransform, RAISED, titleOffset, type CardPlacement } from './cards'
 
 /** What a press or click in the overview landed on. */
 export const DeckTargetKind = {
@@ -57,6 +57,7 @@ export class OverviewDeck {
   /** Where a card stands after it was moved, for screen readers. */
   readonly #place: HTMLElement
   #app: WindowRect | null = null
+  #raised: string | null = null
 
   constructor(doc: Document) {
     this.#doc = doc
@@ -147,6 +148,17 @@ export class OverviewDeck {
     pose(deckCard.button, card)
     const title = titleOffset(app, card)
     deckCard.title.style.translate = `${title.x}px ${title.y}px`
+  }
+
+  /** Draws the border and title of `id` above the other cards, and `+ Term`. */
+  raise(id: string | null): void {
+    if (this.#raised === id) return
+    for (const each of [this.#raised, id]) {
+      const card = each === null ? undefined : this.#cards.get(each)
+      card?.button.toggleAttribute(RAISED, each === id)
+      card?.title.toggleAttribute(RAISED, each === id)
+    }
+    this.#raised = id
   }
 
   /** The card `eventTarget` is in (cards hold only text, so it is the card or the glass). */
