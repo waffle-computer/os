@@ -33,6 +33,9 @@ import {
   RecordingTransport,
 } from '../../wayland-helpers'
 
+/** The client's first surface, as the session knows it. */
+const FIRST_SURFACE = { connectionGen: 1, surfaceId: 7, surfaceIncarnation: 1 }
+
 function createWorkerHarness(options: {
   readonly readChunks: Uint8Array[]
   readonly onReadRects?: (id: number, port: MessagePort) => void
@@ -507,8 +510,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
 
     h.session.handleMessage({
       type: WorkerInType.KeyboardEnter,
-      connectionGen: 1,
-      surfaceId: 7,
+      ...FIRST_SURFACE,
       keys: [],
     })
     h.session.handleMessage({ type: WorkerInType.SetHostSelection, text: 'hello-from-host' })
@@ -555,8 +557,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
 
     h.session.handleMessage({
       type: WorkerInType.PointerEnter,
-      connectionGen: 1,
-      surfaceId: 7,
+      ...FIRST_SURFACE,
       x: 10,
       y: 10,
     })
@@ -590,8 +591,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
 
     h.session.handleMessage({
       type: WorkerInType.PointerEnter,
-      connectionGen: 1,
-      surfaceId: 7,
+      ...FIRST_SURFACE,
       x: 5,
       y: 5,
     })

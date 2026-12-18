@@ -1,4 +1,5 @@
 import { NO_CONFIGURE } from '../wm/contract'
+import type { Size } from '../wm/engine/geometry'
 import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
 import { WlDisplayError } from './protocol/enums'
 import type { ShmManager } from './shm'
@@ -31,6 +32,7 @@ export interface UpdateContext {
 export interface AppliedCommit extends SurfaceCommitEvent {
   windowGeometry: SurfaceCommitEvent['windowGeometry']
   answers: SurfaceCommitEvent['answers']
+  popupGeometry: SurfaceCommitEvent['popupGeometry']
 }
 
 /**
@@ -106,9 +108,9 @@ function mergeState(
     if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
     target.attachChanged = true
     target.pendingBuffer = newer.pendingBuffer
-    target.frameDiscarded = false
+    target.lostFrame = null
   }
-  if (newer.frameDiscarded) discardFrame(ctx, target)
+  if (newer.lostFrame) loseFrame(ctx, target, newer.lostFrame)
   target.offsetX += newer.offsetX
   target.offsetY += newer.offsetY
   for (const rect of newer.surfaceDamage) target.surfaceDamage.push(rect)
@@ -129,11 +131,11 @@ function mergeState(
 }
 
 /** The lost frame replaced the one before, which would show at the size and scale of the lost one. */
-function discardFrame(ctx: UpdateContext, state: PendingSurfaceState): void {
+function loseFrame(ctx: UpdateContext, state: PendingSurfaceState, size: Size): void {
   if (state.pendingBuffer) supersedeBuffer(ctx, state.pendingBuffer, null)
   state.pendingBuffer = null
   state.attachChanged = false
-  state.frameDiscarded = true
+  state.lostFrame = size
 }
 
 function supersedeBuffer(
@@ -169,7 +171,10 @@ function applyState(
   }
   if (state.attachChanged) replaceCommittedBuffer(ctx, surface, state.pendingBuffer)
   // The client has replaced the buffer, even though its new frame got lost.
-  if (state.frameDiscarded && surface.hold) endHold(ctx, surface.hold)
+  if (state.lostFrame && surface.hold) endHold(ctx, surface.hold)
+  if (state.attachChanged || state.lostFrame) {
+    noteFrame(surface, state.lostFrame ?? state.pendingBuffer)
+  }
   if (state.bufferScale !== null) surface.committedScale = state.bufferScale
   if (state.bufferTransform !== null) surface.committedTransform = state.bufferTransform
   if (state.opaqueRegionChanged) surface.committedOpaqueRegion = state.opaqueRegion
@@ -180,6 +185,11 @@ function applyState(
     ctx.webGpu.commitBuffer(surface.committedBuffer, state.attachChanged)
   }
   return describeCommit(ctx, surface, state)
+}
+
+function noteFrame(surface: SurfaceState, frame: Size | null): void {
+  surface.drawnSize = frame && { width: frame.width, height: frame.height }
+  if (frame && surface.configuredSize) surface.configuredSize.isAnswered = true
 }
 
 /** The update held the next buffer since its commit, so only the previous one changes hands. */
@@ -234,7 +244,7 @@ function describeCommit(
     webGpuBuffer: committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null,
     bufferChanged: state.attachChanged,
     toRead,
-    frameMissing: state.frameDiscarded || surface.hold?.stage === HoldStage.Unread,
+    frameMissing: state.lostFrame !== null || surface.hold?.stage === HoldStage.Unread,
     surfaceDamage: state.surfaceDamage,
     bufferDamage: state.bufferDamage,
     bufferScale: surface.committedScale,
@@ -246,6 +256,7 @@ function describeCommit(
     viewport: surface.committedViewport,
     windowGeometry: null,
     answers: NO_CONFIGURE,
+    popupGeometry: null,
     subsurfacesBelow: surface.committedStack.below.map(snapshotSubsurface),
     subsurfacesAbove: surface.committedStack.above.map(snapshotSubsurface),
     hasFrameCallbacks: surface.committedFrameCallbacks.length > 0,
@@ -313,6 +324,13 @@ export function endSubsurface(
   releaseUpdates(ctx, sub.surface, report)
 }
 
+/** The frame callbacks that the surface's commits have not handed on: waiting, applied and new. */
+export function heldCallbacks(surface: SurfaceState): readonly number[] {
+  return waitingStates(surface)
+    .flatMap((state) => state.frameCallbacks)
+    .concat(surface.committedFrameCallbacks, surface.pending.frameCallbacks)
+}
+
 /** Lets go of every buffer of a surface that is being destroyed and no longer has children. */
 export function dropSurfaceContent(ctx: UpdateContext, surface: SurfaceState): void {
   const { subsurface } = surface
@@ -335,12 +353,7 @@ export function queueSurfaceFrameCallback(
   callbackId: number,
   maxCallbacks: number,
 ): void {
-  let total =
-    surface.pending.frameCallbacks.length +
-    surface.committedFrameCallbacks.length +
-    surface.publishingCallbacks
-  for (const state of waitingStates(surface)) total += state.frameCallbacks.length
-  if (total >= maxCallbacks) {
+  if (heldCallbacks(surface).length + surface.publishingCallbacks >= maxCallbacks) {
     throw new ProtocolError(
       surface.id,
       WlDisplayError.NoMemory,

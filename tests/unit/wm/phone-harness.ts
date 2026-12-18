@@ -94,6 +94,29 @@ export function hold(
   h.doc.body.dispatchEvent(pointer('pointermove', to, 500, init))
 }
 
+/** A press this close to a side of the screen is not the browser's yet. */
+const REACH_PX = 24
+
+/** The point of card `id` nearest its middle that a finger can press. */
+export function middleOf(h: ViewHarness, id: string): Point {
+  const x = Math.max(REACH_PX, MID_X + offset(h, id))
+  return { x: Math.min(x, MOBILE_VIEWPORT.width - REACH_PX), y: 400 }
+}
+
+/** Presses card `id` at `at` until the hold picks it up. */
+export function pickUp(h: ViewHarness, id: string, at: Point = middleOf(h, id)): void {
+  card(h, id).dispatchEvent(pointer('pointerdown', at, 0))
+  h.doc.defaultView.runTimers()
+  // It is picked up in one frame, and drawn so from the next.
+  step(h)
+  step(h)
+}
+
+/** Moves the finger to `at` without letting go. */
+export function drag(h: ViewHarness, at: Point, time = 1000): void {
+  h.doc.body.dispatchEvent(pointer('pointermove', at, time))
+}
+
 /** Lifts the pointer at `at`, long after its last move: no speed is left in it. */
 export function lift(h: ViewHarness, at: Point, init: FakeEventInit = {}): void {
   h.doc.body.dispatchEvent(pointer('pointerup', at, 1500, init))

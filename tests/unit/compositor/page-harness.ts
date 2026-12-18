@@ -150,6 +150,14 @@ export class Page {
     return { x: left!, y: top!, ...size }
   }
 
+  /** Where the page has put a popup, or `null` if none is open on that surface. */
+  popupAt(rootSurface: number): { readonly x: number; readonly y: number } | null {
+    const root = this.#rootOf(rootSurface)
+    if (!root?.classList.contains('wayland-popup')) return null
+    const { x, y } = boxOf(root)
+    return { x, y }
+  }
+
   /** Canvases are found through the display, so a lost one is missing here. */
   #shown(): Map<number, readonly ShownLayer[]> {
     const roots = new Map<FakeElement, ShownLayer[]>()
@@ -256,16 +264,16 @@ export function recordSizes({ host }: Page) {
  * through the real worker to the real host.
  */
 export function installPage(): () => Page {
-  const frames = installHostGlobals()
   let page: Page
+  // Hooks run in the order they are registered, and the host still needs its globals here.
+  afterEach(() => page.dispose())
+  const frames = installHostGlobals()
 
   beforeEach(async () => {
     page = new Page(() => frames.tick())
     await page.send(setup, bindGpuManager, openWindow)
     await ackConfigure(page.gate, Id.ParentXdg)
   })
-
-  afterEach(() => page.dispose())
 
   return () => page
 }

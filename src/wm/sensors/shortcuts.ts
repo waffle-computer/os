@@ -23,6 +23,9 @@ export const WmShortcut = {
   ToggleConsole: 'wm.toggle-console',
   /** The phone overview of app cards. */
   ToggleOverview: 'wm.toggle-overview',
+  /** Move the overview's focused card one place along the strip. */
+  MoveCardLeft: 'wm.move-card-left',
+  MoveCardRight: 'wm.move-card-right',
 } as const
 
 export type WmShortcutValue = (typeof WmShortcut)[keyof typeof WmShortcut]
@@ -63,6 +66,8 @@ const WM_KEYMAP: readonly KeymapEntry[] = [
     command: WmShortcut.ToggleOverview,
     context: WmKeyContext.Desktop,
   },
+  { keys: 'Alt+Shift+[Comma]', command: WmShortcut.MoveCardLeft, context: WmKeyContext.Desktop },
+  { keys: 'Alt+Shift+[Period]', command: WmShortcut.MoveCardRight, context: WmKeyContext.Desktop },
 ]
 
 /**

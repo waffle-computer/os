@@ -43,7 +43,7 @@ export interface ModelChange {
 
 interface Commit {
   readonly surface: ModelSurface
-  change: ModelChange
+  readonly change: ModelChange
   readonly stack: Stack
   /** The commits of subsurfaces that this one brings along. */
   readonly brings: readonly Commit[]
@@ -81,6 +81,7 @@ export interface ModelSurface {
   /** What the client asked for last, and what its commits have applied. */
   asked: Stack
   stack: Stack
+  /** What the client drew last, also if it got lost on its way to the screen. */
   buffer: number | null
   scale: number
   input: ModelRect | null
@@ -114,12 +115,6 @@ function isTaken(commit: Commit): boolean {
 
 function changesFrame({ buffer, ticket }: ModelChange): boolean {
   return buffer !== undefined || ticket !== undefined
-}
-
-/** The commit is in an update whose frame is lost. */
-function loseFrame(commit: Commit): void {
-  commit.mayAnswerEarly = true
-  commit.change = { ...commit.change, buffer: undefined }
 }
 
 function pictureOf({ buffer, scale, geometry }: ModelSurface): Picture | null {
@@ -238,7 +233,7 @@ export class WaylandModel {
     for (const commits of updates.values()) {
       const frame = commits.findLast(({ change }) => changesFrame(change))
       if (frame?.change.ticket === undefined) continue
-      for (const commit of commits) loseFrame(commit)
+      for (const commit of commits) commit.mayAnswerEarly = true
     }
   }
 

@@ -15,6 +15,10 @@ export const SpringPreset = {
   Gesture: { dampingRatio: 1, stiffness: 800 },
   /** niri's workspace switch: switching apps settles a little faster. */
   AppSwitch: { dampingRatio: 1, stiffness: 1000 },
+  /** The overview zooms out around a held card, and back, a little slower than cards move. */
+  Zoom: { dampingRatio: 1, stiffness: 500 },
+  /** A card that is picked up pops a little. */
+  Raise: { dampingRatio: 0.7, stiffness: 600 },
 } as const satisfies Record<string, SpringParams>
 
 const MS_PER_SECOND = 1000

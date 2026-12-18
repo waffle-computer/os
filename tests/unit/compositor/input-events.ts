@@ -30,6 +30,8 @@ function describeTouch(opcode: number, args: readonly number[]): readonly string
       return [`touch to ${(args[2]! | 0) / FIXED_ONE},${(args[3]! | 0) / FIXED_ONE}`]
     case WlTouchEvent.Up:
       return ['touch up']
+    case WlTouchEvent.Cancel:
+      return ['touches cancelled']
     default:
       return []
   }
@@ -41,6 +43,10 @@ function describeKeyboard(opcode: number, args: readonly number[]): readonly str
       return [`keys enter ${args[1]}`]
     case WlKeyboardEvent.Leave:
       return [`keys leave ${args[1]}`]
+    case WlKeyboardEvent.Modifiers:
+      return [`modifiers ${args[1]}`]
+    case WlKeyboardEvent.Key:
+      return [args[3] ? `key ${args[2]} down` : `key ${args[2]} up`]
     default:
       return []
   }
@@ -48,13 +54,19 @@ function describeKeyboard(opcode: number, args: readonly number[]): readonly str
 
 /**
  * The input events the client gets for what the block does. A `leave` of a window that closed just
- * before may still be on its way, so that arrives first.
+ * before may still be on its way, so that arrives first. The client makes its requests `meanwhile`
+ * before the worker hears of the input.
  */
-export async function clientGets(page: Page, act: () => void): Promise<readonly string[]> {
+export async function clientGets(
+  page: Page,
+  act: () => void,
+  meanwhile: readonly Uint8Array[] = [],
+): Promise<readonly string[]> {
   page.step()
   await page.send()
   const before = page.gate.events(CLIENT).length
   act()
+  if (meanwhile.length > 0) await page.send(meanwhile)
   page.step()
   await page.send()
   return page.gate

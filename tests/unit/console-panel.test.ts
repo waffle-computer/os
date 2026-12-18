@@ -20,19 +20,21 @@ function consolePanel() {
     closeLayer: (id: string) => open.delete(id),
   }
   const view = { focus: () => input.focus() }
-  const panel = new ConsolePanel(
+  const changes: boolean[] = []
+  const panel: ConsolePanel = new ConsolePanel(
     root as unknown as HTMLElement,
     wm as unknown as ShellWm,
     view as unknown as View,
     new AbortController().signal,
+    () => changes.push(panel.open),
   )
-  return { doc, root, input, panel }
+  return { doc, root, input, panel, changes }
 }
 
 const placementOf = (root: FakeElement) => root.dataset.placement
 
 test('moving the console off the stage takes keyboard focus out of it', () => {
-  const { doc, root, input, panel } = consolePanel()
+  const { doc, root, input, panel, changes } = consolePanel()
   // Booting focuses the console on the stage.
   input.focus()
   expect(placementOf(root)).toBe('stage')
@@ -47,6 +49,8 @@ test('moving the console off the stage takes keyboard focus out of it', () => {
   expect(doc.activeElement).toBe(input)
   panel.hide()
   expect(doc.activeElement).toBeNull()
+  // The console's shell was in front while the panel was open.
+  expect(changes).toEqual([true, false])
 })
 
 test('focus outside the console stays where it is', () => {

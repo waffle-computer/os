@@ -106,6 +106,9 @@ export const makeSubsurface = (id: number, child: number, parent: number) =>
     [id, child, parent],
   )
 
+export const requestFrame = (id: number, callback: number) =>
+  surface(id, WlSurfaceRequest.Frame, [callback])
+
 export const createSurface = (id: number) => compositor(WlCompositorRequest.CreateSurface, [id])
 
 /** The requests of a `wl_subsurface`, by its own id. Siblings are named by their surface. */
@@ -193,10 +196,19 @@ export const setupDrawn = setup.concat(
   subsurface(Id.ParentSub, WlSubsurfaceRequest.SetDesync),
 )
 
+export const getXdgSurface = (xdgId: number, id: number) =>
+  wmBase(XdgWmBaseRequest.GetXdgSurface, [xdgId, id])
+export const getToplevel = (xdgId: number, roleId: number) =>
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [roleId])
+export const destroyToplevel = (roleId: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.Destroy)
+export const destroyXdgSurface = (xdgId: number) =>
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.Destroy)
+
 /** Makes a surface a window. It maps once its configure is acknowledged. */
 const openToplevel = (id: number, xdgId: number, roleId: number) => [
-  wmBase(XdgWmBaseRequest.GetXdgSurface, [xdgId, id]),
-  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.GetToplevel, [roleId]),
+  getXdgSurface(xdgId, id),
+  getToplevel(xdgId, roleId),
   commit(id),
 ]
 export const openWindow = openToplevel(Id.Parent, Id.ParentXdg, Id.ParentRole)
@@ -214,10 +226,21 @@ export const setGeometry = (
     height,
   ])
 
+export const setMaxSize = (roleId: number, width: number, height: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMaxSize, [
+    width,
+    height,
+  ])
+export const setMinSize = (roleId: number, width: number, height: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMinSize, [
+    width,
+    height,
+  ])
+
 /** Destroys a window's role objects and leaves its surface without a buffer, as GTK does. */
 const hideToplevel = (id: number, xdgId: number, roleId: number) => [
-  encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.Destroy),
-  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.Destroy),
+  destroyToplevel(roleId),
+  destroyXdgSurface(xdgId),
   ...unmap(id),
 ]
 export const hideWindow = hideToplevel(Id.Parent, Id.ParentXdg, Id.ParentRole)
@@ -228,7 +251,7 @@ export const openPopup = [
   wmBase(XdgWmBaseRequest.CreatePositioner, [Id.Positioner]),
   positioner(XdgPositionerRequest.SetSize, [WIDE, WIDE]),
   positioner(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1]),
-  wmBase(XdgWmBaseRequest.GetXdgSurface, [Id.ChildXdg, Id.Child]),
+  getXdgSurface(Id.ChildXdg, Id.Child),
   encodeWaylandReq(Id.ChildXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.GetPopup, [
     Id.ChildRole,
     Id.ParentXdg,
@@ -237,13 +260,25 @@ export const openPopup = [
   commit(Id.Child),
 ]
 
+/** Asks for another place for the popup, by how far that is from where it opened. */
+export const reposition = (token: number, x: number, y: number) => [
+  positioner(XdgPositionerRequest.SetOffset, [x, y]),
+  encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
+    Id.Positioner,
+    token,
+  ]),
+]
+
 /** Destroys the popup's role objects and its positioner, and leaves its surface without a buffer. */
 export const closePopup = [
   encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Destroy),
-  encodeWaylandReq(Id.ChildXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.Destroy),
+  destroyXdgSurface(Id.ChildXdg),
   positioner(XdgPositionerRequest.Destroy, []),
   ...unmap(Id.Child),
 ]
+
+export const ackSerial = (xdgId: number, serial: number) =>
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial])
 
 export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void> {
   const configures = () =>
@@ -252,9 +287,7 @@ export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void>
       .filter((e) => e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure)
   await gate.waitFor(() => configures().length > 0, 'a configure')
   const serial = configures().at(-1)!.args[0]!
-  await gate.send(CLIENT, [
-    encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial]),
-  ])
+  await gate.send(CLIENT, [ackSerial(xdgId, serial)])
 }
 
 export const getPointer = encodeWaylandReq(

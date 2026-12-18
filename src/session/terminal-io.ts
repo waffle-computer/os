@@ -12,7 +12,8 @@ const DEFAULT_COLS = 80
 const DEFAULT_ROWS = 24
 export const INPUT_CAPACITY = 1024 * 1024
 /** Ctrl+C, the interrupt key. */
-const INTERRUPT = 0x03
+export const INTERRUPT = 0x03
+export const INPUT_QUEUE_FULL = 'Input queue full. Paste a smaller block.'
 
 export interface TerminalGeometry {
   readonly cols: number
@@ -70,7 +71,7 @@ class Room {
  */
 class BoundedInput {
   private held?: HeldChunk[] = []
-  private readonly typed = new Room('Input queue full. Paste a smaller block.')
+  private readonly typed = new Room(INPUT_QUEUE_FULL)
   private readonly replies = new Room('Reply queue full.')
   private writes = Promise.resolve()
   private closed = false

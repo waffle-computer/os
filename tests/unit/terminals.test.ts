@@ -1,0 +1,329 @@
+import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
+import type { Session } from '../../src/session/session'
+import { ShellReadiness } from '../../src/session/shell-startup'
+import { Phase } from '../../src/session/state'
+import type { View } from '../../src/terminal/terminal'
+import { EarlyInput } from '../../src/ui/early-input'
+import type { ShellWm } from '../../src/ui/shell/wm'
+import type { Terminals as TerminalsType } from '../../src/ui/terminals'
+import { FakeDocument } from './wm/fake-dom'
+
+const { Starting, Ready, Ended } = ShellReadiness
+const BOOT_ID = 3
+
+const view = () => ({
+  focus: () => {},
+  notice: () => {},
+  write: () => {},
+  dispose: () => {},
+  geometry: () => ({ columns: 80, rows: 24 }),
+})
+
+// A real view needs a canvas and a font. Only `terminals.ts` opens one.
+await mock.module('../../src/terminal/terminal', () => ({
+  openTerminal: () => Promise.resolve(view()),
+}))
+const { Terminals } = await import('../../src/ui/terminals')
+
+beforeAll(() => Reflect.set(globalThis, 'document', new FakeDocument()))
+afterAll(() => Reflect.deleteProperty(globalThis, 'document'))
+
+/** One terminal's `TerminalIo`, as far as its shell's signal and its typing go. */
+class FakeIo {
+  readiness: ShellReadiness = Starting
+  readonly #settled = Promise.withResolvers<ShellReadiness>()
+  readonly ready = this.#settled.promise
+  readonly sent: string[] = []
+  output: unknown
+
+  send(bytes: Uint8Array): Promise<void> {
+    this.sent.push(new TextDecoder().decode(bytes))
+    return Promise.resolve()
+  }
+
+  resize(): void {}
+
+  async settle(readiness: ShellReadiness): Promise<void> {
+    this.readiness = readiness
+    this.#settled.resolve(readiness)
+    await this.ready
+  }
+}
+
+/** A terminal the session was asked for, which opens or is refused when the test says. */
+interface Request {
+  readonly io: FakeIo
+  closed: boolean
+  open(): Promise<void>
+  refuse(): Promise<void>
+}
+
+/** Lets the code under test take its next steps. */
+const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+/** The terminals of a live boot, and each change of the shell in view they reported. */
+function boot() {
+  const requests: Request[] = []
+  const changes: ShellReadiness[] = []
+  const state = { phase: Phase.Ready, bootId: BOOT_ID, closing: false }
+  const console = new FakeIo()
+  const session = {
+    state,
+    console,
+    writeInput: (bytes: Uint8Array) => console.send(bytes),
+    openExtraTerminal: () => {
+      const answer = Promise.withResolvers<unknown>()
+      const request: Request = {
+        io: new FakeIo(),
+        closed: false,
+        open: async () => {
+          answer.resolve({
+            io: request.io,
+            close: () => {
+              request.closed = true
+              return Promise.resolve()
+            },
+          })
+          await settled()
+        },
+        refuse: async () => {
+          answer.resolve(null)
+          await settled()
+        },
+      }
+      requests.push(request)
+      return answer.promise
+    },
+  }
+  const open: string[] = []
+  const engine = { focusedId: null as string | null }
+  let consoleInFront = false
+  let timesNoneOpened = 0
+  const focus = (id: string | null) => {
+    engine.focusedId = id
+    if (id !== null) terminals.focus(id)
+    terminals.checkShell()
+  }
+  const wm = {
+    engine,
+    addTerminal: ({ id }: { readonly id: string }) => {
+      open.push(id)
+      focus(id)
+    },
+    removeWindow: (id: string) => {
+      open.splice(open.indexOf(id), 1)
+      if (engine.focusedId === id) focus(open.at(-1) ?? null)
+    },
+  }
+  const first = new EarlyInput()
+  const terminals: TerminalsType = new Terminals(view() as unknown as View, {
+    session: () => session as unknown as Session,
+    first,
+    wm: wm as unknown as ShellWm,
+    consoleInFront: () => consoleInFront,
+    controlChanged: () => {},
+    shellChanged: (readiness) => changes.push(readiness),
+    noneOpened: () => timesNoneOpened++,
+    report: () => {},
+  })
+  terminals.newBoot(BOOT_ID)
+  const showConsole = (shown: boolean) => {
+    consoleInFront = shown
+    terminals.consoleMoved()
+  }
+  return {
+    terminals,
+    requests,
+    changes,
+    state,
+    console,
+    first,
+    open,
+    focus,
+    showConsole,
+    timesNoneOpened: () => timesNoneOpened,
+  }
+}
+
+const encode = (text: string) => new TextEncoder().encode(text)
+const type = (input: EarlyInput | undefined, text: string) => input?.write(encode(text))
+
+test('a window is there at once, and only its own terminal takes what was typed for it', async () => {
+  const { terminals, requests, first, open } = boot()
+  await type(first, 'echo first\r')
+  const firstWindow = terminals.openFirst()
+  expect(open).toEqual(['terminal-1'])
+  expect(terminals.first).toBeUndefined()
+  const secondWindow = terminals.open()
+  expect(open).toEqual(['terminal-1', 'terminal-2'])
+  await settled()
+
+  await requests[1]!.open()
+  await requests[0]!.refuse()
+  expect(await firstWindow).toBeNull()
+  expect(await secondWindow).toBe('terminal-2')
+  expect(open).toEqual(['terminal-2'])
+  expect(requests[1]!.io.sent).toEqual([])
+  expect(terminals.consoleTyping).toBeUndefined()
+})
+
+test('the console is asked for only when a refusal leaves nothing open', async () => {
+  const { terminals, requests, focus, timesNoneOpened } = boot()
+  void terminals.openFirst()
+  void terminals.open()
+  await settled()
+  // Another window is still on its way, then open.
+  await requests[0]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+  await requests[1]!.open()
+  void terminals.open()
+  await settled()
+  await requests[2]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+
+  // The user closed the last one, then one still opening: that is no refusal.
+  await terminals.close('terminal-2')
+  void terminals.open()
+  await settled()
+  await terminals.close('terminal-4')
+  await requests[3]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+
+  // An app has the keyboard.
+  void terminals.open()
+  await settled()
+  focus('wayland-1')
+  await requests[4]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+
+  focus(null)
+  void terminals.open()
+  await settled()
+  await requests[5]!.refuse()
+  expect(timesNoneOpened()).toBe(1)
+})
+
+test('what the console sends once Terminal 1 has the keyboard is for Terminal 1', async () => {
+  const { terminals, requests, first, showConsole } = boot()
+  await type(first, 'echo ')
+  const opened = terminals.openFirst()
+  // A word the console committed as it lost the keyboard comes through after.
+  await terminals.consoleTyping?.(encode('word'))
+  await settled()
+  await requests[0]!.open()
+  expect(await opened).toBe('terminal-1')
+  await terminals.consoleTyping?.(encode(' >>log\r'))
+  expect(requests[0]!.io.sent).toEqual(['echo ', 'word', ' >>log\r'])
+
+  // In front, the console types for its own shell.
+  showConsole(true)
+  expect(terminals.consoleTyping).toBeUndefined()
+  showConsole(false)
+  expect(terminals.consoleTyping).toBeUndefined()
+})
+
+test('Terminal 1 takes what was typed on the console before it, ahead of the rest', async () => {
+  const { terminals, requests, first } = boot()
+  await type(first, 'echo early\r')
+  const opened = terminals.openFirst()
+  await settled()
+  await requests[0]!.open()
+  expect(await opened).toBe('terminal-1')
+  expect(requests[0]!.io.sent).toEqual(['echo early\r'])
+})
+
+test('a boot that stops takes its opening windows and their typing with it', async () => {
+  const { terminals, requests, first, open, changes } = boot()
+  await type(first, 'echo stale\r')
+  const opened = terminals.openFirst()
+  await settled()
+  terminals.disposeWindows()
+  expect(open).toEqual([])
+  await requests[0]!.open()
+  expect(await opened).toBeNull()
+  expect(requests[0]!.closed).toBe(true)
+  expect(requests[0]!.io.sent).toEqual([])
+  expect(changes).toEqual([])
+
+  // The next boot's Terminal 1 starts with nothing typed for it.
+  terminals.newBoot(BOOT_ID)
+  terminals.awaitFirst()
+  const next = terminals.openFirst()
+  await settled()
+  await requests[1]!.open()
+  expect(await next).toBe('terminal-1')
+  expect(requests[1]!.io.sent).toEqual([])
+})
+
+test('closing the only terminal, ready or not, leaves no shell until another one is ready', async () => {
+  const { terminals, requests, changes } = boot()
+  const opened = terminals.open()
+  await settled()
+  await requests[0]!.open()
+  await opened
+  expect(changes).toEqual([])
+  await requests[0]!.io.settle(Ready)
+  expect(changes).toEqual([Ready])
+  await terminals.close('terminal-1')
+  expect(changes).toEqual([Ready, Ended])
+
+  void terminals.open()
+  expect(changes).toEqual([Ready, Ended, Starting])
+  await settled()
+  // Closed while it starts, its late answer changes nothing.
+  await terminals.close('terminal-2')
+  expect(changes).toEqual([Ready, Ended, Starting, Ended])
+  await requests[1]!.open()
+  expect(requests[1]!.closed).toBe(true)
+  await requests[1]!.io.settle(Ready)
+  expect(changes).toEqual([Ready, Ended, Starting, Ended])
+})
+
+test('the shell in view is the focused terminal, and closing it shows the next one', async () => {
+  const { terminals, requests, changes, focus } = boot()
+  void terminals.open()
+  await settled()
+  await requests[0]!.open()
+  await requests[0]!.io.settle(Ready)
+  void terminals.open()
+  expect(changes).toEqual([Ready, Starting])
+  focus('terminal-1')
+  expect(changes).toEqual([Ready, Starting, Ready])
+  await terminals.close('terminal-1')
+  expect(changes).toEqual([Ready, Starting, Ready, Starting])
+  await settled()
+  await requests[1]!.open()
+  await requests[1]!.io.settle(Ready)
+  expect(changes).toEqual([Ready, Starting, Ready, Starting, Ready])
+  // An app in front is no terminal: the one used last still counts.
+  focus('wayland-1')
+  expect(terminals.shell).toBe(Ready)
+})
+
+test('the console in front is the shell in view, until its shell exits', async () => {
+  const { terminals, requests, console, changes, showConsole } = boot()
+  void terminals.open()
+  await settled()
+  await requests[0]!.open()
+  await requests[0]!.io.settle(Ready)
+  await console.settle(Ready)
+  expect(changes).toEqual([Ready])
+  await terminals.close('terminal-1')
+  expect(changes).toEqual([Ready, Ended])
+  showConsole(true)
+  expect(changes).toEqual([Ready, Ended, Ready])
+  terminals.consoleExited()
+  expect(changes).toEqual([Ready, Ended, Ready, Ended])
+})
+
+test('in Console mode the console is the shell in view', async () => {
+  const { terminals, console, changes, first } = boot()
+  await type(first, 'ls')
+  terminals.useConsole()
+  expect(terminals.first).toBeUndefined()
+  await settled()
+  expect(console.sent).toEqual(['ls'])
+  expect(changes).toEqual([])
+  await console.settle(Ready)
+  expect(changes).toEqual([Ready])
+})

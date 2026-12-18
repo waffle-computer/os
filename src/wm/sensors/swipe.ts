@@ -10,6 +10,8 @@ export const SwipeConst = {
   Deceleration: 0.997,
   /** A press becomes a drag, and picks its axis, past this distance. */
   AxisIntentPx: 8,
+  /** A press that stays inside that distance this long is a hold. */
+  HoldMs: 400,
   /** Presses this close to the left or right screen edge belong to the browser's back swipe. */
   EdgeGuardPx: 20,
   /** iOS rubberband constant (use-gesture, Nathan Gitter). */

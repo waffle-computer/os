@@ -116,6 +116,8 @@ export interface SurfaceCommitPayload {
    */
   readonly windowGeometry: Rect | null
   readonly answers: ConfigureSerial
+  /** Where a popup goes with this commit, or `null` if it stays. */
+  readonly popupGeometry: Rect | null
   readonly hasFrameCallbacks: boolean
 }
 
@@ -129,6 +131,13 @@ export interface CursorImagePayload {
   readonly scale: number
   readonly format: PixelFormatNameValue
   readonly pixels: ArrayBuffer | null
+}
+
+/** A surface that input begins on. Its `wl_surface` id alone may name another one by then. */
+export interface InputTarget {
+  readonly connectionGen: number
+  readonly surfaceId: number
+  readonly surfaceIncarnation: number
 }
 
 export type WorkerInMessage =
@@ -161,13 +170,11 @@ export type WorkerInMessage =
       readonly toplevelId: number
     }
   | { readonly type: typeof WorkerInType.DismissPopups; readonly connectionGen?: number }
-  | {
+  | (InputTarget & {
       readonly type: typeof WorkerInType.PointerEnter
-      readonly connectionGen: number
-      readonly surfaceId: number
       readonly x: number
       readonly y: number
-    }
+    })
   | {
       readonly type: typeof WorkerInType.PointerMotion
       readonly connectionGen: number
@@ -203,15 +210,13 @@ export type WorkerInMessage =
       readonly token: number
       readonly outcome: PointerLockOutcomeValue
     }
-  | {
+  | (InputTarget & {
       readonly type: typeof WorkerInType.TouchDown
-      readonly connectionGen: number
       readonly timeMs: number
-      readonly surfaceId: number
       readonly touchId: number
       readonly x: number
       readonly y: number
-    }
+    })
   | {
       readonly type: typeof WorkerInType.TouchMotion
       readonly connectionGen: number
@@ -230,12 +235,10 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.TouchCancel
       readonly connectionGen: number
     }
-  | {
+  | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardEnter
-      readonly connectionGen: number
-      readonly surfaceId: number
       readonly keys: readonly number[]
-    }
+    })
   | {
       readonly type: typeof WorkerInType.KeyboardModifiers
       readonly connectionGen: number

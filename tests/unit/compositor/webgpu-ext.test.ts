@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import {
   InterfaceName as I,
   WaffleWebgpuManagerV1Error as ErrorCode,
@@ -186,8 +186,8 @@ test('explicit and replaced tickets are abandoned once, resize retires only one 
     h.request(20, Surface.Attach, [id, 0, 0])
   }
   const surface = h.conn.surfaces.get(20)!
-  h.conn.webGpu.resize(surface, 640, 480, null)
-  h.conn.webGpu.resize(surface, 800, 600, null)
+  h.conn.webGpu.resize(surface, { width: 640, height: 480 }, null)
+  h.conn.webGpu.resize(surface, { width: 800, height: 600 }, null)
   expect(h.abandons).toEqual([
     [1, 1, 1, 100],
     [1, 1, 1, 101],
@@ -338,7 +338,8 @@ for (const cause of ['resize', 'abort'] as const) {
   test(`${cause} finishes publishing buffers and live frame callbacks once`, () => {
     const h = publishingFrame()
     const surface = h.conn.surfaces.get(20)!
-    if (cause === 'resize') h.conn.webGpu.resize(surface, 800, 600, { width: 640, height: 480 })
+    const drawn = { width: 640, height: 480 }
+    if (cause === 'resize') h.conn.webGpu.resize(surface, { width: 800, height: 600 }, drawn)
     else h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
     const events = h.client.drainEvents()
     expect(events.filter((e) => e.objectId === 40)).toEqual([
@@ -396,11 +397,12 @@ function revokedFirstFrame() {
   return h
 }
 
-test('a revoked first frame maps no window, keeps its geometry and releases its buffers', () => {
+const FIRST_GEOMETRY = { x: 0, y: 0, width: 640, height: 480 }
+
+test('a revoked first frame counts for the window geometry and releases its buffers', () => {
   const h = revokedFirstFrame()
   expect(h.conn.dead).toBe(false)
-  expect(h.conn.xdgSurfacesBySurface.get(20)).toMatchObject({ mapped: false })
-  expect(h.commits.at(-1)?.windowGeometry).toBeNull()
+  expect(h.commits.at(-1)).toMatchObject({ windowGeometry: FIRST_GEOMETRY, frameMissing: true })
   const events = h.client.drainEvents().filter((e) => e.objectId >= 40)
   expect(events).toEqual([
     { objectId: 40, opcode: WlBufferEvent.Release, args: [] },
@@ -413,34 +415,41 @@ test('a revoked first frame maps no window, keeps its geometry and releases its 
   h.request(20, Surface.Commit)
   expect(h.conn.dead).toBe(false)
   h.drawRebound(20, 2, 600, 400)
-  expect(h.commits.at(-1)?.windowGeometry).toEqual({ x: 0, y: 0, width: 600, height: 400 })
+  expect(h.commits.at(-1)?.windowGeometry).toEqual(FIRST_GEOMETRY)
   h.server.dispose()
 })
 
-for (const { name, act, expected } of [
-  {
-    name: 'its buffer taken away',
-    act: (h: ReturnType<typeof harness>) => h.request(20, Surface.Attach, [0, 0, 0]),
-    expected: { x: 0, y: 0, width: 640, height: 480 },
-  },
-  {
-    name: 'its geometry set again',
-    act: (h: ReturnType<typeof harness>) =>
-      h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 600, 400]),
-    expected: { x: 10, y: 10, width: 600, height: 400 },
-  },
-]) {
-  test(`after a revoked first frame, a window with ${name} waits for the next frame`, () => {
-    const h = revokedFirstFrame()
-    act(h)
-    h.request(20, Surface.Commit)
-    expect(h.conn.dead).toBe(false)
-    expect(h.commits.at(-1)?.windowGeometry).toBeNull()
-    h.drawRebound(20, 2, 700, 500)
-    expect(h.commits.at(-1)?.windowGeometry).toEqual(expected)
-    h.server.dispose()
-  })
-}
+test('after a revoked first frame, a window geometry set again counts at once', () => {
+  const h = revokedFirstFrame()
+  const set = { x: 10, y: 10, width: 600, height: 400 }
+  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [set.x, set.y, set.width, set.height])
+  h.request(20, Surface.Commit)
+  expect(h.conn.dead).toBe(false)
+  expect(h.commits.at(-1)?.windowGeometry).toEqual(set)
+  h.drawRebound(20, 2, 700, 500)
+  expect(h.commits.at(-1)?.windowGeometry).toEqual(set)
+  h.server.dispose()
+})
+
+test('a revoked first frame that is taken away ends the window, which then opens anew', () => {
+  const h = revokedFirstFrame()
+  h.client.drainEvents()
+  h.request(20, Surface.Attach, [0, 0, 0])
+  h.request(20, Surface.Commit)
+  const configures = () =>
+    h.client
+      .drainEvents()
+      .filter((e) => e.objectId === 22 && e.opcode === XdgSurfaceEvent.Configure)
+  expect(configures()).toEqual([])
+  h.request(20, Surface.Commit)
+  const [configure, ...others] = configures()
+  expect(others).toEqual([])
+  h.request(22, XdgSurfaceRequest.AckConfigure, [configure!.args[0] as number])
+  h.drawRebound(20, 2, 700, 500)
+  expect(h.conn.dead).toBe(false)
+  expect(h.commits.at(-1)?.windowGeometry).toBeNull()
+  h.server.dispose()
+})
 
 function setupMappedWebGpuToplevel(options: {
   readonly bufferWidth: number
@@ -499,19 +508,19 @@ function setupMappedWebGpuToplevel(options: {
   return { h, configureAndAck }
 }
 
-test('a revoked frame leaves the window as it is drawn, and its geometry to the next frame', () => {
+test('a revoked frame sets the window geometry that came with it, for the next frame too', () => {
   const { h } = setupMappedWebGpuToplevel({ bufferWidth: 640, bufferHeight: 480 })
-  const window = () => h.commits.at(-1)?.windowGeometry
+  const set = { x: 10, y: 10, width: 700, height: 500 }
   h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 700, 500])
   h.redeem(41, 102, 1, 720, 520)
   h.request(20, Surface.Attach, [41, 0, 0])
   h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
   h.request(20, Surface.Commit)
-  expect(h.commits.at(-1)).toMatchObject({ windowGeometry: null, frameMissing: true })
+  expect(h.commits.at(-1)).toMatchObject({ windowGeometry: set, frameMissing: true })
   h.request(20, Surface.Commit)
-  expect(window()).toBeNull()
+  expect(h.commits.at(-1)?.windowGeometry).toEqual(set)
   h.drawRebound(20, 2, 720, 520)
-  expect(window()).toEqual({ x: 10, y: 10, width: 700, height: 500 })
+  expect(h.commits.at(-1)).toMatchObject({ windowGeometry: set, frameMissing: false })
   h.server.dispose()
 })
 
@@ -526,15 +535,16 @@ test('a geometry set again before the frame after a revoked one is not cut to th
   h.request(22, XdgSurfaceRequest.SetWindowGeometry, [260, 250, 400, 300])
   h.request(20, Surface.Commit)
   expect(h.conn.dead).toBe(false)
-  expect(window()).toBeNull()
-  // A later frame that is revoked too, without a geometry, leaves the request waiting.
+  const set = { x: 260, y: 250, width: 400, height: 300 }
+  expect(window()).toEqual(set)
+  // A later frame that is revoked too, without a geometry, leaves that as it is.
   h.redeem(42, 103, 1, 800, 600)
   h.request(20, Surface.Attach, [42, 0, 0])
   h.request(20, Surface.Commit)
   h.request(20, Surface.Commit)
-  expect(window()).toBeNull()
+  expect(window()).toEqual(set)
   h.drawRebound(20, 2, 800, 600)
-  expect(window()).toEqual({ x: 260, y: 250, width: 400, height: 300 })
+  expect(window()).toEqual(set)
   h.server.dispose()
 })
 
@@ -591,6 +601,52 @@ for (const scenario of [
     h.server.dispose()
   })
 }
+
+describe('the binding of a window that draws at a size of its own', () => {
+  const configured = { width: 320, height: 240 }
+  const own = { width: 300, height: 220 }
+
+  function drawOwnSize() {
+    const { h, configureAndAck } = setupMappedWebGpuToplevel({
+      bufferWidth: configured.width,
+      bufferHeight: configured.height,
+    })
+    configureAndAck(configured.width, configured.height)
+    h.redeem(41, 102, 1, own.width, own.height)
+    h.request(20, Surface.Attach, [41, 0, 0])
+    h.request(20, Surface.Commit)
+    expect(h.unbinds).toEqual([])
+    return { h, configureAndAck }
+  }
+
+  for (const { name, size } of [
+    { name: 'that size', size: own },
+    { name: 'the size it was asked for before', size: configured },
+  ]) {
+    test(`stays when the window is asked for ${name}`, () => {
+      const { h, configureAndAck } = drawOwnSize()
+      configureAndAck(size.width, size.height)
+      expect(h.unbinds).toEqual([])
+      configureAndAck(400, 300)
+      expect(h.unbinds).toEqual([[1, 1, 1]])
+      h.server.dispose()
+    })
+  }
+
+  test('ends when the window is asked for its old size before it has drawn the new one', () => {
+    const { h, configureAndAck } = drawOwnSize()
+    configureAndAck(400, 300)
+    h.request(30, Gpu.Destroy)
+    h.client.ifaceById.set(31, I.WaffleWebgpuSurfaceV1)
+    h.request(15, Manager.GetSurface, [31, 20])
+    configureAndAck(own.width, own.height)
+    expect(h.unbinds).toEqual([
+      [1, 1, 1],
+      [1, 2, 2],
+    ])
+    h.server.dispose()
+  })
+})
 
 test('wl_output.scale ceils fractional output scale while wp_fractional_scale_v1 sends exact 120ths', () => {
   const h = harness(true, 8, true, { scale: 1.5 })
@@ -669,7 +725,7 @@ test('unmapping clears configuredSize so remapping at a new logical size preserv
   })
   const surface = h.conn.surfaces.get(20)!
   configureAndAck(320, 240)
-  expect(surface.configuredSize).toEqual({ width: 320, height: 240 })
+  expect(surface.configuredSize).toMatchObject({ width: 320, height: 240 })
 
   // Destroy old binding and unmap with a null buffer.
   h.request(30, Gpu.Destroy)

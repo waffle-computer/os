@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   WlBufferEvent,
   WlCallbackEvent,
+  WlDisplayEvent,
   WlSurfaceRequest,
   WorkerInType,
   WorkerOutType,
@@ -23,6 +24,7 @@ import {
   openPopup,
   openWindow,
   place,
+  requestFrame,
   setDesync,
   setSync,
   SMALL,
@@ -32,8 +34,6 @@ import {
   WIDE,
 } from './worker-client'
 
-const requestFrame = (id: number) => surface(id, WlSurfaceRequest.Frame, [Id.FrameCallback])
-
 /** The child at (40, 30) in the window. */
 const childInWindow = [makeSubsurface(Id.ChildSub, Id.Child, Id.Parent), place(Id.ChildSub, 40, 30)]
 /** The grandchild at (4, 6) in the child. */
@@ -42,6 +42,7 @@ const grandchildInChild = [
   place(Id.GrandchildSub, 4, 6),
 ]
 
+const DISPLAY = 1
 const WINDOW_LAYER = layer(Id.Parent, WIDE)
 const CHILD_LAYER = layer(Id.Child, SMALL, 40, 30)
 const GRANDCHILD_LAYER = layer(Id.Grandchild, TINY, 44, 36)
@@ -70,6 +71,12 @@ const releases = (page: Page, buffer: number) =>
 
 const answered = (page: Page, callback: number) =>
   page.gate.events(CLIENT).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
+
+/** Whether the client may use the id again. */
+const isFree = (page: Page, id: number) =>
+  page.gate
+    .events(CLIENT)
+    .some((e) => e.objectId === DISPLAY && e.opcode === WlDisplayEvent.DeleteId && e.args[0] === id)
 
 describe('subsurfaces of subsurfaces', () => {
   const page = installPage()
@@ -162,7 +169,7 @@ describe('subsurfaces of subsurfaces', () => {
     await page().send(
       setDesync(Id.ChildSub),
       setDesync(Id.GrandchildSub),
-      requestFrame(Id.Grandchild),
+      requestFrame(Id.Grandchild, Id.FrameCallback),
       commit(Id.Grandchild),
     )
     await page().until(
@@ -185,6 +192,20 @@ describe('subsurfaces that go away', () => {
 
   const drawTwo = [childInWindow, drawChild, drawWindow].flat()
   const TWO_LAYERS = ALL_LAYERS.slice(0, 2)
+
+  const stages = [
+    { stage: 'not committed', requests: [] },
+    { stage: 'committed and waiting', requests: [commit(Id.Child)] },
+    { stage: 'applied', requests: [setDesync(Id.ChildSub), commit(Id.Child)] },
+  ]
+  test.each(stages)('take a frame callback along that is $stage', async ({ requests }) => {
+    await page().send(drawTwo)
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER] })
+    await page().send(requestFrame(Id.Child, Id.FrameCallback), requests, destroySurface(Id.Child))
+    expect(isFree(page(), Id.FrameCallback)).toBe(true)
+    expect(answered(page(), Id.FrameCallback)).toBe(false)
+  })
+
   const REMOVALS = [
     { what: 'role', of: 'a subsurface', drawn: drawTwo, shown: TWO_LAYERS },
     { what: 'surface', of: 'a subsurface', drawn: drawTwo, shown: TWO_LAYERS },
@@ -399,7 +420,11 @@ describe('synchronized subsurfaces', () => {
 
   test('keep their waiting frame when the next commit brings none', async () => {
     await page().send(childInWindow, drawWindow, drawChild)
-    await page().send(setDesync(Id.ChildSub), requestFrame(Id.Child), commit(Id.Child))
+    await page().send(
+      setDesync(Id.ChildSub),
+      requestFrame(Id.Child, Id.FrameCallback),
+      commit(Id.Child),
+    )
     await page().shows({ [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER] })
   })
 

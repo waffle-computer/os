@@ -8,6 +8,7 @@ import {
   buildHeldSubsurfaceGuestWasm,
   buildNestedSubsurfaceGuestWasm,
   buildOutgrowingSubsurfaceGuestWasm,
+  buildPopupMoveGuestWasm,
   buildPopupSubsurfaceGuestWasm,
   buildSubsurfaceMoveGuestWasm,
   buildSubsurfaceRemovalGuestWasm,
@@ -17,6 +18,8 @@ import {
   MovesOn,
   OUTLYING,
   PICTURE_SIZE,
+  POPUP_MOVE,
+  POPUP_OPENS_AT,
   Removal,
   UnmapTiming,
 } from './subsurface-guests'
@@ -186,6 +189,31 @@ test('a popup shows the subsurfaces that its first commit brings', async ({ page
   await command(page, 'pwd', '/home/user')
 })
 
+/** Where the popup is, from the corner of its window. */
+async function popupFromWindow(page: Page): Promise<Point> {
+  const popup = (await page.locator('.wayland-popup').boundingBox())!
+  const window = (await page.locator('.wayland-window .wayland-surface-host').boundingBox())!
+  return { x: Math.round(popup.x - window.x), y: Math.round(popup.y - window.y) }
+}
+
+test('a popup moves to where its client repositions it', async ({ page }) => {
+  await runGuest(page, await buildPopupMoveGuestWasm())
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({ 10: ['10 red at 0,0'], 50: ['50 blue at 0,0'] })
+  // A window that opens still rises into place, and its popup follows once it is there.
+  await expect.poll(() => popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
+  await clickWindow(page)
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({ 10: ['10 red at 0,0'], 50: ['50 red at 0,0'] })
+  const { x, y } = POPUP_OPENS_AT
+  expect(await popupFromWindow(page)).toEqual({ x: x + POPUP_MOVE.x, y: y + POPUP_MOVE.y })
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
 test('a subsurface that moves to another window takes its frame along', async ({ page }) => {
   await runGuest(page, await buildSubsurfaceMoveGuestWasm(MovesOn.Click))
   await expect
@@ -209,8 +237,6 @@ test('a touch ends outside its window though its subsurface moved to another', a
     .toEqual({ 10: [first, '13 red at 40,30'], 40: [second] })
   // The second window opened over the subsurface, so this raises the first.
   await clickWindow(page)
-  // The browser would take a drag of this length for a pan, and cancel the touch.
-  await page.addStyleTag({ content: '.wayland-surface-host { touch-action: none }' })
   const devtools = await page.context().newCDPSession(page)
   const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: Point[]) =>
     devtools.send('Input.dispatchTouchEvent', { type, touchPoints })
@@ -218,6 +244,7 @@ test('a touch ends outside its window though its subsurface moved to another', a
   await touch('touchStart', [{ x, y }])
   const moved = [second, '13 red at 4,6']
   await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [first], 40: moved })
+  // A browser that may pan here takes a drag of this length for one, and cancels the touch.
   await touch('touchMove', [{ x: x + 10, y }])
   await touch('touchMove', [{ x: x + PICTURE_SIZE, y }])
   await touch('touchEnd', [])

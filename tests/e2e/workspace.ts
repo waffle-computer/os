@@ -117,6 +117,18 @@ export async function follower(leader: Page, url = '/') {
   return page
 }
 
+/** Holds every request for `glob` until `release`, so a test can act while the page waits for it. */
+export async function holdAsset(page: Page, glob: string) {
+  const gate = Promise.withResolvers<void>()
+  let count = 0
+  await page.route(glob, async (route) => {
+    count++
+    await gate.promise
+    await route.continue()
+  })
+  return { count: () => count, release: gate.resolve }
+}
+
 export function confirmBar(page: Page, id?: string) {
   const selector = id ? `[role="alertdialog"][data-confirm-id="${id}"]` : '[role="alertdialog"]'
   return page.locator(selector)

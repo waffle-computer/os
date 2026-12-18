@@ -9,6 +9,7 @@ import {
   type ShellModeValue,
   type WmWindow,
 } from './model'
+import { sameIds } from './order'
 
 /** What a view needs to draw one window; unchanged windows keep the same object across frames. */
 export interface WindowView {
@@ -48,7 +49,7 @@ export interface OutputView {
    * leaves, so the user cannot scroll away from it.
    */
   readonly scrollPinned: boolean
-  /** Windows on this output, open order. */
+  /** Windows on this output, in window order. */
   readonly windowIds: readonly string[]
   /** Windows on this output, most recently focused first. */
   readonly recentIds: readonly string[]
@@ -64,7 +65,7 @@ export interface WmFrame {
    * `/dev/console` is in front (Console mode) or open in its panel.
    */
   readonly keysVisible: boolean
-  /** Every window, open order. */
+  /** Every window, in window order. */
   readonly windows: ReadonlyMap<string, WindowView>
   readonly outputs: ReadonlyMap<string, OutputView>
   /** Open layers, bottom to top. */
@@ -102,10 +103,6 @@ function samePlacement(a: WindowView, b: WindowView): boolean {
 
 function sameWindowView(a: WindowView, b: WindowView): boolean {
   return sameChrome(a, b) && samePlacement(a, b)
-}
-
-function sameIds(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((id, i) => id === b[i])
 }
 
 function sameOptionalRect(a: WindowRect | null, b: WindowRect | null): boolean {
