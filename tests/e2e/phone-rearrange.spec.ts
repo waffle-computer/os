@@ -238,7 +238,8 @@ test('an input method opens by the text once the picker closes', async ({ page }
     const { x, y } = (await input.boundingBox())!
     return { x: Math.round(x), y: Math.round(y) }
   }
-  const area = page.locator('.wayland-surface-host')
+  // The guest also opens a popup, which has a surface host of its own.
+  const area = page.locator('.wayland-surface-host[data-toplevel]')
   /** The guest puts its text cursor here on its surface. */
   const cursor = { x: 8, y: 10 }
   const byText = async () => {
