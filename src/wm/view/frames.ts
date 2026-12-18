@@ -322,7 +322,6 @@ export class FrameView {
     layer.append(this.#strip)
     this.#phone = new PhoneView(
       layer,
-      outputId,
       {
         run: (commands) => actions.run(commands),
         newTerminal: () => actions.newTerminal(),
