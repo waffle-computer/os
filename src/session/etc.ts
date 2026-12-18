@@ -8,8 +8,27 @@ export const DEMO_BIN_DIR = '/run/waffle-demos'
 export const DEFAULT_SHELL = '/bin/bash'
 export const DEFAULT_PATH = `/usr/bin:/bin:/sbin:${DEMO_BIN_DIR}`
 export const DEFAULT_TERM = 'xterm-256color'
-export const DEFAULT_TERMCAP_TOML =
-  'xterm-256color|xterm:co#80:li#24:am:ce=\\\\E[K:up=\\\\E[A:le=^H:cl=\\\\E[H\\\\E[2J:'
+/**
+ * `infocmp -C xterm-256color` without `mm` and `mo`, which set a mode Ghostty lacks (1034). The
+ * last row restores two capabilities readline reads that the conversion drops: End and the erase
+ * of the scrollback. Entries must stay under termcap's 1023 bytes.
+ */
+export const DEFAULT_TERMCAP = [
+  String.raw`xterm-256color|xterm:`,
+  String.raw`am:bs:km:mi:ms:xn:co#80:it#8:li#24:AL=\E[%dL:DC=\E[%dP:DL=\E[%dM:DO=\E[%dB:`,
+  String.raw`IC=\E[%d@:K1=\EOw:K2=\EOu:K3=\EOy:K4=\EOq:K5=\EOs:LE=\E[%dD:RI=\E[%dC:`,
+  String.raw`SF=\E[%dS:SR=\E[%dT:UP=\E[%dA:ae=\E(B:al=\E[L:as=\E(0:bl=^G:bt=\E[Z:cd=\E[J:`,
+  String.raw`ce=\E[K:cl=\E[H\E[2J:cm=\E[%i%d;%dH:cr=\r:cs=\E[%i%d;%dr:ct=\E[3g:dc=\E[P:`,
+  String.raw`dl=\E[M:do=\n:ec=\E[%dX:ei=\E[4l:ho=\E[H:im=\E[4h:is=\E[!p\E[?3;4l\E[4l\E>:`,
+  String.raw`k1=\EOP:k2=\EOQ:k3=\EOR:k4=\EOS:k5=\E[15~:k6=\E[17~:k7=\E[18~:k8=\E[19~:`,
+  String.raw`k9=\E[20~:kD=\E[3~:kI=\E[2~:kN=\E[6~:kP=\E[5~:kb=\177:kd=\EOB:ke=\E[?1l\E>:`,
+  String.raw`kh=\EOH:kl=\EOD:kr=\EOC:ks=\E[?1h\E=:ku=\EOA:le=^H:mb=\E[5m:md=\E[1m:me=\E[0m:`,
+  String.raw`mh=\E[2m:mr=\E[7m:nd=\E[C:nw=\EE:rc=\E8:sc=\E7:se=\E[27m:sf=\n:so=\E[7m:`,
+  String.raw`sr=\EM:st=\EH:ta=^I:te=\E[?1049l\E[23;0;0t:ti=\E[?1049h\E[22;0;0t:ue=\E[24m:`,
+  String.raw`up=\E[A:us=\E[4m:vb=\E[?5h\E[?5l:ve=\E[?12l\E[?25h:vi=\E[?25l:vs=\E[?12;25h:`,
+  String.raw`@7=\EOF:E3=\E[3J:`,
+].join('')
+export const DEFAULT_TERMCAP_TOML = DEFAULT_TERMCAP.replaceAll('\\', '\\\\')
 
 export const DEFAULT_INIT_TOML = [
   '# Waffle OS init configuration',
@@ -57,6 +76,20 @@ const DEFAULT_BASHRC = [
   '',
 ].join('\n')
 
+/** xterm's modifier parameter: 2 is Shift, 16 is Shift, Alt, Ctrl and Command together. */
+const FIRST_MODIFIER = 2
+const LAST_MODIFIER = 16
+
+const DEFAULT_INPUTRC = ['# Enter held with a modifier runs the line, like Enter alone.']
+  .concat(
+    Array.from(
+      { length: LAST_MODIFIER - FIRST_MODIFIER + 1 },
+      (_, index) => `"\\e[27;${FIRST_MODIFIER + index};13~": accept-line`,
+    ),
+    '',
+  )
+  .join('\n')
+
 const DEFAULT_MOTD = [
   'Waffle OS (wasm32-wasi)',
   'Commands: pkg list, pkg install NAME, pkg clean, status, save, sync, reboot, poweroff, reset',
@@ -89,6 +122,7 @@ export function buildEtcFiles(release: string): readonly (readonly [string, stri
     [`${ETC_DIR}/init.toml`, DEFAULT_INIT_TOML],
     [`${ETC_DIR}/profile`, DEFAULT_PROFILE],
     [`${ETC_DIR}/bashrc`, DEFAULT_BASHRC],
+    [`${ETC_DIR}/inputrc`, DEFAULT_INPUTRC],
     [`${ETC_DIR}/motd`, DEFAULT_MOTD],
     [`${ETC_DIR}/passwd`, DEFAULT_PASSWD],
     [`${ETC_DIR}/group`, DEFAULT_GROUP],

@@ -1,0 +1,153 @@
+import { expect, type Page } from '@playwright/test'
+import { rendered, screen, start, submit } from './console'
+import { current, test } from './workspace'
+
+/** Bytes the shell sends Terminal 1 from now on. `take` returns them and starts over. */
+async function shellOutput(page: Page) {
+  const owner = await current(page)
+  const tap = await owner.evaluateHandle((session) => {
+    const io = Reflect.get(session, 'primaryIo') as {
+      output?: (bytes: Uint8Array) => void | Promise<void>
+    }
+    const forward = io.output
+    const decoder = new TextDecoder()
+    let text = ''
+    io.output = (bytes) => {
+      text += decoder.decode(bytes, { stream: true })
+      return forward?.(bytes)
+    }
+    return {
+      take: () => {
+        const taken = text
+        text = ''
+        return taken
+      },
+    }
+  })
+  return { take: () => tap.evaluate((output) => output.take()) }
+}
+
+const line = (page: Page, text: string) =>
+  expect.poll(async () => (await screen(page)).split('\n').at(-1)).toBe(`~ $ ${text}`)
+
+test('moving along a line sends cursor moves instead of redrawing it', async ({ page }) => {
+  await start(page)
+  const output = await shellOutput(page)
+  await page.keyboard.type('echo word')
+  await page.keyboard.press('Home')
+  await page.keyboard.type('X')
+  await line(page, 'Xecho word')
+
+  await output.take()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.type('Y')
+  await line(page, 'XeYcho word')
+  const moved = await output.take()
+  expect(moved).toContain('\x1b[C')
+  expect(moved).not.toContain('\r')
+
+  await page.keyboard.press('End')
+  await page.keyboard.type('Z')
+  await line(page, 'XeYcho wordZ')
+  expect(await output.take()).not.toContain('\r')
+})
+
+for (const keypad of ['off', 'on']) {
+  test(`editing keys work with enable-keypad ${keypad}`, async ({ page }) => {
+    await start(page)
+    const output = await shellOutput(page)
+    await submit(page, `bind 'set enable-keypad ${keypad}'; echo kept`)
+    await expect.poll(() => screen(page)).toMatch(/\nkept\n~ \$$/)
+    expect((await output.take()).includes('\x1b[?1h')).toBe(keypad === 'on')
+
+    await page.keyboard.type('abcd')
+    await page.keyboard.press('Home')
+    await page.keyboard.press('Delete')
+    await page.keyboard.press('ArrowRight')
+    await page.keyboard.type('-')
+    await line(page, 'b-cd')
+    await page.keyboard.press('End')
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.press('Backspace')
+    await line(page, 'b-d')
+    await page.keyboard.press('End')
+    await page.keyboard.press('Control+u')
+    await page.keyboard.press('ArrowUp')
+    await line(page, `bind 'set enable-keypad ${keypad}'; echo kept`)
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.type('echo k')
+    await line(page, 'echo k')
+  })
+}
+
+test('a long line fills the last column before it wraps, and stays editable', async ({ page }) => {
+  await start(page)
+  await rendered(page)
+  const owner = await current(page)
+  const columns = await owner.evaluate((session) => {
+    const io = Reflect.get(session, 'primaryIo') as { geometry: { cols: number } }
+    return io.geometry.cols
+  })
+  const digits = '0123456789'.repeat(Math.ceil((columns * 2) / 10))
+  const rows = (text: string) =>
+    (`~ $ ${text}`.match(new RegExp(`.{1,${columns}}`, 'g')) ?? []).join('\n')
+  const shown = (text: string) =>
+    expect
+      .poll(async () => {
+        const all = await screen(page)
+        return all.slice(all.lastIndexOf('~ $ '))
+      })
+      .toBe(rows(text))
+
+  await page.keyboard.type(`echo ${digits}`)
+  await shown(`echo ${digits}`)
+  await page.keyboard.press('Home')
+  for (let index = 0; index < 'echo '.length; index += 1) await page.keyboard.press('ArrowRight')
+  await page.keyboard.type('AB')
+  await shown(`echo AB${digits}`)
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Delete')
+  await shown(`echo A${digits.slice(1)}`)
+  await page.keyboard.press('Enter')
+  await expect
+    .poll(async () => (await screen(page)).replaceAll('\n', ''))
+    .toContain(`echo A${digits.slice(1)}A${digits.slice(1)}~ $`)
+})
+
+test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
+  await start(page)
+  await page.keyboard.type('echo middle')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Control+l')
+  await expect.poll(() => screen(page)).toBe('~ $ echo middle')
+
+  const { width, height } = page.viewportSize()!
+  await page.setViewportSize({ width: Math.round(width / 2), height })
+  await rendered(page)
+  await page.keyboard.type('-')
+  await line(page, 'echo middl-e')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n~ \$$/)
+})
+
+test('Enter held with a modifier runs the line', async ({ page }) => {
+  await start(page)
+  for (const [index, modifier] of ['Shift', 'Control', 'Meta'].entries()) {
+    await page.keyboard.type(`echo run${index}`)
+    await page.keyboard.press(`${modifier}+Enter`)
+    await expect
+      .poll(() => screen(page))
+      .toMatch(new RegExp(`echo run${index}\\nrun${index}\\n~ \\$$`))
+  }
+})
+
+test('a program still receives Shift+Enter as its own key', async ({ page }) => {
+  await start(page)
+  // Bash hands over a line-buffered terminal before `echo` prints, so no key is read too early.
+  await submit(page, 'echo started; cat -v')
+  await expect.poll(() => screen(page)).toMatch(/\nstarted$/)
+  await page.keyboard.press('Shift+Enter')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toMatch(/\n\^\[\[27;2;13~\n\^\[\[27;2;13~$/)
+  await page.keyboard.press('Control+d')
+})
