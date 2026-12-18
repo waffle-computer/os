@@ -23,7 +23,7 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 
 **Console mode.** `/dev/console` fills the page with no chrome. A GUI program takes the whole page while it runs, one window at a time. Typing `exit` at the console powers off.
 
-**On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Swipe the handle at the bottom of the screen sideways to go back to the previous app, or up to see every app as a card. Tap a card to open it, flick it up to close it, or tap `+ Term` for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
+**On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Apps stay in the order you opened them. Swipe the handle at the bottom of the screen sideways to go to the app on either side, or up to see every app as a card. Tap a card to open it, flick it up to close it, or tap `+ Term` at the right end for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
 
 ### Keyboard shortcuts
 

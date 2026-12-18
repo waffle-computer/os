@@ -18,20 +18,11 @@ export interface StripVelocity extends StripTarget {
   readonly y: number
 }
 
-/** Which cards close the hole a removed card left. */
-export const GapSide = {
-  /** The cards after it slide back… */
-  After: 'after',
-  /** …or the ones before it slide forward, when the centred card is after it. */
-  Before: 'before',
-} as const
-
-export type GapSideValue = (typeof GapSide)[keyof typeof GapSide]
-
-interface Gap {
-  readonly slot: number
-  readonly side: GapSideValue
-  readonly spring: Spring
+/** Cards on their way to new places: how far off each slot's card started, and how much is left. */
+interface Slide {
+  readonly moves: readonly number[]
+  /** From 1, where the cards were drawn, to 0, in their places. */
+  readonly left: Spring
 }
 
 /**
@@ -44,7 +35,7 @@ export class StripMotion {
   readonly slot = new Spring(0, SpringPreset.Gesture, SLOT_REST)
   readonly y = new Spring(0, SpringPreset.Gesture, PX_REST)
   readonly lifts = new Map<string, Spring>()
-  #gap: Gap | null = null
+  #slide: Slide | null = null
 
   get pose(): StripPose {
     return { progress: this.progress.value, slot: this.slot.value, y: this.y.value }
@@ -56,7 +47,7 @@ export class StripMotion {
       this.progress.resting &&
       this.slot.resting &&
       this.y.resting &&
-      this.#gap === null &&
+      this.#slide === null &&
       lifts.every((lift) => lift.resting)
     )
   }
@@ -83,30 +74,21 @@ export class StripMotion {
     this.progress.jump(target.progress)
     this.slot.jump(target.slot)
     this.y.jump(0)
-    this.#gap = null
+    this.#slide = null
     for (const lift of this.lifts.values()) lift.jump(lift.target)
   }
 
-  /**
-   * The card in `slot` left the strip: the cards on `side` of the hole start one `pitch` (px)
-   * from their new place and slide into it.
-   */
-  closeGap(slot: number, side: GapSideValue, pitch: number): void {
-    const spring = new Spring(
-      side === GapSide.After ? pitch : -pitch,
-      SpringPreset.Gesture,
-      PX_REST,
-    )
-    spring.retarget(0, 0)
-    this.#gap = { slot, side, spring }
+  /** Starts every slot's card `moves` slots from its place, to slide into it. */
+  slide(moves: readonly number[]): void {
+    const left = new Spring(1, SpringPreset.Gesture, SLOT_REST)
+    left.retarget(0, 0)
+    this.#slide = { moves, left }
   }
 
-  /** How far (px) the card in `slot` is drawn from its place while a hole closes. */
-  gapOffset(slot: number): number {
-    const gap = this.#gap
-    if (!gap) return 0
-    const inside = gap.side === GapSide.After ? slot >= gap.slot : slot < gap.slot
-    return inside ? gap.spring.value : 0
+  /** How far, in slots, the card in `slot` is drawn from its place while cards slide. */
+  slideOf(slot: number): number {
+    const slide = this.#slide
+    return slide ? (slide.moves[slot] ?? 0) * slide.left.value : 0
   }
 
   /** The lift (px) of card `id`. */
@@ -138,8 +120,8 @@ export class StripMotion {
     for (const lift of this.lifts.values()) {
       if (lift.step(dtMs)) moving = true
     }
-    if (this.#gap?.spring.step(dtMs)) moving = true
-    else this.#gap = null
+    if (this.#slide?.left.step(dtMs)) moving = true
+    else this.#slide = null
     return moving
   }
 

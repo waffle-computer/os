@@ -5,12 +5,10 @@ import {
   FormFactor,
   LayerKind,
   LayoutConst,
-  LayoutMode,
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   Presentation,
   ShellMode,
-  WindowStateKey,
   WmCommandKind,
   type LayerEntry,
   type WmCommand,
@@ -26,8 +24,6 @@ import {
 
 const SIZE = { width: 400, height: 300 }
 const OPEN_OVERVIEW: WmCommand = { kind: WmCommandKind.OpenLayer, layer: OVERVIEW_LAYER }
-const BEGIN_SWIPE: WmCommand = { kind: WmCommandKind.BeginSwipe, output: MAIN_OUTPUT }
-const END_SWIPE: WmCommand = { kind: WmCommandKind.EndInteraction }
 const PANEL: LayerEntry = {
   id: 'console-panel',
   kind: LayerKind.ConsolePanel,
@@ -109,127 +105,6 @@ describe('Single-app presentation', () => {
     for (const id of ['wl-1', 'wl-2']) {
       expect(sizes.get(id)).toMatchObject({ width: app.width, height: app.height })
     }
-  })
-
-  test('a handle swipe draws the previous app until it ends, without counting as a move', () => {
-    const h = phone(addTerminal('t1'), addTerminal('t2'), addTerminal('t3'))
-    h.engine.run([BEGIN_SWIPE])
-    expect(h.engine.interacting).toBe(false)
-    expect(visibleIds(h).toSorted()).toEqual(['t2', 't3'])
-    expect(view(h, 't3').interacting).toBe(false)
-    h.engine.run([{ kind: WmCommandKind.Focus, id: 't2' }, END_SWIPE])
-    expect(visibleIds(h)).toEqual(['t2'])
-    expect(output(h).recentIds).toEqual(['t2', 't3', 't1'])
-  })
-
-  test('a swipe needs a single-app output with a window', () => {
-    const empty = phone()
-    empty.engine.run([BEGIN_SWIPE, addTerminal('t1'), addTerminal('t2')])
-    expect(visibleIds(empty)).toEqual(['t2'])
-    const desktop = createEngine()
-    desktop.engine.run([addTerminal('t1'), addTerminal('t2'), BEGIN_SWIPE])
-    expect(visibleIds(desktop).toSorted()).toEqual(['t1', 't2'])
-    desktop.engine.run([{ kind: WmCommandKind.BeginMove, id: 't1' }])
-    expect(desktop.engine.interacting).toBe(true)
-  })
-
-  test('a swipe outlives a client filling the screen and a layout change', () => {
-    const h = phone(addWayland('wl-1', SIZE), addWayland('wl-2', SIZE))
-    h.engine.run([BEGIN_SWIPE])
-    h.engine.run([
-      {
-        kind: WmCommandKind.StateRequest,
-        id: 'wl-2',
-        state: WindowStateKey.Maximized,
-        value: true,
-      },
-      {
-        kind: WmCommandKind.StateRequest,
-        id: 'wl-2',
-        state: WindowStateKey.Fullscreen,
-        value: true,
-      },
-    ])
-    expect(visibleIds(h).toSorted()).toEqual(['wl-1', 'wl-2'])
-    h.engine.run([
-      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
-    ])
-    expect(visibleIds(h).toSorted()).toEqual(['wl-1', 'wl-2'])
-    h.engine.run([END_SWIPE])
-    expect(visibleIds(h)).toEqual(['wl-2'])
-  })
-
-  test('a swipe whose app closes carries on with the next one in front', () => {
-    const h = phone(addTerminal('t1'), addTerminal('t2'), addTerminal('t3'))
-    h.engine.run([BEGIN_SWIPE, { kind: WmCommandKind.RemoveWindow, id: 't3' }])
-    expect(visibleIds(h).toSorted()).toEqual(['t1', 't2'])
-    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't2' }])
-    expect(visibleIds(h)).toEqual(['t1'])
-    h.engine.run([END_SWIPE, addTerminal('t4'), BEGIN_SWIPE])
-    expect(visibleIds(h).toSorted()).toEqual(['t1', 't4'])
-  })
-
-  test('pointer deltas during a swipe never resize the front window', () => {
-    const h = createEngine({ shell: ShellMode.Desktop })
-    h.engine.run([addWayland('wl-1', SIZE, { restoreKey: 'app' })])
-    const rect = () => h.engine.serialize().windows[0]!.rect
-    const before = rect()
-    expect(before).not.toBeNull()
-    h.engine.run([
-      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
-      {
-        kind: WmCommandKind.UpdateWindow,
-        id: 'wl-1',
-        constraints: { minWidth: 600, minHeight: 500 },
-      },
-      BEGIN_SWIPE,
-      { kind: WmCommandKind.PointerDelta, dx: 30, dy: -40 },
-      END_SWIPE,
-    ])
-    expect(rect()).toEqual(before)
-  })
-
-  test('another output changing size or layout leaves a swipe and a move alone', () => {
-    const side: WmCommand = {
-      kind: WmCommandKind.AttachOutput,
-      id: 'side',
-      viewport: DEFAULT_VIEWPORT,
-    }
-    const h = phone(addTerminal('t1'), addTerminal('t2'), side, BEGIN_SWIPE)
-    h.engine.run([
-      {
-        kind: WmCommandKind.SetViewport,
-        output: 'side',
-        viewport: { ...DEFAULT_VIEWPORT, width: 1000 },
-      },
-      { kind: WmCommandKind.SetLayout, output: 'side', layout: LayoutMode.Tiling },
-    ])
-    expect(visibleIds(h).toSorted()).toEqual(['t1', 't2'])
-
-    const desktop = createEngine()
-    desktop.engine.run([
-      addWayland('wl-1', SIZE),
-      side,
-      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
-    ])
-    desktop.engine.run([
-      { kind: WmCommandKind.SetLayout, output: 'side', layout: LayoutMode.Tiling },
-    ])
-    expect(desktop.engine.interacting).toBe(true)
-    desktop.engine.run([
-      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
-    ])
-    expect(desktop.engine.interacting).toBe(false)
-  })
-
-  test('leaving the phone ends a swipe', () => {
-    const h = phone(addTerminal('t1'), addTerminal('t2'))
-    h.engine.run([BEGIN_SWIPE])
-    h.engine.run([
-      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT },
-      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
-    ])
-    expect(visibleIds(h)).toEqual(['t2'])
   })
 })
 

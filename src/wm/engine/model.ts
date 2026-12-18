@@ -42,8 +42,6 @@ export type WindowFillValue = (typeof WindowFill)[keyof typeof WindowFill]
 export const InteractionKind = {
   Move: 'move',
   Resize: 'resize',
-  /** A phone's home handle is being dragged: the app behind the front one is drawn too. */
-  Swipe: 'swipe',
 } as const
 
 export type InteractionKindValue = (typeof InteractionKind)[keyof typeof InteractionKind]
@@ -132,6 +130,5 @@ export interface OutputPolicyInput {
   readonly recentIds: readonly string[]
   /** The overview layer is open: every window is drawn as a card. */
   readonly overview: boolean
-  readonly interaction: Interaction | null
   readonly anchor: ResizeAnchor | null
 }
