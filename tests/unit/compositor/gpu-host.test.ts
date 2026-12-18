@@ -120,7 +120,8 @@ test('a hidden window waiting for publication cannot block its sibling', async (
   await h.waiting.promise
   expect(h.disposed).toEqual([10])
   h.hidden.resolve()
-  expect(await pending).toBe(false)
+  expect(await pending).toBe(true)
+  expect(h.messages.at(-1)).toMatchObject({ ticket: 5 })
   await h.host.abandon(sibling, 8)
   expect(h.abandoned).toEqual([8])
   expect(await h.host.commit(frame(sibling, 9))).toBe(true)
@@ -202,7 +203,7 @@ test('a failed publication retires that window without releasing a sibling', asy
   h.host.dispose()
 })
 
-test('client abort immediately revokes every binding and ignores late publication', async () => {
+test('client abort immediately revokes every binding, and the worker hears of no late frame', async () => {
   const h = await openWindows()
   const pending = h.host.commit(frame(target, 5))
   h.lifetime.abort()
@@ -215,7 +216,8 @@ test('client abort immediately revokes every binding and ignores late publicatio
     { ...sibling, ...expected },
   ])
   h.hidden.resolve()
-  expect(await pending).toBe(false)
+  expect(await pending).toBe(true)
+  expect(h.messages).toHaveLength(4)
   await h.waiting.promise
   expect(h.disposed).toEqual([10, 11])
   h.host.opened(h.client)

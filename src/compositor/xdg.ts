@@ -270,10 +270,8 @@ export interface XdgSurfaceState {
    * frame, also if the client sets it again before that.
    */
   geometryAwaitsFrame: boolean
-  /** The client set the window geometry, so it no longer follows what the surfaces cover. */
-  geometrySet: boolean
-  /** The part of the surface that is the window, or `null` without a buffer. */
-  windowGeometry: Rect | null
+  /** What the client set as its window, or `null` while that is all its surfaces cover. */
+  setGeometry: Rect | null
   mapped: boolean
 }
 
@@ -330,16 +328,27 @@ export interface XdgPopupState {
   grabbed: boolean
 }
 
+/**
+ * A surface keeps its role for life, but a client may give it new role objects: GTK destroys them
+ * to hide a window and makes new ones to show it again.
+ */
+function canBecomeXdgSurface({ role, roleObjectId }: SurfaceState): boolean {
+  if (role === null) return true
+  const isWindowRole = role === SurfaceRole.Toplevel || role === SurfaceRole.Popup
+  return isWindowRole && roleObjectId === null
+}
+
 export function createXdgSurface(
   id: number,
   wmBase: XdgWmBaseState,
   surface: SurfaceState,
+  hasXdgSurface: boolean,
 ): XdgSurfaceState {
-  if (surface.role !== null) {
+  if (hasXdgSurface || !canBecomeXdgSurface(surface)) {
     throw new ProtocolError(
       wmBase.id,
       XdgWmBaseError.Role,
-      `surface ${surface.id} already has role ${surface.role}`,
+      `surface ${surface.id} already has ${surface.role ?? 'an xdg_surface'}`,
     )
   }
   if (surface.committedBuffer !== null || surface.pending.pendingBuffer !== null) {
@@ -363,8 +372,7 @@ export function createXdgSurface(
     answers: NO_CONFIGURE,
     pendingGeometry: null,
     geometryAwaitsFrame: false,
-    geometrySet: false,
-    windowGeometry: null,
+    setGeometry: null,
     mapped: false,
   }
 }
@@ -510,18 +518,7 @@ export function validateXdgCommitBeforeApply(
   requireBufferForGeometry(xdgSurface, willHaveBuffer, frameDiscarded)
 
   if (explicitNull && xdgSurface.mapped) {
-    xdgSurface.mapped = false
-    xdgSurface.pendingGeometry = null
-    xdgSurface.geometryAwaitsFrame = false
-    xdgSurface.geometrySet = false
-    xdgSurface.initialConfigureSent = false
-    xdgSurface.initialAcked = false
-    xdgSurface.pendingConfigures = []
-    if (xdgSurface.toplevel) {
-      xdgSurface.toplevel.coalescedConfigure = null
-      xdgSurface.toplevel.lastSentConfigure = null
-    }
-    surface.configuredSize = null
+    unmapXdgSurface(xdgSurface)
     return { needsInitialConfigure: false, willUnmap: true }
   }
 
@@ -534,6 +531,21 @@ export function validateXdgCommitBeforeApply(
     xdgSurface.mapped = true
   }
   return { needsInitialConfigure: false, willUnmap: false }
+}
+
+/** The next window or popup on this xdg_surface starts over with an initial commit. */
+function unmapXdgSurface(xdgSurface: XdgSurfaceState): void {
+  xdgSurface.mapped = false
+  xdgSurface.pendingGeometry = null
+  xdgSurface.geometryAwaitsFrame = false
+  xdgSurface.setGeometry = null
+  xdgSurface.initialConfigureSent = false
+  xdgSurface.initialAcked = false
+  xdgSurface.pendingConfigures = []
+  xdgSurface.surface.configuredSize = null
+  if (!xdgSurface.toplevel) return
+  xdgSurface.toplevel.coalescedConfigure = null
+  xdgSurface.toplevel.lastSentConfigure = null
 }
 
 export function snapshotToplevel(
@@ -603,8 +615,7 @@ export function snapshotPopup(connectionGen: number, popup: XdgPopupState): Popu
 export function destroyXdgToplevel(toplevel: XdgToplevelState): void {
   if (toplevel.destroyed) return
   toplevel.destroyed = true
-  toplevel.coalescedConfigure = null
-  toplevel.lastSentConfigure = null
+  unmapXdgSurface(toplevel.xdgSurface)
   toplevel.xdgSurface.toplevel = null
   clearSurfaceRoleObject(toplevel.xdgSurface.surface, toplevel.id)
 }
@@ -612,6 +623,7 @@ export function destroyXdgToplevel(toplevel: XdgToplevelState): void {
 export function destroyXdgPopup(popup: XdgPopupState): void {
   if (popup.destroyed) return
   popup.destroyed = true
+  unmapXdgSurface(popup.xdgSurface)
   popup.xdgSurface.popup = null
   clearSurfaceRoleObject(popup.xdgSurface.surface, popup.id)
 }

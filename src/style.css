@@ -146,7 +146,6 @@ main {
   outline: none;
 }
 .wayland-canvas {
-  position: relative;
   display: block;
 }
 .wayland-subsurface-canvas {

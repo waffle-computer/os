@@ -453,8 +453,10 @@ class Shell implements ShellWmCallbacks {
     if (this.#ui.consoleInFront()) this.#terminals.console.focus()
   }
 
+  /** The windows are drawn at the new size in the same frame as the page around them. */
   #fit(): void {
     this.#wm.updateViewport()
+    this.#wm.engine.frame.flush()
     this.#compositor?.updateOutput({
       width: Math.max(1, Math.round(window.innerWidth)),
       height: Math.max(1, Math.round(window.innerHeight)),

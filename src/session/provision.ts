@@ -4,6 +4,7 @@ import { fetchUnit, SLOTS, type Payload } from './download'
 import { publish, settle, Uncertain } from './publisher'
 import { rooted } from './disk'
 import { management, retire, type Confirmation } from './ownership'
+import { describe } from './storage'
 
 const PRIORITY: readonly string[] = [
   BootFamily.Init,
@@ -62,8 +63,9 @@ export class Provisioner {
     return this.record.installed.includes(unit.name)
   }
   private state(unit: Unit) {
-    if (this.installed(unit)) return State.Installed
-    return this.failures.has(unit.name) ? State.Failed : State.Pending
+    if (this.installed(unit)) return { kind: State.Installed }
+    if (!this.failures.has(unit.name)) return { kind: State.Pending }
+    return { kind: State.Failed, reason: describe(this.failures.get(unit.name)) }
   }
   list() {
     return this.image.units.map((unit) => ({
@@ -71,7 +73,7 @@ export class Provisioner {
       package: unit.family,
       path: unit.name === PYTHON ? unit.links[0]!.path : unit.file.path,
       aliases: unit.links.slice(unit.name === PYTHON ? 1 : 0).map((l) => l.path),
-      state: { kind: this.state(unit) },
+      state: this.state(unit),
     }))
   }
   status() {
