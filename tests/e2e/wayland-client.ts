@@ -1,6 +1,8 @@
 import wabt from 'wabt'
 import {
   InterfaceName,
+  WlCallbackEvent,
+  WlDisplayRequest,
   WlShmRequest,
   WlSurfaceRequest,
   XdgToplevelEvent,
@@ -23,6 +25,10 @@ export function buildWaylandUnixAddr(): Uint8Array {
   addrBytes.set(socketPath, 1)
   return addrBytes
 }
+
+/** Answered once the compositor has handled everything the guest sent before it. */
+const SYNC_CALLBACK = 31
+const SYNC = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [SYNC_CALLBACK])
 
 export const surfaceReq = (surface: number, opcode: number, args: readonly number[] = []) =>
   encodeWaylandReq(surface, InterfaceName.WlSurface, opcode, args)
@@ -53,7 +59,10 @@ interface ShmGuestScript {
   readonly title: string
   /** What the guest does once its window has drawn and the red patch is in its memory. */
   readonly steps: readonly GuestStep[]
-  /** Waits for this toplevel to be closed before it exits, or exits at once for `null`. */
+  /**
+   * Waits for this toplevel to be closed before it exits. For `null` it exits once the compositor
+   * has handled its last message. The compositor drops what a client that is already gone sent.
+   */
   readonly closesWith?: number | null
 }
 
@@ -72,6 +81,9 @@ const STEPS_ADDRESS = 0x8000
 /** A request's arguments follow the object id and the word with its size and opcode. */
 const FIRST_ARGUMENT = 8
 
+const waitEvent = ({ object, opcode }: GuestEvent) =>
+  `(call $wait_event (local.get $sock) (i32.const ${object}) (i32.const ${opcode}))`
+
 /** The memory and the code of each step, in order. */
 function assembleSteps(steps: readonly GuestStep[]): {
   readonly data: string
@@ -84,7 +96,7 @@ function assembleSteps(steps: readonly GuestStep[]): {
     const bytes = concatWaylandBytes(requests)
     data.push(`(data (i32.const ${address}) "${toWatHex(bytes)}")`)
     if (after) {
-      const wait = `(call $wait_event (local.get $sock) (i32.const ${after.object}) (i32.const ${after.opcode}))`
+      const wait = waitEvent(after)
       code.push(
         acks ? `(i32.store (i32.const ${address + FIRST_ARGUMENT}) ${wait})` : `(drop ${wait})`,
       )
@@ -111,12 +123,12 @@ export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Arr
   // Serial at offset 8 inside ackConfigureMsg is patched at runtime from xdg_surface.configure.
   const batch2 = buildShmFrameBatch(0, 64, [0, 0, 64, 64])
 
-  const steps = assembleSteps(script.steps)
   const { closesWith = WINDOW_TOPLEVEL } = script
-  const waitForClose =
-    closesWith === null
-      ? ''
-      : `(drop (call $wait_event (local.get $sock) (i32.const ${closesWith}) (i32.const ${XdgToplevelEvent.Close})))`
+  const exits = closesWith === null
+  const steps = assembleSteps(exits ? script.steps.concat({ requests: [SYNC] }) : script.steps)
+  const end: GuestEvent = exits
+    ? { object: SYNC_CALLBACK, opcode: WlCallbackEvent.Done }
+    : { object: closesWith, opcode: XdgToplevelEvent.Close }
 
   const wat = `
 (module
@@ -309,7 +321,7 @@ export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Arr
     (call $fill_rect (i32.const 16) (i32.const 16) (i32.const 32) (i32.const 32) (i32.const 0xffff2010))
     (call $flush_pixels (local.get $memfd))
     ${steps.code}
-    ${waitForClose}
+    (drop ${waitEvent(end)})
 
     (drop (call $fd_close (local.get $memfd)))
     (drop (call $fd_close (local.get $sock)))

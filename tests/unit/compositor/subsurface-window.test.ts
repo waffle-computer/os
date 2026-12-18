@@ -15,6 +15,7 @@ import {
   place,
   setDesync,
   setGeometry,
+  setSync,
   SMALL,
   surface,
   TINY,
@@ -174,22 +175,44 @@ describe('a window that never set its geometry', () => {
 
   test('answers no configure with a commit of its subsurface', async () => {
     const sizes = recordSizes(page())
-    const [id] = page().host.mounts.keys()
-    const state = WindowStateKey.Maximized
-    page().host.engine.run([{ kind: WmCommandKind.StateRequest, id: id!, state, value: true }])
-    page().step()
-    await page().send()
-    await ackConfigure(page().gate, Id.ParentXdg)
+    const configure = async (isMaximized: boolean) => {
+      const [id] = page().host.mounts.keys()
+      const request = { state: WindowStateKey.Maximized, value: isMaximized }
+      page().host.engine.run([{ kind: WmCommandKind.StateRequest, id: id!, ...request }])
+      page().step()
+      await page().send()
+      await ackConfigure(page().gate, Id.ParentXdg)
+    }
+    const answer = async (count: number) => {
+      await page().send(drawWindow)
+      await page().until(
+        () => sizes().length === count,
+        () => 'the window to answer its configure',
+      )
+    }
+    await configure(true)
+    await answer(1)
+    await configure(false)
     await page().send(draw(Id.Child, Id.SmallBuffer))
     await page().shows({ [Id.Parent]: [WINDOW_LAYER, child(SMALL)] })
-    expect(sizes().map(({ width, answers }) => [width, answers])).toEqual([[18, NO_CONFIGURE]])
-    await page().send(drawWindow)
-    await page().until(
-      () => sizes().length === 2,
-      () => 'the window to answer its configure',
+    await answer(3)
+
+    const [first, byChild, last] = sizes()
+    expect(first!.answers).toBeGreaterThan(NO_CONFIGURE)
+    expect(byChild).toMatchObject({ width: 18, answers: first!.answers })
+    expect(last).toMatchObject({ width: 18 })
+    expect(last!.answers).toBeGreaterThan(first!.answers)
+  })
+
+  test('changes once for a commit that brings a subsurface along', async () => {
+    const sizes = recordSizes(page())
+    await page().send(
+      setSync(Id.ChildSub),
+      draw(Id.Child, Id.SmallBuffer),
+      draw(Id.Parent, MediumBuffer),
     )
-    expect(sizes()[1]).toMatchObject({ width: 18 })
-    expect(sizes()[1]!.answers).toBeGreaterThan(NO_CONFIGURE)
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, MEDIUM), child(SMALL)] })
+    expect(sizes()).toMatchObject([{ width: 18, height: MEDIUM }])
   })
 
   test('follows a commit that changes only the scale of its surface', async () => {

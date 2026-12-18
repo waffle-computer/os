@@ -1340,7 +1340,6 @@ export class CompositorHost {
   #disposeSurface(key: string): void {
     this.#gpu.removeSurface(key)
     this.#trees.forget(key)
-    this.#fitRoots()
     const mounted = this.#surfaces.get(key)
     if (!mounted) return
     this.#surfaces.delete(key)

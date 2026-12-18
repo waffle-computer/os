@@ -190,7 +190,7 @@ export class SurfaceTrees<Root> {
     this.#detach(node)
   }
 
-  /** The surface is gone, and no commit that names it is still to come. */
+  /** The surface is gone: it shows nowhere any more, and no commit that names it is to come. */
   forget(key: string): void {
     const node = this.#nodes.get(key)
     if (!node) return
