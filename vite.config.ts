@@ -19,9 +19,8 @@ const previewCache: Connect.NextHandleFunction = (request, response, next) => {
 
 export default defineConfig({
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
-  worker: { format: 'es' },
   plugins: [
-    waffle({ singleFileWorkers: false, excludeOptimizeDeps: ['ghostty-webgpu'] }),
+    waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
     programImage(),
     {
       name: 'waffle-preview-cache',
