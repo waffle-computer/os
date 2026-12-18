@@ -1,0 +1,73 @@
+import { expect, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/wm'
+import { current, holdAsset, shellUrl } from './workspace'
+
+/** The terminal's code, which every view needs. */
+export const TERMINAL_WASM = '**/ghostty-vt-*.wasm'
+/** A package every boot installs before it starts init. */
+export const BOOT_PACKAGE = '**/bash.wasm'
+
+/** Opens Desktop mode with the terminal's code held, so the page has no terminal at all. */
+export async function openWithoutTerminal(page: Page) {
+  const wasm = await holdAsset(page, TERMINAL_WASM)
+  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await expect.poll(() => wasm.count()).toBeGreaterThan(0)
+  return wasm
+}
+
+interface Requests {
+  /** One for each window that asked for a terminal. */
+  readonly answers: ((open: boolean) => void)[]
+  /** How many of the terminals opened were closed. */
+  closed: number
+}
+
+/**
+ * Holds each terminal window's port until the test opens or refuses it, by the order the windows
+ * asked for them. The hold outlives a reboot.
+ */
+export async function queueTerminals(page: Page) {
+  const session = await current(page)
+  const requests = await session.evaluateHandle((s) => {
+    const requests: Requests = { answers: [], closed: 0 }
+    const open = s.openExtraTerminal.bind(s)
+    s.openExtraTerminal = async (...args) => {
+      const answer = Promise.withResolvers<boolean>()
+      requests.answers.push(answer.resolve)
+      const port = (await answer.promise) ? await open(...args) : null
+      if (!port) return null
+      const close = async () => {
+        await port.close()
+        requests.closed++
+      }
+      return { ...port, close }
+    }
+    return requests
+  })
+  const asked = () => requests.evaluate(({ answers }) => answers.length)
+  const answer = async (index: number, open: boolean) => {
+    await expect.poll(asked).toBeGreaterThan(index)
+    await requests.evaluate(({ answers }, args) => answers[args.index]!(args.open), { index, open })
+  }
+  return {
+    asked,
+    closed: () => requests.evaluate(({ closed }) => closed),
+    open: (index: number) => answer(index, true),
+    refuse: (index: number) => answer(index, false),
+  }
+}
+
+/** What a soft keyboard does for text it inserts. */
+export const softType = (page: Page, text: string) =>
+  page.evaluate((data) => document.execCommand('insertText', false, data), text)
+
+/**
+ * A soft keyboard's delete or new line, which comes with no key a terminal knows. The browser
+ * edits the field itself unless the page takes the edit.
+ */
+export const softEdit = (page: Page, inputType: 'deleteContentBackward' | 'insertLineBreak') =>
+  page.evaluate((type) => {
+    const edit = new InputEvent('beforeinput', { inputType: type, bubbles: true, cancelable: true })
+    if (!document.activeElement!.dispatchEvent(edit)) return
+    document.execCommand(type === 'insertLineBreak' ? 'insertLineBreak' : 'delete')
+  }, inputType)

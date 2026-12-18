@@ -1,0 +1,89 @@
+import { expect, test } from 'bun:test'
+import {
+  isInterruptKey,
+  isPasteShortcut,
+  keyInput,
+  type KeyPress,
+} from '../../src/terminal/key-input'
+
+interface Press extends Partial<KeyPress> {
+  readonly altGraph?: boolean
+}
+
+const press = ({ altGraph = false, ...rest }: Press): KeyPress => ({
+  key: 'a',
+  code: 'KeyA',
+  keyCode: 65,
+  ctrlKey: false,
+  altKey: false,
+  shiftKey: false,
+  metaKey: false,
+  isComposing: false,
+  getModifierState: (key) => altGraph && key === 'AltGraph',
+  ...rest,
+})
+
+const taken = (event: Press, apple = false) => keyInput(press(event), apple)
+const interrupts = (event: Press) => isInterruptKey(taken(event)!)
+
+const CTRL_V = { key: 'v', code: 'KeyV', ctrlKey: true }
+
+test('a key an input method is using stays with it', () => {
+  const enter = { key: 'Enter', code: 'Enter', keyCode: 13 }
+  expect(taken(enter)).toMatchObject({ code: 'Enter', text: '' })
+  // Safari has ended the composition by the time the key that confirms it arrives.
+  expect(taken({ ...enter, keyCode: 229 })).toBeUndefined()
+  expect(taken({ ...enter, isComposing: true })).toBeUndefined()
+  expect(taken({ key: 'Process', code: 'Enter' })).toBeUndefined()
+  expect(taken({ key: 'Dead', code: 'KeyE', altKey: true })).toBeUndefined()
+})
+
+test('text, Tab, Meta shortcuts and AltGraph characters stay with the browser', () => {
+  expect(taken({})).toBeUndefined()
+  expect(taken({ key: 'A', shiftKey: true })).toBeUndefined()
+  expect(taken({ key: 'Tab', code: 'Tab' })).toBeUndefined()
+  expect(taken({ key: 'Tab', code: 'Tab', shiftKey: true })).toBeUndefined()
+  expect(taken({ key: 'r', code: 'KeyR', metaKey: true })).toBeUndefined()
+  expect(taken({ key: 'ContextMenu', code: 'ContextMenu' })).toBeUndefined()
+  expect(
+    taken({ key: '@', code: 'KeyQ', ctrlKey: true, altKey: true, altGraph: true }),
+  ).toBeUndefined()
+  expect(taken({ key: 'Enter', code: '' })).toBeUndefined()
+})
+
+test('a chord is taken, but Option types characters on an Apple keyboard', () => {
+  expect(taken({ key: 'r', code: 'KeyR', ctrlKey: true })).toMatchObject({
+    code: 'KeyR',
+    text: 'r',
+  })
+  const alt = { key: 'd', code: 'KeyD', altKey: true }
+  expect(taken(alt)).toMatchObject({ code: 'KeyD', text: 'd' })
+  expect(taken(alt, true)).toBeUndefined()
+  expect(taken({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }, true)).toBeDefined()
+})
+
+test('the paste shortcut is Ctrl+V, or Cmd+V on an Apple keyboard', () => {
+  const commandV = { key: 'v', code: 'KeyV', metaKey: true }
+  expect(isPasteShortcut(press(CTRL_V), false)).toBe(true)
+  expect(isPasteShortcut(press({ ...CTRL_V, key: 'V', shiftKey: true }), false)).toBe(true)
+  expect(isPasteShortcut(press({ ...CTRL_V, altKey: true }), false)).toBe(false)
+  expect(isPasteShortcut(press(commandV), true)).toBe(true)
+  expect(isPasteShortcut(press(commandV), false)).toBe(false)
+  // There Ctrl+V is a key for the shell: the next one is taken literally.
+  expect(isPasteShortcut(press(CTRL_V), true)).toBe(false)
+  expect(taken(CTRL_V)).toBeUndefined()
+  expect(taken(CTRL_V, true)).toMatchObject({ code: 'KeyV', text: 'v' })
+})
+
+test('Ctrl+C is the letter typed, or the key in its place where no Latin letter is', () => {
+  const ctrlC = { key: 'c', code: 'KeyC', ctrlKey: true }
+  expect(interrupts(ctrlC)).toBe(true)
+  expect(interrupts({ ...ctrlC, key: 'C' })).toBe(true)
+  expect(interrupts({ ...ctrlC, key: 'с' })).toBe(true)
+  // On Dvorak, C is where I is on QWERTY, and J is where C is.
+  expect(interrupts({ ...ctrlC, code: 'KeyI' })).toBe(true)
+  expect(interrupts({ ...ctrlC, key: 'j' })).toBe(false)
+  expect(interrupts({ ...ctrlC, altKey: true })).toBe(false)
+  expect(interrupts({ ...ctrlC, shiftKey: true })).toBe(false)
+  expect(interrupts({ key: 'c', code: 'KeyC', altKey: true })).toBe(false)
+})

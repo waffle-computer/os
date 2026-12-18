@@ -5,7 +5,7 @@ import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } fro
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { current, open, ready, reset, test } from './workspace'
+import { current, holdAsset, open, ready, reset, test } from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -48,17 +48,6 @@ const LONG_TIMEOUT_MS = 180_000
 const POLL_TIMEOUT_MS = 120_000
 // Shorter than a stall, so a download restarted by mistake cannot look finished between attempts.
 const SETTLED_TIMEOUT_MS = 5_000
-
-async function holdAsset(page: Page, glob: string) {
-  const gate = Promise.withResolvers<void>()
-  let count = 0
-  await page.route(glob, async (route) => {
-    count++
-    await gate.promise
-    await route.continue()
-  })
-  return { count: () => count, release: gate.resolve }
-}
 
 /** Counts unfinished requests for `path`. A download held past its stall limit is asked for again. */
 function inFlight(page: Page, path: string) {
