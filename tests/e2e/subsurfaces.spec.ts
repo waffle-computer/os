@@ -130,9 +130,8 @@ test('a window without a geometry of its own is as large as what it shows', asyn
     .poll(() => shownSurfaces(page))
     .toEqual({ 10: ['10 red at 0,0', `13 red at ${x},${y}`] })
 
-  // The subsurface takes input outside the window's own surface.
-  const centre = await centreOf(page, 13)
-  await page.mouse.move(centre.x, centre.y)
+  // The subsurface takes input outside the window's own surface. A resize handle covers its right.
+  await page.locator('canvas[data-surface="13"]').hover({ position: { x: 4, y: size } })
   await page.mouse.wheel(0, 10)
   // The surface alone is smaller than the window manager makes a frame.
   const isSmall = async () => {
