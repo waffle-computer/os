@@ -29,6 +29,8 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 
 Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the browser and plain Alt stays with the terminal. Button tooltips show the same chords, as `⌥ ⇧ ↵` on macOS.
 
+On a Mac, Option+Shift also types characters, and which ones depends on the keyboard layout. A key that types an ASCII character this way, such as `]` on a French layout or `{` on an Italian one, types it and runs no shortcut.
+
 | Keys                     | Action                                        | Modes              |
 | ------------------------ | --------------------------------------------- | ------------------ |
 | Alt+Shift+H, Alt+Shift+L | Previous or next window                       | Desktop, Console   |

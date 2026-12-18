@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { LayoutConst, LayoutMode, type LayoutModeValue, type WindowRect } from '../../src/wm'
-import { installBinary, submit } from './console'
+import { installBinary, screen, submit } from './console'
 import {
   FIRST_TERMINAL,
   focusWindow,
@@ -175,6 +175,42 @@ test('Floating: shortcuts move a window by a step and its edges one at a time', 
   await press(page, 'ArrowRight')
   await expectRect(page, FIRST_TERMINAL, { x: terminal.x + 64, y: terminal.y })
   await expectRect(page, client, { x: start.x, y: start.y })
+})
+
+/** Presses Option+Shift+`code`, which types `typed` on a Mac unless the page takes the key. */
+const pressOption = (page: Page, code: string, typed: string) =>
+  page.evaluate(
+    ([code, key]) => {
+      const target = document.activeElement!
+      const held = { code, key, altKey: true, shiftKey: true, bubbles: true, cancelable: true }
+      if (target.dispatchEvent(new KeyboardEvent('keydown', held))) {
+        document.execCommand('insertText', false, key)
+      }
+      target.dispatchEvent(new KeyboardEvent('keyup', held))
+    },
+    [code, typed] as const,
+  )
+
+test('on a Mac, Option types ] { } | and the US layout has its shortcuts', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { value: 'MacIntel' })
+  })
+  await openDesktop(page)
+  await page.keyboard.type('echo x')
+  await pressOption(page, 'Minus', ']')
+  await pressOption(page, 'BracketLeft', '{')
+  await pressOption(page, 'BracketRight', '}')
+  await pressOption(page, 'KeyL', '|')
+  await page.keyboard.type('y')
+  await expect.poll(() => screen(page)).toMatch(/ \$ echo x\]\{\}\|y$/)
+  await expect(announcement(page)).toHaveText('')
+
+  const start = await rectOf(page, FIRST_TERMINAL)
+  await pressOption(page, 'Minus', '—')
+  await expect(announcement(page)).toHaveText(/% wide$/)
+  await expectRect(page, FIRST_TERMINAL, { ...start, width: start.width - 64 })
+  await page.keyboard.type('z')
+  await expect.poll(() => screen(page)).toMatch(/ \$ echo x\]\{\}\|yz$/)
 })
 
 test.describe('on a phone', () => {

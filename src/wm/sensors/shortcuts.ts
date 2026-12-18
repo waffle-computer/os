@@ -42,6 +42,17 @@ export function withShortcut(text: string, label: string | null): string {
   return label === null ? text : `${text} (${label})`
 }
 
+/** Every printable ASCII character but Space, which all layouts type without Option. */
+const ASCII_CHARACTER = /^[!-~]$/
+
+/**
+ * Whether Option has this press type an ASCII character on a Mac. Some layouts have no other way
+ * to type `]`, `{` or `|`, so the press is the page's even where a binding has that key.
+ */
+function typesWithOption({ altKey, ctrlKey, metaKey, key }: KeyboardEvent): boolean {
+  return altKey && !ctrlKey && !metaKey && ASCII_CHARACTER.test(key)
+}
+
 /**
  * The one keymap for the window manager and every owner above it. Each document gets its own
  * dispatcher with no key listeners of its own: its keyboard router offers it each key.
@@ -82,6 +93,7 @@ export class Keymap {
       listenKeys: false,
       platform: this.platform,
       keymap: this.#entries,
+      isAvailable: (_binding, event) => this.platform !== 'mac' || !typesWithOption(event),
     })
     this.#dispatchers.add(dispatcher)
     signal.addEventListener(
