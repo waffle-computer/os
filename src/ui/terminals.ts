@@ -43,6 +43,8 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn'> {
   readonly consoleInFront: () => boolean
   /** `Terminals.shell` changed; a boot starts at `Starting`. */
   readonly shellChanged: (readiness: ShellReadiness) => void
+  /** A terminal window could not open, and it was the last one: nothing else has the keyboard. */
+  readonly noneOpened: () => void
   /** Reports an error on the console. */
   readonly report: (message: string) => void
 }
@@ -251,8 +253,8 @@ export class Terminals {
   }
 
   /**
-   * Opens a terminal window on the live boot and focuses it; `null` when it could not open. The
-   * window is there at once and takes typing while its terminal opens.
+   * Opens a terminal window on the live boot and focuses it; `null` when it closed before its
+   * terminal opened. The window is there at once and takes typing while its terminal opens.
    */
   open(): Promise<string | null> {
     return this.#open(new EarlyInput())
@@ -271,10 +273,18 @@ export class Terminals {
     try {
       await this.#start(session, term)
     } catch (error) {
-      this.#options.report(describe(error))
-      if (!term.disposed) this.#remove(term)
+      this.console.notice(describe(error))
+      this.#refused(term)
     }
     return term.disposed ? null : term.id
+  }
+
+  /** The window's terminal could not open. A window already closed has nothing more to say. */
+  #refused(term: TerminalWindow): void {
+    if (term.disposed) return
+    this.#remove(term)
+    const { focusedId } = this.#options.wm.engine
+    if (this.#windows.size === 0 && focusedId === null) this.#options.noneOpened()
   }
 
   #standFor(term: TerminalWindow): void {
@@ -338,7 +348,7 @@ export class Terminals {
       return
     }
     if (!port) {
-      this.#remove(term)
+      this.#refused(term)
       return
     }
     term.port = port

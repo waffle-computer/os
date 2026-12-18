@@ -45,7 +45,7 @@ export interface ShellUi {
   status(text: string): void
   /** The console's own shell exited. */
   consoleExited(): void
-  /** An error was printed on the console and must be seen. */
+  /** The console has something to say, or nothing else is left: it comes in front. */
   errorShown(): void
   toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */

@@ -1,9 +1,18 @@
 import { expect, type Page } from '@playwright/test'
 import { Phase } from '../../src/session/state'
+import { INPUT_QUEUE_FULL } from '../../src/session/terminal-io'
 import { LauncherItem } from '../../src/ui/shell/launcher'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { command, paste, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
+import {
+  BOOT_PACKAGE,
+  openWithoutTerminal,
+  queueTerminals,
+  softEdit,
+  softType,
+  TERMINAL_WASM,
+} from './early'
 import {
   confirmBar,
   current,
@@ -19,9 +28,6 @@ import {
   test,
 } from './workspace'
 
-const TERMINAL_WASM = '**/ghostty-vt-*.wasm'
-/** A package every boot installs before it starts init. */
-const BOOT_PACKAGE = '**/bash.wasm'
 const LOG = '~/typed'
 const LOG_PATH = '/home/user/typed'
 const STARTUP_FILE = '/home/user/.bashrc'
@@ -49,41 +55,6 @@ async function holdTerminals(page: Page) {
     Reflect.set(globalThis, 'releaseTerminals', gate.resolve)
   })
   return () => page.evaluate(() => (Reflect.get(globalThis, 'releaseTerminals') as () => void)())
-}
-
-const REQUESTS = 'terminalRequests'
-
-/**
- * Holds each terminal window's port until the test opens or refuses it, by the order the windows
- * asked for them. The hold outlives a reboot.
- */
-async function queueTerminals(page: Page) {
-  const session = await current(page)
-  await session.evaluate((s, key) => {
-    const answers: ((open: boolean) => void)[] = []
-    const open = s.openExtraTerminal.bind(s)
-    s.openExtraTerminal = async (...args) => {
-      const answer = Promise.withResolvers<boolean>()
-      answers.push(answer.resolve)
-      return (await answer.promise) ? open(...args) : null
-    }
-    Reflect.set(globalThis, key, answers)
-  }, REQUESTS)
-  const asked = () =>
-    page.evaluate((key) => (Reflect.get(globalThis, key) as unknown[]).length, REQUESTS)
-  const answer = async (index: number, open: boolean) => {
-    await expect.poll(asked).toBeGreaterThan(index)
-    await page.evaluate(
-      ({ key, index, open }) =>
-        (Reflect.get(globalThis, key) as ((open: boolean) => void)[])[index]!(open),
-      { key: REQUESTS, index, open },
-    )
-  }
-  return {
-    asked,
-    open: (index: number) => answer(index, true),
-    refuse: (index: number) => answer(index, false),
-  }
 }
 
 async function readLines(page: Page, path: string): Promise<readonly string[]> {
@@ -144,20 +115,27 @@ async function openBooting(page: Page, mode: ShellModeValue) {
   return boot
 }
 
-/** What a soft keyboard does for text it inserts. */
-const softType = (page: Page, text: string) =>
-  page.evaluate((data) => document.execCommand('insertText', false, data), text)
-
 /**
- * A soft keyboard's delete or new line, which comes with no key a terminal knows. The browser
- * edits the field itself unless the page takes the edit.
+ * Composes `word` and confirms it with Enter as Safari reports it: the composition ends before the
+ * Enter that ended it, whose key code still says an input method has it.
  */
-const softEdit = (page: Page, inputType: 'deleteContentBackward' | 'insertLineBreak') =>
-  page.evaluate((type) => {
-    const edit = new InputEvent('beforeinput', { inputType: type, bubbles: true, cancelable: true })
-    if (!document.activeElement!.dispatchEvent(edit)) return
-    document.execCommand(type === 'insertLineBreak' ? 'insertLineBreak' : 'delete')
-  }, inputType)
+const composeWord = (page: Page, word: string) =>
+  page.evaluate((data) => {
+    const field = document.activeElement as HTMLTextAreaElement
+    const send = (event: Event) => field.dispatchEvent(event)
+    const inputType = 'insertCompositionText'
+    send(new CompositionEvent('compositionstart', { bubbles: true }))
+    send(new CompositionEvent('compositionupdate', { bubbles: true, data }))
+    field.value = data
+    send(new InputEvent('input', { bubbles: true, data, inputType, isComposing: true }))
+    send(new CompositionEvent('compositionend', { bubbles: true, data }))
+    for (const type of ['keydown', 'keyup']) {
+      const key = { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }
+      const enter = new KeyboardEvent(type, key)
+      Object.defineProperty(enter, 'keyCode', { value: 229 })
+      send(enter)
+    }
+  }, word)
 
 /** A character typed with AltGraph, as a layout that puts it on Ctrl+Alt sends it. */
 const altGraph = (page: Page, key: string, code: string) =>
@@ -171,14 +149,6 @@ const altGraph = (page: Page, key: string, code: string) =>
     },
     { key, code },
   )
-
-/** Opens Desktop mode with the terminal's code held, so the page has no terminal at all. */
-async function openWithoutTerminal(page: Page) {
-  const wasm = await holdAsset(page, TERMINAL_WASM)
-  await page.goto(shellUrl('/', ShellMode.Desktop))
-  await expect.poll(() => wasm.count()).toBeGreaterThan(0)
-  return wasm
-}
 
 /**
  * Types with `key` from a booting system until the page says Ready, without a break, and checks
@@ -484,11 +454,54 @@ test("a window opened while Terminal 1 starts takes none of Terminal 1's typing"
   await expect.poll(() => logged(page)).toEqual(['second'])
   await expectTyped(page, [`echo second >>${LOG}`])
 
-  // Terminal 1 never opens, and what was typed for it goes with it.
+  // Terminal 1 never opens, and what was typed for it goes with it. Terminal 2 keeps the keyboard.
+  await page.keyboard.type('echo mine')
   await terminals.refuse(0)
   await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  await enter(page, ` >>${LOG}`)
+  await expect.poll(() => logged(page)).toEqual(['second', 'mine'])
+  await expect(page.locator('#console')).toBeHidden()
+})
+
+test('closing Terminal 1 while it starts leaves the keyboard with the window opened since', async ({
+  page,
+}) => {
+  const boot = await openBooting(page, ShellMode.Desktop)
+  const terminals = await queueTerminals(page)
+  boot.release()
+  await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
+  await closeWindow(page, FIRST_TERMINAL)
+  await page.keyboard.press('Alt+Shift+Enter')
+  await terminals.open(1)
+  await ready(page)
+  await page.keyboard.type('echo mine')
+  // Terminal 1's port comes through with no window left for it.
+  await terminals.open(0)
+  await expect.poll(terminals.closed).toBe(1)
+  await enter(page, ` >>${LOG}`)
+  await expect.poll(() => logged(page)).toEqual(['mine'])
+  await expect(page.locator('#console')).toBeHidden()
+  expect(await terminalIds(page)).toEqual([SECOND_TERMINAL])
+})
+
+test('the console comes forward when Terminal 1 is refused, not when it is closed', async ({
+  page,
+}) => {
+  const boot = await openBooting(page, ShellMode.Desktop)
+  const terminals = await queueTerminals(page)
+  boot.release()
+  await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
+  await closeWindow(page, FIRST_TERMINAL)
+  await terminals.open(0)
+  await expect.poll(terminals.closed).toBe(1)
+  await expect(page.getByText('No windows open')).toBeVisible()
+  await expect(page.locator('#console')).toBeHidden()
+
+  await page.keyboard.press('Alt+Shift+Enter')
+  await terminals.refuse(1)
   await expect(page.locator('#console')).toBeVisible()
-  expect(await logged(page)).toEqual(['second'])
+  await enter(page, `echo console >>${LOG}`)
+  await expect.poll(() => logged(page)).toEqual(['console'])
 })
 
 test('closing the terminal in front while another opens leaves the typing to the new one', async ({
@@ -574,6 +587,61 @@ test("the status says when the Console panel's shell ends", async ({ page }) => 
   await expect(status(page)).toContainText('Ready')
 })
 
+test('several lines inserted as one edit before there is a terminal go in once', async ({
+  page,
+}) => {
+  const wasm = await openWithoutTerminal(page)
+  const lines = ['one', 'two', 'three'].map((word) => `echo ${word} >>${LOG}`)
+  await page.keyboard.insertText(`${lines.join('\n')}\n`)
+  wasm.release()
+  await ready(page)
+  await expect.poll(() => logged(page)).toEqual(['one', 'two', 'three'])
+  // Nothing is left at the prompt.
+  await enter(page, `echo four >>${LOG}`)
+  await expect.poll(() => logged(page)).toEqual(['one', 'two', 'three', 'four'])
+})
+
+test('the Enter that confirms a composed word does not run the line', async ({ page }) => {
+  const wasm = await openWithoutTerminal(page)
+  const line = async () => {
+    await page.keyboard.type('echo ')
+    await composeWord(page, 'kana')
+    await enter(page, ` more >>${LOG}`)
+  }
+  await line()
+  wasm.release()
+  await ready(page)
+  await expect.poll(() => logged(page)).toEqual(['kana more'])
+  // As in a terminal.
+  await line()
+  await expect.poll(() => logged(page)).toEqual(['kana more', 'kana more'])
+})
+
+test('control characters in a paste before there is a terminal are text, not keys', async ({
+  page,
+}) => {
+  const wasm = await openWithoutTerminal(page)
+  await enter(page, `echo first >>${LOG}`)
+  await paste(page, `echo a\x03b\x04c\x1bd >>${LOG}`)
+  await page.keyboard.press('Enter')
+  wasm.release()
+  await ready(page)
+  await expect.poll(() => logged(page)).toEqual(['first', 'a b c d'])
+  await paste(page, `echo e\x03f\x04g\x1bh >>${LOG}`)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => logged(page)).toEqual(['first', 'a b c d', 'e f g h'])
+})
+
+test('Terminal 1 says that a block pasted before it was refused', async ({ page }) => {
+  const wasm = await openWithoutTerminal(page)
+  await paste(page, 'x'.repeat(MIB + 1))
+  await enter(page, `echo kept >>${LOG}`)
+  wasm.release()
+  await ready(page)
+  await expect.poll(() => logged(page)).toEqual(['kept'])
+  expect(await screen(page)).toContain(INPUT_QUEUE_FULL)
+})
+
 test('a character typed with AltGraph before there is a terminal arrives as typed', async ({
   page,
 }) => {
@@ -586,43 +654,7 @@ test('a character typed with AltGraph before there is a terminal arrives as type
   await expect.poll(() => logged(page)).toEqual(['a@b'])
 })
 
-/** Keys a terminal might keep from the browser, as `KeyboardEvent` options. */
-const SHORTCUTS: readonly Record<string, unknown>[] = [
-  { key: 'ArrowLeft', code: 'ArrowLeft', altKey: true },
-  { key: 'ArrowRight', code: 'ArrowRight', altKey: true },
-  { key: 'd', code: 'KeyD', altKey: true },
-  { key: 'b', code: 'KeyB', altKey: true },
-  { key: 'r', code: 'KeyR', ctrlKey: true },
-  { key: 't', code: 'KeyT', ctrlKey: true },
-  { key: 'w', code: 'KeyW', ctrlKey: true },
-  { key: 'v', code: 'KeyV', ctrlKey: true },
-  { key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true },
-  { key: 'I', code: 'KeyI', ctrlKey: true, shiftKey: true },
-  { key: 'r', code: 'KeyR', metaKey: true },
-  { key: 'F5', code: 'F5' },
-  { key: 'F12', code: 'F12' },
-  { key: '-', code: 'Minus', ctrlKey: true },
-  { key: '=', code: 'Equal', ctrlKey: true },
-  { key: 'Enter', code: 'Enter', shiftKey: true },
-  { key: 'PageUp', code: 'PageUp', shiftKey: true },
-  { key: 'ContextMenu', code: 'ContextMenu' },
-]
-
-/** Which of `SHORTCUTS` the focused element keeps from the browser. */
-const kept = (page: Page) =>
-  page.evaluate((keys) => {
-    const target = document.activeElement!
-    return keys.map((init) => {
-      const press = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true })
-      target.dispatchEvent(press)
-      target.dispatchEvent(new KeyboardEvent('keyup', { ...init, bubbles: true }))
-      return press.defaultPrevented
-    })
-  }, SHORTCUTS)
-
-test('before there is a terminal, Tab moves on and no shortcut a terminal lets through is kept', async ({
-  page,
-}) => {
+test('before there is a terminal, Tab and Shift+Tab move on', async ({ page }) => {
   const wasm = await openWithoutTerminal(page)
   const field = await page.evaluateHandle(() => document.activeElement!)
   expect(await field.evaluate((element) => element.tagName)).toBe('TEXTAREA')
@@ -637,15 +669,7 @@ test('before there is a terminal, Tab moves on and no shortcut a terminal lets t
   await field.evaluate((element) => (element as HTMLElement).focus())
   await page.keyboard.press('Shift+Tab')
   expect(await tabs.jsonValue()).toEqual([false, false])
-
-  await field.evaluate((element) => (element as HTMLElement).focus())
-  const early = await kept(page)
   wasm.release()
-  await expect(status(page)).toContainText('Ready', { timeout: 60_000 })
-  await windowFrame(page, FIRST_TERMINAL).locator('textarea').focus()
-  const live = await kept(page)
-  const surplus = SHORTCUTS.filter((_, index) => early[index] && !live[index])
-  expect(surplus).toEqual([])
 })
 
 test('typing in a following tab is not run when that tab boots later', async ({ page }) => {

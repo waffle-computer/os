@@ -98,6 +98,7 @@ function boot() {
   const open: string[] = []
   const engine = { focusedId: null as string | null }
   let consoleInFront = false
+  let timesNoneOpened = 0
   const focus = (id: string | null) => {
     engine.focusedId = id
     if (id !== null) terminals.focus(id)
@@ -122,6 +123,7 @@ function boot() {
     consoleInFront: () => consoleInFront,
     controlChanged: () => {},
     shellChanged: (readiness) => changes.push(readiness),
+    noneOpened: () => timesNoneOpened++,
     report: () => {},
   })
   terminals.newBoot(BOOT_ID)
@@ -129,7 +131,18 @@ function boot() {
     consoleInFront = shown
     terminals.consoleMoved()
   }
-  return { terminals, requests, changes, state, console, first, open, focus, showConsole }
+  return {
+    terminals,
+    requests,
+    changes,
+    state,
+    console,
+    first,
+    open,
+    focus,
+    showConsole,
+    timesNoneOpened: () => timesNoneOpened,
+  }
 }
 
 const encode = (text: string) => new TextEncoder().encode(text)
@@ -152,6 +165,42 @@ test('a window is there at once, and only its own terminal takes what was typed 
   expect(open).toEqual(['terminal-2'])
   expect(requests[1]!.io.sent).toEqual([])
   expect(terminals.consoleTyping).toBeUndefined()
+})
+
+test('the console is asked for only when a refusal leaves nothing open', async () => {
+  const { terminals, requests, focus, timesNoneOpened } = boot()
+  void terminals.openFirst()
+  void terminals.open()
+  await settled()
+  // Another window is still on its way, then open.
+  await requests[0]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+  await requests[1]!.open()
+  void terminals.open()
+  await settled()
+  await requests[2]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+
+  // The user closed the last one, then one still opening: that is no refusal.
+  await terminals.close('terminal-2')
+  void terminals.open()
+  await settled()
+  await terminals.close('terminal-4')
+  await requests[3]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+
+  // An app has the keyboard.
+  void terminals.open()
+  await settled()
+  focus('wayland-1')
+  await requests[4]!.refuse()
+  expect(timesNoneOpened()).toBe(0)
+
+  focus(null)
+  void terminals.open()
+  await settled()
+  await requests[5]!.refuse()
+  expect(timesNoneOpened()).toBe(1)
 })
 
 test('what the console sends once Terminal 1 has the keyboard is for Terminal 1', async () => {

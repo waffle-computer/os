@@ -133,14 +133,13 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
   expect(name.textContent).toBe('Terminal 1')
 })
 
-test('when Terminal 1 cannot open, the console stays in front and a later one shows progress', async () => {
-  const { h, main, ctx, opening } = context(ShellMode.Desktop)
+test('when no terminal opens, the console comes in front and a later one shows progress', () => {
+  const { h, main, ctx } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
   ui.status(STARTING)
   ui.booted()
-  opening.resolve(null)
-  await settled()
+  ui.errorShown()
   ui.shellChanged(ShellReadiness.Ended)
   expect(title.textContent).toBe('')
   expect(ui.consoleInFront()).toBe(true)
@@ -152,14 +151,13 @@ test('when Terminal 1 cannot open, the console stays in front and a later one sh
   expect(title.textContent).toBe(STARTING)
 })
 
-test('a boot that stops while Terminal 1 opens leaves the console on the stage', async () => {
-  const { main, console, ctx, opening } = context(ShellMode.Desktop)
+test('a boot that stops while Terminal 1 opens leaves the console on the stage', () => {
+  const { main, console, ctx } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
   ui.booted()
   ui.stopped()
   ui.status('System halted.')
-  opening.resolve(null)
-  await settled()
+  ui.errorShown()
   expect(console.dataset.placement).toBe(ConsolePlacement.Stage)
   expect(byClass(main, 'wos-top-title').textContent).toBe('System halted.')
 })

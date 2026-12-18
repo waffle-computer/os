@@ -1,51 +1,67 @@
-import { INPUT_CAPACITY } from '../session/terminal-io'
+import { INPUT_CAPACITY, INPUT_QUEUE_FULL, INTERRUPT } from '../session/terminal-io'
 
-/** Ctrl+C, the interrupt key. */
-const INTERRUPT = 0x03
-const FULL_MESSAGE = 'Input queue full. Paste a smaller block.'
-
-/** Writes typed bytes to one terminal, in the order it is called. */
+/** Where a terminal's input goes: its port, or what holds it until there is one. */
 export type InputSink = (bytes: Uint8Array) => Promise<void>
 
 /**
- * What is typed for one terminal before it has a port. That terminal takes all of it, ahead of
- * anything typed later, and no other terminal ever does: if it never opens, this goes nowhere.
- * The rules are the ones its port then holds typing with until the shell prompts: an interrupt
- * takes back what was typed before it, and all of it fits in the port's capacity.
+ * Typing in order, under the rules a terminal's port has for what it holds: an interrupt takes
+ * back what came before it, and then what does not fit is refused whole.
+ */
+export class TypingQueue<T> {
+  readonly #items: T[] = []
+  #size = 0
+
+  /** Returns false when `item` did not fit. */
+  add(item: T, size: number, interrupts: boolean): boolean {
+    if (interrupts) this.take()
+    if (this.#size + size > INPUT_CAPACITY) return false
+    this.#size += size
+    this.#items.push(item)
+    return true
+  }
+
+  take(): readonly T[] {
+    this.#size = 0
+    return this.#items.splice(0)
+  }
+}
+
+/**
+ * What is typed for one terminal before it has a port. It goes to that terminal or nowhere: once
+ * delivered or discarded, it takes nothing more.
  */
 export class EarlyInput {
-  readonly #chunks: Uint8Array[] = []
-  #size = 0
+  readonly #queue = new TypingQueue<Uint8Array>()
+  #refused = false
   #ended = false
 
   write(bytes: Uint8Array): Promise<void> {
     if (this.#ended || !bytes.length) return Promise.resolve()
     const interrupt = bytes.lastIndexOf(INTERRUPT)
-    if (interrupt >= 0) this.#take()
     const kept = bytes.slice(Math.max(interrupt, 0))
-    if (this.#size + kept.length > INPUT_CAPACITY) return Promise.reject(new Error(FULL_MESSAGE))
-    this.#size += kept.length
-    this.#chunks.push(kept)
-    return Promise.resolve()
+    if (this.#queue.add(kept, kept.length, interrupt >= 0)) return Promise.resolve()
+    return Promise.reject(new Error(INPUT_QUEUE_FULL))
   }
 
-  /** The terminal's port is open: it takes everything written so far, in order. */
+  /** Typing for this terminal was refused where nothing could say so; `deliver` does. */
+  refused(): void {
+    this.#refused = true
+  }
+
+  /** Gives `sink` what was typed, in order. */
   async deliver(sink: InputSink): Promise<void> {
-    await Promise.all(this.#end().map((bytes) => sink(bytes)))
+    const sent = this.#end().map((bytes) => sink(bytes))
+    // First, so it is said before the shell draws its prompt.
+    if (this.#refused) sent.unshift(Promise.reject(new Error(INPUT_QUEUE_FULL)))
+    await Promise.all(sent)
   }
 
-  /** The terminal is not coming. */
   discard(): void {
     this.#end()
   }
 
   #end(): readonly Uint8Array[] {
     this.#ended = true
-    return this.#take()
-  }
-
-  #take(): Uint8Array[] {
-    this.#size = 0
-    return this.#chunks.splice(0)
+    return this.#queue.take()
   }
 }

@@ -45,3 +45,17 @@ test('typing for a terminal that never comes goes nowhere', async () => {
   await input.write(encode('echo later\r'))
   expect(await delivered(input)).toEqual([])
 })
+
+test('a refusal nothing could show is told when the terminal takes the rest', async () => {
+  const input = new EarlyInput()
+  await input.write(encode('echo kept\r'))
+  input.refused()
+  const sent: string[] = []
+  // A port settles what it holds only near the prompt. The refusal does not wait for it.
+  const delivery = input.deliver((bytes) => {
+    sent.push(new TextDecoder().decode(bytes))
+    return new Promise(() => {})
+  })
+  expect(delivery).rejects.toThrow('Input queue full')
+  expect(sent).toEqual(['echo kept\r'])
+})

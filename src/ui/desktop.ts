@@ -166,6 +166,7 @@ class Shell implements ShellWmCallbacks {
       consoleInFront: () => this.#ui.consoleInFront(),
       controlChanged: (armed) => this.controlChanged(armed),
       shellChanged: (readiness) => this.#shellChanged(readiness),
+      noneOpened: () => this.#ui.errorShown(),
       report: (message) => this.#report(message),
     })
     const context: ShellUiContext = {
@@ -190,7 +191,6 @@ class Shell implements ShellWmCallbacks {
     this.#keys.render(frame.get())
     fitViewport(() => this.#fit())
     setController(this.#controller())
-    this.#awaitShell()
     typing.field.handTo(console)
   }
 

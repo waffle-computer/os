@@ -53,8 +53,6 @@ export class DesktopUi implements ShellUi {
   #live = false
   /** Until the terminal in view takes typing, the top bar shows the status in place of its name. */
   #showsStatus = true
-  /** Counts boots and stops, so a stopped boot's late Terminal 1 never settles a newer one. */
-  #bootGeneration = 0
 
   constructor(ctx: ShellUiContext) {
     const { wm, signal } = ctx
@@ -102,19 +100,14 @@ export class DesktopUi implements ShellUi {
 
   /**
    * Terminal 1's window opens at once and takes the keyboard, and what was typed on the console
-   * for it, while its terminal starts; the console moves into its panel. If no terminal opens,
-   * the console comes back in front: it says why, and it has a shell.
+   * for it, while its terminal starts; the console moves into its panel.
    */
   booted(): void {
-    const generation = ++this.#bootGeneration
     // Live first, so the status is Terminal 1's from the start; the console lets go of the
     // keyboard last, so an open phone keyboard stays up.
     this.#setLive(true)
-    const opened = this.#ctx.terminals.openFirst()
+    void this.#ctx.terminals.openFirst()
     this.#panel.toPanel()
-    void opened.then((id) => {
-      if (id === null && generation === this.#bootGeneration) this.#panel.show()
-    })
   }
 
   shellChanged(readiness: ShellReadiness): void {
@@ -124,7 +117,6 @@ export class DesktopUi implements ShellUi {
 
   /** The console takes the stage back, so boot output and recovery stay in view. */
   stopped(): void {
-    this.#bootGeneration++
     this.#showsStatus = true
     this.#setLive(false)
     this.#launcher.hide()

@@ -1,51 +1,34 @@
-import { describe } from '../session/storage'
-import type { EarlyInput } from './early-input'
-import { keySequence, type KeyPress } from './key-bytes'
+import { isInterruptKey, isPasteShortcut, keyInput, type TypedInput } from '../terminal/key-input'
+import { stroke } from '../terminal/keys'
+import { TypingQueue, type EarlyInput } from './early-input'
 
 const FieldEvent = {
   KeyDown: 'keydown',
   BeforeInput: 'beforeinput',
   Input: 'input',
+  CompositionStart: 'compositionstart',
   CompositionEnd: 'compositionend',
   Paste: 'paste',
 } as const
+const InputKind = { Key: 'key', Text: 'text', Paste: 'paste' } as const
 
 const PLAIN_TEXT = 'text/plain'
-const NEWLINES = /\r?\n/g
-const RETURN = '\r'
-const TAB_CODE = 'Tab'
-const TAB = '\t'
-const CODE_LETTER = /^Key([A-Z])$/
-/** An input method's own edits; their text also arrives once the composition ends. */
-const COMPOSITION = 'Composition'
-
-/** What a soft keyboard's edits send on a field that holds nothing, as the keys they stand for. */
-const SOFT_EDITS: Readonly<Record<string, string>> = {
-  deleteContentBackward: '\x7f',
-  deleteContentForward: '\x1b[3~',
-  insertLineBreak: RETURN,
-  insertParagraph: RETURN,
+const NEWLINE = '\n'
+const ENTER = 'Enter'
+const LINE_BREAKS: ReadonlySet<string> = new Set(['insertLineBreak', 'insertParagraph'])
+const PASTES: ReadonlySet<string> = new Set(['insertFromPaste', 'insertFromDrop'])
+/** A soft keyboard's deletions. On an empty field they change nothing, so no `input` follows. */
+const DELETIONS: Readonly<Record<string, string>> = {
+  deleteContentBackward: 'Backspace',
+  deleteContentForward: 'Delete',
 }
+/** More bytes than any key sends. */
+const KEY_SIZE = 16
 
-/** What the field's view says, once there is one. */
+/** The view that opens in the field's place. */
 export interface FieldSuccessor {
   focus(): void
-  notice(text: string): void
-}
-
-/** A touch key pressed while there is no view: no modifiers but its own Ctrl. */
-function touchKey(code: string, control: boolean): KeyPress {
-  const letter = CODE_LETTER.exec(code)?.[1]
-  return {
-    key: letter?.toLowerCase() ?? code,
-    code,
-    ctrlKey: control,
-    altKey: false,
-    shiftKey: false,
-    metaKey: false,
-    isComposing: false,
-    getModifierState: () => false,
-  }
+  type(input: TypedInput): void
 }
 
 /** An unseen text field that asks a soft keyboard for what Ghostty's own asks for. */
@@ -64,11 +47,9 @@ function createField(doc: Document): HTMLTextAreaElement {
 }
 
 /**
- * Takes the keyboard in a terminal's place until its view opens: an unseen text field. Keys a
- * terminal sends as sequences (Enter, Backspace, the arrows, Ctrl and Alt chords) are written as
- * it writes them. Text, paste and what an input method or a soft keyboard inserts land in the
- * field as in any other and are written from there, so the field keeps nothing for long. Tab
- * leaves it, and shortcuts a terminal lets through stay the browser's.
+ * Takes the keyboard in a terminal's place until its view opens: an unseen text field. It keeps
+ * the keys, pastes and text as they come, in order, and the view encodes them as if they had been
+ * typed there. The field holds no text for long: what lands in it is taken out at once.
  */
 export class EarlyField {
   /** The touch-key row's keys, while there is no view. */
@@ -78,16 +59,17 @@ export class EarlyField {
   }
   readonly #field: HTMLTextAreaElement
   readonly #input: EarlyInput
+  readonly #typed = new TypingQueue<TypedInput>()
   readonly #encoder = new TextEncoder()
-  /** Why a write was refused, for the view to say. */
-  #refused: unknown
+  #composing = false
 
   constructor(mount: HTMLElement, input: EarlyInput) {
     const field = createField(mount.ownerDocument)
     field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event))
-    field.addEventListener(FieldEvent.BeforeInput, (event) => this.#softEdit(event))
+    field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event))
     field.addEventListener(FieldEvent.Input, (event) => this.#inserted(event as InputEvent))
-    field.addEventListener(FieldEvent.CompositionEnd, () => this.#flush(null))
+    field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true))
+    field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false))
     field.addEventListener(FieldEvent.Paste, (event) => this.#paste(event))
     mount.append(field)
     this.#field = field
@@ -98,13 +80,13 @@ export class EarlyField {
     this.#field.focus({ preventScroll: true })
   }
 
-  /** The view opened in the field's place: it takes the keyboard if the field had it. */
+  /** The view opened in the field's place: it takes the typing, and the keyboard if the field had it. */
   handTo(view: FieldSuccessor): void {
-    // Focus leaving the field commits a word still being composed there, which is written first.
+    // Focus leaving the field commits a word still being composed there, which is typed first.
     if (this.#field.ownerDocument.activeElement === this.#field) view.focus()
-    this.#flush(null)
+    this.#compose(false)
+    for (const input of this.#typed.take()) view.type(input)
     this.remove()
-    if (this.#refused !== undefined) view.notice(describe(this.#refused))
   }
 
   remove(): void {
@@ -113,49 +95,59 @@ export class EarlyField {
 
   #key(event: KeyboardEvent): void {
     if (event.defaultPrevented) return
-    const sequence = keySequence(event)
-    if (sequence === undefined) return
+    // Holding the shortcut down pastes once.
+    if (event.repeat && isPasteShortcut(event)) event.preventDefault()
+    const input = keyInput(event)
+    if (!input) return
     event.preventDefault()
-    this.#write(sequence)
+    this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
   }
 
-  /** Deleting or a new line on a soft keyboard, which sends no key a terminal would know. */
-  #softEdit(event: InputEvent): void {
-    const sequence = SOFT_EDITS[event.inputType]
-    if (sequence === undefined || event.isComposing || this.#field.value) return
+  #press(code: string, control = false): void {
+    const input = stroke(code, control)
+    this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
+  }
+
+  #delete(event: InputEvent): void {
+    const key = DELETIONS[event.inputType]
+    if (key === undefined || this.#composing || this.#field.value) return
     event.preventDefault()
-    this.#write(sequence)
+    this.#press(key)
   }
 
   #inserted(event: InputEvent): void {
-    if (event.isComposing) return
-    // A soft keyboard may say what it inserted without inserting it.
-    this.#flush(event.inputType.includes(COMPOSITION) ? null : event.data)
+    if (!this.#composing && !event.isComposing) this.#flush(event.inputType)
+  }
+
+  #compose(composing: boolean): void {
+    this.#composing = composing
+    if (!composing) this.#flush()
   }
 
   #paste(event: ClipboardEvent): void {
     const text = event.clipboardData?.getData(PLAIN_TEXT)
     if (!text) return
     event.preventDefault()
-    this.#write(text)
+    this.#addText(InputKind.Paste, text)
   }
 
-  #press(code: string, control: boolean): void {
-    const sequence = code === TAB_CODE ? TAB : keySequence(touchKey(code, control))
-    if (sequence !== undefined) this.#write(sequence)
-  }
-
-  /** Writes what landed in the field, else `data`, and empties it. */
-  #flush(data: string | null): void {
-    const text = this.#field.value || data
+  /**
+   * Takes what landed in the field. One edit may report itself in several `input` events, each
+   * after all of its text is in: the first takes it, and the rest find nothing.
+   */
+  #flush(inputType = ''): void {
+    const text = this.#field.value
     this.#field.value = ''
-    if (text) this.#write(text)
+    if (!text) return
+    if (text === NEWLINE && LINE_BREAKS.has(inputType)) this.#press(ENTER)
+    else this.#addText(PASTES.has(inputType) ? InputKind.Paste : InputKind.Text, text)
   }
 
-  #write(text: string): void {
-    const bytes = this.#encoder.encode(text.replace(NEWLINES, RETURN))
-    this.#input.write(bytes).catch((error: unknown) => {
-      this.#refused = error
-    })
+  #addText(type: typeof InputKind.Paste | typeof InputKind.Text, data: string): void {
+    this.#add({ type, data }, this.#encoder.encode(data).length, false)
+  }
+
+  #add(input: TypedInput, size: number, interrupts: boolean): void {
+    if (!this.#typed.add(input, size, interrupts)) this.#input.refused()
   }
 }
