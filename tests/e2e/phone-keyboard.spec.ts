@@ -39,18 +39,28 @@ function heightsWhileOpening(page: Page, frames: number) {
   )
 }
 
-/** Records every size each terminal is laid out at from now on. */
-function watchTerminals(page: Page) {
+/**
+ * Records every size each terminal is laid out at from now on, and every height `<main>` is given,
+ * one taken back before the page is drawn included: a Wayland client is told of those at once.
+ */
+function watchSizes(page: Page) {
   return page.evaluateHandle(() => {
-    const sizes: Record<string, string[]> = {}
+    const main = document.querySelector('main')!
+    const terminals: Record<string, string[]> = {}
+    const fits = new Set([main.style.cssText])
     const observer = new ResizeObserver((entries) => {
       for (const { target, contentRect } of entries) {
         const id = (target as HTMLElement).dataset.terminalId!
-        sizes[id] = (sizes[id] ?? []).concat(`${contentRect.width}x${contentRect.height}`)
+        const size = `${contentRect.width}x${contentRect.height}`
+        terminals[id] = (terminals[id] ?? []).concat(size)
       }
     })
     for (const el of document.querySelectorAll('.wos-terminal-mount')) observer.observe(el)
-    return sizes
+    new MutationObserver((changes) => {
+      for (const { oldValue } of changes) fits.add(oldValue ?? '')
+      fits.add(main.style.cssText)
+    }).observe(main, { attributeFilter: ['style'], attributeOldValue: true })
+    return { sizes: () => ({ terminals, fits: Array.from(fits) }) }
   })
 }
 
@@ -96,14 +106,15 @@ test('focus that moves between text fields, or leaves and returns, resizes no te
   const second = terminalInput(page, 'terminal-2')
   await expect(second).toBeFocused()
   await drawn(page)
-  const sizes = await watchTerminals(page)
+  const watch = await watchSizes(page)
+  const sizes = () => watch.evaluate((watched) => watched.sizes())
   await drawn(page)
-  const before = await sizes.jsonValue()
-  expect(Object.keys(before).toSorted()).toEqual([FIRST_TERMINAL, 'terminal-2'])
+  const before = await sizes()
+  expect(Object.keys(before.terminals).toSorted()).toEqual([FIRST_TERMINAL, 'terminal-2'])
   const expectUntouched = async () => {
     await drawn(page)
     expect(await mainHeight(page)).toBe(FITTED)
-    expect(await sizes.jsonValue()).toEqual(before)
+    expect(await sizes()).toEqual(before)
   }
 
   await keys(page).getByRole('button', { name: 'Ctrl-C', exact: true }).tap()
