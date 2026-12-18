@@ -1,9 +1,10 @@
 import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
-import { conflict, encode, Kind, rooted, stat, sync, write } from './disk'
+import { conflict, decode, encode, Kind, owned, rooted, stat, sync, write } from './disk'
 import { HOME } from './storage'
 
 export const ETC_DIR = 'etc'
+const ETC_DRAFT = `${ETC_DIR}/.draft`
 export const DEMO_BIN_DIR = '/run/waffle-demos'
 export const DEFAULT_SHELL = '/bin/bash'
 export const DEFAULT_PATH = `/usr/bin:/bin:/sbin:${DEMO_BIN_DIR}`
@@ -141,11 +142,18 @@ async function ensureEtcDir(root: RootedFilesystem): Promise<boolean> {
   return false
 }
 
+async function holds(root: RootedFilesystem, path: string, content: string): Promise<boolean> {
+  const entry = await stat(root, path)
+  if (!owned(entry, Kind.File, Mode.Data)) return false
+  return decode((await root.readFile(path)).bytes) === content
+}
+
 /**
- * Seed default `/etc/*` configuration files when missing.
- * Rejects symlinks on `/etc` via rooted handle and never overwrites user edits.
+ * Make the default `/etc/*` files those of this release. They belong to root and every program
+ * runs as the user, so there are no edits to keep; other files in `/etc` are left alone.
+ * Rejects symlinks on `/etc` via rooted handle.
  */
-export async function seedEtc(
+export async function writeEtc(
   fs: Pick<RuntimeFilesystem, 'root'>,
   release: string,
   signal: AbortSignal,
@@ -155,8 +163,11 @@ export async function seedEtc(
     let modified = await ensureEtcDir(root)
     for (const [path, content] of buildEtcFiles(release)) {
       signal.throwIfAborted()
-      if (await stat(root, path)) continue
-      await write(root, path, encode(content), Mode.Data, signal)
+      if (await holds(root, path, content)) continue
+      // A draft left by an interrupted boot would block the exclusive write.
+      if (await stat(root, ETC_DRAFT)) await root.unlink(ETC_DRAFT)
+      await write(root, ETC_DRAFT, encode(content), Mode.Data, signal)
+      await root.rename(ETC_DRAFT, path)
       modified = true
     }
     if (modified) await sync(root)

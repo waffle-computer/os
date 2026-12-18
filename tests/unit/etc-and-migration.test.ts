@@ -13,7 +13,7 @@ import {
   type Manifest,
 } from '../../src/session/catalog'
 import { decode, digest, encode, rooted, stat, write } from '../../src/session/disk'
-import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, seedEtc } from '../../src/session/etc'
+import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 
@@ -160,12 +160,12 @@ test('pre-/sbin workspace with unexpected entry at /sbin fails closed with confl
   expect(app.session.state.message).toContain('/sbin')
 })
 
-test('seedEtc populates all Linux /etc files, preserves user edits, and rejects symlinked /etc', async () => {
+test('writeEtc writes the default /etc files', async () => {
   const app = fixture()
   const fs = await app.disk
   const signal = new AbortController().signal
 
-  await seedEtc(fs, 'programs-v0.0.39', signal)
+  await writeEtc(fs, 'programs-v0.0.39', signal)
   await rooted(fs, async (root) => {
     expect(decode((await root.readFile('etc/init.toml')).bytes)).toBe(DEFAULT_INIT_TOML)
     expect(decode((await root.readFile('etc/hostname')).bytes)).toBe('waffle\n')
@@ -180,17 +180,37 @@ test('seedEtc populates all Linux /etc files, preserves user edits, and rejects 
       '"\\e[27;2;13~": accept-line\n',
     )
     expect(decode((await root.readFile('etc/motd')).bytes)).toContain('pkg list')
-
-    // User edits /etc/motd and /etc/hostname -> subsequent seedEtc must preserve both.
-    const motd = await root.open('etc/motd', { access: 'write', truncate: true })
-    await motd.write(encode('custom motd\n'))
-    await motd.close()
   })
+})
 
-  await seedEtc(fs, 'programs-v0.0.40', signal)
+test('a new release replaces its default /etc files and leaves the rest of /etc alone', async () => {
+  const app = fixture()
+  const fs = await app.disk
+  const signal = new AbortController().signal
+  await writeEtc(fs, 'programs-v0.0.39', signal)
   await rooted(fs, async (root) => {
-    expect(decode((await root.readFile('etc/motd')).bytes)).toBe('custom motd\n')
+    await root.unlink('etc/init.toml')
+    await write(root, 'etc/init.toml', encode('old default\n'), Mode.Data, signal)
+    await write(root, 'etc/.draft', encode('interrupted'), Mode.Data, signal)
+    await write(root, 'etc/other', encode('kept\n'), Mode.Data, signal)
   })
+
+  await writeEtc(fs, 'programs-v0.0.40', signal)
+  const versions = () =>
+    rooted(fs, async (root) => {
+      const files = ['etc/init.toml', 'etc/os-release', 'etc/motd', 'etc/other']
+      return Promise.all(files.map(async (path) => (await root.stat(path)).version))
+    })
+  await rooted(fs, async (root) => {
+    expect(decode((await root.readFile('etc/init.toml')).bytes)).toBe(DEFAULT_INIT_TOML)
+    expect(decode((await root.readFile('etc/os-release')).bytes)).toContain('programs-v0.0.40')
+    expect(decode((await root.readFile('etc/other')).bytes)).toBe('kept\n')
+    expect(await stat(root, 'etc/.draft')).toBeUndefined()
+  })
+
+  const before = await versions()
+  await writeEtc(fs, 'programs-v0.0.40', signal)
+  expect(await versions()).toEqual(before)
 })
 
 test('init.toml carries the terminal entry unchanged and within the termcap limit', () => {
@@ -200,7 +220,7 @@ test('init.toml carries the terminal entry unchanged and within the termcap limi
   expect(DEFAULT_TERMCAP).toMatch(/^xterm-256color\|xterm:([^:\n]+:)+$/)
 })
 
-test('seedEtc rejects a symlink at /etc', async () => {
+test('writeEtc rejects a symlink at /etc', async () => {
   const app = fixture()
   const fs = await app.disk
   const signal = new AbortController().signal
@@ -209,7 +229,7 @@ test('seedEtc rejects a symlink at /etc', async () => {
   })
   let caught: unknown
   try {
-    await seedEtc(fs, 'programs-v0.0.39', signal)
+    await writeEtc(fs, 'programs-v0.0.39', signal)
   } catch (error) {
     caught = error
   }
