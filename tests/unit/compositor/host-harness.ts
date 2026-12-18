@@ -92,6 +92,7 @@ export function makeShmCommit(
     subsurfacesAbove: [],
     windowGeometry: null,
     answers: NO_CONFIGURE,
+    popupGeometry: null,
     hasFrameCallbacks: false,
     ...patch,
   }
