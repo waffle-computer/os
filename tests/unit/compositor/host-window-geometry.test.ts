@@ -7,7 +7,7 @@ import {
   type SurfaceCommitPayload,
   type WorkerInMessage,
 } from '../../../src/compositor/worker-protocol'
-import { LayoutConst, WmCommandKind, type ConfigureSerial } from '../../../src/wm'
+import { LayoutConst, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import {
   createHostHarness,
@@ -194,45 +194,6 @@ describe('The host places a surface by its window geometry', () => {
       await commit(h)
       const { rect } = h.engine.frame.get().windows.get(WINDOW_ID)!
       expect(rect).toMatchObject({ width: 320, height: 240 + LayoutConst.TitleBarHeightPx })
-    })
-  })
-})
-
-describe('A window geometry that changes between commits of the window', () => {
-  installHostGlobals()
-
-  const tell = async (h: HostHarness, windowGeometry: Rect) => {
-    h.deliver({
-      type: WorkerOutType.WindowGeometryChanged,
-      connectionGen: 1,
-      surfaceId: 10,
-      surfaceIncarnation: 1,
-      windowGeometry,
-    })
-    await h.flush()
-  }
-
-  test('resizes the window, and answers no configure it had not answered before', async () => {
-    await withHost(async (h) => {
-      const answers = 3 as ConfigureSerial
-      h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
-      await commit(h, { windowGeometry: { x: 0, y: 0, width: 420, height: 240 }, answers })
-      h.commands.length = 0
-      await tell(h, { x: 0, y: 0, width: 320, height: 240 })
-      expect(h.commands).toEqual([
-        { kind: WmCommandKind.CommitSize, id: WINDOW_ID, width: 320, height: 240, answers },
-      ])
-      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 320, height: 240 })
-    })
-  })
-
-  test('takes its turn after the commit before it', async () => {
-    await withHost(async (h) => {
-      h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
-      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
-      await tell(h, { x: -20, y: 0, width: 340, height: 240 })
-      expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 340, height: 240 })
-      expect(h.mounts.get(WINDOW_ID)!.style.left).toBe('20px')
     })
   })
 })

@@ -371,7 +371,8 @@ test('destroyed surfaces retire callbacks without done, and destroyed buffers ne
   h.server.dispose()
 })
 
-test('a revoked first frame maps no window, keeps its geometry and releases its buffers', () => {
+/** A window whose first frame, sent with a window geometry, was revoked. */
+function revokedFirstFrame() {
   const h = harness()
   h.bind(20, 1)
   h.conn.feed(h.client.bind(4, I.XdgWmBase, 6, 12).bytes)
@@ -393,6 +394,11 @@ test('a revoked first frame maps no window, keeps its geometry and releases its 
   }
   h.request(20, Surface.Frame, [60])
   h.request(20, Surface.Commit)
+  return h
+}
+
+test('a revoked first frame maps no window, keeps its geometry and releases its buffers', () => {
+  const h = revokedFirstFrame()
   expect(h.conn.dead).toBe(false)
   expect(h.conn.xdgSurfacesBySurface.get(20)).toMatchObject({ mapped: false })
   expect(h.commits.at(-1)?.windowGeometry).toBeNull()
@@ -411,6 +417,31 @@ test('a revoked first frame maps no window, keeps its geometry and releases its 
   expect(h.commits.at(-1)?.windowGeometry).toEqual({ x: 0, y: 0, width: 600, height: 400 })
   h.server.dispose()
 })
+
+for (const { name, act, expected } of [
+  {
+    name: 'its buffer taken away',
+    act: (h: ReturnType<typeof harness>) => h.request(20, Surface.Attach, [0, 0, 0]),
+    expected: { x: 0, y: 0, width: 640, height: 480 },
+  },
+  {
+    name: 'its geometry set again',
+    act: (h: ReturnType<typeof harness>) =>
+      h.request(22, XdgSurfaceRequest.SetWindowGeometry, [10, 10, 600, 400]),
+    expected: { x: 10, y: 10, width: 600, height: 400 },
+  },
+]) {
+  test(`after a revoked first frame, a window with ${name} waits for the next frame`, () => {
+    const h = revokedFirstFrame()
+    act(h)
+    h.request(20, Surface.Commit)
+    expect(h.conn.dead).toBe(false)
+    expect(h.commits.at(-1)?.windowGeometry).toBeNull()
+    h.drawRebound(20, 2, 700, 500)
+    expect(h.commits.at(-1)?.windowGeometry).toEqual(expected)
+    h.server.dispose()
+  })
+}
 
 function setupMappedWebGpuToplevel(options: {
   readonly bufferWidth: number
@@ -483,6 +514,30 @@ test('a revoked frame leaves the window as it is drawn, and its geometry to the 
   expect(window()).toEqual(drawn)
   h.drawRebound(20, 2, 720, 520)
   expect(window()).toEqual({ x: 10, y: 10, width: 700, height: 500 })
+  h.server.dispose()
+})
+
+test('a geometry set again before the frame after a revoked one is not cut to the old image', () => {
+  const { h } = setupMappedWebGpuToplevel({ bufferWidth: 200, bufferHeight: 200 })
+  const window = () => h.commits.at(-1)?.windowGeometry
+  const drawn = { x: 0, y: 0, width: 200, height: 200 }
+  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [250, 250, 400, 300])
+  h.redeem(41, 102, 1, 800, 600)
+  h.request(20, Surface.Attach, [41, 0, 0])
+  h.conn.webGpu.revokeBinding(1, Reason.GrantRevoked)
+  h.request(20, Surface.Commit)
+  h.request(22, XdgSurfaceRequest.SetWindowGeometry, [260, 250, 400, 300])
+  h.request(20, Surface.Commit)
+  expect(h.conn.dead).toBe(false)
+  expect(window()).toEqual(drawn)
+  // A later frame that is revoked too, without a geometry, leaves the request waiting.
+  h.redeem(42, 103, 1, 800, 600)
+  h.request(20, Surface.Attach, [42, 0, 0])
+  h.request(20, Surface.Commit)
+  h.request(20, Surface.Commit)
+  expect(window()).toEqual(drawn)
+  h.drawRebound(20, 2, 800, 600)
+  expect(window()).toEqual({ x: 260, y: 250, width: 400, height: 300 })
   h.server.dispose()
 })
 

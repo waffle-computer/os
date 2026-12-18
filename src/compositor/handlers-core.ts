@@ -51,7 +51,7 @@ import {
   type ViewportState,
 } from './surface'
 import { BufferKind, type WebGpuBinding } from './webgpu'
-import { commitWindowGeometry, followTreeBounds } from './window-geometry'
+import { commitWindowGeometry } from './window-geometry'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
 
@@ -337,12 +337,12 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   const events = commitSurfaceTree(conn.connectionGen, surface, conn.shm, conn.webGpu)
   const root = events[0]
   if (root && xdgSurface) {
-    commitWindowGeometry(xdgSurface, { frameChanged: root.bufferChanged, frameDiscarded })
+    const frameArrived = root.bufferChanged && surface.committedBuffer !== null
+    commitWindowGeometry(xdgSurface, { frameArrived, frameDiscarded })
     root.windowGeometry = xdgSurface.windowGeometry
     root.answers = xdgSurface.answers
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
-  if (root && !xdgSurface) reportTreeBounds(conn, surface)
   conn.pointerConstraints.surfaceCommitted(
     surface.id,
     Array.from(events, (event) => event.surfaceId),
@@ -351,21 +351,6 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   if (xdgSurface && !xdgSurface.destroyed) {
     notifyXdgCommitOutcome(conn, xdgSurface, needsInitialConfigure, willUnmap)
   }
-}
-
-/** A subsurface that changed by itself may reach further out of its window than before, or less. */
-function reportTreeBounds(conn: WaylandConnection, surface: SurfaceState): void {
-  let root = surface
-  while (root.subsurface) root = root.subsurface.parent
-  const xdgSurface = conn.xdgSurfacesBySurface.get(root.id)
-  const windowGeometry = xdgSurface && followTreeBounds(xdgSurface)
-  if (!windowGeometry) return
-  conn.sink.onWindowGeometryChanged?.({
-    connectionGen: conn.connectionGen,
-    surfaceId: root.id,
-    surfaceIncarnation: root.incarnation,
-    windowGeometry,
-  })
 }
 
 function notifyXdgCommitOutcome(

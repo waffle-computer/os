@@ -265,7 +265,10 @@ export interface XdgSurfaceState {
   answers: ConfigureSerial
   /** What the client asked for with `set_window_geometry` and no commit has applied yet. */
   pendingGeometry: Rect | null
-  /** The pending geometry came with a frame the server discarded, so it goes with the next one. */
+  /**
+   * A geometry came with a frame the server discarded, so the pending one goes with the next
+   * frame, also if the client sets it again before that.
+   */
   geometryAwaitsFrame: boolean
   /** The client set the window geometry, so it no longer follows what the surfaces cover. */
   geometrySet: boolean
@@ -448,7 +451,6 @@ export function setXdgWindowGeometry(
     )
   }
   xdgSurface.pendingGeometry = { x, y, width, height }
-  xdgSurface.geometryAwaitsFrame = false
 }
 
 export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {

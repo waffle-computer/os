@@ -42,7 +42,6 @@ import {
   type TextInputStateEvent,
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
-  type WindowGeometryEvent,
 } from './ports'
 import {
   WlKeyboardKeyState,
@@ -167,9 +166,7 @@ export interface ClipboardExportResult {
   readonly error?: string
 }
 
-type SurfaceName = Pick<SurfaceCommitPayload, 'connectionGen' | 'surfaceId' | 'surfaceIncarnation'>
-
-function payloadKey(payload: SurfaceName): string {
+function payloadKey(payload: SurfaceCommitPayload): string {
   return surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
 }
 
@@ -871,13 +868,10 @@ export class CompositorHost {
         return
       }
       case WorkerOutType.SurfaceCommit:
-        this.#enqueueOnSurface(msg.payload, () => this.#applySurfaceCommit(msg.payload))
+        this.#enqueueSurfaceCommit(msg.payload)
         return
       case WorkerOutType.SurfaceTreeCommit:
         this.#enqueueTreeCommit(msg.group, msg.revision, msg.updates)
-        return
-      case WorkerOutType.WindowGeometryChanged:
-        this.#enqueueOnSurface(msg, () => this.#applyWindowGeometry(msg))
         return
       case WorkerOutType.CursorUpdated:
         this.#applyCursor(msg.cursor)
@@ -1153,10 +1147,10 @@ export class CompositorHost {
     }
   }
 
-  #enqueueOnSurface(surface: SurfaceName, work: () => void | Promise<void>): void {
-    const key = payloadKey(surface)
+  #enqueueSurfaceCommit(payload: SurfaceCommitPayload): void {
+    const key = surfaceKey(payload.connectionGen, payload.surfaceId, payload.surfaceIncarnation)
     const prev = this.#presentChains.get(key) ?? Promise.resolve()
-    const next = prev.then(work).catch(() => {})
+    const next = prev.then(() => this.#applySurfaceCommit(payload)).catch(() => {})
     this.#presentChains.set(key, next)
   }
 
@@ -1387,20 +1381,12 @@ export class CompositorHost {
     ownerWindow?: MountedWindow,
   ): void {
     mounted.inputRegion = payload.inputRegion
-    this.#placeWindow(mounted, payload, payload.answers, ownerWindow)
-  }
-
-  #placeWindow(
-    mounted: MountedSurface,
-    placement: Parameters<typeof placeSurface>[1],
-    answers: ConfigureSerial,
-    ownerWindow?: MountedWindow,
-  ): void {
-    const moved = placeSurface(mounted, placement)
+    const moved = placeSurface(mounted, payload)
     if (!ownerWindow) return
     // The text caret goes with the surface, also when the window manager hears nothing below.
     if (moved && ownerWindow === this.#focusedWayland) this.#syncImeOrigin(ownerWindow)
     // Frames that change nothing stop here: a 60 FPS client must not cost a WM solve each (#22).
+    const { answers } = payload
     const { width, height } = mounted.geometry
     if (sameSize(ownerWindow.committed, mounted.geometry) && ownerWindow.answers === answers) return
     ownerWindow.committed = { width, height }
@@ -1408,17 +1394,6 @@ export class CompositorHost {
     if (!ownerWindow.mapped) return
     const id = ownerWindow.windowId
     this.#wm.run([{ kind: WmCommandKind.CommitSize, id, width, height, answers }])
-  }
-
-  /** A subsurface that drew by itself changed how far the window reaches. */
-  #applyWindowGeometry(event: WindowGeometryEvent): void {
-    const key = payloadKey(event)
-    const mounted = this.#surfaces.get(key)
-    if (this.#disposed || !mounted) return
-    const { logicalWidth, logicalHeight } = mounted
-    const win = this.#windowBySurface.get(key)
-    const placement = { logicalWidth, logicalHeight, windowGeometry: event.windowGeometry }
-    this.#placeWindow(mounted, placement, win?.answers ?? NO_CONFIGURE, win)
   }
 
   /** A commit without new pixels can still move or resize the window within its surface. */

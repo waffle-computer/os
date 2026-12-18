@@ -14,7 +14,6 @@ import type {
   TextInputStateEvent,
   ToplevelRegistration,
   ToplevelStateSnapshot,
-  WindowGeometryEvent,
 } from './ports'
 import type { RelativeMotion } from './pointer-constraints'
 import type { ToplevelConfigureSpec } from './xdg'
@@ -66,7 +65,6 @@ export const WorkerOutType = {
   PopupUnmapped: 'popup-unmapped',
   SurfaceCommit: 'surface-commit',
   SurfaceTreeCommit: 'surface-tree-commit',
-  WindowGeometryChanged: 'window-geometry-changed',
   CursorUpdated: 'cursor-updated',
   PointerLockRequest: 'pointer-lock-request',
   PointerLockCancel: 'pointer-lock-cancel',
@@ -333,7 +331,6 @@ export type WorkerOutMessage =
       readonly revision: number
       readonly updates: readonly SurfaceCommitPayload[]
     }
-  | (WindowGeometryEvent & { readonly type: typeof WorkerOutType.WindowGeometryChanged })
   | {
       readonly type: typeof WorkerOutType.CursorUpdated
       readonly cursor: CursorImagePayload

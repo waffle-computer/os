@@ -33,8 +33,6 @@ export interface HostHarness {
   readonly engine: WmEngine
   /** Every command batch the host ran, by command kind. */
   readonly runs: WmCommandKindValue[][]
-  /** The same commands in full, in the order they ran. */
-  readonly commands: WmCommand[]
   readonly mounts: Map<string, HTMLElement>
   readonly posted: WorkerInMessage[]
   readonly display: FakeDisplay
@@ -103,7 +101,6 @@ export function createHostHarness(
   const container = doc.createElement('div')
   const overlayRoot = doc.createElement('div')
   const runs: WmCommandKindValue[][] = []
-  const commandLog: WmCommand[] = []
   const mounts = new Map<string, HTMLElement>()
   const posted: WorkerInMessage[] = []
   const hostRef: { current: CompositorHost | null } = { current: null }
@@ -120,7 +117,6 @@ export function createHostHarness(
   const wm: CompositorWmPort = {
     run: (commands: readonly WmCommand[]) => {
       runs.push(commands.map((command) => command.kind))
-      for (const command of commands) commandLog.push(command)
       engine.run(commands)
     },
     registerMount: (id, element) => mounts.set(id, element),
@@ -193,7 +189,6 @@ export function createHostHarness(
     overlay: overlayRoot as unknown as HTMLElement,
     engine,
     runs,
-    commands: commandLog,
     mounts,
     posted,
     display,

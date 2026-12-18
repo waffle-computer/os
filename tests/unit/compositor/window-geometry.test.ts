@@ -28,19 +28,15 @@ const FIRST_BUFFER = 40
 
 /** A client whose window is drawn with buffers of any size, on one subsurface if it wants. */
 function setupClient() {
-  /** The window geometry as the host is told it, by commits of the root and between them. */
+  /** The window geometry each commit of the root reached the host with. */
   const geometries: (Rect | null)[] = []
-  let rootCommits = 0
   const server = new WaylandServer({
     sink: {
       closeFd: () => {},
       onSurfaceCommitted: (events) => {
         const root = events.find((event) => event.surfaceId === ROOT)
-        if (!root) return
-        rootCommits++
-        geometries.push(root.windowGeometry)
+        if (root) geometries.push(root.windowGeometry)
       },
-      onWindowGeometryChanged: ({ windowGeometry }) => geometries.push(windowGeometry),
     },
   })
   const client = new MockWaylandClient()
@@ -116,7 +112,6 @@ function setupClient() {
     attach,
     draw,
     geometries,
-    rootCommits: () => rootCommits,
     last: () => geometries.at(-1),
     /** The code of the protocol error the client was killed with. */
     error: () =>
@@ -140,7 +135,6 @@ function setupClient() {
       send(SUBSURFACE, WlSubsurfaceRequest.SetPosition, [x, y])
       draw(width, height, CHILD)
     },
-    desyncChild: () => send(SUBSURFACE, WlSubsurfaceRequest.SetDesync),
     moveChild: (x: number, y: number) => send(SUBSURFACE, WlSubsurfaceRequest.SetPosition, [x, y]),
     dispose: () => server.dispose(),
   }
@@ -282,59 +276,6 @@ describe('The window geometry a commit reports', () => {
     client.set(500, 500, 10, 10)
     client.draw(200, 100)
     expect(client.error()).toBe(XdgSurfaceError.InvalidSize)
-    client.dispose()
-  })
-})
-
-describe('A subsurface that draws without its window', () => {
-  function setupDesynchronizedChild() {
-    const client = setupClient()
-    client.addChild(280, 0, 140, 50)
-    client.draw(320, 240)
-    client.desyncChild()
-    expect(client.last()).toEqual({ x: 0, y: 0, width: 420, height: 240 })
-    return client
-  }
-
-  test('resizes a window that never set its geometry', () => {
-    const client = setupDesynchronizedChild()
-    const commits = client.rootCommits()
-    client.draw(20, 50, CHILD)
-    expect(client.last()).toEqual({ x: 0, y: 0, width: 320, height: 240 })
-    client.draw(200, 50, CHILD)
-    expect(client.last()).toEqual({ x: 0, y: 0, width: 480, height: 240 })
-    expect(client.rootCommits()).toBe(commits)
-    client.dispose()
-  })
-
-  test('says nothing when the window stays as it is', () => {
-    const client = setupDesynchronizedChild()
-    const told = client.geometries.length
-    client.draw(140, 60, CHILD)
-    expect(client.geometries).toHaveLength(told)
-    client.dispose()
-  })
-
-  test('leaves a geometry the client set alone', () => {
-    const client = setupDesynchronizedChild()
-    client.set(0, 0, 320, 240)
-    client.commit()
-    client.draw(20, 50, CHILD)
-    expect(client.last()).toEqual({ x: 0, y: 0, width: 320, height: 240 })
-    client.draw(200, 50, CHILD)
-    expect(client.last()).toEqual({ x: 0, y: 0, width: 320, height: 240 })
-    client.dispose()
-  })
-
-  test('leaves what the window has not committed yet to its own commit', () => {
-    const client = setupDesynchronizedChild()
-    client.attach(600, 400)
-    client.set(5, 5, 590, 390)
-    client.moveChild(0, 0)
-    client.draw(60, 50, CHILD)
-    expect(client.last()).toEqual({ x: 0, y: 0, width: 340, height: 240 })
-    client.commit()
-    expect(client.last()).toEqual({ x: 5, y: 5, width: 590, height: 390 })
     client.dispose()
   })
 })
