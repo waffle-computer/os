@@ -568,6 +568,42 @@ describe('Outputs', () => {
     expect(h.engine.layoutOf(MAIN_OUTPUT)).toBe(LayoutMode.Tiling)
     expect(h.engine.layoutOf('popout')).toBe(LayoutMode.Floating)
   })
+
+  test('a drag ends when its own output changes layout, not when another one does', () => {
+    const h = withWayland('wl-1')
+    const setLayout = (output: string): WmCommand => ({
+      kind: WmCommandKind.SetLayout,
+      output,
+      layout: LayoutMode.Tiling,
+    })
+    h.engine.run([
+      { kind: WmCommandKind.AttachOutput, id: 'popout', viewport: DEFAULT_VIEWPORT },
+      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
+      setLayout('popout'),
+    ])
+    expect(h.engine.interacting).toBe(true)
+    h.engine.run([setLayout(MAIN_OUTPUT)])
+    expect(h.engine.interacting).toBe(false)
+  })
+
+  test('a drag ends when its window closes or goes to another output', () => {
+    const leave: readonly WmCommand[] = [
+      { kind: WmCommandKind.RemoveWindow, id: 'wl-1' },
+      { kind: WmCommandKind.MoveToOutput, windowId: 'wl-1', output: 'popout' },
+    ]
+    for (const command of leave) {
+      const h = withWayland('wl-1', 'wl-2')
+      h.engine.run([
+        { kind: WmCommandKind.AttachOutput, id: 'popout', viewport: DEFAULT_VIEWPORT },
+        { kind: WmCommandKind.BeginMove, id: 'wl-1' },
+        command,
+      ])
+      expect(h.engine.interacting).toBe(false)
+      const other = rectOf(h, 'wl-2')
+      h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 40, dy: 10 }])
+      expect(rectOf(h, 'wl-2')).toEqual(other)
+    }
+  })
 })
 
 describe('Floating z-order', () => {

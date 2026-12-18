@@ -27,7 +27,7 @@ import {
   XdgToplevelState,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
-import { WindowStateKey } from '../../../src/wm'
+import { WindowStateKey, type ConfigureSerial } from '../../../src/wm'
 import {
   bindWaylandGlobal,
   buildCoreGlobalsBatch,
@@ -37,9 +37,19 @@ import {
   encodeWaylandReq,
 } from '../../wayland-helpers'
 
+/** One frame of surface 10, a desynchronized subsurface, which is read without a configure. */
 function buildSimpleShmCommit(size: number, format: number): Uint8Array {
   return buildCoreGlobalsBatch([
     encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [10]),
+    encodeWaylandReq(3, InterfaceName.WlCompositor, 0, [11]),
+    bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, 12),
+    encodeWaylandReq(
+      12,
+      InterfaceName.WlSubcompositor,
+      WlSubcompositorRequest.GetSubsurface,
+      [13, 10, 11],
+    ),
+    encodeWaylandReq(13, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
     encodeWaylandReq(4, InterfaceName.WlShm, WlShmRequest.CreatePool, [20, 0, size * size * 4]),
     encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
       21,
@@ -559,11 +569,13 @@ describe('CompositorWorkerSession', () => {
           type: WorkerInType.ConfigureToplevel,
           connectionGen: 1,
           toplevelId: 12,
-          width: 400 + i * 10,
-          height: 300 + i * 5,
-          states: [XdgToplevelState.Activated, XdgToplevelState.Resizing],
-          force: false,
-          wmSerial: i + 1,
+          configure: {
+            width: 400 + i * 10,
+            height: 300 + i * 5,
+            states: [XdgToplevelState.Activated, XdgToplevelState.Resizing],
+            force: false,
+            wmSerial: (i + 1) as ConfigureSerial,
+          },
         })
       }
       await h.waitFor(() => decodeConfigureSerials().length === beforeCount + 1)
@@ -610,16 +622,22 @@ function configureSerials(h: ReturnType<typeof createHarness>) {
 }
 
 describe('xdg_toplevel state requests', () => {
-  function configure(h: ReturnType<typeof createHarness>, force: boolean): void {
+  function configure(
+    h: ReturnType<typeof createHarness>,
+    force: boolean,
+    wmSerial = 1 as ConfigureSerial,
+  ): void {
     h.session.handleMessage({
       type: WorkerInType.ConfigureToplevel,
       connectionGen: 1,
       toplevelId: 12,
-      width: 400,
-      height: 300,
-      states: [XdgToplevelState.Activated],
-      force,
-      wmSerial: 1,
+      configure: {
+        width: 400,
+        height: 300,
+        states: [XdgToplevelState.Activated],
+        force,
+        wmSerial,
+      },
     })
   }
 
@@ -635,6 +653,30 @@ describe('xdg_toplevel state requests', () => {
       h.decodeClientEvents(1).some((e) => e.objectId === sync && e.opcode === WlCallbackEvent.Done),
     )
   }
+
+  test('a commit comes back with the serial of the configure it answers', async () => {
+    const h = createHarness()
+    try {
+      h.acceptClient(1)
+      h.pushClientData(1, buildToplevelSetupBatch('serial'))
+      await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.ToplevelRegistered))
+      await ack(h, 1, 41)
+      const answered = 7 as ConfigureSerial
+      configure(h, false, answered)
+      await h.waitFor(() => configureSerials(h).length === 2)
+
+      const pool = encodeWaylandReq(4, InterfaceName.WlShm, WlShmRequest.CreatePool, [20, 0, 1024])
+      h.pushClientData(1, buildShmFrameBatch(configureSerials(h)[1]!, 16, [0, 0, 16, 16], [pool]), [
+        { id: 'memfd-1', readable: true, pipe: false },
+      ])
+      const commits = () =>
+        h.emitted.flatMap((m) => (m.type === WorkerOutType.SurfaceCommit ? [m.payload] : []))
+      await h.waitFor(() => commits().some((payload) => payload.pixels !== null))
+      expect(commits().find((payload) => payload.pixels !== null)!.answers).toBe(answered)
+    } finally {
+      h.dispose()
+    }
+  })
 
   test('a redundant unset_maximized is reported once and its forced reply survives coalescing', async () => {
     const h = createHarness()

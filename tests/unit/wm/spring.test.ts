@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { Spring, SpringPreset } from '../../../src/wm/view/spring'
-import { GapSide, StripMotion } from '../../../src/wm/view/strip'
+import { StripMotion } from '../../../src/wm/view/strip'
 
 const FRAME_MS = 1000 / 60
 
@@ -82,17 +82,15 @@ describe('StripMotion', () => {
     expect(motion.pose).toEqual({ progress: 1, slot: 1, y: 0 })
   })
 
-  test('a closing gap moves only the cards on its side and closes', () => {
+  test('cards slide from where they were drawn into their places', () => {
     const motion = new StripMotion()
-    motion.closeGap(2, GapSide.After, 250)
-    expect(motion.gapOffset(1)).toBe(0)
-    expect(motion.gapOffset(2)).toBe(250)
+    motion.slide([0, -1, 2])
+    const offsets = () => [0, 1, 2, 3].map((slot) => motion.slideOf(slot))
+    expect(offsets()).toEqual([0, -1, 2, 0])
     expect(motion.resting).toBe(false)
     run(motion)
-    expect(motion.gapOffset(2)).toBe(0)
-    motion.closeGap(2, GapSide.Before, 250)
-    expect(motion.gapOffset(1)).toBe(-250)
-    expect(motion.gapOffset(2)).toBe(0)
+    expect(offsets().map(Math.abs)).toEqual([0, 0, 0, 0])
+    expect(motion.resting).toBe(true)
   })
 
   test('a shift moves the centred slot with its cards, value and target alike', () => {

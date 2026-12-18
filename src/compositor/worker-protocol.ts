@@ -1,4 +1,4 @@
-import type { WindowStateKeyValue } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue } from '../wm/contract'
 import type {
   CommittedWebGpuBufferSnapshot,
   GpuKey,
@@ -9,6 +9,7 @@ import type {
   PopupStateSnapshot,
   Rect,
   SelectionOfferEvent,
+  SubsurfaceLink,
   SubsurfaceSnapshot,
   TextInputCommitPayload,
   TextInputStateEvent,
@@ -16,6 +17,7 @@ import type {
   ToplevelStateSnapshot,
 } from './ports'
 import type { RelativeMotion } from './pointer-constraints'
+import type { ToplevelConfigureSpec } from './xdg'
 
 export const WorkerInType = {
   Init: 'init',
@@ -64,6 +66,8 @@ export const WorkerOutType = {
   PopupUnmapped: 'popup-unmapped',
   SurfaceCommit: 'surface-commit',
   SurfaceTreeCommit: 'surface-tree-commit',
+  SubsurfaceRemoved: 'subsurface-removed',
+  SurfaceRetired: 'surface-retired',
   CursorUpdated: 'cursor-updated',
   PointerLockRequest: 'pointer-lock-request',
   PointerLockCancel: 'pointer-lock-cancel',
@@ -100,12 +104,18 @@ export interface SurfaceCommitPayload {
   readonly pixels: ArrayBuffer | null
   readonly packedRects: readonly PackedDamageRect[]
   readonly fullFrame: boolean
+  /** The page does not get the frame that this is about, and keeps the last one as it is. */
+  readonly frameMissing: boolean
   readonly unmapped: boolean
   readonly inputRegion: readonly Rect[] | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
+  /**
+   * What the client set as its window. `null` stands for all that the surface's tree covers, which
+   * only the page can tell: the worker may be ahead of what is on screen.
+   */
   readonly windowGeometry: Rect | null
-  readonly answers: number
+  readonly answers: ConfigureSerial
   readonly hasFrameCallbacks: boolean
 }
 
@@ -143,13 +153,7 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.ConfigureToplevel
       readonly connectionGen: number
       readonly toplevelId: number
-      readonly width: number
-      readonly height: number
-      readonly states: readonly number[]
-      /** Replies to a client state request: never deduplicated away. */
-      readonly force: boolean
-      /** Comes back as `answers` on the commits that answer this configure. */
-      readonly wmSerial: number
+      readonly configure: ToplevelConfigureSpec
     }
   | {
       readonly type: typeof WorkerInType.CloseToplevel
@@ -335,6 +339,19 @@ export type WorkerOutMessage =
       readonly group: number
       readonly revision: number
       readonly updates: readonly SurfaceCommitPayload[]
+    }
+  | {
+      /** Hides the surface at once, ahead of commits that are still in its queue. */
+      readonly type: typeof WorkerOutType.SubsurfaceRemoved
+      readonly connectionGen: number
+      readonly subsurface: SubsurfaceLink
+    }
+  | {
+      /** The last message about the surface. */
+      readonly type: typeof WorkerOutType.SurfaceRetired
+      readonly connectionGen: number
+      readonly surfaceId: number
+      readonly surfaceIncarnation: number
     }
   | {
       readonly type: typeof WorkerOutType.CursorUpdated

@@ -63,7 +63,7 @@ function createHarness() {
 
   const sink: CompositorSink = {
     closeFd: (fd) => closedFds.push(fd),
-    onSurfaceCommitted: (ev) => commits.push(ev),
+    onSurfaceCommitted: (events) => commits.push(...events),
     onToplevelRegistered: (snap) => toplevels.push(snap),
     onToplevelUpdated: (snap) => toplevels.push(snap),
     onToplevelUnmapped: (_gen, id) => unmappedToplevels.push(id),
@@ -349,9 +349,9 @@ describe('WaylandServer protocol conformance', () => {
       {
         surfaceId: 21,
         incarnation: h.commits[1]!.surfaceIncarnation,
+        link: expect.any(Number),
         x: 12,
         y: 24,
-        synchronized: true,
       },
     ])
     expect(h.commits[1]!.surfaceId).toBe(21)
@@ -489,7 +489,7 @@ describe('WaylandServer protocol conformance', () => {
     client.drainEvents()
 
     // Pointer enter -> valid serial accepted, stale serial ignored
-    const enterSerial = conn.sendPointerEnter(20, 10, 20)
+    const enterSerial = conn.sendPointerEnter(20, 10, 20)!
     client.drainEvents()
     feedAll(conn, [
       client.req(14, InterfaceName.WlPointer, WlPointerRequest.SetCursor, [

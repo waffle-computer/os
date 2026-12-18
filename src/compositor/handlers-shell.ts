@@ -34,6 +34,7 @@ import {
 } from './seat-output'
 import { handleTextInput, handleTextInputManager, type TextInputState } from './text-input'
 import { assignSurfaceRole, SurfaceRole, type SurfaceState } from './surface'
+import { windowGeometry } from './window-geometry'
 import { asInt, asNullableString, asString, asUint, ProtocolError, type DecodedArg } from './wire'
 import {
   ackXdgConfigure,
@@ -161,7 +162,8 @@ function handleXdgWmBase(
       InterfaceName.WlSurface,
       obj.id,
     ).data
-    const xdgSurface = createXdgSurface(xdgId, wmBase, surface)
+    const hasXdgSurface = conn.xdgSurfacesBySurface.has(surface.id)
+    const xdgSurface = createXdgSurface(xdgId, wmBase, surface, hasXdgSurface)
     try {
       conn.objects.registerClient(xdgId, InterfaceName.XdgSurface, obj.version, xdgSurface, obj.id)
       conn.xdgSurfacesBySurface.set(surface.id, xdgSurface)
@@ -236,7 +238,8 @@ function handleXdgSurface(
   const xdgSurface = obj.data
   if (opcode === XdgSurfaceRequest.Destroy) {
     destroyXdgSurface(xdgSurface)
-    conn.xdgSurfacesBySurface.delete(xdgSurface.surface.id)
+    const { surface } = xdgSurface
+    if (!surface.destroyed) conn.xdgSurfacesBySurface.delete(surface.id)
     conn.destroyClientObject(obj.id)
     return
   }
@@ -271,7 +274,7 @@ function handleXdgSurface(
   }
   if (opcode === XdgSurfaceRequest.AckConfigure) {
     const { width, height } = ackXdgConfigure(xdgSurface, asUint(args[0]))
-    conn.webGpu.resize(xdgSurface.surface, width, height)
+    conn.webGpu.resize(xdgSurface.surface, width, height, windowGeometry(xdgSurface))
     if (xdgSurface.pendingConfigures.length === 0 && xdgSurface.toplevel) {
       conn.flushCoalescedToplevelConfigure(xdgSurface.toplevel)
     }
@@ -288,10 +291,12 @@ function handleXdgToplevel(
 ): void {
   const toplevel = obj.data
   if (opcode === XdgToplevelRequest.Destroy) {
-    const wasMapped = toplevel.xdgSurface.mapped
+    const { surface, initialConfigureSent } = toplevel.xdgSurface
     destroyXdgToplevel(toplevel)
     conn.destroyClientObject(obj.id)
-    if (wasMapped) conn.sink.onToplevelUnmapped?.(conn.connectionGen, toplevel.id)
+    if (!initialConfigureSent) return
+    conn.sink.onToplevelUnmapped?.(conn.connectionGen, toplevel.id)
+    conn.retireSurface(surface)
     return
   }
   if (opcode === XdgToplevelRequest.SetParent) {
@@ -373,9 +378,12 @@ function handleXdgPopup(
     }
     const idx = conn.popupStack.indexOf(popup)
     if (idx >= 0) conn.popupStack.splice(idx, 1)
+    const { surface, initialConfigureSent } = popup.xdgSurface
     destroyXdgPopup(popup)
     conn.destroyClientObject(obj.id)
+    if (!initialConfigureSent) return
     conn.sink.onPopupUnmapped?.(conn.connectionGen, popup.id)
+    conn.retireSurface(surface)
     return
   }
   if (opcode === XdgPopupRequest.Grab) {

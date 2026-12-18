@@ -12,32 +12,32 @@ import {
   type GestureHandler,
 } from '../sensors/gesture'
 import {
-  classifyHandleRelease,
   closesCard,
   GestureAxis,
-  HandleRelease,
+  opensOverview,
   rubberband,
   rubberClamp,
   snapSlot,
   SwipeConst,
+  unrubberClamp,
   type GestureAxisValue,
-  type HandleReleaseValue,
   type SwipeRelease,
 } from '../sensors/swipe'
+import { CardFrames } from './card-frames'
 import {
+  cardInView,
   cardScale,
-  cardTransform,
   handleOrigin,
   handlePose,
   handleVelocity,
-  isIdentity,
   placeCard,
   type CardPlacement,
   type StripPose,
 } from './cards'
 import { DeckTargetKind, OverviewDeck } from './deck'
 import { SpringPreset, type SpringParams } from './spring'
-import { GapSide, StripMotion, type StripTarget, type StripVelocity } from './strip'
+import { StripMotion, type StripTarget, type StripVelocity } from './strip'
+import { cardMoves, followCard } from './strip-order'
 
 /** What the phone view asks of the window manager. */
 export interface PhoneActions {
@@ -75,9 +75,17 @@ type DragKindValue = (typeof DragKind)[keyof typeof DragKind]
 
 interface Drag {
   kind: DragKindValue
-  /** Where the drag's deltas start from (px): an interrupted settle continues from its pose. */
+  /** The slot the drag is measured from; it stays with its card when others come or go. */
+  slot: number
+  /**
+   * Where the finger's travel starts from (px): an interrupted settle continues from its pose, and
+   * windows that change go on from the pose drawn then.
+   */
   baseX: number
   baseY: number
+  /** How far the finger has moved since the press (px). */
+  dx: number
+  dy: number
   /** The card pressed, if any. */
   readonly id: string | null
 }
@@ -90,15 +98,6 @@ const FlickState = {
 
 type FlickStateValue = (typeof FlickState)[keyof typeof FlickState]
 
-/** `data-wm-*` attributes on the window layer. */
-const LayerAttr = {
-  /** The overview is open: frames are cards and take no input. */
-  Overview: 'data-wm-overview',
-  /** Frames are drawn as cards right now. */
-  Cards: 'data-wm-cards',
-} as const
-
-const END_SWIPE: WmCommand = { kind: WmCommandKind.EndInteraction }
 const OPEN_OVERVIEW: WmCommand = { kind: WmCommandKind.OpenLayer, layer: OVERVIEW_LAYER }
 const CLOSE_OVERVIEW: WmCommand = {
   kind: WmCommandKind.DismissLayer,
@@ -112,11 +111,6 @@ function sameIds(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((id, index) => b[index] === id)
 }
 
-function clearPose(el: HTMLElement): void {
-  el.style.scale = ''
-  el.style.transform = ''
-}
-
 function hasOverview(frame: WmFrame): boolean {
   return frame.layers.some((layer) => layer.id === OVERVIEW_LAYER.id)
 }
@@ -124,16 +118,16 @@ function hasOverview(frame: WmFrame): boolean {
 /**
  * Desktop mode on a phone: the home handle under the app, the overview of app cards, and the
  * spring-driven strip both draw. The engine owns which windows exist, their order and focus;
- * this view owns only the continuous motion between its discrete commands (`BeginSwipe`,
- * `OpenLayer`, `Focus`, `Close`, `DismissLayer`), so every gesture is interruptible and the
- * engine never solves per pointer move. Frames are drawn as cards with the CSS `scale` and
- * `transform` properties over their `translate` base position: composite-only motion.
+ * this view owns only the continuous motion between its discrete commands (`OpenLayer`, `Focus`,
+ * `Close`, `DismissLayer`), so every gesture is interruptible and the engine never solves while a
+ * finger moves. Cards keep the engine's window order whichever app is in front. Frames are drawn
+ * as cards with the CSS `scale` and `transform` properties over their `translate` base position:
+ * composite-only motion.
  */
 export class PhoneView {
   /** The home handle; the deck's glass follows it in the layer. */
   readonly handle: HTMLElement
   readonly #deck: OverviewDeck
-  readonly #outputId: string
   readonly #doc: Document
   readonly #layer: HTMLElement
   readonly #actions: PhoneActions
@@ -141,35 +135,30 @@ export class PhoneView {
   readonly #motion = new StripMotion()
   readonly #handleSensor: GestureSensor
   readonly #deckSensor: GestureSensor
-  /** Frames drawn with a card transform. */
-  readonly #posed = new Set<string>()
+  readonly #frames: CardFrames
   readonly #flicked = new Map<string, FlickStateValue>()
   #active = false
   #overview = false
-  #cards = false
   #app: WindowRect | null = null
-  /** Windows in strip order: least recently used first, the front app last. */
+  /** Windows in strip order, which is the engine's window order. */
   #order: readonly string[] = EMPTY_IDS
+  /** The same windows, the front app first, then the last used. */
+  #recent: readonly string[] = EMPTY_IDS
+  #windows: WmFrame['windows'] = new Map()
   #drag: Drag | null = null
   /** The overview is giving focus to its front card, which must not move the strip. */
   #focusingFront = false
-  /** Commands that run once the strip comes to rest. */
-  #pending: readonly WmCommand[] | null = null
+  /** The app the strip is settling on, which comes to the front once it rests. */
+  #going: string | null = null
   #tick: number | null = null
   #last = 0
 
-  constructor(
-    layer: HTMLElement,
-    outputId: string,
-    actions: PhoneActions,
-    clock: PhoneClock,
-    signal: AbortSignal,
-  ) {
+  constructor(layer: HTMLElement, actions: PhoneActions, clock: PhoneClock, signal: AbortSignal) {
     this.#doc = layer.ownerDocument
     this.#layer = layer
-    this.#outputId = outputId
     this.#actions = actions
     this.#clock = clock
+    this.#frames = new CardFrames(layer, (id) => actions.frame(id))
     const handle = this.#doc.createElement('div')
     handle.className = 'wos-home-handle'
     handle.setAttribute('aria-hidden', 'true')
@@ -186,7 +175,7 @@ export class PhoneView {
 
   /** Whether the frame for `id` is drawn as a card (it then leaves without an exit fade). */
   posed(id: string): boolean {
-    return this.#posed.has(id)
+    return this.#frames.posed(id)
   }
 
   /** A handle or strip drag (not just a press) is in progress. */
@@ -210,9 +199,9 @@ export class PhoneView {
       this.#returnToFront()
       return true
     }
+    // A switch the finger let go of still counts; one under the finger does not.
     this.#handleSensor.cancel()
-    this.#pending = null
-    this.#actions.run([OPEN_OVERVIEW, END_SWIPE])
+    this.#openOverview(this.#going)
     return true
   }
 
@@ -220,46 +209,42 @@ export class PhoneView {
   render(frame: WmFrame, output: OutputView): void {
     const app = output.appRect
     if (output.presentation !== Presentation.Single || !app) {
-      this.#deactivate()
+      this.#deactivate(frame)
       return
     }
     const wasActive = this.#active
     this.#active = true
+    this.#windows = frame.windows
     const overview = hasOverview(frame)
     const opened = overview && !this.#overview
     const closed = !overview && this.#overview
     this.#overview = overview
-    const order = output.recentIds.toReversed()
     this.#layOut(app)
-    this.#deck.sync(order, (id) => frame.windows.get(id)?.label ?? id)
-    this.#reorder(order, wasActive)
-    this.#suspend(overview)
+    this.#deck.sync(output.windowIds, (id) => frame.windows.get(id)?.label ?? id)
+    this.#follow(output, wasActive)
+    this.#frames.suspend(this.#order, overview)
     if (opened) this.#opened()
     if (closed) this.#closed()
-    this.handle.hidden = overview || order.length === 0
+    this.handle.hidden = overview || this.#order.length === 0
     this.#deck.visible = overview
-    this.#layer.toggleAttribute(LayerAttr.Overview, overview)
     this.#draw()
     if (opened) this.#focusFront()
     if (!this.#motion.resting) this.#startTicking()
   }
 
-  get #front(): number {
+  get #lastSlot(): number {
     return Math.max(0, this.#order.length - 1)
   }
 
+  /** The strip at rest on the front app. */
   get #appRest(): StripTarget {
-    return { progress: 0, slot: this.#front }
+    const front = this.#recent[0]
+    return { progress: 0, slot: front === undefined ? 0 : this.#order.indexOf(front) }
   }
 
   /** The card the overview opens on and returns to: the front app's, unless it was flicked. */
   get #frontCard(): string | undefined {
-    return this.#order.findLast((id) => !this.#flicked.has(id))
-  }
-
-  /** Nothing is moving the strip on purpose: it shows the engine's front app. */
-  get #idle(): boolean {
-    return !this.#overview && this.#drag === null && this.#pending === null
+    return this.#recent.find((id) => !this.#flicked.has(id))
   }
 
   #layOut(app: WindowRect): void {
@@ -274,45 +259,105 @@ export class PhoneView {
     style.height = `${LayoutConst.HomeHandlePx}px`
   }
 
-  /**
-   * Follows a new window order. At rest the strip shows the front app; while it moves, the card
-   * it is centred on stays centred, and a removed card's neighbours slide into its place.
-   */
-  #reorder(order: readonly string[], wasActive: boolean): void {
+  /** Follows the engine's windows: their order, and which of them is in front. */
+  #follow(output: OutputView, wasActive: boolean): void {
     const prev = this.#order
-    this.#order = order
+    const front = this.#recent[0]
+    // The engine only falls back to the last used app still there: any other front was brought.
+    const fallback = this.#recent.find((id) => output.recentIds.includes(id))
+    this.#order = output.windowIds
+    this.#recent = output.recentIds
     if (!wasActive) {
       this.#motion.jump(this.#appRest)
       return
     }
-    if (sameIds(prev, order)) return
-    this.#forget(new Set(order))
-    if (this.#idle) {
-      this.#motion.jump(this.#appRest)
+    const reordered = !sameIds(prev, this.#order)
+    const brought = this.#recent[0] !== fallback
+    if (!reordered && !brought) return
+    if (reordered) this.#forget(new Set(this.#order))
+    if (this.#overview && reordered) this.#keepCentred(prev)
+    if (!this.#overview) this.#followApp(prev, this.#carriesOn(front, brought))
+    this.#regrip()
+  }
+
+  /**
+   * Whether a switch may stay on its app. One under a finger does while the `front` app stays in
+   * front; one let go of does until another app is `brought` there, so it still lands when the app
+   * it left closes.
+   */
+  #carriesOn(front: string | undefined, brought: boolean): boolean {
+    if (this.#drag) return this.#recent[0] === front
+    return this.#going !== null && !brought
+  }
+
+  /**
+   * Outside the overview the strip shows the front app at once, whatever opened or closed. A
+   * switch that `carriesOn` stays on its app while that app is open; under any other the strip
+   * centres the front app, and a finger on the handle starts over from there.
+   */
+  #followApp(prev: readonly string[], carriesOn: boolean): void {
+    const drag = this.#drag?.kind === DragKind.Handle ? this.#drag : null
+    const from = Math.round(drag ? drag.slot : this.#motion.slot.target)
+    const app = prev[from]
+    const kept = carriesOn && app !== undefined ? this.#order.indexOf(app) : -1
+    if (kept >= 0) {
+      this.#motion.shift(kept - from)
+      if (drag) drag.slot = kept
       return
     }
-    const centred = Math.round(this.#motion.slot.target)
-    const anchor = prev[centred]
-    const removed = prev.findIndex((id) => !order.includes(id))
-    const kept = anchor === undefined || order.includes(anchor)
-    const shift =
-      anchor === undefined ? order.length - prev.length : order.indexOf(anchor) - centred
-    this.#motion.shift(kept ? shift : 0)
-    if (removed >= 0 && this.#actions.animated() && this.#app) {
-      const side = kept && shift < 0 ? GapSide.Before : GapSide.After
-      this.#motion.closeGap(removed, side, this.#motion.pitch(this.#app.width))
+    this.#going = null
+    const front = this.#appRest
+    if (!drag) {
+      this.#motion.jump(front)
+      return
     }
-    const last = kept ? order.length : this.#front
-    if (this.#motion.slot.target <= last) return
-    if (this.#actions.animated()) this.#motion.slot.retarget(last)
-    else this.#motion.slot.jump(last)
+    // What the strip carried, and the finger's pull and speed, were toward another app's neighbours.
+    this.#motion.slot.jump(front.slot)
+    drag.slot = front.slot
+    drag.baseY += drag.dy
+    drag.dx = 0
+    drag.dy = 0
+    this.#handleSensor.restart()
+  }
+
+  /** The windows changed under a drag: the finger goes on from what the strip draws now. */
+  #regrip(): void {
+    const drag = this.#drag
+    const app = this.#app
+    if (!drag || !app) return
+    const pose = this.#motion.pose
+    if (drag.kind === DragKind.Handle) {
+      drag.baseX = handleOrigin(pose, app, drag.slot, this.#lastSlot).x - drag.dx
+      return
+    }
+    if (drag.kind !== DragKind.Pan) return
+    const pitch = this.#motion.pitch(app.width)
+    const drawn = unrubberClamp(pose.slot * pitch, 0, this.#order.length * pitch, app.width)
+    drag.slot = (drawn + drag.dx) / pitch
+  }
+
+  /**
+   * The overview stays on its centred card while others come and go, and every card slides from
+   * where it was drawn. A finger keeps the strip where it pulled it.
+   */
+  #keepCentred(prev: readonly string[]): void {
+    const order = this.#order
+    // A strip pulled past an end is still on the card there.
+    const from = snapSlot(this.#motion.slot.target, 0, prev.length + 1)
+    const to = followCard(prev, order, from)
+    if (this.#actions.animated()) {
+      const drawn = (slot: number) => this.#motion.slideOf(slot)
+      this.#motion.slide(cardMoves(prev, order, from, to, drawn))
+    }
+    this.#motion.shift(to - from)
+    // The picked app closed on the way in: the overview stays.
+    if (this.#going === null || order.includes(this.#going)) return
+    this.#settle({ progress: 1, slot: to }, null)
   }
 
   /** Drops what was kept for windows that are gone. */
   #forget(live: ReadonlySet<string>): void {
-    for (const id of Array.from(this.#posed)) {
-      if (!live.has(id)) this.#posed.delete(id)
-    }
+    this.#frames.forget(live)
     for (const id of Array.from(this.#flicked.keys())) {
       if (!live.has(id)) this.#flicked.delete(id)
     }
@@ -321,17 +366,8 @@ export class PhoneView {
     }
   }
 
-  /** Windows take no input while they are cards. */
-  #suspend(overview: boolean): void {
-    for (const id of this.#order) {
-      const el = this.#actions.frame(id)
-      if (el && el.inert !== overview) el.inert = overview
-    }
-  }
-
   #opened(): void {
     this.#dropLifts()
-    if (this.#motion.progress.target === 1) return
     const card = this.#frontCard
     const slot = card === undefined ? this.#order.length : this.#order.indexOf(card)
     this.#settle({ progress: 1, slot }, null)
@@ -351,9 +387,20 @@ export class PhoneView {
   #dropLifts(): void {
     for (const id of Array.from(this.#motion.lifts.keys())) {
       if (this.#flicked.get(id) === FlickState.Flying) continue
-      this.#flicked.delete(id)
+      this.#unflick(id)
       this.#motion.lifts.delete(id)
     }
+  }
+
+  /** Card `id` flies off: it is gone for focus and screen readers while its window closes. */
+  #flick(id: string): void {
+    this.#flicked.set(id, FlickState.Flying)
+    this.#deck.withdraw(id, true)
+  }
+
+  /** The window behind a flicked card is still there: its card is back in the overview. */
+  #unflick(id: string): void {
+    if (this.#flicked.delete(id)) this.#deck.withdraw(id, false)
   }
 
   /** The overview takes keyboard focus from the app, which also closes a phone's keyboard. */
@@ -365,79 +412,52 @@ export class PhoneView {
     this.#focusingFront = false
   }
 
-  #deactivate(): void {
+  #deactivate(frame: WmFrame): void {
     if (!this.#active) return
     this.#active = false
     this.#drag = null
-    this.#pending = null
+    this.#going = null
     this.#handleSensor.cancel()
     this.#deckSensor.cancel()
     this.#stopTicking()
-    for (const id of this.#order) {
-      const el = this.#actions.frame(id)
-      if (!el) continue
-      el.inert = false
-      clearPose(el)
-    }
-    this.#posed.clear()
-    this.#flicked.clear()
+    this.#frames.release(this.#order, (id) => frame.windows.get(id)?.visible ?? false)
+    for (const id of Array.from(this.#flicked.keys())) this.#unflick(id)
     this.#motion.lifts.clear()
     this.#order = EMPTY_IDS
+    this.#recent = EMPTY_IDS
     this.#overview = false
     this.#motion.jump({ progress: 0, slot: 0 })
     this.handle.hidden = true
     this.#deck.visible = false
-    this.#layer.removeAttribute(LayerAttr.Overview)
-    this.#markCards(false)
   }
 
+  /** Draws every card the engine shows or the strip brings into view. */
   #draw(): void {
     const app = this.#app
     if (!this.#active || !app) return
     const pose = this.#motion.pose
     for (const [slot, id] of this.#order.entries()) {
       const card = this.#place(app, pose, slot, this.#motion.liftOf(id))
-      this.#poseFrame(id, card)
+      const shown = this.#windows.get(id)?.visible === true || cardInView(app, card)
+      this.#frames.draw(id, card, shown)
       if (this.#overview) this.#deck.draw(id, card)
     }
     if (this.#overview) this.#deck.draw(null, this.#place(app, pose, this.#order.length, 0))
-    this.#markCards(this.#overview || this.#posed.size > 0)
+    this.#frames.drawn()
   }
 
   #place(app: WindowRect, pose: StripPose, slot: number, lift: number): CardPlacement {
-    const card = placeCard(app, pose, slot, lift)
-    const gap = this.#motion.gapOffset(slot)
-    return gap === 0 ? card : { ...card, x: card.x + gap }
+    return placeCard(app, pose, slot + this.#motion.slideOf(slot), lift)
   }
 
-  #poseFrame(id: string, card: CardPlacement): void {
-    const el = this.#actions.frame(id)
-    if (!el) return
-    // A hidden frame is posed again when it shows, in the same render.
-    if (el.hidden || isIdentity(card)) {
-      if (this.#posed.delete(id)) clearPose(el)
-      return
-    }
-    el.style.scale = String(card.scale)
-    el.style.transform = cardTransform(card)
-    this.#posed.add(id)
-  }
-
-  /** Moving frames get their own compositor layers only while they are cards. */
-  #markCards(cards: boolean): void {
-    if (this.#cards === cards) return
-    this.#cards = cards
-    this.#layer.toggleAttribute(LayerAttr.Cards, cards)
-  }
-
-  /** Heads for `target`, then runs `pending`; without motion both happen at once. */
+  /** Heads for `target`, then brings `going` to the front; without motion both happen at once. */
   #settle(
     target: StripTarget,
     velocity: StripVelocity | null,
-    pending: readonly WmCommand[] | null = null,
+    going: string | null = null,
     params?: SpringParams,
   ): void {
-    this.#pending = pending
+    this.#going = going
     if (this.#actions.animated()) {
       this.#motion.settle(target, velocity, params)
       this.#startTicking()
@@ -477,12 +497,13 @@ export class PhoneView {
     this.#rest()
   }
 
-  /** The strip came to rest: what the gesture decided happens now. */
+  /** The strip came to rest: the app it settled on comes to the front, out of the overview. */
   #rest(): void {
-    const pending = this.#pending
-    if (!pending || this.#drag) return
-    this.#pending = null
-    this.#actions.run(pending)
+    const id = this.#going
+    if (id === null || this.#drag) return
+    this.#going = null
+    const focus: WmCommand = { kind: WmCommandKind.Focus, id }
+    this.#actions.run(this.#overview ? [focus, CLOSE_OVERVIEW] : [focus])
   }
 
   /** A flicked card out of sight asks its window to close. */
@@ -494,7 +515,7 @@ export class PhoneView {
       this.#actions.run([{ kind: WmCommandKind.Close, id }])
       // Out of the overview, a window still there (a slow or declined close) is drawn in place.
       if (this.#overview) continue
-      this.#flicked.delete(id)
+      this.#unflick(id)
       restored = this.#motion.lifts.delete(id) || restored
     }
     if (restored) this.#draw()
@@ -505,11 +526,12 @@ export class PhoneView {
     return x < SwipeConst.EdgeGuardPx || (width > 0 && x > width - SwipeConst.EdgeGuardPx)
   }
 
-  /** Stops the strip where it is drawn for a new press. */
+  /** Stops the strip where it is drawn for a new press, measured from where it was heading. */
   #grab(kind: DragKindValue, id: string | null): Drag {
-    this.#pending = null
+    const slot = Math.round(this.#motion.slot.target)
+    this.#going = null
     this.#motion.hold()
-    const drag: Drag = { kind, baseX: 0, baseY: 0, id }
+    const drag: Drag = { kind, slot, baseX: 0, baseY: 0, dx: 0, dy: 0, id }
     this.#drag = drag
     return drag
   }
@@ -517,7 +539,8 @@ export class PhoneView {
   #handleGestures(): GestureHandler {
     return {
       press: (event) => this.#pressHandle(event),
-      start: () => this.#actions.run([{ kind: WmCommandKind.BeginSwipe, output: this.#outputId }]),
+      // The strip follows the finger on both axes at once, so neither is picked.
+      start: () => {},
       move: (dx, dy) => this.#moveHandle(dx, dy),
       end: (end) => this.#endHandle(end),
     }
@@ -528,7 +551,7 @@ export class PhoneView {
     if (!this.#active || this.#overview || !app || this.#order.length === 0) return false
     if (this.#nearEdge(event.clientX)) return false
     const drag = this.#grab(DragKind.Handle, null)
-    const origin = handleOrigin(this.#motion.pose, app, this.#front)
+    const origin = handleOrigin(this.#motion.pose, app, drag.slot, this.#lastSlot)
     drag.baseX = origin.x
     drag.baseY = origin.y
     return true
@@ -538,8 +561,10 @@ export class PhoneView {
     const drag = this.#drag
     const app = this.#app
     if (drag?.kind !== DragKind.Handle || !app) return
-    const adjacent = this.#order.length > 1
-    this.#jumpPose(handlePose(drag.baseX + dx, drag.baseY + dy, app, this.#front, adjacent))
+    drag.dx = dx
+    drag.dy = dy
+    const pose = handlePose(drag.baseX + dx, drag.baseY + dy, app, drag.slot, this.#lastSlot)
+    this.#jumpPose(pose)
     this.#draw()
   }
 
@@ -549,11 +574,10 @@ export class PhoneView {
     if (drag?.kind !== DragKind.Handle || !app) return
     this.#drag = null
     if (end.kind !== GestureEndKind.Release) {
-      // A tap that caught a switch midway finishes on the nearer app; an abandoned press or
-      // drag decides nothing and returns to the engine's front app.
-      const switching = Math.round(this.#motion.slot.value) < this.#front
-      const nearer = end.kind === GestureEndKind.Tap && switching
-      this.#finishHandle(nearer ? HandleRelease.Adjacent : HandleRelease.Back, null)
+      // A tap that caught a switch midway finishes on the nearer app; an abandoned press or drag
+      // decides nothing and returns to the front app.
+      const nearer = snapSlot(this.#motion.slot.value, 0, this.#order.length)
+      this.#switchTo(end.kind === GestureEndKind.Tap ? nearer : this.#appRest.slot, null)
       return
     }
     const release: SwipeRelease = {
@@ -562,24 +586,35 @@ export class PhoneView {
       dy: drag.baseY + end.release.dy,
     }
     const velocity = handleVelocity(release, app, this.#motion.progress.value)
-    this.#finishHandle(classifyHandleRelease(release, app.width, app.height), velocity)
+    if (opensOverview(release, app.height)) {
+      // The overview settles on the app's card from here, at the finger's speed.
+      this.#settle({ progress: 1, slot: drag.slot }, velocity)
+      this.#openOverview(this.#order[drag.slot] ?? null)
+      return
+    }
+    const landing = snapSlot(this.#motion.slot.value, velocity.slot, this.#order.length)
+    // A swipe goes to the next app and no further, however hard it was thrown.
+    const slot = Math.min(Math.max(landing, drag.slot - 1), drag.slot + 1)
+    this.#switchTo(slot, velocity)
   }
 
-  #finishHandle(decision: HandleReleaseValue, velocity: StripVelocity | null): void {
-    if (decision === HandleRelease.Overview) {
-      const slot = snapSlot(this.#motion.slot.value, velocity?.slot ?? 0, this.#order.length)
-      this.#settle({ progress: 1, slot }, velocity)
-      this.#actions.run([OPEN_OVERVIEW, END_SWIPE])
+  /** Settles on the app in `slot`, which comes to the front once the strip rests on it. */
+  #switchTo(slot: number, velocity: StripVelocity | null): void {
+    const id = this.#order[slot]
+    const target = { progress: 0, slot }
+    if (id === undefined || id === this.#recent[0]) {
+      this.#settle(target, velocity)
       return
     }
-    const previous = this.#order.at(-2)
-    if (decision === HandleRelease.Adjacent && previous !== undefined) {
-      const focus: WmCommand = { kind: WmCommandKind.Focus, id: previous }
-      const target = { progress: 0, slot: this.#front - 1 }
-      this.#settle(target, velocity, [focus, END_SWIPE], SpringPreset.AppSwitch)
-      return
-    }
-    this.#settle(this.#appRest, velocity, [END_SWIPE])
+    this.#settle(target, velocity, id, SpringPreset.AppSwitch)
+  }
+
+  /** Opens the overview on app `id` (`null`: the one in front), bringing it to the front. */
+  #openOverview(id: string | null): void {
+    this.#going = null
+    const switching = id !== null && id !== this.#recent[0]
+    const focus: readonly WmCommand[] = switching ? [{ kind: WmCommandKind.Focus, id }] : []
+    this.#actions.run(focus.concat(OPEN_OVERVIEW))
   }
 
   #jumpPose(pose: StripPose): void {
@@ -610,12 +645,11 @@ export class PhoneView {
     if (drag?.kind !== DragKind.Press || !app) return
     if (axis === GestureAxis.X) {
       drag.kind = DragKind.Pan
-      drag.baseX = this.#motion.slot.value * this.#motion.pitch(app.width)
+      drag.slot = this.#motion.slot.value
       return
     }
-    const liftable = drag.id !== null && !this.#flicked.has(drag.id)
-    drag.kind = liftable ? DragKind.Lift : DragKind.Nudge
-    const lift = liftable ? this.#motion.lift(drag.id!) : this.#motion.y
+    drag.kind = drag.id === null ? DragKind.Nudge : DragKind.Lift
+    const lift = drag.id === null ? this.#motion.y : this.#motion.lift(drag.id)
     lift.retarget(lift.value, 0)
     drag.baseY = lift.value
   }
@@ -624,10 +658,12 @@ export class PhoneView {
     const drag = this.#drag
     const app = this.#app
     if (!drag || !app) return
+    drag.dx = dx
+    drag.dy = dy
     if (drag.kind === DragKind.Pan) {
       const pitch = this.#motion.pitch(app.width)
       const max = this.#order.length * pitch
-      this.#motion.slot.jump(rubberClamp(drag.baseX - dx, 0, max, app.width) / pitch)
+      this.#motion.slot.jump(rubberClamp(drag.slot * pitch - dx, 0, max, app.width) / pitch)
     }
     const y = drag.baseY + dy
     if (drag.kind === DragKind.Lift) {
@@ -671,7 +707,7 @@ export class PhoneView {
       return
     }
     lift.retarget(-(app.y + app.height), Math.min(0, speed))
-    this.#flicked.set(id, FlickState.Flying)
+    this.#flick(id)
     if (this.#actions.animated()) return
     lift.jump(lift.target)
     this.#landFlicks()
@@ -693,7 +729,7 @@ export class PhoneView {
 
   /** Focus that moves to another card (Tab, a screen reader) pans the strip to it. */
   #onDeckFocus(event: FocusEvent): void {
-    if (this.#focusingFront || !this.#overview || this.#drag || this.#pending) return
+    if (this.#focusingFront || !this.#overview || this.#drag || this.#going !== null) return
     const target = this.#deck.target(event.target)
     if (target.kind === DeckTargetKind.Glass) return
     const isCard = target.kind === DeckTargetKind.Card
@@ -705,9 +741,8 @@ export class PhoneView {
   /** Zooms card `id` back to the app and focuses it there. */
   #pick(id: string): void {
     const slot = this.#order.indexOf(id)
-    if (slot < 0 || this.#flicked.has(id)) return
-    const focus: WmCommand = { kind: WmCommandKind.Focus, id }
-    this.#settle({ progress: 0, slot }, null, [focus, CLOSE_OVERVIEW], SpringPreset.AppSwitch)
+    if (slot < 0) return
+    this.#settle({ progress: 0, slot }, null, id, SpringPreset.AppSwitch)
   }
 
   /** Zooms into the front app, or the next one when the front card was flicked away. */
@@ -721,7 +756,7 @@ export class PhoneView {
   }
 
   #newTerminal(): void {
-    this.#pending = null
+    this.#going = null
     this.#motion.jump(this.#appRest)
     this.#actions.run([CLOSE_OVERVIEW])
     this.#actions.newTerminal()

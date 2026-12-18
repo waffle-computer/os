@@ -15,7 +15,7 @@ import {
   XdgToplevelState,
   XdgWmBaseRequest,
 } from '../../../src/compositor'
-import { NO_CONFIGURE } from '../../../src/wm'
+import { NO_CONFIGURE, type ConfigureSerial } from '../../../src/wm'
 import { MockWaylandClient } from './mock-client'
 
 interface DecodedToplevelConfigure {
@@ -63,7 +63,10 @@ function setupToplevel(options: { readonly mapWithBuffer?: boolean } = {}) {
   /** Which of the window manager's configures each surface commit answered. */
   const answers: number[] = []
   const server = new WaylandServer({
-    sink: { closeFd: () => {}, onSurfaceCommitted: (event) => answers.push(event.answers) },
+    sink: {
+      closeFd: () => {},
+      onSurfaceCommitted: (events) => answers.push(...events.map((event) => event.answers)),
+    },
   })
   const client = new MockWaylandClient()
   const conn = server.accept(client.transport)
@@ -126,10 +129,16 @@ function setupToplevel(options: { readonly mapWithBuffer?: boolean } = {}) {
     mapBuffer()
   }
 
-  let wmSerial = NO_CONFIGURE
+  let wmSerial: number = NO_CONFIGURE
   /** The window manager asks for a size and states; its serials count from 1. */
   const request = (width: number, height: number, states: readonly number[], force: boolean) =>
-    conn.requestToplevelConfigure(conn.getToplevel(22)!, width, height, states, force, ++wmSerial)
+    conn.requestToplevelConfigure(conn.getToplevel(22)!, {
+      width,
+      height,
+      states,
+      force,
+      wmSerial: ++wmSerial as ConfigureSerial,
+    })
 
   return {
     server,
@@ -302,8 +311,8 @@ describe('Wayland toplevel configure coalescing', () => {
     const h = setupToplevel({ mapWithBuffer: true })
     try {
       const toplevel = h.toplevel()
-      const s1 = h.conn.sendToplevelConfigure(toplevel, 320, 240, [])
-      const s2 = h.conn.sendToplevelConfigure(toplevel, 360, 260, [])
+      const s1 = h.conn.sendToplevelConfigure(toplevel, 320, 240, [], NO_CONFIGURE)
+      const s2 = h.conn.sendToplevelConfigure(toplevel, 360, 260, [], NO_CONFIGURE)
       expect(h.drainConfigures().map((c) => c.serial)).toEqual([s1, s2])
 
       // Queue coalesced WM configure while both s1 and s2 are unacked.
@@ -461,6 +470,23 @@ describe('Wayland toplevel configure coalescing', () => {
           serial: unfsSerial!,
         },
       ])
+    } finally {
+      h.server.dispose()
+    }
+  })
+
+  test('a commit reports the maximize it answers, sent past a request still unanswered', () => {
+    const h = setupToplevel({ mapWithBuffer: true })
+    try {
+      h.request(400, 300, [XdgToplevelState.Activated], false)
+      const maximize = h.request(
+        1280,
+        680,
+        [XdgToplevelState.Activated, XdgToplevelState.Maximized],
+        true,
+      )!
+      h.ack(maximize)
+      expect(h.commit()).toBe(2)
     } finally {
       h.server.dispose()
     }

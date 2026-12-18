@@ -76,7 +76,7 @@ export class OverviewDeck {
     this.element.hidden = !visible
   }
 
-  /** Keeps one card per window in `order`, labelled from `label`. */
+  /** Keeps one card per window, in `order` in the document too: the order focus moves in. */
   sync(order: readonly string[], label: (id: string) => string): void {
     const live = new Set(order)
     for (const [id, card] of Array.from(this.#cards)) {
@@ -85,7 +85,16 @@ export class OverviewDeck {
       card.title.remove()
       this.#cards.delete(id)
     }
-    for (const id of order) this.#label(this.#card(id), label(id))
+    let next: HTMLElement = this.#newTerminal
+    for (const id of order.toReversed()) {
+      const card = this.#card(id)
+      this.#label(card, label(id))
+      if (card.button.nextElementSibling !== next) {
+        this.element.insertBefore(card.title, next)
+        this.element.insertBefore(card.button, next)
+      }
+      next = card.title
+    }
   }
 
   /** Lays every card out on `app`; only a new app rect writes layout. */
@@ -120,6 +129,12 @@ export class OverviewDeck {
     return GLASS_TARGET
   }
 
+  /** A withdrawn card takes no focus, click or screen reader, until it is brought back. */
+  withdraw(id: string, withdrawn: boolean): void {
+    const button = this.#cards.get(id)?.button
+    if (button) button.inert = withdrawn
+  }
+
   /** Moves keyboard focus to the card for `id` (the new-terminal card for `null`). */
   focus(id: string | null): void {
     const button = id === null ? this.#newTerminal : this.#cards.get(id)?.button
@@ -138,8 +153,6 @@ export class OverviewDeck {
     title.setAttribute('aria-hidden', 'true')
     const card = { button, title }
     if (this.#app) this.#layOutCard(card, this.#app)
-    this.element.insertBefore(title, this.#newTerminal)
-    this.element.insertBefore(button, this.#newTerminal)
     this.#cards.set(id, card)
     return card
   }

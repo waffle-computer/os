@@ -1,4 +1,6 @@
-import type { WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { BufferHold } from './surface'
+
 export const FdKind = {
   File: 'file',
   PipeRead: 'pipe-read',
@@ -103,12 +105,19 @@ export interface CommittedWebGpuBufferSnapshot {
   readonly height: number
 }
 
-export interface SubsurfaceSnapshot {
+/**
+ * A surface in its role as a subsurface. Every `get_subsurface` gets a higher `link`, so a commit
+ * that still names an ended role cannot take the surface back from its next parent.
+ */
+export interface SubsurfaceLink {
   readonly surfaceId: number
   readonly incarnation: number
+  readonly link: number
+}
+
+export interface SubsurfaceSnapshot extends SubsurfaceLink {
   readonly x: number
   readonly y: number
-  readonly synchronized: boolean
 }
 
 export interface ViewportSnapshot {
@@ -133,7 +142,13 @@ export interface SurfaceCommitEvent {
   readonly buffer: CommittedBufferSnapshot | null
   readonly webGpuBuffer: CommittedWebGpuBufferSnapshot | null
   readonly bufferChanged: boolean
-  readonly bufferNeedsRead: boolean
+  /** The hold on `buffer` if the page is to get its pixels, for `WaylandConnection.beginRead`. */
+  readonly toRead: BufferHold | null
+  /**
+   * The page does not get the frame that the commit is about. Nothing shows the surface yet, or its
+   * WebGPU binding ended before the commit applied.
+   */
+  readonly frameMissing: boolean
   readonly surfaceDamage: readonly Rect[]
   readonly bufferDamage: readonly Rect[]
   readonly bufferScale: number
@@ -143,9 +158,10 @@ export interface SurfaceCommitEvent {
   readonly opaqueRegion: readonly Rect[] | null
   readonly inputRegion: readonly Rect[] | null
   readonly viewport: ViewportSnapshot | null
+  /** The part of the surface that the client set as its window. */
   readonly windowGeometry: Rect | null
   /** The window manager's serial of the configure this commit answers. */
-  readonly answers: number
+  readonly answers: ConfigureSerial
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   readonly hasFrameCallbacks: boolean
@@ -231,7 +247,12 @@ export interface PointerLockTarget {
 
 export interface CompositorSink {
   closeFd(handle: number): void
-  onSurfaceCommitted?(event: SurfaceCommitEvent): void
+  /** One content update: the surface, then every synchronized descendant it took along. */
+  onSurfaceCommitted?(events: readonly SurfaceCommitEvent[]): void
+  /** The role object or a parent is gone, which hides the surface whatever is committed. */
+  onSubsurfaceRemoved?(connectionGen: number, subsurface: SubsurfaceLink): void
+  /** No later event names the surface as this incarnation. */
+  onSurfaceRetired?(connectionGen: number, surfaceId: number, incarnation: number): void
   onToplevelRegistered?(registration: ToplevelRegistration): void
   /** Metadata changed (title, app id, size limits, parent); never window state. */
   onToplevelUpdated?(snapshot: ToplevelStateSnapshot): void

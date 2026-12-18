@@ -1,4 +1,5 @@
 import type {
+  ConfigureSerial,
   LayoutModeValue,
   ResizeEdgeValue,
   ViewportMetrics,
@@ -23,8 +24,6 @@ export const WmCommandKind = {
   ToggleState: 'toggle-state',
   BeginMove: 'begin-move',
   BeginResize: 'begin-resize',
-  /** A phone's home handle is pressed: the app behind the front one is drawn until it ends. */
-  BeginSwipe: 'begin-swipe',
   PointerDelta: 'pointer-delta',
   EndInteraction: 'end-interaction',
   CancelInteraction: 'cancel-interaction',
@@ -80,7 +79,7 @@ export type WmCommand =
       readonly width: number
       readonly height: number
       /** The serial of the last configure the client had acknowledged when it committed. */
-      readonly answers: number
+      readonly answers: ConfigureSerial
     }
   | {
       readonly kind: typeof WmCommandKind.StateRequest
@@ -103,7 +102,6 @@ export type WmCommand =
       readonly id: string
       readonly edge: ResizeEdgeValue
     }
-  | { readonly kind: typeof WmCommandKind.BeginSwipe; readonly output: string }
   | { readonly kind: typeof WmCommandKind.PointerDelta; readonly dx: number; readonly dy: number }
   | { readonly kind: typeof WmCommandKind.EndInteraction }
   | { readonly kind: typeof WmCommandKind.CancelInteraction }

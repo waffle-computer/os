@@ -1,4 +1,5 @@
-import { NO_CONFIGURE } from '../wm/contract'
+import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
+import { dropSurfaceContent, endHold, waitingStates } from './content-updates'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {
   ClientTransport,
@@ -56,9 +57,9 @@ import {
   type InputFocusState,
 } from './seat-output'
 import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './pointer-constraints'
-import { ShmManager, type ShmBuffer } from './shm'
-import { releaseSurfaceBuffers, type SurfaceState } from './surface'
-import { BufferKind, WebGpuManager } from './webgpu'
+import { ShmManager } from './shm'
+import type { BufferHold, SurfaceState } from './surface'
+import { WebGpuManager } from './webgpu'
 import {
   encodeMessage,
   floatToFixed,
@@ -191,6 +192,7 @@ export class WaylandConnection {
         this.sink.onWebGpuAbandonTicket?.(this.connectionGen, bindingKey, resizeGeneration, ticket)
       },
       sendBufferRelease,
+      waitingStates,
       sendRevoked: (objectId, reason) => {
         if (!this.#dead && this.objects.get(objectId)) {
           this.sendEvent(
@@ -224,24 +226,24 @@ export class WaylandConnection {
     return this.#outputConfig
   }
 
-  retainShmBuffer(bufferId: number): ShmBuffer | undefined {
-    const buf = this.shm.getBuffer(bufferId)
-    if (!buf) return undefined
-    this.shm.acquireBuffer(buf)
-    return buf
+  /** Keeps the client's hands off the pixels until `endRead`, also if the hold ends before. */
+  beginRead({ buffer }: BufferHold): void {
+    this.shm.acquireBuffer(buffer)
   }
 
-  releaseShmBuffer(buffer: ShmBuffer): void {
-    this.shm.releaseBuffer(buffer)
+  endRead(hold: BufferHold): void {
+    this.shm.releaseBuffer(hold.buffer)
+    endHold(this, hold)
   }
 
-  releaseCommittedSurfaceBuffer(surfaceId: number, bufferId: number): void {
-    const surface = this.surfaces.get(surfaceId)
-    if (!surface || surface.committedBufferReleased) return
-    const buf = surface.committedBuffer
-    if (buf?.kind !== BufferKind.Shm || buf.id !== bufferId) return
-    surface.committedBufferReleased = true
-    this.shm.releaseBuffer(buf)
+  /**
+   * Ends what the page knows under the surface's name, and gives it another for what the client
+   * shows with it next. Commits still on their way then cannot draw in the next window.
+   */
+  retireSurface(surface: SurfaceState): void {
+    const { incarnation } = surface
+    surface.incarnation = this.nextIncarnation()
+    this.sink.onSurfaceRetired?.(this.connectionGen, surface.id, incarnation)
   }
 
   getToplevel(toplevelId: number): XdgToplevelState | undefined {
@@ -452,7 +454,7 @@ export class WaylandConnection {
     width: number,
     height: number,
     states: readonly number[],
-    wmSerial: number = NO_CONFIGURE,
+    wmSerial: ConfigureSerial,
   ): number {
     const statesBytes = new Uint8Array(states.length * 4)
     const view = new DataView(statesBytes.buffer)
@@ -474,17 +476,10 @@ export class WaylandConnection {
     return serial
   }
 
-  requestToplevelConfigure(
-    toplevel: XdgToplevelState,
-    width: number,
-    height: number,
-    states: readonly number[],
-    force: boolean,
-    wmSerial: number,
-  ): number | null {
+  requestToplevelConfigure(toplevel: XdgToplevelState, next: ToplevelConfigureSpec): number | null {
     if (this.#dead || toplevel.destroyed || toplevel.xdgSurface.destroyed) return null
     if (!toplevel.xdgSurface.initialConfigureSent) return null
-    const next: ToplevelConfigureSpec = { width, height, states: states.slice(), force, wmSerial }
+    const { width, height, states, force, wmSerial } = next
     // Maximize and fullscreen transitions bypass resize coalescing once the initial handshake
     // is acknowledged, superseding any older queued geometry regardless of ack ordering.
     if (
@@ -604,7 +599,29 @@ export class WaylandConnection {
     return count
   }
 
-  sendPointerEnter(surfaceId: number, x: number, y: number): number {
+  /**
+   * Input comes from the page, so it can name a surface the client has just destroyed. An event
+   * with a dead object id ends a libwayland client.
+   */
+  #takesInput(surfaceId: number): boolean {
+    return this.surfaces.has(surfaceId)
+  }
+
+  /** Ends the surface's focus while its id may still be used in events. */
+  dropFocus(surfaceId: number): void {
+    if (this.focus.pointerSurfaceId === surfaceId) {
+      this.focus.pointerSurfaceId = null
+      this.focus.pointerEnterSerial = null
+    }
+    if (this.focus.keyboardSurfaceId !== surfaceId) return
+    this.focus.keyboardSurfaceId = null
+    this.focus.keyboardEnterSerial = null
+    this.pointerConstraints.keyboardLeft()
+    for (const ti of this.textInputs.values()) sendTextInputLeave(this, ti, surfaceId)
+  }
+
+  sendPointerEnter(surfaceId: number, x: number, y: number): number | null {
+    if (!this.#takesInput(surfaceId)) return null
     const serial = this.nextSerial()
     this.focus.pointerSurfaceId = surfaceId
     this.focus.pointerEnterSerial = serial
@@ -670,13 +687,13 @@ export class WaylandConnection {
     return serial
   }
 
-  sendPointerLeave(surfaceId: number): number {
+  /** Does nothing for a surface without the focus: its id may name a newer one by now. */
+  sendPointerLeave(surfaceId: number): number | null {
+    if (this.focus.pointerSurfaceId !== surfaceId) return null
     this.pointerConstraints.pointerLeft(surfaceId)
     const serial = this.nextSerial()
-    if (this.focus.pointerSurfaceId === surfaceId) {
-      this.focus.pointerSurfaceId = null
-      this.focus.pointerEnterSerial = null
-    }
+    this.focus.pointerSurfaceId = null
+    this.focus.pointerEnterSerial = null
     for (const seat of this.seats.values()) {
       for (const ptrId of seat.pointers) {
         this.sendEvent(ptrId, InterfaceName.WlPointer, WlPointerEvent.Leave, [serial, surfaceId])
@@ -732,7 +749,14 @@ export class WaylandConnection {
     }
   }
 
-  sendTouchDown(timeMs: number, surfaceId: number, touchId: number, x: number, y: number): number {
+  sendTouchDown(
+    timeMs: number,
+    surfaceId: number,
+    touchId: number,
+    x: number,
+    y: number,
+  ): number | null {
+    if (!this.#takesInput(surfaceId)) return null
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
@@ -788,7 +812,8 @@ export class WaylandConnection {
     }
   }
 
-  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number {
+  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number | null {
+    if (!this.#takesInput(surfaceId)) return null
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = surfaceId
     this.focus.keyboardEnterSerial = serial
@@ -844,13 +869,13 @@ export class WaylandConnection {
     return serial
   }
 
-  sendKeyboardLeave(surfaceId: number): number {
+  /** Does nothing for a surface without the focus, as `sendPointerLeave`. */
+  sendKeyboardLeave(surfaceId: number): number | null {
+    if (this.focus.keyboardSurfaceId !== surfaceId) return null
     const serial = this.nextSerial()
-    if (this.focus.keyboardSurfaceId === surfaceId) {
-      this.focus.keyboardSurfaceId = null
-      this.focus.keyboardEnterSerial = null
-      this.pointerConstraints.keyboardLeft()
-    }
+    this.focus.keyboardSurfaceId = null
+    this.focus.keyboardEnterSerial = null
+    this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) {
       sendTextInputLeave(this, ti, surfaceId)
     }
@@ -970,7 +995,7 @@ export class WaylandConnection {
       this.sink.closeFd(fd)
     }
     for (const surface of this.surfaces.values()) {
-      releaseSurfaceBuffers(surface, this.shm, this.webGpu)
+      dropSurfaceContent(this, surface)
     }
     this.surfaces.clear()
     this.xdgSurfacesBySurface.clear()

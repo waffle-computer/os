@@ -72,6 +72,26 @@ export function clipRect(rect: Rect, width: number, height: number): Rect | null
   return { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
 }
 
+export function intersectRect(a: Rect, b: Rect): Rect | null {
+  const x = Math.max(a.x, b.x)
+  const y = Math.max(a.y, b.y)
+  const width = Math.min(a.x + a.width, b.x + b.width) - x
+  const height = Math.min(a.y + a.height, b.y + b.height) - y
+  return width > 0 && height > 0 ? { x, y, width, height } : null
+}
+
+/** The smallest rectangle around both. */
+export function unionRect(a: Rect, b: Rect): Rect {
+  const x = Math.min(a.x, b.x)
+  const y = Math.min(a.y, b.y)
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  }
+}
+
 function mapThroughViewport(rect: Rect, geom: BufferGeometry): Rect {
   const vp = geom.viewport
   if (!vp) return rect

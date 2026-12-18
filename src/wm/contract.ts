@@ -26,8 +26,16 @@ export const WindowStateFlag = {
 
 export type WindowStateFlagValue = (typeof WindowStateFlag)[keyof typeof WindowStateFlag]
 
+declare const configureSerial: unique symbol
+
+/**
+ * Orders the window manager's configures. The engine mints each one, and it comes back unchanged
+ * on the commits that answer it; the brand keeps any other number from taking its place.
+ */
+export type ConfigureSerial = number & { readonly [configureSerial]: true }
+
 /** What a commit answers until the window manager has configured its window. */
-export const NO_CONFIGURE = 0
+export const NO_CONFIGURE = 0 as ConfigureSerial
 
 /** The window states a client or the user can request, keyed like `WindowStateSet`. */
 export const WindowStateKey = {

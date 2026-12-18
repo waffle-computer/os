@@ -1,0 +1,222 @@
+import {
+  CompositorWorkerSession,
+  DEFAULT_OUTPUT_CONFIG,
+  InterfaceName,
+  WlCallbackEvent,
+  WlDisplayRequest,
+  WorkerInType,
+  WorkerOutType,
+  type SurfaceCommitPayload,
+  type WorkerOutMessage,
+} from '../../../src/compositor/index'
+import { concatWaylandBytes, encodeWaylandReq } from '../../wayland-helpers'
+
+const BYTES_PER_PIXEL = 4
+const WORD_BYTES = 4
+const FRAME_HEADER_WORDS = 2
+const HANG_CAP_MS = 4000
+/** Above every id that a test gives its objects. */
+const FIRST_SYNC_ID = 100_000
+
+interface ReadRequest {
+  readonly id: number
+  readonly request: {
+    readonly width: number
+    readonly rects: readonly { readonly width: number; readonly height: number }[]
+  }
+}
+
+interface ClientEvent {
+  readonly objectId: number
+  readonly opcode: number
+  readonly args: readonly number[]
+}
+
+interface ListenerRequest {
+  readonly op: string
+  readonly id: number
+  readonly client: number
+  readonly data: Uint8Array
+}
+
+export const pidOf = (client: number) => 10 + client
+
+/**
+ * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
+ * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release(16)`.
+ * `onEmit` sees each message as the worker sends it.
+ */
+export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () => {}) {
+  const listener = new MessageChannel()
+  const readRects = new MessageChannel()
+  const emitted: WorkerOutMessage[] = []
+  const inbox = new Map<number, Uint8Array[]>()
+  const receivers = new Map<number, number>()
+  const sent = new Map<number, Uint8Array[]>()
+  const heldWidths = new Set<number>()
+  const held: ReadRequest[] = []
+  let nextFile = 100
+  let nextSync = FIRST_SYNC_ID
+
+  function deliver(client: number): void {
+    const id = receivers.get(client)
+    const data = id === undefined ? undefined : inbox.get(client)?.shift()
+    if (!data) return
+    receivers.delete(client)
+    const handles = [{ id: `memfd-${client}`, readable: true, pipe: false }]
+    listener.port1.postMessage({ op: 'reply', id, errno: 0, data, handles })
+  }
+
+  listener.port1.onmessage = ({ data: req }: MessageEvent<ListenerRequest>) => {
+    if (req.op === 'receive') {
+      receivers.set(req.client, req.id)
+      deliver(req.client)
+      return
+    }
+    if (req.op === 'send') sent.get(req.client)?.push(req.data.slice())
+    const count = req.op === 'send' ? req.data.byteLength : undefined
+    listener.port1.postMessage({ op: 'reply', id: req.id, errno: 0, count, file: nextFile++ })
+  }
+
+  function reply({ id, request }: ReadRequest): void {
+    const size = request.rects.reduce((sum, r) => sum + r.width * r.height * BYTES_PER_PIXEL, 0)
+    const buffer = new ArrayBuffer(size)
+    readRects.port1.postMessage({ type: 'readRectsReply', id, ok: true, buffer }, [buffer])
+  }
+
+  readRects.port1.onmessage = ({ data: read }: MessageEvent<ReadRequest>) => {
+    if (heldWidths.has(read.request.width)) {
+      held.push(read)
+      return
+    }
+    reply(read)
+  }
+
+  const session = new CompositorWorkerSession((message) => {
+    emitted.push(message)
+    onEmit(message)
+  })
+  session.handleMessage({
+    type: WorkerInType.Init,
+    webGpuCapable: true,
+    listenerPort: listener.port2,
+    readRectsPort: readRects.port2,
+    output: DEFAULT_OUTPUT_CONFIG,
+  })
+
+  async function waitFor(condition: () => boolean, what: string | (() => string)): Promise<void> {
+    const deadline = Date.now() + HANG_CAP_MS
+    while (!condition()) {
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for ${typeof what === 'string' ? what : what()}`)
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1))
+    }
+  }
+
+  function connect(client: number): void {
+    inbox.set(client, [])
+    sent.set(client, [])
+    listener.port1.postMessage({
+      op: 'accepted',
+      client,
+      generation: 1,
+      graphicsEligible: true,
+      credentials: { pid: pidOf(client), uid: 1000, gid: 1000 },
+    })
+  }
+
+  /** What the client was sent. The arguments are whole words, so a string is several of them. */
+  function events(client: number): ClientEvent[] {
+    const bytes = concatWaylandBytes(sent.get(client) ?? [])
+    const words = new Uint32Array(bytes.buffer)
+    const out: ClientEvent[] = []
+    for (let at = 0; at < words.length;) {
+      const word = words[at + 1]!
+      const end = at + (word >>> 16) / WORD_BYTES
+      out.push({
+        objectId: words[at]!,
+        opcode: word & 0xffff,
+        args: Array.from(words.subarray(at + FRAME_HEADER_WORDS, end)),
+      })
+      at = end
+    }
+    return out
+  }
+
+  /** Sends the requests in one chunk, which the worker handles in one dispatch turn. */
+  function push(client: number, requests: readonly Uint8Array[]): void {
+    inbox.get(client)!.push(concatWaylandBytes(requests))
+    deliver(client)
+  }
+
+  /**
+   * Sends the requests in one chunk and returns once the worker has handled all of them. `pass`
+   * hands it what it waits for meanwhile.
+   */
+  async function send(
+    client: number,
+    requests: readonly Uint8Array[],
+    pass: () => void = () => {},
+  ): Promise<void> {
+    const callback = nextSync++
+    const sync = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [callback])
+    push(client, requests.concat(sync))
+    const done = () => {
+      pass()
+      return events(client).some(
+        (e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done,
+      )
+    }
+    await waitFor(done, 'the worker to handle the requests')
+  }
+
+  /** Closes the client's socket, and returns once the worker has dropped the client. */
+  async function disconnect(client: number): Promise<void> {
+    push(client, [])
+    const gone = () => emitted.some((m) => m.type === WorkerOutType.ClientDisconnected)
+    await waitFor(gone, 'the client to disconnect')
+  }
+
+  return {
+    session,
+    emitted,
+    connect,
+    disconnect,
+    push,
+    send,
+    events,
+    waitFor,
+    hold: (width: number) => heldWidths.add(width),
+    reading: (count = 1) => waitFor(() => held.length >= count, `${count} held reads`),
+    /** Lets the reads of one width go on, or all of them. */
+    release: (width?: number) => {
+      if (width === undefined) heldWidths.clear()
+      else heldWidths.delete(width)
+      const waiting = held.splice(0)
+      held.push(...waiting.filter((read) => heldWidths.has(read.request.width)))
+      for (const read of waiting) if (!heldWidths.has(read.request.width)) reply(read)
+    },
+    dispose: () => {
+      session.dispose()
+      listener.port1.close()
+      readRects.port1.close()
+    },
+  }
+}
+
+export type ReadGate = ReturnType<typeof createReadGate>
+
+function describeUpdate(update: SurfaceCommitPayload): string {
+  return update.unmapped ? `${update.surfaceId} unmapped` : String(update.surfaceId)
+}
+
+/** The surfaces of each commit message, in the order the host receives them. */
+export function commitOrder(emitted: readonly WorkerOutMessage[]): string[][] {
+  return emitted.flatMap((message) => {
+    if (message.type === WorkerOutType.SurfaceCommit) return [[describeUpdate(message.payload)]]
+    if (message.type === WorkerOutType.SurfaceTreeCommit)
+      return [message.updates.map(describeUpdate)]
+    return []
+  })
+}

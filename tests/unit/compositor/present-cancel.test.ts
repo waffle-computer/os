@@ -1,79 +1,38 @@
 import { describe, expect, test } from 'bun:test'
 import { WaffleWebgpuSurfaceV1RevokeReason } from '../../../src/compositor/protocol/enums'
+import { WorkerInType, WorkerOutType } from '../../../src/compositor/worker-protocol'
 import {
-  WorkerInType,
-  WorkerOutType,
-  type SurfaceCommitPayload,
-  type WorkerOutMessage,
-} from '../../../src/compositor/worker-protocol'
+  CHILD_DISPLAY,
+  CHILD_SURFACE,
+  closeWindow,
+  commit,
+  commitTree,
+  DISCONNECT,
+  postedOf,
+  refreshedSurfaces,
+  retire,
+  ROOT_DISPLAY,
+  ROOT_SURFACE,
+  surfacesOnPage,
+  UNMAPPED,
+  unmapSurface,
+  withWindow,
+} from './host-commits'
 import {
   createHostHarness,
   installHostGlobals,
   makeRegistration,
-  makeShmCommit,
   mapToplevel,
   WINDOW_ID,
   type HostHarness,
 } from './host-harness'
 
-const ROOT_SURFACE = 10
-const CHILD_SURFACE = 11
 const POPUP_SURFACE = 30
 const POPUP_ID = 31
 
-/** Display surfaces are numbered as the host mounts them: the window's root, then its subsurface. */
-const ROOT_DISPLAY = 1
-const CHILD_DISPLAY = 2
-
-const CLOSE_WINDOW: WorkerOutMessage = {
-  type: WorkerOutType.ToplevelUnmapped,
-  connectionGen: 1,
-  toplevelId: 20,
-}
-const CLOSE_POPUP: WorkerOutMessage = {
-  type: WorkerOutType.PopupUnmapped,
-  connectionGen: 1,
-  popupId: POPUP_ID,
-}
-const DISCONNECT: WorkerOutMessage = {
-  type: WorkerOutType.ClientDisconnected,
-  connectionGen: 1,
-}
-
-function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {}): void {
-  h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240, patch) })
-}
-
-const UNMAPPED = { unmapped: true, pixels: null } as const
-
-const CHILD_SNAPSHOT = {
-  surfaceId: CHILD_SURFACE,
-  incarnation: 1,
-  x: 0,
-  y: 0,
-  synchronized: true,
-} as const
-
-interface TreePatch {
-  readonly root?: Partial<SurfaceCommitPayload>
-  readonly child?: Partial<SurfaceCommitPayload>
-}
-
-/** The window's root, waiting on a frame callback, and one subsurface in a single revision. */
-function commitTree(h: HostHarness, revision = 1, patch: TreePatch = {}): void {
-  h.deliver({
-    type: WorkerOutType.SurfaceTreeCommit,
-    group: 1,
-    revision,
-    updates: [
-      makeShmCommit(320, 240, {
-        subsurfacesAbove: [CHILD_SNAPSHOT],
-        hasFrameCallbacks: true,
-        ...patch.root,
-      }),
-      makeShmCommit(64, 64, { surfaceId: CHILD_SURFACE, ...patch.child }),
-    ],
-  })
+function closePopup(h: HostHarness): void {
+  h.deliver({ type: WorkerOutType.PopupUnmapped, connectionGen: 1, popupId: POPUP_ID })
+  retire(h, POPUP_SURFACE)
 }
 
 function commitPopup(h: HostHarness): void {
@@ -92,21 +51,6 @@ function commitPopup(h: HostHarness): void {
   commit(h, { surfaceId: POPUP_SURFACE })
 }
 
-function unmapSurface(h: HostHarness, surfaceId: number): void {
-  commit(h, { surfaceId, ...UNMAPPED })
-}
-
-/** Runs against a mapped window and disposes the host afterwards. */
-async function withWindow(run: (h: HostHarness) => Promise<void>): Promise<void> {
-  const h = createHostHarness()
-  try {
-    await mapToplevel(h)
-    await run(h)
-  } finally {
-    h.dispose()
-  }
-}
-
 /** Mounts the subsurface, then leaves one present of its own in flight. */
 async function holdChildFrame(h: HostHarness): Promise<void> {
   commitTree(h)
@@ -117,37 +61,32 @@ async function holdChildFrame(h: HostHarness): Promise<void> {
   expect(h.display.inFlight).toBe(1)
 }
 
-function postedOf(h: HostHarness, type: (typeof WorkerInType)[keyof typeof WorkerInType]) {
-  return h.posted.filter((message) => message.type === type)
-}
-
-function refreshedSurfaces(h: HostHarness): number[] {
-  return h.posted.flatMap((message) =>
-    message.type === WorkerInType.SurfaceFullRefresh ? [message.surfaceId] : [],
-  )
-}
-
 interface Teardown {
   readonly name: string
   readonly present: (h: HostHarness) => void
   readonly tearDown: (h: HostHarness) => void
+  /** Whether the frame in flight is cancelled, or finishes before its canvas goes. */
+  readonly cancels: boolean
 }
 
 const TEARDOWNS: readonly Teardown[] = [
   {
     name: 'closing a window',
     present: (h) => commit(h),
-    tearDown: (h) => h.deliver(CLOSE_WINDOW),
+    tearDown: closeWindow,
+    cancels: false,
   },
   {
     name: 'closing a window presenting a surface tree',
     present: (h) => commitTree(h),
-    tearDown: (h) => h.deliver(CLOSE_WINDOW),
+    tearDown: closeWindow,
+    cancels: false,
   },
   {
     name: 'closing a popup',
     present: commitPopup,
-    tearDown: (h) => h.deliver(CLOSE_POPUP),
+    tearDown: closePopup,
+    cancels: false,
   },
   {
     name: 'a client disconnect',
@@ -156,6 +95,7 @@ const TEARDOWNS: readonly Teardown[] = [
       commitPopup(h)
     },
     tearDown: (h) => h.deliver(DISCONNECT),
+    cancels: true,
   },
   {
     name: 'stopping the compositor',
@@ -164,13 +104,14 @@ const TEARDOWNS: readonly Teardown[] = [
       commitPopup(h)
     },
     tearDown: (h) => h.host.dispose(),
+    cancels: true,
   },
 ]
 
 describe('CompositorHost presents cut short by a teardown', () => {
   const frames = installHostGlobals()
 
-  for (const { name, present, tearDown } of TEARDOWNS) {
+  for (const { name, present, tearDown, cancels } of TEARDOWNS) {
     test(`${name} with a frame in flight reports no error`, async () => {
       const h = createHostHarness()
       try {
@@ -178,11 +119,16 @@ describe('CompositorHost presents cut short by a teardown', () => {
         h.display.hold = true
         present(h)
         await h.flush()
-        expect(h.display.inFlight).toBeGreaterThan(0)
+        const inFlight = h.display.inFlight
+        expect(inFlight).toBeGreaterThan(0)
+        const presented = h.host.surfaceCount
 
         tearDown(h)
         await h.flush()
-        expect(h.display.inFlight).toBe(0)
+        expect(h.display.inFlight).toBe(cancels ? 0 : inFlight)
+        h.display.settle()
+        await h.flush()
+        expect(h.host.surfaceCount).toBe(cancels ? 0 : presented - 1)
         expect(h.errors).toEqual([])
         expect(refreshedSurfaces(h)).toEqual([])
       } finally {
@@ -191,13 +137,17 @@ describe('CompositorHost presents cut short by a teardown', () => {
     })
   }
 
-  test("closing a window cancels its desynchronized subsurface's frame silently", () =>
+  test("closing a window keeps its desynchronized subsurface's frame for the next window", () =>
     withWindow(async (h) => {
       await holdChildFrame(h)
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await h.flush()
-      expect(h.display.inFlight).toBe(0)
+      h.display.settle()
+      await h.flush()
+      expect(h.display.visible.has(CHILD_DISPLAY)).toBe(true)
+      expect(surfacesOnPage(h)).toEqual([])
       expect(h.errors).toEqual([])
+      expect(refreshedSurfaces(h)).toEqual([])
     }))
 
   test('closing a window with a WebGPU frame in flight only revokes its binding', async () => {
@@ -231,7 +181,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
       commit(h, { pixels: null, gpu })
       await h.flush()
 
-      h.deliver(CLOSE_WINDOW)
+      closeWindow(h)
       await h.flush()
       expect(h.errors).toEqual([])
       expect(postedOf(h, WorkerInType.GpuPublished)).toEqual([])
@@ -249,7 +199,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
 
   for (const inFlight of [true, false]) {
     const when = inFlight ? 'in flight' : 'still queued'
-    test(`frame callbacks run after a close cancels a tree ${when}`, async () => {
+    test(`a window that closes with a tree ${when} still gets its frame callbacks`, async () => {
       const h = createHostHarness()
       try {
         await mapToplevel(h)
@@ -259,9 +209,11 @@ describe('CompositorHost presents cut short by a teardown', () => {
         expect(h.display.inFlight).toBe(inFlight ? 1 : 0)
         expect(frames.pending).toBe(0)
 
-        h.deliver(CLOSE_WINDOW)
+        closeWindow(h)
         await h.flush()
-        expect(h.display.inFlight).toBe(0)
+        h.display.settle()
+        await h.flush()
+        expect(surfacesOnPage(h)).toEqual([])
         frames.tick()
         expect(postedOf(h, WorkerInType.FrameTick)).toHaveLength(1)
       } finally {
@@ -350,15 +302,17 @@ describe('CompositorHost presents cut short by a teardown', () => {
     })
   }
 
-  test("closing a popup hides nothing about its window's own failure", async () => {
+  test("a client's disconnect hides nothing about another client's failure", async () => {
     const h = createHostHarness()
+    const other = { connectionGen: 2, surfaceId: 50 }
     try {
       await mapToplevel(h)
+      h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration(other) })
       h.display.hold = true
       commit(h)
-      commitPopup(h)
+      commit(h, other)
       await h.flush()
-      h.deliver(CLOSE_POPUP)
+      h.deliver(DISCONNECT)
       h.display.fail(new Error('Display service retired'))
       await h.flush()
       expect(h.errors).toEqual(['Display service retired'])

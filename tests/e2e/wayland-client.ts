@@ -1,17 +1,13 @@
 import wabt from 'wabt'
 import {
   InterfaceName,
-  WlBufferEvent,
-  WlCompositorRequest,
-  WlShmFormat,
-  WlShmPoolRequest,
+  WlCallbackEvent,
+  WlDisplayRequest,
   WlShmRequest,
-  WlSubcompositorRequest,
-  WlSubsurfaceRequest,
   WlSurfaceRequest,
+  XdgToplevelEvent,
 } from '../../src/compositor/index'
 import {
-  bindWaylandGlobal,
   buildShmFrameBatch,
   buildToplevelSetupBatch,
   concatWaylandBytes,
@@ -30,22 +26,44 @@ export function buildWaylandUnixAddr(): Uint8Array {
   return addrBytes
 }
 
-const surfaceReq = (surface: number, opcode: number, args: readonly number[] = []) =>
+/** Answered once the compositor has handled everything the guest sent before it. */
+const SYNC_CALLBACK = 31
+const SYNC = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [SYNC_CALLBACK])
+
+export const surfaceReq = (surface: number, opcode: number, args: readonly number[] = []) =>
   encodeWaylandReq(surface, InterfaceName.WlSurface, opcode, args)
 
 /** Commits the red centre patch of the toplevel. */
-const PATCH_COMMIT = concatWaylandBytes([
+export const PATCH_COMMIT = concatWaylandBytes([
   surfaceReq(10, WlSurfaceRequest.Attach, [21, 0, 0]),
   surfaceReq(10, WlSurfaceRequest.DamageBuffer, [16, 16, 32, 32]),
   surfaceReq(10, WlSurfaceRequest.Commit),
 ])
 
+/** An event the guest waits for, by the object that sends it. */
+interface GuestEvent {
+  readonly object: number
+  readonly opcode: number
+}
+
+/** Requests the guest sends in one socket write. */
+export interface GuestStep {
+  readonly requests: readonly Uint8Array[]
+  /** Sent once this event arrives, instead of right after the step before. */
+  readonly after?: GuestEvent
+  /** The requests begin with an `ack_configure`, which takes the serial of that event. */
+  readonly acks?: boolean
+}
+
 interface ShmGuestScript {
   readonly title: string
-  /** Sent once the red patch is painted. */
-  readonly patch: Uint8Array
-  /** Sent as soon as the compositor releases `buffer`, while it still presents the patch. */
-  readonly onRelease?: { readonly buffer: number; readonly batch: Uint8Array }
+  /** What the guest does once its window has drawn and the red patch is in its memory. */
+  readonly steps: readonly GuestStep[]
+  /**
+   * Waits for this toplevel to be closed before it exits. For `null` it exits once the compositor
+   * has handled its last message. The compositor drops what a client that is already gone sent.
+   */
+  readonly closesWith?: number | null
 }
 
 /**
@@ -55,52 +73,43 @@ interface ShmGuestScript {
  * for `xdg_toplevel.close` and exits cleanly.
  */
 export function buildWaylandShmGuestWasm(): Promise<Uint8Array> {
-  return assembleShmGuest({ title: 'waffle-wat-shm', patch: PATCH_COMMIT })
+  return assembleShmGuest({ title: 'waffle-wat-shm', steps: [{ requests: [PATCH_COMMIT] }] })
 }
 
-/**
- * The same guest, but its red patch is one commit with a new synchronized subsurface, which it
- * unmaps while the compositor still presents that commit. It never draws again.
- */
-export function buildSubsurfaceUnmapGuestWasm(): Promise<Uint8Array> {
-  const subcompositor = 6
-  const surface = 13
-  const subsurface = 14
-  const buffer = 23
-  const patch = concatWaylandBytes([
-    bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, subcompositor),
-    encodeWaylandReq(3, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [surface]),
-    encodeWaylandReq(
-      subcompositor,
-      InterfaceName.WlSubcompositor,
-      WlSubcompositorRequest.GetSubsurface,
-      [subsurface, surface, 10],
-    ),
-    encodeWaylandReq(20, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
-      buffer,
-      0,
-      16,
-      16,
-      64 * 4,
-      WlShmFormat.Xrgb8888,
-    ]),
-    surfaceReq(surface, WlSurfaceRequest.Attach, [buffer, 0, 0]),
-    surfaceReq(surface, WlSurfaceRequest.Commit),
-    PATCH_COMMIT,
-  ])
-  const unmap = concatWaylandBytes([
-    encodeWaylandReq(subsurface, InterfaceName.WlSubsurface, WlSubsurfaceRequest.SetDesync),
-    surfaceReq(surface, WlSurfaceRequest.Attach, [0, 0, 0]),
-    surfaceReq(surface, WlSurfaceRequest.Commit),
-  ])
-  return assembleShmGuest({
-    title: 'waffle-wat-subsurface',
-    patch,
-    onRelease: { buffer, batch: unmap },
-  })
+const WINDOW_TOPLEVEL = 12
+const STEPS_ADDRESS = 0x8000
+/** A request's arguments follow the object id and the word with its size and opcode. */
+const FIRST_ARGUMENT = 8
+
+const waitEvent = ({ object, opcode }: GuestEvent) =>
+  `(call $wait_event (local.get $sock) (i32.const ${object}) (i32.const ${opcode}))`
+
+/** The memory and the code of each step, in order. */
+function assembleSteps(steps: readonly GuestStep[]): {
+  readonly data: string
+  readonly code: string
+} {
+  const data: string[] = []
+  const code: string[] = []
+  let address = STEPS_ADDRESS
+  for (const { requests, after, acks } of steps) {
+    const bytes = concatWaylandBytes(requests)
+    data.push(`(data (i32.const ${address}) "${toWatHex(bytes)}")`)
+    if (after) {
+      const wait = waitEvent(after)
+      code.push(
+        acks ? `(i32.store (i32.const ${address + FIRST_ARGUMENT}) ${wait})` : `(drop ${wait})`,
+      )
+    }
+    code.push(
+      `(call $send_all (local.get $sock) (i32.const ${address}) (i32.const ${bytes.byteLength}) (i32.const 0) (i32.const 0))`,
+    )
+    address += bytes.byteLength
+  }
+  return { data: data.join('\n  '), code: code.join('\n    ') }
 }
 
-async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
+export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
   const batch1 = buildToplevelSetupBatch(script.title)
@@ -114,14 +123,12 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   // Serial at offset 8 inside ackConfigureMsg is patched at runtime from xdg_surface.configure.
   const batch2 = buildShmFrameBatch(0, 64, [0, 0, 64, 64])
 
-  const batch3 = script.patch
-  const batch4 = script.onRelease?.batch ?? new Uint8Array()
-  const sendOnRelease = script.onRelease
-    ? `
-    (drop (call $wait_event (local.get $sock)
-      (i32.const ${script.onRelease.buffer}) (i32.const ${WlBufferEvent.Release})))
-    (call $send_all (local.get $sock) (i32.const 0x0c00) (i32.const ${batch4.byteLength}) (i32.const 0) (i32.const 0))`
-    : ''
+  const { closesWith = WINDOW_TOPLEVEL } = script
+  const exits = closesWith === null
+  const steps = assembleSteps(exits ? script.steps.concat({ requests: [SYNC] }) : script.steps)
+  const end: GuestEvent = exits
+    ? { object: SYNC_CALLBACK, opcode: WlCallbackEvent.Done }
+    : { object: closesWith, opcode: XdgToplevelEvent.Close }
 
   const wat = `
 (module
@@ -146,10 +153,8 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   (data (i32.const 0x0600) "${toWatHex(createPoolMsg)}")
   ;; 0x0700: batch2 (${batch2.byteLength} bytes)
   (data (i32.const 0x0700) "${toWatHex(batch2)}")
-  ;; 0x0900: batch3 (${batch3.byteLength} bytes)
-  (data (i32.const 0x0900) "${toWatHex(batch3)}")
-  ;; 0x0c00: batch4 (${batch4.byteLength} bytes)
-  (data (i32.const 0x0c00) "${toWatHex(batch4)}")
+  ;; 0x8000: the requests of each step
+  ${steps.data}
 
   ;; Scratch:
   ;; 0x0100: sockFd, 0x0104: memfd, 0x0108: outLen, 0x010c: outFlags, 0x0110: outCount
@@ -315,11 +320,8 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
     ;; Frame 2: paint red center patch (16..48, 16..48) BGRA = [0x10, 0x20, 0xff, 0xff] => LE u32 0xffff2010
     (call $fill_rect (i32.const 16) (i32.const 16) (i32.const 32) (i32.const 32) (i32.const 0xffff2010))
     (call $flush_pixels (local.get $memfd))
-    (call $send_all (local.get $sock) (i32.const 0x0900) (i32.const ${batch3.byteLength}) (i32.const 0) (i32.const 0))
-${sendOnRelease}
-
-    ;; Wait for xdg_toplevel(12).close(1)
-    (drop (call $wait_event (local.get $sock) (i32.const 12) (i32.const 1)))
+    ${steps.code}
+    (drop ${waitEvent(end)})
 
     (drop (call $fd_close (local.get $memfd)))
     (drop (call $fd_close (local.get $sock)))
