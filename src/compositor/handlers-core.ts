@@ -393,6 +393,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     commitWindowGeometry(xdgSurface)
     root.windowGeometry = xdgSurface.setGeometry
     root.answers = xdgSurface.answers
+    root.popupGeometry = xdgSurface.popup?.accepted ?? null
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   if (xdgSurface?.toplevel) commitSizeLimits(conn, xdgSurface.toplevel)

@@ -118,6 +118,7 @@ function createCommitPayload(
     | 'subsurfacesAbove'
     | 'windowGeometry'
     | 'answers'
+    | 'popupGeometry'
     | 'hasFrameCallbacks'
     | 'frameMissing'
   >,
@@ -132,6 +133,7 @@ function createCommitPayload(
     subsurfacesAbove: event.subsurfacesAbove,
     windowGeometry: event.windowGeometry,
     answers: event.answers,
+    popupGeometry: event.popupGeometry,
     hasFrameCallbacks: event.hasFrameCallbacks,
     frameMissing: event.frameMissing,
     ...fields,

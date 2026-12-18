@@ -150,6 +150,14 @@ export class Page {
     return { x: left!, y: top!, ...size }
   }
 
+  /** Where the page has put a popup, or `null` if none is open on that surface. */
+  popupAt(rootSurface: number): { readonly x: number; readonly y: number } | null {
+    const root = this.#rootOf(rootSurface)
+    if (!root?.classList.contains('wayland-popup')) return null
+    const { x, y } = boxOf(root)
+    return { x, y }
+  }
+
   /** Canvases are found through the display, so a lost one is missing here. */
   #shown(): Map<number, readonly ShownLayer[]> {
     const roots = new Map<FakeElement, ShownLayer[]>()

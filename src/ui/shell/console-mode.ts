@@ -15,9 +15,14 @@ export class ConsoleUi implements ShellUi {
     ctx.console.dataset.placement = ConsolePlacement.Stage
   }
 
+  /** The console is the first shell. */
   booted(): void {
-    if (this.consoleInFront()) this.#ctx.terminals.console.focus()
+    const { terminals } = this.#ctx
+    if (this.consoleInFront()) terminals.console.focus()
+    terminals.useConsole()
   }
+
+  shellChanged(): void {}
 
   stopped(): void {}
 

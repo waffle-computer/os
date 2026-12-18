@@ -260,6 +260,15 @@ export const openPopup = [
   commit(Id.Child),
 ]
 
+/** Asks for another place for the popup, by how far that is from where it opened. */
+export const reposition = (token: number, x: number, y: number) => [
+  positioner(XdgPositionerRequest.SetOffset, [x, y]),
+  encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
+    Id.Positioner,
+    token,
+  ]),
+]
+
 /** Destroys the popup's role objects and its positioner, and leaves its surface without a buffer. */
 export const closePopup = [
   encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Destroy),
@@ -268,6 +277,9 @@ export const closePopup = [
   ...unmap(Id.Child),
 ]
 
+export const ackSerial = (xdgId: number, serial: number) =>
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial])
+
 export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void> {
   const configures = () =>
     gate
@@ -275,9 +287,7 @@ export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void>
       .filter((e) => e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure)
   await gate.waitFor(() => configures().length > 0, 'a configure')
   const serial = configures().at(-1)!.args[0]!
-  await gate.send(CLIENT, [
-    encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial]),
-  ])
+  await gate.send(CLIENT, [ackSerial(xdgId, serial)])
 }
 
 export const getPointer = encodeWaylandReq(
