@@ -7,7 +7,7 @@ import {
 } from '../../../src/compositor/index'
 import { ResizeEdge, WindowStateKey, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { GpuPainter } from './gpu-painter'
-import { installPage, layer, type Page } from './page-harness'
+import { installDrawnPage, installPage, layer, type Page } from './page-harness'
 import {
   ackConfigure,
   CLIENT,
@@ -96,12 +96,7 @@ describe('a window whose first WebGPU frame was lost before its commit', () => {
 })
 
 describe('a window with a new role object on the same xdg_surface', () => {
-  const page = installPage()
-
-  beforeEach(async () => {
-    await page().send(draw(Id.Parent, Id.WideBuffer))
-    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
-  })
+  const page = installDrawnPage()
 
   const commitsBetween = [
     { name: 'a commit that took its frame away', requests: unmap(Id.Parent) },

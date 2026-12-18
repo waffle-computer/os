@@ -318,9 +318,6 @@ export class CompositorHost {
         this.#worker.postMessage({ type: WorkerInType.TextInputCommit, connectionGen, commit })
       },
     })
-    this.#popups = new PopupLayer(overlayRoot, (connectionGen, surfaceId) =>
-      this.#resolveSurfaceOrigin(connectionGen, surfaceId),
-    )
 
     this.#pointerLock = new PointerLockController(
       options.container.ownerDocument,
@@ -365,6 +362,10 @@ export class CompositorHost {
       scale: Math.max(1, options.output?.scale ?? (window.devicePixelRatio || 1)),
       ...options.output,
     }
+    this.#popups = new PopupLayer(overlayRoot, output, {
+      windowOrigin: (connectionGen, surfaceId) => this.#windowOrigin(connectionGen, surfaceId),
+      tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
+    })
     this.#worker.postMessage(
       {
         type: WorkerInType.Init,
@@ -417,6 +418,7 @@ export class CompositorHost {
   updateOutput(output: Partial<OutputConfig>): void {
     if (this.#disposed) return
     this.#worker.postMessage({ type: WorkerInType.OutputUpdate, output })
+    this.#popups.setArea(output)
   }
 
   handleWindowConfigure({ id, size, states, force, serial }: WindowConfigure): void {
@@ -867,6 +869,9 @@ export class CompositorHost {
         this.#trackPopupLayer(popup)
         return
       }
+      case WorkerOutType.PopupPlacementRequested:
+        this.#popups.place(msg.request)
+        return
       case WorkerOutType.PopupUnmapped: {
         const popup = this.#popups.unmap(msg.connectionGen, msg.popupId)
         if (!popup) return
@@ -951,17 +956,14 @@ export class CompositorHost {
     this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
   }
 
-  /** Where the window geometry of a surface starts on the page: popups are placed from there. */
-  #resolveSurfaceOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
-    const isParent = (root: SurfaceRoot) =>
-      root.connectionGen === connectionGen && root.surfaceId === surfaceId
-    const roots = Array.from<SurfaceRoot>(this.#windows.values()).concat(
-      Array.from(this.#popups.all()),
+  /** Where the window geometry of a window starts on the page: popups are placed from there. */
+  #windowOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
+    const win = Array.from(this.#windows.values()).find(
+      (candidate) => candidate.connectionGen === connectionGen && candidate.surfaceId === surfaceId,
     )
-    const parent = roots.find(isParent)
-    if (!parent) return { x: 0, y: 0 }
-    const { left, top } = parent.surfaceHost.getBoundingClientRect()
-    const window = this.#trees.windowOf(keyOf(parent))
+    if (!win) return { x: 0, y: 0 }
+    const { left, top } = win.surfaceHost.getBoundingClientRect()
+    const window = this.#trees.windowOf(keyOf(win))
     return { x: left + (window?.x ?? 0), y: top + (window?.y ?? 0) }
   }
 

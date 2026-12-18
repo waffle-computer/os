@@ -8,6 +8,7 @@ import {
   WorkerInType,
   WorkerOutType,
   type InputTarget,
+  type PopupPlacementRequest,
   type SurfaceCommitPayload,
   type ToplevelTarget,
   type WorkerOutMessage,
@@ -136,7 +137,14 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
     }
   }
 
+  /** Without a page, a popup goes to the corner of its parent. */
+  function placePopup({ rules, ...request }: PopupPlacementRequest): void {
+    const geometry = { x: 0, y: 0, width: rules.width, height: rules.height }
+    session.handleMessage({ type: WorkerInType.PopupPlaced, placement: { ...request, geometry } })
+  }
+
   function showCommit(message: WorkerOutMessage): void {
+    if (message.type === WorkerOutType.PopupPlacementRequested) placePopup(message.request)
     if (!('commitId' in message)) return
     unfinished.push(message.commitId)
     if (!isHoldingCommits) queueMicrotask(finishCommits)

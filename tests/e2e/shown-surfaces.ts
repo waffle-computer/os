@@ -43,3 +43,13 @@ export async function runGuest(page: Page, guest: Uint8Array): Promise<void> {
   await installBinary(page, '/home/user/wl-guest', guest)
   await submit(page, './wl-guest')
 }
+
+/** Tells the guest to go on, with a click at a place in its window that has no subsurface. */
+export async function clickWindow(
+  page: Page,
+  surface = 10,
+  position = { x: 8, y: 56 },
+): Promise<void> {
+  const canvas = page.locator(`.wayland-window .wayland-canvas[data-surface="${surface}"]`)
+  await canvas.click({ position })
+}

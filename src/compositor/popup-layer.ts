@@ -1,19 +1,42 @@
-import { sameRect } from '../wm'
-import type { PopupStateSnapshot, Rect } from './ports'
+import { sameRect, type Size } from '../wm'
+import { placePopup, type PopupRules } from './popup-placement'
+import type { PopupPlacement, PopupPlacementRequest, PopupStateSnapshot, Rect } from './ports'
 
 export interface MountedPopup {
   readonly key: string
   readonly connectionGen: number
   readonly popupId: number
+  readonly popupIncarnation: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
   readonly parentSurfaceId: number | null
   readonly root: HTMLElement
   /** Holds the canvases of the popup's surface tree. */
   readonly surfaceHost: HTMLElement
+  /** Where it is, from the window geometry of its parent. */
   geometry: Rect
+  /** What its client last asked for, and where it was told that this puts the popup. */
+  placed: { readonly rules: PopupRules; readonly geometry: Rect } | null
   grabbed: boolean
   mapped: boolean
+}
+
+interface Point {
+  readonly x: number
+  readonly y: number
+}
+
+export interface PopupLayerPort {
+  /** Where the window geometry of a window starts on the page. */
+  windowOrigin(connectionGen: number, surfaceId: number | null): Point
+  /** Tells the client where its popup goes. It moves there with the client's next commit. */
+  tell(placement: PopupPlacement): void
+}
+
+const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 }
+
+function roundPoint({ x, y }: Point): Point {
+  return { x: Math.round(x), y: Math.round(y) }
 }
 
 function popupKey(connectionGen: number, popupId: number): string {
@@ -25,19 +48,13 @@ export class PopupLayer {
   readonly #popups = new Map<string, MountedPopup>()
   readonly #bySurface = new Map<string, MountedPopup>()
   readonly #abort = new AbortController()
-  readonly #resolveParentOrigin: (
-    connectionGen: number,
-    surfaceId: number | null,
-  ) => { x: number; y: number }
+  readonly #port: PopupLayerPort
+  /** What popups are to stay in: the whole page. */
+  #area: Size
 
-  constructor(
-    hostRoot: HTMLElement,
-    resolveParentOrigin: (
-      connectionGen: number,
-      surfaceId: number | null,
-    ) => { x: number; y: number },
-  ) {
-    this.#resolveParentOrigin = resolveParentOrigin
+  constructor(hostRoot: HTMLElement, area: Size, port: PopupLayerPort) {
+    this.#area = area
+    this.#port = port
     const overlay = hostRoot.ownerDocument.createElement('div')
     overlay.className = 'wos-popup-layer'
     hostRoot.append(overlay)
@@ -97,12 +114,14 @@ export class PopupLayer {
       key,
       connectionGen: snapshot.connectionGen,
       popupId: snapshot.popupId,
+      popupIncarnation: snapshot.popupIncarnation,
       surfaceId: snapshot.surfaceId,
       surfaceIncarnation: snapshot.surfaceIncarnation,
       parentSurfaceId: snapshot.parentSurfaceId,
       root,
       surfaceHost,
-      geometry: snapshot.geometry,
+      geometry: NOWHERE,
+      placed: null,
       grabbed: snapshot.grabbed,
       mapped: false,
     }
@@ -111,8 +130,18 @@ export class PopupLayer {
       `${snapshot.connectionGen}:${snapshot.surfaceId}:${snapshot.surfaceIncarnation}`,
       mounted,
     )
-    this.#positionPopup(mounted)
     return mounted
+  }
+
+  setArea({ width = this.#area.width, height = this.#area.height }: Partial<Size>): void {
+    this.#area = { width, height }
+    this.repositionAll()
+  }
+
+  /** Works out where the client's rules put its popup, and tells it. */
+  place({ connectionGen, popupId, popupIncarnation, rules, token }: PopupPlacementRequest): void {
+    const popup = this.#popups.get(popupKey(connectionGen, popupId))
+    if (popup?.popupIncarnation === popupIncarnation) this.#place(popup, rules, token)
   }
 
   getBySurfaceKey(surfaceKey: string): MountedPopup | undefined {
@@ -132,9 +161,11 @@ export class PopupLayer {
     if (mapped) this.#positionPopup(popup)
   }
 
+  /** Windows have moved, and their popups go along. Each popup comes after the one it is on. */
   repositionAll(): void {
     for (const popup of this.#popups.values()) {
       this.#positionPopup(popup)
+      if (popup.placed?.rules.isReactive) this.#placeAgain(popup, popup.placed.rules)
     }
   }
 
@@ -166,11 +197,42 @@ export class PopupLayer {
     this.#overlay.remove()
   }
 
+  #placeAgain(popup: MountedPopup, rules: PopupRules): void {
+    const { placed } = popup
+    if (placed && !sameRect(placed.geometry, this.#placeOf(popup, rules))) {
+      this.#place(popup, rules, null)
+    }
+  }
+
+  #place(popup: MountedPopup, rules: PopupRules, token: number | null): void {
+    const { connectionGen, popupId, popupIncarnation } = popup
+    const geometry = this.#placeOf(popup, rules)
+    popup.placed = { rules, geometry }
+    this.#port.tell({ connectionGen, popupId, popupIncarnation, geometry, token })
+  }
+
+  #placeOf(popup: MountedPopup, rules: PopupRules): Rect {
+    const parent = this.#parentOrigin(popup)
+    const { width, height } = this.#area
+    return placePopup(rules, { x: -parent.x, y: -parent.y, width, height })
+  }
+
+  /** In whole pixels, as the client counts in those. */
+  #parentOrigin({ connectionGen, parentSurfaceId }: MountedPopup): Point {
+    const parent = Array.from(this.#popups.values()).find(
+      (popup) => popup.connectionGen === connectionGen && popup.surfaceId === parentSurfaceId,
+    )
+    if (!parent) return roundPoint(this.#port.windowOrigin(connectionGen, parentSurfaceId))
+    const { x, y } = this.#parentOrigin(parent)
+    return { x: x + parent.geometry.x, y: y + parent.geometry.y }
+  }
+
   #positionPopup(popup: MountedPopup): void {
-    const origin = this.#resolveParentOrigin(popup.connectionGen, popup.parentSurfaceId)
-    popup.root.style.left = `${Math.round(origin.x + popup.geometry.x)}px`
-    popup.root.style.top = `${Math.round(origin.y + popup.geometry.y)}px`
-    popup.root.style.width = `${Math.max(1, Math.round(popup.geometry.width))}px`
-    popup.root.style.height = `${Math.max(1, Math.round(popup.geometry.height))}px`
+    const { geometry, root } = popup
+    const parent = this.#parentOrigin(popup)
+    root.style.left = `${parent.x + geometry.x}px`
+    root.style.top = `${parent.y + geometry.y}px`
+    root.style.width = `${Math.max(1, geometry.width)}px`
+    root.style.height = `${Math.max(1, geometry.height)}px`
   }
 }

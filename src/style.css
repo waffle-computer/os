@@ -162,9 +162,11 @@ main {
   position: absolute;
   pointer-events: auto;
   background: #181b24;
-  border: 1px solid #343948;
   border-radius: 6px;
-  box-shadow: 0 12px 28px rgb(0 0 0 / 50%);
+  /* The line is a shadow, because a border would move the popup off its place. */
+  box-shadow:
+    0 0 0 1px #343948,
+    0 12px 28px rgb(0 0 0 / 50%);
   overflow: hidden;
 }
 .wayland-popup[hidden] {

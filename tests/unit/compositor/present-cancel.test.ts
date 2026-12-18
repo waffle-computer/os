@@ -43,8 +43,8 @@ function commitPopup(h: HostHarness): void {
       surfaceId: POPUP_SURFACE,
       surfaceIncarnation: 1,
       popupId: POPUP_ID,
+      popupIncarnation: 1,
       parentSurfaceId: ROOT_SURFACE,
-      geometry: { x: 0, y: 0, width: 64, height: 64 },
       grabbed: false,
     },
   })

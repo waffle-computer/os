@@ -27,6 +27,8 @@ export {
   type CursorUpdateEvent,
   type FdKindValue,
   type OutputConfig,
+  type PopupPlacement,
+  type PopupPlacementRequest,
   type PopupStateSnapshot,
   type Rect,
   type SelectionOfferEvent,
@@ -95,4 +97,4 @@ export {
   type WorkerInMessage,
   type WorkerOutMessage,
 } from './worker-protocol'
-export { computePopupGeometry, type XdgPositionerState } from './xdg'
+export { NO_RULES, placePopup, type PopupRules } from './popup-placement'

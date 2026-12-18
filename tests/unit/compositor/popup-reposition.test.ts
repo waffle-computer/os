@@ -167,27 +167,31 @@ describe('a popup that is repositioned', () => {
 
 test('a popup that moves takes along the one that opened from it', () => {
   const WINDOW = 1
-  const originOf = (_: number, surfaceId: number | null) => {
-    const { left, top } = layer.getBySurfaceKey(`1:${surfaceId}:1`)?.root.style ?? {}
-    return { x: Number.parseInt(left ?? '0', 10), y: Number.parseInt(top ?? '0', 10) }
-  }
   const root = new FakeDocument().createElement('div') as unknown as HTMLElement
-  const layer = new PopupLayer(root, originOf)
-  const open = (surfaceId: number, parentSurfaceId: number, x: number, y: number) =>
-    layer.register({
+  const layer = new PopupLayer(
+    root,
+    { width: 1280, height: 720 },
+    { windowOrigin: () => ({ x: 100, y: 200 }), tell: () => {} },
+  )
+  const open = (surfaceId: number, parentSurfaceId: number, x: number, y: number) => {
+    const popup = layer.register({
       connectionGen: 1,
       surfaceId,
       surfaceIncarnation: 1,
       popupId: surfaceId,
+      popupIncarnation: 1,
       parentSurfaceId,
-      geometry: { x, y, width: SMALL, height: SMALL },
       grabbed: false,
     })
+    layer.move(popup, { x, y, width: SMALL, height: SMALL })
+    return popup
+  }
   const menu = open(2, WINDOW, 10, 20)
   const submenu = open(3, 2, 5, 6)
-  expect(submenu.root.style).toMatchObject({ left: '15px', top: '26px' })
+  expect(menu.root.style).toMatchObject({ left: '110px', top: '220px' })
+  expect(submenu.root.style).toMatchObject({ left: '115px', top: '226px' })
   layer.move(menu, { x: 40, y: 50, width: SMALL, height: SMALL })
-  expect(menu.root.style).toMatchObject({ left: '40px', top: '50px' })
-  expect(submenu.root.style).toMatchObject({ left: '45px', top: '56px' })
+  expect(menu.root.style).toMatchObject({ left: '140px', top: '250px' })
+  expect(submenu.root.style).toMatchObject({ left: '145px', top: '256px' })
   layer.dispose()
 })

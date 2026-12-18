@@ -204,6 +204,9 @@ export class CompositorWorkerSession {
       case WorkerInType.CloseToplevel:
         this.#withToplevel(msg, (conn, toplevel) => conn.sendToplevelClose(toplevel))
         return
+      case WorkerInType.PopupPlaced:
+        this.#server?.getConnection(msg.placement.connectionGen)?.popupPlaced(msg.placement)
+        return
       case WorkerInType.DismissPopups:
         this.#dismissPopups(msg.connectionGen)
         return
@@ -434,6 +437,9 @@ export class CompositorWorkerSession {
         },
         onPopupRegistered: (snapshot) => {
           this.#emit({ type: WorkerOutType.PopupRegistered, snapshot })
+        },
+        onPopupPlacementRequested: (request) => {
+          this.#emit({ type: WorkerOutType.PopupPlacementRequested, request })
         },
         onPopupUnmapped: (connectionGen, popupId) => {
           this.#emit({ type: WorkerOutType.PopupUnmapped, connectionGen, popupId })

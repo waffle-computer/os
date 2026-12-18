@@ -428,7 +428,10 @@ function notifyXdgCommitOutcome(
       xdgSurface.toplevel.incarnation = conn.nextIncarnation()
       conn.sink.onToplevelUnmapped?.(conn.connectionGen, xdgSurface.toplevel.id)
     }
-    if (xdgSurface.popup) conn.sink.onPopupUnmapped?.(conn.connectionGen, xdgSurface.popup.id)
+    if (xdgSurface.popup) {
+      xdgSurface.popup.incarnation = conn.nextIncarnation()
+      conn.sink.onPopupUnmapped?.(conn.connectionGen, xdgSurface.popup.id)
+    }
     conn.retireSurface(xdgSurface.surface)
     return
   }
@@ -439,7 +442,7 @@ function notifyXdgCommitOutcome(
     }
     if (xdgSurface.popup) {
       conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, xdgSurface.popup))
-      conn.sendPopupConfigure(xdgSurface.popup)
+      conn.requestPopupPlacement(xdgSurface.popup)
     }
   }
 }

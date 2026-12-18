@@ -9,10 +9,25 @@ import { WindowStateKey, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
 import { FakeGpuClient } from './fake-gpu'
 import { createHostHarness, installHostGlobals, type HostHarness } from './host-harness'
-import { ackConfigure, bindGpuManager, CLIENT, Id, openWindow, setup } from './worker-client'
+import {
+  ackConfigure,
+  bindGpuManager,
+  CLIENT,
+  draw,
+  Id,
+  openWindow,
+  setup,
+  WIDE,
+} from './worker-client'
 import { type ModelRect } from './wayland-model'
 import { createReadGate, pidOf, type ReadGate } from './worker-harness'
 import { drawnSurfaces } from './worker-turns'
+
+/** What the page tells the worker that a client waits for. */
+const ANSWERS: readonly WorkerInMessage['type'][] = [
+  WorkerInType.GpuBound,
+  WorkerInType.PopupPlaced,
+]
 
 /** Each window and popup by its surface, with what it shows from the bottom to the top. */
 export type Screen = Readonly<Record<number, readonly string[]>>
@@ -89,10 +104,14 @@ export class Page {
   }
 
   /** Sends requests and returns once the worker has handled all of them. */
-  send(...requests: readonly (Uint8Array | readonly Uint8Array[])[]): Promise<void> {
-    // A client that asked for a WebGPU binding hears nothing else until the page has made it.
-    const pass = () => this.#passAll(WorkerInType.GpuBound)
-    return this.gate.send(CLIENT, requests.flat() as Uint8Array[], pass)
+  async send(...requests: readonly (Uint8Array | readonly Uint8Array[])[]): Promise<void> {
+    let isAnswered = false
+    const pass = () => {
+      isAnswered = this.#passAll(ANSWERS) || isAnswered
+    }
+    await this.gate.send(CLIENT, requests.flat() as Uint8Array[], pass)
+    // What the client hears because of an answer may come after the end of its requests.
+    if (isAnswered) await this.gate.send(CLIENT, [])
   }
 
   /** Lets everything on its way to the screen go on: pixel reads, and the frames after them. */
@@ -109,13 +128,17 @@ export class Page {
     return this.gate.events(CLIENT).filter(isRelease).length
   }
 
-  /** Passes the worker the messages of one type, and leaves the others for the next `step`. */
-  #passAll(type: WorkerInMessage['type']): void {
+  /**
+   * Passes the worker the messages of these types, and leaves the others for the next `step`.
+   * Returns whether there were any.
+   */
+  #passAll(types: readonly WorkerInMessage['type'][]): boolean {
     const { posted } = this.host
-    const passed = posted.filter((message) => message.type === type)
-    if (passed.length === 0) return
-    posted.splice(0, posted.length, ...posted.filter((message) => message.type !== type))
+    const passed = posted.filter(({ type }) => types.includes(type))
+    if (passed.length === 0) return false
+    posted.splice(0, posted.length, ...posted.filter((message) => !passed.includes(message)))
     for (const message of passed) this.gate.session.handleMessage(message)
+    return true
   }
 
   /** What the page shows. */
@@ -251,7 +274,7 @@ export class Page {
 
   #passDone(): void {
     // The page asks for what it lost before it says that it is done.
-    this.#passAll(WorkerInType.SurfaceFullRefresh)
+    this.#passAll([WorkerInType.SurfaceFullRefresh])
     for (const commitId of this.#done.splice(0)) {
       this.#unfinished.delete(commitId)
       this.gate.session.handleMessage({ type: WorkerInType.CommitDone, commitId })
@@ -340,4 +363,16 @@ export function installPage(): () => Page {
   })
 
   return () => page
+}
+
+/** As `installPage`, with the first frame of the window on the page. */
+export function installDrawnPage(): () => Page {
+  const page = installPage()
+
+  beforeEach(async () => {
+    await page().send(draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
+  })
+
+  return page
 }
