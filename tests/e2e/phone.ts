@@ -188,18 +188,24 @@ export async function heldInk(page: Page, id: string): Promise<{ title: number; 
         return ctx.getImageData(0, 0, img.width, img.height)
       }
       const [now, only] = [await read(drawn), await read(alone)]
-      const ink = ([r, , b]: number[]) => Math.min(r!, b!)
+      const ink = ({ data, width }: ImageData, x: number, y: number) => {
+        const at = 4 * (y * width + x)
+        return Math.min(data[at]!, data[at + 2]!)
+      }
+      // Text alone on the screen is smoothed differently, which moves light to the pixel beside.
+      const around = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].map((dy) => [dx, dy] as const))
+      const shows = (x: number, y: number, full: number) =>
+        around.some(([dx, dy]) => ink(now, x + dx, y + dy) > full / 2)
       const share = (top: number, bottom: number) => {
         let painted = 0
         let shown = 0
         for (let y = Math.max(0, Math.floor(top)); y < Math.min(bottom, only.height); y++) {
           for (let x = 0; x < only.width; x++) {
-            const at = 4 * (y * only.width + x)
-            const full = ink(Array.from(only.data.subarray(at, at + 3)))
+            const full = ink(only, x, y)
             const inside = x > held.x && x < held.x + held.width && y > held.y
             if (full < 60 || (inside && y < held.y + held.height)) continue
             painted++
-            if (ink(Array.from(now.data.subarray(at, at + 3))) > full / 2) shown++
+            if (shows(x, y, full)) shown++
           }
         }
         return painted < 40 ? Number.NaN : shown / painted
