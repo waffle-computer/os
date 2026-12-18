@@ -72,7 +72,9 @@ const DEFAULT_PROFILE = [
 const DEFAULT_BASHRC = [
   'case "$-" in',
   '  *i*)',
-  String.raw`    PS1='\[\e[36m\]\w\[\e[0m\] \[\e[90m\]\$\[\e[0m\] '`,
+  '    # OSC 133 marks where a prompt, its command and the output start, for jumping between prompts.',
+  String.raw`    PS1='\[\e]133;P;k=i\a\e[36m\]\w\[\e[0m\] \[\e[90m\]\$\[\e[0m\] \[\e]133;B\a\]'`,
+  String.raw`    PS0='\e]133;C\a'`,
   '    shopt -s histappend',
   "    PROMPT_COMMAND='history -a'",
   '    ;;',

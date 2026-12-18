@@ -186,6 +186,29 @@ test('Command and Option edit the line on a Mac', async ({ page }) => {
   await line(page, 'DtwoB')
 })
 
+test('Command+Up and Command+Down jump between prompts on a Mac', async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' }),
+  )
+  await start(page)
+  for (const name of ['first', 'second']) {
+    await submit(page, `for i in {1..60}; do echo ${name}$i; done`)
+    await expect.poll(() => screen(page)).toMatch(new RegExp(`\\n${name}60\\n~ \\$$`))
+  }
+  await page.keyboard.type('kept')
+  const top = async () => (await screen(page)).split('\n')[0]
+
+  await page.keyboard.press('Meta+ArrowUp')
+  await expect.poll(top).toContain('echo second$i')
+  await page.keyboard.press('Meta+ArrowUp')
+  await expect.poll(top).toContain('echo first$i')
+  await page.keyboard.press('Meta+ArrowDown')
+  await expect.poll(top).toContain('echo second$i')
+
+  await page.keyboard.type('!')
+  await line(page, 'kept!')
+})
+
 test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
   await start(page)
   // Readline waits after Escape in case a longer key follows, so leave insert mode with Ctrl+X.
