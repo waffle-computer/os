@@ -16,6 +16,18 @@
     },
     "overrides": [
       {
+        "files": ["src/**/*.ts"],
+        "rules": {
+          "no-restricted-properties": [
+            "error",
+            {
+              "property": "releaseLock",
+              "message": "Releasing a stream reader can freeze the page for good in WebKit (https://webkit.org/b/326046). Read to the end or cancel(), then drop the reader."
+            }
+          ]
+        }
+      },
+      {
         "files": ["src/session/**/*.ts"],
         "rules": {
           "no-restricted-globals": ["error", "window", "document", "top"],
