@@ -30,6 +30,7 @@ const Id = { WmBase: 5, Seat: 6, Manager: 8, Surface: 10, TextInput: 16 } as con
 
 const textInput = (opcode: number) =>
   encodeWaylandReq(Id.TextInput, InterfaceName.ZwpTextInputV3, opcode)
+const TURN_ON = [textInput(ZwpTextInputV3Request.Enable), textInput(ZwpTextInputV3Request.Commit)]
 
 /** A client with a window, and the text input that a toolkit binds whatever it shows. */
 function connect({ bindsTextInput }: { readonly bindsTextInput: boolean }) {
@@ -55,9 +56,8 @@ function connect({ bindsTextInput }: { readonly bindsTextInput: boolean }) {
     )
   }
   transport.drainBytes()
-  /** Gives the window the keyboard, and returns what the client answers its ping with. */
-  const enter = () => {
-    conn.sendKeyboardEnter(Id.Surface, [])
+  /** The answer to each ping that the client has received and not read before. */
+  const pongs = () => {
     const pings = decodeWaylandEvents(transport.drainBytes(), {
       [Id.WmBase]: InterfaceName.XdgWmBase,
       [Id.TextInput]: InterfaceName.ZwpTextInputV3,
@@ -68,7 +68,12 @@ function connect({ bindsTextInput }: { readonly bindsTextInput: boolean }) {
       ]),
     )
   }
-  return { states, send, enter, conn, dispose: () => server.dispose() }
+  /** Gives the window the keyboard, and returns the answer to the ping that comes with it. */
+  const enter = () => {
+    conn.sendKeyboardEnter(Id.Surface, [])
+    return pongs()
+  }
+  return { states, send, enter, pongs, conn, dispose: () => server.dispose() }
 }
 
 describe('whether a client has a text field, once it has the keyboard', () => {
@@ -79,35 +84,44 @@ describe('whether a client has a text field, once it has the keyboard', () => {
     client.dispose()
   })
 
-  test('is known by the time the client answers a ping', () => {
+  test('is known by the time the client answers a second ping', () => {
     const client = connect({ bindsTextInput: true })
-    const [pong] = client.enter()
+    client.send(...client.enter())
     expect(client.states).toEqual([])
-    client.send(pong!)
+    const second = client.pongs()
+    expect(second).toHaveLength(1)
+    client.send(...second)
     expect(client.states).toEqual([{ surfaceId: Id.Surface, enabled: false }])
+    expect(client.pongs()).toEqual([])
+    client.dispose()
+  })
+
+  test('is said by a client that answers the first ping before it gets to the focus', () => {
+    const client = connect({ bindsTextInput: true })
+    client.send(...client.enter())
+    client.send(...TURN_ON, ...client.pongs())
+    expect(client.states).toEqual([{ surfaceId: Id.Surface, enabled: true }])
     client.dispose()
   })
 
   test('is said by the client itself when it has one', () => {
     const client = connect({ bindsTextInput: true })
-    const [pong] = client.enter()
-    client.send(
-      textInput(ZwpTextInputV3Request.Enable),
-      textInput(ZwpTextInputV3Request.Commit),
-      pong!,
-    )
+    client.send(...TURN_ON, ...client.enter())
+    client.send(...client.pongs())
     expect(client.states).toEqual([{ surfaceId: Id.Surface, enabled: true }])
     client.dispose()
   })
 
   test('is not read from the answer to an earlier turn with the keyboard', () => {
     const client = connect({ bindsTextInput: true })
-    const [early] = client.enter()
+    client.send(...client.enter())
+    const early = client.pongs()
     client.conn.sendKeyboardLeave(Id.Surface)
-    const [late] = client.enter()
-    client.send(early!)
+    const late = client.enter()
+    client.send(...early)
     expect(client.states).toEqual([])
-    client.send(late!)
+    client.send(...late)
+    client.send(...client.pongs())
     expect(client.states).toEqual([{ surfaceId: Id.Surface, enabled: false }])
     client.dispose()
   })
