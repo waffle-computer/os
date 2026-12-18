@@ -14,6 +14,16 @@ const NAMED_KEY =
   /^(Enter|Backspace|Escape|Insert|Delete|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F[1-9][0-9]?)$/
 /** A modifier is held; which of its two keys makes no difference to what is sent. */
 const SOME_SIDE = 'unknown'
+/** What Ghostty sends on a Mac for the keys that edit by line (Command) and by word (Option). */
+const MAC_LINE_EDITS: Readonly<Record<string, string>> = {
+  ArrowLeft: '\x01',
+  ArrowRight: '\x05',
+  Backspace: '\x15',
+}
+const MAC_WORD_EDITS: Readonly<Record<string, string>> = {
+  ArrowLeft: '\x1bb',
+  ArrowRight: '\x1bf',
+}
 const APPLE = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
 
 /** A key, a paste or text, for a view to take as if it were typed there. */
@@ -48,10 +58,17 @@ export function isPasteShortcut(event: KeyPress, apple = APPLE): boolean {
 /** Ctrl or Alt with a character. Option types characters on Apple keyboards. */
 const isChord = (event: KeyPress, apple: boolean) => event.ctrlKey || (event.altKey && !apple)
 
+/** The text a terminal on a Mac sends for an editing key held with Command or Option alone. */
+export function macEdit(event: KeyPress, apple = APPLE): string | undefined {
+  if (!apple || isComposing(event) || event.ctrlKey || event.shiftKey) return undefined
+  if (event.metaKey === event.altKey) return undefined
+  return (event.metaKey ? MAC_LINE_EDITS : MAC_WORD_EDITS)[event.code]
+}
+
 /**
  * A key as a terminal takes it, for the terminal to encode. `undefined` leaves the key to the
  * browser: text, which arrives as input, Tab, the paste shortcut, keys an input method is using,
- * and shortcuts with Meta.
+ * and shortcuts with Meta. `macEdit` has the few of those that a terminal takes.
  */
 export function keyInput(event: KeyPress, apple = APPLE): TerminalKeyInput | undefined {
   if (!event.code || isComposing(event) || isPasteShortcut(event, apple)) return undefined

@@ -14,7 +14,7 @@ function touchKeys() {
   )
   const render = (...kinds: LayerKindValue[]) => {
     const layers = kinds.map((kind) => ({ kind }))
-    keys.render({ keysVisible: true, layers } as unknown as WmFrame)
+    keys.render({ keysVisible: true, layers } as unknown as WmFrame, false)
   }
   const inUse = () => !row.hasAttribute('data-covered') && !row.inert
   return { keys, render, inUse }

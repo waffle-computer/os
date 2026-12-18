@@ -3,7 +3,7 @@ import { RuntimeStartupStage } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { command, submit } from './console'
 import { Phase } from '../../src/session/state'
-import { BOOT_NOTICE, RecoveryBanner } from '../../src/ui/recovery'
+import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { closeSession, confirmBar, current, halted, open, ready, test } from './workspace'
 
@@ -225,7 +225,7 @@ for (const { name, mode, use } of SHELLS) {
 
       await setVisibility(page, Visibility.Visible)
       // The status line is behind the window title by now: the notice is what the user sees.
-      const notice = confirmBar(page, BOOT_NOTICE)
+      const notice = confirmBar(page, NOTICE)
       await expect(notice.getByText(SUPERSEDED)).toBeInViewport({ ratio: 1, timeout: 60_000 })
       await ready(page)
       const rebooted = await sessionState(page)

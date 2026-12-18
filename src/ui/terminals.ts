@@ -1,7 +1,7 @@
 import type { ManagedTerminalPort, Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { Phase } from '../session/state'
-import { describe } from '../session/storage'
+import { describe, sentences } from '../session/storage'
 import { openTerminal, type View } from '../terminal/terminal'
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
@@ -18,6 +18,7 @@ const MOUNT_CLASS = 'wos-terminal-mount'
  */
 interface TerminalWindow {
   readonly id: string
+  readonly title: string
   readonly mount: HTMLElement
   readonly early: EarlyInput
   /** Takes the keyboard until the view opens. */
@@ -43,7 +44,9 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn'> {
   readonly consoleInFront: () => boolean
   /** `Terminals.shell` changed; a boot starts at `Starting`. */
   readonly shellChanged: (readiness: ShellReadiness) => void
-  /** A terminal window could not open, and it was the last one: nothing else has the keyboard. */
+  /** A terminal window could not open and is gone. `message` says which, and why if that is known. */
+  readonly refused: (message: string) => void
+  /** The one refused was the last one: nothing else has the keyboard. */
   readonly noneOpened: () => void
   /** Reports an error on the console. */
   readonly report: (message: string) => void
@@ -273,16 +276,16 @@ export class Terminals {
     try {
       await this.#start(session, term)
     } catch (error) {
-      this.console.notice(describe(error))
-      this.#refused(term)
+      this.#refused(term, describe(error))
     }
     return term.disposed ? null : term.id
   }
 
   /** The window's terminal could not open. A window already closed has nothing more to say. */
-  #refused(term: TerminalWindow): void {
+  #refused(term: TerminalWindow, reason?: string): void {
     if (term.disposed) return
     this.#remove(term)
+    this.#options.refused(sentences(`${term.title} could not open.`, reason))
     const { focusedId } = this.#options.wm.engine
     if (this.#windows.size === 0 && focusedId === null) this.#options.noneOpened()
   }
@@ -295,12 +298,14 @@ export class Terminals {
   #add(early: EarlyInput): TerminalWindow {
     const number = this.#next++
     const id = `${TERMINAL_ID_PREFIX}${number}`
+    const title = `${TERMINAL_TITLE_PREFIX}${number}`
     const mount = document.createElement('div')
     mount.className = MOUNT_CLASS
     mount.dataset.terminalId = id
     const field = new EarlyField(mount, early)
     const term: TerminalWindow = {
       id,
+      title,
       mount,
       early,
       field,
@@ -310,7 +315,7 @@ export class Terminals {
     }
     this.#windows.set(id, term)
     this.#recent = this.#recent.concat(id)
-    this.#options.wm.addTerminal({ id, title: `${TERMINAL_TITLE_PREFIX}${number}`, mount })
+    this.#options.wm.addTerminal({ id, title, mount })
     this.checkShell()
     return term
   }

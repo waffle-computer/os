@@ -79,6 +79,7 @@ import {
 import { dispatchCoreRequest } from './handlers-core'
 import { dispatchShellRequest } from './handlers-shell'
 import {
+  reportNoTextField,
   sendTextInputCommit,
   sendTextInputEnter,
   sendTextInputLeave,
@@ -135,6 +136,8 @@ export class WaylandConnection {
   readonly #inbound: InboundQueue
   #outboundBytes = 0
   #lastFrameMs = 0
+  /** Sent right after the last keyboard enter: its pong says that the client has handled both. */
+  #enterPing: number | null = null
   #dead = false
 
   constructor(transport: ClientTransport, ctx: ConnectionContext) {
@@ -587,6 +590,26 @@ export class WaylandConnection {
     return serial
   }
 
+  receivePong(wmBase: XdgWmBaseState, serial: number): void {
+    if (!wmBase.pendingPings.delete(serial) || serial !== this.#enterPing) return
+    this.#enterPing = null
+    reportNoTextField(this)
+  }
+
+  /**
+   * A client turns its text input on when it handles the enter, and says nothing when no text field
+   * has the focus. One that is asked to answer a ping after the enter has had its chance by then.
+   */
+  #askForTextField(surfaceId: number): void {
+    this.#enterPing = null
+    if (this.textInputs.size === 0) {
+      reportNoTextField(this)
+      return
+    }
+    const wmBase = this.xdgSurfacesBySurface.get(surfaceId)?.wmBase
+    if (wmBase) this.#enterPing = this.sendPing(wmBase)
+  }
+
   tickFrame(timestampMs: number): number {
     if (this.#dead) return 0
     let delivered = 0
@@ -843,6 +866,7 @@ export class WaylandConnection {
     for (const ti of this.textInputs.values()) {
       sendTextInputEnter(this, ti, surfaceId)
     }
+    this.#askForTextField(surfaceId)
     this.pointerConstraints.keyboardEntered()
     return serial
   }

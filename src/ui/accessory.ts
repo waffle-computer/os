@@ -35,7 +35,9 @@ const COVERED = 'data-covered'
  * frame has a terminal to type into, and stays in place but out of reach while the overview
  * covers the windows, so opening the overview never resizes them. The overview's cards show it
  * under their terminals, where it moves with them. The console may open over the overview: the row
- * is then in use for it, in its own place over the cards.
+ * is then in use for it, in its own place over the cards. It also stays while `held`: an app in
+ * front is about to say whether the on-screen keyboard is for it, which resizes the windows as
+ * well, and both belong in one resize.
  */
 export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
@@ -91,8 +93,8 @@ export class TouchKeys implements CardFooter {
     this.#drawCovered()
   }
 
-  render(frame: WmFrame): void {
-    const shown = frame.keysVisible
+  render(frame: WmFrame, held: boolean): void {
+    const shown = frame.keysVisible || (held && !this.#row.hidden)
     if (this.#row.hidden === shown) this.#row.hidden = !shown
     const state = shown ? KeysState.Shown : KeysState.Hidden
     if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state

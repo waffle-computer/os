@@ -175,7 +175,7 @@ function handleXdgWmBase(
     return
   }
   if (opcode === XdgWmBaseRequest.Pong) {
-    wmBase.pendingPings.delete(asUint(args[0]))
+    conn.receivePong(wmBase, asUint(args[0]))
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown xdg_wm_base#${opcode}`)
