@@ -31,16 +31,12 @@ async function readOutput(
   shown: (bytes: Uint8Array) => void,
 ) {
   const reader = tty.output.getReader()
-  try {
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) return
-      const sink = getSink()
-      if (sink) await sink(chunk.value)
-      shown(chunk.value)
-    }
-  } finally {
-    reader.releaseLock()
+  for (;;) {
+    const chunk = await reader.read()
+    if (chunk.done) return
+    const sink = getSink()
+    if (sink) await sink(chunk.value)
+    shown(chunk.value)
   }
 }
 
