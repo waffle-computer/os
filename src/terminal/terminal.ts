@@ -1,5 +1,6 @@
 import '@fontsource-variable/jetbrains-mono'
 import { Terminal } from 'ghostty-webgpu'
+import { GhosttyRuntime } from 'ghostty-webgpu/core'
 import type { TypedInput } from './key-input'
 import { connectKeys } from './keys'
 import { routeInput, type InputPort } from './input'
@@ -87,8 +88,27 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
   }
 }
 
+let emulator: Promise<GhosttyRuntime> | undefined
+
+/**
+ * The one emulator every terminal runs on, for as long as the page lives. A browser gives a page few
+ * WebAssembly memories, and each shell and command needs one.
+ */
+function sharedEmulator(): Promise<GhosttyRuntime> {
+  emulator ??= GhosttyRuntime.create().catch((error: unknown) => {
+    emulator = undefined
+    throw error
+  })
+  return emulator
+}
+
 export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
-  const terminal = await Terminal.create({ appearance: { font }, clipboardWrite: () => DENY })
+  const runtime = await sharedEmulator()
+  const terminal = await Terminal.create({
+    appearance: { font },
+    clipboardWrite: () => DENY,
+    runtime: { kind: 'borrowed', runtime },
+  })
   try {
     terminal.setAccessibleLabel('Waffle OS terminal')
     await terminal.open(container)
