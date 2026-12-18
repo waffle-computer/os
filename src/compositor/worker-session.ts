@@ -21,6 +21,7 @@ import { SelectionPipeBridge } from './selection-pipes'
 import { WaylandServer } from './server'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
+import { HoldStage, type BufferHold } from './surface'
 import { ProtocolError } from './wire'
 import type { ToplevelConfigureSpec } from './xdg'
 import {
@@ -28,6 +29,7 @@ import {
   WorkerInType,
   WorkerOutType,
   type CursorImagePayload,
+  type InputTarget,
   type PackedDamageRect,
   type PixelFormatNameValue,
   type SurfaceCommitPayload,
@@ -152,6 +154,11 @@ export class CompositorWorkerSession {
   readonly #groupIds = new Map<string, number>()
   readonly #groupRevisions = new Map<number, number>()
   readonly #activeCursors = new Map<number, ActiveCursorState>()
+  /**
+   * The pixels of the frames that a cursor was read from. The client has those buffers back, but
+   * may show the same frame again.
+   */
+  readonly #cursorPixels = new WeakMap<BufferHold, ArrayBuffer>()
   readonly #selectionPipes = new SelectionPipeBridge()
   #listener: LocalListenerClient | null = null
   #readRects: ReadRectsPortClient | null = null
@@ -202,9 +209,7 @@ export class CompositorWorkerSession {
         this.#dismissPopups(msg.connectionGen)
         return
       case WorkerInType.PointerEnter:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendPointerEnter(msg.surfaceId, msg.x, msg.y)
+        this.#inputTarget(msg)?.sendPointerEnter(msg.surfaceId, msg.x, msg.y)
         return
       case WorkerInType.PointerMotion:
         this.#server
@@ -230,9 +235,7 @@ export class CompositorWorkerSession {
           ?.pointerConstraints.lockOutcome(msg.token, msg.outcome)
         return
       case WorkerInType.TouchDown:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
+        this.#inputTarget(msg)?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
         return
       case WorkerInType.TouchMotion:
         this.#server
@@ -246,8 +249,7 @@ export class CompositorWorkerSession {
         this.#server?.getConnection(msg.connectionGen)?.sendTouchCancel()
         return
       case WorkerInType.KeyboardEnter:
-        this.#server?.getConnection(msg.connectionGen)?.sendKeyboardEnter(msg.surfaceId, msg.keys)
-        this.#server?.notifyKeyboardFocus(msg.connectionGen)
+        this.#enterKeyboard(msg, msg.keys)
         return
       case WorkerInType.KeyboardModifiers:
         this.#server
@@ -285,6 +287,24 @@ export class CompositorWorkerSession {
         this.dispose()
         return
     }
+  }
+
+  /**
+   * The client of a surface that input begins on, if the surface is still there. The page can name
+   * one that has just been destroyed, and its id may belong to a new one by now. An event with a
+   * dead object id ends a libwayland client.
+   */
+  #inputTarget(target: InputTarget): WaylandConnection | undefined {
+    const conn = this.#server?.getConnection(target.connectionGen)
+    const surface = conn?.surfaces.get(target.surfaceId)
+    return surface?.incarnation === target.surfaceIncarnation ? conn : undefined
+  }
+
+  #enterKeyboard(target: InputTarget, keys: readonly number[]): void {
+    const conn = this.#inputTarget(target)
+    if (!conn) return
+    conn.sendKeyboardEnter(target.surfaceId, keys)
+    this.#server?.notifyKeyboardFocus(target.connectionGen)
   }
 
   dispose(): void {
@@ -658,7 +678,7 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(connectionGen)
     if (!conn || conn.dead) return
     const surface = conn.surfaces.get(cursor.surfaceId)
-    if (!surface?.hold || surface.hold.buffer.destroyed) return
+    if (!surface?.hold) return
     const { hold } = surface
     const buf = hold.buffer
     const scale = surface.committedScale > 0 ? surface.committedScale : 1
@@ -678,14 +698,29 @@ export class CompositorWorkerSession {
       this.#queueCursor(connectionGen, async () => image)
       return
     }
-    conn.beginRead(hold)
+    const isHeld = hold.stage !== HoldStage.Ended && !buf.destroyed
+    if (isHeld) conn.beginRead(hold)
     this.#queueCursor(connectionGen, async () => {
       try {
-        return { ...image, pixels: await this.#readCursorPixels(conn, buf) }
+        return { ...image, pixels: await this.#cursorFrame(conn, hold, isHeld) }
       } finally {
-        conn.endRead(hold)
+        if (isHeld) conn.endRead(hold)
       }
     })
+  }
+
+  /** Reads a frame once, however often the client sets it as its cursor. */
+  async #cursorFrame(
+    conn: WaylandConnection,
+    hold: BufferHold,
+    isHeld: boolean,
+  ): Promise<ArrayBuffer> {
+    const known = this.#cursorPixels.get(hold)
+    if (known) return known
+    if (!isHeld) throw new Error('the client has its cursor buffer back')
+    const pixels = await this.#readCursorPixels(conn, hold.buffer)
+    this.#cursorPixels.set(hold, pixels)
+    return pixels
   }
 
   /** An image that cannot be read is skipped, which leaves the cursor as it was. */
@@ -693,8 +728,8 @@ export class CompositorWorkerSession {
     this.#turns.run([cursorTurnKey(connectionGen)], async () => {
       const cursor = await read()
       if (!this.#server?.getConnection(connectionGen)) return
-      const transfer = cursor.pixels ? [cursor.pixels] : []
-      this.#emit({ type: WorkerOutType.CursorUpdated, cursor }, transfer)
+      // Copied and not transferred, because `#cursorPixels` keeps them. They are small.
+      this.#emit({ type: WorkerOutType.CursorUpdated, cursor })
     })
   }
 

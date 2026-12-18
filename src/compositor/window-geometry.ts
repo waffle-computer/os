@@ -5,13 +5,13 @@ import type { SurfaceState } from './surface'
 import { ProtocolError } from './wire'
 import type { XdgSurfaceState } from './xdg'
 
-/** The area a committed surface and its subsurfaces cover, or `null` without a buffer. */
+/** The area that a surface and its subsurfaces cover as the client drew them, if it did. */
 function treeBounds(surface: SurfaceState): Rect | null {
-  const buffer = surface.committedBuffer
-  if (!buffer) return null
+  const { drawnSize } = surface
+  if (!drawnSize) return null
   const size = logicalSurfaceSize({
-    width: buffer.width,
-    height: buffer.height,
+    width: drawnSize.width,
+    height: drawnSize.height,
     scale: surface.committedScale,
     transform: surface.committedTransform,
     viewport: surface.committedViewport,
@@ -27,36 +27,16 @@ function treeBounds(surface: SurfaceState): Rect | null {
   return bounds
 }
 
-interface CommittedFrame {
-  /** The commit put a new buffer on the surface. */
-  readonly frameArrived: boolean
-  /** The server dropped the commit's buffer, so the old image stays on screen. */
-  readonly frameDiscarded: boolean
-}
-
-/** Takes the client's request, unless it waits for a frame that this commit did not bring. */
-function takeRequest(xdgSurface: XdgSurfaceState, commit: CommittedFrame): Rect | null {
-  const request = xdgSurface.pendingGeometry
-  if (commit.frameDiscarded) {
-    if (request) xdgSurface.geometryAwaitsFrame = true
-    return null
-  }
-  if (xdgSurface.geometryAwaitsFrame && !commit.frameArrived) return null
-  xdgSurface.pendingGeometry = null
-  xdgSurface.geometryAwaitsFrame = false
-  return request
-}
-
 /**
  * Takes the window geometry that the client set, once a commit has applied to the whole tree.
  *
  * It is cut to what the client's surfaces cover at that moment, and then holds until it is set
- * again. One sent with a discarded frame waits for the next frame, as it was not meant for the
- * image still on screen.
+ * again. The page shows it with the frame of that commit, or with a later one if that got lost.
  */
-export function commitWindowGeometry(xdgSurface: XdgSurfaceState, commit: CommittedFrame): void {
-  const request = takeRequest(xdgSurface, commit)
+export function commitWindowGeometry(xdgSurface: XdgSurfaceState): void {
+  const request = xdgSurface.pendingGeometry
   if (!request) return
+  xdgSurface.pendingGeometry = null
   const bounds = treeBounds(xdgSurface.surface)
   const window = bounds && intersectRect(request, bounds)
   if (!window) {
@@ -70,8 +50,8 @@ export function commitWindowGeometry(xdgSurface: XdgSurfaceState, commit: Commit
 }
 
 /**
- * The part of a surface that is the window as of its last commit, or `null` without a buffer. The
- * page works out its own for a client that never set one, from the frames that it has.
+ * The part of a surface that is the window as the client last drew it, or `null` before it did.
+ * The page works out its own for a client that never set one, from the frames that it has.
  */
 export function windowGeometry(xdgSurface: XdgSurfaceState): Rect | null {
   return xdgSurface.setGeometry ?? treeBounds(xdgSurface.surface)

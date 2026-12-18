@@ -1,3 +1,4 @@
+import { sameSize, type Size } from '../wm/engine/geometry'
 import type { CommittedWebGpuBufferSnapshot } from './ports'
 import {
   WaffleWebgpuManagerV1Error,
@@ -293,18 +294,17 @@ export class WebGpuManager {
     this.#callbacks.sendBufferRelease(buffer.id)
   }
 
-  discardRevokedAttachment(state: PendingSurfaceState): boolean {
+  discardRevokedAttachment(state: PendingSurfaceState): void {
     const buffer = state.pendingBuffer
-    if (buffer?.kind !== BufferKind.WebGpu || buffer.binding.active) return false
+    if (buffer?.kind !== BufferKind.WebGpu || buffer.binding.active) return
     state.pendingBuffer = null
     state.attachChanged = false
-    state.frameDiscarded = true
+    state.lostFrame = { width: buffer.width, height: buffer.height }
     state.surfaceDamage = []
     state.bufferDamage = []
     this.#release(buffer)
     this.#callbacks.retire(state.frameCallbacks, Math.round(performance.now()))
     state.frameCallbacks = []
-    return true
   }
 
   replaceAttachment(buffer: WebGpuBuffer): void {
@@ -326,17 +326,18 @@ export class WebGpuManager {
     this.abandonPendingBuffer(buffer)
   }
 
-  /** The window was asked for a new size. `current` is the one it has, if it is mapped. */
-  resize(
-    surface: SurfaceState,
-    width: number,
-    height: number,
-    current: { readonly width: number; readonly height: number } | null,
-  ): void {
+  /**
+   * The client agreed to a size for its window, which ends the binding if it has to draw at
+   * another size for that. `current` is the size of the window, if it has drawn one. A client may
+   * have picked that size itself, so one that is asked for the same as before has no news either.
+   */
+  resize(surface: SurfaceState, { width, height }: Size, current: Size | null): void {
     if (width <= 0 || height <= 0) return
-    const previous = surface.configuredSize ?? current
-    surface.configuredSize = { width, height }
-    if (!previous || (previous.width === width && previous.height === height)) return
+    const asked = surface.configuredSize
+    const next = { width, height, isAnswered: false }
+    surface.configuredSize = next
+    const drawsAt = asked && !asked.isAnswered ? asked : current
+    if (!drawsAt || sameSize(drawsAt, next) || (asked && sameSize(asked, next))) return
     surface.resizeGeneration++
     const binding = this.#bindingsBySurface.get(surface.id)
     if (binding) this.revokeBinding(binding.bindingKey, WaffleWebgpuSurfaceV1RevokeReason.Resized)

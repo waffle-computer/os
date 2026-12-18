@@ -237,8 +237,6 @@ test('a touch ends outside its window though its subsurface moved to another', a
     .toEqual({ 10: [first, '13 red at 40,30'], 40: [second] })
   // The second window opened over the subsurface, so this raises the first.
   await clickWindow(page)
-  // The browser would take a drag of this length for a pan, and cancel the touch.
-  await page.addStyleTag({ content: '.wayland-surface-host { touch-action: none }' })
   const devtools = await page.context().newCDPSession(page)
   const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', touchPoints: Point[]) =>
     devtools.send('Input.dispatchTouchEvent', { type, touchPoints })
@@ -246,6 +244,7 @@ test('a touch ends outside its window though its subsurface moved to another', a
   await touch('touchStart', [{ x, y }])
   const moved = [second, '13 red at 4,6']
   await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [first], 40: moved })
+  // A browser that may pan here takes a drag of this length for one, and cancels the touch.
   await touch('touchMove', [{ x: x + 10, y }])
   await touch('touchMove', [{ x: x + PICTURE_SIZE, y }])
   await touch('touchEnd', [])

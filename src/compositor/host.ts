@@ -462,6 +462,7 @@ export class CompositorHost {
       type: WorkerInType.KeyboardEnter,
       connectionGen: next.connectionGen,
       surfaceId: next.surfaceId,
+      surfaceIncarnation: next.surfaceIncarnation,
       keys: this.#keyboard.heldKeycodes,
     })
     const tiState = this.#textInputStates.get(next.connectionGen)
@@ -976,7 +977,9 @@ export class CompositorHost {
   #hitTest(rootKey: string, x: number, y: number): InputHit | null {
     const hit = this.#trees.hitTest(rootKey, x, y)
     const mounted = hit && this.#surfaces.get(hit.key)
-    return mounted ? { ...hit, surfaceId: mounted.surfaceId } : null
+    if (!mounted) return null
+    const { connectionGen, surfaceId, surfaceIncarnation } = mounted
+    return { ...hit, connectionGen, surfaceId, surfaceIncarnation }
   }
 
   /**
@@ -1194,6 +1197,7 @@ export class CompositorHost {
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
     const { key, payload: first, frame } = arrivals[0]!
     this.#fitRoots(arrivals[0])
+    // A frame answers a configure even if the window covers the same as before.
     const win = frame === CommitFrame.Arrived && this.#windowBySurface.get(key)
     if (win) this.#commitSize(win, win.committed, first.answers)
     this.#movePopup(key, first.popupGeometry)
@@ -1243,11 +1247,7 @@ export class CompositorHost {
     return surface && pixels ? { payload, surface, frame: pixels } : null
   }
 
-  /**
-   * Fits each window and popup that changed to what its surfaces cover now. Only the commit of a
-   * window itself answers a configure, and only with the frame that it is about: when something
-   * else changes the window's size, that comes with the old answer.
-   */
+  /** Fits each window and popup that changed to what its surfaces cover now. */
   #fitRoots(commit?: ArrivedCommit): void {
     for (const fitted of this.#trees.fit()) {
       placeRoot(fitted)
@@ -1255,10 +1255,21 @@ export class CompositorHost {
       if (!win) continue
       // The text caret goes with the surface, also when the window manager hears nothing below.
       if (fitted.moved && win === this.#focusedWayland) this.#syncImeOrigin(win)
-      const isAnswer = commit?.key === fitted.key && !this.#trees.isOutdated(fitted.key)
+      const isAnswer = commit?.key === fitted.key && this.#isAnswer(commit, win, fitted.window)
       const answers = isAnswer ? commit.payload.answers : win.answers
       this.#commitSize(win, fitted.window, answers)
     }
+  }
+
+  /**
+   * Whether a commit of the window itself shows how it answers its last configure: with a frame,
+   * or with another size, which a viewport can give it. After any other commit the client may still
+   * be about to draw what it agreed to, so the window manager holds on to what it asked for. The
+   * client never waits for that.
+   */
+  #isAnswer({ key, frame }: ArrivedCommit, win: MountedWindow, size: Size): boolean {
+    if (frame === CommitFrame.Arrived) return true
+    return !this.#trees.isOutdated(key) && !sameSize(win.committed, size)
   }
 
   /** Frames that change nothing stop here: a 60 FPS client must not cost a WM solve each (#22). */

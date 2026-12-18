@@ -56,6 +56,8 @@ export interface InputFocusState {
   pointerEnterSerial: number | null
   keyboardSurfaceId: number | null
   keyboardEnterSerial: number | null
+  /** The touches that clients were told of and that have not ended. */
+  readonly touchIds: Set<number>
   validInputSerials: Set<number>
 }
 
@@ -65,6 +67,7 @@ export function createInputFocusState(): InputFocusState {
     pointerEnterSerial: null,
     keyboardSurfaceId: null,
     keyboardEnterSerial: null,
+    touchIds: new Set(),
     validInputSerials: new Set(),
   }
 }

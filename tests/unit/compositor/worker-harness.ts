@@ -3,9 +3,11 @@ import {
   DEFAULT_OUTPUT_CONFIG,
   InterfaceName,
   WlCallbackEvent,
+  WlDisplayEvent,
   WlDisplayRequest,
   WorkerInType,
   WorkerOutType,
+  type InputTarget,
   type SurfaceCommitPayload,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
@@ -15,6 +17,7 @@ const BYTES_PER_PIXEL = 4
 const WORD_BYTES = 4
 const FRAME_HEADER_WORDS = 2
 const HANG_CAP_MS = 4000
+const DISPLAY_OBJECT = 1
 /** Above every id that a test gives its objects. */
 const FIRST_SYNC_ID = 100_000
 
@@ -171,6 +174,21 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     await waitFor(done, 'the worker to handle the requests')
   }
 
+  /** Sends requests of which one ends the client, and returns the error it was told. */
+  async function fail(
+    client: number,
+    requests: readonly Uint8Array[],
+  ): Promise<{ readonly objectId: number; readonly code: number }> {
+    const errors = () =>
+      events(client).filter(
+        (e) => e.objectId === DISPLAY_OBJECT && e.opcode === WlDisplayEvent.Error,
+      )
+    push(client, requests)
+    await waitFor(() => errors().length > 0, 'a protocol error')
+    const [objectId, code] = errors()[0]!.args
+    return { objectId: objectId!, code: code! }
+  }
+
   /** Closes the client's socket, and returns once the worker has dropped the client. */
   async function disconnect(client: number): Promise<void> {
     push(client, [])
@@ -185,6 +203,7 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     disconnect,
     push,
     send,
+    fail,
     events,
     waitFor,
     hold: (width: number) => heldWidths.add(width),
@@ -209,6 +228,18 @@ export type ReadGate = ReturnType<typeof createReadGate>
 
 function describeUpdate(update: SurfaceCommitPayload): string {
   return update.unmapped ? `${update.surfaceId} unmapped` : String(update.surfaceId)
+}
+
+/** What input for a surface names, as the host knows it from the last commit. */
+export function inputTarget(emitted: readonly WorkerOutMessage[], surfaceId: number): InputTarget {
+  const commits = emitted.flatMap((message) => {
+    if (message.type === WorkerOutType.SurfaceCommit) return [message.payload]
+    return message.type === WorkerOutType.SurfaceTreeCommit ? message.updates : []
+  })
+  const last = commits.findLast((commit) => commit.surfaceId === surfaceId)
+  if (!last) throw new Error(`surface ${surfaceId} has not committed`)
+  const { connectionGen, surfaceIncarnation } = last
+  return { connectionGen, surfaceId, surfaceIncarnation }
 }
 
 /** The surfaces of each commit message, in the order the host receives them. */

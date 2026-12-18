@@ -93,6 +93,7 @@ export {
   PixelFormatName,
   WorkerInType,
   WorkerOutType,
+  type InputTarget,
   type PackedDamageRect,
   type PixelFormatNameValue,
   type SurfaceCommitPayload,
