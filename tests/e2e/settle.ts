@@ -7,6 +7,8 @@ import { current, screen, type Fixture } from './workspace'
 const SETTLE_CAP_MS = 30_000
 /** How long a stuck page has to describe itself before it counts as unresponsive. */
 const REPORT_CAP_MS = 5_000
+/** How long the lock query has, so that a stuck lock manager cannot hide the session's state. */
+const LOCKS_CAP_MS = 2_000
 /** Lines of the console the failure shows. */
 const SCREEN_TAIL_LINES = 3
 /** The id that ends a per-Worker lock name, such as an I/O Worker's exit lock. */
@@ -18,10 +20,13 @@ const Outcome = { Settled: 'settled', Stalled: 'stalled' } as const
 const Hold = {
   /** The session still offers it: the guest is stopping, or a reset is removing home. */
   Held: 'held',
-  /** The session let it go and its disposal has not finished. */
+  /** The session let it go and has not begun its disposal. */
   LettingGo: 'letting go',
-  /** Disposed: presence is being left, or the next boot runs. */
-  Disposed: 'disposed',
+  /**
+   * Its disposal has begun and may still run; after it, presence is left or the next boot runs.
+   * The runtime's public flag is set when disposal begins, so it cannot tell these apart.
+   */
+  DisposalBegun: 'disposal begun',
   /** The session held no runtime. */
   None: 'none',
 } as const
@@ -65,28 +70,31 @@ async function describe(
   held: JSHandle<Runtime | undefined>,
 ): Promise<string> {
   const facts = await session.evaluate(
-    async (s, { runtime, holds }) => {
+    (s, { runtime, holds }) => {
       const { phase, wait, message, bootId, closing } = s.state
       const where = () => {
         if (!runtime) return holds.None
         if (s.runtime === runtime) return holds.Held
-        return runtime.disposed ? holds.Disposed : holds.LettingGo
+        return runtime.disposed ? holds.DisposalBegun : holds.LettingGo
       }
-      const { held: owned = [], pending = [] } = await navigator.locks.query()
-      const names = (locks: readonly LockInfo[]) =>
-        locks.map(({ name = '', mode = '' }) => ({ name, mode }))
-      return {
-        state: { phase, wait, message, bootId, closing },
-        runtime: where(),
-        held: names(owned),
-        pending: names(pending),
-      }
+      return { state: { phase, wait, message, bootId, closing }, runtime: where() }
     },
     { runtime: held, holds: Hold },
   )
   const tail = (await screen(page)).split('\n').slice(-SCREEN_TAIL_LINES)
-  const locks = { held: tally(facts.held), pending: tally(facts.pending) }
-  return JSON.stringify({ state: facts.state, runtime: facts.runtime, locks, console: tail })
+  const locks = await capped(pageLocks(page), LOCKS_CAP_MS, 'The lock query did not answer.')
+  return JSON.stringify({ ...facts, locks, console: tail })
+}
+
+/** The Web Locks the page's origin holds and waits for. */
+async function pageLocks(page: Page) {
+  const { held, pending } = await page.evaluate(async () => {
+    const { held: owned = [], pending: waiting = [] } = await navigator.locks.query()
+    const names = (locks: readonly LockInfo[]) =>
+      locks.map(({ name = '', mode = '' }) => ({ name, mode }))
+    return { held: names(owned), pending: names(waiting) }
+  })
+  return { held: tally(held), pending: tally(pending) }
 }
 
 /** Locks by name, without per-Worker ids, and mode, each with how many locks share it. */
