@@ -109,12 +109,12 @@ test('ConfirmBar serializes requests, ignores global keys, cancels on Escape/abo
     danger: true,
   })
   expect(barEl.hidden).toBe(false)
-  expect(bar.activeId).toBe('reset')
+  expect(barEl.dataset.confirmId).toBe('reset')
 
   const enter = keyDown(doc.body, 'Enter')
   expect(enter.defaultPrevented).toBe(false)
   expect(enter.propagationStopped).toBe(false)
-  expect(bar.activeId).toBe('reset')
+  expect(barEl.dataset.confirmId).toBe('reset')
 
   // Concurrent confirmation rejects with ConfirmBusyError (EBUSY).
   await expect(
@@ -143,7 +143,7 @@ test('ConfirmBar serializes requests, ignores global keys, cancels on Escape/abo
   const confirmBtn = actions.children.find((btn) => btn.dataset.action === 'confirm')!
   confirmBtn.focus()
   expect(keyDown(confirmBtn, 'Enter').defaultPrevented).toBe(false)
-  expect(bar.activeId).toBe('reset')
+  expect(barEl.dataset.confirmId).toBe('reset')
   confirmBtn.click()
   expect(await third).toBe(true)
   expect(barEl.hidden).toBe(true)
@@ -153,6 +153,58 @@ test('ConfirmBar serializes requests, ignores global keys, cancels on Escape/abo
   expect(summarizeHeldPaths(['/a', '/b'])).toBe('/a, /b')
   expect(summarizeHeldPaths(['/a', '/b', '/c', '/d', '/e'])).toBe('/a, /b, /c (+2 more)')
 
+  bar.dispose()
+})
+
+test('a banner waits for the answer to a confirmation, and one that was up comes back', async () => {
+  const { h, doc, bar, barEl } = barBeforeStage()
+  const notice = (title: string): BannerOptions => ({ id: 'notice', title, actions: [] })
+  const ask = () => bar.request({ id: 'reset', title: 'Delete?', confirmLabel: 'Reset' })
+  const shown = () => (barEl.hidden ? null : barEl.children[0]!.children[0]!.textContent)
+
+  const first = ask()
+  bar.showBanner(notice('Terminal 2 could not open.'))
+  expect(shown()).toBe('Delete?')
+  expect(h.engine.layers).toHaveLength(1)
+  keyDown(doc.body, 'Escape')
+  expect(await first).toBe(false)
+  expect(shown()).toBe('Terminal 2 could not open.')
+
+  // The latest one counts, whether it came before the confirmation or during it.
+  const second = ask()
+  expect(shown()).toBe('Delete?')
+  bar.showBanner(notice('Terminal 3 could not open.'))
+  barEl.children[1]!.children.find((button) => button.dataset.action === 'confirm')!.click()
+  expect(await second).toBe(true)
+  expect(shown()).toBe('Terminal 3 could not open.')
+
+  // What was dismissed in the meantime stays away, and so does everything when the session stops.
+  const third = ask()
+  bar.dismissBanner('notice')
+  expect(shown()).toBe('Delete?')
+  keyDown(doc.body, 'Escape')
+  expect(await third).toBe(false)
+  expect(shown()).toBeNull()
+  const fourth = ask()
+  bar.showBanner(notice('Terminal 4 could not open.'))
+  bar.cancelAll()
+  expect(await fourth).toBe(false)
+  expect(shown()).toBeNull()
+  bar.dispose()
+})
+
+test('a recovery banner that waited takes focus and its keys once it is shown', async () => {
+  const { doc, bar, barEl } = barBeforeStage()
+  const runs: string[] = []
+  const answer = bar.request({ id: 'reset', title: 'Delete?', confirmLabel: 'Reset' })
+  bar.showBanner(haltedBanner(runs))
+  expect(doc.activeElement).not.toBe(barEl)
+  expect(keyDown(doc.body, 'Enter').defaultPrevented).toBe(false)
+  keyDown(doc.body, 'Escape')
+  expect(await answer).toBe(false)
+  expect(doc.activeElement).toBe(barEl)
+  keyDown(barEl, 'Enter')
+  expect(runs).toEqual(['boot'])
   bar.dispose()
 })
 

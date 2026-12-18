@@ -23,8 +23,8 @@ class BarSpy {
     this.activeId = options.id
   }
 
-  dismissBanner(id?: string): void {
-    if (id === undefined || id === this.activeId) this.activeId = undefined
+  dismissBanner(id: string): void {
+    if (id === this.activeId) this.activeId = undefined
   }
 
   request(options: ConfirmRequestOptions): Promise<boolean> {

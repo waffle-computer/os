@@ -44,7 +44,7 @@ const RecoveryAction = {
   Dismiss: 'dismiss',
 } as const
 
-const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
+const RECOVERY_IDS = Object.values(RecoveryBanner)
 
 const Text = {
   Booting: 'Booting',
@@ -228,8 +228,7 @@ export class Recovery {
   /** The session moved on: the status follows, and a recovery banner no longer applies. */
   #progress(status: string): void {
     this.#status.announce(status)
-    const shown = this.#bar.activeId
-    if (shown !== undefined && RECOVERY_IDS.has(shown)) this.#bar.dismissBanner(shown)
+    for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
   }
 
   /**
