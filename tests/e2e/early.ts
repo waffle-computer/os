@@ -15,9 +15,15 @@ export async function openWithoutTerminal(page: Page) {
   return wasm
 }
 
+interface Answer {
+  readonly open: boolean
+  /** What the session throws in place of a plain refusal. */
+  readonly error?: string
+}
+
 interface Requests {
   /** One for each window that asked for a terminal. */
-  readonly answers: ((open: boolean) => void)[]
+  readonly answers: ((answer: Answer) => void)[]
   /** How many of the terminals opened were closed. */
   closed: number
 }
@@ -32,9 +38,11 @@ export async function queueTerminals(page: Page) {
     const requests: Requests = { answers: [], closed: 0 }
     const open = s.openExtraTerminal.bind(s)
     s.openExtraTerminal = async (...args) => {
-      const answer = Promise.withResolvers<boolean>()
-      requests.answers.push(answer.resolve)
-      const port = (await answer.promise) ? await open(...args) : null
+      const answered = Promise.withResolvers<Answer>()
+      requests.answers.push(answered.resolve)
+      const answer = await answered.promise
+      if (answer.error) throw new Error(answer.error)
+      const port = answer.open ? await open(...args) : null
       if (!port) return null
       const close = async () => {
         await port.close()
@@ -45,15 +53,18 @@ export async function queueTerminals(page: Page) {
     return requests
   })
   const asked = () => requests.evaluate(({ answers }) => answers.length)
-  const answer = async (index: number, open: boolean) => {
+  const send = async (index: number, answer: Answer) => {
     await expect.poll(asked).toBeGreaterThan(index)
-    await requests.evaluate(({ answers }, args) => answers[args.index]!(args.open), { index, open })
+    await requests.evaluate(({ answers }, args) => answers[args.index]!(args.answer), {
+      index,
+      answer,
+    })
   }
   return {
     asked,
     closed: () => requests.evaluate(({ closed }) => closed),
-    open: (index: number) => answer(index, true),
-    refuse: (index: number) => answer(index, false),
+    open: (index: number) => send(index, { open: true }),
+    refuse: (index: number, error?: string) => send(index, { open: false, error }),
   }
 }
 

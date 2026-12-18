@@ -34,8 +34,8 @@ export const LiveConfirm = {
   Clipboard: 'clipboard',
 } as const
 
-/** What a boot has to tell the user, shown over the live shell until it is dismissed. */
-export const BOOT_NOTICE = 'boot-notice'
+/** Something to tell the user over a live shell, such as why the boot is a fresh one. */
+export const NOTICE = 'notice'
 
 const RecoveryAction = {
   Boot: 'boot',
@@ -130,7 +130,7 @@ export class Recovery {
    * every shell mode. A boot the session started by itself leaves no older banner behind.
    */
   booting(state?: Pick<State, 'message' | 'wait'>): void {
-    this.#bar.dismissBanner(BOOT_NOTICE)
+    this.#bar.dismissBanner(NOTICE)
     const message = state?.message ?? Text.Booting
     if (state?.wait === undefined) {
       this.#progress(message)
@@ -155,15 +155,19 @@ export class Recovery {
    * per boot: Ready is published again for the same one, which must not bring the notice back.
    */
   opened(state: State): void {
-    if (!state.message) return
+    if (state.message) this.notice(state.message)
+  }
+
+  /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
+  notice(message: string): void {
     this.#bar.showBanner({
-      id: BOOT_NOTICE,
-      title: state.message,
+      id: NOTICE,
+      title: message,
       actions: [
         {
           id: RecoveryAction.Dismiss,
           label: 'Dismiss',
-          onClick: () => this.#bar.dismissBanner(BOOT_NOTICE),
+          onClick: () => this.#bar.dismissBanner(NOTICE),
         },
       ],
     })

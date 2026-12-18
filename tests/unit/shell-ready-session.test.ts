@@ -1,5 +1,5 @@
 import { BootOutcomeKind } from '@waffle-os/runtime'
-import { expect, test } from 'bun:test'
+import { expect, jest, test } from 'bun:test'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
@@ -167,13 +167,44 @@ test('a second boot waits for its own console prompt and gets none of the first 
   await halt(harness)
 })
 
-test('a parked session keeps held input for the prompt, and closing it ends the shell', async () => {
-  const harness = await booted()
-  const { session, fs, options, boots } = harness
-  const setParked = (parked: boolean) => {
+function parking({ fs, options }: Harness) {
+  return (parked: boolean) => {
     fs.state = { status: 'ready', parked }
     options.at(-1)!.filesystem!.onStateChange!(fs.state)
   }
+}
+
+/** Longer than any wait for a prompt. */
+const LONG = 10 * 60_000
+
+test('no shell becomes ready while parked; each has its own wait left afterwards', async () => {
+  jest.useFakeTimers()
+  const harness = await booted()
+  const peer = await init(harness)
+  const setParked = parking(harness)
+  try {
+    const before = (await opened(harness, peer)).port.io
+    setParked(true)
+    const during = (await opened(harness, peer)).port.io
+    const shells = [harness.session.console, before, during]
+    const readiness = () => shells.map((shell) => shell.readiness)
+    jest.advanceTimersByTime(LONG)
+    expect(readiness()).toEqual(shells.map(() => ShellReadiness.Starting))
+
+    setParked(false)
+    expect(readiness()).toEqual(shells.map(() => ShellReadiness.Starting))
+    jest.advanceTimersByTime(LONG)
+    expect(readiness()).toEqual(shells.map(() => ShellReadiness.Ready))
+  } finally {
+    jest.useRealTimers()
+  }
+  await halt(harness)
+})
+
+test('a parked session keeps held input for the prompt, and closing it ends the shell', async () => {
+  const harness = await booted()
+  const { session, boots } = harness
+  const setParked = parking(harness)
   setParked(true)
   const sent = session.writeInput(COMMAND)
   expect(session.console.readiness).toBe(ShellReadiness.Starting)

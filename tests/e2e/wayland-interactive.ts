@@ -17,6 +17,7 @@ import {
   XdgPositionerGravity,
   XdgPositionerRequest,
   XdgSurfaceRequest,
+  XdgWmBaseEvent,
   XdgWmBaseRequest,
   ZwpTextInputManagerV3Request,
   ZwpTextInputV3Request,
@@ -46,6 +47,11 @@ const setGeometry = (xdgSurface: number, rect: Rect | undefined) =>
       ])
     : new Uint8Array()
 
+export interface InteractiveGuestOptions {
+  /** Whether a text field has the focus in the app. It binds the text input either way. */
+  readonly textField?: boolean
+}
+
 /**
  * Assemble a real Wasm Wayland interactive guest exercising:
  * - wl_keyboard.keymap (XKB v1 FD received over SCM_RIGHTS)
@@ -56,6 +62,7 @@ const setGeometry = (xdgSurface: number, rect: Rect | undefined) =>
  */
 export async function buildWaylandInteractiveGuestWasm(
   geometry?: InteractiveGuestGeometry,
+  { textField = true }: InteractiveGuestOptions = {},
 ): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
@@ -160,7 +167,7 @@ export async function buildWaylandInteractiveGuestWasm(
   )
 
   // zwp_text_input_v3 enable + cursor rect + commit
-  const batchEnableIme = concatWaylandBytes([
+  const enableIme = concatWaylandBytes([
     encodeWaylandReq(16, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Enable),
     encodeWaylandReq(
       16,
@@ -170,6 +177,10 @@ export async function buildWaylandInteractiveGuestWasm(
     ),
     encodeWaylandReq(16, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Commit),
   ])
+  const batchEnableIme = textField ? enableIme : new Uint8Array()
+
+  // xdg_wm_base.pong(serial at offset 8)
+  const batchPong = encodeWaylandReq(5, InterfaceName.XdgWmBase, XdgWmBaseRequest.Pong, [0])
 
   // Create data source + offer + set_selection (serial patched at offset setSelSerialOff)
   const createSourcePart = concatWaylandBytes([
@@ -244,6 +255,7 @@ export async function buildWaylandInteractiveGuestWasm(
   (data (i32.const 0x0b00) "${toWatHex(batchSetSelection)}")
   (data (i32.const 0x0c00) "${toWatHex(batchDestroyPopup)}")
   (data (i32.const 0x0c80) "${toWatHex(receiveTemplate)}")
+  (data (i32.const 0x0d00) "${toWatHex(batchPong)}")
 
   ;; 0x0100: sockFd, 0x0104: memfd, 0x0108: outLen, 0x010c: outFlags, 0x0110: outFdCount
   ;; 0x0114: mainMapped, 0x0118: selectionPublished, 0x011c: popupDestroyed
@@ -526,6 +538,14 @@ export async function buildWaylandInteractiveGuestWasm(
             ;; 10) xdg_toplevel(12).close(op 1): exit cleanly
             (if (i32.and (i32.eq (local.get $obj) (i32.const 12)) (i32.eq (local.get $op) (i32.const 1)))
               (then (br $exit_loop))
+            )
+
+            ;; 11) xdg_wm_base(5).ping: answer with its serial
+            (if (i32.and (i32.eq (local.get $obj) (i32.const 5)) (i32.eq (local.get $op) (i32.const ${XdgWmBaseEvent.Ping})))
+              (then
+                (i32.store (i32.const 0x0d08) (i32.load (i32.add (i32.const 0x1008) (local.get $off))))
+                (call $send_all (local.get $sock) (i32.const 0x0d00) (i32.const ${batchPong.byteLength}) (i32.const 0) (i32.const 0))
+              )
             )
 
             (local.set $off (i32.add (local.get $off) (local.get $sz)))
