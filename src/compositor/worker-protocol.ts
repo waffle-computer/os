@@ -104,6 +104,8 @@ export interface SurfaceCommitPayload {
   readonly pixels: ArrayBuffer | null
   readonly packedRects: readonly PackedDamageRect[]
   readonly fullFrame: boolean
+  /** The surface has a newer buffer, whose pixels come once it has a role that shows them. */
+  readonly bufferWaits: boolean
   readonly unmapped: boolean
   readonly inputRegion: readonly Rect[] | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]

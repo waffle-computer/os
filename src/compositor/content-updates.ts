@@ -208,6 +208,7 @@ function describeCommit(
     webGpuBuffer: committed?.kind === BufferKind.WebGpu ? webGpu.snapshotBuffer(committed) : null,
     bufferChanged: state.attachChanged,
     bufferNeedsRead: unread && isDrawn(surface),
+    bufferWaits: unread && committed.kind === BufferKind.Shm && !isDrawn(surface),
     surfaceDamage: state.surfaceDamage,
     bufferDamage: state.bufferDamage,
     bufferScale: surface.committedScale,

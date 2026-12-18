@@ -90,7 +90,7 @@ describe('input of a window with subsurfaces', () => {
     const scroll = (x: number, y: number, init = {}) =>
       clientGets(page(), () => page().pointer('wheel', Id.Parent, x, y, { deltaY: 3, ...init }))
     expect(await scroll(7, 6)).toEqual(['enter 12 at 1,2', 'scroll 3'])
-    expect(await scroll(1, 1, LEFT_HELD)).toEqual(['scroll 3'])
+    expect(await scroll(1, 1, LEFT_HELD)).toEqual(['motion to -5,-3', 'scroll 3'])
     expect(await scroll(1, 1)).toEqual(['leave 12', 'enter 10 at 1,1', 'scroll 3'])
   })
 

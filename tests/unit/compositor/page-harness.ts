@@ -33,13 +33,20 @@ function cutsOf(clipPath: string | undefined): readonly number[] {
 interface ShownLayer {
   readonly z: number
   readonly shown: string
-  /** The canvas's box, from the corner of the root surface. */
+}
+
+/** A canvas on the page, from the corner of the root surface, and the width of its frame. */
+interface Box {
   readonly box: ModelRect
-  readonly frameWidth: number
+  readonly frameWidth: number | undefined
+}
+
+function boxOf({ style }: FakeElement): ModelRect {
+  return { x: px(style.left), y: px(style.top), width: px(style.width), height: px(style.height) }
 }
 
 /** The element of a window or popup that has its canvases. A window is that element itself. */
-function surfaceHostIn(root: FakeElement): FakeElement | undefined {
+function surfaceHostIn(root: FakeElement): FakeElement | null {
   return root.findFirst((element) => element.classList.contains('wayland-surface-host'))
 }
 
@@ -78,9 +85,17 @@ export class Page {
     return (this.#shown().get(rootSurface) ?? []).map(({ z }) => z)
   }
 
-  /** The canvases that a window or popup shows, as the page lays them out, with their frames. */
-  boxes(rootSurface: number): readonly Pick<ShownLayer, 'box' | 'frameWidth'>[] {
-    return this.#shown().get(rootSurface) ?? []
+  /** The canvases that the page lays out in a window or popup, also before their frames arrive. */
+  boxes(rootSurface: number): readonly Box[] {
+    const root = this.#rootOf(rootSurface)
+    if (!root || isHidden(root)) return []
+    const { canvases, visible } = this.host.display
+    const here = new Map([[root, true]])
+    return Array.from(canvases).flatMap(([id, element]) => {
+      const canvas = element as unknown as FakeElement
+      if (isHidden(canvas) || !this.#layersAround(here, canvas)) return []
+      return [{ box: boxOf(canvas), frameWidth: visible.get(id)?.width }]
+    })
   }
 
   /**
@@ -112,13 +127,9 @@ export class Page {
     for (const [id, frame] of this.host.display.visible) {
       const canvas = this.host.display.canvases.get(id) as unknown as FakeElement | undefined
       if (!canvas || isHidden(canvas)) continue
-      const { left, top, width, height, zIndex, visibility } = canvas.style
-      expect(visibility).not.toBe('hidden')
-      const layers = this.#layersAround(roots, canvas)
-      const surfaceId = Number(canvas.dataset.surface)
-      const box = { x: px(left), y: px(top), width: px(width), height: px(height) }
-      const shown = layer(surfaceId, frame.width, box.x, box.y)
-      layers?.push({ z: px(zIndex), shown, box, frameWidth: frame.width })
+      const { x, y } = boxOf(canvas)
+      const shown = layer(Number(canvas.dataset.surface), frame.width, x, y)
+      this.#layersAround(roots, canvas)?.push({ z: px(canvas.style.zIndex), shown })
     }
     return new Map(
       Array.from(roots, ([element, layers]) => [

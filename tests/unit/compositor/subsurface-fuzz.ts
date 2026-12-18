@@ -403,9 +403,10 @@ export class SubsurfaceFuzz {
     for (const { id, setsGeometry } of this.#roots) {
       const boxes = this.#page.boxes(id)
       if (boxes.length === 0) continue
-      if (!setsGeometry) expect(this.#page.window(id)).toEqual(boxAround(boxes.map((b) => b.box)))
+      const covered = boxAround(boxes.map((b) => b.box))
+      if (!setsGeometry) expect(this.#page.window(id)).toEqual(covered)
       if (this.#page.host.display.inFlight > 0) continue
-      expect(boxes.map(({ box }) => box.width)).toEqual(boxes.map((b) => b.frameWidth))
+      expect(boxes.map((b) => b.frameWidth)).toEqual(boxes.map((b) => b.box.width))
     }
   }
 
@@ -418,7 +419,7 @@ export class SubsurfaceFuzz {
     await this.#page.shows(this.#expectedScreen())
     this.#checkFit()
     await this.#checkWindows()
-    this.#checkOrder()
+    await this.#checkOrder()
     this.#checkRetired()
     await this.#checkCallbacks()
     const roots = this.#mapped().map(({ id }) => id)
@@ -439,23 +440,36 @@ export class SubsurfaceFuzz {
     )
   }
 
-  /** A commit may change nothing but the window, so this is worth a wait of its own. */
   async #checkWindows(): Promise<void> {
-    const windows = () => this.#mapped().map(({ id }) => this.#page.window(id))
-    const expected = JSON.stringify(this.#mapped().map(({ id }) => this.#model.window(id)))
-    await this.#page.until(
-      () => JSON.stringify(windows()) === expected,
-      () => `the windows ${expected}, not ${JSON.stringify(windows())}`,
+    await this.#matches(
+      'window',
+      (id) => this.#page.window(id),
+      (id) => this.#model.window(id),
     )
   }
 
   /** The page keeps no place for a surface that has gone. */
-  #checkOrder(): void {
-    for (const { id } of this.#mapped()) {
+  async #checkOrder(): Promise<void> {
+    const order = (id: number) => {
       const placed = this.#model.placed(id)
       const root = placed.indexOf(this.#model.get(id))
-      const expected = this.#model.shown(id).map((shown) => placed.indexOf(shown.surface) - root)
-      expect(this.#page.order(id)).toEqual(expected)
+      return this.#model.shown(id).map((shown) => placed.indexOf(shown.surface) - root)
+    }
+    await this.#matches('order', (id) => this.#page.order(id), order)
+  }
+
+  /** Waits, as the last commit may change nothing that shows and still be on its way. */
+  async #matches(
+    what: string,
+    onPage: (root: number) => unknown,
+    inModel: (root: number) => unknown,
+  ): Promise<void> {
+    for (const { id } of this.#mapped()) {
+      const expected = JSON.stringify(inModel(id))
+      await this.#page.until(
+        () => JSON.stringify(onPage(id)) === expected,
+        () => `the ${what} of ${id} to be ${expected}, not ${JSON.stringify(onPage(id))}`,
+      )
     }
   }
 

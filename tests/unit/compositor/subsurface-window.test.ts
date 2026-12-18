@@ -82,6 +82,23 @@ describe('a window that never set its geometry', () => {
     expect(sizes().map(({ width }) => width)).toEqual([18, 22])
   })
 
+  test('does not count a buffer that its subsurface got before it had a role', async () => {
+    const { gate } = page()
+    gate.hold(SMALL)
+    await page().send(
+      leave(Id.ChildSub),
+      draw(Id.Child, Id.SmallBuffer),
+      childInWindow,
+      commit(Id.Parent),
+    )
+    await gate.reading()
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER, child(TINY)] })
+    expect(page().window(Id.Parent)).toEqual(square(WIDE))
+    gate.release()
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER, child(SMALL)] })
+    expect(page().window(Id.Parent)).toEqual(widened(18))
+  })
+
   test('does not count the frame of an own commit before the window shows it', async () => {
     const { gate } = page()
     gate.hold(WIDE)

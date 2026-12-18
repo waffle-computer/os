@@ -166,7 +166,7 @@ export class InputFuzz {
     this.#focus = at?.surface ?? null
     this.#heardAt = at ? inSurface(point, at) : ''
     if (previous === this.#focus) {
-      if (heardAt !== this.#heardAt) events.push(`motion to ${this.#heardAt}`)
+      if (at && heardAt !== this.#heardAt) events.push(`motion to ${this.#heardAt}`)
       return at
     }
     if (previous?.alive) events.push(`leave ${previous.id}`)

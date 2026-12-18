@@ -232,8 +232,11 @@ export function buildSubsurfaceRemovalGuestWasm(removal: RemovalValue): Promise<
   })
 }
 
+/** Where a subsurface lies that is outside its window's own surface, and its first size. */
+export const OUTLYING = { x: 200, y: -40, size: 8 } as const
+
 /**
- * Shows a red desynchronized subsurface that sticks out of the window's top right corner. A click
+ * Shows a red desynchronized subsurface to the top right of the window's own surface. A click
  * makes it twice as large, and scrolling ends its role. The window itself commits only once and
  * never says what its geometry is.
  */
@@ -247,14 +250,17 @@ export function buildOutgrowingSubsurfaceGuestWasm(): Promise<Uint8Array> {
         requests: [
           BIND_SUBCOMPOSITOR,
           BIND_POINTER,
-          createSubsurface({ ...child, size: 8, position: [PICTURE_SIZE - 8, -4] }),
+          createSubsurface({ ...child, size: OUTLYING.size, position: [OUTLYING.x, OUTLYING.y] }),
           subsurfaceReq(CHILD.subsurface, WlSubsurfaceRequest.SetDesync),
           PATCH_COMMIT,
         ],
       },
       {
         after: CLICK,
-        requests: [createBuffer(largeBuffer, 16, Colour.Red), draw(CHILD.surface, largeBuffer)],
+        requests: [
+          createBuffer(largeBuffer, 2 * OUTLYING.size, Colour.Red),
+          draw(CHILD.surface, largeBuffer),
+        ],
       },
       {
         after: { object: POINTER, opcode: WlPointerEvent.Axis },

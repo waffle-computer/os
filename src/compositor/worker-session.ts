@@ -117,6 +117,7 @@ function createCommitPayload(
     | 'windowGeometry'
     | 'answers'
     | 'hasFrameCallbacks'
+    | 'bufferWaits'
   >,
 ): SurfaceCommitPayload {
   return {
@@ -130,6 +131,7 @@ function createCommitPayload(
     windowGeometry: event.geometrySet ? event.windowGeometry : null,
     answers: event.answers,
     hasFrameCallbacks: event.hasFrameCallbacks,
+    bufferWaits: event.bufferWaits,
     ...fields,
   }
 }

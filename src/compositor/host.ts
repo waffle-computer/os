@@ -1228,8 +1228,8 @@ export class CompositorHost {
       this.#unmapSurface(key)
       return null
     }
-    // A WebGPU frame that the page could not take leaves the last one on screen, at its own size.
-    if (payload.gpu && !hasImage) return null
+    // The last frame stays on screen, at its own size, while the page does not have the new one.
+    if (!hasImage && (payload.gpu || payload.bufferWaits)) return null
     this.#trees.resize(key, { width: payload.logicalWidth, height: payload.logicalHeight })
     if (!hasImage) return null
     this.#trees.setDrawn(key, true)

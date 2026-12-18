@@ -20,7 +20,7 @@ import {
   type WmCommand,
   type WmCommandKindValue,
 } from '../../../src/wm'
-import { FakeDocument, stubGlobalWindow, type FakeElement } from '../wm/fake-dom'
+import { FakeDocument, stubGlobalWindow } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
 import { FakeDisplay } from './fake-display'
 
@@ -78,6 +78,7 @@ export function makeShmCommit(
     surfaceIncarnation: 1,
     commitSeq: 1,
     unmapped: false,
+    bufferWaits: false,
     logicalWidth: width,
     logicalHeight: height,
     bufferWidth: width,

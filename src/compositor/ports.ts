@@ -141,6 +141,8 @@ export interface SurfaceCommitEvent {
   readonly webGpuBuffer: CommittedWebGpuBufferSnapshot | null
   readonly bufferChanged: boolean
   readonly bufferNeedsRead: boolean
+  /** Nobody has read the buffer, because the surface has no role that shows it yet. */
+  readonly bufferWaits: boolean
   readonly surfaceDamage: readonly Rect[]
   readonly bufferDamage: readonly Rect[]
   readonly bufferScale: number

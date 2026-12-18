@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { LayoutConst } from '../../src/wm'
 import { closeWaylandWindow, command, installBinary, sampleCanvasPixel, submit } from './console'
 import { openDesktop } from './desktop'
 import {
@@ -14,6 +15,7 @@ import {
   buildSubsurfaceUnmapGuestWasm,
   buildWindowReopenGuestWasm,
   MovesOn,
+  OUTLYING,
   PICTURE_SIZE,
   Removal,
   UnmapTiming,
@@ -77,9 +79,13 @@ async function centreOf(page: Page, surface: number): Promise<Point> {
 }
 
 /** Tells the guest to go on, with a click at a place in its window that has no subsurface. */
-async function clickWindow(page: Page, surface = 10): Promise<void> {
+async function clickWindow(
+  page: Page,
+  surface = 10,
+  position: Point = { x: 8, y: 56 },
+): Promise<void> {
   const canvas = page.locator(`.wayland-window .wayland-canvas[data-surface="${surface}"]`)
-  await canvas.click({ position: { x: 8, y: 56 } })
+  await canvas.click({ position })
 }
 
 for (const removal of Object.values(Removal)) {
@@ -96,36 +102,44 @@ for (const removal of Object.values(Removal)) {
   })
 }
 
-/** The part of its surface that a window shows, or `null` while its frame still moves. */
+/** The part of its surface that is the window, or `null` while its frame still moves. */
 function windowArea(page: Page) {
-  return page.locator('.wayland-window').evaluate((frame) => {
+  return page.locator('.wayland-window').evaluate((frame, titleBar) => {
     if (frame.getAnimations().length > 0) return null
+    const { width, height } = frame.getBoundingClientRect()
     const body = frame.querySelector('.wos-win-body')!
     const area = body.getBoundingClientRect()
     const surface = frame.querySelector('.wayland-canvas')!.getBoundingClientRect()
     return {
       x: area.x + body.clientLeft - surface.x,
       y: area.y + body.clientTop - surface.y,
-      width: body.clientWidth,
-      height: body.clientHeight,
+      width,
+      height: height - titleBar,
     }
-  })
+  }, LayoutConst.TitleBarHeightPx)
 }
 
 test('a window without a geometry of its own is as large as what it shows', async ({ page }) => {
   await runGuest(page, await buildOutgrowingSubsurfaceGuestWasm())
-  const first = { x: 0, y: -4, width: PICTURE_SIZE, height: PICTURE_SIZE + 4 }
+  const { x, y, size } = OUTLYING
+  const first = { x: 0, y, width: x + size, height: PICTURE_SIZE - y }
   await expect.poll(() => windowArea(page)).toEqual(first)
-  await clickWindow(page)
-  await expect.poll(() => windowArea(page)).toEqual({ ...first, width: PICTURE_SIZE + 8 })
-  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0', '13 red at 56,-4'] })
+  await clickWindow(page, 10, { x: 32, y: 8 })
+  await expect.poll(() => windowArea(page)).toEqual({ ...first, width: x + 2 * size })
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({ 10: ['10 red at 0,0', `13 red at ${x},${y}`] })
 
-  // The part outside the window's own surface takes input too.
-  const { x, y } = await centreOf(page, 13)
-  await page.mouse.move(x + 6, y - 6)
+  // The subsurface takes input outside the window's own surface.
+  const centre = await centreOf(page, 13)
+  await page.mouse.move(centre.x, centre.y)
   await page.mouse.wheel(0, 10)
-  const alone = { x: 0, y: 0, width: PICTURE_SIZE, height: PICTURE_SIZE }
-  await expect.poll(() => windowArea(page)).toEqual(alone)
+  // The surface alone is smaller than the window manager makes a frame.
+  const isSmall = async () => {
+    const area = await windowArea(page)
+    return area !== null && area.x === 0 && area.y === 0 && area.width < x
+  }
+  await expect.poll(isSmall).toBe(true)
   await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0'] })
 
   await closeWaylandWindow(page)
