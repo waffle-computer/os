@@ -2,7 +2,9 @@ import wabt from 'wabt'
 import {
   InterfaceName,
   WlBufferEvent,
+  WlCallbackEvent,
   WlCompositorRequest,
+  WlDisplayRequest,
   WlShmFormat,
   WlShmPoolRequest,
   WlShmRequest,
@@ -32,6 +34,10 @@ export function buildWaylandUnixAddr(): Uint8Array {
   return addrBytes
 }
 
+/** Answered once the compositor has handled everything the guest sent before it. */
+const SYNC_CALLBACK = 31
+const SYNC = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [SYNC_CALLBACK])
+
 const surfaceReq = (surface: number, opcode: number, args: readonly number[] = []) =>
   encodeWaylandReq(surface, InterfaceName.WlSurface, opcode, args)
 
@@ -60,7 +66,10 @@ interface ShmGuestScript {
   readonly patch: Uint8Array
   /** Sent next, or once the compositor releases `releasedBuffer`. */
   readonly followUp?: { readonly batch: Uint8Array; readonly releasedBuffer: number | null }
-  /** Exits after its last message instead of waiting for `xdg_toplevel.close`. */
+  /**
+   * Exits once the compositor has handled its last message, instead of waiting for
+   * `xdg_toplevel.close`. The compositor drops what a client that is already gone sent last.
+   */
   readonly exits?: boolean
 }
 
@@ -219,19 +228,24 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
   const batch2 = buildShmFrameBatch(0, 64, [0, 0, 64, 64])
 
   const batch3 = script.patch
-  const batch4 = script.followUp?.batch ?? new Uint8Array()
+  const batch4 = concatWaylandBytes([
+    script.followUp?.batch ?? new Uint8Array(),
+    script.exits ? SYNC : new Uint8Array(),
+  ])
   const releasedBuffer = script.followUp?.releasedBuffer ?? null
   const awaitRelease =
     releasedBuffer === null
       ? ''
       : `(drop (call $wait_event (local.get $sock)
       (i32.const ${releasedBuffer}) (i32.const ${WlBufferEvent.Release})))`
-  const waitForClose = script.exits
-    ? ''
+  const waitForEnd = script.exits
+    ? `
+    (drop (call $wait_event (local.get $sock)
+      (i32.const ${SYNC_CALLBACK}) (i32.const ${WlCallbackEvent.Done})))`
     : `
     ;; Wait for xdg_toplevel(12).close(1)
     (drop (call $wait_event (local.get $sock) (i32.const 12) (i32.const 1)))`
-  const sendFollowUp = script.followUp
+  const sendFollowUp = batch4.byteLength
     ? `
     ${awaitRelease}
     (call $send_all (local.get $sock) (i32.const 0x0c00) (i32.const ${batch4.byteLength}) (i32.const 0) (i32.const 0))`
@@ -431,7 +445,7 @@ async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Array> {
     (call $flush_pixels (local.get $memfd))
     (call $send_all (local.get $sock) (i32.const 0x0900) (i32.const ${batch3.byteLength}) (i32.const 0) (i32.const 0))
 ${sendFollowUp}
-${waitForClose}
+${waitForEnd}
 
     (drop (call $fd_close (local.get $memfd)))
     (drop (call $fd_close (local.get $sock)))

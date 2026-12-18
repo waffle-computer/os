@@ -14,6 +14,8 @@ export const SwipeConst = {
   EdgeGuardPx: 20,
   /** iOS rubberband constant (use-gesture, Nathan Gitter). */
   Rubberband: 0.55,
+  /** The share of its dimension a rubberband is taken to reach when undoing it. */
+  RubberbandReach: 0.99,
   /** A flick: faster than this… */
   FlickSpeedPxPerMs: 0.5,
   /** …over more than this distance… */
@@ -22,8 +24,6 @@ export const SwipeConst = {
   FlickMs: 250,
   /** The handle opens the overview when its release coasts past this share of the height. */
   OverviewFraction: 0.28,
-  /** The handle switches apps when its release coasts past this share of the width. */
-  AdjacentFraction: 0.5,
   /** A card closes when its release coasts past this share of the card's height. */
   CloseFraction: 0.5,
 } as const
@@ -58,6 +58,11 @@ export class SwipeTracker {
     this.#lastTime = time
     if (last) this.#samples.push({ dx: point.x - last.x, dy: point.y - last.y, from, time })
     this.#trim(time)
+  }
+
+  /** Drops the moves so far: only those that follow count toward the velocity. */
+  forget(): void {
+    this.#samples = []
   }
 
   /** Velocity in px/ms at `now`; a finger that rested before lifting has none. */
@@ -105,6 +110,23 @@ export function rubberClamp(value: number, min: number, max: number, dimension: 
   return value
 }
 
+/**
+ * The overshoot that `rubberband` draws `drawn` px past a bound: its inverse. A rubberband never
+ * reaches `dimension`; anything drawn further is taken as drawn at `RubberbandReach` of it.
+ */
+export function unrubberband(drawn: number, dimension: number): number {
+  const c = SwipeConst.Rubberband
+  const d = Math.min(Math.abs(drawn), dimension * SwipeConst.RubberbandReach)
+  return (Math.sign(drawn) * d * dimension) / (c * (dimension - d))
+}
+
+/** The value that `rubberClamp` draws at `drawn`: its inverse. */
+export function unrubberClamp(drawn: number, min: number, max: number, dimension: number): number {
+  if (drawn < min) return min + unrubberband(drawn - min, dimension)
+  if (drawn > max) return max + unrubberband(drawn - max, dimension)
+  return drawn
+}
+
 export const GestureAxis = {
   X: 'x',
   Y: 'y',
@@ -135,34 +157,10 @@ export function isFlickUp(release: SwipeRelease): boolean {
   )
 }
 
-/** Where the home handle's release takes the user. */
-export const HandleRelease = {
-  Overview: 'overview',
-  /** The previous app (the front app's MRU neighbor), which waits to the left. */
-  Adjacent: 'adjacent',
-  /** Spring back to the app. */
-  Back: 'back',
-} as const
-
-export type HandleReleaseValue = (typeof HandleRelease)[keyof typeof HandleRelease]
-
-/**
- * The handle's state machine at release: a flick up or a release that coasts past 28 % of the
- * height opens the overview; one that coasts right past half the width switches to the previous
- * app; anything else springs back.
- */
-export function classifyHandleRelease(
-  release: SwipeRelease,
-  width: number,
-  height: number,
-): HandleReleaseValue {
+/** The handle opens the overview on a flick up, or a release that coasts past 28 % of the height. */
+export function opensOverview(release: SwipeRelease, height: number): boolean {
   const coastY = project(release.dy, release.velocity.y)
-  if (isFlickUp(release) || -coastY > height * SwipeConst.OverviewFraction) {
-    return HandleRelease.Overview
-  }
-  const coastX = project(release.dx, release.velocity.x)
-  if (coastX > width * SwipeConst.AdjacentFraction) return HandleRelease.Adjacent
-  return HandleRelease.Back
+  return isFlickUp(release) || -coastY > height * SwipeConst.OverviewFraction
 }
 
 /** A card dragged up in the overview closes on a flick or a release that coasts past half of it. */

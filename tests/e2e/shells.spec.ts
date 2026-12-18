@@ -3,8 +3,11 @@ import { existsSync, readFileSync } from 'node:fs'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
 import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
+import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { current, holdAsset, open, ready, reset, test } from './workspace'
+
+test.use(SLOW_TAPS)
 
 const TOTAL_PROGRAMS = 46
 const MISSING_ONE = TOTAL_PROGRAMS - 1
