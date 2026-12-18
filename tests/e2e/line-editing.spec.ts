@@ -131,6 +131,26 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
 })
 
 for (const mode of ['emacs', 'vi']) {
+  test(`keys bash has no use for type nothing in ${mode} mode`, async ({ page }) => {
+    await start(page)
+    await command(page, `set -o ${mode}`)
+    await page.keyboard.type('a')
+    for (const modifier of ['Shift', 'Control', 'Alt', 'Meta']) {
+      await page.keyboard.press(`${modifier}+ArrowUp`)
+      await page.keyboard.press(`${modifier}+ArrowDown`)
+    }
+    for (const key of ['Shift+Home', 'Shift+End', 'F5', 'F12']) await page.keyboard.press(key)
+    await page.keyboard.type('b')
+    await line(page, 'ab')
+    await page.keyboard.press('ArrowLeft')
+    await page.keyboard.type('c')
+    await line(page, 'acb')
+    await page.keyboard.press('ArrowUp')
+    await line(page, `set -o ${mode}`)
+  })
+}
+
+for (const mode of ['emacs', 'vi']) {
   test(`Enter held with a modifier runs the line in ${mode} mode`, async ({ page }) => {
     await start(page)
     await command(page, `set -o ${mode}`)
