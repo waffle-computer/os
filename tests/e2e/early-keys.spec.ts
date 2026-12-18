@@ -95,7 +95,7 @@ const browserKeys: readonly Press[] = [
 // An interrupt takes back what came before it, so those go first, with plain Ctrl+C the last of
 // them: what is compared starts there.
 const KEYS = browserKeys.concat(
-  presses.filter(isInterrupt).reverse(),
+  presses.filter(isInterrupt).toReversed(),
   presses.filter((press) => !isInterrupt(press)),
 )
 
