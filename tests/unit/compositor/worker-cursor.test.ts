@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   WlBufferEvent,
+  WlPointerError,
   WlPointerEvent,
   WorkerInType,
   WorkerOutType,
@@ -8,9 +9,11 @@ import {
 import {
   CLIENT,
   createSurface,
+  destroyBuffer,
   destroySurface,
   draw,
   getPointer,
+  getXdgSurface,
   Id,
   makeSubsurface,
   NO_BUFFER,
@@ -18,7 +21,7 @@ import {
   setup,
   WIDE,
 } from './worker-client'
-import { commitOrder, createReadGate, type ReadGate } from './worker-harness'
+import { commitOrder, createReadGate, inputTarget, type ReadGate } from './worker-harness'
 
 describe('a client cursor', () => {
   let gate: ReadGate
@@ -28,10 +31,11 @@ describe('a client cursor', () => {
     gate = createReadGate()
     gate.connect(CLIENT)
     await gate.send(CLIENT, setup.concat(getPointer, draw(Id.Parent, Id.SmallBuffer)))
+    const isShown = () => commitOrder(gate.emitted).flat().includes(String(Id.Parent))
+    await gate.waitFor(isShown, 'the frame of the window')
     gate.session.handleMessage({
       type: WorkerInType.PointerEnter,
-      connectionGen: 1,
-      surfaceId: Id.Parent,
+      ...inputTarget(gate.emitted, Id.Parent),
       x: 0,
       y: 0,
     })
@@ -75,6 +79,54 @@ describe('a client cursor', () => {
     await gate.waitFor(released, 'the release of the subsurface buffer')
     expect(cursors().map((cursor) => cursor.width)).toEqual([WIDE])
     expect(commitOrder(gate.emitted).flat()).not.toContain(String(Id.Child))
+  })
+
+  test('is read once for each frame, however often the client sets it', async () => {
+    await gate.send(CLIENT, [setCursor(serial, Id.Child), ...draw(Id.Child, Id.WideBuffer)])
+    await cursorsArrive(1)
+    const releases = () =>
+      gate
+        .events(CLIENT)
+        .filter((e) => e.objectId === Id.WideBuffer && e.opcode === WlBufferEvent.Release).length
+    await gate.waitFor(() => releases() === 1, 'the release of the cursor buffer')
+    const [first] = cursors()
+    const size = first!.pixels!.byteLength
+
+    // The buffer is the client's again, which may draw in it. Any read waits from here on.
+    gate.hold(WIDE)
+    await gate.send(CLIENT, [setCursor(serial, NO_BUFFER), setCursor(serial, Id.Child)])
+    await cursorsArrive(3)
+    await gate.send(CLIENT, [])
+    expect(releases()).toBe(1)
+
+    // It may also destroy the buffer, which then can't be released or read again.
+    await gate.send(CLIENT, [destroyBuffer(Id.WideBuffer), setCursor(serial, Id.Child)])
+    await cursorsArrive(4)
+    expect(cursors().map(({ hidden }) => hidden)).toEqual([false, true, false, false])
+    expect(cursors().at(-1)!.pixels!.byteLength).toBe(size)
+  })
+
+  test('set again while its image is read shows twice, for one release', async () => {
+    gate.hold(WIDE)
+    await gate.send(CLIENT, [setCursor(serial, Id.Child), ...draw(Id.Child, Id.WideBuffer)])
+    await gate.reading()
+    await gate.send(CLIENT, [setCursor(serial, Id.Child)])
+    gate.release()
+    await cursorsArrive(2)
+    await gate.send(CLIENT, [])
+    const releases = gate
+      .events(CLIENT)
+      .filter((e) => e.objectId === Id.WideBuffer && e.opcode === WlBufferEvent.Release)
+    expect(releases).toHaveLength(1)
+    expect(cursors().map(({ pixels }) => pixels?.byteLength)).toEqual([1024, 1024])
+  })
+
+  test('is no surface that has an xdg_surface', async () => {
+    const error = await gate.fail(CLIENT, [
+      getXdgSurface(Id.ChildXdg, Id.Child),
+      setCursor(serial, Id.Child),
+    ])
+    expect(error).toEqual({ objectId: Id.Pointer, code: WlPointerError.Role })
   })
 
   test('reading its image does not release the buffer of a new surface with its id', async () => {

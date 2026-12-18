@@ -267,14 +267,8 @@ export interface XdgSurfaceState {
   answers: ConfigureSerial
   /** What the client asked for with `set_window_geometry` and no commit has applied yet. */
   pendingGeometry: Rect | null
-  /**
-   * A geometry came with a frame the server discarded, so the pending one goes with the next
-   * frame, also if the client sets it again before that.
-   */
-  geometryAwaitsFrame: boolean
   /** What the client set as its window, or `null` while that is all its surfaces cover. */
   setGeometry: Rect | null
-  mapped: boolean
 }
 
 export interface ToplevelConfigureSpec {
@@ -290,6 +284,16 @@ export interface ToplevelConfigureSpec {
   readonly wmSerial: ConfigureSerial
 }
 
+/** How small and how large the client lets its window get. `0` stands for no limit. */
+export interface SizeLimits {
+  readonly minWidth: number
+  readonly minHeight: number
+  readonly maxWidth: number
+  readonly maxHeight: number
+}
+
+const NO_LIMITS: SizeLimits = { minWidth: 0, minHeight: 0, maxWidth: 0, maxHeight: 0 }
+
 export interface XdgToplevelState {
   readonly id: number
   readonly xdgSurface: XdgSurfaceState
@@ -297,10 +301,9 @@ export interface XdgToplevelState {
   title: string
   appId: string
   parentToplevelId: number | null
-  minWidth: number
-  minHeight: number
-  maxWidth: number
-  maxHeight: number
+  limits: SizeLimits
+  /** What the next commit takes as `limits`: the same object, unless the client set new ones. */
+  requestedLimits: SizeLimits
   /** State requested before registration, reported with it and then cleared. */
   requestedBeforeRegistration: WindowStateSet
   stateReplyBeforeRegistration: boolean
@@ -358,7 +361,8 @@ export function createXdgSurface(
       `surface ${surface.id} already has ${surface.role ?? 'an xdg_surface'}`,
     )
   }
-  if (surface.committedBuffer !== null || surface.pending.pendingBuffer !== null) {
+  const { drawnSize, committedBuffer, pending } = surface
+  if (drawnSize !== null || committedBuffer !== null || pending.pendingBuffer !== null) {
     throw new ProtocolError(
       id,
       XdgSurfaceError.UnconfiguredBuffer,
@@ -378,9 +382,7 @@ export function createXdgSurface(
     initialAcked: false,
     answers: NO_CONFIGURE,
     pendingGeometry: null,
-    geometryAwaitsFrame: false,
     setGeometry: null,
-    mapped: false,
   }
 }
 
@@ -406,10 +408,8 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
     title: '',
     appId: '',
     parentToplevelId: null,
-    minWidth: 0,
-    minHeight: 0,
-    maxWidth: 0,
-    maxHeight: 0,
+    limits: NO_LIMITS,
+    requestedLimits: NO_LIMITS,
     requestedBeforeRegistration: DEFAULT_WINDOW_STATE,
     stateReplyBeforeRegistration: false,
     lastSentConfigure: null,
@@ -487,67 +487,52 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   return accepted
 }
 
-/** To the client, a discarded frame is a buffer like any other. */
-function requireBufferForGeometry(
-  xdgSurface: XdgSurfaceState,
-  willHaveBuffer: boolean,
-  frameDiscarded: boolean,
-): void {
-  const { pendingGeometry, geometryAwaitsFrame, mapped } = xdgSurface
-  if (pendingGeometry === null || geometryAwaitsFrame) return
-  if (willHaveBuffer || frameDiscarded || mapped) return
-  throw new ProtocolError(
-    xdgSurface.id,
-    XdgSurfaceError.InvalidSize,
-    'set_window_geometry committed without buffer',
-  )
+export interface XdgCommitOutcome {
+  readonly needsInitialConfigure: boolean
+  readonly willUnmap: boolean
 }
 
-export function validateXdgCommitBeforeApply(
-  xdgSurface: XdgSurfaceState,
-  frameDiscarded: boolean,
-): {
-  needsInitialConfigure: boolean
-  willUnmap: boolean
-} {
-  const surface = xdgSurface.surface
-  const hasNewBuffer = surface.pending.attachChanged && surface.pending.pendingBuffer !== null
-  const willHaveBuffer = surface.pending.attachChanged
-    ? surface.pending.pendingBuffer !== null
-    : surface.committedBuffer !== null
-  const explicitNull = surface.pending.attachChanged && surface.pending.pendingBuffer === null
+/** To the client, a lost frame is a buffer like any other. */
+export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): XdgCommitOutcome {
+  const { pending, drawnSize } = xdgSurface.surface
+  const { attachChanged, pendingBuffer, lostFrame } = pending
+  const bringsFrame = lostFrame !== null || pendingBuffer !== null
+  const takesFrame = attachChanged && pendingBuffer === null
 
-  if (!xdgSurface.initialAcked && hasNewBuffer) {
+  if (!xdgSurface.initialAcked && bringsFrame) {
     throw new ProtocolError(
       xdgSurface.id,
       XdgSurfaceError.UnconfiguredBuffer,
       `buffer attached to xdg_surface ${xdgSurface.id} before initial ack_configure`,
     )
   }
-
-  requireBufferForGeometry(xdgSurface, willHaveBuffer, frameDiscarded)
-
-  if (explicitNull && xdgSurface.mapped) {
+  if (xdgSurface.pendingGeometry && !bringsFrame && drawnSize === null) {
+    throw new ProtocolError(
+      xdgSurface.id,
+      XdgSurfaceError.InvalidSize,
+      'set_window_geometry committed without buffer',
+    )
+  }
+  if (takesFrame && drawnSize !== null) {
     unmapXdgSurface(xdgSurface)
     return { needsInitialConfigure: false, willUnmap: true }
   }
-
-  if (!xdgSurface.initialConfigureSent && !willHaveBuffer) {
+  // A commit between two role objects opens no window, so the next one still needs its own.
+  const hasRoleObject = xdgSurface.toplevel !== null || xdgSurface.popup !== null
+  if (!xdgSurface.initialConfigureSent && hasRoleObject) {
     xdgSurface.initialConfigureSent = true
     return { needsInitialConfigure: true, willUnmap: false }
-  }
-
-  if (willHaveBuffer && xdgSurface.initialAcked) {
-    xdgSurface.mapped = true
   }
   return { needsInitialConfigure: false, willUnmap: false }
 }
 
-/** The next window or popup on this xdg_surface starts over with an initial commit. */
+/**
+ * The next window or popup on this xdg_surface starts over with an initial commit. A buffer that
+ * the surface still has is not part of it.
+ */
 function unmapXdgSurface(xdgSurface: XdgSurfaceState): void {
-  xdgSurface.mapped = false
+  xdgSurface.surface.drawnSize = null
   xdgSurface.pendingGeometry = null
-  xdgSurface.geometryAwaitsFrame = false
   xdgSurface.setGeometry = null
   xdgSurface.initialConfigureSent = false
   xdgSurface.initialAcked = false
@@ -571,10 +556,7 @@ export function snapshotToplevel(
     title: toplevel.title,
     appId: toplevel.appId,
     parentToplevelId: toplevel.parentToplevelId,
-    minWidth: toplevel.minWidth,
-    minHeight: toplevel.minHeight,
-    maxWidth: toplevel.maxWidth,
-    maxHeight: toplevel.maxHeight,
+    ...toplevel.limits,
   }
 }
 
@@ -644,14 +626,14 @@ export function destroyXdgSurface(xdgSurface: XdgSurfaceState): void {
   if (xdgSurface.toplevel && !xdgSurface.toplevel.destroyed) {
     throw new ProtocolError(
       xdgSurface.id,
-      XdgSurfaceError.NotConstructed,
+      XdgSurfaceError.DefunctRoleObject,
       'xdg_surface destroyed before its xdg_toplevel',
     )
   }
   if (xdgSurface.popup && !xdgSurface.popup.destroyed) {
     throw new ProtocolError(
       xdgSurface.id,
-      XdgSurfaceError.NotConstructed,
+      XdgSurfaceError.DefunctRoleObject,
       'xdg_surface destroyed before its xdg_popup',
     )
   }

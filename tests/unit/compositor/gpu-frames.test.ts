@@ -222,6 +222,22 @@ describe('a WebGPU frame that is lost before its commit, between SHM frames', ()
       expect(page().releases(Id.SmallBuffer)).toBe(releases)
     })
 
+    test('counts for the window geometry at the size that the client gave it', async () => {
+      const geometry = { x: 0, y: 0, width: WIDE + 2, height: WIDE }
+      await page().send(
+        place(Id.ChildSub, 10, 0),
+        draw(Id.Child, Id.SmallBuffer),
+        child.drawUnbound(WIDE, setScale(Id.Child, 2)),
+        setGeometry(Id.ParentXdg, geometry),
+        commit(Id.Parent),
+      )
+      await page().until(
+        () => page().window(Id.Parent)?.width !== WIDE,
+        () => 'the window geometry',
+      )
+      expect(page().window(Id.Parent)).toEqual(geometry)
+    })
+
     test('does not take along an SHM frame from after', async () => {
       await page().send(lost(), draw(Id.Child, Id.SmallBuffer), commit(Id.Parent))
       await shows(SMALL, SMALL / 2)

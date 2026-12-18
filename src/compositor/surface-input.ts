@@ -2,7 +2,7 @@ import type { RelativeMotion } from './pointer-constraints'
 import { eventMicroseconds } from './pointer-lock'
 import { WlPointerAxis, WlPointerAxisSource, WlPointerButtonState } from './protocol/enums'
 import type { SurfaceHit } from './surface-tree'
-import { WorkerInType, type WorkerInMessage } from './worker-protocol'
+import { WorkerInType, type InputTarget, type WorkerInMessage } from './worker-protocol'
 
 const BrowserButton = {
   Primary: 0,
@@ -51,10 +51,8 @@ function isHeld(event: MouseEvent): boolean {
   return event.buttons !== 0
 }
 
-/** A surface under a point, by its name on the page and its `wl_surface` id. */
-export interface InputHit extends SurfaceHit {
-  readonly surfaceId: number
-}
+/** A surface under a point, by its name on the page and the one that the worker has for it. */
+export interface InputHit extends SurfaceHit, InputTarget {}
 
 /** The surfaces of one window or popup, as its input sees them. */
 export interface InputSurfaces {
@@ -101,6 +99,8 @@ export class SurfaceInput {
     this.#element = element
     this.#surfaces = surfaces
     this.#post = post
+    // The client scrolls its own content, and the browser cancels every touch that it pans with.
+    element.style.touchAction = 'none'
     // `pointerover` also fires for a still pointer when the canvas under it changes.
     this.#on('pointerover', (event) => void this.#updateFocus(event, isHeld(event)), ignore)
     this.#on('pointermove', this.#pointerMove, this.#touchMove)
@@ -160,8 +160,15 @@ export class SurfaceInput {
       this.#post({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
     }
     if (next) {
-      const { surfaceId, x, y } = next
-      this.#post({ type: WorkerInType.PointerEnter, connectionGen, surfaceId, x, y })
+      const { surfaceId, surfaceIncarnation, x, y } = next
+      this.#post({
+        type: WorkerInType.PointerEnter,
+        connectionGen,
+        surfaceId,
+        surfaceIncarnation,
+        x,
+        y,
+      })
     }
     return next
   }
@@ -235,6 +242,7 @@ export class SurfaceInput {
       connectionGen: this.#surfaces.connectionGen,
       timeMs: Math.round(event.timeStamp),
       surfaceId: hit.surfaceId,
+      surfaceIncarnation: hit.surfaceIncarnation,
       touchId: event.pointerId,
       x: hit.x,
       y: hit.y,
@@ -279,7 +287,9 @@ export class SurfaceInput {
     })
   }
 
-  readonly #touchCancel = (): void => {
+  /** Wayland only cancels every touch at once, so one that nobody took must not count. */
+  readonly #touchCancel = (event: PointerEvent): void => {
+    if (!this.#touches.has(event.pointerId)) return
     this.#touches.clear()
     const { connectionGen } = this.#surfaces
     this.#post({ type: WorkerInType.TouchCancel, connectionGen })
