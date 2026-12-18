@@ -71,6 +71,28 @@ test.each([
   expect(origin.requests()).toBe(2)
 })
 
+test('bytes that arrive while the thread is blocked are not a stall', async () => {
+  const worker = new Worker(new URL('./fixtures/slow-origin.ts', import.meta.url))
+  const requests = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const listening = Promise.withResolvers<string>()
+  worker.onmessage = (event: MessageEvent<string>) => listening.resolve(event.data)
+  worker.postMessage({ requests, body: BODY })
+  try {
+    const pending = download(
+      await listening.promise,
+      BODY.length,
+      new AbortController().signal,
+      FAST,
+    )
+    while (!Atomics.load(requests, 0)) await Bun.sleep(1)
+    Bun.sleepSync(FAST.stallMs * ATTEMPTS)
+    expect(await pending).toEqual(BODY)
+    expect(Atomics.load(requests, 0)).toBe(1)
+  } finally {
+    worker.terminate()
+  }
+})
+
 test('attempts are bounded and the last failure surfaces', async () => {
   const origin = serve(status(HTTP_UNAVAILABLE))
   const pending = download(origin.url, BODY.length, new AbortController().signal, FAST)

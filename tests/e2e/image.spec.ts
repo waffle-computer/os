@@ -8,10 +8,16 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
   context,
 }) => {
   test.setTimeout(180_000)
-  const requests: string[] = []
+  // Asking again after a failed or stalled request is a retry, not a repeat.
+  const requested = new Set<string>()
+  const repeated: string[] = []
   page.on('request', (request) => {
-    if (payload.test(request.url())) requests.push(request.url())
+    const url = request.url()
+    if (!payload.test(url)) return
+    if (requested.has(url)) repeated.push(url)
+    requested.add(url)
   })
+  page.on('requestfailed', (request) => requested.delete(request.url()))
   await open(page)
   const owner = await current(page)
   const initial = await owner.evaluate(async (s) => {
@@ -20,8 +26,9 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
     return s.status()
   })
   expect(initial.installed).toBe(initial.total)
-  expect(new Set(requests).size).toBe(requests.length)
-  expect(requests.filter((url) => /\/python(?:\.wasm|-stdlib\.tgz)$/.test(url))).toHaveLength(2)
+  expect(repeated).toEqual([])
+  const python = Array.from(requested).filter((url) => /\/python(?:\.wasm|-stdlib\.tgz)$/.test(url))
+  expect(python).toHaveLength(2)
   await closeSession(page)
   await page.evaluate(async () => {
     for (const key of await caches.keys()) await caches.delete(key)

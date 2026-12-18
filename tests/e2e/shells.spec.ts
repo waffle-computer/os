@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Page } from '@playwright/test'
+import { expect, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
 import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
@@ -56,6 +56,18 @@ async function holdAsset(page: Page, glob: string) {
     await route.continue()
   })
   return { count: () => count, release: gate.resolve }
+}
+
+/** Counts unfinished requests for `path`. A download held past its stall limit is asked for again. */
+function inFlight(page: Page, path: string) {
+  const open = new Set<Request>()
+  const end = (request: Request) => open.delete(request)
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.endsWith(path)) open.add(request)
+  })
+  page.on('requestfailed', end)
+  page.on('requestfinished', end)
+  return () => open.size
 }
 
 function recordReplayRequests(page: Page) {
@@ -181,11 +193,12 @@ test('lazy materialization: pipelines in bash and dash wait for held grep and ho
   page,
 }) => {
   test.setTimeout(LONG_TIMEOUT_MS)
+  const grepRequests = inFlight(page, '/grep.wasm')
   const grepHold = await holdAsset(page, '**/grep.wasm')
   try {
     await open(page, '/')
     const owner = await current(page)
-    await expect.poll(() => grepHold.count()).toBe(1)
+    await expect.poll(grepRequests).toBe(1)
 
     await submit(page, `${Shell.Dash} -c 'echo WAIT_GREP; echo hello | grep hello'`)
     await waitForOutput(page, '\nWAIT_GREP')
@@ -231,6 +244,7 @@ test('recovery: failed download surfaces on pkg install retry cleanly', async ({
 
 test('partial reset resumes missing downloads cleanly via kernel lazyPaths', async ({ page }) => {
   test.setTimeout(LONG_TIMEOUT_MS)
+  const stdlibRequests = inFlight(page, '/python-stdlib.tgz')
   const stdlibHold = await holdAsset(page, '**/python-stdlib.tgz')
   try {
     await open(page, '/')
@@ -242,7 +256,7 @@ test('partial reset resumes missing downloads cleanly via kernel lazyPaths', asy
     await reset(page)
     await expect(page.getByRole('status')).toContainText('Home reset.')
     await ready(page)
-    expect(stdlibHold.count()).toBe(1)
+    await expect.poll(stdlibRequests).toBe(0)
     expect(await owner.evaluate((s) => s.status())).toMatchObject({
       installed: MISSING_ONE,
       pending: 1,
@@ -250,7 +264,7 @@ test('partial reset resumes missing downloads cleanly via kernel lazyPaths', asy
     })
 
     await submit(page, `python3 -c 'print(6 * 7)' | grep 42`)
-    await expect.poll(() => stdlibHold.count()).toBe(2)
+    await expect.poll(stdlibRequests).toBe(1)
 
     stdlibHold.release()
     await waitForOutput(page, '42\n~ $')
