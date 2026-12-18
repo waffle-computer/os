@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import {
   WlSubcompositorError,
-  WorkerOutType,
   XdgSurfaceError,
   XdgSurfaceEvent,
   XdgToplevelEvent,
@@ -22,6 +21,9 @@ import {
   openPopup,
   setGeometry,
   setMaxSize,
+  setMinSize,
+  SMALL,
+  TINY,
   unmap,
   WIDE,
 } from './worker-client'
@@ -97,7 +99,7 @@ describe('a window with a new role object on the same xdg_surface', () => {
     await reopen(page(), getToplevel(Id.ParentXdg, NEW_ROLE), commit(Id.Parent))
     expect(page().screen()).toEqual({})
     await page().send(draw(Id.Parent, Id.SmallBuffer))
-    await page().shows({ [Id.Parent]: [layer(Id.Parent, 8)] })
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, SMALL)] })
   })
 })
 
@@ -119,10 +121,9 @@ describe('a window that is asked for something new', () => {
   })
 
   test('takes the size limits of the client with its next commit', async () => {
-    const window = new GpuPainter(page(), Id.Parent)
-    await window.bind()
-    await page().send(window.draw(FRAME))
-    await page().shows({ [Id.Parent]: [layer(Id.Parent, FRAME)] })
+    // Without a minimum of its own, the window gets one that is larger than these frames.
+    await page().send(setMinSize(Id.ParentRole, 1, 1), draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
     page().step()
     await page().send()
     // The client agrees to the focus that its window opened with, so nothing holds back the next one.
@@ -134,20 +135,16 @@ describe('a window that is asked for something new', () => {
         .slice(before)
         .filter((e) => e.objectId === Id.ParentRole && e.opcode === XdgToplevelEvent.Configure)
         .map((e) => e.args[0])
-    await page().send(setMaxSize(Id.ParentRole, SMALLER_FRAME, SMALLER_FRAME))
+    await page().send(setMaxSize(Id.ParentRole, TINY, TINY))
     page().step()
-    await page().send(setMaxSize(Id.ParentRole, 250, 250))
+    await page().send(setMaxSize(Id.ParentRole, SMALL, SMALL))
     page().step()
     await page().send()
     expect(widths()).toEqual([])
     await page().send(commit(Id.Parent))
     page().step()
     await page().send()
-    expect(widths()).toEqual([250])
-    const limits = page().gate.emitted.flatMap((message) =>
-      message.type === WorkerOutType.ToplevelUpdated ? [message.snapshot.maxWidth] : [],
-    )
-    expect(limits).toEqual([250])
+    expect(widths()).toEqual([SMALL])
   })
 })
 

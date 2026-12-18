@@ -231,6 +231,11 @@ export const setMaxSize = (roleId: number, width: number, height: number) =>
     width,
     height,
   ])
+export const setMinSize = (roleId: number, width: number, height: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgToplevel, XdgToplevelRequest.SetMinSize, [
+    width,
+    height,
+  ])
 
 /** Destroys a window's role objects and leaves its surface without a buffer, as GTK does. */
 const hideToplevel = (id: number, xdgId: number, roleId: number) => [
