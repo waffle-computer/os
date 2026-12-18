@@ -80,11 +80,23 @@ const DEFAULT_BASHRC = [
 const FIRST_MODIFIER = 2
 const LAST_MODIFIER = 16
 
+/** Enter with Alt alone arrives as Escape and Enter; every other modifier has its own sequence. */
+const MODIFIED_ENTER = ['\\e\\C-m'].concat(
+  Array.from(
+    { length: LAST_MODIFIER - FIRST_MODIFIER + 1 },
+    (_, index) => `\\e[27;${FIRST_MODIFIER + index};13~`,
+  ),
+)
+
+/** Readline binds into the keymap set last, so emacs, its default, comes last and stays set. */
+const READLINE_KEYMAPS = ['vi-insert', 'vi-command', 'emacs']
+
 const DEFAULT_INPUTRC = ['# Enter held with a modifier runs the line, like Enter alone.']
   .concat(
-    Array.from(
-      { length: LAST_MODIFIER - FIRST_MODIFIER + 1 },
-      (_, index) => `"\\e[27;${FIRST_MODIFIER + index};13~": accept-line`,
+    READLINE_KEYMAPS.flatMap((keymap) =>
+      [`set keymap ${keymap}`].concat(
+        MODIFIED_ENTER.map((sequence) => `"${sequence}": accept-line`),
+      ),
     ),
     '',
   )

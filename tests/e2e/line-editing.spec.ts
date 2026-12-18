@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { rendered, screen, start, submit } from './console'
+import { command, rendered, screen, start, submit } from './console'
 import { current, test } from './workspace'
 
 /** Bytes the shell sends Terminal 1 from now on. `take` returns them and starts over. */
@@ -130,15 +130,30 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n~ \$$/)
 })
 
-test('Enter held with a modifier runs the line', async ({ page }) => {
+for (const mode of ['emacs', 'vi']) {
+  test(`Enter held with a modifier runs the line in ${mode} mode`, async ({ page }) => {
+    await start(page)
+    await command(page, `set -o ${mode}`)
+    for (const [index, modifier] of ['Shift', 'Control', 'Alt', 'Meta'].entries()) {
+      await page.keyboard.type(`echo run${index}`)
+      await page.keyboard.press(`${modifier}+Enter`)
+      await expect
+        .poll(() => screen(page))
+        .toMatch(new RegExp(`echo run${index}\\nrun${index}\\n~ \\$$`))
+    }
+  })
+}
+
+test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
   await start(page)
-  for (const [index, modifier] of ['Shift', 'Control', 'Meta'].entries()) {
-    await page.keyboard.type(`echo run${index}`)
-    await page.keyboard.press(`${modifier}+Enter`)
-    await expect
-      .poll(() => screen(page))
-      .toMatch(new RegExp(`echo run${index}\\nrun${index}\\n~ \\$$`))
-  }
+  // Readline waits after Escape in case a longer key follows, so leave insert mode with Ctrl+X.
+  await command(page, `set -o vi; bind '"\\C-x": vi-movement-mode'`)
+  await page.keyboard.type('echo word')
+  await page.keyboard.press('Control+x')
+  await page.keyboard.type('0x')
+  await expect.poll(() => screen(page)).toMatch(/~ \$ cho word$/)
+  await page.keyboard.press('Shift+Enter')
+  await expect.poll(() => screen(page)).toMatch(/cho: command not found\n~ \$$/)
 })
 
 test('a program still receives Shift+Enter as its own key', async ({ page }) => {
