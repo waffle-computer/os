@@ -12,7 +12,8 @@ const DEFAULT_COLS = 80
 const DEFAULT_ROWS = 24
 export const INPUT_CAPACITY = 1024 * 1024
 /** Ctrl+C, the interrupt key. */
-const INTERRUPT = 0x03
+export const INTERRUPT = 0x03
+export const INPUT_QUEUE_FULL = 'Input queue full. Paste a smaller block.'
 
 export interface TerminalGeometry {
   readonly cols: number
@@ -114,7 +115,7 @@ class BoundedInput {
   }
 
   private refuse(): Promise<void> {
-    return Promise.reject(new Error('Input queue full. Paste a smaller block.'))
+    return Promise.reject(new Error(INPUT_QUEUE_FULL))
   }
 
   private write(bytes: Uint8Array): Promise<void> {

@@ -1,9 +1,10 @@
 import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import { Mode } from './catalog'
-import { conflict, encode, Kind, rooted, stat, sync, write } from './disk'
+import { conflict, encode, Kind, owned, rooted, stat, sync, write } from './disk'
 import { HOME } from './storage'
 
 export const ETC_DIR = 'etc'
+const ETC_DRAFT = `${ETC_DIR}/.draft`
 export const DEMO_BIN_DIR = '/run/waffle-demos'
 export const DEFAULT_SHELL = '/bin/bash'
 export const DEFAULT_PATH = `/usr/bin:/bin:/sbin:${DEMO_BIN_DIR}`
@@ -141,11 +142,32 @@ async function ensureEtcDir(root: RootedFilesystem): Promise<boolean> {
   return false
 }
 
+/** Whether `path` needs this release's bytes: it is missing, or boot wrote it and it differs. */
+async function outdated(root: RootedFilesystem, path: string, bytes: Uint8Array) {
+  const entry = await stat(root, path)
+  if (!entry) return true
+  // The user cannot change root's files, but can put an `/etc` of their own in place of root's.
+  if (!owned(entry, entry.kind)) return false
+  if (entry.kind === Kind.Directory) throw conflict(path)
+  if (!owned(entry, Kind.File, Mode.Data)) return true
+  const current = (await root.readFile(path)).bytes
+  return current.length !== bytes.length || current.some((byte, index) => byte !== bytes[index])
+}
+
+/** Remove a draft left by an interrupted boot, which would block the exclusive write. */
+async function clearDraft(root: RootedFilesystem): Promise<void> {
+  const draft = await stat(root, ETC_DRAFT)
+  if (!draft) return
+  if (draft.kind === Kind.Directory) throw conflict(ETC_DRAFT)
+  await root.unlink(ETC_DRAFT)
+}
+
 /**
- * Seed default `/etc/*` configuration files when missing.
- * Rejects symlinks on `/etc` via rooted handle and never overwrites user edits.
+ * Give `/etc` this release's default files, replacing any that boot wrote before and that differ.
+ * Boot writes as root and programs run as the user, so a file root does not own is the user's and
+ * stays, as does every other file in `/etc`. Rejects symlinks on `/etc` via rooted handle.
  */
-export async function seedEtc(
+export async function writeEtc(
   fs: Pick<RuntimeFilesystem, 'root'>,
   release: string,
   signal: AbortSignal,
@@ -155,8 +177,11 @@ export async function seedEtc(
     let modified = await ensureEtcDir(root)
     for (const [path, content] of buildEtcFiles(release)) {
       signal.throwIfAborted()
-      if (await stat(root, path)) continue
-      await write(root, path, encode(content), Mode.Data, signal)
+      const bytes = encode(content)
+      if (!(await outdated(root, path, bytes))) continue
+      await clearDraft(root)
+      await write(root, ETC_DRAFT, bytes, Mode.Data, signal)
+      await root.rename(ETC_DRAFT, path)
       modified = true
     }
     if (modified) await sync(root)

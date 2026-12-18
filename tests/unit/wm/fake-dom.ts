@@ -341,6 +341,10 @@ export class FakeElement extends FakeTarget {
     }
   }
 
+  prepend(node: FakeElement): void {
+    this.insertBefore(node, this.children[0] ?? null)
+  }
+
   insertBefore(node: FakeElement, ref: FakeElement | null): void {
     node.remove()
     node.parentElement = this
@@ -452,6 +456,11 @@ export class FakeElement extends FakeTarget {
       if (found) return found
     }
     return null
+  }
+
+  /** Finds by tag name only. */
+  querySelector(tag: string): FakeElement | null {
+    return this.findFirst((el) => el !== this && el.tagName === tag.toUpperCase())
   }
 
   focus(): void {
