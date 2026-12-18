@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { rendered, screen, start, submit } from './console'
+import { command, rendered, screen, start, submit } from './console'
 import { current, test } from './workspace'
 
 /** Bytes the shell sends Terminal 1 from now on. `take` returns them and starts over. */
@@ -130,16 +130,67 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n~ \$$/)
 })
 
-test('Enter held with a modifier runs the line', async ({ page }) => {
+for (const mode of ['emacs', 'vi']) {
+  test(`Enter held with a modifier runs the line in ${mode} mode`, async ({ page }) => {
+    await start(page)
+    await command(page, `set -o ${mode}`)
+    for (const [index, modifier] of ['Shift', 'Control', 'Alt', 'Meta'].entries()) {
+      await page.keyboard.type(`echo run${index}`)
+      await page.keyboard.press(`${modifier}+Enter`)
+      await expect
+        .poll(() => screen(page))
+        .toMatch(new RegExp(`echo run${index}\\nrun${index}\\n~ \\$$`))
+    }
+  })
+}
+
+test('Command and Option edit the line on a Mac', async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' }),
+  )
   await start(page)
-  for (const [index, modifier] of ['Shift', 'Control', 'Meta'].entries()) {
-    await page.keyboard.type(`echo run${index}`)
-    await page.keyboard.press(`${modifier}+Enter`)
-    await expect
-      .poll(() => screen(page))
-      .toMatch(new RegExp(`echo run${index}\\nrun${index}\\n~ \\$$`))
-  }
+  await page.keyboard.type('one two')
+  await page.keyboard.press('Meta+ArrowLeft')
+  await page.keyboard.type('A')
+  await line(page, 'Aone two')
+  await page.keyboard.press('Meta+ArrowRight')
+  await page.keyboard.type('B')
+  await line(page, 'Aone twoB')
+  await page.keyboard.press('Alt+ArrowLeft')
+  await page.keyboard.type('C')
+  await line(page, 'Aone CtwoB')
+  await page.keyboard.press('Meta+Backspace')
+  await line(page, 'twoB')
+  await page.keyboard.press('Meta+j')
+  await page.keyboard.type('D')
+  await line(page, 'DtwoB')
 })
+
+test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
+  await start(page)
+  // Readline waits after Escape in case a longer key follows, so leave insert mode with Ctrl+X.
+  await command(page, `set -o vi; bind '"\\C-x": vi-movement-mode'`)
+  await page.keyboard.type('echo word')
+  await page.keyboard.press('Control+x')
+  await page.keyboard.type('0x')
+  await expect.poll(() => screen(page)).toMatch(/~ \$ cho word$/)
+  await page.keyboard.press('Shift+Enter')
+  await expect.poll(() => screen(page)).toMatch(/cho: command not found\n~ \$$/)
+})
+
+for (const mode of ['emacs', 'vi']) {
+  test(`a user's inputrc binds its own keys after the default in ${mode} mode`, async ({
+    page,
+  }) => {
+    await start(page)
+    const inputrc = `set editing-mode ${mode}\\n$include /etc/inputrc\\n"\\\\C-x": "bound"\\n`
+    await command(page, `printf '${inputrc}' > ~/.inputrc`)
+    await submit(page, "PS1='nested> ' bash")
+    await expect.poll(() => screen(page)).toMatch(/\nnested>$/)
+    await page.keyboard.press('Control+x')
+    await expect.poll(() => screen(page)).toMatch(/\nnested> bound$/)
+  })
+}
 
 test('a program still receives Shift+Enter as its own key', async ({ page }) => {
   await start(page)

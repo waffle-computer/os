@@ -65,7 +65,9 @@ test('Ctrl consumes one letter, preserving IME composition and clipboard content
   const ctrl = button(page, 'Ctrl')
   await expect(ctrl).toHaveAttribute('aria-pressed', 'true')
   await input(page).evaluate((element) => {
+    const field = element as HTMLTextAreaElement
     element.dispatchEvent(new CompositionEvent('compositionstart'))
+    field.value = 'c'
     element.dispatchEvent(
       new InputEvent('input', { data: 'c', isComposing: true, inputType: 'insertCompositionText' }),
     )
@@ -77,6 +79,7 @@ test('Ctrl consumes one letter, preserving IME composition and clipboard content
   await input(page).evaluate((element) => {
     const edit = { data: 'c', inputType: 'insertText' }
     element.dispatchEvent(new InputEvent('beforeinput', edit))
+    ;(element as HTMLTextAreaElement).value = 'c'
     element.dispatchEvent(new InputEvent('input', edit))
   })
   await expect(ctrl).toHaveAttribute('aria-pressed', 'false')
