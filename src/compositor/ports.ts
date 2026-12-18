@@ -162,6 +162,8 @@ export interface SurfaceCommitEvent {
   readonly windowGeometry: Rect | null
   /** The window manager's serial of the configure this commit answers. */
   readonly answers: ConfigureSerial
+  /** Where a popup goes with this commit, from the window geometry of its parent. */
+  readonly popupGeometry: Rect | null
   readonly subsurfacesBelow: readonly SubsurfaceSnapshot[]
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
   readonly hasFrameCallbacks: boolean

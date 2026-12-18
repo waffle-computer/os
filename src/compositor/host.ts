@@ -36,6 +36,7 @@ import { PopupLayer, type MountedPopup } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
+  type Rect,
   type TextInputStateEvent,
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
@@ -1195,6 +1196,7 @@ export class CompositorHost {
     this.#fitRoots(arrivals[0])
     const win = frame === CommitFrame.Arrived && this.#windowBySurface.get(key)
     if (win) this.#commitSize(win, win.committed, first.answers)
+    this.#movePopup(key, first.popupGeometry)
     if (first.gpu) this.#mapRoot(key)
     if (presented.length === 0) return false
     try {
@@ -1266,6 +1268,13 @@ export class CompositorHost {
     win.answers = answers
     if (!win.mapped) return
     this.#wm.run([{ kind: WmCommandKind.CommitSize, id: win.windowId, width, height, answers }])
+  }
+
+  /** A popup goes to its next place together with the frame that the client drew for it. */
+  #movePopup(key: string, geometry: Rect | null): void {
+    const popup = this.#popups.getBySurfaceKey(key)
+    if (!popup || !geometry || this.#trees.isOutdated(key)) return
+    this.#popups.move(popup, geometry)
   }
 
   /** Shows the window or popup of this surface, if it has one, once there is a frame in it. */

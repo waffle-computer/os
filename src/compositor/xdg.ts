@@ -249,6 +249,8 @@ export interface PendingConfigure {
   readonly width: number
   readonly height: number
   readonly wmSerial: ConfigureSerial
+  /** Where this puts a popup, or `null` for a window. */
+  readonly popupGeometry: Rect | null
 }
 
 export interface XdgSurfaceState {
@@ -324,7 +326,12 @@ export interface XdgPopupState {
   readonly xdgSurface: XdgSurfaceState
   readonly parent: XdgSurfaceState | null
   destroyed: boolean
+  /** Where the client last asked it to be, which the next configure says. */
   geometry: Rect
+  /** Names the `reposition` that asked for that, until a configure has told the client. */
+  repositionToken: number | null
+  /** Where the configure puts it that this popup's next commit answers. */
+  accepted: Rect | null
   grabbed: boolean
 }
 
@@ -438,6 +445,8 @@ export function createXdgPopup(
     parent,
     destroyed: false,
     geometry,
+    repositionToken: null,
+    accepted: null,
     grabbed: false,
   }
   xdgSurface.popup = popup
@@ -473,6 +482,7 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   const accepted = xdgSurface.pendingConfigures[idx]!
   xdgSurface.pendingConfigures.splice(0, idx + 1)
   xdgSurface.answers = accepted.wmSerial
+  if (xdgSurface.popup) xdgSurface.popup.accepted = accepted.popupGeometry
   xdgSurface.initialAcked = true
   return accepted
 }
@@ -543,6 +553,7 @@ function unmapXdgSurface(xdgSurface: XdgSurfaceState): void {
   xdgSurface.initialAcked = false
   xdgSurface.pendingConfigures = []
   xdgSurface.surface.configuredSize = null
+  if (xdgSurface.popup) xdgSurface.popup.accepted = null
   if (!xdgSurface.toplevel) return
   xdgSurface.toplevel.coalescedConfigure = null
   xdgSurface.toplevel.lastSentConfigure = null

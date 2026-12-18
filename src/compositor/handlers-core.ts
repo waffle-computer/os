@@ -384,6 +384,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     commitWindowGeometry(xdgSurface, { frameArrived, frameDiscarded })
     root.windowGeometry = xdgSurface.setGeometry
     root.answers = xdgSurface.answers
+    root.popupGeometry = xdgSurface.popup?.accepted ?? null
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
   conn.pointerConstraints.surfaceCommitted(

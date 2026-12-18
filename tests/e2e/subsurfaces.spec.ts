@@ -8,6 +8,7 @@ import {
   buildHeldSubsurfaceGuestWasm,
   buildNestedSubsurfaceGuestWasm,
   buildOutgrowingSubsurfaceGuestWasm,
+  buildPopupMoveGuestWasm,
   buildPopupSubsurfaceGuestWasm,
   buildSubsurfaceMoveGuestWasm,
   buildSubsurfaceRemovalGuestWasm,
@@ -17,6 +18,7 @@ import {
   MovesOn,
   OUTLYING,
   PICTURE_SIZE,
+  POPUP_MOVE,
   Removal,
   UnmapTiming,
 } from './subsurface-guests'
@@ -181,6 +183,24 @@ test('a popup shows the subsurfaces that its first commit brings', async ({ page
       50: ['50 red at 0,0', '13 red at 8,8', '15 blue at 12,12'],
     })
   await expect(page.locator('.wayland-popup')).toBeVisible()
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
+test('a popup moves to where its client repositions it', async ({ page }) => {
+  await runGuest(page, await buildPopupMoveGuestWasm())
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({ 10: ['10 red at 0,0'], 50: ['50 blue at 0,0'] })
+  const popup = page.locator('.wayland-popup')
+  const before = (await popup.boundingBox())!
+  await clickWindow(page)
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({ 10: ['10 red at 0,0'], 50: ['50 red at 0,0'] })
+  const after = (await popup.boundingBox())!
+  expect({ x: after.x - before.x, y: after.y - before.y }).toEqual(POPUP_MOVE)
 
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')

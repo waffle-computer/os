@@ -1,3 +1,4 @@
+import { sameRect } from '../wm'
 import type { PopupStateSnapshot, Rect } from './ports'
 
 export interface MountedPopup {
@@ -79,9 +80,7 @@ export class PopupLayer {
     const key = popupKey(snapshot.connectionGen, snapshot.popupId)
     const existing = this.#popups.get(key)
     if (existing) {
-      existing.geometry = snapshot.geometry
       existing.grabbed = snapshot.grabbed
-      this.#positionPopup(existing)
       return existing
     }
     const root = this.#overlay.ownerDocument.createElement('div')
@@ -118,6 +117,13 @@ export class PopupLayer {
 
   getBySurfaceKey(surfaceKey: string): MountedPopup | undefined {
     return this.#bySurface.get(surfaceKey)
+  }
+
+  /** Moves a popup, and along with it those that opened from it. */
+  move(popup: MountedPopup, geometry: Rect): void {
+    if (sameRect(popup.geometry, geometry)) return
+    popup.geometry = geometry
+    this.repositionAll()
   }
 
   markMapped(popup: MountedPopup, mapped: boolean): void {
