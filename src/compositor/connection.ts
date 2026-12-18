@@ -469,7 +469,13 @@ export class WaylandConnection {
       statesBytes,
     ])
     const serial = this.nextSerial()
-    toplevel.xdgSurface.pendingConfigures.push({ serial, width, height, wmSerial })
+    toplevel.xdgSurface.pendingConfigures.push({
+      serial,
+      width,
+      height,
+      wmSerial,
+      popupGeometry: null,
+    })
     this.sendEvent(toplevel.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,
     ])
@@ -518,19 +524,24 @@ export class WaylandConnection {
     this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Close, [])
   }
 
+  /** Tells the client where its popup goes, after the token of the request that moves it there. */
   sendPopupConfigure(popup: XdgPopupState): number {
-    this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Configure, [
-      popup.geometry.x,
-      popup.geometry.y,
-      popup.geometry.width,
-      popup.geometry.height,
-    ])
+    const { geometry, repositionToken } = popup
+    if (repositionToken !== null) {
+      popup.repositionToken = null
+      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Repositioned, [
+        repositionToken,
+      ])
+    }
+    const { x, y, width, height } = geometry
+    this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Configure, [x, y, width, height])
     const serial = this.nextSerial()
     popup.xdgSurface.pendingConfigures.push({
       serial,
-      width: popup.geometry.width,
-      height: popup.geometry.height,
+      width,
+      height,
       wmSerial: NO_CONFIGURE,
+      popupGeometry: geometry,
     })
     this.sendEvent(popup.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,
