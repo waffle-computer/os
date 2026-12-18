@@ -243,9 +243,9 @@ test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async 
   const app = fixture()
   const fs = await app.disk
   await rooted(fs, (root) => root.mkdir(path, { mode: Mode.Executable, recursive: true }))
-  await expect(writeEtc(fs, 'programs-v0.0.40', new AbortController().signal)).rejects.toThrow(
-    `Unexpected workspace entry at /${path}`,
-  )
+  const signal = new AbortController().signal
+  const caught = await writeEtc(fs, 'programs-v0.0.40', signal).catch((error: unknown) => error)
+  expect(caught).toEqual(new Error(`Unexpected workspace entry at /${path}`))
 })
 
 test('init.toml carries the terminal entry unchanged and within the termcap limit', () => {
