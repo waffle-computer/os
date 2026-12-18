@@ -1,5 +1,12 @@
-import { DomPointer, PointerDomEvent } from './pointer'
-import { axisIntent, SwipeTracker, type GestureAxisValue, type SwipeRelease } from './swipe'
+import type { FrameClock } from '../engine/output'
+import { DomPointer, PointerDomEvent, type SensorTimers } from './pointer'
+import {
+  axisIntent,
+  SwipeConst,
+  SwipeTracker,
+  type GestureAxisValue,
+  type SwipeRelease,
+} from './swipe'
 
 export const GestureEndKind = {
   /** A drag was released. */
@@ -17,12 +24,17 @@ export type GestureEnd =
   | { readonly kind: typeof GestureEndKind.Release; readonly release: SwipeRelease }
   | { readonly kind: typeof GestureEndKind.Tap | typeof GestureEndKind.Cancel }
 
-/** What a press on one surface reports; all distances are from the press, or its `restart`. */
+/** What a press on one surface reports; all distances are from the press, its hold or `restart`. */
 export interface GestureHandler {
   /** A primary press landed on the surface; `false` leaves it to others. */
   press(event: PointerEvent): boolean
   /** The press moved past the axis-intent distance: a drag on `axis` begins. */
   start(axis: GestureAxisValue): void
+  /**
+   * The press rested at (`clientX`, `clientY`) for `HoldMs`: `true` makes it a drag from there, with
+   * no `start`. A surface without this never holds.
+   */
+  hold?(clientX: number, clientY: number): boolean
   move(dx: number, dy: number): void
   /** Every accepted press ends exactly once. */
   end(end: GestureEnd): void
@@ -30,6 +42,11 @@ export interface GestureHandler {
 
 const TAP: GestureEnd = { kind: GestureEndKind.Tap }
 const CANCEL: GestureEnd = { kind: GestureEndKind.Cancel }
+
+/** What a hold is timed with. */
+export interface GestureClock extends FrameClock, SensorTimers {}
+
+const CONTEXT_MENU = 'contextmenu'
 
 interface CaptureTarget {
   setPointerCapture?(pointerId: number): void
@@ -47,12 +64,16 @@ interface Press {
   /** Where the pointer was last seen. */
   lastX: number
   lastY: number
+  /** What waits for the press to become a hold: the timer, then the frame after it. */
+  holdTimer: number | null
+  holdFrame: number | null
 }
 
 /**
  * Turns presses on one surface (the home handle, the overview strip) into drags for a
  * `GestureHandler`: one primary pointer at a time, an 8 px axis-intent threshold, every move fed
- * to a `SwipeTracker`, and the click after a drag suppressed. Moves are read from the document
+ * to a `SwipeTracker`, and the click after a drag suppressed. A press ends as exactly one of a tap,
+ * a drag, or a hold on surfaces that ask for one. Moves are read from the document
  * for the press's lifetime, so a drag keeps going outside the surface even where pointer capture
  * is unavailable. A press whose pointerup never arrived ends at the next sign of it: a mouse
  * moving with its button up, or a new primary press.
@@ -61,14 +82,16 @@ export class GestureSensor implements EventListenerObject {
   readonly #el: HTMLElement
   readonly #doc: Document
   readonly #handler: GestureHandler
+  readonly #clock: GestureClock
   #press: Press | null = null
   #suppressClick = false
   #disposed = false
 
-  constructor(el: HTMLElement, handler: GestureHandler, signal: AbortSignal) {
+  constructor(el: HTMLElement, handler: GestureHandler, clock: GestureClock, signal: AbortSignal) {
     this.#el = el
     this.#doc = el.ownerDocument
     this.#handler = handler
+    this.#clock = clock
     if (signal.aborted) {
       this.#disposed = true
       return
@@ -103,6 +126,17 @@ export class GestureSensor implements EventListenerObject {
     press.tracker.forget()
   }
 
+  /** The way along the strip a release now would throw it: 1 for the next card, -1, or 0. */
+  get heading(): number {
+    const speed = this.#press?.tracker.velocity().x ?? 0
+    return Math.sign(-speed)
+  }
+
+  /** Only what the pointer does from now on counts toward the speed it is released with. */
+  forgetSpeed(): void {
+    this.#press?.tracker.forget()
+  }
+
   handleEvent(event: Event): void {
     switch (event.type) {
       // The surface's own listeners…
@@ -119,6 +153,9 @@ export class GestureSensor implements EventListenerObject {
       case PointerDomEvent.VisibilityChange:
         if (this.#abandons(event)) this.cancel()
         return
+      // A long press on a touch screen is a hold here, not a request for the browser's menu.
+      case CONTEXT_MENU:
+        return event.preventDefault()
     }
   }
 
@@ -148,6 +185,8 @@ export class GestureSensor implements EventListenerObject {
       dragging: false,
       lastX: event.clientX,
       lastY: event.clientY,
+      holdTimer: null,
+      holdFrame: null,
     }
     press.tracker.push({ x: event.clientX, y: event.clientY }, event.timeStamp)
     this.#press = press
@@ -156,6 +195,35 @@ export class GestureSensor implements EventListenerObject {
     this.#doc.addEventListener(PointerDomEvent.PointerUp, this, options)
     this.#doc.addEventListener(PointerDomEvent.PointerCancel, this, options)
     this.#doc.addEventListener(PointerDomEvent.VisibilityChange, this, options)
+    if (!this.#handler.hold) return
+    this.#doc.addEventListener(CONTEXT_MENU, this, options)
+    press.holdTimer = this.#clock.setTimer(() => this.#holdSoon(press), SwipeConst.HoldMs)
+  }
+
+  /**
+   * The press has rested long enough, as far as this page has seen. A busy page runs the timer late,
+   * ahead of moves it has not delivered yet; they come before the next frame, and may be a drag.
+   */
+  #holdSoon(press: Press): void {
+    press.holdTimer = null
+    press.holdFrame = this.#clock.requestFrame(() => this.#hold(press))
+  }
+
+  #hold(press: Press): void {
+    press.holdFrame = null
+    if (!this.#handler.hold?.(press.lastX, press.lastY)) return
+    press.x = press.lastX
+    press.y = press.lastY
+    press.dragging = true
+    this.#capture(press.pointerId)
+  }
+
+  /** The press is decided, or over: it no longer waits to become a hold. */
+  #dropHold(press: Press): void {
+    if (press.holdTimer !== null) this.#clock.clearTimer(press.holdTimer)
+    if (press.holdFrame !== null) this.#clock.cancelFrame(press.holdFrame)
+    press.holdTimer = null
+    press.holdFrame = null
   }
 
   /**
@@ -205,6 +273,7 @@ export class GestureSensor implements EventListenerObject {
       const axis = axisIntent(dx, dy)
       if (axis === null) return
       press.dragging = true
+      this.#dropHold(press)
       this.#capture(press.pointerId)
       this.#handler.start(axis)
     }
@@ -241,6 +310,7 @@ export class GestureSensor implements EventListenerObject {
 
   #end(press: Press): void {
     press.abort.abort()
+    this.#dropHold(press)
     if (this.#press === press) this.#press = null
   }
 

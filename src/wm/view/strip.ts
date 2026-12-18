@@ -1,9 +1,9 @@
-import { cardPitch, type StripPose } from './cards'
+import { CardSprings, type CardKey } from './card-springs'
+import { cardPitch, type CardAway, type StripPose } from './cards'
 import { Spring, SpringPreset, type SpringParams } from './spring'
 
-/** Rest tolerances: progress and slots are unitless, the lift is in px. */
-const PROGRESS_REST = 0.001
-const SLOT_REST = 0.001
+/** Rest tolerances: lifts are in px; progress, zoom, slots and raises are unitless. */
+const UNIT_REST = 0.001
 const PX_REST = 0.5
 const MS_PER_SECOND = 1000
 
@@ -18,43 +18,60 @@ export interface StripVelocity extends StripTarget {
   readonly y: number
 }
 
-/** Cards on their way to new places: how far off each slot's card started, and how much is left. */
-interface Slide {
-  readonly moves: readonly number[]
-  /** From 1, where the cards were drawn, to 0, in their places. */
-  readonly left: Spring
+/** Every card of a strip of windows `order`: theirs, then `+ Term`. */
+function cardsOf(order: readonly string[]): readonly CardKey[] {
+  const cards: CardKey[] = order.slice()
+  cards.push(null)
+  return cards
 }
 
 /**
- * The phone strip's motion state: three springs for the shared pose (progress, centred slot,
- * lift) and one per card being flicked. A grab freezes the pose where it is drawn; a release
- * hands the finger's velocity to the settle, so motion is continuous and interruptible.
+ * The phone strip's motion state: springs for the shared pose (progress, zoom, centred slot, lift),
+ * and for each card that is away from its place. A grab freezes the pose where it is drawn; a
+ * release hands the finger's velocity to the settle, so motion is continuous and interruptible.
  */
 export class StripMotion {
-  readonly progress = new Spring(0, SpringPreset.Gesture, PROGRESS_REST)
-  readonly slot = new Spring(0, SpringPreset.Gesture, SLOT_REST)
+  readonly progress = new Spring(0, SpringPreset.Gesture, UNIT_REST)
+  readonly zoom = new Spring(0, SpringPreset.Zoom, UNIT_REST)
+  readonly slot = new Spring(0, SpringPreset.Gesture, UNIT_REST)
   readonly y = new Spring(0, SpringPreset.Gesture, PX_REST)
-  readonly lifts = new Map<string, Spring>()
-  #slide: Slide | null = null
+  /** How many slots beside its own each card is drawn, on its way there. */
+  readonly asides = new CardSprings(SpringPreset.Gesture, UNIT_REST)
+  /** How far (px) each card is off the strip: lifted to close it, or held. */
+  readonly lifts = new CardSprings(SpringPreset.Gesture, PX_REST)
+  /** How far each card is raised above the others, from 0 to 1. */
+  readonly raises = new CardSprings(SpringPreset.Raise, UNIT_REST)
+  readonly #shared: readonly Spring[] = [this.progress, this.zoom, this.slot, this.y]
+  readonly #cards: readonly CardSprings[] = [this.asides, this.lifts, this.raises]
 
   get pose(): StripPose {
-    return { progress: this.progress.value, slot: this.slot.value, y: this.y.value }
+    const { progress, zoom, slot, y } = this
+    return { progress: progress.value, zoom: zoom.value, slot: slot.value, y: y.value }
   }
 
   get resting(): boolean {
-    const lifts = Array.from(this.lifts.values())
     return (
-      this.progress.resting &&
-      this.slot.resting &&
-      this.y.resting &&
-      this.#slide === null &&
-      lifts.every((lift) => lift.resting)
+      this.#shared.every((spring) => spring.resting) && this.#cards.every((cards) => cards.resting)
     )
+  }
+
+  /** The card raised above the others, until it has landed: the last one picked up. */
+  get raised(): CardKey {
+    return this.raises.keys.at(-1) ?? null
+  }
+
+  /** How card `key` is drawn apart from its place in the strip. */
+  away(key: CardKey): CardAway {
+    return {
+      aside: this.asides.value(key),
+      lift: this.lifts.value(key),
+      raise: this.raises.value(key),
+    }
   }
 
   /** Holds the pose still where it is drawn (a press may turn into a drag). */
   hold(): void {
-    for (const spring of [this.progress, this.slot, this.y]) spring.retarget(spring.value, 0)
+    for (const spring of this.#shared) spring.retarget(spring.value, 0)
   }
 
   /**
@@ -67,33 +84,49 @@ export class StripMotion {
     this.progress.retarget(target.progress, speed(velocity?.progress), params)
     this.slot.retarget(target.slot, speed(velocity?.slot), params)
     this.y.retarget(0, speed(velocity?.y), params)
+    this.zoom.retarget(0)
   }
 
   /** Puts the strip at rest on `target` at once. */
   jump(target: StripTarget): void {
-    this.progress.jump(target.progress)
-    this.slot.jump(target.slot)
-    this.y.jump(0)
-    this.#slide = null
-    for (const lift of this.lifts.values()) lift.jump(lift.target)
+    this.settle(target, null)
+    this.land()
   }
 
-  /** Starts every slot's card `moves` slots from its place, to slide into it. */
-  slide(moves: readonly number[]): void {
-    const left = new Spring(1, SpringPreset.Gesture, SLOT_REST)
-    left.retarget(0, 0)
-    this.#slide = { moves, left }
+  /** Puts everything where it is heading at once. */
+  land(): void {
+    for (const spring of this.#shared) spring.jump(spring.target)
+    for (const cards of this.#cards) cards.land()
   }
 
-  /** How far, in slots, the card in `slot` is drawn from its place while cards slide. */
-  slideOf(slot: number): number {
-    const slide = this.#slide
-    return slide ? (slide.moves[slot] ?? 0) * slide.left.value : 0
+  /** The strip of no windows at all. */
+  reset(): void {
+    for (const spring of this.#shared) spring.jump(0)
+    for (const cards of this.#cards) cards.clear()
   }
 
-  /** The lift (px) of card `id`. */
-  liftOf(id: string): number {
-    return this.lifts.get(id)?.value ?? 0
+  /** Raises card `key` and zooms the overview out around it. */
+  pickUp(key: CardKey): void {
+    this.progress.retarget(1)
+    this.zoom.retarget(1)
+    this.raises.of(key).retarget(1)
+  }
+
+  /**
+   * The windows `prev` now stand in the order `next`, with the strip `shift` slots further along:
+   * every card heads for its place from where it was drawn. A new card starts in its place.
+   */
+  reorder(prev: readonly string[], next: readonly string[], shift: number): void {
+    this.shift(shift)
+    const before = cardsOf(prev)
+    for (const [slot, key] of cardsOf(next).entries()) {
+      const was = before.indexOf(key)
+      const moved = was - slot + shift
+      if (was < 0 || moved === 0) continue
+      const aside = this.asides.of(key)
+      aside.value += moved
+      aside.target = 0
+    }
   }
 
   /** Moves every slot value by `delta`, when cards were inserted or removed before them. */
@@ -103,30 +136,23 @@ export class StripMotion {
     this.slot.target += delta
   }
 
-  lift(id: string): Spring {
-    const existing = this.lifts.get(id)
-    if (existing) return existing
-    const spring = new Spring(0, SpringPreset.Gesture, PX_REST)
-    this.lifts.set(id, spring)
-    return spring
+  /** Drops what was kept for windows that are gone. */
+  forget(live: ReadonlySet<string>): void {
+    for (const cards of this.#cards) {
+      for (const key of cards.keys) if (key !== null && !live.has(key)) cards.delete(key)
+    }
   }
 
   /** Steps every spring; returns whether anything still moves. */
   step(dtMs: number): boolean {
     let moving = false
-    for (const spring of [this.progress, this.slot, this.y]) {
-      if (spring.step(dtMs)) moving = true
-    }
-    for (const lift of this.lifts.values()) {
-      if (lift.step(dtMs)) moving = true
-    }
-    if (this.#slide?.left.step(dtMs)) moving = true
-    else this.#slide = null
+    for (const spring of this.#shared) if (spring.step(dtMs)) moving = true
+    for (const cards of this.#cards) if (cards.step(dtMs)) moving = true
     return moving
   }
 
-  /** The px distance between neighbouring cards at the current progress. */
+  /** The px distance between neighbouring cards now. */
   pitch(width: number): number {
-    return cardPitch(width, this.progress.value)
+    return cardPitch(width, this.pose)
   }
 }

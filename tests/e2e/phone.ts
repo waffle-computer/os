@@ -137,6 +137,39 @@ export const liftTouch = (page: Page, at: Point, focus?: string) =>
 
 export const cancelTouch = (page: Page, at: Point) => endTouch(page, TouchEnd.Cancel, at)
 
+/** The window whose card is held, or still landing. */
+export const heldWindow = (page: Page) => page.locator('.wos-win[data-wm-raised]')
+
+/** Presses card `id` at `at` until it is picked up; `moveTouch` carries it. */
+export async function pickUpCard(page: Page, id: string, at: Point): Promise<void> {
+  const selector = `.wos-overview [data-card-id="${id}"]`
+  await drag(page, selector, at, { to: at, steps: 0, stepMs: 0, holdMs: 0, stayDown: true })
+  await expect(heldWindow(page)).toHaveAttribute('data-window-id', id)
+}
+
+/** Moves a finger left down from `from` to `to`, one move per frame. */
+export async function moveTouch(page: Page, from: Point, to: Point, steps = 10): Promise<void> {
+  await page.evaluate(
+    async ({ from, to, steps, pointerId }) => {
+      const init = { pointerId, pointerType: 'touch', isPrimary: true, bubbles: true, buttons: 1 }
+      for (let i = 1; i <= steps; i++) {
+        await new Promise(requestAnimationFrame)
+        const clientX = from.x + ((to.x - from.x) * i) / steps
+        const clientY = from.y + ((to.y - from.y) * i) / steps
+        const move = new PointerEvent('pointermove', { ...init, button: -1, clientX, clientY })
+        document.body.dispatchEvent(move)
+      }
+    },
+    { from, to, steps, pointerId: POINTER_ID },
+  )
+}
+
+/** The overview's window cards in document order, which is the order focus moves in. */
+export const cardOrder = (page: Page) =>
+  glass(page)
+    .locator('[data-card-id]')
+    .evaluateAll((cards) => cards.map((el) => (el as HTMLElement).dataset.cardId!))
+
 export async function swipeHandle(page: Page, dx: number, dy: number): Promise<void> {
   const from = await centre(handle(page))
   await drag(page, '.wos-home-handle', from, { ...SLOW, to: { x: from.x + dx, y: from.y + dy } })

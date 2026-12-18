@@ -337,8 +337,15 @@ export class FakeElement extends FakeTarget {
     }
   }
 
+  get nextElementSibling(): FakeElement | null {
+    const siblings = this.parentElement?.children ?? []
+    return siblings[siblings.indexOf(this) + 1] ?? null
+  }
+
+  /** As in a browser, whatever leaves the document (even to come right back) loses focus. */
   remove(): void {
     if (!this.parentElement) return
+    if (this.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = null
     const idx = this.parentElement.children.indexOf(this)
     if (idx >= 0) this.parentElement.children.splice(idx, 1)
     this.parentElement = null

@@ -281,6 +281,18 @@
   will-change: transform, scale;
 }
 
+/*
+ * A held card, until it has landed. It covers the glass too, so the titles of the cards it passes
+ * stay under it. Its shadow and edge are drawn at the card's own size.
+ */
+.wos-wm[data-wm-cards] .wos-win[data-wm-raised] {
+  /* Over the window's own inline z-index. */
+  z-index: 1002 !important;
+  box-shadow:
+    0 0 0 3px rgb(220 223 234 / 25%),
+    0 60px 150px rgb(0 0 0 / 80%);
+}
+
 /* The overview dims the stage behind the cards and takes their input. */
 .wos-wm[data-wm-overview] {
   background: #0b0d12;
@@ -386,4 +398,19 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+
+/* …and while one is held, 30 %. */
+.wos-overview[data-wm-rearranging] .wos-card-title {
+  padding: 0 35%;
+}
+
+/* Read by screen readers alone. */
+.wos-overview-place {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

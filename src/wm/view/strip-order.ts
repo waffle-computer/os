@@ -1,3 +1,5 @@
+import { moveBefore } from '../engine/order'
+
 /**
  * What happens to the phone's strip when its windows change. The strip is always on one card: the
  * one it heads for, or the one nearest to where a finger pulled it. Cards are told apart by their
@@ -18,21 +20,16 @@ export function followCard(prev: readonly string[], next: readonly string[], slo
 }
 
 /**
- * How far, in slots, each card of `next` (and then `+ Term`) was drawn from its new place, for a
- * strip that was on slot `from` of `prev` and is now on slot `to`. `drawn` is how far a slot of
- * `prev` was from its own place already. A new card starts in its place.
+ * The windows `next` with `held`, which is among them, where a finger has it in `prev`: before the
+ * first card after it that is still there, or right after the last one before it.
  */
-export function cardMoves(
-  prev: readonly string[],
-  next: readonly string[],
-  from: number,
-  to: number,
-  drawn: (slot: number) => number,
-): number[] {
-  const moved = (was: number, slot: number) => was + drawn(was) - from - (slot - to)
-  const cards = next.map((id, slot) => {
-    const was = prev.indexOf(id)
-    return was < 0 ? 0 : moved(was, slot)
-  })
-  return cards.concat(moved(prev.length, next.length))
+export function keepHeld(prev: readonly string[], next: readonly string[], held: string): string[] {
+  const at = prev.indexOf(held)
+  const others = next.filter((id) => id !== held)
+  const kept = (id: string) => others.includes(id)
+  const after = prev.slice(at + 1).find(kept)
+  if (after !== undefined) return moveBefore(next, held, after)
+  const before = prev.slice(0, at).findLast(kept)
+  const slot = before === undefined ? 0 : others.indexOf(before) + 1
+  return moveBefore(next, held, others[slot] ?? null)
 }

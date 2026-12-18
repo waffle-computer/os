@@ -20,6 +20,7 @@ export const WmCommandKind = {
   RemoveWindow: 'remove-window',
   Focus: 'focus',
   FocusAdjacent: 'focus-adjacent',
+  Reorder: 'reorder',
   Close: 'close',
   ToggleState: 'toggle-state',
   BeginMove: 'begin-move',
@@ -90,6 +91,12 @@ export type WmCommand =
   | { readonly kind: typeof WmCommandKind.RemoveWindow; readonly id: string }
   | { readonly kind: typeof WmCommandKind.Focus; readonly id: string }
   | { readonly kind: typeof WmCommandKind.FocusAdjacent; readonly delta: -1 | 1 }
+  | {
+      readonly kind: typeof WmCommandKind.Reorder
+      readonly id: string
+      /** The window it goes before, or `null` for the end. One that has closed changes nothing. */
+      readonly before: string | null
+    }
   | { readonly kind: typeof WmCommandKind.Close; readonly id: string }
   | {
       readonly kind: typeof WmCommandKind.ToggleState
