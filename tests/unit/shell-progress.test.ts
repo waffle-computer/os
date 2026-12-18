@@ -13,6 +13,7 @@ import {
   DismissReason,
   ShellMode,
   WmCommandKind,
+  type CardLookValue,
   type LayerEntry,
   type ShellModeValue,
 } from '../../src/wm'
@@ -48,6 +49,7 @@ function context(shell: ShellModeValue, phone = false) {
     views: h.views,
     keys: h.views.keys(h.doc as unknown as Document)!,
     toggleOverview: () => h.views.toggleOverview(),
+    setCardLook: (look: CardLookValue) => h.views.setCardLook(look),
     isOpen: (id: string) => h.engine.layers.some((layer) => layer.id === id),
     openLayer: (layer: LayerEntry) => h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }]),
     closeLayer: (id: string) =>
