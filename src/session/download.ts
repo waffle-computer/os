@@ -12,6 +12,9 @@ export interface RetryPolicy {
 // One stall window outlasts the few seconds a browser test holds a request before it resets,
 // and every attempt plus backoff still fits inside the 60 s boot wait.
 const RETRY: RetryPolicy = { attempts: 3, stallMs: 15_000, backoffMs: 1_000 }
+// A blocked thread runs its late timers before it reads bytes that arrived meanwhile. Counting
+// checks instead of time makes a block of any length one quiet check, not a stall.
+const STALL_CHECKS = 15
 export interface Payload {
   unit: Unit
   bytes?: Uint8Array
@@ -31,9 +34,11 @@ function failed(response: Response, url: string | URL) {
 async function attempt(url: string | URL, length: number, stop: AbortSignal, stallMs: number) {
   const abort = new AbortController()
   const signal = AbortSignal.any([stop, abort.signal])
-  const timeout = () =>
-    setTimeout(() => abort.abort(new Error('Download stalled: ' + url)), stallMs)
-  let timer = timeout()
+  let quiet = 0
+  const timer = setInterval(() => {
+    quiet++
+    if (quiet > STALL_CHECKS) abort.abort(new Error('Download stalled: ' + url))
+  }, stallMs / STALL_CHECKS)
   try {
     signal.throwIfAborted()
     const response = await fetch(url, { signal })
@@ -49,13 +54,12 @@ async function attempt(url: string | URL, length: number, stop: AbortSignal, sta
         throw new Permanent('Download length mismatch: ' + url)
       bytes.set(part.value, offset)
       offset += part.value.length
-      clearTimeout(timer)
-      timer = timeout()
+      quiet = 0
     }
     if (offset !== length) throw new Permanent('Download length mismatch: ' + url)
     return bytes
   } finally {
-    clearTimeout(timer)
+    clearInterval(timer)
     abort.abort()
   }
 }
