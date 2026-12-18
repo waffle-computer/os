@@ -144,6 +144,28 @@ for (const mode of ['emacs', 'vi']) {
   })
 }
 
+test('Command and Option edit the line on a Mac', async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' }),
+  )
+  await start(page)
+  await page.keyboard.type('one two')
+  await page.keyboard.press('Meta+ArrowLeft')
+  await page.keyboard.type('A')
+  await line(page, 'Aone two')
+  await page.keyboard.press('Meta+ArrowRight')
+  await page.keyboard.type('B')
+  await line(page, 'Aone twoB')
+  await page.keyboard.press('Alt+ArrowLeft')
+  await page.keyboard.type('C')
+  await line(page, 'Aone CtwoB')
+  await page.keyboard.press('Meta+Backspace')
+  await line(page, 'twoB')
+  await page.keyboard.press('Meta+j')
+  await page.keyboard.type('D')
+  await line(page, 'DtwoB')
+})
+
 test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
   await start(page)
   // Readline waits after Escape in case a longer key follows, so leave insert mode with Ctrl+X.
