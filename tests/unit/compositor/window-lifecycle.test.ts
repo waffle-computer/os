@@ -124,6 +124,7 @@ describe('a window that is asked for something new', () => {
     await page().send(window.draw(FRAME))
     await page().shows({ [Id.Parent]: [layer(Id.Parent, FRAME)] })
     page().step()
+    await page().send()
     // The client agrees to the focus that its window opened with, so nothing holds back the next one.
     await ackConfigure(page().gate, Id.ParentXdg)
     const before = page().gate.events(CLIENT).length
