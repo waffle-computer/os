@@ -88,8 +88,10 @@ const MODIFIED_ENTER = ['\\e\\C-m'].concat(
   ),
 )
 
-/** Readline binds into the keymap set last, so emacs, its default, comes last and stays set. */
 const READLINE_KEYMAPS = ['vi-insert', 'vi-command', 'emacs']
+
+/** Bindings go into the keymap set last, so end on the one a file that includes this one had. */
+const RESTORE_KEYMAP = ['$if mode=vi', 'set keymap vi-insert', '$endif']
 
 const DEFAULT_INPUTRC = ['# Enter held with a modifier runs the line, like Enter alone.']
   .concat(
@@ -98,6 +100,7 @@ const DEFAULT_INPUTRC = ['# Enter held with a modifier runs the line, like Enter
         MODIFIED_ENTER.map((sequence) => `"${sequence}": accept-line`),
       ),
     ),
+    RESTORE_KEYMAP,
     '',
   )
   .join('\n')

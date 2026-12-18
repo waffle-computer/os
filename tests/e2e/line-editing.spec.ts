@@ -178,6 +178,20 @@ test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
   await expect.poll(() => screen(page)).toMatch(/cho: command not found\n~ \$$/)
 })
 
+for (const mode of ['emacs', 'vi']) {
+  test(`a user's inputrc binds its own keys after the default in ${mode} mode`, async ({
+    page,
+  }) => {
+    await start(page)
+    const inputrc = `set editing-mode ${mode}\\n$include /etc/inputrc\\n"\\\\C-x": "bound"\\n`
+    await command(page, `printf '${inputrc}' > ~/.inputrc`)
+    await submit(page, "PS1='nested> ' bash")
+    await expect.poll(() => screen(page)).toMatch(/\nnested>$/)
+    await page.keyboard.press('Control+x')
+    await expect.poll(() => screen(page)).toMatch(/\nnested> bound$/)
+  })
+}
+
 test('a program still receives Shift+Enter as its own key', async ({ page }) => {
   await start(page)
   // Bash hands over a line-buffered terminal before `echo` prints, so no key is read too early.
