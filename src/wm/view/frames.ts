@@ -445,21 +445,25 @@ export class FrameView {
     return this.#heldBy(drag)
   }
 
-  /** What the pointer does with a window that it holds, for as long as it does. */
+  /**
+   * What the pointer does with a window that it holds. A drag can end by itself while the pointer is
+   * still down, so everything goes through `whileHeld`: nothing the pointer does after that arrives.
+   */
   #heldBy(drag: WindowDrag): HeldWindow {
     const holds = () => this.#drag === drag
+    const whileHeld =
+      <Args extends unknown[]>(act: (...args: Args) => void) =>
+      (...args: Args) => {
+        if (holds()) act(...args)
+      }
     return {
       element: drag.element,
       get held() {
         return holds()
       },
-      move: (pointer) => drag.move(pointer),
-      drop: () => {
-        if (holds()) this.#drop(drag)
-      },
-      putBack: () => {
-        if (holds()) this.#land(drag)
-      },
+      move: whileHeld((pointer: Point) => drag.move(pointer)),
+      drop: whileHeld(() => this.#drop(drag)),
+      putBack: whileHeld(() => this.#land(drag)),
     }
   }
 
@@ -477,9 +481,13 @@ export class FrameView {
     this.render(this.#frame!)
   }
 
-  /** The drag is over, and the next render brings the window to its place. */
+  /**
+   * The drag is over, and the next render brings the window to its place. The strip is free again
+   * too: that render moves it, and the release of the pointer has nothing left to move.
+   */
   #letGo(drag: WindowDrag): void {
     this.#drag = null
+    this.#freeStrip()
     this.#landing = { drag, from: drag.end() }
     delete this.#layer.dataset.wmDragging
     this.#actions.held(null)
@@ -493,17 +501,22 @@ export class FrameView {
   /** The strip goes to the front window if that changed meanwhile, unless the browser pans it. */
   releaseStrip(panned: boolean): void {
     const owed = this.#stripHeld && this.#scrollOwed && !panned
-    this.#stripHeld = false
-    this.#scrollOwed = false
+    this.#freeStrip()
     if (!owed) return
     this.#layer.scrollLeft = this.#output?.scrollLeft ?? 0
     this.#actions.layoutApplied()
   }
 
+  #freeStrip(): void {
+    this.#stripHeld = false
+    this.#scrollOwed = false
+  }
+
   /** Whether the window that the pointer holds can go on moving, as `frame` has it. */
   #carriesOn({ id }: WindowDrag, frame: WmFrame, output: OutputView): boolean {
     const { layout, viewport } = this.#output!
-    return draggable(frame, id) && output.layout === layout && output.viewport === viewport
+    if (!output.windowIds.includes(id) || !draggable(frame, id)) return false
+    return output.layout === layout && output.viewport === viewport
   }
 
   render(frame: WmFrame): void {
@@ -686,8 +699,7 @@ export class FrameView {
   }
 
   #dispose(): void {
-    this.#drag?.end()
-    this.#drag = null
+    if (this.#drag) this.#letGo(this.#drag)
     for (const nodes of this.#frames.values()) detach(nodes)
     this.#frames.clear()
     this.#layer.remove()

@@ -21,6 +21,7 @@ export const PointerDomEvent = {
   PointerCancel: 'pointercancel',
   MouseDown: 'mousedown',
   Click: 'click',
+  Wheel: 'wheel',
   VisibilityChange: 'visibilitychange',
   PointerLockChange: 'pointerlockchange',
 } as const
@@ -35,6 +36,8 @@ export const DomPointer = {
 } as const
 
 const LISTENED: readonly string[] = Object.values(PointerDomEvent)
+/** Nothing here cancels a wheel, so the strip scrolls without waiting for this page's scripts. */
+const PASSIVE: ReadonlySet<string> = new Set([PointerDomEvent.Wheel])
 
 /** What sensors need from the engine; `WmEngine` satisfies it structurally. */
 export interface SensorEngine {
@@ -136,6 +139,13 @@ interface ResizeGesture {
 
 type Gesture = PendingGesture | HeldGesture | ResizeGesture
 
+/** An Alt+Shift press, which the app under it never hears of. */
+interface Grab {
+  readonly pointerId: number
+  /** The button is down. Once it is up, only the click is left to come. */
+  down: boolean
+}
+
 /** The primary pointer, where this document saw it last and where it was pressed. */
 interface TrackedPointer {
   readonly pointerId: number
@@ -190,8 +200,7 @@ export class PointerSensor implements EventListenerObject {
   #tracked: TrackedPointer | null = null
   /** The pointer that is down in a window. */
   #pressed: number | null = null
-  /** The pointer of an Alt+Shift press, which the app under it never hears of. */
-  #grabbed: number | null = null
+  #grab: Grab | null = null
   #suppressClickIn: string | null = null
   #disposed = false
 
@@ -205,7 +214,9 @@ export class PointerSensor implements EventListenerObject {
       this.#disposed = true
       return
     }
-    for (const type of LISTENED) doc.addEventListener(type, this, { capture: true, signal })
+    for (const type of LISTENED) {
+      doc.addEventListener(type, this, { capture: true, passive: PASSIVE.has(type), signal })
+    }
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
   }
 
@@ -230,6 +241,8 @@ export class PointerSensor implements EventListenerObject {
         return this.#onMouseDown(event)
       case PointerDomEvent.Click:
         return this.#onClick(event)
+      case PointerDomEvent.Wheel:
+        return this.#onWheel(event)
       case PointerDomEvent.VisibilityChange:
         if (this.#doc.visibilityState === DomPointer.HiddenVisibility) this.cancel()
         return
@@ -316,7 +329,8 @@ export class PointerSensor implements EventListenerObject {
   #onDown(event: PointerEvent): void {
     this.#track(event, event.button === DomPointer.PrimaryButton)
     this.#suppressClickIn = null
-    this.#grabbed = null
+    // One that another pointer still holds down goes on.
+    if (!this.#grab?.down || this.#grab.pointerId === event.pointerId) this.#grab = null
     const hit = hitPart(event.target)
     if (!hit) return
     if (isControlPart(hit.part)) {
@@ -326,7 +340,7 @@ export class PointerSensor implements EventListenerObject {
     const kind = this.#engine.get(hit.windowId)?.kind
     if (kind === undefined) return
     const grabs = this.#grabs(event, hit)
-    if (grabs) this.#grab(event)
+    if (grabs) this.#startGrab(event)
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     if (chrome) event.preventDefault()
     const touch = isTouch(event)
@@ -361,13 +375,24 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /** Keeps a press, and all the pointer does until it is up, from the app under it. */
-  #grab(event: PointerEvent): void {
-    this.#grabbed = event.pointerId
+  #startGrab(event: PointerEvent): void {
+    this.#grab = { pointerId: event.pointerId, down: true }
     event.preventDefault()
     event.stopPropagation()
   }
 
+  /**
+   * Whether a mouse event is one that the grab leads to: a mousedown with its button `down`, or a
+   * click after that. Neither says which pointer it is from, but it comes right after that one's.
+   */
+  #fromGrab(down: boolean): boolean {
+    const grab = this.#grab
+    return grab?.down === down && grab.pointerId === this.#tracked?.pointerId
+  }
+
+  /** The pointer is down in a window. While one drags or resizes, no other takes its place. */
   #press(pointerId: number, windowId: string): void {
+    if (this.#gesture && this.#gesture.pointerId !== pointerId) return
     this.#pressed = pointerId
     this.#windows.pressed(windowId)
   }
@@ -434,7 +459,8 @@ export class PointerSensor implements EventListenerObject {
     const { pointerId } = event
     const down = isPrimaryDown(event)
     this.#track(event, down)
-    if (this.#grabbed === pointerId) event.stopPropagation()
+    const grab = this.#grab?.pointerId === pointerId ? this.#grab : null
+    if (grab) event.stopPropagation()
     // The button came up where this document saw no pointerup (an uncaptured pointer released
     // outside the viewport).
     const lost = !down && !isTouch(event)
@@ -442,7 +468,7 @@ export class PointerSensor implements EventListenerObject {
     if (gesture?.pointerId === pointerId) this.#follow(gesture, event, lost)
     if (!lost) return
     this.#release(pointerId, false)
-    if (this.#grabbed === pointerId) this.#grabbed = null
+    if (grab) this.#grab = null
   }
 
   #follow(gesture: Gesture, event: PointerEvent, lost: boolean): void {
@@ -505,6 +531,7 @@ export class PointerSensor implements EventListenerObject {
   #onUp(event: PointerEvent): void {
     const { pointerId } = event
     this.#track(event, false)
+    this.#endOver(pointerId)
     const gesture = this.#gesture?.pointerId === pointerId ? this.#gesture : null
     const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture) : []
     const commands = ended.concat(this.#touchTitleFocus(event))
@@ -512,14 +539,27 @@ export class PointerSensor implements EventListenerObject {
     if (gesture?.phase === GesturePhase.Pending) this.cancel()
     if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, pointOf(event))
     this.#release(pointerId, false)
+    if (this.#grab?.pointerId !== pointerId) return
     // Its click is the window manager's too, and comes after this.
-    if (this.#grabbed === pointerId) event.stopPropagation()
+    this.#grab.down = false
+    event.stopPropagation()
   }
 
-  /** Terminals take touch focus from their title bar on pointerup, not pointerdown. */
+  /** Nothing is left to drop of a drag that ended by itself while `pointerId` was down. */
+  #endOver(pointerId: number): void {
+    const gesture = this.#gesture
+    if (gesture?.phase !== GesturePhase.Held || gesture.pointerId !== pointerId) return
+    if (!gesture.window.held) this.cancel()
+  }
+
+  /**
+   * Terminals take touch focus from their title bar on pointerup, not pointerdown. The end of a
+   * drag that was over before is not a tap.
+   */
   #touchTitleFocus(event: PointerEvent): WmCommand[] {
     const hit = hitPart(event.target)
     if (!isTouch(event) || hit?.part !== WmPart.Title) return []
+    if (this.#suppressClickIn === hit.windowId) return []
     if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return []
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
   }
@@ -544,9 +584,9 @@ export class PointerSensor implements EventListenerObject {
     this.#track(event, false)
     if (this.#gesture?.pointerId === pointerId) this.cancel()
     this.#release(pointerId, true)
-    if (this.#grabbed !== pointerId) return
+    if (this.#grab?.pointerId !== pointerId) return
     event.stopPropagation()
-    this.#grabbed = null
+    this.#grab = null
   }
 
   #onMouseDown(event: Event): void {
@@ -555,8 +595,17 @@ export class PointerSensor implements EventListenerObject {
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     // Compatibility mousedown on chrome or terminal padding must not blur the focused input.
     const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
-    if (this.#grabbed !== null) event.stopPropagation()
-    if (chrome || padding || this.#grabbed !== null) event.preventDefault()
+    const grabbed = this.#fromGrab(true)
+    if (grabbed) event.stopPropagation()
+    if (chrome || padding || grabbed) event.preventDefault()
+  }
+
+  /**
+   * Pointer capture doesn't take the wheel along, so it would go to the app under the pointer. The
+   * browser still scrolls the strip with it.
+   */
+  #onWheel(event: Event): void {
+    if (this.active || this.#grab?.down) event.stopPropagation()
   }
 
   /**
@@ -566,10 +615,10 @@ export class PointerSensor implements EventListenerObject {
    */
   #onClick(event: Event): void {
     const hit = hitPart(event.target)
-    const grabbed = this.#grabbed !== null
+    const grabbed = this.#fromGrab(false)
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
-    this.#grabbed = null
+    if (grabbed) this.#grab = null
     if (!hit) return
     if ((grabbed || suppressed === hit.windowId) && (event as MouseEvent).detail !== 0) {
       event.preventDefault()

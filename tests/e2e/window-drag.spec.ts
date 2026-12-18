@@ -139,6 +139,75 @@ test('Escape puts a window back, and the app below gets no key', async ({ page }
   await expect.poll(() => screen(page)).toMatch(/ \$ true$/)
 })
 
+test('a drag that the desktop ends is over, whatever the pointer does after it', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  await openTerminals(page, 4)
+  const { width, height } = page.viewportSize()!
+  const ends = [
+    { from: LayoutMode.Floating, end: () => page.keyboard.press('Alt+Shift+Space') },
+    { from: LayoutMode.Scrolling, end: () => page.keyboard.press('Alt+Shift+Space') },
+    {
+      from: LayoutMode.Scrolling,
+      end: () => page.setViewportSize({ width, height: height - 60 }),
+    },
+  ]
+  for (const { from, end } of ends) {
+    await setLayout(page, desktop, from)
+    const id = (await snapshot(page)).focusedId!
+    const start = await take(page, id, -20)
+    await page.mouse.move(width / 2, start.y + 150, { steps: 6 })
+    await end()
+    await expectNoDrag(page)
+    const { windowIds } = await snapshot(page)
+    const rests = async () => ({ rect: await rectOf(page, id), strip: await scroll(page) })
+    const ended = await rests()
+    // The left side is where a held window would scroll the strip.
+    await page.mouse.move(4, start.y + 100, { steps: 6 })
+    await page.evaluate(() => new Promise((done) => setTimeout(done, 300)))
+    await page.mouse.up()
+    await expectNoDrag(page)
+    expect(await rests()).toEqual(ended)
+    const transforms = await page
+      .locator('.wos-win')
+      .evaluateAll((all) => all.map((el) => (el as HTMLElement).style.transform))
+    expect(transforms).toEqual(windowIds.map(() => ''))
+    expect((await snapshot(page)).windowIds).toEqual(windowIds)
+    await expect(announcement(page)).toHaveText('')
+  }
+})
+
+test('an app hears no wheel while its window is dragged', async ({ page }) => {
+  await openDesktop(page)
+  const { x, y } = await rectOf(page, FIRST_TERMINAL)
+  const inside = { x: x + 90, y: y + 120 }
+  const heard = await page.evaluateHandle((id) => {
+    const counts = { page: 0, app: 0 }
+    window.addEventListener('wheel', () => counts.page++, { capture: true, passive: true })
+    const app = document.querySelector(`.wos-win[data-window-id="${id}"] .wos-win-body`)!
+    app.addEventListener('wheel', () => counts.app++, { capture: true, passive: true })
+    return counts
+  }, FIRST_TERMINAL)
+  const counts = () => heard.jsonValue()
+
+  await page.keyboard.down('Alt')
+  await page.keyboard.down('Shift')
+  await page.mouse.move(inside.x, inside.y)
+  await page.mouse.down()
+  await page.mouse.move(inside.x + 40, inside.y + 30, { steps: 4 })
+  await expect(held(page)).toHaveAttribute('data-window-id', FIRST_TERMINAL)
+  await page.mouse.wheel(0, 120)
+  await expect.poll(async () => (await counts()).page).toBeGreaterThan(0)
+  expect((await counts()).app).toBe(0)
+  await page.mouse.up()
+  await page.keyboard.up('Shift')
+  await page.keyboard.up('Alt')
+  await expectNoDrag(page)
+  await page.mouse.wheel(0, 120)
+  await expect.poll(async () => (await counts()).app).toBeGreaterThan(0)
+})
+
 test('Floating: a window follows the pointer, and stays where it is let go', async ({ page }) => {
   const desktop = await openDesktop(page)
   const second = await openTerminalWindow(page, desktop)

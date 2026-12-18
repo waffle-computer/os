@@ -10,6 +10,7 @@ import {
   WmCommandKind,
   type ArrangeCommand,
   type LayoutModeValue,
+  type ViewportMetrics,
   type WmCommand,
 } from '../../../src/wm'
 import { WindowDragConst } from '../../../src/wm/view/window-drag'
@@ -33,6 +34,11 @@ const maximize = (id: string): WmCommand => ({
   kind: WmCommandKind.ToggleState,
   id,
   state: WindowStateKey.Maximized,
+})
+const viewportTo = (viewport: ViewportMetrics): WmCommand => ({
+  kind: WmCommandKind.SetViewport,
+  output: MAIN_OUTPUT,
+  viewport,
 })
 const focus = (id: string): WmCommand => ({ kind: WmCommandKind.Focus, id })
 
@@ -72,7 +78,9 @@ function take(h: ViewHarness, id: string, init: FakeEventInit = {}) {
       h.doc.body.dispatchEvent(pointer('pointermove', x, y, init))
     },
     up(x: number, y = from.y): void {
-      h.part(id, 'wos-win-bar').dispatchEvent(pointer('pointerup', x, y, init))
+      // The browser sends it to whatever is there once the window is gone.
+      const bar = h.frameOf(id) ? h.part(id, 'wos-win-bar') : h.doc.body
+      bar.dispatchEvent(pointer('pointerup', x, y, init))
     },
   }
 }
@@ -95,7 +103,8 @@ function pose(h: ViewHarness, id: string) {
 
 /** All that a drag could leave behind. */
 function look(h: ViewHarness) {
-  const frames = h.engine.windowIds.map((id) => {
+  const { windowIds } = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!
+  const frames = windowIds.map((id) => {
     const { className, classList, style } = h.frameOf(id)
     return {
       id,
@@ -105,7 +114,12 @@ function look(h: ViewHarness) {
     }
   })
   const layer = layerOf(h)
-  return { frames, children: layer.children.length, dragging: layer.dataset.wmDragging }
+  return {
+    frames,
+    children: layer.children.length,
+    dragging: layer.dataset.wmDragging,
+    scroll: layer.scrollLeft,
+  }
 }
 
 const escape = () => new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
@@ -390,53 +404,120 @@ describe('Windows that change during a drag', () => {
     expect(h.held).toBeNull()
   })
 
-  test('the held one closing ends the drag, and the release does nothing', () => {
-    for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
-      const h = open(layout, ['c1', 'c2'])
-      const { move } = take(h, 'c1')
-      move(700, 300)
-      h.clock.tick()
-      h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }])
-      h.engine.frame.flush()
-      expect(h.held).toBeNull()
-      expect(marks(h, 'wos-wm-outline').concat(marks(h, 'wos-wm-hint'))).toEqual([])
-      const key = escape()
-      h.doc.body.dispatchEvent(key)
-      expect(key.defaultPrevented).toBe(false)
-      const before = look(h)
-      move(200, 200)
-      h.doc.body.dispatchEvent(pointer('pointerup', 200, 200))
-      h.clock.tick()
-      expect(look(h)).toEqual(before)
-      expect(h.log.reports).toEqual([])
-    }
+  /** Everything that can end a drag of `c1` by itself, and the layouts where it does. */
+  const ENDINGS: readonly {
+    readonly name: string
+    readonly in: readonly LayoutModeValue[]
+    readonly commands: readonly WmCommand[]
+  }[] = [
+    {
+      name: 'Tiling',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [layoutTo(LayoutMode.Tiling)],
+    },
+    { name: 'Floating', in: [LayoutMode.Scrolling], commands: [layoutTo(LayoutMode.Floating)] },
+    { name: 'Scrolling', in: [LayoutMode.Floating], commands: [layoutTo(LayoutMode.Scrolling)] },
+    {
+      name: 'another desktop size',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [viewportTo({ ...DEFAULT_VIEWPORT, height: 500 })],
+    },
+    {
+      name: 'a desktop as small as a phone',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [viewportTo({ ...DEFAULT_VIEWPORT, width: 390, coarsePointer: true })],
+    },
+    {
+      name: 'a held window that fills the desktop',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [maximize('c1')],
+    },
+    { name: 'another window that does', in: [LayoutMode.Scrolling], commands: [maximize('c2')] },
+    {
+      name: 'a held window that closes',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [{ kind: WmCommandKind.RemoveWindow, id: 'c1' }],
+    },
+    {
+      name: 'a held window that goes to another output',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [
+        { kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT },
+        { kind: WmCommandKind.MoveToOutput, windowId: 'c1', output: 'side' },
+      ],
+    },
+  ]
+  const cases = ENDINGS.flatMap((ending) => ending.in.map((layout) => ({ ...ending, layout })))
+
+  for (const { name, layout, commands } of cases) {
+    test(`${name} ends a drag in ${layout} for good`, () => {
+      for (const pointerType of ['mouse', 'touch']) {
+        const h = open(layout)
+        const { from, move, up } = take(h, 'c1', { pointerType })
+        h.doc.defaultView.runTimers()
+        move(from.x + 20)
+        // At the side, where a strip that still hears of the pointer goes on scrolling.
+        move(WIDTH - 1, 300)
+        run(h, 200)
+        expect(h.held).toBe('c1')
+        h.engine.run(commands)
+        h.engine.frame.flush()
+        expect(h.held).toBeNull()
+        const key = escape()
+        h.doc.body.dispatchEvent(key)
+        expect(key.defaultPrevented).toBe(false)
+
+        const ended = look(h)
+        const { windowIds, focusedId } = h.engine
+        expect(ended.frames.some(({ held, style }) => held || style.transform !== '')).toBe(false)
+        expect(marks(h, 'wos-wm-outline').concat(marks(h, 'wos-wm-hint'))).toEqual([])
+        expect(ended.dragging).toBeUndefined()
+        for (const step of [
+          () => move(200, 200),
+          () => move(WIDTH - 1, 250),
+          () => up(WIDTH - 1),
+        ]) {
+          step()
+          run(h, 200)
+          expect(look(h)).toEqual(ended)
+        }
+        expect(h.clock.pending).toBe(0)
+        expect(h.log.reports).toEqual([])
+        expect(h.engine.windowIds).toEqual(windowIds)
+        expect(h.engine.focusedId).toBe(focusedId)
+      }
+    })
+  }
+
+  test('an output that goes away lets go of its window', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { move, up } = take(h, 'c1')
+    move(WIDTH - 1, 300)
+    run(h, 100)
+    h.abort.abort()
+    expect(h.held).toBeNull()
+    move(200)
+    up(200)
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.reports).toEqual([])
   })
 
-  test('another layout, desktop size or a filled window puts it back', () => {
-    const smaller: WmCommand = {
-      kind: WmCommandKind.SetViewport,
-      output: MAIN_OUTPUT,
-      viewport: { ...DEFAULT_VIEWPORT, height: 500 },
-    }
-    const ends = [
-      layoutTo(LayoutMode.Tiling),
-      layoutTo(LayoutMode.Floating),
-      smaller,
-      maximize('c2'),
-    ]
-    for (const command of ends) {
-      const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
-      const { move, up } = take(h, 'c1')
-      move(900)
-      h.clock.tick()
-      h.engine.run([command])
-      h.engine.frame.flush()
-      expect(h.held).toBeNull()
-      expect(h.frameOf('c1').style.transform).toBe('')
-      up(900)
-      expect(h.engine.windowIds).toEqual(['c1', 'c2'])
-      expect(h.log.reports).toEqual([])
-    }
+  test('once a drag ended, the strip is free, and the release leaves it alone', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { move, up } = take(h, 'c1')
+    move(600, 300)
+    run(h, 100)
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }, focus('c2')])
+    h.engine.frame.flush()
+    h.engine.run([focus('c8')])
+    h.engine.frame.flush()
+    const { scrollLeft } = layerOf(h)
+    expect(scrollLeft).toBe(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!)
+    layerOf(h).scrollLeft = 100
+    move(300)
+    up(300)
+    run(h, 100)
+    expect(layerOf(h).scrollLeft).toBe(100)
   })
 
   test('a window that fills the desktop doesn’t drag, nor any under it in Scrolling', () => {
@@ -456,7 +537,7 @@ describe('Windows that change during a drag', () => {
 
 describe('Alt+Shift and a press anywhere in a window', () => {
   const chord = { altKey: true, shiftKey: true }
-  const heard = ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'click']
+  const heard = ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'click', 'wheel']
 
   function app(h: ViewHarness, id: string) {
     const canvas = h.frameOf(id).findFirst((el) => el.tagName === 'CANVAS')!
@@ -474,7 +555,7 @@ describe('Alt+Shift and a press anywhere in a window', () => {
       send('pointerup', x)
       canvas.dispatchEvent(new FakeEvent('click', { ...chord, detail: 1 }))
     }
-    return { events, send, click }
+    return { canvas, events, send, click }
   }
 
   test('drags it, and the app sees no press', () => {
@@ -513,6 +594,72 @@ describe('Alt+Shift and a press anywhere in a window', () => {
     send('pointerup', 620)
     expect(events).toEqual([])
     expect(h.log.reports).toEqual([])
+  })
+
+  test('the app hears no wheel until the button is up, and the strip still scrolls', () => {
+    for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+      const h = open(layout, ['c1', 'c2'])
+      const { events, send } = app(h, 'c1')
+      send('pointerdown', 300)
+      expect(send('wheel', 300).defaultPrevented).toBe(false)
+      send('pointermove', 600)
+      expect(h.held).toBe('c1')
+      expect(send('wheel', 600).defaultPrevented).toBe(false)
+      h.doc.body.dispatchEvent(escape())
+      send('wheel', 600)
+      send('pointerup', 600)
+      expect(events).toEqual([])
+      send('wheel', 600)
+      expect(events).toEqual(['wheel'])
+    }
+  })
+
+  test('a title bar that is dragged over an app keeps the wheel from it', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    const { events, send } = app(h, 'c2')
+    const { move, up } = take(h, 'c1')
+    send('wheel', 300)
+    move(600, 300)
+    send('wheel', 600)
+    up(600, 300)
+    send('wheel', 600)
+    expect(events).toEqual(['wheel', 'wheel'])
+  })
+
+  test('a touch meanwhile is its own app’s, and the app below still hears no mouse', () => {
+    const touch = { pointerType: 'touch', pointerId: 7, altKey: false, shiftKey: false }
+    for (const moves of [true, false]) {
+      const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+      const under = app(h, 'c1')
+      const other = app(h, 'c2')
+      under.send('pointerdown', 300)
+      other.send('pointerdown', 900, touch)
+      other.send('pointerup', 900, touch)
+      other.canvas.dispatchEvent(new FakeEvent('mousedown'))
+      other.canvas.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+      expect(other.events).toEqual(['pointerdown', 'pointerup', 'mousedown', 'click'])
+      if (moves) under.send('pointermove', 600)
+      expect(h.held).toBe(moves ? 'c1' : null)
+      under.send('wheel', 600)
+      under.send('pointerup', 300)
+      under.canvas.dispatchEvent(new FakeEvent('click', { ...chord, detail: 1 }))
+      expect(under.events).toEqual([])
+    }
+  })
+
+  test('a touch meanwhile leaves the strip where the mouse holds it', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { send } = app(h, 'c1')
+    const other = app(h, 'c4')
+    const touch = { pointerType: 'touch', pointerId: 7, altKey: false, shiftKey: false }
+    send('pointerdown', 300)
+    send('pointermove', 600)
+    other.send('pointerdown', 900, touch)
+    other.send('pointerup', 900, touch)
+    expect(h.engine.focusedId).toBe('c4')
+    run(h, 100)
+    expect(h.held).toBe('c1')
+    expect(layerOf(h).scrollLeft).toBe(0)
   })
 
   test('is the app’s where its window can’t be dragged, and with other keys or a touch', () => {
@@ -614,6 +761,31 @@ describe('A drag on a touch screen', () => {
     expect(h.engine.windowIds).toEqual(['t2', 't1', 't3'])
     expect(h.engine.focusedId).toBe('t2')
     expect(layerOf(h).scrollLeft).toBe(0)
+  })
+
+  test('brings no window to the front once it ended', () => {
+    const ends: readonly ((h: ViewHarness) => void)[] = [
+      (h) => h.engine.run([layoutTo(LayoutMode.Tiling)]),
+      (h) => h.engine.run([maximize('t3')]),
+      (h) => h.doc.body.dispatchEvent(escape()),
+    ]
+    for (const end of ends) {
+      const h = createViews({ layout: LayoutMode.Scrolling })
+      for (const id of ['t1', 't2', 't3']) h.mount(addTerminal(id))
+      h.engine.run([focus('t3')])
+      h.engine.frame.flush()
+      const { move, up } = take(h, 't2', touch)
+      h.doc.defaultView.runTimers()
+      move(300)
+      expect(h.held).toBe('t2')
+      end(h)
+      h.engine.frame.flush()
+      const ended = look(h)
+      up(300)
+      run(h, 100)
+      expect(look(h)).toEqual(ended)
+      expect(h.engine.focusedId).toBe('t3')
+    }
   })
 })
 
