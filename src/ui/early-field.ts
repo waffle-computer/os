@@ -48,6 +48,21 @@ function touchKey(code: string, control: boolean): KeyPress {
   }
 }
 
+/** An unseen text field that asks a soft keyboard for what Ghostty's own asks for. */
+function createField(doc: Document): HTMLTextAreaElement {
+  const field = doc.createElement('textarea')
+  field.className = 'sr-only'
+  field.setAttribute('aria-label', 'Terminal input')
+  // The field is empty at each letter, which a keyboard would take for the start of a sentence.
+  field.setAttribute('autocapitalize', 'off')
+  field.setAttribute('autocorrect', 'off')
+  field.setAttribute('autocomplete', 'off')
+  field.spellcheck = false
+  // iOS zooms the page into a focused field with smaller text.
+  field.style.fontSize = '16px'
+  return field
+}
+
 /**
  * Takes the keyboard in a terminal's place until its view opens: an unseen text field. Keys a
  * terminal sends as sequences (Enter, Backspace, the arrows, Ctrl and Alt chords) are written as
@@ -68,9 +83,7 @@ export class EarlyField {
   #refused: unknown
 
   constructor(mount: HTMLElement, input: EarlyInput) {
-    const field = mount.ownerDocument.createElement('textarea')
-    field.className = 'sr-only'
-    field.setAttribute('aria-label', 'Terminal input')
+    const field = createField(mount.ownerDocument)
     field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event))
     field.addEventListener(FieldEvent.BeforeInput, (event) => this.#softEdit(event))
     field.addEventListener(FieldEvent.Input, (event) => this.#inserted(event as InputEvent))

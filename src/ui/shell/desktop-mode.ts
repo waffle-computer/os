@@ -107,8 +107,10 @@ export class DesktopUi implements ShellUi {
    */
   booted(): void {
     const generation = ++this.#bootGeneration
-    const opened = this.#ctx.terminals.openFirst()
+    // Live first, so the status is Terminal 1's from the start; the console lets go of the
+    // keyboard last, so an open phone keyboard stays up.
     this.#setLive(true)
+    const opened = this.#ctx.terminals.openFirst()
     this.#panel.toPanel()
     void opened.then((id) => {
       if (id === null && generation === this.#bootGeneration) this.#panel.show()

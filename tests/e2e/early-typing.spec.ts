@@ -696,6 +696,25 @@ test.describe('on a phone', () => {
     await expect.poll(() => logged(page)).toEqual(['soft', 'hard'])
   })
 
+  test('a soft keyboard treats the early field as it does a terminal', async ({ page }) => {
+    const wasm = await openWithoutTerminal(page)
+    const asked = () =>
+      page.evaluate(() => {
+        const field = document.activeElement as HTMLTextAreaElement
+        return {
+          capitals: field.getAttribute('autocapitalize'),
+          correction: field.getAttribute('autocorrect'),
+          completion: field.autocomplete,
+          spelling: field.spellcheck,
+          textSize: getComputedStyle(field).fontSize,
+        }
+      })
+    const early = await asked()
+    wasm.release()
+    await ready(page)
+    expect(early).toEqual(await asked())
+  })
+
   test('a soft delete and a soft Return before there is a terminal act as their keys', async ({
     page,
   }) => {

@@ -81,8 +81,16 @@ test('Desktop puts Terminal 1 in front at once, with its progress in place of it
   const ui = new DesktopUi(ctx)
   const title = byClass(main, 'wos-top-title')
   ui.status(STARTING)
-  // Terminal 1's window is added as the boot asks for it.
+  // Terminal 1's window is added as the boot asks for it, with the console out of view.
+  const consoleInFront: boolean[] = []
+  Object.assign(ctx.terminals, {
+    openFirst: () => {
+      consoleInFront.push(ui.consoleInFront())
+      return opening.promise
+    },
+  })
   ui.booted()
+  expect(consoleInFront).toEqual([false])
   h.mount(addTerminal('terminal-1', { title: 'Terminal 1', focus: true }))
   expect(console.dataset.placement).toBe(ConsolePlacement.Panel)
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
