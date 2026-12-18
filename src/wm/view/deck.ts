@@ -54,8 +54,6 @@ export class OverviewDeck {
   readonly #doc: Document
   readonly #cards = new Map<string, DeckCard>()
   readonly #newTerminal: HTMLButtonElement
-  /** Where a card stands after it was moved, for screen readers. */
-  readonly #place: HTMLElement
   #app: WindowRect | null = null
   #raised: string | null = null
 
@@ -72,27 +70,18 @@ export class OverviewDeck {
     newTerminal.dataset.action = NEW_TERMINAL_ACTION
     newTerminal.textContent = '+ Term'
     newTerminal.setAttribute('aria-label', 'New terminal')
-    const place = doc.createElement('div')
-    place.className = 'wos-overview-place'
-    place.setAttribute('aria-live', 'polite')
-    glass.append(newTerminal, place)
+    glass.append(newTerminal)
     this.element = glass
     this.#newTerminal = newTerminal
-    this.#place = place
   }
 
   set visible(visible: boolean) {
     if (this.element.hidden === !visible) return
     this.element.hidden = !visible
-    if (!visible) this.announce('')
   }
 
   set rearranging(rearranging: boolean) {
     this.element.toggleAttribute(REARRANGING, rearranging)
-  }
-
-  announce(place: string): void {
-    this.#place.textContent = place
   }
 
   /**

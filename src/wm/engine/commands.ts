@@ -10,6 +10,7 @@ import type {
 } from '../contract'
 import type { Size } from './geometry'
 import type { DismissReasonValue, LayerEntry } from './layers'
+import type { SplitAxisValue } from './layout-tiling'
 import type { ShellModeValue } from './model'
 
 export const WmCommandKind = {
@@ -20,7 +21,10 @@ export const WmCommandKind = {
   RemoveWindow: 'remove-window',
   Focus: 'focus',
   FocusAdjacent: 'focus-adjacent',
-  Reorder: 'reorder',
+  Step: 'step',
+  Place: 'place',
+  Swap: 'swap',
+  Size: 'size',
   Close: 'close',
   ToggleState: 'toggle-state',
   BeginMove: 'begin-move',
@@ -43,6 +47,75 @@ export const WmCommandKind = {
 } as const
 
 export type WmCommandKindValue = (typeof WmCommandKind)[keyof typeof WmCommandKind]
+
+/** A way to go from a window, or a side of one. */
+export const Direction = {
+  Left: 'left',
+  Right: 'right',
+  Up: 'up',
+  Down: 'down',
+} as const
+
+export type DirectionValue = (typeof Direction)[keyof typeof Direction]
+
+/** A part of the desktop that has a name. */
+export const Region = {
+  LeftHalf: 'left-half',
+  RightHalf: 'right-half',
+  TopHalf: 'top-half',
+  BottomHalf: 'bottom-half',
+} as const
+
+export type RegionValue = (typeof Region)[keyof typeof Region]
+
+export const DestinationKind = {
+  Beside: 'beside',
+  Region: 'region',
+} as const
+
+/** Where `Place` puts a window. */
+export type Destination =
+  | {
+      readonly kind: typeof DestinationKind.Beside
+      readonly windowId: string
+      readonly side: DirectionValue
+    }
+  | { readonly kind: typeof DestinationKind.Region; readonly region: RegionValue }
+
+/** One place that way, or one step where windows float. */
+export interface StepCommand {
+  readonly kind: typeof WmCommandKind.Step
+  readonly id: string
+  readonly direction: DirectionValue
+}
+
+export interface PlaceCommand {
+  readonly kind: typeof WmCommandKind.Place
+  readonly id: string
+  readonly to: Destination
+}
+
+/** Trades places with the window `other`. */
+export interface SwapCommand {
+  readonly kind: typeof WmCommandKind.Swap
+  readonly id: string
+  readonly other: string
+}
+
+/** One step wider or narrower (`Horizontal`), or taller or shorter (`Vertical`). */
+export interface SizeCommand {
+  readonly kind: typeof WmCommandKind.Size
+  readonly id: string
+  readonly axis: SplitAxisValue
+  readonly delta: -1 | 1
+}
+
+/**
+ * Moves or sizes a window, whoever asks: a shortcut, the phone's picker or a drag. These name
+ * windows, directions and places, never pixels, and the window's layout decides what they do.
+ * `WmEngine.check` says whether one can run. None changes focus.
+ */
+export type ArrangeCommand = StepCommand | PlaceCommand | SwapCommand | SizeCommand
 
 export interface AddWindowCommand {
   readonly kind: typeof WmCommandKind.AddWindow
@@ -91,12 +164,7 @@ export type WmCommand =
   | { readonly kind: typeof WmCommandKind.RemoveWindow; readonly id: string }
   | { readonly kind: typeof WmCommandKind.Focus; readonly id: string }
   | { readonly kind: typeof WmCommandKind.FocusAdjacent; readonly delta: -1 | 1 }
-  | {
-      readonly kind: typeof WmCommandKind.Reorder
-      readonly id: string
-      /** The window it goes before, or `null` for the end. One that has closed changes nothing. */
-      readonly before: string | null
-    }
+  | ArrangeCommand
   | { readonly kind: typeof WmCommandKind.Close; readonly id: string }
   | {
       readonly kind: typeof WmCommandKind.ToggleState

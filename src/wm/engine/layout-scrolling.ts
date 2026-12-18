@@ -14,6 +14,15 @@ export const SCROLL_WIDTH_PRESETS = [0.35, 0.5, 0.67, 1] as const
 /** Every new column starts at half the usable width. */
 export const DEFAULT_SCROLL_FRACTION = SCROLL_WIDTH_PRESETS[1]
 
+/** The next width after `fraction`, or `null` for one at the end. */
+export function nextScrollFraction(fraction: number, delta: -1 | 1): number | null {
+  const next =
+    delta > 0
+      ? SCROLL_WIDTH_PRESETS.find((preset) => preset > fraction)
+      : SCROLL_WIDTH_PRESETS.findLast((preset) => preset < fraction)
+  return next ?? null
+}
+
 const MIN_COLUMN_HEIGHT = 120
 const MIN_USABLE_WIDTH = 200
 const MIN_COLUMN_WIDTH = 240
