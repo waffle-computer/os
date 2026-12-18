@@ -46,6 +46,8 @@ const PIXEL_TOLERANCE = 2
 const NON_BLACK_MIN = 100
 const LONG_TIMEOUT_MS = 180_000
 const POLL_TIMEOUT_MS = 120_000
+// Shorter than a stall, so a download restarted by mistake cannot look finished between attempts.
+const SETTLED_TIMEOUT_MS = 5_000
 
 async function holdAsset(page: Page, glob: string) {
   const gate = Promise.withResolvers<void>()
@@ -256,7 +258,7 @@ test('partial reset resumes missing downloads cleanly via kernel lazyPaths', asy
     await reset(page)
     await expect(page.getByRole('status')).toContainText('Home reset.')
     await ready(page)
-    await expect.poll(stdlibRequests).toBe(0)
+    await expect.poll(stdlibRequests, { timeout: SETTLED_TIMEOUT_MS }).toBe(0)
     expect(await owner.evaluate((s) => s.status())).toMatchObject({
       installed: MISSING_ONE,
       pending: 1,

@@ -1,17 +1,22 @@
 declare const self: Worker
 
-const ANSWER_DELAY_MS = 20
+interface Setup {
+  requests: Int32Array
+  body: Uint8Array<ArrayBuffer>
+}
 
-/** Serves `body` from its own thread, so a test can block the downloading thread meanwhile. */
-self.onmessage = (event: MessageEvent<{ requests: Int32Array; body: Uint8Array<ArrayBuffer> }>) => {
+/** Serves `body` from its own thread once a second message arrives, and counts the requests. */
+const answer = Promise.withResolvers<void>()
+self.onmessage = (event: MessageEvent<Setup>) => {
   const { requests, body } = event.data
   const server = Bun.serve({
     port: 0,
     async fetch() {
       Atomics.add(requests, 0, 1)
-      await Bun.sleep(ANSWER_DELAY_MS)
+      await answer.promise
       return new Response(body)
     },
   })
+  self.onmessage = () => answer.resolve()
   self.postMessage(server.url.href)
 }

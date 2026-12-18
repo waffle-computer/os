@@ -18,6 +18,9 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
     requested.add(url)
   })
   page.on('requestfailed', (request) => requested.delete(request.url()))
+  page.on('response', (response) => {
+    if (!response.ok()) requested.delete(response.url())
+  })
   await open(page)
   const owner = await current(page)
   const initial = await owner.evaluate(async (s) => {
