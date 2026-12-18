@@ -31,6 +31,10 @@ export function createOutputState(
   }
 }
 
+function rankOf(keys: readonly string[]): ReadonlyMap<string, number> {
+  return new Map(keys.map((key, rank) => [key, rank]))
+}
+
 /**
  * Placements from a restored snapshot that wait for their windows. Each is applied once, to the
  * first window that shows up with its restore key, until `discard()`.
@@ -39,6 +43,7 @@ export class OutputRestore {
   readonly #windows = new Map<string, WmSnapshotWindow>()
   readonly #tiling = new Map<string, SerializedSplit>()
   #focusRank: ReadonlyMap<string, number> = new Map()
+  #windowRank: ReadonlyMap<string, number> = new Map()
 
   install(snapshot: WmStateSnapshot): void {
     this.discard()
@@ -46,13 +51,15 @@ export class OutputRestore {
     for (const output of snapshot.outputs) {
       if (output.tiling) this.#tiling.set(output.id, output.tiling)
     }
-    this.#focusRank = new Map(snapshot.focusOrder.map((key, rank) => [key, rank]))
+    this.#focusRank = rankOf(snapshot.focusOrder)
+    this.#windowRank = rankOf(snapshot.windows.map((win) => win.restoreKey))
   }
 
   discard(): void {
     this.#windows.clear()
     this.#tiling.clear()
     this.#focusRank = new Map()
+    this.#windowRank = new Map()
   }
 
   take(restoreKey: string): WmSnapshotWindow | undefined {
@@ -75,15 +82,21 @@ export class OutputRestore {
     for (const id of ids) output.tiling.insert(id, null, work)
   }
 
+  /** The first of the windows `ids` that the snapshot has after the one `restoreKey` names. */
+  follower(
+    restoreKey: string,
+    ids: readonly string[],
+    keyOf: (id: string) => string | null,
+  ): string | undefined {
+    const rank = this.#windowRank.get(restoreKey) ?? Infinity
+    return ids.find((id) => (this.#windowRank.get(keyOf(id) ?? '') ?? -1) > rank)
+  }
+
   /** Orders the MRU by the snapshot's focus order; windows it does not rank keep their place after. */
   orderFocus(mru: readonly string[], keyOf: (id: string) => string | null): readonly string[] {
     if (this.#focusRank.size === 0) return mru
     const unranked = this.#focusRank.size
-    const rankOf = (id: string) => {
-      const key = keyOf(id)
-      const rank = key === null ? undefined : this.#focusRank.get(key)
-      return rank ?? unranked
-    }
-    return mru.toSorted((a, b) => rankOf(a) - rankOf(b))
+    const rank = (id: string) => this.#focusRank.get(keyOf(id) ?? '') ?? unranked
+    return mru.toSorted((a, b) => rank(a) - rank(b))
   }
 }

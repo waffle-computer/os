@@ -7,7 +7,8 @@ const UNKNOWN = 'unknown'
 const LETTER = /^[a-z]$/i
 const NON_STROKE = /^(Alt|Control|Shift|Meta|CapsLock|NumLock|AltGraph|Dead|Process|Unidentified)$/
 
-function stroke(code: string, control = false): TerminalKeyInput {
+/** A press of the key `code`, with no modifier but Ctrl. */
+export function stroke(code: string, control = false): TerminalKeyInput {
   return {
     code,
     action: Action.Press,

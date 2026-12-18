@@ -104,9 +104,15 @@ export class WmViews {
     return false
   }
 
+  /** Moves the focused card along the open phone overview; `false` where none is. */
+  moveCard(delta: number): boolean {
+    return Array.from(this.#views.values()).some((view) => view.moveCard(delta))
+  }
+
   /** Draws `outputId` into `root` and binds sensors to its document until `signal` aborts. */
   attachOutput(outputId: string, root: HTMLElement, signal: AbortSignal): FrameView {
     const { engine, clock } = this.#options
+    const timers = this.#options.timers ?? windowTimers(root.ownerDocument)
     const view = new FrameView(
       root,
       outputId,
@@ -133,6 +139,8 @@ export class WmViews {
         requestFrame: (callback) => clock.requestFrame(callback),
         cancelFrame: (handle) => clock.cancelFrame(handle),
         now: this.#options.now ?? documentNow(root.ownerDocument),
+        setTimer: (callback, ms) => timers.setTimer(callback, ms),
+        clearTimer: (handle) => timers.clearTimer(handle),
       },
       signal,
     )
@@ -169,6 +177,7 @@ export class WmViews {
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
         onToggleOverview: this.#options.onToggleOverview,
+        onMoveCard: (delta) => this.moveCard(delta),
       },
       signal,
     )

@@ -328,6 +328,10 @@ export class FakeElement extends FakeTarget {
     }
   }
 
+  prepend(node: FakeElement): void {
+    this.insertBefore(node, this.children[0] ?? null)
+  }
+
   insertBefore(node: FakeElement, ref: FakeElement | null): void {
     node.remove()
     node.parentElement = this
@@ -345,8 +349,15 @@ export class FakeElement extends FakeTarget {
     }
   }
 
+  get nextElementSibling(): FakeElement | null {
+    const siblings = this.parentElement?.children ?? []
+    return siblings[siblings.indexOf(this) + 1] ?? null
+  }
+
+  /** As in a browser, whatever leaves the document (even to come right back) loses focus. */
   remove(): void {
     if (!this.parentElement) return
+    if (this.contains(this.ownerDocument.activeElement)) this.ownerDocument.activeElement = null
     const idx = this.parentElement.children.indexOf(this)
     if (idx >= 0) this.parentElement.children.splice(idx, 1)
     this.parentElement = null
@@ -432,6 +443,11 @@ export class FakeElement extends FakeTarget {
       if (found) return found
     }
     return null
+  }
+
+  /** Finds by tag name only. */
+  querySelector(tag: string): FakeElement | null {
+    return this.findFirst((el) => el !== this && el.tagName === tag.toUpperCase())
   }
 
   focus(): void {

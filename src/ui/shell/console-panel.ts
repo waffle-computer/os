@@ -41,13 +41,22 @@ export class ConsolePanel {
   readonly #wm: ShellWm
   readonly #view: View
   readonly #signal: AbortSignal
+  /** The panel opened or closed, so another shell is in front. */
+  readonly #changed: () => void
   #placement: ConsolePlacementValue = ConsolePlacement.Stage
 
-  constructor(root: HTMLElement, wm: ShellWm, view: View, signal: AbortSignal) {
+  constructor(
+    root: HTMLElement,
+    wm: ShellWm,
+    view: View,
+    signal: AbortSignal,
+    changed: () => void,
+  ) {
     this.#root = root
     this.#wm = wm
     this.#view = view
     this.#signal = signal
+    this.#changed = changed
     wm.views.registerLayerElement(CONSOLE_PANEL_LAYER, root, signal)
     this.#place(ConsolePlacement.Stage)
   }
@@ -82,6 +91,7 @@ export class ConsolePanel {
     this.#wm.openLayer(PANEL_LAYER)
     this.#root.setAttribute(OPEN_ATTRIBUTE, '')
     this.#view.focus()
+    this.#changed()
   }
 
   hide(): void {
@@ -94,6 +104,7 @@ export class ConsolePanel {
   dismissed(): void {
     this.#root.removeAttribute(OPEN_ATTRIBUTE)
     this.#releaseFocus()
+    this.#changed()
   }
 
   /** With no window to return to, keys must not keep reaching the hidden console. */

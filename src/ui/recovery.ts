@@ -1,4 +1,5 @@
 import type { Session } from '../session/session'
+import { ShellReadiness } from '../session/shell-startup'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
 import { describe } from '../session/storage'
 import {
@@ -47,6 +48,8 @@ const RECOVERY_IDS: ReadonlySet<string> = new Set(Object.values(RecoveryBanner))
 
 const Text = {
   Booting: 'Booting',
+  StartingShell: 'Starting shell…',
+  ShellEnded: 'Shell ended',
   Resetting: 'Resetting home',
   Following: 'Waffle OS is running in another tab.',
   FollowingDetail: 'It starts here when that tab closes.',
@@ -88,10 +91,14 @@ export interface RecoveryActions {
   report(message: string): void
 }
 
-function readyStatus(state: State): string {
-  const backend = (state.backend ?? 'opfs').toUpperCase()
-  const ready = `Ready · /home/user · ${backend}`
-  return state.message ? `${state.message} ${ready}` : ready
+function withMessage({ message }: State, status: string): string {
+  return message ? `${message} ${status}` : status
+}
+
+function liveStatus({ backend = 'opfs' }: State, shell: ShellReadiness): string {
+  if (shell === ShellReadiness.Starting) return Text.StartingShell
+  if (shell === ShellReadiness.Ended) return Text.ShellEnded
+  return `Ready · /home/user · ${backend.toUpperCase()}`
 }
 
 /** `detail` is shown under the title unless the title already says it. */
@@ -137,8 +144,9 @@ export class Recovery {
     this.#progress(Text.Resetting)
   }
 
-  ready(state: State): void {
-    this.#progress(readyStatus(state))
+  /** The system is up. "Ready" says more: the terminal in view has a `shell` that takes typing. */
+  live(state: State, shell: ShellReadiness): void {
+    this.#progress(withMessage(state, liveStatus(state, shell)))
   }
 
   /**

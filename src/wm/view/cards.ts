@@ -3,6 +3,7 @@ import {
   rubberband,
   rubberClamp,
   SwipeConst,
+  unrubberband,
   unrubberClamp,
   type SwipeRelease,
 } from '../sensors/swipe'
@@ -16,6 +17,10 @@ import {
 export const CardConst = {
   /** Cards in the overview are drawn at this share of the app's size. */
   Scale: 0.6,
+  /** …and at this share while one is held to rearrange them: a phone shows three whole cards. */
+  RearrangeScale: 0.3,
+  /** The card a finger holds is drawn this much larger than the others. */
+  HeldGrowth: 0.1,
   GapPx: 16,
   /** A card's title sits this far above it… */
   TitleGapPx: 8,
@@ -23,9 +28,14 @@ export const CardConst = {
   TitleHeightPx: 18,
 } as const
 
+/** On everything that draws one card: it is held, or landing, above the others. */
+export const RAISED = 'data-wm-raised'
+
 export interface StripPose {
   /** 0 draws the app, 1 the overview. */
   readonly progress: number
+  /** 0 draws the overview's cards at their own size, 1 zoomed out to rearrange them. */
+  readonly zoom: number
   /** The card slot centred on screen; fractional between cards. */
   readonly slot: number
   /** How far the strip is lifted (negative is up), in px. */
@@ -39,36 +49,56 @@ export interface CardPlacement {
   readonly scale: number
 }
 
-export const IDENTITY_CARD: CardPlacement = { x: 0, y: 0, scale: 1 }
-
-/**
- * A spring carrying a fast flick may overshoot progress past either end; the cards stop at the
- * app's size and the overview's, so they never invert or grow past the screen.
- */
-function drawnProgress(progress: number): number {
-  return Math.min(1, Math.max(0, progress))
+/** How one card is drawn apart from its place in the strip. */
+export interface CardAway {
+  /** How far to the right of its slot, in slots. */
+  readonly aside: number
+  /** How far off the strip (negative is up), in px. */
+  readonly lift: number
+  /** From 0, in the strip, to 1, held above it. */
+  readonly raise: number
 }
 
-export function cardScale(progress: number): number {
-  return 1 - drawnProgress(progress) * (1 - CardConst.Scale)
+const IN_PLACE: CardAway = { aside: 0, lift: 0, raise: 0 }
+
+/** How far a strip pose is zoomed out of the app. */
+export type StripZoom = Pick<StripPose, 'progress' | 'zoom'>
+
+/**
+ * A spring carrying a fast flick may overshoot past either end; the cards stop at the sizes there,
+ * so they never invert or grow past the screen.
+ */
+function drawnShare(value: number): number {
+  return Math.min(1, Math.max(0, value))
+}
+
+export function cardScale({ progress, zoom }: StripZoom): number {
+  const { Scale, RearrangeScale } = CardConst
+  const overview = Scale - drawnShare(zoom) * (Scale - RearrangeScale)
+  return 1 - drawnShare(progress) * (1 - overview)
+}
+
+/** The size of a card raised by `raise`, as a share of the others'. */
+export function raisedScale(raise: number): number {
+  return 1 + raise * CardConst.HeldGrowth
 }
 
 /** The distance between neighbouring card centres. */
-export function cardPitch(width: number, progress: number): number {
-  return width * cardScale(progress) + CardConst.GapPx
+export function cardPitch(width: number, zoom: StripZoom): number {
+  return width * cardScale(zoom) + CardConst.GapPx
 }
 
-/** Where the card in `slot` is drawn for `pose`, lifted by `lift` px. */
+/** Where the card in `slot` is drawn for `pose`. */
 export function placeCard(
   app: WindowRect,
   pose: StripPose,
   slot: number,
-  lift: number = 0,
+  { aside, lift, raise }: CardAway = IN_PLACE,
 ): CardPlacement {
   return {
-    x: (slot - pose.slot) * cardPitch(app.width, pose.progress),
+    x: (slot + aside - pose.slot) * cardPitch(app.width, pose),
     y: pose.y + lift,
-    scale: cardScale(pose.progress),
+    scale: cardScale(pose) * raisedScale(raise),
   }
 }
 
@@ -122,10 +152,11 @@ export function handlePose(
   const progress = up / travel
   const bottom = -up + (progress * (1 - CardConst.Scale) * app.height) / 2
   const beyond = y > 0 ? y : y + up
-  const pitch = cardPitch(app.width, progress)
+  const pitch = cardPitch(app.width, { progress, zoom: 0 })
   const { left, right } = handleReach(pitch, from, last)
   const offset = rubberClamp(x, -right, left, app.width)
-  return { progress, slot: from - offset / pitch, y: bottom + rubberband(beyond, app.height) }
+  const slot = from - offset / pitch
+  return { progress, zoom: 0, slot, y: bottom + rubberband(beyond, app.height) }
 }
 
 /** How far (px) a handle drag from slot `from` goes each way before it rubberbands. */
@@ -135,7 +166,7 @@ function handleReach(pitch: number, from: number, last: number): { left: number;
 
 /**
  * Where a handle drag from slot `from` would be for `pose`: the inverse of `handlePose`, apart from
- * the rubberband up and down.
+ * the rubberband past overview size, which opens the overview when it is let go.
  */
 export function handleOrigin(
   pose: StripPose,
@@ -143,11 +174,12 @@ export function handleOrigin(
   from: number,
   last: number,
 ): { x: number; y: number } {
-  const pitch = cardPitch(app.width, pose.progress)
+  const pitch = cardPitch(app.width, pose)
   const { left, right } = handleReach(pitch, from, last)
+  const up = drawnShare(pose.progress) * handleTravel(app)
   return {
     x: unrubberClamp((from - pose.slot) * pitch, -right, left, app.width),
-    y: -drawnProgress(pose.progress) * handleTravel(app),
+    y: pose.y > 0 ? unrubberband(pose.y, app.height) : -up,
   }
 }
 
@@ -155,14 +187,14 @@ export function handleOrigin(
 export function handleVelocity(
   release: SwipeRelease,
   app: WindowRect,
-  progress: number,
+  zoom: StripZoom,
 ): { progress: number; slot: number; y: number } {
   const travel = handleTravel(app)
   const shrinking = release.dy < 0 && -release.dy < travel
   const progressSpeed = shrinking ? -release.velocity.y / travel : 0
   return {
     progress: progressSpeed,
-    slot: -release.velocity.x / cardPitch(app.width, progress),
+    slot: -release.velocity.x / cardPitch(app.width, zoom),
     y: release.velocity.y + (progressSpeed * (1 - CardConst.Scale) * app.height) / 2,
   }
 }

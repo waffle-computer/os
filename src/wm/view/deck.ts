@@ -1,6 +1,6 @@
 import type { WindowRect } from '../contract'
 import { sameRect } from '../engine/geometry'
-import { cardTransform, titleOffset, type CardPlacement } from './cards'
+import { cardTransform, RAISED, titleOffset, type CardPlacement } from './cards'
 
 /** What a press or click in the overview landed on. */
 export const DeckTargetKind = {
@@ -18,6 +18,9 @@ const GLASS_TARGET: DeckTarget = { kind: DeckTargetKind.Glass }
 const NEW_TERMINAL_TARGET: DeckTarget = { kind: DeckTargetKind.NewTerminal }
 
 const NEW_TERMINAL_ACTION = 'new-terminal'
+
+/** On the glass while a card is held: the cards under it are smaller, and none opens. */
+const REARRANGING = 'data-wm-rearranging'
 
 interface DeckCard {
   readonly button: HTMLButtonElement
@@ -51,7 +54,10 @@ export class OverviewDeck {
   readonly #doc: Document
   readonly #cards = new Map<string, DeckCard>()
   readonly #newTerminal: HTMLButtonElement
+  /** Where a card stands after it was moved, for screen readers. */
+  readonly #place: HTMLElement
   #app: WindowRect | null = null
+  #raised: string | null = null
 
   constructor(doc: Document) {
     this.#doc = doc
@@ -66,17 +72,33 @@ export class OverviewDeck {
     newTerminal.dataset.action = NEW_TERMINAL_ACTION
     newTerminal.textContent = '+ Term'
     newTerminal.setAttribute('aria-label', 'New terminal')
-    glass.append(newTerminal)
+    const place = doc.createElement('div')
+    place.className = 'wos-overview-place'
+    place.setAttribute('aria-live', 'polite')
+    glass.append(newTerminal, place)
     this.element = glass
     this.#newTerminal = newTerminal
+    this.#place = place
   }
 
   set visible(visible: boolean) {
     if (this.element.hidden === !visible) return
     this.element.hidden = !visible
+    if (!visible) this.announce('')
   }
 
-  /** Keeps one card per window, in `order` in the document too: the order focus moves in. */
+  set rearranging(rearranging: boolean) {
+    this.element.toggleAttribute(REARRANGING, rearranging)
+  }
+
+  announce(place: string): void {
+    this.#place.textContent = place
+  }
+
+  /**
+   * Keeps one card per window, in `order` in the document too: the order focus moves in. A card that
+   * leaves the document loses focus, so the focused one stays and the others move around it.
+   */
   sync(order: readonly string[], label: (id: string) => string): void {
     const live = new Set(order)
     for (const [id, card] of Array.from(this.#cards)) {
@@ -85,15 +107,24 @@ export class OverviewDeck {
       card.title.remove()
       this.#cards.delete(id)
     }
-    let next: HTMLElement = this.#newTerminal
-    for (const id of order.toReversed()) {
-      const card = this.#card(id)
-      this.#label(card, label(id))
-      if (card.button.nextElementSibling !== next) {
-        this.element.insertBefore(card.title, next)
-        this.element.insertBefore(card.button, next)
+    for (const id of order) this.#label(this.#card(id), label(id))
+    const focused = this.target(this.#doc.activeElement)
+    const at = focused.kind === DeckTargetKind.Card ? order.indexOf(focused.id) : -1
+    this.#stand(order.slice(at + 1), this.#newTerminal)
+    const pivot = order[at]
+    if (pivot !== undefined) this.#stand(order.slice(0, at), this.#card(pivot).title)
+  }
+
+  /** Puts the cards `ids`, in that order, right before `next` in the document. */
+  #stand(ids: readonly string[], next: HTMLElement): void {
+    let after = next
+    for (const id of ids.toReversed()) {
+      const { button, title } = this.#card(id)
+      if (button.nextElementSibling !== after) {
+        this.element.insertBefore(title, after)
+        this.element.insertBefore(button, after)
       }
-      next = card.title
+      after = title
     }
   }
 
@@ -117,6 +148,17 @@ export class OverviewDeck {
     pose(deckCard.button, card)
     const title = titleOffset(app, card)
     deckCard.title.style.translate = `${title.x}px ${title.y}px`
+  }
+
+  /** Draws the border and title of `id` above the other cards, and `+ Term`. */
+  raise(id: string | null): void {
+    if (this.#raised === id) return
+    for (const each of [this.#raised, id]) {
+      const card = each === null ? undefined : this.#cards.get(each)
+      card?.button.toggleAttribute(RAISED, each === id)
+      card?.title.toggleAttribute(RAISED, each === id)
+    }
+    this.#raised = id
   }
 
   /** The card `eventTarget` is in (cards hold only text, so it is the card or the glass). */

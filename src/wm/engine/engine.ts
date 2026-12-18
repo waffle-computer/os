@@ -67,6 +67,7 @@ import {
   type ShellModeValue,
   type WmWindow,
 } from './model'
+import { moveBefore, sameIds } from './order'
 import { BatchedOutput, type FrameClock, type OutputStore } from './output'
 import { createOutputState, OutputRestore, type OutputState } from './outputs'
 import { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './snapshot'
@@ -184,6 +185,7 @@ function statesFor(
 export class WmEngine {
   readonly #port: WmEffectsPort
   readonly #output: BatchedOutput<WmFrame>
+  /** Every window, in window order: new ones go last, and only `Reorder` and a restore move one. */
   readonly #windows = new Map<string, WmWindow>()
   readonly #outputs = new Map<string, OutputState>()
   readonly #layers = new LayerStack()
@@ -246,7 +248,7 @@ export class WmEngine {
     return this.#windows.size
   }
 
-  /** Window ids in open order. */
+  /** Window ids in window order. */
   get windowIds(): readonly string[] {
     return Array.from(this.#windows.keys())
   }
@@ -492,6 +494,8 @@ export class WmEngine {
         return this.#focus(command.id, fx)
       case WmCommandKind.FocusAdjacent:
         return this.#focusAdjacent(command.delta, fx)
+      case WmCommandKind.Reorder:
+        return this.#reorder(command.id, command.before)
       case WmCommandKind.Close:
         if (!this.#windows.has(command.id)) return false
         fx.closes.push(command.id)
@@ -711,7 +715,21 @@ export class WmEngine {
     return this.#focus(ids[next]!, fx)
   }
 
-  /** Console mode steps over `[console, ...windows]` in open order (not MRU). */
+  /** Puts a window before another, or at the end; the others keep their order. */
+  #reorder(id: string, before: string | null): boolean {
+    const known = this.#windows.has(id) && (before === null || this.#windows.has(before))
+    if (!known || before === id) return false
+    const ids = this.windowIds
+    const order = moveBefore(ids, id, before)
+    if (sameIds(order, ids)) return false
+    const windows = order.map((other) => this.#windows.get(other)!)
+    this.#windows.clear()
+    for (const win of windows) this.#windows.set(win.id, win)
+    this.#revision++
+    return true
+  }
+
+  /** Console mode steps over `[console, ...windows]` in window order (not MRU). */
   #kioskStep(ids: readonly string[], delta: -1 | 1, fx: PassEffects): boolean {
     if (ids.length === 0) return false
     const current = this.#kioskConsole ? null : this.#focusedId
@@ -927,6 +945,9 @@ export class WmEngine {
     }
     const moved = this.#windows.get(id)!
     this.#windows.set(id, { ...moved, requested: placement.requested })
+    const keyOf = (wid: string) => this.#windows.get(wid)?.restoreKey ?? null
+    const next = this.#restore.follower(placement.restoreKey, this.windowIds, keyOf)
+    if (next !== undefined) this.#reorder(id, next)
     const output = this.#outputs.get(moved.output)!
     const work = computeWorkArea(output.viewport)
     if (placement.rect) output.floating.placeRestored(id, placement.rect, work, moved.constraints)
@@ -938,7 +959,6 @@ export class WmEngine {
     }
     const ids = onOutput.map((w) => w.id)
     this.#restore.applyTiling(output, keyToId, ids)
-    const keyOf = (wid: string) => this.#windows.get(wid)?.restoreKey ?? null
     this.#focusMru = this.#restore.orderFocus(this.#focusMru, keyOf)
   }
 }

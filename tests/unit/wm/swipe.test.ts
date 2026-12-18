@@ -120,8 +120,12 @@ describe('Gesture math', () => {
 
 describe('Cards', () => {
   test('the front card fills the app at rest and shrinks about its centre in the overview', () => {
-    expect(placeCard(APP, { progress: 0, slot: 2, y: 0 }, 2)).toEqual({ x: 0, y: 0, scale: 1 })
-    const overview = { progress: 1, slot: 2, y: 0 }
+    expect(placeCard(APP, { progress: 0, zoom: 0, slot: 2, y: 0 }, 2)).toEqual({
+      x: 0,
+      y: 0,
+      scale: 1,
+    })
+    const overview = { progress: 1, zoom: 0, slot: 2, y: 0 }
     expect(placeCard(APP, overview, 2).scale).toBe(CardConst.Scale)
     const pitch = WIDTH * CardConst.Scale + CardConst.GapPx
     expect(placeCard(APP, overview, 1).x).toBeCloseTo(-pitch, 9)
@@ -186,7 +190,9 @@ describe('Cards', () => {
 
   test('the neighbours of the app at rest are out of view until the strip moves toward them', () => {
     const inView = (pose: { progress: number; slot: number }) =>
-      [0, 1, 2, 3, 4].filter((slot) => cardInView(APP, placeCard(APP, { ...pose, y: 0 }, slot)))
+      [0, 1, 2, 3, 4].filter((slot) =>
+        cardInView(APP, placeCard(APP, { ...pose, zoom: 0, y: 0 }, slot)),
+      )
     expect(inView({ progress: 0, slot: 2 })).toEqual([2])
     expect(inView({ progress: 0, slot: 1.999 })).toEqual([1, 2])
     expect(inView({ progress: 0, slot: 2.001 })).toEqual([2, 3])
