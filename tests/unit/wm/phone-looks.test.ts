@@ -215,8 +215,9 @@ describe('Changing the look', () => {
     }
   })
 
-  test('leaves the strip where a finger holds it', () => {
+  test.each([false, true])('leaves a strip under a finger there, less motion: %p', (reduced) => {
     const h = picker(CardLook.Stacked, 4)
+    h.doc.defaultView.prefersReducedMotion = reduced
     const from = { x: MID_X, y: 400 }
     card(h, 't4').dispatchEvent(pointer('pointerdown', from, 0))
     drag(h, { x: MID_X + 200, y: 400 }, 100)

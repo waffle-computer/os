@@ -238,6 +238,7 @@ export class PhoneView {
     this.#deck.layOut(this.#cards)
     this.#motion.changeLook()
     if (!this.#actions.animated()) this.#motion.land()
+    this.#regrip()
     this.#draw()
     this.#startTicking()
   }
