@@ -187,7 +187,7 @@ export class WaylandConnection {
         this.sink.onWebGpuUnbind?.(this.connectionGen, bindingKey, resizeGeneration)
       },
       bound: (id, bindingId, generation) => this.sendWebGpuBound(id, bindingId, generation),
-      retire: (callbacks, time) => this.#retireCallbacks(callbacks, time),
+      retire: (callbacks, time) => this.retireCallbacks(callbacks, time),
       abandonTicket: (bindingKey, resizeGeneration, ticket) => {
         this.sink.onWebGpuAbandonTicket?.(this.connectionGen, bindingKey, resizeGeneration, ticket)
       },
@@ -244,6 +244,12 @@ export class WaylandConnection {
     const { incarnation } = surface
     surface.incarnation = this.nextIncarnation()
     this.sink.onSurfaceRetired?.(this.connectionGen, surface.id, incarnation)
+  }
+
+  /** A surface with an `xdg_surface` can be nothing but a window or popup. */
+  requireNoXdgSurface(surface: SurfaceState, callerId: number, code: number): void {
+    if (!this.xdgSurfacesBySurface.has(surface.id)) return
+    throw new ProtocolError(callerId, code, `surface ${surface.id} has an xdg_surface`)
   }
 
   getToplevel(toplevelId: number): XdgToplevelState | undefined {
@@ -577,12 +583,13 @@ export class WaylandConnection {
       if (surface.destroyed || surface.committedFrameCallbacks.length === 0) continue
       const callbacks = surface.committedFrameCallbacks
       surface.committedFrameCallbacks = []
-      delivered += this.#retireCallbacks(callbacks, timestampMs)
+      delivered += this.retireCallbacks(callbacks, timestampMs)
     }
     return delivered
   }
 
-  #retireCallbacks(callbacks: readonly number[], timestampMs?: number): number {
+  /** Ends frame callbacks. Those without a time get no `done`: nothing will show their frame. */
+  retireCallbacks(callbacks: readonly number[], timestampMs?: number): number {
     // Revocations use the worker clock. Page frame timestamps can arrive out of order.
     if (callbacks.length && timestampMs !== undefined)
       this.#lastFrameMs = Math.max(this.#lastFrameMs, timestampMs)

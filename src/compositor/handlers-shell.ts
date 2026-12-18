@@ -10,6 +10,7 @@ import {
   WlDisplayError,
   WlKeyboardRequest,
   WlOutputRequest,
+  WlPointerError,
   WlPointerRequest,
   WlSeatRequest,
   WlTouchRequest,
@@ -336,15 +337,15 @@ function handleXdgToplevel(
     return
   }
   if (opcode === XdgToplevelRequest.SetMaxSize) {
-    toplevel.maxWidth = Math.max(0, asInt(args[0]))
-    toplevel.maxHeight = Math.max(0, asInt(args[1]))
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    const maxWidth = Math.max(0, asInt(args[0]))
+    const maxHeight = Math.max(0, asInt(args[1]))
+    toplevel.requestedLimits = { ...toplevel.requestedLimits, maxWidth, maxHeight }
     return
   }
   if (opcode === XdgToplevelRequest.SetMinSize) {
-    toplevel.minWidth = Math.max(0, asInt(args[0]))
-    toplevel.minHeight = Math.max(0, asInt(args[1]))
-    conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+    const minWidth = Math.max(0, asInt(args[0]))
+    const minHeight = Math.max(0, asInt(args[1]))
+    toplevel.requestedLimits = { ...toplevel.requestedLimits, minWidth, minHeight }
     return
   }
   const stateRequest = TOPLEVEL_STATE_REQUESTS.get(opcode)
@@ -494,7 +495,8 @@ function handlePointer(
       InterfaceName.WlSurface,
       obj.id,
     ).data
-    assignSurfaceRole(surface, SurfaceRole.Cursor, obj.id, obj.id, WlDisplayError.InvalidObject)
+    conn.requireNoXdgSurface(surface, obj.id, WlPointerError.Role)
+    assignSurfaceRole(surface, SurfaceRole.Cursor, obj.id, obj.id, WlPointerError.Role)
     conn.sink.onCursorUpdated?.({
       connectionGen: conn.connectionGen,
       serial,

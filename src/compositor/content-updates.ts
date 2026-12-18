@@ -313,6 +313,13 @@ export function endSubsurface(
   releaseUpdates(ctx, sub.surface, report)
 }
 
+/** The frame callbacks that the surface's commits have not handed on: waiting, applied and new. */
+export function heldCallbacks(surface: SurfaceState): readonly number[] {
+  return waitingStates(surface)
+    .flatMap((state) => state.frameCallbacks)
+    .concat(surface.committedFrameCallbacks, surface.pending.frameCallbacks)
+}
+
 /** Lets go of every buffer of a surface that is being destroyed and no longer has children. */
 export function dropSurfaceContent(ctx: UpdateContext, surface: SurfaceState): void {
   const { subsurface } = surface
@@ -335,12 +342,7 @@ export function queueSurfaceFrameCallback(
   callbackId: number,
   maxCallbacks: number,
 ): void {
-  let total =
-    surface.pending.frameCallbacks.length +
-    surface.committedFrameCallbacks.length +
-    surface.publishingCallbacks
-  for (const state of waitingStates(surface)) total += state.frameCallbacks.length
-  if (total >= maxCallbacks) {
+  if (heldCallbacks(surface).length + surface.publishingCallbacks >= maxCallbacks) {
     throw new ProtocolError(
       surface.id,
       WlDisplayError.NoMemory,

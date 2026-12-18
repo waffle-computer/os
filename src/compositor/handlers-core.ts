@@ -4,6 +4,7 @@ import {
   commitSurfaceTree,
   dropSurfaceContent,
   endSubsurface,
+  heldCallbacks,
   queueSurfaceFrameCallback,
   releaseUpdates,
   showUnreadBuffer,
@@ -23,6 +24,7 @@ import {
   WlRegistryRequest,
   WlShmPoolRequest,
   WlShmRequest,
+  WlSubcompositorError,
   WlSubcompositorRequest,
   WlSubsurfaceRequest,
   WlSurfaceRequest,
@@ -62,7 +64,14 @@ import {
 import { BufferKind, type WebGpuBinding } from './webgpu'
 import { commitWindowGeometry } from './window-geometry'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
-import { registerToplevel, snapshotPopup, validateXdgCommitBeforeApply } from './xdg'
+import {
+  registerToplevel,
+  snapshotPopup,
+  snapshotToplevel,
+  validateXdgCommitBeforeApply,
+  type XdgSurfaceState,
+  type XdgToplevelState,
+} from './xdg'
 
 export function dispatchCoreRequest(
   conn: WaylandConnection,
@@ -329,6 +338,7 @@ function handleSurface(
 function destroySurface(conn: WaylandConnection, surface: SurfaceState): void {
   const { subsurface } = surface
   for (const child of childrenOf(surface)) endRole(conn, child)
+  conn.retireCallbacks(heldCallbacks(surface))
   dropSurfaceContent(conn, surface)
   if (subsurface) {
     removeSubsurface(subsurface)
@@ -386,6 +396,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     root.answers = xdgSurface.answers
   }
   if (events.length > 0) conn.sink.onSurfaceCommitted?.(events)
+  if (xdgSurface?.toplevel) commitSizeLimits(conn, xdgSurface.toplevel)
   conn.pointerConstraints.surfaceCommitted(
     surface.id,
     Array.from(events, (event) => event.surfaceId),
@@ -396,9 +407,15 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
   }
 }
 
+function commitSizeLimits(conn: WaylandConnection, toplevel: XdgToplevelState): void {
+  if (toplevel.limits === toplevel.requestedLimits) return
+  toplevel.limits = toplevel.requestedLimits
+  conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
+}
+
 function notifyXdgCommitOutcome(
   conn: WaylandConnection,
-  xdgSurface: NonNullable<ReturnType<WaylandConnection['xdgSurfacesBySurface']['get']>>,
+  xdgSurface: XdgSurfaceState,
   needsInitialConfigure: boolean,
   willUnmap: boolean,
 ): void {
@@ -476,6 +493,7 @@ function handleSubcompositor(
       InterfaceName.WlSurface,
       obj.id,
     ).data
+    conn.requireNoXdgSurface(surface, obj.id, WlSubcompositorError.BadSurface)
     const sub = createSubsurface(subId, surface, parent, obj.id, conn.nextIncarnation())
     conn.objects.registerClient(subId, InterfaceName.WlSubsurface, obj.version, sub, obj.id)
     reportApplied(conn, showUnreadBuffer(conn, surface))

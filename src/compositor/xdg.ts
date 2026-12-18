@@ -288,6 +288,16 @@ export interface ToplevelConfigureSpec {
   readonly wmSerial: ConfigureSerial
 }
 
+/** How small and how large the client lets its window get. `0` stands for no limit. */
+export interface SizeLimits {
+  readonly minWidth: number
+  readonly minHeight: number
+  readonly maxWidth: number
+  readonly maxHeight: number
+}
+
+const NO_LIMITS: SizeLimits = { minWidth: 0, minHeight: 0, maxWidth: 0, maxHeight: 0 }
+
 export interface XdgToplevelState {
   readonly id: number
   readonly xdgSurface: XdgSurfaceState
@@ -295,10 +305,9 @@ export interface XdgToplevelState {
   title: string
   appId: string
   parentToplevelId: number | null
-  minWidth: number
-  minHeight: number
-  maxWidth: number
-  maxHeight: number
+  limits: SizeLimits
+  /** What the next commit takes as `limits`: the same object, unless the client set new ones. */
+  requestedLimits: SizeLimits
   /** State requested before registration, reported with it and then cleared. */
   requestedBeforeRegistration: WindowStateSet
   stateReplyBeforeRegistration: boolean
@@ -399,10 +408,8 @@ export function createXdgToplevel(id: number, xdgSurface: XdgSurfaceState): XdgT
     title: '',
     appId: '',
     parentToplevelId: null,
-    minWidth: 0,
-    minHeight: 0,
-    maxWidth: 0,
-    maxHeight: 0,
+    limits: NO_LIMITS,
+    requestedLimits: NO_LIMITS,
     requestedBeforeRegistration: DEFAULT_WINDOW_STATE,
     stateReplyBeforeRegistration: false,
     lastSentConfigure: null,
@@ -560,10 +567,7 @@ export function snapshotToplevel(
     title: toplevel.title,
     appId: toplevel.appId,
     parentToplevelId: toplevel.parentToplevelId,
-    minWidth: toplevel.minWidth,
-    minHeight: toplevel.minHeight,
-    maxWidth: toplevel.maxWidth,
-    maxHeight: toplevel.maxHeight,
+    ...toplevel.limits,
   }
 }
 
@@ -633,14 +637,14 @@ export function destroyXdgSurface(xdgSurface: XdgSurfaceState): void {
   if (xdgSurface.toplevel && !xdgSurface.toplevel.destroyed) {
     throw new ProtocolError(
       xdgSurface.id,
-      XdgSurfaceError.NotConstructed,
+      XdgSurfaceError.DefunctRoleObject,
       'xdg_surface destroyed before its xdg_toplevel',
     )
   }
   if (xdgSurface.popup && !xdgSurface.popup.destroyed) {
     throw new ProtocolError(
       xdgSurface.id,
-      XdgSurfaceError.NotConstructed,
+      XdgSurfaceError.DefunctRoleObject,
       'xdg_surface destroyed before its xdg_popup',
     )
   }

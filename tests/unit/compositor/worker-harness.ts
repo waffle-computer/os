@@ -3,6 +3,7 @@ import {
   DEFAULT_OUTPUT_CONFIG,
   InterfaceName,
   WlCallbackEvent,
+  WlDisplayEvent,
   WlDisplayRequest,
   WorkerInType,
   WorkerOutType,
@@ -16,6 +17,7 @@ const BYTES_PER_PIXEL = 4
 const WORD_BYTES = 4
 const FRAME_HEADER_WORDS = 2
 const HANG_CAP_MS = 4000
+const DISPLAY_OBJECT = 1
 /** Above every id that a test gives its objects. */
 const FIRST_SYNC_ID = 100_000
 
@@ -172,6 +174,21 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     await waitFor(done, 'the worker to handle the requests')
   }
 
+  /** Sends requests of which one ends the client, and returns the error it was told. */
+  async function fail(
+    client: number,
+    requests: readonly Uint8Array[],
+  ): Promise<{ readonly objectId: number; readonly code: number }> {
+    const errors = () =>
+      events(client).filter(
+        (e) => e.objectId === DISPLAY_OBJECT && e.opcode === WlDisplayEvent.Error,
+      )
+    push(client, requests)
+    await waitFor(() => errors().length > 0, 'a protocol error')
+    const [objectId, code] = errors()[0]!.args
+    return { objectId: objectId!, code: code! }
+  }
+
   /** Closes the client's socket, and returns once the worker has dropped the client. */
   async function disconnect(client: number): Promise<void> {
     push(client, [])
@@ -186,6 +203,7 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     disconnect,
     push,
     send,
+    fail,
     events,
     waitFor,
     hold: (width: number) => heldWidths.add(width),
