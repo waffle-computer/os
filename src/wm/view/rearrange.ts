@@ -2,7 +2,7 @@ import type { WindowRect } from '../contract'
 import { moveBefore } from '../engine/order'
 import { rubberband, type Point } from '../sensors/swipe'
 import { CardConst, cardPitch, cardScale, raisedScale, type StripZoom } from './cards'
-import { EdgeScroll } from './edge-scroll'
+import { cardZones, EdgeScroll } from './edge-scroll'
 import type { StripMotion } from './strip'
 import { keepHeld } from './strip-order'
 
@@ -63,7 +63,8 @@ export class Rearrange {
     const x = (this.#origin - pose.slot) * cardPitch(app.width, pose)
     this.#finger = finger
     this.#grip = { x: (finger.x - x) / scale, y: (finger.y - pose.y) / scale }
-    this.#edges = new EdgeScroll(app.width, cardPitch(app.width, ZOOMED_OUT), finger.x)
+    const zones = cardZones(app.width, cardPitch(app.width, ZOOMED_OUT))
+    this.#edges = new EdgeScroll(app.width, finger.x, zones)
     motion.pickUp(id)
     if (!animated) motion.land()
     this.#follow()

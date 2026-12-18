@@ -35,11 +35,22 @@ function offsetTransform(offset: Offset): string {
 }
 
 const FADE_IN: Keyframe[] = [{ opacity: 0 }, { opacity: 1 }]
+const FADE_OUT: Keyframe[] = [{ opacity: 1 }, { opacity: 0 }]
+
+/** A window that slides from where it was held stays above the others until it is in its place. */
+const LANDING_CLASS = 'is-landing'
 
 function riseIn(px: number): Keyframe[] {
   return [
     { opacity: 0, transform: `translateY(${px}px)` },
     { opacity: 1, transform: NO_TRANSFORM },
+  ]
+}
+
+function fallOut(px: number): Keyframe[] {
+  return [
+    { opacity: 1, transform: NO_TRANSFORM },
+    { opacity: 0, transform: `translateY(${px}px)` },
   ]
 }
 
@@ -71,14 +82,14 @@ export class WindowMotion {
     if (animation) animation.onfinish = done
   }
 
-  /** Fades `el` out, then calls `done`; without motion `done` runs at once. */
-  exit(el: HTMLElement, done: () => void): void {
+  /**
+   * Fades `el` out as it falls `fallPx`, then calls `done`; without motion `done` runs at once.
+   * Without a fall it fades wherever its own `transform` draws it.
+   */
+  exit(el: HTMLElement, fallPx: number, done: () => void): void {
     const animation = this.#animate(
       el,
-      [
-        { opacity: 1, transform: NO_TRANSFORM },
-        { opacity: 0, transform: `translateY(${WindowMotionConst.OffsetPx}px)` },
-      ],
+      fallPx === 0 ? FADE_OUT : fallOut(fallPx),
       WindowMotionConst.ExitMs,
       FILL_FORWARDS,
     )
@@ -107,6 +118,7 @@ export class WindowMotion {
 
   /** Ends a running slide at once: the frame jumps to its base position. */
   stopSlide(el: HTMLElement): void {
+    el.classList.remove(LANDING_CLASS)
     this.#slides.get(el)?.cancel()
     this.#slides.delete(el)
   }
@@ -115,17 +127,34 @@ export class WindowMotion {
   slide(el: HTMLElement, from: Offset, done: () => void): void {
     this.stopSlide(el)
     if (from.x === 0 && from.y === 0) return
+    this.#slideIn(el, offsetTransform(from), done)
+  }
+
+  /**
+   * Brings `el` to its base position from where it was held, at `from` and `scale` of its size,
+   * above the others on the way.
+   */
+  land(el: HTMLElement, from: Offset, scale: number, done: () => void): void {
+    this.stopSlide(el)
+    if (from.x === 0 && from.y === 0 && scale === 1) return
+    el.classList.add(LANDING_CLASS)
+    const slid = this.#slideIn(el, `${offsetTransform(from)} scale(${scale})`, done)
+    if (!slid) el.classList.remove(LANDING_CLASS)
+  }
+
+  #slideIn(el: HTMLElement, from: string, done: () => void): boolean {
     const animation = this.#animate(
       el,
-      [{ transform: offsetTransform(from) }, { transform: NO_TRANSFORM }],
+      [{ transform: from }, { transform: NO_TRANSFORM }],
       WindowMotionConst.SlideMs,
     )
-    if (!animation) return
+    if (!animation) return false
     this.#slides.set(el, animation)
     animation.onfinish = () => {
-      this.#slides.delete(el)
+      this.stopSlide(el)
       done()
     }
+    return true
   }
 
   #animate(

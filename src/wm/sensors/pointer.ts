@@ -1,12 +1,13 @@
 import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contract'
 import { WmCommandKind, type WmCommand } from '../engine/commands'
+import type { Point } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
 import { hitPart, isControlPart, WmPart, type PartHit, type PartNode } from './parts'
 
-/** Activation constraints for window-chrome gestures (dnd-kit `PointerSensor` style). */
+/** Activation constraints for window drags (dnd-kit `PointerSensor` style). */
 export const PointerActivation = {
-  /** Mouse/pen title-bar drags start past this distance, so clicks stay clicks. */
-  MouseDistancePx: 3,
+  /** A mouse or pen drags a window past this distance, so clicks stay clicks. */
+  MouseDistancePx: 8,
   /** Touch title-bar drags start after a hold this long… */
   TouchHoldMs: 250,
   /** …that stays within this distance of the press. */
@@ -49,8 +50,35 @@ export interface SensorTimers {
   clearTimer(handle: number): void
 }
 
+/** A window that follows the pointer until it is let go. */
+export interface HeldWindow {
+  readonly element: HTMLElement
+  /** `false` once the drag ended by itself: the window closed, or the desktop changed. */
+  readonly held: boolean
+  /** The pointer is at `pointer` on the page. */
+  move(pointer: Point): void
+  drop(): void
+  /** Gives up: the window goes back to its place. */
+  putBack(): void
+}
+
+/** The windows on screen, as the pointer moves them. */
+export interface PointerWindows {
+  draggable(id: string): boolean
+  /**
+   * Picks up window `id` for the pointer that pressed it at `press` and is at `pointer` now; `null`
+   * when it can't move where it is.
+   */
+  lift(id: string, press: Point, pointer: Point): HeldWindow | null
+  /** The pointer is down in window `id`: what is under it stays there until `released`. */
+  pressed(id: string): void
+  /** The pointer is up, or the browser took it to pan with (`panned`). */
+  released(panned: boolean): void
+}
+
 export interface PointerSensorOptions {
   readonly engine: SensorEngine
+  readonly windows: PointerWindows
   readonly clock: FrameClock
   readonly timers: SensorTimers
 }
@@ -61,23 +89,41 @@ interface CaptureTarget {
 }
 
 const GesturePhase = {
+  /** Pressed where a drag can start. */
   Pending: 'pending',
-  Active: 'active',
+  /** A window is held. */
+  Held: 'held',
+  Resize: 'resize',
 } as const
+
+/** What makes a pending press a drag. */
+const DragStart = {
+  Distance: 'distance',
+  Hold: 'hold',
+} as const
+
+type DragStartValue = (typeof DragStart)[keyof typeof DragStart]
 
 interface PendingGesture {
   readonly phase: typeof GesturePhase.Pending
   readonly pointerId: number
   readonly windowId: string
-  readonly startX: number
-  readonly startY: number
+  readonly press: Point
+  readonly start: DragStartValue
+  /** A touch stays with what it pressed; a mouse or pen goes to the window it holds. */
   readonly touch: boolean
-  readonly capture: CaptureTarget
   holdTimer: number | null
 }
 
-interface ActiveGesture {
-  readonly phase: typeof GesturePhase.Active
+interface HeldGesture {
+  readonly phase: typeof GesturePhase.Held
+  readonly pointerId: number
+  readonly windowId: string
+  readonly window: HeldWindow
+}
+
+interface ResizeGesture {
+  readonly phase: typeof GesturePhase.Resize
   readonly pointerId: number
   readonly windowId: string
   readonly capture: CaptureTarget | null
@@ -88,12 +134,14 @@ interface ActiveGesture {
   frame: number | null
 }
 
-type Gesture = PendingGesture | ActiveGesture
+type Gesture = PendingGesture | HeldGesture | ResizeGesture
 
+/** The primary pointer, where this document saw it last and where it was pressed. */
 interface TrackedPointer {
   readonly pointerId: number
-  readonly x: number
-  readonly y: number
+  readonly touch: boolean
+  readonly at: Point
+  readonly press: Point
   readonly down: boolean
 }
 
@@ -101,28 +149,56 @@ function isPrimaryPress(event: PointerEvent): boolean {
   return event.button === DomPointer.PrimaryButton && event.isPrimary
 }
 
+function isTouch(event: PointerEvent): boolean {
+  return event.pointerType === DomPointer.Touch
+}
+
+function isPrimaryDown(event: PointerEvent): boolean {
+  return (event.buttons & DomPointer.PrimaryButtonMask) === DomPointer.PrimaryButtonMask
+}
+
+/** Alt+Shift drags a window from anywhere in it. */
+function isDragChord({ altKey, shiftKey, ctrlKey, metaKey }: PointerEvent): boolean {
+  return altKey && shiftKey && !ctrlKey && !metaKey
+}
+
+function pointOf({ clientX, clientY }: PointerEvent): Point {
+  return { x: clientX, y: clientY }
+}
+
+function distance(from: Point, to: Point): number {
+  return Math.hypot(to.x - from.x, to.y - from.y)
+}
+
 function asCaptureTarget(node: PartNode): CaptureTarget {
   return node as unknown as CaptureTarget
 }
 
 /**
- * Turns presses on window chrome into WM commands for one document: focus on press, title-bar
- * moves and edge resizes with activation constraints, rAF-coalesced deltas flushed in the same
- * frame, and programmatic `adopt()` for client-initiated moves and resizes.
+ * Everything a pointer does to the windows of one document: focus on press, window drags with
+ * activation constraints, edge resizes with rAF-coalesced deltas flushed in the same frame, and
+ * programmatic `adopt()` for client-initiated moves and resizes. It is the one place where a drag
+ * of a window starts, and the window itself knows how it is drawn and where it would go.
  */
 export class PointerSensor implements EventListenerObject {
   readonly #doc: Document
   readonly #engine: SensorEngine
+  readonly #windows: PointerWindows
   readonly #clock: FrameClock
   readonly #timers: SensorTimers
   #gesture: Gesture | null = null
   #tracked: TrackedPointer | null = null
+  /** The pointer that is down in a window. */
+  #pressed: number | null = null
+  /** The pointer of an Alt+Shift press, which the app under it never hears of. */
+  #grabbed: number | null = null
   #suppressClickIn: string | null = null
   #disposed = false
 
   constructor(doc: Document, options: PointerSensorOptions, signal: AbortSignal) {
     this.#doc = doc
     this.#engine = options.engine
+    this.#windows = options.windows
     this.#clock = options.clock
     this.#timers = options.timers
     if (signal.aborted) {
@@ -133,9 +209,11 @@ export class PointerSensor implements EventListenerObject {
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
   }
 
-  /** A move or resize is following the pointer. */
+  /** A window is held or resized. */
   get active(): boolean {
-    return this.#gesture?.phase === GesturePhase.Active
+    const gesture = this.#gesture
+    if (gesture?.phase === GesturePhase.Held) return gesture.window.held
+    return gesture?.phase === GesturePhase.Resize
   }
 
   handleEvent(event: Event): void {
@@ -170,44 +248,52 @@ export class PointerSensor implements EventListenerObject {
     return Boolean(this.#doc.pointerLockElement)
   }
 
-  /** Cancels the current gesture; returns whether a move or resize was in progress. */
+  /** Cancels the current gesture; returns whether a window was held or resized. */
   cancel(): boolean {
     const gesture = this.#gesture
     if (!gesture) return false
+    const { active } = this
     this.#gesture = null
-    if (gesture.phase === GesturePhase.Pending) {
-      this.#clearHold(gesture)
-      return false
+    switch (gesture.phase) {
+      case GesturePhase.Pending:
+        this.#clearHold(gesture)
+        return false
+      case GesturePhase.Held:
+        // The button is still down, and what it ends is not a click.
+        this.#suppressClickIn = gesture.windowId
+        gesture.window.putBack()
+        return active
+      case GesturePhase.Resize:
+        this.#stopFrames(gesture)
+        this.#run([{ kind: WmCommandKind.CancelInteraction }])
+        return true
     }
-    this.#stopFrames(gesture)
-    this.#run([{ kind: WmCommandKind.CancelInteraction }])
-    return true
   }
 
   /**
-   * Starts an already-active move (`edge === null`) or resize on the pointer this document saw
-   * last, if its primary button is still down. Used for `xdg_toplevel.move`/`resize` requests.
+   * Starts a move (`edge === null`) or resize on the pointer this document saw last, if its
+   * primary button is still down. Used for `xdg_toplevel.move`/`resize` requests. A move starts
+   * like any other: once the pointer is far enough from where it was pressed.
    */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean {
     const tracked = this.#tracked
     if (this.#disposed || this.#locked || !tracked?.down || this.#gesture) return false
-    const begin: WmCommand =
-      edge === null
-        ? { kind: WmCommandKind.BeginMove, id: windowId }
-        : { kind: WmCommandKind.BeginResize, id: windowId, edge }
-    this.#run([begin])
+    if (edge !== null) return this.#adoptResize(tracked, windowId, edge)
+    if (!this.#windows.draggable(windowId)) return false
+    const { pointerId, press, touch, at } = tracked
+    const pending = this.#pend({ pointerId, windowId, press, touch, start: DragStart.Distance })
+    this.#checkDistance(pending, at)
+    return true
+  }
+
+  #adoptResize(
+    { pointerId, at }: TrackedPointer,
+    windowId: string,
+    edge: ResizeEdgeValue,
+  ): boolean {
+    this.#run([{ kind: WmCommandKind.BeginResize, id: windowId, edge }])
     if (!this.#engine.interacting) return false
-    this.#gesture = {
-      phase: GesturePhase.Active,
-      pointerId: tracked.pointerId,
-      windowId,
-      capture: null,
-      lastX: tracked.x,
-      lastY: tracked.y,
-      dx: 0,
-      dy: 0,
-      frame: null,
-    }
+    this.#startResize(pointerId, windowId, null, at)
     return true
   }
 
@@ -219,12 +305,18 @@ export class PointerSensor implements EventListenerObject {
   /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
   #track(event: PointerEvent, down: boolean): void {
     if (!event.isPrimary) return
-    this.#tracked = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, down }
+    const { pointerId } = event
+    const at = pointOf(event)
+    const before = this.#tracked
+    const goesOn = event.type !== PointerDomEvent.PointerDown && before?.pointerId === pointerId
+    const press = goesOn && before.down ? before.press : at
+    this.#tracked = { pointerId, touch: isTouch(event), at, press, down }
   }
 
   #onDown(event: PointerEvent): void {
     this.#track(event, event.button === DomPointer.PrimaryButton)
     this.#suppressClickIn = null
+    this.#grabbed = null
     const hit = hitPart(event.target)
     if (!hit) return
     if (isControlPart(hit.part)) {
@@ -233,74 +325,99 @@ export class PointerSensor implements EventListenerObject {
     }
     const kind = this.#engine.get(hit.windowId)?.kind
     if (kind === undefined) return
+    const grabs = this.#grabs(event, hit)
+    if (grabs) this.#grab(event)
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     if (chrome) event.preventDefault()
-    const touch = event.pointerType === DomPointer.Touch
-    const startable = chrome && this.#gesture === null && isPrimaryPress(event) && !this.#locked
+    const touch = isTouch(event)
+    const starts = this.#gesture === null && isPrimaryPress(event) && !this.#locked
+    const resizes = starts && !grabs && hit.part === WmPart.Edge
+    if (isPrimaryPress(event)) this.#press(event.pointerId, hit.windowId)
     const commands: WmCommand[] = []
     // Terminals take touch focus on pointerup so Ghostty keeps tap and scroll ownership.
     if (!touch || kind !== WindowKind.Terminal) {
       commands.push({ kind: WmCommandKind.Focus, id: hit.windowId })
     }
-    if (startable && hit.part === WmPart.Edge) {
+    if (resizes) {
       commands.push({ kind: WmCommandKind.BeginResize, id: hit.windowId, edge: hit.edge })
     }
     if (commands.length > 0) this.#run(commands)
-    if (!startable) return
-    if (hit.part === WmPart.Edge) {
-      this.#activate(event.pointerId, hit, event.clientX, event.clientY)
+    const { pointerId } = event
+    const press = pointOf(event)
+    if (resizes) {
+      if (!this.#engine.interacting) return
+      this.#startResize(pointerId, hit.windowId, asCaptureTarget(hit.element), press)
       return
     }
-    this.#pend(event, hit, touch)
+    if (!starts || (!grabs && hit.part !== WmPart.Title)) return
+    const start = touch ? DragStart.Hold : DragStart.Distance
+    this.#pend({ pointerId, windowId: hit.windowId, press, touch, start })
   }
 
-  #pend(event: PointerEvent, hit: PartHit, touch: boolean): void {
-    const gesture: PendingGesture = {
-      phase: GesturePhase.Pending,
-      pointerId: event.pointerId,
-      windowId: hit.windowId,
-      startX: event.clientX,
-      startY: event.clientY,
-      touch,
-      capture: asCaptureTarget(hit.element),
-      holdTimer: null,
-    }
+  /** Alt+Shift takes a window by any part of it, where it can be dragged. */
+  #grabs(event: PointerEvent, hit: PartHit): boolean {
+    if (!isDragChord(event) || isTouch(event) || !isPrimaryPress(event)) return false
+    return !this.#locked && this.#gesture === null && this.#windows.draggable(hit.windowId)
+  }
+
+  /** Keeps a press, and all the pointer does until it is up, from the app under it. */
+  #grab(event: PointerEvent): void {
+    this.#grabbed = event.pointerId
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  #press(pointerId: number, windowId: string): void {
+    this.#pressed = pointerId
+    this.#windows.pressed(windowId)
+  }
+
+  #release(pointerId: number, panned: boolean): void {
+    if (this.#pressed !== pointerId) return
+    this.#pressed = null
+    this.#windows.released(panned)
+  }
+
+  #pend(press: Omit<PendingGesture, 'phase' | 'holdTimer'>): PendingGesture {
+    const gesture: PendingGesture = { phase: GesturePhase.Pending, ...press, holdTimer: null }
     this.#gesture = gesture
-    if (!touch) return
+    if (gesture.start === DragStart.Distance) return gesture
     gesture.holdTimer = this.#timers.setTimer(() => {
       gesture.holdTimer = null
-      if (this.#gesture !== gesture) return
-      const tracked = this.#tracked
-      this.#begin(gesture, tracked?.x ?? gesture.startX, tracked?.y ?? gesture.startY)
+      if (this.#gesture === gesture) this.#lift(gesture, this.#tracked?.at ?? gesture.press)
     }, PointerActivation.TouchHoldMs)
+    return gesture
   }
 
-  /** Starts the move a pending title-bar press was waiting for. */
-  #begin(pending: PendingGesture, x: number, y: number): void {
+  /** The press is a drag: the window follows the pointer from now on. */
+  #lift({ pointerId, windowId, press, touch }: PendingGesture, at: Point): void {
     this.#gesture = null
-    this.#run([{ kind: WmCommandKind.BeginMove, id: pending.windowId }])
-    if (!this.#engine.interacting) return
-    const active = this.#startActive(pending.pointerId, pending.windowId, pending.capture, x, y)
-    active.dx = x - pending.startX
-    active.dy = y - pending.startY
-    this.#schedule(active)
+    const window = this.#windows.lift(windowId, press, at)
+    if (!window) return
+    this.#gesture = { phase: GesturePhase.Held, pointerId, windowId, window }
+    if (!touch) this.#capture(window.element, pointerId)
   }
 
-  /** Becomes the active gesture for a resize the engine already accepted. */
-  #activate(pointerId: number, hit: PartHit, x: number, y: number): void {
-    if (!this.#engine.interacting) return
-    this.#startActive(pointerId, hit.windowId, asCaptureTarget(hit.element), x, y)
+  /** Takes the pointer's events wherever it goes. */
+  #capture(target: CaptureTarget, pointerId: number): void {
+    if (typeof target.setPointerCapture !== 'function') return
+    try {
+      target.setPointerCapture(pointerId)
+    } catch {
+      // The pointer is gone (released before activation): nothing will end this gesture.
+      this.cancel()
+    }
   }
 
-  #startActive(
+  /** Follows the pointer for a resize the engine already accepted. */
+  #startResize(
     pointerId: number,
     windowId: string,
-    capture: CaptureTarget,
-    x: number,
-    y: number,
-  ): ActiveGesture {
-    const active: ActiveGesture = {
-      phase: GesturePhase.Active,
+    capture: CaptureTarget | null,
+    { x, y }: Point,
+  ): void {
+    this.#gesture = {
+      phase: GesturePhase.Resize,
       pointerId,
       windowId,
       capture,
@@ -310,32 +427,56 @@ export class PointerSensor implements EventListenerObject {
       dy: 0,
       frame: null,
     }
-    this.#gesture = active
-    if (typeof capture.setPointerCapture !== 'function') return active
-    try {
-      capture.setPointerCapture(pointerId)
-    } catch {
-      // The pointer is gone (released before activation): nothing will end this gesture.
-      this.cancel()
-    }
-    return active
+    if (capture) this.#capture(capture, pointerId)
   }
 
   #onMove(event: PointerEvent): void {
-    const down = (event.buttons & DomPointer.PrimaryButtonMask) === DomPointer.PrimaryButtonMask
+    const { pointerId } = event
+    const down = isPrimaryDown(event)
     this.#track(event, down)
+    if (this.#grabbed === pointerId) event.stopPropagation()
+    // The button came up where this document saw no pointerup (an uncaptured pointer released
+    // outside the viewport).
+    const lost = !down && !isTouch(event)
     const gesture = this.#gesture
-    if (!gesture || gesture.pointerId !== event.pointerId) return
-    if (gesture.phase === GesturePhase.Pending) {
-      this.#checkActivation(gesture, event)
+    if (gesture?.pointerId === pointerId) this.#follow(gesture, event, lost)
+    if (!lost) return
+    this.#release(pointerId, false)
+    if (this.#grabbed === pointerId) this.#grabbed = null
+  }
+
+  #follow(gesture: Gesture, event: PointerEvent, lost: boolean): void {
+    switch (gesture.phase) {
+      case GesturePhase.Pending:
+        if (lost) this.cancel()
+        else this.#checkActivation(gesture, pointOf(event))
+        return
+      case GesturePhase.Held:
+        if (lost) this.cancel()
+        else gesture.window.move(pointOf(event))
+        return
+      case GesturePhase.Resize:
+        // A resize ends where it got to, without the buttonless move.
+        if (lost) this.#run(this.#finishResize(gesture))
+        else this.#stretch(gesture, event)
+        return
+    }
+  }
+
+  #checkActivation(gesture: PendingGesture, at: Point): void {
+    if (gesture.start === DragStart.Distance) {
+      this.#checkDistance(gesture, at)
       return
     }
-    // The button came up where this document saw no pointerup (an uncaptured drag released
-    // outside the viewport): end the gesture without the buttonless move.
-    if (!down && event.pointerType !== DomPointer.Touch) {
-      this.#run(this.#finish(gesture))
-      return
-    }
+    if (distance(gesture.press, at) > PointerActivation.TouchTolerancePx) this.cancel()
+  }
+
+  #checkDistance(gesture: PendingGesture, at: Point): void {
+    if (distance(gesture.press, at) < PointerActivation.MouseDistancePx) return
+    this.#lift(gesture, at)
+  }
+
+  #stretch(gesture: ResizeGesture, event: PointerEvent): void {
     gesture.dx += event.clientX - gesture.lastX
     gesture.dy += event.clientY - gesture.lastY
     gesture.lastX = event.clientX
@@ -343,17 +484,7 @@ export class PointerSensor implements EventListenerObject {
     this.#schedule(gesture)
   }
 
-  #checkActivation(gesture: PendingGesture, event: PointerEvent): void {
-    const distance = Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY)
-    if (gesture.touch) {
-      if (distance > PointerActivation.TouchTolerancePx) this.cancel()
-      return
-    }
-    if (distance < PointerActivation.MouseDistancePx) return
-    this.#begin(gesture, event.clientX, event.clientY)
-  }
-
-  #schedule(gesture: ActiveGesture): void {
+  #schedule(gesture: ResizeGesture): void {
     if (gesture.frame !== null || (gesture.dx === 0 && gesture.dy === 0)) return
     gesture.frame = this.#clock.requestFrame(() => {
       gesture.frame = null
@@ -363,7 +494,7 @@ export class PointerSensor implements EventListenerObject {
     })
   }
 
-  #takeDelta(gesture: ActiveGesture): WmCommand[] {
+  #takeDelta(gesture: ResizeGesture): WmCommand[] {
     if (gesture.dx === 0 && gesture.dy === 0) return []
     const delta: WmCommand = { kind: WmCommandKind.PointerDelta, dx: gesture.dx, dy: gesture.dy }
     gesture.dx = 0
@@ -372,36 +503,50 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onUp(event: PointerEvent): void {
+    const { pointerId } = event
     this.#track(event, false)
-    const gesture = this.#gesture
-    const ended = gesture && gesture.pointerId === event.pointerId ? this.#finish(gesture) : []
+    const gesture = this.#gesture?.pointerId === pointerId ? this.#gesture : null
+    const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture) : []
     const commands = ended.concat(this.#touchTitleFocus(event))
     if (commands.length > 0) this.#run(commands)
+    if (gesture?.phase === GesturePhase.Pending) this.cancel()
+    if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, pointOf(event))
+    this.#release(pointerId, false)
+    // Its click is the window manager's too, and comes after this.
+    if (this.#grabbed === pointerId) event.stopPropagation()
   }
 
   /** Terminals take touch focus from their title bar on pointerup, not pointerdown. */
   #touchTitleFocus(event: PointerEvent): WmCommand[] {
     const hit = hitPart(event.target)
-    if (event.pointerType !== DomPointer.Touch || hit?.part !== WmPart.Title) return []
+    if (!isTouch(event) || hit?.part !== WmPart.Title) return []
     if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return []
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
   }
 
-  /** Ends a gesture on pointerup: the last coalesced delta and the end land in one solve. */
-  #finish(gesture: Gesture): WmCommand[] {
+  #drop({ window, windowId }: HeldGesture, at: Point): void {
     this.#gesture = null
-    if (gesture.phase === GesturePhase.Pending) {
-      this.#clearHold(gesture)
-      return []
-    }
+    this.#suppressClickIn = windowId
+    window.move(at)
+    window.drop()
+  }
+
+  /** Ends a resize: the last coalesced delta and the end land in one solve. */
+  #finishResize(gesture: ResizeGesture): WmCommand[] {
+    this.#gesture = null
     this.#stopFrames(gesture)
     this.#suppressClickIn = gesture.windowId
     return this.#takeDelta(gesture).concat({ kind: WmCommandKind.EndInteraction })
   }
 
   #onCancel(event: PointerEvent): void {
+    const { pointerId } = event
     this.#track(event, false)
-    if (this.#gesture?.pointerId === event.pointerId) this.cancel()
+    if (this.#gesture?.pointerId === pointerId) this.cancel()
+    this.#release(pointerId, true)
+    if (this.#grabbed !== pointerId) return
+    event.stopPropagation()
+    this.#grabbed = null
   }
 
   #onMouseDown(event: Event): void {
@@ -410,19 +555,23 @@ export class PointerSensor implements EventListenerObject {
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     // Compatibility mousedown on chrome or terminal padding must not blur the focused input.
     const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
-    if (chrome || padding) event.preventDefault()
+    if (this.#grabbed !== null) event.stopPropagation()
+    if (chrome || padding || this.#grabbed !== null) event.preventDefault()
   }
 
   /**
-   * The click right after a drag's pointerup is eaten. A keyboard click (`detail` 0) never
-   * follows a drag, so it always goes through, even when the drag produced no click of its own.
+   * The click right after a drag's pointerup is eaten, and so is that of an Alt+Shift press. A
+   * keyboard click (`detail` 0) follows neither, so it always goes through, even when the drag
+   * produced no click of its own.
    */
   #onClick(event: Event): void {
     const hit = hitPart(event.target)
+    const grabbed = this.#grabbed !== null
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
+    this.#grabbed = null
     if (!hit) return
-    if (suppressed === hit.windowId && (event as MouseEvent).detail !== 0) {
+    if ((grabbed || suppressed === hit.windowId) && (event as MouseEvent).detail !== 0) {
       event.preventDefault()
       event.stopPropagation()
       return
@@ -443,7 +592,7 @@ export class PointerSensor implements EventListenerObject {
     gesture.holdTimer = null
   }
 
-  #stopFrames(gesture: ActiveGesture): void {
+  #stopFrames(gesture: ResizeGesture): void {
     if (gesture.frame !== null) {
       this.#clock.cancelFrame(gesture.frame)
       gesture.frame = null
@@ -461,8 +610,7 @@ export class PointerSensor implements EventListenerObject {
     this.#disposed = true
     const gesture = this.#gesture
     this.#gesture = null
-    if (!gesture) return
-    if (gesture.phase === GesturePhase.Pending) this.#clearHold(gesture)
-    else this.#stopFrames(gesture)
+    if (gesture?.phase === GesturePhase.Pending) this.#clearHold(gesture)
+    if (gesture?.phase === GesturePhase.Resize) this.#stopFrames(gesture)
   }
 }

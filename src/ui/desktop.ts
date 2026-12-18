@@ -263,6 +263,10 @@ class Shell implements ShellWmCallbacks {
     this.#compositor?.handleLayoutReported()
   }
 
+  windowHeld(id: string | null): void {
+    this.#compositor?.handleWindowHeld(id)
+  }
+
   newTerminal(): void {
     this.#ui.newTerminal()
   }

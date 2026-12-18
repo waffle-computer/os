@@ -1,45 +1,37 @@
 import { ResizeEdge, WindowKind, type ResizeEdgeValue, type WindowRect } from '../contract'
 import { computeWorkArea } from './geometry'
+import { requestedFill } from './layout-fill'
 import { drawnFloatingRect, renderedFloatingRect } from './layout-floating'
-import {
-  InteractionKind,
-  type Interaction,
-  type InteractionKindValue,
-  type ResizeAnchor,
-  type WmWindow,
-} from './model'
+import { WindowFill, type ResizeAnchor, type WmWindow } from './model'
 import type { OutputState } from './outputs'
 import type { WmState } from './state'
 
-/** Maximized and fullscreen windows fill the work area; a resize needs an edge to follow. */
-function canInteract(win: WmWindow, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
-  if (win.requested.maximized || win.requested.fullscreen) return false
-  return kind !== InteractionKind.Resize || edge !== ResizeEdge.None
+/** The edge of a floating window that follows the pointer. */
+interface HeldEdge {
+  readonly windowId: string
+  readonly edge: ResizeEdgeValue
 }
 
 /**
- * The floating window that follows the pointer, and the edge a resize holds still until the
- * window's client has caught up with it.
+ * The floating window whose edge follows the pointer, and the edge across from it, which holds
+ * still until the window's client has caught up.
  */
-export class FloatingInteraction {
+export class FloatingResize {
   readonly #state: WmState
-  #current: Interaction | null = null
+  #held: HeldEdge | null = null
   #anchor: ResizeAnchor | null = null
 
   constructor(state: WmState) {
     this.#state = state
   }
 
-  get current(): Interaction | null {
-    return this.#current
+  /** The window that is being resized. */
+  get windowId(): string | null {
+    return this.#held?.windowId ?? null
   }
 
   get anchor(): ResizeAnchor | null {
     return this.#anchor
-  }
-
-  resizing(id: string): boolean {
-    return this.#current?.kind === InteractionKind.Resize && this.#current.windowId === id
   }
 
   /** Where `win` floats on `output` as it is drawn. */
@@ -48,19 +40,15 @@ export class FloatingInteraction {
     return drawnFloatingRect(win, output.floating, this.#anchor, work)
   }
 
-  begin(id: string, kind: InteractionKindValue, edge: ResizeEdgeValue): boolean {
+  /** The pointer takes `edge` of window `id`, as that is drawn. A filled one has no edge to take. */
+  begin(id: string, edge: ResizeEdgeValue): boolean {
     const win = this.#state.windows.get(id)
     const output = win ? this.#state.floatingDesktop(win) : null
-    if (!win || !output || !canInteract(win, kind, edge)) return false
+    if (!win || !output || edge === ResizeEdge.None) return false
+    if (requestedFill(win) !== WindowFill.None) return false
     this.bake()
     const drawn = this.drawnRect(win, output)
-    this.#current = { kind, windowId: id, edge }
-    // The pointer takes the window as it is drawn. A move takes only the place, so a client that
-    // has yet to answer its floating size still gets it.
-    if (kind !== InteractionKind.Resize) {
-      output.floating.setPosition(id, drawn.x, drawn.y)
-      return true
-    }
+    this.#held = { windowId: id, edge }
     output.floating.setRect(id, drawn)
     this.#arm(win, edge, drawn)
     return true
@@ -68,23 +56,19 @@ export class FloatingInteraction {
 
   /** The pointer moved by (`dx`, `dy`). */
   move(dx: number, dy: number): boolean {
-    const current = this.#current
-    if (!current || (dx === 0 && dy === 0)) return false
-    const win = this.#state.windows.get(current.windowId)!
+    const held = this.#held
+    if (!held || (dx === 0 && dy === 0)) return false
+    const win = this.#state.windows.get(held.windowId)!
     const output = this.#state.outputOf(win)
     const work = computeWorkArea(output.viewport)
-    if (current.kind === InteractionKind.Move) {
-      output.floating.move(win.id, dx, dy, this.drawnRect(win, output), work)
-      return true
-    }
-    output.floating.resize(win.id, current.edge, dx, dy, win.constraints, work)
+    output.floating.resize(win.id, held.edge, dx, dy, win.constraints, work)
     return true
   }
 
   /** The pointer is up. The anchor stays until the client has caught up with it. */
   end(): boolean {
-    if (!this.#current) return false
-    this.#current = null
+    if (!this.#held) return false
+    this.#held = null
     const anchor = this.#anchor
     if (!anchor) return true
     const win = this.#state.windows.get(anchor.windowId)
@@ -99,9 +83,9 @@ export class FloatingInteraction {
     return true
   }
 
-  /** The pointer lets go of a window: `id`, or whichever it has. Its edge stays held. */
-  drop(id: string | null = null): void {
-    if (id === null || this.#current?.windowId === id) this.#current = null
+  /** The pointer lets go of window `id`, or of whichever it has. Its anchor stays. */
+  drop(id: string | null = this.windowId): void {
+    if (this.#held?.windowId === id) this.#held = null
   }
 
   /** Window `id` stops following the pointer, and an edge it was resized from. */

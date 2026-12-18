@@ -1,6 +1,7 @@
 import type { ResizeEdgeValue } from '../contract'
-import type { ArrangeReport } from '../engine/arrange'
-import { WmCommandKind } from '../engine/commands'
+import type { ArrangeReport, RefusalValue } from '../engine/arrange'
+import { WmCommandKind, type ArrangeCommand } from '../engine/commands'
+import { draggable } from '../engine/drop'
 import type { WmFrame } from '../engine/frame'
 import { MAIN_OUTPUT } from '../engine/model'
 import type { FrameClock, OutputStore } from '../engine/output'
@@ -12,12 +13,14 @@ import {
   type RouterEngine,
 } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
-import { PointerSensor, type SensorTimers } from '../sensors/pointer'
+import { PointerSensor, type PointerWindows, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
 import { FrameView } from './frames'
 
 export interface ViewEngine extends RouterEngine {
   readonly frame: OutputStore<WmFrame>
+  /** Why `run` would refuse `command` now, or `null` when it would not. */
+  check(command: ArrangeCommand): RefusalValue | null
 }
 
 export interface WmViewsOptions {
@@ -35,6 +38,8 @@ export interface WmViewsOptions {
   readonly onToggleOverview: () => boolean
   /** Runs after a frame moved, resized, showed or hid windows in the DOM. */
   readonly onLayoutApplied: () => void
+  /** The pointer holds window `id` to move it, or let it go (`null`). */
+  readonly onWindowHeld: (id: string | null) => void
   /** Overrides the document's own timers (tests). */
   readonly timers?: SensorTimers
   /** Overrides the detected platform for shortcut matching and labels (tests). */
@@ -128,6 +133,8 @@ export class WmViews {
           engine.run(commands)
           engine.frame.flush()
         },
+        allows: (command) => engine.check(command) === null,
+        held: (id) => this.#options.onWindowHeld(id),
         focus: (id) => engine.run([{ kind: WmCommandKind.Focus, id }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
         // A window is focused before it fills the output, so it never fills it from behind.
@@ -171,7 +178,8 @@ export class WmViews {
     const { engine, clock } = this.#options
     new LayerSensor(doc, engine, this.layerElements, signal)
     const timers = this.#options.timers ?? windowTimers(doc)
-    const pointer = new PointerSensor(doc, { engine, clock, timers }, signal)
+    const windows = this.#pointerWindows()
+    const pointer = new PointerSensor(doc, { engine, windows, clock, timers }, signal)
     const router = new KeyboardRouter(
       doc,
       {
@@ -189,6 +197,24 @@ export class WmViews {
     )
     this.#documents.set(doc, { pointer, keys: router.keys })
     signal.addEventListener('abort', () => this.#documents.delete(doc), { once: true })
+  }
+
+  /** The windows of every output, as the pointer moves them. */
+  #pointerWindows(): PointerWindows {
+    const { frame: output } = this.#options.engine
+    const viewOf = (id: string) => this.#views.get(output.get().windows.get(id)?.output ?? '')
+    return {
+      draggable: (id) => draggable(output.get(), id),
+      lift: (id, press, pointer) => {
+        // A window is picked up from where it is now, not from where it was a frame ago.
+        output.flush()
+        return viewOf(id)?.lift(id, press, pointer) ?? null
+      },
+      pressed: (id) => viewOf(id)?.holdStrip(),
+      released: (panned) => {
+        for (const view of this.#views.values()) view.releaseStrip(panned)
+      },
+    }
   }
 
   /** The card with keyboard focus in an open phone overview, or else the focused window. */

@@ -1,26 +1,51 @@
 import { SwipeConst } from '../sensors/swipe'
 
-/** How the strip scrolls for a finger that holds a card near a side edge of the screen. */
+/** How the strip scrolls for a pointer that holds a card or a window near a side edge. */
 export const EdgeScrollConst = {
-  /** The finger rests near the edge this long before the strip scrolls. */
+  /** The pointer rests near the edge this long before the strip scrolls. */
   DelayMs: 100,
-  /** The speed with the finger right on the edge, in cards per second. */
+  /** The speed with a finger that holds a card right on the edge, in cards per second. */
   CardsPerSecond: 4,
 } as const
 
 const MS_PER_SECOND = 1000
 
+/** The zones along both side edges, which scroll a strip that is measured in px or in cards. */
+export interface EdgeZones {
+  /** How much of the strip goes by in a second with the pointer right on the edge. */
+  readonly topSpeed: number
+  /**
+   * How far from the middle the zone on `side` starts (px): 1 for the right, -1 for the left.
+   * The pointer took what it holds `from` px from the middle.
+   */
+  start(side: number, from: number): number
+}
+
 /**
- * Edge scrolling while a card is held. Speed grows with the square of how deep in an edge's zone
- * the finger is (hello-pangea/dnd), it starts after a short delay (niri), and an edge the finger
- * never moved toward stays still (dnd-kit), so a card picked up beside one does not run away. A
- * zone starts past the finger's place with the card one slot from the middle, so a card resting
- * there stays.
+ * The zones for a finger that holds a card, on a strip with slots `pitch` px apart. They start past
+ * the finger's place with the card one slot over, so a card resting there stays. That is further
+ * out for a finger that took the card toward `side` of its middle, and may be off the screen, so
+ * the outermost part, where no press starts, always scrolls.
+ */
+export function cardZones(width: number, pitch: number): EdgeZones {
+  return {
+    topSpeed: EdgeScrollConst.CardsPerSecond,
+    start: (side, from) => {
+      const rest = pitch + Math.max(0, side * from)
+      return Math.min(rest + SwipeConst.AxisIntentPx, width / 2 - SwipeConst.EdgeGuardPx)
+    },
+  }
+}
+
+/**
+ * Edge scrolling while something is held. Speed grows with the square of how deep in an edge's zone
+ * the pointer is (hello-pangea/dnd), it starts after a short delay (niri), and an edge the pointer
+ * never moved toward stays still (dnd-kit), so what is picked up beside one does not run away.
  */
 export class EdgeScroll {
   readonly #half: number
-  readonly #pitch: number
-  /** Where the finger took the card, from the middle of the screen (px). */
+  readonly #zones: EdgeZones
+  /** Where the pointer took what it holds, from the middle of the screen (px). */
   readonly #from: number
   /** Where it is now, and how far it has been each way. */
   #x: number
@@ -28,10 +53,10 @@ export class EdgeScroll {
   #right: number
   #waitedMs = 0
 
-  /** A finger at `x` px from the middle takes a card from a strip with slots `pitch` px apart. */
-  constructor(width: number, pitch: number, x: number) {
+  /** A pointer takes something `x` px from the middle of a screen `width` px wide. */
+  constructor(width: number, x: number, zones: EdgeZones) {
     this.#half = width / 2
-    this.#pitch = pitch
+    this.#zones = zones
     this.#from = x
     this.#x = x
     this.#left = x
@@ -44,14 +69,14 @@ export class EdgeScroll {
     this.#right = Math.max(this.#right, x)
   }
 
-  /** The way the finger asks the strip to scroll: 1 for the cards on the right, -1 for the left. */
+  /** The way the pointer asks the strip to scroll: 1 for what is on the right, -1 for the left. */
   get side(): number {
     const side = Math.sign(this.#x)
     const toward = side > 0 ? this.#x - this.#left : this.#right - this.#x
     return this.#depth > 0 && toward >= SwipeConst.AxisIntentPx ? side : 0
   }
 
-  /** How many cards go by in the next `dtMs`, however it is cut into frames. */
+  /** How much of the strip goes by in the next `dtMs`, however it is cut into frames. */
   step(dtMs: number): number {
     if (this.side === 0) {
       this.#waitedMs = 0
@@ -60,24 +85,14 @@ export class EdgeScroll {
     const waited = this.#waitedMs + dtMs
     const scrolling = Math.min(dtMs, Math.max(0, waited - EdgeScrollConst.DelayMs))
     this.#waitedMs = waited
-    const speed = EdgeScrollConst.CardsPerSecond * this.#depth ** 2
+    const speed = this.#zones.topSpeed * this.#depth ** 2
     return (speed * scrolling) / MS_PER_SECOND
   }
 
-  /** How deep in the zone the finger is: from 0, where it starts, to 1 at the edge. */
+  /** How deep in the zone the pointer is: from 0, where it starts, to 1 at the edge. */
   get #depth(): number {
-    const start = this.#zoneStart(Math.sign(this.#x))
+    const start = this.#zones.start(Math.sign(this.#x), this.#from)
     const depth = (Math.abs(this.#x) - start) / (this.#half - start)
     return Math.min(1, Math.max(0, depth))
-  }
-
-  /**
-   * How far from the middle the zone on `side` starts: past the finger's place with the card one
-   * slot over, which is further out for a finger that took the card toward `side` of its middle.
-   * That place may be off the screen, so the outermost part, where no press starts, always scrolls.
-   */
-  #zoneStart(side: number): number {
-    const rest = this.#pitch + Math.max(0, side * this.#from)
-    return Math.min(rest + SwipeConst.AxisIntentPx, this.#half - SwipeConst.EdgeGuardPx)
   }
 }

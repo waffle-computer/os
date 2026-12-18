@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { SwipeConst } from '../../../src/wm/sensors/swipe'
 import { cardPitch } from '../../../src/wm/view/cards'
-import { EdgeScroll, EdgeScrollConst } from '../../../src/wm/view/edge-scroll'
+import { cardZones, EdgeScroll, EdgeScrollConst } from '../../../src/wm/view/edge-scroll'
 
 const WIDTH = 390
 const EDGE = WIDTH / 2
@@ -20,7 +20,8 @@ function scrolled(edges: EdgeScroll, ms: number, frameMs: number): number {
 
 /** A finger that took a card `from` px from the middle of a screen `width` px wide, and went to `x`. */
 function dragged(x: number, from = 0, width = WIDTH): EdgeScroll {
-  const edges = new EdgeScroll(width, cardPitch(width, { progress: 1, zoom: 1 }), from)
+  const zones = cardZones(width, cardPitch(width, { progress: 1, zoom: 1 }))
+  const edges = new EdgeScroll(width, from, zones)
   edges.move(x)
   return edges
 }
@@ -50,7 +51,7 @@ describe('Edge scrolling', () => {
   })
 
   test('waits for the finger to move toward the edge it was picked up beside', () => {
-    const edges = new EdgeScroll(WIDTH, PITCH, EDGE - 10)
+    const edges = new EdgeScroll(WIDTH, EDGE - 10, cardZones(WIDTH, PITCH))
     expect(scrolled(edges, SECOND, 16)).toBe(0)
     // Away from the edge and back is toward it, whatever the distance from the start.
     edges.move(EDGE - 10 - SwipeConst.AxisIntentPx)

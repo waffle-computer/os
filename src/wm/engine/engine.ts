@@ -3,7 +3,6 @@ import {
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   LayoutMode,
-  ResizeEdge,
   WindowKind,
   WindowStateKey,
   type ConfigureSerial,
@@ -44,7 +43,6 @@ import {
   sameSize,
   type Size,
 } from './geometry'
-import { FloatingInteraction } from './interaction'
 import {
   DismissReason,
   LayerKind,
@@ -57,7 +55,6 @@ import { contentSize, requestedFill } from './layout-fill'
 import { kioskCycle } from './layout-kiosk'
 import { DEFAULT_SCROLL_FRACTION } from './layout-scrolling'
 import {
-  InteractionKind,
   MAIN_OUTPUT,
   ShellMode,
   WindowFill,
@@ -67,6 +64,7 @@ import {
 } from './model'
 import { BatchedOutput, type FrameClock, type OutputStore } from './output'
 import { createOutputState, joinOutput, leaveOutput, type OutputState } from './outputs'
+import { FloatingResize } from './resize'
 import { serializeState, SessionRestore } from './restore'
 import { parseSnapshot, type WmStateSnapshot } from './snapshot'
 import { solveOutput } from './solve'
@@ -148,7 +146,7 @@ export class WmEngine {
   readonly #state: WmState
   readonly #layers = new LayerStack()
   readonly #configures = new Configures()
-  readonly #interaction: FloatingInteraction
+  readonly #resize: FloatingResize
   readonly #restore: SessionRestore
   #focusedId: string | null = null
   #revision = 0
@@ -165,7 +163,7 @@ export class WmEngine {
       init.layout,
     )
     this.#state = state
-    this.#interaction = new FloatingInteraction(state)
+    this.#resize = new FloatingResize(state)
     this.#restore = new SessionRestore(state, (win, to) => this.#relocate(win, to))
     const empty: WmFrame = {
       shell: state.shell,
@@ -208,9 +206,9 @@ export class WmEngine {
     return this.#state.windowIds
   }
 
-  /** A move or resize is in progress. */
+  /** A resize is in progress. */
   get interacting(): boolean {
-    return this.#interaction.current !== null
+    return this.#resize.windowId !== null
   }
 
   get(id: string): Readonly<WmWindow> | undefined {
@@ -303,7 +301,7 @@ export class WmEngine {
     const context = {
       focusedId: this.#focusedId,
       overview: this.#layers.has(OVERVIEW_LAYER.id),
-      anchor: this.#interaction.anchor,
+      anchor: this.#resize.anchor,
     }
     const placements = new Map<string, Placement>()
     const outputs = new Map<string, OutputView>()
@@ -314,6 +312,7 @@ export class WmEngine {
         id: output.id,
         layout: output.layout,
         formFactor: formFactorOf(output.viewport),
+        viewport: output.viewport,
         windowIds: output.order,
         recentIds: output.recent,
       }
@@ -342,15 +341,15 @@ export class WmEngine {
     const focusedId = this.#focusedId
     const windows = new Map<string, WindowView>()
     const configures: WindowConfigure[] = []
-    const interactingId = this.#interaction.current?.windowId ?? null
+    const resizingId = this.#resize.windowId
     for (const win of state.windowsOf(state.windowIds)) {
       const placement = placements.get(win.id)
       if (!placement) continue
       const prevView = prev.windows.get(win.id)
-      windows.set(win.id, buildWindowView(win, placement, focusedId, interactingId, prevView))
+      windows.set(win.id, buildWindowView(win, placement, focusedId, resizingId, prevView))
       const context = {
         focused: win.id === focusedId,
-        resizing: this.#interaction.resizing(win.id),
+        resizing: win.id === resizingId,
       }
       const configure = this.#configures.next(win, placement, context)
       if (!configure) continue
@@ -416,15 +415,13 @@ export class WmEngine {
         if (!this.#state.windows.has(command.id)) return false
         fx.closes.push(command.id)
         return true
-      case WmCommandKind.BeginMove:
-        return this.#interaction.begin(command.id, InteractionKind.Move, ResizeEdge.None)
       case WmCommandKind.BeginResize:
-        return this.#interaction.begin(command.id, InteractionKind.Resize, command.edge)
+        return this.#resize.begin(command.id, command.edge)
       case WmCommandKind.PointerDelta:
-        return this.#interaction.move(command.dx, command.dy)
+        return this.#resize.move(command.dx, command.dy)
       case WmCommandKind.EndInteraction:
       case WmCommandKind.CancelInteraction:
-        return this.#interaction.end()
+        return this.#resize.end()
       case WmCommandKind.SetLayout:
         return this.#setLayout(command.output, command.layout)
       case WmCommandKind.SetViewport:
@@ -432,7 +429,7 @@ export class WmEngine {
       case WmCommandKind.SetShell:
         if (command.shell === this.#state.shell) return false
         this.#state.shell = command.shell
-        this.#interaction.drop()
+        this.#resize.drop()
         this.#closeStaleOverview(fx)
         this.#revision++
         return true
@@ -531,7 +528,7 @@ export class WmEngine {
     // Until a commit answers the last configure, its size may be one the window has moved on from.
     if (!this.#configures.answered(id, answers)) return resized
     const chosen = this.#followClient(win, committed)
-    const settled = this.#interaction.answered(id)
+    const settled = this.#resize.answered(id)
     return resized || chosen || settled
   }
 
@@ -541,7 +538,7 @@ export class WmEngine {
    * two quick resizes would otherwise send it back and forth between them.
    */
   #followClient(win: WmWindow, committed: Size): boolean {
-    if (requestedFill(win) !== WindowFill.None || this.#interaction.resizing(win.id)) return false
+    if (requestedFill(win) !== WindowFill.None || this.#resize.windowId === win.id) return false
     const output = this.#state.floatingDesktop(win)
     const before = output?.floating.getRect(win.id)
     if (!output || !before) return false
@@ -569,9 +566,9 @@ export class WmEngine {
     const reply = fromClient && REPLY_STATES.includes(state)
     if (!changed && !reply) return false
     const fillsWorkArea = changed && REPLY_STATES.includes(state)
-    if (fillsWorkArea) this.#interaction.bake()
+    if (fillsWorkArea) this.#resize.bake()
     // A window that starts filling the work area stops following the pointer.
-    if (fillsWorkArea && value) this.#interaction.drop(id)
+    if (fillsWorkArea && value) this.#resize.drop(id)
     windows.set(id, {
       ...win,
       requested: { ...win.requested, [state]: value },
@@ -588,7 +585,7 @@ export class WmEngine {
     state.windows.delete(id)
     this.#configures.forget(id)
     leaveOutput(state.outputOf(win), id)
-    this.#interaction.letGo(id)
+    this.#resize.letGo(id)
     if (state.windows.size === 0) state.consoleActive = true
     this.#revision++
     return true
@@ -638,7 +635,7 @@ export class WmEngine {
       single: state.single(output),
       windows: state.windowsOf(output.order),
       floating: (each: WmWindow) => {
-        const drawn = this.#interaction.drawnRect(each, output)
+        const drawn = this.#resize.drawnRect(each, output)
         return { drawn, stored: output.floating.getRect(each.id)! }
       },
     }
@@ -654,7 +651,7 @@ export class WmEngine {
     }
     plan.apply()
     // It is where the command put it: no pointer or late answer to a resize moves it from there.
-    this.#interaction.letGo(command.id)
+    this.#resize.letGo(command.id)
     this.#revision++
     fx.reports.push({ command, result: plan.result })
     return true
@@ -671,13 +668,11 @@ export class WmEngine {
   }
 
   #setLayout(outputId: string, layout: LayoutModeValue): boolean {
-    const { outputs, windows } = this.#state
-    const output = outputs.get(outputId)
+    const output = this.#state.outputs.get(outputId)
     if (!output || output.layout === layout) return false
-    this.#interaction.bake()
-    // A move or resize on this output ends; one on another output goes on.
-    const { current } = this.#interaction
-    if (current && windows.get(current.windowId)?.output === outputId) this.#interaction.drop()
+    this.#resize.bake()
+    // A resize on this output ends; one on another output goes on.
+    for (const id of output.order) this.#resize.drop(id)
     output.layout = layout
     this.#revision++
     return true
@@ -686,7 +681,7 @@ export class WmEngine {
   #setViewport(outputId: string, viewport: ViewportMetrics, fx: PassEffects): boolean {
     const output = this.#state.outputs.get(outputId)
     if (!output || sameViewport(output.viewport, viewport)) return false
-    this.#interaction.bake()
+    this.#resize.bake()
     output.viewport = viewport
     this.#closeStaleOverview(fx)
     return true
@@ -752,7 +747,7 @@ export class WmEngine {
   }
 
   #relocate(win: WmWindow, to: OutputState): void {
-    this.#interaction.letGo(win.id)
+    this.#resize.letGo(win.id)
     this.#state.relocate(win, to)
   }
 

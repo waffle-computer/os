@@ -1,4 +1,4 @@
-import type { LayoutModeValue, WindowKindValue, WindowRect } from '../contract'
+import type { LayoutModeValue, ViewportMetrics, WindowKindValue, WindowRect } from '../contract'
 import { sameRect, type FormFactorValue } from './geometry'
 import type { LayerEntry } from './layers'
 import {
@@ -29,7 +29,7 @@ export interface WindowView {
    */
   readonly maximized: boolean
   readonly fullscreen: boolean
-  /** The user is moving or resizing it right now. */
+  /** The user is resizing it right now. */
   readonly interacting: boolean
 }
 
@@ -37,6 +37,8 @@ export interface OutputView {
   readonly id: string
   readonly layout: LayoutModeValue
   readonly formFactor: FormFactorValue
+  /** The same object until the output changes size. */
+  readonly viewport: ViewportMetrics
   readonly presentation: PresentationValue
   /** The area every window fills (Single only); the home handle sits right under it. */
   readonly appRect: WindowRect | null
@@ -110,16 +112,23 @@ function sameOptionalRect(a: WindowRect | null, b: WindowRect | null): boolean {
   return sameRect(a, b)
 }
 
+function sameScroll(a: OutputView, b: OutputView): boolean {
+  return (
+    a.scrollLeft === b.scrollLeft &&
+    a.stripWidth === b.stripWidth &&
+    a.scrollPinned === b.scrollPinned
+  )
+}
+
 function sameOutputView(a: OutputView, b: OutputView): boolean {
   return (
     a.layout === b.layout &&
     a.formFactor === b.formFactor &&
+    a.viewport === b.viewport &&
     a.presentation === b.presentation &&
     sameOptionalRect(a.appRect, b.appRect) &&
     a.activeId === b.activeId &&
-    a.scrollLeft === b.scrollLeft &&
-    a.stripWidth === b.stripWidth &&
-    a.scrollPinned === b.scrollPinned &&
+    sameScroll(a, b) &&
     sameIds(a.windowIds, b.windowIds) &&
     sameIds(a.recentIds, b.recentIds)
   )
@@ -163,6 +172,7 @@ export interface OutputViewInput {
   readonly id: string
   readonly layout: LayoutModeValue
   readonly formFactor: FormFactorValue
+  readonly viewport: ViewportMetrics
   readonly windowIds: readonly string[]
   readonly recentIds: readonly string[]
 }
@@ -176,6 +186,7 @@ export function buildOutputView(
     id: input.id,
     layout: input.layout,
     formFactor: input.formFactor,
+    viewport: input.viewport,
     presentation: result.presentation,
     appRect: result.appRect,
     activeId: result.activeId,

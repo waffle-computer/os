@@ -1,0 +1,238 @@
+import { expect, type Page } from '@playwright/test'
+import { LayoutConst, LayoutMode, type WindowRect } from '../../src/wm'
+import { installBinary, screen, submit } from './console'
+import {
+  announcement,
+  expectRect,
+  FIRST_TERMINAL,
+  focusWindow,
+  openDesktop,
+  openTerminalWindow,
+  rectOf,
+  setLayout,
+  windowFrame,
+} from './desktop'
+import { openTerminals, snapshot } from './phone'
+import { buildWaylandResizableGuestWasm, RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
+import { test } from './workspace'
+
+const CLIENT = '/home/user/wl-resizable'
+/** Where a test takes a title bar, from the window's top left corner. */
+const GRIP = { x: 60, y: LayoutConst.TitleBarHeightPx / 2 }
+
+const strip = (page: Page) => page.locator('.wos-wm')
+const held = (page: Page) => page.locator('.wos-win.is-held')
+const hint = (page: Page) => page.locator('.wos-wm-hint.is-shown')
+const outline = (page: Page) => page.locator('.wos-wm-outline')
+
+/** Takes window `id` by its title bar with the mouse, which is `dx` px further on after that. */
+async function take(page: Page, id: string, dx = 20) {
+  const { x, y } = await rectOf(page, id)
+  const from = { x: x + GRIP.x, y: y + GRIP.y }
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  await page.mouse.move(from.x + dx, from.y, { steps: 4 })
+  await expect(held(page)).toHaveAttribute('data-window-id', id)
+  return from
+}
+
+/** No trace of a drag is left. */
+async function expectNoDrag(page: Page): Promise<void> {
+  await expect(held(page)).toHaveCount(0)
+  await expect(outline(page)).toHaveCount(0)
+  await expect(page.locator('.wos-wm-hint')).toHaveCount(0)
+  await expect(page.locator('.wos-win.is-landing')).toHaveCount(0)
+}
+
+/**
+ * How far the strip is scrolled, and how far it goes. A held window that hangs past the end also
+ * counts in `scrollWidth`, so the end is that of the columns.
+ */
+function scroll(page: Page) {
+  return strip(page).evaluate((el) => ({
+    left: Math.round(el.scrollLeft),
+    last: el.querySelector<HTMLElement>('.wos-wm-strip')!.offsetWidth - el.clientWidth,
+  }))
+}
+
+async function expectInView(page: Page, id: string): Promise<void> {
+  const { width } = page.viewportSize()!
+  await expect
+    .poll(async () => {
+      const rect = await rectOf(page, id)
+      return rect.x >= 0 && rect.x + rect.width <= width
+    })
+    .toBe(true)
+}
+
+async function openClient(page: Page): Promise<string> {
+  await installBinary(page, CLIENT, await buildWaylandResizableGuestWasm())
+  await submit(page, CLIENT)
+  const client = page.locator('.wayland-window')
+  await expect(client).toBeVisible()
+  return (await client.getAttribute('data-window-id'))!
+}
+
+test('Scrolling: a column goes from one end of eight to the other', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  await openTerminals(page, 8)
+  await setLayout(page, desktop, LayoutMode.Scrolling)
+  const before = (await snapshot(page)).windowIds
+  expect(before).toHaveLength(8)
+  await expect.poll(async () => (await scroll(page)).left).toBeGreaterThan(0)
+  // The last one is in front; `Alt+Shift+L` goes past it to the first.
+  await page.keyboard.press('Alt+Shift+KeyL')
+  await expect.poll(async () => (await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
+  await expect.poll(async () => (await scroll(page)).left).toBe(0)
+  const size = await rectOf(page, FIRST_TERMINAL)
+
+  const from = await take(page, FIRST_TERMINAL)
+  await expect(outline(page)).toBeVisible()
+  // It shrinks, and nothing else has moved.
+  await expect
+    .poll(async () => (await held(page).boundingBox())!.width)
+    .toBeLessThan(size.width * 0.7)
+  expect((await snapshot(page)).windowIds).toEqual(before)
+  const { width } = page.viewportSize()!
+  await page.mouse.move(width - 4, from.y + 200, { steps: 8 })
+  await expect
+    .poll(async () => {
+      const { left, last } = await scroll(page)
+      return last - left
+    })
+    .toBe(0)
+  await expect(hint(page)).toBeVisible()
+  await page.mouse.up()
+
+  await expect
+    .poll(async () => (await snapshot(page)).windowIds)
+    .toEqual(before.slice(1).concat(FIRST_TERMINAL))
+  await expect(announcement(page)).toHaveText(/, 8 of 8$/)
+  await expectNoDrag(page)
+  await expectInView(page, FIRST_TERMINAL)
+  const after = await rectOf(page, FIRST_TERMINAL)
+  expect(after).toMatchObject({ width: size.width, height: size.height })
+  // It still takes keys.
+  await page.keyboard.type('echo moved')
+  await expect.poll(() => screen(page)).toMatch(/ \$ echo moved$/)
+})
+
+test('Escape puts a window back, and the app below gets no key', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const second = await openTerminalWindow(page, desktop)
+  for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+    await setLayout(page, desktop, layout)
+    const start = await rectOf(page, second)
+    const from = await take(page, second, -20)
+    await page.mouse.move(30, from.y + 150, { steps: 6 })
+    await page.keyboard.press('Escape')
+    await expectNoDrag(page)
+    await expectRect(page, second, start)
+    // The button is still down: what the pointer does now is nobody's.
+    await page.mouse.move(400, from.y + 60, { steps: 4 })
+    await page.mouse.up()
+    await expectRect(page, second, start)
+    expect((await snapshot(page)).windowIds).toEqual([FIRST_TERMINAL, second])
+    await expect(announcement(page)).toHaveText('')
+  }
+  await page.keyboard.type('true')
+  await expect.poll(() => screen(page)).toMatch(/ \$ true$/)
+})
+
+test('Floating: a window follows the pointer, and stays where it is let go', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const second = await openTerminalWindow(page, desktop)
+  const start = await rectOf(page, second)
+  const other = await rectOf(page, FIRST_TERMINAL)
+  const from = await take(page, second)
+  await page.mouse.move(from.x - 70, from.y + 45, { steps: 6 })
+  const moved = { ...start, x: start.x - 70, y: start.y + 45 }
+  await expectRect(page, second, moved)
+  await expect(outline(page)).toHaveCount(0)
+  await page.mouse.up()
+  await expectNoDrag(page)
+  await expectRect(page, second, moved)
+  await expectRect(page, FIRST_TERMINAL, other)
+  await expect(announcement(page)).toHaveText(/ moved$/)
+})
+
+test('Alt+Shift drags a window from inside its app, which sees no press', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const client = await openClient(page)
+  const own = {
+    width: RESIZABLE_CLIENT_SIZE.width,
+    height: RESIZABLE_CLIENT_SIZE.height + LayoutConst.TitleBarHeightPx,
+  }
+  await expectRect(page, client, own)
+  const start = await rectOf(page, client)
+  const inside = (rect: WindowRect) => ({ x: rect.x + 90, y: rect.y + 120 })
+
+  const grab = async (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    await page.keyboard.down('Alt')
+    await page.keyboard.down('Shift')
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    await page.mouse.move(to.x, to.y, { steps: 6 })
+    await expect(held(page)).toHaveAttribute('data-window-id', client)
+    await page.mouse.up()
+    await page.keyboard.up('Shift')
+    await page.keyboard.up('Alt')
+    await expectNoDrag(page)
+  }
+  const from = inside(start)
+  await grab(from, { x: from.x - 60, y: from.y + 30 })
+  const moved = { ...start, x: start.x - 60, y: start.y + 30 }
+  await expectRect(page, client, moved)
+
+  // A press sizes this client to where the pointer is: the one above never got there.
+  const area = (await windowFrame(page, client).locator('.wos-win-body').boundingBox())!
+  await page.mouse.click(area.x + 240, area.y + 180)
+  const picked = { width: 240, height: 180 + LayoutConst.TitleBarHeightPx }
+  await expectRect(page, client, { x: moved.x, y: moved.y, ...picked })
+
+  await setLayout(page, desktop, LayoutMode.Scrolling)
+  await focusWindow(page, desktop, client)
+  expect((await snapshot(page)).windowIds).toEqual([FIRST_TERMINAL, client])
+  const column = await rectOf(page, client)
+  const first = await rectOf(page, FIRST_TERMINAL)
+  await grab(inside(column), { x: Math.max(4, first.x + 40), y: column.y + 160 })
+  await expect.poll(async () => (await snapshot(page)).windowIds).toEqual([client, FIRST_TERMINAL])
+  await expectRect(page, client, { width: column.width, height: column.height })
+})
+
+test.describe('on a tablet', () => {
+  test.use({ hasTouch: true })
+
+  test('a hold on a title bar picks its window up', async ({ page }) => {
+    const desktop = await openDesktop(page)
+    const second = await openTerminalWindow(page, desktop)
+    await setLayout(page, desktop, LayoutMode.Scrolling)
+    const { x, y } = await rectOf(page, second)
+    const from = { x: x + GRIP.x, y: y + GRIP.y }
+    // Playwright's touchscreen only taps, so the finger's events are made in the page.
+    const touch = (type: string, at: { x: number; y: number }) =>
+      windowFrame(page, second)
+        .locator('.wos-win-title')
+        .dispatchEvent(type, {
+          pointerId: 41,
+          pointerType: 'touch',
+          isPrimary: true,
+          bubbles: true,
+          cancelable: true,
+          button: type === 'pointermove' ? -1 : 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+          clientX: at.x,
+          clientY: at.y,
+        })
+    await touch('pointerdown', from)
+    await expect(held(page)).toHaveAttribute('data-window-id', second)
+    await touch('pointermove', { x: 40, y: from.y + 60 })
+    await expect(hint(page)).toBeVisible()
+    await touch('pointerup', { x: 40, y: from.y + 60 })
+    await expect
+      .poll(async () => (await snapshot(page)).windowIds)
+      .toEqual([second, FIRST_TERMINAL])
+    await expectNoDrag(page)
+    expect((await snapshot(page)).focusedId).toBe(second)
+  })
+})

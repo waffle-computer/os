@@ -46,7 +46,7 @@ describe('Phone home handle', () => {
     const handle = find(h, 'wos-home-handle')
     swipe(h, handle, { x: MID_X, y: HANDLE_Y }, { x: MID_X, y: HANDLE_Y - 300 }, 1000)
     expect(overviewOpen(h)).toBe(true)
-    expect(h.engine.interacting).toBe(false)
+    expect(h.held).toBeNull()
     expect(visible(h)).toEqual(['t1', 't2'])
     const glass = find(h, 'wos-overview')
     expect(glass.hidden).toBe(false)

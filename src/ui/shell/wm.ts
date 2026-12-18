@@ -25,6 +25,8 @@ const TERMINAL_ID_PREFIX = 'terminal-'
 /** Engine effects (focus effects run after the frame is in the DOM) plus shell actions. */
 export interface ShellWmCallbacks extends Omit<WmEffectsPort, 'arranged'> {
   layoutApplied(): void
+  /** The pointer holds window `id` to move it, or let it go (`null`). */
+  windowHeld(id: string | null): void
   newTerminal(): void
   toggleConsole(): void
   /** The overview chord; `false` leaves the key to the page. */
@@ -100,6 +102,7 @@ export class ShellWm {
       onToggleConsole: () => callbacks.toggleConsole(),
       onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
+      onWindowHeld: (id) => callbacks.windowHeld(id),
     })
     this.compositorPort = {
       run: (commands) => this.engine.run(commands),
