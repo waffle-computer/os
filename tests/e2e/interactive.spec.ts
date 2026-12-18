@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { halted, ready, test } from './workspace'
 import { settle } from './settle'
 import { cat, command, screen, start, submit } from './console'
@@ -45,7 +45,22 @@ test('Ctrl-C interrupts a running Python CPU loop and restores editing', async (
   await command(page, 'pwd', '/home/user')
 })
 
+/** Collects the stack of every stream reader the page releases, its dependencies included. */
+async function watchReleases(page: Page) {
+  await page.addInitScript(() => {
+    const released: string[] = []
+    const release = ReadableStreamDefaultReader.prototype.releaseLock
+    ReadableStreamDefaultReader.prototype.releaseLock = function () {
+      released.push(new Error('released').stack ?? '')
+      release.call(this)
+    }
+    Object.assign(window, { released })
+  })
+  return () => page.evaluate(() => (window as unknown as { released: string[] }).released)
+}
+
 test('reset and close both interrupt blocked reads and allow another session', async ({ page }) => {
+  const released = await watchReleases(page)
   await start(page)
   await cat(page)
   await submit(page, 'before reset')
@@ -61,4 +76,6 @@ test('reset and close both interrupt blocked reads and allow another session', a
   await page.keyboard.press('Enter')
   await ready(page)
   await command(page, 'pwd', '/home/user')
+  // WebKit can freeze the page for good in releaseLock(): https://bugs.webkit.org/show_bug.cgi?id=326046
+  expect(await released()).toEqual([])
 })

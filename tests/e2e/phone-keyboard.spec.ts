@@ -5,7 +5,7 @@ import { card, glass, keys, openTerminals, PHONE, snapshot, swipeHandle } from '
 import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
+import { buildWaylandInteractiveGuestWasm, TextField } from './wayland-interactive'
 import { screen, test } from './workspace'
 
 test.use(PHONE)
@@ -165,22 +165,28 @@ const noTextField = async (page: Page) => {
   expect((await snapshot(page)).imeEnabled).toBe(false)
 }
 
-test('an app with a text field starts above the open keyboard and is resized once', async ({
-  page,
-}) => {
-  const { terminal, fits } = await startApp(page, await buildWaylandInteractiveGuestWasm(), () =>
-    expect.poll(async () => (await snapshot(page)).imeEnabled).toBe(true),
-  )
-  expect(await mainHeight(page)).toBe(FITTED)
-  expect(fits).toHaveLength(1)
-  // The touch keys make way for the app.
-  expect(terminal).toHaveLength(2)
-})
+const WITH_TEXT_FIELD = {
+  'with a text field': TextField.AtOnce,
+  'that answers a ping before its text field has the focus': TextField.AfterPing,
+}
+
+for (const [name, textField] of Object.entries(WITH_TEXT_FIELD)) {
+  test(`an app ${name} starts above the open keyboard and is resized once`, async ({ page }) => {
+    const guest = await buildWaylandInteractiveGuestWasm(undefined, { textField })
+    const { terminal, fits } = await startApp(page, guest, () =>
+      expect.poll(async () => (await snapshot(page)).imeEnabled).toBe(true),
+    )
+    expect(await mainHeight(page)).toBe(FITTED)
+    expect(fits).toHaveLength(1)
+    // The touch keys make way for the app.
+    expect(terminal).toHaveLength(2)
+  })
+}
 
 const WITHOUT_TEXT_FIELD = {
   'never takes text': () => buildWaylandShmGuestWasm(),
   'has no text field in use': () =>
-    buildWaylandInteractiveGuestWasm(undefined, { textField: false }),
+    buildWaylandInteractiveGuestWasm(undefined, { textField: TextField.Never }),
 }
 
 for (const [name, build] of Object.entries(WITHOUT_TEXT_FIELD)) {

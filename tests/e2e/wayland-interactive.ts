@@ -47,9 +47,29 @@ const setGeometry = (xdgSurface: number, rect: Rect | undefined) =>
       ])
     : new Uint8Array()
 
+/** When a text field of the app takes typing. The app binds the text input in every case. */
+export const TextField = {
+  /** As soon as the app reads that it has the keyboard. */
+  AtOnce: 'at-once',
+  /** When it gets to the focus in its own event queue, after it answered a ping, as GTK does. */
+  AfterPing: 'after-ping',
+  Never: 'never',
+} as const
+
 export interface InteractiveGuestOptions {
-  /** Whether a text field has the focus in the app. It binds the text input either way. */
-  readonly textField?: boolean
+  readonly textField?: (typeof TextField)[keyof typeof TextField]
+}
+
+/** Long enough for the page to lay out and draw between the app's answer and its text field. */
+const QUEUE_DELAY_NS = 100_000_000n
+const CLOCK_MONOTONIC = 1
+
+/** A `poll_oneoff` subscription that ends after `ns`. */
+function sleepSubscription(ns: bigint): Uint8Array {
+  const view = new DataView(new ArrayBuffer(48))
+  view.setUint32(16, CLOCK_MONOTONIC, true)
+  view.setBigUint64(24, ns, true)
+  return new Uint8Array(view.buffer)
 }
 
 /**
@@ -62,7 +82,7 @@ export interface InteractiveGuestOptions {
  */
 export async function buildWaylandInteractiveGuestWasm(
   geometry?: InteractiveGuestGeometry,
-  { textField = true }: InteractiveGuestOptions = {},
+  { textField = TextField.AtOnce }: InteractiveGuestOptions = {},
 ): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
@@ -167,7 +187,7 @@ export async function buildWaylandInteractiveGuestWasm(
   )
 
   // zwp_text_input_v3 enable + cursor rect + commit
-  const enableIme = concatWaylandBytes([
+  const batchEnableIme = concatWaylandBytes([
     encodeWaylandReq(16, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Enable),
     encodeWaylandReq(
       16,
@@ -177,7 +197,22 @@ export async function buildWaylandInteractiveGuestWasm(
     ),
     encodeWaylandReq(16, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Commit),
   ])
-  const batchEnableIme = textField ? enableIme : new Uint8Array()
+  const enable = `(call $send_all (local.get $sock) (i32.const 0x0a80) (i32.const ${batchEnableIme.byteLength}) (i32.const 0) (i32.const 0))`
+  const onTextInputEnter = {
+    [TextField.AtOnce]: enable,
+    [TextField.AfterPing]: '(i32.store (i32.const 0x0130) (i32.const 1))',
+    [TextField.Never]: '',
+  }[textField]
+  const afterPong =
+    textField === TextField.AfterPing
+      ? `(if (i32.load (i32.const 0x0130))
+                  (then
+                    (i32.store (i32.const 0x0130) (i32.const 0))
+                    (drop (call $poll_oneoff (i32.const 0x0d40) (i32.const 0x0d80) (i32.const 1) (i32.const 0x0108)))
+                    ${enable}
+                  )
+                )`
+      : ''
 
   // xdg_wm_base.pong(serial at offset 8)
   const batchPong = encodeWaylandReq(5, InterfaceName.XdgWmBase, XdgWmBaseRequest.Pong, [0])
@@ -232,6 +267,7 @@ export async function buildWaylandInteractiveGuestWasm(
   (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
+  (import "wasi_snapshot_preview1" "poll_oneoff" (func $poll_oneoff (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
 
   (memory (export "memory") 2)
@@ -256,12 +292,14 @@ export async function buildWaylandInteractiveGuestWasm(
   (data (i32.const 0x0c00) "${toWatHex(batchDestroyPopup)}")
   (data (i32.const 0x0c80) "${toWatHex(receiveTemplate)}")
   (data (i32.const 0x0d00) "${toWatHex(batchPong)}")
+  (data (i32.const 0x0d40) "${toWatHex(sleepSubscription(QUEUE_DELAY_NS))}")
 
   ;; 0x0100: sockFd, 0x0104: memfd, 0x0108: outLen, 0x010c: outFlags, 0x0110: outFdCount
   ;; 0x0114: mainMapped, 0x0118: selectionPublished, 0x011c: popupDestroyed
   ;; 0x0120: iovec { ptr, len }, 0x0128: depressedMods, 0x012c: currentOfferId
   ;; 0x0140..0x017f: received FDs array (up to 16 i32s)
   ;; 0x0180: pipeReadFd, 0x0184: pipeWriteFd
+  ;; 0x0130: the focus waits in the queue, 0x0d80: poll_oneoff event
   ;; 0x1000..0x2fff: recv buffer
   ;; 0x3000..0x30ff: paste read buffer
   ;; 0x4000..0x7fff: 64x64 BGRA pixel buffer (16384 bytes)
@@ -488,10 +526,10 @@ export async function buildWaylandInteractiveGuestWasm(
               )
             )
 
-            ;; 6) zwp_text_input_v3(16).enter(op 0): enable + cursor_rect + commit
+            ;; 6) zwp_text_input_v3(16).enter(op 0): enable + cursor_rect + commit, or later
             (if (i32.and (i32.eq (local.get $obj) (i32.const 16)) (i32.eq (local.get $op) (i32.const 0)))
               (then
-                (call $send_all (local.get $sock) (i32.const 0x0a80) (i32.const ${batchEnableIme.byteLength}) (i32.const 0) (i32.const 0))
+                ${onTextInputEnter}
               )
             )
 
@@ -545,6 +583,7 @@ export async function buildWaylandInteractiveGuestWasm(
               (then
                 (i32.store (i32.const 0x0d08) (i32.load (i32.add (i32.const 0x1008) (local.get $off))))
                 (call $send_all (local.get $sock) (i32.const 0x0d00) (i32.const ${batchPong.byteLength}) (i32.const 0) (i32.const 0))
+                ${afterPong}
               )
             )
 
