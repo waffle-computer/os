@@ -1,4 +1,4 @@
-import { cardTransform, isIdentity, type CardPlacement } from './cards'
+import { cardTransform, isIdentity, RAISED, type CardPlacement } from './cards'
 
 /** `data-wm-*` attributes on the window layer. */
 const LayerAttr = {
@@ -29,6 +29,7 @@ export class CardFrames {
   readonly #posed = new Set<string>()
   #overview = false
   #cards = false
+  #raised: string | null = null
 
   constructor(layer: HTMLElement, frame: (id: string) => HTMLElement | undefined) {
     this.#layer = layer
@@ -64,6 +65,15 @@ export class CardFrames {
     this.#posed.add(id)
   }
 
+  /** Draws the card of `id` above the others, and the one raised before it back among them. */
+  raise(id: string | null): void {
+    if (this.#raised === id) return
+    for (const each of [this.#raised, id]) {
+      if (each !== null) this.#frame(each)?.toggleAttribute(RAISED, each === id)
+    }
+    this.#raised = id
+  }
+
   /** Every frame is drawn: they get compositor layers of their own only while they are cards. */
   drawn(): void {
     this.#mark(this.#overview || this.#posed.size > 0)
@@ -79,6 +89,7 @@ export class CardFrames {
   /** Puts every frame back as itself, shown where the engine shows it. */
   release(order: readonly string[], shown: (id: string) => boolean): void {
     this.suspend(order, false)
+    this.raise(null)
     for (const id of order) {
       const el = this.#frame(id)
       if (!el) continue

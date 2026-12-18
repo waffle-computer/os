@@ -7,6 +7,7 @@ import {
   HANDLE_Y,
   MID_X,
   batch,
+  cardY,
   centred,
   expectApp,
   find,
@@ -235,7 +236,145 @@ describe('Phone picker while windows change', () => {
   })
 })
 
+describe('A window that opens under a held handle', () => {
+  /** Throws the handle from app `front` through `xs`, 30 ms apart; a window opens before it lifts. */
+  function thrown(front: string, xs: readonly number[]): ViewHarness {
+    const h = animated(front, 't1', 't2', 't3')
+    const at = (x: number) => ({ x, y: HANDLE_Y })
+    find(h, 'wos-home-handle').dispatchEvent(pointer('pointerdown', at(xs[0]!), 1000))
+    let time = 1000
+    for (const x of xs.slice(1)) {
+      time += 30
+      h.doc.body.dispatchEvent(pointer('pointermove', at(x), time))
+    }
+    h.mount(addTerminal('t4', { focus: false }))
+    h.engine.frame.flush()
+    h.doc.body.dispatchEvent(pointer('pointerup', at(xs.at(-1)!), time + 5))
+    settle(h)
+    return h
+  }
+
+  test('behind the last app, it never takes a throw past the end', () => {
+    expectApp(thrown('t3', [300, 260, 200, 140]), 't3')
+  })
+
+  test('behind it, where it was not thrown, it leaves the throw alone', () => {
+    expectApp(thrown('t2', [200, 230, 270]), 't1')
+  })
+
+  test('in front, it fades in without drawing over where the finger takes it', () => {
+    const h = animated('t1', 't1', 't2')
+    press(h, MID_X, 30)
+    h.mount(addTerminal('t3'))
+    h.engine.frame.flush()
+    const enter = h.frameOf('t3').animations.at(-1)!
+    expect(enter.keyframes.map((frame) => frame.opacity)).toEqual([0, 1])
+    expect(enter.keyframes.some((frame) => 'transform' in frame)).toBe(false)
+    h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X + 70, y: HANDLE_Y }, 2200))
+    expect(offset(h, 't3')).toBeGreaterThan(0)
+  })
+})
+
+describe('The strip at rest', () => {
+  test('tells whoever measured a window drawn as a card that it is in its place', () => {
+    const h = animated('t1', 't1', 't2')
+    const posed = () => Boolean(h.frameOf('t1').style.transform)
+    const closings: (() => void)[] = [
+      () => h.views.toggleOverview(),
+      () => h.engine.run([{ kind: WmCommandKind.LayerEscape }]),
+    ]
+    for (const close of closings) {
+      h.views.toggleOverview()
+      settle(h)
+      expect(posed()).toBe(true)
+      close()
+      h.engine.frame.flush()
+      const reported = h.layoutApplied
+      settle(h)
+      expect(posed()).toBe(false)
+      expect(h.layoutApplied).toBeGreaterThan(reported)
+    }
+    // A swipe that comes back changes no window, yet one may have moved on the way.
+    swipeSideways(h, 60)
+    const reported = h.layoutApplied
+    settle(h)
+    expect(h.layoutApplied).toBe(reported + 1)
+  })
+
+  test('measures nothing while a finger moves', () => {
+    const h = animated('t1', 't1', 't2')
+    const reported = h.layoutApplied
+    press(h, MID_X, 30)
+    for (let i = 0; i < 5; i++) step(h)
+    expect(h.layoutApplied).toBe(reported)
+  })
+})
+
+describe('A press that catches the picker springing back past an end', () => {
+  test('pans on from where the strip is drawn', () => {
+    const h = animated('t1', 't1', 't2')
+    h.views.toggleOverview()
+    settle(h)
+    const strip = find(h, 'wos-overview')
+    const at = (x: number) => ({ x, y: STRIP_Y })
+    swipe(h, strip, at(60), at(360), 400)
+    step(h)
+    const drawn = offset(h, 't1')
+    expect(drawn).toBeGreaterThan(50)
+    strip.dispatchEvent(pointer('pointerdown', at(MID_X), 2000))
+    h.doc.body.dispatchEvent(pointer('pointermove', at(MID_X + 10), 2100))
+    // Past the end a finger pulls the strip by less than it moves itself.
+    expect(offset(h, 't1')).toBeGreaterThan(drawn)
+    expect(offset(h, 't1')).toBeLessThan(drawn + 10)
+  })
+})
+
+describe('A press that catches the picker springing back up or down', () => {
+  const FROM_Y = 400
+  const at = (y: number) => ({ x: MID_X, y })
+  const drawnY = (h: ViewHarness) =>
+    Number.parseFloat(cardY(h, 't1')!) * Number(h.frameOf('t1').style.scale)
+
+  test('pulls on from where the strip or the card is drawn', () => {
+    const pulls = [
+      { on: 'wos-card-new', way: 1 },
+      { on: 'wos-card-new', way: -1 },
+      { on: 'wos-card', way: 1 },
+    ]
+    for (const { on, way } of pulls) {
+      const h = animated('t1', 't1', 't2')
+      h.views.toggleOverview()
+      settle(h)
+      const target = find(h, on)
+      swipe(h, target, at(FROM_Y), at(FROM_Y + way * 300), 400)
+      step(h)
+      const drawn = way * drawnY(h)
+      expect(drawn).toBeGreaterThan(50)
+      target.dispatchEvent(pointer('pointerdown', at(FROM_Y), 2000))
+      h.doc.body.dispatchEvent(pointer('pointermove', at(FROM_Y + way * 10), 2100))
+      // It already gives way to the finger, which pulls it by less than it moves itself.
+      expect(way * drawnY(h)).toBeGreaterThan(drawn)
+      expect(way * drawnY(h)).toBeLessThan(drawn + 10)
+    }
+  })
+})
+
 describe('Phone handle catching the strip', () => {
+  test('a press that catches the app springing back up pulls it on from there', () => {
+    const h = animated('t1', 't1', 't2')
+    const drawnY = () => Number.parseFloat(cardY(h, 't1')!)
+    const at = (y: number) => ({ x: MID_X, y: HANDLE_Y + y })
+    const handle = find(h, 'wos-home-handle')
+    swipe(h, handle, at(0), at(60), 400)
+    step(h)
+    const drawn = drawnY()
+    expect(drawn).toBeGreaterThan(5)
+    handle.dispatchEvent(pointer('pointerdown', at(0), 2000))
+    h.doc.body.dispatchEvent(pointer('pointermove', at(10), 2100))
+    expect(drawnY()).toBeGreaterThan(drawn)
+    expect(drawnY()).toBeLessThan(drawn + 10)
+  })
+
   test('a press that catches the strip springing back past an end holds it where it is', () => {
     const h = animated('t1', 't1', 't2', 't3')
     swipeSideways(h, 300)

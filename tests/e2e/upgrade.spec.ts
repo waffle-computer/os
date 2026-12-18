@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
-import { command, screen, submit } from './console'
+import { DEFAULT_TERMCAP } from '../../src/session/etc'
+import { command, runShellCapture, screen, submit } from './console'
 import { confirmBar, current, open, ready, test } from './workspace'
 
 test('an upgrade keeps system edits across reboot until host-bar confirmed retirement with fingerprint revalidation', async ({
@@ -170,4 +171,46 @@ test('clean pre-/sbin workspace upgrades on reboot without falsely holding old g
   expect(after.generation).not.toBe(oldGen)
   expect(after.held).toEqual([])
   await command(page, 'echo MIGRATED_OK', 'MIGRATED_OK')
+})
+
+test('a workspace with an old default /etc/init.toml gets the new one after a reload', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  await open(page)
+  await command(page, 'echo kept > sentinel; sync')
+  const owner = await current(page)
+  await owner.evaluate(async (s) => {
+    const root = await s.runtime.filesystem.root('/', { symlinks: 'reject' })
+    const toml = new TextDecoder().decode((await root.readFile('etc/init.toml')).bytes)
+    const old = toml.replace(/^TERMCAP = .*$/m, 'TERMCAP = "old"')
+    const file = await root.open('etc/init.toml', { access: 'write', truncate: true })
+    await file.write(new TextEncoder().encode(old))
+    await file.close()
+    await root.sync()
+    await root.close()
+  })
+
+  await page.reload()
+  await ready(page)
+  expect(await runShellCapture(page, 'printf %s "$TERMCAP"; cat sentinel')).toEqual({
+    code: 0,
+    stdout: `${DEFAULT_TERMCAP}kept\n`,
+    stderr: '',
+  })
+})
+
+test('an /etc the user put in place of the default one survives a reload', async ({ page }) => {
+  test.setTimeout(180_000)
+  await open(page)
+  const swap = 'cp -r /etc mine && echo edited > mine/motd && mv /etc /etc.old && mv mine /etc'
+  expect((await runShellCapture(page, `${swap} && sync`)).code).toBe(0)
+
+  await page.reload()
+  await ready(page)
+  expect(await runShellCapture(page, 'cat /etc/motd')).toEqual({
+    code: 0,
+    stdout: 'edited\n',
+    stderr: '',
+  })
 })

@@ -79,18 +79,54 @@ describe('StripMotion', () => {
     motion.settle({ progress: 1, slot: 1 }, { progress: 0, slot: 0, y: 0 })
     expect(motion.resting).toBe(false)
     run(motion)
-    expect(motion.pose).toEqual({ progress: 1, slot: 1, y: 0 })
+    expect(motion.pose).toEqual({ progress: 1, zoom: 0, slot: 1, y: 0 })
   })
 
-  test('cards slide from where they were drawn into their places', () => {
+  test('cards head from where they were drawn into their places in a new order', () => {
     const motion = new StripMotion()
-    motion.slide([0, -1, 2])
-    const offsets = () => [0, 1, 2, 3].map((slot) => motion.slideOf(slot))
-    expect(offsets()).toEqual([0, -1, 2, 0])
+    motion.jump({ progress: 1, slot: 1 })
+    const prev = ['a', 'b', 'c']
+    const next = ['b', 'd', 'a']
+    const drawn = (order: readonly string[], id: string | null) =>
+      (id === null ? order.length : order.indexOf(id)) + motion.away(id).aside - motion.slot.value
+    const cards = ['a', 'b', null]
+    const before = cards.map((id) => drawn(prev, id))
+    motion.reorder(prev, next, -1)
+    expect(cards.map((id) => drawn(next, id))).toEqual(before)
+    expect(motion.away('d').aside).toBe(0)
     expect(motion.resting).toBe(false)
     run(motion)
-    expect(offsets().map(Math.abs)).toEqual([0, 0, 0, 0])
+    expect(cards.map((id) => drawn(next, id))).toEqual([2, 0, 3])
     expect(motion.resting).toBe(true)
+  })
+
+  test('a card on its way somewhere keeps its speed when the order changes again', () => {
+    const motion = new StripMotion()
+    motion.reorder(['a', 'b'], ['b', 'a'], 0)
+    motion.step(50)
+    const aside = motion.asides.get('a')!
+    const { value, velocity } = aside
+    expect(velocity).toBeGreaterThan(0)
+    motion.reorder(['b', 'a'], ['a', 'b'], 0)
+    expect(aside.value).toBeCloseTo(value + 1, 9)
+    expect(aside.velocity).toBe(velocity)
+  })
+
+  test('a card picked up is raised until it has landed, and not when it moves again', () => {
+    const motion = new StripMotion()
+    motion.pickUp('a')
+    run(motion)
+    expect(motion.raised).toBe('a')
+    motion.raises.of('a').retarget(0)
+    // However far it still has to go.
+    motion.asides.of('a').value = 1e6
+    while (motion.raises.has('a')) motion.step(16)
+    expect(motion.raised).toBe('a')
+    run(motion)
+    expect(motion.raised).toBeNull()
+    motion.lifts.of('a').jump(-50)
+    motion.step(16)
+    expect(motion.raised).toBeNull()
   })
 
   test('a shift moves the centred slot with its cards, value and target alike', () => {
