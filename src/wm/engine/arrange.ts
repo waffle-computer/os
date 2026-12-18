@@ -142,7 +142,7 @@ export function planArrange(
   if (output.layout === LayoutMode.Floating) return planFloating(group, win, command)
   // A filled window covers the others, so nothing they did would show.
   if (group.windows.some(isFilled)) return refuse(Refusal.Filled)
-  if (output.layout === LayoutMode.Scrolling) return planColumn(output, command)
+  if (output.layout === LayoutMode.Scrolling) return planColumn(group, command)
   return planTile(group, command)
 }
 
@@ -210,11 +210,11 @@ function swapInOrder(output: OutputState, { id, other }: SwapCommand): ArrangePl
   })
 }
 
-function planColumn(output: OutputState, command: ArrangeCommand): ArrangePlan {
+function planColumn({ output, work }: ArrangeGroup, command: ArrangeCommand): ArrangePlan {
   if (command.kind !== WmCommandKind.Size) return planOrder(output, command)
   const { id, axis, delta } = command
   if (axis !== SplitAxis.Horizontal) return refuse(Refusal.WrongLayout)
-  const share = nextScrollFraction(output.scroll.get(id) ?? DEFAULT_SCROLL_FRACTION, delta)
+  const share = nextScrollFraction(output.scroll.get(id) ?? DEFAULT_SCROLL_FRACTION, delta, work)
   if (share === null) return refuse(Refusal.AtLimit)
   return plan({ kind: ArrangeResultKind.Sized, axis, share }, () => {
     output.scroll.set(id, share)

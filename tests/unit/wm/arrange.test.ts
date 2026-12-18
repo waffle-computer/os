@@ -179,6 +179,19 @@ describe('Arranging in Scrolling', () => {
     expect(rectOf(h, 'b')!.width).toBe(start)
   })
 
+  test('a size skips widths that a narrow desktop makes the same', () => {
+    const viewport = { ...DEFAULT_VIEWPORT, width: 440 }
+    const h = createEngine({ layout: LayoutMode.Scrolling, viewport })
+    h.engine.run([addWayland('a', SIZE), addWayland('b', SIZE)])
+    // 35 and 50 % are both less than a column can be.
+    expect(rectOf(h, 'a')!.width).toBe(240)
+    expect(run(h, size('a', SplitAxis.Horizontal, -1))).toEqual(refused(Refusal.AtLimit))
+    run(h, size('a', SplitAxis.Horizontal, 1))
+    expect(rectOf(h, 'a')!.width).toBe(279)
+    run(h, size('a', SplitAxis.Horizontal, -1))
+    expect(rectOf(h, 'a')!.width).toBe(240)
+  })
+
   test('the strip stays on the focused column wherever it goes', () => {
     const h = open(LayoutMode.Scrolling, 'a', 'b', 'c', 'd')
     const scroll = () => h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
@@ -463,6 +476,26 @@ describe('check', () => {
         for (const command of every('a', 'c').concat(every('b', 'a'), every('c', 'b'))) {
           run(h, command)
         }
+      }
+    }
+  })
+
+  /** Takes `a` as far as it goes in steps of `delta`, each of which must change its width. */
+  function sizeToLimit(h: EngineHarness, delta: -1 | 1): void {
+    const command = size('a', SplitAxis.Horizontal, delta)
+    while (h.engine.check(command) === null) {
+      const before = rectOf(h, 'a')!.width
+      run(h, command)
+      expect(Math.sign(rectOf(h, 'a')!.width - before)).toBe(delta)
+    }
+  }
+
+  test('a size that is not refused shows, on a desktop of any width', () => {
+    for (const layout of [LayoutMode.Scrolling, LayoutMode.Tiling]) {
+      for (let width = 300; width < 1300; width += 7) {
+        const h = createEngine({ layout, viewport: { ...DEFAULT_VIEWPORT, width } })
+        for (const id of ['a', 'b', 'c']) h.engine.run([addWayland(id, SIZE)])
+        for (const delta of [-1, 1, -1] as const) sizeToLimit(h, delta)
       }
     }
   })
