@@ -45,6 +45,7 @@ import {
   lossFailure,
   OPFS,
   replaceHome,
+  sentences,
   startupWait,
   storageInfo,
   WORKSPACE,
@@ -110,11 +111,6 @@ function aborted(signal: AbortSignal): Promise<void> {
 }
 
 function ignore(): void {}
-
-function joined(first?: string, second?: string): string | undefined {
-  if (!first) return second
-  return second ? `${first} ${second}` : first
-}
 
 interface TrackedTerminal {
   readonly key: string
@@ -840,7 +836,7 @@ export class Session {
     }
     // Presence decides when this shows: once it ends, unless it goes on because the page hid
     // mid-start or another tab leads.
-    const message = joined(fields.message, disposeFailure)
+    const message = sentences(fields.message, disposeFailure)
     this.failed = { phase: Phase.Failed, ...fields, message }
   }
 
@@ -1325,7 +1321,11 @@ export class Session {
       this.publish({
         phase: Phase.Failed,
         resetFailed: true,
-        message: `Home may be partially removed. ${describe(error)} Confirm reset to retry.`,
+        message: sentences(
+          'Home may be partially removed.',
+          describe(error),
+          'Confirm reset to retry.',
+        ),
       })
       return
     }
@@ -1355,7 +1355,7 @@ export class Session {
       this.afterLoss(loss)
       return false
     }
-    const message = joined(failure, disposeFailure)
+    const message = sentences(failure, disposeFailure)
     if (!message) return true
     this.publish({ phase: Phase.Failed, message })
     return false

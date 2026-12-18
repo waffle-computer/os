@@ -1,6 +1,8 @@
 import { test, expect } from 'bun:test'
 import {
   Errno,
+  OwnerLossReason,
+  type OwnerLoss,
   RuntimeStartupStage,
   VfsErrnoError,
   VfsError,
@@ -8,7 +10,7 @@ import {
 } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { Phase, Remedy, Wait, type State } from '../../src/session/state'
-import { WORKSPACE } from '../../src/session/storage'
+import { failure, lossFailure, WORKSPACE } from '../../src/session/storage'
 import { fixture, busy } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
@@ -147,7 +149,7 @@ test('a refused workspace lock fails with its code, and opening again boots', as
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
     code: busy.code,
-    message: busy.message,
+    message: `${busy.message}.`,
   })
   expect(session.state.remedy).toBeUndefined()
   expect(presences[0]!.state.role).toBe(PresenceRole.Ended)
@@ -309,5 +311,80 @@ test('erase is offered only for a corrupt workspace', async () => {
   await session.eraseWorkspace()
   expect(session.state.phase).toBe(Phase.Ready)
   expect(events.some((event) => event.startsWith('erase'))).toBe(false)
+  await session.close()
+})
+
+const LOSS_TEXT = 'OPFS volume waffle-disks/waffle-os was removed'
+const LOSS_LEAD =
+  "This tab's Waffle OS storage is gone, for example because the site's data was cleared."
+
+for (const { name, text, ended } of [
+  { name: 'has no full stop', text: 'disk I/O failed', ended: 'disk I/O failed.' },
+  { name: 'ends in a full stop', text: 'disk I/O failed.', ended: 'disk I/O failed.' },
+  { name: 'ends in a bracket', text: 'open failed (Busy)', ended: 'open failed (Busy).' },
+  { name: 'ends in a quoted sentence', text: 'failed (It broke.)', ended: 'failed (It broke.)' },
+]) {
+  test(`every part of a failure reads as a sentence when the runtime's text ${name}`, () => {
+    expect(failure(new VfsErrnoError(Errno.EIO, text))).toMatchObject({
+      message: `Waffle OS storage failed. ${ended}`,
+      detail: text,
+    })
+    expect(failure(new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, text)).message).toBe(
+      `The Waffle OS workspace is damaged. ${ended} Erase it to start again with an empty /home/user.`,
+    )
+    expect(failure(new Error(text)).message).toBe(ended)
+    expect(lossFailure({ reason: OwnerLossReason.StorageLost, message: text })).toMatchObject({
+      message: `${LOSS_LEAD} ${ended} Retry to boot again.`,
+      detail: text,
+    })
+  })
+}
+
+test('storage lost during startup shows the loss once, and boots again only on Retry', async () => {
+  const harness = fixture()
+  const { session, fs, options, runtime, presences } = harness
+  const { ready } = fs
+  const { dispose } = runtime
+  const loss: OwnerLoss = { reason: OwnerLossReason.StorageLost, message: LOSS_TEXT }
+  const error = new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, LOSS_TEXT)
+  // As the runtime: it records the loss, reports it, and then `ready()` and disposal reject with it.
+  fs.ready = async () => {
+    fs.ownershipLost = true
+    options.at(-1)!.filesystem!.onStateChange!({ status: 'failed', error })
+    fs.onOwnershipLost!(loss)
+    throw error
+  }
+  runtime.dispose = async () => {
+    await dispose()
+    throw error
+  }
+  const failed: State[] = []
+  const shown = Promise.withResolvers<void>()
+  session.onChange = (state) => {
+    if (state.phase !== Phase.Failed) return
+    failed.push(state)
+    shown.resolve()
+  }
+  await session.open()
+  await shown.promise
+  await Bun.sleep(0)
+
+  expect(failed).toEqual([
+    {
+      phase: Phase.Failed,
+      code: VfsErrorCode.OwnerLost,
+      message: `${LOSS_LEAD} ${LOSS_TEXT}. Retry to boot again.`,
+      detail: LOSS_TEXT,
+      remedy: Remedy.Retry,
+    },
+  ])
+  expect(session.state).toEqual(failed[0]!)
+  expect(options).toHaveLength(1)
+  expect(presences.map((presence) => presence.left)).toEqual([true])
+
+  fs.ready = ready
+  runtime.dispose = dispose
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Ready)
   await session.close()
 })
