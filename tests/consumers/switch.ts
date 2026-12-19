@@ -46,6 +46,12 @@ const views: WmViews = new WmViews({
 })
 effects.focusChanged = (id) => {
   chosen.value = id ?? ''
+  if (id === null) return
+  const field = mounts.get(id)?.querySelector('input')
+  if (!field) return
+  engine.frame.flush()
+  const active = document.activeElement
+  if (active === document.body || stage.contains(active)) field.focus({ preventScroll: true })
 }
 effects.arranged = (report) => views.arranged(report)
 effects.closeRequested = (id) => {

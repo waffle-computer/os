@@ -84,7 +84,46 @@ function geometryCases() {
   }
 }
 
+async function returnFromChooser(page: Page, keepHostFocus: boolean) {
+  await page.getByRole('article').evaluateAll((clients) => {
+    for (const client of clients) {
+      const field = document.createElement('input')
+      field.setAttribute('aria-label', client.textContent + ' editor')
+      client.append(field)
+    }
+  })
+  const { box } = await open(page, Mode.Animated, true)
+  const target = button(page, CHOOSER)
+  await target.focus()
+  await expect.poll(async () => (await target.boundingBox())!.x - box.x).toBeCloseTo(38, 2)
+  const outside = page.getByLabel('Other application')
+  if (keepHostFocus) {
+    await target.evaluate(
+      (el, field) => {
+        el.addEventListener('click', () => field.focus(), { once: true })
+      },
+      (await outside.elementHandle())!,
+    )
+  }
+  await target.getByText(CHOOSER, { exact: true }).tap()
+  await expect(deck(page)).toBeHidden()
+  const tools = page.getByLabel('Tools editor')
+  const app = page.getByRole('article').filter({ hasText: 'Tools' })
+  await expect.poll(async () => (await app.boundingBox())?.width).toBe(box.width)
+  await page.keyboard.type('ink')
+  await expect(tools).toHaveValue(keepHostFocus ? '' : 'ink')
+  await expect(outside).toHaveValue(keepHostFocus ? 'ink' : '')
+  await expect(page.getByLabel('Notes editor')).toHaveValue('')
+  await expect(requests(page)).toHaveText('1')
+}
+
 function actionCases() {
+  test('the offscreen client receives typing after a chooser opens no window', async ({ page }) =>
+    returnFromChooser(page, false))
+
+  test('the client leaves typing with a field the chooser focused', async ({ page }) =>
+    returnFromChooser(page, true))
+
   for (const input of ['touch', 'mouse', 'Enter', 'Space']) {
     test(`the nested chooser runs once by ${input}`, async ({ page }) => {
       await open(page, Mode.Animated)

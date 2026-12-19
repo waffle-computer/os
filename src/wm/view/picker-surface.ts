@@ -1,5 +1,5 @@
 import type { WindowRect } from '../contract'
-import type { WindowView } from '../engine/frame'
+import type { WindowView, WmFrame } from '../engine/frame'
 import { LayoutConst } from '../engine/geometry'
 import { CardFrames, type CardFooter } from './card-frames'
 import type { CardKey } from './card-springs'
@@ -26,7 +26,7 @@ export class PickerSurface {
   readonly mark: FocusMark
   readonly #signal: AbortSignal
   readonly #layer: HTMLElement
-  #windows: ReadonlyMap<string, WindowView> | null = null
+  #frame: WmFrame | null = null
 
   constructor(
     layer: HTMLElement,
@@ -38,7 +38,13 @@ export class PickerSurface {
     this.#signal = signal
     this.#layer = layer
     const doc = layer.ownerDocument
-    this.frames = new CardFrames(layer, frame, footer, signal, (id) => this.#windows?.get(id)?.kind)
+    this.frames = new CardFrames(
+      layer,
+      frame,
+      footer,
+      signal,
+      (id) => this.#frame?.windows.get(id)?.kind,
+    )
     const handle = doc.createElement('div')
     handle.className = 'wos-home-handle'
     handle.setAttribute('aria-hidden', 'true')
@@ -49,9 +55,9 @@ export class PickerSurface {
     this.mark = new FocusMark(this.deck.element, () => this.#drawFocus(), signal)
   }
 
-  sync(order: readonly string[], windows: ReadonlyMap<string, WindowView>): void {
-    this.#windows = windows
-    this.deck.sync(order, windows)
+  sync(order: readonly string[], frame: WmFrame): void {
+    this.#frame = frame
+    this.deck.sync(order, frame.windows)
   }
 
   layOut(app: WindowRect, below: number, cards: CardLayout): void {
@@ -79,10 +85,11 @@ export class PickerSurface {
   }
 
   draw({ keys, placed, showing, arriving, raised, progress, titlesAtEdge }: StripDrawing): void {
+    // Dismissal can focus an offscreen client before the strip returns. Hiding it drops focus.
+    const keepVisible = arriving ?? this.#frame?.focusedId
     for (const [slot, id] of keys.entries()) {
       const card = placed[slot]!
-      // A new window needs focus even before its card comes on screen.
-      const visible = showing[slot]! || id === arriving
+      const visible = showing[slot]! || id === keepVisible
       if (id !== null && !this.frames.draw(id, card, slot + 1, visible)) return
       if (titlesAtEdge !== null) this.deck.draw(id, card, titlesAtEdge)
     }
@@ -99,7 +106,7 @@ export class PickerSurface {
   }
 
   release(order: readonly string[], windows: ReadonlyMap<string, WindowView>): void {
-    this.#windows = null
+    this.#frame = null
     this.handle.hidden = true
     this.deck.visible = false
     this.#layer.style.bottom = ''

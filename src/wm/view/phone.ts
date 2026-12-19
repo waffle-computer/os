@@ -328,7 +328,7 @@ export class PhoneView {
     try {
       this.#layOut(app)
       if (!this.#active) return
-      this.#surface.sync(output.windowIds, frame.windows)
+      this.#surface.sync(output.windowIds, frame)
     } catch (error) {
       // The first phone frame can arrive long after presentation setup returned.
       if (!wasActive) this.#deactivate(frame)
