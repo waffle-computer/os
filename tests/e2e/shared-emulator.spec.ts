@@ -77,12 +77,30 @@ test('terminals on one emulator keep their own screens', async ({ page }) => {
   await focusWindow(page, desktop, FIRST_TERMINAL)
   expect(await screen(page)).toBe(untouched)
 
-  // Both print at once. Each keeps its own lines.
+  // Both shells wait for Enter halfway through, even if one prints its first burst immediately.
+  const bursts = (letter: string) =>
+    String.raw`clear; printf '${letter}%d\n' {1..1250}; read -r; printf '${letter}%d\n' {1251..2500}`
   await focusWindow(page, desktop, second)
-  await submit(page, String.raw`printf '\033[?1049l\033[0m'; clear; seq 1 50000 | sed s/^/b/`)
+  await submit(page, String.raw`printf '\033[?1049l\033[0m'; ${bursts('b')}`)
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\nb1249\nb1250$/)
+  const pausedB = await screen(page)
+  expect(pausedB).not.toContain('a')
+
   await focusWindow(page, desktop, FIRST_TERMINAL)
-  await submit(page, 'clear; seq 1 50000 | sed s/^/a/')
-  const tail = (letter: string) => new RegExp(`(^|\\n)${letter}49999\\n${letter}50000\\n~ \\$$`)
+  await submit(page, bursts('a'))
+  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\na1249\na1250$/)
+  const pausedA = await screen(page)
+  expect(pausedA).not.toContain('b')
+
+  // Each screen survives the other terminal printing. Release both before waiting for either.
+  await focusWindow(page, desktop, second)
+  expect(await screen(page)).toBe(pausedB)
+  await page.keyboard.press('Enter')
+  await focusWindow(page, desktop, FIRST_TERMINAL)
+  expect(await screen(page)).toBe(pausedA)
+  await page.keyboard.press('Enter')
+
+  const tail = (letter: string) => new RegExp(`(^|\\n)${letter}2499\\n${letter}2500\\n~ \\$$`)
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(tail('a'))
   expect(await screen(page)).not.toContain('b')
   await focusWindow(page, desktop, second)
