@@ -348,9 +348,9 @@ describe('Window motion', () => {
     h.doc.defaultView.prefersReducedMotion = false
     h.mount(addTerminal('term-1'))
     const frame = h.frameOf('term-1')
-    const [enter] = frame.animations
-    expect(enter!.keyframes[0]).toMatchObject({ opacity: 0 })
-    expect(enter!.keyframes.at(-1)).toMatchObject({ opacity: 1, transform: 'none' })
+    const [rise, fade] = frame.animations
+    expect(rise!.keyframes.at(-1)).toEqual({ transform: 'none' })
+    expect(fade!.keyframes).toEqual([{ opacity: 0 }, { opacity: 1 }])
 
     h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'term-1' }])
     h.clock.tick()

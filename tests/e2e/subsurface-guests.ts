@@ -168,10 +168,11 @@ export function buildFastSubsurfaceGuestWasm(
           createSubsurface(child),
           createBuffer(redBuffer, child.size, Colour.Red),
           PATCH_COMMIT,
-          subsurfaceReq(CHILD.subsurface, setMode),
-          SYNC,
         ],
       },
+      // A display sync can finish while the first pixels are still being read. Buffer release
+      // means the worker has sent them to the page and can read the first frame of the burst.
+      { after: released(CHILD.buffer), requests: [subsurfaceReq(CHILD.subsurface, setMode), SYNC] },
       { after: SYNCED, requests: frameOf(CHILD.buffer).concat(SYNC), times: frames },
       {
         after: SYNCED,

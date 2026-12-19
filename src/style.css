@@ -125,6 +125,7 @@ main {
 /* Over a phone's cards, which reach down here, when the console is open over them. */
 #keys {
   position: relative;
+  translate: 0 var(--wos-keyboard-travel, 0px);
   z-index: 3;
   background: #11131a;
 }
