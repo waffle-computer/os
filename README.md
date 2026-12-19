@@ -13,7 +13,7 @@ The first boot installs commands in the background. Try `ls` or `python3 -c 'pri
 
 Use `pkg list` to see what is installed and `pkg install NAME` to retry a download. After an upgrade, `status` shows where to find any saved system edits. Copy what you want into home before running `pkg clean`.
 
-Waffle OS runs in one tab at a time. Other tabs show that it is running elsewhere and start from the saved disk once that tab closes. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
+Waffle OS runs in one tab at a time. When another tab takes over, it restarts Waffle OS from the saved disk. The previous tab can stay open. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
 
 ## Desktop and Console modes
 

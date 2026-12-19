@@ -34,7 +34,7 @@ async function createFakeDist(base: string) {
   const distDir = join(base, 'dist')
   const serverScript = join(base, 'preview-server.ts')
   await mkdir(join(distDir, 'assets'), { recursive: true })
-  await writeFile(join(distDir, 'index.html'), '<!doctype html>')
+  await writeFile(join(distDir, 'index.html'), '<!doctype html><head></head>')
   await writeFile(join(distDir, 'assets', 'app.js'), 'export {}')
   await writeFile(serverScript, 'export const ok = true\n')
   return { distDir, serverScript }

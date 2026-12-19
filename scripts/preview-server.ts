@@ -1,5 +1,5 @@
 import { realpath, stat } from 'node:fs/promises'
-import { realpathSync } from 'node:fs'
+import { lstatSync, realpathSync } from 'node:fs'
 import { extname, join, sep } from 'node:path'
 import {
   CLEAR_SITE_DATA_HEADER,
@@ -7,6 +7,8 @@ import {
   CLEAR_SITE_DATA_PATH,
   CLEAR_STORAGE,
 } from '../src/session/site-data-contract.ts'
+import { buildId, INDEX, isAsset, readMetadata } from './preview-build.ts'
+import { BUILD_HEADER } from './preview-contract.ts'
 
 const isolation = {
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -73,6 +75,7 @@ const QUALITY_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/
 
 /** What `Sec-Fetch-Site` says of a request that one of the site's own pages made. */
 const OWN_PAGE = 'same-origin'
+const ABSENT = 'ENOENT'
 
 const missing = () => new Response(null, { status: Status.Missing, headers: isolation })
 
@@ -158,7 +161,8 @@ async function resolveSidecar(
   let resolved: string
   try {
     resolved = await realpath(candidate)
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== ABSENT) throw error
     return { kind: 'missing' }
   }
   if (!resolved.startsWith(root + sep)) return { kind: 'escape' }
@@ -246,72 +250,112 @@ export function clearSiteData(
   })
 }
 
-function respond(root: string, request: Request): Response | Promise<Response> {
+function respond(site: Site, request: Request): Response | Promise<Response> {
   const { pathname } = new URL(request.url)
   const fetchSite = request.headers.get(Header.SecFetchSite)
-  return clearSiteData(pathname, request.method, fetchSite) ?? serveFile(root, request)
+  return clearSiteData(pathname, request.method, fetchSite) ?? serveFile(site, request)
 }
 
-async function serveFile(root: string, request: Request): Promise<Response> {
+interface Site {
+  readonly root: string
+  readonly id?: string
+}
+
+// realpath also reports ENOENT for dangling links. Confirm a missing component
+// beneath a real assets directory before announcing that a build lacks a file.
+function absentAsset({ root, id }: Site, url: URL): Response {
+  const path = url.pathname.slice(1)
+  if (!id || url.href !== url.origin + url.pathname || !isAsset(path)) return missing()
+  let parent = root
+  for (const name of path.split('/')) {
+    const child = join(parent, name)
+    const info = lstatSync(child, { throwIfNoEntry: false })
+    if (!info && parent !== root) {
+      return new Response(null, {
+        status: Status.Missing,
+        headers: { ...isolation, [Header.CacheControl]: 'no-store', [BUILD_HEADER]: id },
+      })
+    }
+    if (!info?.isDirectory()) return missing()
+    parent = child
+  }
+  return missing()
+}
+
+async function serveFile(site: Site, request: Request): Promise<Response> {
   if (request.method !== HttpMethod.Get && request.method !== HttpMethod.Head) {
     return new Response(null, { status: Status.Unsupported, headers: isolation })
   }
+  const { root, id } = site
+  const url = new URL(request.url)
+  let path: string
   try {
-    const path = decodeURIComponent(new URL(request.url).pathname)
-    if (path.includes('\\') || path.split('/').includes('..')) return missing()
-    const file = await realpath(join(root, path === '/' ? 'index.html' : path))
-    if (!file.startsWith(root + sep)) return missing()
-    const info = await stat(file)
-    if (!info.isFile()) return missing()
-
-    const compressible = isCompressiblePath(file)
-    const rep = await selectRepresentation(
-      root,
-      file,
-      info,
-      compressible,
-      request.headers.get(Header.AcceptEncoding),
-    )
-    if (rep.kind === 'escape') return missing()
-    if (rep.kind === 'not-acceptable') {
-      return new Response(null, {
-        status: Status.NotAcceptable,
-        headers: { ...isolation, [Header.Vary]: Header.AcceptEncoding },
-      })
-    }
-
-    const etag = `W/"${rep.size}-${rep.mtimeMs}${ETAG_SUFFIX[rep.encoding]}"`
-    const headers: Record<string, string> = {
-      ...isolation,
-      [Header.ETag]: etag,
-      [Header.CacheControl]: cacheControl(path),
-    }
-    if (compressible) headers[Header.Vary] = Header.AcceptEncoding
-    if (matchesIfNoneMatch(request.headers.get(Header.IfNoneMatch), etag)) {
-      return new Response(null, { status: Status.NotModified, headers })
-    }
-
-    headers[Header.ContentType] = Bun.file(file).type
-    headers[Header.ContentLength] = String(rep.size)
-    if (rep.encoding !== Encoding.Identity) {
-      headers[Header.ContentEncoding] = rep.encoding
-    }
-    if (request.method === HttpMethod.Head) {
-      return new Response(null, { status: Status.Ok, headers })
-    }
-    return new Response(Bun.file(rep.path), { status: Status.Ok, headers })
+    path = decodeURIComponent(url.pathname)
   } catch {
     return missing()
   }
+  if (path.includes('\\') || path.includes('\0') || path.split('/').includes('..')) return missing()
+  const index = join(root, INDEX)
+  let file: string
+  try {
+    file = await realpath(path === '/' ? index : join(root, path))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === ABSENT) return absentAsset(site, url)
+    throw error
+  }
+  if (!file.startsWith(root + sep)) return missing()
+  const info = await stat(file)
+  if (!info.isFile()) return missing()
+
+  const compressible = isCompressiblePath(file)
+  const rep = await selectRepresentation(
+    root,
+    file,
+    info,
+    compressible,
+    request.headers.get(Header.AcceptEncoding),
+  )
+  if (rep.kind === 'escape') return missing()
+  if (rep.kind === 'not-acceptable') {
+    return new Response(null, {
+      status: Status.NotAcceptable,
+      headers: { ...isolation, [Header.Vary]: Header.AcceptEncoding },
+    })
+  }
+
+  const validator = id && file === index ? id : `${rep.size}-${rep.mtimeMs}`
+  const etag = `W/"${validator}${ETAG_SUFFIX[rep.encoding]}"`
+  const headers: Record<string, string> = {
+    ...isolation,
+    [Header.ETag]: etag,
+    [Header.CacheControl]: cacheControl(path),
+  }
+  if (compressible) headers[Header.Vary] = Header.AcceptEncoding
+  if (matchesIfNoneMatch(request.headers.get(Header.IfNoneMatch), etag)) {
+    return new Response(null, { status: Status.NotModified, headers })
+  }
+
+  headers[Header.ContentType] = Bun.file(file).type
+  headers[Header.ContentLength] = String(rep.size)
+  if (rep.encoding !== Encoding.Identity) {
+    headers[Header.ContentEncoding] = rep.encoding
+  }
+  if (request.method === HttpMethod.Head) {
+    return new Response(null, { status: Status.Ok, headers })
+  }
+  return new Response(Bun.file(rep.path), { status: Status.Ok, headers })
 }
 
 export function preview(directory: string, port = Number(process.env.PORT ?? DEFAULT_PORT)) {
   const root = realpathSync(directory)
+  const index = join(root, INDEX)
+  const id = lstatSync(index, { throwIfNoEntry: false }) && buildId(readMetadata(index))
+  const site = { root, id }
   return Bun.serve({
     hostname: process.env.HOST ?? '127.0.0.1',
     port,
     idleTimeout: PREVIEW_IDLE_TIMEOUT_SECONDS,
-    fetch: (request) => respond(root, request),
+    fetch: (request) => respond(site, request),
     error: () => new Response(null, { status: Status.Error, headers: isolation }),
   })
 }

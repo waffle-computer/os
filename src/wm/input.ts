@@ -1,4 +1,14 @@
 import type { WindowRect } from './contract'
+import {
+  KeyboardLayout,
+  KeyLevel,
+  LayoutGroup,
+  RightAlt,
+  type LayoutGroupValue,
+  type RightAltValue,
+  type TypedKey,
+} from './keyboard-layout'
+import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from './option-key'
 
 export const KeyForwardResult = {
   Ignored: 'ignored',
@@ -159,8 +169,10 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   F10: 68,
   NumLock: 69,
   ScrollLock: 70,
+  IntlBackslash: 86,
   F11: 87,
   F12: 88,
+  IntlRo: 89,
   NumpadEnter: 96,
   ControlRight: 97,
   NumpadDivide: 98,
@@ -175,6 +187,7 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   PageDown: 109,
   Insert: 110,
   Delete: 111,
+  IntlYen: 124,
   MetaLeft: 125,
   MetaRight: 126,
 }
@@ -190,11 +203,14 @@ export const XkbModBit = {
   Mod1: 1 << 3,
   Mod2: 1 << 4,
   Mod4: 1 << 6,
+  /** The third level: AltGr, or Option on a Mac where it types a character. */
+  Mod5: 1 << 7,
 } as const
 
 export interface KeyEventLike {
   readonly code: string
   readonly key: string
+  readonly keyCode: number
   readonly repeat: boolean
   readonly isComposing: boolean
   readonly altKey: boolean
@@ -211,19 +227,92 @@ export interface ModifierMasks {
   readonly group: number
 }
 
+const RIGHT_ALT_CODE = 'AltRight'
+const RIGHT_ALT_ROLES = Object.values(RightAlt)
+/** What `KeyboardEvent.keyCode` is for the keys with Latin letters, which is their capital. */
+const LETTER_KEY_CODES = { First: 65, Last: 90 } as const
+const SHORTCUT_MODIFIERS = XkbModBit.Control | XkbModBit.Mod1 | XkbModBit.Mod4
+
+function levelOf({ depressed, locked }: ModifierMasks): number {
+  const shift = depressed & XkbModBit.Shift ? KeyLevel.Shift : 0
+  const third = depressed & XkbModBit.Mod5 ? KeyLevel.Third : 0
+  const caps = locked & XkbModBit.Lock ? KeyLevel.Caps : 0
+  return shift | third | caps
+}
+
+/**
+ * The letter that browsers look up their own shortcuts by. `keyCode` has it whatever the layout, and
+ * also where a modifier changes what `key` is.
+ */
+function shortcutLetterOf({ keyCode }: KeyEventLike): string | null {
+  const isLetter = keyCode >= LETTER_KEY_CODES.First && keyCode <= LETTER_KEY_CODES.Last
+  return isLetter ? String.fromCharCode(keyCode).toLowerCase() : null
+}
+
+export interface KeyboardStateOptions {
+  readonly isMac: boolean
+  /** Whether what is typed goes into a text field, so Option types every character it can. */
+  readonly takesText: () => boolean
+}
+
+/** The keys that are held, and what the keyboard types. */
 export class KeyboardStateTracker {
+  readonly layout = new KeyboardLayout()
+  readonly #options: KeyboardStateOptions
   readonly #heldCodes = new Map<string, number>()
+  /** What the right Alt key was at its last press, if the browser said so. */
+  #rightAlt: RightAltValue | null = null
+  #group: LayoutGroupValue = LayoutGroup.Typed
+
+  constructor(options: KeyboardStateOptions) {
+    this.#options = options
+  }
 
   get heldKeycodes(): number[] {
     return Array.from(this.#heldCodes.values())
   }
 
+  /** The layout has the character of the press by the time this returns. */
   onKeyDown(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
     if (event.repeat) return null
-    const evdev = mapKeyboardCodeToEvdev(event.code)
-    if (evdev === null || this.#heldCodes.has(event.code)) return null
-    this.#heldCodes.set(event.code, evdev)
-    return { evdev, masks: this.deriveModifiers(event) }
+    const { code, key } = event
+    const evdev = mapKeyboardCodeToEvdev(code)
+    if (evdev === null || this.#heldCodes.has(code)) return null
+    this.#heldCodes.set(code, evdev)
+    if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
+    const masks = this.deriveModifiers(event)
+    this.#group = this.layout.press(this.#typedKey(event, masks))
+    return { evdev, masks: { ...masks, group: this.#group } }
+  }
+
+  #pressRightAlt(key: string): void {
+    this.#rightAlt = RIGHT_ALT_ROLES.find((role) => role === key) ?? null
+    if (this.#rightAlt) this.layout.pressRightAlt(this.#rightAlt)
+  }
+
+  #typedKey(event: KeyEventLike, masks: ModifierMasks): TypedKey {
+    return {
+      code: event.code,
+      level: levelOf(masks),
+      character: this.#characterOf(event, masks),
+      isShortcut: (masks.depressed & SHORTCUT_MODIFIERS) !== 0,
+      shortcutLetter: shortcutLetterOf(event),
+      hasCommand: this.#options.isMac && event.metaKey,
+      rightAlt: this.#heldCodes.has(RIGHT_ALT_CODE) ? this.#rightAlt : null,
+    }
+  }
+
+  /** What a press typed, `null` for an accent that waits for a letter, or `undefined` if unknown. */
+  #characterOf({ key }: KeyEventLike, { depressed }: ModifierMasks): string | null | undefined {
+    // A Mac names the character that Option makes, also where Option is the Alt of a shortcut.
+    if (this.#options.isMac && depressed & XkbModBit.Mod1) return undefined
+    if (key === NO_CHARACTER_KEY) return null
+    return isCharacter(key) ? key : undefined
+  }
+
+  /** The character that a shortcut with this key has, which may not be the one at its position. */
+  shortcutCharacter(event: KeyEventLike): string | null {
+    return this.layout.shortcutCharacter(this.#typedKey(event, this.deriveModifiers(event)))
   }
 
   onKeyUp(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
@@ -238,33 +327,37 @@ export class KeyboardStateTracker {
     this.#heldCodes.clear()
     return {
       releasedKeycodes,
-      masks: { depressed: 0, latched: 0, locked: 0, group: 0 },
+      masks: { depressed: 0, latched: 0, locked: 0, group: this.#group },
     }
   }
 
   deriveModifiers(event: KeyEventLike): ModifierMasks {
-    let depressed = 0
+    const isThirdLevel = this.#isThirdLevel(event)
+    // Windows holds Control down along with AltGr, and only the event says that it does not count.
+    const isHeld = (...codes: readonly string[]) =>
+      !isThirdLevel && codes.some((code) => this.#heldCodes.has(code))
+    const isOption = isThirdLevel && this.#options.isMac
+    let depressed = isThirdLevel ? XkbModBit.Mod5 : 0
     if (event.shiftKey || this.#heldCodes.has('ShiftLeft') || this.#heldCodes.has('ShiftRight')) {
       depressed |= XkbModBit.Shift
     }
-    if (
-      event.ctrlKey ||
-      this.#heldCodes.has('ControlLeft') ||
-      this.#heldCodes.has('ControlRight')
-    ) {
-      depressed |= XkbModBit.Control
-    }
-    if (event.altKey || this.#heldCodes.has('AltLeft') || this.#heldCodes.has('AltRight')) {
+    if (event.ctrlKey || isHeld('ControlLeft', 'ControlRight')) depressed |= XkbModBit.Control
+    if ((event.altKey && !isOption) || isHeld('AltLeft', RIGHT_ALT_CODE)) {
       depressed |= XkbModBit.Mod1
     }
-    if (event.metaKey || this.#heldCodes.has('MetaLeft') || this.#heldCodes.has('MetaRight')) {
-      depressed |= XkbModBit.Mod4
-    }
+    if (event.metaKey || isHeld('MetaLeft', 'MetaRight')) depressed |= XkbModBit.Mod4
 
     let locked = 0
     if (event.getModifierState('CapsLock')) locked |= XkbModBit.Lock
     if (event.getModifierState('NumLock')) locked |= XkbModBit.Mod2
-    return { depressed, latched: 0, locked, group: 0 }
+    return { depressed, latched: 0, locked, group: this.#group }
+  }
+
+  #isThirdLevel(event: KeyEventLike): boolean {
+    const { isMac, takesText } = this.#options
+    if (isMac) return typesWithOption(event, takesText())
+    if (event.getModifierState(RightAlt.ThirdLevel)) return true
+    return this.layout.hasThirdLevelKey && this.#heldCodes.has(RIGHT_ALT_CODE)
   }
 }
 

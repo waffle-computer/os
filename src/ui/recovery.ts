@@ -18,7 +18,7 @@ const TITLE_BASE = 'Waffle OS'
 export const RecoveryBanner = {
   /** Booting waits on a previous owner of the workspace; it has nothing to act on. */
   Waiting: 'waiting',
-  /** Another tab runs Waffle OS; this one starts by itself once that tab closes. */
+  /** This tab waits for its turn to run the workspace. */
   Following: 'following',
   Halted: 'halted',
   Error: 'error',
@@ -54,7 +54,7 @@ const Text = {
   ShellEnded: 'Shell ended',
   Resetting: 'Resetting home',
   Following: 'Waffle OS is running in another tab.',
-  FollowingDetail: 'It starts here when that tab closes.',
+  FollowingDetail: 'It starts here when the workspace is available.',
   BootFailed: 'Boot failed.',
   Panic: 'Kernel panic: init exited',
   CpuStopped: 'System halted (CPU stopped).',
@@ -234,7 +234,7 @@ export class Recovery {
 
   /**
    * Following another tab is not a failure: nothing to retry or act on, so the banner neither
-   * takes focus nor keys. It clears once this tab boots, when the leading tab closes.
+   * takes focus nor keys. It clears once this tab boots.
    */
   #following(state: State): void {
     const message = state.message ?? Text.Following

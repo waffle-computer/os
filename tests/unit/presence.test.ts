@@ -2,13 +2,13 @@ import { test, expect } from 'bun:test'
 import { OwnerLossReason, VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import type { bootImage } from '../../src/session/boot'
-import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
 import { fixture, joining, type FakePresence } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
 
+const RESTARTED = 'Waffle OS restarted here from the saved disk.'
 const OPFS_VFS = 'waffle-vfs-opfs'
 const Order = { Leaving: 'leaving', Settled: 'settled', Pending: 'pending' } as const
 
@@ -122,19 +122,19 @@ test('a page follows another tab while it starts and once it runs, without a run
   expect(harness.presences).toHaveLength(1)
 })
 
-test('a follower whose leader closed boots from the saved disk and says so', async () => {
+test('a follower that takes over boots from the saved disk and says so', async () => {
   const harness = fixture()
   const { opened, presence } = await joining(harness)
   presence.follow()
   await opened
   const states = reached(harness, (state) => state.phase === Phase.Ready)
   presence.rejoin()
-  const seen = await states
-  expect(seen[0]).toMatchObject({ phase: Phase.Booting, message: LEADER_CLOSED_MESSAGE })
-  expect(harness.session.state).toMatchObject({
-    phase: Phase.Ready,
-    message: LEADER_CLOSED_MESSAGE,
-  })
+  const announcements = (await states).map(({ phase, message }) => ({ phase, message }))
+  expect(announcements).toEqual([
+    { phase: Phase.Booting, message: undefined },
+    { phase: Phase.Ready, message: RESTARTED },
+  ])
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
   expect(harness.boots).toHaveLength(1)
   await harness.session.close()
 })
@@ -432,7 +432,6 @@ test(
   TEST_TIMEOUT_MS,
 )
 
-const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const SUPERSEDED_LOSS = { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' }
 const PRESENCE_FAILURE = 'Web Locks failed'
 
@@ -709,7 +708,7 @@ test(
 
     void harness.session.resetHome()
     expect(await settles(recovered)).toBe(Order.Settled)
-    expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+    expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
     expect(harness.presences).toHaveLength(2)
     expect(presence.left).toBe(true)
     await harness.session.close()

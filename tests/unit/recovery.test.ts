@@ -56,6 +56,7 @@ function setup() {
 
 const closed = (fields: Partial<State>): State => ({ phase: Phase.Closed, ...fields })
 
+const RESTARTED = 'Waffle OS restarted here from the saved disk.'
 const FOLLOWING = 'Waffle OS is running in another tab.'
 const following = (fields: Partial<State> = {}): State => ({
   phase: Phase.Following,
@@ -176,7 +177,7 @@ describe('Recovery', () => {
     expect(banner).toMatchObject({
       id: RecoveryBanner.Following,
       title: FOLLOWING,
-      detail: 'It starts here when that tab closes.',
+      detail: 'It starts here when the workspace is available.',
       actions: [],
     })
     // No focus, so no key the banner would swallow and no Retry that could do nothing.
@@ -190,7 +191,7 @@ describe('Recovery', () => {
     recovery.render(following({ wait: Wait.Leader, message: starting }))
     expect(bar.banners.at(-1)).toMatchObject({ id: RecoveryBanner.Following, title: starting })
 
-    // Another version only runs here once its tab closes, which the message already says.
+    // The version mismatch already tells the user how to proceed.
     const other =
       'Another tab runs a different version of Waffle OS. Close that tab to run it here.'
     recovery.render(following({ wait: Wait.OtherVersion, message: other }))
@@ -198,27 +199,23 @@ describe('Recovery', () => {
     expect(calls).toEqual([])
   })
 
-  test('the leading tab closing clears the notice as this tab boots', () => {
+  test('taking over clears the following notice as this tab boots', () => {
     const { bar, statusEl, recovery } = setup()
     recovery.render(following())
-    const restarted = 'The tab running Waffle OS closed; restarted here from its saved disk.'
-    recovery.booting({ message: restarted })
+    recovery.booting({})
     expect(bar.activeId).toBeUndefined()
-    expect(statusEl.textContent).toBe(restarted)
-    recovery.live({ phase: Phase.Ready, backend: 'opfs', message: restarted }, ShellReadiness.Ready)
+    expect(statusEl.textContent).toBe('Booting')
+    recovery.live({ phase: Phase.Ready, backend: 'opfs', message: RESTARTED }, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
-    expect(statusEl.textContent).toBe(`${restarted} Ready · /home/user · OPFS`)
+    expect(statusEl.textContent).toBe(`${RESTARTED} Ready · /home/user · OPFS`)
   })
 
   test('a superseded runtime returning through presence shows progress, not a failure', () => {
     const { bar, doc, statusEl, calls, recovery } = setup()
     recovery.render(following())
-    const superseded = 'Waffle OS ran in another tab; restarted from its saved disk.'
-    recovery.render(
-      closed({ haltReason: HaltReason.Superseded, message: superseded, synced: false }),
-    )
+    recovery.render(closed({ haltReason: HaltReason.Superseded, synced: false }))
     expect(bar.activeId).toBeUndefined()
-    expect(statusEl.textContent).toBe(superseded)
+    expect(statusEl.textContent).toBe('Booting')
     expect(doc.title).toBe('Waffle OS')
     expect(calls).toEqual([])
   })
@@ -295,12 +292,11 @@ describe('Recovery', () => {
 
   test('a boot with something to say shows it once, until dismissed or the next boot', () => {
     const { bar, recovery } = setup()
-    const message = 'Waffle OS ran in another tab; restarted from its saved disk.'
-    const state: State = { phase: Phase.Ready, backend: 'opfs', message }
+    const state: State = { phase: Phase.Ready, backend: 'opfs', message: RESTARTED }
     recovery.live(state, ShellReadiness.Ready)
     recovery.opened(state)
     const notice = only(bar)
-    expect(notice).toMatchObject({ id: NOTICE, title: message })
+    expect(notice).toMatchObject({ id: NOTICE, title: RESTARTED })
     expect(notice.takeFocus).toBeUndefined()
     // Ready is published again for the same boot: an open notice stays, a dismissed one is gone.
     recovery.live(state, ShellReadiness.Ready)

@@ -1,6 +1,5 @@
 import { expect, type Page } from '@playwright/test'
 import { command, runShellCapture, submit } from './console'
-import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { Phase, Wait } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { navigate } from './navigation'
@@ -22,7 +21,8 @@ const LifecycleState = { Frozen: 'frozen', Active: 'active' } as const
 /** The runtime's Web Lock for the waffle-os workspace's storage. */
 const WORKSPACE_LOCK = 'waffle-diskfs-lock-waffle-os'
 /** A same-origin page that does not boot Waffle OS. */
-const QUIET_PAGE = '/notices/runtime/LICENSE'
+const QUIET_PAGE = '/notices/ghostty-webgpu/LICENSE.txt'
+const RESTARTED = 'Waffle OS restarted here from the saved disk.'
 const FOLLOWING = 'Waffle OS is running in another tab.'
 
 test.describe.configure({ timeout: 180_000 })
@@ -82,13 +82,13 @@ test('closing the leader makes the follower boot from the saved disk and say so'
   const other = await follower(page)
 
   await page.close()
-  await expect(other.getByRole('status')).toContainText(LEADER_CLOSED_MESSAGE, {
+  await expect(other.getByRole('status')).toContainText(RESTARTED, {
     timeout: 60_000,
   })
   await ready(other)
   expect(await sessionState(other)).toMatchObject({
     phase: Phase.Ready,
-    message: LEADER_CLOSED_MESSAGE,
+    message: RESTARTED,
   })
   await command(other, 'cat ~/leader-note', 'from-leader')
 })
@@ -101,6 +101,7 @@ test('a following tab shows a notice with nothing to act on, then boots once the
   const notice = confirmBar(other, RecoveryBanner.Following)
   await expect(notice).toBeVisible()
   await expect(notice).toContainText(FOLLOWING)
+  await expect(notice).toContainText('It starts here when the workspace is available.')
   await expect(notice.getByRole('button')).toHaveCount(0)
   await expect(other.getByRole('status')).toHaveText(FOLLOWING)
   // A notice, not a failure: no error title, and focus stays where it was.
@@ -109,14 +110,15 @@ test('a following tab shows a notice with nothing to act on, then boots once the
 
   await page.close()
   await ready(other)
-  // The notice of the other tab gives way to why this one just started.
-  await expect(confirmBar(other, NOTICE)).toContainText(LEADER_CLOSED_MESSAGE)
+  // The restart notice replaces the following notice.
+  await expect(confirmBar(other, NOTICE)).toContainText(RESTARTED)
   await expect(notice).toBeHidden()
   await command(other, 'echo took-over', 'took-over')
 })
 
 test('powering off the leader hands Waffle OS to the follower', async ({ page }) => {
   await open(page)
+  await command(page, 'echo saved > ~/handoff')
   const other = await follower(page)
 
   await submit(page, 'poweroff')
@@ -124,8 +126,14 @@ test('powering off the leader hands Waffle OS to the follower', async ({ page })
   await ready(other)
   expect(await sessionState(other)).toMatchObject({
     phase: Phase.Ready,
-    message: LEADER_CLOSED_MESSAGE,
+    message: RESTARTED,
   })
+  const notice = confirmBar(other, NOTICE)
+  await expect(notice.getByText(RESTARTED, { exact: true })).toBeVisible()
+  await command(other, 'cat ~/handoff', 'saved')
+  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(notice).toBeHidden()
+  await halted(page)
 })
 
 test('a page that holds the storage without answering shows as a suspended leader', async ({

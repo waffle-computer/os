@@ -194,6 +194,31 @@ test('Floating: a window follows the pointer, and stays where it is let go', asy
   await expect(announcement(page)).toHaveText(/ moved$/)
 })
 
+test('a window that is picked up as it opens follows the pointer', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  // Keep the opening animation running until the pointer has moved.
+  await page.evaluate(() => {
+    const { animate } = Element.prototype
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args)
+      const slowMotion = 1e-6
+      animation.playbackRate = slowMotion
+      return animation
+    }
+  })
+  const id = await openTerminalWindow(page, desktop)
+  const frame = windowFrame(page, id)
+  const before = (await frame.boundingBox())!
+  expect(await frame.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0)
+  await page.mouse.move(before.x + GRIP.x, before.y + GRIP.y)
+  await page.mouse.down()
+  await page.mouse.move(before.x + GRIP.x + 100, before.y + GRIP.y, { steps: 4 })
+  await expect
+    .poll(() => held(page).boundingBox())
+    .toMatchObject({ x: expect.closeTo(before.x + 100, 0), y: expect.closeTo(before.y, 0) })
+  await page.mouse.up()
+})
+
 test('Floating: a terminal under a dragged window shows as soon as it is uncovered', async ({
   page,
 }) => {
