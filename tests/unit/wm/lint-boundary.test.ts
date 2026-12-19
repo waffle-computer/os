@@ -162,6 +162,13 @@ describe('public WM entries', () => {
     ['tests/unit/probe.ts', "void import(join(stage, 'server.ts'))", true],
     ['tests/unit/probe.ts', "void import('../../src/ui/controller')", false],
     ['src/main.ts', "void import('./ui/desktop')", true],
+    ['src/ui/session-start.ts', "void import('../session/browser')", true],
+    ['src/ui/desktop.ts', "void import('../session/browser')", false],
+    ['src/ui/session-start.ts', "void import('./controller')", false],
+    ['tests/e2e/update-servers.ts', "function serve() { import(join(root, 'server.ts')) }", true],
+    ['tests/e2e/update-servers.ts', 'function serve() { import(url) }', false],
+    ['tests/e2e/update-servers.ts', "function other() { import(join(root, 'server.ts')) }", false],
+    ['tests/e2e/probe.ts', "function serve() { import(join(root, 'server.ts')) }", false],
   ] as const)('%s checks %s', (path, text, allowed) => {
     expect(violations(path, text).length === 0).toBe(allowed)
   })

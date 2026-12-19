@@ -38,6 +38,8 @@ const checkTabs: Plugin = {
 test.beforeAll(async () => {
   outDir = await mkdtemp(join(tmpdir(), 'wm-consumer-'))
   await build({
+    // These independent consumers have no OS startup graph for update recovery.
+    configFile: false,
     logLevel: 'error',
     build: { outDir, rolldownOptions: { input: [resolve(SWITCH), resolve(TABS)] } },
     plugins: [checkTabs],

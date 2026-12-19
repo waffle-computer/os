@@ -6,7 +6,11 @@ const WM = 'src/wm'
 const CONSUMERS = 'tests/consumers/'
 const PUBLIC = new Set([WM, 'src/wm/core', 'src/wm/wm.css'])
 const PAGE = 'src/ui/desktop'
-const CHUNKS = new Set([PAGE, 'src/session/browser', 'src/ui/controller'])
+const CHUNK_OWNERS = new Map([
+  [PAGE, 'src/main.ts'],
+  ['src/session/browser', 'src/ui/session-start.ts'],
+  ['src/ui/controller', PAGE + '.ts'],
+])
 const DYNAMIC = 'computed import in '
 
 /** Includes erased imports and re-exports, which are absent from the built graph. */
@@ -34,7 +38,16 @@ function imports(file: string, text: string): string[] {
       if (source) record(source)
     },
     ExportAllDeclaration: ({ source }) => record(source),
-    ImportExpression: ({ source }) => record(source),
+    ImportExpression: ({ source }) => {
+      // The update harness starts the staged server on disk, outside the browser.
+      if (
+        file === 'tests/e2e/update-servers.ts' &&
+        callers.at(-1) === 'serve' &&
+        text.slice(source.start, source.end) === "join(root, 'server.ts')"
+      )
+        return
+      record(source)
+    },
     TSImportType: ({ source }) => record(source),
     TSExternalModuleReference: ({ expression }) => record(expression),
     CallExpression: ({ callee, arguments: args }) => {
@@ -66,8 +79,8 @@ function allowed(file: string, spec: string): boolean {
   }
   if (CORE.test(file.replace(/\.ts$/, ''))) return CORE.test(target) && spec.startsWith('.')
   if (file.startsWith(WM + '/')) return target.startsWith(WM + '/') || spec === '@shaulavo/hotkeys'
-  if (CHUNKS.has(target))
-    return file === PAGE + '.ts' || (target === PAGE && file === 'src/main.ts')
+  const owner = CHUNK_OWNERS.get(target)
+  if (owner) return file === owner
   if (unit) return true
   if (target.startsWith(WM + '/')) return PUBLIC.has(target)
   return true
