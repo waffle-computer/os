@@ -125,7 +125,10 @@
   opacity: 1;
 }
 
-/* The tile that a held one would trade places with, or the part of it or the desktop to take. */
+/*
+ * The tile that a held one would trade places with, or the part of it or the desktop to take. It
+ * changes size as it slides, which lays out nothing but itself.
+ */
 .wos-wm[data-wm-mode='tiling'] .wos-wm-hint {
   contain: strict;
   box-sizing: border-box;

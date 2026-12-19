@@ -100,8 +100,8 @@ function away(from: Point, to: Point): Point {
  * One window held by the pointer. Nothing else moves until it is let go: it is drawn under the
  * pointer, and its layout says what a drop there does. Where windows don't overlap it shrinks and
  * leaves an outline in its place, and near the sides it scrolls a strip. The engine hears of it
- * once, on a drop. Each frame writes composite-only properties of the held window and the hint, and
- * reads no layout.
+ * once, on a drop. Each frame writes a transform to the held window and reads no layout. Only the
+ * hint is ever laid out again, when it goes to a place of another size.
  */
 export class WindowDrag {
   readonly id: string
