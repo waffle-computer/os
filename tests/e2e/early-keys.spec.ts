@@ -3,7 +3,8 @@ import { WM_CATALOGUE } from '../../src/wm'
 import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
-import { current, holdAsset, loaded, test } from './workspace'
+import { holdAsset } from './held-asset'
+import { current, loaded, test } from './workspace'
 
 const INTERRUPT = '\x03'
 /** Typed after each input, to tell one input's bytes from the next one's. */

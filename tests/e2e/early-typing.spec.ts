@@ -13,12 +13,12 @@ import {
   softType,
   TERMINAL_WASM,
 } from './early'
+import { holdAsset, waitForAsset } from './held-asset'
 import {
   confirmBar,
   current,
   follower,
   halted,
-  holdAsset,
   loaded,
   phase,
   ready,
@@ -102,8 +102,7 @@ const status = (page: Page) => page.getByRole('status')
 
 /** The console is up and can be typed into, and the system is still booting. */
 async function expectBooting(page: Page, boot: Awaited<ReturnType<typeof holdAsset>>) {
-  await loaded(page)
-  await expect.poll(() => boot.count()).toBeGreaterThan(0)
+  await waitForAsset(page, boot)
   await expect(page.locator('#terminal textarea')).toBeFocused()
 }
 
@@ -193,7 +192,7 @@ async function typeThroughBoot(page: Page, mode: ShellModeValue) {
   await page.goto(shellUrl('/', mode))
 
   // No terminal exists anywhere on the page.
-  await expect.poll(() => wasm.count()).toBeGreaterThan(0)
+  await waitForAsset(page, wasm)
   await enter(page, 'time true')
   await page.keyboard.type('echo half')
   wasm.release()

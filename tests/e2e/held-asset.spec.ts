@@ -1,0 +1,45 @@
+import { expect } from '@playwright/test'
+import { Phase } from '../../src/session/state'
+import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
+import { holdAsset, waitForAsset } from './held-asset'
+import { test } from './workspace'
+
+test.describe.configure({ timeout: 120_000 })
+
+test('a request that arrives after the wait starts is still held', async ({ page }) => {
+  const terminal = await holdAsset(page, TERMINAL_WASM)
+  const boot = await holdAsset(page, BOOT_PACKAGE)
+  await page.goto('/')
+  await waitForAsset(page, terminal)
+  let requested = false
+  page.on('request', (request) => {
+    if (request.url().endsWith('/bash.wasm')) requested = true
+  })
+  const waiting = waitForAsset(page, boot)
+  terminal.release()
+  await waiting
+  expect(requested).toBe(true)
+  await expect(page.getByRole('status')).toContainText('Booting')
+  boot.release()
+})
+
+test('a request that arrived before the wait needs no second request', async ({ page }) => {
+  const terminal = await holdAsset(page, TERMINAL_WASM)
+  await page.goto('/')
+  await terminal.requested
+  await waitForAsset(page, terminal)
+  terminal.release()
+})
+
+test('a failed session ends the wait with its message', async ({ page }, info) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }))
+  const boot = await holdAsset(page, BOOT_PACKAGE)
+  await page.goto('/')
+  const message = 'Web Locks API is required for workspace presence'
+  await expect(waitForAsset(page, boot)).rejects.toThrow(message)
+  // Even a broken lock query must leave the session's failure in the report.
+  const report = info.attachments.find((item) => item.name === 'boot.json')
+  expect(JSON.parse(report!.body!.toString())).toMatchObject({
+    session: { phase: Phase.Failed, message: expect.stringContaining(message) },
+  })
+})
