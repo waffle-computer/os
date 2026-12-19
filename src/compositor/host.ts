@@ -1054,7 +1054,10 @@ export class CompositorHost {
           return canvas !== undefined && this.#pointerLock.isLockedTo(canvas)
         },
       },
-      (message) => this.#userInput.post(message),
+      (message) => {
+        this.#pointerLock.reportEnded()
+        this.#userInput.post(message)
+      },
     )
     this.#inputs.set(key, input)
   }
