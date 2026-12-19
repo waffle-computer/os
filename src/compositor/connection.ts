@@ -1,5 +1,5 @@
 import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
-import { dropSurfaceContent, endHold, waitingStates } from './content-updates'
+import { dropSurfaceContent, endHold, endReplacedHolds, waitingStates } from './content-updates'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {
   ClientTransport,
@@ -252,6 +252,7 @@ export class WaylandConnection {
   retireSurface(surface: SurfaceState): void {
     const { incarnation } = surface
     surface.incarnation = this.nextIncarnation()
+    endReplacedHolds(this, surface)
     this.sink.onSurfaceRetired?.(this.connectionGen, surface.id, incarnation)
   }
 

@@ -153,9 +153,6 @@ export interface SurfaceCommitEvent {
   readonly bufferDamage: readonly Rect[]
   readonly bufferScale: number
   readonly bufferTransform: number
-  readonly offsetX: number
-  readonly offsetY: number
-  readonly opaqueRegion: readonly Rect[] | null
   readonly inputRegion: readonly Rect[] | null
   readonly viewport: ViewportSnapshot | null
   /** The part of the surface that the client set as its window. */

@@ -132,7 +132,7 @@ describe('CompositorHost and a window that closed first', () => {
   test("a closed window's subsurface shows in the next window only once that places it", () =>
     withWindow(async (h) => {
       // The root names its subsurface, which has not drawn yet.
-      commitTree(h, 1, { child: { pixels: null } })
+      commitTree(h, { child: { pixels: null } })
       await h.flush()
       closeWindow(h)
       h.deliver({
@@ -173,7 +173,7 @@ describe('CompositorHost and a window that closed first', () => {
   test('a late tree of a closed window does not take back a subsurface that moved away', () =>
     withSlowDisplay(async (h, open) => {
       h.deliver(OPEN_OTHER)
-      commitTree(h, 1, { root: { pixels: null }, child: { pixels: null } })
+      commitTree(h, { root: { pixels: null }, child: { pixels: null } })
       await h.flush()
       closeWindow(h)
       commit(h, { surfaceId: OTHER_ROOT, subsurfacesAbove: [CHILD_SNAPSHOT] })
@@ -187,7 +187,7 @@ describe('CompositorHost and a window that closed first', () => {
     withWindow(async (h) => {
       commitTree(h)
       await h.flush()
-      commitTree(h, 2, { root: UNMAPPED })
+      commitTree(h, { root: UNMAPPED })
       await h.flush()
       expectNoWindow(h)
     }))
@@ -201,7 +201,7 @@ describe('CompositorHost and a window that closed first', () => {
 
       h.display.hold = true
       const moved = { ...CHILD_SNAPSHOT, link: CHILD_SNAPSHOT.link + 1 }
-      commitTree(h, 1, { group: 2, root: { surfaceId: OTHER_ROOT, subsurfacesAbove: [moved] } })
+      commitTree(h, { group: 2, root: { surfaceId: OTHER_ROOT, subsurfacesAbove: [moved] } })
       await h.flush()
       expect(h.display.inFlight).toBe(1)
       closeWindow(h)
@@ -266,7 +266,7 @@ describe('CompositorHost presents that fail', () => {
     {
       name: 'a tree where only the subsurface asks',
       present: (h: HostHarness) =>
-        commitTree(h, 1, {
+        commitTree(h, {
           root: { hasFrameCallbacks: false },
           child: { hasFrameCallbacks: true },
         }),

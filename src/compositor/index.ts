@@ -9,12 +9,6 @@ export {
   resolveBufferDamage,
   type BufferGeometry,
 } from './damage'
-export {
-  FrameRevisionLatch,
-  RevisionPhase,
-  type RevisionPhaseValue,
-  type StagedRevision,
-} from './frame-latch'
 export { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 export {
   DEFAULT_COMPOSITOR_QUOTAS,

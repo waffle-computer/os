@@ -54,6 +54,8 @@ const ROUNDS = 12
 const CHUNKS_PER_ROUND = 5
 const MAX_OPS_PER_CHUNK = 7
 const PROBES = 5
+/** More frames than the compositor keeps replaced buffers of. */
+const BURST_COMMITS = 12
 
 interface Root {
   readonly id: number
@@ -93,6 +95,8 @@ export class SubsurfaceFuzz {
   /** The live `wl_subsurface` of each surface, also after its parent was destroyed. */
   readonly #roles = new Map<number, number>()
   readonly #buffers: FuzzBuffers
+  /** Every frame callback it asked for. */
+  readonly #callbacks = new Set<number>()
   /** The surfaces that the worker said are gone, in the messages up to this one. */
   readonly #retired = new Set<string>()
   #seenMessages = 0
@@ -104,10 +108,14 @@ export class SubsurfaceFuzz {
   constructor(page: Page, seed: number) {
     this.#page = page
     this.#random = createRandom(seed)
-    this.#model = new WaylandModel((ticket) => page.gpu.shown.has(ticket))
+    this.#model = new WaylandModel(
+      (ticket) => page.gpu.shown.has(ticket),
+      (id) => page.pictureOf(id),
+    )
     this.#gpu = new FuzzGpu(page, this.#model, () => this.#newId())
     this.#buffers = new FuzzBuffers(page, this.#gpu, this.#random, () => this.#newId())
     this.#gpuShare = this.#random.pick(GPU_SHARES)
+    page.answersLate = this.#random.chance(0.5)
     this.#input = new InputFuzz(page, this.#model, this.#random)
     const setsGeometry = () => this.#random.chance(0.5)
     this.#roots = [
@@ -203,6 +211,10 @@ export class SubsurfaceFuzz {
       this.#do(`unbind ${target.id}`, this.#gpu.unbind(target.id))
       return
     }
+    if (roll(40) === 0) {
+      for (let count = 0; count < BURST_COMMITS; count++) this.#commit(target)
+      return
+    }
     if (!LOOSE.includes(target.id) || roll(10) < 5) {
       this.#commit(target)
       return
@@ -237,6 +249,7 @@ export class SubsurfaceFuzz {
     const scale = chance(0.15) ? this.#random.pick(SCALES) : undefined
     const input = chance(0.2) ? this.#randomRect() : undefined
     const callback = chance(0.3) ? this.#newId() : undefined
+    if (callback) this.#callbacks.add(callback)
     const geometry = root && this.#pickGeometry(root, buffer, scale)
     const what = { buffer, ticket, scale, input, geometry, callback }
     this.#do(
@@ -425,9 +438,11 @@ export class SubsurfaceFuzz {
     ]
     const [what, step] = this.#random.pick(steps)
     this.#log.push(`(${what})`)
-    const mayShowGpu = gpu.inFlight > 0
+    const { inFlight, shown } = gpu
+    const shownBefore = shown.size
     step()
-    if (!mayShowGpu) this.#checkFit()
+    // The page has yet to hear of WebGPU frames that this step or the one before put on screen.
+    if (inFlight === 0 && shown.size === shownBefore) this.#checkFit()
     await new Promise((resolve) => setTimeout(resolve, 0))
     this.#checkFit()
   }
@@ -449,21 +464,21 @@ export class SubsurfaceFuzz {
   }
 
   async #checkRound(): Promise<void> {
-    const { gate, gpu, host } = this.#page
+    const { gpu } = this.#page
     this.#log.push('(check)')
-    gate.release()
-    host.display.hold = false
-    host.display.settle()
+    this.#page.letGo()
     gpu.hold = false
     gpu.show()
     await this.#gpuSettles()
-    await this.#page.shows(this.#expectedScreen())
+    await this.#page.shows(() => this.#expectedScreen())
     this.#checkFit()
     await this.#checkSizes()
     await this.#checkWindows()
     await this.#checkOrder()
     this.#checkRetired()
+    expect(this.#page.early).toEqual([])
     await this.#checkCallbacks()
+    this.#model.settle()
     const roots = this.#mapped().map(({ id }) => id)
     for (let probe = 0; probe < PROBES; probe++) this.#log.push(await this.#input.probe(roots))
     this.#chunk.push(...this.#buffers.dropReleased())
@@ -529,10 +544,11 @@ export class SubsurfaceFuzz {
     inModel: (root: number) => unknown,
   ): Promise<void> {
     for (const { id } of this.#mapped()) {
-      const expected = JSON.stringify(inModel(id))
+      const expected = () => JSON.stringify(inModel(id))
+      const actual = () => JSON.stringify(onPage(id))
       await this.#page.until(
-        () => JSON.stringify(onPage(id)) === expected,
-        () => `the ${what} of ${id} to be ${expected}, not ${JSON.stringify(onPage(id))}`,
+        () => actual() === expected(),
+        () => `the ${what} of ${id} to be ${expected()}, not ${actual()}`,
       )
     }
   }
@@ -566,6 +582,7 @@ export class SubsurfaceFuzz {
       () => `the frame callbacks ${late().map(([callback]) => callback)}`,
     )
     const done = answered()
+    this.#checkAnsweredOnce()
     for (const { id, waiting } of this.#model.surfaces.values()) {
       const early = waiting.find(
         ({ change, mayAnswerEarly }) =>
@@ -574,6 +591,16 @@ export class SubsurfaceFuzz {
       if (early) throw new Error(`callback ${early.change.callback} of ${id} came too early`)
     }
     due.clear()
+  }
+
+  /** The client uses no callback id twice, so each is answered at most once. */
+  #checkAnsweredOnce(): void {
+    const seen = new Set<number>()
+    for (const { objectId, opcode } of this.#events()) {
+      if (opcode !== WlCallbackEvent.Done || !this.#callbacks.has(objectId)) continue
+      if (seen.has(objectId)) throw new Error(`callback ${objectId} was answered twice`)
+      seen.add(objectId)
+    }
   }
 
   /** In the end the page keeps nothing, and the client has every buffer back. */

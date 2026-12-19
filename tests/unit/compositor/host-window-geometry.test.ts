@@ -10,6 +10,7 @@ import {
 import { LayoutConst, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import {
+  commitOf,
   createHostHarness,
   installHostGlobals,
   makeRegistration,
@@ -23,7 +24,7 @@ const MENU_SURFACE = 40
 const SHADOWED: Rect = { x: 12, y: 10, width: 296, height: 206 }
 
 async function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {}): Promise<void> {
-  h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240, patch) })
+  h.deliver(commitOf(makeShmCommit(320, 240, patch)))
   await h.flush()
 }
 
@@ -145,10 +146,7 @@ describe('The host places a surface by its window geometry', () => {
     await withHost(async (h) => {
       await openWindow(h, SHADOWED)
       h.runs.length = 0
-      h.deliver({
-        type: WorkerOutType.SurfaceCommit,
-        payload: makeShmCommit(296, 206, { windowGeometry: { ...SHADOWED, x: 0, y: 0 } }),
-      })
+      h.deliver(commitOf(makeShmCommit(296, 206, { windowGeometry: { ...SHADOWED, x: 0, y: 0 } })))
       await h.flush()
       expect(h.runs).toEqual([])
       expect(placement(h.mounts.get(WINDOW_ID)!)).toEqual({

@@ -151,6 +151,22 @@ test('a resize at the prompt keeps what a background job printed', async ({ page
   await expect.poll(() => screen(page)).toMatch(/one\ntwo\n(.*\n)*.*kept!$/)
 })
 
+test('a resize keeps a typed command when a startup file replaces PROMPT_COMMAND', async ({
+  page,
+}) => {
+  await start(page)
+  await submit(page, "echo 'PROMPT_COMMAND=(true)' >~/.bashrc")
+  // The terminal forgets what the first shell told it, so only the new shell's startup counts.
+  await submit(page, String.raw`printf '\ec'; exec bash -l`)
+  await expect.poll(() => screen(page)).toBe('~ $')
+  await submit(page, 'for i in 1; do')
+  await expect.poll(() => screen(page)).toMatch(/\n> ?$/)
+  await page.keyboard.type('echo second')
+  await resizeBothWays(page)
+  await page.keyboard.type('$i')
+  await expect.poll(() => screen(page)).toBe('~ $ for i in 1; do\n> echo second$i')
+})
+
 test('text before the prompt, such as a Python environment, stays on its line', async ({
   page,
 }) => {
@@ -180,6 +196,19 @@ test('a resize keeps every line of the command being typed', async ({ page }) =>
   await resizeBothWays(page)
   await page.keyboard.type('$i')
   await expect.poll(() => screen(page)).toContain(`${typed}$i`)
+})
+
+test('a login shell that runs one command adds nothing to its captured output', async ({
+  page,
+}) => {
+  await start(page)
+  await command(page, "bash -lic 'echo captured' >/tmp/out 2>&1")
+  const session = await current(page)
+  const captured = await session.evaluate(async (s) =>
+    new TextDecoder().decode(await s.runtime.filesystem.readFile('/tmp/out')),
+  )
+  expect(captured).toContain('captured\n')
+  expect(captured).not.toContain('\x1b')
 })
 
 for (const mode of ['emacs', 'vi']) {
