@@ -12,6 +12,8 @@ const PRINTED = '42\r\n'
 const TAKEN_BACK = `echo lost >>${RAN}`
 const CTRL_C = '\x03'
 const CONTROL_SEQUENCE = '\x1b['
+const PROMPT_MARK = '\x1b]133;'
+const BELL = '\x07'
 const CURSOR_QUERY = '\x1b[6n'
 const CURSOR_ANSWER = '\x1b[7;3R'
 const BASHRC = '/home/user/.bashrc'
@@ -61,9 +63,14 @@ async function ran(page: Page) {
   return session.evaluate((s, path) => s.runtime.filesystem.readText(path), RAN)
 }
 
-/** The lines of `output`, without control sequences such as colours and bracketed paste. */
+function withoutPromptMarks(output: string): string {
+  const [first = '', ...rest] = output.split(PROMPT_MARK)
+  return first + rest.map((part) => part.slice(part.indexOf(BELL) + BELL.length)).join('')
+}
+
+/** The lines of `output`, without prompt marks, colours, bracketed paste and the like. */
 function shown(output: string): string {
-  const [first = '', ...rest] = output.split(CONTROL_SEQUENCE)
+  const [first = '', ...rest] = withoutPromptMarks(output).split(CONTROL_SEQUENCE)
   const text = first + rest.map((part) => part.replace(/^[?\d;]*[A-Za-z]/, '')).join('')
   return text.replaceAll('\r', '')
 }

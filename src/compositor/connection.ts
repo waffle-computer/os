@@ -79,6 +79,7 @@ import {
 import { dispatchCoreRequest } from './handlers-core'
 import { dispatchShellRequest } from './handlers-shell'
 import {
+  reportNoTextField,
   sendTextInputCommit,
   sendTextInputEnter,
   sendTextInputLeave,
@@ -105,6 +106,12 @@ export interface ConnectionContext {
   readonly gpuPeer?: GpuPeer
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
+}
+
+interface EnterPing {
+  readonly serial: number
+  /** Its pong says that the client has handled the keyboard enter as well. */
+  readonly last: boolean
 }
 
 export class WaylandConnection {
@@ -135,6 +142,8 @@ export class WaylandConnection {
   readonly #inbound: InboundQueue
   #outboundBytes = 0
   #lastFrameMs = 0
+  /** The ping that the client has yet to answer since the last keyboard enter. */
+  #enterPing: EnterPing | null = null
   #dead = false
 
   constructor(transport: ClientTransport, ctx: ConnectionContext) {
@@ -587,6 +596,33 @@ export class WaylandConnection {
     return serial
   }
 
+  receivePong(wmBase: XdgWmBaseState, serial: number): void {
+    const ping = this.#enterPing
+    if (!wmBase.pendingPings.delete(serial) || serial !== ping?.serial) return
+    if (!ping.last) {
+      this.#enterPing = { serial: this.sendPing(wmBase), last: true }
+      return
+    }
+    this.#enterPing = null
+    reportNoTextField(this)
+  }
+
+  /**
+   * A client turns its text input on when it handles the enter, and says nothing when no text field
+   * has the focus, so it is pinged to see when it is done. GTK answers a ping as it reads it, with
+   * the focus still in a queue of its own, and only reads again once that queue is empty. So the
+   * pong that counts is the one to a second ping, sent after the first pong.
+   */
+  #askForTextField(surfaceId: number): void {
+    this.#enterPing = null
+    if (this.textInputs.size === 0) {
+      reportNoTextField(this)
+      return
+    }
+    const wmBase = this.xdgSurfacesBySurface.get(surfaceId)?.wmBase
+    if (wmBase) this.#enterPing = { serial: this.sendPing(wmBase), last: false }
+  }
+
   tickFrame(timestampMs: number): number {
     if (this.#dead) return 0
     let delivered = 0
@@ -843,6 +879,7 @@ export class WaylandConnection {
     for (const ti of this.textInputs.values()) {
       sendTextInputEnter(this, ti, surfaceId)
     }
+    this.#askForTextField(surfaceId)
     this.pointerConstraints.keyboardEntered()
     return serial
   }

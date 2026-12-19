@@ -30,7 +30,9 @@ const KeysState = {
 /**
  * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
  * frame has a terminal to type into, and stays in place but out of reach while the overview
- * covers the windows, so opening the overview never resizes them.
+ * covers the windows, so opening the overview never resizes them. It also stays while `held`: an
+ * app in front is about to say whether the on-screen keyboard is for it, which resizes the windows
+ * as well, and both belong in one resize.
  */
 export class TouchKeys {
   readonly #row: HTMLElement
@@ -64,8 +66,8 @@ export class TouchKeys {
     this.#ctrl.ariaPressed = String(armed)
   }
 
-  render(frame: WmFrame): void {
-    const shown = frame.keysVisible
+  render(frame: WmFrame, held: boolean): void {
+    const shown = frame.keysVisible || (held && !this.#row.hidden)
     if (this.#row.hidden === shown) this.#row.hidden = !shown
     const state = shown ? KeysState.Shown : KeysState.Hidden
     if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state

@@ -1,8 +1,11 @@
 import { expect, type Page } from '@playwright/test'
+import { installBinary, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
-import { card, glass, keys, openTerminals, PHONE, swipeHandle } from './phone'
+import { card, glass, keys, openTerminals, PHONE, snapshot, swipeHandle } from './phone'
 import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
+import { buildWaylandShmGuestWasm } from './wayland-client'
+import { buildWaylandInteractiveGuestWasm, TextField } from './wayland-interactive'
 import { screen, test } from './workspace'
 
 test.use(PHONE)
@@ -136,3 +139,59 @@ test('focus that moves between text fields, or leaves and returns, resizes no te
   await expect(page.locator('#console').locator(INPUT)).toBeFocused()
   await expectUntouched()
 })
+
+/**
+ * Starts a Wayland app from a terminal with the keyboard open, waits for it to settle in the state
+ * `settled` describes, and returns the sizes everything behind it went through.
+ */
+async function startApp(page: Page, guest: Uint8Array, settled: () => Promise<unknown>) {
+  await openDesktop(page)
+  await installBinary(page, '/home/user/app', guest)
+  await openKeyboard(page)
+  await drawn(page)
+  const watch = await watchSizes(page)
+  await drawn(page)
+  await submit(page, './app')
+  await expect(page.locator('.wayland-window')).toBeVisible()
+  await settled()
+  await expect(keys(page)).toBeHidden()
+  await drawn(page, 10)
+  const { terminals, fits } = await watch.evaluate((watched) => watched.sizes())
+  return { terminal: terminals[FIRST_TERMINAL]!, fits }
+}
+
+const noTextField = async (page: Page) => {
+  await expect.poll(() => mainHeight(page)).toBe(FULL)
+  expect((await snapshot(page)).imeEnabled).toBe(false)
+}
+
+const WITH_TEXT_FIELD = {
+  'with a text field': TextField.AtOnce,
+  'that answers a ping before its text field has the focus': TextField.AfterPing,
+}
+
+for (const [name, textField] of Object.entries(WITH_TEXT_FIELD)) {
+  test(`an app ${name} starts above the open keyboard and is resized once`, async ({ page }) => {
+    const guest = await buildWaylandInteractiveGuestWasm(undefined, { textField })
+    const { terminal, fits } = await startApp(page, guest, () =>
+      expect.poll(async () => (await snapshot(page)).imeEnabled).toBe(true),
+    )
+    expect(await mainHeight(page)).toBe(FITTED)
+    expect(fits).toHaveLength(1)
+    // The touch keys make way for the app.
+    expect(terminal).toHaveLength(2)
+  })
+}
+
+const WITHOUT_TEXT_FIELD = {
+  'never takes text': () => buildWaylandShmGuestWasm(),
+  'has no text field in use': () =>
+    buildWaylandInteractiveGuestWasm(undefined, { textField: TextField.Never }),
+}
+
+for (const [name, build] of Object.entries(WITHOUT_TEXT_FIELD)) {
+  test(`an app that ${name} starts at full height and is resized once`, async ({ page }) => {
+    const { terminal } = await startApp(page, await build(), () => noTextField(page))
+    expect(terminal).toHaveLength(2)
+  })
+}

@@ -3,6 +3,7 @@ import {
   isInterruptKey,
   isPasteShortcut,
   keyInput,
+  macEdit,
   type KeyPress,
 } from '../../src/terminal/key-input'
 
@@ -60,6 +61,23 @@ test('a chord is taken, but Option types characters on an Apple keyboard', () =>
   expect(taken(alt)).toMatchObject({ code: 'KeyD', text: 'd' })
   expect(taken(alt, true)).toBeUndefined()
   expect(taken({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }, true)).toBeDefined()
+})
+
+test('on a Mac, Command and Option with an arrow or Backspace edit by line and by word', () => {
+  const sent = (event: Press, apple = true) => macEdit(press(event), apple)
+  const left = { key: 'ArrowLeft', code: 'ArrowLeft' }
+  const backspace = { key: 'Backspace', code: 'Backspace' }
+  expect(sent({ ...left, metaKey: true })).toBe('\x01')
+  expect(sent({ ...backspace, metaKey: true })).toBe('\x15')
+  expect(sent({ ...left, altKey: true })).toBe('\x1bb')
+  // Every other chord is the browser's, or a key like any other.
+  expect(sent(left)).toBeUndefined()
+  expect(sent({ ...left, metaKey: true, shiftKey: true })).toBeUndefined()
+  expect(sent({ ...left, metaKey: true, altKey: true })).toBeUndefined()
+  expect(sent({ ...left, metaKey: true, isComposing: true })).toBeUndefined()
+  expect(sent({ ...backspace, altKey: true })).toBeUndefined()
+  expect(sent({ key: 'r', code: 'KeyR', metaKey: true })).toBeUndefined()
+  expect(sent({ ...left, metaKey: true }, false)).toBeUndefined()
 })
 
 test('the paste shortcut is Ctrl+V, or Cmd+V on an Apple keyboard', () => {

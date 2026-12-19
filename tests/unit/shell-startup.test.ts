@@ -1,7 +1,8 @@
-import { expect, test } from 'bun:test'
+import { afterEach, expect, jest, test } from 'bun:test'
 import {
   LINE_EDITOR_READS,
   ShellReadiness,
+  ShellStartup,
   type StartupOptions,
   type StartupWaits,
 } from '../../src/session/shell-startup'
@@ -10,10 +11,15 @@ import { createMockBootedTerminal } from './fixture'
 
 const CTRL_C = '\x03'
 const PROMPT = '~ $ '
+const PROMPT_MARK = '\x1b]133;A;redraw=0\x07'
 const QUICK = 5
 /** A wait no test lives to see, so only what the test does can make the shell ready. */
 const NEVER = 2 ** 31 - 1
 const UNTIL_PROMPT: StartupWaits = { limitMs: NEVER, promptMs: NEVER }
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 const encode = (text: string) => new TextEncoder().encode(text)
 
@@ -144,37 +150,28 @@ test('a reply reaches a starting program at once, ahead of held typing', async (
   expect(events.filter((event) => event.startsWith('in:'))).toEqual([`in:${ANSWER}`, 'in:ls\r'])
 })
 
-test('a reply being written keeps its share of the capacity when Ctrl+C discards', async () => {
-  const { io, tty } = attached()
-  const unblock = blocked(tty, INPUT_CAPACITY)
-  const reply = io.reply(new Uint8Array(REPLY_BYTES))
-  await expect(io.reply(new Uint8Array(INPUT_CAPACITY))).rejects.toThrow('Input queue full')
-  void io.send(new Uint8Array(INPUT_CAPACITY - REPLY_BYTES))
-  void io.send(encode(CTRL_C))
-  const room = INPUT_CAPACITY - REPLY_BYTES - CTRL_C.length
-  await expect(io.send(new Uint8Array(room + 1))).rejects.toThrow('Input queue full')
-  const sent = io.send(new Uint8Array(room))
-  unblock()
-  await reply
-  expect(tty.writes.map((bytes) => bytes.length)).toEqual([REPLY_BYTES])
-  await io.closeAndDrain()
-  await sent
-})
-
-test('a reply being written keeps its share of the capacity when the hold ends', async () => {
+test('a full hold leaves replies their own room, which has a limit too', async () => {
   const { io, tty, show } = attached()
+  const typed = io.send(new Uint8Array(INPUT_CAPACITY))
   const unblock = blocked(tty, INPUT_CAPACITY)
-  const reply = io.reply(new Uint8Array(REPLY_BYTES))
-  const typed = io.send(new Uint8Array(1))
-  show(prompt)
-  expect(await io.ready).toBe(ShellReadiness.Ready)
-  const room = INPUT_CAPACITY - REPLY_BYTES - 1
-  await expect(io.send(new Uint8Array(room + 1))).rejects.toThrow('Input queue full')
-  const rest = io.send(new Uint8Array(room))
+  const replies = [REPLY_BYTES, INPUT_CAPACITY - REPLY_BYTES].map((size) =>
+    io.reply(new Uint8Array(size)),
+  )
+  await expect(io.reply(new Uint8Array(1))).rejects.toThrow('Reply queue full')
+  await expect(io.send(new Uint8Array(1))).rejects.toThrow('Input queue full')
   unblock()
-  await Promise.all([reply, typed, rest])
-  expect(tty.writes.map((bytes) => bytes.length)).toEqual([REPLY_BYTES, 1, room])
-  await io.send(new Uint8Array(INPUT_CAPACITY))
+  await Promise.all(replies)
+  await io.reply(new Uint8Array(1))
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+
+  show(prompt)
+  await typed
+  expect(tty.writes.map((bytes) => bytes.length)).toEqual([
+    REPLY_BYTES,
+    INPUT_CAPACITY - REPLY_BYTES,
+    1,
+    INPUT_CAPACITY,
+  ])
 })
 
 test('a reply waits its turn behind input that is partly written', async () => {
@@ -209,6 +206,46 @@ for (const [name, end] of [
     expect(events.filter((event) => event.startsWith('in:'))).toEqual([])
   })
 }
+
+test('a ready terminal told to take no more input says it ended and drops input', async () => {
+  const { io, events, show } = attached()
+  show(prompt)
+  expect(await io.ready).toBe(ShellReadiness.Ready)
+  io.stopInput()
+  expect(io.readiness).toBe(ShellReadiness.Ended)
+  await io.send(encode('ls\r'))
+  await io.reply(encode(ANSWER))
+  expect(events).toEqual([`out:${prompt}`])
+})
+
+test('a terminal whose output ends before a prompt ends and drops held input', async () => {
+  const { io, tty } = attached()
+  const sent = io.send(encode('ls\r'))
+  tty.terminal.close()
+  expect(await io.ready).toBe(ShellReadiness.Ended)
+  await sent
+  expect(tty.writes).toEqual([])
+})
+
+test('the prompt counts only once the display has taken it', async () => {
+  const { io, tty, show } = attached()
+  const asked = Promise.withResolvers<void>()
+  const taken = Promise.withResolvers<void>()
+  io.output = () => {
+    asked.resolve()
+    return taken.promise
+  }
+  const sent = io.send(encode('ls\r'))
+  show(prompt)
+  await asked.promise
+  await settled()
+  expect(io.readiness).toBe(ShellReadiness.Starting)
+  expect(tty.writes).toEqual([])
+
+  taken.resolve()
+  await sent
+  expect(tty.writes).toEqual([encode('ls\r')])
+})
 
 test('a failing output sink ends the shell signal and settles held input', async () => {
   const { io, show } = attached()
@@ -268,20 +305,99 @@ test('a program that never prompts still gets Ctrl+C in the end', async () => {
   expect(events).toEqual([`in:${CTRL_C}pwd\r`])
 })
 
-test('no wait runs out while the storage is parked', async () => {
-  let parked = true
-  const { io, tty, show } = attached({
-    waits: { limitMs: QUICK, promptMs: QUICK },
-    parked: () => parked,
-  })
-  const sent = io.send(encode('ls\r'))
-  show('$ ')
-  await new Promise((resolve) => setTimeout(resolve, QUICK * 10))
-  expect(io.readiness).toBe(ShellReadiness.Starting)
-  expect(tty.writes).toEqual([])
+const WAITS: StartupWaits = { limitMs: 1_000, promptMs: 400 }
 
-  parked = false
-  expect(await io.ready).toBe(ShellReadiness.Ready)
-  await sent
-  expect(tty.writes).toEqual([encode('ls\r')])
+/** One program's startup on a clock the test moves. */
+function starting() {
+  jest.useFakeTimers()
+  let parked = false
+  const startup = new ShellStartup({ waits: WAITS, parked: () => parked }, () => {})
+  return {
+    startup,
+    show: (text: string) => startup.observe(encode(text)),
+    park(next: boolean) {
+      parked = next
+      startup.parkedChanged()
+    },
+  }
+}
+
+for (const { name, output, wait } of [
+  { name: 'a standing prompt', output: '$ ', wait: WAITS.promptMs },
+  { name: 'a program that never prompts', output: 'Loading\r\n', wait: WAITS.limitMs },
+]) {
+  test(`time spent parked does not count towards ${name}`, () => {
+    const { startup, show, park } = starting()
+    show(output)
+    jest.advanceTimersByTime(50)
+    for (const parkedFor of [wait - 60, wait * 10]) {
+      park(true)
+      jest.advanceTimersByTime(parkedFor)
+      expect(startup.readiness).toBe(ShellReadiness.Starting)
+      park(false)
+      jest.advanceTimersByTime(20)
+    }
+    jest.advanceTimersByTime(wait - 91)
+    expect(startup.readiness).toBe(ShellReadiness.Starting)
+    jest.advanceTimersByTime(2)
+    expect(startup.readiness).toBe(ShellReadiness.Ready)
+  })
+}
+
+test('output shown while parked starts its wait when the storage is back', () => {
+  const { startup, show, park } = starting()
+  park(true)
+  show('$ ')
+  jest.advanceTimersByTime(WAITS.promptMs * 10)
+  expect(startup.readiness).toBe(ShellReadiness.Starting)
+  park(false)
+  jest.advanceTimersByTime(WAITS.promptMs - 1)
+  expect(startup.readiness).toBe(ShellReadiness.Starting)
+  jest.advanceTimersByTime(1)
+  expect(startup.readiness).toBe(ShellReadiness.Ready)
+})
+
+test('no wait starts again once the program is ready or gone', () => {
+  for (const finish of [
+    ({ show }: ReturnType<typeof starting>) => show(LINE_EDITOR_READS),
+    ({ startup }: ReturnType<typeof starting>) => startup.end(),
+  ]) {
+    const program = starting()
+    program.show('$ ')
+    expect(jest.getTimerCount()).toBe(2)
+    finish(program)
+    program.park(true)
+    program.park(false)
+    expect(jest.getTimerCount()).toBe(0)
+  }
+})
+
+for (const { name, chunks, prompt: isPrompt } of [
+  { name: 'a colour reset after a line', chunks: ['Welcome\r\n\x1b[0m'], prompt: false },
+  { name: 'a charset and colour reset', chunks: ['Welcome\r\n\x1b(B\x1b[m'], prompt: false },
+  { name: 'a reset split across chunks', chunks: ['Hi\r\n\x1b', '[0', 'm'], prompt: false },
+  { name: 'a coloured prompt', chunks: ['Hi\r\n\x1b[36m', '$', '\x1b[0m '], prompt: true },
+  { name: 'a prompt followed by a reset', chunks: ['$ ', '\x1b[0m'], prompt: true },
+  { name: 'a prompt mark', chunks: [`Hi\r\n${PROMPT_MARK}`], prompt: false },
+  { name: 'a mark that ends in ESC \\', chunks: ['Hi\r\n\x1b]133;A\x1b\\'], prompt: false },
+  { name: 'a marked prompt', chunks: [`Hi\r\n${PROMPT_MARK}$ `], prompt: true },
+  { name: 'a mark that never ends', chunks: ['Hi\r\n\x1b]133;A'], prompt: true },
+  { name: 'a long line', chunks: ['.'.repeat(1_000), '.'], prompt: true },
+]) {
+  test(`${name} ${isPrompt ? 'counts' : 'does not count'} as a prompt`, () => {
+    const { startup, show } = starting()
+    for (const chunk of chunks) show(chunk)
+    jest.advanceTimersByTime(WAITS.promptMs)
+    expect(startup.readiness).toBe(isPrompt ? ShellReadiness.Ready : ShellReadiness.Starting)
+  })
+}
+
+test('a prompt mark does not count as a prompt wherever output chunks split it', () => {
+  for (let cut = 1; cut < PROMPT_MARK.length; cut += 1) {
+    const { startup, show } = starting()
+    show(`Hi\r\n${PROMPT_MARK.slice(0, cut)}`)
+    show(PROMPT_MARK.slice(cut))
+    jest.advanceTimersByTime(WAITS.promptMs)
+    expect(startup.readiness).toBe(ShellReadiness.Starting)
+  }
 })

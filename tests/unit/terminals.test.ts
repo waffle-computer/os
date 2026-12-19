@@ -55,7 +55,8 @@ interface Request {
   readonly io: FakeIo
   closed: boolean
   open(): Promise<void>
-  refuse(): Promise<void>
+  /** Throws `error`, or gives no reason. */
+  refuse(error?: string): Promise<void>
 }
 
 /** Lets the code under test take its next steps. */
@@ -86,8 +87,9 @@ function boot() {
           })
           await settled()
         },
-        refuse: async () => {
-          answer.resolve(null)
+        refuse: async (error) => {
+          if (error) answer.reject(new Error(error))
+          else answer.resolve(null)
           await settled()
         },
       }
@@ -99,6 +101,7 @@ function boot() {
   const engine = { focusedId: null as string | null }
   let consoleInFront = false
   let timesNoneOpened = 0
+  const refusals: string[] = []
   const focus = (id: string | null) => {
     engine.focusedId = id
     if (id !== null) terminals.focus(id)
@@ -123,6 +126,7 @@ function boot() {
     consoleInFront: () => consoleInFront,
     controlChanged: () => {},
     shellChanged: (readiness) => changes.push(readiness),
+    refused: (message) => refusals.push(message),
     noneOpened: () => timesNoneOpened++,
     report: () => {},
   })
@@ -141,6 +145,7 @@ function boot() {
     open,
     focus,
     showConsole,
+    refusals,
     timesNoneOpened: () => timesNoneOpened,
   }
 }
@@ -201,6 +206,24 @@ test('the console is asked for only when a refusal leaves nothing open', async (
   await settled()
   await requests[5]!.refuse()
   expect(timesNoneOpened()).toBe(1)
+})
+
+test('every refusal says which terminal it was, and why when that is known', async () => {
+  const { terminals, requests, refusals, focus } = boot()
+  for (let opened = 0; opened < 3; opened++) void terminals.open()
+  await settled()
+  focus('wayland-1')
+  await requests[0]!.refuse('No tty left')
+  expect(refusals).toEqual(['Terminal 1 could not open. No tty left.'])
+  await requests[1]!.refuse()
+  expect(refusals).toEqual([
+    'Terminal 1 could not open. No tty left.',
+    'Terminal 2 could not open.',
+  ])
+  // The user closed this one first.
+  await terminals.close('terminal-3')
+  await requests[2]!.refuse('No tty left')
+  expect(refusals).toHaveLength(2)
 })
 
 test('what the console sends once Terminal 1 has the keyboard is for Terminal 1', async () => {

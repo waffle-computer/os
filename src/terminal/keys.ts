@@ -1,4 +1,5 @@
 import type { Terminal, TerminalInputEvent, TerminalKeyInput } from 'ghostty-webgpu'
+import { APPLE } from './platform'
 
 const Type = { Key: 'key', Text: 'text' } as const
 const Decision = { Claim: 'claim', Pass: 'pass' } as const
@@ -6,6 +7,16 @@ const Action = { Press: 'press', Repeat: 'repeat', Release: 'release' } as const
 const UNKNOWN = 'unknown'
 const LETTER = /^[a-z]$/i
 const NON_STROKE = /^(Alt|Control|Shift|Meta|CapsLock|NumLock|AltGraph|Dead|Process|Unidentified)$/
+
+/** Command with these scrolls to the prompt before or after, as in Ghostty on a Mac. */
+const PROMPT_JUMPS: Readonly<Record<string, number>> = { ArrowUp: -1, ArrowDown: 1 }
+
+function promptJump(input: TerminalInputEvent): number | undefined {
+  if (!APPLE || input.type !== Type.Key || 'input' in input) return
+  const key = input.event
+  if (key.type !== 'keydown' || !key.metaKey || key.ctrlKey || key.altKey) return
+  return PROMPT_JUMPS[key.code]
+}
 
 /** A press of the key `code`, with no modifier but Ctrl. */
 export function stroke(code: string, control = false): TerminalKeyInput {
@@ -55,6 +66,11 @@ export function connectKeys(terminal: Terminal, changed: (armed: boolean) => voi
     changed(value)
   }
   const connection = terminal.connectInput((input) => {
+    const jump = promptJump(input)
+    if (jump) {
+      terminal.scrollByPrompt(jump)
+      return Decision.Claim
+    }
     if (!armed) return Decision.Pass
     const key = eligible(input)
     if (!key) return Decision.Pass

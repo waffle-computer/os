@@ -9,13 +9,7 @@ import {
   type ConfirmBar,
   type ConfirmRequestOptions,
 } from '../../src/ui/confirm-bar'
-import {
-  BOOT_NOTICE,
-  LiveConfirm,
-  Recovery,
-  RecoveryBanner,
-  StatusLine,
-} from '../../src/ui/recovery'
+import { NOTICE, LiveConfirm, Recovery, RecoveryBanner, StatusLine } from '../../src/ui/recovery'
 
 /** Records what Recovery shows; the real bar's DOM is covered by its own tests. */
 class BarSpy {
@@ -29,8 +23,8 @@ class BarSpy {
     this.activeId = options.id
   }
 
-  dismissBanner(id?: string): void {
-    if (id === undefined || id === this.activeId) this.activeId = undefined
+  dismissBanner(id: string): void {
+    if (id === this.activeId) this.activeId = undefined
   }
 
   request(options: ConfirmRequestOptions): Promise<boolean> {
@@ -268,11 +262,11 @@ describe('Recovery', () => {
     recovery.live(state, ShellReadiness.Ready)
     recovery.opened(state)
     const notice = only(bar)
-    expect(notice).toMatchObject({ id: BOOT_NOTICE, title: message })
+    expect(notice).toMatchObject({ id: NOTICE, title: message })
     expect(notice.takeFocus).toBeUndefined()
     // Ready is published again for the same boot: an open notice stays, a dismissed one is gone.
     recovery.live(state, ShellReadiness.Ready)
-    expect(bar.activeId).toBe(BOOT_NOTICE)
+    expect(bar.activeId).toBe(NOTICE)
     run(notice.actions[0])
     recovery.live(state, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
@@ -281,6 +275,19 @@ describe('Recovery', () => {
     recovery.booting()
     expect(bar.activeId).toBeUndefined()
     recovery.opened({ phase: Phase.Ready, backend: 'opfs' })
+    expect(bar.activeId).toBeUndefined()
+  })
+
+  test('a notice gives way to a later one, and the next boot clears it', () => {
+    const { bar, recovery } = setup()
+    recovery.notice('Terminal 2 could not open.')
+    recovery.notice('Terminal 3 could not open.')
+    expect(bar.banners.map(({ title }) => title)).toEqual([
+      'Terminal 2 could not open.',
+      'Terminal 3 could not open.',
+    ])
+    expect(bar.activeId).toBe(NOTICE)
+    recovery.booting()
     expect(bar.activeId).toBeUndefined()
   })
 
