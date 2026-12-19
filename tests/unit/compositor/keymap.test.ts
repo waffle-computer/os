@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { xkbKeymap } from '../../../src/compositor/xkb-keymap'
-import { KeyboardStateTracker, LayoutGroup, XkbModBit, type ModifierMasks } from '../../../src/wm'
+import { LayoutGroup, XkbModBit } from '../../../src/wm'
 import {
   ARABIC,
   DVORAK,
@@ -9,12 +9,12 @@ import {
   GERMAN,
   GREEK,
   HEBREW,
-  keyCodeOf,
   keyEvent,
   KEYBOARDS,
   keyOf,
   keysOf,
   namesLetter,
+  rightAltOf,
   RUSSIAN,
   shortcutKeyboardOf,
   shortcutKeyOf,
@@ -28,54 +28,11 @@ import {
   type SystemValue,
 } from '../wm/keyboards'
 import { createRandom } from './seeded-random'
-import { XkbReader } from './xkb-reader'
+import { Typist } from './typist'
 
 const DEAD_KEY = 'Dead'
 const SEEDS = 60
 const PRESSES = 400
-
-/** Types on a keyboard, and reads what an app makes of each press. */
-class Typist {
-  keyboard: Keyboard
-  takesText = false
-  readonly tracker: KeyboardStateTracker
-  readonly #system: SystemValue
-
-  constructor(keyboard: Keyboard, system: SystemValue) {
-    this.keyboard = keyboard
-    this.#system = system
-    this.tracker = new KeyboardStateTracker({
-      isMac: system === System.Mac,
-      takesText: () => this.takesText,
-    })
-  }
-
-  get keymaps(): number {
-    return this.tracker.layout.version
-  }
-
-  /** What an app gets for the press and what the key typed, or `null` if it types nothing. */
-  type(code: string, held: Held = {}): { got: string | null; masks: ModifierMasks } | null {
-    const key = keyOf(this.keyboard, this.#system, code, held)
-    return key === null ? null : this.press(code, key, held)
-  }
-
-  /** What an app gets for a shortcut with the key. */
-  shortcut(code: string, held: Held): string | null {
-    return this.press(code, shortcutKeyOf(this.keyboard, this.#system, code, held), held).got
-  }
-
-  press(code: string, key: string, held: Held = {}) {
-    if (held.third && this.#system !== System.Mac) {
-      this.tracker.onKeyDown(keyEvent(this.#system, 'AltRight', 'AltGraph', held))
-    }
-    const keyCode = keyCodeOf(this.keyboard, this.#system, code, key)
-    const down = this.tracker.onKeyDown(keyEvent(this.#system, code, key, held, keyCode))!
-    const got = new XkbReader(xkbKeymap(this.tracker.layout)).character(down.evdev, down.masks)
-    this.tracker.releaseAll()
-    return { got, masks: down.masks }
-  }
-}
 
 describe('an app gets what the user typed', () => {
   const cases: readonly [Keyboard, SystemValue, string, Held, string][] = [
@@ -307,6 +264,17 @@ describe('the keymap', () => {
     expect(symbols('AD01')).toContain('=[U0071, U0051, U0051, U0071]')
   })
 
+  test('keeps the layout when a letter comes with an accent', () => {
+    const typist = new Typist(FRENCH, System.Linux)
+    typist.typeAll(keysOf(FRENCH), [{}, { shift: true }])
+    const { keymaps } = typist
+    typist.press('BracketLeft', DEAD_KEY)
+    expect(typist.press('KeyE', 'ê').got).toBe('ê')
+    typist.typeAll(keysOf(FRENCH), [{}, { shift: true }])
+    // One for the accented letter, and one for the key without the accent.
+    expect(typist.keymaps).toBe(keymaps + 2)
+  })
+
   test('settles once every key was pressed', () => {
     for (const keyboard of KEYBOARDS) {
       const typist = new Typist(keyboard, keyboard.systems[0]!)
@@ -326,15 +294,39 @@ describe('the keymap', () => {
 })
 
 describe('random typists', () => {
+  const isLetter = (key: string) => /^\p{L}$/u.test(key)
+
   for (let seed = 1; seed <= SEEDS; seed++) {
     test(`seed ${seed}`, () => {
       const random = createRandom(seed)
       const system = random.pick(Object.values(System))
       const keyboards = KEYBOARDS.filter(({ systems }) => systems.includes(system))
       const typist = new Typist(random.pick(keyboards), system)
+      // Whether a letter has shown which layout it is, and whether an accent may hide that.
+      let isKnown = false
+      let hasAccent = false
       for (let count = 0; count < PRESSES; count++) {
-        if (random.chance(0.03)) typist.keyboard = random.pick(keyboards)
+        if (random.chance(0.03)) {
+          typist.keyboard = random.pick(keyboards)
+          isKnown = false
+        }
         if (random.chance(0.03)) typist.takesText = !typist.takesText
+        const { name } = typist.keyboard
+        if (system !== System.Mac && random.chance(0.05)) {
+          const { modifiers } = typist.pressWithRightAlt(random.pick(US_LETTER_KEYS))
+          const bit = rightAltOf(typist.keyboard) === 'Alt' ? XkbModBit.Mod1 : XkbModBit.Mod5
+          const what = { seed, count, name, system }
+          expect({ ...what, modifiers }).toEqual({ ...what, modifiers: [bit, bit, bit] })
+          hasAccent = false
+        }
+        if (isKnown && random.chance(0.1)) {
+          const code = random.pick(US_LETTER_KEYS)
+          const held = { ctrl: true, shift: random.chance(0.3) }
+          const want = keyOf(shortcutKeyboardOf(typist.keyboard), system, code, held)
+          const what = { seed, count, name, system, code, held }
+          expect({ ...what, got: typist.shortcut(code, held) }).toEqual({ ...what, got: want })
+          hasAccent = false
+        }
         const code = random.pick(keysOf(typist.keyboard))
         const held = {
           shift: random.chance(0.3),
@@ -345,7 +337,10 @@ describe('random typists', () => {
         const { keymaps } = typist
         const typed = typist.type(code, held)
         if (!typed || key === null) continue
-        const what = { seed, count, keyboard: typist.keyboard.name, system, code, held }
+        const isPlain = !held.shift && !held.third && !held.caps
+        isKnown ||= isPlain && !hasAccent && isLetter(key)
+        hasAccent = key === DEAD_KEY
+        const what = { seed, count, name, system, code, held }
         // Option with a character that is not ASCII is Alt with that key, outside a text field.
         if (typed.masks.depressed & XkbModBit.Mod1) {
           const letter = keyOf(typist.keyboard, system, code, {}) ?? ''

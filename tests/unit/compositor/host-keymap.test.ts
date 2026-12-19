@@ -11,6 +11,7 @@ import {
   keyCodeOf,
   keyEvent,
   keyOf,
+  keysOf,
   namesLetter,
   RUSSIAN,
   shortcutKeyboardOf,
@@ -145,22 +146,70 @@ describe('the keymap that apps get', () => {
     h.dispose()
   })
 
-  test('stays when its file cannot be made, and the press goes on', async () => {
-    let calls = 0
-    const createKeymap = async () => {
-      if (++calls > 1) throw new Error('no space left')
-      return 'keymap'
+  describe('whose file cannot be made', () => {
+    /** Types `a` on a French keyboard, for each of the files that fail in between. */
+    async function typeWhileFailing(failing: readonly number[], presses: number) {
+      const keymaps = new Map<string, string>()
+      let calls = 0
+      const createKeymap = async (bytes: Uint8Array) => {
+        if (failing.includes(++calls)) throw new Error('no space left')
+        keymaps.set(`keymap-${calls}`, new TextDecoder().decode(bytes))
+        return `keymap-${calls}`
+      }
+      const h = createHostHarness({ createKeymap }, { platform: System.Linux })
+      await mapToplevel(h)
+      h.host.handleWindowFocusChanged(WINDOW_ID)
+      const got: (string | null)[] = []
+      for (let press = 0; press < presses; press++) {
+        h.host.handleKeyDown(keyEvent(System.Linux, 'KeyQ', 'a', {}) as KeyboardEvent)
+        h.host.handleKeyUp(keyEvent(System.Linux, 'KeyQ', 'a', {}) as KeyboardEvent)
+        await h.flush()
+        const first = h.posted.find((message) => message.type === WorkerInType.Keymap)
+        if (first) got.push(charactersIn(h.posted, keymaps, first.handle).at(-1)!)
+      }
+      h.dispose()
+      return { got, calls, errors: h.errors }
     }
-    const h = createHostHarness({ createKeymap }, { platform: System.Linux })
-    await mapToplevel(h)
-    h.host.handleWindowFocusChanged(WINDOW_ID)
-    await h.flush()
-    h.posted.length = 0
-    h.host.handleKeyDown(keyEvent(System.Linux, 'KeyQ', 'a', {}) as KeyboardEvent)
-    await h.flush()
-    expect(typesOf(h.posted)).toEqual(PRESS)
-    expect(h.errors).toEqual(['Apps got no keyboard layout: Error: no space left'])
-    h.dispose()
+    const ERROR = 'Apps got no keyboard layout: Error: no space left'
+
+    test('lets the press go on, and the next one tries again', async () => {
+      const once = await typeWhileFailing([2], 3)
+      expect(once).toEqual({ got: ['q', 'a', 'a'], calls: 3, errors: [ERROR] })
+      const twice = await typeWhileFailing([2, 3], 4)
+      expect(twice).toEqual({ got: ['q', 'q', 'a', 'a'], calls: 4, errors: [ERROR, ERROR] })
+    })
+
+    test('is made with the first press if it was the first one', async () => {
+      const { got, calls } = await typeWhileFailing([1], 2)
+      expect({ got, calls }).toEqual({ got: ['a', 'a'], calls: 2 })
+    })
+
+    test('is not made again if a later one is on its way or there', async () => {
+      const files: { resolve: (handle: string) => void; reject: (error: Error) => void }[] = []
+      const createKeymap = () =>
+        new Promise<string>((resolve, reject) => files.push({ resolve, reject }))
+      const h = createHostHarness({ createKeymap }, { platform: System.Linux })
+      files[0]!.resolve('first')
+      await mapToplevel(h)
+      h.host.handleWindowFocusChanged(WINDOW_ID)
+      const down = (code: string, key: string) =>
+        h.host.handleKeyDown(keyEvent(System.Linux, code, key, {}) as KeyboardEvent)
+      down('KeyQ', 'a')
+      down('KeyW', 'z')
+      files[1]!.reject(new Error('no space left'))
+      await h.flush()
+      down('KeyE', 'e')
+      files[2]!.resolve('third')
+      await h.flush()
+      down('KeyR', 'r')
+      await h.flush()
+      expect(files).toHaveLength(3)
+      const handles = h.posted.flatMap((message) =>
+        message.type === WorkerInType.Keymap ? [message.handle] : [],
+      )
+      expect(handles).toEqual(['first', 'third'])
+      h.dispose()
+    })
   })
 
   test('has a character that a French Mac types with Option and Shift', async () => {
@@ -195,10 +244,13 @@ describe('the keymap that apps get', () => {
     const KEPT = new Set(['c', 'v', 'x', 't', 'w', 'r', 'l', 'n'])
     const SHORTCUTS: readonly Held[] = [CTRL, { ctrl: true, shift: true }, { meta: true }]
 
-    async function openAppFor(keyboard: Keyboard, platform: 'linux' | 'mac') {
+    async function openAppFor(first: Keyboard, platform: 'linux' | 'mac') {
       const { h, keymaps } = await openApp({ platform })
-      const latin = shortcutKeyboardOf(keyboard)
+      let keyboard = first
       let keymap = 'keymap-1'
+      const changeTo = (next: Keyboard) => {
+        keyboard = next
+      }
       const press = (code: string, key: string, held: Held) => {
         const event = keyEvent(platform, code, key, held, keyCodeOf(keyboard, platform, code, key))
         const result = h.host.handleKeyDown(event as KeyboardEvent)
@@ -221,6 +273,7 @@ describe('the keymap that apps get', () => {
       const expectShortcut = async (code: string, held: Held) => {
         const result = press(code, shortcutKeyOf(keyboard, platform, code, held), held)
         const got = await read()
+        const latin = shortcutKeyboardOf(keyboard)
         const isKept = KEPT.has(keyOf(latin, platform, code, {})!)
         expect({ code, held, got, result }).toEqual({
           code,
@@ -229,10 +282,11 @@ describe('the keymap that apps get', () => {
           result: isKept ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed,
         })
       }
-      return { h, type, expectShortcut }
+      return { h, changeTo, type, expectShortcut }
     }
 
-    const users = [US, HEBREW, RUSSIAN, GREEK, ARABIC, FRENCH, DVORAK].flatMap((keyboard) =>
+    const LAYOUTS = [US, HEBREW, RUSSIAN, GREEK, ARABIC, FRENCH, DVORAK]
+    const users = LAYOUTS.flatMap((keyboard) =>
       [System.Linux, System.Mac].map((platform) => ({ keyboard, platform })),
     )
     for (const { keyboard, platform } of users) {
@@ -249,6 +303,21 @@ describe('the keymap that apps get', () => {
         h.dispose()
       })
     }
+
+    const pairs = LAYOUTS.flatMap((from) =>
+      LAYOUTS.filter((to) => to !== from).map((to) => ({ from, to })),
+    )
+    test.each(pairs)('after a change from $from.name to $to.name', async ({ from, to }) => {
+      const { h, changeTo, type, expectShortcut } = await openAppFor(from, System.Linux)
+      for (const code of ['KeyV', 'KeyE']) await type(code)
+      changeTo(to)
+      const letters = shortcutKeyboardOf(to)
+      const paste = keysOf(letters).find((code) => keyOf(letters, System.Linux, code, {}) === 'v')!
+      for (const code of [paste, 'KeyQ', 'KeyW', 'KeyM', 'KeyZ']) {
+        for (const held of [CTRL, { ctrl: true, shift: true }]) await expectShortcut(code, held)
+      }
+      h.dispose()
+    })
   })
 
   describe('in a text field', () => {

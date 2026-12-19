@@ -305,6 +305,12 @@ export function keyCodeOf(
   return keyCodeOfCharacter(named[0] ?? us)
 }
 
+/** The `key` of the right Alt key outside a Mac, which is AltGr where it has characters. */
+export function rightAltOf({ keys }: Keyboard): 'Alt' | 'AltGraph' {
+  const hasThirdLevel = Object.values(keys).some((all) => Array.from(all).length > THIRD_LEVEL)
+  return hasThirdLevel ? 'AltGraph' : 'Alt'
+}
+
 /** Stands for the sign or foreign letter that Option makes of a key on a Mac. */
 const OPTION_CHARACTER = '√'
 

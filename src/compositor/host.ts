@@ -283,8 +283,8 @@ export class CompositorHost {
   >()
   readonly #textInputStates = new Map<number, TextInputStateEvent>()
   readonly #keyboard: KeyboardStateTracker
-  /** The version of the layout that apps have. */
-  #sentLayout = -1
+  /** The version of the layout that apps have, or get once its file is made. */
+  #sentLayout: number | null = null
   readonly #cursors = new CursorDomController()
   readonly #ime: ImeBridge
   readonly #popups: PopupLayer
@@ -600,12 +600,15 @@ export class CompositorHost {
   /** Tells apps what the keyboard types, ahead of everything that is posted after this. */
   #sendKeymap(): void {
     const { layout } = this.#keyboard
-    this.#sentLayout = layout.version
+    const { version } = layout
+    this.#sentLayout = version
     const bytes = xkbKeymapBytes(layout)
     const { byteLength: size } = bytes
     const making = this.#wayland.createKeymap(bytes).then(
       (handle) => ({ type: WorkerInType.Keymap, handle, size }),
       (error: unknown) => {
+        // The next press tries again, unless a later keymap is already on its way.
+        if (this.#sentLayout === version) this.#sentLayout = null
         if (!this.#disposed) this.#onError?.(`Apps got no keyboard layout: ${String(error)}`)
         return null
       },

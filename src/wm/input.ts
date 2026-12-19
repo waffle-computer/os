@@ -3,7 +3,9 @@ import {
   KeyboardLayout,
   KeyLevel,
   LayoutGroup,
+  RightAlt,
   type LayoutGroupValue,
+  type RightAltValue,
   type TypedKey,
 } from './keyboard-layout'
 import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from './option-key'
@@ -225,8 +227,8 @@ export interface ModifierMasks {
   readonly group: number
 }
 
-const ALT_GRAPH_KEY = 'AltGraph'
 const RIGHT_ALT_CODE = 'AltRight'
+const RIGHT_ALT_ROLES = Object.values(RightAlt)
 /** What `KeyboardEvent.keyCode` is for the keys with Latin letters, which is their capital. */
 const LETTER_KEY_CODES = { First: 65, Last: 90 } as const
 const SHORTCUT_MODIFIERS = XkbModBit.Control | XkbModBit.Mod1 | XkbModBit.Mod4
@@ -258,6 +260,8 @@ export class KeyboardStateTracker {
   readonly layout = new KeyboardLayout()
   readonly #options: KeyboardStateOptions
   readonly #heldCodes = new Map<string, number>()
+  /** What the right Alt key was at its last press, if the browser said so. */
+  #rightAlt: RightAltValue | null = null
   #group: LayoutGroupValue = LayoutGroup.Typed
 
   constructor(options: KeyboardStateOptions) {
@@ -275,10 +279,15 @@ export class KeyboardStateTracker {
     const evdev = mapKeyboardCodeToEvdev(code)
     if (evdev === null || this.#heldCodes.has(code)) return null
     this.#heldCodes.set(code, evdev)
-    if (code === RIGHT_ALT_CODE && key === ALT_GRAPH_KEY) this.layout.addThirdLevelKey()
+    if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
     const masks = this.deriveModifiers(event)
     this.#group = this.layout.press(this.#typedKey(event, masks))
     return { evdev, masks: { ...masks, group: this.#group } }
+  }
+
+  #pressRightAlt(key: string): void {
+    this.#rightAlt = RIGHT_ALT_ROLES.find((role) => role === key) ?? null
+    if (this.#rightAlt) this.layout.pressRightAlt(this.#rightAlt)
   }
 
   #typedKey(event: KeyEventLike, masks: ModifierMasks): TypedKey {
@@ -288,8 +297,8 @@ export class KeyboardStateTracker {
       character: this.#characterOf(event, masks),
       isShortcut: (masks.depressed & SHORTCUT_MODIFIERS) !== 0,
       shortcutLetter: shortcutLetterOf(event),
-      // A Mac does so with Command.
-      mayOmitShift: this.#options.isMac && event.metaKey,
+      hasCommand: this.#options.isMac && event.metaKey,
+      rightAlt: this.#heldCodes.has(RIGHT_ALT_CODE) ? this.#rightAlt : null,
     }
   }
 
@@ -347,7 +356,7 @@ export class KeyboardStateTracker {
   #isThirdLevel(event: KeyEventLike): boolean {
     const { isMac, takesText } = this.#options
     if (isMac) return typesWithOption(event, takesText())
-    if (event.getModifierState(ALT_GRAPH_KEY)) return true
+    if (event.getModifierState(RightAlt.ThirdLevel)) return true
     return this.layout.hasThirdLevelKey && this.#heldCodes.has(RIGHT_ALT_CODE)
   }
 }
