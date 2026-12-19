@@ -159,6 +159,7 @@ class Shell implements ShellWmCallbacks {
       reopen: () => this.#reopen(),
       eraseWorkspace: () => this.#eraseWorkspace(),
       startFresh: () => this.#startFresh(),
+      eraseStorage: () => this.#eraseStorage(),
       settleFailedReset: (retry) => this.#settleFailedReset(retry),
       report: (message) => this.#report(message),
     })
@@ -412,6 +413,11 @@ class Shell implements ShellWmCallbacks {
   #startFresh(): void {
     this.#bootAgain()
     void this.#session?.startFresh()
+  }
+
+  #eraseStorage(): void {
+    this.#bootAgain()
+    void this.#session?.eraseStorage()
   }
 
   #bootAgain(): void {

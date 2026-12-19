@@ -19,6 +19,9 @@ import { ShellMode } from '../../src/wm'
 
 const CLEARED = "The browser's data for this site was cleared."
 const START_FRESH = 'Start fresh'
+const ERASE = 'Erase and start fresh'
+const FILES_REMAIN = 'Files may still be there'
+const BY_HAND = "in the browser's settings"
 const ERROR_BANNER = 'error'
 /** A page of the site that does not boot Waffle OS. */
 const QUIET_PAGE = '/notices/runtime/LICENSE'
@@ -27,6 +30,10 @@ const NEW_FILE = '/home/user/from-after-the-clear'
 const CHROMIUM = 'chromium'
 /** Everything the browser keeps for the site, as its settings offer to clear. */
 const EVERY_TYPE = 'all'
+/** Only its files, so what it noted in localStorage stays. */
+const ONLY_FILES = 'file_systems'
+/** What src/session/site-data.ts notes once a system ran. */
+const FILES_KEY = 'waffle-os-has-files'
 /** Generous: broken storage answers only after 12 seconds, and a start may have to ask twice. */
 const SETTLE_TIMEOUT_MS = 150_000
 const FOCUS_INTERVAL_MS = 250
@@ -89,11 +96,11 @@ async function clearSite(context: BrowserContext, page: Page, users: readonly Pa
   await clearing
 }
 
-async function clearOnce(context: BrowserContext, page: Page) {
+async function clearOnce(context: BrowserContext, page: Page, types = EVERY_TYPE) {
   if (await page.evaluate(() => 'userAgentData' in navigator)) {
     const cdp = await context.newCDPSession(page)
     const { origin } = new URL(page.url())
-    await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: EVERY_TYPE })
+    await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: types })
     await cdp.detach()
     return
   }
@@ -105,7 +112,7 @@ async function clearOnce(context: BrowserContext, page: Page) {
 }
 
 const startFresh = (page: Page) =>
-  confirmBar(page, ERROR_BANNER).getByRole('button', { name: START_FRESH })
+  confirmBar(page, ERROR_BANNER).getByRole('button', { name: START_FRESH, exact: true })
 
 async function pressIfShown(page: Page) {
   const button = startFresh(page)
@@ -150,6 +157,15 @@ async function runAgain(page: Page): Promise<readonly string[]> {
   }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: [1_000] })
   await ready(page)
   return pressed
+}
+
+/** Counts the requests to clear the site from now on. */
+function countClears(context: BrowserContext): () => number {
+  let requests = 0
+  context.on('request', (request) => {
+    if (request.url().endsWith(CLEAR_SITE_DATA_PATH)) requests++
+  })
+  return () => requests
 }
 
 /** The workspace is new, takes a file, and still has it after a reload. */
@@ -290,11 +306,8 @@ test('a page whose system was stopped before the clear runs one again', async ({
 test.describe('storage that the clear left broken', () => {
   test.skip(({ browserName }) => browserName !== CHROMIUM, 'Only Chromium breaks this way')
 
-  /**
-   * Chromium's recipe for broken storage: one create through a directory handle from before a
-   * clear of every storage type. A busy page makes such a call only now and then.
-   */
-  async function breakStorage(context: BrowserContext, page: Page) {
+  /** Clear `types`, then create a file through a directory handle from before. */
+  async function clearUnderHandle(context: BrowserContext, page: Page, types: string) {
     const helper = await context.newPage()
     await helper.goto(QUIET_PAGE)
     const stale = await helper.evaluateHandle(
@@ -306,13 +319,22 @@ test.describe('storage that the clear left broken', () => {
       await volumePath(helper),
     )
     await page.goto('about:blank')
-    await clearSite(context, helper)
+    await clearOnce(context, helper, types)
     const created = await stale.evaluate((directory) =>
       directory.getFileHandle('probe', { create: true }).then(
         () => 'created',
         (error: unknown) => (error as DOMException).name,
       ),
     )
+    return { helper, created }
+  }
+
+  /**
+   * Chromium's recipe for broken storage: one create through a directory handle from before a
+   * clear of every storage type. A busy page makes such a call only now and then.
+   */
+  async function breakStorage(context: BrowserContext, page: Page) {
+    const { helper, created } = await clearUnderHandle(context, page, EVERY_TYPE)
     expect(created).toBe('NotFoundError')
     await helper.close()
   }
@@ -332,7 +354,7 @@ test.describe('storage that the clear left broken', () => {
     const route = `**${CLEAR_SITE_DATA_PATH}`
     await page.route(route, (request) => request.fulfill({ status: 404 }))
     await startFresh(page).click()
-    await expect(confirmBar(page, ERROR_BANNER)).toContainText("in the browser's settings", {
+    await expect(confirmBar(page, ERROR_BANNER)).toContainText(BY_HAND, {
       timeout: SETTLE_TIMEOUT_MS,
     })
     await expectCleared(page)
@@ -344,6 +366,123 @@ test.describe('storage that the clear left broken', () => {
     await expectUsable(page)
   })
 
+  test('does not come from clearing only the files, and a page boots by itself', async ({
+    context,
+    page,
+  }) => {
+    await open(page)
+    await save(page, OLD_FILE, 'old')
+    const { helper, created } = await clearUnderHandle(context, page, ONLY_FILES)
+    expect(created).toBe('NotFoundError')
+    // The note of the system that ran outlives its files here, and must not be in the way.
+    expect(await helper.evaluate((key) => localStorage.getItem(key), FILES_KEY)).not.toBeNull()
+    await open(page)
+    await expectUsable(page)
+  })
+
+  /**
+   * Broken storage whose note says that a system ran. This takes a clear just before a starting
+   * system writes its note. None of 45 clears timed for that broke the storage, and clearing only
+   * the files leaves it working, so this writes the note itself.
+   */
+  async function breakStorageWithFiles(context: BrowserContext, page: Page) {
+    await open(page)
+    await save(page, OLD_FILE, 'old')
+    await breakStorage(context, page)
+    await page.goto(QUIET_PAGE)
+    await page.evaluate((key) => localStorage.setItem(key, 'a system'), FILES_KEY)
+    await expectBroken(page)
+  }
+
+  const eraseButton = (page: Page) =>
+    confirmBar(page, ERROR_BANNER).getByRole('button', { name: ERASE })
+
+  async function expectEraseOffered(page: Page) {
+    await startFresh(page).click()
+    await expect(confirmBar(page, ERROR_BANNER)).toContainText(FILES_REMAIN, {
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    await expect(eraseButton(page)).toBeVisible()
+    await expect(startFresh(page)).toHaveCount(0)
+    expect((await settled(page)).remedy).toBe(Remedy.EraseStorage)
+  }
+
+  test('that may have files is erased only by a button that says so', async ({ context, page }) => {
+    await breakStorageWithFiles(context, page)
+    const clears = countClears(context)
+    await expectEraseOffered(page)
+    // Enter only tries again, which finds the same.
+    await page.keyboard.press('Enter')
+    await expectCleared(page)
+    await expectEraseOffered(page)
+    expect(clears()).toBe(0)
+
+    const route = `**${CLEAR_SITE_DATA_PATH}`
+    await page.route(route, (request) => request.fulfill({ status: 404 }))
+    await eraseButton(page).click()
+    const banner = confirmBar(page, ERROR_BANNER)
+    await expect(banner).toContainText(BY_HAND, { timeout: SETTLE_TIMEOUT_MS })
+    await expect(banner).toContainText(FILES_REMAIN)
+    await page.unroute(route)
+
+    await eraseButton(page).click()
+    await ready(page)
+    expect(clears()).toBe(2)
+    await expectUsable(page)
+  })
+
+  /** Hold the next root `page` asks for, so that its check goes on with one from before a clear. */
+  function holdRoot(page: Page) {
+    return page.evaluateHandle(() => {
+      const { prototype } = StorageManager
+      const { getDirectory } = prototype
+      const held = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<void>()
+      prototype.getDirectory = async function () {
+        prototype.getDirectory = getDirectory
+        const root = await getDirectory.call(this)
+        held.resolve()
+        await gate.promise
+        return root
+      }
+      return { held: held.promise, release: gate.resolve }
+    })
+  }
+
+  for (const { when, during } of [
+    { when: 'before the user presses erase', during: false },
+    { when: 'while the erase checks the storage', during: true },
+  ]) {
+    test(`that was cleared and used again ${when} keeps the new files`, async ({
+      context,
+      page,
+    }) => {
+      await breakStorageWithFiles(context, page)
+      await expectEraseOffered(page)
+      const clears = countClears(context)
+      const root = during ? await holdRoot(page) : undefined
+      if (root) {
+        await eraseButton(page).click()
+        await root.evaluate(({ held }) => held)
+      }
+
+      const newer = await context.newPage()
+      await newer.goto(QUIET_PAGE)
+      await clearOnce(context, newer)
+      await open(newer)
+      await save(newer, NEW_FILE, 'kept')
+
+      if (root) await root.evaluate(({ release }) => release())
+      else await eraseButton(page).click()
+      await expect.poll(() => phaseOf(page), { timeout: SETTLE_TIMEOUT_MS }).toBe(Phase.Following)
+      expect(clears()).toBe(0)
+      await page.close()
+      await newer.reload()
+      await ready(newer)
+      expect(await readFile(newer, NEW_FILE)).toBe('kept')
+    })
+  }
+
   test('is cleared once when two tabs press, and never under the workspace that followed', async ({
     context,
     page,
@@ -352,21 +491,18 @@ test.describe('storage that the clear left broken', () => {
     await save(page, OLD_FILE, 'old')
     await breakStorage(context, page)
     const [second, late] = [await context.newPage(), await context.newPage()]
-    let requests = 0
-    context.on('request', (request) => {
-      if (request.url().endsWith(CLEAR_SITE_DATA_PATH)) requests++
-    })
+    const clears = countClears(context)
     for (const tab of [page, second, late]) await expectBroken(tab)
 
     await Promise.all([startFresh(page).click(), startFresh(second).click()])
     const leader = await settleByButton([page, second])
-    expect(requests).toBe(1)
+    expect(clears()).toBe(1)
     await save(leader, NEW_FILE, 'kept')
 
     // This tab still shows the failure from before the repair.
     await startFresh(late).click()
     await expect.poll(() => phaseOf(late), { timeout: SETTLE_TIMEOUT_MS }).toBe(Phase.Following)
-    expect(requests).toBe(1)
+    expect(clears()).toBe(1)
     await leader.reload()
     const last = await settleByButton([page, second, late])
     expect(await readFile(last, NEW_FILE)).toBe('kept')
@@ -380,20 +516,31 @@ test('storage that works is never cleared, whether or not another tab runs on it
   await open(page)
   await save(page, NEW_FILE, 'kept')
   const other = await follower(page, shellUrl('/', ShellMode.Console))
-  let requests = 0
-  context.on('request', (request) => {
-    if (request.url().endsWith(CLEAR_SITE_DATA_PATH)) requests++
-  })
+  const clears = countClears(context)
   // What "Start fresh" does in a tab whose starts wrongly reported broken storage.
   const repair = async () =>
     (await current(other)).evaluate((session) =>
       session['platform'].site.repairStorage(new AbortController().signal),
     )
-  expect(await repair()).toBe(StorageRepair.Working)
+  // What "Erase and start fresh" does in a tab that finds the storage broken.
+  const eraseBroken = async () =>
+    (await current(other)).evaluate(async (session) => {
+      const { prototype } = FileSystemDirectoryHandle
+      const { getDirectoryHandle } = prototype
+      prototype.getDirectoryHandle = () =>
+        Promise.reject(new DOMException('broken', 'InvalidStateError'))
+      const erased = session['platform'].site.eraseStorage(new AbortController().signal)
+      return erased.finally(() => {
+        prototype.getDirectoryHandle = getDirectoryHandle
+      })
+    })
+  expect(await repair()).toBe(StorageRepair.Running)
+  expect(await eraseBroken()).toBe(StorageRepair.Running)
   await page.close()
   await ready(other)
+  await closeSession(other)
   expect(await repair()).toBe(StorageRepair.Working)
-  expect(requests).toBe(0)
+  expect(clears()).toBe(0)
   await other.reload()
   await ready(other)
   expect(await readFile(other, NEW_FILE)).toBe('kept')

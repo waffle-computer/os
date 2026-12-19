@@ -16,6 +16,7 @@ export class Attempt {
   private failures: unknown[] = []
   private power?: PowerAction
   private reachedReady = false
+  private ended?: () => void
 
   get signal(): AbortSignal {
     return this.controller.signal
@@ -65,8 +66,10 @@ export class Attempt {
     return this.power
   }
 
-  markRan(): void {
+  /** The system runs. `ended` is called once its runtime is gone. */
+  markRan(ended: () => void): void {
     this.reachedReady = true
+    this.ended = ended
   }
 
   /** The boot reached Ready, so programs ran on its storage. */
@@ -96,7 +99,7 @@ export class Attempt {
   /** Dispose the runtime, once, as a step; every caller waits for the same disposal. */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= this.step(() => this.held?.dispose())
+    this.disposal ??= this.step(() => this.held?.dispose()).then(() => this.ended?.())
     return this.disposal
   }
 

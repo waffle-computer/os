@@ -45,7 +45,8 @@ export const busy = new VfsError(
 /** What the fixture's site records in `events`. */
 export const REPAIR = 'repair storage'
 export const RELOAD = 'reload page'
-export const REMEMBER_FILES = 'remember files'
+export const SYSTEM_RUNS = 'system runs'
+export const ERASE_STORAGE = 'erase storage'
 
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
 afterEach(async () => {
@@ -680,11 +681,16 @@ export function fixture(
       return presence
     },
     site: {
-      rememberFiles() {
-        events.push(REMEMBER_FILES)
+      systemRuns() {
+        events.push(SYSTEM_RUNS)
+        return () => {}
       },
       async repairStorage() {
         events.push(REPAIR)
+        return StorageRepair.Cleared
+      },
+      async eraseStorage() {
+        events.push(ERASE_STORAGE)
         return StorageRepair.Cleared
       },
       // As a page that is on its way out: nothing settles any more.

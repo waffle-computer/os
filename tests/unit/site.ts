@@ -6,28 +6,44 @@ const BROKEN = new DOMException(
   'InvalidStateError',
 )
 
+interface HeldLock {
+  readonly name: string
+  readonly shared: boolean
+  readonly released: Promise<void>
+}
+
 /** A site whose storage a clear may have broken: nothing can be created until it is cleared. */
 export class Site {
   failure: Error | undefined = BROKEN
   estimate: StorageEstimate & { usageDetails?: object } = { usage: 0, usageDetails: {} }
   local: Map<string, string> | undefined = new Map()
   clears = 0
+  /** How often a root from before a clear was used, which can delete new files in Chromium. */
+  staleUses = 0
   reloads = 0
   answer = () => new Response(null, { headers: { [CLEAR_SITE_DATA_HEADER]: CLEAR_STORAGE } })
   readonly directories = new Set<string>()
   readonly requests: { readonly path: string; readonly method: string | undefined }[] = []
-  private held: Promise<unknown> = Promise.resolve()
+  private readonly locks: HeldLock[] = []
 
   /** One tab's browser; every tab of the site shares the storage and the locks. */
   readonly host = {
     storage: {
-      getDirectory: async () => ({
-        getDirectoryHandle: async (name: string) => {
-          if (this.failure) throw this.failure
-          this.directories.add(name)
-        },
-        removeEntry: async (name: string) => void this.directories.delete(name),
-      }),
+      getDirectory: async () => {
+        const { clears } = this
+        return {
+          getDirectoryHandle: async (name: string) => {
+            // As in Chromium, a root from before a clear fails like broken storage.
+            if (clears !== this.clears) {
+              this.staleUses++
+              throw BROKEN
+            }
+            if (this.failure) throw this.failure
+            this.directories.add(name)
+          },
+          removeEntry: async (name: string) => void this.directories.delete(name),
+        }
+      },
       estimate: async () => this.estimate,
     },
     localStorage: () => {
@@ -39,11 +55,8 @@ export class Site {
       }
     },
     locks: {
-      request: (_name: string, _options: LockOptions, work: () => Promise<unknown>) => {
-        const result = this.held.then(work)
-        this.held = result.catch(() => {})
-        return result
-      },
+      request: (name: string, options: LockOptions, work: (lock: object | null) => unknown) =>
+        this.withLock({ name, shared: options.mode === 'shared' }, options, work),
     },
     fetch: async (path: string, { method }: RequestInit) => {
       this.requests.push({ path, method })
@@ -57,7 +70,28 @@ export class Site {
     },
   } as unknown as SiteDataHost
 
-  private clear(): void {
+  private async withLock(
+    wanted: Pick<HeldLock, 'name' | 'shared'>,
+    { ifAvailable }: LockOptions,
+    work: (lock: object | null) => unknown,
+  ): Promise<unknown> {
+    const { name, shared } = wanted
+    const blocker = () => this.locks.find((held) => held.name === name && !(shared && held.shared))
+    if (ifAvailable && blocker()) return work(null)
+    for (let held = blocker(); held; held = blocker()) await held.released
+    const { promise: released, resolve: release } = Promise.withResolvers<void>()
+    const lock = { ...wanted, released }
+    this.locks.push(lock)
+    try {
+      return await work(lock)
+    } finally {
+      this.locks.splice(this.locks.indexOf(lock), 1)
+      release()
+    }
+  }
+
+  /** What a clear of every storage type does, asked for here or in the browser's settings. */
+  clear(): void {
     this.clears++
     this.failure = undefined
     this.directories.clear()

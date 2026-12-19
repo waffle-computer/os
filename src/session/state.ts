@@ -28,6 +28,11 @@ export const Remedy = {
   EraseWorkspace: 'erase-workspace',
   /** The site's data was cleared: nothing is left to lose, and a new page boots an empty workspace. */
   StartFresh: 'start-fresh',
+  /**
+   * The browser cannot open the site's storage and files may still be in it. Only the user may
+   * decide to delete them, so this is never what a key does.
+   */
+  EraseStorage: 'erase-storage',
 } as const
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
 

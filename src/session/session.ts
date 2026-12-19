@@ -42,6 +42,7 @@ import {
   checkSupport,
   describe,
   endsWait,
+  eraseFailure,
   type FailureFields,
   failure as failedFields,
   FILES_REMAIN,
@@ -109,6 +110,7 @@ const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
 const STARTING_FRESH_MESSAGE = 'Starting a fresh workspace.'
+const ERASING_STORAGE_MESSAGE = 'Erasing the files and starting a fresh workspace.'
 const RELOADING_MESSAGE = 'Loading the page again.'
 const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const BOOT_FAILED = 'Waffle OS did not boot.'
@@ -124,6 +126,11 @@ interface BootPlan {
 
 /** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
 const SETTLED: readonly Phase[] = [Phase.Ready, Phase.Following, Phase.Failed, Phase.Closed]
+
+/** What to show when a repair left the storage alone. Any other result needs only a new page. */
+function refusal(repair: StorageRepair): FailureFields | undefined {
+  return repair === StorageRepair.HoldsFiles ? FILES_REMAIN : undefined
+}
 
 function aborted(signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve()
@@ -220,9 +227,9 @@ const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
  * - a close (`close`, or a guest exit) owns `closing`, set before any abort or state change. It
  *   aborts the current attempt, then waits for the transition under way. Another close meanwhile
  *   returns the same promise;
- * - a start (`open`, `eraseWorkspace`, `startFresh`, a retry) or `resetHome` owns `transition`, set before the
- *   state it starts in is shown and cleared before the settled state that ends it is announced. A
- *   start or reset meanwhile returns the one in flight;
+ * - a start (`open`, `eraseWorkspace`, `startFresh`, `eraseStorage`, a retry) or `resetHome` owns
+ *   `transition`, set before the state it starts in is shown and cleared before the settled state
+ *   that ends it is announced. A start or reset meanwhile returns the one in flight;
  * - an open during a close does not open: it settles with the close, and the caller opens again.
  * `onChange` hears of each state only once the operation publishing it yields (`Announcer`).
  */
@@ -375,7 +382,22 @@ export class Session {
     if (code !== VfsErrorCode.StorageRestartRequired || !this.brokenTwice)
       return this.startInNewPage(STARTING_FRESH_MESSAGE, { message, code, remedy })
     const failed = { message, code, remedy }
-    return this.start(() => this.repairAndReload(failed), STARTING_FRESH_MESSAGE)
+    const repair = (signal: AbortSignal) =>
+      this.platform.site.repairStorage(signal).then(refusal, repairFailure)
+    return this.start(() => this.repairAndReload(repair, failed), STARTING_FRESH_MESSAGE)
+  }
+
+  /**
+   * Delete the files that may remain in storage the browser cannot open, as the user chose, and
+   * start an empty workspace in a new page. Settles only if that fails, with the reason.
+   */
+  eraseStorage(): Promise<void> {
+    const { phase, remedy, code, message } = this.state
+    if (phase !== Phase.Failed || remedy !== Remedy.EraseStorage) return Promise.resolve()
+    const failed = { message, code, remedy }
+    const erase = (signal: AbortSignal) =>
+      this.platform.site.eraseStorage(signal).then(refusal, eraseFailure)
+    return this.start(() => this.repairAndReload(erase, failed), ERASING_STORAGE_MESSAGE)
   }
 
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
@@ -637,20 +659,14 @@ export class Session {
     }
   }
 
-  /** Clear storage the kernel found broken, if it still is and has no files, then reload. */
-  private async repairAndReload(failed: FailureFields): Promise<void> {
+  /** Have `repair` clear storage the kernel found broken, then reload unless it was refused. */
+  private async repairAndReload(
+    repair: (signal: AbortSignal) => Promise<FailureFields | undefined>,
+    failed: FailureFields,
+  ): Promise<void> {
     const { signal } = this.attempt
     if (signal.aborted) return
-    const { site } = this.platform
-    const refused = await Promise.race([
-      site
-        .repairStorage(signal)
-        .then(
-          (repair) => (repair === StorageRepair.HoldsFiles ? FILES_REMAIN : undefined),
-          repairFailure,
-        ),
-      aborted(signal).then(() => undefined),
-    ])
+    const refused = await Promise.race([repair(signal), aborted(signal).then(() => undefined)])
     if (signal.aborted) return
     if (refused) {
       this.publish({ phase: Phase.Failed, ...refused })
@@ -783,8 +799,7 @@ export class Session {
       )
 
       const bootId = this.nextBootId++
-      attempt.markRan()
-      this.platform.site.rememberFiles()
+      attempt.markRan(this.platform.site.systemRuns())
       this.publish({
         phase: Phase.Ready,
         bootId,

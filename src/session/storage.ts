@@ -57,6 +57,10 @@ const CLEARED_MESSAGE = "The browser's data for this site was cleared."
 const UNSAVED = 'The files in Waffle OS are gone, including any that were not saved yet.'
 const CLEAR_BY_HAND =
   "Clear this site's data once more in the browser's settings, then reload the page."
+const ERASE_BY_HAND =
+  "Erasing them did not work. To erase them, clear this site's data in the browser's settings, " +
+  'then reload the page.'
+
 interface Advice {
   readonly lead?: string
   readonly hint?: string
@@ -98,13 +102,24 @@ function classify(error: unknown): StorageVerdict | undefined {
 
 export type FailureFields = Pick<State, 'message' | 'code' | 'detail' | 'remedy'>
 
-/** Broken storage that nothing may clear: it can still have files. */
+const FILES_REMAIN_MESSAGE =
+  "The browser can't open its storage for this site. Files may still be there, and may come back " +
+  'after you restart the browser.'
+
+/** Broken storage that only the user may have cleared: it can still have files. */
 export const FILES_REMAIN: FailureFields = {
-  message:
-    "The browser's storage for this site stopped working, but it may still have files. " +
-    'Close every tab of this site and restart the browser, then retry.',
+  message: sentences(FILES_REMAIN_MESSAGE, 'Erasing deletes them for good.'),
   code: VfsErrorCode.StorageRestartRequired,
-  remedy: Remedy.Retry,
+  remedy: Remedy.EraseStorage,
+}
+
+/** The Failed state fields when erasing those files failed for `reason`. */
+export function eraseFailure(reason: unknown): FailureFields {
+  return {
+    ...FILES_REMAIN,
+    message: sentences(FILES_REMAIN_MESSAGE, ERASE_BY_HAND),
+    detail: describe(reason),
+  }
 }
 
 /** The site's data was cleared, so nothing that was stored is left. Only a new page starts again. */

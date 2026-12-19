@@ -42,6 +42,7 @@ const RecoveryAction = {
   Retry: 'retry',
   Erase: 'erase',
   StartFresh: 'start-fresh',
+  EraseStorage: 'erase-storage',
   Dismiss: 'dismiss',
 } as const
 
@@ -88,6 +89,8 @@ export interface RecoveryActions {
   eraseWorkspace(): void
   /** Starts an empty workspace after the browser's data for the site was cleared. */
   startFresh(): void
+  /** Deletes the files in storage the browser cannot open, then starts an empty workspace. */
+  eraseStorage(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
   settleFailedReset(retry: boolean): Promise<void>
   /** Prints an error on the console. */
@@ -207,21 +210,15 @@ export class Recovery {
   }
 
   /**
-   * Retry on Enter. A damaged workspace also offers to erase it: a button only, never a key, since
-   * erasing cannot be undone. Once the site's data was cleared nothing is left to retry or lose,
+   * Retry on Enter. A damaged workspace, or storage the browser cannot open, also offers to erase
+   * it: a button only, never a key, since erasing cannot be undone. Once the site's data was cleared nothing is left to retry or lose,
    * so Enter starts fresh.
    */
   #remedies(state: State): BannerAction[] {
     if (state.remedy === Remedy.StartFresh) return [this.#startFreshAction()]
     const retry = this.#retryAction(RecoveryAction.Retry)
-    if (state.remedy !== Remedy.EraseWorkspace) return [retry]
-    const erase: BannerAction = {
-      id: RecoveryAction.Erase,
-      label: 'Erase workspace',
-      danger: true,
-      onClick: () => this.#actions.eraseWorkspace(),
-    }
-    return [{ ...retry, primary: false }, erase]
+    const erase = this.#eraseAction(state.remedy)
+    return erase ? [{ ...retry, primary: false }, erase] : [retry]
   }
 
   /** Aborts a pending failed-reset question (the session is stopping). */
@@ -285,6 +282,24 @@ export class Recovery {
         onClick: () => this.#actions.reopen(),
       },
     ])
+  }
+
+  #eraseAction(remedy: Remedy | undefined): BannerAction | undefined {
+    if (remedy === Remedy.EraseWorkspace) {
+      return {
+        id: RecoveryAction.Erase,
+        label: 'Erase workspace',
+        danger: true,
+        onClick: () => this.#actions.eraseWorkspace(),
+      }
+    }
+    if (remedy !== Remedy.EraseStorage) return undefined
+    return {
+      id: RecoveryAction.EraseStorage,
+      label: 'Erase and start fresh',
+      danger: true,
+      onClick: () => this.#actions.eraseStorage(),
+    }
   }
 
   #startFreshAction(): BannerAction {

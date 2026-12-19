@@ -3,7 +3,15 @@ import { OwnerLossReason, VfsError, VfsErrorCode, type OwnerLoss } from '@waffle
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import { siteData, StorageRepair } from '../../src/session/site-data'
 import { Phase, Remedy, type State } from '../../src/session/state'
-import { type FakePresence, fixture, joining, RELOAD, REMEMBER_FILES, REPAIR } from './fixture'
+import {
+  ERASE_STORAGE,
+  type FakePresence,
+  fixture,
+  joining,
+  RELOAD,
+  REPAIR,
+  SYSTEM_RUNS,
+} from './fixture'
 import { Site } from './site'
 
 type Harness = ReturnType<typeof fixture>
@@ -79,11 +87,20 @@ test('a running system that loses its storage says so, and that unsaved files we
   })
 })
 
-test('only a system that ran is remembered as having files', async () => {
+test('only a system that ran is announced, until its runtime is gone', async () => {
   const harness = fixture()
-  await harness.session.open()
-  expect(count(harness, REMEMBER_FILES)).toBe(1)
-  expect(count(await foundBroken(), REMEMBER_FILES)).toBe(0)
+  const { events, platform, session } = harness
+  const ended = 'system ended'
+  platform.site.systemRuns = () => {
+    events.push(SYSTEM_RUNS)
+    return () => void events.push(ended)
+  }
+  await session.open()
+  expect([count(harness, SYSTEM_RUNS), count(harness, ended)]).toEqual([1, 0])
+  await session.close()
+  expect(count(harness, ended)).toBe(1)
+  expect(events.indexOf(ended)).toBeGreaterThan(events.indexOf('dispose'))
+  expect(count(await foundBroken(), SYSTEM_RUNS)).toBe(0)
 })
 
 test('a fresh start shows progress at once and reloads once, however often it is pressed', async () => {
@@ -160,7 +177,7 @@ test('a file another page saved survives when the runtime wrongly reports broken
   const site = new Site()
   site.failure = undefined
   site.directories.add('waffle-disks-other')
-  siteData(site.host).rememberFiles()
+  siteData(site.host).systemRuns()()
 
   const harness = fixture()
   harness.platform.site = siteData(site.host)
@@ -197,15 +214,88 @@ test('broken storage that another tab repaired only reloads', async () => {
   expect(count(harness, RELOAD)).toBe(1)
 })
 
-test('broken storage that may have files is left alone and offers Retry', async () => {
+/** A session that found broken storage whose files only the user may delete. */
+async function foundFiles(): Promise<Harness> {
   const harness = await foundBroken()
-  const { session, platform } = harness
-  platform.site.repairStorage = async () => StorageRepair.HoldsFiles
+  harness.platform.site.repairStorage = async () => StorageRepair.HoldsFiles
+  await harness.session.startFresh()
+  return harness
+}
+
+test('broken storage that may have files is left alone until the user erases it', async () => {
+  const harness = await foundFiles()
+  const { session } = harness
+  expect(session.state).toEqual({
+    phase: Phase.Failed,
+    message:
+      "The browser can't open its storage for this site. Files may still be there, and may come " +
+      'back after you restart the browser. Erasing deletes them for good.',
+    code: VfsErrorCode.StorageRestartRequired,
+    remedy: Remedy.EraseStorage,
+  })
+  // The harmless start does nothing here, so it cannot be taken for the other one.
   await session.startFresh()
-  expect(session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Retry })
-  expect(session.state.message).toContain('may still have files')
-  expect(session.state.message).toContain('restart the browser')
+  expect([count(harness, ERASE_STORAGE), count(harness, RELOAD)]).toEqual([0, 0])
+
+  void session.eraseStorage()
+  expect(session.state.phase).toBe(Phase.Booting)
+  expect(session.state.message).toBeTruthy()
+  void session.eraseStorage()
+  await idle()
+  void session.eraseStorage()
+  await idle()
+  expect([count(harness, ERASE_STORAGE), count(harness, RELOAD)]).toEqual([1, 1])
+})
+
+test('Retry on storage that may have files starts normally and erases nothing', async () => {
+  const harness = await foundFiles()
+  const starts = harness.options.length
+  await harness.session.open()
+  expect(harness.options.length).toBeGreaterThan(starts)
+  expect(count(harness, ERASE_STORAGE)).toBe(0)
+})
+
+for (const repair of [StorageRepair.Running, StorageRepair.Working] as const) {
+  test(`storage found ${repair} when the user erases it is only opened in a new page`, async () => {
+    const harness = await foundFiles()
+    harness.platform.site.eraseStorage = async () => repair
+    void harness.session.eraseStorage()
+    await until(() => count(harness, RELOAD) === 1)
+    expect(harness.session.state.phase).toBe(Phase.Booting)
+  })
+}
+
+test('files that could not be erased keep the button, with the advice to clear by hand', async () => {
+  const harness = await foundFiles()
+  const { session, platform } = harness
+  const { eraseStorage } = platform.site
+  platform.site.eraseStorage = () => Promise.reject(new Error('No header (status 404).'))
+  await session.eraseStorage()
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: VfsErrorCode.StorageRestartRequired,
+    detail: 'No header (status 404).',
+    remedy: Remedy.EraseStorage,
+  })
+  expect(session.state.message).toContain('Files may still be there')
+  expect(session.state.message).toContain("in the browser's settings")
   expect(count(harness, RELOAD)).toBe(0)
+
+  platform.site.eraseStorage = eraseStorage
+  void session.eraseStorage()
+  await idle()
+  expect([count(harness, ERASE_STORAGE), count(harness, RELOAD)]).toEqual([1, 1])
+})
+
+test('nothing is erased where the session did not offer it', async () => {
+  const running = fixture()
+  await running.session.open()
+  for (const harness of [running, await lost(), await foundBroken()]) {
+    const { state } = harness.session
+    await harness.session.eraseStorage()
+    expect(harness.session.state).toBe(state)
+    expect([count(harness, ERASE_STORAGE), count(harness, RELOAD)]).toEqual([0, 0])
+  }
 })
 
 test('a server that does not clear the data gets the advice to clear it by hand', async () => {

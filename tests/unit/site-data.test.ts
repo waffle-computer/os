@@ -8,6 +8,8 @@ const MIB = 1024 * 1024
 const FALLBACK_PAGE = () => new Response('<!doctype html>')
 
 const live = () => new AbortController().signal
+/** Until a released lock is free again. */
+const released = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 test('broken storage without files is cleared by one POST to the site itself', async () => {
   const site = new Site()
@@ -43,9 +45,118 @@ for (const [title, local] of [
   test(`broken storage is never cleared after ${title}`, async () => {
     const site = new Site()
     site.local = local
-    siteData(site.host).rememberFiles()
+    siteData(site.host).systemRuns()()
+    await released()
     expect(await siteData(site.host).repairStorage(live())).toBe(StorageRepair.HoldsFiles)
     expect(site.requests).toEqual([])
+  })
+}
+
+test('the user can erase broken storage that may have files, by the same request', async () => {
+  const site = new Site()
+  site.estimate = { usage: 25 * MIB }
+  siteData(site.host).systemRuns()()
+  await released()
+  const tab = siteData(site.host)
+  // Nobody was asked yet, so nobody can have agreed.
+  expect(await tab.eraseStorage(live())).toBe(StorageRepair.HoldsFiles)
+  expect(site.requests).toEqual([])
+  expect(await tab.eraseStorage(live())).toBe(StorageRepair.Cleared)
+  expect(site.requests).toEqual([{ path: CLEAR_SITE_DATA_PATH, method: CLEAR_SITE_DATA_METHOD }])
+})
+
+test('the user who agreed to erase old files does not erase those of a later system', async () => {
+  const site = new Site()
+  const [tab, other] = [siteData(site.host), siteData(site.host)]
+  other.systemRuns()()
+  await released()
+  expect(await tab.repairStorage(live())).toBe(StorageRepair.HoldsFiles)
+  // It may run in a page that a clear gave other locks, so only its note tells.
+  other.systemRuns()()
+  await released()
+  expect(await tab.eraseStorage(live())).toBe(StorageRepair.Running)
+  expect(site.requests).toEqual([])
+})
+
+for (const way of ['repairStorage', 'eraseStorage'] as const) {
+  test(`${way} does not take a root from before a clear for broken storage`, async () => {
+    const site = new Site()
+    const tab = siteData(site.host)
+    siteData(site.host).systemRuns()()
+    await released()
+    expect(await tab.repairStorage(live())).toBe(StorageRepair.HoldsFiles)
+
+    const { getDirectory } = site.host.storage
+    site.host.storage.getDirectory = async () => {
+      site.host.storage.getDirectory = getDirectory
+      const root = await getDirectory()
+      // The browser's settings cleared the data, and another tab stored a file since.
+      site.clear()
+      site.directories.add('new')
+      return root
+    }
+    expect(await tab[way](live())).toBe(StorageRepair.Running)
+    expect(site.requests).toEqual([])
+    expect(site.staleUses).toBe(0)
+    expect(Array.from(site.directories)).toEqual(['new'])
+  })
+}
+
+test('a root from before a clear that left no trace is not taken for broken storage', async () => {
+  const site = new Site()
+  const { getDirectory } = site.host.storage
+  site.host.storage.getDirectory = async () => {
+    site.host.storage.getDirectory = getDirectory
+    const root = await getDirectory()
+    site.clear()
+    return root
+  }
+  expect(await siteData(site.host).repairStorage(live())).toBe(StorageRepair.Working)
+  expect(site.requests).toEqual([])
+})
+
+test('a server that does not answer is given up on, so it cannot clear the data later', async () => {
+  const site = new Site()
+  let request: AbortSignal | null | undefined
+  site.host.fetch = (_path, { signal }) => {
+    request = signal
+    return new Promise((_, reject) => {
+      signal!.addEventListener('abort', () => reject(signal!.reason as Error))
+    })
+  }
+  await expect(siteData(site.host, 0).repairStorage(live())).rejects.toThrow('timed out')
+  expect(request?.aborted).toBe(true)
+})
+
+test('erasing still needs storage that is broken, a server that clears it, and a session', async () => {
+  const site = new Site()
+  const { eraseStorage } = siteData(site.host)
+  await expect(eraseStorage(AbortSignal.abort(new Error('closed')))).rejects.toThrow('closed')
+  expect(site.requests).toEqual([])
+
+  site.answer = FALLBACK_PAGE
+  await expect(eraseStorage(live())).rejects.toThrow('did not clear the data')
+  expect(site.requests).toHaveLength(1)
+
+  site.failure = undefined
+  expect(await eraseStorage(live())).toBe(StorageRepair.Working)
+  expect(site.requests).toHaveLength(1)
+})
+
+for (const way of ['repairStorage', 'eraseStorage'] as const) {
+  test(`${way} clears nothing until every system of another tab is gone`, async () => {
+    const site = new Site()
+    const tab = siteData(site.host)
+    const ends = [siteData(site.host).systemRuns(), siteData(site.host).systemRuns()]
+    for (const end of ends) {
+      expect(await tab[way](live())).toBe(StorageRepair.Running)
+      end()
+      await released()
+    }
+    // Only the lock kept it from clearing: nothing else says that a system ran.
+    site.local?.clear()
+    expect(site.requests).toEqual([])
+    expect(await tab[way](live())).toBe(StorageRepair.Cleared)
   })
 }
 
@@ -60,15 +171,15 @@ for (const [what, estimate] of [
   })
 }
 
-test('nothing is cleared once another tab runs a system, even one that starts during the check', async () => {
+test('nothing is repaired once another tab starts a system during the check', async () => {
   const site = new Site()
   const [tab, other] = [siteData(site.host), siteData(site.host)]
   const { estimate } = site.host.storage
   site.host.storage.estimate = async () => {
-    other.rememberFiles()
+    other.systemRuns()
     return estimate()
   }
-  expect(await tab.repairStorage(live())).toBe(StorageRepair.HoldsFiles)
+  expect(await tab.repairStorage(live())).toBe(StorageRepair.Running)
   expect(site.requests).toEqual([])
 })
 
