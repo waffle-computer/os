@@ -147,6 +147,10 @@ test('a 44 px title stays above the same mount when the view is replaced', async
   })
   await button(page, 'Rebind').click()
   await check(44)
+  await button(page, 'Mixed').click()
+  await check(44)
+  await button(page, 'Custom').click()
+  await check(44)
   await button(page, 'Phone').click()
   await check(0)
 })
@@ -155,6 +159,7 @@ test('a retained button accepts fresh mouse and keyboard activation after a mid-
   page,
 }) => {
   await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+  await button(page, 'Custom').click()
   const maximize = page.getByRole('button', { name: /^Maximize/ })
   const restore = page.getByRole('button', { name: /^Restore/ })
   await expect(maximize).toHaveCount(2)
@@ -179,6 +184,7 @@ test.describe('on a touchscreen', () => {
 
   test('the first tap after replacing the presentation must start in it', async ({ page }) => {
     await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+    await button(page, 'Custom').click()
     const maximize = page.getByRole('button', { name: /^Maximize/ }).last()
     const rebind = await button(page, 'Rebind').elementHandle()
     await maximize.evaluate((node, replace) => {
@@ -220,12 +226,15 @@ for (const during of ['click', 'first title click', 'second press', 'dblclick'])
   }) => {
     await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
     const stage = page.getByRole('main')
+    await button(page, 'Custom').click()
     const maximize = page.getByRole('button', { name: /^Maximize/ })
-    const title = stage.getByText('Tools', { exact: true }).first()
+    const title = page.getByTestId('title-Tools')
+    const held = await (during === 'click' ? maximize.last() : title).elementHandle()
     await rebindDuringCapture(page, during)
     if (during === 'click') await maximize.last().click()
     else await title.dblclick()
     await expect(stage).toHaveAttribute('data-swapped', during)
+    expect(await held.evaluate((el) => el.isConnected)).toBe(true)
     await rendered(page)
     expect(await maximize.count()).toBe(2)
     if (during === 'click') await maximize.last().click()
@@ -236,3 +245,202 @@ for (const during of ['click', 'first title click', 'second press', 'dblclick'])
     await expect(maximize).toHaveCount(2)
   })
 }
+
+test.describe('frame parts', () => {
+  test.use({ viewport: { width: 1400, height: 900 }, reducedMotion: 'reduce' })
+  test.beforeEach(async ({ page }) => {
+    await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+    await expect(page.getByRole('article')).toHaveCount(2)
+  })
+
+  test('a mixed title and its replacement keep controls native and shortcuts local', async ({
+    page,
+  }) => {
+    const selected = page.getByLabel('Selected window')
+    const outside = page.getByLabel('Other application')
+    const article = page.getByRole('article').filter({ hasText: 'Tools' })
+    const mount = await article.elementHandle()
+    const start = await article.boundingBox()
+    const requests = page.getByLabel('Terminal requests')
+    const field = page.getByLabel('Edit Tools')
+    const counter = button(page, 'Count Tools')
+    const total = page.getByLabel('Total Tools')
+    for (const mode of ['Mixed', 'Custom']) {
+      await button(page, mode).click()
+      await expect(page.getByTestId('title-Notes')).toHaveCount(mode === 'Mixed' ? 0 : 1)
+      expect(await mount!.evaluate((node) => node.isConnected)).toBe(true)
+      expect(await article.boundingBox()).toEqual(start)
+      await counter.getByText('+').click()
+      await expect(total).toHaveText('1')
+      await counter.focus()
+      await page.keyboard.press('Enter')
+      await expect(total).toHaveText('2')
+      await page.keyboard.press('Space')
+      await expect(total).toHaveText('3')
+      await page.keyboard.press('F8')
+      await expect(total).toHaveText('4')
+      await field.click()
+      await page.keyboard.type('draft')
+      await page.keyboard.press('F8')
+      await expect(field).toHaveValue('draft')
+      await expect(total).toHaveText('4')
+      await expect(selected).toHaveText('Tools')
+      await outside.click()
+      await page.keyboard.press('Alt+Shift+Enter')
+      await page.keyboard.type('x')
+      await expect(outside).toBeFocused()
+      await expect(requests).toHaveText('')
+    }
+    await expect(outside).toHaveValue('xx')
+    const old = await counter.elementHandle()
+    await button(page, 'Stock').click()
+    await expect(counter).toHaveCount(0)
+    expect(await old!.evaluate((node) => node.isConnected)).toBe(false)
+    await page.keyboard.press('Alt+Shift+Enter')
+    await expect(requests).toHaveText('1')
+    await button(page, 'Tabs').click()
+    await expect(page.getByRole('article')).toHaveText('Tools')
+    await button(page, 'Custom').click()
+    await expect(counter).toBeVisible()
+    await button(page, 'Detach').click()
+    await button(page, 'Mixed').click()
+    await expect(total).toHaveText('0')
+    expect(await mount!.evaluate((node) => node.isConnected)).toBe(true)
+  })
+
+  test('a retained host control ignores the click admitted before a capture swap', async ({
+    page,
+  }) => {
+    await button(page, 'Custom').click()
+    const counter = button(page, 'Count Tools')
+    const held = await counter.elementHandle()
+    const total = page.getByLabel('Total Tools')
+    await rebindDuringCapture(page, 'click')
+    await counter.getByText('+').click()
+    await expect(page.getByRole('main')).toHaveAttribute('data-swapped', 'click')
+    await rendered(page)
+    expect(await held.evaluate((el) => el.isConnected)).toBe(true)
+    expect(await total.textContent()).toBe('0')
+    await counter.getByText('+').click()
+    await expect(total).toHaveText('1')
+    await counter.press('Enter')
+    await expect(total).toHaveText('2')
+  })
+
+  test('a host control can hold focus on a background title without raising its window', async ({
+    page,
+  }) => {
+    await button(page, 'Custom').click()
+    await page.keyboard.press('Alt+Shift+Space')
+    await page.keyboard.press('Alt+Shift+Space')
+    const title = page.getByTestId('title-Notes')
+    const first = await title.elementHandle()
+    const selected = page.getByLabel('Selected window')
+    await expect(selected).toHaveText('Tools')
+    const input = page.getByLabel('Edit Notes')
+    await input.click()
+    await page.keyboard.type('remember me')
+    await expect(input).toBeFocused()
+    await expect(selected).toHaveText('Tools')
+    await title.click()
+    await expect(selected).toHaveText('Notes')
+    await expect(page.getByTestId('title-Tools')).toBeVisible()
+    expect(await first!.evaluate((element) => element.isConnected)).toBe(true)
+    await expect(input).toHaveValue('remember me')
+    await button(page, 'Menu').click()
+    await page.getByTestId('title-Tools').click()
+    await expect(button(page, 'Menu item')).toBeHidden()
+    await expect(selected).toHaveText('Tools')
+  })
+
+  test('nested titles, edges and controls move, resize, fill and close only their window', async ({
+    page,
+  }) => {
+    await button(page, 'Custom').click()
+    const title = page.getByTestId('title-Tools')
+    const bar = page.getByRole('article').filter({ hasText: 'Tools' })
+    const start = (await bar.boundingBox())!
+    const from = (await title.boundingBox())!
+    const x = Math.round(from.x + from.width / 2)
+    const y = Math.round(from.y + from.height / 2)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 80, y + 50, { steps: 4 })
+    await page.mouse.up()
+    await expect(page.getByText('Tools moved', { exact: true })).toHaveCount(1)
+    const moved = (await bar.boundingBox())!
+    expect(moved.x - start.x).toBe(80)
+    expect(moved.y - start.y).toBe(50)
+    const edge = page.getByTestId('right-Tools')
+    const box = (await edge.boundingBox())!
+    await page.mouse.move(box.x + 2, box.y + 80)
+    await page.mouse.down()
+    await page.mouse.move(box.x + 42, box.y + 96, { steps: 4 })
+    await page.mouse.up()
+    await expect.poll(() => bar.boundingBox()).toEqual({ ...moved, width: moved.width + 40 })
+
+    const fill = page.getByRole('button', { name: /^(Maximize|Restore) Tools$/ })
+    await title.dblclick()
+    await expect(fill).toHaveAttribute('aria-pressed', 'true')
+    await expect(edge).toBeHidden()
+    await fill.getByText('□').click()
+    await expect(fill).toHaveAttribute('aria-pressed', 'false')
+    await expect(edge).toBeVisible()
+    const right = (await edge.boundingBox())!
+    await page.mouse.move(right.x + 3, right.y + 60)
+    await page.mouse.down()
+    await page.mouse.move(moved.x + 90, right.y + 60, { steps: 5 })
+    await page.mouse.up()
+    // At minimum width the close button must still be inside the bar and clear of the grip.
+    await button(page, 'Close Tools').getByText('×').click()
+    await expect(page.getByRole('article')).toHaveText(['Notes'])
+    await expect(page.getByLabel('Selected window')).toHaveText('Notes')
+  })
+
+  test('an outside field keeps focus through dismissal and Escape still cancels an owned drag', async ({
+    page,
+  }) => {
+    await button(page, 'Custom').click()
+    const menu = button(page, 'Menu item')
+    await button(page, 'Menu').click()
+    await menu.click()
+    await expect(menu).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(menu).toBeHidden()
+    await button(page, 'Menu').click()
+    await page.getByLabel('Other application').click()
+    await expect(menu).toBeHidden()
+    await expect(page.getByLabel('Other application')).toBeFocused()
+    const title = page.getByTestId('title-Tools')
+    const start = await title.boundingBox()
+    await title.hover()
+    await page.mouse.down()
+    await page.mouse.move(500, 300, { steps: 4 })
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect.poll(() => title.boundingBox()).toEqual(start)
+  })
+
+  test('scrolling and tiling use the replacement hint and announce a single drop', async ({
+    page,
+  }) => {
+    await button(page, 'Custom').click()
+    const title = page.getByTestId('title-Tools')
+    const other = page.getByRole('article').filter({ hasText: 'Notes' })
+    const target = page.getByTestId('destination')
+    for (const action of ['Move', 'Swap']) {
+      await page.keyboard.press('Alt+Shift+Space')
+      await expect(page.getByTestId('right-Tools')).toBeHidden()
+      const box = (await other.boundingBox())!
+      await title.hover()
+      await page.mouse.down()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 })
+      await expect(target).toBeVisible()
+      await expect(target).toHaveText(action)
+      await page.mouse.up()
+      await expect(target).toBeHidden()
+      const message = action === 'Swap' ? 'Tools swapped with Notes' : 'Tools, 1 of 2'
+      await expect(page.getByText(message, { exact: true })).toHaveCount(1)
+    }
+  })
+})

@@ -120,8 +120,10 @@ describe('Phone home handle', () => {
     const h = phone('t1', 't2')
     const keys = h.views.keys(h.doc as unknown as Document)!
     const calls: string[] = []
-    const node = keys.dispatcher.createNode({
-      parent: keys.root,
+    const element = h.doc.createElement('div')
+    h.doc.body.append(element)
+    keys.scope(element as unknown as HTMLElement, {
+      bindings: [{ keys: 'Mod+K Mod+C', command: 'test.chord', context: 'Scope' }],
       context: 'Scope',
       commands: {
         'test.chord': () => {
@@ -130,10 +132,6 @@ describe('Phone home handle', () => {
         },
       },
     })
-    const element = h.doc.createElement('div')
-    h.doc.body.append(element)
-    keys.dispatcher.attachElement(node, element as unknown as HTMLElement)
-    keys.addKeymap([{ keys: 'Mod+K Mod+C', command: 'test.chord', context: 'Scope' }])
     element.focus()
     element.dispatchEvent(new FakeEvent('keydown', { ctrlKey: true, key: 'k', code: 'KeyK' }))
     holdHandle(h, { x: MID_X, y: HANDLE_Y - 300 })

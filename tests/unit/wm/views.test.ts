@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../../src/wm/defaults'
 import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
@@ -622,7 +623,10 @@ describe('the place of a window', () => {
       layer.dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
       expect(atRest()).toBe(inStrip - target - 50)
       expect(h.layoutApplied).toBe(layoutApplied + 1)
-      h.output.present({ footer: fakeFooter(h) }, h.abort.signal)
+      h.output.present(
+        { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
+        h.abort.signal,
+      )
       expect(atRest()).toBe(inStrip - target - 50)
       h.abort.abort()
       expect(h.views.placeOf('wl-1')).toBeNull()

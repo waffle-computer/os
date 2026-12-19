@@ -1,10 +1,8 @@
 import {
-  ResizeEdge,
   type CardLookValue,
   WindowKind,
   type WindowKindValue,
   WindowStateKey,
-  type ResizeEdgeValue,
   type WindowStateKeyValue,
 } from '../contract'
 import type { ArrangeReport } from '../engine/arrange'
@@ -13,21 +11,22 @@ import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import type { Point } from '../engine/geometry'
 import { Presentation } from '../engine/model'
-import { WmShortcut, type WmShortcutValue } from '../sensors/catalogue'
 import {
-  hitPart,
-  isControlPart,
-  markPart,
+  FrameTargets,
+  isAction,
+  PART_CLICK,
   WmPart,
   type PartHit,
   type WmPartValue,
 } from '../sensors/parts'
 import type { HeldWindow } from '../sensors/pointer'
-import { withShortcut } from '../sensors/shortcuts'
+import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
-import type { CardFooter } from './card-frames'
+import type { WmParts } from './attachment'
+import type { DragHint, WmPartView } from './decoration'
+import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
 import { PhoneView, type PhoneClock } from './phone'
 import { WindowDrag, type HeldPose } from './window-drag'
 
@@ -51,8 +50,6 @@ export interface FrameViewActions {
   focusedId(): string | null
   /** Called after a frame changed window geometry or visibility in the DOM. */
   layoutApplied(): void
-  /** A window manager command's shortcut as this platform shows it. */
-  shortcut(command: WmShortcutValue): string | null
 }
 
 /**
@@ -66,33 +63,6 @@ export interface WindowPlace {
   readonly atRest: Point
 }
 
-/** Title-bar control labels with their shortcuts. */
-interface ControlTitles {
-  readonly fullscreen: string
-  readonly maximize: string
-  readonly restore: string
-}
-
-function controlTitles(actions: FrameViewActions): ControlTitles {
-  const maximize = actions.shortcut(WmShortcut.ToggleMaximize)
-  return {
-    fullscreen: withShortcut('Full screen', actions.shortcut(WmShortcut.ToggleFullscreen)),
-    maximize: withShortcut('Maximize', maximize),
-    restore: withShortcut('Restore', maximize),
-  }
-}
-
-const RESIZE_HANDLES: readonly (readonly [string, ResizeEdgeValue])[] = [
-  ['wos-resize-e', ResizeEdge.Right],
-  ['wos-resize-s', ResizeEdge.Bottom],
-  ['wos-resize-se', ResizeEdge.BottomRight],
-  ['wos-resize-w', ResizeEdge.Left],
-  ['wos-resize-n', ResizeEdge.Top],
-  ['wos-resize-sw', ResizeEdge.BottomLeft],
-  ['wos-resize-ne', ResizeEdge.TopRight],
-  ['wos-resize-nw', ResizeEdge.TopLeft],
-]
-
 const FrameClass = {
   Focused: 'is-focused',
   Borderless: 'is-borderless',
@@ -101,7 +71,7 @@ const FrameClass = {
 } as const
 
 const FrameDomEvent = {
-  Click: 'click',
+  Click: PART_CLICK,
   DoubleClick: 'dblclick',
   FocusIn: 'focusin',
   Scroll: 'scroll',
@@ -121,7 +91,6 @@ const SCROLL_AS_STYLED: ScrollBehavior = 'auto'
 const DRAGGING = 'true'
 
 const TITLE_HEIGHT = '--wos-title-height'
-const ARIA_PRESSED = 'aria-pressed'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
  * only re-composites the window's shadow.
@@ -181,77 +150,21 @@ function movesStrip(output: OutputView, prev: OutputView | null): boolean {
   return prev.scrollLeft !== output.scrollLeft || prev.activeId !== output.activeId
 }
 
-interface FrameNodes {
-  readonly frame: HTMLElement
-  readonly bar: HTMLElement
-  readonly title: HTMLElement
-  readonly maximize: HTMLElement
-  readonly body: HTMLElement
-  readonly mount: HTMLElement
-  readonly titles: ControlTitles
-  view: WindowView | null
-}
-
-function controlButton(
-  doc: Document,
-  part: WmPartValue,
-  className: string,
-  label: string,
-): HTMLButtonElement {
-  const button = doc.createElement('button')
-  button.type = 'button'
-  button.className = `wos-win-btn ${className}`
-  button.setAttribute('aria-label', label)
-  button.title = label
-  markPart(button, part)
-  return button
-}
-
-function buildFrame(
-  doc: Document,
-  view: WindowView,
-  mount: HTMLElement,
-  titles: ControlTitles,
-): FrameNodes {
-  const wayland = view.kind === WindowKind.Wayland
+function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameNodes {
   const frame = doc.createElement('section')
   frame.className = 'wos-win'
   frame.classList.add(KIND_CLASSES[view.kind])
   frame.dataset.windowId = view.id
   frame.dataset.windowKind = view.kind
-  markPart(frame, WmPart.Frame)
-
   const bar = doc.createElement('div')
-  bar.className = wayland ? 'wos-win-bar wayland-titlebar' : 'wos-win-bar'
-  markPart(bar, WmPart.Title)
-  const title = doc.createElement('span')
-  title.className = wayland ? 'wos-win-title wayland-title' : 'wos-win-title'
-  const controls = doc.createElement('div')
-  controls.className = 'wos-win-controls'
-  if (!wayland) {
-    controls.append(controlButton(doc, WmPart.Fullscreen, 'wos-win-fullscreen', titles.fullscreen))
-  }
-  const maximize = controlButton(doc, WmPart.Maximize, 'wos-win-max', titles.maximize)
-  const close = controlButton(doc, WmPart.Close, 'wos-win-close', 'Close window')
-  if (wayland) close.classList.add('wayland-close')
-  close.textContent = '×'
-  controls.append(maximize, close)
-  bar.append(title, controls)
-
+  bar.className = 'wos-win-bar'
   const body = doc.createElement('div')
   body.className = 'wos-win-body'
-  markPart(body, WmPart.Body)
+  const grips = doc.createElement('div')
+  grips.className = 'wos-win-grips'
   body.append(mount)
-  frame.append(bar, body)
-
-  for (const [className, edge] of RESIZE_HANDLES) {
-    const handle = doc.createElement('div')
-    handle.className = `wos-resize-handle ${className}`
-    markPart(handle, WmPart.Edge)
-    handle.dataset.wmEdge = String(edge)
-    frame.append(handle)
-  }
-  return { frame, bar, title, maximize, body, mount, titles, view: null }
+  frame.append(bar, body, grips)
+  return { frame, bar, body, grips, mount, view: null, decoration: null }
 }
 
 function writeAppId(frame: HTMLElement, appId: string): void {
@@ -263,20 +176,12 @@ function writeAppId(frame: HTMLElement, appId: string): void {
  * Writes only what changed between two views of one window. Returns whether the window's
  * geometry, visibility or chrome changed (what `layoutApplied` listeners measure).
  */
-function writeMaximized(nodes: FrameNodes, maximized: boolean): void {
-  nodes.frame.classList.toggle(FrameClass.Maximized, maximized)
-  nodes.maximize.setAttribute(ARIA_PRESSED, String(maximized))
-  const label = maximized ? nodes.titles.restore : nodes.titles.maximize
-  nodes.maximize.setAttribute('aria-label', label)
-  nodes.maximize.title = label
-}
-
 function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null): boolean {
   const { frame } = nodes
-  if (prev?.label !== view.label) nodes.title.textContent = view.label
   if (prev?.appId !== view.appId) writeAppId(frame, view.appId)
   if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
-  if (prev?.maximized !== view.maximized) writeMaximized(nodes, view.maximized)
+  if (prev?.maximized !== view.maximized)
+    frame.classList.toggle(FrameClass.Maximized, view.maximized)
   if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
   if (prev?.interacting !== view.interacting) {
     frame.style.willChange = view.interacting ? INTERACTING_WILL_CHANGE : NO_WILL_CHANGE
@@ -301,6 +206,7 @@ function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null
 }
 
 function detach(nodes: FrameNodes): void {
+  releaseDecoration(nodes)
   if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
   nodes.frame.remove()
 }
@@ -312,7 +218,7 @@ function detach(nodes: FrameNodes): void {
 function retire(frame: HTMLElement, kind: WindowKindValue): void {
   frame.style.willChange = NO_WILL_CHANGE
   delete frame.dataset.windowId
-  delete frame.dataset.wmPart
+  frame.inert = true
   delete frame.dataset.windowKind
   frame.classList.remove(KIND_CLASSES[kind])
   frame.classList.add(FrameClass.Leaving)
@@ -350,7 +256,10 @@ export class FrameView {
   readonly #announcement: HTMLElement
   readonly #mounts: MountLookup
   readonly #actions: FrameViewActions
-  readonly #titles: ControlTitles
+  readonly #targets: FrameTargets
+  readonly #marks: HTMLElement
+  #presentation: { parts: WmParts; keys: HostedKeys } | null = null
+  #hint: WmPartView<DragHint | null> | null = null
   readonly #motion: WindowMotion
   readonly #frames = new Map<string, FrameNodes>()
   /** The frame that is drawn, and this output in it. */
@@ -379,7 +288,6 @@ export class FrameView {
     this.#doc = root.ownerDocument
     this.#mounts = mounts
     this.#actions = actions
-    this.#titles = controlTitles(actions)
     this.#motion = new WindowMotion(this.#doc)
     this.#clock = clock
     const layer = this.#doc.createElement('div')
@@ -390,7 +298,12 @@ export class FrameView {
     this.#announcement = this.#doc.createElement('div')
     this.#announcement.className = 'wos-wm-announcement'
     this.#announcement.setAttribute('aria-live', 'polite')
-    layer.append(this.#strip, this.#announcement)
+    this.#targets = new FrameTargets(layer, actions.takeActivation)
+    this.#marks = this.#doc.createElement('div')
+    this.#marks.className = 'wos-wm-marks'
+    this.#marks.inert = true
+    this.#marks.setAttribute('aria-hidden', 'true')
+    layer.append(this.#strip, this.#announcement, this.#marks)
     layer.inert = true
     layer.style.visibility = 'hidden'
     this.#layer = layer
@@ -399,7 +312,7 @@ export class FrameView {
     root.append(layer)
   }
 
-  present(footer: CardFooter, look: CardLookValue, signal: AbortSignal): void {
+  present(footer: WmParts['footer'], look: CardLookValue, signal: AbortSignal): void {
     const layer = this.#layer
     const actions = this.#actions
     this.#phone = new PhoneView(
@@ -430,6 +343,14 @@ export class FrameView {
     layer.inert = false
     layer.style.visibility = ''
     signal.addEventListener('abort', () => this.#pause(), { once: true })
+  }
+
+  decorate(parts: WmParts, keys: HostedKeys, signal: AbortSignal): void {
+    this.#presentation = { parts, keys }
+    const hint = parts.dragHint({ slot: this.#marks, signal })
+    if (signal.aborted) return hint.dispose()
+    this.#hint = hint
+    hint.update(null)
   }
 
   /** Where a window's mount is on the page, or `null` if it is not here. */
@@ -495,7 +416,7 @@ export class FrameView {
   lift(id: string, press: Point, pointer: Point): HeldWindow | null {
     const frame = this.#frame
     const nodes = this.#frames.get(id)
-    if (!this.#phone || !frame || !nodes?.view || this.#drag || !draggable(frame, id)) return null
+    if (!this.#hint || !frame || !nodes?.view || this.#drag || !draggable(frame, id)) return null
     const layer = this.#layer
     const element = nodes.frame
     const scroll = layer.scrollLeft
@@ -514,12 +435,14 @@ export class FrameView {
       frame,
       clock: this.#clock,
       animated: this.#motion.enabled,
+      hint: this.#hint,
       allows: (command) => this.#actions.allows(command),
     })
     this.#drag = drag
     layer.dataset.wmDragging = DRAGGING
     this.#updateCoverage()
     this.#actions.held(id)
+    if (this.#drag === drag) drag.start()
     return this.#heldBy(drag)
   }
 
@@ -563,12 +486,14 @@ export class FrameView {
    * too: that render moves it, and the release of the pointer has nothing left to move.
    */
   #letGo(drag: WindowDrag): boolean {
+    const presentation = this.#presentation
     this.#drag = null
     this.#freeStrip()
     this.#landing = { drag, from: drag.end() }
     delete this.#layer.dataset.wmDragging
     this.#actions.held(null)
-    // The host may have retired the presentation or drawn the landing inside held().
+    if (presentation && presentation === this.#presentation && !this.#drag) drag.clearHint()
+    // Either callback can retire this presentation or draw the landing synchronously.
     return this.#landing?.drag === drag
   }
 
@@ -609,7 +534,6 @@ export class FrameView {
       if (this.#lifetime.aborted || this.#frame !== previous) return
     }
     const landing = this.#landing
-    this.#landing = null
     const prev = this.#output
     this.#frame = frame
     this.#output = output
@@ -623,13 +547,18 @@ export class FrameView {
       slides: [],
       entering: [],
     }
+    const presentation = this.#presentation
     let wrote = prev !== output && this.#applyOutput(output, prev)
     for (const id of output.windowIds) {
       const view = frame.windows.get(id)
       if (view && this.#applyWindow(view, pass)) wrote = true
+      if (presentation !== this.#presentation) return
     }
     if (this.#removeStale(new Set(output.windowIds), landing)) wrote = true
     this.#drag?.update(frame)
+    if (presentation !== this.#presentation) return
+    // A part can abort during its update. Until now pause() must still be able to release the pose.
+    this.#landing = null
     const scrolled = this.#moveStrip(output, prev, pass)
     if (scrolled !== 0) wrote = true
     // Each slide starts where its frame was on screen, before the strip under it jumped.
@@ -743,7 +672,11 @@ export class FrameView {
       nodes = undefined
     }
     nodes ??= this.#build(view)
-    if (!nodes || (nodes.view === view && !pass.landing)) return false
+    if (!nodes) return false
+    if (nodes.view === view && !pass.landing) {
+      if (!nodes.decoration) this.#decorate(nodes)
+      return false
+    }
     const prev = nodes.view
     nodes.view = view
     const from =
@@ -751,6 +684,8 @@ export class FrameView {
     // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
+    if (!nodes.decoration) this.#decorate(nodes)
+    else if (view !== prev) nodes.decoration.update(view)
     if (from) pass.slides.push({ el: nodes.frame, from })
     if (!prev && view.visible) pass.entering.push(view.id)
     return wrote
@@ -774,10 +709,23 @@ export class FrameView {
     return live ?? { x: prev.rect.x - next.x, y: prev.rect.y - next.y }
   }
 
+  #decorate(nodes: FrameNodes): void {
+    if (!this.#presentation) return
+    const { parts, keys } = this.#presentation
+    const decoration = new Decoration()
+    nodes.decoration = decoration
+    try {
+      decoration.mount(nodes, this.#targets, parts.frame, keys)
+    } catch (error) {
+      if (nodes.decoration === decoration) releaseDecoration(nodes)
+      throw error
+    }
+  }
+
   #build(view: WindowView): FrameNodes | undefined {
     const mount = this.#mounts.get(view.id)
     if (!mount) return undefined
-    const nodes = buildFrame(this.#doc, view, mount, this.#titles)
+    const nodes = buildFrame(this.#doc, view, mount)
     this.#frames.set(view.id, nodes)
     this.#layer.insertBefore(nodes.frame, this.#phone?.handle ?? null)
     return nodes
@@ -791,6 +739,7 @@ export class FrameView {
       removed = true
       // A card already left (flicked away, or out of the overview): no fade where it was.
       this.#motion.stop(nodes.frame)
+      nodes.decoration?.retire()
       if (!nodes.view?.visible || !this.#phone || this.#phone.posed(id)) {
         detach(nodes)
         continue
@@ -803,9 +752,18 @@ export class FrameView {
     return removed
   }
 
+  /** A mount can be replaced before the batched frame that retires its old decoration. */
+  hit(target: EventTarget | null): PartHit | null {
+    if (!this.#presentation) return null
+    const hit = this.#targets.hit(target)
+    if (!hit) return null
+    const nodes = this.#frames.get(hit.windowId)
+    return nodes && nodes.mount === this.#mounts.get(hit.windowId) ? hit : null
+  }
+
   #onClick(event: MouseEvent): void {
-    const hit = hitPart(event.target)
-    if (!hit || !isControlPart(hit.part)) return
+    const hit = this.hit(event.target)
+    if (!hit || !isAction(hit.part)) return
     if (!this.#actions.takeActivation(event, hit)) return
     event.stopPropagation()
     const state = TOGGLE_PARTS.get(hit.part)
@@ -818,14 +776,14 @@ export class FrameView {
 
   /** Double-clicking a title bar maximizes or restores its window. */
   #onDoubleClick(event: MouseEvent): void {
-    const hit = hitPart(event.target)
+    const hit = this.hit(event.target)
     if (hit?.part !== WmPart.Title || !this.#actions.takeActivation(event, hit)) return
     this.#actions.toggle(hit.windowId, WindowStateKey.Maximized)
   }
 
   #onFocusIn(event: FocusEvent): void {
-    const hit = hitPart(event.target)
-    if (!hit || isControlPart(hit.part)) return
+    const hit = this.hit(event.target)
+    if (!hit || hit.part === WmPart.Control || isAction(hit.part)) return
     if (this.#actions.focusedId() === hit.windowId) return
     this.#actions.focus(hit.windowId)
   }
@@ -834,6 +792,7 @@ export class FrameView {
   #pause(): void {
     const phone = this.#phone
     this.#phone = null
+    this.#presentation = null
     this.#layer.inert = true
     this.#layer.style.visibility = 'hidden'
     this.#announcement.textContent = ''
@@ -842,7 +801,13 @@ export class FrameView {
     this.#landing = null
     this.#freeStrip()
     phone?.dispose(this.#frame)
-    for (const nodes of this.#frames.values()) this.#motion.stop(nodes.frame)
+    this.#hint?.dispose()
+    this.#hint = null
+    this.#marks.replaceChildren()
+    for (const nodes of this.#frames.values()) {
+      this.#motion.stop(nodes.frame)
+      releaseDecoration(nodes)
+    }
     this.#motion.finishExits()
     // Popups live outside this layer. Report its disappearance while the mounts are still here.
     if (this.#frames.size > 0) this.#actions.layoutApplied()

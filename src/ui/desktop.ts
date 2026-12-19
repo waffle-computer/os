@@ -172,6 +172,7 @@ class Shell implements ShellWmCallbacks {
     this.#keys = new TouchKeys(elements.touchKeys, elements.main, () => this.#keyTarget())
     this.#wm = new ShellWm(
       elements.stage,
+      elements.main,
       this.#keys,
       mode,
       this,
@@ -321,6 +322,7 @@ class Shell implements ShellWmCallbacks {
     const host = this.#compositor
     if (!host) return null
     return {
+      acceptsInput: (target) => host.acceptsInput(target),
       keyDown: (event) => host.handleKeyDown(event),
       keyUp: (event) => host.handleKeyUp(event),
       blur: () => host.handleBlur(),

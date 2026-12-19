@@ -4,7 +4,7 @@ import {
   detectPlatform,
   formatForDisplay,
   type BrowserDispatcher,
-  type HostedBrowserDispatcher,
+  type FocusNodeOptions,
   type HostedFocusNode,
   type KeymapEntry,
   type Platform,
@@ -23,19 +23,107 @@ const WM_KEYMAP: readonly KeymapEntry[] = WM_CATALOGUE.flatMap(({ id, keys, cont
   return [context === null ? { keys, command: id } : { keys, command: id, context }]
 })
 
-/**
- * What layers above the window manager (the shell, a skin) bind keys through: one document's
- * focus tree and the shared keymap. Scopes are focus nodes under `root`, attached to their
- * elements; the keyboard router offers them every key after IME, Pointer Lock and Escape.
- */
+export interface KeyScopeOptions extends Omit<FocusNodeOptions<KeyboardEvent>, 'parent'> {
+  readonly bindings: readonly KeymapEntry[]
+}
+
+export interface KeyScope {
+  /** Also match at these elements until removal, for example on a recovery page. */
+  attach(element: HTMLElement): () => void
+  dispose(): void
+}
+
 export interface HostedKeys {
-  readonly dispatcher: HostedBrowserDispatcher
-  /** The window manager's node, whose context is the shell mode. */
-  readonly root: HostedFocusNode
+  /** Bind commands under the window manager's focus node for at most this presentation. */
+  scope(element: HTMLElement, options: KeyScopeOptions, signal?: AbortSignal): KeyScope
   /** Adds bindings after the window manager's; returns their removal. */
   addKeymap(entries: readonly KeymapEntry[]): () => void
   /** A command's first binding as this platform shows it, or `null` when it has none. */
   label(command: string): string | null
+}
+
+/** Release element ties, the focus node and its table together, including on partial setup. */
+export class ShortcutScopes implements HostedKeys {
+  readonly #doc: Document
+  readonly #dispatcher: BrowserDispatcher
+  readonly #root: HostedFocusNode
+  readonly #keymap: Keymap
+  readonly #signal: AbortSignal
+  readonly #ties = new Map<HTMLElement, () => void>()
+
+  constructor(
+    doc: Document,
+    dispatcher: BrowserDispatcher,
+    root: HostedFocusNode,
+    keymap: Keymap,
+    signal: AbortSignal,
+  ) {
+    this.#doc = doc
+    this.#dispatcher = dispatcher
+    this.#root = root
+    this.#keymap = keymap
+    this.#signal = signal
+  }
+
+  contains(target: Node): boolean {
+    for (const element of this.#ties.keys()) {
+      if (element === this.#doc.body || element === this.#doc.documentElement) continue
+      if (element.contains(target)) return true
+    }
+    return false
+  }
+
+  scope(element: HTMLElement, options: KeyScopeOptions, signal?: AbortSignal): KeyScope {
+    this.#signal.throwIfAborted()
+    signal?.throwIfAborted()
+    const { bindings, ...config } = options
+    const node = this.#dispatcher.createNode({ ...config, parent: this.#root })
+    const lifetime = new AbortController()
+    const dispose = () => lifetime.abort()
+    lifetime.signal.addEventListener('abort', () => node.remove(), { once: true })
+    const attach = (el: HTMLElement) => this.#attach(node, el, lifetime.signal)
+    try {
+      attach(element)
+      const remove = this.#keymap.add(bindings)
+      lifetime.signal.addEventListener('abort', remove, { once: true })
+      this.#signal.addEventListener('abort', dispose, { once: true, signal: lifetime.signal })
+      signal?.addEventListener('abort', dispose, { once: true, signal: lifetime.signal })
+      return { attach, dispose }
+    } catch (error) {
+      dispose()
+      throw error
+    }
+  }
+
+  #attach(node: HostedFocusNode, element: HTMLElement, signal: AbortSignal): () => void {
+    signal.throwIfAborted()
+    if (element.ownerDocument !== this.#doc) throw new Error('Shortcut in another document')
+    if (this.#ties.has(element)) throw new Error('Shortcut scope already attached')
+    const detach = this.#dispatcher.attachElement(node, element)
+    const release = () => {
+      if (this.#ties.get(element) !== release) return
+      this.#ties.delete(element)
+      signal.removeEventListener('abort', release)
+      detach()
+    }
+    this.#ties.set(element, release)
+    signal.addEventListener('abort', release, { once: true })
+    return release
+  }
+
+  addKeymap(entries: readonly KeymapEntry[]): () => void {
+    this.#signal.throwIfAborted()
+    const remove = this.#keymap.add(entries)
+    this.#signal.addEventListener('abort', remove, { once: true })
+    return () => {
+      this.#signal.removeEventListener('abort', remove)
+      remove()
+    }
+  }
+
+  label(command: string): string | null {
+    return this.#keymap.label(command)
+  }
 }
 
 /** "Maximize (Alt+Shift+M)", or the bare text when the command has no binding. */

@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../../src/wm/defaults'
 import { expect, test } from 'bun:test'
 import { LayoutMode, MAIN_OUTPUT, WmCommandKind as Cmd } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
@@ -22,7 +23,7 @@ test.each(['layout', 'drop', 'escape'])('replace the output inside drag release 
       expect(h.layoutApplied).toBe(1)
       h.layoutApplied = 0
       const output = h.views.attachOutput(MAIN_OUTPUT, element(h.root), next.signal)
-      output.present({ footer: fakeFooter(h) }, next.signal)
+      output.present({ ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) }, next.signal)
     },
   })
   const one = h.mount(addTerminal('one'))
@@ -57,7 +58,7 @@ test.each(['layout', 'drop', 'escape'])('replace the output inside drag release 
 })
 
 function rebind(h: ViewHarness) {
-  h.output.present({ footer: fakeFooter(h) }, h.abort.signal)
+  h.output.present({ ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) }, h.abort.signal)
 }
 
 test('a reentrant layout drawn by the next presentation stays in place', () => {
@@ -100,7 +101,7 @@ test.each([false, true])(
       },
       cover: (covered: boolean) => covers.push(covered),
     }
-    h.output.present({ footer }, owner.signal)
+    h.output.present({ ...defaultWindowParts, pageKeys: true, footer }, owner.signal)
     expect(h.views.toggleOverview()).toBe(true)
     expect(pictures).toBe(1)
     expect(covers).not.toContain(true)
@@ -140,7 +141,7 @@ test('a late height from a replaced footer never moves the new layer', () => {
       return 90
     },
   }
-  h.output.present({ footer }, owner.signal)
+  h.output.present({ ...defaultWindowParts, pageKeys: true, footer }, owner.signal)
   replacing = true
   const viewport = { ...MOBILE_VIEWPORT, height: 600 }
   h.engine.run([{ kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport }])
@@ -188,7 +189,19 @@ test.each(['before release', 'after release'])(
     close.dispatchEvent(new FakeEvent('pointerdown', touch))
     if (when === 'after release') close.dispatchEvent(new FakeEvent('pointerup', touch))
     h.presentation.abort()
-    rebind(h)
+    h.output.present(
+      {
+        ...defaultWindowParts,
+        footer: fakeFooter(h),
+        frame: ({ bar, bind }) => {
+          bar.append(element(close))
+          bind.close(element(close))
+          return { update() {}, dispose: () => close.remove() }
+        },
+      },
+      h.abort.signal,
+    )
+    expect(close.isConnected).toBe(true)
     if (when === 'before release') close.dispatchEvent(new FakeEvent('pointerup', touch))
     click()
     expect(h.log.closes).toEqual([])

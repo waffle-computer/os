@@ -2,9 +2,10 @@ import { LayoutMode, type WindowRect } from '../contract'
 import { DestinationKind, WmCommandKind, type Drop, type DropCommand } from '../engine/commands'
 import { dropAt } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
-import { sameSize, type Point, type Size } from '../engine/geometry'
+import { sameRect, sameSize, type Point, type Size } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
 import { EdgeScroll, type EdgeZones } from './edge-scroll'
+import type { DragHint, WmPartView } from './decoration'
 import { Spring, SpringPreset } from './spring'
 
 export const WindowDragConst = {
@@ -27,16 +28,7 @@ const SCALE_REST = 0.0005
 const FOLLOW: ScrollBehavior = 'instant'
 const SCROLL_EVENT = 'scroll'
 
-const DragClass = {
-  Held: 'is-held',
-  Outline: 'wos-wm-outline',
-  Hint: 'wos-wm-hint',
-  Shown: 'is-shown',
-  /** The hint slides from one place to the next. */
-  Sliding: 'is-sliding',
-  /** The window under the pointer would come to the held one's place. */
-  Trading: 'is-trading',
-} as const
+const HELD = 'is-held'
 
 export interface DragClock extends FrameClock {
   now(): number
@@ -62,6 +54,7 @@ export interface PickUp {
   readonly pointer: Point
   readonly frame: WmFrame
   readonly clock: DragClock
+  readonly hint: WmPartView<DragHint | null>
   /** Whether motion plays. */
   readonly animated: boolean
   /** Whether the window manager would run `command` now. */
@@ -78,12 +71,6 @@ function desktopZones(width: number): EdgeZones {
 /** The scale that a window of this size is held at. */
 function heldScale({ width, height }: Size): number {
   return Math.min(1, WindowDragConst.HeldWidthPx / width, WindowDragConst.HeldHeightPx / height)
-}
-
-function place(el: HTMLElement, { x, y, width, height }: WindowRect): void {
-  el.style.translate = `${x}px ${y}px`
-  el.style.width = `${width}px`
-  el.style.height = `${height}px`
 }
 
 /** Where a drop draws the window, if it names the point itself. */
@@ -111,8 +98,7 @@ export class WindowDrag {
   #grip: Point
   readonly #scale: Spring
   readonly #edges: EdgeScroll | null = null
-  readonly #outline: HTMLElement | null = null
-  readonly #hint: HTMLElement | null = null
+  #hint: DragHint | null = null
   readonly #abort = new AbortController()
   #frame: WmFrame
   /** Where the pointer is, from the top left corner of the layer as it shows. */
@@ -136,10 +122,8 @@ export class WindowDrag {
     const pressed = away(press, origin)
     this.#grip = away({ x: pressed.x + scroll, y: pressed.y }, corner)
     this.#scale = new Spring(1, SpringPreset.Gesture, SCALE_REST)
-    element.classList.add(DragClass.Held)
+    element.classList.add(HELD)
     if (this.#output.layout !== LayoutMode.Floating) {
-      this.#outline = this.#mark(DragClass.Outline)
-      this.#hint = this.#mark(DragClass.Hint)
       this.#shrink(this.#view.rect)
     }
     if (this.#output.scrollLeft !== null) {
@@ -150,8 +134,11 @@ export class WindowDrag {
       // Wherever a smooth scroll was headed, the strip stays where it is.
       this.#scrollTo(scroll)
     }
-    this.update(frame)
+  }
+
+  start(): void {
     this.#schedule()
+    this.#follow()
   }
 
   /** The command that letting the window go now runs, or `null` when that would change nothing. */
@@ -171,27 +158,28 @@ export class WindowDrag {
     const before = this.#view.rect
     this.#frame = frame
     const { rect } = this.#view
-    if (this.#outline) {
-      place(this.#outline, rect)
-      if (!sameSize(before, rect)) this.#refit(before, rect)
+    if (this.#output.layout !== LayoutMode.Floating && !sameSize(before, rect)) {
+      this.#refit(before, rect)
     }
     this.#follow()
   }
 
   /** Stops following the pointer, once drawn where that is now. The window stays as it was held. */
   end(): HeldPose {
+    this.#abort.abort()
     this.#follow()
     if (this.#tick !== null) this.#pickUp.clock.cancelFrame(this.#tick)
     this.#tick = null
-    this.#abort.abort()
-    this.#outline?.remove()
-    this.#hint?.remove()
     return { ...this.#drawn, width: this.#view.rect.width * this.#scale.value }
+  }
+
+  clearHint(): void {
+    if (this.#hint) this.#pickUp.hint.update(null)
   }
 
   /** The window is drawn as its frame has it again. */
   letGo(): void {
-    this.element.classList.remove(DragClass.Held)
+    this.element.classList.remove(HELD)
     this.element.style.transform = ''
   }
 
@@ -223,17 +211,8 @@ export class WindowDrag {
     this.#shrink(now)
   }
 
-  #mark(className: string): HTMLElement {
-    const { layer } = this.#pickUp
-    const mark = layer.ownerDocument.createElement('div')
-    mark.className = className
-    mark.setAttribute('aria-hidden', 'true')
-    layer.append(mark)
-    return mark
-  }
-
   #schedule(): void {
-    if (this.#tick !== null) return
+    if (this.#tick !== null || this.#abort.signal.aborted) return
     const { clock } = this.#pickUp
     this.#last = clock.now()
     this.#tick = clock.requestFrame(() => this.#step())
@@ -288,21 +267,29 @@ export class WindowDrag {
     this.#drawn = (drop && pointOf(drop)) ?? corner
     const { x, y } = away(this.#drawn, this.#view.rect)
     this.element.style.transform = `translate(${x}px, ${y}px) scale(${scale})`
-    this.#outline?.classList.toggle(DragClass.Trading, this.#target?.kind === WmCommandKind.Swap)
-    this.#showHint(allowed)
+    if (this.#output.layout !== LayoutMode.Floating && !this.#abort.signal.aborted) {
+      this.#showHint(allowed?.hint ?? null)
+    }
   }
 
-  #showHint(drop: Drop | null): void {
-    const hint = this.#hint
-    if (!hint) return
-    const at = drop?.hint ?? null
-    const shown = hint.classList.contains(DragClass.Shown)
-    hint.classList.toggle(DragClass.Shown, at !== null)
-    if (at === null) return
-    const scrolling = this.#edges !== null && this.#edges.side !== 0
-    hint.classList.toggle(DragClass.Sliding, shown && this.#pickUp.animated && !scrolling)
+  #visibleTarget(at: WindowRect): WindowRect {
     const first = this.#offset + WindowDragConst.HintInsetPx
     const last = first + this.#output.viewport.width - 2 * WindowDragConst.HintInsetPx - at.width
-    place(hint, { ...at, x: Math.min(last, Math.max(first, at.x)) })
+    return { ...at, x: Math.min(last, Math.max(first, at.x)) }
+  }
+
+  #showHint(at: WindowRect | null): void {
+    const prev = this.#hint
+    const target = at && this.#visibleTarget(at)
+    const scrolling = this.#edges !== null && this.#edges.side !== 0
+    const slide = Boolean(target && prev?.target && this.#pickUp.animated && !scrolling)
+    const swap = this.#target?.kind === WmCommandKind.Swap
+    const outline = this.#view.rect
+    const sameTarget =
+      target && prev?.target ? sameRect(target, prev.target) : target === prev?.target
+    if (sameTarget && prev?.outline === outline && prev.swap === swap && prev.slide === slide)
+      return
+    this.#hint = { outline, target, slide, swap }
+    this.#pickUp.hint.update(this.#hint)
   }
 }

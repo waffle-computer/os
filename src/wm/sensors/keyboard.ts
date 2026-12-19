@@ -10,6 +10,7 @@ import { WmCommandKind, type WmCommand } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
 import type { ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
+import type { LayerElements } from './layers'
 import type { SensorEngine } from './pointer'
 import {
   ARRANGE_ENTRIES,
@@ -18,7 +19,7 @@ import {
   type ArrangeEntry,
   type WmShortcutValue,
 } from './catalogue'
-import { SHELL_KEY_CONTEXT, type HostedKeys, type Keymap } from './shortcuts'
+import { SHELL_KEY_CONTEXT, ShortcutScopes, type Keymap } from './shortcuts'
 
 export const LAYOUT_CYCLE: readonly LayoutModeValue[] = [
   LayoutMode.Floating,
@@ -35,8 +36,8 @@ const KeyboardDomEvent = {
 const ESCAPE_KEY = 'Escape'
 const IME_PROCESS_KEY = 'Process'
 const IME_KEY_CODE = 229
-/** An Escape the router handles also ends a half-typed chord, as the user meant to back out. */
-const ESCAPE_ENDS_CHORD: ChordOutcome = 'superseded'
+/** Escape and typing outside the presentation end any pending chord. */
+const END_CHORD: ChordOutcome = 'superseded'
 
 export interface RouterEngine extends SensorEngine {
   readonly shell: ShellModeValue
@@ -46,7 +47,10 @@ export interface RouterEngine extends SensorEngine {
 
 /** The focused Wayland client's keyboard (the compositor host). */
 export interface KeyboardClient {
+  /** The selected client's registered surface or composition field has DOM focus. */
+  acceptsInput(target: EventTarget | null): boolean
   keyDown(event: KeyboardEvent): KeyForwardResultValue
+  /** Match held keys even over another control. Return false for an unowned release. */
   keyUp(event: KeyboardEvent): boolean
   /** The window lost focus: drop held keys and pending transfers. */
   blur(): void
@@ -63,6 +67,9 @@ export interface CancellableDrag {
 export interface KeyboardRouterOptions {
   readonly engine: RouterEngine
   readonly output: string
+  readonly roots: readonly HTMLElement[]
+  readonly pageKeys: boolean
+  readonly layers: LayerElements
   /** Window-chrome drags and the phone's gestures on this document. */
   readonly drags: readonly CancellableDrag[]
   readonly client: () => KeyboardClient | null
@@ -113,7 +120,7 @@ function once(run: () => void): CommandHandler<KeyboardEvent> {
  */
 export class KeyboardRouter implements EventListenerObject {
   /** What layers above the window manager bind keys through on this document. */
-  readonly keys: HostedKeys
+  readonly keys: ShortcutScopes
   readonly #doc: Document
   readonly #options: KeyboardRouterOptions
   readonly #dispatcher: BrowserDispatcher
@@ -130,20 +137,7 @@ export class KeyboardRouter implements EventListenerObject {
     })
     dispatcher.attachElement(root, doc.documentElement)
     this.#dispatcher = dispatcher
-    this.keys = {
-      dispatcher: dispatcher.asHosted(),
-      root,
-      addKeymap: (entries) => {
-        signal.throwIfAborted()
-        const remove = keymap.add(entries)
-        signal.addEventListener('abort', remove, { once: true })
-        return () => {
-          signal.removeEventListener('abort', remove)
-          remove()
-        }
-      },
-      label: (command) => keymap.label(command),
-    }
+    this.keys = new ShortcutScopes(doc, dispatcher, root, keymap, signal)
     doc.addEventListener(KeyboardDomEvent.KeyDown, this, { capture: true, signal })
     doc.addEventListener(KeyboardDomEvent.KeyUp, this, { capture: true, signal })
     doc.defaultView?.addEventListener(KeyboardDomEvent.Blur, this, { signal })
@@ -168,17 +162,20 @@ export class KeyboardRouter implements EventListenerObject {
   #onKeyDown(event: KeyboardEvent): void {
     if (isComposing(event)) return
     if (this.#isUnlockEscape(event)) {
-      this.#dispatcher.cancel(ESCAPE_ENDS_CHORD)
-      this.#toClient(event)
+      this.#dispatcher.cancel(END_CHORD)
+      if (this.#owns(this.#doc.pointerLockElement)) this.#toClient(event, this.#focusedClient())
       return
     }
-    if (this.#routeEscape(event)) {
-      this.#dispatcher.cancel(ESCAPE_ENDS_CHORD)
+    const client = this.#focusedClient()
+    const guest = client?.acceptsInput(event.target) ?? false
+    const owned = guest || this.#owns(event.target)
+    if (this.#routeEscape(event, owned) || !owned) {
+      this.#dispatcher.cancel(END_CHORD)
       return
     }
     // A claimed binding has already been prevented and stopped by the dispatcher.
     if (this.#dispatcher.claimKeybinding(event)) return
-    this.#toClient(event)
+    if (guest) this.#toClient(event, client)
   }
 
   /** Escape under a page Pointer Lock unlocks it; only the locked client also sees it. */
@@ -187,8 +184,17 @@ export class KeyboardRouter implements EventListenerObject {
     return event.key === ESCAPE_KEY && Boolean(this.#doc.pointerLockElement)
   }
 
-  #toClient(event: KeyboardEvent): void {
-    const client = this.#focusedClient()
+  #owns(target: EventTarget | null): boolean {
+    if (target === this.#doc.body || target === this.#doc.documentElement)
+      return this.#options.pageKeys
+    if (!target || !('nodeType' in target)) return false
+    const node = target as Node
+    const { roots, engine, layers } = this.#options
+    if (roots.some((root) => root.contains(node)) || this.keys.contains(node)) return true
+    return engine.layers.some(({ id }) => layers.contains(id, node))
+  }
+
+  #toClient(event: KeyboardEvent, client: KeyboardClient | null): void {
     if (!client) return
     const result = client.keyDown(event)
     if (result === KeyForwardResult.Ignored) return
@@ -196,12 +202,13 @@ export class KeyboardRouter implements EventListenerObject {
     event.stopPropagation()
   }
 
-  #routeEscape(event: KeyboardEvent): boolean {
+  #routeEscape(event: KeyboardEvent, owned: boolean): boolean {
     if (event.key !== ESCAPE_KEY) return false
     if (this.#cancelDrags()) {
       this.#consume(event)
       return true
     }
+    if (!owned) return false
     const { engine } = this.#options
     if (!engine.layers.some((layer) => layer.dismissOnEscape)) return false
     this.#consume(event)
@@ -225,6 +232,7 @@ export class KeyboardRouter implements EventListenerObject {
     }
     // The release of a key a binding took is the dispatcher's, and it swallows it.
     if (this.#dispatcher.claimKeybinding(event)) return
+    // A held key can end over a host field. The client's tracker accepts only keys it owns.
     if (this.#focusedClient()?.keyUp(event)) consume(event)
   }
 

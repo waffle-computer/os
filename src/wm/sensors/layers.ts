@@ -20,17 +20,27 @@ export class LayerElements {
   register(layerId: string, el: ContainerNode, signal: AbortSignal): void {
     if (signal.aborted) return
     const set = this.#elements.get(layerId) ?? new Set<ContainerNode>()
+    if (set.has(el)) throw new Error('Layer element already registered')
     set.add(el)
     this.#elements.set(layerId, set)
     signal.addEventListener('abort', () => this.#unregister(layerId, el), { once: true })
+  }
+
+  contains(id: string, target: Node | null): boolean {
+    const elements = this.#elements.get(id)
+    if (!elements) return false
+    for (const element of elements) {
+      if (element.contains(target)) return true
+    }
+    return false
   }
 
   /** Every layer id with a registered element containing `target`. */
   layersContaining(target: EventTarget | null): string[] {
     const node = target as Node | null
     const inside: string[] = []
-    for (const [id, elements] of this.#elements) {
-      if (Array.from(elements).some((el) => el.contains(node))) inside.push(id)
+    for (const id of this.#elements.keys()) {
+      if (this.contains(id, node)) inside.push(id)
     }
     return inside
   }

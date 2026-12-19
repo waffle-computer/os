@@ -1,7 +1,14 @@
 import type { HostedKeys } from '../sensors/shortcuts'
+import type { DragHintBuilder, FrameBuilder } from './decoration'
 import type { CardFooter } from './card-frames'
 
 export interface WmParts {
+  readonly frame: FrameBuilder
+  readonly dragHint: DragHintBuilder
+  /** Extra roots for this presentation's controls, in addition to the stage. */
+  readonly inputRoots?: readonly HTMLElement[]
+  /** Accept shortcuts on the unfocused page itself. Off for embedded hosts. */
+  readonly pageKeys?: boolean
   /** The screen under the output, which a phone's cards show under their window. */
   readonly footer: CardFooter
 }

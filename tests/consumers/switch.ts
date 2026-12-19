@@ -1,18 +1,33 @@
+import { defaultWindowParts } from '../../src/wm/defaults'
 import {
   CardLook,
   DEFAULT_VIEWPORT,
+  LayerKind,
   MAIN_OUTPUT,
   WmCommandKind as Command,
   WmViews,
+  type WmOutput,
+  type WmParts,
 } from '../../src/wm'
 import '../../src/wm/wm.css'
-import { button, clock, engine, mounts, openWindows, run, showTabs, stage } from './tabs'
+import '../../src/wm/defaults.css'
+import { customFrame, customHint, mixedFrame } from './frames'
+import { button, clock, effects, engine, mounts, openWindows, run, showTabs, stage } from './tabs'
 
 const page = new AbortController()
 const origin = document.createElement('output')
 origin.setAttribute('aria-label', 'Client origin')
+
+const toolbar = document.createElement('header')
 const shortcuts = document.createElement('output')
 shortcuts.setAttribute('aria-label', 'Terminal requests')
+const outside = document.createElement('input')
+outside.setAttribute('aria-label', 'Other application')
+const chosen = document.createElement('output')
+chosen.setAttribute('aria-label', 'Selected window')
+const menu = button('Menu item', () => {}, page.signal)
+menu.hidden = true
+const MENU = 'menu'
 let count = 0
 const views: WmViews = new WmViews({
   engine,
@@ -26,26 +41,19 @@ const views: WmViews = new WmViews({
   onLayoutApplied: () => {},
   onWindowHeld: () => {},
 })
-const parts = { footer: { height: () => 0, picture: () => null, cover: () => {} } }
-const viewport = { ...DEFAULT_VIEWPORT, width: 375, height: 667, coarsePointer: true }
-let active = new AbortController()
-
-function stock() {
-  const { signal } = active
-  const output = views.attachOutput(MAIN_OUTPUT, stage, signal)
-  let binding = new AbortController()
-  output.present(parts, binding.signal)
-  const rebind = button(
-    'Rebind',
-    () => {
-      binding.abort()
-      binding = new AbortController()
-      output.present(parts, binding.signal)
-    },
-    signal,
-  )
-  document.body.append(rebind)
-  signal.addEventListener('abort', () => rebind.remove(), { once: true })
+effects.focusChanged = (id) => {
+  chosen.value = id ?? ''
+}
+effects.arranged = (report) => views.arranged(report)
+effects.closeRequested = (id) => {
+  const mount = mounts.get(id)
+  if (!mount) return
+  engine.run([{ kind: Command.RemoveWindow, id }])
+  views.unregisterMount(id, mount)
+  mounts.delete(id)
+}
+effects.layerDismissed = (layer) => {
+  if (layer.id === MENU) menu.hidden = true
 }
 
 function locate() {
@@ -54,41 +62,102 @@ function locate() {
   origin.value = place ? `${place.atRest.x}, ${place.atRest.y}` : ''
 }
 
-function replace() {
+const stock: WmParts = {
+  ...defaultWindowParts,
+  inputRoots: [toolbar],
+  pageKeys: true,
+  footer: { height: () => 0, picture: () => null, cover: () => {} },
+}
+const phoneViewport = { ...DEFAULT_VIEWPORT, width: 375, height: 667, coarsePointer: true }
+let active = new AbortController()
+let presentation: AbortController | undefined
+let current = stock
+let output: WmOutput | undefined
+
+function detach() {
   active.abort()
-  active = new AbortController()
+  output = undefined
+}
+
+function present(parts: WmParts, viewport = DEFAULT_VIEWPORT) {
+  presentation?.abort()
+  if (!output) {
+    detach()
+    active = new AbortController()
+    output = views.attachOutput(MAIN_OUTPUT, stage, active.signal)
+  }
+  stage.style.width = `${viewport.width}px`
+  stage.style.height = `${viewport.height}px`
+  run({ kind: Command.SetViewport, output: MAIN_OUTPUT, viewport })
+  current = parts
+  rebind()
+}
+
+function rebind() {
+  if (!output) return
+  presentation?.abort()
+  presentation = new AbortController()
+  output.present(current, presentation.signal)
 }
 
 function tabs() {
-  replace()
+  detach()
+  active = new AbortController()
   showTabs(active.signal)
 }
 
 function phone() {
-  replace()
-  stage.style.width = `${viewport.width}px`
-  stage.style.height = `${viewport.height}px`
-  run({ kind: Command.SetViewport, output: MAIN_OUTPUT, viewport })
   views.setCardLook(CardLook.SideBySide)
-  stock()
+  present(stock, phoneViewport)
+}
+
+function openMenu() {
+  if (!output) return
+  run({
+    kind: Command.OpenLayer,
+    layer: {
+      kind: LayerKind.Launcher,
+      id: MENU,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: false,
+      dismissOnOutside: true,
+      dismissOnEscape: true,
+    },
+  })
+  menu.hidden = false
+  menu.focus()
 }
 
 for (const [id, node] of mounts) views.registerMount(id, node)
+views.registerLayerElement(MENU, menu, page.signal)
 openWindows()
-stock()
-document.body.prepend(
+present(stock)
+toolbar.append(
   button('Tabs', tabs, page.signal),
   button('Phone', phone, page.signal),
   button('Picker', () => views.toggleOverview(), page.signal),
-  button('Detach', () => active.abort(), page.signal),
+  button('Detach', detach, page.signal),
+  button('Stock', () => present(stock), page.signal),
+  button('Mixed', () => present({ ...stock, frame: mixedFrame }), page.signal),
+  button(
+    'Custom',
+    () => present({ ...stock, frame: customFrame, dragHint: customHint }),
+    page.signal,
+  ),
+  button('Menu', openMenu, page.signal),
+  menu,
   button('Locate', locate, page.signal),
+  button('Rebind', rebind, page.signal),
   origin,
   shortcuts,
+  chosen,
 )
+document.body.prepend(outside, toolbar)
 window.addEventListener(
   'pagehide',
   () => {
-    active.abort()
+    detach()
     page.abort()
     for (const [id, node] of mounts) {
       run({ kind: Command.RemoveWindow, id })

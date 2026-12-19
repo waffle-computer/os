@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../../src/wm/defaults'
 import {
   DEFAULT_VIEWPORT,
   LayoutMode,
@@ -198,7 +199,7 @@ export class Desktop {
       picture: () => this.#newElement() as unknown as HTMLElement,
       cover: () => {},
     }
-    this.#output.present({ footer }, signal)
+    this.#output.present({ ...defaultWindowParts, pageKeys: true, footer }, signal)
   }
 
   /** The window manager draws its windows in here, the first time before it has been set up. */

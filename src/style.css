@@ -1,4 +1,5 @@
 @import './wm/wm.css';
+@import './wm/defaults.css';
 @import './ui/shell/shell.css';
 
 :root {

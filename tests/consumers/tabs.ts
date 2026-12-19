@@ -6,6 +6,7 @@ import {
   WmEngine,
   type FrameClock,
   type WmCommand,
+  type WmEffectsPort,
   type WmFrame,
 } from '../../src/wm/core'
 
@@ -14,17 +15,15 @@ export const clock: FrameClock = {
   requestFrame: (callback) => requestAnimationFrame(callback),
   cancelFrame: (handle) => cancelAnimationFrame(handle),
 }
-export const engine = new WmEngine(
-  {
-    configure: noop,
-    focusChanged: noop,
-    focusRefreshed: noop,
-    closeRequested: noop,
-    layerDismissed: noop,
-    arranged: noop,
-  },
-  { clock, titleBarHeightPx: 44 },
-)
+export const effects: WmEffectsPort = {
+  configure: noop,
+  focusChanged: noop,
+  focusRefreshed: noop,
+  closeRequested: noop,
+  layerDismissed: noop,
+  arranged: noop,
+}
+export const engine = new WmEngine(effects, { clock, titleBarHeightPx: 44 })
 
 export const stage = document.createElement('main')
 const nav = document.createElement('nav')

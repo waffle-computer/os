@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../../src/wm/defaults'
 import { describe, expect, spyOn, test } from 'bun:test'
 import {
   LayoutConst,
@@ -451,7 +452,10 @@ describe('A resize owns its first dispatch', () => {
         [400, 300, [WindowStateFlag.Activated]],
       ])
       clearLog(h.log)
-      h.output.present({ footer: fakeFooter(h) }, h.abort.signal)
+      h.output.present(
+        { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
+        h.abort.signal,
+      )
       move(h, 550, 450)
       up(h)
       expect(h.clock.tick()).toBe(0)

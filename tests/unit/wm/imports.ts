@@ -4,7 +4,13 @@ import { parseSync, Visitor, type Expression } from 'oxc-parser'
 const CORE = /^src\/wm\/(?:core|contract|engine\/[\w-]+)$/
 const WM = 'src/wm'
 const CONSUMERS = 'tests/consumers/'
-const PUBLIC = new Set([WM, 'src/wm/core', 'src/wm/wm.css'])
+const PUBLIC = new Set([
+  WM,
+  'src/wm/core',
+  'src/wm/wm.css',
+  'src/wm/defaults',
+  'src/wm/defaults.css',
+])
 const PAGE = 'src/ui/desktop'
 const CHUNK_OWNERS = new Map([
   [PAGE, 'src/main.ts'],
