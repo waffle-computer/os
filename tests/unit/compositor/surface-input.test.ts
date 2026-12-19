@@ -156,6 +156,88 @@ describe('input of a window with subsurfaces', () => {
     await page().shows({ [Id.Parent]: ALL_LAYERS })
   }
 
+  describe('when the child leaves and rejoins with its grandchild', () => {
+    const detach = [leave(Id.ChildSub)]
+    const over = () => page().pointer('pointerover', Id.Parent, 7, 6)
+    const down = () => page().pointer('pointerdown', Id.Parent, 7, 6, LEFT_HELD)
+    const up = () => page().pointer('pointerup', Id.Parent, 7, 6)
+    const click = () => {
+      down()
+      up()
+    }
+    const drag = () => {
+      page().pointer('pointermove', Id.Parent, 8, 6, LEFT_HELD)
+      page().pointer('pointerover', Id.Parent, 1, 1, LEFT_HELD)
+      page().pointer('wheel', Id.Parent, 1, 1, { ...LEFT_HELD, deltaY: 3 })
+    }
+    const rejoin = async () => {
+      await page().send(
+        makeSubsurface(Id.InnerSub, Id.Child, Id.Parent),
+        place(Id.InnerSub, 4, 2),
+        commit(Id.Parent),
+      )
+      await page().shows({ [Id.Parent]: ALL_LAYERS })
+    }
+
+    beforeEach(showAll)
+
+    test('a click without a move enters again after a rejected enter', async () => {
+      expect(await clientGets(page(), over, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), click)).toEqual(['enter 12 at 1,2', 'press', 'release'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('a click ends the old focus first if the client received the enter', async () => {
+      expect(await clientGets(page(), over)).toEqual(['enter 12 at 1,2'])
+      await page().send(detach)
+      await rejoin()
+      expect(await clientGets(page(), click)).toEqual([
+        'leave 12',
+        'enter 12 at 1,2',
+        'press',
+        'release',
+      ])
+    })
+
+    test('a rejected press cannot drag, scroll or release after reattachment', async () => {
+      expect(await clientGets(page(), over)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), down, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), drag)).toEqual(['leave 12'])
+      expect(await clientGets(page(), up)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('a rejected enter and press leave no release on the next surface', async () => {
+      expect(await clientGets(page(), down, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), up)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('ends a held press with a leave when the subtree returns before button up', async () => {
+      expect(await clientGets(page(), down)).toEqual(['enter 12 at 1,2', 'press'])
+      await page().send(detach)
+      await rejoin()
+      expect(await clientGets(page(), up)).toEqual(['leave 12', 'enter 12 at 1,2'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('a sibling keeps focus when the child leaves', async () => {
+      await page().send(
+        makeSubsurface(Id.InnerSub, Id.Inner, Id.Parent),
+        draw(Id.Inner, Id.TinyBuffer),
+        commit(Id.Parent),
+      )
+      await page().shows({ [Id.Parent]: ALL_LAYERS.concat(layer(Id.Inner, TINY)) })
+      const sibling = (type: string) => page().pointer(type, Id.Parent, 1, 1)
+      expect(await clientGets(page(), () => sibling('pointerover'))).toEqual(['enter 26 at 1,1'])
+      await page().send(detach)
+      expect(await clientGets(page(), () => sibling('pointerdown'))).toEqual(['press'])
+    })
+  })
+
   test('does not enter or press a surviving child through its old window', async () => {
     await showAll()
     const press = () => {

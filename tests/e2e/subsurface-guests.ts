@@ -387,6 +387,42 @@ export function buildNestedSubsurfaceGuestWasm(): Promise<Uint8Array> {
   })
 }
 
+/**
+ * A press in the grandchild replaces its parent's role. The one-pixel shift shows when the
+ * subtree has rejoined. The guest removes the grandchild once the pointer enters again.
+ */
+export function buildReattachedSubsurfaceGuestWasm(): Promise<Uint8Array> {
+  const newRole = 17
+  return assembleShmGuest({
+    title: 'waffle-wat-reattach',
+    steps: [
+      {
+        requests: [
+          BIND_SUBCOMPOSITOR,
+          BIND_POINTER,
+          createSubsurface({ ...CHILD, parent: WINDOW.surface, size: 24, position: [32, 8] }),
+          createSubsurface({ ...GRANDCHILD, parent: CHILD.surface, size: 16, colour: Colour.Red }),
+          commit(CHILD.surface),
+          PATCH_COMMIT,
+        ],
+      },
+      {
+        after: CLICK,
+        requests: [
+          subsurfaceReq(CHILD.subsurface, WlSubsurfaceRequest.Destroy),
+          getSubsurface(newRole, CHILD.surface, WINDOW.surface),
+          place(newRole, 33, 8),
+          commit(WINDOW.surface),
+        ],
+      },
+      {
+        after: { object: POINTER, opcode: WlPointerEvent.Enter },
+        requests: [subsurfaceReq(GRANDCHILD.subsurface, WlSubsurfaceRequest.Destroy)],
+      },
+    ],
+  })
+}
+
 /** What makes a guest move its subsurface. */
 export const MovesOn = {
   Click: CLICK,

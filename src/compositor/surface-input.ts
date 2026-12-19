@@ -94,8 +94,8 @@ export class SurfaceInput {
   readonly #touches = new Map<number, InputHit>()
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
-  /** The pressed surface has gone, so nobody has the pointer until the button is up. */
-  #lostPressed = false
+  /** The focused surface went away. No other surface gets the rest of a drag. */
+  #lostFocus = false
 
   constructor(
     element: HTMLElement,
@@ -115,6 +115,11 @@ export class SurfaceInput {
     this.#on('pointercancel', ignore, this.#touchCancel)
     this.#on('pointerleave', () => void this.#setFocus(null), ignore)
     element.addEventListener('wheel', this.#wheel, { passive: true })
+  }
+
+  /** Defer the leave until the next pointer event, even if this surface rejoins first. */
+  detach(key: string): void {
+    if (this.#focus?.key === key) this.#lostFocus = true
   }
 
   /** The window or popup closed. The page sends no event for an element that is taken away. */
@@ -145,14 +150,17 @@ export class SurfaceInput {
    * of its drag.
    */
   #updateFocus(event: MouseEvent, held: boolean): InputHit | null {
+    if (this.#lostFocus) {
+      this.#setFocus(null)
+      if (held) return null
+      this.#lostFocus = false
+    }
     const focus = this.#focus
     if (focus && this.#surfaces.isLocked(focus.key)) return focus
-    if (!held) this.#lostPressed = false
-    if (this.#lostPressed) return null
     const { x, y } = this.#pointOf(event)
     if (!focus || !held) return this.#setFocus(this.#surfaces.hitTest(x, y))
     const pos = this.#surfaces.toSurface(focus.key, x, y)
-    this.#lostPressed = pos === null
+    this.#lostFocus = pos === null
     return this.#setFocus(pos && { ...focus, ...pos })
   }
 
@@ -186,11 +194,10 @@ export class SurfaceInput {
    * have moved under a pointer that did not, so any event can bring a new place.
    */
   #track(event: MouseEvent, held: boolean, relative?: RelativeMotion): boolean {
-    const before = this.#focus
     const focus = this.#updateFocus(event, held)
     if (!focus) return false
-    const { key, x, y } = focus
-    const isNews = before?.key === key && (before.x !== x || before.y !== y)
+    const last = this.#focus
+    const isNews = last && (last.x !== focus.x || last.y !== focus.y)
     if (isNews || relative) this.#motion(event, focus, relative)
     return true
   }

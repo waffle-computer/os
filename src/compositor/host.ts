@@ -285,12 +285,13 @@ export class CompositorHost {
   /** A canvas belongs to its surface: it outlives the window that shows it. */
   readonly #surfaces = new Map<string, MountedSurface>()
   /** Where each surface is. Windows and popups are roots, opened with the element for canvases. */
-  readonly #trees = new SurfaceTrees<HTMLElement>((key, placement) => {
+  readonly #trees = new SurfaceTrees<HTMLElement>((key, placement, previousRoot) => {
+    if (previousRoot && previousRoot !== placement.root) this.#inputs.get(previousRoot)?.detach(key)
     const mounted = this.#surfaces.get(key)
     if (mounted) placeCanvas(mounted.canvas, placement)
   })
-  /** The input of each open window and popup, by its surface. */
-  readonly #inputs = new Map<string, SurfaceInput>()
+  /** The input of each open window and popup, by the element holding its canvases. */
+  readonly #inputs = new Map<HTMLElement, SurfaceInput>()
   readonly #selectionWaiters = new Map<
     number,
     (res: { readonly ok: boolean; readonly text?: string; readonly error?: string }) => void
@@ -1074,7 +1075,7 @@ export class CompositorHost {
   #openRoot(root: SurfaceRoot): void {
     const { connectionGen, surfaceHost } = root
     const key = surfaceKey(connectionGen, root.surfaceId, root.surfaceIncarnation)
-    if (this.#inputs.has(key)) return
+    if (this.#inputs.has(surfaceHost)) return
     this.#trees.openRoot(key, surfaceHost)
     const input = new SurfaceInput(
       surfaceHost,
@@ -1093,7 +1094,7 @@ export class CompositorHost {
         this.#userInput.post(message)
       },
     )
-    this.#inputs.set(key, input)
+    this.#inputs.set(surfaceHost, input)
   }
 
   #hitTest(rootKey: string, x: number, y: number): InputHit | null {
@@ -1111,8 +1112,8 @@ export class CompositorHost {
   #closeRoot(root: SurfaceRoot): void {
     const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
     this.#gpu.removeSurface(key)
-    this.#inputs.get(key)?.leave()
-    this.#inputs.delete(key)
+    this.#inputs.get(root.surfaceHost)?.leave()
+    this.#inputs.delete(root.surfaceHost)
     this.#trees.closeRoot(key)
   }
 

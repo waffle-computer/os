@@ -67,6 +67,8 @@ export interface SurfaceHit {
   readonly y: number
 }
 
+type Place<Root> = (key: string, placement: Placement<Root>, previousRoot: Root | null) => void
+
 interface OpenRoot<Root> {
   readonly value: Root
   /** The surfaces that show, from the bottom to the top. */
@@ -128,10 +130,10 @@ export class SurfaceTrees<Root> {
   readonly #nodes = new Map<string, SurfaceNode<Root>>()
   /** The roots of trees that changed since the last `fit`. */
   readonly #unfitted = new Set<SurfaceNode<Root>>()
-  readonly #place: (key: string, placement: Placement<Root>) => void
+  readonly #place: Place<Root>
 
-  /** `place` hears of every placement that changed. */
-  constructor(place: (key: string, placement: Placement<Root>) => void) {
+  /** Each changed placement includes the old root, even for descendants of a removed link. */
+  constructor(place: Place<Root>) {
     this.#place = place
   }
 
@@ -381,9 +383,10 @@ export class SurfaceTrees<Root> {
 
   #move(node: SurfaceNode<Root>, placement: Placement<Root>): void {
     if (samePlacement(node.placement, placement)) return
+    const previousRoot = node.placement.root
     node.placement = placement
     node.transform = { ...IDENTITY_AFFINE, e: placement.x, f: placement.y }
-    this.#place(node.id, placement)
+    this.#place(node.id, placement, previousRoot)
   }
 }
 
