@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { preview } from '../../scripts/preview-server.ts'
-import { CLEAR_SITE_DATA_PATH } from '../../src/session/site-data-contract.ts'
 import { sha256Hex } from '../../scripts/release-pin.ts'
 import {
   DEMO_MANIFEST_SCHEMA,
@@ -14,6 +13,7 @@ import {
   stagePreview,
   type StagedDemoManifest,
 } from '../../scripts/stage-preview.ts'
+import { expectNoClear } from './fixtures/storage-responses'
 
 const tempDirs: string[] = []
 
@@ -76,7 +76,7 @@ test('stagePreview without --demos preserves existing staging layout without dem
   )
 })
 
-test('the staged server runs alone and answers the request that clears the site data', async () => {
+test('the standalone staged server refuses old requests to clear site data', async () => {
   const work = await makeTempDir('waffle-stage-server-')
   const { distDir } = await createFakeDist(work)
   const target = join(work, 'staged')
@@ -84,12 +84,7 @@ test('the staged server runs alone and answers the request that clears the site 
   const staged = (await import(join(target, 'server.ts'))) as { preview: typeof preview }
   const server = staged.preview(join(target, 'dist'), 0)
   try {
-    const response = await fetch(new URL(CLEAR_SITE_DATA_PATH, server.url), {
-      method: 'POST',
-      headers: { 'Sec-Fetch-Site': 'same-origin' },
-    })
-    expect(response.headers.get('Clear-Site-Data')).toBe('"storage"')
-    expect((await fetch(server.url)).status).toBe(200)
+    await expectNoClear(server.url, 405)
   } finally {
     await server.stop(true)
   }

@@ -55,11 +55,9 @@ const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled
 
 const CLEARED_MESSAGE = "The browser's data for this site was cleared."
 const UNSAVED = 'The files in Waffle OS are gone, including any that were not saved yet.'
-const CANNOT_OPEN = "The browser can't open its storage for this site."
-const CHECK_FAILED = 'Restart the browser and try again. Files may still be there.'
-const ERASE_BY_HAND =
-  "Erasing them did not work. To erase them, clear this site's data in the browser's settings, " +
-  'then reload the page.'
+const RESTART_ADVICE =
+  "The browser can't open its storage for this site. Files may still be there. " +
+  'Close all Waffle OS tabs and restart the browser, then try again.'
 
 interface Advice {
   readonly lead?: string
@@ -102,27 +100,6 @@ function classify(error: unknown): StorageVerdict | undefined {
 
 export type FailureFields = Pick<State, 'message' | 'code' | 'detail' | 'remedy'>
 
-const FILES_REMAIN_MESSAGE = sentences(
-  CANNOT_OPEN,
-  'Files may still be there, and may come back after you restart the browser.',
-)
-
-/** Broken storage that only the user may have cleared: it can still have files. */
-export const FILES_REMAIN: FailureFields = {
-  message: sentences(FILES_REMAIN_MESSAGE, 'Erasing deletes them for good.'),
-  code: VfsErrorCode.StorageRestartRequired,
-  remedy: Remedy.EraseStorage,
-}
-
-/** The Failed state fields when erasing those files failed for `reason`. */
-export function eraseFailure(reason: unknown): FailureFields {
-  return {
-    ...FILES_REMAIN,
-    message: sentences(FILES_REMAIN_MESSAGE, ERASE_BY_HAND),
-    detail: describe(reason),
-  }
-}
-
 /** The site's data was cleared, so nothing that was stored is left. Only a new page starts again. */
 function cleared(verdict: StorageVerdict, ...more: readonly string[]): FailureFields {
   return {
@@ -136,18 +113,17 @@ function cleared(verdict: StorageVerdict, ...more: readonly string[]): FailureFi
 export function failure(error: unknown): FailureFields {
   const verdict = classify(error)
   if (!verdict) return { message: sentences(describe(error)) }
-  // Chromium breaks the site's storage when its data is cleared while a page creates files there.
+  // A failed open alone cannot tell us whether the browser lost any files.
   if (verdict.code === VfsErrorCode.StorageRestartRequired)
-    return { ...verdict, message: CANNOT_OPEN, remedy: Remedy.StartFresh }
+    return {
+      ...verdict,
+      message: RESTART_ADVICE,
+      detail: verdict.detail ?? describe(error),
+      remedy: Remedy.Retry,
+    }
   const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
   const message = sentences(lead, describe(error), hint)
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
-}
-
-/** The Failed state fields for broken storage that was not cleared again, for `reason`. */
-export function repairFailure(reason: unknown): FailureFields {
-  const verdict = { code: VfsErrorCode.StorageRestartRequired, detail: describe(reason) }
-  return { ...verdict, message: sentences(CANNOT_OPEN, CHECK_FAILED), remedy: Remedy.StartFresh }
 }
 
 /**

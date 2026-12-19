@@ -1,52 +1,42 @@
 import { expect, test } from 'bun:test'
-import { siteData, StorageRepair } from '../../src/session/site-data'
+import { siteData } from '../../src/session/site-data'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
-import { Site } from './site'
+import { RUNNING_LOCK, Site } from './site'
 
-async function heldClear() {
+async function queuedBoot() {
   const site = new Site()
   const harness = fixture()
   harness.platform.site = siteData(site.host)
-  const other = siteData(site.host)
-  const { signal } = new AbortController()
-  expect(await other.repairStorage(signal)).toBe(StorageRepair.HoldsFiles)
-  const sent = Promise.withResolvers<void>()
   const gate = Promise.withResolvers<void>()
-  const { fetch } = site.host
-  site.host.fetch = async (path, options) => {
-    sent.resolve()
-    await gate.promise
-    return fetch(path, options)
-  }
-  const clearing = other.eraseStorage(signal)
-  await sent.promise
+  const held = site.host.locks.request(RUNNING_LOCK, { mode: 'exclusive' }, () => gate.promise)
   const opening = harness.session.open()
   await site.queued.promise
-  return { ...harness, site, opening, clearing, release: gate.resolve }
+  return { ...harness, site, opening, held, release: gate.resolve }
 }
 
-test('a boot behind an erase cannot revoke consent or create a runtime until the POST settles', async () => {
-  const { session, site, options, opening, clearing, release } = await heldClear()
+test('a boot waits for the running lock before creating a runtime', async () => {
+  const { session, site, options, opening, held, release } = await queuedBoot()
   expect(session.state.phase).toBe(Phase.Booting)
-  expect(site.local?.size).toBe(1)
   expect(options).toHaveLength(0)
   release()
-  expect(await clearing).toBe(StorageRepair.Cleared)
+  await held
   await opening
   expect(session.state.phase).toBe(Phase.Ready)
-  expect(site.local?.size).toBe(0)
   expect(options).toHaveLength(1)
+  expect(await site.available()).toBe(false)
   await session.close()
+  await site.released()
+  expect(await site.available()).toBe(true)
 })
 
-test('closing cancels a queued startup before the clearing tab answers', async () => {
-  const { session, options, opening, clearing, release } = await heldClear()
+test('closing cancels a queued startup before the running lock becomes available', async () => {
+  const { session, options, opening, held, release } = await queuedBoot()
   await session.close()
   await opening
   expect(session.state.phase).toBe(Phase.Closed)
   release()
-  await clearing
+  await held
   expect(options).toHaveLength(0)
   await session.open()
   expect(session.state.phase).toBe(Phase.Ready)
@@ -54,35 +44,39 @@ test('closing cancels a queued startup before the clearing tab answers', async (
 })
 
 test('following a leader cancels a queued boot without opening the disk', async () => {
-  const { session, options, presences, opening, clearing, release } = await heldClear()
+  const { session, options, presences, opening, held, release } = await queuedBoot()
   presences[0]!.follow()
   await opening
   expect(session.state.phase).toBe(Phase.Following)
   release()
-  await clearing
+  await held
   expect(options).toHaveLength(0)
   await session.close()
 })
 
-test('an inaccessible erase ticket prevents a boot from writing behind a stale prompt', async () => {
+test('denied localStorage does not block startup or bypass the running lock', async () => {
   const site = new Site()
   const { platform, session, options } = fixture()
-  platform.site = siteData(site.host)
-  const other = siteData(site.host)
-  const { signal } = new AbortController()
-  expect(await other.repairStorage(signal)).toBe(StorageRepair.HoldsFiles)
-  const local = site.local
-  site.local = undefined
-  await session.open()
-  expect(session.state.phase).toBe(Phase.Failed)
-  expect(options).toHaveLength(0)
-  site.local = local
+  const host = {
+    ...site.host,
+    get localStorage(): never {
+      throw new DOMException('Access denied', 'SecurityError')
+    },
+  }
+  platform.site = siteData(host)
   await session.open()
   expect(session.state.phase).toBe(Phase.Ready)
+  expect(options).toHaveLength(1)
+  expect(options[0]!.filesystem).toMatchObject({
+    name: 'waffle-os',
+    storage: 'opfs',
+    onBusy: 'wait',
+  })
+  expect(options[0]!.workspaceOwnership?.signal?.aborted).toBe(false)
+  expect(await site.available()).toBe(false)
   await session.close()
   await site.released()
-  expect(await other.eraseStorage(signal)).toBe(StorageRepair.Running)
-  expect(site.requests).toEqual([])
+  expect(await site.available()).toBe(true)
 })
 
 test('a refused lock fails the boot before runtime creation and permits a retry', async () => {
