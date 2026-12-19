@@ -1,3 +1,4 @@
+import { detectPlatform, type Platform } from '@shaulavo/hotkeys'
 import type {
   DisplayFormatValue,
   DisplayHost,
@@ -30,6 +31,7 @@ import {
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
+import { InputLine } from './input-line'
 import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup } from './popup-layer'
@@ -53,20 +55,13 @@ import {
   type WorkerInMessage,
   type WorkerOutMessage,
 } from './worker-protocol'
+import { xkbKeymapBytes } from './xkb-keymap'
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
-const BROWSER_DEFAULT_CHORD_CODES = new Set([
-  'KeyC',
-  'KeyV',
-  'KeyX',
-  'KeyT',
-  'KeyW',
-  'KeyR',
-  'KeyL',
-  'KeyN',
-])
+const PASTE_LETTER = 'v'
+const BROWSER_SHORTCUT_LETTERS = new Set(['c', PASTE_LETTER, 'x', 't', 'w', 'r', 'l', 'n'])
 
 interface PendingPasteKey {
   readonly connectionGen: number
@@ -103,6 +98,8 @@ export interface CompositorHostOptions {
   readonly wayland: WaylandRuntimePort
   readonly output?: Partial<OutputConfig>
   readonly webGpuCapable?: boolean
+  /** The user's system, which says what the Alt key does. */
+  readonly platform?: Platform
   readonly createWorker?: () => WorkerPort
   readonly onClipboardStatus?: (message: string) => void
   readonly onClipboardPending?: (hasPending: boolean) => void
@@ -251,7 +248,9 @@ function isGestureDenial(error: unknown): boolean {
 export class CompositorHost {
   readonly #wayland: WaylandRuntimePort
   readonly #gpu: GpuHost
+  /** Takes frames and window sizes at once, and the rest through `#userInput`. */
   readonly #worker: WorkerPort
+  readonly #userInput: InputLine
   readonly #wm: CompositorWmPort
   readonly #onClipboardStatus?: (message: string) => void
   readonly #onClipboardPending?: (hasPending: boolean) => void
@@ -279,7 +278,9 @@ export class CompositorHost {
     (res: { readonly ok: boolean; readonly text?: string; readonly error?: string }) => void
   >()
   readonly #textInputStates = new Map<number, TextInputStateEvent>()
-  readonly #keyboard = new KeyboardStateTracker()
+  readonly #keyboard: KeyboardStateTracker
+  /** The version of the layout that apps have, or get once its file is made. */
+  #sentLayout: number | null = null
   readonly #cursors = new CursorDomController()
   readonly #ime: ImeBridge
   readonly #popups: PopupLayer
@@ -311,7 +312,7 @@ export class CompositorHost {
     this.#ime = new ImeBridge(overlayRoot, {
       onCommit: (connectionGen, commit) => {
         if (this.#disposed) return
-        this.#worker.postMessage({ type: WorkerInType.TextInputCommit, connectionGen, commit })
+        this.#userInput.post({ type: WorkerInType.TextInputCommit, connectionGen, commit })
       },
     })
     this.#popups = new PopupLayer(overlayRoot, (connectionGen, surfaceId) =>
@@ -322,7 +323,7 @@ export class CompositorHost {
       options.container.ownerDocument,
       (target, outcome) => {
         if (this.#disposed) return
-        this.#worker.postMessage({
+        this.#userInput.post({
           type: WorkerInType.PointerLockOutcome,
           connectionGen: target.connectionGen,
           token: target.token,
@@ -336,6 +337,7 @@ export class CompositorHost {
       options.createWorker ??
       (() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }))
     this.#worker = createWorker()
+    this.#userInput = new InputLine((message) => this.#worker.postMessage(message))
     this.#gpu = new GpuHost(
       (message) => this.#worker.postMessage(message),
       async (target) => {
@@ -368,12 +370,15 @@ export class CompositorHost {
           options.webGpuCapable ?? (typeof navigator !== 'undefined' && 'gpu' in navigator),
         listenerPort: options.wayland.listenerPort,
         readRectsPort: options.wayland.readRectsPort,
-        keymapHandle: options.wayland.keymapHandle,
-        keymapSize: options.wayland.keymapSize,
         output,
       },
       [options.wayland.listenerPort, options.wayland.readRectsPort],
     )
+    this.#keyboard = new KeyboardStateTracker({
+      isMac: (options.platform ?? detectPlatform()) === 'mac',
+      takesText: () => this.imeActive,
+    })
+    this.#sendKeymap()
     this.#bindGlobalListeners(options.container.ownerDocument)
   }
 
@@ -437,7 +442,7 @@ export class CompositorHost {
   handleLayerDismissed(layer: LayerEntry): void {
     if (this.#disposed || layer.kind !== LayerKind.PopupChain) return
     if (layer.connectionGen === null) return
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.DismissPopups,
       connectionGen: layer.connectionGen,
     })
@@ -448,7 +453,7 @@ export class CompositorHost {
     if (this.#disposed) return
     this.#clearPendingPasteKey()
     if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
-    this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
+    this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
   }
 
   handleWindowFocusChanged(focusedId: string | null): void {
@@ -456,10 +461,10 @@ export class CompositorHost {
     const next = focusedId ? (this.#windowById.get(focusedId) ?? null) : null
     if (this.#focusedWayland === next) return
     this.#clearPendingPasteKey()
-    this.#worker.postMessage({ type: WorkerInType.CancelSelectionTransfers })
+    this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
     if (this.#focusedWayland) {
       this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
-      this.#worker.postMessage({
+      this.#userInput.post({
         type: WorkerInType.KeyboardLeave,
         connectionGen: this.#focusedWayland.connectionGen,
         surfaceId: this.#focusedWayland.surfaceId,
@@ -470,7 +475,7 @@ export class CompositorHost {
     this.#undecided = keepsTextField ? next : null
     this.#focusedWayland = next
     if (!next) return
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
       connectionGen: next.connectionGen,
       surfaceId: next.surfaceId,
@@ -532,7 +537,7 @@ export class CompositorHost {
     const win = this.#windowById.get(windowId)
     if (!win) return false
     if (this.#disposed) return true
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.CloseToplevel,
       connectionGen: win.connectionGen,
       toplevelId: win.toplevelId,
@@ -548,23 +553,23 @@ export class CompositorHost {
 
   handleKeyDown(event: KeyboardEvent): KeyForwardResultValue {
     if (this.#disposed || !this.#focusedWayland) return KeyForwardResult.Ignored
-    if (event.isComposing || this.#ime.composing || event.key === 'Process') {
+    if (event.isComposing || event.key === 'Process' || this.#ime.takesKey(event)) {
       return KeyForwardResult.Ignored
     }
     const result = this.#keyboard.onKeyDown(event)
     if (!result) {
       if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
       this.#ime.noteKeyForwarded()
-      const keepDefault =
-        (event.ctrlKey || event.metaKey) && BROWSER_DEFAULT_CHORD_CODES.has(event.code)
-      return keepDefault ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
+      return this.#isBrowserShortcut(event)
+        ? KeyForwardResult.KeepDefault
+        : KeyForwardResult.Consumed
     }
     this.#ime.noteKeyForwarded()
     this.#flushPendingPasteKey()
+    if (this.#keyboard.layout.version !== this.#sentLayout) this.#sendKeymap()
     const connectionGen = this.#focusedWayland.connectionGen
     const timeMs = Math.round(event.timeStamp)
-    const isCtrlOrMeta = event.ctrlKey || event.metaKey
-    if (isCtrlOrMeta && !event.altKey && event.code === 'KeyV') {
+    if (this.#isPaste(event)) {
       this.#pendingPasteKey = {
         connectionGen,
         timeMs,
@@ -578,9 +583,38 @@ export class CompositorHost {
       return KeyForwardResult.KeepDefault
     }
     this.#postKeyPress(connectionGen, timeMs, result.evdev, result.masks)
-    return isCtrlOrMeta && BROWSER_DEFAULT_CHORD_CODES.has(event.code)
-      ? KeyForwardResult.KeepDefault
-      : KeyForwardResult.Consumed
+    return this.#isBrowserShortcut(event) ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
+  }
+
+  /** Control or Meta with a letter that the browser acts on itself. */
+  #isBrowserShortcut(event: KeyboardEvent): boolean {
+    if (!event.ctrlKey && !event.metaKey) return false
+    const letter = this.#keyboard.shortcutCharacter(event)
+    return letter !== null && BROWSER_SHORTCUT_LETTERS.has(letter)
+  }
+
+  #isPaste(event: KeyboardEvent): boolean {
+    if (event.altKey || !this.#isBrowserShortcut(event)) return false
+    return this.#keyboard.shortcutCharacter(event) === PASTE_LETTER
+  }
+
+  /** Tells apps what the keyboard types, ahead of everything that is posted after this. */
+  #sendKeymap(): void {
+    const { layout } = this.#keyboard
+    const { version } = layout
+    this.#sentLayout = version
+    const bytes = xkbKeymapBytes(layout)
+    const { byteLength: size } = bytes
+    const making = this.#wayland.createKeymap(bytes).then(
+      (handle) => ({ type: WorkerInType.Keymap, handle, size }),
+      (error: unknown) => {
+        // The next press tries again, unless a later keymap is already on its way.
+        if (this.#sentLayout === version) this.#sentLayout = null
+        if (!this.#disposed) this.#onError?.(`Apps got no keyboard layout: ${String(error)}`)
+        return null
+      },
+    )
+    this.#userInput.postWhenMade(making)
   }
 
   handleKeyUp(event: KeyboardEvent): boolean {
@@ -589,14 +623,14 @@ export class CompositorHost {
     if (!result) return false
     this.#flushPendingPasteKey()
     const connectionGen = this.#focusedWayland.connectionGen
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.KeyboardKey,
       connectionGen,
       timeMs: Math.round(event.timeStamp),
       key: result.evdev,
       state: WlKeyboardKeyState.Released,
     })
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.KeyboardModifiers,
       connectionGen,
       depressed: result.masks.depressed,
@@ -609,7 +643,7 @@ export class CompositorHost {
 
   importHostClipboardText(text: string | null): void {
     if (this.#disposed) return
-    this.#worker.postMessage({ type: WorkerInType.SetHostSelection, text })
+    this.#userInput.post({ type: WorkerInType.SetHostSelection, text })
   }
 
   readActiveSelectionText(
@@ -621,7 +655,7 @@ export class CompositorHost {
     const requestId = this.#nextSelectionReqId++
     return new Promise((resolve) => {
       this.#selectionWaiters.set(requestId, resolve)
-      this.#worker.postMessage({ type: WorkerInType.ReadSelection, requestId, mimeType })
+      this.#userInput.post({ type: WorkerInType.ReadSelection, requestId, mimeType })
     })
   }
 
@@ -772,7 +806,7 @@ export class CompositorHost {
     evdev: number,
     masks: { depressed: number; latched: number; locked: number; group: number },
   ): void {
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.KeyboardModifiers,
       connectionGen,
       depressed: masks.depressed,
@@ -780,7 +814,7 @@ export class CompositorHost {
       locked: masks.locked,
       group: masks.group,
     })
-    this.#worker.postMessage({
+    this.#userInput.post({
       type: WorkerInType.KeyboardKey,
       connectionGen,
       timeMs,
@@ -807,7 +841,7 @@ export class CompositorHost {
   #releaseHeldKeysOn(connectionGen: number): void {
     const released = this.#keyboard.releaseAll()
     for (const key of released.releasedKeycodes) {
-      this.#worker.postMessage({
+      this.#userInput.post({
         type: WorkerInType.KeyboardKey,
         connectionGen,
         timeMs: Math.round(performance.now()),
@@ -816,7 +850,7 @@ export class CompositorHost {
       })
     }
     if (released.releasedKeycodes.length > 0) {
-      this.#worker.postMessage({
+      this.#userInput.post({
         type: WorkerInType.KeyboardModifiers,
         connectionGen,
         depressed: 0,
@@ -1020,7 +1054,7 @@ export class CompositorHost {
           return canvas !== undefined && this.#pointerLock.isLockedTo(canvas)
         },
       },
-      (message) => this.#worker.postMessage(message),
+      (message) => this.#userInput.post(message),
     )
     this.#inputs.set(key, input)
   }

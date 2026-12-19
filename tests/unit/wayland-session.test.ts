@@ -77,12 +77,10 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   expect(calls).toContain(`dirHandle:${WAYLAND_RUNTIME_DIR}`)
   expect(calls).toContain(`listen:7:${WAYLAND_SOCKET_NAME}`)
   expect(writeFileCalls).toBe(0)
-  expect(createdMemfdBytes).toBeDefined()
-  expect(createdMemfdBytes![createdMemfdBytes!.byteLength - 1]).toBe(0)
-  expect(calls).toContain(`createMemfd:${WAYLAND_KEYMAP_NAME}:${createdMemfdBytes!.byteLength}`)
-  expect(port.keymapHandle).toBe('keymap-transfer-1')
-  expect(port.keymapSize).toBe(createdMemfdBytes!.byteLength)
-  expect(port.keymapSize).toBeGreaterThan(100)
+  const keymap = new TextEncoder().encode('xkb_keymap {};\0')
+  expect(await port.createKeymap(keymap)).toBe('keymap-transfer-1')
+  expect(createdMemfdBytes).toBe(keymap)
+  expect(calls).toContain(`createMemfd:${WAYLAND_KEYMAP_NAME}:${keymap.byteLength}`)
   // Display stays lazy until openDisplay() or graphics() is called.
   expect(displayOpened).toBe(false)
 
@@ -90,6 +88,7 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   expect(displayOpened).toBe(true)
 
   await port.close()
+  await expect(port.createKeymap(keymap)).rejects.toThrow('closed')
   expect(listenerClosed).toBe(true)
   expect(leaseReleased).toBe(true)
 })
@@ -109,6 +108,6 @@ test('session.openWayland returns the shared Wayland port bound for PID 1 and te
   const second = session.openWayland()
   expect(second).toBe(first)
   const port = await first
-  expect(port.keymapHandle).toBe('mock-keymap-handle')
+  expect(await port.createKeymap(new Uint8Array(1))).toBe('mock-keymap-handle')
   await session.close()
 })
