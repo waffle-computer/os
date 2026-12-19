@@ -264,6 +264,49 @@ describe('Dragging a column', () => {
     }
   }
 
+  function releasedCapture(h: ViewHarness) {
+    const drag = take(h, 'c1')
+    drag.move(700, 300)
+    h.clock.tick()
+    const mouse = { buttons: 0, button: -1 }
+    h.frameOf('c1').dispatchEvent(pointer('lostpointercapture', 700, 300, mouse))
+    h.doc.body.dispatchEvent(pointer('pointermove', 701, 302, mouse))
+    return drag
+  }
+
+  test('capture loss and a final buttonless move leave the release to choose the drop', () => {
+    const h = open(LayoutMode.Floating)
+    const { up } = releasedCapture(h)
+    up(714, 320)
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 714 - GRIP.x, y: 320 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+    expect(h.clock.pending).toBe(0)
+  })
+
+  test('a lost release puts the window back and cannot take a later release', () => {
+    const h = open(LayoutMode.Floating)
+    const before = look(h)
+    const { up } = releasedCapture(h)
+    h.clock.tick()
+    expect(h.held).toBeNull()
+    up(710, 310)
+    expect(look(h)).toEqual(before)
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('a new press after losing capture belongs to its own window', () => {
+    const h = open(LayoutMode.Floating)
+    const before = rectOf(h, 'c1')
+    releasedCapture(h)
+    const next = take(h, 'c2')
+    next.move(710, 310)
+    h.clock.tick()
+    next.up(740, 330)
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(rectOf(h, 'c2')).toMatchObject({ x: 740 - GRIP.x, y: 330 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+  })
+
   test('Escape is the drag’s alone, and the click that follows it does nothing', () => {
     const h = open(LayoutMode.Scrolling)
     const { move, up } = take(h, 'c1')
