@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test'
 import {
   BatchedOutput,
   DEFAULT_VIEWPORT,
+  LayerKind,
   MAIN_OUTPUT,
+  ShellMode,
   parseSnapshot,
   WindowKind,
   WmCommandKind as Cmd,
@@ -103,5 +105,45 @@ test('only a focus command for the current client requests DOM focus', () => {
     'refresh a true',
     'focus b false',
     'focus a false',
+  ])
+})
+
+test('only an unobstructed step to the console requests keyboard focus', () => {
+  const log: string[] = []
+  const wm = engine(log)
+  const add = { kind: Cmd.AddWindow, windowKind: WindowKind.Wayland, id: 'gui' }
+  const step = { kind: Cmd.FocusAdjacent, delta: 1 } as const
+  wm.run([{ kind: Cmd.SetShell, shell: ShellMode.Console }, add])
+  wm.run([step])
+  wm.run([step])
+  wm.run([{ kind: Cmd.RemoveWindow, id: add.id }])
+  wm.run([add])
+  wm.run([
+    step,
+    { ...add, id: 'other' },
+    { kind: Cmd.RemoveWindow, id: 'other' },
+    { kind: Cmd.RemoveWindow, id: add.id },
+  ])
+  wm.run([add])
+  const layer = {
+    id: 'blocking',
+    kind: LayerKind.Confirm,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: true,
+    dismissOnEscape: true,
+    dismissOnOutside: false,
+  }
+  wm.run([step, { kind: Cmd.OpenLayer, layer }])
+  expect(wm.layers).toContain(layer)
+  expect(log.filter((entry) => entry.startsWith('focus '))).toEqual([
+    'focus gui false',
+    'focus null true',
+    'focus gui true',
+    'focus null false',
+    'focus gui false',
+    'focus null false',
+    'focus gui false',
+    'focus null false',
   ])
 })

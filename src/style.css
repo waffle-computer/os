@@ -1,6 +1,7 @@
 @import './wm/wm.css';
 @import './wm/defaults.css';
-@import './ui/shell/shell.css';
+@import './ui/shell.css';
+@import './ui/defaults.css';
 
 :root {
   color-scheme: dark;

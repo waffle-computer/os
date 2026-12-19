@@ -9,6 +9,8 @@ const PUBLIC = new Set([
   'src/ui',
   'src/ui/host',
   'src/ui/defaults',
+  'src/ui/shell.css',
+  'src/ui/defaults.css',
   'src/wm/core',
   'src/wm/wm.css',
   'src/wm/defaults',

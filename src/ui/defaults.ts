@@ -1,3 +1,6 @@
+import { defaultLauncher } from './shell/default-launcher'
+import { defaultTopBar } from './shell/top-bar'
+import type { ConsoleBuilder, ConsolePanelBuilder, EmptyHintBuilder } from './shell/parts'
 import { defaultWindowParts } from '../wm/defaults'
 import type { ShellParts } from './host'
 import type { BannerAction } from './confirm-bar'
@@ -68,4 +71,33 @@ export const defaultPrompts: PromptPresentation = (context, signal) => {
   }, signal)
 }
 
-export const defaultParts: ShellParts = { ...defaultWindowParts, prompts: defaultPrompts }
+export { defaultLauncher, defaultTopBar }
+
+export const defaultEmptyHint: EmptyHintBuilder = ({ slot, bind }) => {
+  slot.className = 'wos-desktop-hint'
+  const doc = slot.ownerDocument
+  const text = doc.createElement('p')
+  text.textContent = 'No windows open'
+  const open = doc.createElement('button')
+  open.type = 'button'
+  open.className = 'wos-btn'
+  open.textContent = 'New terminal'
+  slot.append(text, open)
+  bind.newTerminal(open)
+  return { update() {}, dispose: () => slot.replaceChildren() }
+}
+
+// The stock desktop puts its toggle in the bar. Both console placements leave the grid clear.
+const bareConsole = () => ({ update() {}, dispose() {} })
+export const defaultConsolePanel: ConsolePanelBuilder = bareConsole
+export const defaultConsoleMode: ConsoleBuilder = bareConsole
+
+export const defaultParts: ShellParts = {
+  ...defaultWindowParts,
+  prompts: defaultPrompts,
+  topBar: defaultTopBar,
+  launcher: defaultLauncher,
+  emptyHint: defaultEmptyHint,
+  consolePanel: defaultConsolePanel,
+  consoleMode: defaultConsoleMode,
+}

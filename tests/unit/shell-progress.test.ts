@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
+import type { DesktopModel, LauncherBuilder, TopBarBuilder } from '../../src/ui'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import type { View } from '../../src/terminal/terminal'
 import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
+import { defaultParts } from '../../src/ui/defaults'
 import { ConsoleUi } from '../../src/ui/shell/console-mode'
 import { ConsolePlacement } from '../../src/ui/shell/console-panel'
 import { DesktopUi } from '../../src/ui/shell/desktop-mode'
@@ -57,6 +59,11 @@ function context(shell: ShellModeValue, phone = false) {
       h.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }]),
   }
   const ctx: ShellUiContext = {
+    active: () => true,
+    parts: defaultParts,
+    fail: (error) => {
+      throw error
+    },
     main: main as unknown as HTMLElement,
     stage: h.root as unknown as HTMLElement,
     console: console as unknown as HTMLElement,
@@ -115,6 +122,9 @@ test('Desktop puts Terminal 1 in front at once, with its progress in place of it
   expect(ui.consoleInFront()).toBe(false)
   ui.shellChanged(ShellReadiness.Ready)
   expect(title.textContent).toBe('Terminal 1')
+  const press = new FakeEvent('mousedown')
+  title.dispatchEvent(press)
+  expect(press.defaultPrevented).toBe(true)
   // "Ready" and later notes go to the status line; the bar follows the windows from here on.
   ui.status('Ready · /home/user · OPFS')
   expect(title.textContent).toBe('Terminal 1')
@@ -235,14 +245,15 @@ test('Desktop resumes a live shell with its readiness and leaves host focus alon
   expect(h.root.contains(hint)).toBe(false)
 
   const second = new AbortController()
-  const starting = new DesktopUi({ ...ctx, signal: second.signal })
-  starting.resume(ShellReadiness.Starting)
+  const starting = new DesktopUi({
+    ...ctx,
+    signal: second.signal,
+    readiness: ShellReadiness.Starting,
+  })
   starting.status(STARTING)
   expect(byClass(main, 'wos-top-app-title').textContent).toBe(STARTING)
   second.abort()
-  const resumed = new DesktopUi(ctx)
-  resumed.status(STARTING)
-  resumed.resume(ShellReadiness.Ready)
+  const resumed = new DesktopUi({ ...ctx, readiness: ShellReadiness.Ready, status: STARTING })
   expect(byClass(main, 'wos-top-app-title').textContent).toBe('Terminal 1')
   expect(byAction(main, TopBarAction.NewTerminal)).toMatchObject({ disabled: false })
   expect(console.dataset.placement).toBe(ConsolePlacement.Panel)
@@ -267,8 +278,7 @@ test('Desktop resumes a live shell with its readiness and leaves host focus alon
 
 test('resuming an empty Desktop offers a new terminal without opening one', () => {
   const { h, ctx, main, calls } = context(ShellMode.Desktop)
-  const ui = new DesktopUi(ctx)
-  ui.resume(ShellReadiness.Ended)
+  const ui = new DesktopUi({ ...ctx, readiness: ShellReadiness.Ended })
   ui.status('Shell ended')
   const hint = byClass(h.root, 'wos-desktop-hint')
   expect(hint.hidden).toBe(false)
@@ -279,11 +289,53 @@ test('resuming an empty Desktop offers a new terminal without opening one', () =
   h.abort.abort()
 })
 
+const conditionalLauncher: LauncherBuilder = ({ slot, bind }) => {
+  const button = slot.ownerDocument.createElement('button')
+  button.textContent = 'Open shell'
+  let release: (() => void) | undefined
+  return {
+    update({ launcherOpen }) {
+      if (launcherOpen && !release) {
+        slot.append(button)
+        release = bind.newTerminal(button)
+      }
+      if (launcherOpen) return
+      release?.()
+      release = undefined
+      button.remove()
+    },
+    dispose: () => button.remove(),
+  }
+}
+
+for (const retire of [false, true]) {
+  test(`conditional launcher keeps a choice only while the view survives closure (retire ${retire})`, () => {
+    const { h, main, ctx, calls } = context(ShellMode.Desktop)
+    const view = new AbortController()
+    new DesktopUi({
+      ...ctx,
+      signal: view.signal,
+      readiness: ShellReadiness.Ready,
+      parts: { ...ctx.parts, launcher: conditionalLauncher },
+    })
+    h.mount(addTerminal('terminal-1', { focus: true }))
+    byAction(main, TopBarAction.Launcher).click()
+    const button = main.findFirst((el) => el.textContent === 'Open shell')!
+    if (retire) h.onEffect = () => view.abort()
+    button.click()
+    expect(h.engine.layers).toHaveLength(0)
+    expect(button.isConnected).toBe(false)
+    button.click()
+    expect(calls).toEqual(retire ? [] : ['new'])
+    view.abort()
+    h.abort.abort()
+  })
+}
+
 test('aborting as the launcher gives focus back cancels the chosen action', () => {
   const { h, main, ctx, calls } = context(ShellMode.Desktop)
   const view = new AbortController()
-  const ui = new DesktopUi({ ...ctx, signal: view.signal })
-  ui.resume(ShellReadiness.Ready)
+  new DesktopUi({ ...ctx, signal: view.signal, readiness: ShellReadiness.Ready })
   h.mount(addTerminal('terminal-1', { focus: true }))
   byAction(main, TopBarAction.Launcher).click()
   h.onEffect = () => view.abort()
@@ -298,8 +350,7 @@ test('a panel aborted from the first focus flush never grabs focus or repaints',
   const { h, console, ctx } = context(ShellMode.Desktop)
   h.mount(addTerminal('terminal-1', { focus: true }))
   const view = new AbortController()
-  const ui = new DesktopUi({ ...ctx, signal: view.signal })
-  ui.resume(ShellReadiness.Ready)
+  const ui = new DesktopUi({ ...ctx, signal: view.signal, readiness: ShellReadiness.Ready })
   const outside = h.doc.createElement('button')
   h.doc.body.append(outside)
   outside.focus()
@@ -329,9 +380,7 @@ test('Console resumes without a second input handoff, or stale clipboard action'
   const copy = prompts.at(-1)!.actions[0]!
   first.abort()
   expect(prompts.at(-1)).toBeNull()
-  const next = new ConsoleUi(ctx)
-  next.resume(ShellReadiness.Ready)
-  next.setPendingClipboard(true)
+  new ConsoleUi({ ...ctx, readiness: ShellReadiness.Ready, pendingClipboard: true })
   copy.onClick()
   ui.setPendingClipboard(false)
   ui.focusCleared()
@@ -341,5 +390,84 @@ test('Console resumes without a second input handoff, or stale clipboard action'
   expect(calls).toEqual(['console'])
   prompts.at(-1)!.actions[0]!.onClick()
   expect(calls).toEqual(['console', 'copy'])
+  h.abort.abort()
+})
+
+test('desktop refs expire individually and require current availability and consent', () => {
+  const { ctx, h, calls } = context(ShellMode.Desktop)
+  const control = ctx.main.ownerDocument.createElement('button')
+  const outside = ctx.main.ownerDocument.createElement('button')
+  let refs!: Parameters<TopBarBuilder>[0]['bind']
+  let release!: () => void
+  const updates: DesktopModel[] = []
+  const topBar: TopBarBuilder = ({ bind, slot }) => {
+    slot.append(control)
+    refs = bind
+    release = bind.newTerminal(control)
+    return { update: (model) => updates.push(model), dispose: () => control.remove() }
+  }
+  const ui = new DesktopUi({ ...ctx, parts: { ...defaultParts, topBar } })
+  expect(() => refs.toggleConsole(outside)).toThrow()
+  expect(() => refs.toggleLauncher(control)).toThrow()
+  expect(control.disabled).toBe(true)
+  control.disabled = false
+  control.click()
+  expect(calls).toEqual([])
+  ui.booted(() => void ctx.terminals.openFirst())
+  control.click()
+  release()
+  const remove = refs.confirmClipboard(control)
+  release()
+  control.click()
+  expect(calls).toEqual(['open', 'new'])
+  ui.setPendingClipboard(true)
+  expect(updates.at(-1)?.pendingClipboard).toBe(true)
+  control.click()
+  ui.setPendingClipboard(false)
+  control.click()
+  ui.setPendingClipboard(true)
+  remove()
+  control.click()
+  expect(calls).toEqual(['open', 'new', 'copy'])
+  const unregister = refs.toggleLauncher(control)
+  const press = () =>
+    (control as unknown as FakeElement).dispatchEvent(new FakeEvent('pointerdown'))
+  control.click()
+  press()
+  expect(h.engine.layers).toHaveLength(1)
+  unregister()
+  press()
+  expect(h.engine.layers).toHaveLength(0)
+  h.abort.abort()
+  expect(() => refs.newTerminal(control)).toThrow()
+})
+
+test('retiring during the first live update still admits Terminal 1 once and stops delivery', () => {
+  const { ctx, h, calls } = context(ShellMode.Desktop)
+  const view = new AbortController()
+  const events: string[] = []
+  const topBar: TopBarBuilder = () => ({
+    update(model) {
+      events.push(model.status)
+      if (model.live) view.abort()
+    },
+    dispose() {
+      events.push('disposed')
+    },
+  })
+  const ui = new DesktopUi({
+    ...ctx,
+    signal: view.signal,
+    parts: { ...defaultParts, topBar },
+    status: STARTING,
+  })
+  const admit = () => void ctx.terminals.openFirst()
+  ui.booted(admit)
+  ui.booted(admit)
+  ui.status('stale')
+  h.mount(addTerminal('terminal-1', { focus: true }))
+  expect(events).toEqual([STARTING, STARTING, 'disposed'])
+  expect(calls).toEqual(['open'])
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
   h.abort.abort()
 })

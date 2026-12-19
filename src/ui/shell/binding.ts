@@ -54,9 +54,12 @@ export class ShellBinding {
     this.#enabled = true
   }
 
-  constructor(readonly slots: ShellSlots) {}
+  constructor(
+    readonly slots: ShellSlots,
+    readonly parts: ShellParts,
+  ) {}
 
-  mount(options: ShellOptions, parts: ShellParts, page: Presentation): void {
+  mount(options: ShellOptions, page: Presentation): void {
     const { signal, slots } = this
     const { main, stage } = options.roots
     const { wm, status, bar } = page
@@ -77,10 +80,10 @@ export class ShellBinding {
       else main.dataset.keys = state
       slots.status.textContent = previous
     }
-    const { prompts, frame: build, ...windows } = parts
+    const { prompts, frame: build, dragHint, picker } = this.parts
     const frame = this.#frameBuilder(build, page)
     const pageKeys = options.pageKeys ?? false
-    wm.present({ ...windows, frame, footer: keys, inputRoots: [main], pageKeys }, signal)
+    wm.present({ dragHint, picker, frame, footer: keys, inputRoots: [main], pageKeys }, signal)
     prompts(
       {
         status,

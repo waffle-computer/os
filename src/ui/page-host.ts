@@ -117,6 +117,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     )
       throw new Error('Missing shell resource area')
     this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
+    if (options.cardLook) this.#wm.setCardLook(options.cardLook)
     bindConsolePlacement(roots.console, this.signal)
     this.#reveal = conceal(roots.stage)
     const previous = roots.main.dataset.shell
@@ -174,24 +175,21 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       status.childElementCount
     )
       throw new Error('Shell controls need separate leaves outside the stage')
-    const view = new ShellBinding(slots)
+    const view = new ShellBinding(slots, parts)
     const dispose = () => this.#detach(view)
     this.#binding = view
     signal?.addEventListener('abort', dispose, { once: true, signal: view.signal })
     try {
       this.#reveal?.()
       this.#reveal = undefined
-      view.mount(this.options, parts, {
+      view.mount(this.options, {
         wm: this.#wm,
         bar: this.#bar,
         status: this.#status,
         target: () => this.#keyTarget(),
         renderKeys: () => this.#renderKeys(),
         restoreFocus: () => this.#restoreIfFree(),
-        fail: (error) => {
-          dispose()
-          this.#report(describe(error))
-        },
+        fail: (error) => this.#failed(view, error),
       })
       view.signal.throwIfAborted()
       if (this.#terminals) this.#buildMode(view)
@@ -277,19 +275,41 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       report: (message) => this.#report(message),
     })
 
-    if (this.#binding) {
-      this.#buildMode(this.#binding)
-      this.#fit()
+    const view = this.#binding
+    if (view) {
+      try {
+        this.#buildMode(view)
+      } catch (error) {
+        this.#failed(view, error)
+      }
+      if (!view.signal.aborted) this.#fit()
     }
     this.#terminals.setInputEnabled(this.#enabled())
     field.handTo(console)
     this.#field = undefined
   }
 
+  #failed(view: ShellBinding, error: unknown): void {
+    if (view.signal.aborted) return
+    if (!view.enabled) throw error
+    this.#detach(view)
+    const report = this.options.onPresentationError
+    if (!report) return this.#report(describe(error))
+    // A frame update can fail during WM dispatch. Let it unwind before the host reattaches.
+    queueMicrotask(() => report(error))
+  }
+
   #buildMode(view: ShellBinding): void {
     const { roots: elements, mode } = this.options
     const { signal } = view
     const context: ShellUiContext = {
+      parts: view.parts,
+      active: () => view.enabled && view.ui !== undefined,
+      readiness: this.#activeBootId === undefined ? undefined : this.#terminals.shell,
+      status: this.#status.get().text,
+      pendingClipboard: this.#compositor?.hasPendingClipboardExport,
+      onCardLookChange: this.options.onCardLookChange,
+      fail: (error) => this.#failed(view, error),
       main: elements.main,
       stage: elements.stage,
       console: elements.console,
@@ -310,9 +330,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     const ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
     signal.throwIfAborted()
     view.ui = ui
-    if (this.#activeBootId !== undefined) ui.resume(this.#terminals.shell)
     this.#status.subscribe(({ text }) => ui.status(text), signal)
-    if (this.#compositor?.hasPendingClipboardExport) ui.setPendingClipboard(true)
   }
 
   #consoleInFront(): boolean {
@@ -402,7 +420,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     const takeFocus = explicit || mayTakeFocus(this.options.roots)
     this.#compositor?.handleWindowFocusChanged(focusedId, takeFocus)
     if (!this.#terminals) return
-    if (focusedId === null) this.#ui?.focusCleared()
+    if (focusedId === null) this.#ui?.focusCleared(takeFocus)
     else this.#terminals.focus(focusedId, takeFocus)
     this.#terminals.checkShell()
   }

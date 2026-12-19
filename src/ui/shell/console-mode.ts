@@ -1,4 +1,6 @@
-import type { ShellReadiness } from '../../session/shell-startup'
+import { Controls } from './controls'
+import type { ConsoleModel } from './parts'
+import { ShellReadiness } from '../../session/shell-startup'
 import { LiveConfirm } from '../recovery'
 import { ConsolePlacement } from './console-panel'
 import { mayTakeFocus, type ShellUi, type ShellUiContext } from './ui'
@@ -9,30 +11,82 @@ import { mayTakeFocus, type ShellUi, type ShellUiContext } from './ui'
  */
 export class ConsoleUi implements ShellUi {
   readonly #ctx: ShellUiContext
+  readonly #controls: Controls<ConsoleModel>
+  #readiness: ShellReadiness
+  #live: boolean
+  #status: string
+  #pending = false
 
   constructor(ctx: ShellUiContext) {
+    ctx.signal.throwIfAborted()
     this.#ctx = ctx
+    this.#live = ctx.readiness !== undefined
+    this.#readiness = ctx.readiness ?? ShellReadiness.Starting
+    this.#status = ctx.status ?? ''
+    this.#pending = ctx.pendingClipboard ?? false
     ctx.console.dataset.placement = ConsolePlacement.Stage
     ctx.signal.addEventListener('abort', () => ctx.bar.dismissBanner(LiveConfirm.Clipboard), {
       once: true,
     })
+    const controls = new Controls(ctx.main, ctx.signal, this.#model(), ctx.active)
+    this.#controls = controls
+    controls.mount(ctx.parts.consoleMode, {
+      focusConsole: (button) =>
+        controls.add(
+          button,
+          () => ctx.terminals.console.focus(),
+          (state) => state.consoleInFront,
+        ),
+    })
+    ctx.wm.engine.frame.subscribe(() => this.#render(), ctx.signal)
+    if (this.#pending) this.#offerCopy()
+  }
+
+  #model(): ConsoleModel {
+    const frame = this.#ctx.wm.engine.frame.get()
+    return {
+      live: this.#live,
+      readiness: this.#readiness,
+      status: this.#status,
+      pendingClipboard: this.#pending,
+      focused: frame.focusedId === null ? undefined : frame.windows.get(frame.focusedId),
+      consoleInFront: frame.consoleFocused,
+    }
+  }
+
+  #render(): void {
+    if (this.#ctx.signal.aborted) return
+    try {
+      this.#controls.update(this.#model())
+    } catch (error) {
+      this.#ctx.fail(error)
+    }
   }
 
   /** The console is the first shell. */
   booted(admit: () => void): void {
     if (this.#ctx.signal.aborted) return
+    this.#live = true
+    this.#render()
     this.focusCleared()
     admit()
   }
 
-  /** Placement is set on mount. There is no status bar or input handoff to repeat. */
-  resume(_readiness: ShellReadiness): void {}
+  shellChanged(readiness: ShellReadiness): void {
+    this.#readiness = readiness
+    this.#render()
+  }
 
-  shellChanged(): void {}
+  stopped(): void {
+    this.#live = false
+    this.shellChanged(ShellReadiness.Starting)
+  }
 
-  stopped(): void {}
-
-  status(): void {}
+  status(text: string): void {
+    if (this.#status === text) return
+    this.#status = text
+    this.#render()
+  }
 
   errorShown(): void {}
 
@@ -52,8 +106,9 @@ export class ConsoleUi implements ShellUi {
   }
 
   /** Stepping past the last client, or closing it, brings the console to the front. */
-  focusCleared(): void {
-    if (this.#ctx.signal.aborted || !this.consoleInFront() || !mayTakeFocus(this.#ctx)) return
+  focusCleared(takeFocus = mayTakeFocus(this.#ctx)): void {
+    if (this.#ctx.signal.aborted || !takeFocus || !this.consoleInFront()) return
+    if (this.#ctx.wm.engine.layers.some((layer) => layer.holdsFocus)) return
     this.#ctx.terminals.console.focus()
   }
 
@@ -63,9 +118,15 @@ export class ConsoleUi implements ShellUi {
 
   /** With no chrome, a clipboard export waiting for a click is offered in the confirm bar. */
   setPendingClipboard(pending: boolean): void {
+    this.#pending = pending
+    this.#render()
+    this.#offerCopy()
+  }
+
+  #offerCopy(): void {
     const { bar, signal } = this.#ctx
     if (signal.aborted) return
-    if (!pending) {
+    if (!this.#pending) {
       bar.dismissBanner(LiveConfirm.Clipboard)
       return
     }

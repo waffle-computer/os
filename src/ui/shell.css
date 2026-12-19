@@ -1,0 +1,18 @@
+/* A single console mount fills the stage or stays measured behind its panel controls. */
+.wos-console {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+[data-shell='desktop'] .wos-console[data-placement='stage'] {
+  z-index: 2;
+}
+.wos-console[data-placement='panel'] {
+  z-index: 3;
+  inset: 0 0 auto;
+  height: 45%;
+  visibility: hidden;
+}
+.wos-console[data-placement='panel'][data-open] {
+  visibility: visible;
+}

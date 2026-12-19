@@ -4,6 +4,7 @@ import { setController } from './controller'
 import { defaultParts } from './defaults'
 import type { ShellHost, ShellOptions, ShellParts, ShellSlots } from './host'
 import { createShellHost } from './page-host'
+import { storedCardLook } from './shell/card-look'
 import { resolveShellMode } from './shell/mode'
 
 export {
@@ -15,7 +16,8 @@ export {
   visibleLines,
 } from './controller'
 
-interface PageOptions extends Pick<ShellOptions, 'titleBarHeightPx'>, Partial<ShellParts> {
+interface PageOptions
+  extends Pick<ShellOptions, 'titleBarHeightPx' | 'onPresentationError'>, Partial<ShellParts> {
   readonly present?: (
     host: ShellHost,
     slots: ShellSlots,
@@ -27,7 +29,7 @@ interface PageOptions extends Pick<ShellOptions, 'titleBarHeightPx'>, Partial<Sh
 /** Only the bundled page owns these selectors, mode preference, title and browser driver. */
 export async function desktop(
   mode: ShellModeValue = resolveShellMode(location.search, () => localStorage),
-  { titleBarHeightPx, present, ...overrides }: PageOptions = {},
+  { titleBarHeightPx, onPresentationError, present, ...overrides }: PageOptions = {},
 ): Promise<void> {
   const roots = {
     main: document.querySelector<HTMLElement>('main')!,
@@ -39,7 +41,16 @@ export async function desktop(
     touchKeys: document.querySelector<HTMLElement>('#keys')!,
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
-  const host = createShellHost({ roots, mode, titleBarHeightPx, pageKeys: true })
+  const look = storedCardLook(() => localStorage)
+  const host = createShellHost({
+    roots,
+    mode,
+    titleBarHeightPx,
+    pageKeys: true,
+    onPresentationError,
+    cardLook: look.read(),
+    onCardLookChange: (value) => look.remember(value),
+  })
   const previous = document.title
   try {
     host.subscribeTitle((suffix) => {

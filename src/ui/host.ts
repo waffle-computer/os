@@ -1,4 +1,5 @@
-import type { EngineInit, ShellModeValue, WmParts } from '../wm'
+import type { ModeParts } from './shell/parts'
+import type { CardLookValue, EngineInit, ShellModeValue, WmParts } from '../wm'
 import type { PromptPresentation } from './prompt-view'
 import { createShellHost as createPage } from './page-host'
 
@@ -13,6 +14,10 @@ export interface ShellRoots {
 export interface ShellOptions extends Pick<EngineInit, 'titleBarHeightPx'> {
   readonly roots: ShellRoots
   readonly mode: ShellModeValue
+  readonly cardLook?: CardLookValue
+  onCardLookChange?(look: CardLookValue): void
+  /** A mounted view failed after attach returned. It has retired and a replacement may attach. */
+  onPresentationError?(cause: unknown): void
   /** Also route shortcuts when focus is on the otherwise empty page. */
   readonly pageKeys?: boolean
 }
@@ -23,7 +28,7 @@ export interface ShellSlots {
   readonly status: HTMLElement
 }
 
-export interface ShellParts extends Pick<WmParts, 'frame' | 'dragHint' | 'picker'> {
+export interface ShellParts extends ModeParts, Pick<WmParts, 'frame' | 'dragHint' | 'picker'> {
   readonly prompts: PromptPresentation
 }
 
