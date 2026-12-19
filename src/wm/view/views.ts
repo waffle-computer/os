@@ -143,7 +143,7 @@ export class WmViews {
       const output = presentations(lifetime, ({ footer }, binding) => {
         view.present(footer, this.#cardLook, binding)
         const keys = this.#bindDocument(doc, id, view, binding)
-        view.render(engine.frame.get())
+        view.render(engine.frame.get(), true)
         return keys
       })
       lifetime.addEventListener(

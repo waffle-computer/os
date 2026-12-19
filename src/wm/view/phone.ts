@@ -216,9 +216,9 @@ export class PhoneView {
   }
 
   dispose(frame: WmFrame | null): void {
-    const order = this.#order
     if (frame) this.#deactivate(frame)
-    this.#frames.dispose(order)
+    // The strip may already have given its windows back to the desktop.
+    this.#frames.dispose(frame?.windows.keys() ?? [])
     this.handle.remove()
     this.#deck.element.remove()
   }

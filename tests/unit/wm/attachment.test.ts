@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  DEFAULT_VIEWPORT,
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   WmCommandKind as Cmd,
@@ -9,7 +10,7 @@ import {
 } from '../../../src/wm'
 import { FakeDocument, FakeEvent, type FakeElement } from './fake-dom'
 import { addTerminal, createViews, fakeFooter, type ViewHarness } from './harness'
-import { animatedOverview, expectApp, find, phone, step } from './phone-harness'
+import { animatedOverview, expectApp, find, phone, pickUp, step } from './phone-harness'
 
 const element = (node: FakeElement) => node as unknown as HTMLElement
 const boundKeys = (h: ViewHarness) => h.views.keys(h.doc as unknown as Document)
@@ -265,5 +266,56 @@ test('a detached output follows placement without starting more motion', () => {
   expect(frame.animations).toHaveLength(count)
   present(h)
   expect(h.frameOf('one')).toBe(frame)
+  h.abort.abort()
+})
+
+test('desktop detach also removes card pictures from the previous phone layout', () => {
+  const h = animatedOverview('one')
+  const frame = h.frameOf('one')
+  const picture = find(h, 'wos-card-under')
+  expect(frame.contains(picture)).toBe(true)
+  h.engine.run([{ kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT }])
+  h.engine.frame.flush()
+  h.presentation.abort()
+  expect(frame.contains(picture)).toBe(false)
+  h.layoutApplied = 0
+  present(h)
+  expect(h.layoutApplied).toBe(1)
+  h.abort.abort()
+})
+
+test('retire a held card without reordering it or leaving capture on the old picker', () => {
+  const h = animatedOverview('one', 'two')
+  const glass = find(h, 'wos-overview')
+  pickUp(h, 'two')
+  expect(glass.pointerCaptures).toHaveLength(1)
+  h.presentation.abort()
+  expect(glass.pointerCaptures).toEqual([])
+  expect(h.clock.pending).toBe(0)
+  expect(h.doc.defaultView.pendingTimers).toBe(0)
+  expect(h.engine.windowIds).toEqual(['one', 'two'])
+  present(h)
+  expectApp(h, 'two')
+  h.abort.abort()
+})
+
+test('the old exit can finish after the same client node has joined a new frame', () => {
+  const h = createViews()
+  h.doc.defaultView.prefersReducedMotion = false
+  const add = addTerminal('one')
+  const { mount } = h.mount(add)
+  const old = h.frameOf(add.id)
+  h.engine.run([{ kind: Cmd.RemoveWindow, id: add.id }])
+  h.views.unregisterMount(add.id, element(mount))
+  h.engine.frame.flush()
+  const exit = old.animations.at(-1)!
+  expect(exit.playState).toBe('running')
+  h.views.registerMount(add.id, element(mount))
+  h.engine.run([add])
+  const frame = h.frameOf(add.id)
+  expect(frame).not.toBe(old)
+  exit.finish()
+  expect(old.parentElement).toBeNull()
+  expect(frame.contains(mount)).toBe(true)
   h.abort.abort()
 })

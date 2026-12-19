@@ -543,7 +543,7 @@ export class FrameView {
     return output.layout === layout && output.viewport === viewport
   }
 
-  render(frame: WmFrame): void {
+  render(frame: WmFrame, attaching = false): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
     if (this.#drag && !this.#carriesOn(this.#drag, frame, output)) this.#letGo(this.#drag)
@@ -581,7 +581,7 @@ export class FrameView {
     phone?.render(frame, output)
     if (this.#phone !== phone) return
     for (const id of pass.entering) this.#enter(id, pass)
-    if (wrote || landing) this.#actions.layoutApplied()
+    if (attaching || wrote || landing) this.#actions.layoutApplied()
     this.#updateCoverage()
   }
 

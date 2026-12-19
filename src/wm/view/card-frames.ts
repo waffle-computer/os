@@ -198,10 +198,10 @@ export class CardFrames {
     this.drawn(0)
   }
 
-  dispose(order: readonly string[]): void {
+  dispose(ids: Iterable<string>): void {
     this.#mark(false)
     this.#backdrop.remove()
-    for (const id of order) {
+    for (const id of ids) {
       const frame = this.#frame(id)
       if (!frame) continue
       const parts = this.#parts.get(frame)
