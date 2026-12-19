@@ -45,7 +45,6 @@ export interface FrameViewActions {
   layoutApplied(): void
   /** A window manager command's shortcut as this platform shows it. */
   shortcut(command: WmShortcutValue): string | null
-  /** The screen under the output, which a phone's cards show too. */
 }
 
 /** Title-bar control labels with their shortcuts. */
@@ -315,6 +314,7 @@ function slides(view: WindowView, prev: WindowView | null, pass: RenderPass): bo
  * mount in once and never re-parents it, and writes only the fields that changed.
  */
 export class FrameView {
+  readonly #lifetime: AbortSignal
   readonly #outputId: string
   readonly #doc: Document
   readonly #layer: HTMLElement
@@ -343,9 +343,11 @@ export class FrameView {
     root: HTMLElement,
     outputId: string,
     mounts: MountLookup,
+    lifetime: AbortSignal,
     actions: FrameViewActions,
     clock: PhoneClock,
   ) {
+    this.#lifetime = lifetime
     this.#outputId = outputId
     this.#doc = root.ownerDocument
     this.#mounts = mounts
@@ -492,28 +494,29 @@ export class FrameView {
 
   /** Lets the window go where it is, with one command if that changes anything. */
   #drop(drag: WindowDrag): void {
-    this.#letGo(drag)
+    if (!this.#letGo(drag)) return
     const { target } = drag
     if (target) this.#actions.run([target])
-    if (this.#landing) this.render(this.#frame!)
+    if (this.#landing?.drag === drag) this.render(this.#frame!)
   }
 
   /** Draws the window back in its place. */
   #land(drag: WindowDrag): void {
-    this.#letGo(drag)
-    this.render(this.#frame!)
+    if (this.#letGo(drag)) this.render(this.#frame!)
   }
 
   /**
    * The drag is over, and the next render brings the window to its place. The strip is free again
    * too: that render moves it, and the release of the pointer has nothing left to move.
    */
-  #letGo(drag: WindowDrag): void {
+  #letGo(drag: WindowDrag): boolean {
     this.#drag = null
     this.#freeStrip()
     this.#landing = { drag, from: drag.end() }
     delete this.#layer.dataset.wmDragging
     this.#actions.held(null)
+    // The host may have retired the presentation or drawn the landing inside held().
+    return this.#landing?.drag === drag
   }
 
   /** The pointer is down in a window, so the strip under it holds still until it is let go. */
@@ -546,7 +549,12 @@ export class FrameView {
   render(frame: WmFrame, attaching = false): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
-    if (this.#drag && !this.#carriesOn(this.#drag, frame, output)) this.#letGo(this.#drag)
+    if (this.#drag && !this.#carriesOn(this.#drag, frame, output)) {
+      // Releasing the window can detach this output or flush a newer frame into it.
+      const previous = this.#frame
+      this.#letGo(this.#drag)
+      if (this.#lifetime.aborted || this.#frame !== previous) return
+    }
     const landing = this.#landing
     this.#landing = null
     const prev = this.#output
@@ -581,8 +589,8 @@ export class FrameView {
     phone?.render(frame, output)
     if (this.#phone !== phone) return
     for (const id of pass.entering) this.#enter(id, pass)
-    if (attaching || wrote || landing) this.#actions.layoutApplied()
     this.#updateCoverage()
+    if (attaching || wrote || landing) this.#actions.layoutApplied()
   }
 
   #settled(): void {

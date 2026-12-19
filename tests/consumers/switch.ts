@@ -29,8 +29,21 @@ const viewport = { ...DEFAULT_VIEWPORT, width: 375, height: 667, coarsePointer: 
 let active = new AbortController()
 
 function stock() {
-  const output = views.attachOutput(MAIN_OUTPUT, stage, active.signal)
-  output.present(parts, active.signal)
+  const { signal } = active
+  const output = views.attachOutput(MAIN_OUTPUT, stage, signal)
+  let binding = new AbortController()
+  output.present(parts, binding.signal)
+  const rebind = button(
+    'Rebind',
+    () => {
+      binding.abort()
+      binding = new AbortController()
+      output.present(parts, binding.signal)
+    },
+    signal,
+  )
+  document.body.append(rebind)
+  signal.addEventListener('abort', () => rebind.remove(), { once: true })
 }
 
 function replace() {

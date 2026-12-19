@@ -61,6 +61,7 @@ export class CardFrames {
   /** The frame element drawn for a window. */
   readonly #frame: (id: string) => HTMLElement | undefined
   readonly #footer: CardFooter
+  readonly #signal: AbortSignal
   /** Frames drawn with a card transform. */
   readonly #posed = new Set<string>()
   /** Windows whose card shows the footer as it looks now. */
@@ -77,10 +78,12 @@ export class CardFrames {
     layer: HTMLElement,
     frame: (id: string) => HTMLElement | undefined,
     footer: CardFooter,
+    signal: AbortSignal,
   ) {
     this.#layer = layer
     this.#frame = frame
     this.#footer = footer
+    this.#signal = signal
     this.#backdrop = part(layer.ownerDocument, 'wos-card-backdrop')
     layer.append(this.#backdrop)
   }
@@ -100,20 +103,25 @@ export class CardFrames {
     }
   }
 
-  /** Draws the frame for `id` at `card`, `level` cards from the left, if any of it is `showing`. */
-  draw(id: string, card: CardPlacement, level: number, showing: boolean): void {
+  /** A footer picture can retire the entire strip. Return false to interrupt this draw. */
+  draw(id: string, card: CardPlacement, level: number, showing: boolean): boolean {
     const el = this.#frame(id)
-    if (!el) return
+    if (!el) return true
     setHidden(el, !showing)
     const inPlace = isIdentity(card)
-    if (showing && (this.#overview || !inPlace)) this.#dress(id, el, card, level)
+    if (showing && (this.#overview || !inPlace)) {
+      const parts = this.#parts.get(el) ?? this.#build(el)
+      if (!this.#pictured.has(id) && !this.#picture(id, el, parts.under)) return false
+      this.#dress(parts, el, card, level)
+    }
     if (!showing || inPlace) {
       if (this.#posed.delete(id)) clearPose(el)
-      return
+      return true
     }
     el.style.scale = String(card.scale)
     el.style.transform = cardTransform(card)
     this.#posed.add(id)
+    return true
   }
 
   /** Draws the card of `id` above the others, and the one raised before it back among them. */
@@ -135,8 +143,8 @@ export class CardFrames {
    * own only while they are cards.
    */
   drawn(progress: number): void {
-    this.#mark(this.#overview || this.#posed.size > 0)
     this.#backdrop.style.opacity = String(drawnShare(progress))
+    this.#mark(this.#overview || this.#posed.size > 0)
   }
 
   /** `attribute` goes from the frame of one window to another's. */
@@ -146,9 +154,7 @@ export class CardFrames {
   }
 
   /** Writes what the frame of `id` shows as a card, apart from where it is drawn. */
-  #dress(id: string, el: HTMLElement, card: CardPlacement, level: number): void {
-    const parts = this.#parts.get(el) ?? this.#build(el)
-    if (!this.#pictured.has(id)) this.#picture(id, el, parts.under)
+  #dress(parts: CardParts, el: HTMLElement, card: CardPlacement, level: number): void {
     if (parts.level !== level) {
       parts.level = level
       el.style.setProperty(LEVEL_PROPERTY, String(level))
@@ -168,12 +174,14 @@ export class CardFrames {
   }
 
   /** A terminal's card shows the footer as it is when cards are first drawn. */
-  #picture(id: string, el: HTMLElement, under: HTMLElement): void {
+  #picture(id: string, el: HTMLElement, under: HTMLElement): boolean {
     this.#pictured.add(id)
-    under.replaceChildren()
     const terminal = el.dataset.windowKind === WindowKind.Terminal
     const picture = terminal ? this.#footer.picture() : null
+    if (this.#signal.aborted) return false
+    under.replaceChildren()
     if (picture) under.append(picture)
+    return true
   }
 
   /** Drops what was kept for windows that are gone. */

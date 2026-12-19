@@ -138,7 +138,7 @@ export class WmViews {
     const { engine } = this.#options
     const doc = root.ownerDocument
     return attach(engine, id, doc, signal, (lifetime) => {
-      const view = this.#createView(id, root)
+      const view = this.#createView(id, root, lifetime)
       this.#views.set(id, view)
       const output = presentations(lifetime, ({ footer }, binding) => {
         view.present(footer, this.#cardLook, binding)
@@ -159,13 +159,14 @@ export class WmViews {
     })
   }
 
-  #createView(outputId: string, root: HTMLElement): FrameView {
+  #createView(outputId: string, root: HTMLElement, lifetime: AbortSignal): FrameView {
     const { engine, clock } = this.#options
     const timers = this.#options.timers ?? windowTimers(root.ownerDocument)
     return new FrameView(
       root,
       outputId,
       this.#mounts,
+      lifetime,
       {
         run: (commands) => {
           engine.run(commands)

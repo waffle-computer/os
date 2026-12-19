@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build, preview, type Plugin, type PreviewServer } from 'vite'
 import { LayoutMode } from '../../src/wm/core'
+import { rendered } from './console'
 import { navigate } from './navigation'
 
 const SWITCH = 'tests/consumers/switch.html'
@@ -113,4 +114,47 @@ test('stock windows, tabs and a phone share the engine and mounts until abort', 
   await page.keyboard.press('Alt+Shift+Enter')
   await expect(requests).toHaveText('2')
   expect(errors).toEqual([])
+})
+
+test('a retained button accepts fresh mouse and keyboard activation after a mid-press swap', async ({
+  page,
+}) => {
+  await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+  const maximize = page.getByRole('button', { name: /^Maximize/ })
+  const restore = page.getByRole('button', { name: /^Restore/ })
+  await expect(maximize).toHaveCount(2)
+  const held = await maximize.last().elementHandle()
+  await maximize.last().hover()
+  await page.mouse.down()
+  await button(page, 'Rebind').evaluate((node: HTMLButtonElement) => node.click())
+  await page.mouse.up()
+  await rendered(page)
+  expect(await held!.evaluate((node) => node.isConnected)).toBe(true)
+  expect(await held!.getAttribute('aria-pressed')).toBe('false')
+  await maximize.last().press('Enter')
+  await expect(restore).toHaveCount(1)
+  await restore.press('Space')
+  await expect(maximize).toHaveCount(2)
+  await maximize.last().click()
+  await expect(restore).toHaveCount(1)
+})
+
+test.describe('on a touchscreen', () => {
+  test.use({ hasTouch: true })
+
+  test('the first tap after replacing the presentation must start in it', async ({ page }) => {
+    await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+    const maximize = page.getByRole('button', { name: /^Maximize/ }).last()
+    const rebind = await button(page, 'Rebind').elementHandle()
+    await maximize.evaluate((node, replace) => {
+      node.addEventListener('pointerdown', () => (replace as HTMLButtonElement).click(), {
+        once: true,
+      })
+    }, rebind)
+    await maximize.tap()
+    await rendered(page)
+    await expect(page.getByRole('button', { name: /^Maximize/ })).toHaveCount(2)
+    await maximize.tap()
+    await expect(page.getByRole('button', { name: /^Restore/ })).toHaveCount(1)
+  })
 })

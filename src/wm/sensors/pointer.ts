@@ -132,7 +132,6 @@ interface ResizeGesture {
   readonly pointerId: number
   readonly windowId: string
   readonly begin: BeginResizeCommand
-  capture: CaptureTarget | null
   lastX: number
   lastY: number
   dx: number
@@ -145,6 +144,8 @@ type Gesture = PendingGesture | HeldGesture | ResizeGesture
 /** A press that the window manager took, with Alt+Shift or for a drag. No app hears of it. */
 interface Grab {
   readonly pointerId: number
+  /** Capture can outlive the drag while its release is being dispatched. */
+  capture: CaptureTarget | null
   /** Some button is down. Once none is, only a click is left to come. */
   down: boolean
 }
@@ -153,9 +154,11 @@ interface Grab {
 interface TrackedPointer {
   readonly pointerId: number
   readonly touch: boolean
-  readonly at: Point
   readonly press: Point
-  readonly down: boolean
+  /** Only a press observed by this binding can activate its retained frame part. */
+  part: PartNode | null
+  at: Point
+  down: boolean
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
@@ -340,14 +343,25 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
-  #track(event: PointerEvent, down: boolean): void {
+  #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
     if (!event.isPrimary) return
     const { pointerId } = event
     const at = pointOf(event)
     const before = this.#tracked
-    const goesOn = event.type !== PointerDomEvent.PointerDown && before?.pointerId === pointerId
-    const press = goesOn && before.down ? before.press : at
-    this.#tracked = { pointerId, touch: isTouch(event), at, press, down }
+    const start = event.type === PointerDomEvent.PointerDown
+    if (!start && before?.pointerId === pointerId) {
+      before.at = at
+      before.down &&= down
+      return
+    }
+    this.#tracked = {
+      pointerId,
+      touch: isTouch(event),
+      at,
+      press: at,
+      down: start && down,
+      part: down ? (hit?.element ?? null) : null,
+    }
   }
 
   #onDown(event: PointerEvent): void {
@@ -355,11 +369,11 @@ export class PointerSensor implements EventListenerObject {
       if (this.#grab?.pointerId === event.pointerId) event.stopPropagation()
       return
     }
-    this.#track(event, event.button === DomPointer.PrimaryButton)
+    const hit = hitPart(event.target)
+    this.#track(event, event.button === DomPointer.PrimaryButton, hit)
     this.#suppressClickIn = null
     // One that another pointer still holds down goes on.
     if (!this.#grab?.down || this.#grab.pointerId === event.pointerId) this.#grab = null
-    const hit = hitPart(event.target)
     if (!hit) return
     if (isControlPart(hit.part)) {
       event.preventDefault()
@@ -407,7 +421,7 @@ export class PointerSensor implements EventListenerObject {
 
   /** Keeps a press, and all the pointer does until it is up, from the app under it. */
   #startGrab(event: PointerEvent): void {
-    this.#grab = { pointerId: event.pointerId, down: true }
+    this.#grab = { pointerId: event.pointerId, down: true, capture: null }
     event.preventDefault()
     event.stopPropagation()
   }
@@ -458,7 +472,7 @@ export class PointerSensor implements EventListenerObject {
    * capture as soon as one of them is, so the grab keeps the rest from the apps.
    */
   #capture(target: CaptureTarget, pointerId: number): void {
-    this.#grab = { pointerId, down: true }
+    this.#grab = { pointerId, down: true, capture: target }
     if (typeof target.setPointerCapture !== 'function') return
     try {
       target.setPointerCapture(pointerId)
@@ -482,7 +496,6 @@ export class PointerSensor implements EventListenerObject {
       pointerId,
       windowId: begin.id,
       begin,
-      capture: null,
       lastX: x,
       lastY: y,
       dx: 0,
@@ -497,7 +510,6 @@ export class PointerSensor implements EventListenerObject {
       this.#gesture = null
       return false
     }
-    gesture.capture = capture
     if (capture) this.#capture(capture, pointerId)
     return this.#gesture === gesture
   }
@@ -521,6 +533,7 @@ export class PointerSensor implements EventListenerObject {
     if (this.#grab?.pointerId !== event.pointerId) return
     // Its click is the window manager's too, and comes after this.
     this.#grab.down = event.buttons !== 0
+    if (!this.#grab.down) this.#releaseCapture()
     event.stopPropagation()
   }
 
@@ -528,7 +541,9 @@ export class PointerSensor implements EventListenerObject {
   #keepGrabbed(event: PointerEvent): void {
     if (this.#grab?.pointerId !== event.pointerId) return
     if (this.#grab.down) event.stopPropagation()
-    if (event.buttons === 0) this.#grab = null
+    if (event.buttons !== 0) return
+    this.#releaseCapture()
+    this.#grab = null
   }
 
   /** A gesture goes on until the primary button is up, whatever the others do. */
@@ -634,8 +649,9 @@ export class PointerSensor implements EventListenerObject {
    * drag that was over before is not a tap.
    */
   #touchTitleFocus(event: PointerEvent): WmCommand[] {
+    if (!isTouch(event) || this.#pressed !== event.pointerId) return []
     const hit = hitPart(event.target)
-    if (!isTouch(event) || hit?.part !== WmPart.Title) return []
+    if (hit?.part !== WmPart.Title || this.#tracked?.part !== hit.element) return []
     if (this.#suppressClickIn === hit.windowId) return []
     if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return []
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
@@ -659,11 +675,12 @@ export class PointerSensor implements EventListenerObject {
 
   #onCancel(event: PointerEvent): void {
     const { pointerId } = event
-    this.#track(event, false)
+    if (this.#tracked?.pointerId === pointerId) this.#tracked = null
     if (this.#gestureOf(pointerId)) this.cancel()
     this.#release(pointerId, true)
     if (this.#grab?.pointerId !== pointerId) return
     event.stopPropagation()
+    this.#releaseCapture()
     this.#grab = null
   }
 
@@ -705,13 +722,17 @@ export class PointerSensor implements EventListenerObject {
     this.#suppressClickIn = null
     if (grabbed && !this.#grab?.down) this.#grab = null
     if (!hit) return
-    if ((grabbed || suppressed === hit.windowId) && (event as MouseEvent).detail !== 0) {
+    const pointer = (event as MouseEvent).detail !== 0
+    // A retained button or terminal padding can still receive the previous binding's click.
+    const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
+    const missed = (isControlPart(hit.part) || padding) && this.#tracked?.part !== hit.element
+    if (pointer && this.#tracked) this.#tracked.part = null
+    if (pointer && (grabbed || suppressed === hit.windowId || missed)) {
       event.preventDefault()
       event.stopPropagation()
       return
     }
-    if (!hit.direct || this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return
-    this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
+    if (padding) this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
   }
 
   #run(commands: readonly WmCommand[]): void {
@@ -731,13 +752,16 @@ export class PointerSensor implements EventListenerObject {
       this.#clock.cancelFrame(gesture.frame)
       gesture.frame = null
     }
-    this.#releaseCapture(gesture.capture, gesture.pointerId)
+    this.#releaseCapture()
   }
 
-  #releaseCapture(capture: CaptureTarget | null, pointerId: number): void {
-    if (!capture || typeof capture.releasePointerCapture !== 'function') return
+  #releaseCapture(): void {
+    const grab = this.#grab
+    if (!grab?.capture) return
+    const { capture, pointerId } = grab
+    grab.capture = null
     try {
-      capture.releasePointerCapture(pointerId)
+      capture.releasePointerCapture?.(pointerId)
     } catch {
       // Capture was already released with the pointer.
     }
@@ -748,10 +772,7 @@ export class PointerSensor implements EventListenerObject {
     const gesture = this.#gesture
     this.#gesture = null
     if (gesture?.phase === GesturePhase.Pending) this.#clearHold(gesture)
-    if (gesture?.phase === GesturePhase.Held) {
-      this.#releaseCapture(gesture.window.element, gesture.pointerId)
-    }
-    if (gesture?.phase !== GesturePhase.Resize) return
+    if (gesture?.phase !== GesturePhase.Resize) return this.#releaseCapture()
     this.#stopFrames(gesture)
     this.#cancelResize(gesture)
   }

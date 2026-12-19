@@ -242,6 +242,7 @@ export interface ViewHarness extends EngineHarness {
 }
 
 export interface ViewHarnessInit extends EngineHarnessInit {
+  readonly onWindowHeld?: (id: string | null) => void
   /** Shortcut matching and labels; Linux unless a test asks for another. */
   readonly platform?: Platform
 }
@@ -303,6 +304,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     },
     onWindowHeld: (id) => {
       harness.held = id
+      init.onWindowHeld?.(id)
     },
     timers: {
       setTimer: (callback) => doc.defaultView.setTimeout(callback),
