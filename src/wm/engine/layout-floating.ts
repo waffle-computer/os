@@ -179,15 +179,13 @@ export class FloatingLayoutState {
   /** Moves the dragged edges of a window, as `resizedRect` does. */
   resize(
     id: string,
-    edge: ResizeEdgeValue,
-    dx: number,
-    dy: number,
+    by: EdgeMove,
     constraints: WindowConstraints,
     workArea: WindowRect,
   ): WindowRect | undefined {
     const rect = this.#rects.get(id)
     if (!rect) return undefined
-    const next = resizedRect(rect, edge, dx, dy, constraints, workArea)
+    const next = resizedRect(rect, by, constraints, workArea)
     this.#store(id, next)
     return next
   }
@@ -241,30 +239,38 @@ function titleBarReach(workArea: WindowRect): TitleBarReach {
   }
 }
 
+/** The edges of a window that a pointer took, and how far it went with them. */
+export interface EdgeMove {
+  /** The window before that. */
+  readonly from: WindowRect
+  readonly edge: ResizeEdgeValue
+  readonly dx: number
+  readonly dy: number
+}
+
 /**
- * `rect` with the edges of `edge` moved and the others where they are: an edge stops at the
- * window's size limits, and where the title bar would leave the user's reach.
+ * `rect` with the edges that moved where the pointer has them, and the others where they are: an
+ * edge stops at the window's size limits, and where the title bar would leave the user's reach.
+ * The size along an axis that no edge moved on is the window's own, which may change meanwhile.
  */
 function resizedRect(
   rect: WindowRect,
-  edge: ResizeEdgeValue,
-  dx: number,
-  dy: number,
+  { from, edge, dx, dy }: EdgeMove,
   constraints: WindowConstraints,
   workArea: WindowRect,
 ): WindowRect {
   const reach = titleBarReach(workArea)
   const leftEdge = (edge & ResizeEdge.Left) !== 0
   const topEdge = (edge & ResizeEdge.Top) !== 0
-  const right = rect.x + rect.width
-  const bottom = rect.y + rect.height
+  const right = from.x + from.width
+  const bottom = from.y + from.height
 
   let rawW = rect.width
-  if (leftEdge) rawW = right - Math.min(reach.maxLeft, rect.x + dx)
+  if (leftEdge) rawW = right - Math.min(reach.maxLeft, from.x + dx)
   if ((edge & ResizeEdge.Right) !== 0) rawW = Math.max(reach.minRight, right + dx) - rect.x
   let rawH = rect.height
-  if (topEdge) rawH = bottom - Math.min(reach.maxTop, Math.max(reach.minTop, rect.y + dy))
-  if ((edge & ResizeEdge.Bottom) !== 0) rawH = rect.height + dy
+  if (topEdge) rawH = bottom - Math.min(reach.maxTop, Math.max(reach.minTop, from.y + dy))
+  if ((edge & ResizeEdge.Bottom) !== 0) rawH = bottom + dy - rect.y
   const { width, height } = clampSizeToConstraints(rawW, rawH, constraints)
   return {
     x: Math.round(leftEdge ? right - width : rect.x),
@@ -413,7 +419,7 @@ export function sizedFrame(
   const dx = wide ? stepWithin(step, x + width, workArea.x + workArea.width) : 0
   const dy = wide ? 0 : stepWithin(step, y + height, workArea.y + workArea.height)
   const edge = wide ? ResizeEdge.Right : ResizeEdge.Bottom
-  const next = resizedRect(from, edge, dx, dy, constraints, workArea)
+  const next = resizedRect(from, { from, edge, dx, dy }, constraints, workArea)
   return sameSize(next, stored) ? null : next
 }
 
