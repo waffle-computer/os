@@ -198,6 +198,19 @@ test('a resize keeps every line of the command being typed', async ({ page }) =>
   await expect.poll(() => screen(page)).toContain(`${typed}$i`)
 })
 
+test('a login shell that runs one command adds nothing to its captured output', async ({
+  page,
+}) => {
+  await start(page)
+  await command(page, "bash -lic 'echo captured' >/tmp/out 2>&1")
+  const session = await current(page)
+  const captured = await session.evaluate(async (s) =>
+    new TextDecoder().decode(await s.runtime.filesystem.readFile('/tmp/out')),
+  )
+  expect(captured).toContain('captured\n')
+  expect(captured).not.toContain('\x1b')
+})
+
 for (const mode of ['emacs', 'vi']) {
   test(`keys bash has no use for type nothing in ${mode} mode`, async ({ page }) => {
     await start(page)
