@@ -69,6 +69,62 @@
   box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 
+/*
+ * A window in the pointer's hands, and then on its way to its place. It is drawn from its top left
+ * corner, above the others, over its own inline z-index.
+ */
+.wos-win.is-held,
+.wos-win.is-landing {
+  z-index: 1002 !important;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.wos-win.is-held {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 14%),
+    0 28px 70px rgb(0 0 0 / 65%);
+}
+
+.wos-wm[data-wm-dragging],
+.wos-wm[data-wm-dragging] * {
+  cursor: grabbing !important;
+}
+
+/* The place of a held window on the strip. */
+.wos-wm-outline {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 1px dashed #4a5166;
+  border-radius: 8px;
+  background: #11141c;
+}
+
+/* The gap that a held column would go to. */
+.wos-wm-hint {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1001;
+  border-radius: 3px;
+  background: #ffc53d;
+  box-shadow: 0 0 18px rgb(255 197 61 / 50%);
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+
+.wos-wm-hint.is-shown {
+  opacity: 1;
+}
+
+.wos-wm-hint.is-sliding {
+  transition:
+    opacity 90ms ease-out,
+    translate 130ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .wos-win.is-borderless {
   border: 0;
   border-radius: 0;
