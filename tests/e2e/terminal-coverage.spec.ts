@@ -1,8 +1,9 @@
 import { expect, type Locator } from '@playwright/test'
 import { LayoutMode } from '../../src/wm'
-import { command } from './console'
+import { command, rendered } from './console'
 import { FIRST_TERMINAL, openDesktop, openTerminalWindow, rectOf, windowFrame } from './desktop'
 import { expectNoDrag, take } from './drag'
+import { raw } from './raw'
 import { screen, test } from './workspace'
 
 async function expectRear(frame: Locator) {
@@ -46,6 +47,40 @@ test('a raised terminal keeps its grid in place and takes the shadow with it', a
   await expect(first).toHaveCSS('border-color', 'rgb(255, 197, 61)')
   await expect(first).not.toHaveCSS('box-shadow', 'none')
   expect(await grid.boundingBox()).toEqual(before)
+})
+
+test('fractional zoom keeps the grid and PTY stable behind other windows', async ({ page }) => {
+  // At 150% a 672px frame is one rounded border pixel away from losing a column.
+  await page.setViewportSize({ width: 720, height: 530 })
+  const desktop = await openDesktop(page)
+  await page.addStyleTag({ content: '.wos-terminal-window { zoom: 1.5 }' })
+  const second = windowFrame(page, await openTerminalWindow(page, desktop))
+  await raw(page)
+  const initial = await screen(page)
+  const canvas = second.locator('canvas')
+  const grid = async () => {
+    await rendered(page)
+    return canvas.evaluate((el: HTMLCanvasElement) => [el.width, el.height])
+  }
+  const before = await grid()
+
+  await windowFrame(page, FIRST_TERMINAL).locator('textarea').focus()
+  await expectRear(second)
+  const rear = await grid()
+  await second.locator('textarea').focus()
+  const raised = await grid()
+  await openTerminalWindow(page, desktop)
+  await expect(canvas).toBeHidden()
+  const covered = await grid()
+  await second.locator('textarea').focus()
+  await expect(canvas).toBeVisible()
+  const uncovered = await grid()
+
+  // The guest prints its PTY size on every SIGWINCH, even if it changes back before focus.
+  await page.keyboard.press('z')
+  await expect.poll(() => screen(page)).toMatch(/122$/)
+  expect(await screen(page)).toBe(`${initial}\n122`)
+  expect([rear, raised, covered, uncovered]).toEqual([before, before, before, before])
 })
 
 test('stacked terminals only paint exposed frames and reveal live content on focus', async ({
