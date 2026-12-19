@@ -179,7 +179,6 @@
  */
 .wos-terminal-window:not(.is-focused, .is-held, .is-borderless, [hidden], [data-wm-covered]) {
   border: 0;
-  padding: 1px;
   background: transparent;
   box-shadow: none;
 
@@ -197,13 +196,22 @@
     background: #343948;
   }
 
+  /* Match the focused border's pixel rounding at fractional zoom. Padding rounds differently. */
+  .wos-win-bar,
+  .wos-win-body {
+    border-inline: 1px solid transparent;
+  }
+
   .wos-win-bar {
-    border-radius: 7px 7px 0 0;
+    border-top: 1px solid transparent;
+    border-radius: 8px 8px 0 0;
+    background-clip: padding-box;
     will-change: transform;
   }
 
   .wos-win-body {
     z-index: 0;
+    border-bottom: 1px solid transparent;
   }
 
   /* A second rounded clip around the whole body costs a full-size mask in Chrome. */
