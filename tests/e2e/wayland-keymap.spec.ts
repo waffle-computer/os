@@ -21,10 +21,8 @@ async function openApp(page: Page, key: string): Promise<void> {
   const options = { textField: TextField.Never, printsKeymaps: true, printsKey }
   await installBinary(page, APP, await buildWaylandInteractiveGuestWasm(undefined, options))
   await submit(page, `${APP} >${LOG}`)
-  const popup = page.locator('.wos-popup-layer .wayland-popup')
-  await expect(popup).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(popup).toHaveCount(0)
+  // The popup comes after the window, which has the keyboard from its first frame on.
+  await expect(page.locator('.wos-popup-layer .wayland-popup')).toBeVisible()
 }
 
 /** All that the app printed, which is what reached it, in that order. */
