@@ -14,6 +14,7 @@ import {
   TERMINAL_WASM,
 } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
+import { navigate } from './navigation'
 import {
   confirmBar,
   current,
@@ -84,7 +85,7 @@ const openGate = (page: Page) => writeFile(page, GATE, '')
 
 /** Boots `mode` with `lines` as the user's bash startup file, up to when its shells run them. */
 async function bootWithStartupFile(page: Page, mode: ShellModeValue, lines: readonly string[]) {
-  await page.goto(shellUrl('/', mode))
+  await navigate(page, shellUrl('/', mode))
   await ready(page)
   await writeFile(page, STARTUP_FILE, `${lines.join('\n')}\n`)
   const session = await current(page)
@@ -110,7 +111,7 @@ async function expectBooting(page: Page, boot: Awaited<ReturnType<typeof holdAss
 /** Opens `mode` with a boot that goes on once the returned hold is released. */
 async function openBooting(page: Page, mode: ShellModeValue) {
   const boot = await holdAsset(page, BOOT_PACKAGE)
-  await page.goto(shellUrl('/', mode))
+  await navigate(page, shellUrl('/', mode))
   await expectBooting(page, boot)
   return boot
 }
@@ -190,7 +191,7 @@ async function expectTyped(page: Page, commands: readonly string[]) {
 async function typeThroughBoot(page: Page, mode: ShellModeValue) {
   const wasm = await holdAsset(page, TERMINAL_WASM)
   const boot = await holdAsset(page, BOOT_PACKAGE)
-  await page.goto(shellUrl('/', mode))
+  await navigate(page, shellUrl('/', mode))
 
   // No terminal exists anywhere on the page.
   await waitForAsset(page, wasm)
@@ -372,7 +373,7 @@ const closeWindow = async (page: Page, id: string) => {
 test('closing Terminal 1, the only one, takes "Ready" away until another is ready', async ({
   page,
 }) => {
-  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
   await ready(page)
   await closeWindow(page, FIRST_TERMINAL)
   await expect(status(page)).toHaveText(SHELL_ENDED)
@@ -381,7 +382,7 @@ test('closing Terminal 1, the only one, takes "Ready" away until another is read
 })
 
 test('closing a ready Terminal 1 shows how far the second one is', async ({ page }) => {
-  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
   await ready(page)
   await writeFile(page, STARTUP_FILE, `${WAIT_FOR_GATE}\n`)
   await page.keyboard.press('Alt+Shift+Enter')
@@ -403,7 +404,7 @@ test('closing a ready Terminal 1 shows how far the second one is', async ({ page
 })
 
 test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => {
-  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
   await ready(page)
   const { bootId } = await sessionState(page)
   const release = await holdTerminals(page)
@@ -675,7 +676,7 @@ test('before there is a terminal, Tab and Shift+Tab move on', async ({ page }) =
 })
 
 test('typing in a following tab is not run when that tab boots later', async ({ page }) => {
-  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
   await ready(page)
   const other = await follower(page)
   await expect(confirmBar(other, 'following')).toBeVisible()

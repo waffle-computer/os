@@ -150,7 +150,7 @@ export async function phase(page: Page) {
 /** Opens `url` in a second page of the leader's browser and waits until it follows the leader. */
 export async function follower(leader: Page, url = '/') {
   const page = await leader.context().newPage()
-  await page.goto(url)
+  await navigate(page, url)
   await loaded(page)
   await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Following)
   return page

@@ -2,6 +2,7 @@ import { expect } from '@playwright/test'
 import { Phase } from '../../src/session/state'
 import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
+import { navigate } from './navigation'
 import { test } from './workspace'
 
 test.describe.configure({ timeout: 120_000 })
@@ -9,7 +10,7 @@ test.describe.configure({ timeout: 120_000 })
 test('a request that arrives after the wait starts is still held', async ({ page }) => {
   const terminal = await holdAsset(page, TERMINAL_WASM)
   const boot = await holdAsset(page, BOOT_PACKAGE)
-  await page.goto('/')
+  await navigate(page, '/')
   await waitForAsset(page, terminal)
   let requested = false
   page.on('request', (request) => {
@@ -25,7 +26,7 @@ test('a request that arrives after the wait starts is still held', async ({ page
 
 test('a request that arrived before the wait needs no second request', async ({ page }) => {
   const terminal = await holdAsset(page, TERMINAL_WASM)
-  await page.goto('/')
+  await navigate(page, '/')
   await terminal.requested
   await waitForAsset(page, terminal)
   terminal.release()
@@ -34,7 +35,7 @@ test('a request that arrived before the wait needs no second request', async ({ 
 test('a failed session ends the wait with its message', async ({ page }, info) => {
   await page.addInitScript(() => Object.defineProperty(navigator, 'locks', { value: undefined }))
   const boot = await holdAsset(page, BOOT_PACKAGE)
-  await page.goto('/')
+  await navigate(page, '/')
   const message = 'Web Locks API is required for workspace presence'
   const waiting = waitForAsset(page, boot)
   await expect(waiting).rejects.toThrow(message)
