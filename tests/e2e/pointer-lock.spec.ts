@@ -72,10 +72,21 @@ async function closeGuest(page: Page) {
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
 }
 
-/** Clicks the surface and waits until both the client and the browser report the lock. */
+/** How often the client was told that it has the lock. */
+async function locksReported(page: Page): Promise<number> {
+  const lines = (await screen(page)).split('\n')
+  return lines.filter((line) => line.trim() === PointerLockMarker.Locked).length
+}
+
+/**
+ * Clicks the surface and waits until both the client and the browser report the lock. The browser
+ * alone says too little: Firefox may move the pointer out of the window while it grants a lock, which
+ * the page then gives back and asks for again.
+ */
 async function clickToLock(page: Page, center: Point) {
+  const before = await locksReported(page)
   await page.mouse.click(center.x, center.y)
-  await expect.poll(() => screen(page)).toContain(PointerLockMarker.Locked)
+  await expect.poll(() => locksReported(page)).toBe(before + 1)
   await expect.poll(() => canvasLocked(page)).toBe(true)
 }
 
@@ -121,8 +132,7 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
   expect(await canvasLocked(page)).toBe(false)
 
   // A persistent lock re-arms only on a fresh click inside the surface.
-  await page.mouse.click(center.x, center.y)
-  await expect.poll(() => canvasLocked(page)).toBe(true)
+  await clickToLock(page, center)
 
   await releaseAndClose(page)
 })

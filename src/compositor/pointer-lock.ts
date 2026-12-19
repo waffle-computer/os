@@ -73,6 +73,18 @@ export class PointerLockController {
     return this.#active?.element === element && this.#doc.pointerLockElement === element
   }
 
+  /**
+   * Reports a lock that the browser has ended, if it has. Firefox sends the first input of the freed
+   * pointer before `pointerlockchange`, and the worker has to hear of the end first: it asks for the
+   * lock again when a pointer that merely left comes back.
+   */
+  reportEnded(): void {
+    const active = this.#active
+    if (!active || this.#doc.pointerLockElement === active.element) return
+    this.#active = null
+    this.#report(active.target, PointerLockOutcome.Released)
+  }
+
   request(target: PointerLockTarget, element: PointerLockElement | undefined): void {
     if (this.#disposed) return
     if (!element) {
@@ -162,12 +174,8 @@ export class PointerLockController {
   }
 
   #onChange(): void {
+    this.reportEnded()
     const element = this.#doc.pointerLockElement
-    const active = this.#active
-    if (active && element !== active.element) {
-      this.#active = null
-      this.#report(active.target, PointerLockOutcome.Released)
-    }
     const pending = this.#pending
     if (pending && element === pending.element) {
       this.#promote(pending)
