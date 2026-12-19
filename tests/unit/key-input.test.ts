@@ -133,7 +133,17 @@ test('Ctrl+V follows the shortcut letter on Dvorak, Russian and Hebrew keyboards
   expect(taken({ ...CTRL_V, key: 'ה', keyCode: 86 })).toBeUndefined()
 })
 
-test('touch Ctrl stays armed for paste and takes Dvorak K', () => {
+test('AltGr leaves text to the browser but sends editing keys during startup', () => {
+  const held = { altGraph: true, ctrlKey: true, altKey: true }
+  expect(taken({ ...held, key: 'Escape', code: 'CapsLock' })).toMatchObject({
+    code: 'Escape',
+    modifiers: { control: 'unknown', alt: 'unknown' },
+  })
+  expect(taken({ ...held, key: 'Backspace', code: 'KeyV', keyCode: 8 })?.code).toBe('Backspace')
+  expect(taken({ ...held, key: '@', code: 'KeyQ' })).toBeUndefined()
+})
+
+function touchControl() {
   let input!: TerminalInputHandler
   const sent: TerminalKeyInput[] = []
   const terminal = {
@@ -147,13 +157,42 @@ test('touch Ctrl stays armed for paste and takes Dvorak K', () => {
   const send = (key: Press) =>
     input({
       type: 'key',
-      event: { ...press({ ...CTRL_V, ...key }), type: 'keydown' } as KeyboardEvent,
+      event: { ...press(key), type: 'keydown' } as KeyboardEvent,
     })
   keys.toggleControl()
-  expect(send({ code: 'Period', keyCode: 86 })).toBe('pass')
-  expect(send({ key: 'м', keyCode: 86 })).toBe('pass')
-  expect(send({ key: 'k', keyCode: 75 })).toBe('claim')
+  return { keys, send, sent }
+}
+
+test('touch Ctrl stays armed for paste and takes Dvorak K', () => {
+  const { keys, send, sent } = touchControl()
+  expect(send({ ...CTRL_V, code: 'Period', keyCode: 86 })).toBe('pass')
+  expect(send({ ...CTRL_V, key: 'м', keyCode: 86 })).toBe('pass')
+  expect(send({ ...CTRL_V, key: 'k', keyCode: 75 })).toBe('claim')
   expect(sent).toMatchObject([{ text: 'k', modifiers: { control: 'unknown' } }])
+  keys.dispose()
+})
+
+test.each([
+  ['Backspace', 'CapsLock', 8, 'Backspace'],
+  ['Backspace', 'KeyV', 8, 'Backspace'],
+  ['ArrowLeft', 'Numpad4', 37, 'NumpadLeft'],
+  ['Unidentified', 'Numpad5', 12, 'NumpadBegin'],
+  ['Enter', 'NumpadEnter', 13, 'NumpadEnter'],
+])('touch Ctrl sends %s on %s with its terminal code', (key, code, keyCode, expected) => {
+  const { keys, send, sent } = touchControl()
+  expect(send({ key, code, keyCode })).toBe('claim')
+  expect(sent).toMatchObject([{ code: expected, modifiers: { control: 'unknown' } }])
+  keys.dispose()
+})
+
+test('touch Ctrl preserves Alt on remapped keys and leaves AltGr text and composition alone', () => {
+  const { keys, send, sent } = touchControl()
+  expect(send({ key: '@', code: 'KeyQ', altGraph: true })).toBe('pass')
+  expect(send({ key: 'Enter', code: 'Enter', keyCode: 229 })).toBe('pass')
+  expect(send({ key: 'Escape', code: 'CapsLock', altKey: true, altGraph: true })).toBe('claim')
+  expect(sent).toMatchObject([
+    { code: 'Escape', modifiers: { control: 'unknown', alt: 'unknown' } },
+  ])
   keys.dispose()
 })
 

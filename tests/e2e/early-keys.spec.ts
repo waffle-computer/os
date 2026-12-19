@@ -18,6 +18,7 @@ interface Press {
   readonly key: string
   readonly code: string
   readonly keyCode?: number
+  readonly modifierAltGraph?: boolean
   readonly ctrlKey?: boolean
   readonly altKey?: boolean
   readonly shiftKey?: boolean
@@ -100,6 +101,7 @@ const layoutKeys: readonly Press[] = [
   { key: 'Delete', code: 'KeyD' },
   { key: 'Enter', code: 'KeyE' },
   { key: 'Escape', code: 'CapsLock' },
+  { key: 'Escape', code: 'Escape', altKey: true, ctrlKey: true, modifierAltGraph: true },
   { key: 'ArrowLeft', code: 'Numpad4' },
   { key: 'Delete', code: 'NumpadDecimal' },
   { key: 'Clear', code: 'Numpad5', keyCode: 12 },
