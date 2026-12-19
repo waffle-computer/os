@@ -279,7 +279,7 @@ export class Terminals {
 
   async #open(early: EarlyInput, first = false): Promise<string | null> {
     const session = this.#options.session()
-    if (!session?.canOpenTerminal) {
+    if (!session?.canRequestTerminal) {
       if (first) this.#first = undefined
       early.discard()
       return null
@@ -340,6 +340,7 @@ export class Terminals {
   /** Opens the window's view, then its terminal. A window closed meanwhile takes neither. */
   async #start(session: Session, term: TerminalWindow): Promise<void> {
     const { bootId } = session.state
+    if (session.terminalOpenError) return this.#refused(term, session.terminalOpenError)
     const view = await openTerminal(term.mount, {
       resize: (cols, rows) => term.port?.io.resize(cols, rows),
       attached: () => isLive(session, bootId) && (term.port?.io.attached ?? !term.disposed),
@@ -372,8 +373,8 @@ export class Terminals {
       return
     }
     if (!port) {
-      if (!session.canOpenTerminal || session.state.bootId !== bootId) return this.#remove(term)
-      this.#refused(term)
+      if (!session.canRequestTerminal || session.state.bootId !== bootId) return this.#remove(term)
+      this.#refused(term, session.terminalOpenError)
       return
     }
     term.port = port
