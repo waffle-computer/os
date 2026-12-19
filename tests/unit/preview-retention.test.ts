@@ -78,7 +78,7 @@ test('A survives B, a server restage and a demo restage, then expires at C', asy
   mkdirSync(demosDir)
   writeFileSync(join(demosDir, 'demo.wasm'), wasm)
   await stagePreview({ target: withDemo, previous: again, sourceDir, demosDir })
-  expect(text(join(withDemo, 'preview.json'))).toBe(text(join(b, 'preview.json')))
+  expect(text(join(withDemo, 'dist/index.html'))).toBe(text(join(b, 'dist/index.html')))
   expect(readdirSync(join(withDemo, 'dist'))).not.toContain('notice.txt')
   const retained = join(withDemo, 'dist/assets/worker-AAAAAAAA.js')
   expect(brotliDecompressSync(readFileSync(retained + '.br')).toString()).toBe(worker)
@@ -219,6 +219,27 @@ test('the first update requires an explicit matching list of original asset hash
   ).rejects.toThrow('Invalid clean index')
 })
 
+test('the first inventory must also account for the previous demo manifest', async () => {
+  const { root, sourceDir } = setup()
+  const previous = join(root, 'old')
+  const input = join(root, 'demos')
+  mkdirSync(input)
+  writeFileSync(join(input, 'demo.wasm'), wasm)
+  await stagePreview({ target: previous, sourceDir, demosDir: input })
+  rmSync(join(previous, 'preview.json'))
+  writeFileSync(join(previous, 'dist/index.html'), html)
+  const demosDir = join(previous, 'dist/demos')
+  const bootstrapInventory = join(root, 'first.sha256')
+  const stage = () =>
+    stagePreview({ target: join(root, 'next'), sourceDir, previous, bootstrapInventory, demosDir })
+  const assets = `${sha256Hex(shared)}  assets/mono.woff2\n${sha256Hex(worker)}  assets/worker-AAAAAAAA.js\n`
+  writeFileSync(bootstrapInventory, assets)
+  await expect(stage()).rejects.toThrow('Invalid bootstrap inventory')
+  const digest = sha256Hex(text(join(demosDir, 'manifest.json')))
+  writeFileSync(bootstrapInventory, assets + `${digest}  demos/manifest.json\n`)
+  expect((await stage())?.commands[0]?.sha256).toBe(sha256Hex(wasm))
+})
+
 test('previous demos require explicit preservation or replacement and intact bytes and manifest', async () => {
   const { root, sourceDir } = setup()
   const previous = join(root, 'previous')
@@ -236,6 +257,8 @@ test('previous demos require explicit preservation or replacement and intact byt
   writeFileSync(join(demosDir, 'demo.wasm'), wasm)
   rmSync(join(demosDir, 'manifest.json'))
   await expect(stage('missing', demosDir)).rejects.toThrow()
+  rmSync(demosDir, { recursive: true })
+  await expect(stage('missing-directory')).rejects.toThrow()
   const replaced = await stage('replace', input, true)
   expect(replaced?.commands[0]?.sha256).toBe(sha256Hex(wasm))
 })

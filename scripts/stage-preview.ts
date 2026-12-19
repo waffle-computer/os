@@ -14,7 +14,7 @@ import {
   type PreviewDemoManifest,
 } from '../src/session/demo-contract.ts'
 import { readMetadata } from './preview-build.ts'
-import { stageAssets, stageFiles, type PreviousStage } from './preview-inventory.ts'
+import { stageAssets, stageFiles, writeInventory, type PreviousStage } from './preview-inventory.ts'
 import { isCompressiblePath } from './preview-server.ts'
 import { sha256Hex } from './release-pin.ts'
 
@@ -38,7 +38,6 @@ export type StagedDemoEntry = PreviewDemoEntry
 export type StagedDemoManifest = PreviewDemoManifest
 
 export interface StagePreviewOptions extends PreviousStage {
-  readonly replaceDemos?: boolean
   readonly target: string
   readonly demosDir?: string
   readonly sourceDir?: string
@@ -208,7 +207,7 @@ export async function stagePreview(
   await mkdir(target, { recursive: true })
   if ((await readdir(target)).length) throw new Error('Choose an empty preview directory.')
   const targetDist = join(target, 'dist')
-  stageAssets(sourceDir, target, options)
+  const assets = stageAssets(sourceDir, target, options)
   if (options.replaceDemos && !demosDir) throw new Error('Supply replacement demos with --demos')
   const preserve =
     previous !== undefined &&
@@ -221,6 +220,7 @@ export async function stagePreview(
   const manifest = demosDir
     ? await stageDemos(demosDir, targetDist, maxWasmBytes, maxManifestBytes, preserve)
     : undefined
+  writeInventory(target, assets)
   await precompressTree(targetDist)
   stageFiles(target)
   return manifest

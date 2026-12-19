@@ -20,16 +20,20 @@ Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"
 
 ## First update of an older preview
 
-Verify the previous workspace against its clean release. Prepare the list below **from that verified clean build** with GNU tools. It must describe every original asset in the downloaded preview. Keep the list outside both stages.
+Verify the previous workspace against its clean release. Prepare the list below **from that verified clean build** with GNU tools. Include the demo manifest when present. Check that all expected demo commands are present before the first update. Keep the list outside both stages.
 
 ```sh
-(cd "$clean/dist" && find assets -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum) > "$work/first.sha256"
+(
+  cd "$clean/dist" || exit 1
+  find assets -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  if test -f demos/manifest.json; then sha256sum demos/manifest.json; fi
+) > "$work/first.sha256"
 ```
 
 Add `--bootstrap-inventory "$work/first.sha256"` to the update command once. A stamped preview requires its own intact `preview.json`. Stop if metadata is missing or damaged.
 
 ## Inspect a stage
 
-`preview.json` sits beside the bundled server, outside the served `dist` directory. It records the build ID and two lists of paths, sizes and SHA-256 hashes. The current list and the original HTML determine the ID. The other list contains only retained files. A shared URL must have identical bytes across builds. Staging regenerates all gzip and Brotli sidecars.
+`preview.json` sits beside the bundled server, outside the served `dist` directory. It records the build ID and two lists of paths, sizes and SHA-256 hashes. The current list and the original HTML determine the ID. A separate digest records the demo manifest, or null if there were no demos. This lets staging detect a missing demo directory without rotating the two builds when only the demos change. The other list contains only retained files. A shared URL must have identical bytes across builds. Staging regenerates all gzip and Brotli sidecars.
 
 The `waffle-build` meta element carries the ID. Both `/` and `/index.html` revalidate with an ETag for the build and encoding. A missing asset at a canonical URL returns 404 with `Cache-Control: no-store` and `X-Waffle-Build`. An unstaged site has no build marker.

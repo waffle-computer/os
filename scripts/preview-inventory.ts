@@ -19,6 +19,7 @@ import {
   readMetadata,
   stamp,
 } from './preview-build.ts'
+import { BUILD_ID_PATTERN } from './preview-contract.ts'
 import { sha256Hex } from './release-pin.ts'
 
 const MAX_STAGE_BYTES = 256 * 1024 * 1024
@@ -30,10 +31,20 @@ interface Asset {
   readonly sha256: string
 }
 
-interface Inventory {
+interface BuildAssets {
   readonly id: string
   readonly current: readonly Asset[]
   readonly previous: readonly Asset[]
+}
+
+interface Inventory extends BuildAssets {
+  readonly demoManifest: string | null
+}
+
+function demoDigest(dist: string): string | null {
+  const demos = join(dist, 'demos')
+  if (!lstatSync(demos, { throwIfNoEntry: false })) return null
+  return sha256Hex(readMetadata(join(demos, 'manifest.json')))
 }
 
 export function stageFiles(root: string): string[] {
@@ -85,7 +96,8 @@ function serialize(manifest: Inventory): string {
   return text
 }
 
-function readPrevious(stage: string, bootstrap?: string): Inventory {
+function readPrevious(stage: string, options: PreviousStage): Inventory {
+  const { bootstrapInventory: bootstrap, replaceDemos } = options
   const files = stageFiles(stage)
   const dist = join(stage, 'dist')
   const assets = inventory(
@@ -95,12 +107,14 @@ function readPrevious(stage: string, bootstrap?: string): Inventory {
   const index = readMetadata(join(dist, INDEX))
   if (bootstrap !== undefined) {
     const sums = assets.map((asset) => `${asset.sha256}  ${asset.path}\n`).join('')
-    if (files.includes(INVENTORY) || readMetadata(bootstrap) !== sums) {
+    const demoManifest = demoDigest(dist)
+    const demos = demoManifest ? `${demoManifest}  demos/manifest.json\n` : ''
+    if (files.includes(INVENTORY) || readMetadata(bootstrap) !== sums + demos) {
       throw new Error('Invalid bootstrap inventory')
     }
     const id = identify(index, assets)
     stamp(index, id)
-    return { id, current: assets, previous: [] }
+    return { id, current: assets, previous: [], demoManifest }
   }
 
   // Manifest paths never reach the filesystem. Reconstruct the canonical manifest
@@ -112,7 +126,14 @@ function readPrevious(stage: string, bootstrap?: string): Inventory {
   const previous = assets.filter((asset) => retained.has(asset.path))
   const original = originalIndex(index)
   const id = identify(original, current)
-  const manifest = { id, current, previous }
+  const demoManifest = replaceDemos ? parsed.demoManifest : demoDigest(dist)
+  if (
+    demoManifest !== null &&
+    (typeof demoManifest !== 'string' || !BUILD_ID_PATTERN.test(demoManifest))
+  ) {
+    throw new Error('Invalid demo manifest digest')
+  }
+  const manifest = { id, current, previous, demoManifest }
   if (!current.length || index !== stamp(original, id) || text !== serialize(manifest)) {
     throw new Error('Invalid previous preview inventory or index')
   }
@@ -120,11 +141,12 @@ function readPrevious(stage: string, bootstrap?: string): Inventory {
 }
 
 export interface PreviousStage {
+  readonly replaceDemos?: boolean
   readonly previous?: string
   readonly bootstrapInventory?: string
 }
 
-export function stageAssets(source: string, target: string, options: PreviousStage): void {
+export function stageAssets(source: string, target: string, options: PreviousStage): BuildAssets {
   const { previous, bootstrapInventory } = options
   if (bootstrapInventory !== undefined && !previous) {
     throw new Error('Bootstrap requires a previous stage')
@@ -138,7 +160,7 @@ export function stageAssets(source: string, target: string, options: PreviousSta
   const id = identify(index, current)
   let retained: readonly Asset[] = []
   if (previous !== undefined) {
-    const old = readPrevious(previous, bootstrapInventory)
+    const old = readPrevious(previous, options)
     const byPath = new Map(current.map((asset) => [asset.path, asset.sha256]))
     for (const asset of old.current.concat(old.previous)) {
       const digest = byPath.get(asset.path)
@@ -157,5 +179,10 @@ export function stageAssets(source: string, target: string, options: PreviousSta
   const stamped = stamp(index, id)
   if (Buffer.byteLength(stamped) > MAX_METADATA_BYTES) throw new Error('Preview index too large')
   writeFileSync(join(dist, INDEX), stamped)
-  writeFileSync(join(target, INVENTORY), serialize({ id, current, previous: retained }))
+  return { id, current, previous: retained }
+}
+
+export function writeInventory(target: string, assets: BuildAssets): void {
+  const demoManifest = demoDigest(join(target, 'dist'))
+  writeFileSync(join(target, INVENTORY), serialize({ ...assets, demoManifest }))
 }
