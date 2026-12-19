@@ -9,12 +9,21 @@ async function expectRear(frame: Locator) {
   await expect(frame).toHaveCSS('box-shadow', 'none')
   await expect(frame).toHaveCSS('border-radius', '8px')
   await expect(frame.locator('.wos-win-bar')).toHaveCSS('will-change', 'transform')
-  await expect(frame.locator('.wos-win-body')).toHaveCSS('background-color', 'rgb(17, 19, 26)')
+  const body = frame.locator('.wos-win-body')
+  expect(await body.evaluate((el) => getComputedStyle(el, '::after').borderBottomLeftRadius)).toBe(
+    '7px',
+  )
+  expect(await body.evaluate((el) => getComputedStyle(el, '::before').backgroundColor)).toBe(
+    'rgb(17, 19, 26)',
+  )
   await expect(frame.locator('.wos-terminal-mount')).toHaveCSS(
     'background-color',
     'rgba(0, 0, 0, 0)',
   )
-  await expect(frame.locator('.ghostty-webgpu')).toHaveCSS('background-color', 'rgba(17, 19, 26, 0)')
+  await expect(frame.locator('.ghostty-webgpu')).toHaveCSS(
+    'background-color',
+    'rgba(17, 19, 26, 0)',
+  )
   await expect(frame.locator('canvas')).toBeVisible()
 }
 
@@ -56,7 +65,8 @@ test('stacked terminals only paint exposed frames and reveal live content on foc
   const back = windowFrame(page, second)
   await expect(back).toHaveCSS('opacity', '0')
   await expect(back.locator('.wos-win-bar')).toHaveCSS('will-change', 'auto')
-  await expect(back.locator('.wos-win-body')).toHaveCSS('will-change', 'auto')
+  const body = back.locator('.wos-win-body')
+  expect(await body.evaluate((el) => getComputedStyle(el, '::before').willChange)).toBe('auto')
   const revealed = await back.evaluate((frame) => {
     frame.querySelector('textarea')!.focus({ preventScroll: true })
     return getComputedStyle(frame.querySelector('canvas')!).visibility
