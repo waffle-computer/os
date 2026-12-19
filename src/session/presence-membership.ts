@@ -34,7 +34,7 @@ export class PresenceMembership {
   /** Throws when the page cannot take part, such as without Web Locks. */
   constructor(join: typeof joinWorkspace, host: MembershipHost) {
     this.presence = join(WORKSPACE, { start: (startup) => host.lead(this, startup) })
-    this.presence.onChange = (state) => {
+    const report = (state: PresenceState) => {
       if (state.role !== PresenceRole.Ended) {
         host.changed(this, state)
         return
@@ -42,6 +42,10 @@ export class PresenceMembership {
       this.ended = true
       host.ended(this, state.error)
     }
+    this.presence.onChange = report
+    // In a page from before the site's data was cleared it ends before anything can listen.
+    const { state } = this.presence
+    if (state.role === PresenceRole.Ended) queueMicrotask(() => report(state))
   }
 
   get signal(): AbortSignal {

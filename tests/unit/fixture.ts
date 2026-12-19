@@ -41,6 +41,9 @@ export const busy = new VfsError(
   'Workspace is open in another owner',
 )
 
+/** What the fixture's page records in `events` when it loads again. */
+export const RELOAD = 'reload page'
+
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
 afterEach(async () => {
   for (const disk of disks) await (await disk).dispose()
@@ -672,6 +675,9 @@ export function fixture(
       const presence = new FakePresence(workspace, options, presenceControl)
       presences.push(presence)
       return presence
+    },
+    reloadPage() {
+      events.push(RELOAD)
     },
   }
   const session = new Session(platform, prepareImage)

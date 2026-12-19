@@ -10,7 +10,7 @@ import {
 } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
-import { fixture } from './fixture'
+import { fixture, RELOAD } from './fixture'
 
 const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const SUPERSEDED_LOSS = { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' }
@@ -219,7 +219,7 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
 })
 
 for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
-  test(`${reason} fails with the loss's code and text, and boots again only on Retry`, async () => {
+  test(`${reason} fails with the loss's code and text, and starts again only on Retry`, async () => {
     const harness = fixture()
     await harness.session.open()
     const detail = 'The workspace volume is gone'
@@ -241,9 +241,15 @@ for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
     // Presence would boot again on a lost volume; the session leaves it to show the failure.
     expect(harness.presences[0]!.state.role).toBe(PresenceRole.Ended)
 
-    // Retry boots a fresh runtime from what is stored.
     harness.fs.ownershipLost = false
     await harness.session.open()
+    if (reason === OwnerLossReason.StorageLost) {
+      // Only a new page can run the workspace again.
+      expect(harness.events.at(-1)).toBe(RELOAD)
+      expect(harness.boots).toHaveLength(1)
+      return
+    }
+    // Retry boots a fresh runtime from what is stored.
     expect(harness.session.state.phase).toBe(Phase.Ready)
     expect(harness.boots).toHaveLength(2)
     await harness.session.close()
@@ -458,11 +464,11 @@ function loseWhileDisposing(harness: Harness, loss: OwnerLoss) {
   }
 }
 
-test('a storage loss while a reset lets its runtime go fails with the loss, and only once', async () => {
+test('a storage fault while a reset lets its runtime go fails with the loss, and only once', async () => {
   const harness = fixture()
   await harness.session.open()
-  const detail = 'The workspace volume is gone'
-  loseWhileDisposing(harness, { reason: OwnerLossReason.StorageLost, message: detail })
+  const detail = 'The storage worker stopped'
+  loseWhileDisposing(harness, { reason: OwnerLossReason.Fault, message: detail })
 
   await harness.session.resetHome()
   expect(harness.session.state).toMatchObject({
