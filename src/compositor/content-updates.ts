@@ -1,6 +1,6 @@
 import { NO_CONFIGURE } from '../wm/contract'
 import type { Size } from '../wm/engine/geometry'
-import { joinDamage } from './damage'
+import { EVERYTHING, geometriesCompatible, joinDamage, type BufferGeometry } from './damage'
 import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
 import { WlDisplayError } from './protocol/enums'
 import type { ShmManager } from './shm'
@@ -87,7 +87,7 @@ function takeWaiting(surface: SurfaceState): Map<SurfaceState, ContentUpdate> | 
 
 /** Folds a newer update of the same surface into one that still waits. */
 function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentUpdate): void {
-  mergeState(ctx, waiting.state, newer.state)
+  mergeState(ctx, waiting, newer.state)
   if (!newer.children) return
   if (!waiting.children) {
     waiting.children = newer.children
@@ -100,11 +100,25 @@ function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentU
   }
 }
 
+/** How the surface shows its frame once the state applies. One that cannot be read has no size. */
+function geometryOf(surface: SurfaceState, state: PendingSurfaceState): BufferGeometry {
+  const frame = state.attachChanged ? state.pendingBuffer : surface.committedBuffer
+  const isReadable = frame?.kind === BufferKind.Shm && !state.lostFrame
+  return {
+    width: isReadable ? frame.width : 0,
+    height: isReadable ? frame.height : 0,
+    scale: state.bufferScale ?? surface.committedScale,
+    transform: state.bufferTransform ?? surface.committedTransform,
+    viewport: state.viewport,
+  }
+}
+
 function mergeState(
   ctx: UpdateContext,
-  target: PendingSurfaceState,
+  { surface, state: target }: ContentUpdate,
   newer: PendingSurfaceState,
 ): void {
+  const before = geometryOf(surface, target)
   if (newer.attachChanged) {
     if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
     target.attachChanged = true
@@ -114,8 +128,6 @@ function mergeState(
   if (newer.lostFrame) loseFrame(ctx, target, newer.lostFrame)
   target.offsetX += newer.offsetX
   target.offsetY += newer.offsetY
-  target.surfaceDamage = joinDamage(target.surfaceDamage, newer.surfaceDamage)
-  target.bufferDamage = joinDamage(target.bufferDamage, newer.bufferDamage)
   for (const callback of newer.frameCallbacks) target.frameCallbacks.push(callback)
   if (newer.opaqueRegionChanged) {
     target.opaqueRegionChanged = true
@@ -129,6 +141,12 @@ function mergeState(
   target.bufferTransform = newer.bufferTransform ?? target.bufferTransform
   target.viewport = newer.viewport
   target.stack = newer.stack ?? target.stack
+  // The page never sees the geometry in between, and the damage says nothing of that change.
+  const isSameShape = geometriesCompatible(before, geometryOf(surface, target))
+  target.surfaceDamage = isSameShape ? joinDamage(target.surfaceDamage, newer.surfaceDamage) : []
+  target.bufferDamage = isSameShape
+    ? joinDamage(target.bufferDamage, newer.bufferDamage)
+    : [EVERYTHING]
 }
 
 /** The lost frame replaced the one before, which would show at the size and scale of the lost one. */
@@ -297,10 +315,9 @@ function describeCommit(
 export function showUnreadBuffer(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate {
   const { hold } = surface
   if (hold?.stage !== HoldStage.Unread) return []
-  const { width, height } = hold.buffer
   const state = emptyPendingState()
   state.attachChanged = true
-  state.bufferDamage.push({ x: 0, y: 0, width, height })
+  state.bufferDamage.push(EVERYTHING)
   return [describeCommit(ctx, surface, state)]
 }
 

@@ -1,4 +1,4 @@
-import { geometriesCompatible, joinDamage, type BufferGeometry } from './damage'
+import { EVERYTHING, geometriesCompatible, joinDamage, type BufferGeometry } from './damage'
 import type { Rect, SurfaceCommitEvent } from './ports'
 import { HoldStage } from './surface'
 
@@ -25,10 +25,8 @@ function damageOf(
   newer: SurfaceCommitEvent,
   isSameShape: boolean,
 ): Pick<SurfaceCommitEvent, 'surfaceDamage' | 'bufferDamage'> {
-  const { buffer } = newer
-  if (buffer && (!older.buffer || older.frameMissing || !isSameShape)) {
-    const everything = { x: 0, y: 0, width: buffer.width, height: buffer.height }
-    return { surfaceDamage: [], bufferDamage: [everything] }
+  if (newer.buffer && (!older.buffer || older.frameMissing || !isSameShape)) {
+    return { surfaceDamage: [], bufferDamage: [EVERYTHING] }
   }
   return {
     surfaceDamage: joinDamage(older.surfaceDamage, newer.surfaceDamage),

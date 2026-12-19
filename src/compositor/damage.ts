@@ -11,6 +11,10 @@ export interface BufferGeometry {
 
 const MAX_DAMAGE_RECTS = 16
 
+const MAX_BUFFER_SIZE = 0x7fffffff
+/** Damage to all of a buffer, whatever its size. */
+export const EVERYTHING: Rect = { x: 0, y: 0, width: MAX_BUFFER_SIZE, height: MAX_BUFFER_SIZE }
+
 export function isSwappedTransform(transform: number): boolean {
   return (
     transform === WlOutputTransform.V90 ||

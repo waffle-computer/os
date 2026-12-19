@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { EVERYTHING } from '../../../src/compositor/damage'
 import { joinCommits } from '../../../src/compositor/join-commits'
 import type { Rect, SurfaceCommitEvent } from '../../../src/compositor/ports'
 import { HoldStage, type BufferHold } from '../../../src/compositor/surface'
@@ -53,7 +54,7 @@ const frame = (patch: Partial<SurfaceCommitEvent> = {}) =>
 /** The commit after a frame, which brings none of its own. */
 const without = ({ buffer, webGpuBuffer }: SurfaceCommitEvent, patch = {}) =>
   commitEvent({ buffer, webGpuBuffer, ...patch })
-const EVERYTHING = { surfaceDamage: [], bufferDamage: [rect(0, 0, 64, 48)] }
+const WHOLE_BUFFER = { surfaceDamage: [], bufferDamage: [EVERYTHING] }
 
 describe('the damage of two joined commits', () => {
   test('is what either of them changed', () => {
@@ -88,7 +89,7 @@ describe('the damage of two joined commits', () => {
     test(`is the whole buffer when the older one had another ${what}`, () => {
       const older = frame({ ...change, bufferDamage: [rect(0, 0, 4, 4)] })
       const newer = frame({ bufferDamage: [rect(9, 9, 4, 4)] })
-      expect(joinCommits(older, newer)).toMatchObject(EVERYTHING)
+      expect(joinCommits(older, newer)).toMatchObject(WHOLE_BUFFER)
     })
   }
 
@@ -96,18 +97,18 @@ describe('the damage of two joined commits', () => {
     const there = frame({ ...shmBuffer(32, 24), bufferDamage: [rect(0, 0, 1, 1)] })
     const back = frame({ bufferDamage: [rect(0, 0, 1, 1)] })
     const joined = joinCommits(joinCommits(frame(), there), back)
-    expect(joined).toMatchObject(EVERYTHING)
-    expect(joinCommits(joined, without(back)).bufferDamage).toEqual(EVERYTHING.bufferDamage)
+    expect(joined).toMatchObject(WHOLE_BUFFER)
+    expect(joinCommits(joined, without(back)).bufferDamage).toEqual(WHOLE_BUFFER.bufferDamage)
   })
 
   test('is the whole buffer when the surface was hidden in between', () => {
     const newer = frame({ bufferDamage: [rect(9, 9, 4, 4)] })
-    expect(joinCommits(commitEvent({ bufferChanged: true }), newer)).toMatchObject(EVERYTHING)
+    expect(joinCommits(commitEvent({ bufferChanged: true }), newer)).toMatchObject(WHOLE_BUFFER)
   })
 
   test('is the whole buffer when the page lost the older frame', () => {
     const newer = frame({ bufferDamage: [rect(9, 9, 4, 4)] })
-    expect(joinCommits(frame({ frameMissing: true }), newer)).toMatchObject(EVERYTHING)
+    expect(joinCommits(frame({ frameMissing: true }), newer)).toMatchObject(WHOLE_BUFFER)
   })
 })
 
