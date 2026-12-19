@@ -1,5 +1,11 @@
 import { LayoutMode, type LayoutModeValue, type ViewportMetrics } from '../contract'
-import { computeWorkArea, FormFactor, formFactorOf, LayoutConst } from './geometry'
+import {
+  computeWorkArea,
+  FormFactor,
+  formFactorOf,
+  LayoutConst,
+  validateTitleBarHeight,
+} from './geometry'
 import { DEFAULT_SCROLL_FRACTION } from './layout-scrolling'
 import { MAIN_OUTPUT, ShellMode, type ShellModeValue, type WmWindow } from './model'
 import { createOutputState, joinOutput, leaveOutput, type OutputState } from './outputs'
@@ -25,9 +31,7 @@ export class WmState {
     layout?: LayoutModeValue,
     titleBarHeightPx: number = LayoutConst.TitleBarHeightPx,
   ) {
-    if (!Number.isSafeInteger(titleBarHeightPx) || titleBarHeightPx < 1) {
-      throw new RangeError('titleBarHeightPx must be a positive integer')
-    }
+    validateTitleBarHeight(titleBarHeightPx)
     this.titleBarHeightPx = titleBarHeightPx
     this.shell = shell
     this.outputs.set(

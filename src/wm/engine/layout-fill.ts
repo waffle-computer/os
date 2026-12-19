@@ -41,7 +41,11 @@ export function frameConstraints(
   }
   return {
     minWidth: (minWidth ?? previous.minWidth) || DEFAULT_CONSTRAINTS.minWidth,
-    minHeight: height(minHeight, previous.minHeight, DEFAULT_CONSTRAINTS.minHeight),
+    // A floating frame must reserve the full title even when the client has no minimum.
+    minHeight: Math.max(
+      frameHeight(1, titleBarHeightPx),
+      height(minHeight, previous.minHeight, DEFAULT_CONSTRAINTS.minHeight),
+    ),
     maxWidth: maxWidth ?? previous.maxWidth,
     maxHeight: height(maxHeight, previous.maxHeight, DEFAULT_CONSTRAINTS.maxHeight),
   }

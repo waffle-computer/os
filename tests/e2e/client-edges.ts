@@ -112,14 +112,17 @@ export async function expectEdges(
   page: Page,
   m: ShadowMargins,
   decorated: boolean,
-  tileHeight?: number,
+  {
+    frameHeight,
+    titleBarHeightPx = LayoutConst.TitleBarHeightPx,
+  }: { frameHeight?: number; titleBarHeightPx?: number } = {},
 ) {
   const read = () => page.evaluate(geometry, m)
   await expect
     .poll(async () => (await read())?.frame.height)
-    .toEqual(tileHeight ?? expect.any(Number))
+    .toEqual(frameHeight ?? expect.any(Number))
   const { frame, title, body, surface, width, height, scale } = (await read())!
-  const expectedTitle = decorated ? Math.min(LayoutConst.TitleBarHeightPx, frame.height - 1) : 0
+  const expectedTitle = decorated ? Math.min(titleBarHeightPx, frame.height - 1) : 0
   const box = { x: frame.x, y: frame.y + expectedTitle, width, height }
   expect(width).toBe(frame.width)
   expect(height).toBe(frame.height - expectedTitle)
@@ -180,12 +183,15 @@ export async function expectInput(
   }
   const grip = floating ? 6 : 0
   for (const [x, y] of [
+    [grip, 0],
+    [width - grip - 1, 0],
     [grip, cy],
     [cx, 0],
     [width - grip - 1, cy],
     [cx, height - grip - 1],
   ] as const) {
     const sent = await move(x, y)
+    expect(sent, `client input at (${x}, ${y})`).toBeDefined()
     expect(sent?.x).toBeCloseTo(m.left + x)
     expect(sent?.y).toBeCloseTo(m.top + y)
   }

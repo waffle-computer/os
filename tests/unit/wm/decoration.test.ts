@@ -4,8 +4,10 @@ import {
   LayoutConst,
   LayoutMode,
   MAIN_OUTPUT,
+  Refusal,
   ResizeEdge,
   ShellMode,
+  SplitAxis,
   WindowStateKey,
   WmCommandKind as Command,
   WmEngine,
@@ -70,6 +72,70 @@ test('content limits, resize anchors and client answers use the same title heigh
   expect(engine.get(ID)?.constraints).toMatchObject({ minHeight: 204, maxHeight: 234 })
   run({ kind: Command.UpdateWindow, id: ID, contentConstraints: { minHeight: 0, maxHeight: 0 } })
   expect(engine.get(ID)?.constraints).toMatchObject({ minHeight: 120, maxHeight: 0 })
+})
+
+const TALL = 200
+const ONE_ROW = { width: 320, height: 1 }
+const smallWindow = addWayland(ID, ONE_ROW, { restoreKey: 'wl:editor:0' })
+const shrink = { kind: Command.Size, id: ID, axis: SplitAxis.Vertical, delta: -1 } as const
+
+test('a tall title leaves a client row at the floating limit and the next grow takes effect', () => {
+  const { run, engine, view, last, answer, asked } = host(TALL)
+  run(smallWindow)
+  answer()
+  expect(engine.check(shrink)).toBe(Refusal.AtLimit)
+  run(shrink, shrink)
+  expect(asked).toHaveLength(1)
+  expect(engine.serialize().windows[0]!.rect).toEqual(view().rect)
+  run({ ...shrink, delta: 1 })
+  expect(last().size.height).toBe(65)
+  expect(view().rect.height).toBe(201)
+  answer()
+  expect(view().rect.height).toBe(265)
+})
+
+test('a restored frame shorter than the new title opens at the floating limit', () => {
+  const before = host(LayoutConst.TitleBarHeightPx)
+  before.run(smallWindow)
+  const snapshot = before.engine.serialize()
+  expect(snapshot.windows[0]!.rect?.height).toBe(120)
+  const { run, engine, view, last } = host(TALL)
+  run({ kind: Command.Restore, snapshot }, smallWindow)
+  expect(view().rect.height).toBe(201)
+  expect(last().size).toEqual(ONE_ROW)
+  expect(engine.serialize().windows[0]!.rect).toEqual(view().rect)
+  expect(engine.check(shrink)).toBe(Refusal.AtLimit)
+})
+
+test('omitting, setting and clearing client limits keeps room for the tall title', () => {
+  const { run, engine, last, answer, view } = host(TALL)
+  run({ ...smallWindow, contentConstraints: { minHeight: 0, maxHeight: 0 } })
+  const limits = (minHeight: number, maxHeight: number) =>
+    expect(engine.get(ID)?.constraints).toMatchObject({ minHeight, maxHeight })
+  const update = (contentConstraints: { minHeight?: number; maxHeight?: number }) =>
+    run({ kind: Command.UpdateWindow, id: ID, contentConstraints })
+  limits(201, 0)
+  update({ minHeight: 2, maxHeight: 10 })
+  limits(202, 210)
+  answer()
+  expect(view().rect.height).toBe(202)
+  update({ minHeight: 0 })
+  limits(201, 210)
+  run({ ...shrink, delta: 1 })
+  expect(last().size.height).toBe(10)
+  answer()
+  update({ minHeight: 3 })
+  update({ maxHeight: 0 })
+  limits(203, 0)
+  run(shrink)
+  expect(last().size.height).toBe(3)
+  answer()
+  update({ minHeight: 0, maxHeight: 0 })
+  run(shrink)
+  expect(last().size).toEqual(ONE_ROW)
+  answer()
+  expect(view().rect.height).toBe(201)
+  expect(engine.check(shrink)).toBe(Refusal.AtLimit)
 })
 
 test('an edge drag keeps a reflowed client height with a taller title', () => {

@@ -56,6 +56,7 @@ export {
   LayoutConst,
   sameRect,
   sameSize,
+  validateTitleBarHeight,
   type FormFactorValue,
   type Size,
 } from './engine/geometry'

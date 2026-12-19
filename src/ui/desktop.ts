@@ -11,6 +11,7 @@ import type { View } from '../terminal/terminal'
 import {
   LayerKind,
   ShellMode,
+  validateTitleBarHeight,
   WindowKind,
   type EngineInit,
   type KeyboardClient,
@@ -94,6 +95,7 @@ export async function startShell(
   mode: ShellModeValue,
   { titleBarHeightPx }: Pick<EngineInit, 'titleBarHeightPx'> = {},
 ): Promise<void> {
+  if (titleBarHeightPx !== undefined) validateTitleBarHeight(titleBarHeightPx)
   const elements: ShellElements = {
     main: document.querySelector<HTMLElement>('main')!,
     stage: document.querySelector<HTMLElement>('#desktop-stage')!,

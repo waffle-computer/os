@@ -3,8 +3,10 @@ import { LayoutConst, LayoutMode } from '../../src/wm'
 import { expectEdges, expectInput, observeEdges } from './client-edges'
 import { installBinary, submit } from './console'
 import { openDesktop, setLayout } from './desktop'
+import { held } from './drag'
 import { PHONE } from './phone'
 import { withTabZoom, zoomTab } from './tab-zoom'
+import { titleHeights } from './title-height'
 import { buildWaylandResizableGuestWasm, type ShadowMargins } from './wayland-resizable'
 import { test } from './workspace'
 
@@ -51,6 +53,76 @@ for (const shadow of [SHADOW, undefined]) {
   })
 }
 
+for (const titleBarHeightPx of [1, 4, 44]) {
+  test(`a ${titleBarHeightPx} px title keeps the first row free and can be dragged`, async ({
+    page,
+  }) => {
+    await titleHeights(page, titleBarHeightPx)
+    await launch(page, SHADOW)
+    const box = await expectEdges(page, SHADOW, true, { titleBarHeightPx })
+    await expectInput(page, box, SHADOW, true)
+    const win = page.locator('.wayland-window')
+    const top = box.y - titleBarHeightPx
+    const center = box.x + box.width / 2
+    const hover = async (x: number, y: number, part: string) => {
+      await page.mouse.move(x, y)
+      await expect(win.locator(`.wos-${part}:hover`)).toHaveCount(1)
+    }
+    await hover(box.x + 8, top, 'resize-nw')
+    await hover(box.x + box.width - 8, top, 'resize-ne')
+    if (titleBarHeightPx > 1) await hover(center, top, 'resize-n')
+    const grab = top + Math.floor(titleBarHeightPx / 2)
+    await hover(center, grab, 'win-bar')
+    await page.mouse.down()
+    await page.mouse.move(center + 30, grab + 10, { steps: 4 })
+    await expect(held(page)).toHaveCount(1)
+    await page.mouse.up()
+    const x = box.x + 30
+    const y = top + 10
+    await expect
+      .poll(() => win.boundingBox())
+      .toEqual({
+        x,
+        y,
+        width: box.width,
+        height: box.height + titleBarHeightPx,
+      })
+    const corner = x + box.width - 8
+    await hover(corner, y, 'resize-ne')
+    await page.mouse.down()
+    await page.mouse.move(corner + 16, y - 8)
+    await page.mouse.up()
+    const resized = await expectEdges(page, SHADOW, true, {
+      titleBarHeightPx,
+      frameHeight: box.height + titleBarHeightPx + 8,
+    })
+    expect(resized).toEqual({
+      x,
+      y: y + titleBarHeightPx - 8,
+      width: box.width + 16,
+      height: box.height + 8,
+    })
+  })
+}
+
+test('a client under a 200 px title grows on the first step after reaching one row', async ({
+  page,
+}) => {
+  const titleBarHeightPx = 200
+  await titleHeights(page, titleBarHeightPx)
+  await launch(page, SHADOW)
+  const check = (height: number) =>
+    expectEdges(page, SHADOW, true, { titleBarHeightPx, frameHeight: titleBarHeightPx + height })
+  await check(240)
+  const shorter = () => page.keyboard.press('Alt+Shift+BracketLeft')
+  for (let step = 0; step < 4; step++) await shorter()
+  await check(1)
+  await shorter()
+  await shorter()
+  await page.keyboard.press('Alt+Shift+BracketRight')
+  await check(65)
+})
+
 test('a one-pixel tile keeps its client and regains its title on expansion', async ({ page }) => {
   const desktop = await launch(page, SHADOW)
   await setLayout(page, desktop, LayoutMode.Tiling)
@@ -62,7 +134,7 @@ test('a one-pixel tile keeps its client and regains its title on expansion', asy
       },
       height + 2 * LayoutConst.DesktopPaddingPx,
     )
-    const box = await expectEdges(page, SHADOW, true, height)
+    const box = await expectEdges(page, SHADOW, true, { frameHeight: height })
     await expectInput(page, box, SHADOW, false)
   }
 })

@@ -71,9 +71,9 @@ The window uses a terminal's focus and sizing rules with host content. A real Wa
 
 Choose `titleBarHeightPx` once when constructing the engine. The value is a positive integer in CSS pixels and includes the separator. The default is 32. The [switching example](../../tests/consumers/tabs.ts) uses 44 and keeps it when the host replaces the presentation. `WindowView.titleBarHeightPx` gives the actual height to draw. Fullscreen, Console mode and phone windows have no title. A short tile leaves the last pixel for the client, so a one-pixel tile has no title either. The title grows back with the tile.
 
-Pass `contentConstraints` in client pixels to `AddWindow` and `UpdateWindow`. A missing field keeps the current limit. Zero restores the default. The engine converts these limits to floating frame sizes and stores floating rectangles in frame pixels. During a resize the size requested in a configure can differ from the last committed size on the screen.
+Pass `contentConstraints` in client pixels to `AddWindow` and `UpdateWindow`. A missing field keeps the current limit. Zero restores the default. The engine converts these limits to floating frame sizes and stores floating rectangles in frame pixels. A floating window always reserves the full title and at least one client pixel, including when restored from a smaller frame. During a resize the size requested in a configure can differ from the last committed size on the screen.
 
-The outline sits outside the Wayland client. In Floating, resize grips take the outer 6 px of input along the sides and bottom. The client still paints there. Maximized windows have no grips.
+The outline sits outside the Wayland client. In Floating, resize grips take the outer 6 px of input along the sides and bottom. The client still paints there. The upper grips stay inside the title. On a one-pixel title, drag the middle to move the window or take either corner to resize it from above. Maximized windows have no grips.
 
 ## Replace or release
 

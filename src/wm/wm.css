@@ -191,10 +191,6 @@
     border-inline: 1px solid transparent;
   }
 
-  .wos-win-bar {
-    border-top: 1px solid transparent;
-  }
-
   .wos-win-body {
     border-bottom: 1px solid transparent;
   }
@@ -236,6 +232,9 @@
   .wos-win-bar {
     border-radius: 8px 8px 0 0;
     background-clip: padding-box;
+    box-shadow:
+      inset 0 1px #343948,
+      inset 0 -1px #343948;
     will-change: transform;
   }
 
@@ -272,7 +271,8 @@
   overflow: hidden;
   padding: 0 8px 0 10px;
   background: #1c202b;
-  border-bottom: 1px solid #343948;
+  /* A border can round up past a one-pixel title when the tab is zoomed out. */
+  box-shadow: inset 0 -1px #343948;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
@@ -393,7 +393,7 @@
 }
 
 .wos-resize-e {
-  top: 6px;
+  top: min(6px, var(--wos-title-height));
   right: 0;
   bottom: 6px;
   width: 6px;
@@ -401,7 +401,7 @@
 }
 
 .wos-resize-w {
-  top: 6px;
+  top: min(6px, var(--wos-title-height));
   left: 0;
   bottom: 6px;
   width: 6px;
@@ -420,7 +420,8 @@
   left: 6px;
   right: 6px;
   top: 0;
-  height: 6px;
+  /* Leave the lower half for dragging. At one pixel only the corners resize from above. */
+  height: min(6px, var(--wos-title-height) / 2, var(--wos-title-height) - 1px);
   cursor: ns-resize;
 }
 
@@ -444,7 +445,7 @@
   right: 0;
   top: 0;
   width: 12px;
-  height: 12px;
+  height: min(12px, var(--wos-title-height));
   cursor: nesw-resize;
 }
 
@@ -452,7 +453,7 @@
   left: 0;
   top: 0;
   width: 12px;
-  height: 12px;
+  height: min(12px, var(--wos-title-height));
   cursor: nwse-resize;
 }
 
