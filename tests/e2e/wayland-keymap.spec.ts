@@ -53,10 +53,8 @@ test('an app learns the layout of the keyboard before the first press that needs
   const options = { textField: TextField.Never, printsKeymaps: true }
   await installBinary(page, APP, await buildWaylandInteractiveGuestWasm(undefined, options))
   await submit(page, `${APP} >${LOG}`)
-  const popup = page.locator('.wos-popup-layer .wayland-popup')
-  await expect(popup).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(popup).toHaveCount(0)
+  // The popup comes after the window, which has the keyboard from its first frame on.
+  await expect(page.locator('.wos-popup-layer .wayland-popup')).toBeVisible()
 
   await page.keyboard.press('x')
   await expect.poll(async () => charactersTyped(await printed(page))).toEqual(['x'])
