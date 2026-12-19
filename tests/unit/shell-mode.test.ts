@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
+import { CARD_LOOK_STORAGE_KEY, storedCardLook } from '../../src/ui/shell/card-look'
 import { resolveShellMode, SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
-import { ShellMode } from '../../src/wm'
+import { CardLook, ShellMode } from '../../src/wm'
 
 function memoryStorage(initial: Record<string, string> = {}): Storage {
   const values = new Map(Object.entries(initial))
@@ -39,4 +40,14 @@ test('blocked storage still honors the query and defaults to Desktop', () => {
   }
   expect(resolveShellMode('?shell=console', blocked)).toBe(ShellMode.Console)
   expect(resolveShellMode('', blocked)).toBe(ShellMode.Desktop)
+})
+
+test('the window picker keeps the look it was given, and starts stacked', () => {
+  const storage = memoryStorage()
+  expect(storedCardLook(() => storage).read()).toBe(CardLook.Stacked)
+  expect(storage.length).toBe(0)
+  storedCardLook(() => storage).remember(CardLook.Overlap)
+  expect(storedCardLook(() => storage).read()).toBe(CardLook.Overlap)
+  storage.setItem(CARD_LOOK_STORAGE_KEY, 'fanned')
+  expect(storedCardLook(() => storage).read()).toBe(CardLook.Stacked)
 })

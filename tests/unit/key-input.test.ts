@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import type { Terminal, TerminalInputHandler, TerminalKeyInput } from 'ghostty-webgpu'
 import {
   isInterruptKey,
   isPasteShortcut,
@@ -6,6 +7,7 @@ import {
   macEdit,
   type KeyPress,
 } from '../../src/terminal/key-input'
+import { connectKeys } from '../../src/terminal/keys'
 
 interface Press extends Partial<KeyPress> {
   readonly altGraph?: boolean
@@ -14,7 +16,7 @@ interface Press extends Partial<KeyPress> {
 const press = ({ altGraph = false, ...rest }: Press): KeyPress => ({
   key: 'a',
   code: 'KeyA',
-  keyCode: 65,
+  keyCode: 0,
   ctrlKey: false,
   altKey: false,
   shiftKey: false,
@@ -91,6 +93,37 @@ test('the paste shortcut is Ctrl+V, or Cmd+V on an Apple keyboard', () => {
   expect(isPasteShortcut(press(CTRL_V), true)).toBe(false)
   expect(taken(CTRL_V)).toBeUndefined()
   expect(taken(CTRL_V, true)).toMatchObject({ code: 'KeyV', text: 'v' })
+})
+
+test('Ctrl+V follows the shortcut letter on Dvorak, Russian and Hebrew keyboards', () => {
+  expect(taken({ ...CTRL_V, code: 'Period', keyCode: 86 })).toBeUndefined()
+  expect(taken({ ...CTRL_V, key: 'k', keyCode: 75 })).toMatchObject({ text: 'k' })
+  expect(taken({ ...CTRL_V, key: 'м', keyCode: 86 })).toBeUndefined()
+  expect(taken({ ...CTRL_V, key: 'ה', keyCode: 86 })).toBeUndefined()
+})
+
+test('touch Ctrl stays armed for paste and takes Dvorak K', () => {
+  let input!: TerminalInputHandler
+  const sent: TerminalKeyInput[] = []
+  const terminal = {
+    connectInput(handler: TerminalInputHandler) {
+      input = handler
+      return { dispose() {} }
+    },
+    key: (key: TerminalKeyInput) => sent.push(key),
+  } as unknown as Terminal
+  const keys = connectKeys(terminal, () => {})
+  const send = (key: Press) =>
+    input({
+      type: 'key',
+      event: { ...press({ ...CTRL_V, ...key }), type: 'keydown' } as KeyboardEvent,
+    })
+  keys.toggleControl()
+  expect(send({ code: 'Period', keyCode: 86 })).toBe('pass')
+  expect(send({ key: 'м', keyCode: 86 })).toBe('pass')
+  expect(send({ key: 'k', keyCode: 75 })).toBe('claim')
+  expect(sent).toMatchObject([{ text: 'k', modifiers: { control: 'unknown' } }])
+  keys.dispose()
 })
 
 test('Ctrl+C is the letter typed, or the key in its place where no Latin letter is', () => {

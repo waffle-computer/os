@@ -1,6 +1,17 @@
 import type { Terminal, TerminalInputEvent, TerminalKeyInput } from 'ghostty-webgpu'
 import { APPLE } from './platform'
 
+export const COMPOSING_KEY_CODE = 229
+const MISSING_KEY_CODE = 0
+const PASTE_KEY_CODE = 86
+const PASTE_POSITION = 'KeyV'
+
+/** Match Ghostty's keyLetter: use the position only when the browser gives no code or is composing. */
+export function isPasteKey({ keyCode, code }: Pick<KeyboardEvent, 'keyCode' | 'code'>): boolean {
+  if (keyCode === MISSING_KEY_CODE || keyCode === COMPOSING_KEY_CODE) return code === PASTE_POSITION
+  return keyCode === PASTE_KEY_CODE
+}
+
 const Type = { Key: 'key', Text: 'text' } as const
 const Decision = { Claim: 'claim', Pass: 'pass' } as const
 const Action = { Press: 'press', Repeat: 'repeat', Release: 'release' } as const
@@ -40,7 +51,7 @@ function eligible(input: TerminalInputEvent): TerminalKeyInput | undefined {
   const key = input.event
   if (key.type !== 'keydown' || key.isComposing || NON_STROKE.test(key.key)) return
   // Let the browser and Ghostty handle native paste shortcuts.
-  if ((key.metaKey || key.ctrlKey) && key.code === 'KeyV') return
+  if ((key.metaKey || key.ctrlKey) && isPasteKey(key)) return
   if (key.shiftKey && key.code === 'Insert') return
   const code = LETTER.test(key.key) ? 'Key' + key.key.toUpperCase() : key.code
   if (!code || key.getModifierState('AltGraph')) return

@@ -59,6 +59,7 @@ interface ShellElements {
   readonly main: HTMLElement
   readonly stage: HTMLElement
   readonly console: HTMLElement
+  readonly touchKeys: HTMLElement
   readonly status: HTMLElement
 }
 
@@ -90,6 +91,7 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
     main: document.querySelector<HTMLElement>('main')!,
     stage: document.querySelector<HTMLElement>('#desktop-stage')!,
     console: document.querySelector<HTMLElement>('#console')!,
+    touchKeys: document.querySelector<HTMLElement>('#keys')!,
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
   elements.main.dataset.shell = mode
@@ -140,7 +142,8 @@ class Shell implements ShellWmCallbacks {
   constructor(mode: ShellModeValue, elements: ShellElements, console: View, typing: Typing) {
     this.#mode = mode
     this.#elements = elements
-    this.#wm = new ShellWm(elements.stage, mode, this, this.#abort.signal)
+    this.#keys = new TouchKeys(elements.touchKeys, elements.main, () => this.#keyTarget())
+    this.#wm = new ShellWm(elements.stage, this.#keys, mode, this, this.#abort.signal)
     this.#bar = new ConfirmBar(
       elements.main,
       {
@@ -177,6 +180,7 @@ class Shell implements ShellWmCallbacks {
       main: elements.main,
       stage: elements.stage,
       console: elements.console,
+      touchKeys: elements.touchKeys,
       wm: this.#wm,
       terminals: this.#terminals,
       bar: this.#bar,
@@ -187,9 +191,6 @@ class Shell implements ShellWmCallbacks {
     }
     this.#ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
     status.onChange = (text) => this.#ui.status(text)
-    this.#keys = new TouchKeys(document.querySelector<HTMLElement>('#keys')!, elements.main, () =>
-      this.#keyTarget(),
-    )
     const { frame } = this.#wm.engine
     frame.subscribe(() => this.#renderKeys(), this.#abort.signal)
     this.#renderKeys()

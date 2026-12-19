@@ -128,14 +128,15 @@ describe('FrameView', () => {
     h.mount(addWayland('wl-1', SIZE))
     h.mount(addWayland('wl-2', SIZE))
     const first = h.frameOf('wl-1')
-    const before = { ...first.style }
+    const styles = () => ({ ...(first.style as Record<string, string>) })
+    const before = styles()
     const applied = h.layoutApplied
 
     h.engine.run([
       { kind: WmCommandKind.BeginMove, id: 'wl-1' },
       { kind: WmCommandKind.PointerDelta, dx: 30, dy: 20 },
     ])
-    expect(first.style).toEqual(before)
+    expect(styles()).toEqual(before)
     expect(h.clock.tick()).toBe(1)
     const rect = h.engine.frame.get().windows.get('wl-1')!.rect
     expect(first.style.translate).toBe(`${rect.x}px ${rect.y}px`)
