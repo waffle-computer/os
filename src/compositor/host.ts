@@ -60,6 +60,7 @@ import { xkbKeymapBytes } from './xkb-keymap'
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
+const ESCAPE_KEY = 'Escape'
 const HIDDEN: DocumentVisibilityState = 'hidden'
 /** Of computed styles. */
 const VISIBLE = 'visible'
@@ -573,6 +574,7 @@ export class CompositorHost {
     if (event.isComposing || event.key === 'Process' || this.#ime.takesKey(event)) {
       return KeyForwardResult.Ignored
     }
+    if (event.key === ESCAPE_KEY) this.#endPointerLock(this.#focusedWayland.connectionGen)
     const result = this.#keyboard.onKeyDown(event)
     if (!result) {
       if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
@@ -817,6 +819,11 @@ export class CompositorHost {
       },
       { signal },
     )
+  }
+
+  /** Follow the click that may start a lock in the worker, even if its request has yet to arrive. */
+  #endPointerLock(connectionGen: number): void {
+    this.#userInput.post({ type: WorkerInType.PointerLockEscape, connectionGen })
   }
 
   #reportVisibility({ visibilityState }: Document): void {
