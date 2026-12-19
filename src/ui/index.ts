@@ -22,5 +22,14 @@ export { StatusLine, type Status } from './status'
 export { Recovery, type RecoveryActions, bindLiveConfirmations, LiveConfirm } from './recovery'
 export { Phase, Remedy, type State } from '../session/state'
 export { ShellReadiness } from '../session/shell-startup'
+export type { TouchKeysBuilder, TouchKeysView } from './accessory'
 export type * from './shell/parts'
-export type { ShellHost, ShellOptions, ShellParts, ShellRoots, ShellSlots } from './host'
+export type {
+  ShellHost,
+  ShellOptions,
+  ShellParts,
+  ShellRoots,
+  ShellSlots,
+  TerminalAppearance,
+  TerminalPalette,
+} from './host'

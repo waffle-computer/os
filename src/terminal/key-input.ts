@@ -4,7 +4,11 @@ import { isAltGraphText, isComposing, isKeypadBegin, isPasteKey, keyText, stroke
 
 const INTERRUPT_CODE = 'KeyC'
 const INTERRUPT_LETTER = 'c'
-const LATIN_LETTER = /^[a-z]$/i
+const ASCII_CHARACTER = /^\p{ASCII}$/u
+const CONTROL_LETTER = /^Key[A-Z]$/
+const KEYPAD_CODE =
+  /^Numpad(Enter|Begin|Delete|Down|End|Home|Insert|Left|PageDown|PageUp|Right|Up|[0-9]|Add|Subtract|Multiply|Divide|Decimal)$/
+const LAST_FUNCTION_KEY = 25
 const NAMED_KEY =
   /^(Enter|Backspace|Escape|Insert|Delete|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F[1-9][0-9]?)$/
 /** A modifier is held; which of its two keys makes no difference to what is sent. */
@@ -76,9 +80,20 @@ export function keyInput(event: KeyPress, apple = APPLE): TerminalKeyInput | und
   }
 }
 
-/** Ctrl+C: the letter typed, or the key in C's place on a layout without Latin letters. */
+/** Resolve explicit Ctrl-letter shortcuts once. Other printable keys need their layout text. */
+export function touchKeyText(code: string, control: boolean, text: string): string {
+  if (/^F[0-9]+$/.test(code) && Number(code.slice(1)) > LAST_FUNCTION_KEY)
+    throw new TypeError('Unsupported function key')
+  const named = code === 'Tab' || NAMED_KEY.test(code)
+  if (!text && (named || KEYPAD_CODE.test(code))) return ''
+  if (!text && control && CONTROL_LETTER.test(code)) return code.slice(-1).toLowerCase()
+  if (code && !named && /^[^\p{Cc}\p{Cs}]$/u.test(text)) return text
+  throw new TypeError('Supply one character for a printable touch key')
+}
+
+/** Ghostty uses a single ASCII character first, falling back to the physical key otherwise. */
 export function isInterruptKey({ code, text, modifiers }: TerminalKeyInput): boolean {
   if (!modifiers?.control || modifiers.alt || modifiers.shift) return false
-  if (LATIN_LETTER.test(text)) return text.toLowerCase() === INTERRUPT_LETTER
+  if (ASCII_CHARACTER.test(text)) return text.toLowerCase() === INTERRUPT_LETTER
   return code === INTERRUPT_CODE
 }

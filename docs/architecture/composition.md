@@ -296,3 +296,55 @@ A native field or editable region in a mode slot keeps focus when the first term
 | `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Kiosk cycling stays with the window manager.                                                   |
 
 The host keeps the chosen picker look across view changes. Pass `cardLook` and `onCardLookChange` at creation to supply a preference and remember later choices. Only the bundled page reads the query and browser storage.
+
+## Replace the terminal keys
+
+Give `ShellSlots.touchKeys` a labelled group outside the stage. Import `src/ui/shell.css` so the row follows the keyboard and gives way to the picker. The stock page uses the `touch-keys` class from `src/ui/defaults.css` for a scrollable strip on coarse pointers. A custom group can have its own size and styles.
+
+```ts
+import type { TouchKeysBuilder } from './src/ui'
+import { defaultParts } from './src/ui/defaults'
+
+const touchKeys: TouchKeysBuilder = ({ slot, bind }) => {
+  function add(label: string) {
+    const button = slot.ownerDocument.createElement('button')
+    button.type = 'button'
+    button.textContent = label
+    slot.append(button)
+    return button
+  }
+
+  bind.key(add('Back'), 'ArrowLeft')
+  bind.control(add('Ctrl'))
+  bind.key(add('Interrupt'), 'KeyC', { control: true })
+  bind.key(add('a'), 'KeyQ', { text: 'a' })
+  return { dispose: () => slot.replaceChildren() }
+}
+
+export const parts = { ...defaultParts, touchKeys }
+```
+
+Pass a physical keyboard code. For a printable key, supply the character that the layout produces. The example pairs the AZERTY letter `a` with `KeyQ`. A bare printable code is ambiguous and the binding rejects it. Named keys such as `Enter`, `NumpadEnter`, `Tab` and `F1` through `F25` can use the code alone. For an explicit Ctrl-letter shortcut, `KeyC` with `{ control: true }` requests Ctrl-C. Supply `text` to use the character from a different layout instead.
+
+Each binding returns a release function. Release a button before using it for another key. The shell handles focus and sends the key code to the selected terminal. The console takes priority when its panel opens. An early field queues strokes during startup. Once a terminal opens, its own Ctrl latch handles the next eligible keystroke. The binding reflects that state in `aria-pressed` when selection changes. Replacing the view clears unfinished input, including armed modifiers, while accepted typing stays with the running client.
+
+The [custom row](../../tests/consumers/touch.ts) returns an optional `picture()` for the picker. Return a fresh detached element with the same height as the row, or omit the method to leave the space empty. The picker makes each picture inert. The live controls stay in their own slot. Use the supplied abort signal for listeners and release any other resources in `dispose`.
+
+## Set the terminal font and colors
+
+Pass `terminalAppearance` to `createShellHost` or call the setter on the running host. The [appearance example](../../tests/consumers/appearance.ts) updates the console, open windows and windows still opening. The same settings apply to later windows.
+
+```ts
+host.setTerminalAppearance({
+  font: { family: 'monospace', size: 20 },
+  palette: { background: '#203040', foreground: '#f5f5ff', cursor: '#ff7700' },
+})
+```
+
+Each call replaces all overrides. Call `host.setTerminalAppearance()` to return to JetBrains Mono at 16 CSS pixels and the stock palette. Supply a literal CSS family list and load any custom fonts on the page. Sizes range from 6 to 96 CSS pixels. Ghostty refits each grid and the guest receives the resulting size asynchronously.
+
+Colors use opaque `#RRGGBB` values. The palette also accepts `cursorText`, `selectionBackground`, `selectionForeground` and `ansi`. Supply all 16 ANSI colors in order, from black through bright white, when overriding them. The stage supplies the backdrop behind transparent canvases. Changing the palette leaves clipboard permissions alone.
+
+## Attach with Solid 2
+
+The [Solid example](../../tests/consumers/solid.ts) passes committed refs to `host.attach` inside `onSettled`. It supplies a reactive title and a button bound to `newTerminal` alongside the default parts. The callback returns cleanup that disposes just the view. Calling the disposer from `render` retires the controls, and mounting again reads the current window title on the same host. Solid is a test dependency.

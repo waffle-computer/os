@@ -17,7 +17,9 @@ export {
 } from './controller'
 
 interface PageOptions
-  extends Pick<ShellOptions, 'titleBarHeightPx' | 'onPresentationError'>, Partial<ShellParts> {
+  extends
+    Pick<ShellOptions, 'titleBarHeightPx' | 'onPresentationError' | 'terminalAppearance'>,
+    Partial<ShellParts> {
   readonly present?: (
     host: ShellHost,
     slots: ShellSlots,
@@ -29,7 +31,13 @@ interface PageOptions
 /** Only the bundled page owns these selectors, mode preference, title and browser driver. */
 export async function desktop(
   mode: ShellModeValue = resolveShellMode(location.search, () => localStorage),
-  { titleBarHeightPx, onPresentationError, present, ...overrides }: PageOptions = {},
+  {
+    titleBarHeightPx,
+    terminalAppearance,
+    onPresentationError,
+    present,
+    ...overrides
+  }: PageOptions = {},
 ): Promise<void> {
   const roots = {
     main: document.querySelector<HTMLElement>('main')!,
@@ -46,6 +54,7 @@ export async function desktop(
     roots,
     mode,
     titleBarHeightPx,
+    terminalAppearance,
     pageKeys: true,
     onPresentationError,
     cardLook: look.read(),

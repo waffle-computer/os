@@ -69,10 +69,17 @@ export class ShellBinding {
     const covered = row.hasAttribute('data-covered')
     const state = main.dataset.keys
     const previous = slots.status.textContent
-    const keys = new TouchKeys(row, main, () => (this.enabled ? page.target() : undefined))
+    const styled = row.hasAttribute('data-wos-touch')
+    const keys = new TouchKeys(
+      row,
+      main,
+      () => (this.enabled ? page.target() : undefined),
+      signal,
+      page.fail,
+    )
     this.keys = keys
     this.#releaseRow = () => {
-      keys.dispose()
+      row.toggleAttribute('data-wos-touch', styled)
       row.hidden = hidden
       row.inert = inert
       row.toggleAttribute('data-covered', covered)
@@ -80,6 +87,9 @@ export class ShellBinding {
       else main.dataset.keys = state
       slots.status.textContent = previous
     }
+    row.toggleAttribute('data-wos-touch', true)
+    keys.mount(this.parts.touchKeys)
+    signal.throwIfAborted()
     const { prompts, frame: build, dragHint, picker } = this.parts
     const frame = this.#frameBuilder(build, page)
     const pageKeys = options.pageKeys ?? false

@@ -50,12 +50,12 @@ function promptJump(input: TerminalInputEvent): number | undefined {
 }
 
 /** A press of the key `code`, with no modifier but Ctrl. */
-export function stroke(code: string, control = false): TerminalKeyInput {
+export function stroke(code: string, control = false, text = ''): TerminalKeyInput {
   return {
     code,
     action: Action.Press,
     composing: false,
-    text: '',
+    text,
     modifiers: control ? { control: UNKNOWN } : {},
   }
 }
@@ -119,14 +119,17 @@ export function connectKeys(
     return Decision.Claim
   })
   return {
+    get controlArmed() {
+      return armed
+    },
     reset() {
       if (armed) set(false)
     },
     toggleControl() {
       if (enabled()) set(!armed)
     },
-    press(code: string, control?: boolean) {
-      if (enabled()) return terminal.key(stroke(code, control))
+    press(code: string, control?: boolean, text?: string) {
+      if (enabled()) return terminal.key(stroke(code, control, text))
     },
     dispose() {
       connection.dispose()

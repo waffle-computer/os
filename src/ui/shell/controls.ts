@@ -82,7 +82,7 @@ export class Controls<M> {
 
   add(
     button: HTMLButtonElement,
-    run: (model: M, signal: AbortSignal) => void,
+    run: (model: M, signal: AbortSignal, event: MouseEvent) => void,
     available: Available<M> = () => true,
     register?: (signal: AbortSignal) => void,
   ): () => void {
@@ -110,8 +110,8 @@ export class Controls<M> {
     button.addEventListener('mousedown', (event) => event.preventDefault(), { signal })
     button.addEventListener(
       'click',
-      () => {
-        if (this.active() && this.#enabled(button, control)) run(this.#model, signal)
+      (event) => {
+        if (this.active() && this.#enabled(button, control)) run(this.#model, signal, event)
       },
       { signal },
     )

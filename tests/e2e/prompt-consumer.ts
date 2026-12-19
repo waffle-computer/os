@@ -65,3 +65,10 @@ export async function structuralConsumer(page: Page) {
   const code = await bundle('tests/consumers/structural.ts', page)
   await shellOptions(page, code, '{ present: presenters.present }')
 }
+
+let touch: Promise<string> | undefined
+
+export async function touchConsumer(page: Page, mode?: ShellModeValue) {
+  const code = await (touch ??= bundle('tests/consumers/touch.ts'))
+  await shellOptions(page, code, '{ present: presenters.present }', mode)
+}

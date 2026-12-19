@@ -6,6 +6,7 @@ import type { Session } from '../session/session'
 import type { ShellReadiness } from '../session/shell-startup'
 import { Phase, type State } from '../session/state'
 import { describe } from '../session/storage'
+import { TerminalStyles, type TerminalAppearance } from '../terminal/appearance'
 import type { View } from '../terminal/terminal'
 import {
   LayerKind,
@@ -82,6 +83,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #binding?: ShellBinding
   #reveal?: () => void
   #field?: EarlyField
+  readonly #terminalStyles: TerminalStyles
   #terminals!: Terminals
   #starting?: Promise<void>
   #opening?: Promise<void>
@@ -116,8 +118,10 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       !roots.console.contains(roots.terminal)
     )
       throw new Error('Missing shell resource area')
+    this.#terminalStyles = new TerminalStyles(options.terminalAppearance)
     this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
     if (options.cardLook) this.#wm.setCardLook(options.cardLook)
+    this.#terminalStyles.bindBackdrop(roots.stage, this.signal)
     bindConsolePlacement(roots.console, this.signal)
     this.#reveal = conceal(roots.stage)
     const previous = roots.main.dataset.shell
@@ -196,6 +200,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       view.signal.throwIfAborted()
       view.activate(this.options.roots, () => this.#fit())
       this.#terminals?.setInputEnabled(true)
+      view.keys?.syncControl()
       this.#compositor?.setInputEnabled(true)
       this.#restoreIfFree()
       view.signal.throwIfAborted()
@@ -220,6 +225,11 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     } finally {
       this.#binding = undefined
     }
+  }
+
+  setTerminalAppearance(appearance?: TerminalAppearance): void {
+    if (this.#closing) throw new Error('The page host is closing')
+    this.#terminalStyles.set(appearance)
   }
 
   start(): Promise<void> {
@@ -248,10 +258,11 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#restoreIfFree()
     if (this.#closing) return
     const console = await openConsole(terminal, {
+      styles: this.#terminalStyles,
       session: () => this.#session,
       standIn: () =>
         this.#terminals ? this.#terminals.consoleTyping : (bytes) => first.write(bytes),
-      controlChanged: (armed) => this.#binding?.keys?.controlChanged(armed),
+      controlChanged: () => this.#binding?.keys?.syncControl(),
       inputEnabled: this.#enabled,
     })
     if (this.#closing) {
@@ -259,13 +270,14 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       return
     }
     this.#terminals = new Terminals(console, {
+      styles: this.#terminalStyles,
       first,
       inputEnabled: this.#enabled,
       document: terminal.ownerDocument,
       wm: this.#wm,
       session: () => this.#session,
       consoleInFront: () => this.#consoleInFront(),
-      controlChanged: (armed) => this.#binding?.keys?.controlChanged(armed),
+      controlChanged: () => this.#binding?.keys?.syncControl(),
       shellChanged: (readiness) => this.#shellChanged(readiness),
       refused: (message) => {
         console.notice(message)

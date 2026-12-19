@@ -1,0 +1,189 @@
+import { expect, type Page } from '@playwright/test'
+import { ShellMode } from '../../src/wm'
+import { command } from './console'
+import { openDesktop } from './desktop'
+import { TERMINAL_WASM } from './early'
+import { holdAsset, waitForAsset } from './held-asset'
+import { navigate } from './navigation'
+import { card, expectFront, openOn, openTerminals, PHONE } from './phone'
+import { touchConsumer } from './prompt-consumer'
+import { raw } from './raw'
+import { SLOW_TAPS } from './touch'
+import { current, ready, screen, shellUrl, test } from './workspace'
+
+test.use(PHONE)
+test.use(SLOW_TAPS)
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const row = (page: Page) => page.getByRole('group', { name: 'Shortcuts' })
+const modifier = (page: Page) => button(page, 'Modifier')
+
+async function pendingConsole(page: Page) {
+  await touchConsumer(page, ShellMode.Console)
+  const wasm = await holdAsset(page, TERMINAL_WASM)
+  await navigate(page, shellUrl('/', ShellMode.Console))
+  await waitForAsset(page, wasm)
+  return wasm
+}
+
+test('custom keys share the pre-console field and keep one Bash across row changes', async ({
+  page,
+}) => {
+  const wasm = await pendingConsole(page)
+  await page.keyboard.type('first=13')
+  await button(page, 'Back').tap()
+  await page.keyboard.type('2')
+  await button(page, 'Return').tap()
+  wasm.release()
+  await ready(page)
+  await command(page, 'echo $first', '123')
+  const old = await button(page, 'Break').elementHandle()
+  await modifier(page).tap()
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'true')
+  await button(page, 'Swap keys').click()
+  await expect(button(page, 'Ctrl')).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.type('echo ')
+  await old!.evaluate((node) => (node as HTMLButtonElement).click())
+  await page.keyboard.type('kept')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toContain('~ $ echo kept\nkept\n~ $')
+  await button(page, 'Swap keys').click()
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.type('wd')
+  await modifier(page).tap()
+  await page.keyboard.press('a')
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.type('p')
+  await button(page, 'Return').tap()
+  await expect.poll(() => screen(page)).toContain('~ $ pwd\n/home/user\n~ $')
+  await command(page, 'echo id-$first', 'id-123')
+})
+
+test('touch Ctrl belongs to one shell and the console takes the row above inert card pictures', async ({
+  page,
+}) => {
+  await touchConsumer(page)
+  await openDesktop(page)
+  await command(page, 'v=one')
+  const bounds = await row(page).boundingBox()
+  expect(bounds!.height).toBe(52)
+  await modifier(page).tap()
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'true')
+  await openTerminals(page, 2)
+  await expectFront(page, 'terminal-2')
+  await ready(page)
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
+  await command(page, 'v=two')
+  await openOn(page, 'terminal-1')
+  await expect(row(page)).toBeHidden()
+  const pictures = page.getByText('Return · Modifier · Back · Break · End · / · a', { exact: true })
+  await expect(pictures.first()).toHaveJSProperty('inert', true)
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(row(page)).toBeVisible()
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
+  await ready(page)
+  await page.keyboard.type('do not run')
+  await button(page, 'Break').tap()
+  await expect.poll(() => screen(page)).toMatch(/do not run\^C\s+.*~ \$$/)
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(row(page)).toBeHidden()
+  await card(page, 'terminal-1').tap()
+  await expectFront(page, 'terminal-1')
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'true')
+  await page.keyboard.press('c')
+  await expect.poll(() => screen(page)).toMatch(/\^C\s+.*~ \$$/)
+  await expect(modifier(page)).toHaveAttribute('aria-pressed', 'false')
+  await command(page, 'echo $v', 'one')
+  expect(await row(page).boundingBox()).toEqual(bounds)
+})
+
+test('a Return pressed while loading still belongs to the same console on release', async ({
+  page,
+}) => {
+  const wasm = await pendingConsole(page)
+  await page.keyboard.type('echo held')
+  await button(page, 'Return').hover()
+  await page.mouse.down()
+  wasm.release()
+  await expect.poll(() => screen(page)).toMatch(/~ \$ echo held$/)
+  await page.mouse.up()
+  await expect.poll(() => screen(page)).toMatch(/echo held\nheld\n~ \$$/)
+})
+
+test('overlapping pointers cannot transfer a held end-of-file to the next terminal', async ({
+  page,
+}) => {
+  await touchConsumer(page)
+  await openDesktop(page)
+  const end = button(page, 'End')
+  const send = (type: string, pointerId: number, button = 0) =>
+    end.evaluate(
+      (node, args) => {
+        const { type, pointerId, button } = args
+        node.dispatchEvent(
+          new PointerEvent(type, {
+            pointerId,
+            button,
+            pointerType: pointerId === 1 ? 'mouse' : 'touch',
+            detail: type === 'click' ? 1 : 0,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      },
+      { type, pointerId, button },
+    )
+  await send('pointerdown', 8)
+  await send('pointerdown', 1)
+  await openTerminals(page, 2)
+  await expectFront(page, 'terminal-2')
+  await ready(page)
+  await raw(page)
+  await send('pointerdown', 7)
+  await send('pointerup', 1)
+  await send('click', 1)
+  await page.keyboard.type('x')
+  await send('pointerup', 7)
+  await send('click', 7)
+  await send('pointerdown', 1, 1)
+  await send('pointerup', 1, 1)
+  await send('pointerup', 8)
+  await send('click', 1)
+  await page.keyboard.type('y')
+  await expect.poll(() => screen(page)).toMatch(/121$/)
+  expect(await screen(page)).toMatch(/size \d+x\d+\s+120\s+004\s+121$/)
+  await end.click()
+  await page.keyboard.type('z')
+  await expect.poll(() => screen(page)).toMatch(/122$/)
+  expect(await screen(page)).toMatch(/size \d+x\d+\s+120\s+004\s+121\s+004\s+122$/)
+})
+
+test('custom printable keys send the supplied character during startup and in a raw guest', async ({
+  page,
+}) => {
+  const wasm = await pendingConsole(page)
+  const type = async () => {
+    await button(page, '/').tap()
+    await button(page, 'a').tap()
+  }
+  await page.keyboard.type('v=')
+  await type()
+  await button(page, 'Return').tap()
+  wasm.release()
+  await ready(page)
+  await command(page, 'printf %s "$v" >/tmp/out')
+  const session = await current(page)
+  const early = await session.evaluate(async (s) => {
+    const bytes = await s.runtime.filesystem.readFile('/tmp/out')
+    return bytes && Array.from(bytes)
+  })
+  await raw(page)
+  await type()
+  await page.keyboard.type('x')
+  await expect.poll(() => screen(page)).toMatch(/120$/)
+  const live = await screen(page)
+  expect({ early, live: live.split('\n').at(-1) }).toEqual({
+    early: [47, 97],
+    live: '047 097 120',
+  })
+})

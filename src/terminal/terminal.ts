@@ -1,62 +1,24 @@
 import { Terminal } from 'ghostty-webgpu'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
+import { TerminalStyles } from './appearance'
 import { connectInput, type TerminalPort } from './input'
 
-const font = {
-  family: '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace',
-  size: 16,
-}
 const BULK = 4096
 const DENY = 'denied'
-function rgb(hex: string) {
-  const channel = (i: number) => Number.parseInt(hex.slice(i, i + 2), 16)
-  return { r: channel(0), g: channel(2), b: channel(4) }
-}
-const ansi = [
-  '34394a',
-  'ff8585',
-  '95d99d',
-  'ffc53d',
-  '88baff',
-  'd89af6',
-  '79dce3',
-  'dcdfea',
-  '8991a6',
-  'ffa9a2',
-  'b2f5bc',
-  'ffdc83',
-  'a4ccff',
-  'edbcff',
-  'a8f6fa',
-  'ffffff',
-].map(rgb)
-
-function theme(terminal: Terminal) {
-  const base = terminal.appearance.theme
-  const background = rgb('11131a')
-  terminal.setTheme({
-    ...base,
-    background,
-    foreground: rgb('dcdfea'),
-    cursor: rgb('ffc53d'),
-    cursorText: background,
-    selectionBackground: rgb('425273'),
-    selectionForeground: rgb('ffffff'),
-    palette: ansi.concat(base.palette.slice(ansi.length)),
-  })
-}
 
 interface Callbacks extends TerminalPort {
+  readonly styles?: TerminalStyles
   resize(cols: number, rows: number): void
 }
 
-function connect(terminal: Terminal, callbacks: Callbacks) {
+function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, unbind: () => void) {
   const { columns, rows } = terminal.geometry()
   callbacks.resize(columns, rows)
   const size = terminal.onResize((event) => callbacks.resize(event.cols, event.rows))
   const input = connectInput(terminal, callbacks)
   return {
     ...input,
+    mount,
     geometry: () => terminal.geometry(),
     clear: () => {
       input.keys.reset()
@@ -71,6 +33,7 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
     },
     visibleLines: () => terminal.visibleLines(),
     dispose() {
+      unbind()
       input.dispose()
       size.dispose()
       terminal.clear()
@@ -94,18 +57,21 @@ function sharedEmulator(): Promise<GhosttyRuntime> {
 }
 
 export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
+  const styles = callbacks.styles ?? new TerminalStyles()
   // Not awaited first, so that the renderer downloads while the emulator does.
   const terminal = await Terminal.create({
-    appearance: { font, backgroundOpacity: 0 },
+    appearance: { font: styles.font, backgroundOpacity: 0 },
     clipboardWrite: () => DENY,
     runtime: { kind: 'borrowed', runtime: sharedEmulator() },
   })
+  let unbind: (() => void) | undefined
   try {
     terminal.setAccessibleLabel('Waffle OS terminal')
     await terminal.open(container)
-    theme(terminal)
-    return connect(terminal, callbacks)
+    unbind = styles.bind(terminal)
+    return connect(terminal, callbacks, container, unbind)
   } catch (error) {
+    unbind?.()
     terminal.dispose()
     throw error
   }

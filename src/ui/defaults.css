@@ -1,6 +1,3 @@
-.wos-console {
-  background: #11131a;
-}
 .wos-console[data-placement='panel'] {
   border-bottom: 1px solid #343948;
   box-shadow: 0 16px 40px rgb(0 0 0 / 50%);
@@ -308,5 +305,65 @@
   .wos-console[data-placement='panel'][data-open],
   .wos-launcher {
     transition: none;
+  }
+}
+
+.touch-keys {
+  display: none;
+  background: #11131a;
+  gap: 6px;
+  padding: 6px var(--right) max(6px, env(safe-area-inset-bottom)) var(--left);
+  border-top: 1px solid #343948;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.touch-keys button {
+  flex: 1 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  white-space: nowrap;
+  font:
+    500 14px system-ui,
+    sans-serif;
+  color: inherit;
+  border: 1px solid #343948;
+  border-radius: 7px;
+  background: #1c202b;
+  padding: 6px 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.touch-keys button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.touch-keys button[aria-pressed='true'] {
+  background: var(--gold);
+  color: #11131a;
+}
+@media (any-pointer: coarse) {
+  .touch-keys {
+    display: flex;
+  }
+}
+.wos-card-under .touch-keys {
+  overflow: visible;
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-wos-touch].touch-keys button:hover {
+    background: #303746;
+    color: white;
+  }
+}
+[data-wos-touch].touch-keys button:active {
+  background: #383d4a;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-wos-touch].touch-keys button:active:not(:focus-visible) {
+    transform: scale(0.97);
   }
 }

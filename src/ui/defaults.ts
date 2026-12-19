@@ -1,3 +1,4 @@
+import type { TouchKeysBuilder } from './accessory'
 import { defaultLauncher } from './shell/default-launcher'
 import { defaultTopBar } from './shell/top-bar'
 import type { ConsoleBuilder, ConsolePanelBuilder, EmptyHintBuilder } from './shell/parts'
@@ -92,7 +93,43 @@ const bareConsole = () => ({ update() {}, dispose() {} })
 export const defaultConsolePanel: ConsolePanelBuilder = bareConsole
 export const defaultConsoleMode: ConsoleBuilder = bareConsole
 
+const keys = [
+  ['Esc', 'Escape'],
+  ['Tab', 'Tab'],
+  ['Ctrl'],
+  ['Ctrl-C', 'KeyC', true],
+  ['Ctrl-D', 'KeyD', true],
+  ['↑', 'ArrowUp'],
+  ['↓', 'ArrowDown'],
+  ['←', 'ArrowLeft'],
+  ['→', 'ArrowRight'],
+] as const
+
+export const defaultTouchKeys: TouchKeysBuilder = ({ slot, bind }) => {
+  const doc = slot.ownerDocument
+  slot.style.display = 'contents'
+  for (const [label, code, control] of keys) {
+    const button = doc.createElement('button')
+    button.type = 'button'
+    button.textContent = label
+    slot.append(button)
+    if (code) bind.key(button, code, { control })
+    else bind.control(button)
+  }
+  return {
+    picture() {
+      const picture = doc.createElement('div')
+      picture.className = 'touch-keys'
+      picture.append(slot.cloneNode(true))
+      picture.style.translate = `${-slot.parentElement!.scrollLeft}px`
+      return picture
+    },
+    dispose: () => slot.replaceChildren(),
+  }
+}
+
 export const defaultParts: ShellParts = {
+  touchKeys: defaultTouchKeys,
   ...defaultWindowParts,
   prompts: defaultPrompts,
   topBar: defaultTopBar,

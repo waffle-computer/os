@@ -123,6 +123,10 @@
   }
 }
 
+.wos-terminal-mount {
+  background: var(--wos-terminal-background, #11131a);
+}
+
 /* The terminal grid fits inside these strokes. Keep their device-pixel rounding on every focus change. */
 .wos-terminal-window:not(.is-borderless) {
   .wos-win-bar,
@@ -181,14 +185,14 @@
   /* A second rounded clip around the whole body costs a full-size mask in Chrome. */
   .wos-win-body::before {
     bottom: 7px;
-    background: #11131a;
+    background: var(--wos-terminal-background, #11131a);
   }
 
   .wos-win-body::after {
     top: auto;
     height: 7px;
     border-radius: 0 0 7px 7px;
-    background: #11131a;
+    background: var(--wos-terminal-background, #11131a);
   }
 
   .wos-terminal-mount {
