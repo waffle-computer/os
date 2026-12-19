@@ -76,7 +76,7 @@ export class TouchKeys implements CardFooter {
   }
 
   height(): number {
-    return this.#row.offsetHeight
+    return this.#row.getBoundingClientRect().height
   }
 
   picture(): HTMLElement | null {

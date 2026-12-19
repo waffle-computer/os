@@ -66,6 +66,7 @@ export class ShellWm {
   /** How the shell binds keys and shows shortcuts on the stage's document. */
   readonly keys: HostedKeys
   readonly #stage: HTMLElement
+  readonly #footer: CardFooter
   /** Any coarse pointer: with a narrow stage, the output is a phone. */
   readonly #coarse: MediaQueryList
 
@@ -83,6 +84,7 @@ export class ShellWm {
     titleBarHeightPx?: number,
   ) {
     this.#stage = stage
+    this.#footer = footer
     const view = stage.ownerDocument.defaultView!
     this.#coarse = view.matchMedia(COARSE_POINTER_QUERY)
     const clock = frameClock(view)
@@ -211,14 +213,18 @@ export class ShellWm {
     const view = this.#stage.ownerDocument.defaultView!
     const rect = this.#stage.getBoundingClientRect()
     const style = view.getComputedStyle(this.#stage)
+    // Focusing a terminal trades stage space for the shortcut row without resizing the desktop.
+    const stageHeight = Math.max(1, rect.height || view.innerHeight)
+    const keys = this.#coarse.matches ? this.#footer.height() : 0
+    const height = Math.round(stageHeight + keys)
     return {
       width: Math.max(1, Math.round(rect.width || view.innerWidth)),
-      height: Math.max(1, Math.round(rect.height || view.innerHeight)),
+      height,
       safeTop: cssPx(style.paddingTop),
       safeRight: cssPx(style.paddingRight),
       safeBottom: cssPx(style.paddingBottom),
       safeLeft: cssPx(style.paddingLeft),
-      keyboardInsetBottom: 0,
+      keyboardInsetBottom: height - Math.round(stageHeight),
       scale: Math.max(1, view.devicePixelRatio || 1),
       coarsePointer: this.#coarse.matches,
     }
