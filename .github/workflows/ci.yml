@@ -24,8 +24,8 @@ jobs:
       - run: bun run test
   e2e:
     runs-on: ubuntu-24.04
-    # Firefox can spend 30 minutes on the full suite. Playwright limits each test separately.
-    timeout-minutes: ${{ matrix.browser == 'firefox' && 45 || 30 }}
+    # Firefox and WebKit can spend 30 minutes on the full suite. Playwright limits each test separately.
+    timeout-minutes: ${{ (matrix.browser == 'firefox' || matrix.browser == 'webkit') && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
