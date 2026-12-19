@@ -61,7 +61,7 @@ export function programImage(): Plugin {
     },
     async load(id) {
       if (id !== '\0' + MODULE) return
-      const image = buildImage(await getCatalog())
+      const image = await buildImage(await getCatalog())
       return `export default ${JSON.stringify(image)}`
     },
     async generateBundle() {

@@ -106,6 +106,7 @@ const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
 const RELOADING_MESSAGE = 'Loading the page again.'
 const RESTART_MESSAGE = 'Waffle OS restarted here from the saved disk.'
+const UNOPENED: State = Object.freeze({ phase: Phase.Closed })
 const BOOT_FAILED = 'Waffle OS did not boot.'
 const CLOSE_FAILED = 'Could not close the workspace.'
 const SAVE_UNCONFIRMED = 'Could not confirm the final save. Waffle did not reload.'
@@ -113,6 +114,7 @@ const HALT_UNCONFIRMED = 'The system did not power off cleanly. Waffle did not r
 
 /** What one boot of this page's runtime does. */
 interface BootPlan {
+  readonly initial?: boolean
   readonly pinned?: Manifest
   readonly message?: string
   /** The errors of `RETRIED_ONCE` that this start already met. */
@@ -258,7 +260,7 @@ export class Session {
   private closing?: Promise<void>
   private updating?: Update
   private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
-  private snapshot: State = { phase: Phase.Closed }
+  private snapshot: State = UNOPENED
   private ownerTeardown = false
   private readonly announcer = new Announcer((state) => this.onChange?.(state))
   /** This page's part in the workspace's presence; boots it starts run within it. */
@@ -370,7 +372,8 @@ export class Session {
 
   /** Join the workspace's presence: lead and boot, or follow the tab that leads. */
   open(): Promise<void> {
-    if (!this.outdated) return this.start(() => this.join({}))
+    const initial = this.state === UNOPENED
+    if (!this.outdated) return this.start(() => this.join({ initial }))
     const { message, code, remedy = Remedy.Retry } = this.state
     return this.startInNewPage(RELOADING_MESSAGE, { message, code, remedy })
   }
@@ -382,7 +385,7 @@ export class Session {
     return this.startInNewPage(RELOADING_MESSAGE, { message, code, remedy })
   }
 
-  /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
+  /** Erase a workspace that failed with CORRUPT_DISK, then boot a fresh one. */
   eraseWorkspace(): Promise<void> {
     const { phase, code } = this.state
     if (phase !== Phase.Failed || code !== VfsErrorCode.CorruptDisk) return Promise.resolve()
@@ -422,9 +425,9 @@ export class Session {
    * publishing the state it starts in, so a close that state prompts ends it. One begun while a
    * close is under way starts aborted.
    */
-  private renew(): Attempt {
+  private renew(initial = false): Attempt {
     this.attempt.abort()
-    this.attempt = new Attempt()
+    this.attempt = new Attempt(initial)
     if (this.closing) this.attempt.abort()
     return this.attempt
   }
@@ -494,13 +497,14 @@ export class Session {
     if (this.closing) await Promise.race([this.closing, aborted(startup.signal)])
     startup.signal.throwIfAborted()
     if (this.closing || !this.belongs(membership)) throw new Error(BOOT_FAILED)
-    const attempt = this.renew()
+    // A repeated start keeps reset pins and messages, but never a first start's eligibility.
+    const { initial, ...plan } = this.plan ?? { message: this.restart }
+    if (initial) this.plan = plan
+    const attempt = this.renew(initial)
     this.ownerTeardown = false
     // Until it leads, the attempt ends when presence stops its start because another tab leads.
     const follow = () => attempt.abort()
     startup.signal.addEventListener('abort', follow, { once: true })
-    // The plan stays until a boot reaches Ready: a start the page abandoned boots it again.
-    const plan = this.plan ?? { message: this.restart }
     const booting = this.boot(attempt, plan, startup.onStartupStage, membership)
     this.leading = booting
     try {
@@ -626,7 +630,7 @@ export class Session {
       return
     }
     if (signal.aborted) return
-    this.join({ message: ERASED_MESSAGE })
+    this.join({ message: ERASED_MESSAGE, initial: true })
   }
 
   /** Show `message` and load the page again; `failed` is shown if this page stays. */
@@ -701,6 +705,7 @@ export class Session {
         this.platform.image,
         signal,
         pinned,
+        () => attempt.mayInitializeHome,
       )
       // The runtime exists now: an abort goes through `bootFailed`, which disposes it.
       signal.throwIfAborted()
@@ -948,6 +953,7 @@ export class Session {
       return
     const wait = startupWait(stage, detail)
     if (wait) {
+      attempt.markStorageWait()
       this.update(wait)
       return
     }

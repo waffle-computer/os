@@ -7,6 +7,7 @@ import {
   CATALOG_URL,
   fetchVerifiedBytes,
   fetchVerifiedCatalog,
+  GZIP_MEDIA_TYPE,
   HOST_INTERFACE,
   RELEASE_BASE,
   RELEASE_TAG,
@@ -96,14 +97,16 @@ const catalog = await fetchVerifiedCatalog()
 const families = selectFamilies(catalog)
 await verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])
 
-const image = buildImage(catalog)
+const image = await buildImage(catalog)
 assert.equal(image.host, HOST_INTERFACE)
 assert.equal(image.release, RELEASE_TAG)
 assert.equal(image.archiveUrl, `${RELEASE_BASE}python-stdlib.tgz`)
 
-const probes: Promise<void>[] = [
-  verifyLiveHead(image.archiveUrl, image.archive.compressedBytes, 'application/gzip'),
-]
+const probes = families.flatMap((family) =>
+  family.payloads.map(({ filename, descriptor }) =>
+    verifyLiveHead(RELEASE_BASE + filename, descriptor.compressedBytes, GZIP_MEDIA_TYPE),
+  ),
+)
 for (const unit of image.units) {
   const url = image.urls[unit.name]
   assert(

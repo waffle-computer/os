@@ -99,8 +99,7 @@ test('readPythonStdlib unpacks a valid archive and rejects tampered digest or pa
 
 test('fetchVerifiedCatalog rejects an altered catalog pin or altered payload', async () => {
   const fakePayload = new TextEncoder().encode('{"schema":"waffle-program-release/4"}')
-  const fakeFetch = (async () =>
-    new Response(fakePayload, { status: 200 })) as unknown as typeof fetch
+  const fakeFetch = async () => new Response(fakePayload, { status: 200 })
 
   await expect(
     fetchVerifiedCatalog({ url: CATALOG_URL, sha256: CATALOG_SHA256, fetchImpl: fakeFetch }),
@@ -134,8 +133,8 @@ test('readBoundedBytes cancels the underlying stream when a response crosses max
 test('changing only catalog assetBase changes delivery URLs without changing image identity', async () => {
   const catalog = await fetchVerifiedCatalog()
   const mirrorBase = `https://mirror.example/v1/program-releases/${RELEASE_TAG}/`
-  const primary = buildImage(catalog)
-  const mirrored = buildImage({ ...catalog, assetBase: mirrorBase })
+  const primary = await buildImage(catalog)
+  const mirrored = await buildImage({ ...catalog, assetBase: mirrorBase })
   expect(mirrored.id).toBe(primary.id)
   expect(mirrored.archive).toEqual(primary.archive)
   expect(mirrored.archiveUrl).not.toBe(primary.archiveUrl)

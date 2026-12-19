@@ -42,9 +42,10 @@ export async function bootImage(
   runtime: Runtime,
   image: Image,
   signal: AbortSignal,
-  pinned?: Manifest,
+  pinned: Manifest | undefined,
+  mayInitializeHome: () => boolean,
 ) {
-  await prepare(runtime, signal)
+  await prepare(runtime, signal, () => (mayInitializeHome() ? image.homeDefault : undefined))
   const storage = await storageInfo(globalThis.navigator?.storage)
   signal.throwIfAborted()
   const fs = runtime.filesystem

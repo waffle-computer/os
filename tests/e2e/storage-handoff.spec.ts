@@ -276,7 +276,7 @@ test('clearing site data the way DevTools does and reloading reaches Ready', asy
   await expectNoOtherTabBlamed(page)
 })
 
-test('a workspace with extents but no meta offers erase, which boots an empty workspace', async ({
+test('a workspace with extents but no meta offers erase, which boots a fresh workspace', async ({
   context,
   page,
 }) => {

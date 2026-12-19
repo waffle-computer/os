@@ -87,9 +87,9 @@ export interface RecoveryActions {
   reload(state: State): void
   /** Boots the workspace again from a clean console. */
   reopen(): void
-  /** Erases a damaged workspace, then boots an empty one. */
+  /** Erases a damaged workspace, then boots a fresh one. */
   eraseWorkspace(): void
-  /** Starts an empty workspace after the browser's data for the site was cleared. */
+  /** Starts a fresh workspace after the browser's data for the site was cleared. */
   startFresh(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
   settleFailedReset(retry: boolean): Promise<void>

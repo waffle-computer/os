@@ -1,6 +1,7 @@
 import { Kind, rooted, stat, sync } from './disk'
 import { pin } from './ownership'
-import type { Manifest } from './catalog'
+import type { HomeDefault, Manifest } from './catalog'
+import { HOME_ENTRY, HOME_PARENT, initializeHome } from './home'
 import {
   Errno,
   OwnerLossReason,
@@ -18,8 +19,6 @@ import { Remedy, Wait, type State } from './state'
 
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
-const HOME_PARENT = 'home'
-const HOME_ENTRY = 'home/user'
 export const DIRECTORY = 'dir'
 export const HOME = `/${HOME_ENTRY}`
 export function checkContext(secure: boolean, isolated: boolean, topLevel: boolean) {
@@ -68,7 +67,7 @@ interface Advice {
 const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
   [VfsErrorCode.CorruptDisk]: {
     lead: 'The Waffle OS workspace is damaged.',
-    hint: 'Erase it to start again with an empty /home/user.',
+    hint: 'Erase it to start with a fresh home and default settings.',
     remedy: Remedy.EraseWorkspace,
   },
   // The error cannot tell a slow handoff from a lock the browser never releases, so both get
@@ -210,7 +209,11 @@ export async function storageInfo(storage?: StorageManager) {
   }
 }
 
-export async function prepare(runtime: Runtime, signal: AbortSignal) {
+export async function prepare(
+  runtime: Runtime,
+  signal: AbortSignal,
+  initial: () => HomeDefault | undefined,
+) {
   const { filesystem } = runtime
   await filesystem.ready()
   signal.throwIfAborted()
@@ -220,7 +223,11 @@ export async function prepare(runtime: Runtime, signal: AbortSignal) {
     )
   const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()
-  if (!exists) await filesystem.mkdirp(HOME)
+  if (exists) return
+  const settings = initial()
+  if (settings && (await initializeHome(filesystem, settings, signal))) return
+  signal.throwIfAborted()
+  await filesystem.mkdirp(HOME)
 }
 
 async function checkHome(root: RootedFilesystem) {

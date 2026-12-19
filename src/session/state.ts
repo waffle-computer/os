@@ -27,7 +27,7 @@ export const Remedy = {
   Retry: 'retry',
   Reload: 'reload',
   EraseWorkspace: 'erase-workspace',
-  /** Only a confirmed loss starts an empty workspace in a new document. */
+  /** Only a confirmed loss starts a fresh workspace in a new document. */
   StartFresh: 'start-fresh',
 } as const
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
