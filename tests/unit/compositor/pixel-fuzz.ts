@@ -12,6 +12,7 @@ import {
   Id,
   makeSubsurface,
   setDesync,
+  setScale,
   setSync,
   SMALL,
   surface,
@@ -29,6 +30,7 @@ const CHUNKS_PER_ROUND = 8
 const FEW_COMMITS = 4
 const BURST_COMMITS = 12
 const MAX_DAMAGE_RECTS = 3
+const SCALES = [1, 2]
 
 /** The pixels of a square frame. */
 interface Picture {
@@ -55,6 +57,8 @@ interface Drawn {
   picture: Picture
   buffer: Buffer | null
   isHidden: boolean
+  /** The client's, which the surface shows its frames at from the next commit on. */
+  scale: number
   /** Every frame that the client committed, the oldest first. */
   readonly frames: Picture[]
   /** The latest of those that has been on screen. */
@@ -69,6 +73,17 @@ function isSame(a: Picture, b: Picture): boolean {
 function fill({ size, pixels }: Picture, rect: ModelRect, color: number): void {
   for (let y = rect.y; y < rect.y + rect.height; y++) {
     pixels.fill(color, y * size + rect.x, y * size + rect.x + rect.width)
+  }
+}
+
+/** The smallest part of a surface at this scale that covers a part of its buffer. */
+function onSurface({ x, y, width, height }: ModelRect, scale: number): ModelRect {
+  const [left, top] = [Math.floor(x / scale), Math.floor(y / scale)]
+  return {
+    x: left,
+    y: top,
+    width: Math.ceil((x + width) / scale) - left,
+    height: Math.ceil((y + height) / scale) - top,
   }
 }
 
@@ -97,8 +112,8 @@ function paint(below: Picture | null, frame: DisplayHostShmFrame): Picture | nul
 }
 
 /**
- * Draws a window and a subsurface in real memory, a few rectangles with each commit, and names no
- * more damage than that. At times it sends many frames at once. Reads and frames are held back at
+ * Draws a window, a subsurface and one in that in real memory, a few rectangles with each commit,
+ * and names no more damage than that. At times it sends many frames at once, or changes a scale. Reads and frames are held back at
  * random, and some frames fail. Whatever comes on screen must be a frame that the client drew, and
  * none from before the last one shown.
  */
@@ -109,6 +124,8 @@ export class PixelFuzz {
   readonly #buffers: readonly Buffer[]
   readonly #window = this.#newSurface(Id.Parent)
   readonly #child = this.#newSurface(Id.Child)
+  readonly #grandchild = this.#newSurface(Id.Grandchild)
+  readonly #surfaces = [this.#window, this.#child, this.#grandchild]
   readonly #log: string[] = []
   readonly #faults: string[] = []
   /** How often the client has got each buffer back, as it knew when it last read its events. */
@@ -140,7 +157,16 @@ export class PixelFuzz {
 
   #newSurface(id: number): Drawn {
     const picture = { size: WIDE, pixels: new Uint32Array(WIDE * WIDE) }
-    return { id, picture, buffer: null, isHidden: false, frames: [], shown: 0, onScreen: null }
+    return {
+      id,
+      picture,
+      buffer: null,
+      isHidden: false,
+      scale: 1,
+      frames: [],
+      shown: 0,
+      onScreen: null,
+    }
   }
 
   async run(): Promise<void> {
@@ -150,6 +176,7 @@ export class PixelFuzz {
         createBuffer(id, size, FIRST_NEW_ID, start * BYTES_PER_PIXEL),
       ),
       [makeSubsurface(Id.ChildSub, Id.Child, Id.Parent), setDesync(Id.ChildSub)],
+      [makeSubsurface(Id.GrandchildSub, Id.Grandchild, Id.Child), setDesync(Id.GrandchildSub)],
     )
     try {
       for (let round = 0; round < ROUNDS; round++) await this.#round()
@@ -162,9 +189,9 @@ export class PixelFuzz {
     for (let chunk = 0; chunk < CHUNKS_PER_ROUND; chunk++) {
       const isBurst = this.#random.chance(0.3)
       const commits = isBurst ? BURST_COMMITS + this.#random.below(BURST_COMMITS) : FEW_COMMITS
-      const target = this.#random.pick([this.#window, this.#child])
+      const target = this.#random.pick(this.#surfaces)
       for (let count = 0; count < commits; count++) {
-        this.#step(isBurst ? target : this.#random.pick([this.#window, this.#child]))
+        this.#step(isBurst ? target : this.#random.pick(this.#surfaces))
       }
       await this.#flush()
       await this.#pageStep()
@@ -186,12 +213,17 @@ export class PixelFuzz {
 
   #step(drawn: Drawn): void {
     const { chance } = this.#random
-    if (drawn === this.#child && chance(0.1)) {
+    if (drawn !== this.#window && chance(0.1)) {
+      const sub = drawn === this.#child ? Id.ChildSub : Id.GrandchildSub
       const isSync = chance(0.5)
-      this.#do(isSync ? 'sync' : 'desync', (isSync ? setSync : setDesync)(Id.ChildSub))
+      this.#do(`${isSync ? 'sync' : 'desync'} ${sub}`, (isSync ? setSync : setDesync)(sub))
       return
     }
-    if (drawn === this.#child && chance(0.05)) {
+    if (chance(0.1)) {
+      drawn.scale = this.#random.pick(SCALES)
+      this.#do(`scale ${drawn.id} by ${drawn.scale}`, setScale(drawn.id, drawn.scale))
+    }
+    if (drawn !== this.#window && chance(0.05)) {
       this.#do(`hide ${drawn.id}`, ...unmap(drawn.id))
       drawn.isHidden = true
       return
@@ -240,12 +272,14 @@ export class PixelFuzz {
     drawn.buffer = buffer
     drawn.isHidden = false
     drawn.frames.push(drawn.picture)
+    const isOnSurface = this.#random.chance(0.5)
+    const request = isOnSurface ? WlSurfaceRequest.Damage : WlSurfaceRequest.DamageBuffer
+    const named = isOnSurface ? damage.map((rect) => onSurface(rect, drawn.scale)) : damage
     this.#do(
-      `draw ${drawn.id}, buffer ${buffer.id} of ${buffer.size}, ${JSON.stringify(damage)}`,
+      `draw ${drawn.id}, buffer ${buffer.id} of ${buffer.size}, ` +
+        `${isOnSurface ? 'surface' : 'buffer'} damage ${JSON.stringify(named)}`,
       surface(drawn.id, WlSurfaceRequest.Attach, [buffer.id, 0, 0]),
-      ...damage.map(({ x, y, width, height }) =>
-        surface(drawn.id, WlSurfaceRequest.DamageBuffer, [x, y, width, height]),
-      ),
+      ...named.map(({ x, y, width, height }) => surface(drawn.id, request, [x, y, width, height])),
       commit(drawn.id),
     )
   }
@@ -308,9 +342,7 @@ export class PixelFuzz {
   /** A frame is on a canvas, or the canvas shows nothing any more. */
   #show(id: number, frame: DisplayHostShmFrame | null): void {
     const canvas = this.#page.host.display.canvases.get(id)
-    const drawn = [this.#window, this.#child].find(
-      (one) => canvas?.dataset.surface === String(one.id),
-    )
+    const drawn = this.#surfaces.find((one) => canvas?.dataset.surface === String(one.id))
     if (!drawn) return
     const before = drawn.onScreen
     drawn.onScreen = frame && paint(before, frame)
@@ -337,20 +369,19 @@ export class PixelFuzz {
     expect(this.#page.early).toEqual([])
   }
 
-  /** Both surfaces draw once more, and the page gets all of that. */
+  /** Every surface draws once more, and the page gets all of that. */
   async #catchUp(): Promise<void> {
     this.#log.push('(catch up)')
     this.#page.letGo()
-    this.#do('desync', setDesync(Id.ChildSub))
+    this.#do('desync', setDesync(Id.ChildSub), setDesync(Id.GrandchildSub))
     await this.#flush()
     await this.#until(
-      () => SIZES.every((size) => this.#freeBuffers(size).length > 1),
+      () => SIZES.every((size) => this.#freeBuffers(size).length >= this.#surfaces.length),
       () => 'a buffer for each surface',
     )
-    this.#draw(this.#child)
-    this.#draw(this.#window)
+    for (const drawn of this.#surfaces.toReversed()) this.#draw(drawn)
     await this.#flush()
-    for (const drawn of [this.#window, this.#child]) {
+    for (const drawn of this.#surfaces) {
       await this.#until(
         () => drawn.onScreen !== null && isSame(drawn.onScreen, drawn.picture),
         () => `the last frame of ${drawn.id}, ${this.#compare(drawn)}`,

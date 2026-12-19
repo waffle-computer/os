@@ -100,25 +100,31 @@ function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentU
   }
 }
 
-/** How the surface shows its frame once the state applies. One that cannot be read has no size. */
-function geometryOf(surface: SurfaceState, state: PendingSurfaceState): BufferGeometry {
-  const frame = state.attachChanged ? state.pendingBuffer : surface.committedBuffer
-  const isReadable = frame?.kind === BufferKind.Shm && !state.lostFrame
-  return {
-    width: isReadable ? frame.width : 0,
-    height: isReadable ? frame.height : 0,
-    scale: state.bufferScale ?? surface.committedScale,
-    transform: state.bufferTransform ?? surface.committedTransform,
-    viewport: state.viewport,
+const NO_SIZE: Size = { width: 0, height: 0 }
+
+/**
+ * How the surface shows its frame once the waiting update applies. One that cannot be read has no
+ * size. What the update leaves out is as the ones ahead of it leave it, and not as it is now.
+ */
+function geometryAfter(update: ContentUpdate): BufferGeometry {
+  const { surface, state } = update
+  const waiting = waitingUpdates(surface)
+  let frame = surface.committedBuffer
+  let scale = surface.committedScale
+  let transform = surface.committedTransform
+  for (const { state: next } of waiting.slice(0, waiting.indexOf(update) + 1)) {
+    if (next.attachChanged) frame = next.pendingBuffer
+    if (next.lostFrame) frame = null
+    scale = next.bufferScale ?? scale
+    transform = next.bufferTransform ?? transform
   }
+  const { width, height } = frame?.kind === BufferKind.Shm ? frame : NO_SIZE
+  return { width, height, scale, transform, viewport: state.viewport }
 }
 
-function mergeState(
-  ctx: UpdateContext,
-  { surface, state: target }: ContentUpdate,
-  newer: PendingSurfaceState,
-): void {
-  const before = geometryOf(surface, target)
+function mergeState(ctx: UpdateContext, waiting: ContentUpdate, newer: PendingSurfaceState): void {
+  const { state: target } = waiting
+  const before = geometryAfter(waiting)
   if (newer.attachChanged) {
     if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
     target.attachChanged = true
@@ -142,7 +148,7 @@ function mergeState(
   target.viewport = newer.viewport
   target.stack = newer.stack ?? target.stack
   // The page never sees the geometry in between, and the damage says nothing of that change.
-  const isSameShape = geometriesCompatible(before, geometryOf(surface, target))
+  const isSameShape = geometriesCompatible(before, geometryAfter(waiting))
   target.surfaceDamage = isSameShape ? joinDamage(target.surfaceDamage, newer.surfaceDamage) : []
   target.bufferDamage = isSameShape
     ? joinDamage(target.bufferDamage, newer.bufferDamage)
