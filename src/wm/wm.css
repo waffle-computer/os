@@ -164,8 +164,72 @@
   visibility: hidden;
 }
 
-.wos-win[data-wm-covered] canvas {
-  visibility: hidden;
+/* Opacity keeps the input focusable. An exit fade must not bring a covered frame back. */
+.wos-win[data-wm-covered] {
+  opacity: 0 !important;
+
+  canvas {
+    visibility: hidden;
+  }
+}
+
+/*
+ * Chrome can composite solid rectangles without raster tiles. Clip the border fill and
+ * body to the frame. Only the title and the curve along the bottom need tiles.
+ */
+.wos-terminal-window:not(.is-focused, .is-held, .is-borderless, [hidden], [data-wm-covered]) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+
+  &::before,
+  .wos-win-body::before,
+  .wos-win-body::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    will-change: transform;
+  }
+
+  &::before {
+    background: #343948;
+  }
+
+  /* Match the focused border's pixel rounding at fractional zoom. Padding rounds differently. */
+  .wos-win-bar,
+  .wos-win-body {
+    border-inline: 1px solid transparent;
+  }
+
+  .wos-win-bar {
+    border-top: 1px solid transparent;
+    border-radius: 8px 8px 0 0;
+    background-clip: padding-box;
+    will-change: transform;
+  }
+
+  .wos-win-body {
+    z-index: 0;
+    border-bottom: 1px solid transparent;
+  }
+
+  /* A second rounded clip around the whole body costs a full-size mask in Chrome. */
+  .wos-win-body::before {
+    bottom: 7px;
+    background: #11131a;
+  }
+
+  .wos-win-body::after {
+    top: auto;
+    height: 7px;
+    border-radius: 0 0 7px 7px;
+    background: #11131a;
+  }
+
+  .wos-terminal-mount {
+    background: transparent;
+  }
 }
 
 .wos-win-bar {

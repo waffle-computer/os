@@ -103,7 +103,7 @@ const DRAGGING = 'true'
 const ARIA_PRESSED = 'aria-pressed'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
- * only re-composites the window's shadow. Idle frames hold no extra layer.
+ * only re-composites the window's shadow.
  */
 const INTERACTING_WILL_CHANGE = 'translate'
 const NO_WILL_CHANGE = ''
