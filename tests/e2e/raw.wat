@@ -22,10 +22,24 @@
   (data (i32.const 168) "intact\0d\0a")
 
   ;; One iovec at 0, count at 8, winsize at 16, termios at 32.
+  ;; Finish the record before reporting SIGWINCH. A size report shares both
+  ;; the iovec and, when interrupted itself, the formatted size bytes.
+  (func $writeAll (param $ptr i32) (param $len i32) (result i32)
+    (local $err i32) (local $written i32) (local $resized i32)
+    (loop $retry
+      (i32.store (i32.const 0) (local.get $ptr))
+      (i32.store (i32.const 4) (local.get $len))
+      (local.set $err (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+      (if (i32.eq (call $interrupted) (global.get $SIGWINCH)) (then (local.set $resized (i32.const 1))))
+      (br_if $retry (i32.eq (local.get $err) (global.get $EINTR)))
+      (if (local.get $err) (then unreachable))
+      (local.set $written (i32.load (i32.const 8)))
+      (if (i32.eqz (local.get $written)) (then unreachable))
+      (local.set $ptr (i32.add (local.get $ptr) (local.get $written)))
+      (br_if $retry (local.tee $len (i32.sub (local.get $len) (local.get $written)))))
+    (local.get $resized))
   (func $print (param $ptr i32) (param $len i32)
-    (i32.store (i32.const 0) (local.get $ptr))
-    (i32.store (i32.const 4) (local.get $len))
-    (if (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)) (then unreachable)))
+    (if (call $writeAll (local.get $ptr) (local.get $len)) (then (call $size))))
   (func $decimal (param $ptr i32) (param $number i32)
     (local $n i32)
     (local.set $n (i32.const 3))
@@ -36,20 +50,23 @@
       (local.set $number (i32.div_u (local.get $number) (i32.const 10)))
       (br_if $digit (local.get $n))))
   (func $size
-    (if (call $ioctl (i32.const 0) (global.get $TIOCGWINSZ) (i32.const 16)) (then unreachable))
-    (call $decimal (i32.const 149) (i32.load16_u (i32.const 18)))
-    (call $decimal (i32.const 153) (i32.load16_u (i32.const 16)))
-    (call $print (i32.const 144) (i32.const 14)))
+    (loop $report
+      (if (call $ioctl (i32.const 0) (global.get $TIOCGWINSZ) (i32.const 16)) (then unreachable))
+      (call $decimal (i32.const 149) (i32.load16_u (i32.const 18)))
+      (call $decimal (i32.const 153) (i32.load16_u (i32.const 16)))
+      (br_if $report (call $writeAll (i32.const 144) (i32.const 14)))))
   (func $receive (param $length i32) (result i32)
-    (local $err i32)
+    (local $err i32) (local $count i32)
     (loop $retry
       (i32.store (i32.const 0) (i32.const 256))
       (i32.store (i32.const 4) (local.get $length))
       (local.set $err (call $read (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
+      ;; A resize report writes its own byte count to the same slot.
+      (local.set $count (i32.load (i32.const 8)))
       (if (i32.eq (call $interrupted) (global.get $SIGWINCH)) (then (call $size)))
       (br_if $retry (i32.eq (local.get $err) (global.get $EINTR))))
     (if (local.get $err) (then unreachable))
-    (i32.load (i32.const 8)))
+    (local.get $count))
   ;; Check 128 KiB of alternating a/b across short reads.
   (func $paste
     (local $total i32) (local $i i32) (local $count i32)
@@ -73,7 +90,7 @@
     (i32.store (i32.const 44) (i32.const 0))
     (if (call $ioctl (i32.const 0) (global.get $TCSETS) (i32.const 32)) (then unreachable))
     (drop (call $signal (global.get $SIGWINCH) (global.get $CATCH)))
-    (call $print (i32.const 128) (i32.const 10))
+    (drop (call $writeAll (i32.const 128) (i32.const 10)))
     (call $size)
     (loop $next
       (drop (call $receive (i32.const 1)))
