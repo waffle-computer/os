@@ -1,6 +1,7 @@
 import wabt from 'wabt'
 import {
   InterfaceName as I,
+  WlBufferRequest,
   WlPointerButtonState,
   WlPointerEvent,
   WlSeatRequest,
@@ -18,6 +19,7 @@ import {
   concatWaylandBytes,
   encodeWaylandReq,
 } from '../wayland-helpers'
+import { markedPixels, selectBuffer, STRIDE } from './marked-shm'
 import { buildWaylandUnixAddr, toWatHex } from './wayland-client'
 
 /** The content size the client opens at when the compositor leaves the size to it. */
@@ -37,7 +39,8 @@ const NO_SHADOW: ShadowMargins = { left: 0, top: 0, right: 0, bottom: 0 }
 const SEAT_GLOBAL = 6
 const VIEWPORTER_GLOBAL = 8
 const BUFFER_PX = 64
-const POOL_BYTES = BUFFER_PX * BUFFER_PX * 4
+const BUFFER_ID = 21
+const WASM_PAGE = 65536
 
 const Guest = {
   Setup: 0x0200,
@@ -54,7 +57,7 @@ const ACK_BYTES = 12
  * A Wayland client that takes every size it is configured to, like a toolkit window: each
  * `xdg_surface.configure` is acknowledged and answered with one frame of that size. A 64x64
  * buffer is scaled to it through `wp_viewport`, so no size needs a new buffer. It exits on
- * `xdg_toplevel.close`.
+ * `xdg_toplevel.close`. Marked frames use 1:1 pixels so their last rows and columns can be counted.
  *
  * At the optional reflow width the client chooses its own height, as if text has wrapped.
  * A press resizes the window so that its bottom right corner is where the pointer was, which
@@ -63,7 +66,10 @@ const ACK_BYTES = 12
  */
 export async function buildWaylandResizableGuestWasm(
   shadow?: ShadowMargins,
-  reflow?: { readonly width: number; readonly height: number },
+  options: {
+    readonly marked?: boolean
+    readonly reflow?: { readonly width: number; readonly height: number }
+  } = {},
 ): Promise<Uint8Array> {
   const margins = shadow ?? NO_SHADOW
   const marginX = margins.left + margins.right
@@ -75,16 +81,23 @@ export async function buildWaylandResizableGuestWasm(
     bindWaylandGlobal(SEAT_GLOBAL, I.WlSeat, 7, 13),
     encodeWaylandReq(13, I.WlSeat, WlSeatRequest.GetPointer, [14]),
   ])
+  const { marked, reflow } = options
+  const side = marked ? STRIDE : BUFFER_PX
+  // A cropped buffer may start partway through a row. Reserve the full final stride.
+  const poolBytes = side * (marked ? side + 1 : side) * 4
+  const pages = Math.ceil((Guest.Pixels + poolBytes) / WASM_PAGE)
+  const create = encodeWaylandReq(20, I.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+    BUFFER_ID,
+    0,
+    side,
+    side,
+    side * 4,
+    WlShmFormat.Xrgb8888,
+  ])
+  const destroy = encodeWaylandReq(BUFFER_ID, I.WlBuffer, WlBufferRequest.Destroy)
   const pool = concatWaylandBytes([
-    encodeWaylandReq(4, I.WlShm, WlShmRequest.CreatePool, [20, 0, POOL_BYTES]),
-    encodeWaylandReq(20, I.WlShmPool, WlShmPoolRequest.CreateBuffer, [
-      21,
-      0,
-      BUFFER_PX,
-      BUFFER_PX,
-      BUFFER_PX * 4,
-      WlShmFormat.Xrgb8888,
-    ]),
+    encodeWaylandReq(4, I.WlShm, WlShmRequest.CreatePool, [20, 0, poolBytes]),
+    create.subarray(0, marked ? 0 : create.byteLength),
   ])
   const { width, height } = RESIZABLE_CLIENT_SIZE
   const geometry = encodeWaylandReq(11, I.XdgSurface, XdgSurfaceRequest.SetWindowGeometry, [
@@ -101,9 +114,11 @@ export async function buildWaylandResizableGuestWasm(
       width + marginX,
       height + marginY,
     ]),
-    encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.Attach, [21, 0, 0]),
-    encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, BUFFER_PX, BUFFER_PX]),
+    create.subarray(0, marked ? create.byteLength : 0),
+    encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.Attach, [BUFFER_ID, 0, 0]),
+    encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.DamageBuffer, [0, 0, side, side]),
     encodeWaylandReq(10, I.WlSurface, WlSurfaceRequest.Commit),
+    destroy.subarray(0, marked ? destroy.byteLength : 0),
   ])
 
   const unacked = Guest.Frame + ACK_BYTES
@@ -118,6 +133,11 @@ export async function buildWaylandResizableGuestWasm(
     (i32.store (i32.const ${geometrySize + 4}) (local.get $height))`
     : ''
 
+  const createArgs = surfaceSize + 8 + ARGUMENTS
+  const attachArgs = createArgs + create.byteLength
+  const release = Guest.Frame + frame.byteLength - destroy.byteLength
+  const select = marked ? selectBuffer(surfaceSize, createArgs, attachArgs, release, BUFFER_ID) : ''
+  const selectFrame = marked ? '(call $selectBuffer)' : ''
   const wat = `
 (module
   (import "runtime_net" "socket" (func $socket (param i32 i32 i32 i32) (result i32)))
@@ -128,7 +148,7 @@ export async function buildWaylandResizableGuestWasm(
   (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
   (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
 
-  (memory (export "memory") 2)
+  (memory (export "memory") ${pages})
   (data (i32.const 0x0000) "${toWatHex(address)}")
   (data (i32.const 0x0080) "wlshm")
   (data (i32.const ${Guest.Setup}) "${toWatHex(setup)}")
@@ -159,14 +179,16 @@ export async function buildWaylandResizableGuestWasm(
       (local.set $sent (i32.add (local.get $sent) (i32.load (i32.const 0x0108))))
       (br_if $more (i32.lt_u (local.get $sent) (local.get $len)))))
 
+  ${marked ? markedPixels(margins) : ''}
+  ${select}
   (func $paint
     (local $at i32)
     (loop $pixel
-      (i32.store (i32.add (i32.const ${Guest.Pixels}) (local.get $at)) (i32.const 0xff10d040))
+      (i32.store (i32.add (i32.const ${Guest.Pixels}) (local.get $at)) ${marked ? '(call $color (local.get $at))' : '(i32.const 0xff10d040)'})
       (local.set $at (i32.add (local.get $at) (i32.const 4)))
-      (br_if $pixel (i32.lt_u (local.get $at) (i32.const ${POOL_BYTES}))))
+      (br_if $pixel (i32.lt_u (local.get $at) (i32.const ${poolBytes}))))
     (i32.store (i32.const 0x0120) (i32.const ${Guest.Pixels}))
-    (i32.store (i32.const 0x0124) (i32.const ${POOL_BYTES}))
+    (i32.store (i32.const 0x0124) (i32.const ${poolBytes}))
     (call $check
       (call $fd_pwrite (i32.load (i32.const 0x0104)) (i32.const 0x0120) (i32.const 1) (i64.const 0) (i32.const 0x0108))
       (i32.const 11)))
@@ -193,6 +215,7 @@ export async function buildWaylandResizableGuestWasm(
     (call $resize
       (i32.sub (i32.shr_s (global.get $x) (i32.const 8)) (i32.const ${margins.left}))
       (i32.sub (i32.shr_s (global.get $y) (i32.const 8)) (i32.const ${margins.top})))
+    ${selectFrame}
     (call $send (i32.const ${unacked}) (i32.const ${frame.byteLength - ACK_BYTES}) (i32.const 0)))
 
   ;; Handles the event at $at: its object, opcode, and arguments from $at + 8.
@@ -218,6 +241,7 @@ export async function buildWaylandResizableGuestWasm(
     (if (i32.and (i32.eq (local.get $object) (i32.const 11)) (i32.eqz (local.get $opcode)))
       (then
         (i32.store (i32.const ${Guest.Frame + ARGUMENTS}) (i32.load offset=8 (local.get $at)))
+        ${selectFrame}
         (call $send (i32.const ${Guest.Frame}) (i32.const ${frame.byteLength}) (i32.const 0)))))
 
   (func (export "_start")

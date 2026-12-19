@@ -48,6 +48,7 @@ export interface WmWindow {
   readonly parentId: string | null
   readonly title: string
   readonly appId: string
+  /** Floating frame limits, with the configured title already included. */
   readonly constraints: WindowConstraints
   /** The last size the client actually committed (0×0 for terminals). */
   readonly committed: Size
@@ -77,8 +78,8 @@ export interface Placement {
   readonly zIndex: number
   readonly visible: boolean
   readonly borderless: boolean
-  /** Client content size to configure (frame minus chrome). */
-  readonly configure: Size
+  /** Floating can ask for a new size while drawing the last committed one. */
+  readonly requestedFrame?: Size
   readonly baseStates: readonly WindowStateFlagValue[]
   /** The fill the layout applied: what window controls and the top bar report. */
   readonly fill: WindowFillValue

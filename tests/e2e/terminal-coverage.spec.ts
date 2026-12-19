@@ -44,7 +44,18 @@ test('a raised terminal keeps its grid in place and takes the shadow with it', a
   await page.keyboard.press('Escape')
   await page.mouse.up()
   await expectNoDrag(page)
-  await expect(first).toHaveCSS('border-color', 'rgb(255, 197, 61)')
+  const stroke = await first.evaluate((frame) => {
+    const { borderTopColor, borderTopWidth, borderTopLeftRadius } = getComputedStyle(
+      frame,
+      '::after',
+    )
+    return { borderTopColor, borderTopWidth, borderTopLeftRadius }
+  })
+  expect(stroke).toEqual({
+    borderTopColor: 'rgb(255, 197, 61)',
+    borderTopWidth: '1px',
+    borderTopLeftRadius: '8px',
+  })
   await expect(first).not.toHaveCSS('box-shadow', 'none')
   expect(await grid.boundingBox()).toEqual(before)
 })

@@ -130,7 +130,7 @@ describe('UpdateWindow', () => {
         parentId: 'parent-1',
         title: 'demo',
         appId: 'org.waffle.demo',
-        constraints: { minWidth: 200, minHeight: 150, maxWidth: 800, maxHeight: 600 },
+        contentConstraints: { minWidth: 200, minHeight: 150, maxWidth: 800, maxHeight: 600 },
       }),
     ])
     h.engine.frame.flush()
@@ -139,10 +139,10 @@ describe('UpdateWindow', () => {
       { parentId: null },
       { title: '' },
       { appId: 'org.waffle.next' },
-      { constraints: { minWidth: 240 } },
-      { constraints: { minHeight: 180 } },
-      { constraints: { maxWidth: 900 } },
-      { constraints: { maxHeight: 700 } },
+      { contentConstraints: { minWidth: 240 } },
+      { contentConstraints: { minHeight: 180 } },
+      { contentConstraints: { maxWidth: 900 } },
+      { contentConstraints: { maxHeight: 700 } },
     ]
     let current = h.engine.get('wl-1')
     for (const patch of changes) {

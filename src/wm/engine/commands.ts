@@ -146,7 +146,8 @@ export interface AddWindowCommand {
   readonly parentId?: string | null
   readonly title?: string
   readonly appId?: string
-  readonly constraints?: Partial<WindowConstraints>
+  /** Client pixels, excluding the title. A zero limit restores the default. */
+  readonly contentConstraints?: Partial<WindowConstraints>
   readonly committed?: Size
   readonly requested?: Partial<WindowStateSet>
   /** A client state request arrived before the window mapped and still needs its reply. */
@@ -161,7 +162,8 @@ export interface UpdateWindowCommand {
   readonly parentId?: string | null
   readonly title?: string
   readonly appId?: string
-  readonly constraints?: Partial<WindowConstraints>
+  /** Client pixels, excluding the title. A zero limit restores the default. */
+  readonly contentConstraints?: Partial<WindowConstraints>
 }
 
 export interface BeginResizeCommand {

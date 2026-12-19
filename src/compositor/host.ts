@@ -8,7 +8,6 @@ import type {
 import {
   DEFAULT_WINDOW_STATE,
   DismissReason,
-  frameConstraints,
   KeyForwardResult,
   KeyboardStateTracker,
   LayerKind,
@@ -1132,7 +1131,7 @@ export class CompositorHost {
         title: toplevelTitle(snapshot),
         appId: snapshot.appId,
         parentId: this.#parentWindowId(snapshot),
-        constraints: frameConstraints(snapshot),
+        contentConstraints: snapshot,
       },
     ])
   }
@@ -1182,7 +1181,7 @@ export class CompositorHost {
         parentId: this.#parentWindowId(snap),
         title: toplevelTitle(snap),
         appId: snap.appId,
-        constraints: frameConstraints(snap),
+        contentConstraints: snap,
         committed: win.committed,
         requested: win.requested,
         stateReply: win.stateReply,

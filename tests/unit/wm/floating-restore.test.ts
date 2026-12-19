@@ -247,7 +247,7 @@ describe('A window that comes back to Floating', () => {
     const limits: WmCommand = {
       kind: WmCommandKind.UpdateWindow,
       id: 'wl',
-      constraints: { minWidth: 360, maxHeight: 250 },
+      contentConstraints: { minWidth: 360, maxHeight: 250 - LayoutConst.TitleBarHeightPx },
     }
     for (const arrange of [[], resizeBy(-40, 100)]) {
       const c = withClient(LayoutMode.Floating)
@@ -344,7 +344,7 @@ describe('A client that sizes its floating window itself', () => {
   test('is asked for the size again when its limits bring back the last asked one', () => {
     const c = withClient(LayoutMode.Floating)
     c.pick(400, 300)
-    c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', constraints: { maxWidth: 320 } })
+    c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', contentConstraints: { maxWidth: 320 } })
     expect(c.asked()).toMatchObject({ width: 320, height: 300 })
     expect(c.rect()).toMatchObject({ width: 320, height: 300 + LayoutConst.TitleBarHeightPx })
   })
@@ -357,8 +357,8 @@ describe('A resize by the user', () => {
     c.pick(400, 300)
     const start = c.rect()
     const by = (dx: number, dy: number) => c.settle({ kind: WmCommandKind.PointerDelta, dx, dy })
-    const limit = (constraints: Partial<WindowConstraints>) =>
-      c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', constraints })
+    const limit = (contentConstraints: Partial<WindowConstraints>) =>
+      c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', contentConstraints })
     c.settle({ kind: WmCommandKind.BeginResize, id: 'wl', edge })
     by(10, 10)
     return { ...c, start, by, limit }
@@ -369,7 +369,7 @@ describe('A resize by the user', () => {
     for (const edge of [Left, Right]) {
       const c = dragged(edge)
       // The app is taller for a moment, and then takes any height again.
-      c.limit({ minHeight: 500 })
+      c.limit({ minHeight: 500 - LayoutConst.TitleBarHeightPx })
       c.limit({ minHeight: 0 })
       const own = c.rect()
       const configures = c.inbox.length
@@ -441,7 +441,7 @@ describe('A resize by the user', () => {
       })
       const c = dragged(edge)
       const { start } = c
-      c.limit({ minWidth: 600, minHeight: 500 })
+      c.limit({ minWidth: 600, minHeight: 500 - LayoutConst.TitleBarHeightPx })
       c.by(1, 1)
       expect(across(c.rect())).toEqual(across(start))
       expect(c.rect()).toMatchObject({ width: 600, height: 500 })

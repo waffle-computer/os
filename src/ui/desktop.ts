@@ -12,6 +12,7 @@ import {
   LayerKind,
   ShellMode,
   WindowKind,
+  type EngineInit,
   type KeyboardClient,
   type LayerEntry,
   type ShellModeValue,
@@ -89,7 +90,10 @@ export function desktop(): Promise<void> {
 }
 
 /** Starts Console mode or Desktop mode and boots the workspace. */
-export async function startShell(mode: ShellModeValue): Promise<void> {
+export async function startShell(
+  mode: ShellModeValue,
+  { titleBarHeightPx }: Pick<EngineInit, 'titleBarHeightPx'> = {},
+): Promise<void> {
   const elements: ShellElements = {
     main: document.querySelector<HTMLElement>('main')!,
     stage: document.querySelector<HTMLElement>('#desktop-stage')!,
@@ -113,7 +117,7 @@ export async function startShell(mode: ShellModeValue): Promise<void> {
     field.remove()
     throw error
   })
-  shell = new Shell(mode, elements, console, { first, field })
+  shell = new Shell(mode, elements, console, { first, field }, titleBarHeightPx)
   void shell.load()
 }
 
@@ -154,11 +158,24 @@ class Shell implements ShellWmCallbacks {
   #compositorGeneration = 0
   #activeBootId: number | undefined
 
-  constructor(mode: ShellModeValue, elements: ShellElements, console: View, typing: Typing) {
+  constructor(
+    mode: ShellModeValue,
+    elements: ShellElements,
+    console: View,
+    typing: Typing,
+    titleBarHeightPx?: number,
+  ) {
     this.#mode = mode
     this.#elements = elements
     this.#keys = new TouchKeys(elements.touchKeys, elements.main, () => this.#keyTarget())
-    this.#wm = new ShellWm(elements.stage, this.#keys, mode, this, this.#abort.signal)
+    this.#wm = new ShellWm(
+      elements.stage,
+      this.#keys,
+      mode,
+      this,
+      this.#abort.signal,
+      titleBarHeightPx,
+    )
     this.#bar = new ConfirmBar(
       elements.main,
       {

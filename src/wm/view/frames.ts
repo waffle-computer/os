@@ -120,6 +120,7 @@ const SCROLL_AS_STYLED: ScrollBehavior = 'auto'
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
 
+const TITLE_HEIGHT = '--wos-title-height'
 const ARIA_PRESSED = 'aria-pressed'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
@@ -285,14 +286,16 @@ function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null
   const resizedX = prev?.rect.width !== rect.width
   const resizedY = prev?.rect.height !== rect.height
   const shown = prev?.visible !== view.visible
-  const chrome = prev?.borderless !== view.borderless
+  const chrome =
+    prev?.borderless !== view.borderless || prev.titleBarHeightPx !== view.titleBarHeightPx
   if (moved) frame.style.translate = `${rect.x}px ${rect.y}px`
   if (resizedX) frame.style.width = `${rect.width}px`
   if (resizedY) frame.style.height = `${rect.height}px`
   if (shown) frame.hidden = !view.visible
   if (chrome) {
     frame.classList.toggle(FrameClass.Borderless, view.borderless)
-    nodes.bar.hidden = view.borderless
+    frame.style.setProperty(TITLE_HEIGHT, `${view.titleBarHeightPx}px`)
+    nodes.bar.hidden = view.titleBarHeightPx === 0
   }
   return moved || resizedX || resizedY || shown || chrome
 }

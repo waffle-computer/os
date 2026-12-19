@@ -6,6 +6,7 @@ import {
   type WindowStateFlagValue,
 } from '../contract'
 import type { Size } from './geometry'
+import { contentSize } from './layout-fill'
 import type { Placement, WmWindow } from './model'
 
 /** What a window's client is asked to be. It travels whole, so no step on the way can lose a part. */
@@ -31,6 +32,7 @@ interface LastConfigure {
 export interface ConfigureContext {
   readonly focused: boolean
   readonly resizing: boolean
+  readonly titleBarHeightPx: number
 }
 
 function statesFor(
@@ -59,8 +61,9 @@ export class Configures {
   next(win: WmWindow, placement: Placement, context: ConfigureContext): WindowConfigure | null {
     if (win.kind !== WindowKind.Wayland) return null
     const states = statesFor(win, placement.baseStates, context)
-    const width = Math.max(0, Math.round(placement.configure.width))
-    const height = Math.max(0, Math.round(placement.configure.height))
+    const size = contentSize(placement.requestedFrame ?? placement.rect, context.titleBarHeightPx)
+    const width = Math.max(0, Math.round(size.width))
+    const height = Math.max(0, Math.round(size.height))
     const statesKey = states.toSorted((a, b) => a - b).join(',')
     const prev = this.#last.get(win.id)
     const force = win.pendingStateReply
