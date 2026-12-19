@@ -2,9 +2,18 @@ import { readdirSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import type { Provisioner } from '../../src/session/provision'
 import { command, runShellCapture, submit } from './console'
-import { closeSession, confirmBar, current, halted, open, ready, screen, test } from './workspace'
+import {
+  closeSession,
+  confirmBar,
+  current,
+  halted,
+  open,
+  ready,
+  screen,
+  test,
+  TOTAL_PROGRAMS,
+} from './workspace'
 
-const TOTAL_PROGRAMS = 46
 const HTTP_UNAVAILABLE = 503
 
 /**
