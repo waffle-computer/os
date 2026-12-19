@@ -307,6 +307,51 @@ describe('Dragging a column', () => {
     })
   }
 
+  test.each(['blur', 'Escape'])(
+    '%s after capture loss frees the wheel without a release',
+    (end) => {
+      const h = open(LayoutMode.Floating)
+      const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
+      let wheels = 0
+      canvas.addEventListener('wheel', () => wheels++)
+      releasedCapture(h)
+      if (end === 'blur') h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+      else h.doc.body.dispatchEvent(escape())
+      h.clock.tick()
+      canvas.dispatchEvent(new FakeEvent('wheel'))
+      expect(wheels).toBe(1)
+      expect(h.held).toBeNull()
+      expect(h.log.reports).toEqual([])
+      h.abort.abort()
+    },
+  )
+
+  test.each(['frame', 'pointercancel'])('a new press during %s still holds the strip', (end) => {
+    const h = createViews({
+      layout: LayoutMode.Scrolling,
+      onWindowHeld(id) {
+        if (id === null) take(h, 'c1')
+      },
+    })
+    for (const id of IDS) h.mount(addWayland(id, SIZE))
+    h.engine.run([focus('c1')])
+    h.engine.frame.flush()
+    releasedCapture(h)
+    if (end === 'pointercancel') {
+      const cancel = pointer('pointercancel', 700, 300, { buttons: 0 })
+      h.doc.body.dispatchEvent(cancel)
+      expect(cancel.propagationStopped).toBe(true)
+    }
+    h.clock.tick()
+    h.engine.run([focus('c2')])
+    h.engine.frame.flush()
+    expect(h.engine.focusedId).toBe('c2')
+    expect(layerOf(h).scrollLeft).toBe(0)
+    h.doc.body.dispatchEvent(pointer('pointerup', 720, 40))
+    expect(layerOf(h).scrollLeft).toBeGreaterThan(0)
+    h.abort.abort()
+  })
+
   test('the release check belongs to the held pointer and its presentation', () => {
     const h = open(LayoutMode.Floating)
     releasedCapture(h)

@@ -313,12 +313,19 @@ export class PointerSensor implements EventListenerObject {
       case GesturePhase.Pending:
         this.#clearHold(gesture)
         return false
-      case GesturePhase.Held:
+      case GesturePhase.Held: {
+        // Keep suppressing input only while the button is still down. Putting a window
+        // back can start another press with the same pointer ID.
+        const lost = gesture.releaseFrame !== null ? this.#grab : null
         this.#cancelReleaseCheck(gesture)
-        // The button is still down, and what it ends is not a click.
         this.#suppressClickIn = gesture.windowId
         gesture.window.putBack()
+        if (lost && this.#grab === lost) {
+          this.#grab = null
+          this.#release(gesture.pointerId, false)
+        }
         return active
+      }
       case GesturePhase.Resize:
         this.#stopFrames(gesture)
         this.#cancelResize(gesture)
@@ -559,11 +566,7 @@ export class PointerSensor implements EventListenerObject {
     if (event.target !== gesture.window.element || this.#grab?.capture !== event.target) return
     this.#track(event, false)
     gesture.releaseFrame = this.#clock.requestFrame(() => {
-      if (this.#gesture !== gesture) return
-      gesture.releaseFrame = null
-      this.#grab = null
-      this.cancel()
-      this.#release(gesture.pointerId, false)
+      if (this.#gesture === gesture) this.cancel()
     })
   }
 
@@ -740,11 +743,13 @@ export class PointerSensor implements EventListenerObject {
 
   #onCancel(event: PointerEvent): void {
     const { pointerId } = event
+    const grab = this.#grab
+    if (grab?.pointerId === pointerId) event.stopPropagation()
     if (this.#tracked?.pointerId === pointerId) this.#tracked = null
     if (this.#gestureOf(pointerId)) this.cancel()
+    if (this.#grab !== grab) return
     this.#release(pointerId, true)
-    if (this.#grab?.pointerId !== pointerId) return
-    event.stopPropagation()
+    if (grab?.pointerId !== pointerId || this.#grab !== grab) return
     this.#releaseCapture()
     this.#grab = null
   }
