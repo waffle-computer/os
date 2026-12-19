@@ -7,7 +7,7 @@ import { surfaceKey } from './surface-turns'
 interface QueuedUpdate {
   readonly conn: WaylandConnection
   readonly commits: Map<string, SurfaceCommitEvent>
-  /** Run in order once the page is done with the update. */
+  /** Run in order once the page is done with the update, or while it is hidden. */
   readonly followers: (() => void)[]
 }
 
@@ -53,6 +53,10 @@ function isBehind(update: QueuedUpdate, ahead: ReadonlyMap<number, QueuedUpdate>
   return Array.from(ahead.values()).some((other) => sharesSurface(update, other))
 }
 
+function runFollowers({ followers }: QueuedUpdate): void {
+  for (const follow of followers.splice(0)) follow()
+}
+
 /**
  * Keeps at most two frames of each surface: one with the page, and the next one, which is read
  * meanwhile so that large frames lose no time.
@@ -68,6 +72,7 @@ export class CommitQueue {
   readonly #waiting = new Set<QueuedUpdate>()
   /** Surfaces that are gone, but that an update still names. */
   readonly #retiring = new Map<string, () => void>()
+  #isPageHidden = false
   #nextUpdate = 1
 
   constructor(port: CommitQueuePort) {
@@ -99,7 +104,7 @@ export class CommitQueue {
     if (!update) return
     this.#onPage.delete(id)
     this.#next.delete(id)
-    for (const follow of update.followers) follow()
+    runFollowers(update)
     this.#advance()
     this.#finishRetiring()
   }
@@ -110,8 +115,15 @@ export class CommitQueue {
    */
   after(key: string, follow: () => void): void {
     const last = this.#updates().findLast(({ commits }) => commits.has(key))
-    if (last) last.followers.push(follow)
-    else follow()
+    if (!last || this.#isPageHidden) follow()
+    else last.followers.push(follow)
+  }
+
+  /** Without animation frames, the page may be done with an update only once it shows again. */
+  setPageHidden(isHidden: boolean): void {
+    this.#isPageHidden = isHidden
+    if (!isHidden) return
+    for (const update of this.#updates()) runFollowers(update)
   }
 
   /** Drops what the surface has waiting, and runs `finish` once no update names the surface. */
@@ -172,8 +184,10 @@ export class CommitQueue {
     const commit = update.commits.get(key)
     if (!commit) return
     update.commits.delete(key)
-    if (update.commits.size === 0) this.#waiting.delete(update)
     this.#port.drop(update.conn, commit)
+    if (update.commits.size > 0) return
+    this.#waiting.delete(update)
+    runFollowers(update)
   }
 
   #finishRetiring(): void {

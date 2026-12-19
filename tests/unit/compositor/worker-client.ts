@@ -253,9 +253,11 @@ export const getPopup = (xdgId: number, roleId: number, parentXdg: number) =>
     Id.Positioner,
   ])
 
+export const createPositioner = wmBase(XdgWmBaseRequest.CreatePositioner, [Id.Positioner])
+
 /** Makes the child surface a popup of that window, by these rules on top of its size. */
 export const openPopupBy = (...rules: readonly Uint8Array[]) => [
-  wmBase(XdgWmBaseRequest.CreatePositioner, [Id.Positioner]),
+  createPositioner,
   positioner(XdgPositionerRequest.SetSize, [WIDE, WIDE]),
   positioner(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1]),
   ...rules,
@@ -271,13 +273,17 @@ export const destroyPopup = (roleId: number) =>
 export const grabPopup = (roleId: number, serial: number) =>
   encodeWaylandReq(roleId, InterfaceName.XdgPopup, XdgPopupRequest.Grab, [Id.Seat, serial])
 
+/** Asks for a popup to go where the positioner now says. */
+export const repositionPopup = (roleId: number, token: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
+    Id.Positioner,
+    token,
+  ])
+
 /** Asks for another place for the popup, by how far that is from where it opened. */
 export const reposition = (token: number, x: number, y: number) => [
   positioner(XdgPositionerRequest.SetOffset, [x, y]),
-  encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
-    Id.Positioner,
-    token,
-  ]),
+  repositionPopup(Id.ChildRole, token),
 ]
 
 /** Destroys the popup's role objects and its positioner, and leaves its surface without a buffer. */

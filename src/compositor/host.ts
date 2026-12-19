@@ -62,6 +62,7 @@ import {
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
+const HIDDEN: DocumentVisibilityState = 'hidden'
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
 const BROWSER_DEFAULT_CHORD_CODES = new Set([
   'KeyC',
@@ -759,6 +760,8 @@ export class CompositorHost {
 
   #bindGlobalListeners(doc: Document): void {
     const signal = this.#abort.signal
+    doc.addEventListener('visibilitychange', () => this.#reportVisibility(doc), { signal })
+    this.#reportVisibility(doc)
     doc.addEventListener(
       'paste',
       (event) => {
@@ -779,6 +782,13 @@ export class CompositorHost {
       },
       { signal },
     )
+  }
+
+  #reportVisibility({ visibilityState }: Document): void {
+    this.#worker.postMessage({
+      type: WorkerInType.PageVisibility,
+      isHidden: visibilityState === HIDDEN,
+    })
   }
 
   #postKeyPress(

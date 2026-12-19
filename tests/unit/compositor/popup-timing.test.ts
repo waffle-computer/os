@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { XdgPopupEvent } from '../../../src/compositor/index'
+import { WorkerOutType, XdgPopupEvent, type WorkerOutMessage } from '../../../src/compositor/index'
 import type { FakeElement } from '../wm/fake-dom'
 import { GpuPainter } from './gpu-painter'
 import { installPage, layer } from './page-harness'
@@ -17,8 +17,10 @@ import {
 } from './popup-client'
 import {
   ackConfigure,
-  commit,
+  CLIENT,
   destroySurface,
+  destroyToplevel,
+  destroyXdgSurface,
   draw,
   Id,
   openPopupBy,
@@ -65,6 +67,50 @@ describe('a popup that its client opens', () => {
       const { x, y } = OPENED_AT
       expect(toldPlaces(page()).at(-1)).toEqual({ x: x + 40, y: y + 60 })
       expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.Repositioned)).toEqual([[1], [2]])
+    })
+
+    test('has its place once the page is hidden, which may show no frame for long', async () => {
+      page().host.display.hold = true
+      await page().send(drawWindow, openSlidingPopup)
+      expect(toldPlaces(page())).toEqual([])
+      page().setHidden(true)
+      await page().send(openSubmenu(Id.ChildXdg))
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+      expect(toldPlaces(page(), Submenu.Role)).toEqual([OPENED_AT])
+      page().setHidden(false)
+      page().letGo()
+      await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
+    })
+
+    test('goes if the window closes before that', async () => {
+      page().host.display.hold = true
+      await page().send(drawWindow, openSlidingPopup)
+      await page().send(
+        destroyToplevel(Id.ParentRole),
+        destroyXdgSurface(Id.ParentXdg),
+        destroySurface(Id.Parent),
+      )
+      expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.PopupDone)).toHaveLength(1)
+      page().letGo()
+      page().step()
+      await page().send()
+      expect(toldPlaces(page())).toEqual([])
+      expect(page().host.host.popupCount).toBe(0)
+      expect(page().host.errors).toEqual([])
+    })
+
+    test('goes if the client exits before that', async () => {
+      page().host.display.hold = true
+      await page().send(drawWindow, openSlidingPopup)
+      await page().gate.disconnect(CLIENT)
+      page().letGo()
+      page().step()
+      const isRequest = ({ type }: WorkerOutMessage) =>
+        type === WorkerOutType.PopupPlacementRequested
+      expect(page().gate.emitted.filter(isRequest)).toEqual([])
+      expect(page().host.host.popupCount).toBe(0)
+      expect(page().host.host.surfaceCount).toBe(0)
+      expect(page().host.errors).toEqual([])
     })
 
     test('hears of a menu first that it opened from', async () => {

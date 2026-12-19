@@ -174,7 +174,8 @@ describe('the popups on a page', () => {
     const root = new FakeDocument().createElement('div') as unknown as HTMLElement
     const area = { width: 1280, height: 720 }
     popups = new PopupLayer(root, area, {
-      windowPlace: () => ({ x: 100, y: 200, isShown: true, isAtRest: true }),
+      windowPlace: () => ({ x: 100, y: 200, isShown: true }),
+      windowRestingPlace: () => ({ x: 100, y: 200 }),
       tell: () => {},
     })
   })

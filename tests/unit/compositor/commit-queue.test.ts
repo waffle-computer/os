@@ -284,6 +284,29 @@ describe('what a client asks after its commits', () => {
     expect(asked).toEqual(['menu'])
   })
 
+  test('goes there at once while the page is hidden', async () => {
+    for (const seq of [1, 2, 3]) await push(commitOf(WINDOW, seq))
+    ask(WINDOW, 'menu')
+    queue.setPageHidden(true)
+    ask(WINDOW, 'submenu')
+    expect(asked).toEqual(['menu', 'submenu'])
+    queue.setPageHidden(false)
+    ask(WINDOW, 'late')
+    for (const id of [1, 2]) await finish(id)
+    expect(asked).toEqual(['menu', 'submenu'])
+    await finish(3)
+    expect(asked).toEqual(['menu', 'submenu', 'late'])
+  })
+
+  test('goes there when the surface is gone', async () => {
+    for (const seq of [1, 2, 3]) await push(commitOf(WINDOW, seq))
+    ask(WINDOW, 'menu')
+    queue.retire(commitKey(commitOf(WINDOW, 3)), () => asked.push('retired'))
+    expect(asked).toEqual(['menu'])
+    for (const id of [1, 2]) await finish(id)
+    expect(asked).toEqual(['menu', 'retired'])
+  })
+
   test('is dropped with the client', async () => {
     await push(commitOf(WINDOW, 1))
     ask(WINDOW, 'menu')

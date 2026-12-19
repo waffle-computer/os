@@ -1,0 +1,83 @@
+import { beforeEach, describe, expect, test } from 'bun:test'
+import { XdgPositionerRequest } from '../../../src/compositor/index'
+import { LayoutMode, MAIN_OUTPUT, WindowStateKey, WmCommandKind } from '../../../src/wm'
+import type { FakeElement } from '../wm/fake-dom'
+import { installPage, layer } from './page-harness'
+import { MAY_SLIDE, OPENED_AT, openSlidingPopup, PAGE, toldPlaces } from './popup-client'
+import { ackConfigure, draw, Id, openPopupBy, positioner, SMALL, WIDE } from './worker-client'
+
+const WINDOW = { [Id.Parent]: [layer(Id.Parent, WIDE)] }
+const MENU = { [Id.Child]: [layer(Id.Child, SMALL)] }
+/** Almost as wide as the page, so that it fits at few places. */
+const MENU_SIZE = { width: PAGE.width - 20, height: 300 }
+
+describe('a popup of a window that moves', () => {
+  const page = installPage({ hasDesktop: true })
+  const desktop = () => page().host.desktop!
+  const openWindow = async () => {
+    await page().send(draw(Id.Parent, Id.WideBuffer))
+    await page().shows(WINDOW)
+  }
+  const place = () => {
+    const [window] = page().host.mounts.values()
+    const { left, top } = window!.getBoundingClientRect()
+    return { x: left, y: top }
+  }
+  const destination = () => {
+    const [window] = page().host.mounts.values()
+    return desktop().destinationOf(window as unknown as FakeElement)!
+  }
+
+  describe('back to its size', () => {
+    beforeEach(async () => {
+      await openWindow()
+      const [id] = page().host.mounts.keys()
+      const toggle = () =>
+        desktop().run({
+          kind: WmCommandKind.ToggleState,
+          id: id!,
+          state: WindowStateKey.Maximized,
+        })
+      toggle()
+      desktop().settle()
+      toggle()
+      expect(place()).not.toEqual(destination())
+    })
+
+    test('has its place before the window gets there', async () => {
+      await page().send(openSlidingPopup)
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+    })
+
+    test('has it when a press on a resize handle stops the window', async () => {
+      const [id] = page().host.mounts.keys()
+      await page().send(openSlidingPopup)
+      desktop().touchHandle(id!)
+      expect(place()).toEqual(destination())
+      await page().send()
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+    })
+  })
+
+  test('stays on the page when the strip brings a new window there', async () => {
+    const layout = LayoutMode.Scrolling
+    desktop().run({ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout })
+    for (const id of ['term-1', 'term-2']) desktop().openTerminal(id)
+    desktop().settle()
+    await openWindow()
+    desktop().finishAnimations()
+    expect(desktop().isScrolling).toBe(true)
+
+    const { width, height } = MENU_SIZE
+    await page().send(
+      openPopupBy(MAY_SLIDE, positioner(XdgPositionerRequest.SetSize, [width, height])),
+    )
+    await ackConfigure(page().gate, Id.ChildXdg)
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    desktop().settle()
+    await page().shows({ ...WINDOW, ...MENU })
+    const { x } = page().popupAt(Id.Child)!
+    expect(x).toBeGreaterThanOrEqual(0)
+    expect(x + width).toBeLessThanOrEqual(PAGE.width)
+  })
+})

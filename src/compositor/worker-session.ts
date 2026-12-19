@@ -282,6 +282,9 @@ export class CompositorWorkerSession {
       case WorkerInType.OutputUpdate:
         this.#server?.updateOutput(msg.output)
         return
+      case WorkerInType.PageVisibility:
+        this.#commits.setPageHidden(msg.isHidden)
+        return
       case WorkerInType.SurfaceFullRefresh:
         this.#clearSurfaceGeom(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
         return

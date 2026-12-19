@@ -539,19 +539,20 @@ describe('the place where a window comes to rest', () => {
     const h = createViews()
     const layer = h.root.children[0]!
     layer.getBoundingClientRect = () => ({ left: 10, top: 40, width: 0, height: 0 })
-    const mount = h.doc.createElement('div')
     expect(h.views.restingPlace('wl-1')).toBeNull()
-    h.views.registerMount('wl-1', mount as unknown as HTMLElement)
-    h.engine.run([{ ...addWayland('wl-1', SIZE), focus: false }])
-    expect(mount.parentElement).toBeNull()
-    expect(h.views.restingPlace('wl-1')).not.toBeNull()
-
+    const { mount } = h.mount(addWayland('wl-1', SIZE))
     const frame = h.frameOf('wl-1')
     Object.assign(frame, { clientLeft: 1, clientTop: 1 })
     Object.assign(h.part('wl-1', 'wos-win-body'), { offsetLeft: 2, offsetTop: 33 })
     Object.assign(mount, { offsetLeft: 4, offsetTop: 5 })
+    const before = h.views.restingPlace('wl-1')
+    h.engine.run([
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
+    ])
     const { x, y } = rectOf(h, 'wl-1')!
+    expect(frame.style.translate).not.toBe(`${x}px ${y}px`)
     expect(h.views.restingPlace('wl-1')).toEqual({ x: 10 + x + 7, y: 40 + y + 39 })
+    expect(h.views.restingPlace('wl-1')).not.toEqual(before)
   })
 
   test('is known while it slides there', () => {

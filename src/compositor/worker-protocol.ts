@@ -50,6 +50,7 @@ export const WorkerInType = {
   ReadSelection: 'read-selection',
   CancelSelectionTransfers: 'cancel-selection-transfers',
   OutputUpdate: 'output-update',
+  PageVisibility: 'page-visibility',
   SurfaceFullRefresh: 'surface-full-refresh',
   CommitDone: 'commit-done',
   Dispose: 'dispose',
@@ -287,6 +288,7 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.OutputUpdate
       readonly output: Partial<OutputConfig>
     }
+  | { readonly type: typeof WorkerInType.PageVisibility; readonly isHidden: boolean }
   | {
       readonly type: typeof WorkerInType.SurfaceFullRefresh
       readonly connectionGen: number

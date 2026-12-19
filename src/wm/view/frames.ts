@@ -490,12 +490,14 @@ export class FrameView {
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
     const layer = this.#layer
-    const distance = target - pass.scrollBefore
-    const jumps = pass.slides.length > 0 || output.scrollPinned
-    this.#scrollTarget = jumps || distance === 0 ? null : target
-    if (jumps) layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
-    else layer.scrollLeft = target
-    return distance
+    if (pass.slides.length > 0 || output.scrollPinned) {
+      layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
+    } else {
+      layer.scrollLeft = target
+    }
+    this.#scrollTarget = target
+    this.#onScroll()
+    return target - pass.scrollBefore
   }
 
   #onScroll(): void {

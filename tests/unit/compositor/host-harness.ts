@@ -16,6 +16,7 @@ import {
 } from '../../../src/compositor/worker-protocol'
 import type { DisplayHostGpuClient, WaylandRuntimePort } from '../../../src/session/wayland'
 import {
+  DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   NO_CONFIGURE,
   WmEngine,
@@ -24,6 +25,7 @@ import {
 } from '../../../src/wm'
 import { FakeDocument, stubGlobalWindow, type FakeElement } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
+import { Desktop, DESKTOP_VIEWPORT } from './desktop'
 import { FakeDisplay } from './fake-display'
 import { WorkerTurns } from './worker-turns'
 
@@ -41,6 +43,8 @@ export interface HostHarness {
   readonly mounts: Map<string, HTMLElement>
   readonly posted: WorkerInMessage[]
   readonly display: FakeDisplay
+  /** What draws the windows, if the test asked for that. */
+  readonly desktop: Desktop | null
   /** What the host reported as an error, in order. */
   readonly errors: string[]
   /** Hands the host a message in its turn, as the worker does. */
@@ -130,7 +134,9 @@ export interface HostHarnessOptions extends Pick<CompositorHostOptions, 'onTextF
   /** Hears which commits the host is done with, for a worker that keeps the turns. */
   readonly onCommitDone?: (commitId: number) => void
   /** Hears that the host has another message for the worker. */
-  readonly onPosted?: () => void
+  readonly onPosted?: (message: WorkerInMessage) => void
+  /** Leaves the windows to the real window manager. Without it, they all open at `windowsAt`. */
+  readonly hasDesktop?: boolean
 }
 
 export function createHostHarness(
@@ -148,30 +154,41 @@ export function createHostHarness(
   const mounts = new Map<string, HTMLElement>()
   const posted: WorkerInMessage[] = []
   const hostRef: { current: CompositorHost | null } = { current: null }
+  const clock = new ManualClock()
   const engine = new WmEngine(
     {
       configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
       // Every window that opens gets the focus, and the window manager draws it right then.
       focusChanged: () => drawWindows(),
-      focusRefreshed: () => {},
+      focusRefreshed: () => desktop?.draw(),
       closeRequested: (id) => {
         hostRef.current?.handleWindowCloseRequested(id)
       },
       layerDismissed: (layer) => hostRef.current?.handleLayerDismissed(layer),
       arranged: () => {},
     },
-    { clock: new ManualClock() },
+    { clock, viewport: options.hasDesktop ? DESKTOP_VIEWPORT : DEFAULT_VIEWPORT },
   )
+  const desktop = options.hasDesktop
+    ? new Desktop(engine, clock, stage, () => hostRef.current?.handleLayoutReported())
+    : null
   const wm: CompositorWmPort = {
     run: (commands: readonly WmCommand[]) => {
       runs.push(commands.map((command) => command.kind))
       engine.run(commands)
     },
-    registerMount: (id, element) => mounts.set(id, element),
-    unregisterMount: (id) => mounts.delete(id),
+    registerMount: (id, element) => {
+      mounts.set(id, element)
+      desktop?.registerMount(id, element)
+    },
+    unregisterMount: (id) => {
+      mounts.delete(id)
+      desktop?.unregisterMount(id)
+    },
     registerLayerElement: () => {},
     adopt: () => false,
     restingPlace: (id) => {
+      if (desktop) return desktop.restingPlace(id)
       const element = mounts.get(id)
       if (!element?.isConnected) return null
       const { left, top } = element.getBoundingClientRect()
@@ -207,7 +224,7 @@ export function createHostHarness(
     postMessage(message: WorkerInMessage) {
       if (message.type !== WorkerInType.CommitDone) {
         posted.push(message)
-        options.onPosted?.()
+        options.onPosted?.(message)
         return
       }
       turns.done(message.commitId)
@@ -239,6 +256,10 @@ export function createHostHarness(
   }
 
   const drawWindows = () => {
+    if (desktop) {
+      desktop.draw()
+      return
+    }
     const { x, y } = harness.windowsAt
     const windows = Array.from(mounts.values()) as unknown as FakeElement[]
     for (const element of windows.filter((window) => !window.isConnected)) {
@@ -255,6 +276,7 @@ export function createHostHarness(
 
   const dispose = () => {
     host.dispose()
+    desktop?.dispose()
     stage.remove()
     overlayRoot.remove()
     channelA.port1.close()
@@ -271,6 +293,7 @@ export function createHostHarness(
     mounts,
     posted,
     display,
+    desktop,
     errors,
     deliver: (message) => turns.deliver(message),
     receive,

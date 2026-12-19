@@ -2,13 +2,19 @@ import { afterEach, beforeEach, expect, spyOn } from 'bun:test'
 import {
   WlBufferEvent,
   WorkerInType,
+  type PopupPlacement,
   type WorkerInMessage,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
 import { WindowStateKey, WmCommandKind } from '../../../src/wm'
-import { FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
+import { FakeEvent, type FakeDocument, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
 import { FakeGpuClient } from './fake-gpu'
-import { createHostHarness, installHostGlobals, type HostHarness } from './host-harness'
+import {
+  createHostHarness,
+  installHostGlobals,
+  type HostHarness,
+  type HostHarnessOptions,
+} from './host-harness'
 import {
   ackConfigure,
   bindGpuManager,
@@ -73,6 +79,8 @@ function surfaceHostIn(root: FakeElement): FakeElement | null {
   return root.findFirst((element) => element.classList.contains('wayland-surface-host'))
 }
 
+type PageOptions = Pick<HostHarnessOptions, 'hasDesktop'>
+
 export class Page {
   readonly gate: ReadGate
   readonly host: HostHarness
@@ -82,20 +90,25 @@ export class Page {
   readonly early: string[] = []
   /** The worker hears only with the next `step` which commits the page is done with. */
   answersLate = false
+  /** Hears where the page puts each popup, right then. */
+  onPlaced: (placement: PopupPlacement) => void = () => {}
   /** The surfaces of each commit that the worker has not heard of yet. */
   readonly #unfinished = new Map<number, readonly string[]>()
   readonly #done: number[] = []
   #hasAnswered = false
   readonly #runFrame: () => void
 
-  constructor(runFrame: () => void) {
+  constructor(runFrame: () => void, options: PageOptions = {}) {
     this.#runFrame = runFrame
     const onCommitDone = (commitId: number) => {
       this.#done.push(commitId)
       if (!this.answersLate) queueMicrotask(() => this.#passDone())
     }
-    const onPosted = () => queueMicrotask(() => this.#passAnswers())
-    this.host = createHostHarness({}, { onCommitDone, onPosted })
+    const onPosted = (message: WorkerInMessage) => {
+      if (message.type === WorkerInType.PopupPlaced) this.onPlaced(message.placement)
+      queueMicrotask(() => this.#passAnswers())
+    }
+    this.host = createHostHarness({}, { ...options, onCommitDone, onPosted })
     this.gpu = new FakeGpuClient(this.host.display, pidOf(CLIENT))
     this.host.openGpuClient(this.gpu)
     this.gate = createReadGate((message) => {
@@ -122,6 +135,14 @@ export class Page {
     this.gate.release()
     this.host.display.hold = false
     this.host.display.settle()
+  }
+
+  /** Switches to another tab or back, which the worker hears at once. */
+  setHidden(isHidden: boolean): void {
+    const doc = this.host.overlay.ownerDocument as unknown as FakeDocument
+    doc.visibilityState = isHidden ? 'hidden' : 'visible'
+    doc.body.dispatchEvent(new FakeEvent('visibilitychange'))
+    this.#passAll([WorkerInType.PageVisibility])
   }
 
   /** How often the client has got the buffer back. */
@@ -224,10 +245,14 @@ export class Page {
 
   /** Where the page has put a popup, or `null` if none is open on that surface. */
   popupAt(rootSurface: number): { readonly x: number; readonly y: number } | null {
+    const box = this.popupBox(rootSurface)
+    return box && { x: box.x, y: box.y }
+  }
+
+  /** The same with its size. */
+  popupBox(rootSurface: number): ModelRect | null {
     const root = this.#rootOf(rootSurface)
-    if (!root?.classList.contains('wayland-popup')) return null
-    const { x, y } = boxOf(root)
-    return { x, y }
+    return root?.classList.contains('wayland-popup') ? boxOf(root) : null
   }
 
   /** Canvases are found through the display, so a lost one is missing here. */
@@ -269,6 +294,7 @@ export class Page {
   /** Passes the worker what the host sent, and runs one animation frame. */
   step(): void {
     this.#runFrame()
+    this.host.desktop?.tick()
     for (const message of this.host.posted.splice(0)) {
       if (message.type !== WorkerInType.Init) this.gate.session.handleMessage(message)
     }
@@ -354,14 +380,14 @@ export function recordSizes({ host }: Page) {
  * Gives each test of the enclosing `describe` a client with an unmapped window, whose requests go
  * through the real worker to the real host.
  */
-export function installPage(): () => Page {
+export function installPage(options: PageOptions = {}): () => Page {
   let page: Page
   // Hooks run in the order they are registered, and the host still needs its globals here.
   afterEach(() => page.dispose())
   const frames = installHostGlobals()
 
   beforeEach(async () => {
-    page = new Page(() => frames.tick())
+    page = new Page(() => frames.tick(), options)
     await page.send(setup, bindGpuManager, openWindow)
     await ackConfigure(page.gate, Id.ParentXdg)
   })
