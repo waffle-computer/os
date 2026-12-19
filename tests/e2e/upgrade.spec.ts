@@ -1,7 +1,7 @@
 import { expect } from '@playwright/test'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
-import { command, runShellCapture, screen, submit } from './console'
 import { loadDesktopModule, openTerminalWindow } from './desktop'
+import { command, runShellCapture, screen, submit } from './console'
 import { confirmBar, current, open, ready, sessionState, test, waitForReboot } from './workspace'
 
 const UPGRADE_TIMEOUT_MS = 120_000
