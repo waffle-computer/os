@@ -36,17 +36,22 @@ import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
 import { Provisioner } from './provision'
+import { type SiteData, StorageRepair } from './site-data'
 import { BUSY_POLICY, HaltReason, Phase, Remedy, type State } from './state'
 import {
   checkSupport,
   describe,
   endsWait,
-  isOutdated,
+  eraseFailure,
+  type FailureFields,
   failure as failedFields,
+  FILES_REMAIN,
+  isOutdated,
   lossFailure,
   OPFS,
   replaceHome,
   sentences,
+  repairFailure,
   startupWait,
   storageInfo,
   WORKSPACE,
@@ -62,7 +67,7 @@ export interface Platform {
   probeRuntimeSupport(): Promise<RuntimeSupport>
   eraseCorrupt: WorkspacesApi['eraseCorrupt']
   joinWorkspace: typeof joinWorkspace
-  reloadPage(): void
+  site: SiteData
 }
 
 export interface HostConfirmationPort {
@@ -90,27 +95,43 @@ const POWER_SHUTDOWN_TIMEOUT_MS = 2_000
  * (build-recipes `packages/init/src/pid1.rs`). Shorter, and the forced stop races a clean shutdown.
  */
 const POWER_FORCE_BUFFER_MS = 800
-const HANDOFF_RETRY_MESSAGE =
-  'A closing tab or worker still holds Waffle OS storage. Retrying once.'
+/**
+ * Storage errors that may be gone on the next start, so presence is joined once more for each. One
+ * broken-storage error is not enough to clear anything: Chromium also gives it when a clear meets a
+ * page that is choosing its storage directory, although the storage works.
+ */
+const RETRIED_ONCE: Partial<Record<VfsErrorCode, string>> = {
+  [VfsErrorCode.StorageHandoffTimeout]:
+    'A closing tab or worker still holds Waffle OS storage. Retrying once.',
+  [VfsErrorCode.StorageRestartRequired]:
+    "The browser's storage for this site did not work. Trying once more.",
+}
 const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
+const STARTING_FRESH_MESSAGE = 'Checking workspace storage.'
+const ERASING_STORAGE_MESSAGE = 'Erasing the files and starting a fresh workspace.'
+const RELOADING_MESSAGE = 'Loading the page again.'
 const RESTART_MESSAGE = 'Waffle OS restarted here from the saved disk.'
 const BOOT_FAILED = 'Waffle OS did not boot.'
-const RELOADING_MESSAGE = 'Loading the page again.'
 const CLOSE_FAILED = 'Could not close the workspace.'
 
 /** What one boot of this page's runtime does. */
 interface BootPlan {
   readonly pinned?: Manifest
   readonly message?: string
-  /** A storage handoff timeout joins presence once more before failing. */
-  readonly retryHandoff?: boolean
+  /** The errors of `RETRIED_ONCE` that this start already met. */
+  readonly retried?: readonly VfsErrorCode[]
 }
 
 /** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
 const SETTLED: readonly Phase[] = [Phase.Ready, Phase.Following, Phase.Failed, Phase.Closed]
+
+/** What to show when a repair left the storage alone. Any other result needs only a new page. */
+function refusal(repair: StorageRepair): FailureFields | undefined {
+  return repair === StorageRepair.HoldsFiles ? FILES_REMAIN : undefined
+}
 
 function aborted(signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve()
@@ -210,9 +231,9 @@ const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
  * - a close (`close`, or a guest exit) owns `closing`, set before any abort or state change. It
  *   aborts the current attempt, then waits for the transition under way. Another close meanwhile
  *   returns the same promise;
- * - a start (`open`, `eraseWorkspace`, a retry) or `resetHome` owns `transition`, set before the
- *   state it starts in is shown and cleared before the settled state that ends it is announced. A
- *   start or reset meanwhile returns the one in flight;
+ * - a start (`open`, `eraseWorkspace`, `startFresh`, `eraseStorage`, a retry) or `resetHome` owns
+ *   `transition`, set before the state it starts in is shown and cleared before the settled state
+ *   that ends it is announced. A start or reset meanwhile returns the one in flight;
  * - an open during a close does not open: it settles with the close, and the caller opens again.
  * `onChange` hears of each state only once the operation publishing it yields (`Announcer`).
  */
@@ -254,8 +275,12 @@ export class Session {
   private recovering = false
   /** The user closed the session: nothing joins presence again until the next start. */
   private stopped = false
-  /** The site's data was cleared under this page: only a new page can run the workspace again. */
+  /** This page cannot run the workspace again: only a new page can, so every start loads one. */
   private outdated = false
+  /** This page ran or followed a system, so it may be from before a clear that nobody told it of. */
+  private lived = false
+  /** Two starts in a row found the site's storage broken, the second right after the first. */
+  private brokenTwice = false
   /** The boot under way inside a presence start; closing waits for it. */
   private leading?: Promise<unknown>
   private settling?: PromiseWithResolvers<void>
@@ -322,6 +347,7 @@ export class Session {
    */
   private publish(state: State): void {
     this.snapshot = state
+    if (state.phase === Phase.Ready || state.phase === Phase.Following) this.lived = true
     const settles = !state.closing && SETTLED.includes(state.phase)
     if (settles) {
       this.transition = undefined
@@ -343,15 +369,39 @@ export class Session {
     this.publish({ ...this.state, ...fields })
   }
 
-  /**
-   * Join the workspace's presence: lead and boot, or follow the tab that leads. A page that cannot
-   * run the workspace again loads itself anew instead.
-   */
+  /** Join the workspace's presence: lead and boot, or follow the tab that leads. */
   open(): Promise<void> {
-    if (!this.outdated || this.closing) return this.start(() => this.join({}))
-    this.publish({ phase: Phase.Booting, message: RELOADING_MESSAGE })
-    this.platform.reloadPage()
-    return Promise.resolve()
+    if (!this.outdated) return this.start(() => this.join({}))
+    const { message, code, remedy = Remedy.Retry } = this.state
+    return this.startInNewPage(RELOADING_MESSAGE, { message, code, remedy })
+  }
+
+  /**
+   * Reload after a clear. Two startup failures first check whether storage works or needs an
+   * explicit decision about files that might still be there.
+   */
+  startFresh(): Promise<void> {
+    const { phase, remedy, code, message } = this.state
+    if (phase !== Phase.Failed || remedy !== Remedy.StartFresh) return Promise.resolve()
+    if (code !== VfsErrorCode.StorageRestartRequired || !this.brokenTwice)
+      return this.startInNewPage(STARTING_FRESH_MESSAGE, { message, code, remedy })
+    const failed = { message, code, remedy }
+    const repair = (signal: AbortSignal) =>
+      this.platform.site.repairStorage(signal).then(refusal, repairFailure)
+    return this.start(() => this.repairAndReload(repair, failed), STARTING_FRESH_MESSAGE)
+  }
+
+  /**
+   * Delete the files that may remain in storage the browser cannot open, as the user chose, and
+   * start an empty workspace in a new page. Settles only if that fails, with the reason.
+   */
+  eraseStorage(): Promise<void> {
+    const { phase, remedy, code, message } = this.state
+    if (phase !== Phase.Failed || remedy !== Remedy.EraseStorage) return Promise.resolve()
+    const failed = { message, code, remedy }
+    const erase = (signal: AbortSignal) =>
+      this.platform.site.eraseStorage(signal).then(refusal, eraseFailure)
+    return this.start(() => this.repairAndReload(erase, failed), ERASING_STORAGE_MESSAGE)
   }
 
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
@@ -365,7 +415,7 @@ export class Session {
    * Begin a new attempt with `action`: join presence now, or after an erase. A membership whose
    * start failed is ending; the new attempt acts only once it has left.
    */
-  private start(action: () => Promise<void> | void): Promise<void> {
+  private start(action: () => Promise<void> | void, message?: string): Promise<void> {
     const { membership } = this
     const stale = membership?.ended || this.state.phase === Phase.Failed ? membership : undefined
     if (this.closing || this.transition || this.runtime || (membership && !stale)) {
@@ -384,7 +434,7 @@ export class Session {
       if (this.transition === transition) this.transition = undefined
     })
     this.transition = transition
-    this.publish({ phase: Phase.Booting })
+    this.publish(message ? { phase: Phase.Booting, message } : { phase: Phase.Booting })
     return settled
   }
 
@@ -472,7 +522,7 @@ export class Session {
     startup.signal.addEventListener('abort', follow, { once: true })
     // The plan stays until a boot reaches Ready: a start the page abandoned boots it again.
     const plan = this.plan ?? { message: this.restart }
-    const booting = this.boot(attempt, plan, startup.onStartupStage)
+    const booting = this.boot(attempt, plan, startup.onStartupStage, membership)
     this.leading = booting
     try {
       const runtime = await booting
@@ -539,6 +589,10 @@ export class Session {
   /** Presence failed: a running session closes, and one on its way to a runtime fails. */
   private presenceFailed(error: Error | undefined): void {
     if (!error) return
+    if (isOutdated(error)) {
+      this.pageOutdated(error)
+      return
+    }
     const message = sentences(describe(error))
     const { phase, haltReason } = this.state
     if (phase === Phase.Ready) {
@@ -548,6 +602,27 @@ export class Session {
     const superseded = phase === Phase.Closed && haltReason === HaltReason.Superseded
     if (superseded || phase === Phase.Following || phase === Phase.Booting)
       this.publish({ phase: Phase.Failed, message, remedy: Remedy.Retry })
+  }
+
+  /**
+   * The site's data was cleared while this page was open, as another page noticed. A page that
+   * followed ran nothing, so it loads again by itself and goes on following. Any other says so.
+   */
+  private pageOutdated({ message }: Error): void {
+    const loss = { reason: OwnerLossReason.StorageLost, message } as const
+    const { phase, haltReason } = this.state
+    if (phase === Phase.Ready) {
+      this.attempt.recordLoss(loss)
+      this.abandon()
+      return
+    }
+    const failed = lossFailure(loss, false)
+    if (phase === Phase.Following) {
+      void this.startInNewPage(sentences(failed.message, RELOADING_MESSAGE), failed)
+      return
+    }
+    const superseded = phase === Phase.Closed && haltReason === HaltReason.Superseded
+    if (superseded || phase === Phase.Booting) this.publish({ phase: Phase.Failed, ...failed })
   }
 
   private async eraseAndBoot(): Promise<void> {
@@ -569,6 +644,38 @@ export class Session {
     }
     if (signal.aborted) return
     this.join({ message: ERASED_MESSAGE })
+  }
+
+  /** Show `message` and load the page again; `failed` is shown if this page stays. */
+  private startInNewPage(message: string, failed: FailureFields): Promise<void> {
+    return this.start(() => this.reload(failed), message)
+  }
+
+  private async reload(failed: FailureFields): Promise<void> {
+    const { signal } = this.attempt
+    if (signal.aborted) return
+    try {
+      await Promise.race([this.platform.site.reload(), aborted(signal)])
+    } catch (error) {
+      if (signal.aborted) return
+      this.publish({ phase: Phase.Failed, ...failed, detail: describe(error) })
+    }
+  }
+
+  /** Reload after the storage check or the explicit erase, unless the user needs to act. */
+  private async repairAndReload(
+    repair: (signal: AbortSignal) => Promise<FailureFields | undefined>,
+    failed: FailureFields,
+  ): Promise<void> {
+    const { signal } = this.attempt
+    if (signal.aborted) return
+    const refused = await Promise.race([repair(signal), aborted(signal).then(() => undefined)])
+    if (signal.aborted) return
+    if (refused) {
+      this.publish({ phase: Phase.Failed, ...refused })
+      return
+    }
+    await this.reload(failed)
   }
 
   private begin(phase: Phase, action: () => Promise<void>): Promise<void> {
@@ -602,6 +709,7 @@ export class Session {
     attempt: Attempt,
     plan: BootPlan,
     observe: PresenceStartup['onStartupStage'],
+    membership: PresenceMembership,
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
     const { signal } = attempt
@@ -610,6 +718,16 @@ export class Session {
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
 
+      attempt.holdStorage(await this.platform.site.acquire(signal))
+      if (
+        signal.aborted ||
+        attempt !== this.attempt ||
+        !this.belongs(membership) ||
+        membership.ended
+      ) {
+        await attempt.release()
+        return undefined
+      }
       const runtime = this.create(attempt, observe)
       const { record, held, storage } = await this.prepareImage(
         runtime,
@@ -698,6 +816,7 @@ export class Session {
       )
 
       const bootId = this.nextBootId++
+      attempt.markRan()
       this.publish({
         phase: Phase.Ready,
         bootId,
@@ -712,6 +831,11 @@ export class Session {
       if (!pinned && !signal.aborted) this.image.start()
       return runtime
     } catch (error) {
+      // A grant or refusal can arrive after presence has already started its successor.
+      if (attempt !== this.attempt) {
+        await attempt.release()
+        return undefined
+      }
       await this.bootFailed(error, attempt, plan)
       return undefined
     }
@@ -789,6 +913,11 @@ export class Session {
     // A close or disposal under way settles the loss once the runtime is gone, and a boot that
     // presence stopped because another tab leads is already being disposed.
     if (this.closing || !attempt.runtime || attempt.signal.aborted) return
+    this.abandon()
+  }
+
+  /** Let the lost runtime go and show its loss. */
+  private abandon(): void {
     void this.runClose({
       flush: false,
       haltReason: HaltReason.Stopped,
@@ -802,16 +931,21 @@ export class Session {
    * caller that settles the attempt takes it, so neither is reported twice.
    */
   private outcome(attempt: Attempt): { readonly loss?: OwnerLoss; readonly failure?: string } {
+    if (attempt.needsNewPage) this.outdated = true
     const loss = attempt.takeLoss()
-    if (loss?.reason === OwnerLossReason.StorageLost) this.outdated = true
     const failures = attempt.takeFailures()
     if (loss || failures.length === 0) return { loss }
     return { failure: sentences(CLOSE_FAILED, ...failures.map(describe)) }
   }
 
-  private afterLoss({ reason, message }: OwnerLoss): void {
+  private afterLoss({ ran }: Attempt, { reason, message }: OwnerLoss): void {
     if (reason !== OwnerLossReason.Superseded) {
-      this.publish({ phase: Phase.Failed, ...lossFailure({ reason, message }) })
+      const failed = lossFailure({ reason, message }, ran)
+      this.publish({ phase: Phase.Failed, ...failed })
+      // Such a start runs nothing, so a new page takes over by itself. That page has not lived yet:
+      // if its own start fails the same way, it says so instead of loading again and again.
+      if (reason === OwnerLossReason.Fault && !ran && this.lived)
+        void this.startInNewPage(RELOADING_MESSAGE, failed)
       return
     }
     this.restart = RESTART_MESSAGE
@@ -854,20 +988,20 @@ export class Session {
     // Requests held at a gate fail before the runtime reports why; the reason decides.
     const { loss, failure: disposeFailure } = this.outcome(attempt)
     if (loss) {
-      this.afterLoss(loss)
+      this.afterLoss(attempt, loss)
       return
     }
     const fields = failedFields(error)
-    if (
-      !disposeFailure &&
-      plan.retryHandoff !== false &&
-      fields.code === VfsErrorCode.StorageHandoffTimeout
-    ) {
+    const { retried = [] } = plan
+    const { code } = fields
+    const again = code && !retried.includes(code) ? RETRIED_ONCE[code] : undefined
+    if (code && again && !disposeFailure) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
-      this.retry = { ...plan, retryHandoff: false }
-      this.publish({ phase: Phase.Booting, message: HANDOFF_RETRY_MESSAGE })
+      this.retry = { ...plan, retried: retried.concat(code) }
+      this.publish({ phase: Phase.Booting, message: again })
       return
     }
+    this.brokenTwice = retried.includes(VfsErrorCode.StorageRestartRequired)
     // Presence decides when this shows: once it ends, unless it goes on because the page hid
     // mid-start or another tab leads.
     const message = sentences(fields.message, disposeFailure)
@@ -1418,7 +1552,7 @@ export class Session {
     if (attempt.signal.aborted) return false
     const { loss, failure: disposeFailure } = this.outcome(attempt)
     if (loss) {
-      this.afterLoss(loss)
+      this.afterLoss(attempt, loss)
       return false
     }
     const message = sentences(failure, disposeFailure)
@@ -1499,7 +1633,7 @@ export class Session {
       this.closing = undefined
       // Decided once presence left: a user's close meanwhile stays closed.
       if (loss && options.yieldsToLoss && !this.stopped) {
-        this.afterLoss(loss)
+        this.afterLoss(attempt, loss)
         return
       }
       this.publishClosed(options, flushed, saved, loss ? loss.message : failure)

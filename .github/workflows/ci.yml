@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+concurrency:
+  # Every push runs the full suite. Replace only waiting pushes and keep PRs and reruns independent.
+  group: ci-${{ github.event_name == 'push' && github.run_attempt == '1' && github.ref || github.run_id }}
+  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-24.04
