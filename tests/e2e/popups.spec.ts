@@ -13,7 +13,7 @@ import {
   POPUP_SIZE,
 } from './popup-guests'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, openTerminalWindow } from './desktop'
-import { PHONE, snapshot, swipeHandle } from './phone'
+import { PHONE, restingBox, snapshot, swipeHandle } from './phone'
 import { clickWindow, runGuest, shownSurfaces, startGuest } from './shown-surfaces'
 import { test } from './workspace'
 
@@ -36,11 +36,18 @@ test('a popup shows the subsurfaces that its first commit brings', async ({ page
   await command(page, 'pwd', '/home/user')
 })
 
-/** Where the popup is, from the corner of its window. */
+/** The window's picture once the window has opened and come to rest. */
+async function windowAtRest(page: Page) {
+  const frame = page.locator('.wayland-window')
+  await expect.poll(() => frame.evaluate((el) => el.getAnimations().length)).toBe(0)
+  return restingBox(frame.locator('.wayland-surface-host'))
+}
+
+/** Where the popup is from the corner of its window, with the window at rest. */
 async function popupFromWindow(page: Page): Promise<{ x: number; y: number }> {
+  const window = await windowAtRest(page)
   // The canvas, so that no border around it counts.
   const popup = (await page.locator(`${POPUP} canvas`).boundingBox())!
-  const window = (await page.locator('.wayland-window .wayland-surface-host').boundingBox())!
   return { x: Math.round(popup.x - window.x), y: Math.round(popup.y - window.y) }
 }
 
@@ -165,9 +172,10 @@ for (const [screen, options] of [
         await buildPopupsAtOnceGuestWasm(leaving(MENU_ROOM), leaving(SUBMENU_ROOM)),
       )
       await expect(page.locator(`${POPUP}[data-surface="60"]`)).toBeVisible()
-      const window = (await page.locator('.wayland-window .wayland-surface-host').boundingBox())!
+      const window = await windowAtRest(page)
       const menu = { x: Math.min(window.x, MENU_ROOM), y: Math.min(window.y, MENU_ROOM) }
       const submenu = { x: Math.min(menu.x, SUBMENU_ROOM), y: Math.min(menu.y, SUBMENU_ROOM) }
+      // Nothing moved them after their first frame, though the window was still opening then.
       expect(await places()).toEqual([
         { surface: '50', ...menu },
         { surface: '60', ...submenu },
