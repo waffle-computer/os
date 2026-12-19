@@ -41,6 +41,7 @@ import {
   checkSupport,
   describe,
   endsWait,
+  isOutdated,
   failure as failedFields,
   lossFailure,
   OPFS,
@@ -51,6 +52,7 @@ import {
   WORKSPACE,
 } from './storage'
 import type { ShellSignal, StartupOptions } from './shell-startup'
+import { TerminalClosures } from './terminal-closures'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
 
@@ -60,6 +62,7 @@ export interface Platform {
   probeRuntimeSupport(): Promise<RuntimeSupport>
   eraseCorrupt: WorkspacesApi['eraseCorrupt']
   joinWorkspace: typeof joinWorkspace
+  reloadPage(): void
 }
 
 export interface HostConfirmationPort {
@@ -95,6 +98,7 @@ const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
 const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const BOOT_FAILED = 'Waffle OS did not boot.'
+const RELOADING_MESSAGE = 'Loading the page again.'
 const CLOSE_FAILED = 'Could not close the workspace.'
 
 /** What one boot of this page's runtime does. */
@@ -115,6 +119,9 @@ function aborted(signal: AbortSignal): Promise<void> {
 
 function ignore(): void {}
 
+/** Only failures to start the shell carry a second argument. */
+type TerminalFailureHandler = (message: string, startup?: { readonly errno?: number }) => void
+
 interface TrackedTerminal {
   readonly key: string
   readonly tty: string
@@ -128,7 +135,7 @@ interface TrackedTerminal {
   closed: boolean
   drainPromise?: Promise<void>
   onExited?: () => void
-  onFailed?: (error: string) => void
+  onFailed?: TerminalFailureHandler
 }
 
 function terminalKey(tty: string, generation: number): string {
@@ -213,6 +220,7 @@ export class Session {
   private readonly startup: StartupOptions = { parked: () => this.attempt.parked }
   private readonly primaryIo = new TerminalIo(undefined, this.startup)
   private readonly terminals = new Map<string, TrackedTerminal>()
+  private readonly terminalClosures = new TerminalClosures()
   private readonly terminalDrains = new Set<Promise<void>>()
   private nextBootId = 1
   /** The boot under way or last run; it owns the runtime and any loss that runtime reports. */
@@ -246,6 +254,8 @@ export class Session {
   private recovering = false
   /** The user closed the session: nothing joins presence again until the next start. */
   private stopped = false
+  /** The site's data was cleared under this page: only a new page can run the workspace again. */
+  private outdated = false
   /** The boot under way inside a presence start; closing waits for it. */
   private leading?: Promise<unknown>
   private settling?: PromiseWithResolvers<void>
@@ -333,9 +343,15 @@ export class Session {
     this.publish({ ...this.state, ...fields })
   }
 
-  /** Join the workspace's presence: lead and boot, or follow the tab that leads. */
+  /**
+   * Join the workspace's presence: lead and boot, or follow the tab that leads. A page that cannot
+   * run the workspace again loads itself anew instead.
+   */
   open(): Promise<void> {
-    return this.start(() => this.join({}))
+    if (!this.outdated || this.closing) return this.start(() => this.join({}))
+    this.publish({ phase: Phase.Booting, message: RELOADING_MESSAGE })
+    this.platform.reloadPage()
+    return Promise.resolve()
   }
 
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
@@ -499,7 +515,9 @@ export class Session {
    * the session caused itself were already shown; a close under way settles the rest.
    */
   private presenceEnded(membership: PresenceMembership, error: Error | undefined): void {
-    if (!this.belongs(membership) || this.closing) return
+    if (!this.belongs(membership)) return
+    if (error && isOutdated(error)) this.outdated = true
+    if (this.closing) return
     const { failed, retry } = this
     this.failed = undefined
     this.retry = undefined
@@ -604,6 +622,9 @@ export class Session {
       signal.throwIfAborted()
 
       this.waiting = new AbortController()
+      this.waiting.signal.addEventListener('abort', () => this.terminalClosures.clear(), {
+        once: true,
+      })
       this.demos = new PreviewDemos()
       this.image = new Provisioner(
         runtime.filesystem,
@@ -783,6 +804,7 @@ export class Session {
    */
   private outcome(attempt: Attempt): { readonly loss?: OwnerLoss; readonly failure?: string } {
     const loss = attempt.takeLoss()
+    if (loss?.reason === OwnerLossReason.StorageLost) this.outdated = true
     const failures = attempt.takeFailures()
     if (loss || failures.length === 0) return { loss }
     return { failure: sentences(CLOSE_FAILED, ...failures.map(describe)) }
@@ -912,11 +934,18 @@ export class Session {
     }
   }
 
-  private finishTerminalDrain(boot: BootedSystem, entry: TrackedTerminal, failure?: string): void {
+  private finishTerminalDrain(
+    boot: BootedSystem,
+    entry: TrackedTerminal,
+    failure?: string,
+    startup?: { readonly errno?: number },
+  ): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
-        if (this.booted !== boot || entry.callerClosed) return
-        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure))
+        if (this.booted !== boot || this.hostControl !== entry.hostControl) return
+        // A close during the handshake kept the master until init replied. It is free now.
+        if (entry.callerClosed) return this.terminalClosures.finish(entry.key)
+        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, startup))
         notifySafely(entry.onExited)
       }),
     )
@@ -930,7 +959,10 @@ export class Session {
     if (this.booted !== boot || this.hostControl !== hostControl) return
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
-    if (!entry) return
+    if (!entry) {
+      if (event.event !== LifecycleEvent.TtyStarted) this.terminalClosures.finish(key)
+      return
+    }
     if (event.event === LifecycleEvent.TtyStarted) {
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
@@ -939,18 +971,21 @@ export class Session {
     entry.handshakeDone = true
     entry.closed = true
     this.terminals.delete(key)
-    const failure = event.event === LifecycleEvent.TtyFailed ? event.error : undefined
-    this.finishTerminalDrain(boot, entry, failure)
+    const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
+    this.finishTerminalDrain(boot, entry, failure?.error, failure)
   }
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
     if (this.booted !== boot || this.hostControl !== hostControl) return
+    this.terminalClosures.clear()
+    const reason =
+      this.attempt.requestedPower === undefined ? 'Init lifecycle channel disconnected.' : undefined
     for (const entry of Array.from(this.terminals.values())) {
       if (entry.handshakeDone || entry.closed) continue
       entry.handshakeDone = true
       entry.closed = true
       this.terminals.delete(entry.key)
-      this.finishTerminalDrain(boot, entry, 'Init lifecycle channel disconnected.')
+      this.finishTerminalDrain(boot, entry, reason)
     }
   }
 
@@ -980,6 +1015,13 @@ export class Session {
   }
 
   private closeTrackedTerminal(entry: TrackedTerminal): Promise<void> {
+    if (
+      !entry.closed &&
+      !entry.callerClosed &&
+      this.canAdmitExtraTerminal(entry.boot, entry.hostControl)
+    ) {
+      this.terminalClosures.start(entry.key)
+    }
     entry.callerClosed = true
     if (entry.closed) return entry.drainPromise ?? Promise.resolve()
     if (!entry.handshakeDone && entry.hostControl.lifecycleAvailable) {
@@ -998,14 +1040,19 @@ export class Session {
     return entry.drainPromise
   }
 
-  private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
+  /** Init stops accepting terminal requests before the guest finishes powering down. */
+  get canOpenTerminal(): boolean {
     return (
-      this.booted === boot &&
-      this.hostControl === hostControl &&
-      hostControl.lifecycleAvailable &&
+      this.booted !== undefined &&
+      this.hostControl?.lifecycleAvailable === true &&
+      this.attempt.requestedPower === undefined &&
       !this.closing &&
       this.state.phase === Phase.Ready
     )
+  }
+
+  private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
+    return this.booted === boot && this.hostControl === hostControl && this.canOpenTerminal
   }
 
   async openExtraTerminal(
@@ -1013,24 +1060,18 @@ export class Session {
     callbacks: {
       readonly output: OutputSink
       readonly onExited: () => void
-      readonly onFailed?: (error: string) => void
+      readonly onFailed?: TerminalFailureHandler
+      readonly cancelled?: () => boolean
     },
   ): Promise<ManagedTerminalPort | null> {
     const boot = this.booted
     const hostControl = this.hostControl
-    if (!boot || !hostControl || !this.canAdmitExtraTerminal(boot, hostControl)) {
-      return null
-    }
-
-    const tty = boot.openTerminal(geometry)
-    let ready: { readonly slavePath: string; readonly generation: number }
-    try {
-      ready = await tty.ready
-    } catch {
-      tty.close()
-      return null
-    }
-    if (!this.canAdmitExtraTerminal(boot, hostControl)) {
+    if (!boot || !hostControl) return null
+    const canOpen = () => this.canAdmitExtraTerminal(boot, hostControl)
+    const opened = await this.terminalClosures.open(boot, geometry, canOpen, callbacks.cancelled)
+    if (!opened) return null
+    const { tty, ready } = opened
+    if (!canOpen()) {
       tty.close()
       return null
     }
@@ -1055,7 +1096,7 @@ export class Session {
     io.attach(tty)
     this.terminals.set(key, entry)
     const sent = await hostControl.sendOpenTty(ready.slavePath, ready.generation)
-    if (!sent || entry.closed || !this.canAdmitExtraTerminal(boot, hostControl)) {
+    if (!sent || entry.closed || !canOpen()) {
       entry.callerClosed = true
       entry.closed = true
       this.terminals.delete(key)
@@ -1092,6 +1133,7 @@ export class Session {
       await boot.result.catch(ignore)
       return
     }
+    this.terminalClosures.clear()
     const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
     if (!sent) {
       await boot.forceStop().catch(() => {})
