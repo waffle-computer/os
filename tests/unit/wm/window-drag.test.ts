@@ -730,8 +730,113 @@ describe('Alt+Shift and a press anywhere in a window', () => {
     }
     expect(passes(LayoutMode.Scrolling, { ctrlKey: true })).toEqual(['pointerdown'])
     expect(passes(LayoutMode.Scrolling, { shiftKey: false })).toEqual(['pointerdown'])
-    expect(passes(LayoutMode.Scrolling, { button: 2 })).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, { button: 2, buttons: 2 })).toEqual(['pointerdown'])
     expect(passes(LayoutMode.Scrolling, { pointerType: 'touch' })).toEqual(['pointerdown'])
+  })
+})
+
+describe('A drag with a second mouse button down', () => {
+  /** What a release is while another button is down: in Chromium and Firefox, and in WebKit. */
+  const releases = ['pointermove', 'pointerup']
+  const cases = LAYOUTS.flatMap((layout) => releases.map((release) => ({ layout, release })))
+
+  /** The left button holds `c1` over `c2`, and the right one goes down too. */
+  function chord(layout: LayoutModeValue) {
+    const h = open(layout, ['c1', 'c2'])
+    const { move, up } = take(h, 'c1')
+    move(900, 300)
+    const send = (type: string, x: number, button: number, buttons: number) =>
+      void h.doc.body.dispatchEvent(pointer(type, x, 300, { button, buttons }))
+    send('pointermove', 900, 2, 3)
+    return { h, move, up, send }
+  }
+
+  /** The windows after a drop there with one button. */
+  function dropped(layout: LayoutModeValue) {
+    const h = open(layout, ['c1', 'c2'])
+    const { move, up } = take(h, 'c1')
+    move(900, 300)
+    up(900, 300)
+    expect(h.log.reports).toHaveLength(1)
+    return look(h)
+  }
+
+  for (const { layout, release } of cases) {
+    test(`goes on when the right one comes up with a ${release}, in ${layout}`, () => {
+      const { h, move, up, send } = chord(layout)
+      send(release, 900, 2, 1)
+      expect(h.held).toBe('c1')
+      expect(h.log.reports).toEqual([])
+      const { x } = pose(h, 'c1')
+      move(860, 300)
+      h.clock.tick()
+      expect(pose(h, 'c1').x).toBeLessThan(x)
+      move(900, 300)
+      up(900, 300)
+      expect(h.held).toBeNull()
+      expect(look(h)).toEqual(dropped(layout))
+    })
+
+    test(`drops when the left one comes up first with a ${release}, in ${layout}`, () => {
+      const { h, send } = chord(layout)
+      send(release, 900, 0, 2)
+      expect(h.held).toBeNull()
+      expect(look(h)).toEqual(dropped(layout))
+      // The right button is still down, and has nothing to hold.
+      send('pointermove', 500, -1, 2)
+      send('pointerup', 500, 2, 0)
+      expect(look(h)).toEqual(dropped(layout))
+      expect(h.log.reports).toHaveLength(1)
+    })
+  }
+
+  /** What the app of `c2` hears of a mouse that no element has captured, and of its menu. */
+  function below(h: ViewHarness) {
+    const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
+    const events: string[] = []
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'contextmenu']) {
+      canvas.addEventListener(type, () => events.push(type))
+    }
+    const send = (type: string, button: number, buttons: number) => {
+      const event = pointer(type, 900, 300, { button, buttons })
+      canvas.dispatchEvent(event)
+      return event
+    }
+    return { events, send }
+  }
+
+  for (const layout of LAYOUTS) {
+    test(`is never heard by the app below, though the capture ends early, in ${layout}`, () => {
+      const { h } = chord(layout)
+      const { events, send } = below(h)
+      expect(send('contextmenu', 2, 3).defaultPrevented).toBe(true)
+      send('pointerup', 2, 1)
+      send('pointermove', -1, 1)
+      // WebKit calls the second time that the right one goes down a press of its own.
+      send('pointerdown', 2, 3)
+      send('pointermove', -1, 3)
+      expect(h.held).toBe('c1')
+      send('pointerup', 0, 2)
+      expect(look(h)).toEqual(dropped(layout))
+      send('pointermove', -1, 2)
+      send('pointerup', 2, 0)
+      expect(events).toEqual([])
+      send('pointermove', -1, 0)
+      expect(send('contextmenu', 2, 2).defaultPrevented).toBe(false)
+      expect(events).toEqual(['pointermove', 'contextmenu'])
+    })
+  }
+
+  test('is not heard by the app below after Escape either, until the button is up', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    take(h, 'c1').move(900, 300)
+    const { events, send } = below(h)
+    h.doc.body.dispatchEvent(escape())
+    send('pointermove', -1, 1)
+    send('pointerup', 0, 0)
+    expect(events).toEqual([])
+    send('pointermove', -1, 0)
+    expect(events).toEqual(['pointermove'])
   })
 })
 

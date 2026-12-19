@@ -303,6 +303,29 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(rectOf(h, 't1')).toEqual({ ...start, width: start.width + 30 })
   })
 
+  // Another button down makes a release a move in Chromium and Firefox, but not in WebKit.
+  for (const release of ['pointermove', 'pointerup']) {
+    test(`a resize follows the left button alone, where a ${release} lets one of two go`, () => {
+      const { h, seHandle } = createWmHarness()
+      const send = (type: string, x: number, button: number, buttons: number) => {
+        const init = { pointerType: 'mouse', clientX: x, clientY: 400, button, buttons }
+        h.doc.body.dispatchEvent(new FakeEvent(type, init))
+      }
+      down(seHandle, 500, 400)
+      send('pointermove', 500, 2, 3)
+      send(release, 500, 2, 1)
+      expect(h.engine.interacting).toBe(true)
+      send('pointermove', 540, -1, 1)
+      h.clock.tick()
+      expect(h.log.configures.at(-1)!.width).toBe(440)
+      send('pointermove', 540, 2, 3)
+      send(release, 540, 0, 2)
+      expect(h.engine.interacting).toBe(false)
+      const { width, states } = h.log.configures.at(-1)!
+      expect({ width, states }).toEqual({ width: 440, states: [WindowStateFlag.Activated] })
+    })
+  }
+
   test('a second touch does not replace the primary pointer that adopt() follows', () => {
     const { h } = createWmHarness()
     const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!

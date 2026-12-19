@@ -300,6 +300,72 @@ test('an app hears nothing of an Alt+Shift press until every button is up', asyn
     .toEqual(['pointermove', 'pointerdown', 'pointerup', 'click'])
 })
 
+/** What the apps hear of the mouse's buttons, and each menu that the browser wants to open. */
+function watchButtons(page: Page) {
+  return page.evaluateHandle(() => {
+    const heard: string[] = []
+    const menus: Event[] = []
+    const hear = (event: Event) => {
+      const { type, button, buttons } = event as PointerEvent
+      if (button !== -1 || buttons !== 0) heard.push(`${type} ${button} ${buttons}`)
+    }
+    for (const app of document.querySelectorAll('.wos-win-body')) {
+      for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+        app.addEventListener(type, hear, { capture: true })
+      }
+    }
+    window.addEventListener('contextmenu', (event) => menus.push(event), { capture: true })
+    return { heard, menus }
+  })
+}
+
+for (const first of ['left', 'right'] as const) {
+  test(`two buttons down: the ${first} one comes up first, and the left one drops`, async ({
+    page,
+  }) => {
+    const desktop = await openDesktop(page)
+    const second = await openTerminalWindow(page, desktop)
+    const watched = await watchButtons(page)
+
+    /** Drags the second window to `to` with the right button down for a part of the way. */
+    const drag = async (to: { x: number; y: number }) => {
+      await take(page, second)
+      await page.mouse.move(to.x, to.y, { steps: 6 })
+      await page.mouse.down({ button: 'right' })
+      await page.mouse.up({ button: first })
+      if (first === 'right') {
+        await page.mouse.move(to.x + 30, to.y + 30)
+        await page.mouse.move(to.x, to.y, { steps: 3 })
+        await expect(held(page)).toHaveAttribute('data-window-id', second)
+        await page.mouse.up()
+      }
+      await expectNoDrag(page)
+      if (first === 'right') return
+      await page.mouse.move(to.x + 30, to.y + 30, { steps: 3 })
+      await page.mouse.up({ button: 'right' })
+    }
+
+    const start = await rectOf(page, second)
+    await drag({ x: start.x + GRIP.x - 70, y: start.y + GRIP.y + 45 })
+    await expectRect(page, second, { ...start, x: start.x - 70, y: start.y + 45 })
+    await expect(announcement(page)).toHaveText(/ moved$/)
+
+    await setLayout(page, desktop, LayoutMode.Tiling)
+    const [tile, other] = [await rectOf(page, second), await rectOf(page, FIRST_TERMINAL)]
+    await drag({ x: other.x + other.width / 2, y: other.y + other.height / 2 })
+    await expectRect(page, second, other)
+    await expectRect(page, FIRST_TERMINAL, tile)
+    await expect(announcement(page)).toHaveText(/ swapped with /)
+
+    const { heard, menus } = await watched.evaluate((seen) => ({
+      heard: seen.heard,
+      menus: seen.menus.map((event) => event.defaultPrevented),
+    }))
+    expect(heard).toEqual([])
+    expect(menus).toEqual([true, true])
+  })
+}
+
 test.describe('on a tablet', () => {
   test.use({ hasTouch: true })
 
