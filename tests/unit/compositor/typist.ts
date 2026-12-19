@@ -56,8 +56,10 @@ export class Typist {
     return key === null ? null : this.press(code, key, held)
   }
 
-  /** The same for a key of the keypad, which always does something. */
-  typeOnKeypad(code: string, held: Held = {}) {
+  /** The same for a key of the keypad, which always does something. AltGr is not on every keyboard. */
+  typeOnKeypad(code: string, { third = false, ...others }: Held = {}) {
+    const hasThirdLevel = this.#system === System.Mac || rightAltOf(this.keyboard) === 'AltGraph'
+    const held: Held = { ...others, third: third && hasThirdLevel }
     const key = keypadKeyOf(this.keyboard, this.#system, code, held)
     return this.press(code, key, keypadHeld(this.#system, held))
   }
