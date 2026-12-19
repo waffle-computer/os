@@ -13,6 +13,20 @@ export const LayoutMode = {
 
 export type LayoutModeValue = (typeof LayoutMode)[keyof typeof LayoutMode]
 
+/** How a phone's window picker lays its cards out. */
+export const CardLook = {
+  /** Cards tuck away behind each other on the left. */
+  Stacked: 'stacked',
+  /** Every card stands apart from the next one. */
+  SideBySide: 'side-by-side',
+  /** Every card lies a little over the one to its left. */
+  Overlap: 'overlap',
+} as const
+
+export type CardLookValue = (typeof CardLook)[keyof typeof CardLook]
+
+export const DEFAULT_CARD_LOOK: CardLookValue = CardLook.Stacked
+
 export const WindowStateFlag = {
   Maximized: 1,
   Fullscreen: 2,

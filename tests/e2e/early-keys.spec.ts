@@ -17,6 +17,7 @@ test.describe.configure({ timeout: 180_000 })
 interface Press {
   readonly key: string
   readonly code: string
+  readonly keyCode?: number
   readonly ctrlKey?: boolean
   readonly altKey?: boolean
   readonly shiftKey?: boolean
@@ -88,6 +89,14 @@ const presses: readonly Press[] = keys
   )
   .filter((press) => !isWmChord(press))
 
+// Dvorak V and K, then Russian М and Hebrew ה on the US V key.
+const layoutKeys: readonly Press[] = [
+  { key: 'v', code: 'Period', keyCode: 86, ctrlKey: true },
+  { key: 'k', code: 'KeyV', keyCode: 75, ctrlKey: true },
+  { key: 'м', code: 'KeyV', keyCode: 86, ctrlKey: true },
+  { key: 'ה', code: 'KeyV', keyCode: 86, ctrlKey: true },
+]
+
 /** Keys the early field leaves to the browser, whatever a terminal does with them. */
 const browserKeys: readonly Press[] = [
   { key: 'Tab', code: 'Tab' },
@@ -102,6 +111,7 @@ const browserKeys: readonly Press[] = [
 const KEYS = browserKeys.concat(
   presses.filter(isInterrupt).toReversed(),
   presses.filter((press) => !isInterrupt(press)),
+  layoutKeys,
 )
 
 const PASTES: readonly string[] = [

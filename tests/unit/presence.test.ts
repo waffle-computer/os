@@ -5,7 +5,7 @@ import type { bootImage } from '../../src/session/boot'
 import { LEADER_CLOSED_MESSAGE } from '../../src/session/presence'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
-import { fixture, type FakePresence } from './fixture'
+import { fixture, RELOAD, type FakePresence } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
 
@@ -197,6 +197,19 @@ test('storage a suspended tab holds shows while booting, and clears once the pag
   expect(harness.session.state).toMatchObject({ phase: Phase.Booting, wait: Wait.SuspendedLeader })
   expect(harness.session.state.message).toContain('suspended tab')
   release.resolve()
+  await opened
+  expect(harness.session.state.phase).toBe(Phase.Ready)
+  expect(harness.session.state.wait).toBeUndefined()
+  await harness.session.close()
+})
+
+test('a page waiting for a tab from before a clear says so until it starts', async () => {
+  const harness = fixture()
+  const { opened, presence } = await following(harness)
+  presence.set({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Booting, wait: Wait.OldPage })
+  expect(harness.session.state.message).toContain('Close that tab')
+  presence.start()
   await opened
   expect(harness.session.state.phase).toBe(Phase.Ready)
   expect(harness.session.state.wait).toBeUndefined()
@@ -552,6 +565,43 @@ test('a close while a closed session leaves its presence is the one in flight', 
   // An open during a close settles with it, without opening.
   expect(harness.presences).toHaveLength(1)
   expect(harness.session.state.phase).toBe(Phase.Closed)
+})
+
+/** What the runtime's presence ends with in a page from before the site's data was cleared. */
+const outdated = () =>
+  Object.assign(new Error('Reload the page to open the workspace again.'), {
+    code: VfsErrorCode.OwnerLost,
+  })
+
+test('a follower that is told of a clear says to reload, and Retry loads the page again', async () => {
+  const harness = fixture()
+  const { opened, presence } = await following(harness)
+  presence.follow()
+  await opened
+  presence.end(outdated())
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    message: 'Reload the page to open the workspace again.',
+    remedy: Remedy.Retry,
+  })
+  await harness.session.open()
+  expect(harness.events).toEqual([RELOAD])
+  expect(harness.presences).toHaveLength(1)
+})
+
+test('a presence that ended while it was joined fails the start instead of leaving it booting', async () => {
+  const harness = fixture()
+  const { joinWorkspace } = harness.platform
+  harness.presenceControl.autoStart = false
+  harness.platform.joinWorkspace = (workspace, options) => {
+    const presence = joinWorkspace(workspace, options) as FakePresence
+    presence.state = { role: PresenceRole.Ended, error: outdated() }
+    return presence
+  }
+  await harness.session.open()
+  expect(harness.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Retry })
+  await harness.session.open()
+  expect(harness.events).toEqual([RELOAD])
 })
 
 test('a superseded session that follows another tab fails when presence then fails', async () => {

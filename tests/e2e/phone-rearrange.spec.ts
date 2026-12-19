@@ -13,15 +13,17 @@ import {
   heldWindow,
   liftTouch,
   moveTouch,
+  openOn,
   openOverview,
   openTerminals,
   PHONE,
   pickUpCard,
   restingBox,
   snapshot,
+  terminals,
+  type Point,
   visiblePart,
   WIDTH,
-  type Point,
 } from './phone'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { test } from './workspace'
@@ -31,16 +33,7 @@ test.use(PHONE)
 /** Longer than a dropped card takes to settle. */
 const LANDING_FRAMES = 60
 
-const terminals = (count: number) => Array.from({ length: count }, (_, i) => `terminal-${i + 1}`)
 const overviewOpen = async (page: Page) => (await snapshot(page)).overviewOpen
-
-/** Opens the picker, and pans it to card `id`. */
-async function openOn(page: Page, id: string): Promise<void> {
-  await openOverview(page)
-  await card(page, id).focus()
-  await expectCentred(card(page, id))
-  await restingBox(card(page, id))
-}
 
 /** The distance between neighbouring cards now, from two that are neither held nor beside it. */
 async function pitch(page: Page, left: string, right: string): Promise<number> {
@@ -56,33 +49,34 @@ test('a held card goes where it is dropped, and stays there as apps switch', asy
   const from = await visiblePart(card(page, FIRST_TERMINAL))
   await pickUpCard(page, FIRST_TERMINAL, from)
   const step = await pitch(page, 'terminal-2', 'terminal-3')
-  // The strip zooms out until three whole cards fit.
-  expect(step).toBeLessThanOrEqual(WIDTH / 2 - 60)
-  expect((await card(page, 'terminal-2').boundingBox())!.width).toBeLessThan(full * 0.6)
+  // The strip zooms out until enough of the cards on either side shows to aim for.
+  const small = (await card(page, 'terminal-2').boundingBox())!.width
+  expect(small).toBeLessThan(full * 0.7)
+  expect(WIDTH / 2 - (step - small / 2)).toBeGreaterThan(80)
 
-  const to = { x: from.x + 2 * step, y: from.y - 30 }
+  const to = { x: from.x + step, y: from.y - 30 }
   const held = (await centre(card(page, FIRST_TERMINAL))).x
   await moveTouch(page, from, to)
-  // It follows the finger, and both cards it passed have made room.
+  // It follows the finger, and the card it passed has made room.
   await expect
     .poll(async () => (await centre(card(page, FIRST_TERMINAL))).x)
-    .toBeCloseTo(held + 2 * step, 0)
+    .toBeCloseTo(held + step, 0)
   await expect
-    .poll(async () => (await centre(card(page, 'terminal-3'))).x)
-    .toBeLessThan(from.x + step)
+    .poll(async () => (await centre(card(page, 'terminal-2'))).x)
+    .toBeLessThan(from.x + step / 2)
   expect((await snapshot(page)).windowIds).toEqual(terminals(4))
 
   await liftTouch(page, to)
-  const order = ['terminal-2', 'terminal-3', FIRST_TERMINAL, 'terminal-4']
+  const order = ['terminal-2', FIRST_TERMINAL, 'terminal-3', 'terminal-4']
   await expect.poll(() => cardOrder(page)).toEqual(order)
   expect((await snapshot(page)).windowIds).toEqual(order)
   await expectCentred(card(page, FIRST_TERMINAL))
   await expect(heldWindow(page)).toHaveCount(0)
   await expect
     .poll(async () => Math.round((await card(page, FIRST_TERMINAL).boundingBox())!.width))
-    .toBe(Math.round(full))
+    .toBeGreaterThanOrEqual(Math.round(full))
   expect(await overviewOpen(page)).toBe(true)
-  await expect(page.locator('.wos-wm-announcement')).toHaveText(/^.+, 3 of 4$/)
+  await expect(page.locator('.wos-wm-announcement')).toHaveText(/^.+, 2 of 4$/)
 
   for (const id of ['terminal-4', 'terminal-2']) {
     await card(page, id).focus()
@@ -106,13 +100,8 @@ test('a card at one end of eight goes to the other end by the edge of the screen
     await pickUpCard(page, FIRST_TERMINAL, from)
     await moveTouch(page, from, to)
     const beside = card(page, x === 0 ? 'terminal-2' : 'terminal-8')
-    // The last card it passes is all on screen once the strip stops, on either side.
-    await expect
-      .poll(async () => {
-        const box = (await beside.boundingBox())!
-        return box.x >= 0 && box.x + box.width <= WIDTH
-      })
-      .toBe(true)
+    // Most of the last card it passes is on screen once the strip stops, on either side.
+    await expect.poll(async () => Math.abs((await centre(beside)).x - WIDTH / 2)).toBeLessThan(140)
     await restingBox(beside)
     await liftTouch(page, to)
   }
@@ -149,7 +138,7 @@ test('a hold that ends where it began, or with Escape, changes nothing', async (
   expect((await snapshot(page)).windowIds).toEqual(terminals(3))
 })
 
-test('a held card, its title and its border are over every other card until it lands', async ({
+test('a held card, its title and its edge are over every other card until it lands', async ({
   page,
 }) => {
   await openDesktop(page)
@@ -157,7 +146,10 @@ test('a held card, its title and its border are over every other card until it l
   await openOn(page, 'terminal-3')
   const at = await visiblePart(card(page, 'terminal-3'))
   const all = { title: 1, border: 1 }
-  /** Holds the last card partly over a neighbour: `+ Term` to its right, an app to its left. */
+  /**
+   * Holds the last card partly over a neighbour: `+ Term` to its right, far enough for the name to
+   * reach it, or an app to its left.
+   */
   const holdOver = async (dx: number, dy: number) => {
     await pickUpCard(page, 'terminal-3', at)
     const to = { x: at.x + dx, y: at.y + dy }
@@ -167,8 +159,8 @@ test('a held card, its title and its border are over every other card until it l
     return to
   }
   for (const [dx, dy] of [
-    [60, 90],
-    [60, -40],
+    [140, 90],
+    [140, -40],
     [-60, 90],
     [-60, -40],
   ] as const) {
@@ -221,7 +213,7 @@ test('a real touch that rests picks a card up and carries it', async ({ page, br
   await expect(heldWindow(page)).toHaveAttribute('data-window-id', 'terminal-2')
   // Chromium takes its own long press a little later, and leaves the touch alone.
   await page.waitForTimeout(800)
-  for (let dx = 10; dx <= 110; dx += 10) await touch('touchMove', { x: from.x + dx, y: from.y })
+  for (let dx = 10; dx <= 130; dx += 10) await touch('touchMove', { x: from.x + dx, y: from.y })
   await touch('touchEnd')
   await expect.poll(() => cardOrder(page)).toEqual([FIRST_TERMINAL, 'terminal-3', 'terminal-2'])
   expect(await overviewOpen(page)).toBe(true)

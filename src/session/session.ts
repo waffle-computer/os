@@ -41,6 +41,7 @@ import {
   checkSupport,
   describe,
   endsWait,
+  isOutdated,
   failure as failedFields,
   lossFailure,
   OPFS,
@@ -61,6 +62,7 @@ export interface Platform {
   probeRuntimeSupport(): Promise<RuntimeSupport>
   eraseCorrupt: WorkspacesApi['eraseCorrupt']
   joinWorkspace: typeof joinWorkspace
+  reloadPage(): void
 }
 
 export interface HostConfirmationPort {
@@ -96,6 +98,7 @@ const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
 const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const BOOT_FAILED = 'Waffle OS did not boot.'
+const RELOADING_MESSAGE = 'Loading the page again.'
 const CLOSE_FAILED = 'Could not close the workspace.'
 
 /** What one boot of this page's runtime does. */
@@ -251,6 +254,8 @@ export class Session {
   private recovering = false
   /** The user closed the session: nothing joins presence again until the next start. */
   private stopped = false
+  /** The site's data was cleared under this page: only a new page can run the workspace again. */
+  private outdated = false
   /** The boot under way inside a presence start; closing waits for it. */
   private leading?: Promise<unknown>
   private settling?: PromiseWithResolvers<void>
@@ -338,9 +343,15 @@ export class Session {
     this.publish({ ...this.state, ...fields })
   }
 
-  /** Join the workspace's presence: lead and boot, or follow the tab that leads. */
+  /**
+   * Join the workspace's presence: lead and boot, or follow the tab that leads. A page that cannot
+   * run the workspace again loads itself anew instead.
+   */
   open(): Promise<void> {
-    return this.start(() => this.join({}))
+    if (!this.outdated || this.closing) return this.start(() => this.join({}))
+    this.publish({ phase: Phase.Booting, message: RELOADING_MESSAGE })
+    this.platform.reloadPage()
+    return Promise.resolve()
   }
 
   /** Erase a workspace that failed with CORRUPT_DISK, then boot an empty one. */
@@ -504,7 +515,9 @@ export class Session {
    * the session caused itself were already shown; a close under way settles the rest.
    */
   private presenceEnded(membership: PresenceMembership, error: Error | undefined): void {
-    if (!this.belongs(membership) || this.closing) return
+    if (!this.belongs(membership)) return
+    if (error && isOutdated(error)) this.outdated = true
+    if (this.closing) return
     const { failed, retry } = this
     this.failed = undefined
     this.retry = undefined
@@ -791,6 +804,7 @@ export class Session {
    */
   private outcome(attempt: Attempt): { readonly loss?: OwnerLoss; readonly failure?: string } {
     const loss = attempt.takeLoss()
+    if (loss?.reason === OwnerLossReason.StorageLost) this.outdated = true
     const failures = attempt.takeFailures()
     if (loss || failures.length === 0) return { loss }
     return { failure: sentences(CLOSE_FAILED, ...failures.map(describe)) }

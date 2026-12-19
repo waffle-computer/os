@@ -7,6 +7,8 @@ import {
   WmCommandKind,
   WmEngine,
   WmViews,
+  type CardFooter,
+  type CardLookValue,
   type FrameClock,
   type HostedKeys,
   type KeyboardClient,
@@ -64,9 +66,13 @@ export class ShellWm {
   /** Any coarse pointer: with a narrow stage, the output is a phone. */
   readonly #coarse: MediaQueryList
 
-  /** Draws into `stage` and watches its size for as long as `signal` is live. */
+  /**
+   * Draws into `stage`, with `footer` under it, and watches its size for as long as `signal` is
+   * live.
+   */
   constructor(
     stage: HTMLElement,
+    footer: CardFooter,
     shell: ShellModeValue,
     callbacks: ShellWmCallbacks,
     signal: AbortSignal,
@@ -100,6 +106,7 @@ export class ShellWm {
       onToggleConsole: () => callbacks.toggleConsole(),
       onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
+      footer,
     })
     this.compositorPort = {
       run: (commands) => this.engine.run(commands),
@@ -130,6 +137,11 @@ export class ShellWm {
 
   setLayout(layout: LayoutModeValue): void {
     this.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
+  }
+
+  /** How a phone's window picker lays out its cards. */
+  setCardLook(look: CardLookValue): void {
+    this.views.setCardLook(look)
   }
 
   updateViewport(): void {

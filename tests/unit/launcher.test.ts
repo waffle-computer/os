@@ -6,14 +6,22 @@ import {
   type LauncherActions,
 } from '../../src/ui/shell/launcher'
 import type { ShellWm } from '../../src/ui/shell/wm'
-import { LayoutMode, WmCommandKind, type LayerEntry } from '../../src/wm'
-import { FakeEvent, type FakeElement, type FakeEventInit } from './wm/fake-dom'
+import {
+  CardLook,
+  DismissReason,
+  LayoutMode,
+  WmCommandKind,
+  type CardLookValue,
+  type LayerEntry,
+} from '../../src/wm'
+import { FakeElement, FakeEvent, type FakeEventInit } from './wm/fake-dom'
 import { createViews, type ViewHarness } from './wm/harness'
 
 const NO_ACTIONS: LauncherActions = {
   newTerminal: () => {},
   toggleConsole: () => {},
   setLayout: () => {},
+  setCardLook: () => {},
   reboot: () => {},
   powerOff: () => {},
   openChanged: () => {},
@@ -29,17 +37,19 @@ interface LauncherHarness {
 }
 
 /** A launcher on the window manager's fake document, with the shell surface it uses. */
-function openLauncher(live: boolean): LauncherHarness {
+function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): LauncherHarness {
   const h = createViews()
   const doc = h.doc as unknown as Document
   const wm = {
     keys: h.views.keys(doc)!,
     views: h.views,
     isOpen: (id: string) => h.engine.layers.some((layer) => layer.id === id),
+    closeLayer: (id: string) =>
+      h.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }]),
     openLayer: (layer: LayerEntry) => h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }]),
   } as unknown as ShellWm
   const abort = new AbortController()
-  const launcher = new Launcher(doc, wm, NO_ACTIONS, abort.signal)
+  const launcher = new Launcher(doc, wm, { ...NO_ACTIONS, ...actions }, abort.signal)
   h.doc.body.append(launcher.element as unknown as FakeElement)
   launcher.setLive(live)
   launcher.show()
@@ -106,3 +116,51 @@ describe('Launcher keys', () => {
     expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
   })
 })
+
+describe('Window picker looks', () => {
+  const items = (launcher: Launcher) => {
+    const found: FakeElement[] = []
+    ;(launcher.element as unknown as FakeElement).findFirst((el) => {
+      if (el.dataset.item === LauncherItem.CardLook) found.push(el)
+      return false
+    })
+    return found
+  }
+
+  test('a phone has them in place of the window layouts', () => {
+    const { launcher, key, focused } = openLauncher(true)
+    launcher.setPhone(true)
+    key({ key: 'ArrowDown', code: 'ArrowDown' })
+    key({ key: 'ArrowDown', code: 'ArrowDown' })
+    expect(focused()).toBe(LauncherItem.CardLook)
+    for (const { textContent } of items(launcher).slice(1)) {
+      key({ key: 'ArrowDown', code: 'ArrowDown' })
+      expect(documentOf(launcher).activeElement!.textContent).toBe(textContent)
+    }
+    key({ key: 'ArrowDown', code: 'ArrowDown' })
+    expect(focused()).toBe(LauncherItem.Reboot)
+  })
+
+  test('picking one closes the menu and asks for it, and the one in use is checked', () => {
+    const asked: CardLookValue[] = []
+    const { launcher } = openLauncher(true, { setCardLook: (look) => asked.push(look) })
+    launcher.setPhone(true)
+    launcher.setCardLook(CardLook.Overlap)
+    const checked = items(launcher).filter((el) => el.attributes.get('aria-checked') === 'true')
+    expect(checked.map((el) => el.textContent)).toEqual(['Overlapping'])
+    const restore = stubGlobal('HTMLElement', FakeElement)
+    items(launcher)[1]!.click()
+    restore()
+    expect(asked).toEqual([CardLook.SideBySide])
+    expect(launcher.open).toBe(false)
+  })
+})
+
+function stubGlobal(name: string, value: unknown): () => void {
+  Reflect.set(globalThis, name, value)
+  return () => Reflect.deleteProperty(globalThis, name)
+}
+
+function documentOf(launcher: Launcher) {
+  return (launcher.element as unknown as FakeElement).ownerDocument
+}

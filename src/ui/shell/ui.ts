@@ -22,6 +22,8 @@ export interface ShellUiContext {
   readonly stage: HTMLElement
   /** Holds `/dev/console` in every placement. */
   readonly console: HTMLElement
+  /** The row of touch keys under the stage. */
+  readonly touchKeys: HTMLElement
   readonly wm: ShellWm
   readonly terminals: Terminals
   readonly bar: ConfirmBar
