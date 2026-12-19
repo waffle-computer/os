@@ -547,31 +547,25 @@ test('one transient storage failure retries automatically on the saved workspace
   context,
   page,
 }) => {
-  await openWithoutClearing(page)
-  await save(page, OLD_FILE, 'old')
-  const previous = await volumePath(page)
-  await closeSession(page)
+  const saved = await haltSavedWorkspace(page)
   const opens = await failOpens(context, 1)
   await page.keyboard.press('Enter')
   await ready(page)
   expect(opens()).toBe(2)
-  expect(await volumePath(page)).toEqual(previous)
-  expect(await readFile(page, OLD_FILE)).toBe('old')
+  await expectIntact(page, saved.volume)
+  expect(saved.navigations).toEqual([])
 })
 
 test('a late Retry follows the writer that opened the intact workspace', async ({
   context,
   page,
 }) => {
-  await openWithoutClearing(page)
-  await save(page, OLD_FILE, 'old')
-  const previous = await volumePath(page)
-  await closeSession(page)
+  const saved = await haltSavedWorkspace(page)
   const opens = await failOpens(context, 2)
   await page.keyboard.press('Enter')
   await expectUnavailable(page)
   expect(opens()).toBe(2)
   const newer = await expectLateActionSafe(page, RETRY)
-  expect(await volumePath(newer)).toEqual(previous)
-  expect(await readFile(newer, OLD_FILE)).toBe('old')
+  await expectIntact(newer, saved.volume)
+  expect(saved.navigations).toEqual([])
 })
