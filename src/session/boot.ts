@@ -60,9 +60,10 @@ export async function bootImage(
   if (record?.image === image.id) checkMembership(record, image)
   else {
     if (pinned) throw new Error('Cannot upgrade during reset.')
-    record = record
+    const next = record
       ? await upgrade(fs, image, record, signal)
       : await publish(fs, { image, signal, additions: [] })
+    record = next.record
     await settle(fs, record, signal)
     const selected = record.generation
     held = await rooted(fs, (root) => management(root, selected))

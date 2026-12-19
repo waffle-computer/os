@@ -113,22 +113,23 @@ export class Provisioner {
       ),
     )
     joined.throwIfAborted()
-    await this.exclusive(async () => {
-      signal.throwIfAborted()
-      this.record = await publish(this.fs, {
-        image: this.image,
-        previous: this.record,
-        additions,
-        signal,
-      })
-      await this.afterPublish(additions, signal)
-    })
+    await this.exclusive(() => this.publishBatch(additions, signal, false))
   }
-  private async afterPublish(additions: readonly Payload[], signal: AbortSignal): Promise<void> {
+  private async publishBatch(additions: readonly Payload[], signal: AbortSignal, live: boolean) {
+    signal.throwIfAborted()
+    const { record, recheck } = await publish(this.fs, {
+      image: this.image,
+      previous: this.record,
+      additions,
+      signal,
+      live,
+    })
+    this.record = record
+    this.priority = false
     this.onCommit?.(additions.map((item) => item.unit))
     this.notify()
     if (signal.aborted) return
-    await settle(this.fs, this.record, signal)
+    await settle(this.fs, this.record, signal, recheck)
     this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
   }
   resume() {
@@ -229,14 +230,7 @@ export class Provisioner {
         const additions = this.ready()
         this.complete = this.complete.filter((p) => !additions.includes(p))
         if (!additions.length) return
-        this.record = await publish(this.fs, {
-          image: this.image,
-          previous: this.record,
-          additions,
-          signal,
-        })
-        this.priority = false
-        await this.afterPublish(additions, signal)
+        await this.publishBatch(additions, signal, true)
       })
     } catch (error) {
       if (error instanceof Uncertain) {

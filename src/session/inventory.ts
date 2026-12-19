@@ -128,6 +128,8 @@ export function checkMembership(record: Manifest, image: Image) {
 }
 
 type Entry = Awaited<ReturnType<RootedFilesystem['stat']>>
+export type DirectoryVersions = ReadonlyMap<string, Entry['version']>
+
 async function walk(
   root: RootedFilesystem,
   base: string,
@@ -170,6 +172,7 @@ async function aliasMatches(
 export async function inspect(root: RootedFilesystem, record: Manifest, signal: AbortSignal) {
   const base = imagePath(record.generation)
   const entries = new Map<string, Entry>()
+  const directories = new Map([[base, (await root.stat(base, { follow: false })).version]])
   await walk(root, base, '', entries, signal)
   const expected = new Set(['/' + STAMP])
   const changes = new Set<string>()
@@ -196,9 +199,27 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
     expected.add(alias.path)
     if (!(await aliasMatches(root, base, alias, entries))) changes.add(alias.path)
   }
-  for (const key of entries.keys()) if (!expected.has(key)) changes.add(key)
+  for (const [key, entry] of entries) {
+    if (!expected.has(key)) changes.add(key)
+    if (entry.kind === Kind.Directory) directories.set(base + key, entry.version)
+  }
   const paths = Array.from(changes)
   paths.sort()
   const fingerprint = JSON.stringify(paths.map((path) => [path, entries.get(path)?.version]))
-  return { paths, verified, fingerprint }
+  return { paths, verified, fingerprint, directories }
+}
+
+// A guest can replace a name after we linked its inode into the draft.
+// Recheck the source directories before authorizing cleanup of a clean image.
+export async function directoriesChanged(
+  root: RootedFilesystem,
+  directories: DirectoryVersions,
+  signal: AbortSignal,
+) {
+  for (const [path, before] of directories) {
+    signal.throwIfAborted()
+    const after = (await stat(root, path))?.version
+    if (after?.file !== before.file || after.metadata !== before.metadata) return true
+  }
+  return false
 }
