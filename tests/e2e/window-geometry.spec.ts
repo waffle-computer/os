@@ -140,6 +140,29 @@ test('a size the client picks itself survives a layout trip', async ({ page }) =
   }
 })
 
+test('a width drag keeps the height the client chose as its text wrapped', async ({ page }) => {
+  await openDesktop(page)
+  const reflow = { width: OWN_FRAME.width - 40, height: RESIZABLE_CLIENT_SIZE.height + 60 }
+  const guest = await buildWaylandResizableGuestWasm(undefined, reflow)
+  const win = await launch(page, 'wl-reflow', guest)
+  await expect.poll(async () => (await settled(win))?.frame).toMatchObject(OWN_FRAME)
+  const handle = (await win.locator('.wos-resize-e').boundingBox())!
+  const x = handle.x + handle.width / 2
+  const y = handle.y + handle.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  const expectSize = async (width: number) => {
+    await page.mouse.move(x + width - OWN_FRAME.width, y)
+    await expect
+      .poll(() => win.boundingBox())
+      .toMatchObject({ width, height: reflow.height + TITLE })
+  }
+  await expectSize(reflow.width)
+  await expectSize(reflow.width - 20)
+  await page.mouse.up()
+  await closeWaylandWindow(page)
+})
+
 test('a popup opens against the window geometry, its own shadow outside', async ({ page }) => {
   await openDesktop(page)
   const guest = await buildWaylandInteractiveGuestWasm({

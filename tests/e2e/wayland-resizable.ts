@@ -56,11 +56,15 @@ const ACK_BYTES = 12
  * buffer is scaled to it through `wp_viewport`, so no size needs a new buffer. It exits on
  * `xdg_toplevel.close`.
  *
+ * At the optional reflow width the client chooses its own height, as if text has wrapped.
  * A press resizes the window so that its bottom right corner is where the pointer was, which
  * makes both the size and the pointer position the client's own. With a `shadow`, each frame is
  * that much larger than the window and sets the window geometry to leave it out.
  */
-export async function buildWaylandResizableGuestWasm(shadow?: ShadowMargins): Promise<Uint8Array> {
+export async function buildWaylandResizableGuestWasm(
+  shadow?: ShadowMargins,
+  reflow?: { readonly width: number; readonly height: number },
+): Promise<Uint8Array> {
   const margins = shadow ?? NO_SHADOW
   const marginX = margins.left + margins.right
   const marginY = margins.top + margins.bottom
@@ -105,6 +109,10 @@ export async function buildWaylandResizableGuestWasm(shadow?: ShadowMargins): Pr
   const unacked = Guest.Frame + ACK_BYTES
   const geometrySize = unacked + ARGUMENTS + 8
   const surfaceSize = unacked + geometryBytes + ARGUMENTS
+  const reflowHeight = reflow
+    ? `(if (i32.eq (local.get $width) (i32.const ${reflow.width}))
+      (then (local.set $height (i32.const ${reflow.height}))))`
+    : ''
   const setGeometrySize = shadow
     ? `(i32.store (i32.const ${geometrySize}) (local.get $width))
     (i32.store (i32.const ${geometrySize + 4}) (local.get $height))`
@@ -165,6 +173,7 @@ export async function buildWaylandResizableGuestWasm(shadow?: ShadowMargins): Pr
 
   ;; Every later frame shows a window of this size.
   (func $resize (param $width i32) (param $height i32)
+    ${reflowHeight}
     ${setGeometrySize}
     (i32.store (i32.const ${surfaceSize}) (i32.add (local.get $width) (i32.const ${marginX})))
     (i32.store (i32.const ${surfaceSize + 4}) (i32.add (local.get $height) (i32.const ${marginY}))))
