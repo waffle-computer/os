@@ -11,13 +11,27 @@ const MODIFIER_BITS: Readonly<Record<string, number>> = {
   none: 0,
   Shift: 1 << 0,
   Lock: 1 << 1,
+  NumLock: 1 << 4,
   LevelThree: 1 << 7,
+}
+
+/** The characters of the keypad's symbols that are no digits. */
+const KEYPAD_CHARACTERS: Readonly<Record<string, string>> = {
+  KP_Decimal: '.',
+  KP_Separator: ',',
+  KP_Add: '+',
+  KP_Subtract: '-',
+  KP_Multiply: '*',
+  KP_Divide: '/',
+  KP_Equal: '=',
 }
 
 interface KeyType {
   readonly modifiers: number
   /** The index of the symbol for each mix of those modifiers. */
   readonly levels: ReadonlyMap<number, number>
+  /** The modifiers that such a mix does not use up. */
+  readonly kept: ReadonlyMap<number, number>
 }
 
 interface KeyGroup {
@@ -38,9 +52,14 @@ function readType(body: string): KeyType {
     body.matchAll(/map\[([^\]]+)\] = Level(\d+)/g),
     ([, names, level]) => [maskOf(names!), Number(level) - 1] as const,
   )
+  const preserves = Array.from(
+    body.matchAll(/preserve\[([^\]]+)\] = ([^;]+);/g),
+    ([, names, kept]) => [maskOf(names!), maskOf(kept!)] as const,
+  )
   return {
     modifiers: maskOf(/modifiers = ([^;]+);/.exec(body)![1]!),
     levels: new Map(maps),
+    kept: new Map(preserves),
   }
 }
 
@@ -52,11 +71,13 @@ function readGroups(body: string): readonly KeyGroup[] {
     const symbols = splitSymbols(short[1]!)
     return [{ type: symbols.length > 1 ? 'TWO_LEVEL' : 'ONE_LEVEL', symbols }]
   }
-  const groups = body.matchAll(/type\[Group\d\]="([^"]+)", symbols\[Group\d\]=\[([^\]]+)\]/g)
+  const groups = body.matchAll(/type(?:\[Group\d\])?="([^"]+)", symbols\[Group\d\]=\[([^\]]+)\]/g)
   return Array.from(groups, ([, type, list]) => ({ type: type!, symbols: splitSymbols(list!) }))
 }
 
 export class XkbReader {
+  /** Every symbol that the keymap names. */
+  readonly symbols: ReadonlySet<string>
   readonly #types: ReadonlyMap<string, KeyType>
   readonly #names: ReadonlyMap<number, string>
   readonly #keys: ReadonlyMap<string, readonly KeyGroup[]>
@@ -80,6 +101,9 @@ export class XkbReader {
         readGroups(body!),
       ]),
     )
+    const onKeys = Array.from(this.#keys.values()).flat()
+    const inActions = Array.from(keymap.matchAll(/^interpret (\w+)\+/gm), ([, symbol]) => symbol!)
+    this.symbols = new Set(onKeys.flatMap(({ symbols }) => symbols).concat(inActions))
   }
 
   #groupOf(evdev: number, { group }: ModifierMasks): KeyGroup {
@@ -97,12 +121,22 @@ export class XkbReader {
     return symbols[levels.get((depressed | locked) & modifiers) ?? 0] ?? 'NoSymbol'
   }
 
+  /** The modifiers that the key's type counts as used up. */
+  used(evdev: number, masks: ModifierMasks): number {
+    const { depressed, locked } = masks
+    const { modifiers, kept } = this.#types.get(this.#groupOf(evdev, masks).type)!
+    return modifiers & ~(kept.get((depressed | locked) & modifiers) ?? 0)
+  }
+
   /**
    * The character that a press types, or `null` for none. With Caps Lock on, a key whose type does
    * not name that gives capitals.
    */
   character(evdev: number, masks: ModifierMasks): string | null {
-    const unicode = /^U([0-9A-F]{4,6})$/.exec(this.symbol(evdev, masks))
+    const symbol = this.symbol(evdev, masks)
+    const keypad = KEYPAD_CHARACTERS[symbol] ?? /^KP_(\d)$/.exec(symbol)?.[1]
+    if (keypad !== undefined) return keypad
+    const unicode = /^U([0-9A-F]{4,6})$/.exec(symbol)
     if (!unicode) return null
     const character = String.fromCodePoint(Number.parseInt(unicode[1]!, 16))
     const { modifiers } = this.#types.get(this.#groupOf(evdev, masks).type)!

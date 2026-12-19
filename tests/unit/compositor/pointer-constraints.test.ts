@@ -81,6 +81,8 @@ describe('zwp_pointer_constraints_v1', () => {
 
     // A user-ended lock never re-grabs from motion alone; the next click re-arms it.
     h.conn.sendPointerMotion(2, 6, 6)
+    h.conn.sendPointerLeave(Id.Surface)
+    h.conn.sendPointerEnter(Id.Surface, 6, 6)
     expect(h.requests).toHaveLength(1)
     h.conn.sendPointerButton(3, BUTTON_LEFT, WlPointerButtonState.Pressed)
     expect(h.requests).toHaveLength(2)

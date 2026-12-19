@@ -8,11 +8,22 @@ import { current, test } from './workspace'
 
 const APP = '/home/user/wl-keys'
 const LOG = '/home/user/keys.log'
-/** The app prints this for each press of the one key that it knows. */
 const KEY = 'KeyX'
-const KEY_PRESSED = 'KEY_EVDEV_45'
+/** The app prints this for each press of the one key that it knows. */
+const pressOf = (code: string) => `KEY_EVDEV_${mapKeyboardCodeToEvdev(code)}`
 const KEYMAP_START = 'xkb_keymap {'
 const NO_MODIFIERS = { depressed: 0, latched: 0, locked: 0, group: 0 }
+
+/** Starts an app that prints its keymaps and each press of one key. */
+async function openApp(page: Page, key: string): Promise<void> {
+  await openDesktop(page)
+  const printsKey = mapKeyboardCodeToEvdev(key)!
+  const options = { textField: TextField.Never, printsKeymaps: true, printsKey }
+  await installBinary(page, APP, await buildWaylandInteractiveGuestWasm(undefined, options))
+  await submit(page, `${APP} >${LOG}`)
+  // The popup comes after the window, which has the keyboard from its first frame on.
+  await expect(page.locator('.wos-popup-layer .wayland-popup')).toBeVisible()
+}
 
 /** All that the app printed, which is what reached it, in that order. */
 async function printed(page: Page): Promise<string> {
@@ -40,7 +51,7 @@ function charactersTyped(log: string): (string | null)[] {
   const [, ...keymaps] = log.split(KEYMAP_START)
   const evdev = mapKeyboardCodeToEvdev(KEY)!
   return keymaps.flatMap((text) => {
-    const presses = text.split(KEY_PRESSED).length - 1
+    const presses = text.split(pressOf(KEY)).length - 1
     const character = new XkbReader(text).character(evdev, NO_MODIFIERS)
     return Array.from({ length: presses }, () => character)
   })
@@ -49,17 +60,17 @@ function charactersTyped(log: string): (string | null)[] {
 test('an app learns the layout of the keyboard before the first press that needs it', async ({
   page,
 }) => {
-  await openDesktop(page)
-  const options = { textField: TextField.Never, printsKeymaps: true }
-  await installBinary(page, APP, await buildWaylandInteractiveGuestWasm(undefined, options))
-  await submit(page, `${APP} >${LOG}`)
-  // The popup comes after the window, which has the keyboard from its first frame on.
-  await expect(page.locator('.wos-popup-layer .wayland-popup')).toBeVisible()
-
+  await openApp(page, KEY)
   await page.keyboard.press('x')
   await expect.poll(async () => charactersTyped(await printed(page))).toEqual(['x'])
   // Dvorak has `q` on that key.
   for (const character of ['q', 'q']) await typeCharacter(page, character)
   await expect.poll(async () => charactersTyped(await printed(page))).toEqual(['x', 'q', 'q'])
   expect((await printed(page)).split(KEYMAP_START)).toHaveLength(3)
+})
+
+test('an app gets the keys of the keypad', async ({ page }) => {
+  await openApp(page, 'Numpad7')
+  await page.keyboard.press('Numpad7')
+  await expect.poll(() => printed(page)).toContain(pressOf('Numpad7'))
 })
