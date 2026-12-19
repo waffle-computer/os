@@ -13,6 +13,11 @@
       main article {
         flex: 1;
       }
+      /* Printing the measured origin must not move the stage. */
+      output[aria-label='Client origin'] {
+        display: block;
+        min-height: 1lh;
+      }
       .picker-face {
         display: grid;
         place-items: center;
