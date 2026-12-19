@@ -158,6 +158,9 @@ describe('public WM entries', () => {
     ['tests/consumers/probe.ts', "const x = require('../../src/session/browser')", false],
     ['tests/consumers/probe.ts', "export * from './tabs'", true],
     ['tests/e2e/probe.ts', "import '../../src/ui/controller.ts?raw'", false],
+    ['tests/e2e/probe.ts', 'void import(url)', false],
+    ['tests/unit/probe.ts', "void import(join(stage, 'server.ts'))", true],
+    ['tests/unit/probe.ts', "void import('../../src/ui/controller')", false],
     ['src/main.ts', "void import('./ui/desktop')", true],
   ] as const)('%s checks %s', (path, text, allowed) => {
     expect(violations(path, text).length === 0).toBe(allowed)

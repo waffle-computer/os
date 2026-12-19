@@ -57,7 +57,9 @@ function pathOf(file: string, spec: string): string {
 }
 
 function allowed(file: string, spec: string): boolean {
-  if (spec.startsWith(DYNAMIC)) return false
+  // Unit tests load staged server files from disk. Only browser code loads live page chunks by URL.
+  const unit = file.startsWith('tests/unit/')
+  if (spec.startsWith(DYNAMIC)) return unit
   const target = pathOf(file, spec)
   if (file.startsWith(CONSUMERS)) {
     return spec.startsWith('.') && (target.startsWith(CONSUMERS) || PUBLIC.has(target))
@@ -66,7 +68,7 @@ function allowed(file: string, spec: string): boolean {
   if (file.startsWith(WM + '/')) return target.startsWith(WM + '/') || spec === '@shaulavo/hotkeys'
   if (CHUNKS.has(target))
     return file === PAGE + '.ts' || (target === PAGE && file === 'src/main.ts')
-  if (file.startsWith('tests/unit/')) return true
+  if (unit) return true
   if (target.startsWith(WM + '/')) return PUBLIC.has(target)
   return true
 }
