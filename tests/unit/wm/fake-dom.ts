@@ -72,7 +72,8 @@ export class FakeEvent {
     this.pointerType = init.pointerType ?? ''
     this.pointerId = init.pointerId ?? 1
     this.isPrimary = init.isPrimary ?? true
-    this.button = init.button ?? 0
+    // A move that no button goes down or comes up with.
+    this.button = init.button ?? (type === 'pointermove' ? -1 : 0)
     this.buttons = init.buttons ?? 0
     this.clientX = init.clientX ?? 0
     this.clientY = init.clientY ?? 0

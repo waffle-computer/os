@@ -21,6 +21,7 @@ export const PointerDomEvent = {
   PointerCancel: 'pointercancel',
   MouseDown: 'mousedown',
   Click: 'click',
+  ContextMenu: 'contextmenu',
   Wheel: 'wheel',
   VisibilityChange: 'visibilitychange',
   PointerLockChange: 'pointerlockchange',
@@ -139,10 +140,10 @@ interface ResizeGesture {
 
 type Gesture = PendingGesture | HeldGesture | ResizeGesture
 
-/** An Alt+Shift press, which the app under it never hears of. */
+/** A press that the window manager took, with Alt+Shift or for a drag. No app hears of it. */
 interface Grab {
   readonly pointerId: number
-  /** The button is down. Once it is up, only the click is left to come. */
+  /** Some button is down. Once none is, only a click is left to come. */
   down: boolean
 }
 
@@ -163,8 +164,35 @@ function isTouch(event: PointerEvent): boolean {
   return event.pointerType === DomPointer.Touch
 }
 
-function isPrimaryDown(event: PointerEvent): boolean {
-  return (event.buttons & DomPointer.PrimaryButtonMask) === DomPointer.PrimaryButtonMask
+/** What a pointermove or pointerup says about the primary button. */
+const Primary = {
+  Down: 'down',
+  /** It comes up with this event, where the pointer is. */
+  Released: 'released',
+  /** It is up, and this document saw no release (an uncaptured pointer outside the viewport). */
+  Up: 'up',
+} as const
+
+type PrimaryValue = (typeof Primary)[keyof typeof Primary]
+
+/**
+ * While another button is down, a release is a pointermove in Chromium and Firefox and a pointerup
+ * in WebKit. So the buttons decide first, and not the type of the event. A pointerup that leaves the
+ * primary one up is its release whatever `button` says: Firefox on a Mac calls it the right button
+ * while Ctrl is down.
+ */
+function primaryIn(event: PointerEvent): PrimaryValue {
+  if ((event.buttons & DomPointer.PrimaryButtonMask) !== 0) return Primary.Down
+  if (event.type === PointerDomEvent.PointerUp) return Primary.Released
+  return event.button === DomPointer.PrimaryButton ? Primary.Released : Primary.Up
+}
+
+/**
+ * Another button goes down while the primary one is. That is a pointermove, but in WebKit only until
+ * the first time that another one comes up.
+ */
+function isSecondButton(event: PointerEvent): boolean {
+  return event.button !== DomPointer.PrimaryButton && primaryIn(event) === Primary.Down
 }
 
 /** Alt+Shift drags a window from anywhere in it. */
@@ -241,6 +269,8 @@ export class PointerSensor implements EventListenerObject {
         return this.#onMouseDown(event)
       case PointerDomEvent.Click:
         return this.#onClick(event)
+      case PointerDomEvent.ContextMenu:
+        return this.#onContextMenu(event)
       case PointerDomEvent.Wheel:
         return this.#onWheel(event)
       case PointerDomEvent.VisibilityChange:
@@ -327,6 +357,10 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onDown(event: PointerEvent): void {
+    if (isSecondButton(event)) {
+      if (this.#grab?.pointerId === event.pointerId) event.stopPropagation()
+      return
+    }
     this.#track(event, event.button === DomPointer.PrimaryButton)
     this.#suppressClickIn = null
     // One that another pointer still holds down goes on.
@@ -382,12 +416,11 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /**
-   * Whether a mouse event is one that the grab leads to: a mousedown with its button `down`, or a
-   * click after that. Neither says which pointer it is from, but it comes right after that one's.
+   * Whether a mousedown or click is one that the grab leads to. Neither says which pointer it is
+   * from, but it comes right after that one's.
    */
-  #fromGrab(down: boolean): boolean {
-    const grab = this.#grab
-    return grab?.down === down && grab.pointerId === this.#tracked?.pointerId
+  get #fromGrab(): boolean {
+    return this.#grab !== null && this.#grab.pointerId === this.#tracked?.pointerId
   }
 
   /** The pointer is down in a window. While one drags or resizes, no other takes its place. */
@@ -423,13 +456,18 @@ export class PointerSensor implements EventListenerObject {
     if (!touch) this.#capture(window.element, pointerId)
   }
 
-  /** Takes the pointer's events wherever it goes. */
+  /**
+   * Takes the pointer's events wherever it goes, until every button is up. Chromium and WebKit end a
+   * capture as soon as one of them is, so the grab keeps the rest from the apps.
+   */
   #capture(target: CaptureTarget, pointerId: number): void {
+    this.#grab = { pointerId, down: true }
     if (typeof target.setPointerCapture !== 'function') return
     try {
       target.setPointerCapture(pointerId)
     } catch {
       // The pointer is gone (released before activation): nothing will end this gesture.
+      this.#grab = null
       this.cancel()
     }
   }
@@ -456,37 +494,76 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onMove(event: PointerEvent): void {
-    const { pointerId } = event
-    const down = isPrimaryDown(event)
-    this.#track(event, down)
-    const grab = this.#grab?.pointerId === pointerId ? this.#grab : null
-    if (grab) event.stopPropagation()
-    // The button came up where this document saw no pointerup (an uncaptured pointer released
-    // outside the viewport).
-    const lost = !down && !isTouch(event)
-    const gesture = this.#gesture
-    if (gesture?.pointerId === pointerId) this.#follow(gesture, event, lost)
-    if (!lost) return
-    this.#release(pointerId, false)
-    if (grab) this.#grab = null
+    this.#keepGrabbed(event)
+    this.#follow(event)
   }
 
-  #follow(gesture: Gesture, event: PointerEvent, lost: boolean): void {
+  #onUp(event: PointerEvent): void {
+    this.#follow(event)
+    if (this.#grab?.pointerId !== event.pointerId) return
+    // Its click is the window manager's too, and comes after this.
+    this.#grab.down = event.buttons !== 0
+    event.stopPropagation()
+  }
+
+  /** The app under a grab hears of no move, until one with every button up says that it is over. */
+  #keepGrabbed(event: PointerEvent): void {
+    if (this.#grab?.pointerId !== event.pointerId) return
+    if (this.#grab.down) event.stopPropagation()
+    if (event.buttons === 0) this.#grab = null
+  }
+
+  /** A gesture goes on until the primary button is up, whatever the others do. */
+  #follow(event: PointerEvent): void {
+    const { pointerId } = event
+    const primary = primaryIn(event)
+    this.#track(event, primary === Primary.Down)
+    if (primary === Primary.Down) {
+      this.#advance(event)
+      return
+    }
+    if (primary === Primary.Released) this.#finish(event)
+    else this.#lose(pointerId)
+    this.#release(pointerId, false)
+  }
+
+  #gestureOf(pointerId: number): Gesture | null {
+    return this.#gesture?.pointerId === pointerId ? this.#gesture : null
+  }
+
+  #advance(event: PointerEvent): void {
+    const gesture = this.#gestureOf(event.pointerId)
+    if (!gesture) return
     switch (gesture.phase) {
       case GesturePhase.Pending:
-        if (lost) this.cancel()
-        else this.#checkActivation(gesture, pointOf(event))
+        this.#checkActivation(gesture, pointOf(event))
         return
       case GesturePhase.Held:
-        if (lost) this.cancel()
-        else gesture.window.move(pointOf(event))
+        gesture.window.move(pointOf(event))
         return
       case GesturePhase.Resize:
-        // A resize ends where it got to, without the buttonless move.
-        if (lost) this.#run(this.#finishResize(gesture))
-        else this.#stretch(gesture, event)
+        this.#stretch(gesture, event)
         return
     }
+  }
+
+  /** The button came up here: a held window drops, and a press that never became a drag is over. */
+  #finish(event: PointerEvent): void {
+    this.#endOver(event.pointerId)
+    const gesture = this.#gestureOf(event.pointerId)
+    const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture) : []
+    const commands = ended.concat(this.#touchTitleFocus(event))
+    if (commands.length > 0) this.#run(commands)
+    if (gesture?.phase === GesturePhase.Pending) this.cancel()
+    if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, pointOf(event))
+  }
+
+  /** The button came up somewhere else. A resize ends where it got to; the rest is given up. */
+  #lose(pointerId: number): void {
+    const gesture = this.#gestureOf(pointerId)
+    if (!gesture) return
+    if (gesture.phase === GesturePhase.Resize) this.#run(this.#finishResize(gesture))
+    else this.cancel()
   }
 
   #checkActivation(gesture: PendingGesture, at: Point): void {
@@ -528,28 +605,10 @@ export class PointerSensor implements EventListenerObject {
     return [delta]
   }
 
-  #onUp(event: PointerEvent): void {
-    const { pointerId } = event
-    this.#track(event, false)
-    this.#endOver(pointerId)
-    const gesture = this.#gesture?.pointerId === pointerId ? this.#gesture : null
-    const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture) : []
-    const commands = ended.concat(this.#touchTitleFocus(event))
-    if (commands.length > 0) this.#run(commands)
-    if (gesture?.phase === GesturePhase.Pending) this.cancel()
-    if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, pointOf(event))
-    this.#release(pointerId, false)
-    if (this.#grab?.pointerId !== pointerId) return
-    // Its click is the window manager's too, and comes after this.
-    this.#grab.down = false
-    event.stopPropagation()
-  }
-
   /** Nothing is left to drop of a drag that ended by itself while `pointerId` was down. */
   #endOver(pointerId: number): void {
-    const gesture = this.#gesture
-    if (gesture?.phase !== GesturePhase.Held || gesture.pointerId !== pointerId) return
-    if (!gesture.window.held) this.cancel()
+    const gesture = this.#gestureOf(pointerId)
+    if (gesture?.phase === GesturePhase.Held && !gesture.window.held) this.cancel()
   }
 
   /**
@@ -582,7 +641,7 @@ export class PointerSensor implements EventListenerObject {
   #onCancel(event: PointerEvent): void {
     const { pointerId } = event
     this.#track(event, false)
-    if (this.#gesture?.pointerId === pointerId) this.cancel()
+    if (this.#gestureOf(pointerId)) this.cancel()
     this.#release(pointerId, true)
     if (this.#grab?.pointerId !== pointerId) return
     event.stopPropagation()
@@ -595,9 +654,16 @@ export class PointerSensor implements EventListenerObject {
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     // Compatibility mousedown on chrome or terminal padding must not blur the focused input.
     const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
-    const grabbed = this.#fromGrab(true)
+    const grabbed = this.#fromGrab
     if (grabbed) event.stopPropagation()
     if (chrome || padding || grabbed) event.preventDefault()
+  }
+
+  /** The menu that another button opens would take the pointer away from the window it holds. */
+  #onContextMenu(event: Event): void {
+    if (!this.#fromGrab) return
+    event.preventDefault()
+    event.stopPropagation()
   }
 
   /**
@@ -615,10 +681,10 @@ export class PointerSensor implements EventListenerObject {
    */
   #onClick(event: Event): void {
     const hit = hitPart(event.target)
-    const grabbed = this.#fromGrab(false)
+    const grabbed = this.#fromGrab
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
-    if (grabbed) this.#grab = null
+    if (grabbed && !this.#grab?.down) this.#grab = null
     if (!hit) return
     if ((grabbed || suppressed === hit.windowId) && (event as MouseEvent).detail !== 0) {
       event.preventDefault()
