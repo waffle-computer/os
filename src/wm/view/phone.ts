@@ -430,7 +430,7 @@ export class PhoneView {
 
   /** The new card is in its place at once: where `+ Term` was, at the end of the strip. */
   #arriveAsCard(id: string, prev: readonly string[]): void {
-    this.#arrival = { id, beside: EMPTY_IDS }
+    this.#arrival = { id, beside: EMPTY_IDS, picker: this.#placement(this.#cards!) }
     const from = snapSlot(this.#motion.slot.target, 0, prev.length + 1)
     const onTerm = from === prev.length
     const to = onTerm ? this.#lastSlot : followCard(prev, this.#order, from)
@@ -627,6 +627,13 @@ export class PhoneView {
     this.#cards = null
   }
 
+  /** A change in height can change the picker's fit. Finish a zoom from the one on screen. */
+  #placement(cards: CardLayout): CardLayout {
+    const picker = this.#arrival?.picker
+    if (picker && picker.box.width === cards.box.width && picker.look === cards.look) return picker
+    return cards
+  }
+
   /** Draws every card the strip brings into view. */
   #draw(): void {
     const cards = this.#cards
@@ -634,7 +641,8 @@ export class PhoneView {
     const { pose, raised } = this.#motion
     const order = this.#rearrange?.order ?? this.#drawnOrder(this.#order)
     const keys = this.#overview ? cardsOf(order) : order
-    const placed = keys.map((key, slot) => cards.place(pose, slot, this.#motion.away(key)))
+    const layout = this.#placement(cards)
+    const placed = keys.map((key, slot) => layout.place(pose, slot, this.#motion.away(key)))
     const showing = cards.showing(placed, raised === null ? -1 : keys.indexOf(raised))
     for (const [slot, id] of order.entries()) {
       // A hidden window takes no keyboard focus, and a new one has it before it is on the screen.

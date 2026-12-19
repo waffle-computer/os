@@ -1,8 +1,12 @@
+import type { CardLayout } from './cards'
+
 /** A window that just opened in front, on its way there along the strip. */
 export interface Arrival {
   readonly id: string
   /** The apps on screen as it opened, in strip order: it comes in beside them. */
   readonly beside: readonly string[]
+  /** A zoom starts at the picker's scale and pitch, even when the keyboard shortens the app. */
+  readonly picker?: CardLayout
 }
 
 /**
