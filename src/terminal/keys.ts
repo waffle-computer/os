@@ -24,9 +24,11 @@ export const isComposing = (event: BrowserKey) =>
 
 export const isPasteKey = (event: BrowserKey) => keyLetter(event) === PASTE_LETTER
 
+export const keyText = (key: string) => (/^.$/su.test(key) ? key : '')
+
 /** AltGr can type a character or accompany an editing key. Only the character arrives as input. */
 export const isAltGraphText = (event: BrowserKey) =>
-  event.getModifierState(ALT_GRAPH) && Array.from(event.key).length === 1
+  event.getModifierState(ALT_GRAPH) && keyText(event.key) !== ''
 
 export const isKeypadBegin = (code: string) => code === KEYPAD_BEGIN
 
@@ -77,7 +79,7 @@ function eligible(input: TerminalInputEvent): TerminalKeyInput | undefined {
     code,
     composing: false,
     action: key.repeat ? Action.Repeat : Action.Press,
-    text: key.key.length === 1 ? key.key : '',
+    text: keyText(key.key),
     modifiers: {
       shift: key.shiftKey ? UNKNOWN : undefined,
       alt: key.altKey ? UNKNOWN : undefined,

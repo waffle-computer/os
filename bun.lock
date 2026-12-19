@@ -8,7 +8,7 @@
         "@fontsource-variable/jetbrains-mono": "5.3.1",
         "@shaulavo/hotkeys": "0.1.1",
         "@waffle-os/runtime": "0.0.205",
-        "ghostty-webgpu": "0.3.43",
+        "ghostty-webgpu": "0.3.44",
       },
       "devDependencies": {
         "@playwright/test": "1.65.2",
@@ -322,7 +322,7 @@
 
     "get-tsconfig": ["get-tsconfig@4.14.3", "", { "dependencies": { "resolve-pkg-maps": "^1.0.0" } }, "sha512-++QEw4DIY7WGoukz+/+A/8dGYPT9l9yIadnmSgZ8Rjr3YVSVDipQSO9CdnJo9ePqFqUUqh+wk9uIaoiAwsiPkA=="],
 
-    "ghostty-webgpu": ["ghostty-webgpu@0.3.43", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-htSr7gVN5JPW1UwNwUM27F/7cHsF+GlBJvrYYxemQQSo35j4CiKxXphOxYvlR0EgGNo/GuWfyYVLGPwnoCbCiQ=="],
+    "ghostty-webgpu": ["ghostty-webgpu@0.3.44", "", { "dependencies": { "@webgpu/types": "0.1.74" }, "peerDependencies": { "@shaulavo/hotkeys": "^0.1.0" }, "optionalPeers": ["@shaulavo/hotkeys"] }, "sha512-H9H1mkfFGd61hk7Pg69eGCcR60m4aBDw8b93t6Qmppd/vmm/CrbWaINukssk/suGO2mI1/VyZrJA/sMiqcbysw=="],
 
     "jiti": ["jiti@2.7.0", "", { "bin": { "jiti": "lib/jiti-cli.mjs" } }, "sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ=="],
 

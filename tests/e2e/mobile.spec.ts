@@ -23,6 +23,13 @@ test.beforeEach(async ({ page }) => {
   await expect(keys(page)).toBeVisible()
 })
 
+async function expectRawKeys(page: Page, expected: string) {
+  const decimal = Array.from(expected, (char) => String(char.charCodeAt(0)).padStart(3, '0'))
+  await expect.poll(async () => (await screen(page)).replace(/\s/g, '')).toContain(decimal.join(''))
+  await page.keyboard.press('q')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+}
+
 test('touch keys fit a scrollable row and send application cursor codes to the guest', async ({
   page,
 }) => {
@@ -50,11 +57,36 @@ test('touch keys fit a scrollable row and send application cursor codes to the g
   expect(await keys(page).evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(true)
   await raw(page)
   for (const key of ['Esc', 'Tab', '↑', '↓', '←', '→', 'Ctrl-C', 'Ctrl-D']) await tap(page, key)
-  const expected = '\x1b\t\x1bOA\x1bOB\x1bOD\x1bOC\x03\x04'
-  const decimal = Array.from(expected, (char) => String(char.charCodeAt(0)).padStart(3, '0'))
-  await expect.poll(async () => (await screen(page)).replace(/\s/g, '')).toContain(decimal.join(''))
-  await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expectRawKeys(page, '\x1b\t\x1bOA\x1bOB\x1bOD\x1bOC\x03\x04')
+})
+
+async function touchLayoutKeys(page: Page) {
+  for (const press of [
+    { key: 'c', code: 'KeyI', keyCode: 67 },
+    { key: 'a', code: 'KeyQ', keyCode: 65 },
+  ]) {
+    await tap(page, 'Ctrl')
+    await input(page).evaluate((element, key) => {
+      const options = { ...key, bubbles: true, cancelable: true }
+      element.dispatchEvent(new KeyboardEvent('keydown', options))
+      element.dispatchEvent(new KeyboardEvent('keyup', options))
+    }, press)
+    await expect(button(page, 'Ctrl')).toHaveAttribute('aria-pressed', 'false')
+  }
+}
+
+test('touch Ctrl sends Dvorak and AZERTY letters and keeps their positions for Kitty', async ({
+  page,
+}) => {
+  await raw(page)
+  await touchLayoutKeys(page)
+  await expectRawKeys(page, '\x03\x01')
+
+  // Ask for disambiguation and alternate keys while the guest has the terminal.
+  await submit(page, String.raw`printf '\033[>5u'; ./raw; printf '\033[<u'`)
+  await expect.poll(() => screen(page)).toMatch(/RAW\nsize \d+x\d+$/)
+  await touchLayoutKeys(page)
+  await expectRawKeys(page, '\x1b[99::105;5u\x1b[97::113;5u')
 })
 
 test('Ctrl consumes one letter, preserving IME composition and clipboard contents', async ({

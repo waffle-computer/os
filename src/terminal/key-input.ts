@@ -1,6 +1,6 @@
 import { APPLE } from './platform'
 import { terminalKeyCode, type TerminalGeneratedInput, type TerminalKeyInput } from 'ghostty-webgpu'
-import { isAltGraphText, isComposing, isKeypadBegin, isPasteKey, stroke } from './keys'
+import { isAltGraphText, isComposing, isKeypadBegin, isPasteKey, keyText, stroke } from './keys'
 
 const INTERRUPT_CODE = 'KeyC'
 const INTERRUPT_LETTER = 'c'
@@ -36,8 +36,6 @@ export type KeyPress = Pick<
   | 'getModifierState'
 >
 
-const isText = (key: string) => Array.from(key).length === 1
-
 /** The browser's paste shortcut, whose text then arrives as a paste. */
 export function isPasteShortcut(event: KeyPress, apple = APPLE): boolean {
   if (!isPasteKey(event) || event.altKey) return false
@@ -63,7 +61,7 @@ export function macEdit(event: KeyPress, apple = APPLE): string | undefined {
 export function keyInput(event: KeyPress, apple = APPLE): TerminalKeyInput | undefined {
   if (!event.code || isComposing(event) || isPasteShortcut(event, apple)) return undefined
   if (event.metaKey || isAltGraphText(event)) return undefined
-  const text = isText(event.key) ? event.key : ''
+  const text = keyText(event.key)
   if (text && !isChord(event, apple)) return undefined
   const code = terminalKeyCode(event)
   if (!text && !NAMED_KEY.test(event.key) && !isKeypadBegin(code)) return undefined
