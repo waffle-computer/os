@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { xkbKeymap } from '../../../src/compositor/xkb-keymap'
-import { LayoutGroup, XkbModBit } from '../../../src/wm'
+import { isCharacter, LayoutGroup, XkbModBit } from '../../../src/wm'
 import {
   ARABIC,
   DVORAK,
@@ -12,6 +12,8 @@ import {
   keyEvent,
   KEYBOARDS,
   keyOf,
+  KEYPAD,
+  keypadKeyOf,
   keysOf,
   namesLetter,
   rightAltOf,
@@ -328,12 +330,21 @@ describe('random typists', () => {
           expect({ ...what, got: typist.shortcut(code, held) }).toEqual({ ...what, got: want })
           hasAccent = false
         }
-        const code = random.pick(keysOf(typist.keyboard))
         const held = {
           shift: random.chance(0.3),
           third: random.chance(0.2),
           caps: random.chance(0.2),
+          numLock: random.chance(0.5),
         }
+        if (random.chance(0.1)) {
+          const code = random.pick(Object.keys(KEYPAD))
+          const key = keypadKeyOf(typist.keyboard, system, code, held)
+          const { got } = typist.typeOnKeypad(code, held)
+          const what = { seed, count, keyboard: typist.keyboard.name, system, code, held }
+          expect({ ...what, got }).toEqual({ ...what, got: isCharacter(key) ? key : null })
+          continue
+        }
+        const code = random.pick(keysOf(typist.keyboard))
         const key = keyOf(typist.keyboard, system, code, held)
         const { keymaps } = typist
         const typed = typist.type(code, held)

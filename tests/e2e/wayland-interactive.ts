@@ -60,11 +60,14 @@ export interface InteractiveGuestOptions {
   readonly textField?: (typeof TextField)[keyof typeof TextField]
   /** Prints each keymap that arrives, after its `KEYMAP_OK`. */
   readonly printsKeymaps?: boolean
+  /** The Linux code, in two digits, of the key whose presses it prints: X if absent. */
+  readonly printsKey?: number
 }
 
 /** Long enough for the page to lay out and draw between the app's answer and its text field. */
 const QUEUE_DELAY_NS = 100_000_000n
 const CLOCK_MONOTONIC = 1
+const KEY_X = 45
 
 /** Free memory behind the pixels, with room for any keymap. */
 const KEYMAP_BUFFER = 0x8000
@@ -96,7 +99,11 @@ function sleepSubscription(ns: bigint): Uint8Array {
  */
 export async function buildWaylandInteractiveGuestWasm(
   geometry?: InteractiveGuestGeometry,
-  { textField = TextField.AtOnce, printsKeymaps = false }: InteractiveGuestOptions = {},
+  {
+    textField = TextField.AtOnce,
+    printsKeymaps = false,
+    printsKey = KEY_X,
+  }: InteractiveGuestOptions = {},
 ): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
@@ -293,7 +300,7 @@ export async function buildWaylandInteractiveGuestWasm(
   (data (i32.const 0x00a0) "IME_COMMIT:")
   (data (i32.const 0x00b0) "\\0a")
   (data (i32.const 0x00c0) "GUEST_CLIP_PAYLOAD")
-  (data (i32.const 0x00e0) "KEY_EVDEV_45\\0a")
+  (data (i32.const 0x00e0) "KEY_EVDEV_${printsKey}\\0a")
   (data (i32.const 0x00f0) "CTRL_V_OK\\0a")
   (data (i32.const 0x0190) "PASTE_RX:")
 
@@ -500,11 +507,11 @@ export async function buildWaylandInteractiveGuestWasm(
               )
             )
 
-            ;; 5c) wl_keyboard(14).key(op 3): log KEY_EVDEV_45 on x press, or CTRL_V_OK + receive offer on Ctrl+V
+            ;; 5c) wl_keyboard(14).key(op 3): log KEY_EVDEV_${printsKey} on its press, or CTRL_V_OK + receive offer on Ctrl+V
             (if (i32.and (i32.eq (local.get $obj) (i32.const 14)) (i32.eq (local.get $op) (i32.const 3)))
               (then
                 (if (i32.and
-                      (i32.eq (i32.load (i32.add (i32.const 0x1010) (local.get $off))) (i32.const 45))
+                      (i32.eq (i32.load (i32.add (i32.const 0x1010) (local.get $off))) (i32.const ${printsKey}))
                       (i32.eq (i32.load (i32.add (i32.const 0x1014) (local.get $off))) (i32.const 1)))
                   (then (call $write_fd (i32.const 1) (i32.const 0x00e0) (i32.const 13)))
                 )

@@ -101,6 +101,29 @@ const US_KEYS: Readonly<Record<string, string>> = {
   Space: '  ',
 }
 
+/** What the keypad types on a US keyboard, whatever else is held. Other ones have a comma, say. */
+const US_KEYPAD: Readonly<Record<string, string>> = {
+  Numpad0: '0',
+  Numpad1: '1',
+  Numpad2: '2',
+  Numpad3: '3',
+  Numpad4: '4',
+  Numpad5: '5',
+  Numpad6: '6',
+  Numpad7: '7',
+  Numpad8: '8',
+  Numpad9: '9',
+  NumpadDecimal: '.',
+  NumpadComma: ',',
+  NumpadAdd: '+',
+  NumpadSubtract: '-',
+  NumpadMultiply: '*',
+  NumpadDivide: '/',
+  NumpadEqual: '=',
+  NumpadParenLeft: '(',
+  NumpadParenRight: ')',
+}
+
 const LATIN_LETTER = /^\p{Script=Latin}$/u
 /** Neither a Latin letter nor one of the signs and digits that all scripts share. */
 const FOREIGN_CHARACTER = /^[^\p{Script=Latin}\p{Script=Common}]$/u
@@ -183,8 +206,22 @@ function usCharacters(keys: string): KeyCharacters {
 }
 
 const US_LAYOUT: ReadonlyMap<string, KeyCharacters> = new Map(
-  Object.entries(US_KEYS).map(([code, keys]) => [code, usCharacters(keys)]),
+  Object.entries(US_KEYS)
+    .concat(Object.entries(US_KEYPAD).map(([code, key]) => [code, key + key]))
+    .map(([code, keys]) => [code, usCharacters(keys)]),
 )
+
+/** The keys of the keypad that type characters, by `KeyboardEvent.code`. */
+export const KEYPAD_KEYS: readonly string[] = Object.keys(US_KEYPAD)
+
+/** What decides whether the digits of the keypad type, as bits of an index into `KeypadTypes`. */
+export const KeypadState = { Shift: 1 << 0, NumLock: 1 << 1 } as const
+/** In which states they type. In the others they move the cursor. */
+export type KeypadTypes = readonly boolean[]
+/** As on Linux, where Shift turns Num Lock around. */
+const WITH_NUM_LOCK: KeypadTypes = [false, true, true, false]
+/** As on a Mac, which has no Num Lock. */
+const WITHOUT_NUM_LOCK: KeypadTypes = [true, true, true, true]
 
 interface LearnedKey {
   readonly characters: (string | null)[]
@@ -290,10 +327,16 @@ export class KeyboardLayout {
    * The typed one then stays for a user who goes back to it.
    */
   #current = this.#typed
+  /** The same for every layout, since this is up to the system. */
+  #keypadTypes: KeypadTypes
   #group: LayoutGroupValue = LayoutGroup.Typed
   /** The last press was an accent, which the next character may come with. */
   #hasAccent = false
   #version = 0
+
+  constructor(hasNumLock = true) {
+    this.#keypadTypes = hasNumLock ? WITH_NUM_LOCK : WITHOUT_NUM_LOCK
+  }
 
   /** Changes with everything that a keymap shows. */
   get version(): number {
@@ -313,6 +356,18 @@ export class KeyboardLayout {
 
   pressRightAlt(rightAlt: RightAltValue): void {
     this.#follow({ letters: null, rightAlt }, rightAlt === RightAlt.Alt)
+  }
+
+  /** When the digits and the decimal key of the keypad type. */
+  get keypadTypes(): KeypadTypes {
+    return this.#keypadTypes
+  }
+
+  /** Takes note of whether the keypad typed in this mix of `KeypadState`. */
+  pressKeypad(state: number, isTyping: boolean): void {
+    if (this.#keypadTypes[state] === isTyping) return
+    this.#keypadTypes = this.#keypadTypes.with(state, isTyping)
+    this.#version++
   }
 
   /** The group for a press. Where no group has its character, the typed one learns it. */

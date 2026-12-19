@@ -119,10 +119,13 @@ export {
 } from './input'
 export {
   KEY_LEVELS,
+  KEYPAD_KEYS,
   KeyboardLayout,
   KeyLevel,
+  KeypadState,
   LayoutGroup,
   type KeyCharacters,
+  type KeypadTypes,
   type LayoutGroupValue,
 } from './keyboard-layout'
 export { NO_CHARACTER_KEY, isCharacter } from './option-key'
