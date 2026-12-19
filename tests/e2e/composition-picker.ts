@@ -30,6 +30,28 @@ async function focusChooser(page: Page) {
   return target
 }
 
+async function checkOverlap(page: Page, url: string, gap: number, expectedGap: number) {
+  await navigate(page, url + '?gapPx=' + gap)
+  const client = (await page.getByRole('article').filter({ hasText: 'Tools' }).elementHandle())!
+  const { middle } = await open(page, Mode.Instant)
+  const focused = button(page, 'Tools')
+  const box = (await focused.boundingBox())!
+  const next = (await button(page, CHOOSER).boundingBox())!
+  const exposed = await focused.evaluate(
+    (el, point) => el.contains(el.ownerDocument.elementFromPoint(point.x, point.y)),
+    middle,
+  )
+  const visible = await client.isVisible()
+  await page.touchscreen.tap(middle.x, middle.y)
+  expect({ visible, exposed, requests: await requests(page).textContent() }).toEqual({
+    visible: true,
+    exposed: true,
+    requests: '0',
+  })
+  expect(next.x - box.x - box.width).toBeCloseTo(expectedGap, 1)
+  await expect(page.getByLabel('Selected window')).toHaveText('Tools')
+}
+
 function geometryCases() {
   for (const [name, side] of [
     ['Notes', -1],
@@ -259,6 +281,10 @@ export function pickerCases(url: () => string) {
       await navigate(page, url())
       await expect(page.getByRole('article')).toHaveCount(2)
     })
+    test('a subpixel pitch leaves the focused client visible and tappable', async ({ page }) =>
+      checkOverlap(page, url(), -313.995, 8))
+    test('ordinary overlap leaves the focused client visible and tappable', async ({ page }) =>
+      checkOverlap(page, url(), -12, -12))
     geometryCases()
     actionCases()
     motionCases()

@@ -341,6 +341,14 @@ describe('A fitted picker gap', () => {
     },
   )
 
+  test('a subpixel pitch cannot hide the focused card behind the action', () => {
+    const cards = layout(-313.995)
+    const focused = { ...PICKER, slot: 1 }
+    expect(drawn(cards, focused, 2)).toContain(1)
+    expect(showing(cards, focused, 2)[1]!).toBeGreaterThanOrEqual(1)
+    expect(cards.pitch(focused)).toBe(new CardLayout(BOX, side).pitch(focused))
+  })
+
   test('uses the actual space beside a height-limited card and accepts overlap', () => {
     const short = new CardLayout({ ...BOX, height: 200 }, side, side, 24)
     expect(short.pitch(PICKER) - WIDTH * short.pickerScale).toBeCloseTo(24)

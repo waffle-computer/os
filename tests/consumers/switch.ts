@@ -110,10 +110,13 @@ function tabs() {
 }
 
 const example = pickerExample(views, page.signal)
+const gap = new URLSearchParams(location.search).get('gapPx')
 
 function phone(picker: PickerParts = stock.picker) {
   views.setCardLook(CardLook.SideBySide)
-  present({ ...stock, picker }, phoneViewport)
+  if (gap === null) return present({ ...stock, picker }, phoneViewport)
+  const fitted = { ...picker, gapPx: Number(gap) }
+  present({ ...stock, picker: fitted }, { ...phoneViewport, width: 390, height: 800 })
 }
 
 function fitKeyboard() {
