@@ -1,9 +1,11 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { BootFamily, Link, Mode, type Image, type Unit } from '../../src/session/catalog'
-import { digest, Kind, rooted, stat } from '../../src/session/disk'
+import { BootFamily, imagePath, Link, Mode, type Image, type Unit } from '../../src/session/catalog'
+import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
 import { DEMO_BIN_DIR } from '../../src/session/etc'
+import { management, selection } from '../../src/session/ownership'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
+import { intercept, nextSettlement } from './fixtures/publication'
 
 async function syntheticUnit(
   name: string,
@@ -182,5 +184,110 @@ test('unknown program install rejects cleanly', async () => {
   const { session } = fixture()
   await session.open()
   await expect(session.installProgram('nonexistent')).rejects.toThrow('Unknown')
+  await session.close()
+})
+
+async function beforeBatch() {
+  const app = await bootUnitsFixture()
+  const { session, payloads, platform } = app
+  const grep = platform.image.urls.grep!
+  const bytes = payloads.get(grep)!
+  payloads.delete(grep)
+  mockFetch(async (url) => servePayload(payloads, url))
+  await session.open()
+  await expect(session.installProgram('grep')).rejects.toThrow('404')
+  const { generation } = await session.status()
+  payloads.set(grep, bytes)
+  return { ...app, generation }
+}
+
+const Switch = {
+  Normal: 'normal settlement',
+  Lost: 'a lost reply',
+  Close: 'a failed handle close',
+} as const
+test.each(Object.values(Switch))(
+  'a batch preserves a synced replacement through %s',
+  async (outcome) => {
+    const { fs, disk, session, generation, payloads } = await beforeBatch()
+    const program = '/usr/bin/bash'
+    const path = imagePath(generation) + program
+    const settled = nextSettlement(fs)
+    const closed = Promise.withResolvers<void>()
+    session.onChange = (state) => {
+      if (state.phase === Phase.Closed && !state.closing) closed.resolve()
+    }
+    let interrupted = false
+    intercept(fs, (root) => {
+      const replace = root.replaceSymlink.bind(root)
+      const close = root.close.bind(root)
+      root.replaceSymlink = async (...args) => {
+        const saved = 'home/user/saved'
+        await write(root, saved, encode('late'), Mode.Data, new AbortController().signal)
+        await root.rename(saved, path)
+        await sync(root)
+        const result = await replace(...args)
+        interrupted = outcome !== Switch.Normal
+        if (outcome === Switch.Lost) throw new Error('reply lost')
+        return result
+      }
+      root.close = async () => {
+        await close()
+        if (interrupted && outcome === Switch.Close) throw new Error('close failed')
+      }
+      if (interrupted) root.reconcile = async () => Promise.reject(new Error('unavailable'))
+    })
+    const install = session.installProgram('grep')
+    if (outcome === Switch.Normal) {
+      await install
+      await settled
+      await session.close()
+    } else {
+      await install.catch(() => undefined)
+      await closed.promise
+      expect(session.state.message).toContain('Reopen')
+    }
+    interrupted = false
+    await session.open()
+    const after = await session.status()
+    expect(after).toMatchObject({ held: [generation], installed: 5 })
+    const declined = await session.cleanImages(async (paths) => {
+      expect(paths).toContain('/' + path)
+      return false
+    })
+    expect(declined).toBe(false)
+    await rooted(await disk, async (root) => {
+      expect(decode((await root.readFile(path)).bytes)).toBe('late')
+      const current = await root.readFile(imagePath(after.generation) + program)
+      expect(current.bytes).toEqual(payloads.get('https://unit.test/bash.wasm')!)
+    })
+    await session.close()
+  },
+)
+
+test('a refused batch rolls back its hold and a clean retry reclaims the prior image', async () => {
+  const { session, fs, disk, generation } = await beforeBatch()
+  const open = fs.root
+  intercept(fs, (root) => {
+    root.replaceSymlink = async () => {
+      throw new Error('switch refused')
+    }
+  })
+  const failure = await session.installProgram('grep').catch((error: unknown) => error)
+  expect(failure).toEqual(new Error('switch refused'))
+  fs.root = open
+  await rooted(await disk, async (root) => {
+    expect((await selection(root)).id).toBe(generation)
+    expect(await management(root, generation)).toEqual([])
+  })
+  const settled = nextSettlement(fs)
+  await session.installProgram('grep')
+  await settled
+  const after = await session.status()
+  expect(after.generation).not.toBe(generation)
+  await rooted(await disk, async (root) => {
+    expect(await management(root, after.generation)).toEqual([])
+    expect(await stat(root, imagePath(generation))).toBeUndefined()
+  })
   await session.close()
 })

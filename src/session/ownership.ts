@@ -12,7 +12,13 @@ import {
   stat,
   sync,
 } from './disk'
-import { generationPattern, inspect, readManifest } from './inventory'
+import {
+  directoriesChanged,
+  generationPattern,
+  inspect,
+  readManifest,
+  type DirectoryVersions,
+} from './inventory'
 
 const PENDING = CONTROL + '/pending'
 const HOLD = 'hold-'
@@ -131,6 +137,7 @@ export async function recover(
   root: RootedFilesystem,
   selected: string | undefined,
   signal: AbortSignal,
+  recheck?: DirectoryVersions,
 ) {
   const pending = await journal(root)
   if (!pending) return
@@ -142,7 +149,15 @@ export async function recover(
   if (selected === id) {
     await sync(root)
     await readManifest(root, id)
-    if (prior && !(await link(root, holdPath(prior)))) await reap(root, imagePath(prior), signal)
+    // Only the live publisher can supply the clean scan for this switch.
+    if (prior && recheck) {
+      if (!recheck.has(imagePath(prior))) throw conflict(PENDING)
+      await identify(root, prior)
+      if (result.status === COMMITTED && !(await directoriesChanged(root, recheck, signal)))
+        await beginRetirement(root, prior, signal)
+    } else if (prior && !(await link(root, holdPath(prior)))) {
+      await reap(root, imagePath(prior), signal)
+    }
   } else {
     if (selected !== prior) throw conflict(CURRENT)
     await reap(root, draftPath(id), signal)
@@ -202,6 +217,10 @@ export async function retire(
   await identify(root, id)
   const recheck = await inspect(root, await readManifest(root, id), signal)
   if (scan.fingerprint !== recheck.fingerprint) throw new Error('Files changed. Review them again.')
+  return beginRetirement(root, id, signal)
+}
+
+async function beginRetirement(root: RootedFilesystem, id: string, signal: AbortSignal) {
   signal.throwIfAborted()
   await root.rename(imagePath(id), retiring(id), { noReplace: true })
   await sync(root)
