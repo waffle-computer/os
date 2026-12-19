@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { ctrlLetters } from '../ctrl-letters'
 import { command, paste, screen, submit } from './console'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
@@ -22,6 +23,13 @@ test.beforeEach(async ({ page }) => {
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await expect(keys(page)).toBeVisible()
 })
+
+async function expectRawKeys(page: Page, expected: string) {
+  const decimal = Array.from(expected, (char) => String(char.charCodeAt(0)).padStart(3, '0'))
+  await expect.poll(async () => (await screen(page)).replace(/\s/g, '')).toContain(decimal.join(''))
+  await page.keyboard.press('q')
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+}
 
 test('touch keys fit a scrollable row and send application cursor codes to the guest', async ({
   page,
@@ -50,11 +58,34 @@ test('touch keys fit a scrollable row and send application cursor codes to the g
   expect(await keys(page).evaluate((row) => row.scrollWidth > row.clientWidth)).toBe(true)
   await raw(page)
   for (const key of ['Esc', 'Tab', '↑', '↓', '←', '→', 'Ctrl-C', 'Ctrl-D']) await tap(page, key)
-  const expected = '\x1b\t\x1bOA\x1bOB\x1bOD\x1bOC\x03\x04'
-  const decimal = Array.from(expected, (char) => String(char.charCodeAt(0)).padStart(3, '0'))
-  await expect.poll(async () => (await screen(page)).replace(/\s/g, '')).toContain(decimal.join(''))
-  await page.keyboard.press('q')
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await expectRawKeys(page, '\x1b\t\x1bOA\x1bOB\x1bOD\x1bOC\x03\x04')
+})
+
+async function touchLayoutKeys(page: Page) {
+  for (const { press } of ctrlLetters) {
+    await tap(page, 'Ctrl')
+    await input(page).evaluate((element, key) => {
+      const options = { ...key, bubbles: true, cancelable: true }
+      element.dispatchEvent(new KeyboardEvent('keydown', options))
+      element.dispatchEvent(new KeyboardEvent('keyup', options))
+    }, press)
+    await expect(button(page, 'Ctrl')).toHaveAttribute('aria-pressed', 'false')
+  }
+}
+
+test('touch Ctrl sends Dvorak and AZERTY letters and keeps their positions for Kitty', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  await raw(page)
+  await touchLayoutKeys(page)
+  await expectRawKeys(page, ctrlLetters.map(({ legacy }) => legacy).join(''))
+
+  // Ask for disambiguation and alternate keys while the guest has the terminal.
+  await submit(page, String.raw`printf '\033[>5u'; ./raw; printf '\033[<u'`)
+  await expect.poll(() => screen(page)).toMatch(/RAW\nsize \d+x\d+$/)
+  await touchLayoutKeys(page)
+  await expectRawKeys(page, ctrlLetters.map(({ alternate }) => alternate).join(''))
 })
 
 test('Ctrl consumes one letter, preserving IME composition and clipboard contents', async ({

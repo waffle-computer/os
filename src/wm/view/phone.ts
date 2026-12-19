@@ -199,7 +199,7 @@ export class PhoneView {
     this.#layer = layer
     this.#actions = actions
     this.#clock = clock
-    this.#frames = new CardFrames(layer, (id) => actions.frame(id), actions.footer)
+    this.#frames = new CardFrames(layer, (id) => actions.frame(id), actions.footer, signal)
     const handle = this.#doc.createElement('div')
     handle.className = 'wos-home-handle'
     handle.setAttribute('aria-hidden', 'true')
@@ -213,7 +213,14 @@ export class PhoneView {
     this.#mark = new FocusMark(glass, () => this.#drawFocus(), signal)
     glass.addEventListener('click', (event) => this.#onDeckClick(event), { signal })
     glass.addEventListener('focusin', (event) => this.#onDeckFocus(event), { signal })
-    signal.addEventListener('abort', () => this.#stopTicking(), { once: true })
+  }
+
+  dispose(frame: WmFrame | null): void {
+    if (frame) this.#deactivate(frame)
+    // The strip may already have given its windows back to the desktop.
+    this.#frames.dispose(frame?.windows.keys() ?? [])
+    this.handle.remove()
+    this.#deck.element.remove()
   }
 
   /** Whether the frame for `id` is drawn as a card (it then leaves without an exit fade). */
@@ -296,15 +303,17 @@ export class PhoneView {
     const closed = !overview && this.#overview
     this.#overview = overview
     this.#layOut(app)
+    if (!this.#active) return
     this.#deck.sync(output.windowIds, (id) => frame.windows.get(id)?.label ?? id)
     this.#follow(output, wasActive)
     this.#frames.suspend(this.#order, overview)
     if (opened) this.#opened()
     if (closed) this.#closed()
+    if (!this.#active) return
     this.handle.hidden = overview || this.#order.length === 0
     this.#deck.visible = overview
     this.#draw()
-    if (opened) this.#focusFront()
+    if (opened && this.#active) this.#focusFront()
     if (!this.#motion.resting) this.#startTicking()
   }
 
@@ -327,7 +336,9 @@ export class PhoneView {
     const prev = this.#app
     this.#app = app
     if (prev && sameRect(prev, app)) return
-    this.#cards = this.#layOutCards(app)
+    const below = this.#actions.footer.height()
+    if (!this.#active) return
+    this.#cards = this.#layOutCards(app, below)
     this.#deck.layOut(this.#cards)
     const { style } = this.handle
     style.left = `${app.x}px`
@@ -340,8 +351,7 @@ export class PhoneView {
    * A card is the app and the screen under it. The layer reaches down over that, so the cards can
    * be drawn there, and a frame keeps its window at the app's size in its card.
    */
-  #layOutCards(app: WindowRect): CardLayout {
-    const below = this.#actions.footer.height()
+  #layOutCards(app: WindowRect, below: number): CardLayout {
     const height = app.height + LayoutConst.HomeHandlePx + below
     const { style } = this.#layer
     style.bottom = `${-below}px`
@@ -599,6 +609,7 @@ export class PhoneView {
   #focusFront(): void {
     const active = this.#doc.activeElement as HTMLElement | null
     if (active && this.#layer.contains(active)) active.blur()
+    if (!this.#active) return
     this.#focusingFront = true
     this.#deck.focus(this.#frontCard ?? null)
     this.#focusingFront = false
@@ -614,7 +625,7 @@ export class PhoneView {
     this.#handleSensor.cancel()
     this.#deckSensor.cancel()
     this.#stopTicking()
-    this.#frames.release(this.#order, (id) => frame.windows.get(id)?.visible ?? false)
+    const order = this.#order
     for (const id of Array.from(this.#flicked.keys())) this.#unflick(id)
     this.#order = EMPTY_IDS
     this.#recent = EMPTY_IDS
@@ -625,6 +636,7 @@ export class PhoneView {
     this.#layer.style.bottom = ''
     this.#app = null
     this.#cards = null
+    this.#frames.release(order, (id) => frame.windows.get(id)?.visible ?? false)
   }
 
   /** A change in height can change the picker's fit. Finish a zoom from the one on screen. */
@@ -647,15 +659,15 @@ export class PhoneView {
     for (const [slot, id] of order.entries()) {
       // A hidden window takes no keyboard focus, and a new one has it before it is on the screen.
       const shown = showing[slot]! || this.arriving(id)
-      this.#frames.draw(id, placed[slot]!, slot + 1, shown)
+      if (!this.#frames.draw(id, placed[slot]!, slot + 1, shown)) return
     }
     if (this.#overview) this.#drawDeck(keys, placed, cards.titlesAtEdge(pose.morph))
     this.#frames.raise(raised)
     this.#deck.raise(raised)
     this.#drawFocus()
-    this.#frames.drawn(pose.progress)
     // The app carries the handle away with it.
     this.handle.style.opacity = String(1 - drawnShare(pose.progress))
+    this.#frames.drawn(pose.progress)
   }
 
   #drawDeck(
@@ -692,7 +704,7 @@ export class PhoneView {
   }
 
   #startTicking(): void {
-    if (this.#tick !== null) return
+    if (!this.#active || this.#tick !== null) return
     this.#last = this.#clock.now()
     this.#tick = this.#clock.requestFrame(() => this.#step())
   }
@@ -728,7 +740,7 @@ export class PhoneView {
 
   /** The strip came to rest: the app it settled on comes to the front, out of the overview. */
   #rest(): void {
-    if (this.#drag) return
+    if (this.#drag || !this.#active) return
     this.#arrival = null
     const id = this.#going
     if (id !== null) {

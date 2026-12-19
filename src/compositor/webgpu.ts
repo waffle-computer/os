@@ -1,4 +1,4 @@
-import { sameSize, type Size } from '../wm/engine/geometry'
+import { sameSize, type Size } from '../wm/core'
 import type { CommittedWebGpuBufferSnapshot } from './ports'
 import {
   WaffleWebgpuManagerV1Error,

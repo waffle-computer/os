@@ -185,12 +185,12 @@ export function createHostHarness(
       engine.run(commands)
     },
     registerMount: (id, element) => {
-      mounts.set(id, element)
       desktop?.registerMount(id, element)
+      mounts.set(id, element)
     },
-    unregisterMount: (id) => {
-      mounts.delete(id)
-      desktop?.unregisterMount(id)
+    unregisterMount: (id, element) => {
+      desktop?.unregisterMount(id, element)
+      if (mounts.get(id) === element) mounts.delete(id)
     },
     registerLayerElement: () => {},
     adopt: () => false,

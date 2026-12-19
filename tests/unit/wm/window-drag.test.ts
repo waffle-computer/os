@@ -378,6 +378,21 @@ describe('The strip under a held window', () => {
 })
 
 describe('Windows that change during a drag', () => {
+  test('a queued layout change cancels the drag before the release can place it', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 100)
+    expect(h.held).toBe('c1')
+    h.engine.run([layoutTo(LayoutMode.Tiling)])
+    up(from.x + 150)
+    expect(layerOf(h).dataset.wmMode).toBe(LayoutMode.Tiling)
+    expect(h.held).toBeNull()
+    expect(h.log.reports).toEqual([])
+    expect(h.frameOf('c1').pointerCaptures).toEqual([])
+    expect(h.clock.tick()).toBe(0)
+    h.abort.abort()
+  })
+
   test('one that opens takes focus, and the drop is worked out again', () => {
     const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
     const { move, up } = take(h, 'c1')

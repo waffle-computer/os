@@ -241,6 +241,7 @@ export class WindowDrag {
 
   #step(): void {
     this.#tick = null
+    if (this.#abort.signal.aborted) return
     const dtMs = Math.min(MAX_STEP_MS, Math.max(0, this.#pickUp.clock.now() - this.#last))
     const easing = this.#scale.step(dtMs)
     const scrolling = this.#scrollAtEdge(dtMs)

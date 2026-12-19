@@ -1,4 +1,4 @@
-import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
+import { NO_CONFIGURE, type ConfigureSerial } from '../wm/core'
 import { dropSurfaceContent, endHold, endReplacedHolds, waitingStates } from './content-updates'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {

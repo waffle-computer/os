@@ -15,13 +15,14 @@ import {
   type FrameClock,
   type KeyboardClient,
   type LayerEntry,
+  type PlaceCommand,
   type LayoutModeValue,
   type ShellModeValue,
   type ViewportMetrics,
   type WindowStateFlagValue,
   type WmCommand,
+  type WmOutput,
 } from '../../../src/wm'
-import type { PlaceCommand } from '../../../src/wm/engine/commands'
 import type { Platform } from '@shaulavo/hotkeys'
 import { FakeDocument, type FakeElement } from './fake-dom'
 
@@ -215,6 +216,8 @@ export interface ViewHarness extends EngineHarness {
   readonly root: FakeElement
   readonly views: WmViews
   readonly abort: AbortController
+  readonly presentation: AbortController
+  readonly output: WmOutput
   layoutApplied: number
   /** The screen under the output, and whether cards draw it now. */
   readonly footer: { height: number; covered: boolean }
@@ -239,11 +242,12 @@ export interface ViewHarness extends EngineHarness {
 }
 
 export interface ViewHarnessInit extends EngineHarnessInit {
+  readonly onWindowHeld?: (id: string | null) => void
   /** Shortcut matching and labels; Linux unless a test asks for another. */
   readonly platform?: Platform
 }
 
-function fakeFooter({ doc, footer }: ViewHarness): CardFooter {
+export function fakeFooter({ doc, footer }: ViewHarness): CardFooter {
   return {
     height: () => footer.height,
     picture: () => {
@@ -300,8 +304,8 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     },
     onWindowHeld: (id) => {
       harness.held = id
+      init.onWindowHeld?.(id)
     },
-    footer: fakeFooter(harness),
     timers: {
       setTimer: (callback) => doc.defaultView.setTimeout(callback),
       clearTimer: (handle) => doc.defaultView.clearTimeout(handle),
@@ -310,7 +314,10 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     now: () => harness.time,
   })
   Object.assign(harness, { views, toggleOverview: () => views.toggleOverview() })
-  views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
+  const output = views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
+  const presentation = new AbortController()
+  Object.assign(harness, { output, presentation })
+  output.present({ footer: fakeFooter(harness) }, presentation.signal)
   harness.mount = (command) => {
     const mount = doc.createElement('div')
     const canvas = doc.createElement('canvas')

@@ -133,12 +133,21 @@ export class KeyboardRouter implements EventListenerObject {
     this.keys = {
       dispatcher: dispatcher.asHosted(),
       root,
-      addKeymap: (entries) => keymap.add(entries),
+      addKeymap: (entries) => {
+        signal.throwIfAborted()
+        const remove = keymap.add(entries)
+        signal.addEventListener('abort', remove, { once: true })
+        return () => {
+          signal.removeEventListener('abort', remove)
+          remove()
+        }
+      },
       label: (command) => keymap.label(command),
     }
     doc.addEventListener(KeyboardDomEvent.KeyDown, this, { capture: true, signal })
     doc.addEventListener(KeyboardDomEvent.KeyUp, this, { capture: true, signal })
     doc.defaultView?.addEventListener(KeyboardDomEvent.Blur, this, { signal })
+    signal.addEventListener('abort', () => options.client()?.blur(), { once: true })
   }
 
   handleEvent(event: Event): void {

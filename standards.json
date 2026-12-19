@@ -142,7 +142,7 @@
         }
       },
       {
-        "files": ["src/wm/engine/*.ts"],
+        "files": ["src/wm/engine/*.ts", "src/wm/core.ts", "src/wm/contract.ts"],
         "rules": {
           "no-restricted-globals": [
             "error",

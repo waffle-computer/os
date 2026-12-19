@@ -1,0 +1,91 @@
+import { posix } from 'node:path'
+import { parseSync, Visitor, type Expression } from 'oxc-parser'
+
+const CORE = /^src\/wm\/(?:core|contract|engine\/[\w-]+)$/
+const WM = 'src/wm'
+const CONSUMERS = 'tests/consumers/'
+const PUBLIC = new Set([WM, 'src/wm/core', 'src/wm/wm.css'])
+const PAGE = 'src/ui/desktop'
+const CHUNK_OWNERS = new Map([
+  [PAGE, 'src/main.ts'],
+  ['src/session/browser', 'src/ui/session-start.ts'],
+  ['src/ui/controller', PAGE + '.ts'],
+])
+const DYNAMIC = 'computed import in '
+
+/** Includes erased imports and re-exports, which are absent from the built graph. */
+function imports(file: string, text: string): string[] {
+  const result: string[] = []
+  const callers: string[] = []
+  const record = (source: Expression) => {
+    if (source.type === 'Literal' && typeof source.value === 'string') {
+      result.push(source.value)
+      return
+    }
+    result.push(DYNAMIC + (callers.at(-1) ?? '<module>'))
+  }
+  const parsed = parseSync(file, text)
+  if (parsed.errors.length) throw new Error(`${file}: ${parsed.errors[0]!.message}`)
+  new Visitor({
+    FunctionDeclaration: ({ id }) => {
+      callers.push(id?.name ?? '<anonymous>')
+    },
+    'FunctionDeclaration:exit': () => {
+      callers.pop()
+    },
+    ImportDeclaration: ({ source }) => record(source),
+    ExportNamedDeclaration: ({ source }) => {
+      if (source) record(source)
+    },
+    ExportAllDeclaration: ({ source }) => record(source),
+    ImportExpression: ({ source }) => {
+      // The update harness starts the staged server on disk, outside the browser.
+      if (
+        file === 'tests/e2e/update-servers.ts' &&
+        callers.at(-1) === 'serve' &&
+        text.slice(source.start, source.end) === "join(root, 'server.ts')"
+      )
+        return
+      record(source)
+    },
+    TSImportType: ({ source }) => record(source),
+    TSExternalModuleReference: ({ expression }) => record(expression),
+    CallExpression: ({ callee, arguments: args }) => {
+      if (callee.type !== 'Identifier' || callee.name !== 'require') return
+      const first = args[0]
+      if (first && first.type !== 'SpreadElement') record(first)
+    },
+  }).visit(parsed.program)
+  return result
+}
+
+function pathOf(file: string, spec: string): string {
+  const path = spec.startsWith('.')
+    ? posix.join(posix.dirname(file), spec)
+    : spec.replace(/^\//, '')
+  return path
+    .replace(/[?#].*$/, '')
+    .replace(/\.[jt]s$/, '')
+    .replace(/\/index$/, '')
+}
+
+function allowed(file: string, spec: string): boolean {
+  // Unit tests load staged server files from disk. Only browser code loads live page chunks by URL.
+  const unit = file.startsWith('tests/unit/')
+  if (spec.startsWith(DYNAMIC)) return unit
+  const target = pathOf(file, spec)
+  if (file.startsWith(CONSUMERS)) {
+    return spec.startsWith('.') && (target.startsWith(CONSUMERS) || PUBLIC.has(target))
+  }
+  if (CORE.test(file.replace(/\.ts$/, ''))) return CORE.test(target) && spec.startsWith('.')
+  if (file.startsWith(WM + '/')) return target.startsWith(WM + '/') || spec === '@shaulavo/hotkeys'
+  const owner = CHUNK_OWNERS.get(target)
+  if (owner) return file === owner
+  if (unit) return true
+  if (target.startsWith(WM + '/')) return PUBLIC.has(target)
+  return true
+}
+
+export function violations(file: string, text: string): string[] {
+  return imports(file, text).filter((spec) => !allowed(file, spec))
+}

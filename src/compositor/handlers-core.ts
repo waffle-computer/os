@@ -1,4 +1,4 @@
-import { NO_CONFIGURE } from '../wm/contract'
+import { NO_CONFIGURE } from '../wm/core'
 import type { WaylandConnection } from './connection'
 import {
   commitSurfaceTree,

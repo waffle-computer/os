@@ -9,6 +9,7 @@ import {
   type WindowPlace,
   type WmCommand,
   type WmEngine,
+  type WmOutput,
 } from '../../../src/wm'
 import { FakeEvent, type FakeAnimation, type FakeElement } from '../wm/fake-dom'
 import type { ManualClock } from '../wm/harness'
@@ -137,10 +138,12 @@ export class Desktop {
   readonly #engine: WmEngine
   readonly #clock: ManualClock
   readonly #views: WmViews
+  #output: WmOutput
+  readonly firstPresentation = new AbortController()
   readonly #stage: FakeElement
-  readonly #strip: Strip
+  #strip: Strip
   readonly #newElement: () => FakeElement
-  readonly #abort = new AbortController()
+  #abort = new AbortController()
   #now = 0
   /** Where the pointer is while its button is down. */
   #pointer: PagePoint | null = null
@@ -169,15 +172,33 @@ export class Desktop {
         events.windowHeld(id)
       },
       now: () => this.#now,
-      footer: {
-        height: () => 0,
-        picture: () => this.#newElement() as unknown as HTMLElement,
-        cover: () => {},
-      },
     })
-    this.#views.attachOutput(MAIN_OUTPUT, stage as unknown as HTMLElement, this.#abort.signal)
-    this.#layer.getBoundingClientRect = () => ({ left: 0, top: BAR_HEIGHT, width: 0, height: 0 })
+    this.#output = this.#attach()
     this.#strip = new Strip(this.#layer)
+    this.present(this.firstPresentation.signal)
+  }
+
+  #attach(): WmOutput {
+    const stage = this.#stage as unknown as HTMLElement
+    const output = this.#views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
+    this.#layer.getBoundingClientRect = () => ({ left: 0, top: BAR_HEIGHT, width: 0, height: 0 })
+    return output
+  }
+
+  remount(): void {
+    this.#abort = new AbortController()
+    this.#output = this.#attach()
+    this.#strip = new Strip(this.#layer)
+    this.present()
+  }
+
+  present(signal = this.#abort.signal): void {
+    const footer = {
+      height: () => 0,
+      picture: () => this.#newElement() as unknown as HTMLElement,
+      cover: () => {},
+    }
+    this.#output.present({ footer }, signal)
   }
 
   /** The window manager draws its windows in here, the first time before it has been set up. */
@@ -191,8 +212,19 @@ export class Desktop {
     mount.getBoundingClientRect = () => this.#boxOf(this.#frameOf(mount))
   }
 
-  unregisterMount(id: string): void {
-    this.#views.unregisterMount(id)
+  unregisterMount(id: string, element: HTMLElement): void {
+    this.#views.unregisterMount(id, element)
+  }
+
+  /** The surfaces whose windows are on the page. */
+  mountedSurfaces(): string[] {
+    const surfaces: string[] = []
+    this.#layer.findFirst((element) => {
+      const { surface } = element.dataset
+      if (surface !== undefined && element.tagName !== 'CANVAS') surfaces.push(surface)
+      return false
+    })
+    return surfaces.toSorted()
   }
 
   placeOf(id: string): WindowPlace | null {

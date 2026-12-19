@@ -504,7 +504,11 @@ export class FakeElement extends FakeTarget {
 
   /** The window manager's style sheet makes `hidden` elements invisible, with all in them. */
   get isInvisible(): boolean {
-    return this.hidden || (this.parentElement?.isInvisible ?? false)
+    return (
+      this.hidden ||
+      this.style.visibility === 'hidden' ||
+      (this.parentElement?.isInvisible ?? false)
+    )
   }
 
   #invoke(event: FakeEvent, capture: boolean): void {

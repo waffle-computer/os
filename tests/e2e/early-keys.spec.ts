@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { WM_CATALOGUE } from '../../src/wm'
+import { ctrlLetters } from '../ctrl-letters'
 import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
@@ -19,6 +20,8 @@ interface Press {
   readonly key: string
   readonly code: string
   readonly keyCode?: number
+  readonly modifierAltGraph?: boolean
+  readonly modifierCapsLock?: boolean
   readonly ctrlKey?: boolean
   readonly altKey?: boolean
   readonly shiftKey?: boolean
@@ -101,6 +104,7 @@ const layoutKeys: readonly Press[] = [
   { key: 'Delete', code: 'KeyD' },
   { key: 'Enter', code: 'KeyE' },
   { key: 'Escape', code: 'CapsLock' },
+  { key: 'Escape', code: 'Escape', altKey: true, ctrlKey: true, modifierAltGraph: true },
   { key: 'ArrowLeft', code: 'Numpad4' },
   { key: 'Delete', code: 'NumpadDecimal' },
   { key: 'Clear', code: 'Numpad5', keyCode: 12 },
@@ -268,6 +272,23 @@ test('keys and pastes before there is a terminal send what they send in one', as
 
   // The field never keeps a key from the browser that a terminal lets through.
   expect(LABELS.filter((_, index) => keptEarly[index] && !keptLive[index])).toEqual([])
+})
+
+test('startup Ctrl follows the layout with Caps Lock and Shift', async ({ page }) => {
+  // An interrupt discards everything before it. Start with Dvorak Ctrl+C under Caps Lock.
+  const first = ctrlLetters.find(
+    ({ press }) => press.code === 'KeyI' && press.key === 'C' && press.modifierCapsLock,
+  )!
+  const samples = [first].concat(ctrlLetters.filter(({ legacy }) => legacy !== INTERRUPT))
+  const presses = samples.map(({ press }) => ({ ...press, ctrlKey: true }))
+  const labels = samples.map(({ label }) => label)
+  const { early, live } = await typeTwice(page, labels, async () => {
+    await pressAll(page, presses)
+    await softType(page, END)
+  })
+  const expected = samples.map(({ label, legacy }) => `${label}: ${JSON.stringify(legacy)}`)
+  expect(early).toEqual(expected)
+  expect(live).toEqual(expected)
 })
 
 test('on a Mac, keys that edit by line and by word send the same before there is a terminal', async ({

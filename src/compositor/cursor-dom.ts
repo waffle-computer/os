@@ -1,4 +1,4 @@
-import { buildCursorCssValue, CursorUrlManager } from '../wm/cursor'
+import { buildCursorCssValue, CursorUrlManager } from '../wm'
 import { PixelFormatName, type CursorImagePayload } from './worker-protocol'
 
 export interface AppliedCursor {
