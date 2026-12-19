@@ -1,8 +1,10 @@
 import type { CommandHandler, KeymapEntry } from '@shaulavo/hotkeys'
 import {
+  CardLook,
   LAYOUT_CYCLE,
   LayerKind,
   LayoutMode,
+  type CardLookValue,
   type LayerEntry,
   type LayoutModeValue,
 } from '../../wm'
@@ -24,6 +26,7 @@ export const LauncherItem = {
   NewTerminal: 'new-terminal',
   Console: 'console',
   Layout: 'layout',
+  CardLook: 'card-look',
   Reboot: 'reboot',
   PowerOff: 'power-off',
 } as const
@@ -33,6 +36,14 @@ const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Scrolling]: 'Scrolling columns',
   [LayoutMode.Tiling]: 'Tiled windows',
 }
+
+const CARD_LOOK_LABELS: Readonly<Record<CardLookValue, string>> = {
+  [CardLook.Stacked]: 'Stacked',
+  [CardLook.SideBySide]: 'Side by side',
+  [CardLook.Overlap]: 'Overlapping',
+}
+
+const CARD_LOOKS_TITLE = 'Window picker'
 
 /** Moves between the launcher's enabled items. */
 export const LauncherCommand = {
@@ -59,6 +70,7 @@ export interface LauncherActions {
   newTerminal(): void
   toggleConsole(): void
   setLayout(layout: LayoutModeValue): void
+  setCardLook(look: CardLookValue): void
   reboot(): void
   powerOff(): void
   /** The launcher closed; the top bar's button follows it. */
@@ -67,7 +79,7 @@ export interface LauncherActions {
 
 /**
  * Desktop mode's launcher: one menu under the top bar's "Waffle OS" button for new terminals,
- * the console, the layout and power. It is a focus-holding layer, so `Escape` and outside
+ * the console, how windows are laid out and power. It is a focus-holding layer, so `Escape` and outside
  * presses close it through the window manager like every other transient surface.
  */
 export class Launcher {
@@ -76,6 +88,9 @@ export class Launcher {
   readonly #actions: LauncherActions
   readonly #items: HTMLButtonElement[] = []
   readonly #live: HTMLButtonElement[] = []
+  /** Window layouts are for a desktop, and the window picker's looks for a phone. */
+  readonly #layouts: HTMLElement
+  readonly #cardLooks: HTMLElement
   readonly #signal: AbortSignal
 
   constructor(doc: Document, wm: ShellWm, actions: LauncherActions, signal: AbortSignal) {
@@ -108,11 +123,20 @@ export class Launcher {
       return el
     }
 
+    const group = (label: string) => {
+      const el = doc.createElement('div')
+      el.className = 'wos-launcher-group'
+      el.setAttribute('role', 'group')
+      el.setAttribute('aria-label', label)
+      return el
+    }
+
     menu.append(
       item(LauncherItem.NewTerminal, 'New terminal', () => actions.newTerminal(), true),
       item(LauncherItem.Console, 'Console', () => actions.toggleConsole(), false),
       separator(),
     )
+    const layouts = group('Window layout')
     for (const layout of LAYOUT_CYCLE) {
       const el = item(
         LauncherItem.Layout,
@@ -122,9 +146,24 @@ export class Launcher {
       )
       el.dataset.layout = layout
       el.setAttribute('role', 'menuitemradio')
-      menu.append(el)
+      layouts.append(el)
+    }
+    const cardLooks = group(CARD_LOOKS_TITLE)
+    const title = doc.createElement('div')
+    title.className = 'wos-launcher-title'
+    title.setAttribute('aria-hidden', 'true')
+    title.textContent = CARD_LOOKS_TITLE
+    cardLooks.append(title)
+    for (const look of Object.values(CardLook)) {
+      const label = CARD_LOOK_LABELS[look]
+      const el = item(LauncherItem.CardLook, label, () => actions.setCardLook(look), false)
+      el.dataset.cardLook = look
+      el.setAttribute('role', 'menuitemradio')
+      cardLooks.append(el)
     }
     menu.append(
+      layouts,
+      cardLooks,
       separator(),
       item(LauncherItem.Reboot, 'Reboot', () => actions.reboot(), true),
       item(LauncherItem.PowerOff, 'Power off', () => actions.powerOff(), true),
@@ -133,6 +172,9 @@ export class Launcher {
     wm.views.registerLayerElement(LAUNCHER_LAYER, menu, signal)
 
     this.element = menu
+    this.#layouts = layouts
+    this.#cardLooks = cardLooks
+    this.setPhone(false)
     this.setLive(false)
   }
 
@@ -148,6 +190,12 @@ export class Launcher {
   /** Items that need a live shell are disabled while none runs. */
   setLive(live: boolean): void {
     for (const el of this.#live) el.disabled = !live
+  }
+
+  /** A phone shows one window at a time: how they are laid out is how its picker looks. */
+  setPhone(phone: boolean): void {
+    this.#layouts.hidden = phone
+    this.#cardLooks.hidden = !phone
   }
 
   toggle(): void {
@@ -191,6 +239,13 @@ export class Launcher {
     }
   }
 
+  setCardLook(look: CardLookValue): void {
+    for (const el of this.#items) {
+      if (el.dataset.item !== LauncherItem.CardLook) continue
+      el.setAttribute('aria-checked', String(el.dataset.cardLook === look))
+    }
+  }
+
   #run(action: () => void): void {
     // Close first, so the action's own focus (a new window, the console) wins.
     this.hide()
@@ -198,7 +253,7 @@ export class Launcher {
   }
 
   #enabled(): readonly HTMLButtonElement[] {
-    return this.#items.filter((el) => !el.disabled)
+    return this.#items.filter((el) => !el.disabled && !el.parentElement?.hidden)
   }
 
   /** Arrow keys, Home and End move between items while focus is in the menu. */

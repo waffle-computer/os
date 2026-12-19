@@ -13,10 +13,11 @@ import {
   DismissReason,
   ShellMode,
   WmCommandKind,
+  type CardLookValue,
   type LayerEntry,
   type ShellModeValue,
 } from '../../src/wm'
-import { FakeElement } from './wm/fake-dom'
+import { FakeElement, FakeEvent } from './wm/fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT } from './wm/harness'
 
 const STARTING = 'Starting shell…'
@@ -33,7 +34,8 @@ function context(shell: ShellModeValue, phone = false) {
   const consoleInput = h.doc.createElement('textarea')
   console.append(consoleInput)
   h.root.append(console)
-  h.doc.body.append(main)
+  const touchKeys = h.doc.createElement('div')
+  h.doc.body.append(main, touchKeys)
   const opening = Promise.withResolvers<string | null>()
   const calls: string[] = []
   const terminals = {
@@ -48,6 +50,7 @@ function context(shell: ShellModeValue, phone = false) {
     views: h.views,
     keys: h.views.keys(h.doc as unknown as Document)!,
     toggleOverview: () => h.views.toggleOverview(),
+    setCardLook: (look: CardLookValue) => h.views.setCardLook(look),
     isOpen: (id: string) => h.engine.layers.some((layer) => layer.id === id),
     openLayer: (layer: LayerEntry) => h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }]),
     closeLayer: (id: string) =>
@@ -57,6 +60,7 @@ function context(shell: ShellModeValue, phone = false) {
     main: main as unknown as HTMLElement,
     stage: h.root as unknown as HTMLElement,
     console: console as unknown as HTMLElement,
+    touchKeys: touchKeys as unknown as HTMLElement,
     wm: wm as unknown as ShellWm,
     terminals: terminals as unknown as Terminals,
     bar: {} as ConfirmBar,
@@ -65,7 +69,7 @@ function context(shell: ShellModeValue, phone = false) {
     confirmClipboard: () => {},
     power: () => {},
   }
-  return { h, main, console, consoleInput, ctx, opening, calls }
+  return { h, main, console, touchKeys, consoleInput, ctx, opening, calls }
 }
 
 const byClass = (root: FakeElement, name: string) =>
@@ -131,6 +135,21 @@ test('a phone shows progress in the app pill, which stays usable', async () => {
   pill.click()
   ui.shellChanged(ShellReadiness.Ready)
   expect(name.textContent).toBe('Terminal 1')
+})
+
+test('the touch keys type into an open console, and a press beside it closes it', () => {
+  const { h, main, touchKeys, ctx } = context(ShellMode.Desktop, true)
+  const ui = new DesktopUi(ctx)
+  ui.booted()
+  h.mount(addTerminal('terminal-1', { focus: true }))
+  byAction(main, TopBarAction.Overview).click()
+  ui.toggleConsole()
+  const press = (el: FakeElement) => el.dispatchEvent(new FakeEvent('pointerdown'))
+  press(touchKeys)
+  expect(ui.consoleInFront()).toBe(true)
+  press(h.root)
+  expect(ui.consoleInFront()).toBe(false)
+  expect(h.engine.layers).toHaveLength(1)
 })
 
 test('when no terminal opens, the console comes in front and a later one shows progress', () => {

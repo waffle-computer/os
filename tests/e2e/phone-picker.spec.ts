@@ -7,6 +7,7 @@ import {
   centre,
   drag,
   expectCentred,
+  expectFront,
   expectNear,
   FLICK,
   glass,
@@ -48,13 +49,6 @@ async function screenOrder(page: Page): Promise<string[]> {
 
 const button = (page: Page, id: string) =>
   id === NEW_TERMINAL ? glass(page).locator('[data-action="new-terminal"]') : card(page, id)
-
-async function expectFront(page: Page, id: string): Promise<void> {
-  await expect(glass(page)).toBeHidden()
-  await expect.poll(async () => (await snapshot(page)).focusedId).toBe(id)
-  await expect(windowFrame(page, id)).toBeVisible()
-  await expect.poll(async () => (await windowFrame(page, id).boundingBox())!.x).toBe(0)
-}
 
 /** Opens the picker and waits for it to rest on the card of `id`. */
 async function openOn(page: Page, id: string): Promise<void> {
