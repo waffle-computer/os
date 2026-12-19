@@ -120,6 +120,7 @@ export class OverviewDeck {
   detach(): () => void {
     const action = this.#action
     this.#action = null
+    this.#layout = null
     if (action) {
       this.#targets.delete(action.button)
       action.button.remove()
@@ -171,7 +172,7 @@ export class OverviewDeck {
       if (!live.has(id)) this.#remove(id, card)
     }
     if (this.#signal.aborted) return
-    if (!this.#action) this.#mountAction()
+    if (!this.#action && !this.#mountAction()) return
     if (!this.#action || !this.#updateCards(order, windows)) return
     const focused = this.target(this.#doc.activeElement)
     const at = focused.kind === DeckTargetKind.Card ? order.indexOf(focused.id) : -1
@@ -300,19 +301,24 @@ export class OverviewDeck {
     return current()
   }
 
-  #mountAction(): void {
+  #mountAction(): boolean {
     const { action } = this.#parts
     const button = this.#doc.createElement('button')
     button.type = 'button'
     button.className = 'wos-card wos-card-action'
     button.setAttribute('aria-label', action.label)
     const binding = mount<string>((signal) => action.mount({ button, signal }))
-    if (this.#signal.aborted) return binding.dispose()
+    // The host can synchronously leave phone layout or mount a new action before returning.
+    if (this.#signal.aborted || !this.#layout || this.#action) {
+      binding.dispose()
+      return false
+    }
     this.#action = { button, binding }
     this.#targets.set(button, ACTION_TARGET)
-    if (this.#layout) layOut(button, this.#layout.box)
+    layOut(button, this.#layout.box)
     this.element.append(button)
     binding.update(action.label)
+    return this.#action?.button === button
   }
 
   #build(id: string): DeckCard | null {

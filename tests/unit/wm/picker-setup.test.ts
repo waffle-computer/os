@@ -141,45 +141,56 @@ for (const failure of Object.values(Failure)) {
   })
 }
 
-test('leaving the phone during action setup retires the returned view before any cards mount', () => {
-  const h = createViews()
-  h.mount(addTerminal('one'))
-  h.presentation.abort()
-  const actions: PickerTarget[] = []
-  let disposals = 0
-  let updates = 0
-  let cards = 0
-  const picker: PickerParts = {
-    card(slots) {
-      cards++
-      return defaultWindowParts.picker.card(slots)
-    },
-    action: {
-      ...defaultWindowParts.picker.action,
-      mount(target) {
-        actions.push(target)
-        if (actions.length === 1)
-          batch(h, { kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT })
-        return { update: () => updates++, dispose: () => disposals++ }
+test.each([false, true])(
+  'action setup leaves the phone, reenter before it returns = %p',
+  (nested) => {
+    const h = createViews()
+    h.mount(addTerminal('one'))
+    h.presentation.abort()
+    const enter = () =>
+      batch(h, { kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT })
+    function leave() {
+      batch(h, { kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT })
+      if (!nested) return
+      enter()
+      h.views.toggleOverview()
+    }
+    const actions: PickerTarget[] = []
+    let disposals = 0
+    let updates = 0
+    let cards = 0
+    const picker: PickerParts = {
+      card(slots) {
+        cards++
+        return defaultWindowParts.picker.card(slots)
       },
-    },
-  }
-  h.output.present({ ...defaultWindowParts, picker, footer: fakeFooter(h) }, h.abort.signal)
-  const enter = () =>
-    batch(h, { kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT })
-  enter()
-  expect({ disposals, updates, cards }).toEqual({ disposals: 1, updates: 0, cards: 0 })
-  expect(actions[0]!.signal.aborted).toBe(true)
-  expect(actions[0]!.button.isConnected).toBe(false)
-  enter()
-  expect(actions).toHaveLength(2)
-  expect(actions[1]!.signal.aborted).toBe(false)
-  expect({ disposals, updates, cards }).toEqual({ disposals: 1, updates: 1, cards: 1 })
-  h.views.toggleOverview()
-  actions[0]!.button.click()
-  expect(h.newTerminals).toBe(0)
-  actions[1]!.button.click()
-  expect(h.newTerminals).toBe(1)
-  h.abort.abort()
-  expect(disposals).toBe(2)
-})
+      action: {
+        ...defaultWindowParts.picker.action,
+        mount(target) {
+          actions.push(target)
+          if (actions.length === 1) leave()
+          return { update: () => updates++, dispose: () => disposals++ }
+        },
+      },
+    }
+    h.output.present({ ...defaultWindowParts, picker, footer: fakeFooter(h) }, h.abort.signal)
+    enter()
+    if (!nested) {
+      expect({ disposals, updates, cards }).toEqual({ disposals: 1, updates: 0, cards: 0 })
+      enter()
+      h.views.toggleOverview()
+    }
+    expect(actions[0]!.signal.aborted).toBe(true)
+    expect(actions[0]!.button.isConnected).toBe(false)
+    expect(actions).toHaveLength(2)
+    expect(actions[1]!.signal.aborted).toBe(false)
+    expect({ disposals, updates, cards }).toEqual({ disposals: 1, updates: 1, cards: 1 })
+    expect(h.doc.activeElement).toBe(card(h, 'one'))
+    actions[0]!.button.click()
+    expect(h.newTerminals).toBe(0)
+    actions[1]!.button.click()
+    expect(h.newTerminals).toBe(1)
+    h.abort.abort()
+    expect(disposals).toBe(2)
+  },
+)

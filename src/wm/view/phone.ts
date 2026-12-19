@@ -322,19 +322,19 @@ export class PhoneView {
     this.#active = true
     const overview = hasOverview(frame)
     if (!overview || !this.#staysHeld(output, app)) this.#putBack()
-    const opened = overview && !this.#overview
-    const closed = !overview && this.#overview
-    this.#overview = overview
     try {
       this.#layOut(app)
       if (!this.#active) return
-      this.#surface.sync(output.windowIds, frame)
+      if (!this.#surface.sync(output.windowIds, frame)) return
     } catch (error) {
       // The first phone frame can arrive long after presentation setup returned.
       if (!wasActive) this.#deactivate(frame)
       throw error
     }
     if (!this.#active || this.#signal.aborted) return
+    const opened = overview && !this.#overview
+    const closed = !overview && this.#overview
+    this.#overview = overview
     this.#follow(output, wasActive)
     this.#surface.frames.suspend(this.#order, overview)
     if (opened) this.#opened()
@@ -572,6 +572,10 @@ export class PhoneView {
 
   /** Drops what was kept for windows that are gone. */
   #forget(live: ReadonlySet<string>): void {
+    // Delivery can remove the frame before the old mount is unregistered.
+    const drag = this.#drag
+    if (drag?.kind === DragKind.Lift && drag.id !== null && !live.has(drag.id))
+      this.#deckSensor.cancel()
     this.#surface.frames.forget(live)
     for (const id of Array.from(this.#flicked.keys())) {
       if (!live.has(id)) this.#flicked.delete(id)

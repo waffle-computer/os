@@ -55,9 +55,10 @@ export class PickerSurface {
     this.mark = new FocusMark(this.deck.element, () => this.#drawFocus(), signal)
   }
 
-  sync(order: readonly string[], frame: WmFrame): void {
+  sync(order: readonly string[], frame: WmFrame): boolean {
     this.#frame = frame
     this.deck.sync(order, frame.windows)
+    return this.#frame === frame
   }
 
   layOut(app: WindowRect, below: number, cards: CardLayout): void {
