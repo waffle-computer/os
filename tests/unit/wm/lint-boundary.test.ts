@@ -157,6 +157,8 @@ describe('public WM entries', () => {
     ['tests/consumers/probe.ts', "export { screen } from '../e2e/workspace'", false],
     ['tests/consumers/probe.ts', "const x = require('../../src/session/browser')", false],
     ['tests/consumers/probe.ts', "export * from './tabs'", true],
+    ['tests/e2e/probe.ts', "import '../../src/ui/controller.ts?raw'", false],
+    ['src/main.ts', "void import('./ui/desktop')", true],
   ] as const)('%s checks %s', (path, text, allowed) => {
     expect(violations(path, text).length === 0).toBe(allowed)
   })
@@ -165,14 +167,13 @@ describe('public WM entries', () => {
     const rejected: string[] = []
     const sources = new Bun.Glob('{src,tests}/**/*.ts')
     for (const file of sources.scanSync(REPO)) {
-      if (file.startsWith('tests/unit/')) continue
       const text = readFileSync(join(REPO, file), 'utf8')
       for (const spec of violations(file, text)) rejected.push(`${file}: ${spec}`)
     }
     expect(rejected.toSorted()).toEqual([
-      'tests/e2e/desktop.ts: <computed import>',
-      'tests/e2e/workspace.ts: <computed import>',
-      'tests/e2e/workspace.ts: <computed import>',
+      'tests/e2e/desktop.ts: computed import in loadDesktopModule',
+      'tests/e2e/workspace.ts: computed import in current',
+      'tests/e2e/workspace.ts: computed import in screen',
     ])
   })
 })
