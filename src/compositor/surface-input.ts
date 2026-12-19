@@ -2,7 +2,12 @@ import type { RelativeMotion } from './pointer-constraints'
 import { eventMicroseconds } from './pointer-lock'
 import { WlPointerAxis, WlPointerAxisSource, WlPointerButtonState } from './protocol/enums'
 import type { SurfaceHit } from './surface-tree'
-import { WorkerInType, type InputTarget, type WorkerInMessage } from './worker-protocol'
+import {
+  WorkerInType,
+  type HitTarget,
+  type InputTarget,
+  type WorkerInMessage,
+} from './worker-protocol'
 
 const BrowserButton = {
   Primary: 0,
@@ -56,6 +61,7 @@ export interface InputHit extends SurfaceHit, InputTarget {}
 
 /** The surfaces of one window or popup, as its input sees them. */
 export interface InputSurfaces {
+  readonly rootIncarnation: number
   readonly connectionGen: number
   /** The topmost surface that takes input at a point of the root. */
   hitTest(x: number, y: number): InputHit | null
@@ -85,7 +91,7 @@ export class SurfaceInput {
   readonly #surfaces: InputSurfaces
   readonly #post: (message: WorkerInMessage) => void
   /** The surface each touch began on. */
-  readonly #touches = new Map<number, string>()
+  readonly #touches = new Map<number, InputHit>()
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
   /** The pressed surface has gone, so nobody has the pointer until the button is up. */
@@ -150,6 +156,15 @@ export class SurfaceInput {
     return this.#setFocus(pos && { ...focus, ...pos })
   }
 
+  #target({ connectionGen, surfaceId, surfaceIncarnation }: InputHit): HitTarget {
+    return {
+      connectionGen,
+      surfaceId,
+      surfaceIncarnation,
+      rootIncarnation: this.#surfaces.rootIncarnation,
+    }
+  }
+
   #setFocus(next: InputHit | null): InputHit | null {
     const { connectionGen } = this.#surfaces
     const previous = this.#focus
@@ -160,15 +175,8 @@ export class SurfaceInput {
       this.#post({ type: WorkerInType.PointerLeave, connectionGen, surfaceId })
     }
     if (next) {
-      const { surfaceId, surfaceIncarnation, x, y } = next
-      this.#post({
-        type: WorkerInType.PointerEnter,
-        connectionGen,
-        surfaceId,
-        surfaceIncarnation,
-        x,
-        y,
-      })
+      const { x, y } = next
+      this.#post({ type: WorkerInType.PointerEnter, ...this.#target(next), x, y })
     }
     return next
   }
@@ -203,7 +211,7 @@ export class SurfaceInput {
     this.#focus = focus
     this.#post({
       type: WorkerInType.PointerMotion,
-      connectionGen: this.#surfaces.connectionGen,
+      ...this.#target(focus),
       timeMs: Math.round(event.timeStamp),
       x: focus.x,
       y: focus.y,
@@ -221,10 +229,10 @@ export class SurfaceInput {
 
   #button(event: PointerEvent, state: number): void {
     const button = mapPointerButton(event.button)
-    if (button === null) return
+    if (button === null || !this.#focus) return
     this.#post({
       type: WorkerInType.PointerButton,
-      connectionGen: this.#surfaces.connectionGen,
+      ...this.#target(this.#focus),
       timeMs: Math.round(event.timeStamp),
       button,
       state,
@@ -236,13 +244,11 @@ export class SurfaceInput {
     const hit = this.#surfaces.hitTest(x, y)
     if (!hit) return
     this.#capture(event.pointerId)
-    this.#touches.set(event.pointerId, hit.key)
+    this.#touches.set(event.pointerId, hit)
     this.#post({
       type: WorkerInType.TouchDown,
-      connectionGen: this.#surfaces.connectionGen,
+      ...this.#target(hit),
       timeMs: Math.round(event.timeStamp),
-      surfaceId: hit.surfaceId,
-      surfaceIncarnation: hit.surfaceIncarnation,
       touchId: event.pointerId,
       x: hit.x,
       y: hit.y,
@@ -263,13 +269,14 @@ export class SurfaceInput {
 
   /** A touch belongs to the surface it began on until it ends, and moves only while that shows. */
   readonly #touchMove = (event: PointerEvent): void => {
-    const key = this.#touches.get(event.pointerId)
+    const hit = this.#touches.get(event.pointerId)
+    if (!hit) return
     const point = this.#pointOf(event)
-    const pos = key === undefined ? null : this.#surfaces.toSurface(key, point.x, point.y)
+    const pos = this.#surfaces.toSurface(hit.key, point.x, point.y)
     if (!pos) return
     this.#post({
       type: WorkerInType.TouchMotion,
-      connectionGen: this.#surfaces.connectionGen,
+      ...this.#target(hit),
       timeMs: Math.round(event.timeStamp),
       touchId: event.pointerId,
       x: pos.x,
@@ -302,10 +309,10 @@ export class SurfaceInput {
 
   #scroll(event: WheelEvent, axis: number, delta: number): void {
     const value = normalizeWheelDelta(delta, event.deltaMode)
-    if (value === 0) return
+    if (value === 0 || !this.#focus) return
     this.#post({
       type: WorkerInType.PointerAxis,
-      connectionGen: this.#surfaces.connectionGen,
+      ...this.#target(this.#focus),
       timeMs: Math.round(event.timeStamp),
       axis,
       value,

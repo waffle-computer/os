@@ -1,8 +1,16 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { WorkerInType } from '../../../src/compositor/index'
+import {
+  InterfaceName,
+  WorkerInType,
+  ZwpTextInputManagerV3Request,
+  ZwpTextInputV3Event,
+  ZwpTextInputV3Request,
+} from '../../../src/compositor/index'
+import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
 import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { clientGets } from './input-events'
 import { installPage, layer } from './page-harness'
+import { eventsOf } from './popup-client'
 import {
   ackConfigure,
   commit,
@@ -14,11 +22,13 @@ import {
   getKeyboard,
   getPointer,
   getTouch,
+  hideWindow,
   Id,
   leave,
   makeSubsurface,
   openOther,
   openPopup,
+  openWindow,
   place,
   setInputRegion,
   SMALL,
@@ -49,6 +59,93 @@ const drawAll = [
 const WINDOW_LAYER = layer(Id.Parent, WIDE)
 const ALL_LAYERS = [WINDOW_LAYER, layer(Id.Child, SMALL, 4, 2), layer(Id.Grandchild, TINY, 6, 4)]
 
+describe('input queued after the client got focus', () => {
+  const page = installPage()
+  const focus = () => {
+    const { host, engine } = page().host
+    host.handleWindowFocusChanged(engine.focusedId)
+    page().pointer('pointerover', Id.Parent, 1, 1)
+  }
+  const typeAndClick = () => {
+    const { host } = page().host
+    host.handleKeyDown(keyEvent('keydown'))
+    host.handleKeyUp(keyEvent('keyup'))
+    page().pointer('pointermove', Id.Parent, 2, 3)
+    page().pointer('wheel', Id.Parent, 2, 3, { deltaY: 3 })
+    page().pointer('pointerdown', Id.Parent, 2, 3, LEFT_HELD)
+    page().pointer('pointerup', Id.Parent, 2, 3)
+  }
+
+  beforeEach(async () => {
+    await page().send(getKeyboard, getPointer, getTouch, draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER] })
+    expect(await clientGets(page(), focus)).toEqual(['keys enter 10', 'enter 10 at 1,1'])
+  })
+
+  test.each([
+    { what: 'remaps the window', reopen: unmap(Id.Parent).concat(commit(Id.Parent)) },
+    { what: 'replaces the role', reopen: hideWindow.concat(openWindow) },
+  ])('stays behind when the client $what on the same surface', async ({ reopen }) => {
+    expect(await clientGets(page(), typeAndClick, reopen)).toEqual(['leave 10'])
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await page().send(draw(Id.Parent, Id.SmallBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, SMALL)] })
+    expect(await clientGets(page(), focus)).toEqual([
+      'keys leave 10',
+      'keys enter 10',
+      'enter 10 at 1,1',
+    ])
+    expect(await clientGets(page(), typeAndClick)).toEqual([
+      'modifiers 0',
+      'key 30 down',
+      'key 30 up',
+      'modifiers 0',
+      'motion to 2,3',
+      'scroll 3',
+      'press',
+      'release',
+    ])
+  })
+
+  test('commits text only to the window that had the field', async () => {
+    const manager = 40
+    const field = 41
+    await page().send(
+      bindWaylandGlobal(11, InterfaceName.ZwpTextInputManagerV3, 1, manager),
+      encodeWaylandReq(
+        manager,
+        InterfaceName.ZwpTextInputManagerV3,
+        ZwpTextInputManagerV3Request.GetTextInput,
+        [field, Id.Seat],
+      ),
+      encodeWaylandReq(field, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Enable),
+      encodeWaylandReq(field, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Commit),
+    )
+    const compose = () => {
+      const event = Object.assign(new FakeEvent('compositionend'), { data: 'à' })
+      document.activeElement!.dispatchEvent(event as unknown as Event)
+    }
+    const commits = () => eventsOf(page(), field, ZwpTextInputV3Event.CommitString)
+    await clientGets(page(), compose)
+    expect(commits()).toHaveLength(1)
+    await clientGets(page(), compose, hideWindow.concat(openWindow))
+    expect(commits()).toHaveLength(1)
+  })
+
+  test('ends an existing touch without moving it over a reopened window', async () => {
+    const touch = (type: string, x: number) => page().pointer(type, Id.Parent, x, 1, TOUCH)
+    expect(await clientGets(page(), () => touch('pointerdown', 1))).toEqual(['touch 10 at 1,1'])
+    const drag = () => {
+      touch('pointermove', 2)
+      touch('pointerup', 2)
+    }
+    expect(await clientGets(page(), drag, hideWindow.concat(openWindow))).toEqual([
+      'touch up',
+      'leave 10',
+    ])
+  })
+})
+
 describe('input of a window with subsurfaces', () => {
   const page = installPage()
   const move = (x: number, y: number, init = {}) =>
@@ -58,6 +155,19 @@ describe('input of a window with subsurfaces', () => {
     await page().send([getPointer, getTouch], drawAll)
     await page().shows({ [Id.Parent]: ALL_LAYERS })
   }
+
+  test('does not enter or press a surviving child through its old window', async () => {
+    await showAll()
+    const press = () => {
+      page().pointer('pointerdown', Id.Parent, 7, 6, LEFT_HELD)
+      page().pointer('pointerdown', Id.Parent, 7, 6, TOUCH)
+    }
+    expect(await clientGets(page(), press, hideWindow.concat(openWindow))).toEqual([])
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await page().send(draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: ALL_LAYERS })
+    expect(await clientGets(page(), press)).toEqual(['enter 12 at 1,2', 'press', 'touch 12 at 1,2'])
+  })
 
   test('goes to the topmost surface, in its own coordinates', async () => {
     await showAll()

@@ -38,9 +38,11 @@ describe('a client cursor', () => {
     await gate.send(CLIENT, setup.concat(getPointer, draw(Id.Parent, Id.SmallBuffer)))
     const isShown = () => commitOrder(gate.emitted).flat().includes(String(Id.Parent))
     await gate.waitFor(isShown, 'the frame of the window')
+    const target = inputTarget(gate.emitted, Id.Parent)
     gate.session.handleMessage({
       type: WorkerInType.PointerEnter,
-      ...inputTarget(gate.emitted, Id.Parent),
+      ...target,
+      rootIncarnation: target.surfaceIncarnation,
       x: 0,
       y: 0,
     })

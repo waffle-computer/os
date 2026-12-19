@@ -559,6 +559,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
     h.session.handleMessage({
       type: WorkerInType.PointerEnter,
       ...FIRST_SURFACE,
+      rootIncarnation: FIRST_SURFACE.surfaceIncarnation,
       x: 10,
       y: 10,
     })
@@ -593,6 +594,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
     h.session.handleMessage({
       type: WorkerInType.PointerEnter,
       ...FIRST_SURFACE,
+      rootIncarnation: FIRST_SURFACE.surfaceIncarnation,
       x: 5,
       y: 5,
     })

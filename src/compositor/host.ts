@@ -52,6 +52,7 @@ import {
   WorkerInType,
   WorkerOutType,
   type CursorImagePayload,
+  type InputTarget,
   type SurfaceCommitPayload,
   type WorkerInMessage,
   type WorkerOutMessage,
@@ -68,7 +69,7 @@ const PASTE_LETTER = 'v'
 const BROWSER_SHORTCUT_LETTERS = new Set(['c', PASTE_LETTER, 'x', 't', 'w', 'r', 'l', 'n'])
 
 interface PendingPasteKey {
-  readonly connectionGen: number
+  readonly window: MountedWindow
   readonly timeMs: number
   readonly evdev: number
   readonly depressed: number
@@ -117,7 +118,7 @@ export interface CompositorHostOptions {
 }
 
 /** What tells one surface from all others. */
-type SurfaceName = Pick<SurfaceCommitPayload, 'connectionGen' | 'surfaceId' | 'surfaceIncarnation'>
+type SurfaceName = InputTarget
 
 /** One surface's part in a present. */
 interface PresentedSurface {
@@ -174,6 +175,11 @@ export interface ClipboardExportResult {
   readonly error?: string
 }
 
+/** Only the identity crosses to the worker, even when it comes from a mounted window. */
+function inputTarget({ connectionGen, surfaceId, surfaceIncarnation }: SurfaceName): InputTarget {
+  return { connectionGen, surfaceId, surfaceIncarnation }
+}
+
 function keyOf(name: SurfaceName): string {
   return surfaceKey(name.connectionGen, name.surfaceId, name.surfaceIncarnation)
 }
@@ -228,7 +234,7 @@ function sameToplevelMetadata(a: ToplevelStateSnapshot, b: ToplevelStateSnapshot
   )
 }
 
-/** One layer per connection's grabbed popup chain, matching `DismissPopups(connectionGen)`. */
+/** One layer per connection's grabbed popup chain. */
 function popupChainLayer(connectionGen: number): LayerEntry {
   return {
     id: `popup-chain:${connectionGen}`,
@@ -325,8 +331,9 @@ export class CompositorHost {
     const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
     this.#ime = new ImeBridge(overlayRoot, {
       onCommit: (connectionGen, commit) => {
-        if (this.#disposed) return
-        this.#userInput.post({ type: WorkerInType.TextInputCommit, connectionGen, commit })
+        const win = this.#focusedWayland
+        if (this.#disposed || win?.connectionGen !== connectionGen) return
+        this.#userInput.post({ type: WorkerInType.TextInputCommit, ...inputTarget(win), commit })
       },
     })
 
@@ -459,17 +466,15 @@ export class CompositorHost {
   handleLayerDismissed(layer: LayerEntry): void {
     if (this.#disposed || layer.kind !== LayerKind.PopupChain) return
     if (layer.connectionGen === null) return
-    this.#userInput.post({
-      type: WorkerInType.DismissPopups,
-      connectionGen: layer.connectionGen,
-    })
+    const first = this.#popups.firstGrabbed(layer.connectionGen)
+    if (first) this.#userInput.post({ type: WorkerInType.DismissPopups, ...inputTarget(first) })
   }
 
   /** The page lost focus: release the focused client's held keys and pending transfers. */
   handleBlur(): void {
     if (this.#disposed) return
     this.#clearPendingPasteKey()
-    if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
+    if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland)
     this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
   }
 
@@ -480,7 +485,7 @@ export class CompositorHost {
     this.#clearPendingPasteKey()
     this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
     if (this.#focusedWayland) {
-      this.#releaseHeldKeysOn(this.#focusedWayland.connectionGen)
+      this.#releaseHeldKeysOn(this.#focusedWayland)
       this.#userInput.post({
         type: WorkerInType.KeyboardLeave,
         connectionGen: this.#focusedWayland.connectionGen,
@@ -494,9 +499,7 @@ export class CompositorHost {
     if (!next) return
     this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
-      connectionGen: next.connectionGen,
-      surfaceId: next.surfaceId,
-      surfaceIncarnation: next.surfaceIncarnation,
+      ...inputTarget(next),
       keys: this.#keyboard.heldKeycodes,
     })
     if (keepsTextField) {
@@ -584,11 +587,10 @@ export class CompositorHost {
     this.#ime.noteKeyForwarded()
     this.#flushPendingPasteKey()
     if (this.#keyboard.layout.version !== this.#sentLayout) this.#sendKeymap()
-    const connectionGen = this.#focusedWayland.connectionGen
     const timeMs = Math.round(event.timeStamp)
     if (this.#isPaste(event)) {
       this.#pendingPasteKey = {
-        connectionGen,
+        window: this.#focusedWayland,
         timeMs,
         evdev: result.evdev,
         depressed: result.masks.depressed,
@@ -599,7 +601,7 @@ export class CompositorHost {
       }
       return KeyForwardResult.KeepDefault
     }
-    this.#postKeyPress(connectionGen, timeMs, result.evdev, result.masks)
+    this.#postKeyPress(this.#focusedWayland, timeMs, result.evdev, result.masks)
     return this.#isBrowserShortcut(event) ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
   }
 
@@ -639,17 +641,17 @@ export class CompositorHost {
     const result = this.#keyboard.onKeyUp(event)
     if (!result) return false
     this.#flushPendingPasteKey()
-    const connectionGen = this.#focusedWayland.connectionGen
+    const target = inputTarget(this.#focusedWayland)
     this.#userInput.post({
       type: WorkerInType.KeyboardKey,
-      connectionGen,
+      ...target,
       timeMs: Math.round(event.timeStamp),
       key: result.evdev,
       state: WlKeyboardKeyState.Released,
     })
     this.#userInput.post({
       type: WorkerInType.KeyboardModifiers,
-      connectionGen,
+      ...target,
       depressed: result.masks.depressed,
       latched: result.masks.latched,
       locked: result.masks.locked,
@@ -827,14 +829,15 @@ export class CompositorHost {
   }
 
   #postKeyPress(
-    connectionGen: number,
+    win: MountedWindow,
     timeMs: number,
     evdev: number,
     masks: { depressed: number; latched: number; locked: number; group: number },
   ): void {
+    const target = inputTarget(win)
     this.#userInput.post({
       type: WorkerInType.KeyboardModifiers,
-      connectionGen,
+      ...target,
       depressed: masks.depressed,
       latched: masks.latched,
       locked: masks.locked,
@@ -842,7 +845,7 @@ export class CompositorHost {
     })
     this.#userInput.post({
       type: WorkerInType.KeyboardKey,
-      connectionGen,
+      ...target,
       timeMs,
       key: evdev,
       state: WlKeyboardKeyState.Pressed,
@@ -854,8 +857,8 @@ export class CompositorHost {
     if (!pending) return
     clearTimeout(pending.timer)
     this.#pendingPasteKey = null
-    if (this.#disposed || this.#focusedWayland?.connectionGen !== pending.connectionGen) return
-    this.#postKeyPress(pending.connectionGen, pending.timeMs, pending.evdev, pending)
+    if (this.#disposed || this.#focusedWayland !== pending.window) return
+    this.#postKeyPress(pending.window, pending.timeMs, pending.evdev, pending)
   }
 
   #clearPendingPasteKey(): void {
@@ -864,12 +867,13 @@ export class CompositorHost {
     this.#pendingPasteKey = null
   }
 
-  #releaseHeldKeysOn(connectionGen: number): void {
+  #releaseHeldKeysOn(win: MountedWindow): void {
+    const target = inputTarget(win)
     const released = this.#keyboard.releaseAll()
     for (const key of released.releasedKeycodes) {
       this.#userInput.post({
         type: WorkerInType.KeyboardKey,
-        connectionGen,
+        ...target,
         timeMs: Math.round(performance.now()),
         key,
         state: WlKeyboardKeyState.Released,
@@ -878,7 +882,7 @@ export class CompositorHost {
     if (released.releasedKeycodes.length > 0) {
       this.#userInput.post({
         type: WorkerInType.KeyboardModifiers,
-        connectionGen,
+        ...target,
         depressed: 0,
         latched: 0,
         locked: 0,
@@ -1076,6 +1080,7 @@ export class CompositorHost {
       surfaceHost,
       {
         connectionGen,
+        rootIncarnation: root.surfaceIncarnation,
         hitTest: (x, y) => this.#hitTest(key, x, y),
         toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
@@ -1217,7 +1222,7 @@ export class CompositorHost {
   #untrackPopupLayer(popup: MountedPopup): void {
     this.#popupLayerElements.get(popup.key)?.abort()
     this.#popupLayerElements.delete(popup.key)
-    if (this.#popups.hasGrabbed(popup.connectionGen)) return
+    if (this.#popups.firstGrabbed(popup.connectionGen)) return
     const id = popupChainLayer(popup.connectionGen).id
     this.#wm.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
   }
