@@ -2,7 +2,26 @@ import { describe, expect, test } from 'bun:test'
 import { WorkerInType, WorkerOutType, type WorkerInMessage } from '../../../src/compositor'
 import type { WaylandRuntimePort } from '../../../src/session/wayland'
 import { KeyForwardResult, mapKeyboardCodeToEvdev, XkbModBit } from '../../../src/wm'
-import { keyEvent, System, type Held } from '../wm/keyboards'
+import {
+  ARABIC,
+  DVORAK,
+  FRENCH,
+  GREEK,
+  HEBREW,
+  keyCodeOf,
+  keyEvent,
+  keyOf,
+  namesLetter,
+  RUSSIAN,
+  shortcutKeyboardOf,
+  shortcutKeyOf,
+  shortcutKeysOf,
+  System,
+  US,
+  US_LETTER_KEYS,
+  type Held,
+  type Keyboard,
+} from '../wm/keyboards'
 import {
   commitOf,
   createHostHarness,
@@ -56,8 +75,9 @@ describe('the keymap that apps get', () => {
   function charactersIn(
     posted: readonly WorkerInMessage[],
     keymaps: ReadonlyMap<string, string>,
+    first = 'keymap-1',
   ): (string | null)[] {
-    let reader = new XkbReader(keymaps.get('keymap-1')!)
+    let reader = new XkbReader(keymaps.get(first)!)
     let masks = { depressed: 0, latched: 0, locked: 0, group: 0 }
     return posted.flatMap((message) => {
       if (message.type === WorkerInType.Keymap) reader = new XkbReader(keymaps.get(message.handle)!)
@@ -169,6 +189,66 @@ describe('the keymap that apps get', () => {
     await h.flush()
     expect(keys()).toMatchObject([{ key: mapKeyboardCodeToEvdev('Period') }])
     h.dispose()
+  })
+
+  describe('leaves the browser the shortcuts that it acts on', () => {
+    const KEPT = new Set(['c', 'v', 'x', 't', 'w', 'r', 'l', 'n'])
+    const SHORTCUTS: readonly Held[] = [CTRL, { ctrl: true, shift: true }, { meta: true }]
+
+    async function openAppFor(keyboard: Keyboard, platform: 'linux' | 'mac') {
+      const { h, keymaps } = await openApp({ platform })
+      const latin = shortcutKeyboardOf(keyboard)
+      let keymap = 'keymap-1'
+      const press = (code: string, key: string, held: Held) => {
+        const event = keyEvent(platform, code, key, held, keyCodeOf(keyboard, platform, code, key))
+        const result = h.host.handleKeyDown(event as KeyboardEvent)
+        h.host.handleKeyUp(event as KeyboardEvent)
+        return result
+      }
+      /** What the app made of everything since the last call. */
+      const read = async () => {
+        await h.flush()
+        const posted = h.posted.splice(0)
+        const got = charactersIn(posted, keymaps, keymap)
+        const change = posted.findLast(({ type }) => type === WorkerInType.Keymap)
+        if (change?.type === WorkerInType.Keymap) keymap = change.handle
+        return got
+      }
+      const type = async (code: string) => {
+        press(code, keyOf(keyboard, platform, code, {})!, {})
+        await read()
+      }
+      const expectShortcut = async (code: string, held: Held) => {
+        const result = press(code, shortcutKeyOf(keyboard, platform, code, held), held)
+        const got = await read()
+        const isKept = KEPT.has(keyOf(latin, platform, code, {})!)
+        expect({ code, held, got, result }).toEqual({
+          code,
+          held,
+          got: [keyOf(latin, platform, code, held)],
+          result: isKept ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed,
+        })
+      }
+      return { h, type, expectShortcut }
+    }
+
+    const users = [US, HEBREW, RUSSIAN, GREEK, ARABIC, FRENCH, DVORAK].flatMap((keyboard) =>
+      [System.Linux, System.Mac].map((platform) => ({ keyboard, platform })),
+    )
+    for (const { keyboard, platform } of users) {
+      const shortcutsWith = (codes: readonly string[]) =>
+        codes.flatMap((code) => SHORTCUTS.map((held) => ({ code, held })))
+
+      test(`with a ${keyboard.name} keyboard on ${platform}`, async () => {
+        const { h, type, expectShortcut } = await openAppFor(keyboard, platform)
+        for (const { code, held } of shortcutsWith(shortcutKeysOf(keyboard))) {
+          if (namesLetter(keyboard, platform, code, held)) await expectShortcut(code, held)
+        }
+        for (const code of US_LETTER_KEYS) await type(code)
+        for (const { code, held } of shortcutsWith(US_LETTER_KEYS)) await expectShortcut(code, held)
+        h.dispose()
+      })
+    }
   })
 
   describe('in a text field', () => {

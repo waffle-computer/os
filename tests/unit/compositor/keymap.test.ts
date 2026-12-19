@@ -2,18 +2,27 @@ import { describe, expect, test } from 'bun:test'
 import { xkbKeymap } from '../../../src/compositor/xkb-keymap'
 import { KeyboardStateTracker, LayoutGroup, XkbModBit, type ModifierMasks } from '../../../src/wm'
 import {
+  ARABIC,
   DVORAK,
   FRENCH,
   FRENCH_MAC,
   GERMAN,
+  GREEK,
   HEBREW,
+  keyCodeOf,
   keyEvent,
   KEYBOARDS,
   keyOf,
   keysOf,
+  namesLetter,
+  RUSSIAN,
+  shortcutKeyboardOf,
+  shortcutKeyOf,
+  shortcutKeysOf,
   SWISS,
   System,
   US,
+  US_LETTER_KEYS,
   type Held,
   type Keyboard,
   type SystemValue,
@@ -51,11 +60,17 @@ class Typist {
     return key === null ? null : this.press(code, key, held)
   }
 
+  /** What an app gets for a shortcut with the key. */
+  shortcut(code: string, held: Held): string | null {
+    return this.press(code, shortcutKeyOf(this.keyboard, this.#system, code, held), held).got
+  }
+
   press(code: string, key: string, held: Held = {}) {
     if (held.third && this.#system !== System.Mac) {
       this.tracker.onKeyDown(keyEvent(this.#system, 'AltRight', 'AltGraph', held))
     }
-    const down = this.tracker.onKeyDown(keyEvent(this.#system, code, key, held))!
+    const keyCode = keyCodeOf(this.keyboard, this.#system, code, key)
+    const down = this.tracker.onKeyDown(keyEvent(this.#system, code, key, held, keyCode))!
     const got = new XkbReader(xkbKeymap(this.tracker.layout)).character(down.evdev, down.masks)
     this.tracker.releaseAll()
     return { got, masks: down.masks }
@@ -111,10 +126,84 @@ describe('an app gets what the user typed', () => {
 describe('a shortcut', () => {
   const CTRL: Held = { ctrl: true }
 
-  test('has the letter that the layout has on the key', () => {
-    const typist = new Typist(DVORAK, System.Linux)
-    expect(typist.press('Period', 'v', CTRL).got).toBe('v')
-    expect(typist.tracker.shortcutCharacter('Period')).toBe('v')
+  const SHORTCUTS: readonly Held[] = [
+    CTRL,
+    { ctrl: true, shift: true },
+    { alt: true },
+    { alt: true, shift: true },
+    { meta: true },
+    { meta: true, shift: true },
+  ]
+
+  function typeEveryKey(typist: Typist): void {
+    for (const code of keysOf(typist.keyboard)) {
+      for (const held of [{}, { shift: true }]) typist.type(code, held)
+    }
+  }
+
+  const users = [HEBREW, RUSSIAN, GREEK, ARABIC, FRENCH, DVORAK].flatMap((keyboard) =>
+    Object.values(System).map((system) => ({ keyboard, system })),
+  )
+  for (const { keyboard, system } of users) {
+    const letters = shortcutKeysOf(keyboard)
+    const shortcutsWith = (codes: readonly string[]) =>
+      codes.flatMap((code) => SHORTCUTS.map((held) => ({ code, held })))
+    const expectCharacter = (typist: Typist, code: string, held: Held) => {
+      const got = typist.shortcut(code, held)
+      const wanted = keyOf(shortcutKeyboardOf(keyboard), system, code, held)
+      expect({ code, held, got }).toEqual({ code, held, got: wanted })
+    }
+
+    test(`has the letter of each key on a ${keyboard.name} keyboard on ${system}`, () => {
+      const telling = shortcutsWith(letters).filter(({ code, held }) =>
+        namesLetter(keyboard, system, code, held),
+      )
+      expect(telling.length).toBeGreaterThan(letters.length * 4)
+      for (const { code, held } of telling) {
+        expectCharacter(new Typist(keyboard, system), code, held)
+      }
+    })
+
+    test(`has it on ${system} after the ${keyboard.name} keys were typed`, () => {
+      const typist = new Typist(keyboard, system)
+      typeEveryKey(typist)
+      const { keymaps } = typist
+      const codes = Array.from(new Set(US_LETTER_KEYS.concat(letters)))
+      for (const { code, held } of shortcutsWith(codes)) expectCharacter(typist, code, held)
+      expect(typist.keymaps).toBe(keymaps)
+    })
+  }
+
+  test('has the letter that the browser has for a key with a sign', () => {
+    expect(new Typist(HEBREW, System.Linux).shortcut('KeyQ', CTRL)).toBe('q')
+    expect(new Typist(DVORAK, System.Linux).shortcut('KeyQ', CTRL)).toBe("'")
+  })
+
+  test('has the sign if the browser names that, until a letter shows the script', () => {
+    const typist = new Typist(GREEK, System.Linux)
+    expect(typist.shortcut('KeyQ', CTRL)).toBe(';')
+    expect(typist.shortcut('KeyW', CTRL)).toBe('w')
+    expect(typist.shortcut('KeyQ', CTRL)).toBe('q')
+    typist.keyboard = DVORAK
+    typist.type('KeyA')
+    expect(typist.shortcut('KeyQ', CTRL)).toBe("'")
+  })
+
+  test('has a sign where a US keyboard has no letter either', () => {
+    const typist = new Typist(RUSSIAN, System.Linux)
+    typeEveryKey(typist)
+    expect(typist.shortcut('Slash', CTRL)).toBe('.')
+    expect(typist.shortcut('Semicolon', CTRL)).toBe(';')
+  })
+
+  test('has the digit that Shift gives, also where the key was never typed', () => {
+    const typist = new Typist(FRENCH, System.Linux)
+    expect(typist.shortcut('Digit1', { ctrl: true, shift: true })).toBe('1')
+  })
+
+  test('has what AltGr gives, and not the letter that the browser has for the key', () => {
+    const typist = new Typist(GERMAN, System.Linux)
+    expect(typist.press('KeyQ', '@', { ctrl: true, third: true }).got).toBe('@')
   })
 
   test('has the Latin letter of the key on a layout without any', () => {

@@ -28,6 +28,13 @@ export interface TypedKey {
   readonly character: string | null | undefined
   /** It comes with Control, Alt or Meta, so its character may not be what the key types. */
   readonly isShortcut: boolean
+  /**
+   * The Latin letter that the browser has for the key in its own shortcuts. On a layout without
+   * Latin letters it is the one at that position of a US keyboard.
+   */
+  readonly shortcutLetter: string | null
+  /** `character` may be the one without Shift, also where Shift is held. */
+  readonly mayOmitShift: boolean
 }
 
 /** What a US keyboard types with each key, alone and with Shift. Space is the same with both. */
@@ -85,8 +92,9 @@ const US_KEYS: Readonly<Record<string, string>> = {
   Space: '  ',
 }
 
-/** Letters of a Latin alphabet, and the signs and digits that all scripts share. */
-const LATIN_LAYOUT_CHARACTER = /^[\p{Script=Latin}\p{Script=Common}]$/u
+const LATIN_LETTER = /^\p{Script=Latin}$/u
+/** Neither a Latin letter nor one of the signs and digits that all scripts share. */
+const FOREIGN_CHARACTER = /^[^\p{Script=Latin}\p{Script=Common}]$/u
 
 function isSingle(text: string): boolean {
   return Array.from(text).length === 1
@@ -98,6 +106,12 @@ function otherCase(character: string): string | null {
   const upper = character.toUpperCase()
   if (lower === upper || !isSingle(lower) || !isSingle(upper)) return null
   return character === lower ? upper : lower
+}
+
+/** Compares what a shortcut has, whatever the case. `İ` has no single lower one, and stays. */
+function lowerCase(character: string): string {
+  const lower = character.toLowerCase()
+  return isSingle(lower) ? lower : character
 }
 
 function isUpperCase(character: string): boolean {
@@ -171,6 +185,7 @@ interface LearnedKey {
 export class KeyboardLayout {
   readonly #learned = new Map<string, LearnedKey>()
   #group: LayoutGroupValue = LayoutGroup.Typed
+  #lacksLatin = false
   #hasThirdLevelKey = false
   #version = 0
 
@@ -197,12 +212,38 @@ export class KeyboardLayout {
   }
 
   /** The group for a press. Where no group has its character, the typed one learns it. */
-  press({ code, level, character, isShortcut }: TypedKey): LayoutGroupValue {
+  press(press: TypedKey): LayoutGroupValue {
+    const { code, level, character, isShortcut } = press
     if (!US_LAYOUT.has(code)) return this.#group
+    this.#noteScript(press)
     this.#group = isShortcut
-      ? this.#shortcutGroup(code, level, character)
+      ? this.#shortcutGroup(press)
       : this.#typingGroup(code, level, character)
     return this.#group
+  }
+
+  /**
+   * The character by which apps and browsers know a shortcut with this key, in lower case. That is a
+   * Latin letter where the browser names one, or where the layout has none and a US keyboard does.
+   */
+  shortcutCharacter({ code, level, character, shortcutLetter }: TypedKey): string | null {
+    const us = US_LAYOUT.get(code)?.[level]
+    if (!us) return null
+    if (character && LATIN_LETTER.test(character)) return lowerCase(character)
+    const isThird = (level & KeyLevel.Third) !== 0
+    if (shortcutLetter !== null && !isThird) return shortcutLetter
+    const shown = character ?? this.characters(code, this.#group)![level] ?? null
+    if (shown === null) return null
+    const isMissing = this.#lacksLatin && !isThird && LATIN_LETTER.test(us)
+    return lowerCase(isMissing || FOREIGN_CHARACTER.test(shown) ? us : shown)
+  }
+
+  /** Remembers whether the layout in use has Latin letters. With Shift, also a Hebrew one does. */
+  #noteScript({ level, character, isShortcut }: TypedKey): void {
+    if (!character || level & KeyLevel.Third) return
+    if (FOREIGN_CHARACTER.test(character)) this.#lacksLatin = true
+    if (isShortcut || level !== KeyLevel.Base) return
+    if (LATIN_LETTER.test(character)) this.#lacksLatin = false
   }
 
   #typingGroup(
@@ -218,30 +259,20 @@ export class KeyboardLayout {
     return LayoutGroup.Typed
   }
 
-  /**
-   * Apps look shortcuts up by Latin letters. Browsers differ in what they say of Shift and Caps
-   * Lock here, so any level of the key will do.
-   */
-  #shortcutGroup(
-    code: string,
-    level: number,
-    character: string | null | undefined,
-  ): LayoutGroupValue {
-    if (!character || !LATIN_LAYOUT_CHARACTER.test(character)) return this.#latinGroup(code)
-    const wanted = character.toLowerCase()
-    const known = this.#findGroup((group) =>
-      this.characters(code, group)!.some((other) => other?.toLowerCase() === wanted),
-    )
+  /** The group that has the character of the shortcut on the key, best also without Shift. */
+  #shortcutGroup(press: TypedKey): LayoutGroupValue {
+    const { code, level, mayOmitShift } = press
+    const wanted = this.shortcutCharacter(press)
+    if (wanted === null) return this.#group
+    const unshifted = level & ~KeyLevel.Shift
+    const has = (group: LayoutGroupValue, at: number) =>
+      lowerCase(this.characters(code, group)![at] ?? '') === wanted
+    const known =
+      this.#findGroup((group) => has(group, level) && has(group, unshifted)) ??
+      this.#findGroup((group) => has(group, level) || (mayOmitShift && has(group, unshifted)))
     if (known !== undefined) return known
-    const isLetter = otherCase(character) !== null
-    this.#learn(code, isLetter ? level & KeyLevel.Third : level, isLetter ? wanted : character)
+    this.#learn(code, level, givesCapitals(level) ? (otherCase(wanted) ?? wanted) : wanted)
     return LayoutGroup.Typed
-  }
-
-  #latinGroup(code: string): LayoutGroupValue {
-    const plain = this.characters(code, this.#group)![KeyLevel.Base] ?? null
-    const isForeign = plain !== null && !LATIN_LAYOUT_CHARACTER.test(plain)
-    return isForeign ? LayoutGroup.Us : this.#group
   }
 
   /** Stays with the group in use if it can, since apps hear of each change. */

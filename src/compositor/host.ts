@@ -586,15 +586,15 @@ export class CompositorHost {
   }
 
   /** Control or Meta with a letter that the browser acts on itself. */
-  #isBrowserShortcut({ ctrlKey, metaKey, code }: KeyboardEvent): boolean {
-    if (!ctrlKey && !metaKey) return false
-    const letter = this.#keyboard.shortcutCharacter(code)
+  #isBrowserShortcut(event: KeyboardEvent): boolean {
+    if (!event.ctrlKey && !event.metaKey) return false
+    const letter = this.#keyboard.shortcutCharacter(event)
     return letter !== null && BROWSER_SHORTCUT_LETTERS.has(letter)
   }
 
   #isPaste(event: KeyboardEvent): boolean {
-    if (!this.#isBrowserShortcut(event) || event.altKey) return false
-    return this.#keyboard.shortcutCharacter(event.code) === PASTE_LETTER
+    if (event.altKey || !this.#isBrowserShortcut(event)) return false
+    return this.#keyboard.shortcutCharacter(event) === PASTE_LETTER
   }
 
   /** Tells apps what the keyboard types, ahead of everything that is posted after this. */

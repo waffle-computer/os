@@ -18,6 +18,7 @@ function makeKeyEvent(patch: Partial<KeyEventLike> & { code: string }): KeyEvent
   return {
     code: patch.code,
     key: patch.key ?? patch.code,
+    keyCode: patch.keyCode ?? 0,
     repeat: patch.repeat ?? false,
     isComposing: patch.isComposing ?? false,
     altKey: patch.altKey ?? false,

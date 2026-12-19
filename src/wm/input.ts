@@ -1,5 +1,11 @@
 import type { WindowRect } from './contract'
-import { KeyboardLayout, KeyLevel, LayoutGroup, type LayoutGroupValue } from './keyboard-layout'
+import {
+  KeyboardLayout,
+  KeyLevel,
+  LayoutGroup,
+  type LayoutGroupValue,
+  type TypedKey,
+} from './keyboard-layout'
 import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from './option-key'
 
 export const KeyForwardResult = {
@@ -202,6 +208,7 @@ export const XkbModBit = {
 export interface KeyEventLike {
   readonly code: string
   readonly key: string
+  readonly keyCode: number
   readonly repeat: boolean
   readonly isComposing: boolean
   readonly altKey: boolean
@@ -220,6 +227,8 @@ export interface ModifierMasks {
 
 const ALT_GRAPH_KEY = 'AltGraph'
 const RIGHT_ALT_CODE = 'AltRight'
+/** What `KeyboardEvent.keyCode` is for the keys with Latin letters, which is their capital. */
+const LETTER_KEY_CODES = { First: 65, Last: 90 } as const
 const SHORTCUT_MODIFIERS = XkbModBit.Control | XkbModBit.Mod1 | XkbModBit.Mod4
 
 function levelOf({ depressed, locked }: ModifierMasks): number {
@@ -227,6 +236,15 @@ function levelOf({ depressed, locked }: ModifierMasks): number {
   const third = depressed & XkbModBit.Mod5 ? KeyLevel.Third : 0
   const caps = locked & XkbModBit.Lock ? KeyLevel.Caps : 0
   return shift | third | caps
+}
+
+/**
+ * The letter that browsers look up their own shortcuts by. `keyCode` has it whatever the layout, and
+ * also where a modifier changes what `key` is.
+ */
+function shortcutLetterOf({ keyCode }: KeyEventLike): string | null {
+  const isLetter = keyCode >= LETTER_KEY_CODES.First && keyCode <= LETTER_KEY_CODES.Last
+  return isLetter ? String.fromCharCode(keyCode).toLowerCase() : null
 }
 
 export interface KeyboardStateOptions {
@@ -259,13 +277,20 @@ export class KeyboardStateTracker {
     this.#heldCodes.set(code, evdev)
     if (code === RIGHT_ALT_CODE && key === ALT_GRAPH_KEY) this.layout.addThirdLevelKey()
     const masks = this.deriveModifiers(event)
-    this.#group = this.layout.press({
-      code,
+    this.#group = this.layout.press(this.#typedKey(event, masks))
+    return { evdev, masks: { ...masks, group: this.#group } }
+  }
+
+  #typedKey(event: KeyEventLike, masks: ModifierMasks): TypedKey {
+    return {
+      code: event.code,
       level: levelOf(masks),
       character: this.#characterOf(event, masks),
       isShortcut: (masks.depressed & SHORTCUT_MODIFIERS) !== 0,
-    })
-    return { evdev, masks: { ...masks, group: this.#group } }
+      shortcutLetter: shortcutLetterOf(event),
+      // A Mac does so with Command.
+      mayOmitShift: this.#options.isMac && event.metaKey,
+    }
   }
 
   /** What a press typed, `null` for an accent that waits for a letter, or `undefined` if unknown. */
@@ -277,8 +302,8 @@ export class KeyboardStateTracker {
   }
 
   /** The character that a shortcut with this key has, which may not be the one at its position. */
-  shortcutCharacter(code: string): string | null {
-    return this.layout.characters(code, this.#group)?.[KeyLevel.Base] ?? null
+  shortcutCharacter(event: KeyEventLike): string | null {
+    return this.layout.shortcutCharacter(this.#typedKey(event, this.deriveModifiers(event)))
   }
 
   onKeyUp(event: KeyEventLike): { evdev: number; masks: ModifierMasks } | null {
