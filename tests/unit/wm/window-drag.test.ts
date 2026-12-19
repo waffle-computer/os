@@ -294,6 +294,29 @@ describe('Dragging a column', () => {
     expect(h.log.reports).toEqual([])
   })
 
+  for (const { name, end } of endings) {
+    test(`${name} cannot turn a lost capture into a late drop`, () => {
+      const h = open(LayoutMode.Floating)
+      const before = look(h)
+      const { up } = releasedCapture(h)
+      end(h)
+      h.clock.tick()
+      up(714, 320)
+      expect(look(h)).toEqual(before)
+      expect(h.log.reports).toEqual([])
+    })
+  }
+
+  test('the release check belongs to the held pointer and its presentation', () => {
+    const h = open(LayoutMode.Floating)
+    releasedCapture(h)
+    h.doc.body.dispatchEvent(pointer('pointerup', 714, 320, { pointerId: 9 }))
+    expect(h.held).toBe('c1')
+    h.abort.abort()
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.reports).toEqual([])
+  })
+
   test('a new press after losing capture belongs to its own window', () => {
     const h = open(LayoutMode.Floating)
     const before = rectOf(h, 'c1')
