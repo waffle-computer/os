@@ -23,6 +23,7 @@ import {
   type ResizeEdgeValue,
   type Size,
   type WindowConfigure,
+  type WindowPlace,
   type WindowStateKeyValue,
   type WindowStateSet,
   type WmCommand,
@@ -32,13 +33,7 @@ import { GpuHost } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
 import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
-import {
-  placeOnPage,
-  PopupLayer,
-  type MountedPopup,
-  type PlaceOnPage,
-  type Point,
-} from './popup-layer'
+import { PopupLayer, type MountedPopup, type ParentPlace, type Point } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
@@ -63,6 +58,8 @@ import {
 const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
 const HIDDEN: DocumentVisibilityState = 'hidden'
+/** Of computed styles. */
+const VISIBLE = 'visible'
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
 const BROWSER_DEFAULT_CHORD_CODES = new Set([
   'KeyC',
@@ -103,11 +100,8 @@ export interface CompositorWmPort {
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void
   /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean
-  /**
-   * Where the corner of a window's element is on the page once nothing moves the window any more, or
-   * `null` while the window is not open.
-   */
-  restingPlace(windowId: string): Point | null
+  /** Where the corner of a window's element is on the page, or `null` while the window is not open. */
+  placeOf(windowId: string): WindowPlace | null
 }
 
 export interface CompositorHostOptions {
@@ -164,6 +158,10 @@ interface MountedWindow {
   requested: WindowStateSet
   stateReply: boolean
   restoreKey: string | null
+}
+
+function isVisible(element: HTMLElement): boolean {
+  return element.ownerDocument.defaultView?.getComputedStyle(element).visibility === VISIBLE
 }
 
 /** A window or popup: its surface, and the element that holds the canvases of the surface's tree. */
@@ -380,7 +378,6 @@ export class CompositorHost {
     }
     this.#popups = new PopupLayer(overlayRoot, output, {
       windowPlace: (windowKey) => this.#windowPlace(windowKey),
-      windowRestingPlace: (windowKey) => this.#windowRestingPlace(windowKey),
       tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
     })
     this.#worker.postMessage(
@@ -988,20 +985,18 @@ export class CompositorHost {
     this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
   }
 
-  /** Where the window geometry of a window is on the page: popups are placed from there. */
-  #windowPlace(windowKey: string): PlaceOnPage | null {
+  /** Where the window geometry of a window is: its popups are placed from there. */
+  #windowPlace(windowKey: string): ParentPlace | null {
     const win = this.#windowBySurface.get(windowKey)
-    if (!win) return null
-    const place = placeOnPage(win.surfaceHost, this.#trees.windowOf(windowKey) ?? CORNER)
-    return place && { ...place, isShown: place.isShown && win.windowId !== this.#heldWindowId }
-  }
-
-  #windowRestingPlace(windowKey: string): Point | null {
-    const win = this.#windowBySurface.get(windowKey)
-    const corner = win && this.#wm.restingPlace(win.windowId)
-    if (!corner) return null
+    const place = win && this.#wm.placeOf(win.windowId)
+    if (!place) return null
     const { x, y } = this.#trees.windowOf(windowKey) ?? CORNER
-    return { x: Math.round(corner.x + x), y: Math.round(corner.y + y) }
+    const inWindow = (at: Point) => ({ x: Math.round(at.x + x), y: Math.round(at.y + y) })
+    return {
+      now: inWindow(place.now),
+      atRest: inWindow(place.atRest),
+      isShown: isVisible(win.surfaceHost) && win.windowId !== this.#heldWindowId,
+    }
   }
 
   #registerToplevel(snapshot: ToplevelRegistration): void {

@@ -32,35 +32,27 @@ export interface Point {
 }
 
 /** Where a window or popup is drawn. */
-export interface PlaceOnPage extends Point {
-  /** `false` while the popups of the window hide: it is dragged, or a phone shows another app. */
+interface PlaceOnPage extends Point {
+  readonly isShown: boolean
+}
+
+/** Where a window is that popups open from. */
+export interface ParentPlace {
+  readonly now: Point
+  /** Once nothing moves it any more. */
+  readonly atRest: Point
+  /** `false` while its popups hide: the window is dragged, or a phone shows another app. */
   readonly isShown: boolean
 }
 
 export interface PopupLayerPort {
-  /** Where a window is drawn, or `null` while it is not on the page. */
-  windowPlace(windowKey: string): PlaceOnPage | null
-  /** The same once nothing moves it any more. */
-  windowRestingPlace(windowKey: string): Point | null
+  /** Where a window is, or `null` while it is not open. */
+  windowPlace(windowKey: string): ParentPlace | null
   /** Tells the client where its popup goes. It moves there with the client's next commit. */
   tell(placement: PopupPlacement): void
 }
 
 const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 }
-/** Computed styles. */
-const VISIBLE = 'visible'
-
-/** Where `corner` of an element is on the page, or `null` while the element is not in it. */
-export function placeOnPage(element: HTMLElement, corner: Point): PlaceOnPage | null {
-  const view = element.ownerDocument.defaultView
-  if (!view || !element.isConnected) return null
-  const { left, top } = element.getBoundingClientRect()
-  return {
-    x: Math.round(left + corner.x),
-    y: Math.round(top + corner.y),
-    isShown: view.getComputedStyle(element).visibility === VISIBLE,
-  }
-}
 
 function from(parent: Point, { x, y }: Point): Point {
   return { x: parent.x + x, y: parent.y + y }
@@ -240,13 +232,15 @@ export class PopupLayer {
 
   #parentPlace({ parentKey }: MountedPopup): PlaceOnPage | null {
     const parent = this.#bySurface.get(parentKey)
-    return parent ? parent.place : this.#port.windowPlace(parentKey)
+    if (parent) return parent.place
+    const window = this.#port.windowPlace(parentKey)
+    return window && { ...window.now, isShown: window.isShown }
   }
 
   /** Where the parent comes to rest: a popup goes to where its client was last told. */
   #parentRestingPlace({ parentKey }: MountedPopup): Point | null {
     const parent = this.#bySurface.get(parentKey)
-    if (!parent) return this.#port.windowRestingPlace(parentKey)
+    if (!parent) return this.#port.windowPlace(parentKey)?.atRest ?? null
     const origin = this.#parentRestingPlace(parent)
     return origin && parent.placed && from(origin, parent.placed.geometry)
   }

@@ -190,12 +190,13 @@ export function createHostHarness(
     },
     registerLayerElement: () => {},
     adopt: () => false,
-    restingPlace: (id) => {
-      if (desktop) return desktop.restingPlace(id)
+    placeOf: (id) => {
+      if (desktop) return desktop.placeOf(id)
       const element = mounts.get(id)
       if (!element?.isConnected) return null
-      const { left, top } = element.getBoundingClientRect()
-      return { x: left - harness.windowDrift.x, y: top - harness.windowDrift.y }
+      const { left: x, top: y } = element.getBoundingClientRect()
+      const { windowDrift } = harness
+      return { now: { x, y }, atRest: { x: x - windowDrift.x, y: y - windowDrift.y } }
     },
   }
 

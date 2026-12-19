@@ -67,6 +67,20 @@ describe('a popup of a window that moves', () => {
     })
   })
 
+  test('is in its place from the start if it opens with the window', async () => {
+    await page().send(draw(Id.Parent, Id.WideBuffer), openSlidingPopup)
+    await ackConfigure(page().gate, Id.ChildXdg)
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    await page().shows({ ...WINDOW, ...MENU })
+    const { x, y } = destination()
+    const beside = { x: x + OPENED_AT.x, y: y + OPENED_AT.y }
+    expect(place()).not.toEqual({ x, y })
+    expect(page().popupAt(Id.Child)).toEqual(beside)
+    desktop().settle()
+    expect(place()).toEqual({ x, y })
+    expect(page().popupAt(Id.Child)).toEqual(beside)
+  })
+
   test('hides while the window is dragged, and its submenu too', async () => {
     await openWindow()
     desktop().settle()

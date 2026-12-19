@@ -49,6 +49,17 @@ export interface FrameViewActions {
   readonly footer: CardFooter
 }
 
+/**
+ * Where the corner of a window's mount is on the page. The window may still slide, fade or be dragged:
+ * this is where it belongs.
+ */
+export interface WindowPlace {
+  /** As the strip is scrolled now. */
+  readonly now: Point
+  /** As the strip will be scrolled once nothing moves it any more. */
+  readonly atRest: Point
+}
+
 /** Title-bar control labels with their shortcuts. */
 interface ControlTitles {
   readonly fullscreen: string
@@ -399,21 +410,17 @@ export class FrameView {
     return this.#layer
   }
 
-  /** Where the corner of a window's mount is on the page once all motion has ended. */
-  restingPlace(id: string): Offset | null {
+  /** Where a window's mount is on the page, or `null` if it is not here. */
+  placeOf(id: string): WindowPlace | null {
     const nodes = this.#frames.get(id)
     if (!nodes?.view) return null
     const { frame, body, mount, view } = nodes
     const origin = this.#layer.getBoundingClientRect()
+    const x = origin.left + view.rect.x + frame.clientLeft + body.offsetLeft + mount.offsetLeft
+    const y = origin.top + view.rect.y + frame.clientTop + body.offsetTop + mount.offsetTop
     return {
-      x:
-        origin.left -
-        this.#restingScroll +
-        view.rect.x +
-        frame.clientLeft +
-        body.offsetLeft +
-        mount.offsetLeft,
-      y: origin.top + view.rect.y + frame.clientTop + body.offsetTop + mount.offsetTop,
+      now: { x: x - this.#layer.scrollLeft, y },
+      atRest: { x: x - this.#restingScroll, y },
     }
   }
 

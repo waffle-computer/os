@@ -16,8 +16,7 @@ import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type PointerWindows, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
 import type { CardFooter } from './card-frames'
-import { FrameView } from './frames'
-import type { Offset } from './motion'
+import { FrameView, type WindowPlace } from './frames'
 
 export interface ViewEngine extends RouterEngine {
   readonly frame: OutputStore<WmFrame>
@@ -116,14 +115,11 @@ export class WmViews {
     return false
   }
 
-  /**
-   * Where the corner of a window's mount is on the page once nothing moves the window any more, or
-   * `null` while it is not open.
-   */
-  restingPlace(id: string): Offset | null {
+  /** Where a window's mount is on the page, or `null` while the window is not open. */
+  placeOf(id: string): WindowPlace | null {
     this.#options.engine.frame.flush()
     for (const view of this.#views.values()) {
-      const place = view.restingPlace(id)
+      const place = view.placeOf(id)
       if (place) return place
     }
     return null

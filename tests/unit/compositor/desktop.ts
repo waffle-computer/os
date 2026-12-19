@@ -6,6 +6,7 @@ import {
   WindowKind,
   WmCommandKind,
   WmViews,
+  type WindowPlace,
   type WmCommand,
   type WmEngine,
 } from '../../../src/wm'
@@ -194,8 +195,8 @@ export class Desktop {
     this.#views.unregisterMount(id)
   }
 
-  restingPlace(id: string): PagePoint | null {
-    return this.#views.restingPlace(id)
+  placeOf(id: string): WindowPlace | null {
+    return this.#views.placeOf(id)
   }
 
   /** Where a window goes by itself if the test lets it. */

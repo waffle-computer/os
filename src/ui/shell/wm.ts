@@ -118,7 +118,7 @@ export class ShellWm {
       registerLayerElement: (layerId, element, signal) =>
         this.views.registerLayerElement(layerId, element, signal),
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
-      restingPlace: (windowId) => this.views.restingPlace(windowId),
+      placeOf: (windowId) => this.views.placeOf(windowId),
     }
     this.views.attachOutput(MAIN_OUTPUT, stage, signal)
     this.keys = this.views.keys(stage.ownerDocument)!

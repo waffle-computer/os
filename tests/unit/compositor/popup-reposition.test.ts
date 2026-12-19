@@ -179,8 +179,11 @@ describe('the popups on a page', () => {
     const area = { width: 1280, height: 720 }
     dragged = null
     popups = new PopupLayer(root, area, {
-      windowPlace: (windowKey) => ({ x: 100, y: 200, isShown: windowKey !== dragged }),
-      windowRestingPlace: () => ({ x: 100, y: 200 }),
+      windowPlace: (windowKey) => ({
+        now: { x: 100, y: 200 },
+        atRest: { x: 100, y: 200 },
+        isShown: windowKey !== dragged,
+      }),
       tell: () => {},
     })
   })

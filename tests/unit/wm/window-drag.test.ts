@@ -522,7 +522,9 @@ describe('Windows that change during a drag', () => {
 
   test('every window rests where the strip goes when the pointer lets go', () => {
     const h = open(LayoutMode.Scrolling)
-    const atRest = (id: string) => h.views.restingPlace(id)!.x - rectOf(h, id)!.x
+    const shift = (id: string, x: number) => x - rectOf(h, id)!.x
+    const atRest = (id: string) => shift(id, h.views.placeOf(id)!.atRest.x)
+    const now = (id: string) => shift(id, h.views.placeOf(id)!.now.x)
     const target = () => -h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
     const focusWhilePressed = () => {
       const press = take(h, 'c1')
@@ -547,7 +549,10 @@ describe('Windows that change during a drag', () => {
     move(WIDTH - 1, 300)
     run(h, 500)
     expect(layerOf(h).scrollLeft).not.toBe(-target())
-    for (const id of IDS) expect(atRest(id)).toBe(target())
+    for (const id of IDS) {
+      expect(atRest(id)).toBe(target())
+      expect(now(id)).toBe(-layerOf(h).scrollLeft)
+    }
     up(WIDTH - 1, 300)
     expect(atRest('c2')).toBe(-layerOf(h).scrollLeft)
     expect(atRest('c2')).toBe(target())
