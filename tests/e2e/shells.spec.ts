@@ -5,16 +5,8 @@ import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } fro
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import {
-  current,
-  holdAsset,
-  open,
-  ready,
-  reset,
-  test,
-  TOTAL_PROGRAMS,
-  watchLookups,
-} from './workspace'
+import { holdAsset, waitForAsset } from './held-asset'
+import { current, open, ready, reset, test, TOTAL_PROGRAMS, watchLookups } from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -192,12 +184,11 @@ test('lazy materialization: pipelines in bash and dash wait for held grep and ho
   page,
 }) => {
   test.setTimeout(LONG_TIMEOUT_MS)
-  const grepRequests = inFlight(page, '/grep.wasm')
   const grepHold = await holdAsset(page, '**/grep.wasm')
   try {
     await open(page, '/')
     const owner = await current(page)
-    await expect.poll(grepRequests).toBe(1)
+    await waitForAsset(page, grepHold)
     const lookups = await watchLookups(page, 'grep')
     const waiting = (count: number) =>
       expect.poll(lookups, { timeout: POLL_TIMEOUT_MS }).toBe(count)
