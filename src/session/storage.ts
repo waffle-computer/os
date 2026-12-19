@@ -55,8 +55,8 @@ const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled
 
 const CLEARED_MESSAGE = "The browser's data for this site was cleared."
 const UNSAVED = 'The files in Waffle OS are gone, including any that were not saved yet.'
-const CLEAR_BY_HAND =
-  "Clear this site's data once more in the browser's settings, then reload the page."
+const CANNOT_OPEN = "The browser can't open its storage for this site."
+const CHECK_FAILED = 'Restart the browser and try again. Files may still be there.'
 const ERASE_BY_HAND =
   "Erasing them did not work. To erase them, clear this site's data in the browser's settings, " +
   'then reload the page.'
@@ -102,9 +102,10 @@ function classify(error: unknown): StorageVerdict | undefined {
 
 export type FailureFields = Pick<State, 'message' | 'code' | 'detail' | 'remedy'>
 
-const FILES_REMAIN_MESSAGE =
-  "The browser can't open its storage for this site. Files may still be there, and may come back " +
-  'after you restart the browser.'
+const FILES_REMAIN_MESSAGE = sentences(
+  CANNOT_OPEN,
+  'Files may still be there, and may come back after you restart the browser.',
+)
 
 /** Broken storage that only the user may have cleared: it can still have files. */
 export const FILES_REMAIN: FailureFields = {
@@ -136,7 +137,8 @@ export function failure(error: unknown): FailureFields {
   const verdict = classify(error)
   if (!verdict) return { message: sentences(describe(error)) }
   // Chromium breaks the site's storage when its data is cleared while a page creates files there.
-  if (verdict.code === VfsErrorCode.StorageRestartRequired) return cleared(verdict)
+  if (verdict.code === VfsErrorCode.StorageRestartRequired)
+    return { ...verdict, message: CANNOT_OPEN, remedy: Remedy.StartFresh }
   const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
   const message = sentences(lead, describe(error), hint)
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
@@ -145,7 +147,7 @@ export function failure(error: unknown): FailureFields {
 /** The Failed state fields for broken storage that was not cleared again, for `reason`. */
 export function repairFailure(reason: unknown): FailureFields {
   const verdict = { code: VfsErrorCode.StorageRestartRequired, detail: describe(reason) }
-  return cleared(verdict, CLEAR_BY_HAND)
+  return { ...verdict, message: sentences(CANNOT_OPEN, CHECK_FAILED), remedy: Remedy.StartFresh }
 }
 
 /**

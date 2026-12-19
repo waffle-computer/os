@@ -131,7 +131,7 @@ test('a start that meets both a held file and broken storage tries once more for
   })
 })
 
-test('storage the browser broke fails after a second start, says the data was cleared and offers a fresh start', async () => {
+test('a second failed start offers a fresh start without assuming that files are gone', async () => {
   const { session, options } = await openThrough([restartRequired, restartRequired])
   expect(options).toHaveLength(2)
   expect(session.state).toMatchObject({
@@ -140,7 +140,7 @@ test('storage the browser broke fails after a second start, says the data was cl
     detail: `${BROKEN_STORAGE.name}: ${BROKEN_STORAGE.message}`,
   })
   expect(session.state.remedy).toBe(Remedy.StartFresh)
-  expect(session.state.message).toBe(CLEARED)
+  expect(session.state.message).toBe("The browser can't open its storage for this site.")
 })
 
 test('storage the browser broke is never erased, and opening again meets it again', async () => {

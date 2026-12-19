@@ -18,6 +18,7 @@ type Harness = ReturnType<typeof fixture>
 
 const OPFS_VFS = 'waffle-vfs-opfs'
 const CLEARED = "The browser's data for this site was cleared."
+const CANNOT_OPEN = "The browser can't open its storage for this site."
 const GONE = 'OPFS volume waffle-disks-1/waffle-os was removed'
 const RELOAD_ADVICE = 'Reload the page to open the workspace again.'
 
@@ -91,10 +92,7 @@ test('only a system that ran is announced, until its runtime is gone', async () 
   const harness = fixture()
   const { events, platform, session } = harness
   const ended = 'system ended'
-  platform.site.systemRuns = () => {
-    events.push(SYSTEM_RUNS)
-    return () => void events.push(ended)
-  }
+  platform.site.acquire = async () => () => void events.push(ended)
   await session.open()
   expect([count(harness, SYSTEM_RUNS), count(harness, ended)]).toEqual([1, 0])
   await session.close()
@@ -153,12 +151,12 @@ test('a reload that does not happen offers the fresh start again, with the reaso
   expect(count(harness, RELOAD)).toBe(1)
 })
 
-test('broken storage is repaired first, then the page reloads', async () => {
+test('a working probe after two failures reloads the page', async () => {
   const harness = await foundBroken()
   const { session } = harness
   expect(session.state).toEqual({
     phase: Phase.Failed,
-    message: CLEARED,
+    message: CANNOT_OPEN,
     code: VfsErrorCode.StorageRestartRequired,
     detail: 'InvalidStateError: the state had changed',
     remedy: Remedy.StartFresh,
@@ -177,7 +175,7 @@ test('a file another page saved survives when the runtime wrongly reports broken
   const site = new Site()
   site.failure = undefined
   site.directories.add('waffle-disks-other')
-  siteData(site.host).systemRuns()()
+  siteData(site.host).systemRuns()
 
   const harness = fixture()
   harness.platform.site = siteData(site.host)
@@ -298,7 +296,7 @@ test('nothing is erased where the session did not offer it', async () => {
   }
 })
 
-test('a server that does not clear the data gets the advice to clear it by hand', async () => {
+test('a failed check offers another try without claiming that files were lost', async () => {
   const harness = await foundBroken()
   const { session, platform } = harness
   const { repairStorage } = platform.site
@@ -310,8 +308,8 @@ test('a server that does not clear the data gets the advice to clear it by hand'
     detail: 'No header (status 404).',
     remedy: Remedy.StartFresh,
   })
-  expect(session.state.message).toStartWith(CLEARED)
-  expect(session.state.message).toContain("in the browser's settings")
+  expect(session.state.message).toStartWith(CANNOT_OPEN)
+  expect(session.state.message).toContain('Files may still be there')
   expect(count(harness, RELOAD)).toBe(0)
 
   // The next press tries the whole repair again.

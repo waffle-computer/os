@@ -681,13 +681,15 @@ export function fixture(
       return presence
     },
     site: {
+      async acquire() {
+        return () => {}
+      },
       systemRuns() {
         events.push(SYSTEM_RUNS)
-        return () => {}
       },
       async repairStorage() {
         events.push(REPAIR)
-        return StorageRepair.Cleared
+        return StorageRepair.Working
       },
       async eraseStorage() {
         events.push(ERASE_STORAGE)

@@ -26,7 +26,7 @@ export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 export const Remedy = {
   Retry: 'retry',
   EraseWorkspace: 'erase-workspace',
-  /** The site's data was cleared: nothing is left to lose, and a new page boots an empty workspace. */
+  /** Reload after a clear or check storage without erasing anything. */
   StartFresh: 'start-fresh',
   /**
    * The browser cannot open the site's storage and files may still be in it. Only the user may

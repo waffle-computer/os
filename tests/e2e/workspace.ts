@@ -73,7 +73,6 @@ export interface Fixture extends Pick<
   | 'installProgram'
   | 'openWayland'
   | 'eraseWorkspace'
-  | 'startFresh'
 > {
   runtime: Runtime
   platform: ConstructorParameters<typeof Session>[0]

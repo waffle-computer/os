@@ -110,7 +110,7 @@ const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
-const STARTING_FRESH_MESSAGE = 'Starting a fresh workspace.'
+const STARTING_FRESH_MESSAGE = 'Checking workspace storage.'
 const ERASING_STORAGE_MESSAGE = 'Erasing the files and starting a fresh workspace.'
 const RELOADING_MESSAGE = 'Loading the page again.'
 const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
@@ -377,9 +377,8 @@ export class Session {
   }
 
   /**
-   * Start an empty workspace after the site's data was cleared, in a new page. Storage that the
-   * clear left broken is cleared once more first. Settles only if that fails, with the same remedy
-   * and the reason.
+   * Reload after a clear. Two startup failures first check whether storage works or needs an
+   * explicit decision about files that might still be there.
    */
   startFresh(): Promise<void> {
     const { phase, remedy, code, message } = this.state
@@ -523,7 +522,7 @@ export class Session {
     startup.signal.addEventListener('abort', follow, { once: true })
     // The plan stays until a boot reaches Ready: a start the page abandoned boots it again.
     const plan = this.plan ?? { message: this.restart }
-    const booting = this.boot(attempt, plan, startup.onStartupStage)
+    const booting = this.boot(attempt, plan, startup.onStartupStage, membership)
     this.leading = booting
     try {
       const runtime = await booting
@@ -664,7 +663,7 @@ export class Session {
     }
   }
 
-  /** Have `repair` clear storage the kernel found broken, then reload unless it was refused. */
+  /** Reload after the storage check or the explicit erase, unless the user needs to act. */
   private async repairAndReload(
     repair: (signal: AbortSignal) => Promise<FailureFields | undefined>,
     failed: FailureFields,
@@ -711,6 +710,7 @@ export class Session {
     attempt: Attempt,
     plan: BootPlan,
     observe: PresenceStartup['onStartupStage'],
+    membership: PresenceMembership,
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
     const { signal } = attempt
@@ -719,6 +719,16 @@ export class Session {
       checkSupport(await this.platform.probeRuntimeSupport())
       signal.throwIfAborted()
 
+      attempt.holdStorage(await this.platform.site.acquire(signal))
+      if (
+        signal.aborted ||
+        attempt !== this.attempt ||
+        !this.belongs(membership) ||
+        membership.ended
+      ) {
+        await attempt.release()
+        return undefined
+      }
       const runtime = this.create(attempt, observe)
       const { record, held, storage } = await this.prepareImage(
         runtime,
@@ -807,7 +817,8 @@ export class Session {
       )
 
       const bootId = this.nextBootId++
-      attempt.markRan(this.platform.site.systemRuns())
+      attempt.markRan()
+      this.platform.site.systemRuns()
       this.publish({
         phase: Phase.Ready,
         bootId,
@@ -822,6 +833,11 @@ export class Session {
       if (!pinned && !signal.aborted) this.image.start()
       return runtime
     } catch (error) {
+      // A grant or refusal can arrive after presence has already started its successor.
+      if (attempt !== this.attempt) {
+        await attempt.release()
+        return undefined
+      }
       await this.bootFailed(error, attempt, plan)
       return undefined
     }

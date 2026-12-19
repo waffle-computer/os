@@ -5,6 +5,7 @@ import {
   createServer,
   request as httpRequest,
   type IncomingHttpHeaders,
+  type RequestListener,
   type Server,
 } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -45,6 +46,18 @@ async function stagedServer(): Promise<number> {
 
 type Hook = 'configureServer' | 'configurePreviewServer'
 
+function serve(routes: readonly Connect.NextHandleFunction[]): RequestListener {
+  return (request, response) => {
+    let index = 0
+    const next = (): void => {
+      const route = routes[index++]
+      if (!route) return void response.writeHead(NOT_FOUND).end()
+      route(request, response, next)
+    }
+    next()
+  }
+}
+
 /** The routes one of Vite's servers gets from the config, before any file is served. */
 async function viteServer(hook: Hook): Promise<number> {
   const plugin = (config.plugins as Plugin[]).find(({ name }) => name === SITE_SERVERS)!
@@ -52,17 +65,7 @@ async function viteServer(hook: Hook): Promise<number> {
   const middlewares = { use: (route: Connect.NextHandleFunction) => routes.push(route) }
   const configure = plugin[hook] as unknown as (server: { middlewares: object }) => void
   configure({ middlewares })
-  const server: Server = createServer((request, response) => {
-    const run = (index: number): void => {
-      const route = routes[index]
-      if (route) {
-        route(request, response, () => run(index + 1))
-        return
-      }
-      response.writeHead(NOT_FOUND).end()
-    }
-    run(0)
-  })
+  const server: Server = createServer(serve(routes))
   server.listen(0, HOST)
   await once(server, 'listening')
   closers.push(() => new Promise((resolve) => server.close(resolve)))

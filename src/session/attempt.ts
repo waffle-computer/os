@@ -16,7 +16,7 @@ export class Attempt {
   private failures: unknown[] = []
   private power?: PowerAction
   private reachedReady = false
-  private ended?: () => void
+  private unlock?: () => void
 
   get signal(): AbortSignal {
     return this.controller.signal
@@ -66,10 +66,13 @@ export class Attempt {
     return this.power
   }
 
-  /** The system runs. `ended` is called once its runtime is gone. */
-  markRan(ended: () => void): void {
+  /** The lock also protects a partial boot, even if runtime creation throws. */
+  holdStorage(unlock: () => void): void {
+    this.unlock = unlock
+  }
+
+  markRan(): void {
     this.reachedReady = true
-    this.ended = ended
   }
 
   /** The boot reached Ready, so programs ran on its storage. */
@@ -99,7 +102,7 @@ export class Attempt {
   /** Dispose the runtime, once, as a step; every caller waits for the same disposal. */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= this.step(() => this.held?.dispose()).then(() => this.ended?.())
+    this.disposal ??= this.step(() => this.held?.dispose()).then(() => this.unlock?.())
     return this.disposal
   }
 

@@ -15,7 +15,13 @@ interface HeldLock {
 /** A site whose storage a clear may have broken: nothing can be created until it is cleared. */
 export class Site {
   failure: Error | undefined = BROKEN
-  estimate: StorageEstimate & { usageDetails?: object } = { usage: 0, usageDetails: {} }
+  afterRoot?: () => void
+  afterCreate?: () => void
+  afterComparison?: () => void
+  identityFailure?: Error
+  lockFailure?: Error
+  readonly queued = Promise.withResolvers<void>()
+  readonly probes: string[] = []
   local: Map<string, string> | undefined = new Map()
   clears = 0
   /** How often a root from before a clear was used, which can delete new files in Chromium. */
@@ -29,25 +35,7 @@ export class Site {
   /** One tab's browser; every tab of the site shares the storage and the locks. */
   readonly host = {
     storage: {
-      getDirectory: async () => {
-        const { clears } = this
-        return {
-          getDirectoryHandle: async (name: string) => {
-            // As in Chromium, a root from before a clear fails like broken storage.
-            if (clears !== this.clears) {
-              this.staleUses++
-              throw BROKEN
-            }
-            if (this.failure) throw this.failure
-            this.directories.add(name)
-          },
-          removeEntry: async (name: string) => {
-            if (clears !== this.clears) this.staleUses++
-            this.directories.delete(name)
-          },
-        }
-      },
-      estimate: async () => this.estimate,
+      getDirectory: async () => this.root(),
     },
     localStorage: () => {
       const { local } = this
@@ -73,15 +61,57 @@ export class Site {
     },
   } as unknown as SiteDataHost
 
+  private root() {
+    const { clears } = this
+    this.afterRoot?.()
+    return {
+      clears,
+      isSameEntry: async (other: { clears: number }) => {
+        if (this.identityFailure) throw this.identityFailure
+        this.afterComparison?.()
+        return clears === other.clears
+      },
+      getDirectoryHandle: async (name: string) => {
+        this.probes.push(name)
+        if (clears !== this.clears) {
+          this.staleUses++
+          throw BROKEN
+        }
+        if (this.failure) throw this.failure
+        this.directories.add(name)
+        this.afterCreate?.()
+      },
+      removeEntry: async (name: string) => {
+        if (clears !== this.clears) this.staleUses++
+        this.directories.delete(name)
+      },
+    }
+  }
+
+  private async waitFor(held: HeldLock, signal?: AbortSignal | null): Promise<void> {
+    this.queued.resolve()
+    if (!signal) return held.released
+    const abort = Promise.withResolvers<never>()
+    const cancel = () => abort.reject(signal.reason)
+    signal.addEventListener('abort', cancel)
+    try {
+      await Promise.race([held.released, abort.promise])
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
   private async withLock(
     wanted: Pick<HeldLock, 'name' | 'shared'>,
-    { ifAvailable }: LockOptions,
+    { ifAvailable, signal }: LockOptions,
     work: (lock: object | null) => unknown,
   ): Promise<unknown> {
+    signal?.throwIfAborted()
+    if (this.lockFailure) throw this.lockFailure
     const { name, shared } = wanted
     const blocker = () => this.locks.find((held) => held.name === name && !(shared && held.shared))
     if (ifAvailable && blocker()) return work(null)
-    for (let held = blocker(); held; held = blocker()) await held.released
+    for (let held = blocker(); held; held = blocker()) await this.waitFor(held, signal)
     const { promise: released, resolve: release } = Promise.withResolvers<void>()
     const lock = { ...wanted, released }
     this.locks.push(lock)
@@ -91,6 +121,11 @@ export class Site {
       this.locks.splice(this.locks.indexOf(lock), 1)
       release()
     }
+  }
+
+  /** Wait for the browser to finish releasing the locks whose callbacks have just returned. */
+  async released(): Promise<void> {
+    await Promise.all(this.locks.map((lock) => lock.released))
   }
 
   /** What a clear of every storage type does, asked for here or in the browser's settings. */

@@ -211,8 +211,7 @@ export class Recovery {
 
   /**
    * Retry on Enter. A damaged workspace, or storage the browser cannot open, also offers to erase
-   * it: a button only, never a key, since erasing cannot be undone. Once the site's data was cleared nothing is left to retry or lose,
-   * so Enter starts fresh.
+   * it by button only. Enter can reload or check storage but can never erase it.
    */
   #remedies(state: State): BannerAction[] {
     if (state.remedy === Remedy.StartFresh) return [this.#startFreshAction()]
