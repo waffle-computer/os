@@ -156,3 +156,45 @@ test('a guest the session stops by force, unrequested, still halts as stopped', 
   harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
   expect(await closed).toMatchObject({ phase: Phase.Closed, haltReason: HaltReason.Stopped })
 })
+
+for (const mode of [PowerAction.Reboot, PowerAction.PowerOff]) {
+  test(`${mode} keeps a real tty-failed and drops pending and new terminals quietly`, async () => {
+    const harness = fixture()
+    const { session } = harness
+    await session.open()
+    const peer = await registerInit(harness)
+    const closed = closedState(harness)
+    const failures: string[] = []
+    const pendingExit = Promise.withResolvers<void>()
+    const open = (onExited = () => {}) =>
+      session.openExtraTerminal(
+        { cols: 80, rows: 24 },
+        { output: () => {}, onExited, onFailed: (message) => failures.push(message) },
+      )
+    const first = (await open())!
+    await peer.readLine()
+    expect(await open(pendingExit.resolve)).not.toBeNull()
+    await peer.readLine()
+    const failure = {
+      event: 'tty-failed',
+      tty: first.tty,
+      generation: first.generation,
+      error: 'Missing shell',
+    }
+    peer.send(JSON.stringify(failure) + '\n')
+    const poweringDown = session.requestPowerAction(mode)
+    expect(JSON.parse((await peer.readLine())!)).toMatchObject({ event: 'shutdown', mode })
+    expect(session.canRequestTerminal).toBe(false)
+    expect(await open()).toBeNull()
+    expect(harness.boots[0]!.extraHandles).toHaveLength(2)
+
+    peer.close()
+    await pendingExit.promise
+    harness.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.POWER_ACTION, action: mode })
+    await Promise.all([poweringDown, closed])
+    expect(failures).toEqual(['Missing shell'])
+    await session.open()
+    expect(session.canRequestTerminal).toBe(true)
+    await session.close()
+  })
+}

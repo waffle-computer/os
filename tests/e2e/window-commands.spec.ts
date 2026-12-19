@@ -1,72 +1,25 @@
 import { expect, type Page } from '@playwright/test'
-import { LayoutConst, LayoutMode, type LayoutModeValue, type WindowRect } from '../../src/wm'
-import { installBinary, screen, submit } from './console'
+import { LayoutConst, LayoutMode } from '../../src/wm'
+import { screen } from './console'
 import {
+  announcement,
+  expectRect,
   FIRST_TERMINAL,
   focusWindow,
   openDesktop,
   openTerminalWindow,
+  rectOf,
+  setLayout,
   windowFrame,
 } from './desktop'
 import { openTerminals, PHONE, snapshot } from './phone'
-import { buildWaylandResizableGuestWasm } from './wayland-resizable'
+import { clientSize, expectClientFills, openClient } from './resizable-window'
 import { test } from './workspace'
 
-type Desktop = Awaited<ReturnType<typeof openDesktop>>
-
-const CLIENT = '/home/user/wl-resizable'
 /** Between two tiles, and between tiles and the edge of the desktop. */
 const GAP = LayoutConst.DesktopGapPx
 
-const announcement = (page: Page) => page.locator('.wos-wm-announcement')
 const press = (page: Page, key: string) => page.keyboard.press(`Alt+Shift+${key}`)
-
-/** Where window `id` is once it stopped moving: opening and layout changes animate its position. */
-async function rectOf(page: Page, id: string): Promise<WindowRect> {
-  const frame = windowFrame(page, id)
-  await expect.poll(() => frame.evaluate((el) => el.getAnimations().length)).toBe(0)
-  const box = await frame.boundingBox()
-  if (!box) throw new Error(`Window ${id} is not drawn`)
-  const entries = Object.entries(box).map(([key, value]) => [key, Math.round(value)])
-  return Object.fromEntries(entries) as WindowRect
-}
-
-/** The window is where `expected` says, once it has got there. */
-async function expectRect(page: Page, id: string, expected: Partial<WindowRect>): Promise<void> {
-  await expect.poll(() => rectOf(page, id)).toMatchObject(expected)
-}
-
-/** Opens a client that draws whatever size it is asked for, and returns its window's id. */
-async function openClient(page: Page): Promise<string> {
-  await installBinary(page, CLIENT, await buildWaylandResizableGuestWasm())
-  await submit(page, CLIENT)
-  await expect(page.locator('.wayland-window')).toBeVisible()
-  const id = (await page.locator('.wayland-window').getAttribute('data-window-id'))!
-  await expectClientFills(page, id)
-  return id
-}
-
-/** The size the client's own canvas is drawn at, which only its answer to a configure changes. */
-async function clientSize(page: Page): Promise<{ width: number; height: number }> {
-  const box = (await page.locator('.wayland-canvas').boundingBox())!
-  return { width: Math.round(box.width), height: Math.round(box.height) }
-}
-
-/** The client has drawn itself at the size of its window, title bar aside. */
-async function expectClientFills(page: Page, id: string): Promise<void> {
-  await expect
-    .poll(async () => {
-      const [frame, client] = [await rectOf(page, id), await clientSize(page)]
-      return { width: frame.width - client.width, height: frame.height - client.height }
-    })
-    .toEqual({ width: 0, height: LayoutConst.TitleBarHeightPx })
-}
-
-async function setLayout(page: Page, desktop: Desktop, layout: LayoutModeValue): Promise<void> {
-  await desktop.evaluate((d, mode) => d.setLayoutMode(mode), layout)
-  // The frame that has the new layout also has every window in its new place.
-  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', layout)
-}
 
 test('Scrolling: shortcuts move a column and set its width, and say so', async ({ page }) => {
   const desktop = await openDesktop(page)

@@ -2,7 +2,6 @@ import { LayoutMode, type WindowRect } from '../contract'
 import {
   DestinationKind,
   Direction,
-  Region,
   WmCommandKind,
   type ArrangeCommand,
   type Destination,
@@ -13,15 +12,15 @@ import {
   type StepCommand,
   type SwapCommand,
 } from './commands'
-import { sameSize, type Size } from './geometry'
+import { sameSize, type Point, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
-import { sizedFrame, steppedFrame, type FloatingFrame } from './layout-floating'
+import { placedFrame, sizedFrame, steppedFrame, type FloatingFrame } from './layout-floating'
 import { DEFAULT_SCROLL_FRACTION, nextScrollFraction } from './layout-scrolling'
 import { SplitAxis, tileRects, type SplitAxisValue, type SplitNode } from './layout-tiling'
 import { WindowFill, type WmWindow } from './model'
 import { moveBefore, sameIds } from './order'
 import type { OutputState } from './outputs'
-import { placeTile, sameTiles, sizeTile, swapTiles, tileBeside } from './tiles'
+import { placeTile, REGION_SIDE, sameTiles, sizeTile, swapTiles, tileBeside } from './tiles'
 
 /** Why a command can't move or size its window now. */
 export const Refusal = {
@@ -49,7 +48,7 @@ export const ArrangeResultKind = {
   Beside: 'beside',
   /** It has a named part of the desktop. */
   Region: 'region',
-  /** It floats a step away from where it was. */
+  /** It floats in another place. */
   Moved: 'moved',
   Sized: 'sized',
   Refused: 'refused',
@@ -70,7 +69,11 @@ export type ArrangeResult =
       readonly side: DirectionValue
     }
   | { readonly kind: typeof ArrangeResultKind.Region; readonly region: RegionValue }
-  | { readonly kind: typeof ArrangeResultKind.Moved; readonly direction: DirectionValue }
+  | {
+      readonly kind: typeof ArrangeResultKind.Moved
+      /** The way it took a step, or `null` when it was put somewhere. */
+      readonly direction: DirectionValue | null
+    }
   | {
       readonly kind: typeof ArrangeResultKind.Sized
       readonly axis: SplitAxisValue
@@ -101,13 +104,6 @@ export interface ArrangeGroup {
   readonly windows: readonly WmWindow[]
   /** The frame of one that floats. */
   floating(win: WmWindow): FloatingFrame
-}
-
-const REGION_SIDE: Readonly<Record<RegionValue, DirectionValue>> = {
-  [Region.LeftHalf]: Direction.Left,
-  [Region.RightHalf]: Direction.Right,
-  [Region.TopHalf]: Direction.Up,
-  [Region.BottomHalf]: Direction.Down,
 }
 
 export function refuse(refusal: RefusalValue): ArrangePlan {
@@ -198,7 +194,7 @@ function stepInOrder(output: OutputState, { id, direction }: StepCommand): Arran
 }
 
 function placeInOrder(output: OutputState, { id, to }: PlaceCommand): ArrangePlan {
-  if (to.kind === DestinationKind.Region || !isSideways(to.side)) return refuse(Refusal.WrongLayout)
+  if (to.kind !== DestinationKind.Beside || !isSideways(to.side)) return refuse(Refusal.WrongLayout)
   return reorder(output, id, besideIn(output.order, id, to.windowId, to.side))
 }
 
@@ -220,6 +216,9 @@ function planColumn({ output, work }: ArrangeGroup, command: ArrangeCommand): Ar
     output.scroll.set(id, share)
   })
 }
+
+/** Where a tile can go. */
+type TileDestination = Exclude<Destination, { readonly kind: typeof DestinationKind.Position }>
 
 /** The tiles a command changes. */
 interface Tiles {
@@ -265,6 +264,7 @@ function stepTile(tiles: Tiles, { id, direction }: StepCommand): ArrangePlan {
 }
 
 function placeInTiles({ group, root }: Tiles, { id, to }: PlaceCommand): ArrangePlan {
+  if (to.kind === DestinationKind.Position) return refuse(Refusal.WrongLayout)
   const next =
     to.kind === DestinationKind.Region
       ? placeTile(root, id, null, REGION_SIDE[to.region])
@@ -274,7 +274,7 @@ function placeInTiles({ group, root }: Tiles, { id, to }: PlaceCommand): Arrange
   return retile({ group, root }, next, placedAt(to))
 }
 
-function placedAt(to: Destination): Arranged {
+function placedAt(to: TileDestination): Arranged {
   if (to.kind === DestinationKind.Region) {
     return { kind: ArrangeResultKind.Region, region: to.region }
   }
@@ -302,21 +302,41 @@ function shareOf({ width, height }: Size, work: Size, axis: SplitAxisValue): num
 }
 
 function planFloating(group: ArrangeGroup, win: WmWindow, command: ArrangeCommand): ArrangePlan {
-  if (command.kind !== WmCommandKind.Step && command.kind !== WmCommandKind.Size) {
-    return refuse(Refusal.WrongLayout)
-  }
   // Windows overlap here, so one that fills the desktop is in the way of no other.
-  if (isFilled(win)) return refuse(Refusal.Filled)
-  return command.kind === WmCommandKind.Step
-    ? stepFloating(group, win, command)
-    : sizeFloating(group, win, command)
+  const filled = isFilled(win) ? refuse(Refusal.Filled) : null
+  switch (command.kind) {
+    case WmCommandKind.Step:
+      return filled ?? stepFloating(group, win, command)
+    case WmCommandKind.Size:
+      return filled ?? sizeFloating(group, win, command)
+    case WmCommandKind.Place:
+      if (command.to.kind !== DestinationKind.Position) return refuse(Refusal.WrongLayout)
+      return filled ?? placeFloating(group, win, command.to)
+    case WmCommandKind.Swap:
+      return refuse(Refusal.WrongLayout)
+  }
 }
 
 function stepFloating(group: ArrangeGroup, win: WmWindow, { direction }: StepCommand): ArrangePlan {
   const next = steppedFrame(group.floating(win), direction, group.work)
   if (next === null) return refuse(Refusal.AtLimit)
+  return moveFloating(group, win, next, direction)
+}
+
+function placeFloating(group: ArrangeGroup, win: WmWindow, { x, y }: Point): ArrangePlan {
+  const next = placedFrame(group.floating(win), x, y, group.work)
+  if (next === null) return refuse(Refusal.AlreadyThere)
+  return moveFloating(group, win, next, null)
+}
+
+function moveFloating(
+  { output }: ArrangeGroup,
+  win: WmWindow,
+  next: WindowRect,
+  direction: DirectionValue | null,
+): ArrangePlan {
   return plan({ kind: ArrangeResultKind.Moved, direction }, () =>
-    group.output.floating.setRect(win.id, next),
+    output.floating.setRect(win.id, next),
   )
 }
 

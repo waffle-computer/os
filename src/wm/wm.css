@@ -69,6 +69,89 @@
   box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
 }
 
+/*
+ * A window in the pointer's hands, and then on its way to its place. It is drawn from its top left
+ * corner, above the others, over its own inline z-index.
+ */
+.wos-win.is-held,
+.wos-win.is-landing {
+  z-index: 1002 !important;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+.wos-win.is-held {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 14%),
+    0 28px 70px rgb(0 0 0 / 65%);
+}
+
+.wos-wm[data-wm-dragging],
+.wos-wm[data-wm-dragging] * {
+  cursor: grabbing !important;
+}
+
+/* The place of a held window among others. */
+.wos-wm-outline {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border: 1px dashed #4a5166;
+  border-radius: 8px;
+  background: #11141c;
+}
+
+.wos-wm-outline.is-trading {
+  outline: 2px solid rgb(255 197 61 / 55%);
+  outline-offset: -2px;
+  background: #26241f;
+}
+
+/* The gap that a held column would go to. */
+.wos-wm-hint {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1001;
+  border-radius: 3px;
+  background: #ffc53d;
+  box-shadow: 0 0 18px rgb(255 197 61 / 50%);
+  opacity: 0;
+  transition: opacity 90ms ease-out;
+}
+
+.wos-wm-hint.is-shown {
+  opacity: 1;
+}
+
+/*
+ * The tile that a held one would trade places with, or the part of it or the desktop to take. It
+ * changes size as it slides, which lays out nothing but itself.
+ */
+.wos-wm[data-wm-mode='tiling'] .wos-wm-hint {
+  contain: strict;
+  box-sizing: border-box;
+  border: 2px solid #ffc53d;
+  border-radius: 8px;
+  background: rgb(255 197 61 / 17%);
+  box-shadow: none;
+}
+
+.wos-wm-hint.is-sliding {
+  transition:
+    opacity 90ms ease-out,
+    translate 130ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.wos-wm[data-wm-mode='tiling'] .wos-wm-hint.is-sliding {
+  transition:
+    opacity 90ms ease-out,
+    translate 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    height 130ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 .wos-win.is-borderless {
   border: 0;
   border-radius: 0;
@@ -81,8 +164,72 @@
   visibility: hidden;
 }
 
-.wos-win[data-wm-covered] canvas {
-  visibility: hidden;
+/* Opacity keeps the input focusable. An exit fade must not bring a covered frame back. */
+.wos-win[data-wm-covered] {
+  opacity: 0 !important;
+
+  canvas {
+    visibility: hidden;
+  }
+}
+
+/*
+ * Chrome can composite solid rectangles without raster tiles. Clip the border fill and
+ * body to the frame. Only the title and the curve along the bottom need tiles.
+ */
+.wos-terminal-window:not(.is-focused, .is-held, .is-borderless, [hidden], [data-wm-covered]) {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+
+  &::before,
+  .wos-win-body::before,
+  .wos-win-body::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    will-change: transform;
+  }
+
+  &::before {
+    background: #343948;
+  }
+
+  /* Match the focused border's pixel rounding at fractional zoom. Padding rounds differently. */
+  .wos-win-bar,
+  .wos-win-body {
+    border-inline: 1px solid transparent;
+  }
+
+  .wos-win-bar {
+    border-top: 1px solid transparent;
+    border-radius: 8px 8px 0 0;
+    background-clip: padding-box;
+    will-change: transform;
+  }
+
+  .wos-win-body {
+    z-index: 0;
+    border-bottom: 1px solid transparent;
+  }
+
+  /* A second rounded clip around the whole body costs a full-size mask in Chrome. */
+  .wos-win-body::before {
+    bottom: 7px;
+    background: #11131a;
+  }
+
+  .wos-win-body::after {
+    top: auto;
+    height: 7px;
+    border-radius: 0 0 7px 7px;
+    background: #11131a;
+  }
+
+  .wos-terminal-mount {
+    background: transparent;
+  }
 }
 
 .wos-win-bar {
@@ -282,6 +429,7 @@
  * focus to a card off the screen can never push the strip aside.
  */
 .wos-wm[data-wm-presentation='single'] {
+  margin-bottom: calc(-1 * var(--wos-keyboard-travel, 0px));
   overflow: clip;
 }
 
@@ -298,7 +446,7 @@
 .wos-wm[data-wm-cards] .wos-win {
   /* Over the window's own inline place and size. */
   z-index: var(--wos-card-level) !important;
-  height: var(--wos-card-height) !important;
+  height: calc(var(--wos-card-height) + var(--wos-keyboard-travel, 0px)) !important;
   border-radius: 32px;
   box-shadow:
     0 0 0 1.5px rgb(220 228 250 / 26%),
@@ -323,7 +471,9 @@
 
 /* The screen under the window: the home handle's place, then the touch keys. */
 .wos-wm[data-wm-cards] .wos-card-under {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
   box-sizing: border-box;
   flex: 1;
   min-height: 0;
@@ -376,6 +526,7 @@
 
 .wos-home-handle {
   position: absolute;
+  translate: 0 var(--wos-keyboard-travel, 0px);
   z-index: 1000;
   display: flex;
   align-items: center;

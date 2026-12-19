@@ -124,6 +124,23 @@ describe('a page that is behind with a frame', () => {
     expect(buffers.filter((buffer) => page().releases(buffer) !== 1)).toEqual([])
   })
 
+  test('gets only the first and last frames if the burst ends during the first read', async () => {
+    const { gate } = page()
+    heldAt = gate.emitted.length
+    gate.hold(SMALL)
+    await page().send(childInWindow, drawChild, drawWindow, setDesync(Id.ChildSub))
+    await gate.reading()
+    await page().send(drawChild)
+    await page().send(draw(Id.Child, Id.TinyBuffer))
+    expect(commitsSent()).toEqual([])
+    expect(gate.reads).toEqual([WIDE, SMALL])
+
+    gate.release()
+    await catchUp({ [Id.Parent]: [WINDOW_LAYER, layer(Id.Child, TINY, 40, 30)] })
+    expect(commitsSent()).toEqual([[String(Id.Parent), String(Id.Child)], [String(Id.Child)]])
+    expect(gate.reads).toEqual([WIDE, SMALL, TINY])
+  })
+
   test('gives the client no buffer back before it can take another frame', async () => {
     const releases = () =>
       [Id.WideBuffer, Id.SmallBuffer, Id.TinyBuffer].map((id) => page().releases(id))

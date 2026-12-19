@@ -44,7 +44,8 @@ export type SerializedSplit =
       readonly second: SerializedSplit
     }
 
-const DEFAULT_RATIO = 0.5
+/** A tile that is split in two shares its room equally. */
+export const DEFAULT_RATIO = 0.5
 export const MIN_SPLIT_RATIO = 0.05
 export const MAX_SPLIT_RATIO = 0.95
 
@@ -117,7 +118,10 @@ export class TilingSplitTree {
 }
 
 /** The area of `workArea` that tiles share. */
-function tiledArea(workArea: WindowRect, pad: number): WindowRect {
+export function tiledArea(
+  workArea: WindowRect,
+  pad: number = LayoutConst.DesktopPaddingPx,
+): WindowRect {
   return {
     x: workArea.x + pad,
     y: workArea.y + pad,
@@ -191,18 +195,23 @@ export function nodeContains(node: SplitNode, id: string): boolean {
   return nodeContains(node.first, id) || nodeContains(node.second, id)
 }
 
-/** A window that takes half of what stands in a node: the first half when it `leads`. */
+/** A window that takes a part of what stands in a node: the first part when it `leads`. */
 export interface NewTile {
   readonly windowId: string
   readonly axis: SplitAxisValue
   readonly leads: boolean
 }
 
-/** `node` and the new tile beside each other, each half of the room `node` had. */
-export function splitNode(node: SplitNode, { windowId, axis, leads }: NewTile): SplitNode {
+/** `node` and the new tile beside each other. The tile gets `share` of the room `node` had. */
+export function splitNode(
+  node: SplitNode,
+  { windowId, axis, leads }: NewTile,
+  share: number = DEFAULT_RATIO,
+): SplitNode {
   const tile: SplitNode = { kind: SplitNodeKind.Leaf, windowId }
   const [first, second] = leads ? [tile, node] : [node, tile]
-  return { kind: SplitNodeKind.Branch, axis, ratio: DEFAULT_RATIO, first, second }
+  const ratio = leads ? share : 1 - share
+  return { kind: SplitNodeKind.Branch, axis, ratio, first, second }
 }
 
 /** Splits the tile of `targetId` in two. */
@@ -229,6 +238,29 @@ export function removeLeaf(node: SplitNode, targetId: string): SplitNode | null 
   return { ...node, first, second }
 }
 
+/** `area` on either side of a divider along `axis`, the first side with `ratio` of the room. */
+export function splitArea(
+  area: WindowRect,
+  axis: SplitAxisValue,
+  ratio: number,
+  gap: number = LayoutConst.DesktopGapPx,
+): readonly [WindowRect, WindowRect] {
+  if (axis === SplitAxis.Horizontal) {
+    const width = Math.max(1, Math.round((area.width - gap) * ratio))
+    const rest = Math.max(1, area.width - gap - width)
+    return [
+      { ...area, width },
+      { ...area, x: area.x + width + gap, width: rest },
+    ]
+  }
+  const height = Math.max(1, Math.round((area.height - gap) * ratio))
+  const rest = Math.max(1, area.height - gap - height)
+  return [
+    { ...area, height },
+    { ...area, y: area.y + height + gap, height: rest },
+  ]
+}
+
 function layoutNode(
   node: SplitNode,
   area: WindowRect,
@@ -239,27 +271,9 @@ function layoutNode(
     out.set(node.windowId, area)
     return
   }
-  if (node.axis === SplitAxis.Horizontal) {
-    const firstW = Math.max(1, Math.round((area.width - gap) * node.ratio))
-    const secondW = Math.max(1, area.width - gap - firstW)
-    layoutNode(node.first, { x: area.x, y: area.y, width: firstW, height: area.height }, gap, out)
-    layoutNode(
-      node.second,
-      { x: area.x + firstW + gap, y: area.y, width: secondW, height: area.height },
-      gap,
-      out,
-    )
-    return
-  }
-  const firstH = Math.max(1, Math.round((area.height - gap) * node.ratio))
-  const secondH = Math.max(1, area.height - gap - firstH)
-  layoutNode(node.first, { x: area.x, y: area.y, width: area.width, height: firstH }, gap, out)
-  layoutNode(
-    node.second,
-    { x: area.x, y: area.y + firstH + gap, width: area.width, height: secondH },
-    gap,
-    out,
-  )
+  const [first, second] = splitArea(area, node.axis, node.ratio, gap)
+  layoutNode(node.first, first, gap, out)
+  layoutNode(node.second, second, gap, out)
 }
 
 /** Puts every window into the tree; a first population balances by the largest leaf. */

@@ -13,7 +13,7 @@ The first boot installs commands in the background. Try `ls` or `python3 -c 'pri
 
 Use `pkg list` to see what is installed and `pkg install NAME` to retry a download. After an upgrade, `status` shows where to find any saved system edits. Copy what you want into home before running `pkg clean`.
 
-Waffle OS runs in one tab at a time. Other tabs show that it is running elsewhere and start from the saved disk once that tab closes. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
+Waffle OS runs in one tab at a time. When another tab takes over, it restarts Waffle OS from the saved disk. The previous tab can stay open. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.
 
 ## Desktop and Console modes
 
@@ -24,6 +24,11 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 **Console mode.** `/dev/console` fills the page with no chrome. A GUI program takes the whole page while it runs, one window at a time. Typing `exit` at the console powers off.
 
 **On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Apps stay in the order you opened them, or the one you put them in. Swipe the handle at the bottom of the screen sideways to go to the app on either side, or up to see every app as a card. Tap a card to open it, flick it up to close it, or hold it and drag it to another place. Tap `+ Term` at the right end for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
+
+**Moving windows.** Drag a window by its title bar, or hold Alt+Shift and drag it from anywhere inside. With a finger, hold the title bar until the window lifts, then drag. In Floating, the window stays where you let go. In the other two layouts it shrinks while you hold it, and the other windows keep their places until you let go. Escape puts it back.
+
+- **Scrolling:** a bar shows the gap it will drop into. Move to either side of the screen to scroll the other columns past.
+- **Tiling:** a highlight shows what you are aiming at. Drop near the side of another tile to split that tile, or on its middle to swap the two. Drop at an edge of the desktop to take that half of it.
 
 ### Keyboard shortcuts
 
@@ -45,6 +50,7 @@ On a Mac, Option+Shift also types characters, and which ones depends on the keyb
 | Alt+Shift+-, Alt+Shift+= | Make it narrower or wider                     | Desktop            |
 | Alt+Shift+[, Alt+Shift+] | Make it shorter or taller                     | Desktop            |
 | Escape                   | Close the menu, console, app cards or a popup | Desktop, Console   |
+| Escape during a drag     | Put the window back                           | Desktop            |
 
 In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window, in the same order as the cards on a phone.
 

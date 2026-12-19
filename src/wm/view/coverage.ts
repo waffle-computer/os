@@ -1,6 +1,5 @@
 import { WindowKind } from '../contract'
 import type { WindowView } from '../engine/frame'
-import type { WindowMotion } from './motion'
 
 interface Frame {
   readonly frame: HTMLElement
@@ -20,13 +19,12 @@ function covers(front: WindowView, back: WindowView): boolean {
 }
 
 /**
- * Each composited canvas splits the painted windows above and below it into separate tile sets.
- * Skip only the canvas, leaving the shadow, input and live terminal in place. Phone cards move
- * independently of their base rectangles, so the strip alone decides what is visible there.
+ * Phone cards move independently of their base rectangles, so the strip alone decides
+ * what is visible there.
  */
 export function updateCoverage(
   frames: Iterable<Frame>,
-  motion: WindowMotion,
+  moving: (frame: HTMLElement) => boolean,
   single: boolean,
 ): void {
   const stack = Array.from(frames)
@@ -34,7 +32,7 @@ export function updateCoverage(
   if (!single) stack.sort((a, b) => (b.view?.zIndex ?? 0) - (a.view?.zIndex ?? 0))
   for (const { frame, view } of stack) {
     if (!view) continue
-    const still = !single && view.visible && !motion.moving(frame)
+    const still = !single && view.visible && !moving(frame)
     const covered = still && above.some((other) => covers(other, view))
     if (view.kind === WindowKind.Terminal) frame.toggleAttribute(COVERED, covered)
     if (still && !covered) above.push(view)

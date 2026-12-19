@@ -1,5 +1,6 @@
 import {
   DEFAULT_VIEWPORT,
+  DestinationKind,
   MAIN_OUTPUT,
   NO_CONFIGURE,
   WindowKind,
@@ -18,7 +19,9 @@ import {
   type ShellModeValue,
   type ViewportMetrics,
   type WindowStateFlagValue,
+  type WmCommand,
 } from '../../../src/wm'
+import type { PlaceCommand } from '../../../src/wm/engine/commands'
 import type { Platform } from '@shaulavo/hotkeys'
 import { FakeDocument, type FakeElement } from './fake-dom'
 
@@ -188,6 +191,17 @@ export function rectOf(harness: EngineHarness, id: string) {
   return harness.engine.frame.get().windows.get(id)?.rect
 }
 
+/** Puts the corner of a floating window at (`x`, `y`). */
+export function placeAt(id: string, x: number, y: number): PlaceCommand {
+  return { kind: WmCommandKind.Place, id, to: { kind: DestinationKind.Position, x, y } }
+}
+
+/** Moves a floating window from where it is drawn, as dropping it does. */
+export function moveBy(h: EngineHarness, id: string, dx: number, dy: number): WmCommand {
+  const { x, y } = rectOf(h, id)!
+  return placeAt(id, x + dx, y + dy)
+}
+
 /** A phone: a touch screen narrower than the mobile breakpoint. */
 export const MOBILE_VIEWPORT: ViewportMetrics = {
   ...DEFAULT_VIEWPORT,
@@ -205,7 +219,11 @@ export interface ViewHarness extends EngineHarness {
   /** The screen under the output, and whether cards draw it now. */
   readonly footer: { height: number; covered: boolean }
   newTerminals: number
+  /** Opens the window the shell would, when one is asked for. */
+  openTerminal: (() => void) | null
   consoleToggles: number
+  /** The window the pointer holds to move it. */
+  held: string | null
   /** What the views read as the current time, in ms. */
   time: number
   /** The shell's overview chord handler; the views' own toggle unless a test replaces it. */
@@ -254,7 +272,9 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     layoutApplied: 0,
     footer: { height: 0, covered: false },
     newTerminals: 0,
+    openTerminal: null,
     consoleToggles: 0,
+    held: null,
     time: 0,
     client: null,
   })
@@ -269,6 +289,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     client: () => harness.client,
     onNewTerminal: () => {
       harness.newTerminals++
+      harness.openTerminal?.()
     },
     onToggleConsole: () => {
       harness.consoleToggles++
@@ -276,6 +297,9 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     onToggleOverview: () => harness.toggleOverview(),
     onLayoutApplied: () => {
       harness.layoutApplied++
+    },
+    onWindowHeld: (id) => {
+      harness.held = id
     },
     footer: fakeFooter(harness),
     timers: {

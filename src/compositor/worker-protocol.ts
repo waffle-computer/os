@@ -38,6 +38,7 @@ export const WorkerInType = {
   TouchMotion: 'touch-motion',
   TouchUp: 'touch-up',
   TouchCancel: 'touch-cancel',
+  Keymap: 'keymap',
   KeyboardEnter: 'keyboard-enter',
   KeyboardModifiers: 'keyboard-modifiers',
   KeyboardKey: 'keyboard-key',
@@ -162,9 +163,13 @@ export type WorkerInMessage =
       readonly webGpuCapable?: boolean
       readonly listenerPort: MessagePort
       readonly readRectsPort: MessagePort
-      readonly keymapHandle?: string | null
-      readonly keymapSize?: number
       readonly output: OutputConfig
+    }
+  | {
+      /** What the keyboard types from here on. `handle` names a file with an XKB keymap. */
+      readonly type: typeof WorkerInType.Keymap
+      readonly handle: string
+      readonly size: number
     }
   | { readonly type: typeof WorkerInType.FrameTick; readonly timestampMs: number }
   | (ToplevelTarget & {

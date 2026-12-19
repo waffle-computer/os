@@ -224,7 +224,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
 
   const exitedAEvent = Promise.withResolvers<void>()
   let exitedA = 0
-  let failedA: string | undefined
+  const failures: { message: string; startup: boolean }[] = []
   const portA = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
@@ -233,8 +233,8 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
         exitedA++
         exitedAEvent.resolve()
       },
-      onFailed: (msg) => {
-        failedA = msg
+      onFailed: (message, startup) => {
+        failures.push({ message, startup: startup !== undefined })
       },
     },
   )
@@ -263,7 +263,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   initPeer.close()
   await Promise.all([exitedAEvent.promise, initPeer.closed])
   expect(exitedA).toBe(1)
-  expect(failedA).toContain('disconnected')
+  expect(failures).toEqual([{ message: 'Init lifecycle channel disconnected.', startup: true }])
   expect(boots[0]!.extraHandles[0]!.drained).toBe(true)
   expect(boots[0]!.extraHandles[1]!.drained).toBe(true)
   expect(exitedB).toBe(0)
@@ -458,6 +458,45 @@ test('user closing tty2 during paused tty-exited drain and pending close before 
   expect(session.state.phase).toBe(Phase.Ready)
 
   await closeWithPowerOff(session, initPeer, boots[0]!)
+})
+
+function pendingTerminal(app: ReturnType<typeof fixture>) {
+  const ready = Promise.withResolvers<never>()
+  const handle = createMockBootedTerminal('/dev/pts/9', 99)
+  app.boots[0]!.system.openTerminal = () => ({ ...handle.terminal, ready: ready.promise })
+  const opening = app.session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    { output: () => {}, onExited: () => {} },
+  )
+  return { handle, opening, reject: ready.reject }
+}
+
+test('a live session closes a refused PTY and preserves ENOSPC', async () => {
+  const app = fixture()
+  await app.session.open()
+  const { peer } = await connectInit(app.hostHub!)
+  const { handle, opening, reject } = pendingTerminal(app)
+  const error = Object.assign(new Error('host tty request failed'), { errno: 51 })
+  reject(error)
+  await expect(opening).rejects.toBe(error)
+  expect(handle.closed).toBe(true)
+  await closeWithPowerOff(app.session, peer, app.boots[0]!)
+})
+
+test('a PTY rejected during close goes away without reporting a refusal', async () => {
+  const app = fixture()
+  await app.session.open()
+  const { peer } = await connectInit(app.hostHub!)
+  const { handle, opening, reject } = pendingTerminal(app)
+  const closing = app.session.close()
+  expect(JSON.parse((await peer.readLine())!)).toMatchObject({ event: 'shutdown' })
+  reject(new Error('Terminal is closed'))
+  expect(await opening).toBeNull()
+  expect(handle.closed).toBe(true)
+  app.boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  await closing
+  peer.close()
+  await peer.closed
 })
 
 test('in-flight openExtraTerminal whose tty.ready settles after resetHome begins is rejected and closed', async () => {

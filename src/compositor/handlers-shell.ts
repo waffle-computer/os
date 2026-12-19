@@ -51,6 +51,7 @@ import {
   holdToplevelStateRequest,
   setPositionerAnchorRect,
   setPositionerSize,
+  setToplevelParent,
   setXdgWindowGeometry,
   snapshotPopup,
   snapshotToplevel,
@@ -296,16 +297,17 @@ function handleXdgToplevel(
     destroyXdgToplevel(toplevel)
     conn.destroyClientObject(obj.id)
     if (!initialConfigureSent) return
-    conn.sink.onToplevelUnmapped?.(conn.connectionGen, toplevel.id)
+    conn.toplevelUnmapped(toplevel)
     conn.retireSurface(surface)
     return
   }
   if (opcode === XdgToplevelRequest.SetParent) {
     const parentId = asUint(args[0])
-    if (parentId !== 0) {
-      conn.objects.require<XdgToplevelState>(parentId, InterfaceName.XdgToplevel, obj.id)
-    }
-    toplevel.parentToplevelId = parentId === 0 ? null : parentId
+    const parent =
+      parentId === 0
+        ? null
+        : conn.objects.require<XdgToplevelState>(parentId, InterfaceName.XdgToplevel, obj.id).data
+    setToplevelParent(toplevel, parent)
     conn.sink.onToplevelUpdated?.(snapshotToplevel(conn.connectionGen, toplevel))
     return
   }

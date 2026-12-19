@@ -1,12 +1,14 @@
 import { expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
+  DestinationKind,
   LayoutMode,
   MAIN_OUTPUT,
   WindowStateKey,
   WmCommandKind,
 } from '../../../src/wm'
-import { addTerminal, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
+import { FakeEvent } from './fake-dom'
+import { addTerminal, createViews, MOBILE_VIEWPORT, rectOf, type ViewHarness } from './harness'
 
 const COVERED = 'data-wm-covered'
 const BACK = 'back'
@@ -66,12 +68,55 @@ test('uncovering one edge restores the canvas in the move frame', () => {
   h.mount(addTerminal(BACK))
   h.mount(addTerminal(FRONT))
   expect(covered(h, BACK)).toBe(true)
-  h.engine.run([
-    { kind: WmCommandKind.BeginMove, id: FRONT },
-    { kind: WmCommandKind.PointerDelta, dx: 1, dy: 0 },
-  ])
+  const { x, y } = rectOf(h, FRONT)!
+  const to = { kind: DestinationKind.Position, x: x + 1, y }
+  h.engine.run([{ kind: WmCommandKind.Place, id: FRONT, to }])
   h.clock.tick()
   expect(covered(h, BACK)).toBe(false)
+})
+
+/** A terminal right over another one, and what a mouse does that took it by its title. */
+function dragFront() {
+  const h = createViews({ viewport: { ...DEFAULT_VIEWPORT, width: 700, height: 498 } })
+  for (const id of ['first', BACK, FRONT]) h.mount(addTerminal(id))
+  const { x, y } = rectOf(h, FRONT)!
+  const send = (type: string, dx: number) => {
+    const at = { clientX: x + 40 + dx, clientY: y + 12 }
+    const buttons = type === 'pointerup' ? 0 : 1
+    const target = type === 'pointerdown' ? h.part(FRONT, 'wos-win-bar') : h.doc.body
+    target.dispatchEvent(new FakeEvent(type, { pointerType: 'mouse', buttons, ...at }))
+  }
+  send('pointerdown', 0)
+  h.clock.tick()
+  return { h, send }
+}
+
+test('a terminal under a dragged window is drawn from the pick-up on', () => {
+  const { h, send } = dragFront()
+  expect(covered(h, BACK)).toBe(true)
+  send('pointermove', 60)
+  expect(h.held).toBe(FRONT)
+  expect(covered(h, BACK)).toBe(false)
+  h.clock.tick()
+  // The engine still has the window in its old place, whatever else is drawn meanwhile.
+  h.engine.run([{ kind: WmCommandKind.UpdateWindow, id: BACK, title: 'renamed' }])
+  h.clock.tick()
+  expect(covered(h, BACK)).toBe(false)
+  send('pointerup', 60)
+  expect(h.held).toBeNull()
+  expect(covered(h, BACK)).toBe(false)
+})
+
+test('a window that is put back covers the terminal under it once it has landed', () => {
+  const { h, send } = dragFront()
+  h.doc.defaultView.prefersReducedMotion = false
+  send('pointermove', 60)
+  h.clock.tick()
+  h.doc.body.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', code: 'Escape' }))
+  expect(h.held).toBeNull()
+  expect(covered(h, BACK)).toBe(false)
+  h.frameOf(FRONT).animations.at(-1)!.finish()
+  expect(covered(h, BACK)).toBe(true)
 })
 
 test('switching to cards or columns drops floating coverage', () => {

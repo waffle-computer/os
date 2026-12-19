@@ -13,6 +13,11 @@ export const LayoutConst = {
   MinVisibleTitlePx: 80,
 } as const
 
+export interface Point {
+  readonly x: number
+  readonly y: number
+}
+
 export interface Size {
   readonly width: number
   readonly height: number
@@ -57,6 +62,19 @@ export function clampSizeToConstraints(
   if (constraints.maxWidth > 0) nextW = Math.min(nextW, Math.max(minW, constraints.maxWidth))
   if (constraints.maxHeight > 0) nextH = Math.min(nextH, Math.max(minH, constraints.maxHeight))
   return { width: nextW, height: nextH }
+}
+
+/** How far `point` is from `rect`; 0 for one on it. */
+export function distanceTo({ x, y, width, height }: WindowRect, point: Point): number {
+  const dx = Math.max(x - point.x, point.x - x - width, 0)
+  const dy = Math.max(y - point.y, point.y - y - height, 0)
+  return Math.hypot(dx, dy)
+}
+
+/** The window under `point`, or the nearest one to it. `rects` has at least one. */
+export function nearestTo(rects: ReadonlyMap<string, WindowRect>, point: Point): string {
+  const away = (id: string) => distanceTo(rects.get(id)!, point)
+  return Array.from(rects.keys()).reduce((best, id) => (away(id) < away(best) ? id : best))
 }
 
 export function sameRect(a: WindowRect, b: WindowRect): boolean {

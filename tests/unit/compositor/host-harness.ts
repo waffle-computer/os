@@ -27,7 +27,8 @@ import { ManualClock } from '../wm/harness'
 import { FakeDisplay } from './fake-display'
 import { WorkerTurns } from './worker-turns'
 
-export const WINDOW_ID = 'wl-1-20'
+/** The window manager's name for the first window that opens. */
+export const WINDOW_ID = 'wl-1'
 /** The constants of the browser's `WheelEvent`. */
 const WHEEL_DELTA_MODES = { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 } as const
 
@@ -117,13 +118,16 @@ export function commitOf(payload: SurfaceCommitPayload): WorkerOutMessage {
   return { type: WorkerOutType.SurfaceCommit, commitId: nextCommitId(), payload }
 }
 
-export interface HostHarnessOptions extends Pick<CompositorHostOptions, 'onTextFieldKnown'> {
+export interface HostHarnessOptions extends Pick<
+  CompositorHostOptions,
+  'onTextFieldKnown' | 'platform'
+> {
   /** Hears which commits the host is done with, for a worker that keeps the turns. */
   readonly onCommitDone?: (commitId: number) => void
 }
 
 export function createHostHarness(
-  overrides: Partial<Pick<WaylandRuntimePort, 'openDisplay'>> = {},
+  overrides: Partial<Pick<WaylandRuntimePort, 'createKeymap' | 'openDisplay'>> = {},
   options: HostHarnessOptions = {},
 ): HostHarness {
   // The page's own document, which the host makes its windows in.
@@ -168,8 +172,7 @@ export function createHostHarness(
   const wayland: WaylandRuntimePort = {
     listenerPort: channelA.port1,
     readRectsPort: channelB.port1,
-    keymapHandle: null,
-    keymapSize: 0,
+    createKeymap: async () => 'keymap',
     openDisplay: async () => display,
     async close() {},
     onGpuClientOpen: (listener) => {
@@ -205,6 +208,7 @@ export function createHostHarness(
     onError: (message) => errors.push(message),
     createWorker: () => worker,
     onTextFieldKnown: options.onTextFieldKnown,
+    platform: options.platform,
   })
   hostRef.current = host
 
