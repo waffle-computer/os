@@ -9,6 +9,7 @@ import {
   windowFrame,
 } from './desktop'
 import { openWithoutTerminal } from './early'
+import { holdAsset, waitForAsset } from './held-asset'
 import { freeMemories } from './memories'
 import { current, ready, screen, test } from './workspace'
 
@@ -52,9 +53,12 @@ test('a terminal window costs one WebAssembly memory and gives it back', async (
 test('the first terminal requests its renderer before the emulator has loaded', async ({
   page,
 }) => {
-  const renderer = page.waitForRequest('**/assets/renderer-*.js')
+  const renderer = await holdAsset(page, '**/assets/renderer-*.js')
   const emulator = await openWithoutTerminal(page)
-  await renderer
+  await waitForAsset(page, renderer)
+  // Neither renderer code nor the emulator may block the field that accepts startup typing.
+  await expect(page.getByLabel('Terminal input', { exact: true })).toBeFocused()
+  renderer.release()
   emulator.release()
   await ready(page)
 })
