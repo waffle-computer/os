@@ -42,6 +42,17 @@ export interface HostedKeys {
   label(command: string): string | null
 }
 
+// A caller may use the same entry for several nodes or for a global remap.
+const bindingOwners = new WeakMap<KeymapEntry, HostedFocusNode>()
+
+function scopedBindings(entries: readonly KeymapEntry[], node: HostedFocusNode) {
+  return entries.map((entry) => {
+    const local = { ...entry }
+    bindingOwners.set(local, node)
+    return local
+  })
+}
+
 /** Release element ties, the focus node and its table together, including on partial setup. */
 export class ShortcutScopes implements HostedKeys {
   readonly #doc: Document
@@ -84,7 +95,7 @@ export class ShortcutScopes implements HostedKeys {
     const attach = (el: HTMLElement) => this.#attach(node, el, lifetime.signal)
     try {
       attach(element)
-      const remove = this.#keymap.add(bindings)
+      const remove = this.#keymap.add(scopedBindings(bindings, node))
       lifetime.signal.addEventListener('abort', remove, { once: true })
       this.#signal.addEventListener('abort', dispose, { once: true, signal: lifetime.signal })
       signal?.addEventListener('abort', dispose, { once: true, signal: lifetime.signal })
@@ -166,12 +177,16 @@ export class Keymap {
 
   /** A dispatcher for `doc` that follows this keymap until `signal` aborts. */
   dispatcher(doc: Document, signal: AbortSignal): BrowserDispatcher {
-    const dispatcher = createBrowserDispatcher({
+    const dispatcher: BrowserDispatcher = createBrowserDispatcher({
       root: doc,
       listenKeys: false,
       platform: this.platform,
       keymap: this.#entries,
-      isAvailable: (_binding, event) => this.platform !== 'mac' || !typesWithOption(event, false),
+      isAvailable: ({ entry }, event) => {
+        if (this.platform === 'mac' && typesWithOption(event, false)) return false
+        const owner = bindingOwners.get(entry)
+        return !owner || dispatcher.focused() === owner
+      },
     })
     this.#dispatchers.add(dispatcher)
     signal.addEventListener(

@@ -669,3 +669,115 @@ test('a sibling pointer lock has no claim on the selected guest keyboard', () =>
   expect(log.downs).toEqual([])
   h.abort.abort()
 })
+
+describe('shortcut ownership by focus node', () => {
+  function controls() {
+    const h = createViews()
+    h.mount(addTerminal('client'))
+    const keys = h.views.keys(h.doc as unknown as Document)!
+    const control = () => {
+      const el = h.doc.createElement('button')
+      h.root.append(el)
+      return el as unknown as HTMLElement
+    }
+    const stroke = (code: string) => press(h, { code, key: code }).down.defaultPrevented
+    return { h, keys, control, stroke }
+  }
+
+  test('a context-free binding for a root command stays under its own element and aliases', () => {
+    const { h, keys, control, stroke } = controls()
+    const one = control()
+    const alias = control()
+    const two = control()
+    const scope = keys.scope(one, { bindings: [{ keys: 'F8', command: WmShortcut.CloseFocused }] })
+    const detach = scope.attach(alias)
+    two.focus()
+    expect(stroke('F8')).toBe(false)
+    expect(h.log.closes).toEqual([])
+    alias.focus()
+    expect(stroke('F8')).toBe(true)
+    detach()
+    expect(stroke('F8')).toBe(false)
+    one.focus()
+    expect(stroke('F8')).toBe(true)
+    expect(h.log.closes).toEqual(['client', 'client'])
+    h.abort.abort()
+  })
+
+  test('two instances can reuse one entry without sharing their other bindings', () => {
+    const { h, keys, control, stroke } = controls()
+    const shared = { keys: 'F7', command: ScopeCommand.Key, context: SCOPE_CONTEXT }
+    const calls: string[] = []
+    const counter = (code: string) => {
+      const element = control()
+      const scope = keys.scope(element, {
+        context: SCOPE_CONTEXT,
+        commands: {
+          [ScopeCommand.Key]: () => {
+            calls.push(code)
+          },
+        },
+        bindings: [{ ...shared, keys: code }, shared],
+      })
+      return { element, scope }
+    }
+    const a = counter('F8')
+    const b = counter('F9')
+    expect(keys.label(ScopeCommand.Key)).toBe('F8')
+    const remove = keys.addKeymap([{ ...shared, keys: 'F10' }])
+    for (const key of ['F8', 'F9', 'F7', 'F10']) {
+      a.element.focus()
+      stroke(key)
+      b.element.focus()
+      stroke(key)
+    }
+    expect(calls).toEqual(['F8', 'F9', 'F8', 'F9', 'F8', 'F9'])
+    a.scope.dispose()
+    expect(keys.label(ScopeCommand.Key)).toBe('F9')
+    expect(stroke('F7')).toBe(true)
+    remove()
+    expect(stroke('F10')).toBe(false)
+    b.scope.dispose()
+    expect(keys.label(ScopeCommand.Key)).toBeNull()
+    h.abort.abort()
+  })
+
+  test('an unavailable scope cannot swallow a chord prefix', () => {
+    const { h, keys, control, stroke } = controls()
+    const one = control()
+    const two = control()
+    keys.scope(one, { bindings: [{ keys: 'F6 F7', command: WmShortcut.NewTerminal }] })
+    two.focus()
+    expect(stroke('F6')).toBe(false)
+    one.focus()
+    expect(stroke('F6')).toBe(true)
+    expect(stroke('F7')).toBe(true)
+    expect(h.newTerminals).toBe(1)
+    h.abort.abort()
+  })
+
+  test('a local clear or unbind leaves a global remap intact in other scopes', () => {
+    const { h, keys, control, stroke } = controls()
+    const one = control()
+    const two = control()
+    const shared = { keys: 'F7', command: WmShortcut.NewTerminal }
+    const remove = keys.addKeymap([shared, { ...shared, keys: 'F8' }])
+    keys.scope(one, {
+      bindings: [
+        { keys: 'F7', command: null },
+        { keys: 'F8', unbind: shared.command },
+      ],
+    })
+    keys.scope(two, { bindings: [] })
+    one.focus()
+    expect(stroke('F7')).toBe(false)
+    expect(stroke('F8')).toBe(false)
+    two.focus()
+    expect(stroke('F7')).toBe(true)
+    expect(stroke('F8')).toBe(true)
+    expect(h.newTerminals).toBe(2)
+    remove()
+    expect(stroke('F7')).toBe(false)
+    h.abort.abort()
+  })
+})

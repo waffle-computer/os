@@ -308,6 +308,18 @@ test.describe('frame parts', () => {
     expect(await mount!.evaluate((node) => node.isConnected)).toBe(true)
   })
 
+  test('two counters sharing a command only accept their own shortcut', async ({ page }) => {
+    await button(page, 'Custom').click()
+    const tools = button(page, 'Count Tools')
+    const notes = button(page, 'Count Notes')
+    await tools.press('F9')
+    await tools.press('F8')
+    await notes.press('F8')
+    await notes.press('F9')
+    expect(await page.getByLabel('Total Tools').textContent()).toBe('1')
+    expect(await page.getByLabel('Total Notes').textContent()).toBe('1')
+  })
+
   test('a retained host control ignores the click admitted before a capture swap', async ({
     page,
   }) => {

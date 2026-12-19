@@ -124,6 +124,8 @@ interface Landing {
 
 /** One `render`: what its windows share. */
 interface RenderPass {
+  /** The last output whose strip move completed, even during a reentrant render. */
+  readonly previous: OutputView | null
   readonly relaid: boolean
   /** Phone windows never slide: the strip draws all their motion. */
   readonly single: boolean
@@ -164,7 +166,7 @@ function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameN
   grips.className = 'wos-win-grips'
   body.append(mount)
   frame.append(bar, body, grips)
-  return { frame, bar, body, grips, mount, view: null, decoration: null }
+  return { frame, bar, body, grips, mount, view: null, decoration: null, retired: false }
 }
 
 function writeAppId(frame: HTMLElement, appId: string): void {
@@ -265,6 +267,7 @@ export class FrameView {
   /** The frame that is drawn, and this output in it. */
   #frame: WmFrame | null = null
   #output: OutputView | null = null
+  #placing: RenderPass | null = null
   /** Where the strip is scrolling to, or `null` while it stays where the user left it. */
   #scrollTarget: number | null = null
   /** The window the pointer holds, and then how it was let go, until that is drawn. */
@@ -520,11 +523,12 @@ export class FrameView {
   #carriesOn({ id }: WindowDrag, frame: WmFrame, output: OutputView): boolean {
     const { layout, viewport } = this.#output!
     if (!output.windowIds.includes(id) || !draggable(frame, id)) return false
-    if (this.#frames.get(id)?.mount !== this.#mounts.get(id)) return false
+    const nodes = this.#frames.get(id)
+    if (!nodes || nodes.retired || nodes.mount !== this.#mounts.get(id)) return false
     return output.layout === layout && output.viewport === viewport
   }
 
-  render(frame: WmFrame, attaching = false): void {
+  render(frame: WmFrame, notify = false): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
     if (this.#drag && !this.#carriesOn(this.#drag, frame, output)) {
@@ -540,6 +544,7 @@ export class FrameView {
     // Read before anything is written: a write can shrink the strip and clamp its scroll.
     const scrolling = output.scrollLeft !== null || (prev?.scrollLeft ?? null) !== null
     const pass: RenderPass = {
+      previous: this.#placing ? this.#placing.previous : prev,
       relaid: prev !== null && prev.layout !== output.layout,
       single: output.presentation === Presentation.Single,
       scrollBefore: scrolling ? this.#layer.scrollLeft : 0,
@@ -547,19 +552,21 @@ export class FrameView {
       slides: [],
       entering: [],
     }
-    const presentation = this.#presentation
+    this.#placing = pass
     let wrote = prev !== output && this.#applyOutput(output, prev)
     for (const id of output.windowIds) {
       const view = frame.windows.get(id)
       if (view && this.#applyWindow(view, pass)) wrote = true
-      if (presentation !== this.#presentation) return
+      if (this.#placing !== pass) return
     }
-    if (this.#removeStale(new Set(output.windowIds), landing)) wrote = true
+    if (this.#removeStale(new Set(output.windowIds), pass)) wrote = true
+    if (this.#placing !== pass) return
     this.#drag?.update(frame)
-    if (presentation !== this.#presentation) return
+    if (this.#placing !== pass) return
     // A part can abort during its update. Until now pause() must still be able to release the pose.
     this.#landing = null
-    const scrolled = this.#moveStrip(output, prev, pass)
+    this.#placing = null
+    const scrolled = this.#moveStrip(output, pass.previous, pass)
     if (scrolled !== 0) wrote = true
     // Each slide starts where its frame was on screen, before the strip under it jumped.
     for (const { el, from } of pass.slides) {
@@ -572,7 +579,7 @@ export class FrameView {
     if (this.#phone !== phone) return
     for (const id of pass.entering) this.#enter(id, pass)
     this.#updateCoverage()
-    if (attaching || wrote || landing) this.#actions.layoutApplied()
+    if (notify || wrote || landing) this.#actions.layoutApplied()
   }
 
   #settled(): void {
@@ -639,7 +646,8 @@ export class FrameView {
    */
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
-    const jumps = pass.slides.length > 0 || pass.landing !== null || output.scrollPinned
+    const jumps =
+      !this.#presentation || pass.slides.length > 0 || pass.landing !== null || output.scrollPinned
     this.#scrollTo(target, jumps ? SCROLL_JUMP : SCROLL_AS_STYLED)
     return target - pass.scrollBefore
   }
@@ -665,10 +673,12 @@ export class FrameView {
   /** Writes one window; a slide it should play is queued on the pass to start after scroll. */
   #applyWindow(view: WindowView, pass: RenderPass): boolean {
     let nodes = this.#frames.get(view.id)
-    if (nodes && nodes.mount !== this.#mounts.get(view.id)) {
+    if (nodes && (nodes.retired || nodes.mount !== this.#mounts.get(view.id))) {
       this.#motion.stop(nodes.frame)
       this.#frames.delete(view.id)
       detach(nodes)
+      // The old disposer can synchronously present and mount this ID again.
+      if (this.#placing !== pass) return false
       nodes = undefined
     }
     nodes ??= this.#build(view)
@@ -731,28 +741,36 @@ export class FrameView {
     return nodes
   }
 
-  #removeStale(live: ReadonlySet<string>, held: Landing | null): boolean {
+  #removeStale(live: ReadonlySet<string>, pass: RenderPass): boolean {
     let removed = false
     for (const [id, nodes] of Array.from(this.#frames)) {
       if (live.has(id)) continue
+      if (this.#placing !== pass) break
       this.#frames.delete(id)
       removed = true
       // A card already left (flicked away, or out of the overview): no fade where it was.
       this.#motion.stop(nodes.frame)
       nodes.decoration?.retire()
-      if (!nodes.view?.visible || !this.#phone || this.#phone.posed(id)) {
+      if (this.#placing !== pass || !nodes.view?.visible || !this.#phone || this.#phone.posed(id)) {
         detach(nodes)
         continue
       }
       retire(nodes.frame, nodes.view.kind)
       // One that closes in the pointer's hands fades where it is held.
-      const fall = held?.drag.id === id ? 0 : WindowMotionConst.OffsetPx
+      const fall = pass.landing?.drag.id === id ? 0 : WindowMotionConst.OffsetPx
       this.#motion.exit(nodes.frame, fall, () => detach(nodes))
     }
     return removed
   }
 
-  /** A mount can be replaced before the batched frame that retires its old decoration. */
+  /** End the outgoing frame's input now. Its paint lasts until removal or the end of the fade. */
+  retireMount(id: string, mount: HTMLElement): void {
+    const nodes = this.#frames.get(id)
+    if (nodes?.mount !== mount) return
+    nodes.retired = true
+    nodes.decoration?.retire()
+  }
+
   hit(target: EventTarget | null): PartHit | null {
     if (!this.#presentation) return null
     const hit = this.#targets.hit(target)
@@ -809,11 +827,15 @@ export class FrameView {
       releaseDecoration(nodes)
     }
     this.#motion.finishExits()
+    // Delivery already consumed this frame. Complete interrupted placement without parts,
+    // before a popup asks for the client origin or a replacement can present.
+    if (this.#placing && !this.#lifetime.aborted) return this.render(this.#frame!, true)
     // Popups live outside this layer. Report its disappearance while the mounts are still here.
     if (this.#frames.size > 0) this.#actions.layoutApplied()
   }
 
   dispose(): void {
+    this.#placing = null
     for (const nodes of this.#frames.values()) detach(nodes)
     this.#frames.clear()
     this.#layer.remove()

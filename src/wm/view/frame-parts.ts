@@ -11,6 +11,8 @@ export interface FrameNodes {
   readonly mount: HTMLElement
   view: WindowView | null
   decoration: Decoration | null
+  /** The same client element can be registered again before paint. */
+  retired: boolean
 }
 
 /** A close retires input immediately. Its paint can stay through the exit fade. */

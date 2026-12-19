@@ -104,6 +104,7 @@ export class WmViews {
     if (this.#mounts.get(id) !== element) return
     this.#mounts.delete(id)
     this.#registered.delete(element)
+    for (const view of this.#views.values()) view.retireMount(id, element)
   }
 
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void {
@@ -288,10 +289,11 @@ export class WmViews {
     return {
       hit: (target) => view.hit(target),
       draggable: (id) => draggable(output.get(), id),
-      lift: (id, press, pointer) => {
+      lift: (hit, press, pointer) => {
         // A window is picked up from where it is now, not from where it was a frame ago.
         output.flush()
-        return signal.aborted ? null : view.lift(id, press, pointer)
+        if (signal.aborted || view.hit(hit.element) !== hit) return null
+        return view.lift(hit.windowId, press, pointer)
       },
       pressed: () => view.holdStrip(),
       released: (panned) => view.releaseStrip(panned),

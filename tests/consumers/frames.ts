@@ -88,7 +88,7 @@ const title: FrameBuilder = ({ bar, window, bind, keys, signal }) => {
   counter.addEventListener('click', increment, { signal })
   keys.scope(counter, {
     context: CONTEXT,
-    bindings: [{ keys: 'F8', command: ACTION, context: CONTEXT }],
+    bindings: [{ keys: window.id === 'Tools' ? 'F8' : 'F9', command: ACTION, context: CONTEXT }],
     commands: { [ACTION]: increment },
   })
   let label: string | undefined

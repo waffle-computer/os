@@ -397,3 +397,262 @@ test('a replacement title and scope survive the interrupted first update', () =>
   expect(calls).toEqual(['old', 'current', 'retired'])
   expect(h.views.keymap.label(COMMAND)).toBeNull()
 })
+
+test.each([false, true])(
+  'the first title can abort on entering Scrolling, immediate replacement = %o',
+  (immediate) => {
+    const h = createViews()
+    const stale = h.mount(addTerminal('old')).mount
+    h.mount(addTerminal('first'))
+    h.mount(addTerminal('middle'))
+    const last = h.mount(addTerminal('last')).mount
+    const owner = new AbortController()
+    let changed = false
+    const frame: FrameBuilder = ({ window }) => ({
+      update() {
+        if (!changed || window.id !== 'first') return
+        owner.abort()
+        if (immediate) replace(h, {})
+      },
+      dispose() {},
+    })
+    replace(h, { frame }, owner)
+    h.onEffect = null
+    changed = true
+    h.engine.run([
+      { kind: Cmd.RemoveWindow, id: 'old' },
+      { kind: Cmd.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Scrolling },
+    ])
+    h.views.unregisterMount('old', asElement(stale))
+    const layer = h.root.children[0]!
+    // The scrolling stylesheet would animate a non-instant scroll past the handoff.
+    const scroll = layer.scrollTo.bind(layer)
+    layer.scrollTo = (options) => {
+      if (options.behavior === 'instant') scroll(options)
+    }
+    const target = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+    expect(target).toBeGreaterThan(0)
+    const { x, y, width } = rectOf(h, 'last')!
+    const check = () => {
+      const place = h.views.placeOf('last')
+      expect(owner.signal.aborted).toBe(true)
+      expect(h.engine.focusedId).toBe('last')
+      expect(layer.scrollLeft).toBe(target)
+      expect(place).toEqual({ now: { x: x - target, y }, atRest: { x: x - target, y } })
+      expect(h.frameOf('last').style.width).toBe(width + 'px')
+      expect(h.frameOf('last').contains(last)).toBe(true)
+      expect(h.views.placeOf('old')).toBeNull()
+      expect(stale.isConnected).toBe(false)
+    }
+    check()
+    if (!immediate) replace(h, {})
+    check()
+    h.part('last', 'wos-win-close').click()
+    expect(h.log.closes).toEqual(['last'])
+    h.abort.abort()
+  },
+)
+
+test('a retiring disposer can present the same ID with a new mount exactly once', () => {
+  const h = createViews()
+  const add = addTerminal('app')
+  const old = h.mount(add).mount
+  const calls: string[] = []
+  const owner = new AbortController()
+  const next: FrameBuilder = ({ bar, bind }) => {
+    calls.push('mount')
+    bind.close(bar)
+    return { update() {}, dispose: () => calls.push('dispose') }
+  }
+  replace(
+    h,
+    {
+      frame: () => ({
+        update() {},
+        dispose() {
+          calls.push('retire')
+          owner.abort()
+          replace(h, { frame: next })
+        },
+      }),
+    },
+    owner,
+  )
+  h.onEffect = null
+  h.engine.run([{ kind: Cmd.RemoveWindow, id: add.id }])
+  h.views.unregisterMount(add.id, asElement(old))
+  const { mount } = h.mount(add)
+  const frames = h.root.children[0]!.children.filter((el) => el.dataset.windowId === add.id)
+  expect(frames).toHaveLength(1)
+  expect(frames[0]!.contains(mount)).toBe(true)
+  expect(old.isConnected).toBe(false)
+  expect(calls).toEqual(['retire', 'mount'])
+  h.views.unregisterMount(add.id, asElement(old))
+  h.part(add.id, 'wos-win-bar').click()
+  expect(h.log.closes).toEqual([add.id])
+  h.abort.abort()
+  expect(mount.parentElement).toBeNull()
+  expect(calls).toEqual(['retire', 'mount', 'dispose'])
+})
+
+function expectNoPickup(h: ViewHarness, pointerType = 'mouse') {
+  expect(h.held).toBeNull()
+  expect(h.frameOf('app').pointerCaptures).toEqual([])
+  h.doc.body.dispatchEvent(new FakeEvent('pointerup', { clientX: 60, pointerType }))
+  expect(h.log.reports).toEqual([])
+}
+
+test.each(['mouse', 'touch'])(
+  'a pending %s drag loses a title rebound as a control',
+  (pointerType) => {
+    const h = createViews()
+    h.mount(addTerminal('app'))
+    const { bar, bind } = contextOf(h).context('app')
+    const unbind = bind.title(bar)
+    const original = rectOf(h, 'app')
+    asFake(bar).dispatchEvent(new FakeEvent('pointerdown', { buttons: 1, pointerType }))
+    unbind()
+    bind.control(bar)
+    if (pointerType === 'touch') h.doc.defaultView.runTimers()
+    h.doc.body.dispatchEvent(new FakeEvent('pointermove', { buttons: 1, clientX: 60, pointerType }))
+    expectNoPickup(h, pointerType)
+    expect(rectOf(h, 'app')).toEqual(original)
+    h.abort.abort()
+  },
+)
+
+test('a title released by the activation flush cannot lift its window', () => {
+  const h = createViews()
+  h.mount(addTerminal('app'))
+  let changed = false
+  const frame: FrameBuilder = ({ bar, bind }) => {
+    const unbind = bind.title(bar)
+    return {
+      update(view) {
+        if (view.label !== 'changed') return
+        changed = true
+        unbind()
+        bind.title(bar)
+      },
+      dispose() {},
+    }
+  }
+  replace(h, { frame })
+  h.part('app', 'wos-win-bar').dispatchEvent(new FakeEvent('pointerdown', { buttons: 1 }))
+  h.engine.run([{ kind: Cmd.UpdateWindow, id: 'app', title: 'changed' }])
+  expect(changed).toBe(false)
+  h.doc.body.dispatchEvent(new FakeEvent('pointermove', { buttons: 1, clientX: 60 }))
+  expect(changed).toBe(true)
+  expectNoPickup(h)
+  h.abort.abort()
+})
+
+test.each([false, true])(
+  'an adopted move cannot lift a replacement mount, flushed = %o',
+  (flush) => {
+    const h = createViews()
+    const add = addWayland('app', { width: 400, height: 300 })
+    const { mount, canvas } = h.mount(add)
+    canvas.dispatchEvent(new FakeEvent('pointerdown', { buttons: 1 }))
+    expect(h.views.adopt(add.id, null)).toBe(true)
+    h.onEffect = null
+    h.engine.run([{ kind: Cmd.RemoveWindow, id: add.id }])
+    h.views.unregisterMount(add.id, asElement(mount))
+    const next = h.doc.createElement('div')
+    h.views.registerMount(add.id, asElement(next))
+    h.engine.run([add])
+    if (flush) h.engine.frame.flush()
+    h.doc.body.dispatchEvent(new FakeEvent('pointermove', { buttons: 1, clientX: 60 }))
+    expect(h.held).toBeNull()
+    h.engine.frame.flush()
+    expect(h.frameOf(add.id).contains(next)).toBe(true)
+    expect(h.frameOf(add.id).pointerCaptures).toEqual([])
+    h.doc.body.dispatchEvent(new FakeEvent('pointerup', { clientX: 60 }))
+    expect(h.log.reports).toEqual([])
+    h.abort.abort()
+  },
+)
+
+test('unregister retires a focused background shortcut before the exit paint', () => {
+  const h = createViews()
+  const { mount } = h.mount(addTerminal('background'))
+  h.mount(addTerminal('front'))
+  const { context, keys } = contextOf(h)
+  const { bar, bind, signal, keys: frameKeys } = context('background')
+  const counter = h.doc.createElement('button')
+  bar.append(asElement(counter))
+  bind.control(asElement(counter))
+  let clicks = 0
+  frameKeys.scope(asElement(counter), {
+    ...SCOPE,
+    commands: {
+      [COMMAND]: () => {
+        clicks++
+      },
+    },
+  })
+  const press = () => {
+    for (const type of ['keydown', 'keyup'])
+      counter.dispatchEvent(new FakeEvent(type, { key: 'F8', code: 'F8' }))
+  }
+  counter.focus()
+  press()
+  expect(clicks).toBe(1)
+  expect(h.engine.focusedId).toBe('front')
+  h.doc.defaultView.prefersReducedMotion = false
+  const box = h.frameOf('background')
+  h.onEffect = null
+  h.engine.run([{ kind: Cmd.RemoveWindow, id: 'background' }])
+  h.views.unregisterMount('background', asElement(mount))
+  press()
+  expect(clicks).toBe(1)
+  expect(signal.aborted).toBe(true)
+  expect(keys.label(COMMAND)).toBeNull()
+  expect(counter.isConnected).toBe(true)
+  h.engine.frame.flush()
+  expect(counter.isConnected).toBe(true)
+  box.animations.at(-1)!.finish()
+  expect(counter.isConnected).toBe(false)
+  h.abort.abort()
+})
+
+test('the same client element registered again before paint receives fresh bindings', () => {
+  const h = createViews()
+  const add = addTerminal('app')
+  const { mount } = h.mount(add)
+  const { context } = contextOf(h)
+  const previous = context(add.id)
+  previous.bind.close(previous.bar)
+  h.onEffect = null
+  h.engine.run([{ kind: Cmd.RemoveWindow, id: add.id }])
+  h.views.unregisterMount(add.id, asElement(mount))
+  h.views.registerMount(add.id, asElement(mount))
+  h.engine.run([add])
+  h.engine.frame.flush()
+  const current = context(add.id)
+  expect(current.signal.aborted).toBe(false)
+  expect(current.signal).not.toBe(previous.signal)
+  current.bind.close(current.bar)
+  asFake(current.bar).click()
+  expect(h.log.closes).toEqual([add.id])
+  h.abort.abort()
+})
+
+test('a title retired in the pickup callback cannot capture or drop', () => {
+  const held: (string | null)[] = []
+  let release: () => void
+  const h = createViews({
+    onWindowHeld(id) {
+      held.push(id)
+      if (id) release()
+    },
+  })
+  h.mount(addTerminal('app'))
+  const { bar, bind } = contextOf(h).context('app')
+  release = bind.title(bar)
+  asFake(bar).dispatchEvent(new FakeEvent('pointerdown', { buttons: 1 }))
+  h.doc.body.dispatchEvent(new FakeEvent('pointermove', { buttons: 1, clientX: 60 }))
+  expect(held).toEqual(['app', null])
+  expectNoPickup(h)
+  h.abort.abort()
+})

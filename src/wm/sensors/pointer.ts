@@ -75,10 +75,10 @@ export interface PointerWindows {
   hit(target: EventTarget | null): PartHit | null
   draggable(id: string): boolean
   /**
-   * Picks up window `id` for the pointer that pressed it at `press` and is at `pointer` now; `null`
+   * Picks up the window under the original registration at `press`, now at `pointer`; `null`
    * when it can't move where it is.
    */
-  lift(id: string, press: Point, pointer: Point): HeldWindow | null
+  lift(hit: PartHit, press: Point, pointer: Point): HeldWindow | null
   /** The pointer is down in window `id`: what is under it stays there until `released`. */
   pressed(id: string): void
   /** The pointer is up, or the browser took it to pan with (`panned`). */
@@ -116,7 +116,7 @@ type DragStartValue = (typeof DragStart)[keyof typeof DragStart]
 interface PendingGesture {
   readonly phase: typeof GesturePhase.Pending
   readonly pointerId: number
-  readonly windowId: string
+  readonly hit: PartHit
   readonly press: Point
   readonly start: DragStartValue
   /** A touch stays with what it pressed; a mouse or pen goes to the window it holds. */
@@ -342,8 +342,8 @@ export class PointerSensor implements EventListenerObject {
       return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
     }
     if (!this.#windows.draggable(windowId)) return false
-    const { pointerId, press, touch, at } = tracked
-    const pending = this.#pend({ pointerId, windowId, press, touch, start: DragStart.Distance })
+    const { pointerId, press, touch, at, hit } = tracked
+    const pending = this.#pend({ pointerId, hit, press, touch, start: DragStart.Distance })
     this.#checkDistance(pending, at)
     return true
   }
@@ -415,7 +415,7 @@ export class PointerSensor implements EventListenerObject {
     const press = pointOf(event)
     if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
     const start = touch ? DragStart.Hold : DragStart.Distance
-    this.#pend({ pointerId, windowId: hit.windowId, press, touch, start })
+    this.#pend({ pointerId, hit, press, touch, start })
   }
 
   /** Alt+Shift takes a window by any part of it, where it can be dragged. */
@@ -464,11 +464,14 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /** The press is a drag: the window follows the pointer from now on. */
-  #lift({ pointerId, windowId, press, touch }: PendingGesture, at: Point): void {
+  #lift({ pointerId, hit, press, touch }: PendingGesture, at: Point): void {
     this.#gesture = null
-    const window = this.#windows.lift(windowId, press, at)
-    if (!window || this.#disposed) return
-    this.#gesture = { phase: GesturePhase.Held, pointerId, windowId, window }
+    if (this.#windows.hit(hit.element) !== hit) return
+    const window = this.#windows.lift(hit, press, at)
+    if (!window?.held || this.#disposed) return
+    // The host can retire the pressed role while handling pickup.
+    if (this.#windows.hit(hit.element) !== hit) return window.putBack()
+    this.#gesture = { phase: GesturePhase.Held, pointerId, windowId: hit.windowId, window }
     if (!touch) this.#capture(window.element, pointerId)
   }
 
