@@ -1,5 +1,6 @@
 import { readdirSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
+import type { Provisioner } from '../../src/session/provision'
 import { command, runShellCapture, submit } from './console'
 import { closeSession, confirmBar, current, halted, open, ready, screen, test } from './workspace'
 
@@ -139,6 +140,31 @@ async function hold(page: Page, pattern: string) {
   return { requests, release: release.resolve }
 }
 
+/**
+ * Counts the lookups that wait for `program` to download. Bash looks a program up before it starts a
+ * process, so nothing in /proc tells a waiting shell from an idle one. A Ctrl-C that comes before
+ * the lookup can be lost, as bash on Linux loses one sent before its program runs.
+ */
+async function watchLookups(page: Page, program: string) {
+  const session = await current(page)
+  const lookups = await session.evaluateHandle((s, name) => {
+    const provisioner = Reflect.get(s, 'image') as Provisioner
+    const wait = provisioner.wait.bind(provisioner)
+    const lookups = { waiting: 0 }
+    provisioner.wait = async (units, signal) => {
+      const watched = units.some((unit) => unit.name === name)
+      if (watched) lookups.waiting++
+      try {
+        await wait(units, signal)
+      } finally {
+        if (watched) lookups.waiting--
+      }
+    }
+    return lookups
+  }, program)
+  return () => lookups.evaluate(({ waiting }) => waiting)
+}
+
 test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-C cancels wait, release succeeds', async ({
   page,
 }) => {
@@ -151,15 +177,18 @@ test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-
     await command(page, 'echo here', 'here')
 
     // Invoking ls before ls.wasm finishes parks in kernel lazyPaths; Ctrl-C interrupts cleanly.
+    const lookups = await watchLookups(page, 'ls')
     await submit(page, 'ls')
+    await expect.poll(lookups).toBe(1)
     await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
     await page.keyboard.press('Control+c')
     await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await expect.poll(lookups).toBe(0)
     await command(page, 'pwd', '/home/user')
 
     // Re-invoking ls joins the single in-flight download and runs without ENOENT once released.
     await submit(page, 'ls')
-    await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
+    await expect.poll(lookups).toBe(1)
   } finally {
     release()
   }
