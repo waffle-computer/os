@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { build, preview, type Plugin, type PreviewServer } from 'vite'
 import { LayoutMode } from '../../src/wm/core'
+import { navigate } from './navigation'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'
@@ -69,7 +70,7 @@ async function useTabs(page: Page) {
 }
 
 test('the tabs consumer runs without the stock presentation', async ({ page }) => {
-  await page.goto(new URL(TABS, server.resolvedUrls!.local[0]).href)
+  await navigate(page, new URL(TABS, server.resolvedUrls!.local[0]).href)
   await useTabs(page)
 })
 
@@ -78,7 +79,7 @@ test('stock windows, tabs and a phone share the engine and mounts until abort', 
 }) => {
   const errors: Error[] = []
   page.on('pageerror', (error) => errors.push(error))
-  await page.goto(new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+  await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
   const articles = page.getByRole('article')
   await expect(articles).toHaveCount(2)
   const notes = await articles.filter({ hasText: 'Notes' }).elementHandle()
