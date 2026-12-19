@@ -8,7 +8,7 @@ import {
   type WindowStateKeyValue,
 } from '../contract'
 import type { ArrangeReport } from '../engine/arrange'
-import { WmCommandKind, type ArrangeCommand, type WmCommand } from '../engine/commands'
+import type { ArrangeCommand, WmCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import type { Point } from '../engine/geometry'
@@ -450,7 +450,7 @@ export class FrameView {
       frame,
       clock: this.#clock,
       animated: this.#motion.enabled,
-      allows: (held, to) => this.#actions.allows({ kind: WmCommandKind.Place, id: held, to }),
+      allows: (command) => this.#actions.allows(command),
     })
     this.#drag = drag
     layer.dataset.wmDragging = DRAGGING
@@ -484,8 +484,8 @@ export class FrameView {
   /** Lets the window go where it is, with one command if that changes anything. */
   #drop(drag: WindowDrag): void {
     this.#letGo(drag)
-    const { id, target: to } = drag
-    if (to) this.#actions.run([{ kind: WmCommandKind.Place, id, to }])
+    const { target } = drag
+    if (target) this.#actions.run([target])
     if (this.#landing) this.render(this.#frame!)
   }
 

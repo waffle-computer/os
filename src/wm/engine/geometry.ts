@@ -64,6 +64,19 @@ export function clampSizeToConstraints(
   return { width: nextW, height: nextH }
 }
 
+/** How far `point` is from `rect`; 0 for one on it. */
+export function distanceTo({ x, y, width, height }: WindowRect, point: Point): number {
+  const dx = Math.max(x - point.x, point.x - x - width, 0)
+  const dy = Math.max(y - point.y, point.y - y - height, 0)
+  return Math.hypot(dx, dy)
+}
+
+/** The window under `point`, or the nearest one to it. `rects` has at least one. */
+export function nearestTo(rects: ReadonlyMap<string, WindowRect>, point: Point): string {
+  const away = (id: string) => distanceTo(rects.get(id)!, point)
+  return Array.from(rects.keys()).reduce((best, id) => (away(id) < away(best) ? id : best))
+}
+
 export function sameRect(a: WindowRect, b: WindowRect): boolean {
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 }

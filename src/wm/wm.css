@@ -91,7 +91,7 @@
   cursor: grabbing !important;
 }
 
-/* The place of a held window on the strip. */
+/* The place of a held window among others. */
 .wos-wm-outline {
   position: absolute;
   left: 0;
@@ -100,6 +100,12 @@
   border: 1px dashed #4a5166;
   border-radius: 8px;
   background: #11141c;
+}
+
+.wos-wm-outline.is-trading {
+  outline: 2px solid rgb(255 197 61 / 55%);
+  outline-offset: -2px;
+  background: #26241f;
 }
 
 /* The gap that a held column would go to. */
@@ -119,10 +125,28 @@
   opacity: 1;
 }
 
+/* The tile that a held one would trade places with, or the part of it or the desktop to take. */
+.wos-wm[data-wm-mode='tiling'] .wos-wm-hint {
+  contain: strict;
+  box-sizing: border-box;
+  border: 2px solid #ffc53d;
+  border-radius: 8px;
+  background: rgb(255 197 61 / 17%);
+  box-shadow: none;
+}
+
 .wos-wm-hint.is-sliding {
   transition:
     opacity 90ms ease-out,
     translate 130ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.wos-wm[data-wm-mode='tiling'] .wos-wm-hint.is-sliding {
+  transition:
+    opacity 90ms ease-out,
+    translate 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    width 130ms cubic-bezier(0.23, 1, 0.32, 1),
+    height 130ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .wos-win.is-borderless {
