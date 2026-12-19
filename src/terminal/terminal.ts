@@ -105,7 +105,7 @@ function sharedEmulator(): Promise<GhosttyRuntime> {
 export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
   // Not awaited first, so that the renderer downloads while the emulator does.
   const terminal = await Terminal.create({
-    appearance: { font },
+    appearance: { font, backgroundOpacity: 0 },
     clipboardWrite: () => DENY,
     runtime: { kind: 'borrowed', runtime: sharedEmulator() },
   })

@@ -89,13 +89,6 @@ export type Destination =
       readonly y: number
     }
 
-/** What letting a dragged window go where it is does, in the coordinates windows are laid out in. */
-export interface Drop {
-  readonly to: Destination
-  /** The bar that marks the place, or `null` where the window itself shows it. */
-  readonly hint: WindowRect | null
-}
-
 /** One place that way, or one step where windows float. */
 export interface StepCommand {
   readonly kind: typeof WmCommandKind.Step
@@ -130,6 +123,19 @@ export interface SizeCommand {
  * `WmEngine.check` says whether one can run. None changes focus.
  */
 export type ArrangeCommand = StepCommand | PlaceCommand | SwapCommand | SizeCommand
+
+/** What a drag ends in. */
+export type DropCommand = PlaceCommand | SwapCommand
+
+/** What letting a dragged window go where it is does. */
+export interface Drop {
+  readonly command: DropCommand
+  /**
+   * The place to mark, in the coordinates windows are laid out in, or `null` where the window
+   * itself shows it.
+   */
+  readonly hint: WindowRect | null
+}
 
 export interface AddWindowCommand {
   readonly kind: typeof WmCommandKind.AddWindow

@@ -55,7 +55,7 @@ export async function settle(
 }
 
 /** `work`'s result, or `fallback` once `ms` passed first. */
-async function capped<T, F>(work: Promise<T>, ms: number, fallback: F): Promise<T | F> {
+export async function capped<T, F>(work: Promise<T>, ms: number, fallback: F): Promise<T | F> {
   const timer = new AbortController()
   try {
     return await Promise.race([work, sleep(ms, fallback, { signal: timer.signal })])
@@ -87,7 +87,7 @@ async function describe(
 }
 
 /** The Web Locks the page's origin holds and waits for. */
-async function pageLocks(page: Page) {
+export async function pageLocks(page: Page) {
   const { held, pending } = await page.evaluate(async () => {
     const { held: owned = [], pending: waiting = [] } = await navigator.locks.query()
     const names = (locks: readonly LockInfo[]) =>

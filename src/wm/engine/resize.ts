@@ -1,15 +1,14 @@
 import { ResizeEdge, WindowKind, type ResizeEdgeValue, type WindowRect } from '../contract'
-import { computeWorkArea } from './geometry'
+import { computeWorkArea, LayoutConst, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
-import { drawnFloatingRect, renderedFloatingRect } from './layout-floating'
+import { drawnFloatingRect, renderedFloatingRect, type EdgeMove } from './layout-floating'
 import { WindowFill, type ResizeAnchor, type WmWindow } from './model'
 import type { OutputState } from './outputs'
 import type { WmState } from './state'
 
 /** The edge of a floating window that follows the pointer. */
-interface HeldEdge {
+interface HeldEdge extends EdgeMove {
   readonly windowId: string
-  readonly edge: ResizeEdgeValue
 }
 
 /**
@@ -30,6 +29,18 @@ export class FloatingResize {
     return this.#held?.windowId ?? null
   }
 
+  /** A dragged edge controls one dimension. At a corner the client controls neither. */
+  clientFrameSize(id: string, stored: Size, committed: Size): Size | null {
+    const edge = this.#held?.windowId === id ? this.#held.edge : ResizeEdge.None
+    const wide = (edge & (ResizeEdge.Left | ResizeEdge.Right)) !== ResizeEdge.None
+    const tall = (edge & (ResizeEdge.Top | ResizeEdge.Bottom)) !== ResizeEdge.None
+    if (wide && tall) return null
+    return {
+      width: wide ? stored.width : committed.width,
+      height: tall ? stored.height : committed.height + LayoutConst.TitleBarHeightPx,
+    }
+  }
+
   get anchor(): ResizeAnchor | null {
     return this.#anchor
   }
@@ -48,7 +59,7 @@ export class FloatingResize {
     if (requestedFill(win) !== WindowFill.None) return false
     this.bake()
     const drawn = this.drawnRect(win, output)
-    this.#held = { windowId: id, edge }
+    this.#held = { windowId: id, edge, from: drawn, dx: 0, dy: 0 }
     output.floating.setRect(id, drawn)
     this.#arm(win, edge, drawn)
     return true
@@ -61,7 +72,9 @@ export class FloatingResize {
     const win = this.#state.windows.get(held.windowId)!
     const output = this.#state.outputOf(win)
     const work = computeWorkArea(output.viewport)
-    output.floating.resize(win.id, held.edge, dx, dy, win.constraints, work)
+    // Count from the press so rounding and size limits never discard pointer travel.
+    this.#held = { ...held, dx: held.dx + dx, dy: held.dy + dy }
+    output.floating.resize(win.id, this.#held, win.constraints, work)
     return true
   }
 

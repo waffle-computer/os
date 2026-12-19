@@ -8,7 +8,7 @@ import {
   type WindowStateKeyValue,
 } from '../contract'
 import type { ArrangeReport } from '../engine/arrange'
-import { WmCommandKind, type ArrangeCommand, type WmCommand } from '../engine/commands'
+import type { ArrangeCommand, WmCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import type { Point } from '../engine/geometry'
@@ -103,7 +103,7 @@ const DRAGGING = 'true'
 const ARIA_PRESSED = 'aria-pressed'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
- * only re-composites the window's shadow. Idle frames hold no extra layer.
+ * only re-composites the window's shadow.
  */
 const INTERACTING_WILL_CHANGE = 'translate'
 const NO_WILL_CHANGE = ''
@@ -142,6 +142,8 @@ interface RenderPass {
   /** The drag that this render ends. The strip jumps, so every window slides to its place. */
   readonly landing: Landing | null
   readonly slides: PendingSlide[]
+  /** Frames shown for the first time, which enter once the phone has drawn its strip. */
+  readonly entering: string[]
 }
 
 /**
@@ -435,14 +437,13 @@ export class FrameView {
     const element = nodes.frame
     const scroll = layer.scrollLeft
     const { rect } = nodes.view
-    const { x, y } = this.#motion.liveOffset(element, layer, scroll, rect) ?? { x: 0, y: 0 }
-    const { left, top } = layer.getBoundingClientRect()
-    this.#motion.stopSlide(element)
+    const origin = layer.getBoundingClientRect()
+    const { x, y } = this.#motion.pickUp(element, origin, scroll, rect)
     const drag = new WindowDrag({
       id,
       element,
       layer,
-      origin: { x: left, y: top },
+      origin: { x: origin.left, y: origin.top },
       scroll,
       corner: { x: rect.x + x, y: rect.y + y },
       press,
@@ -450,7 +451,7 @@ export class FrameView {
       frame,
       clock: this.#clock,
       animated: this.#motion.enabled,
-      allows: (held, to) => this.#actions.allows({ kind: WmCommandKind.Place, id: held, to }),
+      allows: (command) => this.#actions.allows(command),
     })
     this.#drag = drag
     layer.dataset.wmDragging = DRAGGING
@@ -484,8 +485,8 @@ export class FrameView {
   /** Lets the window go where it is, with one command if that changes anything. */
   #drop(drag: WindowDrag): void {
     this.#letGo(drag)
-    const { id, target: to } = drag
-    if (to) this.#actions.run([{ kind: WmCommandKind.Place, id, to }])
+    const { target } = drag
+    if (target) this.#actions.run([target])
     if (this.#landing) this.render(this.#frame!)
   }
 
@@ -550,6 +551,7 @@ export class FrameView {
       scrollBefore: scrolling ? this.#layer.scrollLeft : 0,
       landing,
       slides: [],
+      entering: [],
     }
     let wrote = prev !== output && this.#applyOutput(output, prev)
     for (const id of output.windowIds) {
@@ -567,6 +569,7 @@ export class FrameView {
     }
     if (landing) this.#comeDown(landing, scrolled)
     this.#phone.render(frame, output)
+    for (const id of pass.entering) this.#enter(id, pass)
     if (wrote || landing) this.#actions.layoutApplied()
     this.#updateCoverage()
   }
@@ -654,12 +657,17 @@ export class FrameView {
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
     if (from) pass.slides.push({ el: nodes.frame, from })
-    if (!prev && view.visible) this.#enter(nodes.frame, pass)
+    if (!prev && view.visible) pass.entering.push(view.id)
     return wrote
   }
 
-  /** A phone's strip draws where a window is, so there a new one only fades in. */
-  #enter(frame: HTMLElement, pass: RenderPass): void {
+  /**
+   * A phone's strip draws where a window is, so there a new one only fades in, and one the strip
+   * brings in is opaque from the start: the screen behind it never shows through.
+   */
+  #enter(id: string, pass: RenderPass): void {
+    const frame = this.#frames.get(id)?.frame
+    if (!frame || this.#phone.arriving(id)) return
     const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
     this.#motion.enter(frame, rise, () => this.#settled())
   }

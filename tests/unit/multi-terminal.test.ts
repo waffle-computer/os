@@ -224,7 +224,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
 
   const exitedAEvent = Promise.withResolvers<void>()
   let exitedA = 0
-  let failedA: string | undefined
+  const failures: { message: string; startup: boolean }[] = []
   const portA = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
     {
@@ -233,8 +233,8 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
         exitedA++
         exitedAEvent.resolve()
       },
-      onFailed: (msg) => {
-        failedA = msg
+      onFailed: (message, startup) => {
+        failures.push({ message, startup: startup !== undefined })
       },
     },
   )
@@ -263,7 +263,7 @@ test('lifecycle disconnect retires pending open-tty masters and rejects further 
   initPeer.close()
   await Promise.all([exitedAEvent.promise, initPeer.closed])
   expect(exitedA).toBe(1)
-  expect(failedA).toContain('disconnected')
+  expect(failures).toEqual([{ message: 'Init lifecycle channel disconnected.', startup: true }])
   expect(boots[0]!.extraHandles[0]!.drained).toBe(true)
   expect(boots[0]!.extraHandles[1]!.drained).toBe(true)
   expect(exitedB).toBe(0)

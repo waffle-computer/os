@@ -30,7 +30,8 @@ import {
 
 const OTHER_ROOT = 40
 const OTHER_TOPLEVEL = 41
-const OTHER_WINDOW_ID = `wl-1-${OTHER_TOPLEVEL}`
+/** The window manager's name for the second window that opens, also after the first has closed. */
+const SECOND_WINDOW_ID = 'wl-2'
 
 /** A second window of the same client. */
 const OPEN_OTHER: WorkerOutMessage = {
@@ -78,7 +79,8 @@ async function withSlowDisplay(
 
 function expectNoWindow(h: HostHarness): void {
   expect(h.engine.get(WINDOW_ID)).toBeUndefined()
-  expect(h.mounts.has(WINDOW_ID)).toBe(false)
+  expect(h.engine.get(SECOND_WINDOW_ID)).toBeUndefined()
+  expect(h.mounts.size).toBe(0)
 }
 
 describe('CompositorHost and a window that closed first', () => {
@@ -110,7 +112,7 @@ describe('CompositorHost and a window that closed first', () => {
     }
   }
 
-  test('a late revision leaves a new window with the same id alone', () =>
+  test('a late revision leaves a new window with the same objects alone', () =>
     withWindow(async (h) => {
       await holdLatch(h)
       closeWindow(h)
@@ -125,8 +127,8 @@ describe('CompositorHost and a window that closed first', () => {
       h.display.hold = false
       commit(h, { surfaceIncarnation: 2 })
       await h.flush()
-      expect(h.engine.get(WINDOW_ID)).toBeDefined()
-      expect(h.mounts.get(WINDOW_ID)?.children).toHaveLength(1)
+      expect(h.engine.get(SECOND_WINDOW_ID)).toBeDefined()
+      expect(h.mounts.get(SECOND_WINDOW_ID)?.children).toHaveLength(1)
     }))
 
   test("a closed window's subsurface shows in the next window only once that places it", () =>
@@ -180,7 +182,7 @@ describe('CompositorHost and a window that closed first', () => {
       await open()
       commit(h, { surfaceId: CHILD_SURFACE })
       await h.flush()
-      expect(h.mounts.get(OTHER_WINDOW_ID)?.children).toHaveLength(2)
+      expect(h.mounts.get(SECOND_WINDOW_ID)?.children).toHaveLength(2)
     }))
 
   test('a revision that unmaps the window and draws its subsurface keeps it unmapped', () =>
@@ -209,7 +211,7 @@ describe('CompositorHost and a window that closed first', () => {
       expect(h.display.inFlight).toBe(1)
       h.display.settle()
       await h.flush()
-      expect(h.mounts.get(OTHER_WINDOW_ID)?.children).toHaveLength(2)
+      expect(h.mounts.get(SECOND_WINDOW_ID)?.children).toHaveLength(2)
       expect(refreshedSurfaces(h)).toEqual([])
       expect(h.errors).toEqual([])
       frames.tick()

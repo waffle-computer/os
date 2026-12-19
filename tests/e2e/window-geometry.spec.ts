@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { LayoutConst, LayoutMode, type LayoutModeValue } from '../../src/wm'
 import { closeWaylandWindow, installBinary, submit } from './console'
-import { FIRST_TERMINAL, focusWindow, openDesktop } from './desktop'
+import { FIRST_TERMINAL, focusWindow, openDesktop, windowFrame } from './desktop'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
 import { buildWaylandResizableGuestWasm, RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
 import { test } from './workspace'
@@ -140,6 +140,29 @@ test('a size the client picks itself survives a layout trip', async ({ page }) =
   }
 })
 
+test('a width drag keeps the height the client chose as its text wrapped', async ({ page }) => {
+  await openDesktop(page)
+  const reflow = { width: OWN_FRAME.width - 40, height: RESIZABLE_CLIENT_SIZE.height + 60 }
+  const guest = await buildWaylandResizableGuestWasm(undefined, reflow)
+  const win = await launch(page, 'wl-reflow', guest)
+  await expect.poll(async () => (await settled(win))?.frame).toMatchObject(OWN_FRAME)
+  const handle = (await win.locator('.wos-resize-e').boundingBox())!
+  const x = handle.x + handle.width / 2
+  const y = handle.y + handle.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  const expectSize = async (width: number) => {
+    await page.mouse.move(x + width - OWN_FRAME.width, y)
+    await expect
+      .poll(() => win.boundingBox())
+      .toMatchObject({ width, height: reflow.height + TITLE })
+  }
+  await expectSize(reflow.width)
+  await expectSize(reflow.width - 20)
+  await page.mouse.up()
+  await closeWaylandWindow(page)
+})
+
 test('a popup opens against the window geometry, its own shadow outside', async ({ page }) => {
   await openDesktop(page)
   const guest = await buildWaylandInteractiveGuestWasm({
@@ -172,4 +195,35 @@ test('a popup opens against the window geometry, its own shadow outside', async 
   await page.keyboard.press('Escape')
   await expect(popup).toHaveCount(0)
   await closeWaylandWindow(page)
+})
+
+/** Drags the resize handle `side` by (`dx`, `dy`), a small part of it in each frame. */
+async function dragSlowly(page: Page, side: string, dx: number, dy: number) {
+  const steps = 40
+  const at = (await windowFrame(page, FIRST_TERMINAL).locator(`.wos-resize-${side}`).boundingBox())!
+  const x = at.x + at.width / 2
+  const y = at.y + at.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  for (let step = 1; step <= steps; step++) {
+    await page.mouse.move(x + (dx * step) / steps, y + (dy * step) / steps)
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+  }
+  await page.mouse.up()
+}
+
+test('an edge that is dragged slowly ends where the pointer does', async ({ page }) => {
+  await openDesktop(page)
+  const win = windowFrame(page, FIRST_TERMINAL)
+  await expect.poll(() => win.evaluate((el) => el.getAnimations().length)).toBe(0)
+  const own = (await win.boundingBox())!
+
+  // Less than half a pixel in each frame, where a browser reports those.
+  await dragSlowly(page, 'e', -18, 0)
+  await expect.poll(() => win.boundingBox()).toEqual({ ...own, width: own.width - 18 })
+  await dragSlowly(page, 'w', 18, 0)
+  await dragSlowly(page, 's', 0, -18)
+  await expect
+    .poll(() => win.boundingBox())
+    .toEqual({ x: own.x + 18, y: own.y, width: own.width - 36, height: own.height - 18 })
 })

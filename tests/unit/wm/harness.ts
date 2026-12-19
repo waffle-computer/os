@@ -21,6 +21,7 @@ import {
   type WindowStateFlagValue,
   type WmCommand,
 } from '../../../src/wm'
+import type { PlaceCommand } from '../../../src/wm/engine/commands'
 import type { Platform } from '@shaulavo/hotkeys'
 import { FakeDocument, type FakeElement } from './fake-dom'
 
@@ -191,7 +192,7 @@ export function rectOf(harness: EngineHarness, id: string) {
 }
 
 /** Puts the corner of a floating window at (`x`, `y`). */
-export function placeAt(id: string, x: number, y: number): WmCommand {
+export function placeAt(id: string, x: number, y: number): PlaceCommand {
   return { kind: WmCommandKind.Place, id, to: { kind: DestinationKind.Position, x, y } }
 }
 
@@ -218,6 +219,8 @@ export interface ViewHarness extends EngineHarness {
   /** The screen under the output, and whether cards draw it now. */
   readonly footer: { height: number; covered: boolean }
   newTerminals: number
+  /** Opens the window the shell would, when one is asked for. */
+  openTerminal: (() => void) | null
   consoleToggles: number
   /** The window the pointer holds to move it. */
   held: string | null
@@ -269,6 +272,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     layoutApplied: 0,
     footer: { height: 0, covered: false },
     newTerminals: 0,
+    openTerminal: null,
     consoleToggles: 0,
     held: null,
     time: 0,
@@ -285,6 +289,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     client: () => harness.client,
     onNewTerminal: () => {
       harness.newTerminals++
+      harness.openTerminal?.()
     },
     onToggleConsole: () => {
       harness.consoleToggles++

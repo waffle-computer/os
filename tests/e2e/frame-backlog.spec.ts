@@ -6,6 +6,11 @@ import { test } from './workspace'
 
 const FRAMES = 200
 const SUBSURFACE = 13
+const BLUE = [255, 32, 16]
+const RED = [16, 32, 255]
+const FIRST = { commitSeq: 1, bgr: BLUE }
+const READ_AHEAD = { commitSeq: 2, bgr: BLUE }
+const LAST = { commitSeq: FRAMES + 2, bgr: RED }
 const LAST_PICTURE = { 10: ['10 red at 0,0', '13 red at 40,30'] }
 
 for (const { name, isSynchronized, hides } of [
@@ -19,14 +24,13 @@ for (const { name, isSynchronized, hides } of [
     const report = () => page.evaluate(() => window.frameBacklog.report())
     await expect.poll(async () => (await report()).isDrawn).toBe(true)
     if (hides) {
-      expect((await report()).received).toBe(1)
+      expect((await report()).received).toEqual([FIRST])
       await page.evaluate(() => window.frameBacklog.showTab())
     }
 
     await expect.poll(() => shownSurfaces(page)).toEqual(LAST_PICTURE)
     const { received, mostWaiting } = await report()
     expect(mostWaiting).toBe(1)
-    // The second frame was read while the first was on the page. The others are skipped.
-    if (hides) expect(received).toBe(3)
+    if (hides) expect(received).toEqual([FIRST, READ_AHEAD, LAST])
   })
 }

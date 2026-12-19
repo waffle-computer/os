@@ -934,18 +934,30 @@ export class Session {
     }
   }
 
+  private watchTerminalClose(entry: TrackedTerminal): void {
+    if (entry.primary || entry.closed || entry.callerClosed) return
+    if (!this.canAdmitExtraTerminal(entry.boot, entry.hostControl)) return
+    this.terminalClosures.start(entry.key)
+  }
+
+  private async masterClosed(entry: TrackedTerminal): Promise<void> {
+    if (this.booted !== entry.boot || this.hostControl !== entry.hostControl) return
+    this.terminalClosures.drained(entry.key)
+    if (!entry.hostControl.lifecycleAvailable) return
+    await entry.hostControl.sendCloseTty(entry.tty, entry.generation)
+  }
+
   private finishTerminalDrain(
     boot: BootedSystem,
     entry: TrackedTerminal,
-    failure?: string,
-    startup?: { readonly errno?: number },
+    failure?: { readonly error: string; readonly errno?: number },
   ): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
         if (this.booted !== boot || this.hostControl !== entry.hostControl) return
-        // A close during the handshake kept the master until init replied. It is free now.
-        if (entry.callerClosed) return this.terminalClosures.finish(entry.key)
-        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, startup))
+        this.terminalClosures.drained(entry.key)
+        if (entry.callerClosed) return
+        if (failure) notifySafely(() => entry.onFailed?.(failure.error, failure))
         notifySafely(entry.onExited)
       }),
     )
@@ -959,37 +971,37 @@ export class Session {
     if (this.booted !== boot || this.hostControl !== hostControl) return
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
-    if (!entry) {
-      if (event.event !== LifecycleEvent.TtyStarted) this.terminalClosures.finish(key)
-      return
-    }
     if (event.event === LifecycleEvent.TtyStarted) {
+      if (!entry) return
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       return
     }
+    if (entry) this.watchTerminalClose(entry)
+    this.terminalClosures.exited(key)
+    if (!entry) return
     entry.handshakeDone = true
     entry.closed = true
     this.terminals.delete(key)
     const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
-    this.finishTerminalDrain(boot, entry, failure?.error, failure)
+    this.finishTerminalDrain(boot, entry, failure)
   }
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
     if (this.booted !== boot || this.hostControl !== hostControl) return
     this.terminalClosures.clear()
-    const reason =
-      this.attempt.requestedPower === undefined ? 'Init lifecycle channel disconnected.' : undefined
+    const reason = this.terminalOpenError
     for (const entry of Array.from(this.terminals.values())) {
       if (entry.handshakeDone || entry.closed) continue
       entry.handshakeDone = true
       entry.closed = true
       this.terminals.delete(entry.key)
-      this.finishTerminalDrain(boot, entry, reason)
+      this.finishTerminalDrain(boot, entry, reason ? { error: reason } : undefined)
     }
   }
 
   private handleTerminalOutputError(entry: TrackedTerminal, error: unknown): void {
+    this.watchTerminalClose(entry)
     if (entry.primary) {
       notifySafely(() => this.onOutputError?.(error))
     } else if (!entry.callerClosed) {
@@ -1001,11 +1013,7 @@ export class Session {
     entry.drainPromise = this.trackDrain(
       entry.io
         .closeImmediate()
-        .then(async () => {
-          if (entry.hostControl.lifecycleAvailable) {
-            await entry.hostControl.sendCloseTty(entry.tty, entry.generation)
-          }
-        })
+        .then(() => this.masterClosed(entry))
         .finally(() => {
           if (this.booted === entry.boot && !entry.callerClosed) {
             notifySafely(entry.onExited)
@@ -1015,13 +1023,7 @@ export class Session {
   }
 
   private closeTrackedTerminal(entry: TrackedTerminal): Promise<void> {
-    if (
-      !entry.closed &&
-      !entry.callerClosed &&
-      this.canAdmitExtraTerminal(entry.boot, entry.hostControl)
-    ) {
-      this.terminalClosures.start(entry.key)
-    }
+    this.watchTerminalClose(entry)
     entry.callerClosed = true
     if (entry.closed) return entry.drainPromise ?? Promise.resolve()
     if (!entry.handshakeDone && entry.hostControl.lifecycleAvailable) {
@@ -1031,28 +1033,34 @@ export class Session {
     entry.closed = true
     this.terminals.delete(entry.key)
     entry.drainPromise = this.trackDrain(
-      entry.io.closeAndDrain().then(async () => {
-        if (entry.hostControl.lifecycleAvailable) {
-          await entry.hostControl.sendCloseTty(entry.tty, entry.generation)
-        }
-      }),
+      entry.io.closeAndDrain().then(() => this.masterClosed(entry)),
     )
     return entry.drainPromise
   }
 
   /** Init stops accepting terminal requests before the guest finishes powering down. */
-  get canOpenTerminal(): boolean {
+  get canRequestTerminal(): boolean {
     return (
       this.booted !== undefined &&
-      this.hostControl?.lifecycleAvailable === true &&
+      this.hostControl !== undefined &&
       this.attempt.requestedPower === undefined &&
       !this.closing &&
       this.state.phase === Phase.Ready
     )
   }
 
+  get terminalOpenError(): string | undefined {
+    if (!this.canRequestTerminal || this.hostControl?.lifecycleAvailable) return undefined
+    return 'Init lifecycle channel disconnected.'
+  }
+
   private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
-    return this.booted === boot && this.hostControl === hostControl && this.canOpenTerminal
+    return (
+      this.booted === boot &&
+      this.hostControl === hostControl &&
+      hostControl.lifecycleAvailable &&
+      this.canRequestTerminal
+    )
   }
 
   async openExtraTerminal(

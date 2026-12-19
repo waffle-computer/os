@@ -16,6 +16,19 @@
     },
     "overrides": [
       {
+        "files": ["tests/e2e/**/*.ts"],
+        "excludeFiles": ["tests/e2e/navigation.ts"],
+        "rules": {
+          "no-restricted-properties": [
+            "error",
+            {
+              "property": "goto",
+              "message": "Use navigate() from ./navigation so WebKit logs stalled navigations."
+            }
+          ]
+        }
+      },
+      {
         "files": ["src/**/*.ts"],
         "rules": {
           "no-restricted-properties": [

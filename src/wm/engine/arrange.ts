@@ -2,7 +2,6 @@ import { LayoutMode, type WindowRect } from '../contract'
 import {
   DestinationKind,
   Direction,
-  Region,
   WmCommandKind,
   type ArrangeCommand,
   type Destination,
@@ -21,7 +20,7 @@ import { SplitAxis, tileRects, type SplitAxisValue, type SplitNode } from './lay
 import { WindowFill, type WmWindow } from './model'
 import { moveBefore, sameIds } from './order'
 import type { OutputState } from './outputs'
-import { placeTile, sameTiles, sizeTile, swapTiles, tileBeside } from './tiles'
+import { placeTile, REGION_SIDE, sameTiles, sizeTile, swapTiles, tileBeside } from './tiles'
 
 /** Why a command can't move or size its window now. */
 export const Refusal = {
@@ -105,13 +104,6 @@ export interface ArrangeGroup {
   readonly windows: readonly WmWindow[]
   /** The frame of one that floats. */
   floating(win: WmWindow): FloatingFrame
-}
-
-const REGION_SIDE: Readonly<Record<RegionValue, DirectionValue>> = {
-  [Region.LeftHalf]: Direction.Left,
-  [Region.RightHalf]: Direction.Right,
-  [Region.TopHalf]: Direction.Up,
-  [Region.BottomHalf]: Direction.Down,
 }
 
 export function refuse(refusal: RefusalValue): ArrangePlan {

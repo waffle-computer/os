@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { LayoutConst, LayoutMode, type WindowRect } from '../../src/wm'
-import { installBinary, screen, submit } from './console'
+import { screen } from './console'
 import {
   announcement,
   expectRect,
@@ -12,37 +12,13 @@ import {
   setLayout,
   windowFrame,
 } from './desktop'
+import { expectNoDrag, GRIP, held, hint, outline, take } from './drag'
 import { openTerminals, snapshot } from './phone'
-import { buildWaylandResizableGuestWasm, RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
+import { openClient } from './resizable-window'
+import { RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
 import { test } from './workspace'
 
-const CLIENT = '/home/user/wl-resizable'
-/** Where a test takes a title bar, from the window's top left corner. */
-const GRIP = { x: 60, y: LayoutConst.TitleBarHeightPx / 2 }
-
 const strip = (page: Page) => page.locator('.wos-wm')
-const held = (page: Page) => page.locator('.wos-win.is-held')
-const hint = (page: Page) => page.locator('.wos-wm-hint.is-shown')
-const outline = (page: Page) => page.locator('.wos-wm-outline')
-
-/** Takes window `id` by its title bar with the mouse, which is `dx` px further on after that. */
-async function take(page: Page, id: string, dx = 20) {
-  const { x, y } = await rectOf(page, id)
-  const from = { x: x + GRIP.x, y: y + GRIP.y }
-  await page.mouse.move(from.x, from.y)
-  await page.mouse.down()
-  await page.mouse.move(from.x + dx, from.y, { steps: 4 })
-  await expect(held(page)).toHaveAttribute('data-window-id', id)
-  return from
-}
-
-/** No trace of a drag is left. */
-async function expectNoDrag(page: Page): Promise<void> {
-  await expect(held(page)).toHaveCount(0)
-  await expect(outline(page)).toHaveCount(0)
-  await expect(page.locator('.wos-wm-hint')).toHaveCount(0)
-  await expect(page.locator('.wos-win.is-landing')).toHaveCount(0)
-}
 
 /**
  * How far the strip is scrolled, and how far it goes. A held window that hangs past the end also
@@ -63,14 +39,6 @@ async function expectInView(page: Page, id: string): Promise<void> {
       return rect.x >= 0 && rect.x + rect.width <= width
     })
     .toBe(true)
-}
-
-async function openClient(page: Page): Promise<string> {
-  await installBinary(page, CLIENT, await buildWaylandResizableGuestWasm())
-  await submit(page, CLIENT)
-  const client = page.locator('.wayland-window')
-  await expect(client).toBeVisible()
-  return (await client.getAttribute('data-window-id'))!
 }
 
 test('Scrolling: a column goes from one end of eight to the other', async ({ page }) => {
@@ -120,7 +88,7 @@ test('Scrolling: a column goes from one end of eight to the other', async ({ pag
 test('Escape puts a window back, and the app below gets no key', async ({ page }) => {
   const desktop = await openDesktop(page)
   const second = await openTerminalWindow(page, desktop)
-  for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+  for (const layout of [LayoutMode.Scrolling, LayoutMode.Tiling, LayoutMode.Floating]) {
     await setLayout(page, desktop, layout)
     const start = await rectOf(page, second)
     const from = await take(page, second, -20)
@@ -148,6 +116,7 @@ test('a drag that the desktop ends is over, whatever the pointer does after it',
   const ends = [
     { from: LayoutMode.Floating, end: () => page.keyboard.press('Alt+Shift+Space') },
     { from: LayoutMode.Scrolling, end: () => page.keyboard.press('Alt+Shift+Space') },
+    { from: LayoutMode.Tiling, end: () => page.keyboard.press('Alt+Shift+Space') },
     {
       from: LayoutMode.Scrolling,
       end: () => page.setViewportSize({ width, height: height - 60 }),
@@ -225,6 +194,31 @@ test('Floating: a window follows the pointer, and stays where it is let go', asy
   await expect(announcement(page)).toHaveText(/ moved$/)
 })
 
+test('a window that is picked up as it opens follows the pointer', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  // Keep the opening animation running until the pointer has moved.
+  await page.evaluate(() => {
+    const { animate } = Element.prototype
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args)
+      const slowMotion = 1e-6
+      animation.playbackRate = slowMotion
+      return animation
+    }
+  })
+  const id = await openTerminalWindow(page, desktop)
+  const frame = windowFrame(page, id)
+  const before = (await frame.boundingBox())!
+  expect(await frame.evaluate((el) => el.getAnimations().length)).toBeGreaterThan(0)
+  await page.mouse.move(before.x + GRIP.x, before.y + GRIP.y)
+  await page.mouse.down()
+  await page.mouse.move(before.x + GRIP.x + 100, before.y + GRIP.y, { steps: 4 })
+  await expect
+    .poll(() => held(page).boundingBox())
+    .toMatchObject({ x: expect.closeTo(before.x + 100, 0), y: expect.closeTo(before.y, 0) })
+  await page.mouse.up()
+})
+
 test('Floating: a terminal under a dragged window shows as soon as it is uncovered', async ({
   page,
 }) => {
@@ -292,7 +286,110 @@ test('Alt+Shift drags a window from inside its app, which sees no press', async 
   await grab(inside(column), { x: Math.max(4, first.x + 40), y: column.y + 160 })
   await expect.poll(async () => (await snapshot(page)).windowIds).toEqual([client, FIRST_TERMINAL])
   await expectRect(page, client, { width: column.width, height: column.height })
+
+  await setLayout(page, desktop, LayoutMode.Tiling)
+  const [tile, other] = [await rectOf(page, client), await rectOf(page, FIRST_TERMINAL)]
+  await grab(inside(tile), { x: other.x + other.width / 2, y: other.y + other.height / 2 })
+  await expectRect(page, client, other)
+  await expectRect(page, FIRST_TERMINAL, tile)
 })
+
+test('an app hears nothing of an Alt+Shift press until every button is up', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const id = await openTerminalWindow(page, desktop)
+  const { x, y } = await rectOf(page, id)
+  await page.mouse.move(x + 90, y + 120)
+  const heard = await windowFrame(page, id)
+    .locator('.wos-win-body')
+    .evaluateHandle((app) => {
+      const events: string[] = []
+      for (const type of ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'click']) {
+        app.addEventListener(type, () => events.push(type), { capture: true })
+      }
+      return events
+    })
+  await page.keyboard.down('Alt')
+  await page.keyboard.down('Shift')
+  await page.mouse.down()
+  await page.mouse.down({ button: 'right' })
+  await page.mouse.up()
+  await page.mouse.move(x + 100, y + 130, { steps: 3 })
+  await page.mouse.up({ button: 'right' })
+  await page.keyboard.up('Shift')
+  await page.keyboard.up('Alt')
+  expect(await heard.jsonValue()).toEqual([])
+  await page.mouse.click(x + 110, y + 140)
+  // A terminal cancels the press, so no mousedown comes of it.
+  await expect
+    .poll(() => heard.jsonValue())
+    .toEqual(['pointermove', 'pointerdown', 'pointerup', 'click'])
+})
+
+/** What the apps hear of the mouse's buttons, and each menu that the browser wants to open. */
+function watchButtons(page: Page) {
+  return page.evaluateHandle(() => {
+    const heard: string[] = []
+    const menus: Event[] = []
+    const hear = (event: Event) => {
+      const { type, button, buttons } = event as PointerEvent
+      if (button !== -1 || buttons !== 0) heard.push(`${type} ${button} ${buttons}`)
+    }
+    for (const app of document.querySelectorAll('.wos-win-body')) {
+      for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+        app.addEventListener(type, hear, { capture: true })
+      }
+    }
+    window.addEventListener('contextmenu', (event) => menus.push(event), { capture: true })
+    return { heard, menus }
+  })
+}
+
+for (const first of ['left', 'right'] as const) {
+  test(`two buttons down: the ${first} one comes up first, and the left one drops`, async ({
+    page,
+  }) => {
+    const desktop = await openDesktop(page)
+    const second = await openTerminalWindow(page, desktop)
+    const watched = await watchButtons(page)
+
+    /** Drags the second window to `to` with the right button down for a part of the way. */
+    const drag = async (to: { x: number; y: number }) => {
+      await take(page, second)
+      await page.mouse.move(to.x, to.y, { steps: 6 })
+      await page.mouse.down({ button: 'right' })
+      await page.mouse.up({ button: first })
+      if (first === 'right') {
+        await page.mouse.move(to.x + 30, to.y + 30)
+        await page.mouse.move(to.x, to.y, { steps: 3 })
+        await expect(held(page)).toHaveAttribute('data-window-id', second)
+        await page.mouse.up()
+      }
+      await expectNoDrag(page)
+      if (first === 'right') return
+      await page.mouse.move(to.x + 30, to.y + 30, { steps: 3 })
+      await page.mouse.up({ button: 'right' })
+    }
+
+    const start = await rectOf(page, second)
+    await drag({ x: start.x + GRIP.x - 70, y: start.y + GRIP.y + 45 })
+    await expectRect(page, second, { ...start, x: start.x - 70, y: start.y + 45 })
+    await expect(announcement(page)).toHaveText(/ moved$/)
+
+    await setLayout(page, desktop, LayoutMode.Tiling)
+    const [tile, other] = [await rectOf(page, second), await rectOf(page, FIRST_TERMINAL)]
+    await drag({ x: other.x + other.width / 2, y: other.y + other.height / 2 })
+    await expectRect(page, second, other)
+    await expectRect(page, FIRST_TERMINAL, tile)
+    await expect(announcement(page)).toHaveText(/ swapped with /)
+
+    const { heard, menus } = await watched.evaluate((seen) => ({
+      heard: seen.heard,
+      menus: seen.menus.map((event) => event.defaultPrevented),
+    }))
+    expect(heard).toEqual([])
+    expect(menus).toEqual([true, true])
+  })
+}
 
 test.describe('on a tablet', () => {
   test.use({ hasTouch: true })

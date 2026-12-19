@@ -18,10 +18,10 @@ jobs:
       - run: bun run check
       - run: bun run build
       - run: bun run test
-  # One job per engine keeps each E2E run well inside the hang guard; the static checks above run once.
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Firefox can spend 30 minutes on the full suite. Playwright limits each test separately.
+    timeout-minutes: ${{ matrix.browser == 'firefox' && 45 || 30 }}
     strategy:
       fail-fast: false
       matrix:
