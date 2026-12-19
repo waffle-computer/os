@@ -88,6 +88,30 @@ describe('a window that belongs to another', () => {
     expect(parentOf(Third.Surface)).toBe(Id.Parent)
   })
 
+  test('can become the parent of its former parent after reopening', async () => {
+    await open(Id.Other, Id.OtherXdg, ...unmap(Id.Other), commit(Id.Other))
+    await page().send(setParent(Id.ParentRole, Id.OtherRole), setTitle(Id.ParentRole, 'child'))
+    expect(parentOf(Id.Other)).toBeNull()
+    expect(parentOf(Id.Parent)).toBe(Id.Other)
+    expect(page().host.engine.get(idOf(Id.Parent))!.title).toBe('child')
+  })
+
+  test('can name a configured window as its child before that window draws', async () => {
+    await page().send(
+      createSurface(Third.Surface),
+      getXdgSurface(Third.Xdg, Third.Surface),
+      getToplevel(Third.Xdg, Third.Role),
+      commit(Third.Surface),
+      setParent(Id.OtherRole, Third.Role),
+      setParent(Third.Role, Id.OtherRole),
+    )
+    await ackConfigure(page().gate, Third.Xdg)
+    await page().send(draw(Third.Surface, Id.SmallBuffer), setTitle(Third.Role, 'child'))
+    expect(parentOf(Id.Other)).toBeNull()
+    expect(parentOf(Third.Surface)).toBe(Id.Other)
+    expect(page().host.engine.get(idOf(Third.Surface))!.title).toBe('child')
+  })
+
   test('belongs to none if the other is not open yet', async () => {
     await page().send(
       createSurface(Third.Surface),

@@ -538,9 +538,11 @@ export class WaylandConnection {
 
   /** Takes a window off the page. The windows that it is the parent of go to its own parent. */
   toplevelUnmapped(toplevel: XdgToplevelState): void {
+    const parent = toplevel.parent
+    toplevel.parent = null
     for (const { toplevel: child } of this.xdgSurfacesBySurface.values()) {
       if (child?.parent !== toplevel) continue
-      child.parent = toplevel.parent
+      child.parent = parent
       this.sink.onToplevelUpdated?.(snapshotToplevel(this.connectionGen, child))
     }
     this.sink.onToplevelUnmapped?.(this.connectionGen, toplevel.id)

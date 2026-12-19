@@ -35,6 +35,7 @@ class Windows {
       onToggleConsole: () => {},
       onToggleOverview: () => false,
       onLayoutApplied: () => {},
+      onWindowHeld: () => {},
       footer: { height: () => 0, picture: () => null, cover: () => {} },
       platform: 'linux',
       now: () => 0,
@@ -74,8 +75,8 @@ describe('a window behind another that closes and opens again between two frames
   })
 
   test.each([
-    ['its client took its buffer away', [...unmap(Id.Parent), commit(Id.Parent)]],
-    ['its client made it anew with the same ids', [...hideWindow, ...openWindow]],
+    ['its client took its buffer away', unmap(Id.Parent).concat(commit(Id.Parent))],
+    ['its client made it anew with the same ids', hideWindow.concat(openWindow)],
   ])('is on the page after %s', async (_, reopen) => {
     await page().send(reopen)
     await ackConfigure(page().gate, Id.ParentXdg)

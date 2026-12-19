@@ -433,7 +433,7 @@ export function setToplevelParent(
   toplevel: XdgToplevelState,
   wanted: XdgToplevelState | null,
 ): void {
-  const parent = wanted?.xdgSurface.initialConfigureSent ? wanted : null
+  const parent = wanted?.xdgSurface.surface.drawnSize ? wanted : null
   let ancestor = parent
   while (ancestor && ancestor !== toplevel) ancestor = ancestor.parent
   if (ancestor) {
