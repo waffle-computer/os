@@ -70,6 +70,7 @@ import {
 } from './wire'
 import {
   sameToplevelConfigure,
+  snapshotToplevel,
   type ToplevelConfigureSpec,
   type XdgPopupState,
   type XdgSurfaceState,
@@ -533,6 +534,18 @@ export class WaylandConnection {
       return null
     }
     return this.sendToplevelConfigure(toplevel, width, height, states, wmSerial)
+  }
+
+  /** Takes a window off the page. The windows that it is the parent of go to its own parent. */
+  toplevelUnmapped(toplevel: XdgToplevelState): void {
+    const parent = toplevel.parent
+    toplevel.parent = null
+    for (const { toplevel: child } of this.xdgSurfacesBySurface.values()) {
+      if (child?.parent !== toplevel) continue
+      child.parent = parent
+      this.sink.onToplevelUpdated?.(snapshotToplevel(this.connectionGen, child))
+    }
+    this.sink.onToplevelUnmapped?.(this.connectionGen, toplevel.id)
   }
 
   sendToplevelClose(toplevel: XdgToplevelState): void {
