@@ -13,7 +13,7 @@ export class Attempt {
   private parkEnded = false
   private disposal?: Promise<void>
   private loss?: OwnerLoss
-  private failure?: { readonly error: unknown }
+  private failures: unknown[] = []
   private power?: PowerAction
   private reachedReady = false
 
@@ -80,14 +80,23 @@ export class Attempt {
   }
 
   /**
-   * Dispose the runtime, once; every caller waits for the same disposal, which never rejects. A
-   * failure is kept for the one caller that settles the attempt (`takeFailure`).
+   * Run one step of ending the attempt. It never rejects, so the steps after it always run: a
+   * step that throws is undefined here, and its error is kept for the one caller that settles the
+   * attempt (`takeFailures`).
    */
+  async step<T>(run: () => T): Promise<Awaited<T> | undefined> {
+    try {
+      return await run()
+    } catch (error) {
+      this.failures.push(error)
+      return undefined
+    }
+  }
+
+  /** Dispose the runtime, once, as a step; every caller waits for the same disposal. */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= (this.held?.dispose() ?? Promise.resolve()).catch((error: unknown) => {
-      this.failure = { error }
-    })
+    this.disposal ??= this.step(() => this.held?.dispose())
     return this.disposal
   }
 
@@ -105,11 +114,11 @@ export class Attempt {
     return this.parkEnded
   }
 
-  /** Why disposal failed, taken once by the caller that settles the attempt. */
-  takeFailure(): { readonly error: unknown } | undefined {
-    const { failure } = this
-    this.failure = undefined
-    return failure
+  /** What its steps threw, in order, taken once by the caller that settles the attempt. */
+  takeFailures(): readonly unknown[] {
+    const { failures } = this
+    this.failures = []
+    return failures
   }
 
   /** Another tab wrote the workspace: presence goes on to recover through the loss. */

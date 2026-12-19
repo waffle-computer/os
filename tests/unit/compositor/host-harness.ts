@@ -8,6 +8,7 @@ import {
 import type { ToplevelRegistration, ToplevelStateSnapshot } from '../../../src/compositor/ports'
 import {
   PixelFormatName,
+  WorkerInType,
   WorkerOutType,
   type SurfaceCommitPayload,
   type WorkerInMessage,
@@ -24,6 +25,7 @@ import {
 import { FakeDocument, stubGlobalWindow } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
 import { FakeDisplay } from './fake-display'
+import { WorkerTurns } from './worker-turns'
 
 export const WINDOW_ID = 'wl-1-20'
 /** The constants of the browser's `WheelEvent`. */
@@ -41,7 +43,10 @@ export interface HostHarness {
   readonly display: FakeDisplay
   /** What the host reported as an error, in order. */
   readonly errors: string[]
+  /** Hands the host a message in its turn, as the worker does. */
   readonly deliver: (message: WorkerOutMessage) => void
+  /** Hands it one at once. A real worker keeps the turns itself. */
+  readonly receive: (message: WorkerOutMessage) => void
   readonly openGpuClient: (client: DisplayHostGpuClient) => void
   readonly flush: () => Promise<void>
   readonly dispose: () => void
@@ -100,9 +105,26 @@ export function makeShmCommit(
   }
 }
 
+let lastCommitId = 0
+
+/** The host gives the id back when it is done with the commit. */
+export function nextCommitId(): number {
+  return ++lastCommitId
+}
+
+/** A commit as the worker sends it. */
+export function commitOf(payload: SurfaceCommitPayload): WorkerOutMessage {
+  return { type: WorkerOutType.SurfaceCommit, commitId: nextCommitId(), payload }
+}
+
+export interface HostHarnessOptions extends Pick<CompositorHostOptions, 'onTextFieldKnown'> {
+  /** Hears which commits the host is done with, for a worker that keeps the turns. */
+  readonly onCommitDone?: (commitId: number) => void
+}
+
 export function createHostHarness(
   overrides: Partial<Pick<WaylandRuntimePort, 'openDisplay'>> = {},
-  options: Pick<CompositorHostOptions, 'onTextFieldKnown'> = {},
+  options: HostHarnessOptions = {},
 ): HostHarness {
   // The page's own document, which the host makes its windows in.
   const page: unknown = Reflect.get(globalThis, 'document')
@@ -163,7 +185,12 @@ export function createHostHarness(
     onmessage: null,
     onerror: null,
     postMessage(message: WorkerInMessage) {
-      posted.push(message)
+      if (message.type !== WorkerInType.CommitDone) {
+        posted.push(message)
+        return
+      }
+      turns.done(message.commitId)
+      options.onCommitDone?.(message.commitId)
     },
     terminate() {},
   }
@@ -177,13 +204,14 @@ export function createHostHarness(
     webGpuCapable: true,
     onError: (message) => errors.push(message),
     createWorker: () => worker,
-    ...options,
+    onTextFieldKnown: options.onTextFieldKnown,
   })
   hostRef.current = host
 
-  const deliver = (message: WorkerOutMessage) => {
+  const receive = (message: WorkerOutMessage) => {
     worker.onmessage?.({ data: message } as MessageEvent<WorkerOutMessage>)
   }
+  const turns = new WorkerTurns(receive)
 
   const flush = async () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -206,7 +234,8 @@ export function createHostHarness(
     posted,
     display,
     errors,
-    deliver,
+    deliver: (message) => turns.deliver(message),
+    receive,
     openGpuClient: (client) => onGpuClientOpen?.(client),
     flush,
     dispose,
@@ -216,7 +245,7 @@ export function createHostHarness(
 /** Registers toplevel 20 and maps it with a 320x240 SHM buffer. */
 export async function mapToplevel(h: HostHarness): Promise<void> {
   h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
-  h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
+  h.deliver(commitOf(makeShmCommit(320, 240)))
   await h.flush()
 }
 

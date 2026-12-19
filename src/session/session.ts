@@ -112,6 +112,7 @@ const STARTING_FRESH_MESSAGE = 'Starting a fresh workspace.'
 const RELOADING_MESSAGE = 'Loading the page again.'
 const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
 const BOOT_FAILED = 'Waffle OS did not boot.'
+const CLOSE_FAILED = 'Could not close the workspace.'
 
 /** What one boot of this page's runtime does. */
 interface BootPlan {
@@ -156,7 +157,7 @@ function notifySafely(fn: (() => void) | undefined): void {
   try {
     fn()
   } catch {
-    // Isolate UI reporter failures so terminal retirement always completes.
+    // Isolate UI reporter failures so terminal retirement and later saves always complete.
   }
 }
 
@@ -480,12 +481,11 @@ export class Session {
     membership: PresenceMembership,
     startup: PresenceStartup,
   ): Promise<LeaderRuntime> {
-    // A successor's restart waits for the lost runtime's teardown, which another close may
-    // follow; leaving presence ends the wait.
-    while (this.closing && !startup.signal.aborted)
-      await Promise.race([this.closing.catch(ignore), aborted(startup.signal)])
+    // A successor's restart waits for the lost runtime's teardown; leaving presence ends the wait.
+    // One wait is enough: a close that began since is the user's, and it leaves presence.
+    if (this.closing) await Promise.race([this.closing, aborted(startup.signal)])
     startup.signal.throwIfAborted()
-    if (!this.belongs(membership)) throw new Error(BOOT_FAILED)
+    if (this.closing || !this.belongs(membership)) throw new Error(BOOT_FAILED)
     const attempt = this.renew()
     this.ownerTeardown = false
     // Until it leads, the attempt ends when presence stops its start because another tab leads.
@@ -886,15 +886,15 @@ export class Session {
   }
 
   /**
-   * What letting the attempt's runtime go left to report: a loss, or else a failed disposal. Only
-   * the caller that settles the attempt takes it, so neither is reported twice.
+   * What ending the attempt left to report: a loss, or else every step that failed. Only the
+   * caller that settles the attempt takes it, so neither is reported twice.
    */
   private outcome(attempt: Attempt): { readonly loss?: OwnerLoss; readonly failure?: string } {
     if (attempt.needsNewPage) this.outdated = true
     const loss = attempt.takeLoss()
-    const failed = attempt.takeFailure()
-    if (loss || !failed) return { loss }
-    return { failure: sentences('Could not close the workspace.', describe(failed.error)) }
+    const failures = attempt.takeFailures()
+    if (loss || failures.length === 0) return { loss }
+    return { failure: sentences(CLOSE_FAILED, ...failures.map(describe)) }
   }
 
   private afterLoss({ ran }: Attempt, { reason, message }: OwnerLoss): void {
@@ -1244,7 +1244,7 @@ export class Session {
         const saveError = `Could not save. ${describe(error)}`
         if (isLive()) {
           this.update({ saveError })
-          this.onSaveError?.(saveError)
+          notifySafely(() => this.onSaveError?.(saveError))
         }
         return { ok: false, error: saveError }
       }
@@ -1379,25 +1379,28 @@ export class Session {
     if (this.booted === boot) this.booted = undefined
   }
 
+  /**
+   * Stop the guest with `stopBoot` and wait for the host work it used. All of it ends before this
+   * throws what the app's stopping hook threw, and with `strict` what `stopBoot` did too.
+   */
   private async joinHostResources(stopBoot?: () => Promise<void>, strict = false): Promise<void> {
     this.waiting.abort()
     const provision = this.image?.stop()
-    await this.onStopping?.()
-    let stopFailed = false
-    let stopError: unknown
-    if (stopBoot) {
-      try {
-        await stopBoot()
-      } catch (error) {
-        stopFailed = true
-        stopError = error
-      }
-    }
+    const [hook] = await Promise.allSettled([this.stopping()])
+    const [stop] = await Promise.allSettled([stopBoot?.()])
     await this.drainAllTerminals()
     await provision
     await this.slot
-    await this.saving.catch(() => {})
-    if (strict && stopFailed) throw stopError
+    await this.saving
+    const failures = (strict ? [hook, stop] : [hook])
+      .filter((step) => step.status === 'rejected')
+      .map((step): unknown => step.reason)
+    if (failures.length === 0) return
+    throw new AggregateError(failures, sentences(...failures.map(describe)))
+  }
+
+  private async stopping(): Promise<void> {
+    await this.onStopping?.()
   }
 
   resetHome(): Promise<void> {
@@ -1527,27 +1530,33 @@ export class Session {
 
   /** Stop the guest without asking it: its storage is gone or the session failed. */
   private async abandonGuest(): Promise<void> {
-    await this.joinHostResources()
-    await this.booted?.forceStop().catch(() => {})
+    try {
+      await this.joinHostResources()
+    } finally {
+      await this.booted?.forceStop().catch(() => {})
+    }
   }
 
+  /** Run a close. It never rejects: each step runs whatever the ones before it threw. */
   private runClose(options: CloseOptions): Promise<void> {
     if (this.closing) return this.closing
     this.ownerTeardown = true
     this.closing = Promise.resolve().then(async () => {
-      await this.transition
+      await this.attempt.step(() => this.transition)
       await this.leading?.catch(ignore)
-      await options.teardown()
-      // The attempt current now: a transition that ended meanwhile may have replaced it. Whether
-      // to flush is decided now too: it may have parked, lost its disk or been let go.
+      // The attempt current now: a transition that ended meanwhile may have replaced it, and
+      // nothing replaces it while this close runs.
       const { attempt } = this
-      const { flushed, saved } = await this.closingSave(attempt, options.flush && attempt.canSave)
+      await attempt.step(options.teardown)
+      // Whether to flush is decided now: it may have parked, lost its disk or been let go.
+      const save = () => this.closingSave(attempt, options.flush && attempt.canSave)
+      const { flushed, saved } = (await attempt.step(save)) ?? SKIPPED_SAVE
       await this.dispose()
-      const { loss, failure } = this.outcome(attempt)
       // The user's close, even one that came during this close, stays closed and shows the loss.
       // A superseded runtime's presence goes on: it follows the new leader or boots from disk.
-      const superseded = loss?.reason === OwnerLossReason.Superseded
-      if (!(superseded && options.yieldsToLoss && !this.stopped)) await this.leaveMembership()
+      const goesOn = attempt.superseded && options.yieldsToLoss && !this.stopped
+      if (!goesOn) await attempt.step(() => this.leaveMembership())
+      const { loss, failure } = this.outcome(attempt)
       this.closing = undefined
       // Decided once presence left: a user's close meanwhile stays closed.
       if (loss && options.yieldsToLoss && !this.stopped) {
@@ -1565,8 +1574,8 @@ export class Session {
   }
 
   /**
-   * `failure` is what disposal reported or the loss a requested close met; either means the disk
-   * may not hold the session's last writes. A lost runtime's disposal rejects with the loss
+   * `failure` is what the close's steps threw or the loss a requested close met; either means the
+   * disk may not hold the session's last writes. A lost runtime's disposal rejects with the loss
    * itself, so the loss is shown in place of that rejection; whether the runtime let go of the
    * page is the next createRuntime's to say, through the page guard.
    */
@@ -1586,7 +1595,7 @@ export class Session {
     })
   }
 
-  /** Let the attempt's runtime go; `outcome` reports what the disposal left. */
+  /** Let the attempt's runtime go. It never rejects; `outcome` reports what its steps left. */
   private async dispose(): Promise<void> {
     const { attempt, hostControl, lazyRegistration, waylandPort, waylandPending } = this
     attempt.retire()
@@ -1599,14 +1608,12 @@ export class Session {
     this.waylandPending = undefined
     this.primaryIo.onError = undefined
     this.terminals.clear()
-    lazyRegistration?.dispose()
-    await hostControl?.close().catch(() => {})
-    if (waylandPort) {
-      await waylandPort.close().catch(() => {})
-    } else if (waylandPending) {
-      const late = await waylandPending.catch(() => undefined)
-      await late?.close().catch(() => {})
-    }
+    await attempt.step(() => lazyRegistration?.dispose())
+    await attempt.step(() => hostControl?.close().catch(() => {}))
+    await attempt.step(async () => {
+      const wayland = waylandPort ?? (await waylandPending?.catch(() => undefined))
+      await wayland?.close().catch(() => {})
+    })
     await attempt.release()
   }
 }

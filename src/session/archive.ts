@@ -27,9 +27,8 @@ const Header = {
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 function checkDescriptor(descriptor: ArchiveDescriptor) {
-  const { tarBytes, payloadFiles, payloadBytes, compressedBytes, cpython, argv0, sha256 } =
-    descriptor
-  if (!/^[a-f0-9]{40}$/.test(cpython) || !argv0.startsWith('/') || !/^[a-f0-9]{64}$/.test(sha256)) {
+  const { tarBytes, payloadFiles, payloadBytes, compressedBytes, argv0, sha256 } = descriptor
+  if (!argv0.startsWith('/') || !/^[a-f0-9]{64}$/.test(sha256)) {
     throw new Error('Invalid Python stdlib identity')
   }
   for (const count of [tarBytes, payloadFiles, payloadBytes, compressedBytes]) {

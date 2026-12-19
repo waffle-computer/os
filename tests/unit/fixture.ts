@@ -439,7 +439,6 @@ export function fixture(
     urls: {},
     archiveUrl: 'https://packages.waffleos.dev/v1/program-releases/test/python-stdlib.tgz',
     archive: {
-      cpython: '0'.repeat(40),
       argv0: '/cross-build/wasm32-wasip1/python.wasm',
       sha256: '0'.repeat(64),
       compressedBytes: 0,
@@ -724,4 +723,17 @@ export async function joining(harness: ReturnType<typeof fixture>) {
   for (let turn = 0; turn < 10 && !harness.presences.length; turn++) await Promise.resolve()
   const presence = harness.presences.at(-1)!
   return { opened, presence }
+}
+
+/** End the open session's guest and hold the flush its close makes; the result lets it finish. */
+export async function exitGuestHoldingFlush({ fs, boots }: ReturnType<typeof fixture>) {
+  const flushing = Promise.withResolvers<void>()
+  const flushed = Promise.withResolvers<void>()
+  fs.flush = async () => {
+    flushing.resolve()
+    await flushed.promise
+  }
+  boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  await flushing.promise
+  return () => flushed.resolve()
 }

@@ -340,6 +340,8 @@ function destroySurface(conn: WaylandConnection, surface: SurfaceState): void {
   for (const child of childrenOf(surface)) endRole(conn, child)
   conn.retireCallbacks(heldCallbacks(surface))
   dropSurfaceContent(conn, surface)
+  // A WebGPU frame that the page never heard of has handed its callbacks back.
+  conn.retireCallbacks(surface.committedFrameCallbacks)
   if (subsurface) {
     removeSubsurface(subsurface)
     reportRemoved(conn, subsurface)

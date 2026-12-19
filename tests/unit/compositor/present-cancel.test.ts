@@ -229,7 +229,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
       frames.tick()
       h.display.hold = true
       const pixels = new ArrayBuffer(320 * 240 * 4)
-      commitTree(h, 2, { root: { pixels } })
+      commitTree(h, { root: { pixels } })
       await h.flush()
       expect(h.display.inFlight).toBe(1)
 
@@ -261,7 +261,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
   test("a subsurface's own failed frame is reported when the next revision unmaps it", () =>
     withWindow(async (h) => {
       await holdChildFrame(h)
-      commitTree(h, 2, { root: { pixels: null }, child: UNMAPPED })
+      commitTree(h, { root: { pixels: null }, child: UNMAPPED })
       await h.flush()
       h.display.fail(new Error('Pixel memory limit'))
       await h.flush()
@@ -273,7 +273,7 @@ describe('CompositorHost presents cut short by a teardown', () => {
     withWindow(async (h) => {
       await holdChildFrame(h)
       commit(h, { surfaceId: CHILD_SURFACE })
-      commitTree(h, 2, { child: UNMAPPED })
+      commitTree(h, { child: UNMAPPED })
       await h.flush()
       h.display.hold = false
       h.display.settle()

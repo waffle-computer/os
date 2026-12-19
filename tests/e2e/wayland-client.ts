@@ -28,7 +28,9 @@ export function buildWaylandUnixAddr(): Uint8Array {
 
 /** Answered once the compositor has handled everything the guest sent before it. */
 const SYNC_CALLBACK = 31
-const SYNC = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [SYNC_CALLBACK])
+export const SYNC = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [
+  SYNC_CALLBACK,
+])
 
 export const surfaceReq = (surface: number, opcode: number, args: readonly number[] = []) =>
   encodeWaylandReq(surface, InterfaceName.WlSurface, opcode, args)
@@ -46,6 +48,8 @@ interface GuestEvent {
   readonly opcode: number
 }
 
+export const SYNCED: GuestEvent = { object: SYNC_CALLBACK, opcode: WlCallbackEvent.Done }
+
 /** Requests the guest sends in one socket write. */
 export interface GuestStep {
   readonly requests: readonly Uint8Array[]
@@ -53,6 +57,8 @@ export interface GuestStep {
   readonly after?: GuestEvent
   /** The requests begin with an `ack_configure`, which takes the serial of that event. */
   readonly acks?: boolean
+  /** How often it waits and sends them, once when absent. */
+  readonly times?: number
 }
 
 interface ShmGuestScript {
@@ -92,8 +98,10 @@ function assembleSteps(steps: readonly GuestStep[]): {
   const data: string[] = []
   const code: string[] = []
   let address = STEPS_ADDRESS
-  for (const { requests, after, acks } of steps) {
+  for (const { requests, after, acks, times = 1 } of steps) {
     const bytes = concatWaylandBytes(requests)
+    const loop = `$step${address}`
+    code.push(`(local.set $left (i32.const ${times}))`, `(loop ${loop}`)
     data.push(`(data (i32.const ${address}) "${toWatHex(bytes)}")`)
     if (after) {
       const wait = waitEvent(after)
@@ -103,6 +111,7 @@ function assembleSteps(steps: readonly GuestStep[]): {
     }
     code.push(
       `(call $send_all (local.get $sock) (i32.const ${address}) (i32.const ${bytes.byteLength}) (i32.const 0) (i32.const 0))`,
+      `(br_if ${loop} (local.tee $left (i32.sub (local.get $left) (i32.const 1)))))`,
     )
     address += bytes.byteLength
   }
@@ -126,9 +135,7 @@ export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Arr
   const { closesWith = WINDOW_TOPLEVEL } = script
   const exits = closesWith === null
   const steps = assembleSteps(exits ? script.steps.concat({ requests: [SYNC] }) : script.steps)
-  const end: GuestEvent = exits
-    ? { object: SYNC_CALLBACK, opcode: WlCallbackEvent.Done }
-    : { object: closesWith, opcode: XdgToplevelEvent.Close }
+  const end: GuestEvent = exits ? SYNCED : { object: closesWith, opcode: XdgToplevelEvent.Close }
 
   const wat = `
 (module
@@ -285,6 +292,7 @@ export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Arr
     (local $sock i32)
     (local $memfd i32)
     (local $serial i32)
+    (local $left i32)
     (if (call $socket (i32.const 3) (i32.const 1) (i32.const 0) (i32.const 0x0100))
       (then (call $proc_exit (i32.const 1)))
     )

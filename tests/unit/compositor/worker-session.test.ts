@@ -186,6 +186,9 @@ function createHarness(webGpuCapable = false) {
 
   const session = new CompositorWorkerSession((msg) => {
     emitted.push(msg)
+    if (!('commitId' in msg)) return
+    const { commitId } = msg
+    queueMicrotask(() => session.handleMessage({ type: WorkerInType.CommitDone, commitId }))
   })
   session.handleMessage({
     type: WorkerInType.Init,
@@ -421,7 +424,6 @@ describe('CompositorWorkerSession', () => {
       await h.waitFor(() => h.emitted.some((m) => m.type === WorkerOutType.SurfaceTreeCommit))
       const tree = h.emitted.find((m) => m.type === WorkerOutType.SurfaceTreeCommit)!
       expect(tree.group).toBe(1)
-      expect(tree.revision).toBe(1)
       expect(tree.updates.map((u) => u.surfaceId)).toEqual([10, 11])
     } finally {
       h.dispose()

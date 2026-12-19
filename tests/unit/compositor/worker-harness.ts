@@ -22,12 +22,22 @@ const DISPLAY_OBJECT = 1
 /** Above every id that a test gives its objects. */
 const FIRST_SYNC_ID = 100_000
 
+/** Rectangles of a buffer that the worker reads, in the memory of the client. */
+export interface PixelRead {
+  readonly offset: number
+  readonly width: number
+  readonly stride: number
+  readonly rects: readonly {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+  }[]
+}
+
 interface ReadRequest {
   readonly id: number
-  readonly request: {
-    readonly width: number
-    readonly rects: readonly { readonly width: number; readonly height: number }[]
-  }
+  readonly request: PixelRead
 }
 
 interface ClientEvent {
@@ -40,17 +50,31 @@ interface ListenerRequest {
   readonly op: string
   readonly id: number
   readonly client: number
+  /** The file to close. */
+  readonly file?: number
   readonly data: Uint8Array
 }
 
 export const pidOf = (client: number) => 10 + client
 
+/** The pixels of each rectangle, row by row, as they are in the memory right now. */
+function copyPixels(memory: Uint32Array, { offset, stride, rects }: PixelRead) {
+  const rows = rects.flatMap((rect) =>
+    Array.from({ length: rect.height }, (_, row) => {
+      const start = (offset + (rect.y + row) * stride) / BYTES_PER_PIXEL + rect.x
+      return Array.from(memory.subarray(start, start + rect.width))
+    }),
+  )
+  return Uint32Array.from(rows.flat())
+}
+
 /**
  * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
  * so `hold(16)` keeps every commit of a 16-pixel-wide buffer reading until `release(16)`.
- * `onEmit` sees each message as the worker sends it.
+ * `page` gets each message as the worker sends it. Without one, every commit shows at once, unless
+ * `holdCommits` keeps them on the page until `finishCommits`.
  */
-export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () => {}) {
+export function createReadGate(page?: (message: WorkerOutMessage) => void) {
   const listener = new MessageChannel()
   const readRects = new MessageChannel()
   const emitted: WorkerOutMessage[] = []
@@ -59,6 +83,13 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
   const sent = new Map<number, Uint8Array[]>()
   const heldWidths = new Set<number>()
   const held: ReadRequest[] = []
+  /** The width of each buffer that the worker asked for pixels of. */
+  const reads: number[] = []
+  const unfinished: number[] = []
+  /** The clients' memory that the worker has open. */
+  const openFiles = new Set<number>()
+  let memory: Uint32Array | null = null
+  let isHoldingCommits = false
   let nextFile = 100
   let nextSync = FIRST_SYNC_ID
 
@@ -78,17 +109,20 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
       return
     }
     if (req.op === 'send') sent.get(req.client)?.push(req.data.slice())
+    if (req.op === 'retainReadFileHandle') openFiles.add(nextFile)
+    if (req.op === 'closeReadFileHandle') openFiles.delete(req.file!)
     const count = req.op === 'send' ? req.data.byteLength : undefined
     listener.port1.postMessage({ op: 'reply', id: req.id, errno: 0, count, file: nextFile++ })
   }
 
   function reply({ id, request }: ReadRequest): void {
     const size = request.rects.reduce((sum, r) => sum + r.width * r.height * BYTES_PER_PIXEL, 0)
-    const buffer = new ArrayBuffer(size)
+    const { buffer } = memory ? copyPixels(memory, request) : new Uint8Array(size)
     readRects.port1.postMessage({ type: 'readRectsReply', id, ok: true, buffer }, [buffer])
   }
 
   readRects.port1.onmessage = ({ data: read }: MessageEvent<ReadRequest>) => {
+    reads.push(read.request.width)
     if (heldWidths.has(read.request.width)) {
       held.push(read)
       return
@@ -96,9 +130,22 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     reply(read)
   }
 
+  function finishCommits(): void {
+    for (const commitId of unfinished.splice(0)) {
+      session.handleMessage({ type: WorkerInType.CommitDone, commitId })
+    }
+  }
+
+  function showCommit(message: WorkerOutMessage): void {
+    if (!('commitId' in message)) return
+    unfinished.push(message.commitId)
+    if (!isHoldingCommits) queueMicrotask(finishCommits)
+  }
+
   const session = new CompositorWorkerSession((message) => {
     emitted.push(message)
-    onEmit(message)
+    const show = page ?? showCommit
+    show(message)
   })
   session.handleMessage({
     type: WorkerInType.Init,
@@ -200,6 +247,8 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
   return {
     session,
     emitted,
+    reads,
+    openFiles,
     connect,
     disconnect,
     push,
@@ -207,6 +256,10 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
     fail,
     events,
     waitFor,
+    /** Reads this memory for the pixels of every buffer, which are all zero without it. */
+    useMemory: (pixels: Uint32Array) => {
+      memory = pixels
+    },
     hold: (width: number) => heldWidths.add(width),
     reading: (count = 1) => waitFor(() => held.length >= count, `${count} held reads`),
     /** Lets the reads of one width go on, or all of them. */
@@ -217,6 +270,11 @@ export function createReadGate(onEmit: (message: WorkerOutMessage) => void = () 
       held.push(...waiting.filter((read) => heldWidths.has(read.request.width)))
       for (const read of waiting) if (!heldWidths.has(read.request.width)) reply(read)
     },
+    holdCommits: () => {
+      isHoldingCommits = true
+    },
+    /** The page is done with what it has. It keeps what comes next, if it did before. */
+    finishCommits,
     dispose: () => {
       session.dispose()
       listener.port1.close()
