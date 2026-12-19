@@ -17,7 +17,7 @@ function touchKeys() {
     keys.render({ keysVisible: true, layers } as unknown as WmFrame, false)
   }
   const inUse = () => !row.hasAttribute('data-covered') && !row.inert
-  return { keys, render, inUse }
+  return { keys, render, inUse, row }
 }
 
 test('the row gives way to the picker’s cards, and comes back with the app', () => {
@@ -43,4 +43,15 @@ test('a console opened over the picker has the row, whichever comes first', () =
   expect(inUse()).toBe(true)
   render(LayerKind.Overview)
   expect(inUse()).toBe(false)
+})
+
+test('disposing touch keys retires their controls and leaves unrelated children alone', () => {
+  const { row, keys } = touchKeys()
+  const stale = row.children[0] as unknown as HTMLButtonElement
+  const sibling = row.ownerDocument.createElement('button')
+  row.append(sibling)
+  keys.dispose()
+  expect(row.children).toHaveLength(1)
+  expect(row.children[0]).toBe(sibling)
+  expect(stale.onclick).toBeNull()
 })

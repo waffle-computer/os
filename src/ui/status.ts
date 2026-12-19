@@ -1,0 +1,40 @@
+export interface Status {
+  readonly text: string
+  readonly titleSuffix?: string
+}
+
+type Listener = (status: Status) => void
+
+/** The latest announcement survives presentation changes, independently of WM frames. */
+export class StatusLine {
+  #value: Status = { text: '' }
+  readonly #listeners = new Set<Listener>()
+
+  get(): Status {
+    return this.#value
+  }
+
+  subscribe(listener: Listener, signal: AbortSignal): void {
+    signal.throwIfAborted()
+    const deliver = (status: Status) => {
+      if (!signal.aborted && status === this.#value) listener(status)
+    }
+    const remove = () => this.#listeners.delete(deliver)
+    this.#listeners.add(deliver)
+    signal.addEventListener('abort', remove, { once: true })
+    try {
+      deliver(this.#value)
+    } catch (error) {
+      remove()
+      signal.removeEventListener('abort', remove)
+      throw error
+    }
+  }
+
+  announce(text: string, titleSuffix?: string): void {
+    if (text === this.#value.text && titleSuffix === this.#value.titleSuffix) return
+    const value = { text, titleSuffix }
+    this.#value = value
+    for (const listener of Array.from(this.#listeners)) listener(value)
+  }
+}

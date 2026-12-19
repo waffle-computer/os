@@ -4,6 +4,7 @@ import { mapKeyboardCodeToEvdev } from '../../src/wm'
 import { installBinary, screen, submit } from './console'
 import { openDesktop } from './desktop'
 import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
+import { promptConsumer, switchPrompts } from './prompt-consumer'
 import { test } from './workspace'
 
 const APP = '/home/user/wl-input'
@@ -50,6 +51,12 @@ async function clipboardAt(field: Locator) {
 }
 
 async function editOutside(page: Page) {
+  await page.evaluate(() => {
+    const field = document.createElement('input')
+    field.setAttribute('aria-label', 'Other application')
+    Object.assign(field.style, { position: 'fixed', top: '0', left: '0', zIndex: '9999' })
+    document.body.append(field)
+  })
   const field = page.getByLabel('Other application')
   await field.click()
   await page.keyboard.type(KEY)
@@ -59,9 +66,28 @@ async function editOutside(page: Page) {
   await clipboardAt(field)
 }
 
+async function cancelPower(page: Page, activation: string, custom: boolean) {
+  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Power off' }).click()
+  const dialog = page.getByRole('alertdialog')
+  const cancel = dialog.getByRole('button', { name: 'Cancel' })
+  if (custom) {
+    const field = dialog.getByLabel('Private note')
+    await field.press(KEY)
+    await expect(field).toHaveValue(KEY)
+    await clipboardAt(field)
+  }
+  await cancel.focus()
+  await page.keyboard.press(KEY)
+  await clipboardAt(cancel)
+  await page.keyboard.press(activation)
+  await expect(dialog).toBeHidden()
+}
+
 test('a selected Wayland app releases a held key but leaves host typing and clipboard alone', async ({
   page,
 }) => {
+  await promptConsumer(page)
   const desktop = await openDesktop(page)
   await installBinary(page, APP, await buildWaylandInteractiveGuestWasm())
   await submit(page, APP)
@@ -77,12 +103,6 @@ test('a selected Wayland app releases a held key but leaves host typing and clip
   const id = await selected()
   const frame = page.locator('.wayland-window')
   const fill = frame.getByRole('button', { name: /^(Maximize|Restore)/ })
-  await page.evaluate(() => {
-    const field = document.createElement('input')
-    field.setAttribute('aria-label', 'Other application')
-    Object.assign(field.style, { position: 'fixed', top: '0', left: '0', zIndex: '9999' })
-    document.body.append(field)
-  })
   const trace = await inputTrace(page)
   try {
     await page.keyboard.down(KEY)
@@ -95,6 +115,13 @@ test('a selected Wayland app releases a held key but leaves host typing and clip
     await fill.focus()
     await page.keyboard.press('Space')
     await expect(fill).toHaveAttribute('aria-pressed', 'false')
+    await cancelPower(page, 'Enter', false)
+    expect(await selected()).toBe(id)
+    await switchPrompts(page, 'Custom')
+    await cancelPower(page, 'Space', true)
+    expect(await selected()).toBe(id)
+    await switchPrompts(page, 'Stock')
+    await cancelPower(page, 'Space', false)
     await editOutside(page)
     expect(await selected()).toBe(id)
     // A late input from the offstage IME cannot type over another field.

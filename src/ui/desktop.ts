@@ -20,11 +20,19 @@ import {
   type WindowConfigure,
 } from '../wm'
 import { TouchKeys, type KeyTarget } from './accessory'
-import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
+import { defaultPrompts } from './defaults'
+import {
+  ConfirmBar,
+  type PromptPresentation,
+  bindLiveConfirmations,
+  LiveConfirm,
+  Recovery,
+  StatusLine,
+  type ConfirmRequestOptions,
+} from './index'
 import { setController, type ShellController, type ShellSnapshot } from './controller'
 import { EarlyField } from './early-field'
 import { EarlyInput, type InputSink } from './early-input'
-import { bindLiveConfirmations, LiveConfirm, Recovery, StatusLine } from './recovery'
 import { ConsoleUi } from './shell/console-mode'
 import { DesktopUi } from './shell/desktop-mode'
 import { resolveShellMode } from './shell/mode'
@@ -90,11 +98,16 @@ export function desktop(): Promise<void> {
   return startShell(resolveShellMode(location.search, () => localStorage))
 }
 
+interface ShellOptions extends Pick<EngineInit, 'titleBarHeightPx'> {
+  readonly prompts?: PromptPresentation
+}
+
 /** Starts Console mode or Desktop mode and boots the workspace. */
 export async function startShell(
   mode: ShellModeValue,
-  { titleBarHeightPx }: Pick<EngineInit, 'titleBarHeightPx'> = {},
+  presentation: ShellOptions = {},
 ): Promise<void> {
+  const { titleBarHeightPx } = presentation
   if (titleBarHeightPx !== undefined) validateTitleBarHeight(titleBarHeightPx)
   const elements: ShellElements = {
     main: document.querySelector<HTMLElement>('main')!,
@@ -115,11 +128,17 @@ export async function startShell(
     standIn: () => (shell ? shell.consoleTyping : toFirst),
     controlChanged: (armed) => shell?.controlChanged(armed),
   }
-  const console = await openConsole(mount, options).catch((error: unknown) => {
+  const setup = new AbortController()
+  try {
+    const console = await openConsole(mount, options)
+    setup.signal.addEventListener('abort', () => console.dispose(), { once: true })
+    shell = new Shell(mode, elements, console, { first, field }, presentation, setup.signal)
+  } catch (error) {
+    setup.abort()
     field.remove()
+    delete elements.main.dataset.shell
     throw error
-  })
-  shell = new Shell(mode, elements, console, { first, field }, titleBarHeightPx)
+  }
   void shell.load()
 }
 
@@ -141,7 +160,7 @@ class Shell implements ShellWmCallbacks {
   readonly #recovery: Recovery
   readonly #terminals: Terminals
   readonly #ui: ShellUi
-  readonly #abort = new AbortController()
+  #closingPrompt = false
   readonly #keys: TouchKeys
   #session: Session | undefined
   readonly #startup = new SessionStart(
@@ -165,31 +184,42 @@ class Shell implements ShellWmCallbacks {
     elements: ShellElements,
     console: View,
     typing: Typing,
-    titleBarHeightPx?: number,
+    { titleBarHeightPx, prompts = defaultPrompts }: ShellOptions,
+    signal: AbortSignal,
   ) {
     this.#mode = mode
     this.#elements = elements
     this.#keys = new TouchKeys(elements.touchKeys, elements.main, () => this.#keyTarget())
+    signal.addEventListener('abort', () => this.#keys.dispose(), { once: true })
     this.#wm = new ShellWm(
       elements.stage,
       elements.main,
       this.#keys,
       mode,
       this,
-      this.#abort.signal,
+      signal,
       titleBarHeightPx,
     )
-    this.#bar = new ConfirmBar(
-      elements.main,
+    this.#bar = new ConfirmBar({
+      open: (id) => this.#wm.openLayer(confirmLayer(id)),
+      close: (id) => this.#closePrompt(id),
+    })
+    const status = new StatusLine()
+    prompts(
       {
-        open: (id) => this.#wm.openLayer(confirmLayer(id)),
-        close: (id) => this.#wm.closeLayer(id),
+        status,
+        statusElement: elements.status,
+        bar: this.#bar,
+        parent: elements.main,
+        before: elements.stage,
+        keys: this.#wm.keys,
+        pageKeys: true,
+        onHide: () => {
+          if (document.activeElement === document.body) this.#restoreFocus()
+        },
       },
-      this.#wm.keys,
-      () => this.#restoreFocus(),
-      elements.stage,
+      signal,
     )
-    const status = new StatusLine(elements.status)
     this.#recovery = new Recovery(this.#bar, status, {
       isCurrent: (state) => this.#session?.state === state,
       reload: (state) => void this.#session?.reloadUpdate(state),
@@ -221,15 +251,18 @@ class Shell implements ShellWmCallbacks {
       wm: this.#wm,
       terminals: this.#terminals,
       bar: this.#bar,
-      signal: this.#abort.signal,
+      signal,
       newTerminal: () => this.#terminals.open(),
       confirmClipboard: () => void this.#compositor?.confirmPendingClipboardExport(),
       power: (powerMode, confirm) => void this.#power(powerMode, confirm),
     }
     this.#ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
-    status.onChange = (text) => this.#ui.status(text)
+    status.subscribe(({ text, titleSuffix }) => {
+      document.title = titleSuffix ? `Waffle OS · ${titleSuffix}` : 'Waffle OS'
+      this.#ui.status(text)
+    }, signal)
     const { frame } = this.#wm.engine
-    frame.subscribe(() => this.#renderKeys(), this.#abort.signal)
+    frame.subscribe(() => this.#renderKeys(), signal)
     this.#renderKeys()
     fitViewport(elements, () => this.#fit())
     setController(this.#controller())
@@ -281,7 +314,28 @@ class Shell implements ShellWmCallbacks {
   }
 
   focusRefreshed(focusedId: string): void {
+    const { main } = this.#elements
+    const { activeElement, body } = main.ownerDocument
+    if (
+      this.#closingPrompt &&
+      activeElement &&
+      activeElement !== body &&
+      !main.contains(activeElement)
+    )
+      return
     this.#restoreDomFocus(focusedId)
+  }
+
+  /** Isolate the layer's automatic refresh from deliberate focus commands. */
+  #closePrompt(id: string): void {
+    this.#wm.engine.afterRun(() => {
+      this.#closingPrompt = true
+      try {
+        this.#wm.closeLayer(id)
+      } finally {
+        this.#closingPrompt = false
+      }
+    })
   }
 
   closeRequested(id: string): void {

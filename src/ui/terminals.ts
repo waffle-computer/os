@@ -69,7 +69,9 @@ function isLive(session: Session, bootId: number | undefined): boolean {
 
 /** Opens the `/dev/console` view in `mount` before any session exists. */
 export async function openConsole(mount: HTMLElement, options: ConsoleOptions): Promise<View> {
-  keepFocusOnPress(mount)
+  const listeners = new AbortController()
+  const { signal } = listeners
+  keepFocusOnPress(mount, signal)
   const live = () => options.session()
   const attached = () => live()?.state.phase === Phase.Ready && Boolean(live()?.attached)
   const own: InputSink = (bytes) => live()?.writeInput(bytes) ?? Promise.resolve()
@@ -80,11 +82,24 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
     writeReply: (bytes) => live()?.writeReply(bytes) ?? Promise.resolve(),
     controlChanged: (armed) => options.controlChanged(armed),
     report: (error) => console.notice(describe(error)),
+  }).catch((error: unknown) => {
+    listeners.abort()
+    throw error
   })
-  mount.addEventListener('click', (event) => {
-    if (event.target === mount) console.focus()
-  })
-  return console
+  mount.addEventListener(
+    'click',
+    (event) => {
+      if (event.target === mount) console.focus()
+    },
+    { signal },
+  )
+  return {
+    ...console,
+    dispose() {
+      listeners.abort()
+      console.dispose()
+    },
+  }
 }
 
 /**
@@ -92,10 +107,14 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
  * manager: a compatibility `mousedown` there never blurs the input, and (once the view is open) a
  * tap there focuses it.
  */
-function keepFocusOnPress(mount: HTMLElement): void {
-  mount.addEventListener('mousedown', (event) => {
-    if (event.target === mount) event.preventDefault()
-  })
+function keepFocusOnPress(mount: HTMLElement, signal: AbortSignal): void {
+  mount.addEventListener(
+    'mousedown',
+    (event) => {
+      if (event.target === mount) event.preventDefault()
+    },
+    { signal },
+  )
 }
 
 /**
