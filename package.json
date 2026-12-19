@@ -21,7 +21,7 @@
     "ghostty-webgpu": "0.3.45"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.2",
+    "@playwright/test": "1.66.1",
     "@shaulavo/standards": "0.2.20",
     "@types/bun": "1.4.4",
     "get-port": "7.1.0",

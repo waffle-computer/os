@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
+import { Errno, VfsErrnoError } from '@waffle-os/runtime'
 import { manifest } from '../../scripts/manifest'
 import { fetchVerifiedBytes } from '../../scripts/release-pin'
 import { CURRENT, imagePath } from '../../src/session/catalog'
@@ -8,6 +8,7 @@ import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
 import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
+import { intercept, nextSettlement } from './fixtures/publication'
 
 const catalog = await manifest()
 const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
@@ -39,18 +40,16 @@ function release(revision: string, names: readonly ReleaseUnit[]) {
   const urls = Object.fromEntries(units.map((unit) => [unit.name, dataUrl(unit.name)]))
   return { ...catalog, id: revision.repeat(64), units, urls }
 }
-function intercept(fs: ReturnType<typeof fixture>['fs'], wrap: (root: RootedFilesystem) => void) {
-  const open = fs.root
-  fs.root = async (...args) => {
-    const root = await open(...args)
-    wrap(root)
-    return root
-  }
-}
+
 async function original() {
   const app = fixture(release('a', ['echo', 'clear']))
   await app.session.open()
+  // Echo and clear can arrive in separate batches. Wait for the one that installed both.
+  const settled = nextSettlement(app.fs, () =>
+    app.session.listPrograms().every((unit) => unit.state.kind === 'installed'),
+  )
   await app.session.installProgram('base')
+  await settled
   const { generation } = await app.session.status()
   await app.session.close()
   app.platform.image = release('b', ['clear', 'cat'])

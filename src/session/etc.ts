@@ -46,6 +46,7 @@ export const DEFAULT_INIT_TOML = [
   `PATH = "${DEFAULT_PATH}"`,
   `HOME = "${HOME}"`,
   `SHELL = "${DEFAULT_SHELL}"`,
+  'LANG = "C.UTF-8"',
   `TERM = "${DEFAULT_TERM}"`,
   `TERMCAP = "${DEFAULT_TERMCAP_TOML}"`,
   'XDG_RUNTIME_DIR = "/run/user/1000"',
