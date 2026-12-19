@@ -36,12 +36,14 @@ class BarSpy {
   }
 }
 
-function setup() {
+function setup(isCurrent: (state: State | undefined) => boolean = () => true) {
   const bar = new BarSpy()
   const doc = { title: '' }
   const statusEl = { textContent: '', ownerDocument: doc } as unknown as HTMLElement
   const calls: string[] = []
   const recovery = new Recovery(bar as unknown as ConfirmBar, new StatusLine(statusEl), {
+    isCurrent,
+    reload: () => calls.push('reload'),
     reopen: () => calls.push('reopen'),
     eraseWorkspace: () => calls.push('erase'),
     startFresh: () => calls.push('fresh'),
@@ -336,4 +338,102 @@ describe('Recovery', () => {
     banner.actions[0]!.onClick()
     expect(calls).toEqual(['reopen'])
   })
+})
+
+test('a replaced Failed object invalidates its actions even before the new state is rendered', () => {
+  let state: State = { phase: Phase.Failed, remedy: Remedy.Reload, message: 'Network failed' }
+  const { recovery, bar, calls } = setup((candidate) => candidate === state)
+  recovery.render(state)
+  const old = only(bar)
+  expect(old.title).toBe('Waffle was updated')
+  expect(old.actions.map((action) => action.label)).toEqual(['Reload'])
+  expect(old.actions[0]?.commands).toBeUndefined()
+  state = { ...state }
+  run(old.actions[0])
+  recovery.booting()
+  recovery.render(state)
+  run(old.actions[0])
+  expect(calls).toEqual([])
+  run(bar.banners.at(-1)!.actions[0])
+  expect(calls).toEqual(['reload'])
+})
+
+function offerFixture() {
+  const { bar, recovery } = setup()
+  const attempts: number[] = []
+  const saving = Promise.withResolvers<void>()
+  const session = {
+    state: { phase: Phase.Ready, bootId: 1 } as State,
+    saveAndReload(id: number) {
+      attempts.push(id)
+      return saving.promise
+    },
+  }
+  const shown = () => bar.banners.at(-1)!
+  return { bar, recovery, shown, attempts, saving, session }
+}
+
+for (const first of [true, false]) {
+  test(`a refusal arriving ${first ? 'before' : 'after'} an update stays visible until dismissed`, () => {
+    const { bar, recovery, session, shown, attempts } = offerFixture()
+    if (first) recovery.notice('Terminal refused')
+    recovery.offer(session, 'Could not load')
+    if (!first) recovery.notice('Terminal refused')
+    expect(shown().title).toBe('Terminal refused')
+    run(shown().actions[0])
+    const update = shown()
+    expect(update.title).toBe('Waffle was updated')
+    expect(update.takeFocus).toBeUndefined()
+    expect(update.actions.map((action) => action.label)).toEqual(['Later', 'Save and reload'])
+    expect(update.actions.some((action) => action.commands)).toBe(false)
+    run(update.actions[0])
+    expect(bar.activeId).toBeUndefined()
+    run(update.actions[1])
+    expect(attempts).toEqual([])
+    recovery.offer(session, 'Another failure')
+    expect(shown().detail).toContain('Another failure')
+    recovery.booting()
+    expect(bar.activeId).toBeUndefined()
+  })
+}
+
+test('replacing controls during a save keeps one action and presents a failed preflight once', async () => {
+  const { recovery, session, shown, attempts, saving } = offerFixture()
+  recovery.offer(session, 'Could not load')
+  const accept = shown().actions[1]
+  run(accept)
+  run(accept)
+  expect(shown().actions).toEqual([])
+  recovery.notice('Terminal refused')
+  run(shown().actions[0])
+  expect(shown().actions).toEqual([])
+  session.state = { ...session.state, saveError: 'The disk is full' }
+  recovery.live(session.state, ShellReadiness.Ready)
+  saving.resolve()
+  await saving.promise
+  expect(shown().detail).toContain('The disk is full')
+  expect(shown().actions[1]?.label).toBe('Save and reload')
+  expect(attempts).toEqual([1])
+  session.state = { ...session.state, bootId: 2 }
+  run(shown().actions[1])
+  expect(attempts).toEqual([1])
+})
+
+test('a safe close awaiting navigation does not offer Boot', () => {
+  const { bar, recovery, calls } = setup()
+  recovery.render({
+    phase: Phase.Closed,
+    reloading: true,
+    synced: true,
+    haltReason: HaltReason.PowerOff,
+  })
+  expect(bar.activeId).toBeUndefined()
+  expect(calls).toEqual([])
+})
+
+test('a late terminal refusal cannot replace blocking recovery', () => {
+  const { recovery, bar } = setup()
+  recovery.render({ phase: Phase.Failed, remedy: Remedy.Reload, message: 'Module unavailable' })
+  recovery.notice('A retired terminal refused')
+  expect(only(bar).actions[0]!.label).toBe('Reload')
 })

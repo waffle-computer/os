@@ -25,6 +25,7 @@ export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
 export const Remedy = {
   Retry: 'retry',
+  Reload: 'reload',
   EraseWorkspace: 'erase-workspace',
   /** Reload after a clear or check storage without erasing anything. */
   StartFresh: 'start-fresh',
@@ -62,6 +63,8 @@ export interface State {
   readonly haltReason?: HaltReason
   readonly synced?: boolean
   readonly closing?: boolean
+  /** Closed and saved. No boot action while the browser leaves this document. */
+  readonly reloading?: boolean
   readonly resetFailed?: boolean
   /** Booting or Following: what the tab is waiting for; `message` says it for the user. */
   readonly wait?: Wait

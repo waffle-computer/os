@@ -1,7 +1,8 @@
+import { RELOAD, UPDATED } from '../update/panic'
 import type { Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
-import { describe } from '../session/storage'
+import { describe, sentences } from '../session/storage'
 import {
   BannerCommand,
   summarizeHeldPaths,
@@ -37,7 +38,19 @@ export const LiveConfirm = {
 /** Something to tell the user over a live shell, such as why the boot is a fresh one. */
 export const NOTICE = 'notice'
 
+const UPDATE = 'update'
+
+interface Offer {
+  readonly session: Pick<Session, 'state' | 'saveAndReload'>
+  readonly bootId: number
+  readonly detail: string
+  saving: boolean
+}
+
 const RecoveryAction = {
+  Reload: 'reload',
+  Save: 'save-reload',
+  Later: 'later',
   Boot: 'boot',
   Retry: 'retry',
   Erase: 'erase',
@@ -83,6 +96,8 @@ export class StatusLine {
 }
 
 export interface RecoveryActions {
+  isCurrent(state: State | undefined): boolean
+  reload(state: State): void
   /** Boots the workspace again from a clean console. */
   reopen(): void
   /** Erases a damaged workspace, then boots an empty one. */
@@ -123,6 +138,9 @@ export class Recovery {
   readonly #status: StatusLine
   readonly #actions: RecoveryActions
   #resetRetry: AbortController | undefined
+  #failure?: State
+  #offer?: Offer
+  #notice = false
 
   constructor(bar: ConfirmBar, status: StatusLine, actions: RecoveryActions) {
     this.#bar = bar
@@ -136,7 +154,7 @@ export class Recovery {
    * every shell mode. A boot the session started by itself leaves no older banner behind.
    */
   booting(state?: Pick<State, 'message' | 'wait'>): void {
-    this.#bar.dismissBanner(NOTICE)
+    this.#retire()
     const message = state?.message ?? Text.Booting
     if (state?.wait === undefined) {
       this.#progress(message)
@@ -147,12 +165,15 @@ export class Recovery {
   }
 
   resetting(): void {
+    this.#retire()
     this.#progress(Text.Resetting)
   }
 
   /** The system is up. "Ready" says more: the terminal in view has a `shell` that takes typing. */
   live(state: State, shell: ShellReadiness): void {
+    if (this.#failure || (this.#offer && this.#offer.bootId !== state.bootId)) this.#retire()
     this.#progress(withMessage(state, liveStatus(state, shell)))
+    if (this.#offer && !this.#notice && !this.#offer.saving) this.#showOffer(this.#offer)
   }
 
   /**
@@ -166,6 +187,8 @@ export class Recovery {
 
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
   notice(message: string): void {
+    if (this.#failure) return
+    this.#notice = true
     this.#bar.showBanner({
       id: NOTICE,
       title: message,
@@ -173,10 +196,93 @@ export class Recovery {
         {
           id: RecoveryAction.Dismiss,
           label: 'Dismiss',
-          onClick: () => this.#bar.dismissBanner(NOTICE),
+          onClick: () => {
+            this.#notice = false
+            this.#bar.dismissBanner(NOTICE)
+            if (this.#offer) this.#showOffer(this.#offer)
+          },
         },
       ],
     })
+  }
+
+  /** The page keeps a verified offer behind a terminal refusal or a pending confirmation. */
+  offer(session: Offer['session'], detail: string): void {
+    const { bootId, phase, parked } = session.state
+    if (
+      this.#failure ||
+      phase !== Phase.Ready ||
+      bootId === undefined ||
+      parked ||
+      this.#offer?.saving
+    )
+      return
+    this.#offer = { session, bootId, detail, saving: false }
+    this.#showOffer(this.#offer)
+  }
+
+  #showOffer(offer: Offer): void {
+    if (this.#notice || this.#offer !== offer) return
+    const { state } = offer.session
+    if (state.phase !== Phase.Ready || state.bootId !== offer.bootId || state.parked) {
+      this.#bar.dismissBanner(UPDATE)
+      return
+    }
+    const actions = [
+      { id: RecoveryAction.Later, label: 'Later', onClick: () => this.#accept(offer, false) },
+      {
+        id: RecoveryAction.Save,
+        label: 'Save and reload',
+        primary: true,
+        onClick: () => this.#accept(offer, true),
+      },
+    ]
+    this.#bar.showBanner({
+      id: UPDATE,
+      title: offer.saving ? 'Saving…' : UPDATED,
+      detail: sentences(
+        state.saveError ?? offer.detail,
+        'Save edits in open programs first. Reloading closes all programs.',
+      ),
+      actions: offer.saving ? [] : actions,
+    })
+  }
+
+  #accept(offer: Offer, save: boolean): void {
+    if (offer !== this.#offer || this.#notice || offer.saving) return
+    const { session, bootId } = offer
+    if (
+      session.state.phase !== Phase.Ready ||
+      session.state.bootId !== bootId ||
+      session.state.parked
+    )
+      return
+    if (!save) {
+      this.#offer = undefined
+      this.#bar.dismissBanner(UPDATE)
+      return
+    }
+    offer.saving = true
+    this.#showOffer(offer)
+    void session.saveAndReload(bootId).then(() => {
+      offer.saving = false
+      this.#showOffer(offer)
+    })
+  }
+
+  #retire(): void {
+    this.#offer = undefined
+    this.#failure = undefined
+    this.#notice = false
+    this.#bar.dismissBanner(NOTICE)
+    this.#bar.dismissBanner(UPDATE)
+  }
+
+  updated(detail: string, reload: () => void): void {
+    this.#status.announce(UPDATED)
+    this.#banner(UPDATE, UPDATED, detail, [
+      { id: RecoveryAction.Reload, label: RELOAD, primary: true, onClick: reload },
+    ])
   }
 
   /** The session module could not load (no isolation, no secure context, ...). */
@@ -187,6 +293,16 @@ export class Recovery {
 
   /** Renders a state other than Booting, Resetting and Ready. */
   render(state: State): void {
+    this.#retire()
+    this.#failure = state
+    if (state.reloading) {
+      this.#progress('Loading the page again.')
+      return
+    }
+    if (state.remedy === Remedy.Reload) {
+      this.updated(sentences(state.message, state.detail), () => this.#actions.reload(state))
+      return
+    }
     if (state.phase === Phase.Closed) {
       this.#closed(state)
       return
@@ -222,6 +338,7 @@ export class Recovery {
 
   /** Aborts a pending failed-reset question (the session is stopping). */
   cancel(): void {
+    this.#retire()
     this.#resetRetry?.abort()
     this.#resetRetry = undefined
   }
@@ -245,7 +362,7 @@ export class Recovery {
 
   #closed(state: State): void {
     if (state.haltReason === HaltReason.Reboot && !state.saveError && !state.message) {
-      this.#actions.reopen()
+      if (this.#actions.isCurrent(state)) this.#actions.reopen()
       return
     }
     // A superseded runtime is on its way back through presence: it follows or boots from disk.
@@ -327,7 +444,14 @@ export class Recovery {
     detail: string | undefined,
     actions: readonly BannerAction[],
   ): void {
-    this.#bar.showBanner({ id, title, detail, actions, takeFocus: true })
+    const failure = this.#failure
+    const guarded = actions.map((action) => ({
+      ...action,
+      onClick: () => {
+        if (failure === this.#failure && this.#actions.isCurrent(failure)) action.onClick()
+      },
+    }))
+    this.#bar.showBanner({ id, title, detail, actions: guarded, takeFocus: true })
   }
 
   async #failedReset(message: string): Promise<void> {
@@ -346,7 +470,7 @@ export class Recovery {
         },
         abort.signal,
       )
-      if (abort.signal.aborted) return
+      if (abort.signal.aborted || !this.#actions.isCurrent(this.#failure)) return
       await this.#actions.settleFailedReset(retry)
     } catch (error) {
       if (!abort.signal.aborted) this.#actions.report(describe(error))
