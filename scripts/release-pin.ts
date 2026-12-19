@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
-export const RELEASE_SCHEMA = 'waffle-program-release/4'
-export const RELEASE_TAG = 'programs-v0.0.39'
+export const RELEASE_SCHEMA = 'waffle-program-release/5'
+export const RELEASE_TAG = 'programs-v0.0.41'
 export const RELEASE_ORIGIN = 'https://packages.waffleos.dev'
 export const RELEASE_BASE = `${RELEASE_ORIGIN}/v1/program-releases/${RELEASE_TAG}/`
 export const CATALOG_URL = `${RELEASE_BASE}catalog.json`
-export const CATALOG_SHA256 = '5de58d6a23f4d93fab298b324fb6cd5df965891fcdb7b994927141d58723ccd5'
+export const CATALOG_SHA256 = 'b3691915ef109c02ea714ec034edcb08093c4e4b1a03a9651617440503bf17cf'
 export const HOST_INTERFACE = 8
 export const CATALOG_MAX_BYTES = 16 * 1024 * 1024
 
@@ -54,9 +54,7 @@ export interface CatalogProgram {
   readonly prepared: PreparedReceipt
 }
 
-export interface CatalogPythonDescriptor {
-  readonly revision: string
-  readonly argv0: string
+export interface CatalogPayloadDescriptor {
   readonly compressedBytes: number
   readonly compressedSha256: string
   readonly tarBytes: number
@@ -64,15 +62,26 @@ export interface CatalogPythonDescriptor {
   readonly payloadBytes: number
 }
 
+/** A gzipped tar of files that a family's programs read, unpacked below `mountPath`. */
+export interface CatalogPayload {
+  readonly name: string
+  readonly filename: string
+  readonly mountPath: string
+  readonly descriptor: CatalogPayloadDescriptor
+}
+
+/** A payload of another family that this family's programs read. */
+export interface CatalogRequirement {
+  readonly family: string
+  readonly payload: string
+}
+
 export interface CatalogFamily {
   readonly name: string
   readonly programs: readonly CatalogProgram[]
   readonly artifacts: readonly CatalogArtifact[]
-  readonly python?: {
-    readonly producer: string
-    readonly stdlib: string
-    readonly descriptor: CatalogPythonDescriptor
-  }
+  readonly payloads: readonly CatalogPayload[]
+  readonly requires: readonly CatalogRequirement[]
 }
 
 export interface ProgramReleaseCatalog {
