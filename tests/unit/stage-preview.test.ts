@@ -13,6 +13,7 @@ import {
   stagePreview,
   type StagedDemoManifest,
 } from '../../scripts/stage-preview.ts'
+import { expectNoClear } from './fixtures/storage-responses'
 
 const tempDirs: string[] = []
 
@@ -83,15 +84,7 @@ test('the standalone staged server refuses old requests to clear site data', asy
   const staged = (await import(join(target, 'server.ts'))) as { preview: typeof preview }
   const server = staged.preview(join(target, 'dist'), 0)
   try {
-    const response = await fetch(new URL('/clear-site-data', server.url), {
-      method: 'POST',
-      headers: { 'Sec-Fetch-Site': 'same-origin' },
-    })
-    expect(response.status).toBe(405)
-    expect(response.headers.has('Clear-Site-Data')).toBe(false)
-    const home = await fetch(server.url)
-    expect(home.status).toBe(200)
-    expect(home.headers.has('Clear-Site-Data')).toBe(false)
+    await expectNoClear(server.url, 405)
   } finally {
     await server.stop(true)
   }
