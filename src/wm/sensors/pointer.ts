@@ -142,7 +142,7 @@ type Gesture = PendingGesture | HeldGesture | ResizeGesture
 /** An Alt+Shift press, which the app under it never hears of. */
 interface Grab {
   readonly pointerId: number
-  /** The button is down. Once it is up, only the click is left to come. */
+  /** Some button is down. Once none is, only a click is left to come. */
   down: boolean
 }
 
@@ -382,12 +382,11 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /**
-   * Whether a mouse event is one that the grab leads to: a mousedown with its button `down`, or a
-   * click after that. Neither says which pointer it is from, but it comes right after that one's.
+   * Whether a mousedown or click is one that the grab leads to. Neither says which pointer it is
+   * from, but it comes right after that one's.
    */
-  #fromGrab(down: boolean): boolean {
-    const grab = this.#grab
-    return grab?.down === down && grab.pointerId === this.#tracked?.pointerId
+  get #fromGrab(): boolean {
+    return this.#grab !== null && this.#grab.pointerId === this.#tracked?.pointerId
   }
 
   /** The pointer is down in a window. While one drags or resizes, no other takes its place. */
@@ -459,8 +458,7 @@ export class PointerSensor implements EventListenerObject {
     const { pointerId } = event
     const down = isPrimaryDown(event)
     this.#track(event, down)
-    const grab = this.#grab?.pointerId === pointerId ? this.#grab : null
-    if (grab) event.stopPropagation()
+    this.#keepGrabbed(event)
     // The button came up where this document saw no pointerup (an uncaptured pointer released
     // outside the viewport).
     const lost = !down && !isTouch(event)
@@ -468,7 +466,13 @@ export class PointerSensor implements EventListenerObject {
     if (gesture?.pointerId === pointerId) this.#follow(gesture, event, lost)
     if (!lost) return
     this.#release(pointerId, false)
-    if (grab) this.#grab = null
+  }
+
+  /** The app under a grab hears of no move, until one with every button up says that it is over. */
+  #keepGrabbed(event: PointerEvent): void {
+    if (this.#grab?.pointerId !== event.pointerId) return
+    if (this.#grab.down) event.stopPropagation()
+    if (event.buttons === 0) this.#grab = null
   }
 
   #follow(gesture: Gesture, event: PointerEvent, lost: boolean): void {
@@ -595,7 +599,7 @@ export class PointerSensor implements EventListenerObject {
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     // Compatibility mousedown on chrome or terminal padding must not blur the focused input.
     const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
-    const grabbed = this.#fromGrab(true)
+    const grabbed = this.#fromGrab
     if (grabbed) event.stopPropagation()
     if (chrome || padding || grabbed) event.preventDefault()
   }
@@ -615,10 +619,10 @@ export class PointerSensor implements EventListenerObject {
    */
   #onClick(event: Event): void {
     const hit = hitPart(event.target)
-    const grabbed = this.#fromGrab(false)
+    const grabbed = this.#fromGrab
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
-    if (grabbed) this.#grab = null
+    if (grabbed && !this.#grab?.down) this.#grab = null
     if (!hit) return
     if ((grabbed || suppressed === hit.windowId) && (event as MouseEvent).detail !== 0) {
       event.preventDefault()
