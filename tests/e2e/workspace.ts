@@ -38,10 +38,12 @@ export async function screen(page: Page) {
   })
 }
 
+export const BOOT_TIMEOUT_MS = 60_000
+
 export async function ready(page: Page) {
-  await expect(page.getByRole('status')).toContainText('Ready', { timeout: 60_000 })
+  await expect(page.getByRole('status')).toContainText('Ready', { timeout: BOOT_TIMEOUT_MS })
   await expect(page.getByRole('status')).toContainText('/home/user · OPFS')
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$$/)
+  await expect.poll(() => screen(page), { timeout: BOOT_TIMEOUT_MS }).toMatch(/~ \$$/)
 }
 
 /** `url` with the shell mode pinned, unless it already names one. */
@@ -96,7 +98,7 @@ export async function loaded(page: Page) {
     (source) =>
       performance.getEntriesByType('resource').some((entry) => new RegExp(source).test(entry.name)),
     SESSION_MODULE.source,
-    { timeout: 60_000 },
+    { timeout: BOOT_TIMEOUT_MS },
   )
 }
 
@@ -123,6 +125,24 @@ export async function sessionState(page: Page) {
   }))
 }
 
+export async function waitForReboot(
+  page: Page,
+  previous: number | undefined,
+  timeout = BOOT_TIMEOUT_MS,
+) {
+  if (previous === undefined) throw new Error('Missing boot ID before reboot')
+  await expect
+    .poll(
+      async () => {
+        const state = await sessionState(page)
+        if (state.phase === Phase.Failed) throw new Error(state.message)
+        return state
+      },
+      { timeout },
+    )
+    .toMatchObject({ phase: Phase.Ready, bootId: previous + 1 })
+}
+
 export async function phase(page: Page) {
   return (await sessionState(page)).phase
 }
@@ -130,22 +150,10 @@ export async function phase(page: Page) {
 /** Opens `url` in a second page of the leader's browser and waits until it follows the leader. */
 export async function follower(leader: Page, url = '/') {
   const page = await leader.context().newPage()
-  await page.goto(url)
+  await navigate(page, url)
   await loaded(page)
   await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Following)
   return page
-}
-
-/** Holds every request for `glob` until `release`, so a test can act while the page waits for it. */
-export async function holdAsset(page: Page, glob: string) {
-  const gate = Promise.withResolvers<void>()
-  let count = 0
-  await page.route(glob, async (route) => {
-    count++
-    await gate.promise
-    await route.continue()
-  })
-  return { count: () => count, release: gate.resolve }
 }
 
 /**

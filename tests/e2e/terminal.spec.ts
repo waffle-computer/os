@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import { navigate } from './navigation'
 import { current, halted, ready, reset, test } from './workspace'
 import { command, launched, paste, screen, start, submit } from './console'
 
@@ -102,7 +103,7 @@ test('without WebGPU the fallback paints the terminal and accepts commands', asy
 
 test('Enter retries a terminal panic and clears the fallback', async ({ page }) => {
   await page.route('**/ghostty-vt-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
-  await page.goto('/')
+  await navigate(page, '/')
   await expect(page.locator('#panic')).toContainText('Kernel panic')
   await expect(page.locator('#panic')).toBeVisible()
   await page.keyboard.press('Enter')
