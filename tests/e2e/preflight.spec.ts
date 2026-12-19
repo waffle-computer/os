@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { navigate } from './navigation'
 import { confirmBar, expectNoHostPrompt, ready, SESSION_MODULE, test } from './workspace'
 
 /** The failure is offered once, in the confirm bar, with a Retry that holds keyboard focus. */
@@ -18,7 +19,7 @@ test('no isolation refuses startup with recovery instructions', async ({ page })
     delete headers['cross-origin-embedder-policy']
     await route.fulfill({ response, headers })
   })
-  await page.goto('/')
+  await navigate(page, '/')
   await expect(page.getByRole('status')).toContainText('Cross-origin isolation')
   await expect(page.getByRole('status')).toContainText('HTTPS')
   await expectRetryBanner(page, 'Cross-origin isolation')
@@ -28,7 +29,7 @@ test('a system that cannot load says why, then what to do, each in its own sente
   page,
 }) => {
   await page.route(SESSION_MODULE, (route) => route.abort())
-  await page.goto('/')
+  await navigate(page, '/')
   // The browser's own message, which may lack a full stop.
   const message = /\S[.!?] Open this page in its own HTTPS tab and retry\.$/
   await expect(page.getByRole('status')).toHaveText(message)
@@ -39,7 +40,7 @@ test('the live support probe requires shared memory', async ({ page }) => {
   await page.addInitScript(() =>
     Object.defineProperty(globalThis, 'SharedArrayBuffer', { value: undefined }),
   )
-  await page.goto('/')
+  await navigate(page, '/')
   await expect(page.getByRole('status')).toContainText('SharedArrayBuffer')
   await expectRetryBanner(page, 'SharedArrayBuffer')
 })
@@ -59,7 +60,7 @@ test('blocked OPFS reports failure and Retry opens the same workspace', async ({
       body: deny + ';\n' + (await response.text()),
     })
   })
-  await page.goto('/')
+  await navigate(page, '/')
   await expect(page.getByRole('status')).toContainText('OPFS blocked')
   await expect(page.getByRole('status')).toContainText('storage enabled')
   await expectRetryBanner(page, 'OPFS blocked')
