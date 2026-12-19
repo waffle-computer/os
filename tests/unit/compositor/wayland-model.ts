@@ -333,8 +333,8 @@ export class WaylandModel {
   /** The page has shown all that it is going to, so what it shows now is what counts from here. */
   settle(): void {
     for (const surface of this.surfaces.values()) {
-      const pictures = this.#possiblePictures(surface)
-      const picture = pictures.length === 1 ? pictures[0] : this.#pictureOnPage(surface, pictures)
+      // The page gets no frames of a surface without a role, and may still have an older one.
+      const picture = this.#pictureOnPage(surface, this.#possiblePictures(surface))
       if (picture === undefined) continue
       const last = surface.updates.findLast(({ frame }) => frame !== undefined)
       const settled = { name: SETTLED, frame: undefined, picture }
