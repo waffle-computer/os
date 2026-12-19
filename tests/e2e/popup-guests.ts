@@ -287,3 +287,27 @@ export function buildMenuGuestWasm(): Promise<Uint8Array> {
     ],
   })
 }
+
+/** A menu at the window origin. Its submenu accepts a second configure when the page shrinks. */
+export function buildReactiveMenuGuestWasm(): Promise<Uint8Array> {
+  const corner = ({ positioner }: PopupIds) => [
+    positionerReq(XdgPositionerRequest.SetAnchor, [XdgPositionerAnchor.TopLeft], positioner),
+    positionerReq(XdgPositionerRequest.SetGravity, [XdgPositionerGravity.BottomRight], positioner),
+  ]
+  const { positioner, xdg, surface } = SUBMENU
+  const rules = corner(SUBMENU).concat(
+    positionerReq(XdgPositionerRequest.SetOffset, [POPUP_SIZE, POPUP_SIZE], positioner),
+    positionerReq(XdgPositionerRequest.SetReactive, [], positioner),
+    mayDo(SlideX | SlideY, positioner),
+  )
+  const submenu = openPopup({ ids: SUBMENU, parent: POPUP.xdg, rules })
+  return assembleShmGuest({
+    title: 'waffle-reactive-menu',
+    withFirstFrame: [openPopup({ rules: corner(POPUP) })],
+    steps: [
+      drawPopupWith(POPUP, [submenu]),
+      drawPopupWith(SUBMENU),
+      { after: configured(xdg), acks: true, requests: [ackConfigure(xdg), commit(surface)] },
+    ],
+  })
+}
