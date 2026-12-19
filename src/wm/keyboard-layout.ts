@@ -192,8 +192,19 @@ interface LearnedKey {
   seen: number
 }
 
-const Letters = { Latin: 'latin', Foreign: 'foreign' } as const
+/** The scripts that letters tell layouts apart by, most of them as Unicode names them. */
+const Letters = {
+  Latin: 'Latin',
+  Arabic: 'Arabic',
+  Cyrillic: 'Cyrillic',
+  Greek: 'Greek',
+  Hebrew: 'Hebrew',
+  Other: 'other',
+} as const
 type LettersValue = (typeof Letters)[keyof typeof Letters]
+const FOREIGN_SCRIPTS = [Letters.Arabic, Letters.Cyrillic, Letters.Greek, Letters.Hebrew].map(
+  (script) => [script, new RegExp(`^\\p{Script=${script}}$`, 'u')] as const,
+)
 
 /** What the presses of one layout have in common. `null` is what none of them has shown. */
 interface Traits {
@@ -232,7 +243,9 @@ function agree<T>(one: T | null, other: T | null): boolean {
  */
 function lettersOf({ code, level, character, hasCommand }: TypedKey): LettersValue | null {
   if (!character || level & KeyLevel.Third) return null
-  if (FOREIGN_LETTER.test(character)) return Letters.Foreign
+  if (FOREIGN_LETTER.test(character)) {
+    return FOREIGN_SCRIPTS.find(([, letter]) => letter.test(character))?.[0] ?? Letters.Other
+  }
   if (!LATIN_LETTER.test(character)) return null
   const isPlain = level === KeyLevel.Base && !hasCommand
   const isOfUs = US_LAYOUT.get(code)![KeyLevel.Base] === lowerCase(character)
@@ -343,7 +356,8 @@ export class KeyboardLayout {
     if (shortcutLetter !== null && !isThird) return shortcutLetter
     const shown = character ?? charactersOf(this.#current, code)![level] ?? null
     if (shown === null) return null
-    const isForeign = this.#current.traits.letters === Letters.Foreign
+    const { letters } = this.#current.traits
+    const isForeign = letters !== null && letters !== Letters.Latin
     const isMissing = isForeign && !isThird && LATIN_LETTER.test(us)
     return lowerCase(isMissing || FOREIGN_CHARACTER.test(shown) ? us : shown)
   }
