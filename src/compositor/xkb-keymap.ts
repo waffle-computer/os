@@ -76,7 +76,6 @@ const OTHER_KEYS: Readonly<Record<string, readonly [name: string, symbols: strin
   ControlLeft: ['LCTL', 'Control_L'],
   ShiftLeft: ['LFSH', 'Shift_L'],
   ShiftRight: ['RTSH', 'Shift_R'],
-  NumpadMultiply: ['KPMU', 'KP_Multiply'],
   AltLeft: ['LALT', 'Alt_L'],
   CapsLock: ['CAPS', 'Caps_Lock'],
   F1: ['FK01', 'F1'],
@@ -93,9 +92,23 @@ const OTHER_KEYS: Readonly<Record<string, readonly [name: string, symbols: strin
   ScrollLock: ['SCLK', 'Scroll_Lock'],
   F11: ['FK11', 'F11'],
   F12: ['FK12', 'F12'],
+  F13: ['FK13', 'F13'],
+  F14: ['FK14', 'F14'],
+  F15: ['FK15', 'F15'],
+  F16: ['FK16', 'F16'],
+  F17: ['FK17', 'F17'],
+  F18: ['FK18', 'F18'],
+  F19: ['FK19', 'F19'],
+  F20: ['FK20', 'F20'],
+  F21: ['FK21', 'F21'],
+  F22: ['FK22', 'F22'],
+  F23: ['FK23', 'F23'],
+  F24: ['FK24', 'F24'],
+  PrintScreen: ['PRSC', 'Print'],
+  Pause: ['PAUS', 'Pause'],
+  ContextMenu: ['COMP', 'Menu'],
   NumpadEnter: ['KPEN', 'KP_Enter'],
   ControlRight: ['RCTL', 'Control_R'],
-  NumpadDivide: ['KPDV', 'KP_Divide'],
   Home: ['HOME', 'Home'],
   ArrowUp: ['UP', 'Up'],
   PageUp: ['PGUP', 'Prior'],
@@ -109,6 +122,41 @@ const OTHER_KEYS: Readonly<Record<string, readonly [name: string, symbols: strin
   MetaLeft: ['LWIN', 'Super_L'],
   MetaRight: ['RWIN', 'Super_R'],
 }
+
+/** The XKB names of the keypad keys that type, and the symbols of those that do more without Num Lock. */
+const KEYPAD_KEYS: Readonly<Record<string, readonly [name: string, unlocked?: string]>> = {
+  Numpad0: ['KP0', 'KP_Insert'],
+  Numpad1: ['KP1', 'KP_End'],
+  Numpad2: ['KP2', 'KP_Down'],
+  Numpad3: ['KP3', 'KP_Next'],
+  Numpad4: ['KP4', 'KP_Left'],
+  Numpad5: ['KP5', 'KP_Begin'],
+  Numpad6: ['KP6', 'KP_Right'],
+  Numpad7: ['KP7', 'KP_Home'],
+  Numpad8: ['KP8', 'KP_Up'],
+  Numpad9: ['KP9', 'KP_Prior'],
+  NumpadDecimal: ['KPDL', 'KP_Delete'],
+  NumpadComma: ['KPPT'],
+  NumpadAdd: ['KPAD'],
+  NumpadSubtract: ['KPSU'],
+  NumpadMultiply: ['KPMU'],
+  NumpadDivide: ['KPDV'],
+  NumpadEqual: ['KPEQ'],
+  NumpadParenLeft: ['I187'],
+  NumpadParenRight: ['I188'],
+}
+/** The symbols that tell apps that a character came from the keypad. The digits have them too. */
+const KEYPAD_SYMBOLS: Readonly<Record<string, string>> = {
+  '.': 'KP_Decimal',
+  ',': 'KP_Separator',
+  '+': 'KP_Add',
+  '-': 'KP_Subtract',
+  '*': 'KP_Multiply',
+  '/': 'KP_Divide',
+  '=': 'KP_Equal',
+}
+const ASCII_DIGIT = /^[0-9]$/
+
 const RIGHT_ALT = 'AltRight'
 const RIGHT_ALT_NAME = 'RALT'
 
@@ -181,9 +229,21 @@ function characterKey(layout: KeyboardLayout, code: string, name: string): strin
   return `key <${name}> { ${groups.join(', ')} };`
 }
 
+function keypadSymbol(character: string): string {
+  if (ASCII_DIGIT.test(character)) return `KP_${character}`
+  return KEYPAD_SYMBOLS[character] ?? symbolOf(character)
+}
+
+function keypadKey(code: string, character: string): string {
+  const [name, unlocked] = KEYPAD_KEYS[code]!
+  const symbol = keypadSymbol(character)
+  if (unlocked === undefined) return `key <${name}> { [ ${symbol} ] };`
+  return `key <${name}> { type="KEYPAD", symbols[Group1]=[${unlocked}, ${symbol}] };`
+}
+
 const KEYCODES = Object.entries(CHARACTER_KEY_NAMES)
   .concat(
-    Object.entries(OTHER_KEYS).map(([code, [name]]) => [code, name]),
+    Object.entries({ ...OTHER_KEYS, ...KEYPAD_KEYS }).map(([code, [name]]) => [code, name]),
     [[RIGHT_ALT, RIGHT_ALT_NAME]],
   )
   .map(([code, name]) => `<${name}> = ${DOM_CODE_TO_EVDEV[code]! + XKB_KEYCODE_OFFSET};`)
@@ -198,6 +258,7 @@ xkb_types "waffle" {
 ${VIRTUAL_MODIFIERS}
 type "ONE_LEVEL" { modifiers = none; };
 type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; };
+type "KEYPAD" { modifiers = NumLock; map[NumLock] = Level2; };
 ${levelsWithin(KEY_LEVELS - 1)
   .map(keyType)
   .join('\n')}
@@ -227,6 +288,7 @@ export function xkbKeymap(layout: KeyboardLayout): string {
   const characterKeys = Object.entries(CHARACTER_KEY_NAMES).map(([code, name]) =>
     characterKey(layout, code, name),
   )
+  const keypadKeys = Array.from(layout.keypad, ([code, character]) => keypadKey(code, character))
   const [rightAlt, altKeys, thirdLevelKeys] = layout.hasThirdLevelKey
     ? ['ISO_Level3_Shift', '<LALT>', `<LVL3>, <${RIGHT_ALT_NAME}>`]
     : ['Alt_R', `<LALT>, <${RIGHT_ALT_NAME}>`, '<LVL3>']
@@ -235,7 +297,7 @@ ${HEADER}
 xkb_symbols "waffle" {
 name[Group1] = "Typed";
 name[Group2] = "English (US)";
-${characterKeys.concat(OTHER_KEY_SYMBOLS).join('\n')}
+${characterKeys.concat(OTHER_KEY_SYMBOLS, keypadKeys).join('\n')}
 key <${RIGHT_ALT_NAME}> { [ ${rightAlt} ] };
 key <LVL3> { [ ISO_Level3_Shift ] };
 modifier_map Shift { <LFSH>, <RTSH> };

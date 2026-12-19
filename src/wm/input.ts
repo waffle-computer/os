@@ -167,6 +167,19 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   F10: 68,
   NumLock: 69,
   ScrollLock: 70,
+  Numpad7: 71,
+  Numpad8: 72,
+  Numpad9: 73,
+  NumpadSubtract: 74,
+  Numpad4: 75,
+  Numpad5: 76,
+  Numpad6: 77,
+  NumpadAdd: 78,
+  Numpad1: 79,
+  Numpad2: 80,
+  Numpad3: 81,
+  Numpad0: 82,
+  NumpadDecimal: 83,
   IntlBackslash: 86,
   F11: 87,
   F12: 88,
@@ -174,6 +187,7 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   NumpadEnter: 96,
   ControlRight: 97,
   NumpadDivide: 98,
+  PrintScreen: 99,
   AltRight: 100,
   Home: 102,
   ArrowUp: 103,
@@ -185,9 +199,27 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   PageDown: 109,
   Insert: 110,
   Delete: 111,
+  NumpadEqual: 117,
+  Pause: 119,
+  NumpadComma: 121,
   IntlYen: 124,
   MetaLeft: 125,
   MetaRight: 126,
+  ContextMenu: 127,
+  NumpadParenLeft: 179,
+  NumpadParenRight: 180,
+  F13: 183,
+  F14: 184,
+  F15: 185,
+  F16: 186,
+  F17: 187,
+  F18: 188,
+  F19: 189,
+  F20: 190,
+  F21: 191,
+  F22: 192,
+  F23: 193,
+  F24: 194,
 }
 
 export function mapKeyboardCodeToEvdev(code: string): number | null {
@@ -227,6 +259,8 @@ export interface ModifierMasks {
 
 const ALT_GRAPH_KEY = 'AltGraph'
 const RIGHT_ALT_CODE = 'AltRight'
+/** The keypad keys that type with Num Lock on, and move the cursor or edit with it off. */
+const NUM_LOCK_CODE = /^Numpad(\d|Decimal)$/
 /** What `KeyboardEvent.keyCode` is for the keys with Latin letters, which is their capital. */
 const LETTER_KEY_CODES = { First: 65, Last: 90 } as const
 const SHORTCUT_MODIFIERS = XkbModBit.Control | XkbModBit.Mod1 | XkbModBit.Mod4
@@ -236,6 +270,14 @@ function levelOf({ depressed, locked }: ModifierMasks): number {
   const third = depressed & XkbModBit.Mod5 ? KeyLevel.Third : 0
   const caps = locked & XkbModBit.Lock ? KeyLevel.Caps : 0
   return shift | third | caps
+}
+
+/**
+ * Whether Num Lock counts for this key. The browser knows better than its state: on a Mac the keypad
+ * always types, and elsewhere Shift can turn Num Lock around.
+ */
+function hasNumLock(event: KeyEventLike): boolean {
+  return NUM_LOCK_CODE.test(event.code) ? isCharacter(event.key) : event.getModifierState('NumLock')
 }
 
 /**
@@ -340,7 +382,7 @@ export class KeyboardStateTracker {
 
     let locked = 0
     if (event.getModifierState('CapsLock')) locked |= XkbModBit.Lock
-    if (event.getModifierState('NumLock')) locked |= XkbModBit.Mod2
+    if (hasNumLock(event)) locked |= XkbModBit.Mod2
     return { depressed, latched: 0, locked, group: this.#group }
   }
 

@@ -11,7 +11,19 @@ const MODIFIER_BITS: Readonly<Record<string, number>> = {
   none: 0,
   Shift: 1 << 0,
   Lock: 1 << 1,
+  NumLock: 1 << 4,
   LevelThree: 1 << 7,
+}
+
+/** The characters of the keypad's symbols that are no digits. */
+const KEYPAD_CHARACTERS: Readonly<Record<string, string>> = {
+  KP_Decimal: '.',
+  KP_Separator: ',',
+  KP_Add: '+',
+  KP_Subtract: '-',
+  KP_Multiply: '*',
+  KP_Divide: '/',
+  KP_Equal: '=',
 }
 
 interface KeyType {
@@ -52,7 +64,7 @@ function readGroups(body: string): readonly KeyGroup[] {
     const symbols = splitSymbols(short[1]!)
     return [{ type: symbols.length > 1 ? 'TWO_LEVEL' : 'ONE_LEVEL', symbols }]
   }
-  const groups = body.matchAll(/type\[Group\d\]="([^"]+)", symbols\[Group\d\]=\[([^\]]+)\]/g)
+  const groups = body.matchAll(/type(?:\[Group\d\])?="([^"]+)", symbols\[Group\d\]=\[([^\]]+)\]/g)
   return Array.from(groups, ([, type, list]) => ({ type: type!, symbols: splitSymbols(list!) }))
 }
 
@@ -102,7 +114,10 @@ export class XkbReader {
    * not name that gives capitals.
    */
   character(evdev: number, masks: ModifierMasks): string | null {
-    const unicode = /^U([0-9A-F]{4,6})$/.exec(this.symbol(evdev, masks))
+    const symbol = this.symbol(evdev, masks)
+    const keypad = KEYPAD_CHARACTERS[symbol] ?? /^KP_(\d)$/.exec(symbol)?.[1]
+    if (keypad !== undefined) return keypad
+    const unicode = /^U([0-9A-F]{4,6})$/.exec(symbol)
     if (!unicode) return null
     const character = String.fromCodePoint(Number.parseInt(unicode[1]!, 16))
     const { modifiers } = this.#types.get(this.#groupOf(evdev, masks).type)!

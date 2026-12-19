@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { xkbKeymap } from '../../../src/compositor/xkb-keymap'
-import { KeyboardStateTracker, LayoutGroup, XkbModBit, type ModifierMasks } from '../../../src/wm'
+import { isCharacter, LayoutGroup, XkbModBit } from '../../../src/wm'
 import {
   ARABIC,
   DVORAK,
@@ -9,15 +9,15 @@ import {
   GERMAN,
   GREEK,
   HEBREW,
-  keyCodeOf,
   keyEvent,
   KEYBOARDS,
   keyOf,
+  KEYPAD,
+  keypadKeyOf,
   keysOf,
   namesLetter,
   RUSSIAN,
   shortcutKeyboardOf,
-  shortcutKeyOf,
   shortcutKeysOf,
   SWISS,
   System,
@@ -28,54 +28,11 @@ import {
   type SystemValue,
 } from '../wm/keyboards'
 import { createRandom } from './seeded-random'
-import { XkbReader } from './xkb-reader'
+import { Typist } from './typist'
 
 const DEAD_KEY = 'Dead'
 const SEEDS = 60
 const PRESSES = 400
-
-/** Types on a keyboard, and reads what an app makes of each press. */
-class Typist {
-  keyboard: Keyboard
-  takesText = false
-  readonly tracker: KeyboardStateTracker
-  readonly #system: SystemValue
-
-  constructor(keyboard: Keyboard, system: SystemValue) {
-    this.keyboard = keyboard
-    this.#system = system
-    this.tracker = new KeyboardStateTracker({
-      isMac: system === System.Mac,
-      takesText: () => this.takesText,
-    })
-  }
-
-  get keymaps(): number {
-    return this.tracker.layout.version
-  }
-
-  /** What an app gets for the press and what the key typed, or `null` if it types nothing. */
-  type(code: string, held: Held = {}): { got: string | null; masks: ModifierMasks } | null {
-    const key = keyOf(this.keyboard, this.#system, code, held)
-    return key === null ? null : this.press(code, key, held)
-  }
-
-  /** What an app gets for a shortcut with the key. */
-  shortcut(code: string, held: Held): string | null {
-    return this.press(code, shortcutKeyOf(this.keyboard, this.#system, code, held), held).got
-  }
-
-  press(code: string, key: string, held: Held = {}) {
-    if (held.third && this.#system !== System.Mac) {
-      this.tracker.onKeyDown(keyEvent(this.#system, 'AltRight', 'AltGraph', held))
-    }
-    const keyCode = keyCodeOf(this.keyboard, this.#system, code, key)
-    const down = this.tracker.onKeyDown(keyEvent(this.#system, code, key, held, keyCode))!
-    const got = new XkbReader(xkbKeymap(this.tracker.layout)).character(down.evdev, down.masks)
-    this.tracker.releaseAll()
-    return { got, masks: down.masks }
-  }
-}
 
 describe('an app gets what the user typed', () => {
   const cases: readonly [Keyboard, SystemValue, string, Held, string][] = [
@@ -335,12 +292,21 @@ describe('random typists', () => {
       for (let count = 0; count < PRESSES; count++) {
         if (random.chance(0.03)) typist.keyboard = random.pick(keyboards)
         if (random.chance(0.03)) typist.takesText = !typist.takesText
-        const code = random.pick(keysOf(typist.keyboard))
         const held = {
           shift: random.chance(0.3),
           third: random.chance(0.2),
           caps: random.chance(0.2),
+          numLock: random.chance(0.5),
         }
+        if (random.chance(0.1)) {
+          const code = random.pick(Object.keys(KEYPAD))
+          const key = keypadKeyOf(typist.keyboard, system, code, held)
+          const { got } = typist.typeOnKeypad(code, held)
+          const what = { seed, count, keyboard: typist.keyboard.name, system, code, held }
+          expect({ ...what, got }).toEqual({ ...what, got: isCharacter(key) ? key : null })
+          continue
+        }
+        const code = random.pick(keysOf(typist.keyboard))
         const key = keyOf(typist.keyboard, system, code, held)
         const { keymaps } = typist
         const typed = typist.type(code, held)

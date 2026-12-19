@@ -92,6 +92,29 @@ const US_KEYS: Readonly<Record<string, string>> = {
   Space: '  ',
 }
 
+/** What the keypad types on a US keyboard, with Num Lock on. Other ones have a comma, say. */
+const US_KEYPAD: Readonly<Record<string, string>> = {
+  Numpad0: '0',
+  Numpad1: '1',
+  Numpad2: '2',
+  Numpad3: '3',
+  Numpad4: '4',
+  Numpad5: '5',
+  Numpad6: '6',
+  Numpad7: '7',
+  Numpad8: '8',
+  Numpad9: '9',
+  NumpadDecimal: '.',
+  NumpadComma: ',',
+  NumpadAdd: '+',
+  NumpadSubtract: '-',
+  NumpadMultiply: '*',
+  NumpadDivide: '/',
+  NumpadEqual: '=',
+  NumpadParenLeft: '(',
+  NumpadParenRight: ')',
+}
+
 const LATIN_LETTER = /^\p{Script=Latin}$/u
 /** Neither a Latin letter nor one of the signs and digits that all scripts share. */
 const FOREIGN_CHARACTER = /^[^\p{Script=Latin}\p{Script=Common}]$/u
@@ -184,6 +207,7 @@ interface LearnedKey {
  */
 export class KeyboardLayout {
   readonly #learned = new Map<string, LearnedKey>()
+  readonly #keypad = new Map(Object.entries(US_KEYPAD))
   #group: LayoutGroupValue = LayoutGroup.Typed
   #lacksLatin = false
   #hasThirdLevelKey = false
@@ -211,15 +235,30 @@ export class KeyboardLayout {
     return learned?.characters ?? US_LAYOUT.get(code)
   }
 
+  /** What each keypad key types, by `KeyboardEvent.code`. It is the same in both groups. */
+  get keypad(): ReadonlyMap<string, string> {
+    return this.#keypad
+  }
+
   /** The group for a press. Where no group has its character, the typed one learns it. */
   press(press: TypedKey): LayoutGroupValue {
     const { code, level, character, isShortcut } = press
-    if (!US_LAYOUT.has(code)) return this.#group
+    if (!US_LAYOUT.has(code)) {
+      this.#pressKeypad(code, character)
+      return this.#group
+    }
     this.#noteScript(press)
     this.#group = isShortcut
       ? this.#shortcutGroup(press)
       : this.#typingGroup(code, level, character)
     return this.#group
+  }
+
+  #pressKeypad(code: string, character: string | null | undefined): void {
+    const known = this.#keypad.get(code)
+    if (known === undefined || !character || character === known) return
+    this.#keypad.set(code, character)
+    this.#version++
   }
 
   /**

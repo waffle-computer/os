@@ -18,6 +18,8 @@ export interface Keyboard {
   readonly keys: Readonly<Record<string, string>>
   /** Caps Lock gives digits, as Shift does. */
   readonly capsShiftsAll?: boolean
+  /** What the keypad has between the numbers and their decimals, a point if absent. */
+  readonly decimal?: string
   /** Keys that Chromium has a sign's key code for, also away from a Mac. */
   readonly signKeys?: readonly string[]
 }
@@ -108,6 +110,7 @@ export const FRENCH: Keyboard = {
 export const GERMAN: Keyboard = {
   name: 'German',
   systems: [System.Linux, System.Windows],
+  decimal: ',',
   keys: {
     KeyQ: 'qQ@',
     KeyE: 'eE€',
@@ -226,6 +229,7 @@ export interface Held {
   readonly ctrl?: boolean
   readonly alt?: boolean
   readonly meta?: boolean
+  readonly numLock?: boolean
 }
 
 /** The keys that type characters on this keyboard. */
@@ -249,6 +253,53 @@ export function keyOf(
   const swapsCase = caps && !capsShiftsAll && !(system === System.Mac && isCapital)
   const swapped = swapsCase ? swapCase(character) : character
   return isCharacter(swapped) ? swapped : character
+}
+
+interface KeypadKey {
+  readonly types: string
+  /** The `key` and the XKB symbol that it has without Num Lock, if not the same. */
+  readonly unlocked?: readonly [key: string, symbol: string]
+}
+
+/** The keypad of a US keyboard, by `KeyboardEvent.code`. */
+export const KEYPAD: Readonly<Record<string, KeypadKey>> = {
+  Numpad0: { types: '0', unlocked: ['Insert', 'KP_Insert'] },
+  Numpad1: { types: '1', unlocked: ['End', 'KP_End'] },
+  Numpad2: { types: '2', unlocked: ['ArrowDown', 'KP_Down'] },
+  Numpad3: { types: '3', unlocked: ['PageDown', 'KP_Next'] },
+  Numpad4: { types: '4', unlocked: ['ArrowLeft', 'KP_Left'] },
+  Numpad5: { types: '5', unlocked: ['Clear', 'KP_Begin'] },
+  Numpad6: { types: '6', unlocked: ['ArrowRight', 'KP_Right'] },
+  Numpad7: { types: '7', unlocked: ['Home', 'KP_Home'] },
+  Numpad8: { types: '8', unlocked: ['ArrowUp', 'KP_Up'] },
+  Numpad9: { types: '9', unlocked: ['PageUp', 'KP_Prior'] },
+  NumpadDecimal: { types: '.', unlocked: ['Delete', 'KP_Delete'] },
+  NumpadComma: { types: ',' },
+  NumpadAdd: { types: '+' },
+  NumpadSubtract: { types: '-' },
+  NumpadMultiply: { types: '*' },
+  NumpadDivide: { types: '/' },
+  NumpadEqual: { types: '=' },
+  NumpadParenLeft: { types: '(' },
+  NumpadParenRight: { types: ')' },
+}
+
+/** Whether a key with two uses types. A Mac has no Num Lock, and only on Linux Shift works as one. */
+function keypadTypes(system: SystemValue, { shift = false, numLock = false }: Held): boolean {
+  if (system === System.Mac) return true
+  return system === System.Linux ? numLock !== shift : numLock && !shift
+}
+
+/** The `key` of a press on the keypad. */
+export function keypadKeyOf(
+  { decimal = '.' }: Keyboard,
+  system: SystemValue,
+  code: string,
+  held: Held,
+): string {
+  const { types, unlocked } = KEYPAD[code]!
+  if (unlocked && !keypadTypes(system, held)) return unlocked[0]
+  return code === 'NumpadDecimal' ? decimal : types
 }
 
 const LATIN_LETTER = /^\p{Script=Latin}$/u
@@ -337,11 +388,17 @@ export function keyEvent(
   system: SystemValue,
   code: string,
   key: string,
-  { shift = false, third = false, caps = false, ctrl = false, alt = false, meta = false }: Held,
+  held: Held,
   keyCode = keyCodeOfCharacter(key),
 ): KeyEventLike {
+  const { shift = false, third = false, caps = false, numLock = false } = held
+  const { ctrl = false, alt = false, meta = false } = held
   const isMac = system === System.Mac
-  const states: Readonly<Record<string, boolean>> = { CapsLock: caps, AltGraph: third && !isMac }
+  const states: Readonly<Record<string, boolean>> = {
+    CapsLock: caps,
+    AltGraph: third && !isMac,
+    NumLock: numLock && !isMac,
+  }
   return {
     code,
     key,
