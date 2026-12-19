@@ -128,14 +128,15 @@ describe('FrameView', () => {
     h.mount(addWayland('wl-1', SIZE))
     h.mount(addWayland('wl-2', SIZE))
     const first = h.frameOf('wl-1')
-    const before = { ...first.style }
+    const styles = () => ({ ...(first.style as Record<string, string>) })
+    const before = styles()
     const applied = h.layoutApplied
 
     commitSize(h, 'wl-1', SIZE.width, SIZE.height + 40)
-    expect(first.style).toEqual(before)
+    expect(styles()).toEqual(before)
     expect(h.clock.tick()).toBe(1)
     const rect = h.engine.frame.get().windows.get('wl-1')!.rect
-    expect(first.style).toEqual({ ...before, height: `${rect.height}px` })
+    expect(styles()).toEqual({ ...before, height: `${rect.height}px` })
     expect(h.layoutApplied).toBe(applied + 1)
 
     // A focus change rewrites classes and z-order only; it is not a layout change.

@@ -292,7 +292,5 @@ export async function readPythonStdlib(
   } finally {
     stop.removeEventListener('abort', cancel)
     await cancellation
-    writer.releaseLock()
-    reader.releaseLock()
   }
 }

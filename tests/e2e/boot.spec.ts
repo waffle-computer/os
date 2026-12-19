@@ -1,7 +1,17 @@
 import { readdirSync } from 'node:fs'
 import { expect, type Page } from '@playwright/test'
 import { command, runShellCapture, submit } from './console'
-import { closeSession, confirmBar, current, halted, open, ready, screen, test } from './workspace'
+import {
+  closeSession,
+  confirmBar,
+  current,
+  halted,
+  open,
+  ready,
+  screen,
+  test,
+  watchLookups,
+} from './workspace'
 
 const TOTAL_PROGRAMS = 46
 const HTTP_UNAVAILABLE = 503
@@ -151,15 +161,18 @@ test('cold-boot lazy materialization: bash runs builtins while ls is held, Ctrl-
     await command(page, 'echo here', 'here')
 
     // Invoking ls before ls.wasm finishes parks in kernel lazyPaths; Ctrl-C interrupts cleanly.
+    const lookups = await watchLookups(page, 'ls')
     await submit(page, 'ls')
+    await expect.poll(lookups).toBe(1)
     await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
     await page.keyboard.press('Control+c')
     await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await expect.poll(lookups).toBe(0)
     await command(page, 'pwd', '/home/user')
 
     // Re-invoking ls joins the single in-flight download and runs without ENOENT once released.
     await submit(page, 'ls')
-    await expect.poll(() => screen(page)).toMatch(/~ \$ ls$/)
+    await expect.poll(lookups).toBe(1)
   } finally {
     release()
   }

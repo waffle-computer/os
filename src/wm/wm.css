@@ -342,11 +342,73 @@
   padding: 6px var(--right) 0 var(--left);
 }
 
-/* While frames are cards (a handle swipe or the overview), each composites on its own layer. */
+/*
+ * While frames are cards (a handle swipe or the overview), each composites on its own layer. A card
+ * is the whole screen under the top bar, stacked in strip order. A light edge and a shadow tell it
+ * from the dark one it lies on.
+ */
+.wos-wm[data-wm-cards] .wos-win {
+  /* Over the window's own inline place and size. */
+  z-index: var(--wos-card-level) !important;
+  height: var(--wos-card-height) !important;
+  border-radius: 32px;
+  box-shadow:
+    0 0 0 1.5px rgb(220 228 250 / 26%),
+    0 0 24px rgb(0 0 0 / 55%);
+}
+
 .wos-wm[data-wm-cards] .wos-win:not([hidden]) {
-  border-radius: 20px;
-  box-shadow: 0 24px 60px rgb(0 0 0 / 55%);
   will-change: transform, scale;
+}
+
+/* The window keeps its size inside its card. */
+.wos-wm[data-wm-cards] .wos-win-body {
+  flex: none;
+  height: var(--wos-app-height);
+}
+
+.wos-card-under,
+.wos-card-shade,
+.wos-card-backdrop {
+  display: none;
+}
+
+/* The screen under the window: the home handle's place, then the touch keys. */
+.wos-wm[data-wm-cards] .wos-card-under {
+  display: block;
+  box-sizing: border-box;
+  flex: 1;
+  min-height: 0;
+  padding-top: 20px;
+  overflow: hidden;
+  background: #11131a;
+}
+
+/* How far into the dark a card is tucked away. */
+.wos-wm[data-wm-cards] .wos-card-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: block;
+  background: #05070c;
+  opacity: 0;
+}
+
+/* Behind the cards, and lighter than they are. */
+.wos-wm[data-wm-cards] .wos-card-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  display: block;
+  background: linear-gradient(#11131a, #262c3b 22%, #262c3b 70%, #171a23);
+  opacity: 0;
+}
+
+/* The card with keyboard focus: its edge, which the cards lying over it cover like the rest. */
+.wos-wm[data-wm-cards] .wos-win[data-wm-card-focused] {
+  box-shadow:
+    0 0 0 4px #ffc53d,
+    0 0 24px rgb(0 0 0 / 55%);
 }
 
 /*
@@ -354,16 +416,10 @@
  * stay under it. Its shadow and edge are drawn at the card's own size.
  */
 .wos-wm[data-wm-cards] .wos-win[data-wm-raised] {
-  /* Over the window's own inline z-index. */
   z-index: 1002 !important;
   box-shadow:
-    0 0 0 3px rgb(220 223 234 / 25%),
-    0 60px 150px rgb(0 0 0 / 80%);
-}
-
-/* The overview dims the stage behind the cards and takes their input. */
-.wos-wm[data-wm-overview] {
-  background: #0b0d12;
+    0 0 0 4px rgb(220 228 250 / 45%),
+    0 30px 90px rgb(0 0 0 / 80%);
 }
 
 .wos-wm[data-wm-overview] .wos-win {
@@ -420,20 +476,24 @@
   margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 20px;
+  border-radius: 32px;
   background: transparent;
   color: inherit;
   cursor: pointer;
 }
 
-.wos-card:focus-visible {
-  outline: 3px solid #ffc53d;
-  outline-offset: 6px;
+/* The window under the glass shows this card's focus (forced colors show an outline in its place). */
+.wos-card:focus {
+  outline: 3px solid transparent;
+}
+
+.wos-overview[data-wm-keyboard] .wos-card-new:focus {
+  outline: 4px solid #ffc53d;
 }
 
 .wos-card-new {
-  border: 2px dashed #3a4050;
-  background: #14171f;
+  border: 2px dashed #5a6379;
+  background: #1a1e28;
   color: #a9b0c2;
   font:
     600 32px/1 system-ui,
@@ -450,31 +510,47 @@
 
 .wos-card-title {
   position: absolute;
-  box-sizing: border-box;
-  height: 18px;
-  /* The card is 60 % of the app's width, centred: its title stays inside it. */
-  padding: 0 22%;
-  overflow: hidden;
-  color: #dcdfea;
+  /* As wide as its name, so it is placed by its start or its middle without measuring it. */
+  width: max-content;
+  max-width: var(--wos-card-name-width);
+  height: 22px;
+  color: #e6e9f2;
   font:
-    500 13px/18px system-ui,
+    500 14px/22px system-ui,
     -apple-system,
     BlinkMacSystemFont,
     'Segoe UI',
     sans-serif;
-  text-align: center;
-  text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+
+.wos-card-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* In a stack the left edge is what shows of a card: names start there, after an icon. */
+.wos-card-icon {
+  position: absolute;
+  right: 100%;
+  box-sizing: border-box;
+  min-width: 22px;
+  height: 22px;
+  margin-right: 7px;
+  padding: 0 3px;
+  border-radius: 6px;
+  background: #3a4256;
+  box-shadow: 0 0 0 1px rgb(220 228 250 / 18%);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
 }
 
 /* The border and title of the held card go with its window, over every other card and + Term. */
 .wos-card[data-wm-raised],
 .wos-card-title[data-wm-raised] {
   z-index: 1;
-}
-
-/* …and while one is held, 30 %. */
-.wos-overview[data-wm-rearranging] .wos-card-title {
-  padding: 0 35%;
 }

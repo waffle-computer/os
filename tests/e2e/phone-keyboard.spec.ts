@@ -5,7 +5,7 @@ import { card, glass, keys, openTerminals, PHONE, snapshot, swipeHandle } from '
 import { SLOW_TAPS } from './touch'
 import { emulateVisualViewport } from './viewport'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { buildWaylandInteractiveGuestWasm } from './wayland-interactive'
+import { buildWaylandInteractiveGuestWasm, TextField } from './wayland-interactive'
 import { screen, test } from './workspace'
 
 test.use(PHONE)
@@ -24,17 +24,22 @@ async function openKeyboard(page: Page): Promise<void> {
   await expect.poll(() => mainHeight(page)).toBe(FITTED)
 }
 
-/** Opens the overview from the pill and samples `<main>` and the card as each frame is drawn. */
+/** Opens the overview from the pill and samples `<main>`, a window and its card in each frame. */
 function heightsWhileOpening(page: Page, frames: number) {
   return page.evaluate(
     async ({ frames, id }) => {
       const main = document.querySelector('main')!
       const front = document.querySelector<HTMLElement>(`.wos-overview [data-card-id="${id}"]`)!
+      const app = document.querySelector<HTMLElement>(`[data-window-id="${id}"] .wos-win-body`)!
       document.querySelector<HTMLElement>('.wos-top-bar [data-action="overview"]')!.click()
-      const samples: { main: number; card: number }[] = []
+      const samples: { main: number; app: number; card: number }[] = []
       for (let frame = 0; frame < frames; frame++) {
         await new Promise(requestAnimationFrame)
-        samples.push({ main: main.offsetHeight, card: front.offsetHeight })
+        samples.push({
+          main: main.offsetHeight,
+          app: app.offsetHeight,
+          card: front.offsetHeight,
+        })
       }
       return samples
     },
@@ -78,11 +83,15 @@ test('the overview opens at full height while the closing keyboard still covers 
   page,
 }) => {
   await openDesktop(page)
-  const app = await windowFrame(page, FIRST_TERMINAL).evaluate((el: HTMLElement) => el.offsetHeight)
+  const frame = windowFrame(page, FIRST_TERMINAL)
+  const { y } = (await frame.boundingBox())!
+  const app = await frame.locator('.wos-win-body').evaluate((el: HTMLElement) => el.offsetHeight)
   await openKeyboard(page)
 
   const samples = await heightsWhileOpening(page, 5)
-  expect(samples).toEqual(samples.map(() => ({ main: FULL, card: app })))
+  // The card shows the touch keys too, down to the bottom of the screen.
+  const full = { main: FULL, app, card: FULL - y }
+  expect(samples).toEqual(samples.map(() => full))
   await expect(glass(page)).toBeVisible()
 
   // The old height, reported again after the keyboard closed, changes nothing.
@@ -165,22 +174,28 @@ const noTextField = async (page: Page) => {
   expect((await snapshot(page)).imeEnabled).toBe(false)
 }
 
-test('an app with a text field starts above the open keyboard and is resized once', async ({
-  page,
-}) => {
-  const { terminal, fits } = await startApp(page, await buildWaylandInteractiveGuestWasm(), () =>
-    expect.poll(async () => (await snapshot(page)).imeEnabled).toBe(true),
-  )
-  expect(await mainHeight(page)).toBe(FITTED)
-  expect(fits).toHaveLength(1)
-  // The touch keys make way for the app.
-  expect(terminal).toHaveLength(2)
-})
+const WITH_TEXT_FIELD = {
+  'with a text field': TextField.AtOnce,
+  'that answers a ping before its text field has the focus': TextField.AfterPing,
+}
+
+for (const [name, textField] of Object.entries(WITH_TEXT_FIELD)) {
+  test(`an app ${name} starts above the open keyboard and is resized once`, async ({ page }) => {
+    const guest = await buildWaylandInteractiveGuestWasm(undefined, { textField })
+    const { terminal, fits } = await startApp(page, guest, () =>
+      expect.poll(async () => (await snapshot(page)).imeEnabled).toBe(true),
+    )
+    expect(await mainHeight(page)).toBe(FITTED)
+    expect(fits).toHaveLength(1)
+    // The touch keys make way for the app.
+    expect(terminal).toHaveLength(2)
+  })
+}
 
 const WITHOUT_TEXT_FIELD = {
   'never takes text': () => buildWaylandShmGuestWasm(),
   'has no text field in use': () =>
-    buildWaylandInteractiveGuestWasm(undefined, { textField: false }),
+    buildWaylandInteractiveGuestWasm(undefined, { textField: TextField.Never }),
 }
 
 for (const [name, build] of Object.entries(WITHOUT_TEXT_FIELD)) {

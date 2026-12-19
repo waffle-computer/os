@@ -9,6 +9,7 @@ import {
   WmViews,
   type AddWindowCommand,
   type ArrangeReport,
+  type CardFooter,
   type ConfigureSerial,
   type DismissReasonValue,
   type FrameClock,
@@ -214,6 +215,8 @@ export interface ViewHarness extends EngineHarness {
   readonly views: WmViews
   readonly abort: AbortController
   layoutApplied: number
+  /** The screen under the output, and whether cards draw it now. */
+  readonly footer: { height: number; covered: boolean }
   newTerminals: number
   consoleToggles: number
   /** The window the pointer holds to move it. */
@@ -237,6 +240,20 @@ export interface ViewHarnessInit extends EngineHarnessInit {
   readonly platform?: Platform
 }
 
+function fakeFooter({ doc, footer }: ViewHarness): CardFooter {
+  return {
+    height: () => footer.height,
+    picture: () => {
+      const picture = doc.createElement('div')
+      picture.className = 'footer-picture'
+      return picture as unknown as HTMLElement
+    },
+    cover: (covered) => {
+      footer.covered = covered
+    },
+  }
+}
+
 /** An engine plus views on a fake document, wired like the desktop shell. */
 export function createViews(init: ViewHarnessInit = {}): ViewHarness {
   const base = createEngine(init)
@@ -250,6 +267,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     root,
     abort,
     layoutApplied: 0,
+    footer: { height: 0, covered: false },
     newTerminals: 0,
     consoleToggles: 0,
     held: null,
@@ -278,6 +296,7 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
     onWindowHeld: (id) => {
       harness.held = id
     },
+    footer: fakeFooter(harness),
     timers: {
       setTimer: (callback) => doc.defaultView.setTimeout(callback),
       clearTimer: (handle) => doc.defaultView.clearTimeout(handle),

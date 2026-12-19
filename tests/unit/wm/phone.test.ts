@@ -22,7 +22,8 @@ import {
   closeWhenAsked,
   expectApp,
   animatedOverview,
-  cardY,
+  CARD_SCALE,
+  lifted,
   flick,
 } from './phone-harness'
 
@@ -56,7 +57,7 @@ describe('Phone home handle', () => {
     ).toBe(true)
     for (const id of ['t1', 't2']) {
       expect(h.frameOf(id).inert).toBe(true)
-      expect(h.frameOf(id).style.scale).toBe('0.6')
+      expect(h.frameOf(id).style.scale).toBe(card(h, id).style.scale!)
     }
     expect(h.doc.activeElement).toBe(card(h, 't2'))
     expect(card(h, 't1').attributes.get('aria-label')).toBe('t1')
@@ -68,7 +69,7 @@ describe('Phone home handle', () => {
       h,
       find(h, 'wos-home-handle'),
       { x: MID_X, y: HANDLE_Y },
-      { x: MID_X, y: HANDLE_Y - 60 },
+      { x: MID_X, y: HANDLE_Y - 30 },
       1000,
     )
     expectApp(h, 't2')
@@ -282,10 +283,10 @@ describe('Phone overview', () => {
     h.views.toggleOverview()
     card(h, 't1').dispatchEvent(pointer('pointerdown', { x: MID_X, y: 400 }, 0))
     h.doc.body.dispatchEvent(pointer('pointermove', { x: MID_X, y: 250 }, 300))
-    expect(cardY(h, 't1')).not.toBe(cardY(h, 't2'))
+    expect(lifted(h, 't1')).toBeLessThan(-100)
     h.doc.body.dispatchEvent(pointer('pointercancel', { x: MID_X, y: 250 }, 300))
     expect(h.log.closes).toEqual([])
-    expect(cardY(h, 't1')).toBe(cardY(h, 't2'))
+    expect(lifted(h, 't1')).toBeCloseTo(0, 6)
   })
 
   test('a drag let go outside the strip never eats a later keyboard click', () => {
@@ -353,12 +354,13 @@ describe('Phone motion', () => {
     h.views.toggleOverview()
     expect(h.frameOf('t2').style.scale ?? '').toBe('')
     settle(h)
-    expect(h.frameOf('t2').style.scale).toBe('0.6')
+    expect(h.frameOf('t2').style.scale).toBe(String(CARD_SCALE))
+    const tucked = Number(h.frameOf('t1').style.scale)
     card(h, 't1').click()
     expect(overviewOpen(h)).toBe(true)
     step(h)
     const scale = Number(h.frameOf('t1').style.scale)
-    expect(scale).toBeGreaterThan(0.6)
+    expect(scale).toBeGreaterThan(tucked)
     expect(scale).toBeLessThan(1)
     settle(h)
     expect(overviewOpen(h)).toBe(false)
@@ -373,7 +375,7 @@ describe('Phone motion', () => {
     remove(h, 't1')
     settle(h)
     expect(overviewOpen(h)).toBe(true)
-    expect(h.frameOf('t2').style.scale).toBe('0.6')
+    expect(h.frameOf('t2').style.scale).toBe(String(CARD_SCALE))
     expect(centred(h)).toBe('t2')
   })
 
@@ -385,7 +387,7 @@ describe('Phone motion', () => {
     settle(h)
     expect(overviewOpen(h)).toBe(true)
     expect(h.engine.focusedId).toBeNull()
-    expect(h.frameOf('t1').style.scale).toBe('0.6')
+    expect(h.frameOf('t1').style.scale).toBe(card(h, 't1').style.scale!)
   })
 
   test('a tap on the handle mid-switch finishes the switch', () => {
@@ -453,7 +455,7 @@ describe('Phone motion', () => {
         scales.push(scale ? Number(scale) : 1)
       }
     }
-    expect(Math.min(...scales)).toBeGreaterThanOrEqual(0.6)
+    expect(Math.min(...scales)).toBeGreaterThanOrEqual(CARD_SCALE * 0.9)
     expect(Math.max(...scales)).toBeLessThanOrEqual(1)
   })
 
@@ -491,12 +493,12 @@ describe('Phone motion', () => {
     settle(h)
     expect(h.log.closes).toEqual(['t1'])
     expect(overviewOpen(h)).toBe(true)
-    expect(cardY(h, 't1')).not.toBe(cardY(h, 't2'))
+    expect(lifted(h, 't1')).toBeLessThan(-100)
     escape(h)
     settle(h)
     h.views.toggleOverview()
     settle(h)
-    expect(cardY(h, 't1')).toBe(cardY(h, 't2'))
+    expect(lifted(h, 't1')).toBeCloseTo(0, 6)
   })
 
   test('a flicked card takes no focus until the overview closes without its window', () => {

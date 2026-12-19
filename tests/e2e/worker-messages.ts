@@ -52,3 +52,94 @@ export async function closeBeforeLatchAnswer(page: Page): Promise<void> {
     { closed: WorkerOutType.ToplevelUnmapped, latched: REVISION_LATCHED },
   )
 }
+
+export interface FrameBacklog {
+  /** Frames of the surface that the compositor has sent the page. */
+  readonly received: number
+  /** The most of them that were on the page at once, before it passed them on to the display. */
+  readonly mostWaiting: number
+  /** The window has got the title that its client gives it last. */
+  readonly isDrawn: boolean
+}
+
+declare global {
+  interface Window {
+    frameBacklog: { report(): FrameBacklog; showTab(): void }
+  }
+}
+
+/**
+ * Counts the frames of one surface on the page. With `hides`, the page gets no more animation
+ * frames once the first of them arrives, as if its tab were hidden, until `showTab`.
+ */
+export async function watchFrames(
+  page: Page,
+  surfaceId: number,
+  lastTitle: string,
+  hides: boolean,
+): Promise<void> {
+  await page.addInitScript(
+    ({ types, surfaceId, lastTitle, hides }) => {
+      const request = window.requestAnimationFrame.bind(window)
+      const cancel = window.cancelAnimationFrame.bind(window)
+      const postponed = new Map<number, FrameRequestCallback>()
+      let isHidden = false
+      let nextPostponed = -1
+      window.requestAnimationFrame = (callback) => {
+        if (!isHidden) {
+          return request((time) => {
+            if (isHidden) postponed.set(nextPostponed--, callback)
+            else callback(time)
+          })
+        }
+        const id = nextPostponed--
+        postponed.set(id, callback)
+        return id
+      }
+      window.cancelAnimationFrame = (id) => {
+        if (!postponed.delete(id)) cancel(id)
+      }
+
+      const frames: ArrayBuffer[] = []
+      let mostWaiting = 0
+      let isDrawn = false
+      window.frameBacklog = {
+        report: () => ({ received: frames.length, mostWaiting, isDrawn }),
+        showTab: () => {
+          isHidden = false
+          for (const callback of postponed.values()) request(callback)
+          postponed.clear()
+        },
+      }
+      const NativeWorker = window.Worker
+      window.Worker = class extends NativeWorker {
+        constructor(url: string | URL, options?: WorkerOptions) {
+          super(url, options)
+          this.addEventListener('message', ({ data }) => {
+            if (data?.type === types.title) isDrawn ||= data.snapshot.title === lastTitle
+            const updates = data?.type === types.tree ? data.updates : [data?.payload]
+            if (data?.type !== types.tree && data?.type !== types.commit) return
+            for (const update of updates) {
+              if (update.surfaceId !== surfaceId || !update.pixels) continue
+              frames.push(update.pixels)
+              isHidden ||= hides && frames.length === 1
+            }
+            // A buffer that the page has passed on is empty.
+            const waiting = frames.filter(({ byteLength }) => byteLength > 0).length
+            mostWaiting = Math.max(mostWaiting, waiting)
+          })
+        }
+      }
+    },
+    {
+      types: {
+        commit: WorkerOutType.SurfaceCommit,
+        tree: WorkerOutType.SurfaceTreeCommit,
+        title: WorkerOutType.ToplevelUpdated,
+      },
+      surfaceId,
+      lastTitle,
+      hides,
+    },
+  )
+}

@@ -11,6 +11,7 @@ import { createMockBootedTerminal } from './fixture'
 
 const CTRL_C = '\x03'
 const PROMPT = '~ $ '
+const PROMPT_MARK = '\x1b]133;A;redraw=0\x07'
 const QUICK = 5
 /** A wait no test lives to see, so only what the test does can make the shell ready. */
 const NEVER = 2 ** 31 - 1
@@ -377,6 +378,10 @@ for (const { name, chunks, prompt: isPrompt } of [
   { name: 'a reset split across chunks', chunks: ['Hi\r\n\x1b', '[0', 'm'], prompt: false },
   { name: 'a coloured prompt', chunks: ['Hi\r\n\x1b[36m', '$', '\x1b[0m '], prompt: true },
   { name: 'a prompt followed by a reset', chunks: ['$ ', '\x1b[0m'], prompt: true },
+  { name: 'a prompt mark', chunks: [`Hi\r\n${PROMPT_MARK}`], prompt: false },
+  { name: 'a mark that ends in ESC \\', chunks: ['Hi\r\n\x1b]133;A\x1b\\'], prompt: false },
+  { name: 'a marked prompt', chunks: [`Hi\r\n${PROMPT_MARK}$ `], prompt: true },
+  { name: 'a mark that never ends', chunks: ['Hi\r\n\x1b]133;A'], prompt: true },
   { name: 'a long line', chunks: ['.'.repeat(1_000), '.'], prompt: true },
 ]) {
   test(`${name} ${isPrompt ? 'counts' : 'does not count'} as a prompt`, () => {
@@ -386,3 +391,13 @@ for (const { name, chunks, prompt: isPrompt } of [
     expect(startup.readiness).toBe(isPrompt ? ShellReadiness.Ready : ShellReadiness.Starting)
   })
 }
+
+test('a prompt mark does not count as a prompt wherever output chunks split it', () => {
+  for (let cut = 1; cut < PROMPT_MARK.length; cut += 1) {
+    const { startup, show } = starting()
+    show(`Hi\r\n${PROMPT_MARK.slice(0, cut)}`)
+    show(PROMPT_MARK.slice(cut))
+    jest.advanceTimersByTime(WAITS.promptMs)
+    expect(startup.readiness).toBe(ShellReadiness.Starting)
+  }
+})

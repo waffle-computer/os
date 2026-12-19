@@ -1,5 +1,5 @@
 import { NO_CONFIGURE, type ConfigureSerial } from '../wm/contract'
-import { dropSurfaceContent, endHold, waitingStates } from './content-updates'
+import { dropSurfaceContent, endHold, endReplacedHolds, waitingStates } from './content-updates'
 import { ObjectIdRange, ObjectRegistry, type ProtocolObject } from './objects'
 import type {
   ClientTransport,
@@ -108,6 +108,12 @@ export interface ConnectionContext {
   readonly nextIncarnation: () => number
 }
 
+interface EnterPing {
+  readonly serial: number
+  /** Its pong says that the client has handled the keyboard enter as well. */
+  readonly last: boolean
+}
+
 export class WaylandConnection {
   readonly connectionGen: number
   readonly quotas: CompositorQuotas
@@ -136,8 +142,8 @@ export class WaylandConnection {
   readonly #inbound: InboundQueue
   #outboundBytes = 0
   #lastFrameMs = 0
-  /** Sent right after the last keyboard enter: its pong says that the client has handled both. */
-  #enterPing: number | null = null
+  /** The ping that the client has yet to answer since the last keyboard enter. */
+  #enterPing: EnterPing | null = null
   #dead = false
 
   constructor(transport: ClientTransport, ctx: ConnectionContext) {
@@ -246,6 +252,7 @@ export class WaylandConnection {
   retireSurface(surface: SurfaceState): void {
     const { incarnation } = surface
     surface.incarnation = this.nextIncarnation()
+    endReplacedHolds(this, surface)
     this.sink.onSurfaceRetired?.(this.connectionGen, surface.id, incarnation)
   }
 
@@ -591,14 +598,21 @@ export class WaylandConnection {
   }
 
   receivePong(wmBase: XdgWmBaseState, serial: number): void {
-    if (!wmBase.pendingPings.delete(serial) || serial !== this.#enterPing) return
+    const ping = this.#enterPing
+    if (!wmBase.pendingPings.delete(serial) || serial !== ping?.serial) return
+    if (!ping.last) {
+      this.#enterPing = { serial: this.sendPing(wmBase), last: true }
+      return
+    }
     this.#enterPing = null
     reportNoTextField(this)
   }
 
   /**
    * A client turns its text input on when it handles the enter, and says nothing when no text field
-   * has the focus. One that is asked to answer a ping after the enter has had its chance by then.
+   * has the focus, so it is pinged to see when it is done. GTK answers a ping as it reads it, with
+   * the focus still in a queue of its own, and only reads again once that queue is empty. So the
+   * pong that counts is the one to a second ping, sent after the first pong.
    */
   #askForTextField(surfaceId: number): void {
     this.#enterPing = null
@@ -607,7 +621,7 @@ export class WaylandConnection {
       return
     }
     const wmBase = this.xdgSurfacesBySurface.get(surfaceId)?.wmBase
-    if (wmBase) this.#enterPing = this.sendPing(wmBase)
+    if (wmBase) this.#enterPing = { serial: this.sendPing(wmBase), last: false }
   }
 
   tickFrame(timestampMs: number): number {

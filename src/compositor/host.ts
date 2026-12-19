@@ -44,7 +44,7 @@ import {
 import { WlKeyboardKeyState } from './protocol/enums'
 import { SurfaceInput, type InputHit } from './surface-input'
 import { CommitFrame, SurfaceTrees, type CommitFrameValue } from './surface-tree'
-import { surfaceKey, SurfaceTurns } from './surface-turns'
+import { surfaceKey } from './surface-turns'
 import {
   WorkerInType,
   WorkerOutType,
@@ -120,6 +120,11 @@ interface PresentedSurface {
   readonly surface: MountedSurface
   readonly frame: DisplayHostShmFrame
 }
+
+type TreeCommit = Extract<
+  WorkerOutMessage,
+  { readonly type: typeof WorkerOutType.SurfaceTreeCommit }
+>
 
 interface ArrivedCommit {
   readonly key: string
@@ -273,7 +278,6 @@ export class CompositorHost {
   })
   /** The input of each open window and popup, by its surface. */
   readonly #inputs = new Map<string, SurfaceInput>()
-  readonly #turns = new SurfaceTurns()
   readonly #selectionWaiters = new Map<
     number,
     (res: { readonly ok: boolean; readonly text?: string; readonly error?: string }) => void
@@ -876,10 +880,10 @@ export class CompositorHost {
         return
       }
       case WorkerOutType.SurfaceCommit:
-        this.#inTurn([msg.payload], () => this.#applySurfaceCommit(msg.payload))
+        this.#finishCommit(msg.commitId, this.#applySurfaceCommit(msg.payload))
         return
       case WorkerOutType.SurfaceTreeCommit:
-        this.#inTurn(msg.updates, () => this.#applyTreeCommit(msg.group, msg.revision, msg.updates))
+        this.#finishCommit(msg.commitId, this.#applyTreeCommit(msg))
         return
       case WorkerOutType.SubsurfaceRemoved:
         this.#trees.unlink(msg.connectionGen, msg.subsurface)
@@ -887,7 +891,7 @@ export class CompositorHost {
         return
       case WorkerOutType.SurfaceRetired: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
-        this.#turns.runLast(msg.connectionGen, key, async () => this.#disposeSurface(key))
+        this.#disposeSurface(key)
         return
       }
       case WorkerOutType.CursorUpdated:
@@ -1195,18 +1199,16 @@ export class CompositorHost {
     this.#trees.forgetConnection(connectionGen)
   }
 
-  /**
-   * Runs the work after everything its surfaces were sent before. A tree waits for all of its
-   * surfaces: an unmap that overtook a revision in flight would cancel it and lose the others'
-   * frames.
-   */
-  #inTurn(updates: readonly SurfaceCommitPayload[], work: () => Promise<void>): void {
-    const keys = updates.map(keyOf)
-    for (const key of keys) this.#trees.announce(key)
-    this.#turns.run(keys, work)
+  /** Has the worker send the next commit of these surfaces, whatever became of this one. */
+  #finishCommit(commitId: number, work: Promise<void>): void {
+    const finish = () => {
+      if (!this.#disposed) this.#worker.postMessage({ type: WorkerInType.CommitDone, commitId })
+    }
+    void work.then(finish, finish)
   }
 
   async #applySurfaceCommit(payload: SurfaceCommitPayload): Promise<void> {
+    this.#trees.announce(keyOf(payload))
     if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
     const presented = await this.#applyUpdate([payload], ([only]) =>
       only!.surface.displaySurface.presentShm(only!.frame),
@@ -1215,11 +1217,8 @@ export class CompositorHost {
   }
 
   /** Answers the tree's frame callbacks after its turn, whatever became of it. */
-  async #applyTreeCommit(
-    group: number,
-    revision: number,
-    updates: readonly SurfaceCommitPayload[],
-  ): Promise<void> {
+  async #applyTreeCommit({ commitId, group, updates }: TreeCommit): Promise<void> {
+    for (const payload of updates) this.#trees.announce(keyOf(payload))
     try {
       const display = await this.#ensureDisplay()
       await this.#applyUpdate(updates, (presented) => {
@@ -1227,7 +1226,7 @@ export class CompositorHost {
           surface: surface.displaySurface,
           frame,
         }))
-        return display.stageRevision(group, revision, frames)
+        return display.stageRevision(group, commitId, frames)
       })
     } finally {
       if (updates.some((payload) => payload.hasFrameCallbacks)) this.#scheduleFrameTick()
@@ -1235,9 +1234,9 @@ export class CompositorHost {
   }
 
   /**
-   * Applies the commits of one update, the first of which brought along the others. All waiting
-   * comes first: the places and sizes then change in one go, and `present` takes the pixels at
-   * once. Returns whether there were any, and they are on their way to the screen.
+   * Applies the commits of one update. All waiting comes first: the places and sizes then change in
+   * one go, and `present` takes the pixels at once. Returns whether there were any, and the page
+   * shows them.
    */
   async #applyUpdate(
     updates: readonly SurfaceCommitPayload[],
@@ -1246,13 +1245,8 @@ export class CompositorHost {
     const arrivals = await Promise.all(updates.map((payload) => this.#receive(payload)))
     if (this.#disposed) return false
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
-    const { key, payload: first, frame } = arrivals[0]!
-    this.#fitRoots(arrivals[0])
-    // A frame answers a configure even if the window covers the same as before.
-    const win = frame === CommitFrame.Arrived && this.#windowBySurface.get(key)
-    if (win) this.#commitSize(win, win.committed, first.answers)
-    this.#movePopup(key, first.popupGeometry)
-    if (first.gpu) this.#mapRoot(key)
+    this.#fitRoots(arrivals)
+    for (const arrival of arrivals) this.#arriveInRoot(arrival)
     if (presented.length === 0) return false
     try {
       await present(presented)
@@ -1260,8 +1254,17 @@ export class CompositorHost {
       this.#handlePresentError(error, presented)
       return false
     }
-    this.#mapRoot(key)
+    for (const { key } of arrivals) this.#mapRoot(key)
     return true
+  }
+
+  /** What a commit of a window or popup says about that itself, next to what it covers. */
+  #arriveInRoot({ key, payload, frame }: ArrivedCommit): void {
+    // A frame answers a configure even if the window covers the same as before.
+    const win = frame === CommitFrame.Arrived && this.#windowBySurface.get(key)
+    if (win) this.#commitSize(win, win.committed, payload.answers)
+    this.#movePopup(key, payload.popupGeometry)
+    if (payload.gpu) this.#mapRoot(key)
   }
 
   /** Waits for a canvas for the commit's pixels, or for its WebGPU frame to be on screen. */
@@ -1299,14 +1302,15 @@ export class CompositorHost {
   }
 
   /** Fits each window and popup that changed to what its surfaces cover now. */
-  #fitRoots(commit?: ArrivedCommit): void {
+  #fitRoots(commits: readonly ArrivedCommit[] = []): void {
     for (const fitted of this.#trees.fit()) {
       placeRoot(fitted)
       const win = this.#windowBySurface.get(fitted.key)
       if (!win) continue
       // The text caret goes with the surface, also when the window manager hears nothing below.
       if (fitted.moved && win === this.#focusedWayland) this.#syncImeOrigin(win)
-      const isAnswer = commit?.key === fitted.key && this.#isAnswer(commit, win, fitted.window)
+      const commit = commits.find(({ key }) => key === fitted.key)
+      const isAnswer = commit && this.#isAnswer(commit, win, fitted.window)
       const answers = isAnswer ? commit.payload.answers : win.answers
       this.#commitSize(win, fitted.window, answers)
     }

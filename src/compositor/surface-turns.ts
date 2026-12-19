@@ -25,26 +25,6 @@ export class SurfaceTurns {
 
   run(keys: readonly string[], work: () => Promise<void>): void {
     const earlier = keys.flatMap((key) => this.#last.get(key) ?? [])
-    this.#queue(keys, earlier, work)
-  }
-
-  /**
-   * Runs the last work of a surface, after everything its client has queued: the commits of other
-   * surfaces may still name this one. They do not wait for it in turn.
-   */
-  runLast(connectionGen: number, key: string, work: () => Promise<void>): void {
-    const prefix = connectionPrefix(connectionGen)
-    const earlier = Array.from(this.#last).flatMap(([other, turn]) =>
-      other.startsWith(prefix) ? turn : [],
-    )
-    this.#queue([key], earlier, work)
-  }
-
-  #queue(
-    keys: readonly string[],
-    earlier: readonly Promise<void>[],
-    work: () => Promise<void>,
-  ): void {
     const finish = () => this.#finish(keys, turn)
     const turn: Promise<void> = allOf(earlier).then(work).then(finish, finish)
     for (const key of keys) this.#last.set(key, turn)

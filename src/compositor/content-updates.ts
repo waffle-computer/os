@@ -1,5 +1,6 @@
 import { NO_CONFIGURE } from '../wm/contract'
 import type { Size } from '../wm/engine/geometry'
+import { EVERYTHING, geometriesCompatible, joinDamage, type BufferGeometry } from './damage'
 import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
 import { WlDisplayError } from './protocol/enums'
 import type { ShmManager } from './shm'
@@ -86,7 +87,7 @@ function takeWaiting(surface: SurfaceState): Map<SurfaceState, ContentUpdate> | 
 
 /** Folds a newer update of the same surface into one that still waits. */
 function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentUpdate): void {
-  mergeState(ctx, waiting.state, newer.state)
+  mergeState(ctx, waiting, newer.state)
   if (!newer.children) return
   if (!waiting.children) {
     waiting.children = newer.children
@@ -99,11 +100,31 @@ function mergeUpdate(ctx: UpdateContext, waiting: ContentUpdate, newer: ContentU
   }
 }
 
-function mergeState(
-  ctx: UpdateContext,
-  target: PendingSurfaceState,
-  newer: PendingSurfaceState,
-): void {
+const NO_SIZE: Size = { width: 0, height: 0 }
+
+/**
+ * How the surface shows its frame once the waiting update applies. One that cannot be read has no
+ * size. What the update leaves out is as the ones ahead of it leave it, and not as it is now.
+ */
+function geometryAfter(update: ContentUpdate): BufferGeometry {
+  const { surface, state } = update
+  const waiting = waitingUpdates(surface)
+  let frame = surface.committedBuffer
+  let scale = surface.committedScale
+  let transform = surface.committedTransform
+  for (const { state: next } of waiting.slice(0, waiting.indexOf(update) + 1)) {
+    if (next.attachChanged) frame = next.pendingBuffer
+    if (next.lostFrame) frame = null
+    scale = next.bufferScale ?? scale
+    transform = next.bufferTransform ?? transform
+  }
+  const { width, height } = frame?.kind === BufferKind.Shm ? frame : NO_SIZE
+  return { width, height, scale, transform, viewport: state.viewport }
+}
+
+function mergeState(ctx: UpdateContext, waiting: ContentUpdate, newer: PendingSurfaceState): void {
+  const { state: target } = waiting
+  const before = geometryAfter(waiting)
   if (newer.attachChanged) {
     if (target.pendingBuffer) supersedeBuffer(ctx, target.pendingBuffer, newer.pendingBuffer)
     target.attachChanged = true
@@ -113,8 +134,6 @@ function mergeState(
   if (newer.lostFrame) loseFrame(ctx, target, newer.lostFrame)
   target.offsetX += newer.offsetX
   target.offsetY += newer.offsetY
-  for (const rect of newer.surfaceDamage) target.surfaceDamage.push(rect)
-  for (const rect of newer.bufferDamage) target.bufferDamage.push(rect)
   for (const callback of newer.frameCallbacks) target.frameCallbacks.push(callback)
   if (newer.opaqueRegionChanged) {
     target.opaqueRegionChanged = true
@@ -128,6 +147,12 @@ function mergeState(
   target.bufferTransform = newer.bufferTransform ?? target.bufferTransform
   target.viewport = newer.viewport
   target.stack = newer.stack ?? target.stack
+  // The page never sees the geometry in between, and the damage says nothing of that change.
+  const isSameShape = geometriesCompatible(before, geometryAfter(waiting))
+  target.surfaceDamage = isSameShape ? joinDamage(target.surfaceDamage, newer.surfaceDamage) : []
+  target.bufferDamage = isSameShape
+    ? joinDamage(target.bufferDamage, newer.bufferDamage)
+    : [EVERYTHING]
 }
 
 /** The lost frame replaced the one before, which would show at the size and scale of the lost one. */
@@ -192,6 +217,34 @@ function noteFrame(surface: SurfaceState, frame: Size | null): void {
   if (frame && surface.configuredSize) surface.configuredSize.isAnswered = true
 }
 
+/**
+ * Clients swap between two to four buffers. One that reuses a buffer without waiting for it makes
+ * another hold with every frame, and those must not add up.
+ */
+const MAX_REPLACED_HOLDS = 8
+
+/**
+ * Keeps a buffer that a newer one replaced before the page could take it, until the page can take
+ * the next. A client that draws as soon as it has a buffer would otherwise draw frames that nobody
+ * sees, as fast as it can, and leave the page little time to show any.
+ */
+function replaceHold(ctx: UpdateContext, surface: SurfaceState, hold: BufferHold): void {
+  if (hold.stage !== HoldStage.Reading) {
+    endHold(ctx, hold)
+    return
+  }
+  hold.stage = HoldStage.Replaced
+  surface.replacedHolds.push(hold)
+  if (surface.replacedHolds.length > MAX_REPLACED_HOLDS)
+    endHold(ctx, surface.replacedHolds.shift()!)
+}
+
+/** The page can take another frame of the surface, or the surface has none to show any more. */
+export function endReplacedHolds(ctx: Pick<UpdateContext, 'shm'>, surface: SurfaceState): void {
+  for (const hold of surface.replacedHolds) endHold(ctx, hold)
+  surface.replacedHolds = []
+}
+
 /** The update held the next buffer since its commit, so only the previous one changes hands. */
 function replaceCommittedBuffer(
   ctx: UpdateContext,
@@ -199,9 +252,13 @@ function replaceCommittedBuffer(
   next: SurfaceBuffer | null,
 ): void {
   const previous = surface.hold
+  const replaced = surface.committedBuffer
+  if (replaced?.kind === BufferKind.WebGpu && replaced !== next) {
+    ctx.webGpu.withdraw({ bindingKey: replaced.binding.bindingKey, ticket: replaced.ticket })
+  }
   surface.committedBuffer = next
   surface.hold = next?.kind === BufferKind.Shm ? { buffer: next, stage: HoldStage.Unread } : null
-  if (previous) endHold(ctx, previous)
+  if (previous) replaceHold(ctx, surface, previous)
 }
 
 export function endHold({ shm }: Pick<UpdateContext, 'shm'>, hold: BufferHold): void {
@@ -249,9 +306,6 @@ function describeCommit(
     bufferDamage: state.bufferDamage,
     bufferScale: surface.committedScale,
     bufferTransform: surface.committedTransform,
-    offsetX: state.offsetX,
-    offsetY: state.offsetY,
-    opaqueRegion: surface.committedOpaqueRegion,
     inputRegion: surface.committedInputRegion,
     viewport: surface.committedViewport,
     windowGeometry: null,
@@ -267,10 +321,9 @@ function describeCommit(
 export function showUnreadBuffer(ctx: UpdateContext, surface: SurfaceState): AppliedUpdate {
   const { hold } = surface
   if (hold?.stage !== HoldStage.Unread) return []
-  const { width, height } = hold.buffer
   const state = emptyPendingState()
   state.attachChanged = true
-  state.bufferDamage.push({ x: 0, y: 0, width, height })
+  state.bufferDamage.push(EVERYTHING)
   return [describeCommit(ctx, surface, state)]
 }
 
@@ -341,6 +394,7 @@ export function dropSurfaceContent(ctx: UpdateContext, surface: SurfaceState): v
   }
   surface.pending = emptyPendingState()
   replaceCommittedBuffer(ctx, surface, null)
+  endReplacedHolds(ctx, surface)
 }
 
 function dropWaitingBuffer({ shm, webGpu }: UpdateContext, buffer: SurfaceBuffer | null): void {

@@ -79,7 +79,7 @@ describe('StripMotion', () => {
     motion.settle({ progress: 1, slot: 1 }, { progress: 0, slot: 0, y: 0 })
     expect(motion.resting).toBe(false)
     run(motion)
-    expect(motion.pose).toEqual({ progress: 1, zoom: 0, slot: 1, y: 0 })
+    expect(motion.pose).toEqual({ progress: 1, zoom: 0, morph: 1, slot: 1, y: 0 })
   })
 
   test('cards head from where they were drawn into their places in a new order', () => {

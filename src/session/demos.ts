@@ -174,8 +174,6 @@ async function readBounded(
   } catch (error) {
     await reader.cancel(error).catch(() => {})
     throw error
-  } finally {
-    reader.releaseLock()
   }
   const output = new Uint8Array(read.total)
   let offset = 0

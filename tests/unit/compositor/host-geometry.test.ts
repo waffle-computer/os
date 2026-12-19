@@ -14,6 +14,7 @@ import {
   type WindowStateKeyValue,
 } from '../../../src/wm'
 import {
+  commitOf,
   createHostHarness,
   installHostGlobals,
   makeRegistration,
@@ -26,7 +27,7 @@ import {
 
 async function expectNoopCommit(h: HostHarness, payload: SurfaceCommitPayload): Promise<void> {
   h.runs.length = 0
-  h.deliver({ type: WorkerOutType.SurfaceCommit, payload })
+  h.deliver(commitOf(payload))
   await h.flush()
   expect(h.runs).toEqual([])
 }
@@ -53,10 +54,7 @@ function deliverShmCommitRange(
   toSeq: number,
 ): void {
   for (let seq = fromSeq; seq <= toSeq; seq++) {
-    h.deliver({
-      type: WorkerOutType.SurfaceCommit,
-      payload: makeShmCommit(width, height, { commitSeq: seq }),
-    })
+    h.deliver(commitOf(makeShmCommit(width, height, { commitSeq: seq })))
   }
 }
 
@@ -69,7 +67,7 @@ function deliverGpuCommitRange(
   toTicket: number,
 ): void {
   for (let ticket = fromTicket; ticket <= toTicket; ticket++) {
-    h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(width, height, ticket) })
+    h.deliver(commitOf(makeGpuCommit(width, height, ticket)))
   }
 }
 
@@ -92,10 +90,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       expect(h.runs).toEqual([])
 
       // Resizing to 480x360 commits the size once; repeated 480x360 commits do nothing.
-      h.deliver({
-        type: WorkerOutType.SurfaceCommit,
-        payload: makeShmCommit(480, 360, { commitSeq: 22 }),
-      })
+      h.deliver(commitOf(makeShmCommit(480, 360, { commitSeq: 22 })))
       await h.flush()
       expect(h.runs).toEqual([[WmCommandKind.CommitSize]])
       expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 480, height: 360 })
@@ -113,18 +108,12 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       expect(h.runs).toEqual([])
 
       // Unmap then remap with the same size re-adds the window and stays quiet afterwards.
-      h.deliver({
-        type: WorkerOutType.SurfaceCommit,
-        payload: makeShmCommit(0, 0, { commitSeq: 24, unmapped: true, pixels: null }),
-      })
+      h.deliver(commitOf(makeShmCommit(0, 0, { commitSeq: 24, unmapped: true, pixels: null })))
       await h.flush()
       expect(h.engine.get(WINDOW_ID)).toBeUndefined()
       expect(h.mounts.has(WINDOW_ID)).toBe(false)
 
-      h.deliver({
-        type: WorkerOutType.SurfaceCommit,
-        payload: makeShmCommit(480, 360, { commitSeq: 25 }),
-      })
+      h.deliver(commitOf(makeShmCommit(480, 360, { commitSeq: 25 })))
       await h.flush()
       expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 480, height: 360 })
       await expectNoopCommit(h, makeShmCommit(480, 360, { commitSeq: 26 }))
@@ -139,10 +128,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       await mapToplevel(h)
       const { wmSerial } = configures(h).at(-1)!.configure
       h.runs.length = 0
-      h.deliver({
-        type: WorkerOutType.SurfaceCommit,
-        payload: makeShmCommit(320, 240, { commitSeq: 2, answers: wmSerial }),
-      })
+      h.deliver(commitOf(makeShmCommit(320, 240, { commitSeq: 2, answers: wmSerial })))
       await h.flush()
       expect(h.runs).toEqual([[WmCommandKind.CommitSize]])
       h.posted.length = 0
@@ -158,10 +144,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     try {
       await mapToplevel(h)
       const { wmSerial } = configures(h).at(-1)!.configure
-      h.deliver({
-        type: WorkerOutType.SurfaceCommit,
-        payload: makeShmCommit(500, 400, { commitSeq: 2, answers: wmSerial }),
-      })
+      h.deliver(commitOf(makeShmCommit(500, 400, { commitSeq: 2, answers: wmSerial })))
       await h.flush()
       const toggle = {
         kind: WmCommandKind.ToggleState,
@@ -199,7 +182,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
     try {
       h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
       requestState(h, WindowStateKey.Minimized, true)
-      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
+      h.deliver(commitOf(makeShmCommit(320, 240)))
       await h.flush()
       expect(h.engine.get(WINDOW_ID)?.requested.minimized).toBe(true)
       expect(configures(h).map(({ configure }) => configure.force)).toEqual([false])
@@ -222,7 +205,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       requestState(h, WindowStateKey.Fullscreen, false)
       requestState(h, WindowStateKey.Maximized, true)
       expect(h.runs).toEqual([])
-      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240) })
+      h.deliver(commitOf(makeShmCommit(320, 240)))
       await h.flush()
       expect(h.engine.get(WINDOW_ID)?.requested).toEqual({
         maximized: true,
@@ -308,7 +291,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
         }),
       })
 
-      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(640, 480, 1) })
+      h.deliver(commitOf(makeGpuCommit(640, 480, 1)))
       await h.flush()
       expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 640, height: 480 })
 
@@ -318,7 +301,7 @@ describe('CompositorHost geometry and toplevel deduplication', () => {
       expect(gpuCommits).toBe(15)
       expect(h.runs).toEqual([])
 
-      h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeGpuCommit(800, 600, 16) })
+      h.deliver(commitOf(makeGpuCommit(800, 600, 16)))
       await h.flush()
       expect(h.runs).toEqual([[WmCommandKind.CommitSize]])
       expect(h.engine.get(WINDOW_ID)?.committed).toEqual({ width: 800, height: 600 })

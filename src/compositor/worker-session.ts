@@ -1,5 +1,5 @@
 import type { WaylandConnection } from './connection'
-import { endHold } from './content-updates'
+import { endHold, endReplacedHolds } from './content-updates'
 import { logicalSurfaceSize, resolveBufferDamage, type BufferGeometry } from './damage'
 import {
   LocalListenerClient,
@@ -15,6 +15,7 @@ import type {
   Rect,
   SurfaceCommitEvent,
 } from './ports'
+import { CommitQueue, commitKey } from './commit-queue'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './selection-pipes'
@@ -58,10 +59,6 @@ interface SurfaceReadState {
   prevGeom: BufferGeometry | null
 }
 
-function needsFullRead(state: SurfaceReadState): boolean {
-  return state.prevGeom === null
-}
-
 interface ActiveCursorState {
   readonly surfaceId: number
   readonly surfaceIncarnation: number
@@ -70,10 +67,6 @@ interface ActiveCursorState {
 }
 
 export type WorkerEmit = (message: WorkerOutMessage, transfer?: Transferable[]) => void
-
-function eventKey(event: SurfaceCommitEvent): string {
-  return surfaceKey(event.connectionGen, event.surfaceId, event.surfaceIncarnation)
-}
 
 /** A client has one cursor, so its images and hides share one turn whatever surface draws them. */
 function cursorTurnKey(connectionGen: number): string {
@@ -152,8 +145,11 @@ export class CompositorWorkerSession {
   readonly #fds = new Map<number, TrackedFd>()
   readonly #surfaceStates = new Map<string, SurfaceReadState>()
   readonly #turns = new SurfaceTurns()
+  readonly #commits = new CommitQueue({
+    read: (conn, commitId, events) => this.#readCommit(conn, commitId, events),
+    drop: (conn, event) => this.#dropCommit(conn, event),
+  })
   readonly #groupIds = new Map<string, number>()
-  readonly #groupRevisions = new Map<number, number>()
   readonly #activeCursors = new Map<number, ActiveCursorState>()
   /**
    * The pixels of the frames that a cursor was read from. The client has those buffers back, but
@@ -286,6 +282,9 @@ export class CompositorWorkerSession {
       case WorkerInType.SurfaceFullRefresh:
         this.#clearSurfaceGeom(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
         return
+      case WorkerInType.CommitDone:
+        this.#commits.done(msg.commitId)
+        return
       case WorkerInType.Dispose:
         this.dispose()
         return
@@ -332,7 +331,6 @@ export class CompositorWorkerSession {
     }
     this.#surfaceStates.clear()
     this.#groupIds.clear()
-    this.#groupRevisions.clear()
     this.#activeCursors.clear()
     this.#listener?.close()
     this.#listener = null
@@ -615,16 +613,17 @@ export class CompositorWorkerSession {
     const conn = this.#server?.getConnection(root.connectionGen)
     if (!conn) return
     const isCursor = this.#tryQueueCursorCommit(root)
-    this.#queueCommit(conn, isCursor ? events.slice(1) : events)
+    const drawn = isCursor ? events.slice(1) : events
+    if (drawn.length > 0) this.#commits.push(conn, drawn)
   }
 
-  /** The last message that names the surface, so it follows every commit the client has queued. */
+  /** The last message that names the surface, so it follows every commit that still does. */
   #handleSurfaceRetired(connectionGen: number, surfaceId: number, incarnation: number): void {
     const key = surfaceKey(connectionGen, surfaceId, incarnation)
-    this.#turns.runLast(connectionGen, key, async () => {
-      this.#forgetSurface(key)
-      if (!this.#server?.getConnection(connectionGen)) return
-      this.#emit({
+    this.#commits.retire(key, () => {
+      this.#surfaceStates.delete(key)
+      this.#groupIds.delete(key)
+      this.#emitInTurn(connectionGen, [key], {
         type: WorkerOutType.SurfaceRetired,
         connectionGen,
         surfaceId,
@@ -633,19 +632,65 @@ export class CompositorWorkerSession {
     })
   }
 
-  #forgetSurface(key: string): void {
-    this.#surfaceStates.delete(key)
-    const group = this.#groupIds.get(key)
-    if (group === undefined) return
-    this.#groupIds.delete(key)
-    this.#groupRevisions.delete(group)
+  /** Reads the pixels of one update, whose commits reach the page together. */
+  #readCommit(
+    conn: WaylandConnection,
+    commitId: number,
+    waited: readonly SurfaceCommitEvent[],
+  ): void {
+    // The page may have got the pixels with an earlier commit, and the client has the buffer back.
+    const events = waited.map((event) =>
+      event.toRead?.stage === HoldStage.Ended ? { ...event, toRead: null } : event,
+    )
+    // Not left to the turn below: newer commits may end the holds before that starts.
+    for (const { toRead } of events) if (toRead) conn.beginRead(toRead)
+    for (const { surfaceId, webGpuBuffer, bufferChanged } of events) {
+      const surface = conn.surfaces.get(surfaceId)
+      if (surface) endReplacedHolds(conn, surface)
+      if (webGpuBuffer && bufferChanged) conn.webGpu.passOn(webGpuBuffer)
+    }
+    this.#turns.run(events.map(commitKey), async () => {
+      const payloads = await this.#readPayloads(conn, events)
+      if (payloads) {
+        // The turn ends here, as a WebGPU binding of the surface need not wait for the page.
+        this.#commits.isRead(commitId, () => this.#passCommit(conn, commitId, events, payloads))
+        return
+      }
+      this.#endReads(conn, events)
+      this.#commits.done(commitId)
+    })
   }
 
-  /** The events of one update reach the host together, after all their surfaces sent before. */
-  #queueCommit(conn: WaylandConnection, events: readonly SurfaceCommitEvent[]): void {
-    if (events.length === 0) return
-    for (const { toRead } of events) if (toRead) conn.beginRead(toRead)
-    this.#turns.run(events.map(eventKey), () => this.#processCommit(conn, events))
+  /** The page is ready for the update, or the client is gone. */
+  #passCommit(
+    conn: WaylandConnection,
+    commitId: number,
+    events: readonly SurfaceCommitEvent[],
+    payloads: readonly SurfaceCommitPayload[],
+  ): void {
+    const isOutdated = payloads.some((payload, index) => this.#lacksPixels(events[index]!, payload))
+    if (conn.dead || !isOutdated) {
+      if (!conn.dead) this.#emitCommit(commitId, payloads)
+      this.#endReads(conn, events)
+      return
+    }
+    this.#turns.run(events.map(commitKey), async () => {
+      const complete = await this.#readPayloads(conn, events, payloads)
+      if (complete) this.#emitCommit(commitId, complete)
+      else this.#commits.done(commitId)
+      this.#endReads(conn, events)
+    })
+  }
+
+  #endReads(conn: WaylandConnection, events: readonly SurfaceCommitEvent[]): void {
+    for (const { toRead } of events) if (toRead) conn.endRead(toRead)
+  }
+
+  /** The client gets back what the commit holds, and the page answers its frame callbacks. */
+  #dropCommit(conn: WaylandConnection, { toRead, webGpuBuffer }: SurfaceCommitEvent): void {
+    if (toRead) endHold(conn, toRead)
+    if (webGpuBuffer) conn.webGpu.withdraw(webGpuBuffer)
+    this.#emit({ type: WorkerOutType.FrameTickNeeded })
   }
 
   #tryQueueCursorCommit(event: SurfaceCommitEvent): boolean {
@@ -840,42 +885,48 @@ export class CompositorWorkerSession {
     })
   }
 
-  async #processCommit(
+  #emitCommit(commitId: number, payloads: readonly SurfaceCommitPayload[]): void {
+    const transfers = payloads.flatMap(({ pixels }) => pixels ?? [])
+    const [payload] = payloads
+    if (payloads.length === 1) {
+      this.#emit({ type: WorkerOutType.SurfaceCommit, commitId, payload: payload! }, transfers)
+      return
+    }
+    const group = this.#ensureGroupId(commitKey(payload!))
+    this.#emit(
+      { type: WorkerOutType.SurfaceTreeCommit, commitId, group, updates: payloads },
+      transfers,
+    )
+  }
+
+  /** Reads an update, or what of it has become outdated. Returns `null` if the client is gone. */
+  async #readPayloads(
     conn: WaylandConnection,
     events: readonly SurfaceCommitEvent[],
-  ): Promise<void> {
-    try {
-      if (this.#disposed || conn.dead) return
-      const payloads: SurfaceCommitPayload[] = []
-      const transfers: Transferable[] = []
-      for (let i = 0; i < events.length; i++) {
-        const payload = await this.#readSurfaceCommit(conn, events[i]!)
-        if (!payload) return
-        payloads.push(payload)
-        if (payload.pixels) transfers.push(payload.pixels)
-      }
-      if (this.#disposed || conn.dead) return
-      if (payloads.length === 1) {
-        this.#emit({ type: WorkerOutType.SurfaceCommit, payload: payloads[0]! }, transfers)
-        return
-      }
-      const group = this.#ensureGroupId(eventKey(events[0]!))
-      const revision = (this.#groupRevisions.get(group) ?? 0) + 1
-      this.#groupRevisions.set(group, revision)
-      this.#emit(
-        { type: WorkerOutType.SurfaceTreeCommit, group, revision, updates: payloads },
-        transfers,
-      )
-    } finally {
-      for (const { toRead } of events) if (toRead) conn.endRead(toRead)
+    earlier: readonly SurfaceCommitPayload[] = [],
+  ): Promise<readonly SurfaceCommitPayload[] | null> {
+    const payloads: SurfaceCommitPayload[] = []
+    for (const [index, event] of events.entries()) {
+      if (this.#disposed || conn.dead) return null
+      const known = earlier[index]
+      const isKnown = known && !this.#lacksPixels(event, known)
+      const payload = isKnown ? known : await this.#readSurfaceCommit(conn, event)
+      if (!payload) return null
+      payloads.push(payload)
     }
+    return this.#disposed || conn.dead ? null : payloads
+  }
+
+  /** Whether the page has meanwhile lost the frame that the pixels were to go on top of. */
+  #lacksPixels(event: SurfaceCommitEvent, { pixels }: SurfaceCommitPayload): boolean {
+    return pixels !== null && this.#surfaceStates.get(commitKey(event))?.prevGeom === null
   }
 
   async #readSurfaceCommit(
     conn: WaylandConnection,
     event: SurfaceCommitEvent,
   ): Promise<SurfaceCommitPayload | null> {
-    const key = eventKey(event)
+    const key = commitKey(event)
     if (event.frameMissing) this.#surfaceStates.delete(key)
     if (event.webGpuBuffer) {
       this.#surfaceStates.delete(key)
@@ -944,17 +995,18 @@ export class CompositorWorkerSession {
     }
 
     try {
-      const read = await this.#readDamage(conn, buf, state, nextGeom, rects)
-      if (!read) return null
+      state.prevGeom = nextGeom
+      const pixels = await this.#readPixels(conn, buf, rects)
+      if (!pixels) return null
       return createCommitPayload(event, {
         logicalWidth: logical.width,
         logicalHeight: logical.height,
         bufferWidth: buf.width,
         bufferHeight: buf.height,
         format,
-        pixels: read.pixels,
-        packedRects: buildPackedRects(read.rects),
-        fullFrame: isFullFrameRects(read.rects, buf.width, buf.height),
+        pixels,
+        packedRects: buildPackedRects(rects),
+        fullFrame: isFullFrameRects(rects, buf.width, buf.height),
         unmapped: false,
       })
     } catch (error) {
@@ -964,18 +1016,14 @@ export class CompositorWorkerSession {
     }
   }
 
-  /** Reads the damaged pixels, or all of them if the page asks for a full refresh meanwhile. */
-  async #readDamage(
+  async #readPixels(
     conn: WaylandConnection,
     buf: CommittedBufferSnapshot,
-    state: SurfaceReadState,
-    geometry: BufferGeometry,
     rects: readonly Rect[],
-  ): Promise<{ pixels: ArrayBuffer; rects: readonly Rect[] } | null> {
-    state.prevGeom = geometry
+  ): Promise<ArrayBuffer | null> {
     const handle = await this.#ensureReadFileHandle(buf.fdHandle)
     if (!this.#readRects || this.#disposed || conn.dead) return null
-    const pixels = await this.#readRects.readRects({
+    return this.#readRects.readRects({
       handle,
       offset: buf.offset,
       width: buf.width,
@@ -984,9 +1032,6 @@ export class CompositorWorkerSession {
       bytesPerPixel: BYTES_PER_PIXEL,
       rects,
     })
-    if (!needsFullRead(state)) return { pixels, rects }
-    const full: Rect = { x: 0, y: 0, width: buf.width, height: buf.height }
-    return this.#readDamage(conn, buf, state, geometry, [full])
   }
 
   async #ensureReadFileHandle(fdNum: number): Promise<number> {
@@ -1039,12 +1084,13 @@ export class CompositorWorkerSession {
 
   #cleanupConnection(connectionGen: number): void {
     this.#activeCursors.delete(connectionGen)
+    this.#commits.disconnect(connectionGen)
     const prefix = `${connectionGen}:`
     for (const key of Array.from(this.#surfaceStates.keys())) {
       if (key.startsWith(prefix)) this.#surfaceStates.delete(key)
     }
     for (const key of Array.from(this.#groupIds.keys())) {
-      if (key.startsWith(prefix)) this.#forgetSurface(key)
+      if (key.startsWith(prefix)) this.#groupIds.delete(key)
     }
   }
 }

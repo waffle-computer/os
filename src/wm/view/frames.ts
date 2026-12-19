@@ -1,5 +1,6 @@
 import {
   ResizeEdge,
+  type CardLookValue,
   WindowKind,
   type WindowKindValue,
   WindowStateKey,
@@ -18,6 +19,7 @@ import type { HeldWindow } from '../sensors/pointer'
 import { withShortcut } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
+import type { CardFooter } from './card-frames'
 import { PhoneView, type PhoneClock } from './phone'
 import { WindowDrag, type HeldPose } from './window-drag'
 
@@ -42,6 +44,8 @@ export interface FrameViewActions {
   layoutApplied(): void
   /** A window manager command's shortcut as this platform shows it. */
   shortcut(command: WmShortcutValue): string | null
+  /** The screen under the output, which a phone's cards show too. */
+  readonly footer: CardFooter
 }
 
 /** Title-bar control labels with their shortcuts. */
@@ -338,6 +342,7 @@ export class FrameView {
     outputId: string,
     mounts: MountLookup,
     actions: FrameViewActions,
+    look: CardLookValue,
     clock: PhoneClock,
     signal: AbortSignal,
   ) {
@@ -365,7 +370,9 @@ export class FrameView {
         frame: (id) => this.#frames.get(id)?.frame,
         animated: () => this.#motion.enabled,
         layoutApplied: () => actions.layoutApplied(),
+        footer: actions.footer,
       },
+      look,
       clock,
       signal,
     )
@@ -398,6 +405,11 @@ export class FrameView {
   arranged(report: ArrangeReport, frame: WmFrame): void {
     this.#announcement.textContent = describeReport(report, frame)
     this.#phone.arranged(report.command.id)
+  }
+
+  /** Lays the phone overview's cards out in another look. */
+  setCardLook(look: CardLookValue): void {
+    this.#phone.setLook(look)
   }
 
   /** A phone handle or strip drag is in progress. */

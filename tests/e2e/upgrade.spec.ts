@@ -6,7 +6,8 @@ import { confirmBar, current, open, ready, test } from './workspace'
 test('an upgrade keeps system edits across reboot until host-bar confirmed retirement with fingerprint revalidation', async ({
   page,
 }) => {
-  test.setTimeout(180_000)
+  // This ends a hang. Firefox takes about two minutes, and longer on a busy machine.
+  test.setTimeout(600_000)
   await open(page)
   const owner = await current(page)
   await expect

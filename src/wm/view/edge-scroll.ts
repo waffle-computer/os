@@ -6,6 +6,10 @@ export const EdgeScrollConst = {
   DelayMs: 100,
   /** The speed with a finger that holds a card right on the edge, in cards per second. */
   CardsPerSecond: 4,
+  /** How wide the zone along an edge is, at most. */
+  ZonePx: 44,
+  /** A finger may go this much further than it takes to move the card one place. */
+  RestPx: 16,
 } as const
 
 const MS_PER_SECOND = 1000
@@ -22,17 +26,19 @@ export interface EdgeZones {
 }
 
 /**
- * The zones for a finger that holds a card, on a strip with slots `pitch` px apart. They start past
- * the finger's place with the card one slot over, so a card resting there stays. That is further
- * out for a finger that took the card toward `side` of its middle, and may be off the screen, so
- * the outermost part, where no press starts, always scrolls.
+ * The zones for a finger that holds a card, which moves one place over once the finger has gone
+ * `place` px. They start past where it has, so a card that just took the next place stays there.
+ * That is further out for a finger that took the card toward `side` of its middle, and may be off
+ * the screen, so the outermost part, where no press starts, always scrolls.
  */
-export function cardZones(width: number, pitch: number): EdgeZones {
+export function cardZones(width: number, place: number): EdgeZones {
+  const { CardsPerSecond, RestPx, ZonePx } = EdgeScrollConst
   return {
-    topSpeed: EdgeScrollConst.CardsPerSecond,
+    topSpeed: CardsPerSecond,
     start: (side, from) => {
-      const rest = pitch + Math.max(0, side * from)
-      return Math.min(rest + SwipeConst.AxisIntentPx, width / 2 - SwipeConst.EdgeGuardPx)
+      const moved = Math.max(0, side * from) + place + RestPx
+      const start = Math.max(moved, width / 2 - ZonePx)
+      return Math.min(start, width / 2 - SwipeConst.EdgeGuardPx)
     },
   }
 }

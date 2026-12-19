@@ -11,8 +11,10 @@ export type SurfaceBuffer = ShmBuffer | WebGpuBuffer
 export const HoldStage = {
   /** Nothing reads them, because the surface has no role that shows them yet. */
   Unread: 'unread',
-  /** They are on their way to the page. */
+  /** The page gets them, once it can take another frame. */
   Reading: 'reading',
+  /** The surface has got another buffer since, which may have kept the page from getting them. */
+  Replaced: 'replaced',
   /** Nobody needs them in the buffer any more. */
   Ended: 'ended',
 } as const
@@ -159,6 +161,8 @@ export interface SurfaceState {
   drawnSize: Size | null
   /** On the committed buffer, if it is an SHM one. */
   hold: BufferHold | null
+  /** On the buffers that go back to the client with the next frame that the page can take. */
+  replacedHolds: BufferHold[]
   committedScale: number
   committedTransform: number
   committedOpaqueRegion: Rect[] | null
@@ -190,6 +194,7 @@ export function createSurfaceState(id: number, incarnation: number): SurfaceStat
     committedBuffer: null,
     drawnSize: null,
     hold: null,
+    replacedHolds: [],
     committedScale: 1,
     committedTransform: 0,
     committedOpaqueRegion: null,
