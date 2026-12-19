@@ -20,11 +20,16 @@ function popupKey(connectionGen: number, popupId: number): string {
   return `${connectionGen}:${popupId}`
 }
 
+/** The surface of a window that popups open from. */
+type PopupParent = Pick<MountedPopup, 'connectionGen' | 'surfaceId'>
+
 export class PopupLayer {
   readonly #overlay: HTMLElement
   readonly #popups = new Map<string, MountedPopup>()
   readonly #bySurface = new Map<string, MountedPopup>()
   readonly #abort = new AbortController()
+  /** The window that is dragged, which its popups don't follow. */
+  #dragged: PopupParent | null = null
   readonly #resolveParentOrigin: (
     connectionGen: number,
     surfaceId: number | null,
@@ -128,8 +133,30 @@ export class PopupLayer {
 
   markMapped(popup: MountedPopup, mapped: boolean): void {
     popup.mapped = mapped
-    popup.root.hidden = !mapped
-    if (mapped) this.#positionPopup(popup)
+    this.#show(popup)
+  }
+
+  /** Hides the popups of `dragged`, and those that opened from them, until the next call. */
+  hideOver(dragged: PopupParent | null): void {
+    this.#dragged = dragged
+    for (const popup of this.#popups.values()) this.#show(popup)
+  }
+
+  #show(popup: MountedPopup): void {
+    const shown = popup.mapped && !this.#isDragged(popup)
+    popup.root.hidden = !shown
+    if (shown) this.#positionPopup(popup)
+  }
+
+  /** Whether `popup` opened from the dragged window, or from a popup that did. */
+  #isDragged({ connectionGen, parentSurfaceId }: MountedPopup): boolean {
+    const dragged = this.#dragged
+    if (dragged?.connectionGen !== connectionGen) return false
+    if (parentSurfaceId === dragged.surfaceId) return true
+    const parent = Array.from(this.#popups.values()).find(
+      (other) => other.connectionGen === connectionGen && other.surfaceId === parentSurfaceId,
+    )
+    return parent !== undefined && this.#isDragged(parent)
   }
 
   repositionAll(): void {

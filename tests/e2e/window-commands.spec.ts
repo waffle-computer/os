@@ -1,40 +1,26 @@
 import { expect, type Page } from '@playwright/test'
-import { LayoutConst, LayoutMode, type LayoutModeValue, type WindowRect } from '../../src/wm'
+import { LayoutConst, LayoutMode } from '../../src/wm'
 import { installBinary, screen, submit } from './console'
 import {
+  announcement,
+  expectRect,
   FIRST_TERMINAL,
   focusWindow,
   openDesktop,
   openTerminalWindow,
+  rectOf,
+  setLayout,
   windowFrame,
 } from './desktop'
 import { openTerminals, PHONE, snapshot } from './phone'
 import { buildWaylandResizableGuestWasm } from './wayland-resizable'
 import { test } from './workspace'
 
-type Desktop = Awaited<ReturnType<typeof openDesktop>>
-
 const CLIENT = '/home/user/wl-resizable'
 /** Between two tiles, and between tiles and the edge of the desktop. */
 const GAP = LayoutConst.DesktopGapPx
 
-const announcement = (page: Page) => page.locator('.wos-wm-announcement')
 const press = (page: Page, key: string) => page.keyboard.press(`Alt+Shift+${key}`)
-
-/** Where window `id` is once it stopped moving: opening and layout changes animate its position. */
-async function rectOf(page: Page, id: string): Promise<WindowRect> {
-  const frame = windowFrame(page, id)
-  await expect.poll(() => frame.evaluate((el) => el.getAnimations().length)).toBe(0)
-  const box = await frame.boundingBox()
-  if (!box) throw new Error(`Window ${id} is not drawn`)
-  const entries = Object.entries(box).map(([key, value]) => [key, Math.round(value)])
-  return Object.fromEntries(entries) as WindowRect
-}
-
-/** The window is where `expected` says, once it has got there. */
-async function expectRect(page: Page, id: string, expected: Partial<WindowRect>): Promise<void> {
-  await expect.poll(() => rectOf(page, id)).toMatchObject(expected)
-}
 
 /** Opens a client that draws whatever size it is asked for, and returns its window's id. */
 async function openClient(page: Page): Promise<string> {
@@ -60,12 +46,6 @@ async function expectClientFills(page: Page, id: string): Promise<void> {
       return { width: frame.width - client.width, height: frame.height - client.height }
     })
     .toEqual({ width: 0, height: LayoutConst.TitleBarHeightPx })
-}
-
-async function setLayout(page: Page, desktop: Desktop, layout: LayoutModeValue): Promise<void> {
-  await desktop.evaluate((d, mode) => d.setLayoutMode(mode), layout)
-  // The frame that has the new layout also has every window in its new place.
-  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', layout)
 }
 
 test('Scrolling: shortcuts move a column and set its width, and say so', async ({ page }) => {

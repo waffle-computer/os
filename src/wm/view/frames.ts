@@ -8,17 +8,21 @@ import {
   type WindowStateKeyValue,
 } from '../contract'
 import type { ArrangeReport } from '../engine/arrange'
-import type { WmCommand } from '../engine/commands'
+import { WmCommandKind, type ArrangeCommand, type WmCommand } from '../engine/commands'
+import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
+import type { Point } from '../engine/geometry'
 import { Presentation } from '../engine/model'
 import { WmShortcut, type WmShortcutValue } from '../sensors/catalogue'
 import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
+import type { HeldWindow } from '../sensors/pointer'
 import { withShortcut } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import type { CardFooter } from './card-frames'
 import { PhoneView, type PhoneClock } from './phone'
+import { WindowDrag, type HeldPose } from './window-drag'
 
 export interface MountLookup {
   get(id: string): HTMLElement | undefined
@@ -27,6 +31,10 @@ export interface MountLookup {
 export interface FrameViewActions {
   /** Runs commands and draws their frame before returning. */
   run(commands: readonly WmCommand[]): void
+  /** Whether the engine would run `command` now. */
+  allows(command: ArrangeCommand): boolean
+  /** The pointer holds window `id` to move it, or let it go (`null`). */
+  held(id: string | null): void
   focus(id: string): void
   close(id: string): void
   toggle(id: string, state: WindowStateKeyValue): void
@@ -89,11 +97,13 @@ const LayerScroll = {
 
 /** Frames that slide carry the motion, so the strip under them jumps to its new scroll. */
 const SCROLL_JUMP: ScrollBehavior = 'instant'
+/** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
+const DRAGGING = 'true'
 
 const ARIA_PRESSED = 'aria-pressed'
 /**
- * A frame the user is dragging or resizing gets its own compositor layer, so each move only
- * re-composites the cached window and its shadow. Idle frames hold no extra layer.
+ * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
+ * only re-composites the window's shadow. Idle frames hold no extra layer.
  */
 const INTERACTING_WILL_CHANGE = 'translate'
 const NO_WILL_CHANGE = ''
@@ -116,6 +126,12 @@ interface PendingSlide {
   readonly from: Offset
 }
 
+/** A window the pointer let go of, and how it was drawn then. */
+interface Landing {
+  readonly drag: WindowDrag
+  readonly from: HeldPose
+}
+
 /** One `render`: what its windows share. */
 interface RenderPass {
   readonly relaid: boolean
@@ -123,6 +139,8 @@ interface RenderPass {
   readonly single: boolean
   /** Where the strip was scrolled before this render wrote anything. */
   readonly scrollBefore: number
+  /** The drag that this render ends. The strip jumps, so every window slides to its place. */
+  readonly landing: Landing | null
   readonly slides: PendingSlide[]
 }
 
@@ -282,10 +300,11 @@ function movedFrom(prev: WindowView | null, view: WindowView): boolean {
 
 /**
  * A window slides (translate-only FLIP from engine deltas) when its position changed because it
- * was maximized, restored, made fullscreen or re-laid out, never while it follows the pointer.
+ * was maximized, restored, made fullscreen or re-laid out, or a drag ended.
  */
 function slides(view: WindowView, prev: WindowView | null, pass: RenderPass): boolean {
   if (pass.single || !prev?.visible || !view.visible) return false
+  if (pass.landing) return pass.landing.drag.id !== view.id
   if (prev.rect.x === view.rect.x && prev.rect.y === view.rect.y) return false
   return pass.relaid || prev.maximized !== view.maximized || prev.fullscreen !== view.fullscreen
 }
@@ -308,7 +327,16 @@ export class FrameView {
   readonly #titles: ControlTitles
   readonly #motion: WindowMotion
   readonly #frames = new Map<string, FrameNodes>()
+  /** The frame that is drawn, and this output in it. */
+  #frame: WmFrame | null = null
   #output: OutputView | null = null
+  /** The window the pointer holds, and then how it was let go, until that is drawn. */
+  #drag: WindowDrag | null = null
+  #landing: Landing | null = null
+  readonly #clock: PhoneClock
+  /** The pointer is down in a window, so the strip holds still, and whether it has yet to move. */
+  #stripHeld = false
+  #scrollOwed = false
 
   constructor(
     root: HTMLElement,
@@ -325,6 +353,7 @@ export class FrameView {
     this.#actions = actions
     this.#titles = controlTitles(actions)
     this.#motion = new WindowMotion(this.#doc)
+    this.#clock = clock
     const layer = this.#doc.createElement('div')
     layer.className = 'wos-wm'
     this.#strip = this.#doc.createElement('div')
@@ -394,10 +423,124 @@ export class FrameView {
     return this.#phone.cancelGestures()
   }
 
+  /**
+   * Picks up window `id` for the pointer that pressed it at `press` and is at `pointer` now, both
+   * on the page; `null` when it can't move where it is.
+   */
+  lift(id: string, press: Point, pointer: Point): HeldWindow | null {
+    const frame = this.#frame
+    const nodes = this.#frames.get(id)
+    if (!frame || !nodes?.view || this.#drag || !draggable(frame, id)) return null
+    const layer = this.#layer
+    const element = nodes.frame
+    const scroll = layer.scrollLeft
+    const { rect } = nodes.view
+    const { x, y } = this.#motion.liveOffset(element, layer, scroll, rect) ?? { x: 0, y: 0 }
+    const { left, top } = layer.getBoundingClientRect()
+    this.#motion.stopSlide(element)
+    const drag = new WindowDrag({
+      id,
+      element,
+      layer,
+      origin: { x: left, y: top },
+      scroll,
+      corner: { x: rect.x + x, y: rect.y + y },
+      press,
+      pointer,
+      frame,
+      clock: this.#clock,
+      animated: this.#motion.enabled,
+      allows: (held, to) => this.#actions.allows({ kind: WmCommandKind.Place, id: held, to }),
+    })
+    this.#drag = drag
+    layer.dataset.wmDragging = DRAGGING
+    this.#updateCoverage()
+    this.#actions.held(id)
+    return this.#heldBy(drag)
+  }
+
+  /**
+   * What the pointer does with a window that it holds. A drag can end by itself while the pointer is
+   * still down, so everything goes through `whileHeld`: nothing the pointer does after that arrives.
+   */
+  #heldBy(drag: WindowDrag): HeldWindow {
+    const holds = () => this.#drag === drag
+    const whileHeld =
+      <Args extends unknown[]>(act: (...args: Args) => void) =>
+      (...args: Args) => {
+        if (holds()) act(...args)
+      }
+    return {
+      element: drag.element,
+      get held() {
+        return holds()
+      },
+      move: whileHeld((pointer: Point) => drag.move(pointer)),
+      drop: whileHeld(() => this.#drop(drag)),
+      putBack: whileHeld(() => this.#land(drag)),
+    }
+  }
+
+  /** Lets the window go where it is, with one command if that changes anything. */
+  #drop(drag: WindowDrag): void {
+    this.#letGo(drag)
+    const { id, target: to } = drag
+    if (to) this.#actions.run([{ kind: WmCommandKind.Place, id, to }])
+    if (this.#landing) this.render(this.#frame!)
+  }
+
+  /** Draws the window back in its place. */
+  #land(drag: WindowDrag): void {
+    this.#letGo(drag)
+    this.render(this.#frame!)
+  }
+
+  /**
+   * The drag is over, and the next render brings the window to its place. The strip is free again
+   * too: that render moves it, and the release of the pointer has nothing left to move.
+   */
+  #letGo(drag: WindowDrag): void {
+    this.#drag = null
+    this.#freeStrip()
+    this.#landing = { drag, from: drag.end() }
+    delete this.#layer.dataset.wmDragging
+    this.#actions.held(null)
+  }
+
+  /** The pointer is down in a window, so the strip under it holds still until it is let go. */
+  holdStrip(): void {
+    this.#stripHeld = true
+  }
+
+  /** The strip goes to the front window if that changed meanwhile, unless the browser pans it. */
+  releaseStrip(panned: boolean): void {
+    const owed = this.#stripHeld && this.#scrollOwed && !panned
+    this.#freeStrip()
+    if (!owed) return
+    this.#layer.scrollLeft = this.#output?.scrollLeft ?? 0
+    this.#actions.layoutApplied()
+  }
+
+  #freeStrip(): void {
+    this.#stripHeld = false
+    this.#scrollOwed = false
+  }
+
+  /** Whether the window that the pointer holds can go on moving, as `frame` has it. */
+  #carriesOn({ id }: WindowDrag, frame: WmFrame, output: OutputView): boolean {
+    const { layout, viewport } = this.#output!
+    if (!output.windowIds.includes(id) || !draggable(frame, id)) return false
+    return output.layout === layout && output.viewport === viewport
+  }
+
   render(frame: WmFrame): void {
     const output = frame.outputs.get(this.#outputId)
     if (!output) return
+    if (this.#drag && !this.#carriesOn(this.#drag, frame, output)) this.#letGo(this.#drag)
+    const landing = this.#landing
+    this.#landing = null
     const prev = this.#output
+    this.#frame = frame
     this.#output = output
     // Read before anything is written: a write can shrink the strip and clamp its scroll.
     const scrolling = output.scrollLeft !== null || (prev?.scrollLeft ?? null) !== null
@@ -405,6 +548,7 @@ export class FrameView {
       relaid: prev !== null && prev.layout !== output.layout,
       single: output.presentation === Presentation.Single,
       scrollBefore: scrolling ? this.#layer.scrollLeft : 0,
+      landing,
       slides: [],
     }
     let wrote = prev !== output && this.#applyOutput(output, prev)
@@ -412,16 +556,18 @@ export class FrameView {
       const view = frame.windows.get(id)
       if (view && this.#applyWindow(view, pass)) wrote = true
     }
-    if (this.#removeStale(new Set(output.windowIds))) wrote = true
-    const scrolled = movesStrip(output, prev) ? this.#applyScroll(output, pass) : 0
+    if (this.#removeStale(new Set(output.windowIds), landing)) wrote = true
+    this.#drag?.update(frame)
+    const scrolled = this.#moveStrip(output, prev, pass)
     if (scrolled !== 0) wrote = true
     // Each slide starts where its frame was on screen, before the strip under it jumped.
     for (const { el, from } of pass.slides) {
       const start = { x: from.x + scrolled, y: from.y }
       this.#motion.slide(el, start, () => this.#settled())
     }
+    if (landing) this.#comeDown(landing, scrolled)
     this.#phone.render(frame, output)
-    if (wrote) this.#actions.layoutApplied()
+    if (wrote || landing) this.#actions.layoutApplied()
     this.#updateCoverage()
   }
 
@@ -430,12 +576,36 @@ export class FrameView {
     this.#actions.layoutApplied()
   }
 
+  /** The pointer moves the window it holds without a render, so that one counts as moving. */
   #updateCoverage(): void {
     updateCoverage(
       this.#frames.values(),
-      this.#motion,
+      (frame) => frame === this.#drag?.element || this.#motion.moving(frame),
       this.#output?.presentation === Presentation.Single,
     )
+  }
+
+  /** Brings the window that was let go from where it was drawn to its place, unless it closed. */
+  #comeDown({ drag, from }: Landing, scrolled: number): void {
+    const view = this.#frames.get(drag.id)?.view
+    if (!view) return
+    drag.letGo()
+    const { rect } = view
+    const start = { x: from.x - rect.x + scrolled, y: from.y - rect.y }
+    this.#motion.land(drag.element, start, from.width / rect.width, () => this.#settled())
+  }
+
+  /** Moves the strip if this frame does, or owes it while the pointer is down. */
+  #moveStrip(output: OutputView, prev: OutputView | null, pass: RenderPass): number {
+    const lands = pass.landing !== null && output.scrollLeft !== null
+    if (!lands && !movesStrip(output, prev)) return 0
+    const free = output.scrollLeft !== null && !output.scrollPinned
+    if (this.#stripHeld && free && !lands) {
+      this.#scrollOwed = true
+      return 0
+    }
+    this.#scrollOwed = false
+    return this.#applyScroll(output, pass)
   }
 
   #applyOutput(output: OutputView, prev: OutputView | null): boolean {
@@ -465,7 +635,7 @@ export class FrameView {
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
     const layer = this.#layer
-    if (pass.slides.length > 0 || output.scrollPinned) {
+    if (pass.slides.length > 0 || pass.landing || output.scrollPinned) {
       layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
     } else {
       layer.scrollLeft = target
@@ -476,11 +646,11 @@ export class FrameView {
   /** Writes one window; a slide it should play is queued on the pass to start after scroll. */
   #applyWindow(view: WindowView, pass: RenderPass): boolean {
     const nodes = this.#frames.get(view.id) ?? this.#build(view)
-    if (!nodes || nodes.view === view) return false
+    if (!nodes || (nodes.view === view && !pass.landing)) return false
     const prev = nodes.view
     nodes.view = view
     const from = slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
-    // A moved frame drops an older slide: a drag follows the pointer, a new slide is queued.
+    // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     const wrote = writeFrame(nodes, view, prev)
     if (from) pass.slides.push({ el: nodes.frame, from })
@@ -510,7 +680,7 @@ export class FrameView {
     return nodes
   }
 
-  #removeStale(live: ReadonlySet<string>): boolean {
+  #removeStale(live: ReadonlySet<string>, held: Landing | null): boolean {
     let removed = false
     for (const [id, nodes] of Array.from(this.#frames)) {
       if (live.has(id)) continue
@@ -522,7 +692,9 @@ export class FrameView {
         continue
       }
       retire(nodes.frame, nodes.view.kind)
-      this.#motion.exit(nodes.frame, () => detach(nodes))
+      // One that closes in the pointer's hands fades where it is held.
+      const fall = held?.drag.id === id ? 0 : WindowMotionConst.OffsetPx
+      this.#motion.exit(nodes.frame, fall, () => detach(nodes))
     }
     return removed
   }
@@ -554,6 +726,7 @@ export class FrameView {
   }
 
   #dispose(): void {
+    if (this.#drag) this.#letGo(this.#drag)
     for (const nodes of this.#frames.values()) detach(nodes)
     this.#frames.clear()
     this.#layer.remove()
