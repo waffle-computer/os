@@ -47,7 +47,6 @@ export interface Unit {
   receipt: PreparedReceipt
 }
 export interface ArchiveDescriptor {
-  cpython: string
   argv0: string
   sha256: string
   compressedBytes: number

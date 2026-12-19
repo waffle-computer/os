@@ -12,7 +12,7 @@ import {
   type SerializedSplit,
   type WmCommand,
 } from '../../../src/wm'
-import { addTerminal, addWayland, clearLog, createEngine, rectOf } from './harness'
+import { addTerminal, addWayland, clearLog, createEngine, moveBy, rectOf } from './harness'
 
 const SIZE = { width: 400, height: 300 }
 
@@ -29,9 +29,7 @@ function arrange() {
   const h = createEngine()
   h.engine.run(populate('a-'))
   h.engine.run([
-    { kind: WmCommandKind.BeginMove, id: 'a-wl-1' },
-    { kind: WmCommandKind.PointerDelta, dx: -60, dy: 40 },
-    { kind: WmCommandKind.EndInteraction },
+    moveBy(h, 'a-wl-1', -60, 40),
     { kind: WmCommandKind.ToggleState, id: 'a-wl-2', state: WindowStateKey.Maximized },
     { kind: WmCommandKind.Focus, id: 'a-term-2' },
     { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
@@ -101,16 +99,10 @@ describe('WM snapshot', () => {
     const start = epoch()
     h.engine.run([{ kind: WmCommandKind.UpdateWindow, id: 'wl-1', title: 'renamed' }])
     expect(epoch()).toBe(start)
-    h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
-      { kind: WmCommandKind.PointerDelta, dx: 10, dy: 10 },
-    ])
+    h.engine.run([moveBy(h, 'wl-1', 10, 10)])
     expect(epoch()).toBeGreaterThan(start)
     const moved = epoch()
-    h.engine.run([
-      { kind: WmCommandKind.EndInteraction },
-      { kind: WmCommandKind.Focus, id: 'term-2' },
-    ])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-2' }])
     expect(epoch()).toBeGreaterThan(moved)
   })
 })

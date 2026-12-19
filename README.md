@@ -25,6 +25,8 @@ The page opens in Desktop mode. Add `?shell=console` or `?shell=desktop` to the 
 
 **On a phone.** A touch screen narrower than 720 px shows one app at a time. The status bar holds the menu, a pill with the front app's title and window count, and Console. Apps stay in the order you opened them, or the one you put them in. Swipe the handle at the bottom of the screen sideways to go to the app on either side, or up to see every app as a card. Tap a card to open it, flick it up to close it, or hold it and drag it to another place. Tap `+ Term` at the right end for a new terminal. While a terminal is in front, a key row adds Esc, Tab, Ctrl, Ctrl-C, Ctrl-D and the arrows.
 
+**Moving windows.** Drag a window by its title bar, or hold Alt+Shift and drag it from anywhere inside. With a finger, hold the title bar until the window lifts, then drag. In Scrolling, the window shrinks while you hold it and a bar shows the gap it will drop into. Move to either side of the screen to scroll the other columns past. In Floating, the window stays where you let go. Escape puts it back. Tiling moves windows with the keyboard only.
+
 ### Keyboard shortcuts
 
 Every chord is Alt+Shift plus one key, so Ctrl and Cmd shortcuts stay with the browser and plain Alt stays with the terminal. Button tooltips show the same chords, as `⌥ ⇧ ↵` on macOS.
@@ -45,6 +47,7 @@ On a Mac, Option+Shift also types characters, and which ones depends on the keyb
 | Alt+Shift+-, Alt+Shift+= | Make it narrower or wider                     | Desktop            |
 | Alt+Shift+[, Alt+Shift+] | Make it shorter or taller                     | Desktop            |
 | Escape                   | Close the menu, console, app cards or a popup | Desktop, Console   |
+| Escape during a drag     | Put the window back                           | Desktop            |
 
 In Console mode, Alt+Shift+H and Alt+Shift+L step through the console and each open GUI window, in the same order as the cards on a phone.
 
