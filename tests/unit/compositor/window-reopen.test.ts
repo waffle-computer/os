@@ -35,6 +35,7 @@ class Windows {
       onToggleConsole: () => {},
       onToggleOverview: () => false,
       onLayoutApplied: () => {},
+      footer: { height: () => 0, picture: () => null, cover: () => {} },
       platform: 'linux',
       now: () => 0,
     })
