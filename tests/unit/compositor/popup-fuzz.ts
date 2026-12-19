@@ -93,7 +93,8 @@ const isSamePoint = (a: PagePoint | null, b: PagePoint) => a?.x === b.x && a.y =
 /**
  * A client opens windows, menus and submenus in any order. It asks for a popup's place before the
  * window has a frame, with one on its way, or after. Meanwhile the windows slide and scroll, stop
- * halfway, change their layout, lose frames and close, and the user switches to another tab and back.
+ * halfway, change their layout, lose frames and close, and the user drags them and switches to
+ * another tab and back.
  *
  * Every popup must hear where it goes once the page is done with the frames or hidden, whatever
  * still moves. When nothing does any more, each is next to what it opened from, and on the page.
@@ -121,6 +122,7 @@ export class PopupFuzz {
       if (this.#random.chance(0.5)) this.#page.step()
     }
     await this.#hearEverything()
+    this.#desktop.letGo()
     await this.#comeToRest()
     await this.#openWhileMoving()
     expect(this.#page.host.errors).toEqual([])
@@ -141,7 +143,9 @@ export class PopupFuzz {
     () => this.#changeLayout(),
     () => this.#focus(),
     () => this.#fill(),
-    () => this.#drag(),
+    () => this.#pickUp(),
+    () => this.#desktop.movePointer(this.#anywhere()),
+    () => this.#desktop.letGo(this.#random.chance(0.3)),
     () => this.#touchHandle(),
     () => this.#touchHandle(),
     () => this.#desktop.scrollByUser(this.#random.below(800) - 400),
@@ -453,9 +457,15 @@ export class PopupFuzz {
     this.#withOpenWindow((id) => this.#desktop.run({ kind: WmCommandKind.ToggleState, id, state }))
   }
 
-  #drag(): void {
+  #pickUp(): void {
     const { below } = this.#random
-    this.#withOpenWindow((id) => this.#desktop.drag(id, below(1200) - 600, below(800) - 400))
+    const mounts = this.#windows.flatMap((window) => this.#mountOf(window) ?? [])
+    const by = { x: below(1200) - 600, y: below(800) - 400 }
+    if (mounts.length > 0) this.#desktop.pickUp(this.#random.pick(mounts), by)
+  }
+
+  #anywhere(): PagePoint {
+    return { x: this.#random.below(PAGE.width), y: this.#random.below(PAGE.height) }
   }
 
   #touchHandle(): void {

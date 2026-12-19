@@ -170,7 +170,10 @@ export function createHostHarness(
     { clock, viewport: options.hasDesktop ? DESKTOP_VIEWPORT : DEFAULT_VIEWPORT },
   )
   const desktop = options.hasDesktop
-    ? new Desktop(engine, clock, stage, () => hostRef.current?.handleLayoutReported())
+    ? new Desktop(engine, clock, stage, {
+        layoutApplied: () => hostRef.current?.handleLayoutReported(),
+        windowHeld: (id) => hostRef.current?.handleWindowHeld(id),
+      })
     : null
   const wm: CompositorWmPort = {
     run: (commands: readonly WmCommand[]) => {

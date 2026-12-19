@@ -308,6 +308,8 @@ export class CompositorHost {
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
   #focusedWayland: MountedWindow | null = null
+  /** The window that is dragged. Its popups don't follow it, so they hide meanwhile. */
+  #heldWindowId: string | null = null
   /** The focused window, until its app says whether one of its text fields takes typing. */
   #undecided: MountedWindow | null = null
   #pendingClipboardText: string | null = null
@@ -447,6 +449,12 @@ export class CompositorHost {
       toplevelIncarnation: win.toplevelIncarnation,
       configure: { width: size.width, height: size.height, states, force, wmSerial: serial },
     })
+  }
+
+  /** The user drags window `id`, or let it go (`null`). */
+  handleWindowHeld(id: string | null): void {
+    this.#heldWindowId = id
+    this.#popups.repositionAll()
   }
 
   /** A grabbed popup chain was dismissed by Escape or an outside press. */
@@ -983,7 +991,9 @@ export class CompositorHost {
   /** Where the window geometry of a window is on the page: popups are placed from there. */
   #windowPlace(windowKey: string): PlaceOnPage | null {
     const win = this.#windowBySurface.get(windowKey)
-    return win ? placeOnPage(win.surfaceHost, this.#trees.windowOf(windowKey) ?? CORNER) : null
+    if (!win) return null
+    const place = placeOnPage(win.surfaceHost, this.#trees.windowOf(windowKey) ?? CORNER)
+    return place && { ...place, isShown: place.isShown && win.windowId !== this.#heldWindowId }
   }
 
   #windowRestingPlace(windowKey: string): Point | null {

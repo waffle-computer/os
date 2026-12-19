@@ -1,6 +1,5 @@
 import type {
   LayoutModeValue,
-  ResizeEdgeValue,
   ViewportMetrics,
   WindowConstraints,
   WindowKindValue,
@@ -38,19 +37,6 @@ export const WindowFill = {
 } as const
 
 export type WindowFillValue = (typeof WindowFill)[keyof typeof WindowFill]
-
-export const InteractionKind = {
-  Move: 'move',
-  Resize: 'resize',
-} as const
-
-export type InteractionKindValue = (typeof InteractionKind)[keyof typeof InteractionKind]
-
-export interface Interaction {
-  readonly kind: InteractionKindValue
-  readonly windowId: string
-  readonly edge: ResizeEdgeValue
-}
 
 export interface WmWindow {
   /** Per-boot id, also the view's mount key. */

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { XdgPopupEvent, XdgSurfaceEvent } from '../../../src/compositor/index'
 import { PopupLayer } from '../../../src/compositor/popup-layer'
+import { surfaceKey } from '../../../src/compositor/surface-turns'
 import { FakeDocument } from '../wm/fake-dom'
 import { GpuPainter } from './gpu-painter'
 import { installPage, layer } from './page-harness'
@@ -167,14 +168,18 @@ describe('a popup that is repositioned', () => {
 
 describe('the popups on a page', () => {
   const WINDOW = { surfaceId: 1, surfaceIncarnation: 1 }
+  const OTHER_WINDOW = { surfaceId: 9, surfaceIncarnation: 1 }
   const MENU = { surfaceId: 2, surfaceIncarnation: 1 }
+  const SUBMENU = { surfaceId: 3, surfaceIncarnation: 1 }
   let popups: PopupLayer
+  let dragged: string | null
 
   beforeEach(() => {
     const root = new FakeDocument().createElement('div') as unknown as HTMLElement
     const area = { width: 1280, height: 720 }
+    dragged = null
     popups = new PopupLayer(root, area, {
-      windowPlace: () => ({ x: 100, y: 200, isShown: true }),
+      windowPlace: (windowKey) => ({ x: 100, y: 200, isShown: windowKey !== dragged }),
       windowRestingPlace: () => ({ x: 100, y: 200 }),
       tell: () => {},
     })
@@ -198,7 +203,7 @@ describe('the popups on a page', () => {
 
   test('take along those that opened from them', () => {
     const menu = open(MENU, WINDOW, 10, 20)
-    const submenu = open({ surfaceId: 3, surfaceIncarnation: 1 }, MENU, 5, 6)
+    const submenu = open(SUBMENU, MENU, 5, 6)
     expect(menu.root.style).toMatchObject({ left: '110px', top: '220px' })
     expect(submenu.root.style).toMatchObject({ left: '115px', top: '226px' })
     popups.move(menu, { x: 40, y: 50, width: SMALL, height: SMALL })
@@ -212,5 +217,29 @@ describe('the popups on a page', () => {
     popups.repositionAll()
     expect(menu.root.style).toMatchObject({ left: '110px', top: '220px' })
     expect(submenu.root.style).toMatchObject({ left: '115px', top: '226px' })
+  })
+
+  test('hide while their window is dragged, with those that open or close meanwhile', () => {
+    const drag = (window: typeof WINDOW | null) => {
+      dragged = window && surfaceKey(1, window.surfaceId, window.surfaceIncarnation)
+      popups.repositionAll()
+    }
+    const shown = () =>
+      Array.from(popups.all()).flatMap(({ surfaceId, root }) => (root.hidden ? [] : [surfaceId]))
+    const menu = open(MENU, WINDOW, 10, 20)
+    open(SUBMENU, MENU, 5, 6)
+    open({ surfaceId: 4, surfaceIncarnation: 1 }, OTHER_WINDOW, 0, 0)
+    expect(shown()).toEqual([2, 3, 4])
+    drag(WINDOW)
+    expect(shown()).toEqual([4])
+    open({ surfaceId: 5, surfaceIncarnation: 1 }, WINDOW, 0, 0)
+    expect(shown()).toEqual([4])
+    drag(null)
+    expect(shown()).toEqual([2, 3, 4, 5])
+    drag(WINDOW)
+    popups.markMapped(menu, false)
+    drag(null)
+    // A submenu has no place without its menu.
+    expect(shown()).toEqual([4, 5])
   })
 })

@@ -1,0 +1,917 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  DEFAULT_VIEWPORT,
+  DestinationKind,
+  Direction,
+  LayoutMode,
+  MAIN_OUTPUT,
+  PointerActivation,
+  WindowStateKey,
+  WmCommandKind,
+  type ArrangeCommand,
+  type LayoutModeValue,
+  type ViewportMetrics,
+  type WmCommand,
+} from '../../../src/wm'
+import { WindowDragConst } from '../../../src/wm/view/window-drag'
+import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
+import { addTerminal, addWayland, clearLog, createViews, rectOf, type ViewHarness } from './harness'
+
+const SIZE = { width: 400, height: 300 }
+const IDS = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'] as const
+const WIDTH = DEFAULT_VIEWPORT.width
+/** Where a press takes a window, from its top left corner. */
+const GRIP = { x: 40, y: 12 }
+const FRAME_MS = 16
+const POSE_RE = /^translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)$/
+
+const layoutTo = (layout: LayoutModeValue): WmCommand => ({
+  kind: WmCommandKind.SetLayout,
+  output: MAIN_OUTPUT,
+  layout,
+})
+const maximize = (id: string): WmCommand => ({
+  kind: WmCommandKind.ToggleState,
+  id,
+  state: WindowStateKey.Maximized,
+})
+const viewportTo = (viewport: ViewportMetrics): WmCommand => ({
+  kind: WmCommandKind.SetViewport,
+  output: MAIN_OUTPUT,
+  viewport,
+})
+const focus = (id: string): WmCommand => ({ kind: WmCommandKind.Focus, id })
+
+/** Windows `ids` in a layout, the first in front, without motion unless a test turns it on. */
+function open(layout: LayoutModeValue, ids: readonly string[] = IDS): ViewHarness {
+  const h = createViews({ layout })
+  for (const id of ids) h.mount(addWayland(id, SIZE))
+  h.engine.run([focus(ids[0]!)])
+  h.engine.frame.flush()
+  clearLog(h.log)
+  return h
+}
+
+function layerOf(h: ViewHarness): FakeElement {
+  return h.root.findFirst((el) => el.classList.contains('wos-wm'))!
+}
+
+const marks = (h: ViewHarness, name: string) =>
+  layerOf(h).children.filter((el) => el.classList.contains(name))
+const outline = (h: ViewHarness) => marks(h, 'wos-wm-outline')[0] ?? null
+const hint = (h: ViewHarness) =>
+  marks(h, 'wos-wm-hint').find((el) => el.classList.contains('is-shown')) ?? null
+
+function pointer(type: string, x: number, y: number, init: FakeEventInit = {}): FakeEvent {
+  const buttons = type === 'pointerup' ? 0 : 1
+  return new FakeEvent(type, { pointerType: 'mouse', clientX: x, clientY: y, buttons, ...init })
+}
+
+/** A press on the title bar of window `id`, and what the pointer does from there. */
+function take(h: ViewHarness, id: string, init: FakeEventInit = {}) {
+  const rect = rectOf(h, id)!
+  const from = { x: rect.x - layerOf(h).scrollLeft + GRIP.x, y: rect.y + GRIP.y }
+  h.part(id, 'wos-win-bar').dispatchEvent(pointer('pointerdown', from.x, from.y, init))
+  return {
+    from,
+    move(x: number, y = from.y): void {
+      h.doc.body.dispatchEvent(pointer('pointermove', x, y, init))
+    },
+    up(x: number, y = from.y): void {
+      // The browser sends it to whatever is there once the window is gone.
+      const bar = h.frameOf(id) ? h.part(id, 'wos-win-bar') : h.doc.body
+      bar.dispatchEvent(pointer('pointerup', x, y, init))
+    },
+  }
+}
+
+/** Runs frames for `ms`, `frameMs` apart. */
+function run(h: ViewHarness, ms: number, frameMs = FRAME_MS): void {
+  for (let i = 0; i < Math.round(ms / frameMs); i++) {
+    h.time += frameMs
+    h.clock.tick()
+  }
+}
+
+/** Where the held window is drawn on the stage, and at what scale. */
+function pose(h: ViewHarness, id: string) {
+  const match = POSE_RE.exec(h.frameOf(id).style.transform ?? '')!
+  const rect = rectOf(h, id)!
+  const [x, y, scale] = match.slice(1).map(Number) as [number, number, number]
+  return { x: rect.x + x - layerOf(h).scrollLeft, y: rect.y + y, scale }
+}
+
+/** All that a drag could leave behind. */
+function look(h: ViewHarness) {
+  const { windowIds } = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!
+  const frames = windowIds.map((id) => {
+    const { className, classList, style } = h.frameOf(id)
+    return {
+      id,
+      className,
+      held: classList.contains('is-held'),
+      style: { transform: '', ...style },
+    }
+  })
+  const layer = layerOf(h)
+  return {
+    frames,
+    children: layer.children.length,
+    dragging: layer.dataset.wmDragging,
+    scroll: layer.scrollLeft,
+  }
+}
+
+const escape = () => new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
+
+describe('Dragging a column', () => {
+  test('starts 8 px from the press, shrinks the window and leaves an outline in its place', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { from, move } = take(h, 'c1')
+    move(from.x + PointerActivation.MouseDistancePx - 1)
+    expect(h.held).toBeNull()
+    move(from.x + PointerActivation.MouseDistancePx)
+    expect(h.held).toBe('c1')
+    const rect = rectOf(h, 'c1')!
+    const scale = Math.min(
+      WindowDragConst.HeldWidthPx / rect.width,
+      WindowDragConst.HeldHeightPx / rect.height,
+    )
+    move(300, 200)
+    h.clock.tick()
+    const held = pose(h, 'c1')
+    expect(held.scale).toBeCloseTo(scale, 6)
+    expect(held.x + GRIP.x * scale).toBeCloseTo(300, 6)
+    expect(held.y + GRIP.y * scale).toBeCloseTo(200, 6)
+    expect(outline(h)!.style).toMatchObject({
+      translate: `${rect.x}px ${rect.y}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    })
+    expect(h.frameOf('c1').pointerCaptures).toEqual([1])
+    expect(layerOf(h).dataset.wmDragging).toBe('true')
+    expect(h.log.reports).toEqual([])
+    expect(h.log.configures).toEqual([])
+  })
+
+  test('a drop sends one command, for the gap the hint shows', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 20)
+    expect(hint(h)).toBeNull()
+    const second = rectOf(h, 'c2')!
+    move(second.x + 60)
+    h.clock.tick()
+    const bar = hint(h)!
+    expect(bar.style).toMatchObject({ height: `${second.height}px` })
+    const frame = h.engine.frame.get()
+    up(second.x + 60)
+    expect(h.log.reports.map(({ command }) => command)).toEqual([
+      {
+        kind: WmCommandKind.Place,
+        id: 'c1',
+        to: { kind: DestinationKind.Beside, windowId: 'c2', side: Direction.Right },
+      },
+    ])
+    expect(h.engine.frame.get()).not.toBe(frame)
+    expect(h.engine.windowIds.slice(0, 3)).toEqual(['c2', 'c1', 'c3'])
+    expect(h.held).toBeNull()
+    expect(hint(h)).toBeNull()
+    expect(outline(h)).toBeNull()
+    // The strip follows the window that moved, which is in front.
+    expect(layerOf(h).scrollLeft).toBe(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!)
+  })
+
+  test('dragging, stepping and placing end in the same state', () => {
+    const order = (act: (h: ViewHarness) => void) => {
+      const h = open(LayoutMode.Scrolling)
+      act(h)
+      const { windows, outputs } = h.engine.frame.get()
+      return { windows: Array.from(windows.values()), output: outputs.get(MAIN_OUTPUT) }
+    }
+    const dragged = order((h) => {
+      const { move, up } = take(h, 'c1')
+      move(rectOf(h, 'c2')!.x + 60)
+      up(rectOf(h, 'c2')!.x + 60)
+    })
+    const place: ArrangeCommand = {
+      kind: WmCommandKind.Place,
+      id: 'c1',
+      to: { kind: DestinationKind.Beside, windowId: 'c2', side: Direction.Right },
+    }
+    expect(order((h) => h.engine.run([place]))).toEqual(dragged)
+    const step: ArrangeCommand = {
+      kind: WmCommandKind.Step,
+      id: 'c1',
+      direction: Direction.Right,
+    }
+    expect(order((h) => h.engine.run([step]))).toEqual(dragged)
+  })
+
+  const endings: readonly { readonly name: string; readonly end: (h: ViewHarness) => void }[] = [
+    { name: 'Escape', end: (h) => void h.doc.body.dispatchEvent(escape()) },
+    {
+      name: 'a pointer the browser takes',
+      end: (h) => void h.doc.body.dispatchEvent(pointer('pointercancel', 0, 0)),
+    },
+    {
+      name: 'a button that came up elsewhere',
+      end: (h) => void h.doc.body.dispatchEvent(pointer('pointermove', 900, 300, { buttons: 0 })),
+    },
+    {
+      name: 'a page that loses focus',
+      end: (h) => void h.doc.defaultView.dispatchEvent(new FakeEvent('blur')),
+    },
+    {
+      name: 'a hidden page',
+      end: (h) => {
+        h.doc.visibilityState = 'hidden'
+        h.doc.body.dispatchEvent(new FakeEvent('visibilitychange'))
+      },
+    },
+  ]
+  for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+    for (const { name, end } of endings) {
+      test(`${name} puts the window back and sends nothing, in ${layout}`, () => {
+        const h = open(layout)
+        const before = look(h)
+        const frame = h.engine.frame.get()
+        const { move, up } = take(h, 'c1')
+        move(700, 300)
+        h.clock.tick()
+        expect(h.held).toBe('c1')
+        end(h)
+        expect(h.held).toBeNull()
+        expect(look(h)).toEqual(before)
+        // The button may still be down; nothing it does now counts.
+        move(400, 200)
+        h.clock.tick()
+        up(400, 200)
+        expect(look(h)).toEqual(before)
+        expect(h.engine.frame.get()).toBe(frame)
+        expect(h.log.reports).toEqual([])
+      })
+    }
+  }
+
+  test('Escape is the drag’s alone, and the click that follows it does nothing', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { move, up } = take(h, 'c1')
+    move(700)
+    const key = escape()
+    h.doc.body.dispatchEvent(key)
+    expect(key.defaultPrevented).toBe(true)
+    up(700)
+    const click = new FakeEvent('click', { detail: 1 })
+    h.part('c1', 'wos-win-bar').dispatchEvent(click)
+    expect(click.defaultPrevented).toBe(true)
+    const second = escape()
+    h.doc.body.dispatchEvent(second)
+    expect(second.defaultPrevented).toBe(false)
+  })
+
+  test('a drop over its own place changes nothing', () => {
+    const h = open(LayoutMode.Scrolling)
+    const before = look(h)
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 200)
+    h.clock.tick()
+    expect(hint(h)).toBeNull()
+    up(from.x + 200)
+    expect(look(h)).toEqual(before)
+    expect(h.log.reports).toEqual([])
+  })
+})
+
+describe('The strip under a held window', () => {
+  const maxScroll = (h: ViewHarness) =>
+    h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.stripWidth! - WIDTH
+
+  test('scrolls near a side, and takes a window from one end to the other', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 20)
+    move(WIDTH - 1)
+    run(h, 4000)
+    expect(layerOf(h).scrollLeft).toBe(maxScroll(h))
+    // Once there is no more to see, nothing runs until the pointer moves.
+    expect(h.clock.pending).toBe(0)
+    // The window is still under the pointer, and the hint is on the desktop.
+    expect(pose(h, 'c1').x + GRIP.x * pose(h, 'c1').scale).toBeCloseTo(WIDTH - 1, 6)
+    const x = Number.parseFloat(hint(h)!.style.translate!) - layerOf(h).scrollLeft
+    expect(x).toBeLessThanOrEqual(WIDTH - 6 - WindowDragConst.HintInsetPx)
+    up(WIDTH - 1)
+    expect(h.engine.windowIds.at(-1)).toBe('c1')
+    expect(h.log.reports).toHaveLength(1)
+  })
+
+  test('scrolls as far at 60 frames a second as at 120', () => {
+    const scrolled = (hz: number) => {
+      const h = open(LayoutMode.Scrolling)
+      const { from, move } = take(h, 'c1')
+      move(from.x + 20)
+      move(WIDTH - 30)
+      run(h, 1000, 1000 / hz)
+      return layerOf(h).scrollLeft
+    }
+    expect(scrolled(60)).toBeGreaterThan(300)
+    expect(Math.abs(scrolled(60) - scrolled(120))).toBeLessThanOrEqual(1)
+  })
+
+  test('stays where it is away from the sides, and in Floating', () => {
+    const still = open(LayoutMode.Scrolling)
+    const strip = take(still, 'c1')
+    strip.move(strip.from.x + 20)
+    strip.move(WIDTH - WindowDragConst.EdgeZonePx - 1)
+    run(still, 1000)
+    expect(layerOf(still).scrollLeft).toBe(0)
+    const free = open(LayoutMode.Floating)
+    const { move } = take(free, 'c1')
+    move(WIDTH - 1)
+    run(free, 1000)
+    expect(layerOf(free).scrollLeft).toBe(0)
+  })
+
+  test('holds still from a press until its release, then goes to the window in front', () => {
+    const h = open(LayoutMode.Scrolling)
+    const layer = layerOf(h)
+    const { from, up } = take(h, 'c2')
+    expect(h.engine.focusedId).toBe('c2')
+    const { scrollLeft } = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!
+    expect(scrollLeft).toBeGreaterThan(0)
+    expect(layer.scrollLeft).toBe(0)
+    up(from.x)
+    expect(layer.scrollLeft).toBe(scrollLeft!)
+  })
+
+  test('is the browser’s once that pans it', () => {
+    const h = open(LayoutMode.Scrolling)
+    take(h, 'c2', { pointerType: 'touch' })
+    h.doc.body.dispatchEvent(pointer('pointercancel', 0, 0, { pointerType: 'touch' }))
+    expect(layerOf(h).scrollLeft).toBe(0)
+    // Nor is the strip still held: the next window in front moves it.
+    h.engine.run([focus('c4')])
+    h.clock.tick()
+    expect(layerOf(h).scrollLeft).toBeGreaterThan(0)
+  })
+
+  test('a wheel scrolls it, and the window stays under the pointer', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { move } = take(h, 'c1')
+    move(600, 200)
+    h.clock.tick()
+    const before = pose(h, 'c1')
+    layerOf(h).scrollLeft = 900
+    layerOf(h).dispatchEvent(new FakeEvent('scroll'))
+    h.clock.tick()
+    expect(pose(h, 'c1')).toEqual(before)
+    expect(hint(h)).not.toBeNull()
+  })
+})
+
+describe('Windows that change during a drag', () => {
+  test('one that opens takes focus, and the drop is worked out again', () => {
+    const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+    const { move, up } = take(h, 'c1')
+    move(1100)
+    h.clock.tick()
+    const bar = hint(h)!.style.translate
+    h.mount(addWayland('new', SIZE))
+    expect(h.held).toBe('c1')
+    expect(h.engine.focusedId).toBe('new')
+    expect(layerOf(h).scrollLeft).toBe(0)
+    expect(hint(h)!.style.translate).toBe(bar)
+    up(1100)
+    expect(h.engine.windowIds).toEqual(['c2', 'c1', 'new'])
+    expect(h.engine.focusedId).toBe('new')
+  })
+
+  test('one that closes leaves the held window under the pointer and gives up its place', () => {
+    const h = open(LayoutMode.Scrolling, ['c1', 'c2', 'c3'])
+    h.engine.run([focus('c2')])
+    h.engine.frame.flush()
+    const { move, up } = take(h, 'c2')
+    move(900, 200)
+    h.clock.tick()
+    const held = pose(h, 'c2')
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }])
+    h.engine.frame.flush()
+    const { scale } = held
+    expect(pose(h, 'c2').y).toBeCloseTo(held.y, 6)
+    expect(pose(h, 'c2').x + GRIP.x * scale).toBeCloseTo(900, 6)
+    expect(outline(h)!.style.translate).toBe(`${rectOf(h, 'c2')!.x}px ${rectOf(h, 'c2')!.y}px`)
+    up(900, 200)
+    expect(h.held).toBeNull()
+  })
+
+  /** Everything that can end a drag of `c1` by itself, and the layouts where it does. */
+  const ENDINGS: readonly {
+    readonly name: string
+    readonly in: readonly LayoutModeValue[]
+    readonly commands: readonly WmCommand[]
+  }[] = [
+    {
+      name: 'Tiling',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [layoutTo(LayoutMode.Tiling)],
+    },
+    { name: 'Floating', in: [LayoutMode.Scrolling], commands: [layoutTo(LayoutMode.Floating)] },
+    { name: 'Scrolling', in: [LayoutMode.Floating], commands: [layoutTo(LayoutMode.Scrolling)] },
+    {
+      name: 'another desktop size',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [viewportTo({ ...DEFAULT_VIEWPORT, height: 500 })],
+    },
+    {
+      name: 'a desktop as small as a phone',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [viewportTo({ ...DEFAULT_VIEWPORT, width: 390, coarsePointer: true })],
+    },
+    {
+      name: 'a held window that fills the desktop',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [maximize('c1')],
+    },
+    { name: 'another window that does', in: [LayoutMode.Scrolling], commands: [maximize('c2')] },
+    {
+      name: 'a held window that closes',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [{ kind: WmCommandKind.RemoveWindow, id: 'c1' }],
+    },
+    {
+      name: 'a held window that goes to another output',
+      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      commands: [
+        { kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT },
+        { kind: WmCommandKind.MoveToOutput, windowId: 'c1', output: 'side' },
+      ],
+    },
+  ]
+  const cases = ENDINGS.flatMap((ending) => ending.in.map((layout) => ({ ...ending, layout })))
+
+  for (const { name, layout, commands } of cases) {
+    test(`${name} ends a drag in ${layout} for good`, () => {
+      for (const pointerType of ['mouse', 'touch']) {
+        const h = open(layout)
+        const { from, move, up } = take(h, 'c1', { pointerType })
+        h.doc.defaultView.runTimers()
+        move(from.x + 20)
+        // At the side, where a strip that still hears of the pointer goes on scrolling.
+        move(WIDTH - 1, 300)
+        run(h, 200)
+        expect(h.held).toBe('c1')
+        h.engine.run(commands)
+        h.engine.frame.flush()
+        expect(h.held).toBeNull()
+        const key = escape()
+        h.doc.body.dispatchEvent(key)
+        expect(key.defaultPrevented).toBe(false)
+
+        const ended = look(h)
+        const { windowIds, focusedId } = h.engine
+        expect(ended.frames.some(({ held, style }) => held || style.transform !== '')).toBe(false)
+        expect(marks(h, 'wos-wm-outline').concat(marks(h, 'wos-wm-hint'))).toEqual([])
+        expect(ended.dragging).toBeUndefined()
+        for (const step of [
+          () => move(200, 200),
+          () => move(WIDTH - 1, 250),
+          () => up(WIDTH - 1),
+        ]) {
+          step()
+          run(h, 200)
+          expect(look(h)).toEqual(ended)
+        }
+        expect(h.clock.pending).toBe(0)
+        expect(h.log.reports).toEqual([])
+        expect(h.engine.windowIds).toEqual(windowIds)
+        expect(h.engine.focusedId).toBe(focusedId)
+      }
+    })
+  }
+
+  test('an output that goes away lets go of its window', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { move, up } = take(h, 'c1')
+    move(WIDTH - 1, 300)
+    run(h, 100)
+    h.abort.abort()
+    expect(h.held).toBeNull()
+    move(200)
+    up(200)
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('once a drag ended, the strip is free, and the release leaves it alone', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { move, up } = take(h, 'c1')
+    move(600, 300)
+    run(h, 100)
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }, focus('c2')])
+    h.engine.frame.flush()
+    h.engine.run([focus('c8')])
+    h.engine.frame.flush()
+    const { scrollLeft } = layerOf(h)
+    expect(scrollLeft).toBe(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!)
+    layerOf(h).scrollLeft = 100
+    move(300)
+    up(300)
+    run(h, 100)
+    expect(layerOf(h).scrollLeft).toBe(100)
+  })
+
+  test('every window rests where the strip goes when the pointer lets go', () => {
+    const h = open(LayoutMode.Scrolling)
+    const atRest = (id: string) => h.views.restingPlace(id)!.x - rectOf(h, id)!.x
+    const target = () => -h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+    const focusWhilePressed = () => {
+      const press = take(h, 'c1')
+      h.engine.run([focus('c8')])
+      h.engine.frame.flush()
+      expect(layerOf(h).scrollLeft).not.toBe(-target())
+      expect(atRest('c1')).toBe(target())
+      return press
+    }
+    focusWhilePressed().up(0)
+    expect(layerOf(h).scrollLeft).toBe(-target())
+
+    // The browser pans the strip from there instead.
+    const { from } = focusWhilePressed()
+    h.doc.body.dispatchEvent(pointer('pointercancel', from.x, from.y))
+    expect(atRest('c1')).toBe(-layerOf(h).scrollLeft)
+    expect(atRest('c1')).not.toBe(target())
+
+    h.engine.run([focus('c2')])
+    h.engine.frame.flush()
+    const { move, up } = take(h, 'c2')
+    move(WIDTH - 1, 300)
+    run(h, 500)
+    expect(layerOf(h).scrollLeft).not.toBe(-target())
+    for (const id of IDS) expect(atRest(id)).toBe(target())
+    up(WIDTH - 1, 300)
+    expect(atRest('c2')).toBe(-layerOf(h).scrollLeft)
+    expect(atRest('c2')).toBe(target())
+  })
+
+  test('a window that fills the desktop doesn’t drag, nor any under it in Scrolling', () => {
+    const drags = (layout: LayoutModeValue, id: string) => {
+      const h = open(layout, ['c1', 'c2'])
+      h.engine.run([maximize('c1')])
+      h.engine.frame.flush()
+      take(h, id).move(600, 300)
+      return h.held
+    }
+    expect(drags(LayoutMode.Scrolling, 'c1')).toBeNull()
+    expect(drags(LayoutMode.Scrolling, 'c2')).toBeNull()
+    expect(drags(LayoutMode.Floating, 'c1')).toBeNull()
+    expect(drags(LayoutMode.Floating, 'c2')).toBe('c2')
+  })
+})
+
+describe('Alt+Shift and a press anywhere in a window', () => {
+  const chord = { altKey: true, shiftKey: true }
+  const heard = ['pointerdown', 'pointermove', 'pointerup', 'mousedown', 'click', 'wheel']
+
+  function app(h: ViewHarness, id: string) {
+    const canvas = h.frameOf(id).findFirst((el) => el.tagName === 'CANVAS')!
+    const events: string[] = []
+    for (const type of heard) canvas.addEventListener(type, () => events.push(type))
+    const send = (type: string, x: number, init: FakeEventInit = {}) => {
+      const event = pointer(type, x, 300, { ...chord, ...init })
+      canvas.dispatchEvent(event)
+      return event
+    }
+    const click = (x: number) => {
+      send('pointerdown', 300)
+      canvas.dispatchEvent(new FakeEvent('mousedown', chord))
+      if (x !== 300) send('pointermove', x)
+      send('pointerup', x)
+      canvas.dispatchEvent(new FakeEvent('click', { ...chord, detail: 1 }))
+    }
+    return { canvas, events, send, click }
+  }
+
+  test('drags it, and the app sees no press', () => {
+    for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+      const h = open(layout, ['c1', 'c2'])
+      const { events, click } = app(h, 'c1')
+      click(900)
+      expect(events).toEqual([])
+      expect(h.log.reports).toHaveLength(1)
+      expect(h.engine.focusedId).toBe('c1')
+    }
+  })
+
+  test('without a move it focuses the window, and the app still sees no press', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    const { events, click } = app(h, 'c2')
+    click(300)
+    expect(events).toEqual([])
+    expect(h.engine.focusedId).toBe('c2')
+    expect(h.log.reports).toEqual([])
+    // The next press is the app's again.
+    const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
+    canvas.dispatchEvent(pointer('pointerdown', 300, 300))
+    canvas.dispatchEvent(pointer('pointermove', 320, 300))
+    canvas.dispatchEvent(pointer('pointerup', 320, 300))
+    expect(events).toEqual(['pointerdown', 'pointermove', 'pointerup'])
+  })
+
+  test('after Escape the app hears nothing until the next press', () => {
+    const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+    const { events, send } = app(h, 'c1')
+    send('pointerdown', 300)
+    send('pointermove', 600)
+    h.doc.body.dispatchEvent(escape())
+    send('pointermove', 620)
+    send('pointerup', 620)
+    expect(events).toEqual([])
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('the app hears no wheel until the button is up, and the strip still scrolls', () => {
+    for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+      const h = open(layout, ['c1', 'c2'])
+      const { events, send } = app(h, 'c1')
+      send('pointerdown', 300)
+      expect(send('wheel', 300).defaultPrevented).toBe(false)
+      send('pointermove', 600)
+      expect(h.held).toBe('c1')
+      expect(send('wheel', 600).defaultPrevented).toBe(false)
+      h.doc.body.dispatchEvent(escape())
+      send('wheel', 600)
+      send('pointerup', 600)
+      expect(events).toEqual([])
+      send('wheel', 600)
+      expect(events).toEqual(['wheel'])
+    }
+  })
+
+  test('a title bar that is dragged over an app keeps the wheel from it', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    const { events, send } = app(h, 'c2')
+    const { move, up } = take(h, 'c1')
+    send('wheel', 300)
+    move(600, 300)
+    send('wheel', 600)
+    up(600, 300)
+    send('wheel', 600)
+    expect(events).toEqual(['wheel', 'wheel'])
+  })
+
+  test('a touch meanwhile is its own app’s, and the app below still hears no mouse', () => {
+    const touch = { pointerType: 'touch', pointerId: 7, altKey: false, shiftKey: false }
+    for (const moves of [true, false]) {
+      const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+      const under = app(h, 'c1')
+      const other = app(h, 'c2')
+      under.send('pointerdown', 300)
+      other.send('pointerdown', 900, touch)
+      other.send('pointerup', 900, touch)
+      other.canvas.dispatchEvent(new FakeEvent('mousedown'))
+      other.canvas.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+      expect(other.events).toEqual(['pointerdown', 'pointerup', 'mousedown', 'click'])
+      if (moves) under.send('pointermove', 600)
+      expect(h.held).toBe(moves ? 'c1' : null)
+      under.send('wheel', 600)
+      under.send('pointerup', 300)
+      under.canvas.dispatchEvent(new FakeEvent('click', { ...chord, detail: 1 }))
+      expect(under.events).toEqual([])
+    }
+  })
+
+  test('a touch meanwhile leaves the strip where the mouse holds it', () => {
+    const h = open(LayoutMode.Scrolling)
+    const { send } = app(h, 'c1')
+    const other = app(h, 'c4')
+    const touch = { pointerType: 'touch', pointerId: 7, altKey: false, shiftKey: false }
+    send('pointerdown', 300)
+    send('pointermove', 600)
+    other.send('pointerdown', 900, touch)
+    other.send('pointerup', 900, touch)
+    expect(h.engine.focusedId).toBe('c4')
+    run(h, 100)
+    expect(h.held).toBe('c1')
+    expect(layerOf(h).scrollLeft).toBe(0)
+  })
+
+  test('is the app’s where its window can’t be dragged, and with other keys or a touch', () => {
+    const passes = (
+      layout: LayoutModeValue,
+      init: FakeEventInit,
+      before: readonly WmCommand[] = [],
+    ) => {
+      const h = open(layout, ['c1', 'c2'])
+      h.engine.run(before)
+      h.engine.frame.flush()
+      const { events, send } = app(h, 'c1')
+      const down = send('pointerdown', 300, init)
+      expect(down.defaultPrevented).toBe(false)
+      return events
+    }
+    expect(passes(LayoutMode.Tiling, {})).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, {}, [maximize('c2')])).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, { ctrlKey: true })).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, { shiftKey: false })).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, { button: 2 })).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, { pointerType: 'touch' })).toEqual(['pointerdown'])
+  })
+})
+
+describe('Dragging a floating window', () => {
+  test('keeps its size, with no outline or hint, and moves once', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    const start = rectOf(h, 'c1')!
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 50, from.y + 40)
+    h.clock.tick()
+    expect(pose(h, 'c1')).toEqual({ x: start.x + 50, y: start.y + 40, scale: 1 })
+    expect(layerOf(h).children.some((el) => /outline|hint/.test(el.className))).toBe(false)
+    expect(rectOf(h, 'c1')).toEqual(start)
+    up(from.x + 60, from.y + 45)
+    expect(rectOf(h, 'c1')).toEqual({ ...start, x: start.x + 60, y: start.y + 45 })
+    expect(h.log.reports.map(({ command }) => command)).toEqual([
+      {
+        kind: WmCommandKind.Place,
+        id: 'c1',
+        to: { kind: DestinationKind.Position, x: start.x + 60, y: start.y + 45 },
+      },
+    ])
+    const said = layerOf(h).findFirst((el) => el.className === 'wos-wm-announcement')!
+    expect(said.textContent).toBe('c1 moved')
+  })
+
+  test('stops where its title bar would leave, and comes back with the pointer', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const start = rectOf(h, 'c1')!
+    const { from, move } = take(h, 'c1')
+    move(from.x, -300)
+    h.clock.tick()
+    expect(pose(h, 'c1')).toEqual({ x: start.x, y: 0, scale: 1 })
+    move(from.x, from.y - start.y + 10)
+    h.clock.tick()
+    expect(pose(h, 'c1').y).toBe(10)
+  })
+
+  test('an app’s own request drags from where it was pressed, also after 8 px', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const start = rectOf(h, 'c1')!
+    const canvas = h.frameOf('c1').findFirst((el) => el.tagName === 'CANVAS')!
+    canvas.dispatchEvent(pointer('pointerdown', 500, 400))
+    canvas.dispatchEvent(pointer('pointermove', 504, 400))
+    expect(h.views.adopt('c1', null)).toBe(true)
+    expect(h.held).toBeNull()
+    canvas.dispatchEvent(pointer('pointermove', 530, 410))
+    expect(h.held).toBe('c1')
+    canvas.dispatchEvent(pointer('pointerup', 530, 410))
+    expect(rectOf(h, 'c1')).toEqual({ ...start, x: start.x + 30, y: start.y + 10 })
+    // One that asks late, with the pointer already away, holds the window at once.
+    canvas.dispatchEvent(pointer('pointerdown', 500, 400))
+    canvas.dispatchEvent(pointer('pointermove', 540, 400))
+    expect(h.views.adopt('c1', null)).toBe(true)
+    expect(h.held).toBe('c1')
+  })
+})
+
+describe('A drag on a touch screen', () => {
+  const touch = { pointerType: 'touch' }
+
+  test('starts with a hold, and brings the window to the front on release', () => {
+    const h = createViews({ layout: LayoutMode.Scrolling })
+    for (const id of ['t1', 't2', 't3']) h.mount(addTerminal(id))
+    h.engine.run([focus('t1')])
+    h.engine.frame.flush()
+    const { from, move, up } = take(h, 't2', touch)
+    expect(h.engine.focusedId).toBe('t1')
+    h.doc.defaultView.runTimers()
+    expect(h.held).toBe('t2')
+    // The touch stays with the title bar it began on.
+    expect(h.frameOf('t2').pointerCaptures).toEqual([])
+    move(40)
+    h.clock.tick()
+    up(40)
+    expect(from.x).toBeGreaterThan(40)
+    expect(h.engine.windowIds).toEqual(['t2', 't1', 't3'])
+    expect(h.engine.focusedId).toBe('t2')
+    expect(layerOf(h).scrollLeft).toBe(0)
+  })
+
+  test('brings no window to the front once it ended', () => {
+    const ends: readonly ((h: ViewHarness) => void)[] = [
+      (h) => h.engine.run([layoutTo(LayoutMode.Tiling)]),
+      (h) => h.engine.run([maximize('t3')]),
+      (h) => h.doc.body.dispatchEvent(escape()),
+    ]
+    for (const end of ends) {
+      const h = createViews({ layout: LayoutMode.Scrolling })
+      for (const id of ['t1', 't2', 't3']) h.mount(addTerminal(id))
+      h.engine.run([focus('t3')])
+      h.engine.frame.flush()
+      const { move, up } = take(h, 't2', touch)
+      h.doc.defaultView.runTimers()
+      move(300)
+      expect(h.held).toBe('t2')
+      end(h)
+      h.engine.frame.flush()
+      const ended = look(h)
+      up(300)
+      run(h, 100)
+      expect(look(h)).toEqual(ended)
+      expect(h.engine.focusedId).toBe('t3')
+    }
+  })
+})
+
+describe('The motion of a drag', () => {
+  const animated = (layout: LayoutModeValue, ids?: readonly string[]) => {
+    const h = open(layout, ids)
+    h.doc.defaultView.prefersReducedMotion = false
+    return h
+  }
+  const running = (el: FakeElement) =>
+    el.animations.filter(({ playState }) => playState === 'running')
+
+  test('the window shrinks under the pointer, then frames stop', () => {
+    const h = animated(LayoutMode.Scrolling)
+    const { move } = take(h, 'c1')
+    move(300, 200)
+    expect(pose(h, 'c1').scale).toBe(1)
+    run(h, 48)
+    const { scale } = pose(h, 'c1')
+    expect(scale).toBeLessThan(1)
+    run(h, 1000)
+    expect(pose(h, 'c1').scale).toBeLessThan(scale)
+    expect(h.clock.pending).toBe(0)
+  })
+
+  test('a drop slides every window to its place, the dropped one from where it was held', () => {
+    const h = animated(LayoutMode.Scrolling)
+    const { move, up } = take(h, 'c1')
+    move(1000, 200)
+    run(h, 1000)
+    const held = pose(h, 'c1')
+    const before = IDS.map((id) => rectOf(h, id)!.x)
+    up(1000, 200)
+    const after = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+    expect(layerOf(h).scrollLeft).toBe(after)
+    expect(layerOf(h).scrollBehavior).toBe('instant')
+    const c1 = h.frameOf('c1')
+    const start = POSE_RE.exec(String(running(c1)[0]!.keyframes[0]!.transform))!
+    expect(rectOf(h, 'c1')!.x - after + Number(start[1])).toBeCloseTo(held.x, 6)
+    expect(rectOf(h, 'c1')!.y + Number(start[2])).toBeCloseTo(held.y, 6)
+    expect(Number(start[3])).toBeCloseTo(held.scale, 6)
+    expect(c1.classList.contains('is-landing')).toBe(true)
+    expect(c1.classList.contains('is-held')).toBe(false)
+    for (const [i, id] of IDS.entries()) {
+      if (id === 'c1') continue
+      const [slide] = running(h.frameOf(id))
+      const from = Number.parseFloat(
+        String(slide!.keyframes[0]!.transform).slice('translate('.length),
+      )
+      expect(rectOf(h, id)!.x - after + from).toBe(before[i]!)
+    }
+    running(c1)[0]!.finish()
+    expect(c1.classList.contains('is-landing')).toBe(false)
+  })
+
+  test('a window that lands can be taken again', () => {
+    const h = animated(LayoutMode.Scrolling)
+    const first = take(h, 'c1')
+    first.move(1000, 200)
+    run(h, 1000)
+    first.up(1000, 200)
+    const c1 = h.frameOf('c1')
+    const [landing] = running(c1)
+    take(h, 'c1').move(600, 200)
+    expect(h.held).toBe('c1')
+    expect(landing!.playState).toBe('idle')
+    expect(c1.classList.contains('is-landing')).toBe(false)
+  })
+
+  test('one that closes while it is held fades where it is', () => {
+    const h = animated(LayoutMode.Scrolling, ['c1', 'c2'])
+    const { move } = take(h, 'c1')
+    move(700, 300)
+    run(h, 1000)
+    const c1 = h.frameOf('c1')
+    const { transform } = c1.style
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c1' }])
+    h.engine.frame.flush()
+    expect(c1.style.transform).toBe(transform!)
+    expect(running(c1).at(-1)!.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }])
+  })
+
+  test('the hint slides between places, but not while the strip scrolls', () => {
+    const h = animated(LayoutMode.Scrolling)
+    const { move } = take(h, 'c1')
+    const slides = () => hint(h)!.classList.contains('is-sliding')
+    move(700)
+    expect(slides()).toBe(false)
+    move(720)
+    h.clock.tick()
+    expect(slides()).toBe(true)
+    move(WIDTH - 10)
+    run(h, 200)
+    expect(slides()).toBe(false)
+  })
+})

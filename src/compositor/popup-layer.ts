@@ -33,7 +33,7 @@ export interface Point {
 
 /** Where a window or popup is drawn. */
 export interface PlaceOnPage extends Point {
-  /** A phone shows one app at a time, and the popups of the others go with them. */
+  /** `false` while the popups of the window hide: it is dragged, or a phone shows another app. */
   readonly isShown: boolean
 }
 

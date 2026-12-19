@@ -1,7 +1,7 @@
 import { moveBefore } from '../engine/order'
 import { rubberband, type Point } from '../sensors/swipe'
 import { CardConst, drawnShare, mix, type CardLayout, type StripPose } from './cards'
-import { EdgeScroll } from './edge-scroll'
+import { cardZones, EdgeScroll } from './edge-scroll'
 import type { StripMotion } from './strip'
 import { keepHeld } from './strip-order'
 
@@ -62,7 +62,8 @@ export class Rearrange {
     this.#finger = finger
     this.#grip = { x: (finger.x - card.x) / card.scale, y: (finger.y - card.y) / card.scale }
     this.#start = { ...pose, slot: pose.slot - this.#origin }
-    this.#edges = new EdgeScroll(cards.box.width, SWAP_AT * cards.rearrangePitch, finger.x)
+    const zones = cardZones(cards.box.width, SWAP_AT * cards.rearrangePitch)
+    this.#edges = new EdgeScroll(cards.box.width, finger.x, zones)
     motion.pickUp(id)
     if (!animated) motion.land()
     this.#follow()

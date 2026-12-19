@@ -24,12 +24,22 @@ const FRAME_TAG = 'SECTION'
 const INSTANT = 'instant'
 const PINNED = 'pinned'
 const RUNNING = 'running'
+const FRAME_MS = 16
+/** Where the pointer takes a window, from its corner. */
+const GRIP: PagePoint = { x: 40, y: 12 }
+const TITLE_CLASS = 'wos-win-bar'
+
+export interface DesktopEvents {
+  layoutApplied(): void
+  /** The pointer drags window `id`, or let it go (`null`). */
+  windowHeld(id: string | null): void
+}
 
 function add(a: PagePoint, b: PagePoint): PagePoint {
   return { x: a.x + b.x, y: a.y + b.y }
 }
 
-/** What a `translate` property, or a `transform` that does nothing else, moves an element by. */
+/** What a `translate` property, or a `transform`, moves the corner of an element by. */
 function translation(value: string | number | undefined): PagePoint {
   const css = String(value ?? '')
   const [first = 0, second = 0] = Array.from(css.matchAll(/-?[\d.]+(?=px)/g), Number)
@@ -130,13 +140,12 @@ export class Desktop {
   readonly #strip: Strip
   readonly #newElement: () => FakeElement
   readonly #abort = new AbortController()
+  #now = 0
+  /** Where the pointer is while its button is down. */
+  #pointer: PagePoint | null = null
+  #isDragging = false
 
-  constructor(
-    engine: WmEngine,
-    clock: ManualClock,
-    stage: FakeElement,
-    onLayoutApplied: () => void,
-  ) {
+  constructor(engine: WmEngine, clock: ManualClock, stage: FakeElement, events: DesktopEvents) {
     this.#engine = engine
     this.#clock = clock
     this.#stage = stage
@@ -152,8 +161,13 @@ export class Desktop {
       onToggleOverview: () => false,
       onLayoutApplied: () => {
         this.#layOutFrames()
-        onLayoutApplied()
+        events.layoutApplied()
       },
+      onWindowHeld: (id) => {
+        this.#isDragging = id !== null
+        events.windowHeld(id)
+      },
+      now: () => this.#now,
       footer: {
         height: () => 0,
         picture: () => this.#newElement() as unknown as HTMLElement,
@@ -188,7 +202,13 @@ export class Desktop {
   destinationOf(mount: FakeElement): PagePoint | null {
     this.draw()
     const frame = this.#frameOf(mount)
-    return frame && this.#at(translation(frame.style.translate), this.#strip.target)
+    return frame && this.#at(translation(frame.style.translate), this.#scrollTarget)
+  }
+
+  /** The end of a drag brings the strip to the front window. */
+  get #scrollTarget(): number {
+    if (!this.#isDragging) return this.#strip.target
+    return this.#engine.frame.get().outputs.get(MAIN_OUTPUT)?.scrollLeft ?? 0
   }
 
   draw(): void {
@@ -202,6 +222,7 @@ export class Desktop {
 
   /** One animation frame of the page. It leaves everything that moves where it is. */
   tick(): void {
+    this.#now += FRAME_MS
     this.#clock.tick()
     this.#strip.tell()
   }
@@ -218,10 +239,35 @@ export class Desktop {
     this.run({ kind: WmCommandKind.EndInteraction })
   }
 
-  drag(id: string, dx: number, dy: number): void {
-    this.run({ kind: WmCommandKind.BeginMove, id })
-    this.run({ kind: WmCommandKind.PointerDelta, dx, dy })
-    this.run({ kind: WmCommandKind.EndInteraction })
+  get isDragging(): boolean {
+    return this.#isDragging
+  }
+
+  /** The pointer takes a window by its title bar and moves by this much, if the window can go along. */
+  pickUp(mount: FakeElement, by: PagePoint): void {
+    this.letGo()
+    this.draw()
+    const frame = this.#frameOf(mount)
+    const bar = frame?.findFirst(({ classList }) => classList.contains(TITLE_CLASS))
+    if (!bar) return
+    const { left, top } = this.#boxOf(frame)
+    const at = add({ x: left, y: top }, GRIP)
+    this.#point(bar, 'pointerdown', at)
+    this.movePointer(add(at, by))
+    if (!this.#isDragging) this.letGo()
+  }
+
+  movePointer(to: PagePoint): void {
+    this.#point(this.#body, 'pointermove', to)
+  }
+
+  /** The button is up, or the drag is called off. */
+  letGo(isCalledOff = false): void {
+    if (!this.#pointer) return
+    const type = isCalledOff && this.#isDragging ? 'pointercancel' : 'pointerup'
+    this.#point(this.#body, type, this.#pointer)
+    this.#pointer = null
+    this.draw()
   }
 
   scrollByUser(distance: number): void {
@@ -257,6 +303,18 @@ export class Desktop {
     this.#abort.abort()
   }
 
+  get #body(): FakeElement {
+    return this.#stage.ownerDocument.body
+  }
+
+  #point(target: FakeElement, type: string, at: PagePoint): void {
+    this.#pointer = at
+    const buttons = type === 'pointerup' ? 0 : 1
+    const { x: clientX, y: clientY } = at
+    const init = { pointerType: 'mouse', clientX, clientY, buttons }
+    target.dispatchEvent(new FakeEvent(type, init))
+  }
+
   #animations(): readonly FakeAnimation[] {
     return this.#layer.children.flatMap(running)
   }
@@ -275,7 +333,8 @@ export class Desktop {
 
   #boxOf(frame: FakeElement | null) {
     if (!frame) return { left: 0, top: 0, width: 0, height: 0 }
-    const moved = running(frame).map(({ keyframes }) => translation(keyframes[0]?.transform))
+    const slid = running(frame).map(({ keyframes }) => translation(keyframes[0]?.transform))
+    const moved = slid.concat(translation(frame.style.transform))
     const inLayer = moved.reduce(add, translation(frame.style.translate))
     const { x, y } = this.#at(inLayer, this.#strip.at)
     return { left: x, top: y, width: 0, height: 0 }
