@@ -11,7 +11,7 @@ import {
   type WmCommand,
 } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
-import { addTerminal, addWayland, clearLog, createViews } from './harness'
+import { addTerminal, addWayland, clearLog, commitSize, createViews, moveBy } from './harness'
 
 const SIZE = { width: 400, height: 300 }
 const FIVE = ['wl-1', 'wl-2', 'wl-3', 'wl-4', 'wl-5'] as const
@@ -128,26 +128,20 @@ describe('FrameView', () => {
     h.mount(addWayland('wl-1', SIZE))
     h.mount(addWayland('wl-2', SIZE))
     const first = h.frameOf('wl-1')
-    const before = { ...first.style }
+    const styles = () => ({ ...(first.style as Record<string, string>) })
+    const before = styles()
     const applied = h.layoutApplied
 
-    h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
-      { kind: WmCommandKind.PointerDelta, dx: 30, dy: 20 },
-    ])
-    expect(first.style).toEqual(before)
+    commitSize(h, 'wl-1', SIZE.width, SIZE.height + 40)
+    expect(styles()).toEqual(before)
     expect(h.clock.tick()).toBe(1)
     const rect = h.engine.frame.get().windows.get('wl-1')!.rect
-    expect(first.style.translate).toBe(`${rect.x}px ${rect.y}px`)
-    expect(first.style.width).toBe(before.width)
+    expect(styles()).toEqual({ ...before, height: `${rect.height}px` })
     expect(h.layoutApplied).toBe(applied + 1)
 
     // A focus change rewrites classes and z-order only; it is not a layout change.
     const zIndex = first.style.zIndex
-    h.engine.run([
-      { kind: WmCommandKind.EndInteraction },
-      { kind: WmCommandKind.Focus, id: 'wl-1' },
-    ])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
     h.clock.tick()
     expect(first.classList.contains('is-focused')).toBe(true)
     expect(h.frameOf('wl-2').classList.contains('is-focused')).toBe(false)
@@ -453,14 +447,13 @@ describe('Window motion', () => {
     h.clock.tick()
     const restore = frame.animations.at(-1)!
     expect(restore.playState).toBe('running')
-    h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
-    h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 40, dy: 10 }])
+    h.engine.run([moveBy(h, 'term-2', 40, 10)])
     h.clock.tick()
     expect(restore.playState).toBe('idle')
     expect(frame.animations.at(-1)).toBe(restore)
   })
 
-  test('only a frame being dragged or resized holds a compositor layer', () => {
+  test('only a frame being resized holds a compositor layer', () => {
     const h = createViews()
     h.mount(addTerminal('term-1'))
     h.mount(addTerminal('term-2'))
@@ -472,8 +465,13 @@ describe('Window motion', () => {
       { kind: WmCommandKind.EndInteraction },
       { kind: WmCommandKind.CancelInteraction },
     ]
+    const resize: WmCommand = {
+      kind: WmCommandKind.BeginResize,
+      id: 'term-2',
+      edge: ResizeEdge.BottomRight,
+    }
     for (const end of ends) {
-      h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+      h.engine.run([resize])
       h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 12, dy: 4 }])
       h.clock.tick()
       expect(frame.style.willChange).toBe('translate')
@@ -482,21 +480,15 @@ describe('Window motion', () => {
       h.clock.tick()
       expect(frame.style.willChange).toBe('')
     }
-    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'term-2', edge: ResizeEdge.BottomRight }])
-    h.clock.tick()
-    expect(frame.style.willChange).toBe('translate')
-    h.engine.run([{ kind: WmCommandKind.CancelInteraction }])
-    h.clock.tick()
-    expect(frame.style.willChange).toBe('')
   })
 
-  test('a window closed mid-drag drops its compositor layer while it fades out', () => {
+  test('a window closed mid-resize drops its compositor layer while it fades out', () => {
     const h = createViews()
     h.doc.defaultView.prefersReducedMotion = false
     h.mount(addTerminal('term-1'))
     h.mount(addTerminal('term-2'))
     const frame = h.frameOf('term-2')
-    h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'term-2' }])
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'term-2', edge: ResizeEdge.Right }])
     h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 12, dy: 4 }])
     h.clock.tick()
     expect(frame.style.willChange).toBe('translate')

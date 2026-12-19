@@ -1,14 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { SwipeConst } from '../../../src/wm/sensors/swipe'
-import { cardPitch } from '../../../src/wm/view/cards'
-import { EdgeScroll, EdgeScrollConst } from '../../../src/wm/view/edge-scroll'
+import { cardZones, EdgeScroll, EdgeScrollConst } from '../../../src/wm/view/edge-scroll'
 
 const WIDTH = 390
 const EDGE = WIDTH / 2
-const PITCH = cardPitch(WIDTH, { progress: 1, zoom: 1 })
-/** Where the zones start for a card taken by its middle, in the middle of the screen. */
-const START = PITCH + SwipeConst.AxisIntentPx
-const ZONE = EDGE - START
+/** How far a finger goes to move a card one place over on this screen. */
+const PLACE = 114
+const ZONE = EdgeScrollConst.ZonePx
 const SECOND = 1000
 
 /** How many cards go by in `ms`, drawn every `frameMs`. */
@@ -18,9 +16,12 @@ function scrolled(edges: EdgeScroll, ms: number, frameMs: number): number {
   return cards
 }
 
+/** On a screen `width` px wide, where cards are half as wide. */
+const placeOn = (width: number) => 0.54 * (width / 2 + 16)
+
 /** A finger that took a card `from` px from the middle of a screen `width` px wide, and went to `x`. */
 function dragged(x: number, from = 0, width = WIDTH): EdgeScroll {
-  const edges = new EdgeScroll(width, cardPitch(width, { progress: 1, zoom: 1 }), from)
+  const edges = new EdgeScroll(width, from, cardZones(width, placeOn(width)))
   edges.move(x)
   return edges
 }
@@ -50,7 +51,7 @@ describe('Edge scrolling', () => {
   })
 
   test('waits for the finger to move toward the edge it was picked up beside', () => {
-    const edges = new EdgeScroll(WIDTH, PITCH, EDGE - 10)
+    const edges = new EdgeScroll(WIDTH, EDGE - 10, cardZones(WIDTH, PLACE))
     expect(scrolled(edges, SECOND, 16)).toBe(0)
     // Away from the edge and back is toward it, whatever the distance from the start.
     edges.move(EDGE - 10 - SwipeConst.AxisIntentPx)
@@ -60,14 +61,18 @@ describe('Edge scrolling', () => {
     expect(scrolled(edges, SECOND, 16)).toBeGreaterThan(0)
   })
 
-  test('a finger that moved a card one slot over never scrolls, wherever it holds the card', () => {
-    for (const width of [280, 320, 360, 390, 430, 480]) {
-      const pitch = cardPitch(width, { progress: 1, zoom: 1 })
+  test('a finger that moved a card one place over never scrolls, wherever it holds the card', () => {
+    /** Whether a finger that took a card at `from` can rest past its next place, and scrolls there. */
+    const creeps = (width: number, from: number, side: number) => {
       const reach = width / 2 - SwipeConst.EdgeGuardPx
-      for (let from = pitch - reach; from <= reach - pitch; from += 4) {
-        for (const side of [1, -1]) {
-          expect(dragged(from + side * pitch, from, width).step(SECOND)).toBe(0)
-        }
+      const place = placeOn(width)
+      const rests = [from + side * place, from + side * (place + EdgeScrollConst.RestPx)]
+      if (Math.abs(rests[1]!) > reach) return false
+      return rests.some((x) => dragged(x, from, width).step(SECOND) !== 0)
+    }
+    for (const width of [320, 360, 390, 430, 480]) {
+      for (let from = 20 - width / 2; from <= width / 2 - 20; from += 4) {
+        expect([creeps(width, from, 1), creeps(width, from, -1)]).toEqual([false, false])
       }
     }
   })

@@ -3,11 +3,10 @@ import { DEFAULT_VIEWPORT, WmCommandKind, type WmCommand } from '../../../src/wm
 import { addTerminal, type ViewHarness } from './harness'
 import {
   APP_PITCH,
-  CARD_PITCH,
+  cardX,
   HANDLE_Y,
   MID_X,
   batch,
-  cardY,
   centred,
   comeBack,
   expectApp,
@@ -16,6 +15,7 @@ import {
   hold,
   lift,
   offset,
+  offsetY,
   overviewOpen,
   phone,
   pointer,
@@ -233,7 +233,9 @@ describe('Phone picker while windows change', () => {
     expect(offset(h, 't2')).toBeCloseTo(pulled - 40, 6)
     lift(h, { x: at.x - 40, y: STRIP_Y })
     settle(h)
-    expect(Math.abs(offset(h, 't2')) % CARD_PITCH).toBeCloseTo(0, 6)
+    // The strip rests on a card, whichever it is.
+    const places = [-1, 0, 1].map((slots) => cardX(slots))
+    expect(places.some((x) => Math.abs(x - offset(h, 't2')) < 1e-6)).toBe(true)
   })
 })
 
@@ -333,8 +335,7 @@ describe('A press that catches the picker springing back past an end', () => {
 describe('A press that catches the picker springing back up or down', () => {
   const FROM_Y = 400
   const at = (y: number) => ({ x: MID_X, y })
-  const drawnY = (h: ViewHarness) =>
-    Number.parseFloat(cardY(h, 't1')!) * Number(h.frameOf('t1').style.scale)
+  const drawnY = (h: ViewHarness) => offsetY(h, 't1')
 
   test('pulls on from where the strip or the card is drawn', () => {
     const pulls = [
@@ -363,7 +364,7 @@ describe('A press that catches the picker springing back up or down', () => {
 describe('Phone handle catching the strip', () => {
   test('a press that catches the app springing back up pulls it on from there', () => {
     const h = animated('t1', 't1', 't2')
-    const drawnY = () => Number.parseFloat(cardY(h, 't1')!)
+    const drawnY = () => offsetY(h, 't1')
     const at = (y: number) => ({ x: MID_X, y: HANDLE_Y + y })
     const handle = find(h, 'wos-home-handle')
     swipe(h, handle, at(0), at(60), 400)

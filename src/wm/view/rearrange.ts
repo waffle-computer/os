@@ -1,8 +1,7 @@
-import type { WindowRect } from '../contract'
 import { moveBefore } from '../engine/order'
 import { rubberband, type Point } from '../sensors/swipe'
-import { CardConst, cardPitch, cardScale, raisedScale, type StripZoom } from './cards'
-import { EdgeScroll } from './edge-scroll'
+import { CardConst, drawnShare, mix, type CardLayout, type StripPose } from './cards'
+import { cardZones, EdgeScroll } from './edge-scroll'
 import type { StripMotion } from './strip'
 import { keepHeld } from './strip-order'
 
@@ -12,16 +11,14 @@ import { keepHeld } from './strip-order'
  */
 const SWAP_AT = 0.5 + 0.04
 const MS_PER_SECOND = 1000
-/** The strip under a held card, once it has zoomed out. */
-const ZOOMED_OUT: StripZoom = { progress: 1, zoom: 1 }
 
 /** A card as a finger picks it up. */
 export interface PickUp {
-  readonly app: WindowRect
+  readonly cards: CardLayout
   /** The windows in strip order, `id` among them. */
   readonly order: readonly string[]
   readonly id: string
-  /** Where the finger is, from the middle of the app (px). */
+  /** Where the finger is, from the middle of the cards' box (px). */
   readonly finger: Point
   /** Whether motion plays. */
   readonly animated: boolean
@@ -35,12 +32,14 @@ export interface PickUp {
 export class Rearrange {
   readonly id: string
   readonly #motion: StripMotion
-  readonly #app: WindowRect
+  readonly #cards: CardLayout
   readonly #animated: boolean
-  /** Where the finger took the card, from the middle of the app, and from the card's own (unscaled). */
+  /** Where the finger took the card, from the middle of the box, and from the card's own (unscaled). */
   readonly #finger: Point
   readonly #grip: Point
   readonly #edges: EdgeScroll
+  /** How the strip was drawn when the card was picked up. */
+  readonly #start: StripPose
   #order: readonly string[]
   /**
    * The place in the strip, in slots, that stands where the card was picked up. It moves only as
@@ -51,19 +50,20 @@ export class Rearrange {
   #dx = 0
   #dy = 0
 
-  constructor(motion: StripMotion, { app, order, id, finger, animated }: PickUp) {
+  constructor(motion: StripMotion, { cards, order, id, finger, animated }: PickUp) {
     this.id = id
     this.#motion = motion
-    this.#app = app
+    this.#cards = cards
     this.#animated = animated
     this.#order = order
     this.#origin = order.indexOf(id)
     const { pose } = motion
-    const scale = cardScale(pose)
-    const x = (this.#origin - pose.slot) * cardPitch(app.width, pose)
+    const card = cards.place(pose, this.#origin, motion.away(id))
     this.#finger = finger
-    this.#grip = { x: (finger.x - x) / scale, y: (finger.y - pose.y) / scale }
-    this.#edges = new EdgeScroll(app.width, cardPitch(app.width, ZOOMED_OUT), finger.x)
+    this.#grip = { x: (finger.x - card.x) / card.scale, y: (finger.y - card.y) / card.scale }
+    this.#start = { ...pose, slot: pose.slot - this.#origin }
+    const zones = cardZones(cards.box.width, SWAP_AT * cards.rearrangePitch)
+    this.#edges = new EdgeScroll(cards.box.width, finger.x, zones)
     motion.pickUp(id)
     if (!animated) motion.land()
     this.#follow()
@@ -104,9 +104,8 @@ export class Rearrange {
 
   /** Lets go: the card lands in its slot, carrying the finger's `speed` sideways (px/ms). */
   drop(speed: number): void {
-    const { asides, lifts, raises, pose } = this.#motion
-    const pitch = cardPitch(this.#app.width, pose)
-    asides.of(this.id).retarget(0, (speed * MS_PER_SECOND) / pitch)
+    const { pulls, lifts, raises } = this.#motion
+    pulls.of(this.id).retarget(0, speed * MS_PER_SECOND)
     lifts.of(this.id).retarget(0, 0)
     raises.of(this.id).retarget(0)
   }
@@ -122,20 +121,29 @@ export class Rearrange {
   /** Draws the strip and the held card for where the finger is, and makes room where that is. */
   #follow(): void {
     const { id } = this
-    const { slot, y, pose, asides, lifts, raises } = this.#motion
-    const scale = cardScale(pose)
-    const pitch = cardPitch(this.#app.width, pose)
+    const { slot, y, asides, pulls, lifts } = this.#motion
     const { x: fx, y: fy } = this.#finger
     const grip = this.#grip
-    // The strip zooms about the point the card was picked up at.
-    slot.jump(this.#origin - (fx - grip.x * scale) / pitch)
-    y.jump(fy - grip.y * scale)
-    this.#makeRoom(this.#origin + this.#dx / pitch)
-    const held = scale * raisedScale(raises.value(id))
-    const x = fx + this.#dx - grip.x * held
-    const drift = rubberband(this.#dy, this.#app.height * CardConst.RearrangeScale)
-    asides.of(id).jump(slot.value + x / pitch - this.#order.indexOf(id))
-    lifts.of(id).jump(fy + drift - grip.y * held - y.value)
+    const small = CardConst.RearrangeScale
+    const { rearrangePitch, box } = this.#cards
+    // The strip zooms out to where the card's place is under the finger that picked it up.
+    const zoomed = this.#zoomed
+    slot.jump(this.#origin + mix(this.#start.slot, (grip.x * small - fx) / rearrangePitch, zoomed))
+    y.jump(mix(this.#start.y, fy - grip.y * small, zoomed))
+    const { pose } = this.#motion
+    this.#makeRoom(this.#origin + this.#dx / this.#cards.pitch(pose))
+    // The card itself stays there all the way, wherever the strip would draw it.
+    for (const springs of [asides, pulls, lifts]) springs.of(id).jump(0)
+    const place = this.#cards.place(pose, this.#order.indexOf(id), this.#motion.away(id))
+    const drift = rubberband(this.#dy, box.height * small)
+    pulls.of(id).jump(fx + this.#dx - grip.x * place.scale - place.x)
+    lifts.of(id).jump(fy + drift - grip.y * place.scale - place.y)
+  }
+
+  /** How much of the way the strip has zoomed out since the card was picked up. */
+  get #zoomed(): number {
+    const { zoom } = this.#start
+    return zoom < 1 ? drawnShare((this.#motion.pose.zoom - zoom) / (1 - zoom)) : 1
   }
 
   /** Moves the held card to the slot nearest to `at`, once that is past the one it is in. */
@@ -159,8 +167,8 @@ export class Rearrange {
   #unseen(side: number): number {
     if (side === 0) return 0
     const { pose } = this.#motion
-    const { width } = this.#app
-    const reach = (width * (1 - cardScale(pose))) / 2 / cardPitch(width, pose)
+    const free = this.#cards.box.width * (1 - this.#cards.scale(pose))
+    const reach = free / 2 / this.#cards.pitch(pose)
     const last = this.#order.length - 1
     return Math.max(0, side > 0 ? last - reach - pose.slot : pose.slot - reach)
   }

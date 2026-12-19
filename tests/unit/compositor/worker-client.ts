@@ -126,6 +126,8 @@ export const above = (id: number, sibling: number) =>
 export const destroySurface = (id: number) => surface(id, WlSurfaceRequest.Destroy)
 export const setScale = (id: number, scale: number) =>
   surface(id, WlSurfaceRequest.SetBufferScale, [scale])
+export const setTransform = (id: number, transform: number) =>
+  surface(id, WlSurfaceRequest.SetBufferTransform, [transform])
 export const destroyBuffer = (id: number) =>
   encodeWaylandReq(id, InterfaceName.WlBuffer, WlBufferRequest.Destroy)
 

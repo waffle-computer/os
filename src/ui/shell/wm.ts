@@ -7,6 +7,8 @@ import {
   WmCommandKind,
   WmEngine,
   WmViews,
+  type CardFooter,
+  type CardLookValue,
   type FrameClock,
   type HostedKeys,
   type KeyboardClient,
@@ -25,6 +27,8 @@ const TERMINAL_ID_PREFIX = 'terminal-'
 /** Engine effects (focus effects run after the frame is in the DOM) plus shell actions. */
 export interface ShellWmCallbacks extends Omit<WmEffectsPort, 'arranged'> {
   layoutApplied(): void
+  /** The pointer holds window `id` to move it, or let it go (`null`). */
+  windowHeld(id: string | null): void
   newTerminal(): void
   toggleConsole(): void
   /** The overview chord; `false` leaves the key to the page. */
@@ -64,9 +68,13 @@ export class ShellWm {
   /** Any coarse pointer: with a narrow stage, the output is a phone. */
   readonly #coarse: MediaQueryList
 
-  /** Draws into `stage` and watches its size for as long as `signal` is live. */
+  /**
+   * Draws into `stage`, with `footer` under it, and watches its size for as long as `signal` is
+   * live.
+   */
   constructor(
     stage: HTMLElement,
+    footer: CardFooter,
     shell: ShellModeValue,
     callbacks: ShellWmCallbacks,
     signal: AbortSignal,
@@ -100,6 +108,8 @@ export class ShellWm {
       onToggleConsole: () => callbacks.toggleConsole(),
       onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
+      onWindowHeld: (id) => callbacks.windowHeld(id),
+      footer,
     })
     this.compositorPort = {
       run: (commands) => this.engine.run(commands),
@@ -130,6 +140,11 @@ export class ShellWm {
 
   setLayout(layout: LayoutModeValue): void {
     this.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
+  }
+
+  /** How a phone's window picker lays out its cards. */
+  setCardLook(look: CardLookValue): void {
+    this.views.setCardLook(look)
   }
 
   updateViewport(): void {

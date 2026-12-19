@@ -1,4 +1,6 @@
 export {
+  CardLook,
+  DEFAULT_CARD_LOOK,
   DEFAULT_CONSTRAINTS,
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
@@ -8,6 +10,7 @@ export {
   WindowKind,
   WindowStateFlag,
   WindowStateKey,
+  type CardLookValue,
   type ConfigureSerial,
   type LayoutModeValue,
   type ResizeEdgeValue,
@@ -32,6 +35,7 @@ export {
   type ArrangeResult,
   type RefusalValue,
 } from './engine/arrange'
+export { type WindowConfigure } from './engine/configures'
 export {
   DestinationKind,
   Direction,
@@ -46,13 +50,7 @@ export {
   type WmCommand,
   type WmCommandKindValue,
 } from './engine/commands'
-export {
-  WmEngine,
-  WmReentryError,
-  type EngineInit,
-  type WindowConfigure,
-  type WmEffectsPort,
-} from './engine/engine'
+export { WmEngine, WmReentryError, type EngineInit, type WmEffectsPort } from './engine/engine'
 export { windowLabel, type OutputView, type WindowView, type WmFrame } from './engine/frame'
 export {
   clampSizeToConstraints,
@@ -134,4 +132,5 @@ export {
 } from './sensors/catalogue'
 export { Keymap, SHELL_KEY_CONTEXT, withShortcut, type HostedKeys } from './sensors/shortcuts'
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
+export type { CardFooter } from './view/card-frames'
 export { WmViews, type WmViewsOptions } from './view/views'

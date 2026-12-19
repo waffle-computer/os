@@ -8,6 +8,7 @@ import {
   MAIN_OUTPUT,
   Refusal,
   Region,
+  ResizeEdge,
   ShellMode,
   SplitAxis,
   WindowStateKey,
@@ -39,6 +40,11 @@ const half = (id: string, region: RegionValue): ArrangeCommand => ({
   kind: WmCommandKind.Place,
   id,
   to: { kind: DestinationKind.Region, region },
+})
+const at = (id: string, x: number, y: number): ArrangeCommand => ({
+  kind: WmCommandKind.Place,
+  id,
+  to: { kind: DestinationKind.Position, x, y },
 })
 const swap = (id: string, other: string): ArrangeCommand => ({
   kind: WmCommandKind.Swap,
@@ -100,6 +106,7 @@ function every(id: string, other: string): ArrangeCommand[] {
     ...Object.values(Direction).map((direction) => step(id, direction)),
     ...Object.values(Direction).map((side) => beside(id, other, side)),
     ...Object.values(Region).map((region) => half(id, region)),
+    at(id, 10, 20),
     swap(id, other),
     ...Object.values(SplitAxis).flatMap((axis) => [size(id, axis, -1), size(id, axis, 1)]),
   ]
@@ -149,6 +156,7 @@ function rowsAnswer(create: () => EngineHarness): void {
       step('a', Down),
       beside('a', 'c', Up),
       half('a', Region.LeftHalf),
+      at('a', 10, 20),
       size('a', SplitAxis.Vertical, 1),
     ]
     for (const command of wrong) expect(run(h, command)).toEqual(refused(Refusal.WrongLayout))
@@ -360,6 +368,19 @@ describe('Arranging in Floating', () => {
     expect(run(h, step('a', Up))).toEqual(refused(Refusal.AtLimit))
   })
 
+  test('a window goes to a point, as near as its title bar stays within reach', () => {
+    const h = open(LayoutMode.Floating, 'a')
+    const start = rectOf(h, 'a')!
+    const moved = { kind: ArrangeResultKind.Moved, direction: null }
+    expect(run(h, at('a', 100.4, 50.6))).toEqual(moved)
+    expect(rectOf(h, 'a')).toEqual({ ...start, x: 100, y: 51 })
+    expect(run(h, at('a', 100, 51))).toEqual(refused(Refusal.AlreadyThere))
+    expect(run(h, at('a', -5000, -5000))).toEqual(moved)
+    expect(rectOf(h, 'a')).toEqual({ ...start, x: 80 - start.width, y: 0 })
+    // It is drawn there already, however far out the point is.
+    expect(run(h, at('a', -9000, -10))).toEqual(refused(Refusal.AlreadyThere))
+  })
+
   test('a size moves the right or the bottom edge, up to the desktop’s', () => {
     const h = open(LayoutMode.Floating, 'a')
     const start = rectOf(h, 'a')!
@@ -392,10 +413,10 @@ describe('Arranging in Floating', () => {
     }
   })
 
-  test('a step ends a drag of that window where the step puts it', () => {
+  test('a step ends a resize of that window where the step puts it', () => {
     const h = open(LayoutMode.Floating, 'a')
     const { x } = rectOf(h, 'a')!
-    h.engine.run([{ kind: WmCommandKind.BeginMove, id: 'a' }])
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'a', edge: ResizeEdge.Right }])
     expect(h.engine.interacting).toBe(true)
     run(h, step('a', Left))
     expect(h.engine.interacting).toBe(false)

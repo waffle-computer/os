@@ -5,8 +5,15 @@ import {
   type WindowConstraints,
   type WindowRect,
 } from '../contract'
-import { Direction, type DirectionValue } from './commands'
-import { clampSizeToConstraints, LayoutConst, sameRect, sameSize, type Size } from './geometry'
+import { DestinationKind, Direction, type DirectionValue, type Drop } from './commands'
+import {
+  clampSizeToConstraints,
+  LayoutConst,
+  sameRect,
+  sameSize,
+  type Point,
+  type Size,
+} from './geometry'
 import { contentSize, fillPlacement, requestedFill } from './layout-fill'
 import { SplitAxis, type SplitAxisValue } from './layout-tiling'
 import {
@@ -161,15 +168,6 @@ export class FloatingLayoutState {
     if (idx < 0 || idx === this.#zOrder.length - 1) return
     this.#zOrder.splice(idx, 1)
     this.#zOrder.push(id)
-  }
-
-  /** Moves a window whose frame is drawn at size `drawn`, keeping its title bar within reach. */
-  move(id: string, dx: number, dy: number, drawn: Size, workArea: WindowRect): void {
-    const rect = this.#rects.get(id)
-    if (!rect) return
-    const frame = { x: rect.x + dx, y: rect.y + dy, width: drawn.width, height: drawn.height }
-    const { x, y } = clampPosition(frame, workArea)
-    this.setPosition(id, x, y)
   }
 
   /** Moves the dragged edges of a window, as `resizedRect` does. */
@@ -354,16 +352,35 @@ export interface FloatingFrame {
   readonly stored: WindowRect
 }
 
+/**
+ * The stored frame with its corner at (`x`, `y`), or as near as its title bar stays within reach.
+ * `null` when it is drawn there already.
+ */
+export function placedFrame(
+  { drawn, stored }: FloatingFrame,
+  x: number,
+  y: number,
+  workArea: WindowRect,
+): WindowRect | null {
+  const placed = clampPosition({ ...drawn, x, y }, workArea)
+  if (sameRect(placed, drawn)) return null
+  return { ...stored, x: placed.x, y: placed.y }
+}
+
 /** The stored frame one step that way, or `null` when the title bar would go out of reach. */
 export function steppedFrame(
-  { drawn, stored }: FloatingFrame,
+  frame: FloatingFrame,
   direction: DirectionValue,
   workArea: WindowRect,
 ): WindowRect | null {
   const by = STEP_VECTOR[direction]
-  const { x, y } = clampPosition({ ...drawn, x: drawn.x + by.x, y: drawn.y + by.y }, workArea)
-  if (x === drawn.x && y === drawn.y) return null
-  return { ...stored, x, y }
+  return placedFrame(frame, frame.drawn.x + by.x, frame.drawn.y + by.y, workArea)
+}
+
+/** A floating window goes where it is let go, as far as its title bar stays within reach. */
+export function floatingDrop(drawn: WindowRect, corner: Point, workArea: WindowRect): Drop {
+  const { x, y } = clampPosition({ ...drawn, x: corner.x, y: corner.y }, workArea)
+  return { to: { kind: DestinationKind.Position, x, y }, hint: null }
 }
 
 /** `step`, or as much of it as leaves an edge at `at` within the work area, which ends at `end`. */

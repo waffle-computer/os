@@ -1,3 +1,7 @@
+import type { Point } from '../engine/geometry'
+
+export type { Point }
+
 /**
  * Pure gesture math for the phone's home handle and overview: niri's `SwipeTracker` (a short
  * history of moves gives the release velocity and where the motion would coast to), the iOS
@@ -29,11 +33,6 @@ export const SwipeConst = {
   /** A card closes when its release coasts past this share of the card's height. */
   CloseFraction: 0.5,
 } as const
-
-export interface Point {
-  readonly x: number
-  readonly y: number
-}
 
 /** One move: its travel and the times it started and ended. */
 interface Sample {
@@ -159,10 +158,17 @@ export function isFlickUp(release: SwipeRelease): boolean {
   )
 }
 
-/** The handle opens the overview on a flick up, or a release that coasts past 28 % of the height. */
-export function opensOverview(release: SwipeRelease, height: number): boolean {
-  const coastY = project(release.dy, release.velocity.y)
-  return isFlickUp(release) || -coastY > height * SwipeConst.OverviewFraction
+/**
+ * The handle opens the overview on a flick up, or a release that coasts past 28 % of the height. One
+ * more up than sideways only has to coast past `travel`, where the cards reach the overview's size.
+ */
+export function opensOverview(release: SwipeRelease, height: number, travel: number): boolean {
+  const { dx, dy, velocity } = release
+  const coast = -project(dy, velocity.y)
+  const upward = Math.abs(dy) > Math.abs(dx)
+  return (
+    isFlickUp(release) || coast > height * SwipeConst.OverviewFraction || (upward && coast > travel)
+  )
 }
 
 /** A card dragged up in the overview closes on a flick or a release that coasts past half of it. */

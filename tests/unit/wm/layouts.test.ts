@@ -69,7 +69,7 @@ function computeViewport() {
 }
 
 describe('Window manager layouts', () => {
-  test('FloatingLayoutState remembers rectangles, cascades, clamps move, and resizes from edges', () => {
+  test('FloatingLayoutState remembers rectangles, cascades and resizes from edges', () => {
     const state = new FloatingLayoutState()
     const r1 = state.ensureWindow('w1', WORK, DEFAULT_CONSTRAINTS)
     const r2 = state.ensureWindow('w2', WORK, DEFAULT_CONSTRAINTS)
@@ -80,10 +80,9 @@ describe('Window manager layouts', () => {
     state.raise('w1')
     expect(state.getZOrder()).toEqual(['w2', 'w1'])
 
-    state.move('w1', -5000, -5000, r1, WORK)
+    state.setPosition('w1', r1.x + 60, r1.y + 40)
     const moved = state.getRect('w1')!
-    expect(moved.y).toBe(0)
-    expect(moved.x + moved.width).toBeGreaterThanOrEqual(80)
+    expect(moved).toEqual({ ...r1, x: r1.x + 60, y: r1.y + 40 })
 
     const limits = { minWidth: 200, minHeight: 150, maxWidth: 800, maxHeight: 600 }
     const resized = state.resize(
