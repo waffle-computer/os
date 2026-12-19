@@ -110,15 +110,20 @@ interface Point {
   readonly y: number
 }
 
-/** Records every place where the page draws a popup, by its surface, from its next load on. */
-async function recordPopups(page: Page): Promise<() => Promise<Record<string, readonly Point[]>>> {
+interface DrawnPopup extends Point {
+  readonly surface: string
+}
+
+/** Records every place where the page draws a popup, from its next load on. */
+async function recordPopups(page: Page): Promise<() => Promise<readonly DrawnPopup[]>> {
   await page.addInitScript((selector) => {
-    const places: Record<string, Point[]> = {}
+    const places: DrawnPopup[] = []
     const look = () => {
       for (const popup of document.querySelectorAll<HTMLElement>(`${selector}:not([hidden])`)) {
         const { x, y } = popup.getBoundingClientRect()
-        const seen = (places[popup.dataset.surface!] ??= [])
-        if (seen.at(-1)?.x !== x || seen.at(-1)?.y !== y) seen.push({ x, y })
+        const surface = popup.dataset.surface!
+        const last = places.findLast((place) => place.surface === surface)
+        if (last?.x !== x || last.y !== y) places.push({ surface, x, y })
       }
       requestAnimationFrame(look)
     }
@@ -153,7 +158,10 @@ for (const [screen, options] of [
       const window = (await page.locator('.wayland-window .wayland-surface-host').boundingBox())!
       const menu = { x: Math.min(window.x, MENU_ROOM), y: Math.min(window.y, MENU_ROOM) }
       const submenu = { x: Math.min(menu.x, SUBMENU_ROOM), y: Math.min(menu.y, SUBMENU_ROOM) }
-      expect(await places()).toEqual({ 50: [menu], 60: [submenu] })
+      expect(await places()).toEqual([
+        { surface: '50', ...menu },
+        { surface: '60', ...submenu },
+      ])
     })
   })
 }

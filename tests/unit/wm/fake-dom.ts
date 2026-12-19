@@ -235,11 +235,11 @@ export class FakeWindow extends FakeTarget {
 
   /** The styles that the host reads. */
   getComputedStyle(element: FakeElement): Readonly<Record<string, string>> {
-    const { scale, transform } = element.style
+    const styleOf = (name: string) => element.style[name] || 'none'
     return {
       visibility: element.isInvisible ? 'hidden' : 'visible',
-      scale: scale || 'none',
-      transform: element.isMoved ? 'matrix(1, 0, 0, 1, 0, 6)' : transform || 'none',
+      scale: styleOf('scale'),
+      transform: element.isMoved ? 'matrix(1, 0, 0, 1, 0, 6)' : styleOf('transform'),
     }
   }
 

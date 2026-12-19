@@ -31,7 +31,6 @@ async function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {})
 async function openWindow(h: HostHarness, windowGeometry: Rect | null): Promise<void> {
   h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
   await commit(h, { windowGeometry })
-  h.drawWindows()
 }
 
 async function openPopup(

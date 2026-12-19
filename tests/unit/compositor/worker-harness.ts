@@ -209,24 +209,13 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
     deliver(client)
   }
 
-  /**
-   * Sends the requests in one chunk and returns once the worker has handled all of them. `pass`
-   * hands it what it waits for meanwhile.
-   */
-  async function send(
-    client: number,
-    requests: readonly Uint8Array[],
-    pass: () => void = () => {},
-  ): Promise<void> {
+  /** Sends the requests in one chunk and returns once the worker has handled all of them. */
+  async function send(client: number, requests: readonly Uint8Array[]): Promise<void> {
     const callback = nextSync++
     const sync = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [callback])
     push(client, requests.concat(sync))
-    const done = () => {
-      pass()
-      return events(client).some(
-        (e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done,
-      )
-    }
+    const done = () =>
+      events(client).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
     await waitFor(done, 'the worker to handle the requests')
   }
 

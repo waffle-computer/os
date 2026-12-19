@@ -16,7 +16,6 @@ import {
 } from './popup-client'
 import {
   ackConfigure,
-  CLIENT,
   commit,
   destroyPopup,
   draw,

@@ -49,11 +49,8 @@ export interface HostHarness {
   readonly receive: (message: WorkerOutMessage) => void
   readonly openGpuClient: (client: DisplayHostGpuClient) => void
   readonly flush: () => Promise<void>
-  /**
-   * Draws the windows that have opened since the last time, at a place on the page, and tells the
-   * host, as the window manager does. Each gets a frame of its own.
-   */
-  readonly drawWindows: (at?: PagePoint) => void
+  /** Where the window manager puts the windows that open. */
+  windowsAt: PagePoint
   readonly dispose: () => void
 }
 
@@ -61,8 +58,6 @@ export interface PagePoint {
   readonly x: number
   readonly y: number
 }
-
-const PAGE_CORNER: PagePoint = { x: 0, y: 0 }
 
 export function makeSnapshot(patch: Partial<ToplevelStateSnapshot> = {}): ToplevelStateSnapshot {
   return {
@@ -132,6 +127,8 @@ export function commitOf(payload: SurfaceCommitPayload): WorkerOutMessage {
 export interface HostHarnessOptions extends Pick<CompositorHostOptions, 'onTextFieldKnown'> {
   /** Hears which commits the host is done with, for a worker that keeps the turns. */
   readonly onCommitDone?: (commitId: number) => void
+  /** Hears that the host has another message for the worker. */
+  readonly onPosted?: () => void
 }
 
 export function createHostHarness(
@@ -152,7 +149,8 @@ export function createHostHarness(
   const engine = new WmEngine(
     {
       configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
-      focusChanged: () => {},
+      // Every window that opens gets the focus, and the window manager draws it right then.
+      focusChanged: () => drawWindows(),
       focusRefreshed: () => {},
       closeRequested: (id) => {
         hostRef.current?.handleWindowCloseRequested(id)
@@ -201,6 +199,7 @@ export function createHostHarness(
     postMessage(message: WorkerInMessage) {
       if (message.type !== WorkerInType.CommitDone) {
         posted.push(message)
+        options.onPosted?.()
         return
       }
       turns.done(message.commitId)
@@ -231,11 +230,10 @@ export function createHostHarness(
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
 
-  const drawWindows = ({ x, y }: PagePoint = PAGE_CORNER) => {
+  const drawWindows = () => {
+    const { x, y } = harness.windowsAt
     const windows = Array.from(mounts.values()) as unknown as FakeElement[]
-    const opened = windows.filter((element) => !element.isConnected)
-    if (opened.length === 0) return
-    for (const element of opened) {
+    for (const element of windows.filter((window) => !window.isConnected)) {
       element.getBoundingClientRect = () => ({ left: x, top: y, width: 0, height: 0 })
       const frame = doc.createElement('div')
       frame.append(element)
@@ -254,7 +252,7 @@ export function createHostHarness(
     channelB.port2.close()
   }
 
-  return {
+  const harness: HostHarness = {
     host,
     overlay: overlayRoot as unknown as HTMLElement,
     engine,
@@ -267,9 +265,10 @@ export function createHostHarness(
     receive,
     openGpuClient: (client) => onGpuClientOpen?.(client),
     flush,
-    drawWindows,
+    windowsAt: { x: 0, y: 0 },
     dispose,
   }
+  return harness
 }
 
 /** Registers toplevel 20 and maps it with a 320x240 SHM buffer. */
@@ -277,7 +276,6 @@ export async function mapToplevel(h: HostHarness): Promise<void> {
   h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
   h.deliver(commitOf(makeShmCommit(320, 240)))
   await h.flush()
-  h.drawWindows()
 }
 
 /**

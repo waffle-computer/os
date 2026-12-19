@@ -39,39 +39,45 @@ describe('a popup that its client opens', () => {
     page().until(toldOf(role), () => `the client to hear where popup ${role} goes`)
   const windowElement = () =>
     Array.from(page().host.mounts.values())[0] as unknown as FakeElement | undefined
-  /** Until the window's frame is on screen. The window manager has yet to draw the window. */
-  const presentWindow = () =>
-    page().gate.waitFor(() => windowElement() !== undefined, 'the window to have a frame')
 
   beforeEach(() => {
-    page().windowsAt = IN_THE_MIDDLE
+    page().host.windowsAt = IN_THE_MIDDLE
   })
 
   describe('along with the first frame', () => {
+    /** The client asks before its frame is on screen, and hears nothing until then. */
+    const askEarly = async (role: number, ...requests: readonly (readonly Uint8Array[])[]) => {
+      page().host.display.hold = true
+      await page().send(...requests)
+      expect(toldPlaces(page(), role)).toEqual([])
+      page().letGo()
+      await told(role)
+    }
+
     test('of its window waits for the place of the window', async () => {
-      await page().send(drawWindow, openSlidingPopup)
-      await presentWindow()
-      await page().send()
-      expect(toldPlaces(page())).toEqual([])
-      await told()
+      await askEarly(Id.ChildRole, drawWindow, openSlidingPopup)
       expect(toldPlaces(page())).toEqual([OPENED_AT])
     })
 
     test('of its menu waits for the place of the menu', async () => {
-      page().windowsAt = NEAR_CORNER
-      await page().send(drawWindow, openSlidingPopup)
-      await told()
-      // The menu goes where it ends with the page: 16 wide, from 11 left of the window.
+      page().host.windowsAt = NEAR_CORNER
+      await askEarly(Id.ChildRole, drawWindow, openSlidingPopup)
+      // The menu slides back until it ends with the page.
       expect(toldPlaces(page())).toEqual([{ x: 5 - WIDE, y: 3 - WIDE }])
       await ackConfigure(page().gate, Id.ChildXdg)
-      await page().send(drawMenu, openSubmenu(Id.ChildXdg))
-      await told(Submenu.Role)
-      expect(toldPlaces(page(), Submenu.Role)).toEqual([{ x: 0, y: 0 }])
+      await askEarly(Submenu.Role, drawMenu, openSubmenu(Id.ChildXdg))
+      // From there its submenu fits. At the corner of the window it would have to slide too.
+      expect(toldPlaces(page(), Submenu.Role)).toEqual([OPENED_AT])
     })
 
     test('goes where its client asked last', async () => {
-      await page().send(drawWindow, openSlidingPopup, reposition(1, 30, 20), reposition(2, 40, 60))
-      await told()
+      await askEarly(
+        Id.ChildRole,
+        drawWindow,
+        openSlidingPopup,
+        reposition(1, 30, 20),
+        reposition(2, 40, 60),
+      )
       expect(toldPlaces(page())).toEqual([{ x: OPENED_AT.x + 40, y: OPENED_AT.y + 60 }])
       expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.Repositioned)).toEqual([[2]])
     })

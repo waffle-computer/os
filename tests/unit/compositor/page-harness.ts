@@ -8,12 +8,7 @@ import {
 import { WindowStateKey, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
 import { FakeGpuClient } from './fake-gpu'
-import {
-  createHostHarness,
-  installHostGlobals,
-  type HostHarness,
-  type PagePoint,
-} from './host-harness'
+import { createHostHarness, installHostGlobals, type HostHarness } from './host-harness'
 import {
   ackConfigure,
   bindGpuManager,
@@ -87,11 +82,10 @@ export class Page {
   readonly early: string[] = []
   /** The worker hears only with the next `step` which commits the page is done with. */
   answersLate = false
-  /** Where the window manager puts the windows that open. */
-  windowsAt: PagePoint = { x: 0, y: 0 }
   /** The surfaces of each commit that the worker has not heard of yet. */
   readonly #unfinished = new Map<number, readonly string[]>()
   readonly #done: number[] = []
+  #hasAnswered = false
   readonly #runFrame: () => void
 
   constructor(runFrame: () => void) {
@@ -100,7 +94,8 @@ export class Page {
       this.#done.push(commitId)
       if (!this.answersLate) queueMicrotask(() => this.#passDone())
     }
-    this.host = createHostHarness({}, { onCommitDone })
+    const onPosted = () => queueMicrotask(() => this.#passAnswers())
+    this.host = createHostHarness({}, { onCommitDone, onPosted })
     this.gpu = new FakeGpuClient(this.host.display, pidOf(CLIENT))
     this.host.openGpuClient(this.gpu)
     this.gate = createReadGate((message) => {
@@ -112,13 +107,14 @@ export class Page {
 
   /** Sends requests and returns once the worker has handled all of them. */
   async send(...requests: readonly (Uint8Array | readonly Uint8Array[])[]): Promise<void> {
-    let isAnswered = false
-    const pass = () => {
-      isAnswered = this.#passAll(ANSWERS) || isAnswered
-    }
-    await this.gate.send(CLIENT, requests.flat() as Uint8Array[], pass)
+    this.#hasAnswered = false
+    await this.gate.send(CLIENT, requests.flat() as Uint8Array[])
     // What the client hears because of an answer may come after the end of its requests.
-    if (isAnswered) await this.gate.send(CLIENT, [])
+    if (this.#hasAnswered) await this.gate.send(CLIENT, [])
+  }
+
+  #passAnswers(): void {
+    if (this.#passAll(ANSWERS)) this.#hasAnswered = true
   }
 
   /** Lets everything on its way to the screen go on: pixel reads, and the frames after them. */
@@ -270,10 +266,9 @@ export class Page {
     }, what)
   }
 
-  /** Runs one animation frame, the window manager's too, and passes the worker what the host sent. */
+  /** Passes the worker what the host sent, and runs one animation frame. */
   step(): void {
     this.#runFrame()
-    this.host.drawWindows(this.windowsAt)
     for (const message of this.host.posted.splice(0)) {
       if (message.type !== WorkerInType.Init) this.gate.session.handleMessage(message)
     }
