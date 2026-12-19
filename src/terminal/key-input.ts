@@ -1,3 +1,4 @@
+import { APPLE } from './platform'
 import type { TerminalGeneratedInput, TerminalKeyInput } from 'ghostty-webgpu'
 import { stroke } from './keys'
 
@@ -24,7 +25,6 @@ const MAC_WORD_EDITS: Readonly<Record<string, string>> = {
   ArrowLeft: '\x1bb',
   ArrowRight: '\x1bf',
 }
-const APPLE = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? '')
 
 /** A key, a paste or text, for a view to take as if it were typed there. */
 export type TypedInput = TerminalGeneratedInput

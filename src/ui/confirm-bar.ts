@@ -90,7 +90,8 @@ const SCRIPT_FOCUS_TAB_INDEX = -1
  * instead of covering them. Serialized (at most one active confirmation); a live confirmation
  * never steals focus or global `Enter` from the terminal, cancels on `Escape` (a pending request
  * is a WM layer) or caller `AbortSignal`, and requires explicit click or keyboard focus into the
- * bar to confirm. A banner shown with `takeFocus` takes focus and handles its own keys.
+ * bar to confirm. One banner can be up as well: it makes way for a confirmation and is back once
+ * that has its answer. Shown with `takeFocus`, it takes focus and handles its own keys.
  */
 export class ConfirmBar {
   readonly #root: HTMLElement
@@ -105,7 +106,8 @@ export class ConfirmBar {
   readonly #releaseKeys: (() => void)[] = []
   #nextToken = 1
   #active?: ActiveConfirmation
-  #bannerId?: string
+  /** Out of sight while a confirmation is pending. */
+  #banner?: BannerOptions
   #actions: readonly BannerAction[] = []
   /** While a recovery banner is up, its keys also work while nothing holds focus. */
   #pageKeys: (() => void)[] = []
@@ -162,15 +164,10 @@ export class ConfirmBar {
     this.#actionsEl = actionsEl
   }
 
-  get activeId(): string | undefined {
-    return this.#active?.id ?? this.#bannerId
-  }
-
   request(options: ConfirmRequestOptions, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false)
     if (this.#active) return Promise.reject(new ConfirmBusyError())
 
-    this.#bannerId = undefined
     const token = this.#nextToken++
     const layerId = `${LAYER_PREFIX}${token}`
 
@@ -199,29 +196,24 @@ export class ConfirmBar {
     })
   }
 
+  /** Shows a banner in place of the last one: now, or once a pending confirmation has its answer. */
   showBanner(options: BannerOptions): void {
-    if (this.#active) return
-    this.#bannerId = options.id
-    this.#render(options.id, options.title, options.detail, options.actions)
-    if (!options.takeFocus) return
-    this.#ownPageKeys()
-    this.#root.tabIndex = SCRIPT_FOCUS_TAB_INDEX
-    this.#root.focus()
+    this.#banner = options
+    if (!this.#active) this.#renderBanner(options)
   }
 
-  dismissBanner(id?: string): void {
-    if (this.#active) return
-    if (id !== undefined && this.#bannerId !== id) return
-    this.#bannerId = undefined
-    this.#hide()
+  dismissBanner(id: string): void {
+    if (this.#banner?.id !== id) return
+    this.#banner = undefined
+    if (!this.#active) this.#hide()
   }
 
   cancelAll(): void {
+    this.#banner = undefined
     if (this.#active) {
       this.#settleActive(this.#active.token, false)
       return
     }
-    this.#bannerId = undefined
     this.#hide()
   }
 
@@ -251,7 +243,16 @@ export class ConfirmBar {
     this.#active = undefined
     active.cleanup()
     this.#hide()
+    if (this.#banner) this.#renderBanner(this.#banner)
     active.resolve(accepted)
+  }
+
+  #renderBanner(options: BannerOptions): void {
+    this.#render(options.id, options.title, options.detail, options.actions)
+    if (!options.takeFocus) return
+    this.#ownPageKeys()
+    this.#root.tabIndex = SCRIPT_FOCUS_TAB_INDEX
+    this.#root.focus()
   }
 
   #render(
