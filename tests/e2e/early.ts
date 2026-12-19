@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { holdAsset, waitForAsset } from './held-asset'
+import { navigate } from './navigation'
 import { current, shellUrl } from './workspace'
 
 /** The terminal's code, which every view needs. */
@@ -11,7 +12,7 @@ export const BOOT_PACKAGE = '**/bash.wasm'
 /** Opens Desktop mode with the terminal's code held, so the page has no terminal at all. */
 export async function openWithoutTerminal(page: Page) {
   const wasm = await holdAsset(page, TERMINAL_WASM)
-  await page.goto(shellUrl('/', ShellMode.Desktop))
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
   await waitForAsset(page, wasm)
   return wasm
 }

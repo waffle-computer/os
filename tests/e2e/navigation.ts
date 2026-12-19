@@ -51,9 +51,10 @@ function observe(page: Page) {
 }
 
 /** Log from the test process first. A frozen document may never answer evaluate. */
-export async function navigate(page: Page, target: string) {
-  if (!traceLoads) return page.goto(target)
+export async function navigate(page: Page, ...args: Parameters<Page['goto']>) {
+  if (!traceLoads) return page.goto(...args)
 
+  const [target] = args
   const start = Date.now()
   const { events, stop } = observe(page)
   const timer = setTimeout(() => {
@@ -67,7 +68,7 @@ export async function navigate(page: Page, target: string) {
     )
   }, REPORT_AFTER_MS)
   try {
-    return await page.goto(target)
+    return await page.goto(...args)
   } finally {
     clearTimeout(timer)
     stop()

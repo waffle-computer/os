@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { command, runShellCapture, submit } from './console'
 import { Phase, Wait } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
+import { navigate } from './navigation'
 import {
   confirmBar,
   current,
@@ -138,7 +139,7 @@ test('powering off the leader hands Waffle OS to the follower', async ({ page })
 test('a page that holds the storage without answering shows as a suspended leader', async ({
   page,
 }) => {
-  await page.goto(QUIET_PAGE)
+  await navigate(page, QUIET_PAGE)
   const release = await page.evaluateHandle(async (name) => {
     const held = Promise.withResolvers<void>()
     const stop = Promise.withResolvers<void>()
@@ -154,7 +155,7 @@ test('a page that holds the storage without answering shows as a suspended leade
   }, WORKSPACE_LOCK)
 
   const other = await page.context().newPage()
-  await other.goto('/')
+  await navigate(other, '/')
   await loaded(other)
   await expect
     .poll(async () => (await sessionState(other)).wait, { timeout: 60_000 })

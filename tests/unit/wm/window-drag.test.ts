@@ -1184,6 +1184,27 @@ describe('The motion of a drag', () => {
     expect(h.clock.pending).toBe(0)
   })
 
+  test('a window that is picked up as it opens follows the pointer from where it is drawn', () => {
+    for (const layout of [LayoutMode.Floating, LayoutMode.Scrolling, LayoutMode.Tiling]) {
+      const h = animated(layout, ['c1'])
+      h.mount(addTerminal('t1'))
+      const frame = h.frameOf('t1')
+      const rect = rectOf(h, 't1')!
+      const stillToRise = 4
+      const left = rect.x - layerOf(h).scrollLeft
+      const box = { width: rect.width, height: rect.height, left, top: rect.y + stillToRise }
+      frame.getBoundingClientRect = () => box
+      const { from, move } = take(h, 't1')
+      move(from.x + 10, from.y + 20)
+      expect(h.held).toBe('t1')
+      expect(pose(h, 't1')).toEqual({ x: left + 10, y: rect.y + stillToRise + 20, scale: 1 })
+      // The rest of the rise would draw over that. The window goes on fading in.
+      expect(running(frame).map(({ keyframes }) => keyframes)).toEqual([
+        [{ opacity: 0 }, { opacity: 1 }],
+      ])
+    }
+  })
+
   test('a drop slides every window to its place, the dropped one from where it was held', () => {
     const h = animated(LayoutMode.Scrolling)
     const { move, up } = take(h, 'c1')
