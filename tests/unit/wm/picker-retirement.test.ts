@@ -18,6 +18,7 @@ import {
   flick,
   focus,
   lift,
+  lifted,
   MID_X,
   overviewOpen,
   phone,
@@ -34,7 +35,7 @@ function viewport(h: ViewHarness, viewport: ViewportMetrics) {
   h.engine.frame.flush()
 }
 
-/** Keep the ID in every delivered frame, even though the client mount changes. */
+/** Replace a client under the same ID, normally in one delivered frame. */
 function replacingCard(moveToEnd = false) {
   const h = phone('front')
   const id = 'shared'
@@ -62,13 +63,14 @@ function replacingCard(moveToEnd = false) {
   const signalOf = (node: FakeElement) => signals.get(node as unknown as HTMLButtonElement)!
   const oldSignal = signalOf(old)
 
-  function replace() {
+  function replace(flushRemoval = false) {
     const delivered: boolean[] = []
     h.engine.frame.subscribe((frame) => delivered.push(frame.windows.has(id)), h.abort.signal)
     h.engine.run([{ kind: Cmd.RemoveWindow, id }])
+    if (flushRemoval) h.engine.frame.flush()
     h.views.unregisterMount(id, element(mount))
     const next = h.mount(addTerminal(id, { title: 'Successor', focus: false }))
-    expect(delivered).toEqual([true])
+    expect(delivered).toEqual(flushRemoval ? [false, true] : [true])
     expect(h.frameOf(id).contains(next.mount)).toBe(true)
     expect(overviewOpen(h)).toBe(true)
   }
@@ -116,6 +118,27 @@ test.each([false, true])(
     replace()
     settle(h)
     expect(h.log.closes).toEqual([])
+    checkSuccessor()
+  },
+)
+
+test.each([false, true])(
+  'a moving lift stops at replacement, removal delivered first = %p',
+  (flushRemoval) => {
+    const { h, id, replace, checkSuccessor } = replacingCard()
+    card(h, id).dispatchEvent(pointer('pointerdown', { x: MID_X, y: 500 }, 0))
+    drag(h, { x: MID_X, y: 400 })
+    expect(lifted(h, id)).toBeLessThan(0)
+    replace(flushRemoval)
+    const end = { x: MID_X, y: 40 }
+    drag(h, end, 900)
+    const inherited = lifted(h, id)
+    lift(h, end)
+    const inert = card(h, id).inert
+    settle(h)
+    expect(h.log.closes).toEqual([])
+    expect(inherited).toBeCloseTo(0)
+    expect(inert).toBe(false)
     checkSuccessor()
   },
 )

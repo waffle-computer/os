@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  DEFAULT_VIEWPORT,
   MAIN_OUTPUT,
   WmCommandKind as Cmd,
   type PickerParts,
@@ -7,7 +8,15 @@ import {
 } from '../../../src/wm'
 import { defaultWindowParts } from '../../../src/wm/defaults'
 import { addTerminal, createViews, fakeFooter, MOBILE_VIEWPORT } from './harness'
-import { batch, card, expectApp, focusOrder, overviewOpen } from './phone-harness'
+import {
+  batch,
+  card,
+  CARD_SCALE,
+  expectApp,
+  focusOrder,
+  overviewOpen,
+  visible,
+} from './phone-harness'
 
 const Failure = { Build: 'builder', Update: 'first update' } as const
 type Failure = (typeof Failure)[keyof typeof Failure]
@@ -94,6 +103,25 @@ for (const failure of Object.values(Failure)) {
     })
   }
 
+  test(`a picker opening with a failed card ${failure} opens fully on retry`, () => {
+    const { h, enter, attempts, error } = setup(failure, 4)
+    enter()
+    const mount = h.doc.createElement('div')
+    h.views.registerMount('three', mount as unknown as HTMLElement)
+    h.engine.run([addTerminal('three', { focus: false })])
+    expect(() => h.views.toggleOverview()).toThrow(error)
+    expectReleased(attempts.slice(3))
+    batch(h, { kind: Cmd.UpdateWindow, id: 'one', title: 'Changed' })
+    expect(overviewOpen(h)).toBe(true)
+    expect(Number(card(h, 'two').style.scale)).toBeCloseTo(CARD_SCALE)
+    expect(h.doc.activeElement).toBe(card(h, 'two'))
+    expect(visible(h)).toContain('three')
+    card(h, 'three').click()
+    expectApp(h, 'three')
+    h.abort.abort()
+    expectReleased(attempts)
+  })
+
   test(`a later addition rolls back the new cards after a failed ${failure}`, () => {
     const { h, enter, attempts, retry, error } = setup(failure, 5)
     enter()
@@ -112,3 +140,46 @@ for (const failure of Object.values(Failure)) {
     retry('four')
   })
 }
+
+test('leaving the phone during action setup retires the returned view before any cards mount', () => {
+  const h = createViews()
+  h.mount(addTerminal('one'))
+  h.presentation.abort()
+  const actions: PickerTarget[] = []
+  let disposals = 0
+  let updates = 0
+  let cards = 0
+  const picker: PickerParts = {
+    card(slots) {
+      cards++
+      return defaultWindowParts.picker.card(slots)
+    },
+    action: {
+      ...defaultWindowParts.picker.action,
+      mount(target) {
+        actions.push(target)
+        if (actions.length === 1)
+          batch(h, { kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT })
+        return { update: () => updates++, dispose: () => disposals++ }
+      },
+    },
+  }
+  h.output.present({ ...defaultWindowParts, picker, footer: fakeFooter(h) }, h.abort.signal)
+  const enter = () =>
+    batch(h, { kind: Cmd.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT })
+  enter()
+  expect({ disposals, updates, cards }).toEqual({ disposals: 1, updates: 0, cards: 0 })
+  expect(actions[0]!.signal.aborted).toBe(true)
+  expect(actions[0]!.button.isConnected).toBe(false)
+  enter()
+  expect(actions).toHaveLength(2)
+  expect(actions[1]!.signal.aborted).toBe(false)
+  expect({ disposals, updates, cards }).toEqual({ disposals: 1, updates: 1, cards: 1 })
+  h.views.toggleOverview()
+  actions[0]!.button.click()
+  expect(h.newTerminals).toBe(0)
+  actions[1]!.button.click()
+  expect(h.newTerminals).toBe(1)
+  h.abort.abort()
+  expect(disposals).toBe(2)
+})
