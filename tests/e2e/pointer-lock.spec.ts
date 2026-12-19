@@ -90,6 +90,32 @@ async function clickToLock(page: Page, center: Point) {
   await expect.poll(() => canvasLocked(page)).toBe(true)
 }
 
+/** Clicks the surface, and holds the page's request for the lock until the returned call. */
+async function clickWithHeldLock(page: Page, center: Point): Promise<() => Promise<void>> {
+  await page.evaluate(() => {
+    const request = Element.prototype.requestPointerLock
+    const held: (() => Promise<void>)[] = []
+    Reflect.set(window, 'heldLockCount', () => held.length)
+    Reflect.set(window, 'releaseHeldLocks', async () => {
+      Element.prototype.requestPointerLock = request
+      await Promise.allSettled(held.splice(0).map((release) => release()))
+    })
+    Element.prototype.requestPointerLock = function (this: Element, options?: PointerLockOptions) {
+      return new Promise<void>((resolve, reject) => {
+        held.push(() => request.call(this, options).then(resolve, reject))
+      })
+    }
+  })
+  await page.mouse.click(center.x, center.y)
+  await expect
+    .poll(() =>
+      page.evaluate(() => Reflect.apply(Reflect.get(window, 'heldLockCount'), window, [])),
+    )
+    .toBe(1)
+  return () =>
+    page.evaluate(() => Reflect.apply(Reflect.get(window, 'releaseHeldLocks'), window, []))
+}
+
 /** While locked every click lands on the canvas, so release before using the window chrome. */
 async function releaseAndClose(page: Page) {
   await page.evaluate(() => document.exitPointerLock())
@@ -124,12 +150,11 @@ test('a Wayland client locks the pointer, receives relative motion and is unlock
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.LockedPress)
   await shiftWindow(page, null)
 
-  // Escape is the browser's unlock gesture. Headless engines deliver it to the page instead of
-  // ending the lock, so exit the same way the browser does when Escape does not reach it.
+  // Escape is the browser's unlock gesture. Headless engines deliver it to the page instead, which
+  // then ends the lock itself.
   await page.keyboard.press('Escape')
-  if (await canvasLocked(page)) await page.evaluate(() => document.exitPointerLock())
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Unlocked)
-  expect(await canvasLocked(page)).toBe(false)
+  await expect.poll(() => canvasLocked(page)).toBe(false)
 
   // A persistent lock re-arms only on a fresh click inside the surface.
   await clickToLock(page, center)
@@ -143,36 +168,35 @@ test('a pointer that leaves the surface while Pointer Lock is being acquired is 
 }) => {
   test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
   const { center, box } = await launchGuest(page)
-  // Hold lock requests until the test lets them through, so the pointer can leave first.
-  await page.evaluate(() => {
-    const request = Element.prototype.requestPointerLock
-    const held: (() => Promise<void>)[] = []
-    Reflect.set(window, 'heldLockCount', () => held.length)
-    Reflect.set(window, 'releaseHeldLocks', async () => {
-      Element.prototype.requestPointerLock = request
-      await Promise.allSettled(held.splice(0).map((release) => release()))
-    })
-    Element.prototype.requestPointerLock = function (this: Element, options?: PointerLockOptions) {
-      return new Promise<void>((resolve, reject) => {
-        held.push(() => request.call(this, options).then(resolve, reject))
-      })
-    }
-  })
-
-  await page.mouse.click(center.x, center.y)
-  await expect
-    .poll(() =>
-      page.evaluate(() => Reflect.apply(Reflect.get(window, 'heldLockCount'), window, [])),
-    )
-    .toBe(1)
+  const releaseLocks = await clickWithHeldLock(page, center)
   await page.mouse.move(box.x + box.width + OUTSIDE_SURFACE_PX, center.y)
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Left)
   // The browser may still grant the abandoned request; the page exits it without reporting.
-  await page.evaluate(() => Reflect.apply(Reflect.get(window, 'releaseHeldLocks'), window, []))
+  await releaseLocks()
   await expect.poll(() => canvasLocked(page)).toBe(false)
   expect(await screen(page)).not.toContain(PointerLockMarker.Locked)
 
   // Back inside, with requests no longer held, a click locks as usual.
+  await clickToLock(page, center)
+  await releaseAndClose(page)
+})
+
+test('Escape wins over a Pointer Lock that the browser grants after it', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName === 'webkit', 'headless WebKit rejects requestPointerLock')
+  const { center } = await launchGuest(page)
+  const releaseLocks = await clickWithHeldLock(page, center)
+  await page.keyboard.press('Escape')
+  await releaseLocks()
+  await expect.poll(() => canvasLocked(page)).toBe(false)
+  // Movement alone does not ask for the lock again.
+  await page.mouse.move(center.x + MOTION_STEPS, center.y)
+  await page.mouse.move(center.x, center.y)
+  expect(await canvasLocked(page)).toBe(false)
+  expect(await screen(page)).not.toContain(PointerLockMarker.Locked)
+
   await clickToLock(page, center)
   await releaseAndClose(page)
 })

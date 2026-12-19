@@ -1,6 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import { PointerLockOutcome } from '../../../src/compositor'
-import { WorkerInType, WorkerOutType } from '../../../src/compositor/worker-protocol'
+import {
+  WorkerInType,
+  WorkerOutType,
+  type WorkerInMessage,
+} from '../../../src/compositor/worker-protocol'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { keyEvent, System } from '../wm/keyboards'
 import {
@@ -13,6 +17,7 @@ import {
 
 const LOCK = { connectionGen: 1, token: 1, surfaceId: 10, surfaceIncarnation: 1 }
 const INSIDE = { clientX: 32, clientY: 32 }
+const KEY_PRESS = [WorkerInType.KeyboardModifiers, WorkerInType.KeyboardKey]
 
 describe('A window with a locked pointer', () => {
   installHostGlobals()
@@ -86,6 +91,27 @@ describe('A window with a locked pointer', () => {
     )
     h.dispose()
   })
+
+  const presses: { key: string; code: string; types: WorkerInMessage['type'][] }[] = [
+    { key: 'Escape', code: 'Escape', types: [WorkerInType.PointerLockEscape, ...KEY_PRESS] },
+    { key: 'Escape', code: 'CapsLock', types: [WorkerInType.PointerLockEscape, ...KEY_PRESS] },
+    { key: 'a', code: 'KeyA', types: KEY_PRESS },
+  ]
+  test.each(presses)(
+    'hears of Escape before the key itself: $key on $code',
+    async ({ key, code, types }) => {
+      const h = createHostHarness()
+      await lockPointer(h)
+      h.host.handleWindowFocusChanged(WINDOW_ID)
+      h.posted.length = 0
+      const press = Object.assign(new FakeEvent('keydown', { key, code }), {
+        getModifierState: () => false,
+      })
+      h.host.handleKeyDown(press as unknown as KeyboardEvent)
+      expect(h.posted.map((message) => message.type)).toEqual(types)
+      h.dispose()
+    },
+  )
 
   test('does not end the lock when there is input in it', async () => {
     const h = createHostHarness()

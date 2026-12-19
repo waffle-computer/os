@@ -272,6 +272,18 @@ export class PointerConstraints {
     this.#evaluate(c)
   }
 
+  /**
+   * Ends every lock until the next click, also one that the browser has yet to grant. An Escape that
+   * reaches the page was pressed before the browser held the lock, or has just ended it there.
+   */
+  escapePressed(): void {
+    for (const c of this.#bySurface.values()) {
+      if (c.token === null) continue
+      c.armed = false
+      this.#deactivate(c, false)
+    }
+  }
+
   keyboardEntered(): void {
     const surfaceId = this.#conn.focus.pointerSurfaceId
     if (surfaceId !== null) this.#evaluateSurface(surfaceId)

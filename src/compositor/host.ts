@@ -59,6 +59,7 @@ import { xkbKeymapBytes } from './xkb-keymap'
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
+const ESCAPE_KEY = 'Escape'
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
 const PASTE_LETTER = 'v'
 const BROWSER_SHORTCUT_LETTERS = new Set(['c', PASTE_LETTER, 'x', 't', 'w', 'r', 'l', 'n'])
@@ -556,6 +557,7 @@ export class CompositorHost {
     if (event.isComposing || event.key === 'Process' || this.#ime.takesKey(event)) {
       return KeyForwardResult.Ignored
     }
+    if (event.key === ESCAPE_KEY) this.#endPointerLock(this.#focusedWayland.connectionGen)
     const result = this.#keyboard.onKeyDown(event)
     if (!result) {
       if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
@@ -798,6 +800,11 @@ export class CompositorHost {
       },
       { signal },
     )
+  }
+
+  /** The worker ends the lock: it alone knows of a request that is still on its way to the page. */
+  #endPointerLock(connectionGen: number): void {
+    this.#worker.postMessage({ type: WorkerInType.PointerLockEscape, connectionGen })
   }
 
   #postKeyPress(
