@@ -145,6 +145,7 @@ export class Desktop {
   #strip: Strip
   readonly #newElement: () => FakeElement
   #abort = new AbortController()
+  stageTop = BAR_HEIGHT
   #now = 0
   /** Where the pointer is while its button is down. */
   #pointer: PagePoint | null = null
@@ -182,7 +183,7 @@ export class Desktop {
   #attach(): WmOutput {
     const stage = this.#stage as unknown as HTMLElement
     const output = this.#views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
-    this.#layer.getBoundingClientRect = () => ({ left: 0, top: BAR_HEIGHT, width: 0, height: 0 })
+    this.#layer.getBoundingClientRect = () => ({ left: 0, top: this.stageTop, width: 0, height: 0 })
     return output
   }
 
@@ -193,13 +194,13 @@ export class Desktop {
     this.present()
   }
 
-  present(signal = this.#abort.signal): void {
+  present(signal = this.#abort.signal, frame = defaultWindowParts.frame): void {
     const footer = {
       height: () => 0,
       picture: () => this.#newElement() as unknown as HTMLElement,
       cover: () => {},
     }
-    this.#output.present({ ...defaultWindowParts, pageKeys: true, footer }, signal)
+    this.#output.present({ ...defaultWindowParts, frame, pageKeys: true, footer }, signal)
   }
 
   /** The window manager draws its windows in here, the first time before it has been set up. */
@@ -375,6 +376,6 @@ export class Desktop {
   }
 
   #at(inLayer: PagePoint, scrollLeft: number): PagePoint {
-    return add(inLayer, { x: -scrollLeft, y: BAR_HEIGHT })
+    return add(inLayer, { x: -scrollLeft, y: this.stageTop })
   }
 }

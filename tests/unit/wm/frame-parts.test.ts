@@ -3,6 +3,7 @@ import {
   LayoutMode,
   MAIN_OUTPUT,
   ResizeEdge,
+  WindowKind,
   WmCommandKind as Cmd,
   type FrameBuilder,
   type FrameContext,
@@ -16,6 +17,7 @@ import {
   commitSize,
   createViews,
   fakeFooter,
+  placeAt,
   rectOf,
   type ViewHarness,
 } from './harness'
@@ -654,5 +656,64 @@ test('a title retired in the pickup callback cannot capture or drop', () => {
   h.doc.body.dispatchEvent(new FakeEvent('pointermove', { buttons: 1, clientX: 60 }))
   expect(held).toEqual(['app', null])
   expectNoPickup(h)
+  h.abort.abort()
+})
+
+test('cancelling pickup never builds a replacement from the last delivered window', () => {
+  const h = createViews({
+    onWindowHeld(id) {
+      if (!id) return
+      h.engine.run([{ kind: Cmd.RemoveWindow, id }])
+      h.views.unregisterMount(id, asElement(mount))
+      h.views.registerMount(id, asElement(next))
+      h.engine.run([addWayland(id, { width: 400, height: 300 })])
+    },
+  })
+  const { mount } = h.mount(addTerminal('app'))
+  const next = h.doc.createElement('div')
+  const builds: string[] = []
+  replace(h, {
+    frame(context) {
+      builds.push(context.window.kind)
+      return defaultWindowParts.frame(context)
+    },
+  })
+  const original = h.frameOf('app')
+  h.onEffect = null
+  h.part('app', 'wos-win-bar').dispatchEvent(new FakeEvent('pointerdown', { buttons: 1 }))
+  h.doc.body.dispatchEvent(new FakeEvent('pointermove', { buttons: 1, clientX: 60 }))
+  expect(original.pointerCaptures).toEqual([])
+  h.engine.frame.flush()
+  const frame = h.frameOf('app')
+  expect(builds).toEqual([WindowKind.Terminal, WindowKind.Wayland])
+  expect(frame.contains(next)).toBe(true)
+  expect(frame.dataset.windowKind).toBe(WindowKind.Wayland)
+  expect(frame.classList.contains('wayland-window')).toBe(true)
+  expect(h.part('app', 'wayland-close')).not.toBeNull()
+  expect(frame.findFirst((el) => el.classList.contains('wos-win-fullscreen'))).toBeNull()
+  expectNoPickup(h)
+  h.abort.abort()
+})
+
+test('a nested title flush reports the move that triggered it exactly once', () => {
+  const h = createViews()
+  h.mount(addTerminal('app'))
+  h.onEffect = null
+  const target = { x: 92, y: 84 }
+  replace(h, {
+    frame: () => ({
+      update(view) {
+        if (view.rect.x !== target.x || view.label === 'moved') return
+        h.engine.run([{ kind: Cmd.UpdateWindow, id: view.id, title: 'moved' }])
+        expect(h.views.placeOf(view.id)?.now).toEqual(target)
+      },
+      dispose() {},
+    }),
+  })
+  const before = h.layoutApplied
+  h.engine.run([placeAt('app', target.x, target.y)])
+  h.engine.frame.flush()
+  expect(h.engine.frame.get().windows.get('app')?.label).toBe('moved')
+  expect(h.layoutApplied).toBe(before + 1)
   h.abort.abort()
 })
