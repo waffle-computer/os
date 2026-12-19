@@ -57,6 +57,7 @@ interface Request {
   open(): Promise<void>
   /** Throws `error`, or gives no reason. */
   refuse(error?: string): Promise<void>
+  failShell(message: string, errno?: number): void
 }
 
 /** Lets the code under test take its next steps. */
@@ -69,10 +70,14 @@ function boot() {
   const state = { phase: Phase.Ready, bootId: BOOT_ID, closing: false }
   const console = new FakeIo()
   const session = {
+    canOpenTerminal: true,
     state,
     console,
     writeInput: (bytes: Uint8Array) => console.send(bytes),
-    openExtraTerminal: () => {
+    openExtraTerminal: (
+      _geometry: unknown,
+      callbacks: Parameters<Session['openExtraTerminal']>[1],
+    ) => {
       const answer = Promise.withResolvers<unknown>()
       const request: Request = {
         io: new FakeIo(),
@@ -87,6 +92,10 @@ function boot() {
           })
           await settled()
         },
+        failShell: (message, errno) => {
+          callbacks.onFailed?.(message, { errno })
+          callbacks.onExited()
+        },
         refuse: async (error) => {
           if (error) answer.reject(new Error(error))
           else answer.resolve(null)
@@ -98,6 +107,7 @@ function boot() {
     },
   }
   const open: string[] = []
+  const titles = new Map<string, string>()
   const engine = { focusedId: null as string | null }
   let consoleInFront = false
   let timesNoneOpened = 0
@@ -109,11 +119,13 @@ function boot() {
   }
   const wm = {
     engine,
-    addTerminal: ({ id }: { readonly id: string }) => {
+    addTerminal: ({ id, title }: { readonly id: string; readonly title: string }) => {
+      titles.set(id, title)
       open.push(id)
       focus(id)
     },
     removeWindow: (id: string) => {
+      titles.delete(id)
       open.splice(open.indexOf(id), 1)
       if (engine.focusedId === id) focus(open.at(-1) ?? null)
     },
@@ -137,12 +149,14 @@ function boot() {
   }
   return {
     terminals,
+    session,
     requests,
     changes,
     state,
     console,
     first,
     open,
+    titles,
     focus,
     showConsole,
     refusals,
@@ -208,7 +222,7 @@ test('the console is asked for only when a refusal leaves nothing open', async (
   expect(timesNoneOpened()).toBe(1)
 })
 
-test('every refusal says which terminal it was, and why when that is known', async () => {
+test('ordinary refusals keep their reason and a closed window stays silent', async () => {
   const { terminals, requests, refusals, focus } = boot()
   for (let opened = 0; opened < 3; opened++) void terminals.open()
   await settled()
@@ -224,6 +238,65 @@ test('every refusal says which terminal it was, and why when that is known', asy
   await terminals.close('terminal-3')
   await requests[2]!.refuse('No tty left')
   expect(refusals).toHaveLength(2)
+})
+
+test('refusals out of order leave open windows alone and return their numbers in order', async () => {
+  const { terminals, requests, titles } = boot()
+  const openings = Array.from({ length: 4 }, () => terminals.open())
+  await settled()
+  await requests[3]!.open()
+  await requests[2]!.refuse()
+  await requests[0]!.refuse()
+  await requests[1]!.open()
+  expect(await Promise.all(openings)).toEqual([null, 'terminal-2', null, 'terminal-4'])
+  expect(Array.from(titles)).toEqual([
+    ['terminal-2', 'Terminal 2'],
+    ['terminal-4', 'Terminal 4'],
+  ])
+  await terminals.close('terminal-2')
+  const next = Array.from({ length: 3 }, () => terminals.open())
+  await settled()
+  for (const request of requests.slice(4)) await request.open()
+  await Promise.all(next)
+  expect(Array.from(titles.values())).toEqual([
+    'Terminal 4',
+    'Terminal 1',
+    'Terminal 3',
+    'Terminal 5',
+  ])
+})
+
+test('shutdown cancels new windows quietly but keeps the reason for a real startup failure', async () => {
+  const { terminals, requests, session, refusals, open } = boot()
+  const first = terminals.open()
+  const waiting = terminals.open()
+  await settled()
+  await requests[0]!.open()
+  await first
+  session.canOpenTerminal = false
+  await requests[1]!.refuse()
+  expect(await waiting).toBeNull()
+  expect(await terminals.open()).toBeNull()
+  expect(requests).toHaveLength(2)
+  expect(refusals).toEqual([])
+  requests[0]!.failShell('Missing shell')
+  expect(refusals).toEqual(['Terminal 1 could not open. Missing shell.'])
+  expect(open).toEqual([])
+})
+
+test('shell startup failures use the WASI code even if the text says otherwise', async () => {
+  const { terminals, requests, refusals, open } = boot()
+  const full = "There's no room for another terminal. Close a terminal or app and try again."
+  for (const code of [6, 48, undefined]) {
+    const opening = terminals.open()
+    await settled()
+    const request = requests.at(-1)!
+    await request.open()
+    await opening
+    request.failShell('fork failed: errno=6', code)
+    expect(open).toEqual([])
+  }
+  expect(refusals).toEqual([full, full, 'Terminal 1 could not open. fork failed: errno=6.'])
 })
 
 test('what the console sends once Terminal 1 has the keyboard is for Terminal 1', async () => {

@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
   LayoutConst,
-  PointerActivation,
   ResizeEdge,
   WindowKind,
   WindowStateFlag,
@@ -103,36 +102,39 @@ describe('Pointer sensor rAF coalescing', () => {
     ])
   })
 
-  test('coalesces a move burst into one DOM write per frame and flushes the rest on pointerup', () => {
+  test('a move burst is drawn once per frame, and moves the window once, on pointerup', () => {
     const { h, bar } = createWmHarness()
     const start = rectOf(h, 'wl-1')!
     const frame = h.frameOf('wl-1')
 
     down(bar, 100, 100)
     // Below the activation distance a press stays a click.
-    move(h, 101, 101)
-    expect(h.engine.interacting).toBe(false)
-    expect(PointerActivation.MouseDistancePx).toBe(3)
+    move(h, 105, 105)
+    expect(h.held).toBeNull()
     const before = h.layoutApplied
 
     burst(h, 100, 100, 25, 4, 2)
-    expect(h.engine.interacting).toBe(true)
+    expect(h.held).toBe('wl-1')
     expect(h.clock.pending).toBe(1)
-    expect(h.layoutApplied).toBe(before)
+    const lifted = frame.style.transform
+    burst(h, 100, 100, 25, 4, 2)
+    expect(frame.style.transform).toBe(lifted)
 
-    // The frame callback runs the delta and writes the DOM in the same tick.
+    // The frame callback draws the window where the pointer is. Its place has not changed.
     expect(h.clock.tick()).toBe(1)
-    expect(h.layoutApplied).toBe(before + 1)
-    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 100, y: start.y + 50 })
-    expect(frame.style.translate).toBe(`${start.x + 100}px ${start.y + 50}px`)
+    expect(frame.style.transform).toBe('translate(100px, 50px) scale(1)')
+    expect(rectOf(h, 'wl-1')).toEqual(start)
+    expect(h.layoutApplied).toBe(before)
 
     burst(h, 200, 150, 5, 2, 4)
     expect(h.clock.pending).toBe(1)
-    up(h)
+    up(h, 210, 170)
     expect(h.clock.pending).toBe(0)
-    expect(h.layoutApplied).toBe(before + 2)
-    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 110, y: start.y + 70 })
-    expect(h.engine.interacting).toBe(false)
+    expect(h.layoutApplied).toBe(before + 1)
+    expect(rectOf(h, 'wl-1')).toEqual({ ...start, x: start.x + 110, y: start.y + 70 })
+    expect(frame.style.translate).toBe(`${start.x + 110}px ${start.y + 70}px`)
+    expect(frame.style.transform).toBe('')
+    expect(h.held).toBeNull()
 
     // The click that ends a drag is swallowed.
     const click = new FakeEvent('click', { detail: 1 })
@@ -146,7 +148,7 @@ describe('Pointer sensor rAF coalescing', () => {
     burst(h, 100, 100, 25, 4, 2)
     h.clock.tick()
     up(h)
-    expect(h.engine.interacting).toBe(false)
+    expect(h.held).toBeNull()
 
     // No mouse click followed the drag; Enter on a focused title-bar control clicks with detail 0.
     const key = new FakeEvent('click', { detail: 0 })
@@ -192,11 +194,11 @@ describe('Pointer sensor rAF coalescing', () => {
     const { h, bar } = createWmHarness()
     down(bar, 100, 100)
     burst(h, 100, 100, 3, 10, 0)
-    expect(h.engine.interacting).toBe(true)
+    expect(h.held).toBe('wl-1')
     const escape = new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
     h.doc.body.dispatchEvent(escape)
     expect(escape.defaultPrevented).toBe(true)
-    expect(h.engine.interacting).toBe(false)
+    expect(h.held).toBeNull()
     expect(h.clock.pending).toBe(0)
     const escapeUp = new FakeEvent('keyup', { key: 'Escape', code: 'Escape' })
     h.doc.body.dispatchEvent(escapeUp)
@@ -226,7 +228,7 @@ describe('Pointer sensor rAF coalescing', () => {
     )
     expect(h.doc.defaultView.pendingTimers).toBe(0)
     expect(h.doc.defaultView.runTimers()).toBe(0)
-    expect(h.engine.interacting).toBe(false)
+    expect(h.held).toBeNull()
     up(h)
 
     down(bar, 100, 100, 'touch')
@@ -239,7 +241,7 @@ describe('Pointer sensor rAF coalescing', () => {
       }),
     )
     expect(h.doc.defaultView.runTimers()).toBe(1)
-    expect(h.engine.interacting).toBe(true)
+    expect(h.held).toBe('wl-1')
     h.doc.body.dispatchEvent(
       new FakeEvent('pointermove', {
         pointerType: 'touch',
@@ -248,7 +250,7 @@ describe('Pointer sensor rAF coalescing', () => {
         buttons: 1,
       }),
     )
-    up(h)
+    up(h, 152, 131)
     expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 52, y: start.y + 31 })
   })
 
@@ -274,14 +276,15 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(h.engine.interacting).toBe(false)
   })
 
-  test('an adopted drag released outside the viewport ends on the next buttonless move', () => {
-    const { h } = createWmHarness()
-    const canvas = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+  test('an adopted resize released outside the viewport ends on the next buttonless move', () => {
+    const h = createViews()
+    h.mount({ kind: WmCommandKind.AddWindow, id: 't1', windowKind: WindowKind.Terminal })
+    const canvas = h.frameOf('t1').findFirst((el) => el.tagName === 'CANVAS')!
+    const start = rectOf(h, 't1')!
     down(canvas, 300, 300)
     move(h, 305, 305)
-    expect(h.views.adopt('wl-1', null)).toBe(true)
+    expect(h.views.adopt('t1', ResizeEdge.Right)).toBe(true)
     burst(h, 305, 305, 3, 10, 0)
-    const start = rectOf(h, 'wl-1')!
     // No pointerup reaches the document; the pointer comes back with no button held.
     h.doc.body.dispatchEvent(
       new FakeEvent('pointermove', {
@@ -294,10 +297,10 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(h.engine.interacting).toBe(false)
     h.clock.tick()
     // The pending pressed delta landed; the buttonless jump did not.
-    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 30, y: start.y })
+    expect(rectOf(h, 't1')).toEqual({ ...start, width: start.width + 30 })
     move(h, 950, 650)
     h.clock.tick()
-    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 30, y: start.y })
+    expect(rectOf(h, 't1')).toEqual({ ...start, width: start.width + 30 })
   })
 
   test('a second touch does not replace the primary pointer that adopt() follows', () => {
@@ -330,6 +333,7 @@ describe('Pointer sensor under a page Pointer Lock', () => {
 
     down(bar, 100, 100)
     burst(h, 100, 100, 4, 10, 0)
+    expect(h.held).toBeNull()
     up(h)
     down(seHandle, 500, 400)
     burst(h, 500, 400, 4, 10, 5)
@@ -341,6 +345,7 @@ describe('Pointer sensor under a page Pointer Lock', () => {
     expect(h.views.adopt('wl-1', null)).toBe(false)
     expect(h.views.adopt('wl-1', ResizeEdge.BottomRight)).toBe(false)
     h.clock.tick()
+    expect(h.held).toBeNull()
     expect(h.engine.interacting).toBe(false)
     expect(rectOf(h, 'wl-1')).toEqual(start)
   })
@@ -351,11 +356,11 @@ describe('Pointer sensor under a page Pointer Lock', () => {
     const start = rectOf(h, 'wl-1')!
     down(bar, 100, 100)
     burst(h, 100, 100, 4, 10, 0)
-    expect(h.engine.interacting).toBe(true)
+    expect(h.held).toBe('wl-1')
 
     h.doc.pointerLockElement = canvas
     h.doc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
-    expect(h.engine.interacting).toBe(false)
+    expect(h.held).toBeNull()
     expect(h.clock.pending).toBe(0)
     move(h, 200, 100)
     h.clock.tick()
@@ -373,7 +378,7 @@ describe('Pointer sensor under a page Pointer Lock', () => {
     h.doc.pointerLockElement = unlocked
     down(bar, 100, 100)
     burst(h, 100, 100, 4, 10, 0)
-    expect(h.engine.interacting).toBe(true)
+    expect(h.held).toBe('wl-1')
     up(h)
     h.clock.tick()
     down(canvas, 300, 300)

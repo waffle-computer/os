@@ -437,6 +437,11 @@ export class CompositorHost {
     })
   }
 
+  /** The user drags window `id`, or let it go (`null`): its popups hide meanwhile. */
+  handleWindowHeld(id: string | null): void {
+    this.#popups.hideOver(id === null ? null : (this.#windowById.get(id) ?? null))
+  }
+
   /** A grabbed popup chain was dismissed by Escape or an outside press. */
   handleLayerDismissed(layer: LayerEntry): void {
     if (this.#disposed || layer.kind !== LayerKind.PopupChain) return

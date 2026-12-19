@@ -104,7 +104,6 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
     },
     archiveUrl: 'data:application/gzip;base64,',
     archive: {
-      cpython: '0'.repeat(40),
       argv0: '/cross-build/wasm32-wasip1/python.wasm',
       sha256: '0'.repeat(64),
       compressedBytes: 0,

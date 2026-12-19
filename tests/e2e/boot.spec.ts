@@ -10,10 +10,10 @@ import {
   ready,
   screen,
   test,
+  TOTAL_PROGRAMS,
   watchLookups,
 } from './workspace'
 
-const TOTAL_PROGRAMS = 46
 const HTTP_UNAVAILABLE = 503
 
 /**

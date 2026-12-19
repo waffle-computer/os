@@ -5,6 +5,7 @@ import type {
   ViewportMetrics,
   WindowConstraints,
   WindowKindValue,
+  WindowRect,
   WindowStateKeyValue,
   WindowStateSet,
 } from '../contract'
@@ -27,7 +28,6 @@ export const WmCommandKind = {
   Size: 'size',
   Close: 'close',
   ToggleState: 'toggle-state',
-  BeginMove: 'begin-move',
   BeginResize: 'begin-resize',
   PointerDelta: 'pointer-delta',
   EndInteraction: 'end-interaction',
@@ -71,6 +71,7 @@ export type RegionValue = (typeof Region)[keyof typeof Region]
 export const DestinationKind = {
   Beside: 'beside',
   Region: 'region',
+  Position: 'position',
 } as const
 
 /** Where `Place` puts a window. */
@@ -81,6 +82,19 @@ export type Destination =
       readonly side: DirectionValue
     }
   | { readonly kind: typeof DestinationKind.Region; readonly region: RegionValue }
+  | {
+      /** The top left corner of a window that floats: the one place that is named in pixels. */
+      readonly kind: typeof DestinationKind.Position
+      readonly x: number
+      readonly y: number
+    }
+
+/** What letting a dragged window go where it is does, in the coordinates windows are laid out in. */
+export interface Drop {
+  readonly to: Destination
+  /** The bar that marks the place, or `null` where the window itself shows it. */
+  readonly hint: WindowRect | null
+}
 
 /** One place that way, or one step where windows float. */
 export interface StepCommand {
@@ -112,7 +126,7 @@ export interface SizeCommand {
 
 /**
  * Moves or sizes a window, whoever asks: a shortcut, the phone's picker or a drag. These name
- * windows, directions and places, never pixels, and the window's layout decides what they do.
+ * windows, directions and places, and the window's layout decides what they do.
  * `WmEngine.check` says whether one can run. None changes focus.
  */
 export type ArrangeCommand = StepCommand | PlaceCommand | SwapCommand | SizeCommand
@@ -171,7 +185,6 @@ export type WmCommand =
       readonly id: string
       readonly state: WindowStateKeyValue
     }
-  | { readonly kind: typeof WmCommandKind.BeginMove; readonly id: string }
   | {
       readonly kind: typeof WmCommandKind.BeginResize
       readonly id: string

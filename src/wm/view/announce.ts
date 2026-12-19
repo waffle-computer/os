@@ -68,7 +68,9 @@ function describeArranged(result: Arranged, name: string, label: (id: string) =>
     case ArrangeResultKind.Region:
       return `${name}, ${REGION[result.region]}`
     case ArrangeResultKind.Moved:
-      return `${name} moved ${TOWARD[result.direction]}`
+      return result.direction === null
+        ? `${name} moved`
+        : `${name} moved ${TOWARD[result.direction]}`
     case ArrangeResultKind.Sized: {
       const dimension = result.axis === SplitAxis.Horizontal ? 'wide' : 'tall'
       return `${name}, ${Math.round(result.share * 100)}% ${dimension}`

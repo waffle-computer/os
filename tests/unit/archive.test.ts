@@ -53,7 +53,6 @@ function buildTar(entries: readonly (readonly [string, string])[]): {
   return {
     compressed,
     descriptor: {
-      cpython: '5e58eaad7c58df58dfa8ea549c87996e01dd1077',
       argv0: '/cross-build/wasm32-wasip1/python.wasm',
       sha256,
       compressedBytes: compressed.byteLength,

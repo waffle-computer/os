@@ -25,11 +25,15 @@ async function init({ hostHub }: Harness): Promise<MockLocalClient> {
 }
 
 /** Opens a terminal window; `exited` settles when the session reports its shell gone. */
-async function opened({ session, boots }: Harness, peer: MockLocalClient) {
+async function opened(
+  { session, boots }: Harness,
+  peer: MockLocalClient,
+  onFailed?: Parameters<Harness['session']['openExtraTerminal']>[1]['onFailed'],
+) {
   const exited = Promise.withResolvers<void>()
   const port = await session.openExtraTerminal(
     { cols: 80, rows: 24 },
-    { output: () => {}, onExited: exited.resolve },
+    { output: () => {}, onExited: exited.resolve, onFailed },
   )
   await peer.readLine() // open-tty
   return { port: port!, tty: boots.at(-1)!.extraHandles.at(-1)!, exited: exited.promise }
@@ -89,6 +93,19 @@ test('each terminal waits for its own shell, not for init reporting the process 
   await sent
   expect(first.tty.writes).toEqual([COMMAND])
   expect(second.tty.writes).toEqual([])
+  await halt(harness)
+})
+
+test('tty-failed carries the reason and the errno through the drain', async () => {
+  const harness = await booted()
+  const peer = await init(harness)
+  const failures: unknown[] = []
+  const { tty, exited } = await opened(harness, peer, (message, startup) => {
+    failures.push([message, startup?.errno])
+  })
+  report(peer, 'tty-failed', tty, { error: 'spawn failed', errno: 48 })
+  await exited
+  expect(failures).toEqual([['spawn failed', 48]])
   await halt(harness)
 })
 
