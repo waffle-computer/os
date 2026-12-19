@@ -33,7 +33,7 @@ import {
 import { HostControlServer, LifecycleEvent, type InitLifecycleEvent } from './host-control'
 import { registerCatalogLazyPaths, specForCommittedUnits } from './lazy-paths'
 import type { Confirmation } from './ownership'
-import { LEADER_CLOSED_MESSAGE, presenceFields } from './presence'
+import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
 import { Provisioner } from './provision'
 import { BUSY_POLICY, HaltReason, Phase, Remedy, type State } from './state'
@@ -96,7 +96,7 @@ const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 const ERASED_MESSAGE = 'Erased the damaged workspace.'
 const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
-const SUPERSEDED_MESSAGE = 'Waffle OS ran in another tab; restarted from its saved disk.'
+const RESTART_MESSAGE = 'Waffle OS restarted here from the saved disk.'
 const BOOT_FAILED = 'Waffle OS did not boot.'
 const RELOADING_MESSAGE = 'Loading the page again.'
 const CLOSE_FAILED = 'Could not close the workspace.'
@@ -246,7 +246,7 @@ export class Session {
   private failed?: State
   /** What the presence's next start boots; after it, starts boot from disk with `restart`. */
   private plan?: BootPlan
-  /** The message the next presence-driven boot shows, after a successor or a gone leader. */
+  /** The message the next presence-driven boot shows, after following another tab or losing ownership. */
   private restart?: string
   /** A plan to join presence with again once the current one ends, for a handoff retry. */
   private retry?: BootPlan
@@ -448,7 +448,7 @@ export class Session {
   /** Join again after a superseded loss, once per loss: a second ending is a failure. */
   private recover(membership: PresenceMembership | undefined): void {
     this.recovering = false
-    void this.rejoin(membership, { message: SUPERSEDED_MESSAGE })
+    void this.rejoin(membership, { message: RESTART_MESSAGE })
   }
 
   private belongs(membership: PresenceMembership): boolean {
@@ -491,9 +491,9 @@ export class Session {
     // Presence went on after a failed start: the page hid mid-start, or another tab leads.
     this.failed = undefined
     if (fields.phase === Phase.Following) {
-      // Whatever this page meant to boot, the next boot follows the leader's going.
+      // If this tab takes over, it boots from disk regardless of why the leader stopped.
       this.plan = undefined
-      this.restart = LEADER_CLOSED_MESSAGE
+      this.restart = RESTART_MESSAGE
       // Following is where a superseded loss's recovery ends; presence failing later is a failure.
       this.recovering = false
       this.publish(fields)
@@ -815,12 +815,12 @@ export class Session {
       this.publish({ phase: Phase.Failed, ...lossFailure({ reason, message }) })
       return
     }
-    this.restart = SUPERSEDED_MESSAGE
+    this.restart = RESTART_MESSAGE
     this.recovering = true
     this.publish({
       phase: Phase.Closed,
       haltReason: HaltReason.Superseded,
-      message: SUPERSEDED_MESSAGE,
+      message: RESTART_MESSAGE,
       synced: false,
     })
     // Presence went on while the runtime was torn down: show where it is now. One that already
