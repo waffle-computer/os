@@ -12,7 +12,7 @@ import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
 import { fixture, RELOAD } from './fixture'
 
-const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
+const RESTARTED = 'Waffle OS restarted here from the saved disk.'
 const SUPERSEDED_LOSS = { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' }
 /** Generous: a close that waits on a parked gate never settles at all. */
 const HANG_CAP_MS = 10_000
@@ -126,7 +126,7 @@ function expectRebootedFromDisk(harness: Harness, seen: readonly State[]) {
     haltReason: HaltReason.Superseded,
   })
   expect(seen.map((state) => state.phase)).not.toContain(Phase.Failed)
-  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
 }
 
 /** A distinct runtime object per boot, so a callback can tell which runtime it belongs to. */
@@ -164,15 +164,16 @@ test('a superseded runtime closes, then boots again through presence with the re
   const closed = settled(harness, closedSuperseded)
   lose(harness, SUPERSEDED_LOSS)
   const [presence] = harness.presences
-  expect((await closed).at(-1)).toMatchObject({ message: SUPERSEDED })
+  expect((await closed).at(-1)?.message).toBeUndefined()
   // Presence stays joined: it boots again or follows whoever replaced this page.
   expect(presence!.state.role).not.toBe(PresenceRole.Ended)
 
   const states = settled(harness, (state) => state.phase === Phase.Ready)
   presence!.rejoin()
   const seen = await states
-  expect(seen[0]).toMatchObject({ phase: Phase.Booting, message: SUPERSEDED })
-  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(seen[0]?.phase).toBe(Phase.Booting)
+  expect(seen[0]?.message).toBeUndefined()
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
   expect(harness.session.state.parked).toBe(false)
   expect(harness.session.state.bootId).not.toBe(bootId)
   expect(harness.boots).toHaveLength(2)
@@ -187,10 +188,12 @@ test('a superseded page follows the tab that replaced it', async () => {
   await harness.session.open()
   const closed = settled(harness, closedSuperseded)
   lose(harness, { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' })
-  await closed
+  const closing = await closed
+  const following = settled(harness, (state) => state.phase === Phase.Following)
   const [presence] = harness.presences
   presence!.rejoin(false)
   presence!.follow()
+  expect(closing.concat(await following).map((state) => state.message)).not.toContain(RESTARTED)
   expect(harness.session.state.phase).toBe(Phase.Following)
   expect(harness.boots).toHaveLength(1)
   await harness.session.close()
@@ -209,10 +212,10 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
   }
   const closed = settled(harness, closedSuperseded)
   lose(harness, SUPERSEDED_LOSS)
-  await closed
+  const closing = await closed
   const failed = settled(harness, (state) => state.phase === Phase.Failed)
   harness.presences[0]!.rejoin()
-  await failed
+  expect(closing.concat(await failed).map((state) => state.message)).not.toContain(RESTARTED)
   expect(harness.session.state.message).toContain('already owns this page')
   expect(harness.boots).toHaveLength(1)
   harness.platform.createRuntime = create
@@ -336,7 +339,7 @@ test('a superseded loss during a close the session did not choose reboots from d
   const ready = settled(harness, (state) => state.phase === Phase.Ready)
   presence!.rejoin()
   await ready
-  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
   expect(harness.session.state.bootId).not.toBe(bootId)
   await harness.session.close()
 })
@@ -427,7 +430,7 @@ test('a loss while booting closes the boot and boots again from disk', async () 
   expect(seen.find((state) => state.phase === Phase.Closed && !state.closing)).toMatchObject({
     haltReason: HaltReason.Superseded,
   })
-  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED })
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
   expect(harness.options).toHaveLength(2)
   expect(harness.boots).toHaveLength(1)
   await harness.session.close()

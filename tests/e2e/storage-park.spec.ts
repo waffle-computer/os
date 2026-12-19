@@ -7,7 +7,7 @@ import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { closeSession, confirmBar, current, halted, open, ready, test } from './workspace'
 
-const SUPERSEDED = 'Waffle OS ran in another tab; restarted from its saved disk.'
+const RESTARTED = 'Waffle OS restarted here from the saved disk.'
 const SECOND_FILE = '/home/user/written-by-second-tab'
 const SECOND_TEXT = 'second tab'
 // Desktop engines resolve the default `auto` policy to never parking, so these tests ask for it.
@@ -226,10 +226,10 @@ for (const { name, mode, use } of SHELLS) {
       await setVisibility(page, Visibility.Visible)
       // The status line is behind the window title by now: the notice is what the user sees.
       const notice = confirmBar(page, NOTICE)
-      await expect(notice.getByText(SUPERSEDED)).toBeInViewport({ ratio: 1, timeout: 60_000 })
+      await expect(notice.getByText(RESTARTED)).toBeInViewport({ ratio: 1, timeout: 60_000 })
       await ready(page)
       const rebooted = await sessionState(page)
-      expect(rebooted).toMatchObject({ phase: Phase.Ready, message: SUPERSEDED, parked: false })
+      expect(rebooted).toMatchObject({ phase: Phase.Ready, message: RESTARTED, parked: false })
       expect(rebooted.bootId).not.toBe(bootId)
       const session = await current(page)
       expect(
@@ -249,7 +249,7 @@ for (const { name, mode, use } of SHELLS) {
       await expect.poll(async () => (await sessionState(page)).parked).toBe(false)
       expect(await sessionState(page)).toMatchObject({
         bootId: rebooted.bootId,
-        message: SUPERSEDED,
+        message: RESTARTED,
       })
       await command(page, 'echo resumed', 'resumed')
       await expect(notice).toBeHidden()
