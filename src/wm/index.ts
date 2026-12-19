@@ -119,6 +119,16 @@ export {
   type ModifierMasks,
   type TextInputCommit,
 } from './input'
+export {
+  CHARACTER_KEYS,
+  KEY_LEVELS,
+  KeyboardLayout,
+  KeyLevel,
+  LayoutGroup,
+  type KeyCharacters,
+  type LayoutGroupValue,
+} from './keyboard-layout'
+export { NO_CHARACTER_KEY, isCharacter } from './option-key'
 export { LAYOUT_CYCLE, type KeyboardClient } from './sensors/keyboard'
 export {
   ARRANGE_ENTRIES,

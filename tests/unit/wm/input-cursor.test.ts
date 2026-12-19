@@ -63,7 +63,7 @@ describe('Input routing, hit-testing, IME UTF-8 mapping, and cursors', () => {
   })
 
   test('KeyboardStateTracker suppresses DOM repeats, tracks modifiers and releases on blur', () => {
-    const tracker = new KeyboardStateTracker()
+    const tracker = new KeyboardStateTracker({ isMac: false, takesText: () => false })
     expect(mapKeyboardCodeToEvdev('KeyA')).toBe(30)
     expect(mapKeyboardCodeToEvdev('Enter')).toBe(28)
 
