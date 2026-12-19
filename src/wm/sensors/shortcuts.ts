@@ -10,6 +10,7 @@ import {
   type Platform,
 } from '@shaulavo/hotkeys'
 import { ShellMode, type ShellModeValue } from '../engine/model'
+import { typesWithOption } from '../option-key'
 import { WM_CATALOGUE, WmKeyContext, type WmKeyContextValue } from './catalogue'
 
 export const SHELL_KEY_CONTEXT: Readonly<Record<ShellModeValue, WmKeyContextValue>> = {
@@ -40,21 +41,6 @@ export interface HostedKeys {
 /** "Maximize (Alt+Shift+M)", or the bare text when the command has no binding. */
 export function withShortcut(text: string, label: string | null): string {
   return label === null ? text : `${text} (${label})`
-}
-
-/** Every printable ASCII character but Space, which all layouts type without Option. */
-const ASCII_CHARACTER = /^[!-~]$/
-/** The `key` of a press that only starts a character, which the next one completes. */
-const DEAD_KEY = 'Dead'
-
-/**
- * Whether Option makes this press type an ASCII character on a Mac, or start a character. Some
- * layouts have no other way to type `]`, `{`, `|` or `^`, so the press is the page's even where a
- * binding has that key.
- */
-function typesWithOption({ altKey, ctrlKey, metaKey, key }: KeyboardEvent): boolean {
-  if (!altKey || ctrlKey || metaKey) return false
-  return key === DEAD_KEY || ASCII_CHARACTER.test(key)
 }
 
 /**
@@ -97,7 +83,7 @@ export class Keymap {
       listenKeys: false,
       platform: this.platform,
       keymap: this.#entries,
-      isAvailable: (_binding, event) => this.platform !== 'mac' || !typesWithOption(event),
+      isAvailable: (_binding, event) => this.platform !== 'mac' || !typesWithOption(event, false),
     })
     this.#dispatchers.add(dispatcher)
     signal.addEventListener(
