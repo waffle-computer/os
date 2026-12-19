@@ -81,6 +81,10 @@
   visibility: hidden;
 }
 
+.wos-win[data-wm-covered] canvas {
+  visibility: hidden;
+}
+
 .wos-win-bar {
   display: flex;
   align-items: center;
