@@ -93,14 +93,28 @@ test('a new window zooms up from its card, or slides in over an app, and takes t
 
 const FITTED = 500
 
-test('the card and its shortcut row travel together when the keyboard opens mid-zoom', async ({
-  page,
-}) => {
+const screens = [
+  { viewport: PHONE.viewport, fitted: FITTED },
+  // Above the keyboard, the picker's height limit would make even a centred card narrower.
+  { viewport: { width: 320, height: 568 }, fitted: 294 },
+  { viewport: { width: 375, height: 667 }, fitted: 352 },
+]
+
+for (const { viewport, fitted } of screens) {
+  test(`the card and shortcut row travel together when the keyboard opens mid-zoom at ${viewport.width}×${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport)
+    await checkZoom(page, viewport.width, fitted)
+  })
+}
+
+async function checkZoom(page: Page, width: number, fitted: number) {
   await openDesktop(page)
   await openOverview(page)
   const add = glass(page).locator('[data-action="new-terminal"]')
   await add.focus()
-  await expectCentred(add)
+  await expectCentred(add, width)
   await restingBox(add)
 
   const { before, resized, between, appHeight } = await add.evaluate(
@@ -110,12 +124,16 @@ test('the card and its shortcut row travel together when the keyboard opens mid-
       const row = frame.querySelector('.touch-keys')!
       const layer = frame.closest('.wos-wm')!
       const app = frame.querySelector<HTMLElement>('.wos-win-body')!
-      const sample = () => ({
-        bottom: frame.getBoundingClientRect().bottom,
-        row: row.getBoundingClientRect().bottom,
-        clip: layer.getBoundingClientRect().bottom,
-        focused: frame.contains(document.activeElement),
-      })
+      const sample = () => {
+        const { width, bottom } = frame.getBoundingClientRect()
+        return {
+          width,
+          bottom,
+          row: row.getBoundingClientRect().bottom,
+          clip: layer.getBoundingClientRect().bottom,
+          focused: frame.contains(document.activeElement),
+        }
+      }
       await new Promise(requestAnimationFrame)
       const before = sample()
       const viewport = window.visualViewport!
@@ -130,13 +148,14 @@ test('the card and its shortcut row travel together when the keyboard opens mid-
       }
       return { before, resized, between, appHeight }
     },
-    FITTED,
+    fitted,
   )
 
+  expect(resized.width).toBeCloseTo(before.width, 0)
   expect(resized.bottom).toBeCloseTo(before.bottom, 0)
   expect(resized.row).toBeCloseTo(before.row, 0)
   expect(between.bottom).toBeLessThan(before.bottom)
-  expect(between.bottom).toBeGreaterThan((before.bottom + FITTED) / 2)
+  expect(between.bottom).toBeGreaterThan((before.bottom + fitted) / 2)
   for (const { bottom, row, clip, focused } of [resized, between]) {
     expect(focused).toBe(true)
     expect(row).toBeCloseTo(bottom, 0)
@@ -148,8 +167,8 @@ test('the card and its shortcut row travel together when the keyboard opens mid-
   expect(await body.evaluate((el: HTMLElement) => el.offsetHeight)).toBe(appHeight)
   await expect
     .poll(() => page.locator('#keys').evaluate((el) => el.getBoundingClientRect().bottom))
-    .toBe(FITTED)
-})
+    .toBe(fitted)
+}
 
 function fitKeyboard(page: Page, height: number) {
   return page.evaluate((height) => {
