@@ -185,10 +185,6 @@ function toplevelKey(connectionGen: number, toplevelId: number): string {
   return `${connectionGen}:${toplevelId}`
 }
 
-function windowIdFor(connectionGen: number, toplevelId: number): string {
-  return `wl-${connectionGen}-${toplevelId}`
-}
-
 function toShmFrame(payload: SurfaceCommitPayload): DisplayHostShmFrame | null {
   if (!payload.pixels) return null
   const format = payload.format as DisplayFormatValue
@@ -221,11 +217,6 @@ function isFullRefreshError(error: unknown): boolean {
 
 function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
   return snapshot.title || snapshot.appId || 'Wayland Window'
-}
-
-function parentWindowId(snapshot: ToplevelStateSnapshot): string | null {
-  const parent = snapshot.parentToplevelId
-  return parent === null ? null : windowIdFor(snapshot.connectionGen, parent)
 }
 
 function sameToplevelMetadata(a: ToplevelStateSnapshot, b: ToplevelStateSnapshot): boolean {
@@ -280,6 +271,11 @@ export class CompositorHost {
   readonly #onTextFieldKnown?: () => void
   readonly #windows = new Map<string, MountedWindow>()
   readonly #windowById = new Map<string, MountedWindow>()
+  /**
+   * Windows opened so far, which numbers them. A client may open one with the ids of another that
+   * closed, before the window manager has drawn that it did.
+   */
+  #opened = 0
   readonly #windowBySurface = new Map<string, MountedWindow>()
   /** A canvas belongs to its surface: it outlives the window that shows it. */
   readonly #surfaces = new Map<string, MountedSurface>()
@@ -1002,7 +998,7 @@ export class CompositorHost {
   #registerToplevel(snapshot: ToplevelRegistration): void {
     const key = toplevelKey(snapshot.connectionGen, snapshot.toplevelId)
     if (this.#windows.has(key)) return
-    const windowId = windowIdFor(snapshot.connectionGen, snapshot.toplevelId)
+    const windowId = `wl-${++this.#opened}`
     const surfaceHost = document.createElement('div')
     surfaceHost.className = 'wayland-surface-host'
     surfaceHost.tabIndex = -1
@@ -1091,10 +1087,15 @@ export class CompositorHost {
         id: win.windowId,
         title: toplevelTitle(snapshot),
         appId: snapshot.appId,
-        parentId: parentWindowId(snapshot),
+        parentId: this.#parentWindowId(snapshot),
         constraints: frameConstraints(snapshot),
       },
     ])
+  }
+
+  #parentWindowId({ connectionGen, parentToplevelId }: ToplevelStateSnapshot): string | null {
+    if (parentToplevelId === null) return null
+    return this.#windows.get(toplevelKey(connectionGen, parentToplevelId))?.windowId ?? null
   }
 
   /** Edge-triggered: every request reaches the engine, which always answers with a configure. */
@@ -1134,7 +1135,7 @@ export class CompositorHost {
         id: win.windowId,
         windowKind: WindowKind.Wayland,
         restoreKey: win.restoreKey,
-        parentId: parentWindowId(snap),
+        parentId: this.#parentWindowId(snap),
         title: toplevelTitle(snap),
         appId: snap.appId,
         constraints: frameConstraints(snap),
