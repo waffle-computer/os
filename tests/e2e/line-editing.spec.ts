@@ -114,6 +114,14 @@ test('a long line fills the last column before it wraps, and stays editable', as
     .toContain(`echo A${digits.slice(1)}A${digits.slice(1)}~ $`)
 })
 
+async function resizeBothWays(page: Page) {
+  const { width, height } = page.viewportSize()!
+  await page.setViewportSize({ width: width - 200, height: height - 100 })
+  await rendered(page)
+  await page.setViewportSize({ width, height })
+  await rendered(page)
+}
+
 test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await start(page)
   await page.keyboard.type('echo middle')
@@ -128,6 +136,50 @@ test('Ctrl+L and a resize keep the line being edited', async ({ page }) => {
   await line(page, 'echo middl-e')
   await page.keyboard.press('Enter')
   await expect.poll(() => screen(page)).toMatch(/\nmiddl-e\n~ \$$/)
+})
+
+test('a resize at the prompt keeps what a background job printed', async ({ page }) => {
+  await start(page)
+  await submit(page, '(until [ -e /tmp/go ]; do ls >/dev/null; done; echo one; echo two) &')
+  await page.keyboard.type('kept')
+  await line(page, 'kept')
+  const session = await current(page)
+  await session.evaluate((s) => s.runtime.filesystem.writeFile('/tmp/go', ''))
+  await expect.poll(() => screen(page)).toMatch(/one\ntwo/)
+  await resizeBothWays(page)
+  await page.keyboard.type('!')
+  await expect.poll(() => screen(page)).toMatch(/one\ntwo\n(.*\n)*.*kept!$/)
+})
+
+test('text before the prompt, such as a Python environment, stays on its line', async ({
+  page,
+}) => {
+  await start(page)
+  await submit(page, 'PS1="(env) $PS1"')
+  const prompt = async () => (await screen(page)).split('\n').slice(1).join('\n')
+  await expect.poll(prompt).toMatch(/\n\(env\) ~ \$$/)
+  await page.keyboard.type('echo one')
+  await resizeBothWays(page)
+  await page.keyboard.press('Control+r')
+  await page.keyboard.type('PS')
+  await expect.poll(prompt).toContain("(reverse-i-search)`PS'")
+  await page.keyboard.press('Control+g')
+  await page.keyboard.type('!')
+  await expect.poll(prompt).toMatch(/PS1="\(env\) \$PS1"\n\(env\) ~ \$ echo one!$/)
+})
+
+test('a resize keeps every line of the command being typed', async ({ page }) => {
+  await start(page)
+  await submit(page, 'for i in 1; do')
+  await expect.poll(() => screen(page)).toMatch(/\n> ?$/)
+  await submit(page, 'echo first$i')
+  await expect.poll(() => screen(page)).toMatch(/first\$i\n> ?$/)
+  await page.keyboard.type('echo second')
+  const typed = '~ $ for i in 1; do\n> echo first$i\n> echo second'
+  await expect.poll(() => screen(page)).toContain(typed)
+  await resizeBothWays(page)
+  await page.keyboard.type('$i')
+  await expect.poll(() => screen(page)).toContain(`${typed}$i`)
 })
 
 for (const mode of ['emacs', 'vi']) {
@@ -184,6 +236,29 @@ test('Command and Option edit the line on a Mac', async ({ page }) => {
   await page.keyboard.press('Meta+j')
   await page.keyboard.type('D')
   await line(page, 'DtwoB')
+})
+
+test('Command+Up and Command+Down jump between prompts on a Mac', async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' }),
+  )
+  await start(page)
+  for (const name of ['first', 'second']) {
+    await submit(page, `for i in {1..60}; do echo ${name}$i; done`)
+    await expect.poll(() => screen(page)).toMatch(new RegExp(`\\n${name}60\\n~ \\$$`))
+  }
+  await page.keyboard.type('kept')
+  const top = async () => (await screen(page)).split('\n')[0]
+
+  await page.keyboard.press('Meta+ArrowUp')
+  await expect.poll(top).toContain('echo second$i')
+  await page.keyboard.press('Meta+ArrowUp')
+  await expect.poll(top).toContain('echo first$i')
+  await page.keyboard.press('Meta+ArrowDown')
+  await expect.poll(top).toContain('echo second$i')
+
+  await page.keyboard.type('!')
+  await line(page, 'kept!')
 })
 
 test('Shift+Enter runs the line from vi command mode', async ({ page }) => {
