@@ -843,7 +843,7 @@ export class WmEngine {
     if (!win || !output || !canInteract(win, kind, edge)) return false
     this.#bakeAnchor()
     const drawn = this.#drawnRect(win, output)
-    this.#interaction = { kind, windowId: id, edge }
+    this.#interaction = { kind, windowId: id, edge, from: drawn, dx: 0, dy: 0 }
     // The pointer takes the window as it is drawn. A move takes only the place, so a client that
     // has yet to answer its floating size still gets it.
     if (kind !== InteractionKind.Resize) {
@@ -891,7 +891,11 @@ export class WmEngine {
       output.floating.move(win.id, dx, dy, this.#drawnRect(win, output), work)
       return true
     }
-    output.floating.resize(win.id, interaction.edge, dx, dy, win.constraints, work)
+    // A step may be a fraction of a pixel, or end at a limit of the window. So each one counts from
+    // where the resize began, and not from the size that the last one was rounded or held to.
+    const resize = { ...interaction, dx: interaction.dx + dx, dy: interaction.dy + dy }
+    this.#interaction = resize
+    output.floating.resize(win.id, resize, win.constraints, work)
     return true
   }
 

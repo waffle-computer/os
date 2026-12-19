@@ -398,6 +398,43 @@ describe('Floating interactions', () => {
     expect(rectOf(h, 't2')).toEqual({ ...start, x: start.x - 40, width: start.width + 40 })
   })
 
+  test('many small steps of a resize end where one long one does', () => {
+    const { Left, Right, Top, Bottom, TopLeft, BottomRight } = ResizeEdge
+    for (const edge of [Left, Right, Top, Bottom, TopLeft, BottomRight]) {
+      const resized = (steps: number) => {
+        const h = createEngine()
+        h.engine.run([addTerminal('t1'), { kind: WmCommandKind.BeginResize, id: 't1', edge }])
+        const step = { kind: WmCommandKind.PointerDelta, dx: 60 / steps, dy: -45 / steps }
+        for (let i = 0; i < steps; i++) h.engine.run([step])
+        return rectOf(h, 't1')!
+      }
+      // Pointers report fractions of a pixel. These steps are over half of one, and under it.
+      expect(resized(110)).toEqual(resized(1))
+      expect(resized(400)).toEqual(resized(1))
+    }
+  })
+
+  test('an edge that a limit stopped waits for the pointer to come back to it', () => {
+    const h = createEngine()
+    h.engine.run([addTerminal('t1')])
+    const start = rectOf(h, 't1')!
+    const by = (dx: number, dy: number) => ({ kind: WmCommandKind.PointerDelta, dx, dy })
+    h.engine.run([
+      { kind: WmCommandKind.BeginResize, id: 't1', edge: ResizeEdge.BottomRight },
+      by(-5000, -5000),
+    ])
+    const smallest = rectOf(h, 't1')!
+    expect(smallest.width).toBeLessThan(start.width)
+    h.engine.run([by(300, 300)])
+    expect(rectOf(h, 't1')).toEqual(smallest)
+    h.engine.run([by(4680, 4690)])
+    expect(rectOf(h, 't1')).toEqual({
+      ...start,
+      width: start.width - 20,
+      height: start.height - 10,
+    })
+  })
+
   test('Wayland frames render the committed size against the anchored right edge', () => {
     const h = withWayland('wl-1')
     const start = rectOf(h, 'wl-1')!

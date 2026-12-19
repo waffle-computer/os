@@ -50,6 +50,10 @@ export interface Interaction {
   readonly kind: InteractionKindValue
   readonly windowId: string
   readonly edge: ResizeEdgeValue
+  /** The window as it was drawn when the pointer took it, and how far that has gone since. */
+  readonly from: WindowRect
+  readonly dx: number
+  readonly dy: number
 }
 
 export interface WmWindow {
