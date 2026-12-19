@@ -105,6 +105,19 @@ describe('after a change of the layout', () => {
         }
       })
 
+      test(`a sign after that letter leaves the shortcuts as they are ${name}`, () => {
+        const [letter] = tellingPresses(to, system)
+        const known = keysOf(from).filter((code) => code !== letter!.code)
+        const isSign = (code: string) => !/^\p{L}$/u.test(keyOf(to, system, code, PLAIN) ?? '')
+        const onSigns = shortcutsOf(to).filter(({ code }) => isSign(code))
+        for (const code of keysOf(to).filter(isSign)) {
+          const typist = startOn(known)
+          typist.type(letter!.code, PLAIN)
+          typist.type(code, PLAIN)
+          for (const press of onSigns) expectShortcut(typist, system, press)
+        }
+      })
+
       test(`the first press is right if its key was typed before, ${name}`, () => {
         // Nothing tells a sign from the same one on a layout without letters, see `namesLetter`.
         const isClear = ({ code, held }: Press) =>
