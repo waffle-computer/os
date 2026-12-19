@@ -123,7 +123,6 @@ export {
   type TextInputCommit,
 } from './input'
 export {
-  CHARACTER_KEYS,
   KEY_LEVELS,
   KeyboardLayout,
   KeyLevel,

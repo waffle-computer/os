@@ -186,9 +186,6 @@ const US_LAYOUT: ReadonlyMap<string, KeyCharacters> = new Map(
   Object.entries(US_KEYS).map(([code, keys]) => [code, usCharacters(keys)]),
 )
 
-/** The keys that type characters, by `KeyboardEvent.code`. */
-export const CHARACTER_KEYS: readonly string[] = Object.keys(US_KEYS)
-
 interface LearnedKey {
   readonly characters: (string | null)[]
   /** The levels that a press has shown, as bits. The others are guesses. */

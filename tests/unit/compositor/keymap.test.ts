@@ -17,7 +17,6 @@ import {
   rightAltOf,
   RUSSIAN,
   shortcutKeyboardOf,
-  shortcutKeyOf,
   shortcutKeysOf,
   SWISS,
   System,
@@ -271,8 +270,8 @@ describe('the keymap', () => {
     typist.press('BracketLeft', DEAD_KEY)
     expect(typist.press('KeyE', 'ê').got).toBe('ê')
     typist.typeAll(keysOf(FRENCH), [{}, { shift: true }])
-    // One for the accented letter, and one for the key without the accent.
-    expect(typist.keymaps).toBe(keymaps + 2)
+    // Only for the accented letter. The US layout has the key without the accent.
+    expect(typist.keymaps).toBe(keymaps + 1)
   })
 
   test('settles once every key was pressed', () => {
@@ -285,6 +284,8 @@ describe('the keymap', () => {
           }
         }
       }
+      typeAll()
+      // What follows an accent says little of its key, and may have been guessed over.
       typeAll()
       const keymaps = typist.keymaps
       typeAll()
