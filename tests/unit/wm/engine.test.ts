@@ -13,6 +13,7 @@ import {
   WindowStateKey,
   WmCommandKind,
   WmReentryError,
+  type ResizeEdgeValue,
   type WmCommand,
 } from '../../../src/wm'
 import {
@@ -22,6 +23,8 @@ import {
   commitSize,
   createEngine,
   MOBILE_VIEWPORT,
+  moveBy,
+  placeAt,
   rectOf,
   type EngineHarness,
 } from './harness'
@@ -66,10 +69,7 @@ describe('WmEngine single pass', () => {
   test('unchanged windows keep their WindowView objects when another window moves', () => {
     const h = withWayland('wl-1', 'wl-2')
     const before = h.engine.frame.get()
-    h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl-2' },
-      { kind: WmCommandKind.PointerDelta, dx: 10, dy: 0 },
-    ])
+    h.engine.run([moveBy(h, 'wl-2', 10, 0)])
     const after = h.engine.frame.get()
     expect(after).not.toBe(before)
     expect(after.windows.get('wl-1')).toBe(before.windows.get('wl-1'))
@@ -354,11 +354,22 @@ describe('Focus', () => {
   })
 })
 
+function resizedTerminal(edge: ResizeEdgeValue, steps: number) {
+  const h = createEngine()
+  h.engine.run([addTerminal('t1'), { kind: WmCommandKind.BeginResize, id: 't1', edge }])
+  const step = { kind: WmCommandKind.PointerDelta, dx: 60 / steps, dy: -45 / steps }
+  for (let i = 0; i < steps; i++) h.engine.run([step])
+  return rectOf(h, 't1')!
+}
+
 describe('Floating interactions', () => {
-  test('move and resize only start on a floating desktop output', () => {
+  test('a resize only starts on a floating desktop output', () => {
     for (const layout of [LayoutMode.Scrolling, LayoutMode.Tiling]) {
       const h = createEngine({ layout })
-      h.engine.run([addWayland('wl-1', SIZE), { kind: WmCommandKind.BeginMove, id: 'wl-1' }])
+      h.engine.run([
+        addWayland('wl-1', SIZE),
+        { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right },
+      ])
       expect(h.engine.interacting).toBe(false)
     }
     const mobile = createEngine({ viewport: MOBILE_VIEWPORT })
@@ -373,14 +384,11 @@ describe('Floating interactions', () => {
     )
   })
 
-  test('drags clamp so the title bar stays reachable', () => {
+  test('a window goes no further than its title bar stays reachable', () => {
     const h = withWayland('wl-1')
-    h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
-      { kind: WmCommandKind.PointerDelta, dx: -5000, dy: -5000 },
-    ])
+    h.engine.run([placeAt('wl-1', -5000, -5000)])
     expect(rectOf(h, 'wl-1')).toMatchObject({ x: LayoutConst.MinVisibleTitlePx - 400, y: 0 })
-    h.engine.run([{ kind: WmCommandKind.PointerDelta, dx: 9000, dy: 9000 }])
+    h.engine.run([placeAt('wl-1', 9000, 9000)])
     expect(rectOf(h, 'wl-1')).toMatchObject({
       x: 1280 - LayoutConst.MinVisibleTitlePx,
       y: 720 - TITLE,
@@ -396,6 +404,37 @@ describe('Floating interactions', () => {
       { kind: WmCommandKind.PointerDelta, dx: -40, dy: 0 },
     ])
     expect(rectOf(h, 't2')).toEqual({ ...start, x: start.x - 40, width: start.width + 40 })
+  })
+
+  test('many small steps of a resize end where one long one does', () => {
+    const { Left, Right, Top, Bottom, TopLeft, BottomRight } = ResizeEdge
+    for (const edge of [Left, Right, Top, Bottom, TopLeft, BottomRight]) {
+      const single = resizedTerminal(edge, 1)
+      // Pointers report fractions of a pixel. These steps are over half of one, and under it.
+      expect(resizedTerminal(edge, 110)).toEqual(single)
+      expect(resizedTerminal(edge, 400)).toEqual(single)
+    }
+  })
+
+  test('an edge that a limit stopped waits for the pointer to come back to it', () => {
+    const h = createEngine()
+    h.engine.run([addTerminal('t1')])
+    const start = rectOf(h, 't1')!
+    const by = (dx: number, dy: number) => ({ kind: WmCommandKind.PointerDelta, dx, dy })
+    h.engine.run([
+      { kind: WmCommandKind.BeginResize, id: 't1', edge: ResizeEdge.BottomRight },
+      by(-5000, -5000),
+    ])
+    const smallest = rectOf(h, 't1')!
+    expect(smallest.width).toBeLessThan(start.width)
+    h.engine.run([by(300, 300)])
+    expect(rectOf(h, 't1')).toEqual(smallest)
+    h.engine.run([by(4680, 4690)])
+    expect(rectOf(h, 't1')).toEqual({
+      ...start,
+      width: start.width - 20,
+      height: start.height - 10,
+    })
   })
 
   test('Wayland frames render the committed size against the anchored right edge', () => {
@@ -434,12 +473,9 @@ describe('Floating interactions', () => {
     ])
     expect(rectOf(h, 'wl-1')).toEqual(start)
     // The next geometry command clears the anchor; a later commit moves nothing.
-    h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
-      { kind: WmCommandKind.EndInteraction },
-    ])
+    h.engine.run([moveBy(h, 'wl-1', 10, 0)])
     commitSize(h, 'wl-1', 410, 300)
-    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x, y: start.y, width: 410 })
+    expect(rectOf(h, 'wl-1')).toMatchObject({ x: start.x + 10, y: start.y, width: 410 })
   })
 })
 
@@ -570,7 +606,7 @@ describe('Outputs', () => {
     expect(h.engine.layoutOf('popout')).toBe(LayoutMode.Floating)
   })
 
-  test('a drag ends when its own output changes layout, not when another one does', () => {
+  test('a resize ends when its own output changes layout, not when another one does', () => {
     const h = withWayland('wl-1')
     const setLayout = (output: string): WmCommand => ({
       kind: WmCommandKind.SetLayout,
@@ -579,7 +615,7 @@ describe('Outputs', () => {
     })
     h.engine.run([
       { kind: WmCommandKind.AttachOutput, id: 'popout', viewport: DEFAULT_VIEWPORT },
-      { kind: WmCommandKind.BeginMove, id: 'wl-1' },
+      { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right },
       setLayout('popout'),
     ])
     expect(h.engine.interacting).toBe(true)
@@ -587,7 +623,7 @@ describe('Outputs', () => {
     expect(h.engine.interacting).toBe(false)
   })
 
-  test('a drag ends when its window closes or goes to another output', () => {
+  test('a resize ends when its window closes or goes to another output', () => {
     const leave: readonly WmCommand[] = [
       { kind: WmCommandKind.RemoveWindow, id: 'wl-1' },
       { kind: WmCommandKind.MoveToOutput, windowId: 'wl-1', output: 'popout' },
@@ -596,7 +632,7 @@ describe('Outputs', () => {
       const h = withWayland('wl-1', 'wl-2')
       h.engine.run([
         { kind: WmCommandKind.AttachOutput, id: 'popout', viewport: DEFAULT_VIEWPORT },
-        { kind: WmCommandKind.BeginMove, id: 'wl-1' },
+        { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right },
         command,
       ])
       expect(h.engine.interacting).toBe(false)
@@ -642,7 +678,7 @@ describe('Interaction guards', () => {
     state: WindowStateKey.Maximized,
   })
 
-  test('maximized and fullscreen windows refuse move and resize', () => {
+  test('maximized and fullscreen windows refuse to move and resize', () => {
     const h = withWayland('wl-1')
     const restored = rectOf(h, 'wl-1')
     const fullscreen: WmCommand = {
@@ -658,8 +694,7 @@ describe('Interaction guards', () => {
         { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Left },
         { kind: WmCommandKind.PointerDelta, dx: -80, dy: 0 },
         { kind: WmCommandKind.EndInteraction },
-        { kind: WmCommandKind.BeginMove, id: 'wl-1' },
-        { kind: WmCommandKind.PointerDelta, dx: 300, dy: 100 },
+        placeAt('wl-1', 300, 100),
       ])
       expect(h.engine.interacting).toBe(false)
       expect(h.log.configures).toEqual([])
@@ -685,7 +720,7 @@ describe('Interaction guards', () => {
     expect(h.log.configures).toEqual([])
   })
 
-  test('maximizing mid-drag ends the interaction', () => {
+  test('maximizing mid-resize ends the interaction', () => {
     const h = withWayland('wl-1')
     h.engine.run([
       { kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right },

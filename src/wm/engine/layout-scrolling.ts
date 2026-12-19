@@ -1,5 +1,6 @@
 import { WindowStateFlag, type WindowRect, type WindowStateFlagValue } from '../contract'
-import { LayoutConst } from './geometry'
+import { DestinationKind, Direction, WmCommandKind, type Drop } from './commands'
+import { LayoutConst, nearestTo, type Point } from './geometry'
 import { overlayFills } from './layout-fill'
 import {
   Presentation,
@@ -85,6 +86,39 @@ export function computeScrollingColumns(
     totalWidth,
     maxScroll,
     scrollLeftForFocus: Math.min(scrollLeftForFocus, maxScroll),
+  }
+}
+
+/** How wide the bar is that shows the gap a column would go to. */
+const HINT_WIDTH_PX = 6
+
+/**
+ * What letting the column `id` go at `pointer` does: it goes to the nearer side of the column
+ * there. For one right beside its own place that is always the far side, as the near one would
+ * change nothing. `columns` are in strip order.
+ */
+export function columnDrop(
+  columns: ReadonlyMap<string, WindowRect>,
+  id: string,
+  pointer: Point,
+): Drop | null {
+  const ids = Array.from(columns.keys())
+  const aimed = nearestTo(columns, pointer)
+  if (aimed === id) return null
+  const rect = columns.get(aimed)!
+  const apart = ids.indexOf(aimed) - ids.indexOf(id)
+  const before = Math.abs(apart) === 1 ? apart < 0 : pointer.x < rect.x + rect.width / 2
+  const gap = before
+    ? rect.x - LayoutConst.DesktopGapPx / 2
+    : rect.x + rect.width + LayoutConst.DesktopGapPx / 2
+  const side = before ? Direction.Left : Direction.Right
+  return {
+    command: {
+      kind: WmCommandKind.Place,
+      id,
+      to: { kind: DestinationKind.Beside, windowId: aimed, side },
+    },
+    hint: { x: gap - HINT_WIDTH_PX / 2, y: rect.y, width: HINT_WIDTH_PX, height: rect.height },
   }
 }
 

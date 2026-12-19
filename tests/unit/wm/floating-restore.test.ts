@@ -11,7 +11,10 @@ import {
   type AddWindowCommand,
   type ConfigureSerial,
   type LayoutModeValue,
+  type ResizeEdgeValue,
   type ViewportMetrics,
+  type WindowConstraints,
+  type WindowRect,
   type WindowStateKeyValue,
   type WmCommand,
 } from '../../../src/wm'
@@ -21,6 +24,7 @@ import {
   commitSize,
   createEngine,
   MOBILE_VIEWPORT,
+  moveBy,
   rectOf,
 } from './harness'
 
@@ -47,12 +51,6 @@ const toggle = (state: WindowStateKeyValue): WmCommand => ({
 
 const resizeBy = (dx: number, dy: number): readonly WmCommand[] => [
   { kind: WmCommandKind.BeginResize, id: 'wl', edge: ResizeEdge.BottomRight },
-  { kind: WmCommandKind.PointerDelta, dx, dy },
-  { kind: WmCommandKind.EndInteraction },
-]
-
-const moveBy = (dx: number, dy: number): readonly WmCommand[] => [
-  { kind: WmCommandKind.BeginMove, id: 'wl' },
   { kind: WmCommandKind.PointerDelta, dx, dy },
   { kind: WmCommandKind.EndInteraction },
 ]
@@ -222,7 +220,7 @@ describe('A window that comes back to Floating', () => {
     const c = withClient(LayoutMode.Floating)
     const start = c.rect()
     c.settle(...resizeBy(90, 40))
-    c.settle(...moveBy(-70, 25))
+    c.settle(moveBy(c.h, 'wl', -70, 25))
     const placed = {
       x: start.x - 70,
       y: start.y + 25,
@@ -237,7 +235,7 @@ describe('A window that comes back to Floating', () => {
 
   test('moving a window does not pin its size', () => {
     const c = withClient(LayoutMode.Floating)
-    c.settle(...moveBy(-70, 25))
+    c.settle(moveBy(c.h, 'wl', -70, 25))
     const { x, y } = c.rect()
     c.pick(500, 300)
     c.settle(setLayout(LayoutMode.Tiling))
@@ -282,7 +280,7 @@ describe('A window that comes back to Floating', () => {
   test('a snapshot taken while tiled restores the floating size, not the tile', () => {
     const restoreKey = 'wl:foot:0'
     const a = withClient(LayoutMode.Floating, { restoreKey })
-    a.settle(...moveBy(-70, 25))
+    a.settle(moveBy(a.h, 'wl', -70, 25))
     const own = a.rect()
     a.settle(setLayout(LayoutMode.Tiling))
     const floated = JSON.parse(JSON.stringify(a.h.engine.serialize())) as unknown
@@ -353,6 +351,77 @@ describe('A client that sizes its floating window itself', () => {
 })
 
 describe('A resize by the user', () => {
+  /** Takes `edge` of a 400 × 300 app, which answers every configure, and moves it 10 px each way. */
+  const dragged = (edge: ResizeEdgeValue) => {
+    const c = withClient(LayoutMode.Floating)
+    c.pick(400, 300)
+    const start = c.rect()
+    const by = (dx: number, dy: number) => c.settle({ kind: WmCommandKind.PointerDelta, dx, dy })
+    const limit = (constraints: Partial<WindowConstraints>) =>
+      c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', constraints })
+    c.settle({ kind: WmCommandKind.BeginResize, id: 'wl', edge })
+    by(10, 10)
+    return { ...c, start, by, limit }
+  }
+
+  test('leaves the size along the axis that no edge moves on to the app', () => {
+    const { Left, Right, Top, Bottom } = ResizeEdge
+    for (const edge of [Left, Right]) {
+      const c = dragged(edge)
+      // The app is taller for a moment, and then takes any height again.
+      c.limit({ minHeight: 500 })
+      c.limit({ minHeight: 0 })
+      const own = c.rect()
+      const configures = c.inbox.length
+      c.by(0, 1)
+      expect(c.rect()).toEqual(own)
+      expect(c.inbox).toHaveLength(configures)
+      c.by(5, 0)
+      expect(c.rect().height).toBe(own.height)
+    }
+    for (const edge of [Top, Bottom]) {
+      const c = dragged(edge)
+      c.limit({ minWidth: 600 })
+      c.limit({ minWidth: 0 })
+      const own = c.rect()
+      c.by(1, 0)
+      expect(c.rect()).toEqual(own)
+      c.by(0, 5)
+      expect(c.rect().width).toBe(own.width)
+    }
+  })
+
+  test('holds the side across from each edge when the app raises its smallest size', () => {
+    const { None, ...edges } = ResizeEdge
+    for (const edge of Object.values(edges)) {
+      const left = (edge & ResizeEdge.Left) !== None
+      const top = (edge & ResizeEdge.Top) !== None
+      const across = ({ x, y, width, height }: WindowRect) => ({
+        x: left ? x + width : x,
+        y: top ? y + height : y,
+      })
+      const c = dragged(edge)
+      const { start } = c
+      c.limit({ minWidth: 600, minHeight: 500 })
+      c.by(1, 1)
+      expect(across(c.rect())).toEqual(across(start))
+      expect(c.rect()).toMatchObject({ width: 600, height: 500 })
+
+      // An edge goes back to the pointer once it may. The app keeps its size along the other axis.
+      c.limit({ minWidth: 0, minHeight: 0 })
+      c.by(1, 1)
+      const wide = left || (edge & ResizeEdge.Right) !== None
+      const tall = top || (edge & ResizeEdge.Bottom) !== None
+      const widthChange = left ? -12 : 12
+      const heightChange = top ? -12 : 12
+      expect(across(c.rect())).toEqual(across(start))
+      expect(c.rect()).toMatchObject({
+        width: wide ? start.width + widthChange : 600,
+        height: tall ? start.height + heightChange : 500,
+      })
+    }
+  })
+
   test('starts from the size the client picked, also after a trip it never saw', () => {
     for (const trip of [[], [setLayout(LayoutMode.Tiling), setLayout(LayoutMode.Floating)]]) {
       const c = withClient(LayoutMode.Floating)
@@ -446,7 +515,7 @@ describe('A resize past the reach of the title bar', () => {
     }
     h.engine.run([add])
     run(resizeBy(200, 200))
-    const before = run(moveBy(from[0], from[1]))
+    const before = run([moveBy(h, 'wl', from[0], from[1])])
     h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl', edge }])
     const step = { kind: WmCommandKind.PointerDelta, dx: by[0] * 0.02, dy: by[1] * 0.02 } as const
     const during = Array.from({ length: 20 }, () => run([step]))
@@ -483,7 +552,7 @@ describe('A floating window near or past the edge of its work area', () => {
     for (const add of [addWayland('wl', SIZE), addTerminal('wl')]) {
       const h = createEngine()
       h.engine.run([add])
-      h.engine.run(moveBy(5000, 5000))
+      h.engine.run([moveBy(h, 'wl', 5000, 5000)])
       const placed = rectOf(h, 'wl')!
       h.engine.run([setViewport(small)])
       expect(rectOf(h, 'wl')).toEqual({ ...placed, ...edge })
@@ -494,45 +563,38 @@ describe('A floating window near or past the edge of its work area', () => {
 
   test('reaches a window that comes back from Tiling', () => {
     const c = withClient(LayoutMode.Floating)
-    c.settle(...moveBy(5000, 5000))
+    c.settle(moveBy(c.h, 'wl', 5000, 5000))
     c.settle(setLayout(LayoutMode.Tiling))
     c.settle(setViewport(small))
     c.settle(setLayout(LayoutMode.Floating))
     expect(c.rect()).toEqual({ ...edge, ...FRAME })
   })
 
-  test('a drag starts from where the window is drawn', () => {
+  test('a move starts from where the window is drawn', () => {
     const c = withClient(LayoutMode.Floating)
-    c.settle(...moveBy(5000, 5000))
+    c.settle(moveBy(c.h, 'wl', 5000, 5000))
     c.h.engine.run([setViewport(small)])
-    c.h.engine.run(moveBy(-30, -20))
+    c.h.engine.run([moveBy(c.h, 'wl', -30, -20)])
     expect(c.rect()).toEqual({ x: edge.x - 30, y: edge.y - 20, ...FRAME })
   })
 
-  test('a drag starts from where a narrower frame is drawn past the left edge', () => {
+  test('a move starts from where a narrower frame is drawn past the left edge', () => {
     const c = withClient(LayoutMode.Floating)
     c.h.engine.run(resizeBy(200, 0))
-    c.h.engine.run(moveBy(-5000, 0))
+    c.h.engine.run([moveBy(c.h, 'wl', -5000, 0)])
     // The client has yet to answer the wider size, so its frame still has the old one.
     const x = LayoutConst.MinVisibleTitlePx - FRAME.width
     expect(c.rect()).toMatchObject({ x, width: FRAME.width })
-    c.h.engine.run(moveBy(30, 0))
+    c.h.engine.run([moveBy(c.h, 'wl', 30, 0)])
     expect(c.rect()).toMatchObject({ x: x + 30, width: FRAME.width })
-    // Nor does a drag that overshoots the edge have to come all the way back.
-    c.h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl' },
-      { kind: WmCommandKind.PointerDelta, dx: -5000, dy: 0 },
-      { kind: WmCommandKind.PointerDelta, dx: 40, dy: 0 },
-    ])
-    expect(c.rect()).toMatchObject({ x: x + 40, width: FRAME.width })
   })
 
-  test('a window dragged before its client leaves the tile size still gets its own', () => {
+  test('a window moved before its client leaves the tile size still gets its own', () => {
     const c = withClient(LayoutMode.Floating)
     const { x, y } = c.rect()
     c.settle(setLayout(LayoutMode.Tiling))
     c.h.engine.run([setLayout(LayoutMode.Floating)])
-    c.h.engine.run(moveBy(-30, 20))
+    c.h.engine.run([moveBy(c.h, 'wl', -30, 20)])
     c.answer()
     expect(c.rect()).toEqual({ x: x - 30, y: y + 20, ...FRAME })
   })
