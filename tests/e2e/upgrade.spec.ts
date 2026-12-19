@@ -1,6 +1,7 @@
 import { expect } from '@playwright/test'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
 import { command, runShellCapture, screen, submit } from './console'
+import { loadDesktopModule, openTerminalWindow } from './desktop'
 import { confirmBar, current, open, ready, sessionState, test, waitForReboot } from './workspace'
 
 const UPGRADE_TIMEOUT_MS = 120_000
@@ -175,12 +176,14 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
 }) => {
   test.setTimeout(180_000)
   await open(page)
+  const readLang = `sh -c 'echo "$LANG"'`
+  expect((await runShellCapture(page, readLang)).stdout).toBe('C.UTF-8\n')
   await command(page, 'echo kept > sentinel; sync')
   const owner = await current(page)
   await owner.evaluate(async (s) => {
     const root = await s.runtime.filesystem.root('/', { symlinks: 'reject' })
     const toml = new TextDecoder().decode((await root.readFile('etc/init.toml')).bytes)
-    const old = toml.replace(/^TERMCAP = .*$/m, 'TERMCAP = "old"')
+    const old = toml.replace(/^LANG = .*\n/m, '').replace(/^TERMCAP = .*$/m, 'TERMCAP = "old"')
     const file = await root.open('etc/init.toml', { access: 'write', truncate: true })
     await file.write(new TextEncoder().encode(old))
     await file.close()
@@ -190,11 +193,14 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
 
   await page.reload()
   await ready(page)
-  expect(await runShellCapture(page, 'printf %s "$TERMCAP"; cat sentinel')).toEqual({
+  expect(await runShellCapture(page, 'printf %s "$TERMCAP"; echo "$LANG"; cat sentinel')).toEqual({
     code: 0,
-    stdout: `${DEFAULT_TERMCAP}kept\n`,
+    stdout: `${DEFAULT_TERMCAP}C.UTF-8\nkept\n`,
     stderr: '',
   })
+  await command(page, `export LANG=C; ${readLang}`, 'C')
+  await openTerminalWindow(page, await loadDesktopModule(page))
+  await command(page, readLang, 'C.UTF-8')
 })
 
 test('an /etc the user put in place of the default one survives a reload', async ({ page }) => {
@@ -203,11 +209,21 @@ test('an /etc the user put in place of the default one survives a reload', async
   const swap = 'cp -r /etc mine && echo edited > mine/motd && mv /etc /etc.old && mv mine /etc'
   expect((await runShellCapture(page, `${swap} && sync`)).code).toBe(0)
 
-  await page.reload()
-  await ready(page)
-  expect(await runShellCapture(page, 'cat /etc/motd')).toEqual({
-    code: 0,
-    stdout: 'edited\n',
-    stderr: '',
-  })
+  for (const [edit, expected] of [
+    ['s/^LANG = .*/LANG = "C"/', 'C'],
+    ['/^LANG = /d', 'unset'],
+  ]) {
+    const save = `sed '${edit}' /etc.old/init.toml > /etc/init.toml && sync && cat /etc/init.toml`
+    const before = await runShellCapture(page, save)
+    expect(before.code).toBe(0)
+
+    await page.reload()
+    await ready(page)
+    const read = 'echo "${LANG-unset}"; cat /etc/motd /etc/init.toml'
+    expect(await runShellCapture(page, read)).toEqual({
+      code: 0,
+      stdout: `${expected}\nedited\n${before.stdout}`,
+      stderr: '',
+    })
+  }
 })

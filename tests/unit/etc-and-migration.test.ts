@@ -247,6 +247,12 @@ test.each(['etc/.draft', 'etc/motd'])('writeEtc names a directory at %s', async 
   expect(caught).toEqual(new Error(`Unexpected workspace entry at /${path}`))
 })
 
+test('init.toml defaults to UTF-8 without setting locale categories', () => {
+  const { env } = Bun.TOML.parse(DEFAULT_INIT_TOML) as { env: Record<string, string> }
+  expect(env.LANG).toBe('C.UTF-8')
+  expect(Object.keys(env).filter((key) => key.startsWith('LC_'))).toEqual([])
+})
+
 test('init.toml carries the terminal entry unchanged and within the termcap limit', () => {
   const { env } = Bun.TOML.parse(DEFAULT_INIT_TOML) as { env: Record<string, string> }
   expect(env.TERMCAP).toBe(DEFAULT_TERMCAP)
