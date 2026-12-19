@@ -12,9 +12,11 @@ import type { Runtime } from '@waffle-os/runtime'
 import type { Provisioner } from '../../src/session/provision'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
+import { WORKSPACE } from '../../src/session/storage'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { US_OPTION_SHIFT } from '../mac-keyboard'
+import { navigate } from './navigation'
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
@@ -53,7 +55,7 @@ export function shellUrl(url: string, mode: ShellModeValue): string {
 
 /** Boots `url` in Console mode (or `mode`) and waits for a ready shell prompt. */
 export async function open(page: Page, url = '/', mode: ShellModeValue = ShellMode.Console) {
-  await page.goto(shellUrl(url, mode))
+  await navigate(page, shellUrl(url, mode))
   await ready(page)
 }
 
@@ -96,6 +98,19 @@ export async function loaded(page: Page) {
     SESSION_MODULE.source,
     { timeout: 60_000 },
   )
+}
+
+/** Name of the directory with every volume, before the suffix of storage made since a clear. */
+const DISKS_PREFIX = 'waffle-disks'
+
+/** The OPFS directories that lead to the workspace's volume, read from a page of the site. */
+export async function volumePath(page: Page): Promise<readonly string[]> {
+  const disks = await page.evaluate(async (prefix) => {
+    const root = await navigator.storage.getDirectory()
+    for await (const name of root.keys()) if (name.startsWith(prefix)) return name
+    throw new Error('The site has no storage')
+  }, DISKS_PREFIX)
+  return [disks, WORKSPACE]
 }
 
 export async function sessionState(page: Page) {

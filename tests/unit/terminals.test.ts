@@ -70,7 +70,8 @@ function boot() {
   const state = { phase: Phase.Ready, bootId: BOOT_ID, closing: false }
   const console = new FakeIo()
   const session = {
-    canOpenTerminal: true,
+    canRequestTerminal: true,
+    terminalOpenError: undefined as string | undefined,
     state,
     console,
     writeInput: (bytes: Uint8Array) => console.send(bytes),
@@ -245,8 +246,8 @@ test('refusals out of order leave open windows alone and return their numbers in
   const openings = Array.from({ length: 4 }, () => terminals.open())
   await settled()
   await requests[3]!.open()
-  await requests[2]!.refuse()
   await requests[0]!.refuse()
+  await requests[2]!.refuse()
   await requests[1]!.open()
   expect(await Promise.all(openings)).toEqual([null, 'terminal-2', null, 'terminal-4'])
   expect(Array.from(titles)).toEqual([
@@ -273,7 +274,7 @@ test('shutdown cancels new windows quietly but keeps the reason for a real start
   await settled()
   await requests[0]!.open()
   await first
-  session.canOpenTerminal = false
+  session.canRequestTerminal = false
   await requests[1]!.refuse()
   expect(await waiting).toBeNull()
   expect(await terminals.open()).toBeNull()
@@ -422,4 +423,18 @@ test('in Console mode the console is the shell in view', async () => {
   expect(changes).toEqual([])
   await console.settle(Ready)
   expect(changes).toEqual([Ready])
+})
+
+test('a lost init channel explains a pending request and each new one while Ready', async () => {
+  const { terminals, requests, session, refusals, open } = boot()
+  const waiting = terminals.open()
+  await settled()
+  session.terminalOpenError = 'Init lifecycle channel disconnected.'
+  await requests[0]!.refuse()
+  expect(await waiting).toBeNull()
+  expect(await terminals.open()).toBeNull()
+  const message = 'Terminal 1 could not open. Init lifecycle channel disconnected.'
+  expect(refusals).toEqual([message, message])
+  expect(requests).toHaveLength(1)
+  expect(open).toEqual([])
 })

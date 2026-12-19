@@ -184,7 +184,7 @@ for (const mode of [PowerAction.Reboot, PowerAction.PowerOff]) {
     peer.send(JSON.stringify(failure) + '\n')
     const poweringDown = session.requestPowerAction(mode)
     expect(JSON.parse((await peer.readLine())!)).toMatchObject({ event: 'shutdown', mode })
-    expect(session.canOpenTerminal).toBe(false)
+    expect(session.canRequestTerminal).toBe(false)
     expect(await open()).toBeNull()
     expect(harness.boots[0]!.extraHandles).toHaveLength(2)
 
@@ -194,7 +194,7 @@ for (const mode of [PowerAction.Reboot, PowerAction.PowerOff]) {
     await Promise.all([poweringDown, closed])
     expect(failures).toEqual(['Missing shell'])
     await session.open()
-    expect(session.canOpenTerminal).toBe(true)
+    expect(session.canRequestTerminal).toBe(true)
     await session.close()
   })
 }

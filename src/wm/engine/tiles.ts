@@ -1,11 +1,12 @@
 import type { WindowRect } from '../contract'
-import { Direction, type DirectionValue } from './commands'
+import { Direction, Region, type DirectionValue, type RegionValue } from './commands'
 import { LayoutConst } from './geometry'
 import {
   MAX_SPLIT_RATIO,
   MIN_SPLIT_RATIO,
   nodeContains,
   removeLeaf,
+  splitArea,
   SplitAxis,
   SplitNodeKind,
   splitLeaf,
@@ -27,11 +28,37 @@ const MIN_TILE: Readonly<Record<SplitAxisValue, number>> = {
 /** Ratios closer than this are the same: steps there and back add up to a little more or less. */
 const SAME_RATIO = 1e-6
 
+/**
+ * How much of the desktop a window takes that is put along one of its edges. The halves that
+ * `Region` names are this share, for commands and drops alike.
+ */
+export const DESKTOP_EDGE_SHARE = 0.5
+
+/** The side of the desktop that a region is. */
+export const REGION_SIDE: Readonly<Record<RegionValue, DirectionValue>> = {
+  [Region.LeftHalf]: Direction.Left,
+  [Region.RightHalf]: Direction.Right,
+  [Region.TopHalf]: Direction.Up,
+  [Region.BottomHalf]: Direction.Down,
+}
+
 const SIDE_AXIS: Readonly<Record<DirectionValue, SplitAxisValue>> = {
   [Direction.Left]: SplitAxis.Horizontal,
   [Direction.Right]: SplitAxis.Horizontal,
   [Direction.Up]: SplitAxis.Vertical,
   [Direction.Down]: SplitAxis.Vertical,
+}
+
+/** Whether a window on that side of something comes before it. */
+function leadsOn(side: DirectionValue): boolean {
+  return side === Direction.Left || side === Direction.Up
+}
+
+/** The part of `area` on one `side` that a tile with `share` of it gets. */
+export function partOf(area: WindowRect, side: DirectionValue, share: number): WindowRect {
+  const leads = leadsOn(side)
+  const [first, second] = splitArea(area, SIDE_AXIS[side], leads ? share : 1 - share)
+  return leads ? first : second
 }
 
 /** The tree with windows `a` and `b` in each other's tile. */
@@ -56,9 +83,9 @@ export function placeTile(
 ): SplitNode | null {
   const rest = removeLeaf(root, id)
   if (rest === null) return null
-  const leads = side === Direction.Left || side === Direction.Up
-  const tile = { windowId: id, axis: SIDE_AXIS[side], leads }
-  return beside === null ? splitNode(rest, tile) : splitLeaf(rest, beside, tile)
+  const tile = { windowId: id, axis: SIDE_AXIS[side], leads: leadsOn(side) }
+  if (beside === null) return splitNode(rest, tile, DESKTOP_EDGE_SHARE)
+  return splitLeaf(rest, beside, tile)
 }
 
 export function sameTiles(a: SplitNode, b: SplitNode): boolean {

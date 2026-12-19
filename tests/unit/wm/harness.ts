@@ -21,6 +21,7 @@ import {
   type WindowStateFlagValue,
   type WmCommand,
 } from '../../../src/wm'
+import type { PlaceCommand } from '../../../src/wm/engine/commands'
 import type { Platform } from '@shaulavo/hotkeys'
 import { FakeDocument, type FakeElement } from './fake-dom'
 
@@ -191,7 +192,7 @@ export function rectOf(harness: EngineHarness, id: string) {
 }
 
 /** Puts the corner of a floating window at (`x`, `y`). */
-export function placeAt(id: string, x: number, y: number): WmCommand {
+export function placeAt(id: string, x: number, y: number): PlaceCommand {
   return { kind: WmCommandKind.Place, id, to: { kind: DestinationKind.Position, x, y } }
 }
 
