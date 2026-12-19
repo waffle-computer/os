@@ -14,13 +14,13 @@ export function intercept(fs: Filesystem, wrap: (root: RootedFilesystem) => void
 }
 
 // Installation is announced as soon as the link switches. Closing then interrupts cleanup.
-export function nextSettlement(fs: Filesystem) {
+export function nextSettlement(fs: Filesystem, ready = () => true) {
   const settled = Promise.withResolvers<void>()
   intercept(fs, (root) => {
     const unlink = root.unlink.bind(root)
     root.unlink = async (path, options) => {
       const result = await unlink(path, options)
-      if (path === CONTROL + '/pending') settled.resolve()
+      if (path === CONTROL + '/pending' && ready()) settled.resolve()
       return result
     }
   })

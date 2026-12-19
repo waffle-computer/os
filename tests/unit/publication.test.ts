@@ -44,7 +44,10 @@ function release(revision: string, names: readonly ReleaseUnit[]) {
 async function original() {
   const app = fixture(release('a', ['echo', 'clear']))
   await app.session.open()
-  const settled = nextSettlement(app.fs)
+  // Echo and clear can arrive in separate batches. Wait for the one that installed both.
+  const settled = nextSettlement(app.fs, () =>
+    app.session.listPrograms().every((unit) => unit.state.kind === 'installed'),
+  )
   await app.session.installProgram('base')
   await settled
   const { generation } = await app.session.status()
