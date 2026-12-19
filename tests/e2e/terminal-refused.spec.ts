@@ -79,7 +79,10 @@ test('the kernel refuses a full set of terminals and closing one makes room', as
   for (let count = 1; count < windows; count++) last = await openTerminalWindow(page, desktop)
   await command(page, 'echo full', 'full')
 
-  expect(await desktop.evaluate((d) => d.openNewTerminal())).toBeNull()
+  const refused = await desktop.evaluate((d) =>
+    Promise.all(Array.from({ length: 3 }, () => d.openNewTerminal())),
+  )
+  expect(refused).toEqual([null, null, null])
   const bar = confirmBar(page, NOTICE)
   await expect(bar.locator('.wos-confirm-title')).toHaveText(
     'Too many terminals are open. Close one to open another.',
@@ -89,8 +92,8 @@ test('the kernel refuses a full set of terminals and closing one makes room', as
   await expect(page.locator('.wos-win')).toHaveCount(windows)
 
   await windowFrame(page, last).locator('.wos-win-close').click()
-  await expect(windowFrame(page, last)).toHaveCount(0)
   const next = await openTerminalWindow(page, desktop)
+  await expect(windowFrame(page, last)).toHaveCount(0)
   await expect(windowFrame(page, next).locator('.wos-win-title')).toHaveText('Terminal 64')
   await command(page, 'echo back', 'back')
 })

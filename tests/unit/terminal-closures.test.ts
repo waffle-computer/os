@@ -1,3 +1,4 @@
+import { PowerAction } from '@waffle-os/runtime'
 import { expect, jest, spyOn, test } from 'bun:test'
 import { HostControlServer, LifecycleEvent } from '../../src/session/host-control'
 import type { ManagedTerminalPort } from '../../src/session/session'
@@ -203,4 +204,24 @@ test('losing init ends a wait even if the shell never reports an exit', async ()
   expect(await opening).toBeNull()
   expect(slots.closed()).toBe(1)
   await run.session.close()
+})
+
+test('a power request cancels the wait and its timer before another attempt', async () => {
+  const run = await boot()
+  jest.useFakeTimers()
+  try {
+    await closeWindow(run)
+    const slots = atLimit(run)
+    const opening = open(run)
+    await slots.refused()
+    expect(jest.getTimerCount()).toBe(1)
+    const poweringDown = run.session.requestPowerAction(PowerAction.Reboot)
+    expect(jest.getTimerCount()).toBe(0)
+    expect(await opening).toBeNull()
+    expect(slots.closed()).toBe(1)
+    await poweringDown
+  } finally {
+    jest.useRealTimers()
+    await run.session.close()
+  }
 })

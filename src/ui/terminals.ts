@@ -28,7 +28,7 @@ function refusal(number: number, reason?: string, code?: unknown): string {
  */
 interface TerminalWindow {
   readonly id: string
-  number: number
+  readonly number: number
   readonly mount: HTMLElement
   readonly early: EarlyInput
   /** Takes the keyboard until the view opens. */
@@ -110,6 +110,7 @@ export class Terminals {
   #recent: readonly string[] = []
   #nextId = 1
   #nextNumber = 1
+  readonly #returnedNumbers: number[] = []
   /** The boot whose terminals these are, until it stops. */
   #bootId: number | undefined
   #first: EarlyInput | undefined
@@ -202,6 +203,7 @@ export class Terminals {
     this.#bootId = bootId
     this.#nextId = 1
     this.#nextNumber = 1
+    this.#returnedNumbers.length = 0
     this.#consoleEnded = false
     this.#shell = ShellReadiness.Starting
     const session = this.#options.session()
@@ -277,7 +279,7 @@ export class Terminals {
 
   async #open(early: EarlyInput, first = false): Promise<string | null> {
     const session = this.#options.session()
-    if (!session || !isLive(session, session.state.bootId)) {
+    if (!session?.canOpenTerminal) {
       if (first) this.#first = undefined
       early.discard()
       return null
@@ -297,13 +299,9 @@ export class Terminals {
   #refused(term: TerminalWindow, reason?: string, code?: unknown): void {
     if (term.disposed) return
     this.#remove(term)
-    // A later window may already be in use. Change only its title, keeping its ID and input.
-    this.#nextNumber--
-    for (const later of this.#windows.values()) {
-      if (later.number <= term.number) continue
-      later.number--
-      this.#options.wm.setTerminalTitle(later.id, `${TERMINAL_TITLE_PREFIX}${later.number}`)
-    }
+    // The next request takes the lowest unused number. Other windows keep their titles.
+    this.#returnedNumbers.push(term.number)
+    this.#returnedNumbers.sort((a, b) => b - a)
     this.#options.refused(refusal(term.number, reason, code))
     const { focusedId } = this.#options.wm.engine
     if (this.#windows.size === 0 && focusedId === null) this.#options.noneOpened()
@@ -315,7 +313,7 @@ export class Terminals {
   }
 
   #add(early: EarlyInput): TerminalWindow {
-    const number = this.#nextNumber++
+    const number = this.#returnedNumbers.pop() ?? this.#nextNumber++
     const id = `${TERMINAL_ID_PREFIX}${this.#nextId++}`
     const title = `${TERMINAL_TITLE_PREFIX}${number}`
     const mount = document.createElement('div')
@@ -374,7 +372,7 @@ export class Terminals {
       return
     }
     if (!port) {
-      if (!isLive(session, bootId)) return this.#remove(term)
+      if (!session.canOpenTerminal || session.state.bootId !== bootId) return this.#remove(term)
       this.#refused(term)
       return
     }

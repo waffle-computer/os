@@ -938,14 +938,14 @@ export class Session {
     boot: BootedSystem,
     entry: TrackedTerminal,
     failure?: string,
-    errno?: number,
+    startup?: { readonly errno?: number },
   ): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
         if (this.booted !== boot || this.hostControl !== entry.hostControl) return
         // A close during the handshake kept the master until init replied. It is free now.
         if (entry.callerClosed) return this.terminalClosures.finish(entry.key)
-        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, { errno }))
+        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, startup))
         notifySafely(entry.onExited)
       }),
     )
@@ -972,18 +972,20 @@ export class Session {
     entry.closed = true
     this.terminals.delete(key)
     const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
-    this.finishTerminalDrain(boot, entry, failure?.error, failure?.errno)
+    this.finishTerminalDrain(boot, entry, failure?.error, failure)
   }
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
     if (this.booted !== boot || this.hostControl !== hostControl) return
     this.terminalClosures.clear()
+    const reason =
+      this.attempt.requestedPower === undefined ? 'Init lifecycle channel disconnected.' : undefined
     for (const entry of Array.from(this.terminals.values())) {
       if (entry.handshakeDone || entry.closed) continue
       entry.handshakeDone = true
       entry.closed = true
       this.terminals.delete(entry.key)
-      this.finishTerminalDrain(boot, entry, 'Init lifecycle channel disconnected.')
+      this.finishTerminalDrain(boot, entry, reason)
     }
   }
 
@@ -1038,14 +1040,19 @@ export class Session {
     return entry.drainPromise
   }
 
-  private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
+  /** Init stops accepting terminal requests before the guest finishes powering down. */
+  get canOpenTerminal(): boolean {
     return (
-      this.booted === boot &&
-      this.hostControl === hostControl &&
-      hostControl.lifecycleAvailable &&
+      this.booted !== undefined &&
+      this.hostControl?.lifecycleAvailable === true &&
+      this.attempt.requestedPower === undefined &&
       !this.closing &&
       this.state.phase === Phase.Ready
     )
+  }
+
+  private canAdmitExtraTerminal(boot: BootedSystem, hostControl: HostControlServer): boolean {
+    return this.booted === boot && this.hostControl === hostControl && this.canOpenTerminal
   }
 
   async openExtraTerminal(
@@ -1126,6 +1133,7 @@ export class Session {
       await boot.result.catch(ignore)
       return
     }
+    this.terminalClosures.clear()
     const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
     if (!sent) {
       await boot.forceStop().catch(() => {})

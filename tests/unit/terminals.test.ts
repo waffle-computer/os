@@ -70,6 +70,7 @@ function boot() {
   const state = { phase: Phase.Ready, bootId: BOOT_ID, closing: false }
   const console = new FakeIo()
   const session = {
+    canOpenTerminal: true,
     state,
     console,
     writeInput: (bytes: Uint8Array) => console.send(bytes),
@@ -118,7 +119,6 @@ function boot() {
   }
   const wm = {
     engine,
-    setTerminalTitle: (id: string, title: string) => titles.set(id, title),
     addTerminal: ({ id, title }: { readonly id: string; readonly title: string }) => {
       titles.set(id, title)
       open.push(id)
@@ -149,6 +149,7 @@ function boot() {
   }
   return {
     terminals,
+    session,
     requests,
     changes,
     state,
@@ -231,7 +232,7 @@ test('ordinary refusals keep their reason and a closed window stays silent', asy
   await requests[1]!.refuse()
   expect(refusals).toEqual([
     'Terminal 1 could not open. No tty left.',
-    'Terminal 1 could not open.',
+    'Terminal 2 could not open.',
   ])
   // The user closed this one first.
   await terminals.close('terminal-3')
@@ -239,7 +240,7 @@ test('ordinary refusals keep their reason and a closed window stays silent', asy
   expect(refusals).toHaveLength(2)
 })
 
-test('refusals out of order leave consecutive titles without changing window identities', async () => {
+test('refusals out of order leave open windows alone and return their numbers in order', async () => {
   const { terminals, requests, titles } = boot()
   const openings = Array.from({ length: 4 }, () => terminals.open())
   await settled()
@@ -249,14 +250,38 @@ test('refusals out of order leave consecutive titles without changing window ide
   await requests[1]!.open()
   expect(await Promise.all(openings)).toEqual([null, 'terminal-2', null, 'terminal-4'])
   expect(Array.from(titles)).toEqual([
-    ['terminal-2', 'Terminal 1'],
-    ['terminal-4', 'Terminal 2'],
+    ['terminal-2', 'Terminal 2'],
+    ['terminal-4', 'Terminal 4'],
   ])
   await terminals.close('terminal-2')
-  const next = terminals.open()
+  const next = Array.from({ length: 3 }, () => terminals.open())
   await settled()
-  await requests[4]!.open()
-  expect(titles.get((await next)!)).toBe('Terminal 3')
+  for (const request of requests.slice(4)) await request.open()
+  await Promise.all(next)
+  expect(Array.from(titles.values())).toEqual([
+    'Terminal 4',
+    'Terminal 1',
+    'Terminal 3',
+    'Terminal 5',
+  ])
+})
+
+test('shutdown cancels new windows quietly but keeps the reason for a real startup failure', async () => {
+  const { terminals, requests, session, refusals, open } = boot()
+  const first = terminals.open()
+  const waiting = terminals.open()
+  await settled()
+  await requests[0]!.open()
+  await first
+  session.canOpenTerminal = false
+  await requests[1]!.refuse()
+  expect(await waiting).toBeNull()
+  expect(await terminals.open()).toBeNull()
+  expect(requests).toHaveLength(2)
+  expect(refusals).toEqual([])
+  requests[0]!.failShell('Missing shell')
+  expect(refusals).toEqual(['Terminal 1 could not open. Missing shell.'])
+  expect(open).toEqual([])
 })
 
 test('shell startup failures use the WASI code even if the text says otherwise', async () => {
