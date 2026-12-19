@@ -311,12 +311,15 @@ describe('random typists', () => {
         const { keymaps } = typist
         const typed = typist.type(code, held)
         if (!typed || key === null) continue
+        const what = { seed, count, keyboard: typist.keyboard.name, system, code, held }
         // Option with a character that is not ASCII is Alt with that key, outside a text field.
         if (typed.masks.depressed & XkbModBit.Mod1) {
-          expect(typist.keymaps).toBe(keymaps)
+          const letter = keyOf(typist.keyboard, system, code, {}) ?? ''
+          const isNamed = /^[a-z]$/.test(letter)
+          const got = isNamed ? typed.got?.toLowerCase() : typist.keymaps
+          expect({ ...what, got }).toEqual({ ...what, got: isNamed ? letter : keymaps })
           continue
         }
-        const what = { seed, count, keyboard: typist.keyboard.name, system, code, held }
         expect({ ...what, got: typed.got }).toEqual({ ...what, got: key === DEAD_KEY ? null : key })
       }
     })
