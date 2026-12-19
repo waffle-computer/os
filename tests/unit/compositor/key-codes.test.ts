@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { xkbKeymap } from '../../../src/compositor/xkb-keymap'
 import { DOM_CODE_TO_EVDEV, KeyboardLayout, mapKeyboardCodeToEvdev } from '../../../src/wm'
 import { KEYS_FOR_APPS, KEYS_LEFT_OUT } from '../wm/browser-key-codes'
+import { isKeysymName } from './keysym-names'
 import { XkbReader } from './xkb-reader'
 
 const NO_MODIFIERS = { depressed: 0, latched: 0, locked: 0, group: 0 }
@@ -21,4 +22,10 @@ test('every key that apps get has a symbol in their keymap', () => {
       symbol: 'NoSymbol',
     })
   }
+})
+
+test.each([true, false])('a keymap names only symbols that exist, with Num Lock: %p', (numLock) => {
+  const { symbols } = new XkbReader(xkbKeymap(new KeyboardLayout(numLock)))
+  expect(Array.from(symbols).filter((name) => !isKeysymName(name))).toEqual([])
+  expect(isKeysymName('PrintScreen')).toBe(false)
 })

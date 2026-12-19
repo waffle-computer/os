@@ -1,10 +1,13 @@
 import {
   DOM_CODE_TO_EVDEV,
   KEY_LEVELS,
+  KEYPAD_KEYS,
   KeyLevel,
+  KeypadState,
   LayoutGroup,
   type KeyboardLayout,
   type KeyCharacters,
+  type KeypadTypes,
 } from '../wm'
 
 /** XKB numbers keys from here, above the evdev codes that `wl_keyboard.key` has. */
@@ -123,8 +126,8 @@ const OTHER_KEYS: Readonly<Record<string, readonly [name: string, symbols: strin
   MetaRight: ['RWIN', 'Super_R'],
 }
 
-/** The XKB names of the keypad keys that type, and the symbols of those that do more without Num Lock. */
-const KEYPAD_KEYS: Readonly<Record<string, readonly [name: string, unlocked?: string]>> = {
+/** The XKB names of the keypad keys that type, and the symbols of those that can move the cursor too. */
+const KEYPAD_KEY_NAMES: Readonly<Record<string, readonly [name: string, unlocked?: string]>> = {
   Numpad0: ['KP0', 'KP_Insert'],
   Numpad1: ['KP1', 'KP_End'],
   Numpad2: ['KP2', 'KP_Down'],
@@ -160,12 +163,18 @@ const ASCII_DIGIT = /^[0-9]$/
 const RIGHT_ALT = 'AltRight'
 const RIGHT_ALT_NAME = 'RALT'
 
+type ModifierBits = readonly (readonly [bit: number, name: string])[]
 /** The modifier of each bit of a level. */
-const LEVEL_MODIFIERS = [
+const LEVEL_MODIFIERS: ModifierBits = [
   [KeyLevel.Shift, 'Shift'],
   [KeyLevel.Third, 'LevelThree'],
   [KeyLevel.Caps, 'Lock'],
-] as const
+]
+const KEYPAD_MODIFIERS: ModifierBits = [
+  [KeypadState.Shift, 'Shift'],
+  [KeypadState.NumLock, 'NumLock'],
+]
+const KEYPAD_TYPE = 'KEYPAD'
 const VIRTUAL_MODIFIERS = 'virtual_modifiers NumLock,Alt,Super,LevelThree;'
 
 /** The numbers below 8 that have no bits but these, which are the levels that such keys have. */
@@ -175,8 +184,8 @@ function levelsWithin(bits: number): readonly number[] {
   )
 }
 
-function modifierNames(level: number): string {
-  const names = LEVEL_MODIFIERS.flatMap(([bit, name]) => (level & bit ? [name] : []))
+function modifierNames(modifiers: ModifierBits, state: number): string {
+  const names = modifiers.flatMap(([bit, name]) => (state & bit ? [name] : []))
   return names.join('+') || 'none'
 }
 
@@ -185,9 +194,9 @@ const typeName = (bits: number) => `CHARACTERS_${bits}`
 /** A key type for each set of modifiers, so that a key uses up only those that change it. */
 function keyType(bits: number): string {
   const maps = levelsWithin(bits).map(
-    (level, index) => `map[${modifierNames(level)}] = Level${index + 1};`,
+    (level, index) => `map[${modifierNames(LEVEL_MODIFIERS, level)}] = Level${index + 1};`,
   )
-  return `type "${typeName(bits)}" { modifiers = ${modifierNames(bits)}; ${maps.join(' ')} };`
+  return `type "${typeName(bits)}" { modifiers = ${modifierNames(LEVEL_MODIFIERS, bits)}; ${maps.join(' ')} };`
 }
 
 /**
@@ -219,51 +228,77 @@ function groupText(characters: KeyCharacters, group: number): string {
 }
 
 /** A key with one group types the same in both. */
-function characterKey(layout: KeyboardLayout, code: string, name: string): string {
+function keyText(
+  layout: KeyboardLayout,
+  code: string,
+  name: string,
+  write: (characters: KeyCharacters, group: number) => string,
+): string {
   const typed = layout.characters(code, LayoutGroup.Typed)!
   const us = layout.characters(code, LayoutGroup.Us)!
   const isSame = typed.every((character, level) => character === us[level])
   const groups = (isSame ? [us] : [typed, us]).map((characters, index) =>
-    groupText(characters, index + 1),
+    write(characters, index + 1),
   )
   return `key <${name}> { ${groups.join(', ')} };`
 }
 
-function keypadSymbol(character: string): string {
+function keypadSymbol(character: string | null): string {
+  if (character === null) return symbolOf(null)
   if (ASCII_DIGIT.test(character)) return `KP_${character}`
   return KEYPAD_SYMBOLS[character] ?? symbolOf(character)
 }
 
-function keypadKey(code: string, character: string): string {
-  const [name, unlocked] = KEYPAD_KEYS[code]!
-  const symbol = keypadSymbol(character)
-  if (unlocked === undefined) return `key <${name}> { [ ${symbol} ] };`
-  return `key <${name}> { type="KEYPAD", symbols[Group1]=[${unlocked}, ${symbol}] };`
+/** Where the keypad always types, its keys have nothing else. */
+function keypadKey(layout: KeyboardLayout, code: string): string {
+  const [name, cursorKey] = KEYPAD_KEY_NAMES[code]!
+  const hasTwoUses = cursorKey !== undefined && layout.keypadTypes.includes(false)
+  const [type, others] = hasTwoUses ? [KEYPAD_TYPE, [cursorKey]] : ['ONE_LEVEL', []]
+  return keyText(layout, code, name, (characters, group) => {
+    const symbols = others.concat(keypadSymbol(characters[KeyLevel.Base]!))
+    return `type[Group${group}]="${type}", symbols[Group${group}]=[${symbols.join(', ')}]`
+  })
+}
+
+/**
+ * When the keypad types, as a key type. Shift counts as used up only where it changes that, so
+ * Shift and an arrow of the keypad select text where the system has it so.
+ */
+function keypadType(types: KeypadTypes): string {
+  const maps = types.map((isTyping, state) => {
+    const names = modifierNames(KEYPAD_MODIFIERS, state)
+    const isShiftFree = types[state ^ KeypadState.Shift] === isTyping
+    const keep = state & KeypadState.Shift && isShiftFree ? ` preserve[${names}] = Shift;` : ''
+    return `map[${names}] = Level${isTyping ? 2 : 1};${keep}`
+  })
+  return `type "${KEYPAD_TYPE}" { modifiers = Shift+NumLock; ${maps.join(' ')} };`
 }
 
 const KEYCODES = Object.entries(CHARACTER_KEY_NAMES)
   .concat(
-    Object.entries({ ...OTHER_KEYS, ...KEYPAD_KEYS }).map(([code, [name]]) => [code, name]),
+    Object.entries({ ...OTHER_KEYS, ...KEYPAD_KEY_NAMES }).map(([code, [name]]) => [code, name]),
     [[RIGHT_ALT, RIGHT_ALT_NAME]],
   )
   .map(([code, name]) => `<${name}> = ${DOM_CODE_TO_EVDEV[code]! + XKB_KEYCODE_OFFSET};`)
 
-const HEADER = `xkb_keycodes "evdev" {
+const KEYCODE_SECTION = `xkb_keycodes "evdev" {
 minimum = 8;
 maximum = 255;
 ${KEYCODES.join('\n')}
 <LVL3> = ${THIRD_LEVEL_KEYCODE};
-};
-xkb_types "waffle" {
+};`
+
+const typeSection = (keypadTypes: KeypadTypes) => `xkb_types "waffle" {
 ${VIRTUAL_MODIFIERS}
 type "ONE_LEVEL" { modifiers = none; };
 type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; };
-type "KEYPAD" { modifiers = NumLock; map[NumLock] = Level2; };
+${keypadType(keypadTypes)}
 ${levelsWithin(KEY_LEVELS - 1)
   .map(keyType)
   .join('\n')}
-};
-xkb_compatibility "waffle" {
+};`
+
+const COMPATIBILITY_SECTION = `xkb_compatibility "waffle" {
 ${VIRTUAL_MODIFIERS}
 interpret.useModMapMods = AnyLevel;
 interpret Shift_L+AnyOf(all) { action = SetMods(modifiers=Shift); };
@@ -286,14 +321,16 @@ const OTHER_KEY_SYMBOLS = Object.values(OTHER_KEYS).map(
 /** The keymap that `wl_keyboard` gives to apps. Its groups are those of `LayoutGroup`. */
 export function xkbKeymap(layout: KeyboardLayout): string {
   const characterKeys = Object.entries(CHARACTER_KEY_NAMES).map(([code, name]) =>
-    characterKey(layout, code, name),
+    keyText(layout, code, name, groupText),
   )
-  const keypadKeys = Array.from(layout.keypad, ([code, character]) => keypadKey(code, character))
+  const keypadKeys = KEYPAD_KEYS.map((code) => keypadKey(layout, code))
   const [rightAlt, altKeys, thirdLevelKeys] = layout.hasThirdLevelKey
     ? ['ISO_Level3_Shift', '<LALT>', `<LVL3>, <${RIGHT_ALT_NAME}>`]
     : ['Alt_R', `<LALT>, <${RIGHT_ALT_NAME}>`, '<LVL3>']
   return `xkb_keymap {
-${HEADER}
+${KEYCODE_SECTION}
+${typeSection(layout.keypadTypes)}
+${COMPATIBILITY_SECTION}
 xkb_symbols "waffle" {
 name[Group1] = "Typed";
 name[Group2] = "English (US)";

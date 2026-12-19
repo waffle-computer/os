@@ -1,9 +1,13 @@
 import type { WindowRect } from './contract'
 import {
+  KEYPAD_KEYS,
   KeyboardLayout,
   KeyLevel,
+  KeypadState,
   LayoutGroup,
+  RightAlt,
   type LayoutGroupValue,
+  type RightAltValue,
   type TypedKey,
 } from './keyboard-layout'
 import { isCharacter, NO_CHARACTER_KEY, typesWithOption } from './option-key'
@@ -257,10 +261,25 @@ export interface ModifierMasks {
   readonly group: number
 }
 
-const ALT_GRAPH_KEY = 'AltGraph'
 const RIGHT_ALT_CODE = 'AltRight'
-/** The keypad keys that type with Num Lock on, and move the cursor or edit with it off. */
+const RIGHT_ALT_ROLES = Object.values(RightAlt)
+const KEYPAD_CODES = new Set(KEYPAD_KEYS)
+/** The keys of the keypad with two uses. */
 const NUM_LOCK_CODE = /^Numpad(\d|Decimal)$/
+/** What `KeyboardEvent.key` is for them while they do not type. */
+const CURSOR_KEYS: ReadonlySet<string> = new Set([
+  'Insert',
+  'End',
+  'ArrowDown',
+  'PageDown',
+  'ArrowLeft',
+  'Clear',
+  'ArrowRight',
+  'Home',
+  'ArrowUp',
+  'PageUp',
+  'Delete',
+])
 /** What `KeyboardEvent.keyCode` is for the keys with Latin letters, which is their capital. */
 const LETTER_KEY_CODES = { First: 65, Last: 90 } as const
 const SHORTCUT_MODIFIERS = XkbModBit.Control | XkbModBit.Mod1 | XkbModBit.Mod4
@@ -272,12 +291,11 @@ function levelOf({ depressed, locked }: ModifierMasks): number {
   return shift | third | caps
 }
 
-/**
- * Whether Num Lock counts for this key. The browser knows better than its state: on a Mac the keypad
- * always types, and elsewhere Shift can turn Num Lock around.
- */
-function hasNumLock(event: KeyEventLike): boolean {
-  return NUM_LOCK_CODE.test(event.code) ? isCharacter(event.key) : event.getModifierState('NumLock')
+/** Whether a key of the keypad with two uses types, or `null` if the press is no such key. */
+function typesOnKeypad({ code, key }: KeyEventLike): boolean | null {
+  if (!NUM_LOCK_CODE.test(code)) return null
+  if (isCharacter(key)) return true
+  return CURSOR_KEYS.has(key) ? false : null
 }
 
 /**
@@ -297,13 +315,16 @@ export interface KeyboardStateOptions {
 
 /** The keys that are held, and what the keyboard types. */
 export class KeyboardStateTracker {
-  readonly layout = new KeyboardLayout()
+  readonly layout: KeyboardLayout
   readonly #options: KeyboardStateOptions
   readonly #heldCodes = new Map<string, number>()
+  /** What the right Alt key was at its last press, if the browser said so. */
+  #rightAlt: RightAltValue | null = null
   #group: LayoutGroupValue = LayoutGroup.Typed
 
   constructor(options: KeyboardStateOptions) {
     this.#options = options
+    this.layout = new KeyboardLayout(!options.isMac)
   }
 
   get heldKeycodes(): number[] {
@@ -317,21 +338,39 @@ export class KeyboardStateTracker {
     const evdev = mapKeyboardCodeToEvdev(code)
     if (evdev === null || this.#heldCodes.has(code)) return null
     this.#heldCodes.set(code, evdev)
-    if (code === RIGHT_ALT_CODE && key === ALT_GRAPH_KEY) this.layout.addThirdLevelKey()
-    const masks = this.deriveModifiers(event)
+    if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
+    const masks = this.#pressKeypad(event, this.deriveModifiers(event))
     this.#group = this.layout.press(this.#typedKey(event, masks))
     return { evdev, masks: { ...masks, group: this.#group } }
+  }
+
+  /** Has the layout learn when the keypad types. Returns the modifiers with which it does. */
+  #pressKeypad(event: KeyEventLike, masks: ModifierMasks): ModifierMasks {
+    const isTyping = typesOnKeypad(event)
+    if (isTyping === null) return masks
+    const hasNumLock = (masks.locked & XkbModBit.Mod2) !== 0
+    // Num Lock alone always types. Windows lets go of Shift before a press that it turned around.
+    const isTurned = hasNumLock && !isTyping
+    const depressed = isTurned ? masks.depressed | XkbModBit.Shift : masks.depressed
+    const shift = depressed & XkbModBit.Shift ? KeypadState.Shift : 0
+    this.layout.pressKeypad(shift | (hasNumLock ? KeypadState.NumLock : 0), isTyping)
+    return { ...masks, depressed }
+  }
+
+  #pressRightAlt(key: string): void {
+    this.#rightAlt = RIGHT_ALT_ROLES.find((role) => role === key) ?? null
+    if (this.#rightAlt) this.layout.pressRightAlt(this.#rightAlt)
   }
 
   #typedKey(event: KeyEventLike, masks: ModifierMasks): TypedKey {
     return {
       code: event.code,
-      level: levelOf(masks),
+      level: KEYPAD_CODES.has(event.code) ? KeyLevel.Base : levelOf(masks),
       character: this.#characterOf(event, masks),
       isShortcut: (masks.depressed & SHORTCUT_MODIFIERS) !== 0,
       shortcutLetter: shortcutLetterOf(event),
-      // A Mac does so with Command.
-      mayOmitShift: this.#options.isMac && event.metaKey,
+      hasCommand: this.#options.isMac && event.metaKey,
+      rightAlt: this.#heldCodes.has(RIGHT_ALT_CODE) ? this.#rightAlt : null,
     }
   }
 
@@ -382,14 +421,14 @@ export class KeyboardStateTracker {
 
     let locked = 0
     if (event.getModifierState('CapsLock')) locked |= XkbModBit.Lock
-    if (hasNumLock(event)) locked |= XkbModBit.Mod2
+    if (event.getModifierState('NumLock')) locked |= XkbModBit.Mod2
     return { depressed, latched: 0, locked, group: this.#group }
   }
 
   #isThirdLevel(event: KeyEventLike): boolean {
     const { isMac, takesText } = this.#options
     if (isMac) return typesWithOption(event, takesText())
-    if (event.getModifierState(ALT_GRAPH_KEY)) return true
+    if (event.getModifierState(RightAlt.ThirdLevel)) return true
     return this.layout.hasThirdLevelKey && this.#heldCodes.has(RIGHT_ALT_CODE)
   }
 }

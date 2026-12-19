@@ -28,6 +28,26 @@ describe.each(Object.values(System))('the keypad on %s', (system) => {
       return [code, press.got ?? press.symbol]
     })
     expect(got).toEqual(want)
+    // Only on Linux Shift types without Num Lock, so elsewhere one press shows that it does not.
+    const isNews = system === System.Windows && held === SHIFT
+    expect(typist.keymaps).toBe(isNews ? 1 : 0)
+  })
+
+  const OTHERS = [
+    { code: 'ShiftLeft', key: 'Shift' },
+    { code: 'KeyA', key: 'a' },
+    { code: 'Numpad2', key: '2' },
+    { code: 'NumpadAdd', key: '+' },
+  ]
+  test.each(OTHERS)('keeps Num Lock as it is while $code goes down and up', ({ code, key }) => {
+    const typist = new Typist(US, system)
+    const held = system === System.Mac ? {} : NUM_LOCK
+    const isOn = held === NUM_LOCK
+    const { symbols, numLock } = typist.holdOnKeypad('Numpad1', [code, key], held)
+    expect(numLock).toEqual([isOn, isOn, isOn, isOn])
+    // Shift turns Num Lock around for a key that is held too, as on any Linux desktop.
+    const isTurned = isOn && code === 'ShiftLeft'
+    expect(symbols).toEqual(['KP_1', isTurned ? 'KP_End' : 'KP_1', 'KP_1', 'KP_1'])
     expect(typist.keymaps).toBe(0)
   })
 })
@@ -41,6 +61,23 @@ describe('the keypad', () => {
     expect(symbols(System.Windows, NUM_LOCK)).toBe('KP_1')
     expect(symbols(System.Windows, {})).toBe('KP_End')
     expect(symbols(System.Mac, {})).toBe('KP_1')
+  })
+
+  test('lets apps select text with Shift and its arrows where Shift does not type', () => {
+    const used = (system: SystemValue, held: Held) =>
+      new Typist(US, system).typeOnKeypad('Numpad4', held).used & XkbModBit.Shift
+    expect(used(System.Windows, SHIFT)).toBe(0)
+    expect(used(System.Windows, { ...NUM_LOCK, ...SHIFT })).toBe(XkbModBit.Shift)
+    expect(used(System.Linux, SHIFT)).toBe(XkbModBit.Shift)
+    expect(used(System.Mac, SHIFT)).toBe(0)
+  })
+
+  test('learns once that a system types digits without Num Lock', () => {
+    const typist = new Typist(US, System.Linux)
+    const digits = () => [{}, SHIFT].map((held) => typist.press('Numpad1', '1', held).symbol)
+    expect(digits()).toEqual(['KP_1', 'KP_1'])
+    expect(digits()).toEqual(['KP_1', 'KP_1'])
+    expect(typist.keymaps).toBe(1)
   })
 
   test('has the decimal comma of the layout after one keymap', () => {

@@ -290,6 +290,12 @@ function keypadTypes(system: SystemValue, { shift = false, numLock = false }: He
   return system === System.Linux ? numLock !== shift : numLock && !shift
 }
 
+/** Windows lets go of Shift before a press that it turns around with Num Lock on. */
+export function keypadHeld(system: SystemValue, held: Held): Held {
+  const isTurned = system === System.Windows && held.numLock && held.shift
+  return isTurned ? { ...held, shift: false } : held
+}
+
 /** The `key` of a press on the keypad. */
 export function keypadKeyOf(
   { decimal = '.' }: Keyboard,
@@ -354,6 +360,12 @@ export function keyCodeOf(
   const hasSign = hasLatinLetters(keyboard) || keyboard.signKeys?.includes(code)
   if (hasSign && ASCII_SIGN.test(plain)) named.push(plain)
   return keyCodeOfCharacter(named[0] ?? us)
+}
+
+/** The `key` of the right Alt key outside a Mac, which is AltGr where it has characters. */
+export function rightAltOf({ keys }: Keyboard): 'Alt' | 'AltGraph' {
+  const hasThirdLevel = Object.values(keys).some((all) => Array.from(all).length > THIRD_LEVEL)
+  return hasThirdLevel ? 'AltGraph' : 'Alt'
 }
 
 /** Stands for the sign or foreign letter that Option makes of a key on a Mac. */

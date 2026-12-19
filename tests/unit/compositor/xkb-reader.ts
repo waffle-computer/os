@@ -30,6 +30,8 @@ interface KeyType {
   readonly modifiers: number
   /** The index of the symbol for each mix of those modifiers. */
   readonly levels: ReadonlyMap<number, number>
+  /** The modifiers that such a mix does not use up. */
+  readonly kept: ReadonlyMap<number, number>
 }
 
 interface KeyGroup {
@@ -50,9 +52,14 @@ function readType(body: string): KeyType {
     body.matchAll(/map\[([^\]]+)\] = Level(\d+)/g),
     ([, names, level]) => [maskOf(names!), Number(level) - 1] as const,
   )
+  const preserves = Array.from(
+    body.matchAll(/preserve\[([^\]]+)\] = ([^;]+);/g),
+    ([, names, kept]) => [maskOf(names!), maskOf(kept!)] as const,
+  )
   return {
     modifiers: maskOf(/modifiers = ([^;]+);/.exec(body)![1]!),
     levels: new Map(maps),
+    kept: new Map(preserves),
   }
 }
 
@@ -69,6 +76,8 @@ function readGroups(body: string): readonly KeyGroup[] {
 }
 
 export class XkbReader {
+  /** Every symbol that the keymap names. */
+  readonly symbols: ReadonlySet<string>
   readonly #types: ReadonlyMap<string, KeyType>
   readonly #names: ReadonlyMap<number, string>
   readonly #keys: ReadonlyMap<string, readonly KeyGroup[]>
@@ -92,6 +101,9 @@ export class XkbReader {
         readGroups(body!),
       ]),
     )
+    const onKeys = Array.from(this.#keys.values()).flat()
+    const inActions = Array.from(keymap.matchAll(/^interpret (\w+)\+/gm), ([, symbol]) => symbol!)
+    this.symbols = new Set(onKeys.flatMap(({ symbols }) => symbols).concat(inActions))
   }
 
   #groupOf(evdev: number, { group }: ModifierMasks): KeyGroup {
@@ -107,6 +119,13 @@ export class XkbReader {
     const { type, symbols } = this.#groupOf(evdev, masks)
     const { modifiers, levels } = this.#types.get(type)!
     return symbols[levels.get((depressed | locked) & modifiers) ?? 0] ?? 'NoSymbol'
+  }
+
+  /** The modifiers that the key's type counts as used up. */
+  used(evdev: number, masks: ModifierMasks): number {
+    const { depressed, locked } = masks
+    const { modifiers, kept } = this.#types.get(this.#groupOf(evdev, masks).type)!
+    return modifiers & ~(kept.get((depressed | locked) & modifiers) ?? 0)
   }
 
   /**

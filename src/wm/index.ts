@@ -123,12 +123,14 @@ export {
   type TextInputCommit,
 } from './input'
 export {
-  CHARACTER_KEYS,
   KEY_LEVELS,
+  KEYPAD_KEYS,
   KeyboardLayout,
   KeyLevel,
+  KeypadState,
   LayoutGroup,
   type KeyCharacters,
+  type KeypadTypes,
   type LayoutGroupValue,
 } from './keyboard-layout'
 export { NO_CHARACTER_KEY, isCharacter } from './option-key'
