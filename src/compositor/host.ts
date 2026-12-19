@@ -32,7 +32,7 @@ import { GpuHost } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
 import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
-import { PopupLayer, type MountedPopup } from './popup-layer'
+import { placeOnPage, PopupLayer, type MountedPopup, type PlaceOnPage } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
@@ -85,6 +85,8 @@ export interface WorkerPort {
   postMessage(message: WorkerInMessage, transfer?: Transferable[]): void
   terminate(): void
 }
+
+const CORNER = { x: 0, y: 0 } as const
 
 /** The window manager as the compositor sees it. */
 export interface CompositorWmPort {
@@ -363,7 +365,7 @@ export class CompositorHost {
       ...options.output,
     }
     this.#popups = new PopupLayer(overlayRoot, output, {
-      windowOrigin: (windowKey) => this.#windowOrigin(windowKey),
+      windowPlace: (windowKey) => this.#windowPlace(windowKey),
       tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
     })
     this.#worker.postMessage(
@@ -956,13 +958,10 @@ export class CompositorHost {
     this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
   }
 
-  /** Where the window geometry of a window starts on the page: popups are placed from there. */
-  #windowOrigin(windowKey: string): { x: number; y: number } {
+  /** Where the window geometry of a window is on the page: popups are placed from there. */
+  #windowPlace(windowKey: string): PlaceOnPage | null {
     const win = this.#windowBySurface.get(windowKey)
-    if (!win) return { x: 0, y: 0 }
-    const { left, top } = win.surfaceHost.getBoundingClientRect()
-    const window = this.#trees.windowOf(windowKey)
-    return { x: left + (window?.x ?? 0), y: top + (window?.y ?? 0) }
+    return win ? placeOnPage(win.surfaceHost, this.#trees.windowOf(windowKey) ?? CORNER) : null
   }
 
   #registerToplevel(snapshot: ToplevelRegistration): void {

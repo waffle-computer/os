@@ -380,6 +380,8 @@ function handleXdgPopup(
     }
     const idx = conn.popupStack.indexOf(popup)
     if (idx >= 0) conn.popupStack.splice(idx, 1)
+    // After a dismissal the client may still have made popups from this one.
+    conn.dismissPopupsOn(popup.xdgSurface)
     if (!popup.dismissed) conn.popupClosed(popup)
     destroyXdgPopup(popup)
     conn.destroyClientObject(obj.id)

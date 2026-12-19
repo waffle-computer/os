@@ -5,11 +5,14 @@ import {
   buildPopupFarAwayGuestWasm,
   buildPopupLeftBehindGuestWasm,
   buildPopupMoveGuestWasm,
+  buildPopupsAtOnceGuestWasm,
   buildPopupSubsurfaceGuestWasm,
   POPUP_MOVE,
   POPUP_OPENS_AT,
   POPUP_SIZE,
 } from './popup-guests'
+import { FIRST_TERMINAL } from './desktop'
+import { PHONE, snapshot, swipeHandle } from './phone'
 import { clickWindow, runGuest, shownSurfaces } from './shown-surfaces'
 import { test } from './workspace'
 
@@ -45,8 +48,7 @@ test('a popup moves to where its client repositions it', async ({ page }) => {
   await expect
     .poll(() => shownSurfaces(page))
     .toEqual({ 10: ['10 red at 0,0'], 50: ['50 blue at 0,0'] })
-  // A window that opens still rises into place, and its popup follows once it is there.
-  await expect.poll(() => popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
+  expect(await popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
   await clickWindow(page)
   await expect
     .poll(() => shownSurfaces(page))
@@ -101,4 +103,72 @@ test('a popup leaves with its window', async ({ page }) => {
 
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')
+})
+
+interface Point {
+  readonly x: number
+  readonly y: number
+}
+
+/** Records every place where the page draws a popup, by its surface, from its next load on. */
+async function recordPopups(page: Page): Promise<() => Promise<Record<string, readonly Point[]>>> {
+  await page.addInitScript((selector) => {
+    const places: Record<string, Point[]> = {}
+    const look = () => {
+      for (const popup of document.querySelectorAll<HTMLElement>(`${selector}:not([hidden])`)) {
+        const { x, y } = popup.getBoundingClientRect()
+        const seen = (places[popup.dataset.surface!] ??= [])
+        if (seen.at(-1)?.x !== x || seen.at(-1)?.y !== y) seen.push({ x, y })
+      }
+      requestAnimationFrame(look)
+    }
+    look()
+    Reflect.set(globalThis, 'popupPlaces', places)
+  }, POPUP)
+  return () => page.evaluate(() => Reflect.get(globalThis, 'popupPlaces'))
+}
+
+/** So little of the page is left beside these popups that they have to move to fit on it. */
+const MENU_ROOM = 20
+const SUBMENU_ROOM = 10
+
+for (const [screen, options] of [
+  ['a desktop', {}],
+  ['a phone', PHONE],
+] as const) {
+  test.describe(`on ${screen}`, () => {
+    test.use(options)
+
+    test('popups that open with their window and menu are where they belong from the start', async ({
+      page,
+    }) => {
+      const places = await recordPopups(page)
+      const { width, height } = page.viewportSize()!
+      const leaving = (room: number) => ({ width: width - room, height: height - room })
+      await runGuest(
+        page,
+        await buildPopupsAtOnceGuestWasm(leaving(MENU_ROOM), leaving(SUBMENU_ROOM)),
+      )
+      await expect(page.locator(`${POPUP}[data-surface="60"]`)).toBeVisible()
+      const window = (await page.locator('.wayland-window .wayland-surface-host').boundingBox())!
+      const menu = { x: Math.min(window.x, MENU_ROOM), y: Math.min(window.y, MENU_ROOM) }
+      const submenu = { x: Math.min(menu.x, SUBMENU_ROOM), y: Math.min(menu.y, SUBMENU_ROOM) }
+      expect(await places()).toEqual({ 50: [menu], 60: [submenu] })
+    })
+  })
+}
+
+test.describe('on a phone', () => {
+  test.use(PHONE)
+
+  test('a popup shows with its app only', async ({ page }) => {
+    await runGuest(page, await buildPopupMoveGuestWasm())
+    await expect(page.locator(POPUP)).toBeVisible()
+    await swipeHandle(page, 240, 0)
+    await expect.poll(async () => (await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
+    await expect(page.locator(POPUP)).toBeHidden()
+    await swipeHandle(page, -240, 0)
+    await expect(page.locator(POPUP)).toBeVisible()
+    expect(await popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
+  })
 })

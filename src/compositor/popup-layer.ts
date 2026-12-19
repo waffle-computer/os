@@ -15,11 +15,13 @@ export interface MountedPopup {
   readonly root: HTMLElement
   /** Holds the canvases of the popup's surface tree. */
   readonly surfaceHost: HTMLElement
-  /** Where it is, from the window geometry of its parent. */
+  /** Where it goes, from the window geometry of its parent. */
   geometry: Rect
-  /** Where it starts on the page, in whole pixels, as the client counts in those. */
-  origin: Point
-  /** What its client last asked for, and where it was told that this puts the popup. */
+  /** Where it is, or `null` until it shows its first frame. */
+  place: PlaceOnPage | null
+  /** What its client last asked for, while the parent is not in its place yet. */
+  waiting: PopupPlacementRequest | null
+  /** What its client had an answer to last, and where it was told that this puts the popup. */
   placed: { readonly rules: PopupRules; readonly geometry: Rect } | null
   grabbed: boolean
   mapped: boolean
@@ -30,17 +32,46 @@ interface Point {
   readonly y: number
 }
 
+/** Where a window or popup is: its window geometry starts there, in the whole pixels clients use. */
+export interface PlaceOnPage extends Point {
+  /** A phone shows one app at a time, and the popups of the others go with them. */
+  readonly isShown: boolean
+  /** Whether it stays there. A window that has just opened still moves into its place. */
+  readonly isAtRest: boolean
+}
+
 export interface PopupLayerPort {
-  /** Where the window geometry of a window starts on the page. */
-  windowOrigin(windowKey: string): Point
+  /** Where a window is, or `null` while it is not on the page. */
+  windowPlace(windowKey: string): PlaceOnPage | null
   /** Tells the client where its popup goes. It moves there with the client's next commit. */
   tell(placement: PopupPlacement): void
 }
 
 const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 }
+/** Computed styles. */
+const VISIBLE = 'visible'
+const NONE = 'none'
 
-function roundPoint({ x, y }: Point): Point {
-  return { x: Math.round(x), y: Math.round(y) }
+/** Where `corner` of an element is on the page, or `null` while the element is not in it. */
+export function placeOnPage(element: HTMLElement, corner: Point): PlaceOnPage | null {
+  const view = element.ownerDocument.defaultView
+  if (!view || !element.isConnected) return null
+  const { left, top } = element.getBoundingClientRect()
+  return {
+    x: Math.round(left + corner.x),
+    y: Math.round(top + corner.y),
+    isShown: view.getComputedStyle(element).visibility === VISIBLE,
+    isAtRest: isAtRest(view, element),
+  }
+}
+
+/** The window manager transforms a window only while it moves, and reports when that ends. */
+function isAtRest(view: Window, element: Element): boolean {
+  for (let cursor: Element | null = element; cursor; cursor = cursor.parentElement) {
+    const { scale, transform } = view.getComputedStyle(cursor)
+    if (scale !== NONE || transform !== NONE) return false
+  }
+  return true
 }
 
 function keyOf(popup: MountedPopup): string {
@@ -133,14 +164,14 @@ export class PopupLayer {
       root,
       surfaceHost,
       geometry: NOWHERE,
-      origin: NOWHERE,
+      place: null,
+      waiting: null,
       placed: null,
       grabbed: snapshot.grabbed,
       mapped: false,
     }
     this.#popups.set(key, mounted)
     this.#bySurface.set(keyOf(mounted), mounted)
-    this.#positionPopup(mounted)
     return mounted
   }
 
@@ -149,10 +180,15 @@ export class PopupLayer {
     this.repositionAll()
   }
 
-  /** Works out where the client's rules put its popup, and tells it. */
-  place({ connectionGen, popupId, popupIncarnation, rules, token }: PopupPlacementRequest): void {
-    const popup = this.#popups.get(popupKey(connectionGen, popupId))
-    if (popup?.popupIncarnation === popupIncarnation) this.#place(popup, rules, token)
+  /**
+   * Works out where the client's rules put its popup, and tells it as soon as the parent is in its
+   * place. Until then a later request takes over from this one, and nothing else waits.
+   */
+  place(request: PopupPlacementRequest): void {
+    const popup = this.#popups.get(popupKey(request.connectionGen, request.popupId))
+    if (popup?.popupIncarnation !== request.popupIncarnation) return
+    popup.waiting = request
+    this.#update(popup)
   }
 
   getBySurfaceKey(surfaceKey: string): MountedPopup | undefined {
@@ -166,18 +202,16 @@ export class PopupLayer {
     this.repositionAll()
   }
 
+  /** Shows a popup or hides it, and along with it those that opened from it. */
   markMapped(popup: MountedPopup, mapped: boolean): void {
+    if (popup.mapped === mapped) return
     popup.mapped = mapped
-    popup.root.hidden = !mapped
-    if (mapped) this.#positionPopup(popup)
+    this.repositionAll()
   }
 
   /** Windows have moved, and their popups go along. Each popup comes after the one it opened from. */
   repositionAll(): void {
-    for (const popup of this.#popups.values()) {
-      this.#positionPopup(popup)
-      if (popup.placed?.rules.isReactive) this.#placeAgain(popup, popup.placed.rules)
-    }
+    for (const popup of this.#popups.values()) this.#update(popup)
   }
 
   unmap(connectionGen: number, popupId: number): MountedPopup | undefined {
@@ -208,38 +242,52 @@ export class PopupLayer {
     this.#overlay.remove()
   }
 
-  #placeAgain(popup: MountedPopup, rules: PopupRules): void {
-    const { placed } = popup
-    if (placed && !sameRect(placed.geometry, this.#placeOf(popup, rules))) {
-      this.#place(popup, rules, null)
-    }
+  /** Puts a popup where its parent now has it, and tells its client what is new about that. */
+  #update(popup: MountedPopup): void {
+    const parent = this.#parentPlace(popup)
+    popup.place = parent && popup.mapped ? this.#placeFrom(parent, popup.geometry) : null
+    popup.root.hidden = !popup.place?.isShown
+    if (popup.place) this.#draw(popup, popup.place)
+    if (parent?.isAtRest) this.#answer(popup, parent)
   }
 
-  #place(popup: MountedPopup, rules: PopupRules, token: number | null): void {
+  #parentPlace({ parentKey }: MountedPopup): PlaceOnPage | null {
+    const parent = this.#bySurface.get(parentKey)
+    return parent ? parent.place : this.#port.windowPlace(parentKey)
+  }
+
+  #placeFrom(parent: PlaceOnPage, { x, y }: Rect): PlaceOnPage {
+    return { ...parent, x: parent.x + x, y: parent.y + y }
+  }
+
+  #draw({ geometry, root }: MountedPopup, { x, y }: Point): void {
+    root.style.left = `${x}px`
+    root.style.top = `${y}px`
+    root.style.width = `${Math.max(1, geometry.width)}px`
+    root.style.height = `${Math.max(1, geometry.height)}px`
+  }
+
+  #answer(popup: MountedPopup, parent: Point): void {
+    const { waiting, placed } = popup
+    if (waiting) {
+      popup.waiting = null
+      this.#tell(popup, waiting.rules, this.#fit(waiting.rules, parent), waiting.token)
+      return
+    }
+    if (!placed?.rules.isReactive) return
+    const geometry = this.#fit(placed.rules, parent)
+    if (!sameRect(placed.geometry, geometry)) this.#tell(popup, placed.rules, geometry, null)
+  }
+
+  #tell(popup: MountedPopup, rules: PopupRules, geometry: Rect, token: number | null): void {
     const { connectionGen, popupId, popupIncarnation } = popup
-    const geometry = this.#placeOf(popup, rules)
     popup.placed = { rules, geometry }
     this.#port.tell({ connectionGen, popupId, popupIncarnation, geometry, token })
   }
 
-  #placeOf(popup: MountedPopup, rules: PopupRules): Rect {
-    const parent = this.#parentOrigin(popup)
+  /** Where the rules put a popup of that parent, on the page. */
+  #fit(rules: PopupRules, { x, y }: Point): Rect {
     const { width, height } = this.#area
-    return placePopup(rules, { x: -parent.x, y: -parent.y, width, height })
-  }
-
-  #parentOrigin({ parentKey }: MountedPopup): Point {
-    const parent = this.#bySurface.get(parentKey)
-    return parent ? parent.origin : roundPoint(this.#port.windowOrigin(parentKey))
-  }
-
-  #positionPopup(popup: MountedPopup): void {
-    const { geometry, root } = popup
-    const parent = this.#parentOrigin(popup)
-    popup.origin = { x: parent.x + geometry.x, y: parent.y + geometry.y }
-    root.style.left = `${popup.origin.x}px`
-    root.style.top = `${popup.origin.y}px`
-    root.style.width = `${Math.max(1, geometry.width)}px`
-    root.style.height = `${Math.max(1, geometry.height)}px`
+    return placePopup(rules, { x: -x, y: -y, width, height })
   }
 }

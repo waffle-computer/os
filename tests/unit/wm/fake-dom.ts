@@ -233,6 +233,16 @@ export class FakeWindow extends FakeTarget {
     return !event.defaultPrevented
   }
 
+  /** The styles that the host reads. */
+  getComputedStyle(element: FakeElement): Readonly<Record<string, string>> {
+    const { scale, transform } = element.style
+    return {
+      visibility: element.isInvisible ? 'hidden' : 'visible',
+      scale: scale || 'none',
+      transform: element.isMoved ? 'matrix(1, 0, 0, 1, 0, 6)' : transform || 'none',
+    }
+  }
+
   setTimeout(callback: () => void): number {
     const id = this.#nextTimer++
     this.#timers.set(id, callback)
@@ -476,6 +486,19 @@ export class FakeElement extends FakeTarget {
     readonly height: number
   } {
     return { left: 0, top: 0, width: 0, height: 0 }
+  }
+
+  /** The window manager's style sheet makes `hidden` elements invisible, with all in them. */
+  get isInvisible(): boolean {
+    return this.hidden || (this.parentElement?.isInvisible ?? false)
+  }
+
+  /** Whether an animation that still runs draws it elsewhere. */
+  get isMoved(): boolean {
+    return this.animations.some(
+      ({ playState, keyframes }) =>
+        playState === 'running' && keyframes.some((keyframe) => 'transform' in keyframe),
+    )
   }
 
   #invoke(event: FakeEvent, capture: boolean): void {

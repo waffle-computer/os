@@ -8,7 +8,12 @@ import {
 import { WindowStateKey, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement, type FakeEventInit } from '../wm/fake-dom'
 import { FakeGpuClient } from './fake-gpu'
-import { createHostHarness, installHostGlobals, type HostHarness } from './host-harness'
+import {
+  createHostHarness,
+  installHostGlobals,
+  type HostHarness,
+  type PagePoint,
+} from './host-harness'
 import {
   ackConfigure,
   bindGpuManager,
@@ -82,6 +87,8 @@ export class Page {
   readonly early: string[] = []
   /** The worker hears only with the next `step` which commits the page is done with. */
   answersLate = false
+  /** Where the window manager puts the windows that open. */
+  windowsAt: PagePoint = { x: 0, y: 0 }
   /** The surfaces of each commit that the worker has not heard of yet. */
   readonly #unfinished = new Map<number, readonly string[]>()
   readonly #done: number[] = []
@@ -263,9 +270,10 @@ export class Page {
     }, what)
   }
 
-  /** Passes the worker what the host sent, and runs one animation frame. */
+  /** Runs one animation frame, the window manager's too, and passes the worker what the host sent. */
   step(): void {
     this.#runFrame()
+    this.host.drawWindows(this.windowsAt)
     for (const message of this.host.posted.splice(0)) {
       if (message.type !== WorkerInType.Init) this.gate.session.handleMessage(message)
     }
@@ -318,7 +326,8 @@ export class Page {
   }
 
   #roots(): FakeElement[] {
-    const windows = Array.from(this.host.mounts.values()) as unknown as FakeElement[]
+    const mounts = Array.from(this.host.mounts.values()) as unknown as FakeElement[]
+    const windows = mounts.filter((element) => element.isConnected)
     const popups: FakeElement[] = []
     const overlay = this.host.overlay as unknown as FakeElement
     overlay.findFirst((element) => {

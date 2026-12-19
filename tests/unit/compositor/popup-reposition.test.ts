@@ -174,7 +174,7 @@ describe('the popups on a page', () => {
     const root = new FakeDocument().createElement('div') as unknown as HTMLElement
     const area = { width: 1280, height: 720 }
     popups = new PopupLayer(root, area, {
-      windowOrigin: () => ({ x: 100, y: 200 }),
+      windowPlace: () => ({ x: 100, y: 200, isShown: true, isAtRest: true }),
       tell: () => {},
     })
   })
@@ -191,6 +191,7 @@ describe('the popups on a page', () => {
       grabbed: false,
     })
     popups.move(popup, { x, y, width: SMALL, height: SMALL })
+    popups.markMapped(popup, true)
     return popup
   }
 

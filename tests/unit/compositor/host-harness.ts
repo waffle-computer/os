@@ -22,7 +22,7 @@ import {
   type WmCommand,
   type WmCommandKindValue,
 } from '../../../src/wm'
-import { FakeDocument, stubGlobalWindow } from '../wm/fake-dom'
+import { FakeDocument, stubGlobalWindow, type FakeElement } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
 import { FakeDisplay } from './fake-display'
 import { WorkerTurns } from './worker-turns'
@@ -49,8 +49,20 @@ export interface HostHarness {
   readonly receive: (message: WorkerOutMessage) => void
   readonly openGpuClient: (client: DisplayHostGpuClient) => void
   readonly flush: () => Promise<void>
+  /**
+   * Draws the windows that have opened since the last time, at a place on the page, and tells the
+   * host, as the window manager does. Each gets a frame of its own.
+   */
+  readonly drawWindows: (at?: PagePoint) => void
   readonly dispose: () => void
 }
+
+export interface PagePoint {
+  readonly x: number
+  readonly y: number
+}
+
+const PAGE_CORNER: PagePoint = { x: 0, y: 0 }
 
 export function makeSnapshot(patch: Partial<ToplevelStateSnapshot> = {}): ToplevelStateSnapshot {
   return {
@@ -131,6 +143,8 @@ export function createHostHarness(
   const doc = page instanceof FakeDocument ? page : new FakeDocument()
   const container = doc.createElement('div')
   const overlayRoot = doc.createElement('div')
+  const stage = doc.createElement('div')
+  doc.body.append(stage, overlayRoot)
   const runs: WmCommandKindValue[][] = []
   const mounts = new Map<string, HTMLElement>()
   const posted: WorkerInMessage[] = []
@@ -217,8 +231,23 @@ export function createHostHarness(
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
 
+  const drawWindows = ({ x, y }: PagePoint = PAGE_CORNER) => {
+    const windows = Array.from(mounts.values()) as unknown as FakeElement[]
+    const opened = windows.filter((element) => !element.isConnected)
+    if (opened.length === 0) return
+    for (const element of opened) {
+      element.getBoundingClientRect = () => ({ left: x, top: y, width: 0, height: 0 })
+      const frame = doc.createElement('div')
+      frame.append(element)
+      stage.append(frame)
+    }
+    host.handleLayoutReported()
+  }
+
   const dispose = () => {
     host.dispose()
+    stage.remove()
+    overlayRoot.remove()
     channelA.port1.close()
     channelA.port2.close()
     channelB.port1.close()
@@ -238,6 +267,7 @@ export function createHostHarness(
     receive,
     openGpuClient: (client) => onGpuClientOpen?.(client),
     flush,
+    drawWindows,
     dispose,
   }
 }
@@ -247,6 +277,7 @@ export async function mapToplevel(h: HostHarness): Promise<void> {
   h.deliver({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
   h.deliver(commitOf(makeShmCommit(320, 240)))
   await h.flush()
+  h.drawWindows()
 }
 
 /**

@@ -2,7 +2,9 @@ import {
   InterfaceName,
   XdgPopupEvent,
   XdgPopupRequest,
+  XdgPositionerAnchor,
   XdgPositionerConstraintAdjustment,
+  XdgPositionerGravity,
   XdgPositionerRequest,
   XdgSurfaceRequest,
   XdgWmBaseRequest,
@@ -29,44 +31,105 @@ import {
 } from './subsurface-guests'
 import { assembleShmGuest, PATCH_COMMIT, type GuestStep } from './wayland-client'
 
-const POPUP = { surface: 50, xdg: 51, role: 52, buffer: 53, positioner: 54 } as const
+interface PopupIds {
+  readonly surface: number
+  readonly xdg: number
+  readonly role: number
+  readonly buffer: number
+  readonly positioner: number
+}
+
+interface Size {
+  readonly width: number
+  readonly height: number
+}
+
+const POPUP: PopupIds = { surface: 50, xdg: 51, role: 52, buffer: 53, positioner: 54 }
+const SUBMENU: PopupIds = { surface: 60, xdg: 61, role: 62, buffer: 63, positioner: 64 }
 export const POPUP_SIZE = 48
 /** Further than any page is wide or high. */
 const FAR_AWAY = 5000
 
-const positionerReq = (opcode: number, args: readonly number[]) =>
-  encodeWaylandReq(POPUP.positioner, InterfaceName.XdgPositioner, opcode, args)
+const positionerReq = (opcode: number, args: readonly number[], id = POPUP.positioner) =>
+  encodeWaylandReq(id, InterfaceName.XdgPositioner, opcode, args)
 const popupReq = (opcode: number, args: readonly number[]) =>
   encodeWaylandReq(POPUP.role, InterfaceName.XdgPopup, opcode, args)
 
-/** Creates a popup by the positioner's rules, and those given. It opens with the next commit. */
-function createPopup(...rules: readonly Uint8Array[]): Uint8Array {
-  const { positioner, surface, xdg, role } = POPUP
+interface PopupSpec {
+  readonly ids?: PopupIds
+  /** The `xdg_surface` that it opens from. */
+  readonly parent?: number
+  readonly size?: Size
+  /** What the positioner is told on top of the size. */
+  readonly rules?: readonly Uint8Array[]
+}
+
+/** Creates a popup, at the top left corner of its parent by default. It opens with its next commit. */
+function createPopup({
+  ids: { positioner, surface, xdg, role } = POPUP,
+  parent = WINDOW.xdg,
+  size: { width, height } = { width: POPUP_SIZE, height: POPUP_SIZE },
+  rules = [],
+}: PopupSpec = {}): Uint8Array {
   const wmBaseReq = (opcode: number, args: readonly number[]) =>
     encodeWaylandReq(WM_BASE, InterfaceName.XdgWmBase, opcode, args)
   return concatWaylandBytes([
     wmBaseReq(XdgWmBaseRequest.CreatePositioner, [positioner]),
-    positionerReq(XdgPositionerRequest.SetSize, [POPUP_SIZE, POPUP_SIZE]),
-    positionerReq(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1]),
+    positionerReq(XdgPositionerRequest.SetSize, [width, height], positioner),
+    positionerReq(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1], positioner),
     ...rules,
     createSurface(surface),
     wmBaseReq(XdgWmBaseRequest.GetXdgSurface, [xdg, surface]),
-    xdgSurfaceReq(xdg, XdgSurfaceRequest.GetPopup, [role, WINDOW.xdg, positioner]),
+    xdgSurfaceReq(xdg, XdgSurfaceRequest.GetPopup, [role, parent, positioner]),
   ])
 }
 
-/** Its surface gets a frame once the popup's configure is acknowledged. */
-const openPopup = (...rules: readonly Uint8Array[]) =>
-  concatWaylandBytes([createPopup(...rules), commit(POPUP.surface)])
+const openPopup = (spec: PopupSpec = {}) =>
+  concatWaylandBytes([createPopup(spec), commit((spec.ids ?? POPUP).surface)])
 
-const drawPopup: GuestStep = {
-  after: configured(POPUP.xdg),
+/** Gives a popup its frame once its configure is acknowledged, along with other requests. */
+const drawPopupWith = (
+  { surface, xdg, buffer }: PopupIds,
+  others: readonly Uint8Array[] = [],
+): GuestStep => ({
+  after: configured(xdg),
   acks: true,
   requests: [
-    ackConfigure(POPUP.xdg),
-    createBuffer(POPUP.buffer, POPUP_SIZE, Colour.Blue),
-    draw(POPUP.surface, POPUP.buffer),
-  ],
+    ackConfigure(xdg),
+    createBuffer(buffer, POPUP_SIZE, Colour.Blue),
+    draw(surface, buffer),
+  ].concat(others),
+})
+const drawPopup = drawPopupWith(POPUP)
+
+const { SlideX, SlideY } = XdgPositionerConstraintAdjustment
+/** The compositor may move the popup to keep it on the page. */
+const mayDo = (adjustment: number, id?: number) =>
+  positionerReq(XdgPositionerRequest.SetConstraintAdjustment, [adjustment], id)
+
+/**
+ * Opens a menu in the same message as the first frame of its window, and a submenu in that of the
+ * menu. Each goes right and down from the corner of what it opens from, as far as the page has
+ * room for it.
+ */
+export function buildPopupsAtOnceGuestWasm(menu: Size, submenu: Size): Promise<Uint8Array> {
+  const rulesFor = ({ positioner }: PopupIds) => [
+    positionerReq(XdgPositionerRequest.SetAnchor, [XdgPositionerAnchor.TopLeft], positioner),
+    positionerReq(XdgPositionerRequest.SetGravity, [XdgPositionerGravity.BottomRight], positioner),
+    mayDo(SlideX | SlideY, positioner),
+  ]
+  const openMenu = openPopup({ size: menu, rules: rulesFor(POPUP) })
+  const openSubmenu = openPopup({
+    ids: SUBMENU,
+    parent: POPUP.xdg,
+    size: submenu,
+    rules: rulesFor(SUBMENU),
+  })
+  return assembleShmGuest({
+    title: 'waffle-wat-popups-at-once',
+    withFirstFrame: [openMenu],
+    steps: [drawPopupWith(POPUP, [openSubmenu]), drawPopupWith(SUBMENU)],
+  })
 }
 
 /**
@@ -145,16 +208,15 @@ export function buildPopupMoveGuestWasm(): Promise<Uint8Array> {
  * may move it back.
  */
 export function buildPopupFarAwayGuestWasm(): Promise<Uint8Array> {
-  const { SlideX, SlideY } = XdgPositionerConstraintAdjustment
   const rules = [
     positionerReq(XdgPositionerRequest.SetOffset, [FAR_AWAY, FAR_AWAY]),
-    positionerReq(XdgPositionerRequest.SetConstraintAdjustment, [SlideX | SlideY]),
+    mayDo(SlideX | SlideY),
   ]
   return assembleShmGuest({
     title: 'waffle-wat-popup-far',
     steps: [
       { requests: [PATCH_COMMIT, BIND_POINTER] },
-      { after: CLICK, requests: [openPopup(...rules)] },
+      { after: CLICK, requests: [openPopup({ rules })] },
       drawPopup,
     ],
   })

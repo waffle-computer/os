@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { XdgPopupEvent, XdgWmBaseError } from '../../../src/compositor/index'
 import { installDrawnPage, layer } from './page-harness'
+import { makeSubmenu, openSubmenu, Submenu } from './popup-client'
 import {
   ackConfigure,
   CLIENT,
@@ -13,6 +14,7 @@ import {
   draw,
   getPopup,
   getXdgSurface,
+  grabPopup,
   Id,
   openOther,
   openPopup,
@@ -24,14 +26,10 @@ import {
 } from './worker-client'
 
 const OTHER_CLIENT = 2
-const SUBMENU = { surface: Id.Grandchild, xdg: 60, role: 61 }
 const NO_PARENT = 0
+/** The client has had no input yet, so a grab by any serial dismisses its popup at once. */
+const WRONG_SERIAL = 999_999
 
-const makePopup = (parentXdg: number) => [
-  getXdgSurface(SUBMENU.xdg, SUBMENU.surface),
-  getPopup(SUBMENU.xdg, SUBMENU.role, parentXdg),
-]
-const openSubmenu = makePopup(Id.ChildXdg).concat(commit(SUBMENU.surface))
 const closeWindow = [
   destroyToplevel(Id.ParentRole),
   destroyXdgSurface(Id.ParentXdg),
@@ -49,7 +47,7 @@ describe('the parent of a popup', () => {
       .gate.events(CLIENT)
       .filter(
         ({ objectId, opcode }) =>
-          (objectId === Id.ChildRole || objectId === SUBMENU.role) &&
+          (objectId === Id.ChildRole || objectId === Submenu.Role) &&
           opcode === XdgPopupEvent.PopupDone,
       )
       .map(({ objectId }) => objectId)
@@ -63,7 +61,7 @@ describe('the parent of a popup', () => {
   }
   const openBoth = async () => {
     await openMenu()
-    await page().send(openSubmenu)
+    await page().send(openSubmenu(Id.ChildXdg))
     expect(popups()).toBe(2)
   }
 
@@ -80,17 +78,13 @@ describe('the parent of a popup', () => {
   }
 
   describe.each([
-    ['the popup itself', makePopup(SUBMENU.xdg)],
-    ['a surface that is no window or popup', makePopup(Id.ChildXdg)],
-    ['nothing', makePopup(NO_PARENT)],
-  ])('that is %s', (_name, makeSubmenu) => {
+    ['the popup itself', makeSubmenu(Submenu.Xdg)],
+    ['a surface that is no window or popup', makeSubmenu(Id.ChildXdg)],
+    ['nothing', makeSubmenu(NO_PARENT)],
+  ])('that is %s', (_name, submenu) => {
     const requests = openPopup
       .slice(0, -2)
-      .concat(
-        makeSubmenu,
-        commit(SUBMENU.surface),
-        getPopup(Id.ChildXdg, Id.ChildRole, SUBMENU.xdg),
-      )
+      .concat(submenu, commit(Submenu.Surface), getPopup(Id.ChildXdg, Id.ChildRole, Submenu.Xdg))
       .concat(commit(Id.Child))
 
     test('is an error', async () => {
@@ -115,7 +109,7 @@ describe('the parent of a popup', () => {
     ])('when it %s', async (_name, requests) => {
       await openBoth()
       await page().send(requests)
-      expect(dismissed()).toEqual([SUBMENU.role, Id.ChildRole])
+      expect(dismissed()).toEqual([Submenu.Role, Id.ChildRole])
       expect(popups()).toBe(0)
       page().step()
       expect(page().popupAt(Id.Child)).toBeNull()
@@ -124,21 +118,21 @@ describe('the parent of a popup', () => {
     test('when it is a popup that unmaps', async () => {
       await openBoth()
       await page().send(unmap(Id.Child))
-      expect(dismissed()).toEqual([SUBMENU.role])
+      expect(dismissed()).toEqual([Submenu.Role])
       expect(popups()).toBe(0)
       await page().shows(WINDOW)
     })
 
     test('and the client may destroy them in any order then', async () => {
       await openBoth()
-      await page().send(closeWindow, destroyPopup(Id.ChildRole), destroyPopup(SUBMENU.role))
+      await page().send(closeWindow, destroyPopup(Id.ChildRole), destroyPopup(Submenu.Role))
       expect(popups()).toBe(0)
     })
 
     test('and leaves the popups of other windows', async () => {
       await page().send(openOther)
       await openMenu()
-      await page().send(makePopup(Id.OtherXdg), commit(SUBMENU.surface))
+      await page().send(openSubmenu(Id.OtherXdg))
       expect(popups()).toBe(2)
       await page().send(closeWindow)
       expect(dismissed()).toEqual([Id.ChildRole])
@@ -148,9 +142,22 @@ describe('the parent of a popup', () => {
 
   test('has to be open first', async () => {
     await page().send(openOther.slice(0, -1), openPopup)
-    await page().send(makePopup(Id.OtherXdg), commit(SUBMENU.surface))
-    expect(dismissed()).toEqual([SUBMENU.role])
+    await page().send(openSubmenu(Id.OtherXdg))
+    expect(dismissed()).toEqual([Submenu.Role])
     expect(popups()).toBe(1)
+  })
+
+  test('is no later popup on its xdg_surface', async () => {
+    await page().send(openPopup.slice(0, -1), grabPopup(Id.ChildRole, WRONG_SERIAL))
+    await page().send(
+      makeSubmenu(Id.ChildXdg),
+      destroyPopup(Id.ChildRole),
+      getPopup(Id.ChildXdg, Id.ChildRole, Submenu.Xdg),
+      commit(Submenu.Surface),
+      commit(Id.Child),
+    )
+    expect(dismissed()).toEqual([Id.ChildRole, Submenu.Role, Id.ChildRole])
+    expect(popups()).toBe(0)
   })
 
   test('is not the later surface with its id', async () => {
