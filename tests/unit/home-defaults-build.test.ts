@@ -148,6 +148,11 @@ type Fixture = ReturnType<typeof fixture>
 const invalid: [string, (input: Fixture) => void][] = [
   ['duplicate family', ({ btop, catalog }) => catalog.families.push(btop)],
   ['conflicting target', ({ program }) => program.aliases.push(python.program.path)],
+  ['fixed directory', ({ program }) => program.aliases.push('/usr/bin')],
+  ['parent is a file', ({ program }) => program.aliases.push('/usr/bin/btop/child')],
+  ['parent is an alias', ({ program }) => program.aliases.push('/bin/python/child')],
+  ['trailing slash', ({ program }) => program.aliases.push('/bin/other/')],
+  ['NUL', ({ program }) => program.aliases.push('/bin/a\0b')],
   ['home target', ({ program }) => program.aliases.push('/home/user/' + PATH)],
   ['indirect home target', ({ program }) => program.aliases.push('/bin/../home/user/' + PATH)],
   [

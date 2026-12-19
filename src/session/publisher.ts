@@ -2,6 +2,7 @@ import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import {
   CURRENT,
   imagePath,
+  materializeDirs,
   Link,
   Mode,
   STAMP,
@@ -10,7 +11,7 @@ import {
   type Manifest,
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
-import { inspect, materializeDirs, type DirectoryVersions } from './inventory'
+import { inspect, type DirectoryVersions } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import type { Payload } from './download'
 

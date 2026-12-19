@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
-import { posix } from 'node:path'
 import {
   Link,
   Mode,
   PYTHON,
   DIRECTORIES,
-  TREES,
+  validImagePaths,
   type Image,
   type Unit,
 } from '../src/session/catalog.ts'
@@ -70,22 +69,6 @@ function buildPythonUnit(
   }
 }
 
-// Program paths and aliases must stay inside generation trees, disjoint from home.
-function checkTargets(units: readonly Unit[]) {
-  const targets = new Set<string>()
-  for (const unit of units) {
-    for (const path of [unit.file.path].concat(unit.links.map((link) => link.path))) {
-      assert.equal(posix.normalize(path), path, `Non-canonical image path ${path}`)
-      assert(
-        TREES.some((tree) => path.startsWith('/' + tree + '/')),
-        `Invalid image path ${path}`,
-      )
-      assert(!targets.has(path), `Conflicting image target ${path}`)
-      targets.add(path)
-    }
-  }
-}
-
 export async function buildImage(
   catalog: ProgramReleaseCatalog,
   selection?: readonly string[],
@@ -132,7 +115,13 @@ export async function buildImage(
   }
   assert(archive && archiveUrl, 'Catalog missing python family')
   assert.equal(Object.keys(urls).length, units.length)
-  checkTargets(units)
+  assert(
+    validImagePaths(
+      units.map((unit) => unit.file),
+      units.flatMap((unit) => unit.links),
+    ),
+    'Invalid or conflicting image paths',
+  )
   const content = {
     release: catalog.tag,
     host: catalog.runtime.waffleHostInterface,

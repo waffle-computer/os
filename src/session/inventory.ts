@@ -2,7 +2,8 @@ import type { RootedFilesystem } from '@waffle-os/runtime'
 import {
   DIRECTORIES,
   imagePath,
-  LEGACY_DIRECTORIES,
+  dirs,
+  validImagePaths,
   Link,
   Mode,
   STAMP,
@@ -16,59 +17,13 @@ import { conflict, decode, digest, Kind, names, owned, stat } from './disk'
 
 export const generationPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
-const safe = (path: string) =>
-  typeof path === 'string' &&
-  /^\/(usr|bin|sbin|Lib|cross-build)\//.test(path) &&
-  path
-    .slice(1)
-    .split('/')
-    .every((part) => part && part !== '.' && part !== '..' && !part.includes('\0'))
 const validFile = (file: FileRecord) =>
   file !== null &&
-  safe(file.path) &&
   HASH.test(file.sha256) &&
   Number.isSafeInteger(file.bytes) &&
   file.bytes >= 0 &&
   (file.mode === Mode.Data || file.mode === Mode.Executable)
-const validLink = (link: Alias) =>
-  link !== null && safe(link.path) && safe(link.target) && Object.values(Link).includes(link.kind)
-
-function collectDirs(
-  base: readonly string[],
-  files: readonly FileRecord[],
-  links: readonly Alias[],
-): string[] {
-  const set = new Set(base.map((path) => '/' + path))
-  const addParents = (path: string) => {
-    let parent = path.slice(0, path.lastIndexOf('/'))
-    while (parent && !set.has(parent)) {
-      set.add(parent)
-      parent = parent.slice(0, parent.lastIndexOf('/'))
-    }
-  }
-  for (const file of files) addParents(file.path)
-  for (const link of links) addParents(link.path)
-  const paths = Array.from(set)
-  paths.sort()
-  return paths
-}
-
-/**
- * Derive required directories for inspecting a manifest.
- * Pre-`/sbin` generations only contained `LEGACY_DIRECTORIES`, so `/sbin` is required
- * only when the manifest itself contains files or links under `/sbin/`.
- */
-export function dirs(files: readonly FileRecord[], links: readonly Alias[] = []): string[] {
-  return collectDirs(LEGACY_DIRECTORIES, files, links)
-}
-
-/** All directories materialized for a newly published generation (includes `/sbin`). */
-export function materializeDirs(
-  files: readonly FileRecord[],
-  links: readonly Alias[] = [],
-): string[] {
-  return collectDirs(DIRECTORIES, files, links)
-}
+const validLink = (link: Alias) => link !== null && Object.values(Link).includes(link.kind)
 
 export async function readManifest(root: RootedFilesystem, id: string) {
   const path = imagePath(id) + '/' + STAMP
@@ -97,14 +52,8 @@ export async function readManifest(root: RootedFilesystem, id: string) {
   )
     throw conflict(path)
   if (!value.files.every(validFile) || !value.links.every(validLink)) throw conflict(path)
-  const paths = value.files
-    .map((f) => f.path)
-    .concat(
-      value.links.map((l) => l.path),
-      materializeDirs(value.files, value.links),
-    )
   if (
-    new Set(paths).size !== paths.length ||
+    !validImagePaths(value.files, value.links) ||
     new Set(value.installed).size !== value.installed.length
   )
     throw conflict(path)

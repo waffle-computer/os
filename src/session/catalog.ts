@@ -80,3 +80,61 @@ export interface Manifest {
 export function member(unit: Unit, path: string) {
   return unit.file.path === path || unit.links.some((link) => link.path === path)
 }
+
+function collectDirs(
+  base: readonly string[],
+  files: readonly FileRecord[],
+  links: readonly Alias[],
+): string[] {
+  const set = new Set(base.map((path) => '/' + path))
+  const addParents = (path: string) => {
+    let parent = path.slice(0, path.lastIndexOf('/'))
+    while (parent && !set.has(parent)) {
+      set.add(parent)
+      parent = parent.slice(0, parent.lastIndexOf('/'))
+    }
+  }
+  for (const file of files) addParents(file.path)
+  for (const link of links) addParents(link.path)
+  const paths = Array.from(set)
+  paths.sort()
+  return paths
+}
+
+/**
+ * Derive required directories for inspecting a manifest.
+ * Pre-`/sbin` generations only contained `LEGACY_DIRECTORIES`, so `/sbin` is required
+ * only when the manifest itself contains files or links under `/sbin/`.
+ */
+export function dirs(files: readonly FileRecord[], links: readonly Alias[] = []): string[] {
+  return collectDirs(LEGACY_DIRECTORIES, files, links)
+}
+
+/** All directories materialized for a newly published generation (includes `/sbin`). */
+export function materializeDirs(
+  files: readonly FileRecord[],
+  links: readonly Alias[] = [],
+): string[] {
+  return collectDirs(DIRECTORIES, files, links)
+}
+
+const safe = (path: string) =>
+  typeof path === 'string' &&
+  /^\/(usr|bin|sbin|Lib|cross-build)\//.test(path) &&
+  path
+    .slice(1)
+    .split('/')
+    .every((part) => part && part !== '.' && part !== '..' && !part.includes('\0'))
+
+/** The catalog and installed generations share one namespace, including implicit parents. */
+export function validImagePaths(files: readonly FileRecord[], links: readonly Alias[]): boolean {
+  if (!files.every((file) => safe(file.path))) return false
+  if (!links.every((link) => safe(link.path) && safe(link.target))) return false
+  const paths = files
+    .map((file) => file.path)
+    .concat(
+      links.map((link) => link.path),
+      materializeDirs(files, links),
+    )
+  return new Set(paths).size === paths.length
+}
