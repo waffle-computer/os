@@ -695,3 +695,16 @@ export function fixture(
     presenceControl,
   }
 }
+
+/** End the open session's guest and hold the flush its close makes; the result lets it finish. */
+export async function exitGuestHoldingFlush({ fs, boots }: ReturnType<typeof fixture>) {
+  const flushing = Promise.withResolvers<void>()
+  const flushed = Promise.withResolvers<void>()
+  fs.flush = async () => {
+    flushing.resolve()
+    await flushed.promise
+  }
+  boots[0]!.resolveOutcome({ kind: BootOutcomeKind.STOPPED })
+  await flushing.promise
+  return () => flushed.resolve()
+}
