@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs'
-import { expect, type Page } from '@playwright/test'
+import { expect, type Page, type Route } from '@playwright/test'
 import { command, runShellCapture, submit } from './console'
 import {
   closeSession,
@@ -262,19 +262,19 @@ test('a transient server error is retried without failing the install', async ({
 test('a stalled boot download is retried and the session boots', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'The retry is engine-independent session code.')
   test.setTimeout(180_000)
-  const stall = Promise.withResolvers<void>()
-  let requests = 0
-  await page.route('**/init.wasm', async (route) => {
-    if (++requests === 1) await stall.promise
-    await route.continue()
+  const attempts: Route[] = []
+  await page.route('**/init.wasm', (route) => {
+    attempts.push(route)
+    if (attempts.length > 1) return route.continue()
   })
   try {
     await open(page, '/')
-    expect(requests).toBe(2)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0]!.request().failure()).not.toBeNull()
     await command(page, 'echo booted', 'booted')
   } finally {
-    stall.resolve()
-    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    // Settle only the held request. The per-test context owns the route registration.
+    await attempts[0]?.continue()
   }
 })
 
