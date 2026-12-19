@@ -505,3 +505,21 @@ describe('A resize owns its first dispatch', () => {
     expect(h.log.configures).toEqual([])
   })
 })
+
+test('detach keeps the height a client chose during a horizontal resize', () => {
+  const { h } = createWmHarness()
+  const right = h.part('wl-1', 'wos-resize-e')
+  down(right, 500, 400)
+  move(h, 540, 425)
+  h.clock.tick()
+  commit(h, 440, 350)
+  clearLog(h.log)
+  move(h, 550, 465)
+  h.presentation.abort()
+  expect(h.engine.interacting).toBe(false)
+  expect(h.log.configures).toEqual([
+    { id: 'wl-1', width: 440, height: 350, states: [WindowStateFlag.Activated], force: false },
+  ])
+  expect(h.clock.tick()).toBe(0)
+  h.abort.abort()
+})
