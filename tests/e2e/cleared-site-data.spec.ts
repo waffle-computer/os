@@ -68,10 +68,7 @@ async function save(page: Page, path: string, text: string) {
 
 async function readFile(page: Page, path: string): Promise<string | undefined> {
   const session = await current(page)
-  return session.evaluate(
-    (s, file) => s.runtime.filesystem.readText(file).catch(() => undefined),
-    path,
-  )
+  return session.evaluate((s, file) => s.runtime.filesystem.readText(file), path)
 }
 
 /** The user comes back from the browser's settings, which do not hide the page. */
@@ -128,14 +125,15 @@ async function pressIfShown(page: Page) {
  */
 async function settleByButton(pages: readonly Page[]): Promise<Page> {
   const expected = [Phase.Ready as Phase].concat(pages.slice(1).map(() => Phase.Following))
+  let leader: Page | undefined
   await expect(async () => {
     for (const page of pages) await pressIfShown(page)
     const states = await Promise.all(pages.map((page) => settled(page).catch(() => undefined)))
     const phases = states.map((state) => state?.phase)
     expect(phases.toSorted(), JSON.stringify(states)).toEqual(expected.toSorted())
+    leader = pages[phases.indexOf(Phase.Ready)]
   }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: [1_000] })
-  const phases = await Promise.all(pages.map(phaseOf))
-  const leader = pages[phases.indexOf(Phase.Ready)]!
+  if (!leader) throw new Error('No tab is ready after clearing site data')
   await ready(leader)
   return leader
 }
@@ -172,7 +170,13 @@ function countClears(context: BrowserContext): () => number {
 
 /** The workspace is new, takes a file, and still has it after a reload. */
 async function expectUsable(page: Page, others: readonly Page[] = []) {
-  expect(await readFile(page, OLD_FILE)).toBeUndefined()
+  const session = await current(page)
+  // readText also returns undefined for a directory. No entry should survive at this path.
+  const entry = await session.evaluate(
+    (s, file) => s.runtime.filesystem.stat(file, { follow: false }),
+    OLD_FILE,
+  )
+  expect(entry).toBeUndefined()
   await save(page, NEW_FILE, 'kept')
   for (const other of others) await other.close()
   await page.reload()
@@ -263,11 +267,15 @@ test('a page opened after the data was cleared under one that closed starts fres
 test('of two open tabs one starts fresh and the other follows it', async ({ context, page }) => {
   await open(page)
   await save(page, OLD_FILE, 'old')
+  const previous = await volumePath(page)
   const other = await follower(page)
   await clearSite(context, page, [page])
   await focus(page)
+  // Ready and Following also describe the tabs before the leader notices the clear.
+  await expectCleared(page)
   // The follower has nothing to lose, so it loads again by itself and may start first.
   const leader = await settleByButton([page, other])
+  expect(await volumePath(leader)).not.toEqual(previous)
   await expectUsable(
     leader,
     [page, other].filter((tab) => tab !== leader),
