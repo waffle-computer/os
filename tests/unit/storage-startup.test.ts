@@ -350,7 +350,7 @@ for (const { name, text, ended } of [
       detail: text,
     })
     expect(failure(new VfsError(VfsErrorCode.CorruptDisk, OPFS_VFS, text)).message).toBe(
-      `The Waffle OS workspace is damaged. ${ended} Erase it to start again with an empty /home/user.`,
+      `The Waffle OS workspace is damaged. ${ended} Erase it to start with a fresh home and default settings.`,
     )
     expect(failure(new Error(text)).message).toBe(ended)
     expect(lossFailure({ reason: OwnerLossReason.Fault, message: text }, true)).toMatchObject({

@@ -7,6 +7,8 @@ import { OwnerLossReason, type OwnerLoss, type PowerAction, type Runtime } from 
  * loss the runtime reports, so nothing it leaves behind reaches a later attempt.
  */
 export class Attempt {
+  /** First startup only. Waiting for an earlier writer rules out fresh-home creation. */
+  mayInitializeHome = false
   private readonly controller = new AbortController()
   private held?: Runtime
   private ending = false

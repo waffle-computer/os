@@ -56,6 +56,14 @@ The preview trusts a fixed build tree and serves regular files inside its canoni
 
 Use Bun's file responses and HTTP server for the [staged build](../preview.md). Vite preview remains the local development command. Follow the [Waffle PTY fixtures](https://github.com/waffle-computer/kernel/blob/6e3bce3a6b5ba618e651fb43f22bf5d6c4fbcf8b/packages/waffle/tests/fixtures/tty-guests.ts) and assemble a test guest with WABT. Verify signal delivery, terminal dimensions, raw-mode recovery after `SIGKILL`, and touch controls on the production build.
 
+## First home
+
+The OS build can select one initial settings file. When the image includes btop, the build checks the release archive and the exact OS-approved text before including that text in the page. The archive stays on the release origin. Programs cannot choose where to write in home. The settings travel separately from the generation manifest, so they require no browser download of their own.
+
+Session can create a home with defaults on the first start of a new document or after a confirmed workspace erase. It checks for a blank disk before installing the image. A follower taking over, a storage handoff or an uncertain retry skips initialization. Session stages the guest-owned files beside the future home, publishes the directory without replacing an existing one and waits for a durable save before booting the guest. An interrupted start can leave an unpublished directory. The next start preserves unfamiliar entries and skips the optional settings.
+
+The guest owns the published copy. Edits and deletions survive upgrades and package installation. The ordinary `reset` command still replaces the home with an empty directory.
+
 ## System image
 
 The build reads the package descriptors, checks the Wasm and archive digests, and hashes the layout and receipts independently of asset URLs. Only the bundled receipts authorize prepared execution. Waffle follows the chosen command path, checks permissions, and runs its bytes.
