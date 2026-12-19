@@ -29,7 +29,7 @@ import {
   WM_BASE,
   xdgSurfaceReq,
 } from './subsurface-guests'
-import { assembleShmGuest, PATCH_COMMIT, type GuestStep } from './wayland-client'
+import { assembleShmGuest, PATCH_COMMIT, SYNC, SYNCED, type GuestStep } from './wayland-client'
 
 interface PopupIds {
   readonly surface: number
@@ -253,7 +253,10 @@ export function buildPopupFirstGuestWasm(): Promise<Uint8Array> {
   return assembleShmGuest({
     title: 'waffle-wat-popup-first',
     steps: [
-      { requests: [PATCH_COMMIT, draw(surface, null), commit(surface)] },
+      // A configure for the old window can follow its frame callback. Drain it before reopening
+      // on the same xdg_surface, so the next configure belongs to the new window.
+      { requests: [PATCH_COMMIT, draw(surface, null), SYNC] },
+      { after: SYNCED, requests: [commit(surface)] },
       { after: configured(xdg), acks: true, requests: [ackConfigure(xdg), openPopup()] },
       {
         after: configured(POPUP.xdg),
