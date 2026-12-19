@@ -197,6 +197,9 @@ export class CompositorWorkerSession {
       case WorkerInType.CloseToplevel:
         this.#withToplevel(msg, (conn, toplevel) => conn.sendToplevelClose(toplevel))
         return
+      case WorkerInType.PopupPlaced:
+        this.#server?.getConnection(msg.placement.connectionGen)?.popupPlaced(msg.placement)
+        return
       case WorkerInType.DismissPopups:
         this.#dismissPopups(msg.connectionGen)
         return
@@ -277,6 +280,9 @@ export class CompositorWorkerSession {
         return
       case WorkerInType.OutputUpdate:
         this.#server?.updateOutput(msg.output)
+        return
+      case WorkerInType.PageVisibility:
+        this.#commits.setPageHidden(msg.isHidden)
         return
       case WorkerInType.SurfaceFullRefresh:
         this.#clearSurfaceGeom(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
@@ -429,6 +435,10 @@ export class CompositorWorkerSession {
         },
         onPopupRegistered: (snapshot) => {
           this.#emit({ type: WorkerOutType.PopupRegistered, snapshot })
+        },
+        onPopupPlacementRequested: (request, windowKey) => {
+          const ask = () => this.#emit({ type: WorkerOutType.PopupPlacementRequested, request })
+          this.#commits.after(windowKey, ask)
         },
         onPopupUnmapped: (connectionGen, popupId) => {
           this.#emit({ type: WorkerOutType.PopupUnmapped, connectionGen, popupId })

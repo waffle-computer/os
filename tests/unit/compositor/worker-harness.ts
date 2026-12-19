@@ -8,6 +8,7 @@ import {
   WorkerInType,
   WorkerOutType,
   type InputTarget,
+  type PopupPlacementRequest,
   type SurfaceCommitPayload,
   type ToplevelTarget,
   type WorkerOutMessage,
@@ -136,7 +137,14 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
     }
   }
 
+  /** Without a page, a popup goes to the corner of its parent. */
+  function placePopup({ rules, ...request }: PopupPlacementRequest): void {
+    const geometry = { x: 0, y: 0, width: rules.width, height: rules.height }
+    session.handleMessage({ type: WorkerInType.PopupPlaced, placement: { ...request, geometry } })
+  }
+
   function showCommit(message: WorkerOutMessage): void {
+    if (message.type === WorkerOutType.PopupPlacementRequested) placePopup(message.request)
     if (!('commitId' in message)) return
     unfinished.push(message.commitId)
     if (!isHoldingCommits) queueMicrotask(finishCommits)
@@ -201,24 +209,13 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
     deliver(client)
   }
 
-  /**
-   * Sends the requests in one chunk and returns once the worker has handled all of them. `pass`
-   * hands it what it waits for meanwhile.
-   */
-  async function send(
-    client: number,
-    requests: readonly Uint8Array[],
-    pass: () => void = () => {},
-  ): Promise<void> {
+  /** Sends the requests in one chunk and returns once the worker has handled all of them. */
+  async function send(client: number, requests: readonly Uint8Array[]): Promise<void> {
     const callback = nextSync++
     const sync = encodeWaylandReq(1, InterfaceName.WlDisplay, WlDisplayRequest.Sync, [callback])
     push(client, requests.concat(sync))
-    const done = () => {
-      pass()
-      return events(client).some(
-        (e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done,
-      )
-    }
+    const done = () =>
+      events(client).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
     await waitFor(done, 'the worker to handle the requests')
   }
 

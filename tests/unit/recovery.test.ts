@@ -44,6 +44,8 @@ function setup() {
   const recovery = new Recovery(bar as unknown as ConfirmBar, new StatusLine(statusEl), {
     reopen: () => calls.push('reopen'),
     eraseWorkspace: () => calls.push('erase'),
+    startFresh: () => calls.push('fresh'),
+    eraseStorage: () => calls.push('erase-storage'),
     settleFailedReset: async (retry) => {
       calls.push(retry ? 'retry-reset' : 'close')
     },
@@ -87,14 +89,17 @@ describe('Recovery', () => {
     expect(statusEl.textContent).toBe('Booting')
   })
 
-  test('a damaged workspace offers erase as a button beside Retry; other failures only retry', () => {
+  test.each([
+    [VfsErrorCode.CorruptDisk, Remedy.EraseWorkspace, 'Erase workspace', 'erase'],
+    [
+      VfsErrorCode.StorageRestartRequired,
+      Remedy.EraseStorage,
+      'Erase and start fresh',
+      'erase-storage',
+    ],
+  ])('%s offers erase as a button beside Retry', (code, remedy, label, call) => {
     const { bar, calls, recovery } = setup()
-    recovery.render({
-      phase: Phase.Failed,
-      code: VfsErrorCode.CorruptDisk,
-      remedy: Remedy.EraseWorkspace,
-      message: 'The Waffle OS workspace is damaged. Erase it to start again.',
-    })
+    recovery.render({ phase: Phase.Failed, code, remedy, message: 'Erase it to start again.' })
     const banner = only(bar)
     expect(banner.id).toBe(RecoveryBanner.Error)
     const [retry, erase] = banner.actions
@@ -103,15 +108,48 @@ describe('Recovery', () => {
       commands: [BannerCommand.Accept, BannerCommand.Retry],
     })
     expect(retry!.primary).toBe(false)
-    expect(erase).toMatchObject({ label: 'Erase workspace', danger: true })
+    expect(erase).toMatchObject({ label, danger: true })
     // Erasing cannot be undone, so no key runs it.
     expect(erase!.commands).toBeUndefined()
     run(erase)
     run(retry)
-    expect(calls).toEqual(['erase', 'reopen'])
+    expect(calls).toEqual([call, 'reopen'])
+  })
 
+  test('other failures only retry', () => {
+    const { bar, recovery } = setup()
     recovery.render({ phase: Phase.Failed, remedy: Remedy.Retry, message: 'Storage failed.' })
     expect(bar.banners.at(-1)!.actions.map((action) => action.label)).toEqual(['Retry'])
+  })
+
+  test('cleared site data offers only a fresh start, on Enter', () => {
+    const { bar, calls, recovery } = setup()
+    const message = "The browser's data for this site was cleared."
+    recovery.render({
+      phase: Phase.Failed,
+      code: VfsErrorCode.OwnerLost,
+      remedy: Remedy.StartFresh,
+      message,
+      detail: 'NotFoundError: gone',
+    })
+    const banner = only(bar)
+    expect(banner).toMatchObject({
+      id: RecoveryBanner.Error,
+      title: message,
+      detail: 'NotFoundError: gone',
+      takeFocus: true,
+    })
+    expect(banner.actions).toHaveLength(1)
+    expect(banner.actions[0]).toMatchObject({
+      label: 'Start fresh',
+      primary: true,
+      commands: [BannerCommand.Accept],
+    })
+    run(banner.actions[0])
+    expect(calls).toEqual(['fresh'])
+    // The session shows progress at once, so there is no button left to press twice.
+    recovery.booting({ message: 'Starting a fresh workspace.' })
+    expect(bar.activeId).toBeUndefined()
   })
 
   test('a boot the session starts by itself clears a recovery banner it no longer needs', () => {

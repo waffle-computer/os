@@ -10,8 +10,6 @@ import {
   WlSubsurfaceRequest,
   WlSurfaceRequest,
   WlTouchEvent,
-  XdgPopupRequest,
-  XdgPositionerRequest,
   XdgSurfaceEvent,
   XdgSurfaceRequest,
   XdgToplevelRequest,
@@ -29,38 +27,42 @@ import {
 
 /** The globals and the first window come from `assembleShmGuest`. */
 const COMPOSITOR = 3
-const WM_BASE = 5
+export const WM_BASE = 5
 const SUBCOMPOSITOR = 6
-const SEAT = 7
+export const SEAT = 7
 const POINTER = 8
 const TOUCH = 9
 const POOL = 20
-const WINDOW = { surface: 10, xdg: 11, role: 12, buffer: 21 } as const
-const CHILD = { surface: 13, subsurface: 14, buffer: 23 } as const
-const GRANDCHILD = { surface: 15, subsurface: 16, buffer: 24 } as const
+export const WINDOW = { surface: 10, xdg: 11, role: 12, buffer: 21 } as const
+export const CHILD = { surface: 13, subsurface: 14, buffer: 23 } as const
+export const GRANDCHILD = { surface: 15, subsurface: 16, buffer: 24 } as const
 const OTHER_WINDOW = { surface: 40, xdg: 41, role: 42, buffer: 43 } as const
-const POPUP = { surface: 50, xdg: 51, role: 52, buffer: 53, positioner: 54 } as const
 
 /** The size of a guest's windows. */
 export const PICTURE_SIZE = 64
 const BYTES_PER_PIXEL = 4
 /** Where a buffer of one colour begins in the window's picture, a red patch on blue. */
-const Colour = { Blue: 0, Red: (16 * PICTURE_SIZE + 16) * BYTES_PER_PIXEL } as const
+export const Colour = { Blue: 0, Red: (16 * PICTURE_SIZE + 16) * BYTES_PER_PIXEL } as const
 
-const BIND_SUBCOMPOSITOR = bindWaylandGlobal(2, InterfaceName.WlSubcompositor, 1, SUBCOMPOSITOR)
-const BIND_POINTER = concatWaylandBytes([
+export const BIND_SUBCOMPOSITOR = bindWaylandGlobal(
+  2,
+  InterfaceName.WlSubcompositor,
+  1,
+  SUBCOMPOSITOR,
+)
+export const BIND_POINTER = concatWaylandBytes([
   bindWaylandGlobal(6, InterfaceName.WlSeat, 7, SEAT),
   encodeWaylandReq(SEAT, InterfaceName.WlSeat, WlSeatRequest.GetPointer, [POINTER]),
 ])
 const GET_TOUCH = encodeWaylandReq(SEAT, InterfaceName.WlSeat, WlSeatRequest.GetTouch, [TOUCH])
 /** The test goes on with the guest by clicking in one of its windows. */
-const CLICK = { object: POINTER, opcode: WlPointerEvent.Button }
+export const CLICK = { object: POINTER, opcode: WlPointerEvent.Button }
 const released = (buffer: number) => ({ object: buffer, opcode: WlBufferEvent.Release })
-const configured = (xdg: number) => ({ object: xdg, opcode: XdgSurfaceEvent.Configure })
+export const configured = (xdg: number) => ({ object: xdg, opcode: XdgSurfaceEvent.Configure })
 
 const subsurfaceReq = (id: number, opcode: number, args: readonly number[] = []) =>
   encodeWaylandReq(id, InterfaceName.WlSubsurface, opcode, args)
-const createSurface = (id: number) =>
+export const createSurface = (id: number) =>
   encodeWaylandReq(COMPOSITOR, InterfaceName.WlCompositor, WlCompositorRequest.CreateSurface, [id])
 const getSubsurface = (id: number, surface: number, parent: number) =>
   encodeWaylandReq(
@@ -71,8 +73,8 @@ const getSubsurface = (id: number, surface: number, parent: number) =>
   )
 const place = (id: number, x: number, y: number) =>
   subsurfaceReq(id, WlSubsurfaceRequest.SetPosition, [x, y])
-const commit = (surface: number) => surfaceReq(surface, WlSurfaceRequest.Commit)
-const createBuffer = (id: number, size: number, colour: number) =>
+export const commit = (surface: number) => surfaceReq(surface, WlSurfaceRequest.Commit)
+export const createBuffer = (id: number, size: number, colour: number) =>
   encodeWaylandReq(POOL, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
     id,
     colour,
@@ -82,16 +84,16 @@ const createBuffer = (id: number, size: number, colour: number) =>
     WlShmFormat.Xrgb8888,
   ])
 /** Draws a whole buffer, or unmaps the surface without one. */
-const draw = (surface: number, buffer: number | null) =>
+export const draw = (surface: number, buffer: number | null) =>
   concatWaylandBytes([
     surfaceReq(surface, WlSurfaceRequest.Attach, [buffer ?? 0, 0, 0]),
     surfaceReq(surface, WlSurfaceRequest.DamageBuffer, [0, 0, PICTURE_SIZE, PICTURE_SIZE]),
     commit(surface),
   ])
-const xdgSurfaceReq = (id: number, opcode: number, args: readonly number[] = []) =>
+export const xdgSurfaceReq = (id: number, opcode: number, args: readonly number[] = []) =>
   encodeWaylandReq(id, InterfaceName.XdgSurface, opcode, args)
 /** The serial is filled in when the guest runs. */
-const ackConfigure = (xdg: number) => xdgSurfaceReq(xdg, XdgSurfaceRequest.AckConfigure, [0])
+export const ackConfigure = (xdg: number) => xdgSurfaceReq(xdg, XdgSurfaceRequest.AckConfigure, [0])
 
 interface XdgIds {
   readonly surface: number
@@ -127,7 +129,7 @@ interface GuestSubsurface {
 }
 
 /** Creates a synchronized subsurface. Its first frame shows with its parent's next commit. */
-function createSubsurface(sub: GuestSubsurface): Uint8Array {
+export function createSubsurface(sub: GuestSubsurface): Uint8Array {
   const { surface, subsurface, parent, buffer, size, colour = Colour.Blue } = sub
   const [x, y] = sub.position ?? [0, 0]
   const below = subsurfaceReq(subsurface, WlSubsurfaceRequest.PlaceBelow, [parent])
@@ -380,100 +382,6 @@ export function buildNestedSubsurfaceGuestWasm(): Promise<Uint8Array> {
           commit(CHILD.surface),
           commit(WINDOW.surface),
         ],
-      },
-    ],
-  })
-}
-
-const POPUP_SIZE = 48
-const positionerReq = (opcode: number, args: readonly number[]) =>
-  encodeWaylandReq(POPUP.positioner, InterfaceName.XdgPositioner, opcode, args)
-
-/** Its surface gets a frame once the popup's configure is acknowledged. */
-function openPopup(): Uint8Array {
-  const { positioner, surface, xdg, role } = POPUP
-  const wmBaseReq = (opcode: number, args: readonly number[]) =>
-    encodeWaylandReq(WM_BASE, InterfaceName.XdgWmBase, opcode, args)
-  return concatWaylandBytes([
-    wmBaseReq(XdgWmBaseRequest.CreatePositioner, [positioner]),
-    positionerReq(XdgPositionerRequest.SetSize, [POPUP_SIZE, POPUP_SIZE]),
-    positionerReq(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1]),
-    createSurface(surface),
-    wmBaseReq(XdgWmBaseRequest.GetXdgSurface, [xdg, surface]),
-    xdgSurfaceReq(xdg, XdgSurfaceRequest.GetPopup, [role, WINDOW.xdg, positioner]),
-    commit(surface),
-  ])
-}
-
-/**
- * Opens a popup whose first commit brings a red subsurface at (8, 8), and in that a blue one
- * at (4, 4).
- */
-export function buildPopupSubsurfaceGuestWasm(): Promise<Uint8Array> {
-  const { surface, xdg, buffer } = POPUP
-  const child = { ...CHILD, parent: surface, size: 24, colour: Colour.Red } as const
-  return assembleShmGuest({
-    title: 'waffle-wat-popup-tree',
-    steps: [
-      {
-        requests: [PATCH_COMMIT, BIND_SUBCOMPOSITOR, openPopup()],
-      },
-      {
-        after: configured(xdg),
-        acks: true,
-        requests: [
-          ackConfigure(xdg),
-          createSubsurface({ ...child, position: [8, 8] }),
-          createSubsurface({ ...GRANDCHILD, parent: CHILD.surface, size: 8, position: [4, 4] }),
-          commit(CHILD.surface),
-          createBuffer(buffer, POPUP_SIZE, Colour.Blue),
-          draw(surface, buffer),
-        ],
-      },
-    ],
-  })
-}
-
-/** A popup is centred on the corner of its window. */
-export const POPUP_OPENS_AT = { x: -POPUP_SIZE / 2, y: -POPUP_SIZE / 2 } as const
-
-/** How far a click moves the guest's popup. */
-export const POPUP_MOVE = { x: 90, y: 70 } as const
-
-/** Opens a blue popup. A click in its window moves the popup, which draws red for its new place. */
-export function buildPopupMoveGuestWasm(): Promise<Uint8Array> {
-  const { positioner, surface, xdg, role, buffer } = POPUP
-  const token = 7
-  const redBuffer = 55
-  const small = 16
-  return assembleShmGuest({
-    title: 'waffle-wat-popup-move',
-    steps: [
-      { requests: [PATCH_COMMIT, BIND_POINTER, openPopup()] },
-      {
-        after: configured(xdg),
-        acks: true,
-        requests: [
-          ackConfigure(xdg),
-          createBuffer(buffer, small, Colour.Blue),
-          createBuffer(redBuffer, small, Colour.Red),
-          draw(surface, buffer),
-        ],
-      },
-      {
-        after: CLICK,
-        requests: [
-          positionerReq(XdgPositionerRequest.SetOffset, [POPUP_MOVE.x, POPUP_MOVE.y]),
-          encodeWaylandReq(role, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
-            positioner,
-            token,
-          ]),
-        ],
-      },
-      {
-        after: configured(xdg),
-        acks: true,
-        requests: [ackConfigure(xdg), draw(surface, redBuffer)],
       },
     ],
   })

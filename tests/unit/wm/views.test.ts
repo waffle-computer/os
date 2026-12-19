@@ -11,7 +11,15 @@ import {
   type WmCommand,
 } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
-import { addTerminal, addWayland, clearLog, commitSize, createViews, moveBy } from './harness'
+import {
+  addTerminal,
+  addWayland,
+  clearLog,
+  commitSize,
+  createViews,
+  moveBy,
+  rectOf,
+} from './harness'
 
 const SIZE = { width: 400, height: 300 }
 const FIVE = ['wl-1', 'wl-2', 'wl-3', 'wl-4', 'wl-5'] as const
@@ -512,5 +520,91 @@ describe('Window motion', () => {
     h.clock.tick()
     expect(frame.animations).toEqual([])
     expect(frame.parentElement).toBeNull()
+  })
+})
+
+describe('the place of a window', () => {
+  /** A strip that scrolls smoothly: it goes where the test moves it, whatever is written to it. */
+  function scrollByHand(layer: FakeElement) {
+    let scrollLeft = 0
+    Object.defineProperty(layer, 'scrollLeft', { get: () => scrollLeft, set: () => {} })
+    return (left: number) => {
+      scrollLeft = left
+      layer.dispatchEvent(new FakeEvent('scroll', { bubbles: false }))
+    }
+  }
+
+  test('is inside its frame, also before that is drawn', () => {
+    const h = createViews()
+    const layer = h.root.children[0]!
+    layer.getBoundingClientRect = () => ({ left: 10, top: 40, width: 0, height: 0 })
+    expect(h.views.placeOf('wl-1')).toBeNull()
+    const { mount } = h.mount(addWayland('wl-1', SIZE))
+    const frame = h.frameOf('wl-1')
+    Object.assign(frame, { clientLeft: 1, clientTop: 1 })
+    Object.assign(h.part('wl-1', 'wos-win-body'), { offsetLeft: 2, offsetTop: 33 })
+    Object.assign(mount, { offsetLeft: 4, offsetTop: 5 })
+    const before = h.views.placeOf('wl-1')
+    h.engine.run([
+      { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
+    ])
+    const { x, y } = rectOf(h, 'wl-1')!
+    expect(frame.style.translate).not.toBe(`${x}px ${y}px`)
+    const place = { x: 10 + x + 7, y: 40 + y + 39 }
+    expect(h.views.placeOf('wl-1')).toEqual({ now: place, atRest: place })
+    expect(h.views.placeOf('wl-1')).not.toEqual(before)
+  })
+
+  test('is where it slides to', () => {
+    const { h } = fiveWindows(true)
+    h.engine.run([fullscreen('wl-5')])
+    h.clock.tick()
+    const frame = h.frameOf('wl-5')
+    frame.getBoundingClientRect = () => ({ left: 123, top: 45, width: 0, height: 0 })
+    expect(frame.animations.at(-1)!.playState).toBe('running')
+    const CORNER = { x: 0, y: 0 }
+    expect(h.views.placeOf('wl-5')).toEqual({ now: CORNER, atRest: CORNER })
+  })
+
+  describe('on a strip that scrolls, once at rest', () => {
+    const open = () => {
+      const h = createViews()
+      const moveTo = scrollByHand(h.root.children[0]!)
+      for (const id of FIVE) h.mount(addWayland(id, SIZE))
+      moveTo(scrollingLayout(h))
+      const inStrip = rectOf(h, 'wl-1')!.x
+      const atRest = () => {
+        const place = h.views.placeOf('wl-1')!
+        expect(place.now.x).toBe(inStrip - h.root.children[0]!.scrollLeft)
+        return place.atRest.x
+      }
+      h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
+      h.clock.tick()
+      const target = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+      const start = h.root.children[0]!.scrollLeft
+      expect(target).toBeLessThan(start)
+      return { h, moveTo, atRest, inStrip, target, start }
+    }
+
+    test('is where the strip brings it', () => {
+      const { moveTo, atRest, inStrip, target, start } = open()
+      expect(atRest()).toBe(inStrip - target)
+      moveTo((start + target) / 2)
+      expect(atRest()).toBe(inStrip - target)
+      moveTo(target)
+      expect(atRest()).toBe(inStrip - target)
+      // From here on the strip goes where the user scrolls it.
+      moveTo(target + 30)
+      expect(atRest()).toBe(inStrip - target - 30)
+    })
+
+    test('is where the user stops the strip', () => {
+      const { h, moveTo, atRest, inStrip, target } = open()
+      moveTo(target + 50)
+      const { layoutApplied } = h
+      h.root.children[0]!.dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
+      expect(atRest()).toBe(inStrip - target - 50)
+      expect(h.layoutApplied).toBe(layoutApplied + 1)
+    })
   })
 })

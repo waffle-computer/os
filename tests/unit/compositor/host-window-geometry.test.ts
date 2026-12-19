@@ -46,12 +46,14 @@ async function openPopup(
       surfaceId,
       surfaceIncarnation: 1,
       popupId: surfaceId + 1,
+      popupIncarnation: 1,
       parentSurfaceId,
-      geometry: { x: 7, y: 9, width: 64, height: 48 },
+      parentSurfaceIncarnation: 1,
       grabbed: false,
     },
   })
-  await commit(h, { surfaceId, windowGeometry })
+  const popupGeometry = { x: 7, y: 9, width: 64, height: 48 }
+  await commit(h, { surfaceId, windowGeometry, popupGeometry })
 }
 
 function popupOf(h: HostHarness, surfaceId: number): HTMLElement {
@@ -176,12 +178,12 @@ describe('The host places a surface by its window geometry', () => {
       await openWindow(h, SHADOWED)
       await openPopup(h, POPUP_SURFACE, 10, { x: 12, y: 10, width: 296, height: 206 })
       const popup = popupOf(h, POPUP_SURFACE)
-      // The test DOM draws every surface at the page's origin.
+      // The test DOM draws the window's surface at the page's origin.
       expect(popup.style).toMatchObject({ left: '19px', top: '19px', width: '64px' })
       expect(placement(popup.children[0] as HTMLElement)).toEqual(PLACED)
 
       await openPopup(h, MENU_SURFACE, POPUP_SURFACE, null)
-      expect(popupOf(h, MENU_SURFACE).style).toMatchObject({ left: '19px', top: '19px' })
+      expect(popupOf(h, MENU_SURFACE).style).toMatchObject({ left: '26px', top: '28px' })
     })
   })
 

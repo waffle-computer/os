@@ -16,7 +16,7 @@ import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type PointerWindows, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
 import type { CardFooter } from './card-frames'
-import { FrameView } from './frames'
+import { FrameView, type WindowPlace } from './frames'
 
 export interface ViewEngine extends RouterEngine {
   readonly frame: OutputStore<WmFrame>
@@ -113,6 +113,16 @@ export class WmViews {
       if (view.toggleOverview()) return true
     }
     return false
+  }
+
+  /** Where a window's mount is on the page, or `null` while the window is not open. */
+  placeOf(id: string): WindowPlace | null {
+    this.#options.engine.frame.flush()
+    for (const view of this.#views.values()) {
+      const place = view.placeOf(id)
+      if (place) return place
+    }
+    return null
   }
 
   /** Announces what became of an arrange command, once its frame is drawn. */

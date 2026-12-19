@@ -14,6 +14,7 @@ import { failure, lossFailure, WORKSPACE } from '../../src/session/storage'
 import { fixture, busy, RELOAD } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
+const CLEARED = "The browser's data for this site was cleared."
 const CONTENDED = {
   name: 'NoModificationAllowedError',
   message:
@@ -114,33 +115,45 @@ const restartRequired = () =>
     { detail: BROKEN_STORAGE },
   )
 
-test('storage the browser broke fails at once, asks for a browser restart and offers no remedy', async () => {
+test('storage that looks broken only once starts again by itself and boots', async () => {
   const { session, options } = await openThrough([restartRequired])
-  expect(options).toHaveLength(1)
+  expect(options).toHaveLength(2)
+  expect(session.state.phase).toBe(Phase.Ready)
+  await session.close()
+})
+
+test('a start that meets both a held file and broken storage tries once more for each', async () => {
+  const { session, options } = await openThrough([handoffTimeout, restartRequired, handoffTimeout])
+  expect(options).toHaveLength(3)
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: VfsErrorCode.StorageHandoffTimeout,
+  })
+})
+
+test('a second failed start offers a fresh start without assuming that files are gone', async () => {
+  const { session, options } = await openThrough([restartRequired, restartRequired])
+  expect(options).toHaveLength(2)
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
     code: VfsErrorCode.StorageRestartRequired,
     detail: `${BROKEN_STORAGE.name}: ${BROKEN_STORAGE.message}`,
   })
-  expect(session.state.remedy).toBeUndefined()
-  const { message } = session.state
-  expect(message).toStartWith("The browser's storage for this site stopped working.")
-  expect(message).toContain(BROKEN_STORAGE.message)
-  expect(message).toEndWith('Close every tab of this site and restart the browser.')
-  expect(message).not.toContain('another tab')
+  expect(session.state.remedy).toBe(Remedy.StartFresh)
+  expect(session.state.message).toBe("The browser can't open its storage for this site.")
 })
 
 test('storage the browser broke is never erased, and opening again meets it again', async () => {
-  const { session, options } = await openThrough([restartRequired, restartRequired])
+  const { session, options } = await openThrough(Array.from({ length: 4 }, () => restartRequired))
   await session.eraseWorkspace()
-  expect(options).toHaveLength(1)
-  await session.open()
   expect(options).toHaveLength(2)
+  await session.open()
+  expect(options).toHaveLength(4)
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
     code: VfsErrorCode.StorageRestartRequired,
+    remedy: Remedy.StartFresh,
   })
-  expect(session.state.remedy).toBeUndefined()
 })
 
 test('a refused workspace lock fails with its code, and opening again boots', async () => {
@@ -315,8 +328,6 @@ test('erase is offered only for a corrupt workspace', async () => {
 })
 
 const LOSS_TEXT = 'OPFS volume waffle-disks/waffle-os was removed'
-const LOSS_LEAD =
-  "This tab's Waffle OS storage is gone, for example because the site's data was cleared."
 
 for (const { name, text, ended } of [
   { name: 'has no full stop', text: 'disk I/O failed', ended: 'disk I/O failed.' },
@@ -333,16 +344,16 @@ for (const { name, text, ended } of [
       `The Waffle OS workspace is damaged. ${ended} Erase it to start again with an empty /home/user.`,
     )
     expect(failure(new Error(text)).message).toBe(ended)
-    expect(lossFailure({ reason: OwnerLossReason.StorageLost, message: text })).toMatchObject({
-      message: `${LOSS_LEAD} ${ended} Retry to load the page again.`,
+    expect(lossFailure({ reason: OwnerLossReason.Fault, message: text }, true)).toMatchObject({
+      message: `Waffle OS storage stopped working. ${ended} Retry to boot from the saved disk.`,
       detail: text,
     })
   })
 }
 
-test('storage lost during startup shows the loss once, and Retry loads the page again', async () => {
+test('storage lost during startup shows the loss once, and only a new page starts again', async () => {
   const harness = fixture()
-  const { session, fs, options, runtime, presences, events } = harness
+  const { session, fs, options, runtime, presences } = harness
   const { dispose } = runtime
   const loss: OwnerLoss = { reason: OwnerLossReason.StorageLost, message: LOSS_TEXT }
   const error = new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, LOSS_TEXT)
@@ -372,19 +383,19 @@ test('storage lost during startup shows the loss once, and Retry loads the page 
     {
       phase: Phase.Failed,
       code: VfsErrorCode.OwnerLost,
-      message: `${LOSS_LEAD} ${LOSS_TEXT}. Retry to load the page again.`,
+      message: CLEARED,
       detail: LOSS_TEXT,
-      remedy: Remedy.Retry,
+      remedy: Remedy.StartFresh,
     },
   ])
   expect(session.state).toEqual(failed[0]!)
   expect(options).toHaveLength(1)
   expect(presences.map((presence) => presence.left)).toEqual([true])
 
-  // The runtime lets no later presence in this page lead, so Retry joins none.
-  expect(events).not.toContain(RELOAD)
-  await session.open()
-  expect(events.filter((event) => event === RELOAD)).toHaveLength(1)
-  expect(session.state).toMatchObject({ phase: Phase.Booting, message: 'Loading the page again.' })
-  expect(presences).toHaveLength(1)
+  void session.startFresh()
+  expect(session.state.phase).toBe(Phase.Booting)
+  await Bun.sleep(0)
+  expect(harness.events.at(-1)).toBe(RELOAD)
+  expect(options).toHaveLength(1)
+  await session.close()
 })

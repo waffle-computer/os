@@ -23,7 +23,17 @@ export const HaltReason = {
 } as const
 export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
-export const Remedy = { Retry: 'retry', EraseWorkspace: 'erase-workspace' } as const
+export const Remedy = {
+  Retry: 'retry',
+  EraseWorkspace: 'erase-workspace',
+  /** Reload after a clear or check storage without erasing anything. */
+  StartFresh: 'start-fresh',
+  /**
+   * The browser cannot open the site's storage and files may still be in it. Only the user may
+   * decide to delete them, so this is never what a key does.
+   */
+  EraseStorage: 'erase-storage',
+} as const
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
 
 export const Wait = {

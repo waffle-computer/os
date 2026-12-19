@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  computePopupGeometry,
   InterfaceName,
   ObjectIdRange,
   WaylandServer,
@@ -32,9 +31,6 @@ import {
   WlSurfaceRequest,
   XdgPopupEvent,
   XdgPopupRequest,
-  XdgPositionerAnchor,
-  XdgPositionerConstraintAdjustment,
-  XdgPositionerGravity,
   XdgPositionerRequest,
   XdgSurfaceError,
   XdgSurfaceEvent,
@@ -369,30 +365,7 @@ describe('WaylandServer protocol conformance', () => {
     h.server.dispose()
   })
 
-  test('enforces xdg_positioner constraints, topmost popup destruction, and ping/pong', () => {
-    const constrained = computePopupGeometry(
-      {
-        id: 1,
-        width: 200,
-        height: 150,
-        anchorX: 1200,
-        anchorY: 650,
-        anchorWidth: 20,
-        anchorHeight: 20,
-        anchor: XdgPositionerAnchor.BottomRight,
-        gravity: XdgPositionerGravity.BottomRight,
-        constraintAdjustment:
-          XdgPositionerConstraintAdjustment.SlideX | XdgPositionerConstraintAdjustment.SlideY,
-        offsetX: 0,
-        offsetY: 0,
-        reactive: false,
-      },
-      0,
-      0,
-      { x: 0, y: 0, width: 1280, height: 720 },
-    )
-    expect(constrained).toEqual({ x: 1080, y: 570, width: 200, height: 150 })
-
+  test('enforces topmost popup destruction, and ping/pong', () => {
     const h = createHarness()
     const client = new MockClient()
     const conn = h.server.accept(client.transport)

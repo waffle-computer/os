@@ -1,25 +1,19 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { RuntimeStartupStage } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
-import { command, submit } from './console'
+import { command } from './console'
 import { Phase } from '../../src/session/state'
 import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
-import { closeSession, confirmBar, current, halted, open, ready, test } from './workspace'
+import { park, parkWhenHidden, setVisibility, Visibility } from './visibility'
+import { closeSession, confirmBar, current, open, ready, test } from './workspace'
 
 const RESTARTED = 'Waffle OS restarted here from the saved disk.'
 const SECOND_FILE = '/home/user/written-by-second-tab'
 const SECOND_TEXT = 'second tab'
-// Desktop engines resolve the default `auto` policy to never parking, so these tests ask for it.
-const PARK_ON_HIDDEN = 'hidden' as const
-const Visibility = { Hidden: 'hidden', Visible: 'visible' } as const
 const Outcome = { Closed: 'closed', Hung: 'hung' } as const
 /** Generous: a close held by the parked disk never settles at all. */
 const CLOSE_CAP_MS = 30_000
-/** A park that has not finished by now gave up. */
-const PARK_ATTEMPT_MS = 15_000
-const PARK_CAP_MS = 90_000
-type Visibility = (typeof Visibility)[keyof typeof Visibility]
 /** Reported from inside `createRuntime`. */
 const OPENING_STAGE = RuntimeStartupStage.Opening
 const SHELL_LOG = '__shellLog'
@@ -37,47 +31,6 @@ const SHELLS = [
 ] as const
 
 test.describe.configure({ timeout: 180_000 })
-
-/** Reboot the page's session with runtimes that park whenever the page is hidden. */
-async function parkWhenHidden(page: Page) {
-  const session = await current(page)
-  await session.evaluate((s, park) => {
-    const create = s.platform.createRuntime
-    s.platform.createRuntime = (options) =>
-      create({ ...options, workspaceOwnership: { ...options.workspaceOwnership, park } })
-  }, PARK_ON_HIDDEN)
-  // `exit` closes only its own window in Desktop mode; this ends the session in every mode.
-  await submit(page, 'poweroff')
-  await halted(page)
-  await page.keyboard.press('Enter')
-  await ready(page)
-}
-
-/** Emulate the page going to the background or coming back, as a tab switch reports it. */
-async function setVisibility(page: Page, visibility: Visibility) {
-  await page.evaluate(
-    ({ value, hidden }) => {
-      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value })
-      Object.defineProperty(document, 'hidden', { configurable: true, get: () => value === hidden })
-      document.dispatchEvent(new Event('visibilitychange'))
-    },
-    { value: visibility, hidden: Visibility.Hidden },
-  )
-}
-
-/**
- * Hide the page until it parks. A park gives up when a busy disk cannot commit within its budget,
- * and packages still install after the prompt, so the page may have to come back and hide again.
- */
-async function park(page: Page) {
-  await expect(async () => {
-    await setVisibility(page, Visibility.Visible)
-    await setVisibility(page, Visibility.Hidden)
-    await expect
-      .poll(async () => (await sessionState(page)).parked, { timeout: PARK_ATTEMPT_MS })
-      .toBe(true)
-  }).toPass({ timeout: PARK_CAP_MS })
-}
 
 /** Hide the page, once, as the next runtime's filesystem starts to open. */
 async function hideWhileOpening(page: Page) {

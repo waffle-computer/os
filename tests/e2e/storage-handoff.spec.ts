@@ -3,16 +3,7 @@ import { VfsErrorCode } from '@waffle-os/runtime'
 import { navigate } from './navigation'
 import { Phase, Remedy, Wait } from '../../src/session/state'
 import { NOTICE } from '../../src/ui/recovery'
-import {
-  confirmBar,
-  current,
-  expectNoHostPrompt,
-  open,
-  ready,
-  screen,
-  test,
-  volumePath,
-} from './workspace'
+import { confirmBar, current, expectNoHostPrompt, open, ready, test, volumePath } from './workspace'
 
 const CONTENTION = 'NoModificationAllowedError'
 const OTHER_TAB = 'another tab'
@@ -271,77 +262,6 @@ test('clearing all site data under a stale handle and reloading at once reaches 
   await clearSiteData(context, page, 'all')
   await navigate(page, '/', { waitUntil: 'commit' })
   await ready(page)
-  await expectNoOtherTabBlamed(page)
-})
-
-test('a page whose site data was cleared says so, and its button gets a working shell', async ({
-  context,
-  page,
-}) => {
-  await open(page)
-  await clearSiteData(context, page, 'all')
-  await page.evaluate(() => void window.dispatchEvent(new Event('focus')))
-  const banner = confirmBar(page, 'error')
-  await expect(banner).toContainText("the site's data was cleared", { timeout: SETTLE_TIMEOUT_MS })
-  await expect(banner).toContainText('Retry to load the page again.')
-  await banner.getByRole('button', { name: 'Retry' }).click()
-  await ready(page)
-  await page.keyboard.type('echo "works $((6 * 7))"')
-  await page.keyboard.press('Enter')
-  await expect.poll(() => screen(page)).toContain('works 42')
-})
-
-const PROBE_FILE = 'probe'
-const CHROMIUM_STALE_STATE = 'the state had changed since it was read from disk'
-const RESTART_BROWSER = 'Close every tab of this site and restart the browser.'
-
-// A running workspace opens extent files as it writes, through directory handles from before any
-// clear. Chromium 159 breaks the origin's OPFS when such a handle creates a file after all site
-// data is cleared: every later directory create fails with `InvalidStateError` until the browser
-// restarts, and retrying does not help. The runtime reports that as `STORAGE_RESTART_REQUIRED`, so
-// the reload tells the user to restart the browser, offers no remedy, shows the browser's text and
-// never claims another tab holds the workspace. This is a Chromium bug: if Chromium fixes it, the
-// create no longer breaks OPFS and this test should expect Ready instead.
-test('an OPFS create through a handle from before clearing all site data asks for a browser restart', async ({
-  context,
-  page,
-}) => {
-  await recordStatus(context)
-  await open(page)
-  const staleDirectory = await page.evaluateHandle(
-    async (dir) => {
-      let directory = await navigator.storage.getDirectory()
-      for (const name of dir) directory = await directory.getDirectoryHandle(name)
-      return directory
-    },
-    await volumePath(page),
-  )
-  await clearSiteData(context, page, 'all')
-  const created = await staleDirectory.evaluate(
-    (directory, file) =>
-      directory.getFileHandle(file, { create: true }).then(
-        () => 'created',
-        (error: unknown) => (error as DOMException).name,
-      ),
-    PROBE_FILE,
-  )
-  await staleDirectory.dispose()
-  expect(created).toBe('NotFoundError')
-
-  await page.reload({ waitUntil: 'commit' })
-  await phase(page).toBe(Phase.Failed)
-  const state = await settled(page)
-  expect(state.code).toBe(VfsErrorCode.StorageRestartRequired)
-  expect(state.remedy).toBeUndefined()
-  expect(state.detail).toContain('InvalidStateError: ')
-  expect(state.detail).toContain(CHROMIUM_STALE_STATE)
-  expect(state.message).toContain(state.detail)
-  expect(state.message).toContain(RESTART_BROWSER)
-  const banner = confirmBar(page, 'error')
-  await expect(banner).toContainText(CHROMIUM_STALE_STATE)
-  await expect(banner).toContainText(RESTART_BROWSER)
-  await expect(banner.getByRole('button', { name: 'Erase workspace' })).toHaveCount(0)
-  await expectNoHostPrompt(page)
   await expectNoOtherTabBlamed(page)
 })
 

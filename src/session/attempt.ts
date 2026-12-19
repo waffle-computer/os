@@ -15,6 +15,8 @@ export class Attempt {
   private loss?: OwnerLoss
   private failures: unknown[] = []
   private power?: PowerAction
+  private reachedReady = false
+  private unlock?: () => void
 
   get signal(): AbortSignal {
     return this.controller.signal
@@ -64,6 +66,20 @@ export class Attempt {
     return this.power
   }
 
+  /** The lock also protects a partial boot, even if runtime creation throws. */
+  holdStorage(unlock: () => void): void {
+    this.unlock = unlock
+  }
+
+  markRan(): void {
+    this.reachedReady = true
+  }
+
+  /** The boot reached Ready, so programs ran on its storage. */
+  get ran(): boolean {
+    return this.reachedReady
+  }
+
   /** Stop offering the runtime to new work; `release` disposes it. */
   retire(): void {
     this.ending = true
@@ -86,7 +102,7 @@ export class Attempt {
   /** Dispose the runtime, once, as a step; every caller waits for the same disposal. */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= this.step(() => this.held?.dispose())
+    this.disposal ??= this.step(() => this.held?.dispose()).then(() => this.unlock?.())
     return this.disposal
   }
 
@@ -114,6 +130,16 @@ export class Attempt {
   /** Another tab wrote the workspace: presence goes on to recover through the loss. */
   get superseded(): boolean {
     return this.loss?.reason === OwnerLossReason.Superseded
+  }
+
+  /**
+   * Whether the loss leaves this page unable to run the workspace again: its storage was cleared,
+   * or its kernel Worker was lost before the system ran. The second is how Chromium shows a page
+   * from before a clear that nobody told of it, since its new Workers get other Web Locks.
+   */
+  get needsNewPage(): boolean {
+    const reason = this.loss?.reason
+    return reason === OwnerLossReason.StorageLost || (reason === OwnerLossReason.Fault && !this.ran)
   }
 
   recordLoss(loss: OwnerLoss): void {
