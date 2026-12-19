@@ -11,7 +11,7 @@ import {
   type WmCommand,
 } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
-import { addTerminal, addWayland, clearLog, createViews } from './harness'
+import { addTerminal, addWayland, clearLog, createViews, rectOf } from './harness'
 
 const SIZE = { width: 400, height: 300 }
 const FIVE = ['wl-1', 'wl-2', 'wl-3', 'wl-4', 'wl-5'] as const
@@ -521,5 +521,84 @@ describe('Window motion', () => {
     h.clock.tick()
     expect(frame.animations).toEqual([])
     expect(frame.parentElement).toBeNull()
+  })
+})
+
+describe('the place where a window comes to rest', () => {
+  /** A strip that scrolls smoothly: it goes where the test moves it, whatever is written to it. */
+  function scrollByHand(layer: FakeElement) {
+    let scrollLeft = 0
+    Object.defineProperty(layer, 'scrollLeft', { get: () => scrollLeft, set: () => {} })
+    return (left: number) => {
+      scrollLeft = left
+      layer.dispatchEvent(new FakeEvent('scroll', { bubbles: false }))
+    }
+  }
+
+  test('is inside its frame, also before that is drawn', () => {
+    const h = createViews()
+    const layer = h.root.children[0]!
+    layer.getBoundingClientRect = () => ({ left: 10, top: 40, width: 0, height: 0 })
+    const mount = h.doc.createElement('div')
+    expect(h.views.restingPlace('wl-1')).toBeNull()
+    h.views.registerMount('wl-1', mount as unknown as HTMLElement)
+    h.engine.run([{ ...addWayland('wl-1', SIZE), focus: false }])
+    expect(mount.parentElement).toBeNull()
+    expect(h.views.restingPlace('wl-1')).not.toBeNull()
+
+    const frame = h.frameOf('wl-1')
+    Object.assign(frame, { clientLeft: 1, clientTop: 1 })
+    Object.assign(h.part('wl-1', 'wos-win-body'), { offsetLeft: 2, offsetTop: 33 })
+    Object.assign(mount, { offsetLeft: 4, offsetTop: 5 })
+    const { x, y } = rectOf(h, 'wl-1')!
+    expect(h.views.restingPlace('wl-1')).toEqual({ x: 10 + x + 7, y: 40 + y + 39 })
+  })
+
+  test('is known while it slides there', () => {
+    const { h } = fiveWindows(true)
+    h.engine.run([fullscreen('wl-5')])
+    h.clock.tick()
+    const frame = h.frameOf('wl-5')
+    frame.getBoundingClientRect = () => ({ left: 123, top: 45, width: 0, height: 0 })
+    expect(frame.animations.at(-1)!.playState).toBe('running')
+    expect(h.views.restingPlace('wl-5')).toEqual({ x: 0, y: 0 })
+  })
+
+  describe('on a strip that scrolls', () => {
+    const open = () => {
+      const h = createViews()
+      const moveTo = scrollByHand(h.root.children[0]!)
+      for (const id of FIVE) h.mount(addWayland(id, SIZE))
+      moveTo(scrollingLayout(h))
+      const onPage = () => h.views.restingPlace('wl-1')!.x
+      const inStrip = rectOf(h, 'wl-1')!.x
+      h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
+      h.clock.tick()
+      const target = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+      const start = h.root.children[0]!.scrollLeft
+      expect(target).toBeLessThan(start)
+      return { h, moveTo, onPage, inStrip, target, start }
+    }
+
+    test('is where the strip brings it', () => {
+      const { moveTo, onPage, inStrip, target, start } = open()
+      expect(onPage()).toBe(inStrip - target)
+      moveTo((start + target) / 2)
+      expect(onPage()).toBe(inStrip - target)
+      moveTo(target)
+      expect(onPage()).toBe(inStrip - target)
+      // From here on the strip goes where the user scrolls it.
+      moveTo(target + 30)
+      expect(onPage()).toBe(inStrip - target - 30)
+    })
+
+    test('is where the user stops the strip', () => {
+      const { h, moveTo, onPage, inStrip, target } = open()
+      moveTo(target + 50)
+      const { layoutApplied } = h
+      h.root.children[0]!.dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
+      expect(onPage()).toBe(inStrip - target - 50)
+      expect(h.layoutApplied).toBe(layoutApplied + 1)
+    })
   })
 })

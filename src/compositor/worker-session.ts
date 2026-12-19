@@ -438,8 +438,9 @@ export class CompositorWorkerSession {
         onPopupRegistered: (snapshot) => {
           this.#emit({ type: WorkerOutType.PopupRegistered, snapshot })
         },
-        onPopupPlacementRequested: (request) => {
-          this.#emit({ type: WorkerOutType.PopupPlacementRequested, request })
+        onPopupPlacementRequested: (request, windowKey) => {
+          const ask = () => this.#emit({ type: WorkerOutType.PopupPlacementRequested, request })
+          this.#commits.after(windowKey, ask)
         },
         onPopupUnmapped: (connectionGen, popupId) => {
           this.#emit({ type: WorkerOutType.PopupUnmapped, connectionGen, popupId })

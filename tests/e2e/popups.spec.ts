@@ -3,6 +3,7 @@ import { closeWaylandWindow, command } from './console'
 import {
   buildMenuGuestWasm,
   buildPopupFarAwayGuestWasm,
+  buildPopupFirstGuestWasm,
   buildPopupLeftBehindGuestWasm,
   buildPopupMoveGuestWasm,
   buildPopupsAtOnceGuestWasm,
@@ -11,9 +12,9 @@ import {
   POPUP_OPENS_AT,
   POPUP_SIZE,
 } from './popup-guests'
-import { FIRST_TERMINAL } from './desktop'
+import { FIRST_TERMINAL, loadDesktopModule, openDesktop, openTerminalWindow } from './desktop'
 import { PHONE, snapshot, swipeHandle } from './phone'
-import { clickWindow, runGuest, shownSurfaces } from './shown-surfaces'
+import { clickWindow, runGuest, shownSurfaces, startGuest } from './shown-surfaces'
 import { test } from './workspace'
 
 const POPUP = '.wayland-popup'
@@ -105,6 +106,15 @@ test('a popup leaves with its window', async ({ page }) => {
   await command(page, 'pwd', '/home/user')
 })
 
+test('a client may wait for its popup before it draws the window', async ({ page }) => {
+  await runGuest(page, await buildPopupFirstGuestWasm())
+  await expect.poll(() => shownSurfaces(page)).toEqual(BOTH)
+  expect(await popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
 interface Point {
   readonly x: number
   readonly y: number
@@ -165,6 +175,25 @@ for (const [screen, options] of [
     })
   })
 }
+
+test('a popup that opens while the strip scrolls to its window has its place there', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  const desktop = await loadDesktopModule(page)
+  await desktop.evaluate((d) => d.setLayoutMode('scrolling'))
+  await openTerminalWindow(page, desktop)
+  const { width, height } = page.viewportSize()!
+  const menu = { width: width - MENU_ROOM, height: height - MENU_ROOM }
+  await startGuest(page, await buildPopupsAtOnceGuestWasm(menu, menu))
+  const popup = page.locator(`${POPUP}[data-surface="50"]`)
+  await expect(popup).toBeVisible()
+  const strip = page.locator('.wos-wm-scrolling')
+  const left = async () => (await popup.boundingBox())!.x
+  await expect.poll(() => strip.evaluate((layer) => layer.scrollLeft)).toBeGreaterThan(0)
+  // It ends with the page, so it covers the window.
+  await expect.poll(left).toBe(MENU_ROOM)
+})
 
 test.describe('on a phone', () => {
   test.use(PHONE)

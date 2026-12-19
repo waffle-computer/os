@@ -119,10 +119,10 @@ function cut(span: Span, area: Span): Span {
 }
 
 /** Flips, slides and resizes, in this order and as far as the client allows it. */
-function placeOnAxis(rules: AxisRules, area: Span): Span {
+function placeOnAxis(rules: AxisRules, area: Span | null): Span {
   const { anchor, gravity } = rules
   const wanted = unadjusted(rules)
-  if (isWithin(wanted, area)) return wanted
+  if (!area || isWithin(wanted, area)) return wanted
   if (rules.canFlip) {
     const flipped = unadjusted({ ...rules, anchor: opposite(anchor), gravity: opposite(gravity) })
     if (isWithin(flipped, area)) return flipped
@@ -131,8 +131,11 @@ function placeOnAxis(rules: AxisRules, area: Span): Span {
   return rules.canResize ? cut(moved, area) : moved
 }
 
-/** Where a popup goes that is to stay in `area`, all from the corner of its parent's window geometry. */
-export function placePopup(rules: PopupRules, area: Rect): Rect {
+/**
+ * Where a popup goes that is to stay in `area`, all from the corner of its parent's window geometry.
+ * Without an area it goes where the client wants it most.
+ */
+export function placePopup(rules: PopupRules, area: Rect | null): Rect {
   const { anchorRect, anchor, gravity, constraintAdjustment } = rules
   const can = (adjustment: number) => (constraintAdjustment & adjustment) !== 0
   const x = placeOnAxis(
@@ -146,7 +149,7 @@ export function placePopup(rules: PopupRules, area: Rect): Rect {
       canSlide: can(XdgPositionerConstraintAdjustment.SlideX),
       canResize: can(XdgPositionerConstraintAdjustment.ResizeX),
     },
-    { start: area.x, size: area.width },
+    area && { start: area.x, size: area.width },
   )
   const y = placeOnAxis(
     {
@@ -159,7 +162,7 @@ export function placePopup(rules: PopupRules, area: Rect): Rect {
       canSlide: can(XdgPositionerConstraintAdjustment.SlideY),
       canResize: can(XdgPositionerConstraintAdjustment.ResizeY),
     },
-    { start: area.y, size: area.height },
+    area && { start: area.y, size: area.height },
   )
   return { x: x.start, y: y.start, width: x.size, height: y.size }
 }

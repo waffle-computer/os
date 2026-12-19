@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { XdgPopupEvent } from '../../../src/compositor/index'
 import type { FakeElement } from '../wm/fake-dom'
+import { GpuPainter } from './gpu-painter'
 import { installPage, layer } from './page-harness'
 import {
   eventsOf,
@@ -10,6 +11,7 @@ import {
   openSlidingPopup,
   openSubmenu,
   PAGE,
+  REACTIVE,
   Submenu,
   toldPlaces,
 } from './popup-client'
@@ -18,9 +20,8 @@ import {
   commit,
   destroySurface,
   draw,
-  getPopup,
   Id,
-  openOther,
+  openPopupBy,
   reposition,
   SMALL,
   WIDE,
@@ -44,79 +45,113 @@ describe('a popup that its client opens', () => {
     page().host.windowsAt = IN_THE_MIDDLE
   })
 
-  describe('along with the first frame', () => {
+  describe('along with the first frame of its window', () => {
     /** The client asks before its frame is on screen, and hears nothing until then. */
-    const askEarly = async (role: number, ...requests: readonly (readonly Uint8Array[])[]) => {
+    const askEarly = async (...requests: readonly (readonly Uint8Array[])[]) => {
       page().host.display.hold = true
-      await page().send(...requests)
-      expect(toldPlaces(page(), role)).toEqual([])
+      await page().send(drawWindow, openSlidingPopup, ...requests)
+      expect(toldPlaces(page())).toEqual([])
       page().letGo()
-      await told(role)
+      await told()
     }
 
-    test('of its window waits for the place of the window', async () => {
-      await askEarly(Id.ChildRole, drawWindow, openSlidingPopup)
+    test('waits for the place of the window', async () => {
+      await askEarly()
       expect(toldPlaces(page())).toEqual([OPENED_AT])
-    })
-
-    test('of its menu waits for the place of the menu', async () => {
-      page().host.windowsAt = NEAR_CORNER
-      await askEarly(Id.ChildRole, drawWindow, openSlidingPopup)
-      // The menu slides back until it ends with the page.
-      expect(toldPlaces(page())).toEqual([{ x: 5 - WIDE, y: 3 - WIDE }])
-      await ackConfigure(page().gate, Id.ChildXdg)
-      await askEarly(Submenu.Role, drawMenu, openSubmenu(Id.ChildXdg))
-      // From there its submenu fits. At the corner of the window it would have to slide too.
-      expect(toldPlaces(page(), Submenu.Role)).toEqual([OPENED_AT])
     })
 
     test('goes where its client asked last', async () => {
-      await askEarly(
-        Id.ChildRole,
-        drawWindow,
-        openSlidingPopup,
-        reposition(1, 30, 20),
-        reposition(2, 40, 60),
-      )
-      expect(toldPlaces(page())).toEqual([{ x: OPENED_AT.x + 40, y: OPENED_AT.y + 60 }])
-      expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.Repositioned)).toEqual([[2]])
-    })
-  })
-
-  describe('while its window moves to its place', () => {
-    test('waits until the window is there', async () => {
-      await page().send(drawWindow)
-      await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
-      const opening = windowElement()!.parentElement!.animate(
-        [{ transform: 'translateY(6px)' }, { transform: 'none' }],
-        { duration: 180 },
-      )
-      await page().send(openSlidingPopup)
-      page().host.host.handleLayoutReported()
-      await page().send()
-      expect(toldPlaces(page())).toEqual([])
-      opening.finish()
-      page().host.host.handleLayoutReported()
-      await page().send()
-      expect(toldPlaces(page())).toEqual([OPENED_AT])
-    })
-  })
-
-  describe('from a window that never shows', () => {
-    beforeEach(async () => {
-      await page().send(openOther, openSlidingPopup.slice(0, -2))
-      await page().send(getPopup(Id.ChildXdg, Id.ChildRole, Id.OtherXdg), commit(Id.Child))
+      await askEarly(reposition(1, 30, 20), reposition(2, 40, 60))
+      const { x, y } = OPENED_AT
+      expect(toldPlaces(page()).at(-1)).toEqual({ x: x + 40, y: y + 60 })
+      expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.Repositioned)).toEqual([[1], [2]])
     })
 
-    test('holds up no popup of another one', async () => {
-      await page().send(drawWindow, openSubmenu(Id.ParentXdg))
-      await told(Submenu.Role)
+    test('hears of a menu first that it opened from', async () => {
+      page().host.windowsAt = NEAR_CORNER
+      await askEarly(openSubmenu(Id.ChildXdg))
+      // The menu slides back until it ends with the page, and from there its submenu fits.
+      expect(toldPlaces(page())).toEqual([{ x: 5 - WIDE, y: 3 - WIDE }])
       expect(toldPlaces(page(), Submenu.Role)).toEqual([OPENED_AT])
-      expect(toldPlaces(page())).toEqual([])
+    })
+  })
+
+  test('is placed by where its window comes to rest, however that is drawn now', async () => {
+    page().host.windowDrift = { x: -IN_THE_MIDDLE.x, y: PAGE.height }
+    await page().send(drawWindow)
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
+    await page().send(openSlidingPopup)
+    expect(toldPlaces(page())).toEqual([OPENED_AT])
+  })
+
+  describe('before its client draws what it opens from', () => {
+    const answer = async (surface: number, xdg: number) => {
+      await ackConfigure(page().gate, xdg)
+      await page().send(draw(surface, Id.SmallBuffer))
+    }
+    const WINDOW = { [Id.Parent]: [layer(Id.Parent, WIDE)] }
+    const MENU = { [Id.Child]: [layer(Id.Child, SMALL)] }
+    const SUBMENU = { [Submenu.Surface]: [layer(Submenu.Surface, SMALL)] }
+
+    beforeEach(() => {
+      // Wherever the window goes, the popups would have to slide.
+      page().host.windowsAt = { x: 0, y: 0 }
     })
 
-    test('goes with it', async () => {
-      await page().send(destroySurface(Id.Other))
+    test('has its place at once, and shows with the window', async () => {
+      await page().send(openSlidingPopup)
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+      await answer(Id.Child, Id.ChildXdg)
+      page().step()
+      expect(page().screen()).toEqual({})
+      await page().send(drawWindow)
+      await page().shows({ ...WINDOW, ...MENU })
+      expect(page().popupAt(Id.Child)).toEqual(OPENED_AT)
+    })
+
+    test('has it corrected once the window opens, if it is reactive', async () => {
+      await page().send(openPopupBy(MAY_SLIDE, REACTIVE))
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+      await page().send(drawWindow)
+      await page().shows(WINDOW)
+      await page().send()
+      expect(toldPlaces(page())).toEqual([OPENED_AT, { x: 0, y: 0 }])
+    })
+
+    test('counts from where its menu goes', async () => {
+      await page().send(drawWindow)
+      await page().shows(WINDOW)
+      await page().send(openSlidingPopup, openSubmenu(Id.ChildXdg))
+      expect(toldPlaces(page())).toEqual([{ x: 0, y: 0 }])
+      expect(toldPlaces(page(), Submenu.Role)).toEqual([{ x: 0, y: 0 }])
+      await answer(Submenu.Surface, Submenu.Xdg)
+      page().step()
+      expect(page().screen()).toEqual(WINDOW)
+      await answer(Id.Child, Id.ChildXdg)
+      await page().shows({ ...WINDOW, ...MENU, ...SUBMENU })
+    })
+
+    test('has its place when the first frame of the window is lost', async () => {
+      const window = new GpuPainter(page(), Id.Parent)
+      await window.bind()
+      page().gpu.hold = true
+      await page().send(window.draw(WIDE), openSlidingPopup)
+      expect(toldPlaces(page())).toEqual([])
+      const isTold = () => {
+        page().gpu.revokeAccess()
+        return toldOf(Id.ChildRole)()
+      }
+      await page().until(isTold, () => 'the client to hear where the popup goes')
+      expect(page().window(Id.Parent)).toBeNull()
+      await page().send(openSubmenu(Id.ChildXdg))
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+      expect(toldPlaces(page(), Submenu.Role)).toEqual([OPENED_AT])
+      await page().send(drawWindow)
+      await page().shows(WINDOW)
+    })
+
+    test('goes with the window', async () => {
+      await page().send(openSlidingPopup, destroySurface(Id.Parent))
       expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.PopupDone)).toHaveLength(1)
       expect(page().host.host.popupCount).toBe(0)
     })

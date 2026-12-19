@@ -51,6 +51,8 @@ export interface HostHarness {
   readonly flush: () => Promise<void>
   /** Where the window manager puts the windows that open. */
   windowsAt: PagePoint
+  /** How far from its place each window is drawn, as while it opens. */
+  windowDrift: PagePoint
   readonly dispose: () => void
 }
 
@@ -169,6 +171,12 @@ export function createHostHarness(
     unregisterMount: (id) => mounts.delete(id),
     registerLayerElement: () => {},
     adopt: () => false,
+    restingPlace: (id) => {
+      const element = mounts.get(id)
+      if (!element?.isConnected) return null
+      const { left, top } = element.getBoundingClientRect()
+      return { x: left - harness.windowDrift.x, y: top - harness.windowDrift.y }
+    },
   }
 
   let onGpuClientOpen: ((client: DisplayHostGpuClient) => void) | null = null
@@ -234,7 +242,10 @@ export function createHostHarness(
     const { x, y } = harness.windowsAt
     const windows = Array.from(mounts.values()) as unknown as FakeElement[]
     for (const element of windows.filter((window) => !window.isConnected)) {
-      element.getBoundingClientRect = () => ({ left: x, top: y, width: 0, height: 0 })
+      element.getBoundingClientRect = () => {
+        const { windowDrift } = harness
+        return { left: x + windowDrift.x, top: y + windowDrift.y, width: 0, height: 0 }
+      }
       const frame = doc.createElement('div')
       frame.append(element)
       stage.append(frame)
@@ -266,6 +277,7 @@ export function createHostHarness(
     openGpuClient: (client) => onGpuClientOpen?.(client),
     flush,
     windowsAt: { x: 0, y: 0 },
+    windowDrift: { x: 0, y: 0 },
     dispose,
   }
   return harness

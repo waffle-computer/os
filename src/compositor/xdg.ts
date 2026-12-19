@@ -163,6 +163,11 @@ export interface XdgPopupState {
   grabbed: boolean
 }
 
+/** The window that the popup opened from, or the popup which opened from it. */
+export function windowOf({ parent }: XdgPopupState): XdgSurfaceState {
+  return parent.popup ? windowOf(parent.popup) : parent
+}
+
 /**
  * A surface keeps its role for life, but a client may give it new role objects: GTK destroys them
  * to hide a window and makes new ones to show it again.

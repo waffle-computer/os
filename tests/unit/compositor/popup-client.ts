@@ -53,7 +53,10 @@ export function toldPlaces(page: Page, role: number = Id.ChildRole): PagePoint[]
 export async function moveWindow(page: Page, { x, y }: PagePoint): Promise<void> {
   const [window] = page.host.mounts.values()
   const element = window as unknown as FakeElement
-  element.getBoundingClientRect = () => ({ left: x, top: y, width: WIDE, height: WIDE })
+  element.getBoundingClientRect = () => {
+    const { windowDrift } = page.host
+    return { left: x + windowDrift.x, top: y + windowDrift.y, width: WIDE, height: WIDE }
+  }
   page.host.host.handleLayoutReported()
   await page.send()
 }

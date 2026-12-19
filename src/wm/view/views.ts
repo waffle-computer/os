@@ -16,6 +16,7 @@ import { PointerSensor, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
 import type { CardFooter } from './card-frames'
 import { FrameView } from './frames'
+import type { Offset } from './motion'
 
 export interface ViewEngine extends RouterEngine {
   readonly frame: OutputStore<WmFrame>
@@ -108,6 +109,19 @@ export class WmViews {
       if (view.toggleOverview()) return true
     }
     return false
+  }
+
+  /**
+   * Where the corner of a window's mount is on the page once nothing moves the window any more, or
+   * `null` while it is not open.
+   */
+  restingPlace(id: string): Offset | null {
+    this.#options.engine.frame.flush()
+    for (const view of this.#views.values()) {
+      const place = view.restingPlace(id)
+      if (place) return place
+    }
+    return null
   }
 
   /** Announces what became of an arrange command, once its frame is drawn. */

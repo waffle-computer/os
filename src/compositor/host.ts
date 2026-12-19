@@ -32,7 +32,13 @@ import { GpuHost } from './gpu-host'
 import { ImeBridge } from './ime-bridge'
 import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
-import { placeOnPage, PopupLayer, type MountedPopup, type PlaceOnPage } from './popup-layer'
+import {
+  placeOnPage,
+  PopupLayer,
+  type MountedPopup,
+  type PlaceOnPage,
+  type Point,
+} from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
@@ -96,6 +102,11 @@ export interface CompositorWmPort {
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void
   /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean
+  /**
+   * Where the corner of a window's element is on the page once nothing moves the window any more, or
+   * `null` while the window is not open.
+   */
+  restingPlace(windowId: string): Point | null
 }
 
 export interface CompositorHostOptions {
@@ -366,6 +377,7 @@ export class CompositorHost {
     }
     this.#popups = new PopupLayer(overlayRoot, output, {
       windowPlace: (windowKey) => this.#windowPlace(windowKey),
+      windowRestingPlace: (windowKey) => this.#windowRestingPlace(windowKey),
       tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
     })
     this.#worker.postMessage(
@@ -962,6 +974,14 @@ export class CompositorHost {
   #windowPlace(windowKey: string): PlaceOnPage | null {
     const win = this.#windowBySurface.get(windowKey)
     return win ? placeOnPage(win.surfaceHost, this.#trees.windowOf(windowKey) ?? CORNER) : null
+  }
+
+  #windowRestingPlace(windowKey: string): Point | null {
+    const win = this.#windowBySurface.get(windowKey)
+    const corner = win && this.#wm.restingPlace(win.windowId)
+    if (!corner) return null
+    const { x, y } = this.#trees.windowOf(windowKey) ?? CORNER
+    return { x: Math.round(corner.x + x), y: Math.round(corner.y + y) }
   }
 
   #registerToplevel(snapshot: ToplevelRegistration): void {

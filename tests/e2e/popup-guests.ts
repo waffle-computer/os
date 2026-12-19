@@ -247,6 +247,28 @@ export function buildPopupLeftBehindGuestWasm(): Promise<Uint8Array> {
   })
 }
 
+/** Hides its window, and opens it again along with a popup that has its configure first. */
+export function buildPopupFirstGuestWasm(): Promise<Uint8Array> {
+  const { surface, xdg, buffer } = WINDOW
+  return assembleShmGuest({
+    title: 'waffle-wat-popup-first',
+    steps: [
+      { requests: [PATCH_COMMIT, draw(surface, null), commit(surface)] },
+      { after: configured(xdg), acks: true, requests: [ackConfigure(xdg), openPopup()] },
+      {
+        after: configured(POPUP.xdg),
+        acks: true,
+        requests: [
+          ackConfigure(POPUP.xdg),
+          createBuffer(POPUP.buffer, POPUP_SIZE, Colour.Blue),
+          draw(surface, buffer),
+          draw(POPUP.surface, POPUP.buffer),
+        ],
+      },
+    ],
+  })
+}
+
 /** A click in its window opens a menu. The client does nothing when the menu is dismissed. */
 export function buildMenuGuestWasm(): Promise<Uint8Array> {
   return assembleShmGuest({

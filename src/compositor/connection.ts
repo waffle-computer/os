@@ -59,6 +59,7 @@ import {
 import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './pointer-constraints'
 import { ShmManager } from './shm'
 import type { BufferHold, SurfaceState } from './surface'
+import { surfaceKey } from './surface-turns'
 import { WebGpuManager } from './webgpu'
 import {
   encodeMessage,
@@ -70,6 +71,7 @@ import {
 } from './wire'
 import {
   sameToplevelConfigure,
+  windowOf,
   type ToplevelConfigureSpec,
   type XdgPopupState,
   type XdgSurfaceState,
@@ -540,13 +542,17 @@ export class WaylandConnection {
   requestPopupPlacement(popup: XdgPopupState): void {
     const { rules, repositionToken } = popup
     popup.repositionToken = null
-    this.sink.onPopupPlacementRequested?.({
-      connectionGen: this.connectionGen,
-      popupId: popup.id,
-      popupIncarnation: popup.incarnation,
-      rules,
-      token: repositionToken,
-    })
+    const { id, incarnation } = windowOf(popup).surface
+    this.sink.onPopupPlacementRequested?.(
+      {
+        connectionGen: this.connectionGen,
+        popupId: popup.id,
+        popupIncarnation: popup.incarnation,
+        rules,
+        token: repositionToken,
+      },
+      surfaceKey(this.connectionGen, id, incarnation),
+    )
   }
 
   /** Tells the client where its popup goes, after the token of the request that moves it there. */

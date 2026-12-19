@@ -78,6 +78,8 @@ const FrameDomEvent = {
   Click: 'click',
   DoubleClick: 'dblclick',
   FocusIn: 'focusin',
+  Scroll: 'scroll',
+  ScrollEnd: 'scrollend',
 } as const
 
 /** `data-wm-scroll` on the layer: whether the user may scroll the Scrolling strip. */
@@ -308,6 +310,8 @@ export class FrameView {
   readonly #motion: WindowMotion
   readonly #frames = new Map<string, FrameNodes>()
   #output: OutputView | null = null
+  /** Where the strip is scrolling to, or `null` while it stays where the user left it. */
+  #scrollTarget: number | null = null
 
   constructor(
     root: HTMLElement,
@@ -352,6 +356,8 @@ export class FrameView {
       signal,
     })
     layer.addEventListener(FrameDomEvent.FocusIn, (event) => this.#onFocusIn(event), { signal })
+    layer.addEventListener(FrameDomEvent.Scroll, () => this.#onScroll(), { signal })
+    layer.addEventListener(FrameDomEvent.ScrollEnd, () => this.#onScrollEnd(), { signal })
     root.append(layer)
     this.#layer = layer
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
@@ -360,6 +366,25 @@ export class FrameView {
   /** The `.wos-wm` element windows are drawn in. */
   get element(): HTMLElement {
     return this.#layer
+  }
+
+  /** Where the corner of a window's mount is on the page once all motion has ended. */
+  restingPlace(id: string): Offset | null {
+    const nodes = this.#frames.get(id)
+    if (!nodes?.view) return null
+    const { frame, body, mount, view } = nodes
+    const origin = this.#layer.getBoundingClientRect()
+    const scrollLeft = this.#scrollTarget ?? this.#layer.scrollLeft
+    return {
+      x:
+        origin.left -
+        scrollLeft +
+        view.rect.x +
+        frame.clientLeft +
+        body.offsetLeft +
+        mount.offsetLeft,
+      y: origin.top + view.rect.y + frame.clientTop + body.offsetTop + mount.offsetTop,
+    }
   }
 
   /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
@@ -450,12 +475,24 @@ export class FrameView {
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
     const layer = this.#layer
-    if (pass.slides.length > 0 || output.scrollPinned) {
-      layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
-    } else {
-      layer.scrollLeft = target
-    }
-    return target - pass.scrollBefore
+    const distance = target - pass.scrollBefore
+    const jumps = pass.slides.length > 0 || output.scrollPinned
+    this.#scrollTarget = jumps || distance === 0 ? null : target
+    if (jumps) layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
+    else layer.scrollLeft = target
+    return distance
+  }
+
+  #onScroll(): void {
+    const target = this.#scrollTarget
+    if (target !== null && Math.abs(this.#layer.scrollLeft - target) < 1) this.#scrollTarget = null
+  }
+
+  /** The user has stopped the strip on its way. */
+  #onScrollEnd(): void {
+    if (this.#scrollTarget === null) return
+    this.#scrollTarget = null
+    this.#actions.layoutApplied()
   }
 
   /** Writes one window; a slide it should play is queued on the pass to start after scroll. */

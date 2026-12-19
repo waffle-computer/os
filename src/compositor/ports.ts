@@ -295,8 +295,11 @@ export interface CompositorSink {
     edges: number,
   ): void
   onPopupRegistered?(snapshot: PopupStateSnapshot): void
-  /** `WaylandConnection.popupPlaced` is the answer. */
-  onPopupPlacementRequested?(request: PopupPlacementRequest): void
+  /**
+   * `WaylandConnection.popupPlaced` is the answer. The surface is that of the window which the popup
+   * opened from, by way of other popups or not.
+   */
+  onPopupPlacementRequested?(request: PopupPlacementRequest, windowKey: string): void
   onPopupUnmapped?(connectionGen: number, popupId: number): void
   onCursorUpdated?(event: CursorUpdateEvent): void
   onSelectionChanged?(event: SelectionOfferEvent): void
