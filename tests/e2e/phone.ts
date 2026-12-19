@@ -299,8 +299,8 @@ export async function openTerminals(page: Page, last: number, first = 2): Promis
   }
 }
 
-export async function expectCentred(locator: Locator): Promise<void> {
-  await expect.poll(async () => Math.round((await centre(locator)).x)).toBe(WIDTH / 2)
+export async function expectCentred(locator: Locator, width = WIDTH): Promise<void> {
+  await expect.poll(async () => Math.round((await centre(locator)).x)).toBe(Math.round(width / 2))
 }
 
 /** The ids of the first `count` terminals, in the order they open. */

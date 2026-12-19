@@ -3,6 +3,7 @@ import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { ShellMode } from '../../src/wm'
 import { screen } from './console'
+import { navigate } from './navigation'
 import { current, loaded, open, shellUrl, test } from './workspace'
 
 const RAN = '/tmp/ran'
@@ -140,7 +141,7 @@ async function typeAtReady(page: Page) {
 test('typing on the console as soon as the session runs lands after its prompt', async ({
   page,
 }) => {
-  await page.goto(shellUrl('/', ShellMode.Console))
+  await navigate(page, shellUrl('/', ShellMode.Console))
   await typeAtReady(page)
   await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/\n42\n~ \$$/)
   const lines = (await screen(page)).split('\n')

@@ -173,7 +173,7 @@ for (const mode of [PowerAction.Reboot, PowerAction.PowerOff]) {
       )
     const first = (await open())!
     await peer.readLine()
-    await open(pendingExit.resolve)
+    expect(await open(pendingExit.resolve)).not.toBeNull()
     await peer.readLine()
     const failure = {
       event: 'tty-failed',
