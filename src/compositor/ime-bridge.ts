@@ -1,4 +1,4 @@
-import { TextInputSession } from '../wm/input'
+import { isCharacter, NO_CHARACTER_KEY, TextInputSession } from '../wm'
 import type { Rect, TextInputCommitPayload, TextInputStateEvent } from './ports'
 
 export interface ImeBridgeCallbacks {
@@ -19,6 +19,8 @@ export class ImeBridge {
   #focusGen = 0
   #enabled = false
   #composing = false
+  /** A dead key was pressed, and the character that it goes with was not. */
+  #awaitsCharacter = false
   #suppressNextInput = false
   #suppressTimer: ReturnType<typeof setTimeout> | null = null
   #originX = 0
@@ -55,6 +57,16 @@ export class ImeBridge {
 
   get composing(): boolean {
     return this.#composing
+  }
+
+  /** The browser makes text of this key itself: in an IME, or as an accent and its letter. */
+  takesKey({ key, ctrlKey, metaKey }: KeyboardEvent): boolean {
+    if (this.#composing) return true
+    if (!this.#enabled || !this.focused || ctrlKey || metaKey) return false
+    const isDeadKey = key === NO_CHARACTER_KEY
+    const takes = isDeadKey || (this.#awaitsCharacter && isCharacter(key))
+    if (takes) this.#awaitsCharacter = isDeadKey
+    return takes
   }
 
   get activeConnectionGen(): number | null {
@@ -104,6 +116,7 @@ export class ImeBridge {
   deactivate(): void {
     this.#enabled = false
     this.#composing = false
+    this.#awaitsCharacter = false
     this.#suppressNextInput = false
     if (this.#suppressTimer !== null) {
       clearTimeout(this.#suppressTimer)

@@ -391,6 +391,45 @@ describe('A resize by the user', () => {
     }
   })
 
+  test('keeps the size the app chooses on the other axis without changing its limits', () => {
+    const { Left, Right, Top, Bottom, BottomRight } = ResizeEdge
+    for (const edge of [Left, Right]) {
+      const c = dragged(edge)
+      const { width } = c.asked()
+      const configures = c.inbox.length
+      c.pick(width, 400)
+      expect(c.rect().height).toBe(400 + LayoutConst.TitleBarHeightPx)
+      expect(c.inbox).toHaveLength(configures)
+      c.by(1, 0)
+      expect(c.asked()).toMatchObject({ width: width + (edge === Left ? -1 : 1), height: 400 })
+    }
+    for (const edge of [Top, Bottom]) {
+      const c = dragged(edge)
+      const { height } = c.asked()
+      c.pick(500, height)
+      c.by(0, 1)
+      expect(c.asked()).toMatchObject({ width: 500, height: height + (edge === Top ? -1 : 1) })
+    }
+    const c = dragged(BottomRight)
+    c.pick(500, 400)
+    c.by(1, 1)
+    expect(c.asked()).toMatchObject({ width: 411, height: 311 })
+  })
+
+  test('asks only once for the dragged width when the app rounds both dimensions to cells', () => {
+    const c = dragged(ResizeEdge.Right)
+    const configures = c.inbox.length
+    const cells = () => c.pick(408, 288)
+    cells()
+    expect(c.asked()).toMatchObject({ width: 410, height: 288 })
+    cells()
+    cells()
+    expect(c.inbox).toHaveLength(configures + 1)
+    c.h.engine.run([{ kind: WmCommandKind.EndInteraction }])
+    cells()
+    expect(c.rect()).toMatchObject({ width: 408, height: 288 + LayoutConst.TitleBarHeightPx })
+  })
+
   test('holds the side across from each edge when the app raises its smallest size', () => {
     const { None, ...edges } = ResizeEdge
     for (const edge of Object.values(edges)) {

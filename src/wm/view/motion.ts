@@ -27,7 +27,6 @@ export interface Offset {
 /** The slice of an element motion needs; fake DOMs without WAAPI skip animation. */
 interface Animatable {
   animate?: Element['animate']
-  getBoundingClientRect(): { readonly left: number; readonly top: number }
 }
 
 function offsetTransform(offset: Offset): string {
@@ -41,10 +40,7 @@ const FADE_OUT: Keyframe[] = [{ opacity: 1 }, { opacity: 0 }]
 const LANDING_CLASS = 'is-landing'
 
 function riseIn(px: number): Keyframe[] {
-  return [
-    { opacity: 0, transform: `translateY(${px}px)` },
-    { opacity: 1, transform: NO_TRANSFORM },
-  ]
+  return [{ transform: `translateY(${px}px)` }, { transform: NO_TRANSFORM }]
 }
 
 function fallOut(px: number): Keyframe[] {
@@ -54,9 +50,23 @@ function fallOut(px: number): Keyframe[] {
   ]
 }
 
+function drawnOffset(
+  el: HTMLElement,
+  origin: DOMRectReadOnly,
+  scrollLeft: number,
+  base: Offset,
+): Offset {
+  const box = el.getBoundingClientRect()
+  return {
+    x: box.left - origin.left + scrollLeft - base.x,
+    y: box.top - origin.top - base.y,
+  }
+}
+
 export class WindowMotion {
   readonly #reduced: MediaQueryList | null
-  readonly #entering = new WeakSet<HTMLElement>()
+  /** A phone window fades in without a rise. Its strip owns the transform. */
+  readonly #entering = new WeakMap<HTMLElement, Animation | null>()
   readonly #slides = new WeakMap<object, Animation>()
 
   constructor(doc: Document) {
@@ -75,13 +85,11 @@ export class WindowMotion {
    * running one would draw over the element's own, and hide what a finger does with it.
    */
   enter(el: HTMLElement, risePx: number, done: () => void): void {
-    const animation = this.#animate(
-      el,
-      risePx === 0 ? FADE_IN : riseIn(risePx),
-      WindowMotionConst.EnterMs,
-    )
+    const { EnterMs } = WindowMotionConst
+    const rise = risePx === 0 ? null : this.#animate(el, riseIn(risePx), EnterMs)
+    const animation = this.#animate(el, FADE_IN, EnterMs)
     if (!animation) return
-    this.#entering.add(el)
+    this.#entering.set(el, rise)
     const settle = () => {
       this.#entering.delete(el)
       done()
@@ -119,14 +127,18 @@ export class WindowMotion {
    * if a slide is still running; otherwise `null`. Only an interrupted slide reads layout.
    */
   liveOffset(el: HTMLElement, layer: HTMLElement, scrollLeft: number, base: Offset): Offset | null {
-    const running = this.#slides.get(el)
-    if (running?.playState !== RUNNING) return null
-    const box = (el as Animatable).getBoundingClientRect()
-    const origin = (layer as Animatable).getBoundingClientRect()
-    return {
-      x: box.left - origin.left + scrollLeft - base.x,
-      y: box.top - origin.top - base.y,
-    }
+    if (this.#slides.get(el)?.playState !== RUNNING) return null
+    return drawnOffset(el, layer.getBoundingClientRect(), scrollLeft, base)
+  }
+
+  /** Take over the transform at its current position and let any fade finish. */
+  pickUp(el: HTMLElement, origin: DOMRectReadOnly, scrollLeft: number, base: Offset): Offset {
+    const rise = this.#entering.get(el)
+    const moving = rise?.playState === RUNNING || this.#slides.get(el)?.playState === RUNNING
+    const offset = moving ? drawnOffset(el, origin, scrollLeft, base) : { x: 0, y: 0 }
+    this.stopSlide(el)
+    rise?.cancel()
+    return offset
   }
 
   /** Ends a running slide at once: the frame jumps to its base position. */

@@ -58,11 +58,25 @@ export const TextField = {
 
 export interface InteractiveGuestOptions {
   readonly textField?: (typeof TextField)[keyof typeof TextField]
+  /** Prints each keymap that arrives, after its `KEYMAP_OK`. */
+  readonly printsKeymaps?: boolean
 }
 
 /** Long enough for the page to lay out and draw between the app's answer and its text field. */
 const QUEUE_DELAY_NS = 100_000_000n
 const CLOCK_MONOTONIC = 1
+
+/** Free memory behind the pixels, with room for any keymap. */
+const KEYMAP_BUFFER = 0x8000
+/** Prints what is in the file `$rx_fd`, but not the zero byte at its end. */
+const PRINT_KEYMAP = `
+                    (local.set $str_len (i32.load (i32.add (i32.const 0x100c) (local.get $off))))
+                    (i32.store (i32.const 0x0120) (i32.const ${KEYMAP_BUFFER}))
+                    (i32.store (i32.const 0x0124) (local.get $str_len))
+                    (if (call $fd_pread (local.get $rx_fd) (i32.const 0x0120) (i32.const 1) (i64.const 0) (i32.const 0x0108))
+                      (then (call $proc_exit (i32.const 12)))
+                    )
+                    (call $write_fd (i32.const 1) (i32.const ${KEYMAP_BUFFER}) (i32.sub (local.get $str_len) (i32.const 1)))`
 
 /** A `poll_oneoff` subscription that ends after `ns`. */
 function sleepSubscription(ns: bigint): Uint8Array {
@@ -82,7 +96,7 @@ function sleepSubscription(ns: bigint): Uint8Array {
  */
 export async function buildWaylandInteractiveGuestWasm(
   geometry?: InteractiveGuestGeometry,
-  { textField = TextField.AtOnce }: InteractiveGuestOptions = {},
+  { textField = TextField.AtOnce, printsKeymaps = false }: InteractiveGuestOptions = {},
 ): Promise<Uint8Array> {
   const addrBytes = buildWaylandUnixAddr()
 
@@ -264,6 +278,7 @@ export async function buildWaylandInteractiveGuestWasm(
   (import "runtime_fs" "memfd_create" (func $memfd_create (param i32 i32 i32 i32) (result i32)))
   (import "runtime_proc" "pipe" (func $pipe (param i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_pwrite" (func $fd_pwrite (param i32 i32 i32 i64 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_pread" (func $fd_pread (param i32 i32 i32 i64 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_read" (func $fd_read (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
   (import "wasi_snapshot_preview1" "fd_close" (func $fd_close (param i32) (result i32)))
@@ -421,6 +436,7 @@ export async function buildWaylandInteractiveGuestWasm(
                     (if (i32.gt_u (i32.load (i32.add (i32.const 0x100c) (local.get $off))) (i32.const 100))
                       (then (call $write_fd (i32.const 1) (i32.const 0x0090) (i32.const 10)))
                     )
+                    ${printsKeymaps ? PRINT_KEYMAP : ''}
                     (drop (call $fd_close (local.get $rx_fd)))
                   )
                 )

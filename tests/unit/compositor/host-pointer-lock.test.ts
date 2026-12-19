@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { PointerLockOutcome } from '../../../src/compositor'
 import { WorkerInType, WorkerOutType } from '../../../src/compositor/worker-protocol'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
+import { keyEvent, System } from '../wm/keyboards'
 import {
   createHostHarness,
   installHostGlobals,
@@ -53,6 +54,36 @@ describe('A window with a locked pointer', () => {
       expect.objectContaining({ type: WorkerInType.PointerLeave }),
       expect.objectContaining({ type: WorkerInType.PointerEnter }),
     ])
+    h.dispose()
+  })
+
+  test('keeps release ahead of pointer input while the next keyboard layout is pending', async () => {
+    const layout = Promise.withResolvers<string>()
+    let keymap = Promise.resolve('initial')
+    const h = createHostHarness({ createKeymap: () => keymap }, { platform: System.Linux })
+    const { root, canvas, endLock } = await lockPointer(h)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    h.posted.length = 0
+    keymap = layout.promise
+    h.host.handleKeyDown(keyEvent(System.Linux, 'KeyQ', 'a', {}) as KeyboardEvent)
+    endLock()
+    root.dispatchEvent(new FakeEvent('pointerleave', INSIDE))
+    canvas.dispatchEvent(new FakeEvent('pointerover', INSIDE))
+    expect(h.posted).toEqual([])
+
+    layout.resolve('french')
+    await h.flush()
+    expect(h.posted.map(({ type }) => type)).toEqual([
+      WorkerInType.Keymap,
+      WorkerInType.KeyboardModifiers,
+      WorkerInType.KeyboardKey,
+      WorkerInType.PointerLockOutcome,
+      WorkerInType.PointerLeave,
+      WorkerInType.PointerEnter,
+    ])
+    expect(h.posted).toContainEqual(
+      expect.objectContaining({ token: LOCK.token, outcome: PointerLockOutcome.Released }),
+    )
     h.dispose()
   })
 
