@@ -278,11 +278,24 @@ export class FakeWindow extends FakeTarget {
   }
 }
 
+/** Inline styles as plain fields; custom properties are kept apart. */
+class FakeStyle {
+  readonly #custom = new Map<string, string>()
+
+  setProperty(name: string, value: string): void {
+    this.#custom.set(name, value)
+  }
+
+  getPropertyValue(name: string): string {
+    return this.#custom.get(name) ?? ''
+  }
+}
+
 export class FakeElement extends FakeTarget {
   readonly nodeType = 1
   readonly tagName: string
   readonly ownerDocument: FakeDocument
-  readonly style: Record<string, string> = {}
+  readonly style = new FakeStyle() as FakeStyle & Record<string, string>
   readonly dataset: Record<string, string> = {}
   readonly attributes = new Map<string, string>()
   readonly classList = new FakeClassList()
