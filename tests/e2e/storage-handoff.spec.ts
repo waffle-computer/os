@@ -2,13 +2,22 @@ import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, Remedy, Wait } from '../../src/session/state'
 import { NOTICE } from '../../src/ui/recovery'
-import { confirmBar, current, expectNoHostPrompt, open, ready, screen, test } from './workspace'
+import {
+  confirmBar,
+  current,
+  expectNoHostPrompt,
+  open,
+  ready,
+  screen,
+  test,
+  volumePath,
+} from './workspace'
 
+const CONTENTION = 'NoModificationAllowedError'
 const OTHER_TAB = 'another tab'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
 const STALE_WORKER = '__staleHandleWorker'
-const WORKSPACE_DIR = ['waffle-disks', 'waffle-os'] as const
 const HelperReply = { Held: 'held', Released: 'released', Removed: 'removed' } as const
 const HelperCommand = { Release: 'release' } as const
 // Two 20 s handoff budgets (the first attempt and its one automatic retry) plus boot.
@@ -73,39 +82,56 @@ async function expectNoOtherTabBlamed(page: Page) {
 // page's storage worker can after its lock is gone.
 async function holdHandle(helper: Page, file: string) {
   await helper.goto(MISSING)
-  return helper.evaluate(
-    async ({ file, dir, reply, command, key }) => {
+  const dir = await volumePath(helper)
+  const result = await helper.evaluate(
+    ({ file, dir, reply, command, key, contention }) => {
       const source = `
-        onmessage = async ({ data }) => {
+        async function hold(file) {
+          let directory = await navigator.storage.getDirectory()
+          for (const name of ${JSON.stringify(dir)}) directory = await directory.getDirectoryHandle(name)
+          const handle = await directory.getFileHandle(file)
+          for (;;) {
+            try {
+              self.handle = await handle.createSyncAccessHandle()
+              return
+            } catch (error) {
+              if (error.name !== '${contention}') throw error
+              await new Promise((resolve) => setTimeout(resolve, 100))
+            }
+          }
+        }
+        onmessage = ({ data }) => {
           if (data === '${command.Release}') {
             self.handle.close()
             postMessage('${reply.Released}')
             return
           }
-          let directory = await navigator.storage.getDirectory()
-          for (const name of ${JSON.stringify(dir)}) directory = await directory.getDirectoryHandle(name)
-          const handle = await directory.getFileHandle(data)
-          for (;;) {
-            try {
-              self.handle = await handle.createSyncAccessHandle()
-              postMessage('${reply.Held}')
-              return
-            } catch {
-              await new Promise((resolve) => setTimeout(resolve, 100))
-            }
-          }
+          hold(data).then(
+            () => postMessage('${reply.Held}'),
+            (error) => postMessage(String(error)),
+          )
         }
       `
       const worker = new Worker(URL.createObjectURL(new Blob([source])))
       Reflect.set(window, key, worker)
-      return new Promise((resolve, reject) => {
+      return new Promise<string>((resolve, reject) => {
         worker.onmessage = ({ data }) => resolve(data)
         worker.onerror = (event) => reject(new Error(event.message))
         worker.postMessage(file)
       })
     },
-    { file, dir: WORKSPACE_DIR, reply: HelperReply, command: HelperCommand, key: STALE_WORKER },
+    {
+      file,
+      dir,
+      contention: CONTENTION,
+      reply: HelperReply,
+      command: HelperCommand,
+      key: STALE_WORKER,
+    },
   )
+  const path = dir.concat(file).join('/')
+  if (result !== HelperReply.Held) throw new Error(`${path}: ${result}`)
+  return path
 }
 
 function releaseHandle(helper: Page) {
@@ -127,21 +153,23 @@ function releaseHandle(helper: Page) {
 async function removeMeta(helper: Page) {
   await helper.goto(MISSING)
   return helper.evaluate(
-    async ({ dir, removed }) => {
+    async ({ dir, removed, contention }) => {
       let directory = await navigator.storage.getDirectory()
       for (const name of dir) directory = await directory.getDirectoryHandle(name)
       for (;;) {
         try {
           await directory.removeEntry('meta')
-          const names: string[] = []
-          for await (const name of directory.keys()) names.push(name)
-          return { reply: removed, names }
-        } catch {
+          break
+        } catch (error) {
+          if (!(error instanceof DOMException) || error.name !== contention) throw error
           await new Promise((resolve) => setTimeout(resolve, 100))
         }
       }
+      const names: string[] = []
+      for await (const name of directory.keys()) names.push(name)
+      return { reply: removed, names }
     },
-    { dir: WORKSPACE_DIR, removed: HelperReply.Removed },
+    { dir: await volumePath(helper), removed: HelperReply.Removed, contention: CONTENTION },
   )
 }
 
@@ -153,16 +181,16 @@ function untilHandoffWait(page: Page) {
     .toBe(Wait.StorageHandoff)
 }
 
-async function expectHandoffTimeout(app: Page, file: string) {
+async function expectHandoffTimeout(app: Page, path: string) {
   await phase(app).toBe(Phase.Failed)
   const state = await settled(app)
   expect(state.code).toBe(VfsErrorCode.StorageHandoffTimeout)
   expect(state.remedy).toBe(Remedy.Retry)
-  expect(state.detail).toContain('NoModificationAllowedError: ')
+  expect(state.detail).toContain(`${CONTENTION}: `)
   expect(state.message).toContain(state.detail)
-  expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
+  expect(state.message).toContain(path)
   expect(state.message).toContain('restart the browser')
-  await expect(app.getByRole('status')).toContainText('NoModificationAllowedError')
+  await expect(app.getByRole('status')).toContainText(CONTENTION)
   // The failure is one error banner that retries; nothing is offered for erasing.
   const banner = confirmBar(app, 'error')
   await expect(banner).toContainText('restart the browser')
@@ -176,30 +204,35 @@ async function expectHandoffTimeout(app: Page, file: string) {
 // Hold `file` from a stale worker, open the app in a new page and wait until it reports the wait.
 async function bootPastStaleHandle(context: BrowserContext, page: Page, file: string) {
   await open(page)
-  expect(await holdHandle(page, file)).toBe(HelperReply.Held)
+  const path = await holdHandle(page, file)
   await recordStatus(context)
   const app = await context.newPage()
   await app.goto('/')
   await untilHandoffWait(app)
-  expect((await settled(app)).message).toContain(`waffle-disks/waffle-os/${file}`)
+  expect((await settled(app)).message).toContain(path)
   // The wait is shown in the bar, never written into a terminal.
-  await expect(confirmBar(app, 'waiting')).toContainText(`waffle-disks/waffle-os/${file}`)
+  await expect(confirmBar(app, 'waiting')).toContainText(path)
   await expectNoHostPrompt(app)
-  return app
+  return { app, path }
 }
+
+test('the stale handle worker reports a missing file', async ({ page }) => {
+  await open(page)
+  await expect(holdHandle(page, 'missing')).rejects.toThrow('/missing: NotFoundError')
+})
 
 for (const file of ['meta', 'e0']) {
   test(`a stale ${file} handle held forever waits, then fails with the browser's text`, async ({
     context,
     page,
   }) => {
-    const app = await bootPastStaleHandle(context, page, file)
-    await expectHandoffTimeout(app, file)
+    const { app, path } = await bootPastStaleHandle(context, page, file)
+    await expectHandoffTimeout(app, path)
   })
 }
 
 test('a stale meta handle released during the wait boots to Ready', async ({ context, page }) => {
-  const app = await bootPastStaleHandle(context, page, 'meta')
+  const { app } = await bootPastStaleHandle(context, page, 'meta')
   expect(await releaseHandle(page)).toBe(HelperReply.Released)
   await ready(app)
   const state = await settled(app)
@@ -233,7 +266,7 @@ test('clearing all site data under a stale handle and reloading at once reaches 
   await open(page)
   // The helper gets `meta` only once the app's runtime has let go of it, so after the clear
   // nothing but the held handle is left in the old bucket.
-  expect(await holdHandle(page, 'meta')).toBe(HelperReply.Held)
+  await holdHandle(page, 'meta')
   await clearSiteData(context, page, 'all')
   await page.goto('/', { waitUntil: 'commit' })
   await ready(page)
@@ -274,11 +307,14 @@ test('an OPFS create through a handle from before clearing all site data asks fo
 }) => {
   await recordStatus(context)
   await open(page)
-  const staleDirectory = await page.evaluateHandle(async (dir) => {
-    let directory = await navigator.storage.getDirectory()
-    for (const name of dir) directory = await directory.getDirectoryHandle(name)
-    return directory
-  }, WORKSPACE_DIR)
+  const staleDirectory = await page.evaluateHandle(
+    async (dir) => {
+      let directory = await navigator.storage.getDirectory()
+      for (const name of dir) directory = await directory.getDirectoryHandle(name)
+      return directory
+    },
+    await volumePath(page),
+  )
   await clearSiteData(context, page, 'all')
   const created = await staleDirectory.evaluate(
     (directory, file) =>
@@ -308,15 +344,15 @@ test('an OPFS create through a handle from before clearing all site data asks fo
   await expectNoOtherTabBlamed(page)
 })
 
-// Chromium keeps the lock of a sync access handle open while `file_systems` is cleared without
-// the rest of the storage key, until the browser restarts, so no wait can reach Ready here.
-test('clearing site data the way DevTools does and reloading reports the held file', async ({
+// Chromium keeps the lock of a sync access handle that was open while only `file_systems` was cleared,
+// until the browser restarts. New storage has other paths, so the lock holds nobody up.
+test('clearing site data the way DevTools does and reloading reaches Ready', async ({
   context,
   page,
 }) => {
   await clearSiteDataAndReload(context, page, DEVTOOLS_STORAGE_TYPES)
-  await untilHandoffWait(page)
-  await expectHandoffTimeout(page, 'meta')
+  await ready(page)
+  await expectNoOtherTabBlamed(page)
 })
 
 test('a workspace with extents but no meta offers erase, which boots an empty workspace', async ({

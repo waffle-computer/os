@@ -19,9 +19,8 @@ function covers(front: WindowView, back: WindowView): boolean {
 }
 
 /**
- * Each composited canvas splits the painted windows above and below it into separate tile sets.
- * Skip only the canvas, leaving the shadow, input and live terminal in place. Phone cards move
- * independently of their base rectangles, so the strip alone decides what is visible there.
+ * Phone cards move independently of their base rectangles, so the strip alone decides
+ * what is visible there.
  */
 export function updateCoverage(
   frames: Iterable<Frame>,

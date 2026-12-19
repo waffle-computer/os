@@ -1,7 +1,9 @@
 import { expect } from '@playwright/test'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
 import { command, runShellCapture, screen, submit } from './console'
-import { confirmBar, current, open, ready, test } from './workspace'
+import { confirmBar, current, open, ready, sessionState, test, waitForReboot } from './workspace'
+
+const UPGRADE_TIMEOUT_MS = 120_000
 
 test('an upgrade keeps system edits across reboot until host-bar confirmed retirement with fingerprint revalidation', async ({
   page,
@@ -11,7 +13,7 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   await open(page)
   const owner = await current(page)
   await expect
-    .poll(() => owner.evaluate((s) => s.status()), { timeout: 120_000 })
+    .poll(() => owner.evaluate((s) => s.status()), { timeout: UPGRADE_TIMEOUT_MS })
     .toMatchObject({ pending: 0, failed: 0 })
   const before = await owner.evaluate(async (s) => {
     const state = await s.status()
@@ -39,17 +41,9 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   page.on('request', (r) => {
     if (/\.(tgz|wasm)$/.test(r.url())) requests.push(r.url())
   })
+  const initial = await sessionState(page)
   await submit(page, 'reboot')
-  await expect
-    .poll(
-      () =>
-        owner.evaluate(async (s, prevGen) => {
-          if (s.state.phase !== 'ready') return false
-          return (await s.status()).generation !== prevGen
-        }, before.generation),
-      { timeout: 120_000 },
-    )
-    .toBe(true)
+  await waitForReboot(page, initial.bootId, UPGRADE_TIMEOUT_MS)
   await ready(page)
   const after = await owner.evaluate((s) => s.status())
   expect(after.held).toEqual([before.generation])
@@ -57,7 +51,9 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   expect(requests).toEqual([expect.stringMatching(/\/echo\.wasm$/)])
   await command(page, 'echo upgraded', 'upgraded')
 
+  const upgraded = await sessionState(page)
   await submit(page, 'reboot')
+  await waitForReboot(page, upgraded.bootId)
   await expect.poll(() => screen(page)).not.toContain('echo upgraded')
   await ready(page)
 

@@ -13,12 +13,12 @@ import {
   softType,
   TERMINAL_WASM,
 } from './early'
+import { holdAsset, waitForAsset } from './held-asset'
 import {
   confirmBar,
   current,
   follower,
   halted,
-  holdAsset,
   loaded,
   phase,
   ready,
@@ -26,6 +26,7 @@ import {
   sessionState,
   shellUrl,
   test,
+  waitForReboot,
 } from './workspace'
 
 const LOG = '~/typed'
@@ -102,8 +103,7 @@ const status = (page: Page) => page.getByRole('status')
 
 /** The console is up and can be typed into, and the system is still booting. */
 async function expectBooting(page: Page, boot: Awaited<ReturnType<typeof holdAsset>>) {
-  await loaded(page)
-  await expect.poll(() => boot.count()).toBeGreaterThan(0)
+  await waitForAsset(page, boot)
   await expect(page.locator('#terminal textarea')).toBeFocused()
 }
 
@@ -193,7 +193,7 @@ async function typeThroughBoot(page: Page, mode: ShellModeValue) {
   await page.goto(shellUrl('/', mode))
 
   // No terminal exists anywhere on the page.
-  await expect.poll(() => wasm.count()).toBeGreaterThan(0)
+  await waitForAsset(page, wasm)
   await enter(page, 'time true')
   await page.keyboard.type('echo half')
   wasm.release()
@@ -408,9 +408,7 @@ test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => 
   const { bootId } = await sessionState(page)
   const release = await holdTerminals(page)
   await submit(page, 'reboot')
-  await expect
-    .poll(() => sessionState(page), { timeout: 60_000 })
-    .toMatchObject({ phase: Phase.Ready, bootId: bootId! + 1 })
+  await waitForReboot(page, bootId)
   await enter(page, `echo rebooted >>${LOG}`)
   await release()
   await ready(page)
@@ -526,6 +524,7 @@ test('closing the terminal in front while another opens leaves the typing to the
 
 test('a terminal still opening at a reboot takes nothing into the next boot', async ({ page }) => {
   await openDesktop(page)
+  const { bootId } = await sessionState(page)
   await closeWindow(page, FIRST_TERMINAL)
   const terminals = await queueTerminals(page)
   await page.getByRole('button', { name: 'New terminal', exact: true }).click()
@@ -534,6 +533,7 @@ test('a terminal still opening at a reboot takes nothing into the next boot', as
   await page.locator('.wos-top-launcher').click()
   await page.locator(`.wos-launcher-item[data-item="${LauncherItem.Reboot}"]`).click()
 
+  await waitForReboot(page, bootId)
   // The next boot's Terminal 1 asks, then the old request comes through.
   await terminals.open(1)
   await terminals.open(0)
