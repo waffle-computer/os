@@ -375,8 +375,24 @@ async function expectUnavailable(page: Page) {
   await expect(banner.getByRole('button')).toHaveText([RETRY])
 }
 
-test.describe('storage that the clear left broken', () => {
-  test.skip(({ browserName }) => browserName !== CHROMIUM, 'Only Chromium breaks this way')
+test.describe('Chromium DevTools storage selection', () => {
+  test.skip(({ browserName }) => browserName !== CHROMIUM, 'Requires Chromium DevTools')
+
+  test('a single external clear after a failed start opens a new volume', async ({
+    context,
+    page,
+  }) => {
+    const { saved } = await failedStart(page, 2)
+
+    // The test driver clears its own preview origin. The failed page has no erase action.
+    expect(new URL(page.url()).origin).toBe(`http://127.0.0.1:${process.env.PREVIEW_PORT}`)
+    await clearOnce(context, page)
+    await navigate(page, 'about:blank')
+    await open(page)
+    expect(await volumePath(page)).not.toEqual(saved.volume)
+    await expectUsable(page)
+    expect(await page.evaluate((key) => localStorage.getItem(key), MARKER)).toBeNull()
+  })
 
   test('does not come from clearing only the files, and a page boots by itself', async ({
     context,
@@ -474,6 +490,16 @@ async function haltSavedWorkspace(page: Page) {
   return { volume, navigations }
 }
 
+async function failedStart(page: Page, failures: number) {
+  const saved = await haltSavedWorkspace(page)
+  const opens = await failOpens(page.context(), failures)
+  await page.keyboard.press('Enter')
+  await expectUnavailable(page)
+  expect(opens()).toBe(2)
+  expect(saved.navigations).toEqual([])
+  return { saved, opens }
+}
+
 async function expectIntact(page: Page, volume: readonly string[]) {
   expect(await volumePath(page)).toEqual(volume)
   expect(await readFile(page, OLD_FILE)).toBe('old')
@@ -500,14 +526,9 @@ async function retryAndSave(
 }
 
 test('persistent OPFS failure retries once per start and Retry preserves the workspace', async ({
-  context,
   page,
 }) => {
-  const saved = await haltSavedWorkspace(page)
-  const opens = await failOpens(context, 4)
-  await page.keyboard.press('Enter')
-  await expectUnavailable(page)
-  expect(opens()).toBe(2)
+  const { saved, opens } = await failedStart(page, 4)
 
   const failed = await current(page)
   const before = await failed.evaluateHandle((s) => s.state)
@@ -556,15 +577,8 @@ test('one transient storage failure retries automatically on the saved workspace
   expect(saved.navigations).toEqual([])
 })
 
-test('a late Retry follows the writer that opened the intact workspace', async ({
-  context,
-  page,
-}) => {
-  const saved = await haltSavedWorkspace(page)
-  const opens = await failOpens(context, 2)
-  await page.keyboard.press('Enter')
-  await expectUnavailable(page)
-  expect(opens()).toBe(2)
+test('a late Retry follows the writer that opened the intact workspace', async ({ page }) => {
+  const { saved } = await failedStart(page, 2)
   const newer = await expectLateActionSafe(page, RETRY)
   await expectIntact(newer, saved.volume)
   expect(saved.navigations).toEqual([])
