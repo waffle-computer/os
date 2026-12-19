@@ -90,7 +90,7 @@
     (i32.store (i32.const 44) (i32.const 0))
     (if (call $ioctl (i32.const 0) (global.get $TCSETS) (i32.const 32)) (then unreachable))
     (drop (call $signal (global.get $SIGWINCH) (global.get $CATCH)))
-    (call $print (i32.const 128) (i32.const 10))
+    (drop (call $writeAll (i32.const 128) (i32.const 10)))
     (call $size)
     (loop $next
       (drop (call $receive (i32.const 1)))

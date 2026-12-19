@@ -13,7 +13,9 @@ wat.destroy()
 
 const banner = '\x1b[?1hRAW\r\nsize 080x024\r\n'
 
-function terminal(writeResults: readonly number[], paste?: string) {
+const afterStartup = (...writes: number[]) => [undefined, undefined, ...writes]
+
+function terminal(writeResults: readonly (number | undefined)[], paste?: string) {
   const input = new TextEncoder().encode(paste ? `p${paste}q` : '\x04dq')
   let offset = 0
   let memory: DataView
@@ -47,8 +49,7 @@ function terminal(writeResults: readonly number[], paste?: string) {
   function fd_write(_fd: number, iov: number, _count: number, result: number) {
     const ptr = memory.getUint32(iov, true)
     const length = memory.getUint32(iov + 4, true)
-    // Let the banner and initial grid through, then script subsequent writes.
-    const accepted = writeResults[writes++ - 2] ?? length
+    const accepted = writeResults[writes++] ?? length
     if (accepted > length) throw new Error('Scripted write exceeds the requested length')
     if (accepted === -EINTR) resize()
     if (accepted < 0) return -accepted
@@ -83,27 +84,33 @@ function terminal(writeResults: readonly number[], paste?: string) {
   }
 }
 
+test('a resize during the banner produces one initial grid at the new size', () => {
+  const tty = terminal([3, -EINTR])
+  tty.start()
+  expect(tty.output()).toBe('\x1b[?1hRAW\r\nsize 079x024\r\n004 100 ')
+})
+
 test('raw retries an interrupted echo and reports the resize before the next key', () => {
-  const tty = terminal([-EINTR])
+  const tty = terminal(afterStartup(-EINTR))
   tty.start()
   expect(tty.output()).toBe(banner + '004 size 079x024\r\n100 ')
 })
 
 test('raw completes short writes before reporting a resize, including during a size report', () => {
-  const tty = terminal([2, -EINTR, 2, 6, -EINTR])
+  const tty = terminal(afterStartup(2, -EINTR, 2, 6, -EINTR))
   tty.start()
   expect(tty.output()).toBe(banner + '004 size 079x024\r\nsize 078x024\r\n100 ')
 })
 
 test('raw keeps a successful short read count across an interrupted size report', () => {
-  const tty = terminal([-EINTR], 'ab'.repeat(65536))
+  const tty = terminal(afterStartup(-EINTR), 'ab'.repeat(65536))
   tty.start()
   expect(tty.output()).toBe(banner + 'size 079x024\r\nsize 078x024\r\nintact\r\n')
 })
 
 for (const failure of [-EIO, 0]) {
   test(`raw traps without retry when fd_write returns ${failure}`, () => {
-    const tty = terminal([failure])
+    const tty = terminal(afterStartup(failure))
     expect(tty.start).toThrow(WebAssembly.RuntimeError)
     expect(tty.writes()).toBe(3)
     expect(tty.output()).toBe(banner)
