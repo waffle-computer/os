@@ -1,48 +1,83 @@
-import { sameRect } from '../wm'
-import type { PopupStateSnapshot, Rect } from './ports'
+import { sameRect, type Size } from '../wm'
+import { placePopup, type PopupRules } from './popup-placement'
+import type { PopupPlacement, PopupPlacementRequest, PopupStateSnapshot, Rect } from './ports'
+import { surfaceKey } from './surface-turns'
 
 export interface MountedPopup {
   readonly key: string
   readonly connectionGen: number
   readonly popupId: number
+  readonly popupIncarnation: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
-  readonly parentSurfaceId: number | null
+  /** The surface of the window or popup that it opened from. */
+  readonly parentKey: string
   readonly root: HTMLElement
   /** Holds the canvases of the popup's surface tree. */
   readonly surfaceHost: HTMLElement
+  /** Where it goes, from the window geometry of its parent. */
   geometry: Rect
+  /** Where it is, or `null` until it shows its first frame. */
+  place: PlaceOnPage | null
+  /** What its client last asked for, and where it was told that this puts the popup. */
+  placed: { readonly rules: PopupRules; readonly geometry: Rect } | null
   grabbed: boolean
   mapped: boolean
+}
+
+/** Where the window geometry of a window or popup starts, in the whole pixels clients use. */
+export interface Point {
+  readonly x: number
+  readonly y: number
+}
+
+/** Where a window or popup is drawn. */
+interface PlaceOnPage extends Point {
+  readonly isShown: boolean
+}
+
+/** Where a window is that popups open from. */
+export interface ParentPlace {
+  readonly now: Point
+  /** Once nothing moves it any more. */
+  readonly atRest: Point
+  /** `false` while its popups hide: the window is dragged, or a phone shows another app. */
+  readonly isShown: boolean
+}
+
+export interface PopupLayerPort {
+  /** Where a window is, or `null` while it is not open. */
+  windowPlace(windowKey: string): ParentPlace | null
+  /** Tells the client where its popup goes. It moves there with the client's next commit. */
+  tell(placement: PopupPlacement): void
+}
+
+const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 }
+
+function from(parent: Point, { x, y }: Point): Point {
+  return { x: parent.x + x, y: parent.y + y }
+}
+
+function keyOf(popup: MountedPopup): string {
+  return surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation)
 }
 
 function popupKey(connectionGen: number, popupId: number): string {
   return `${connectionGen}:${popupId}`
 }
 
-/** The surface of a window that popups open from. */
-type PopupParent = Pick<MountedPopup, 'connectionGen' | 'surfaceId'>
-
 export class PopupLayer {
   readonly #overlay: HTMLElement
   readonly #popups = new Map<string, MountedPopup>()
   readonly #bySurface = new Map<string, MountedPopup>()
   readonly #abort = new AbortController()
-  /** The window that is dragged, which its popups don't follow. */
-  #dragged: PopupParent | null = null
-  readonly #resolveParentOrigin: (
-    connectionGen: number,
-    surfaceId: number | null,
-  ) => { x: number; y: number }
+  readonly #port: PopupLayerPort
+  /** What popups are to stay in: the whole page. */
+  #area: Size
 
-  constructor(
-    hostRoot: HTMLElement,
-    resolveParentOrigin: (
-      connectionGen: number,
-      surfaceId: number | null,
-    ) => { x: number; y: number },
-  ) {
-    this.#resolveParentOrigin = resolveParentOrigin
+  constructor(hostRoot: HTMLElement, area: Size, port: PopupLayerPort) {
+    this.#area = area
+    this.#port = port
     const overlay = hostRoot.ownerDocument.createElement('div')
     overlay.className = 'wos-popup-layer'
     hostRoot.append(overlay)
@@ -102,22 +137,37 @@ export class PopupLayer {
       key,
       connectionGen: snapshot.connectionGen,
       popupId: snapshot.popupId,
+      popupIncarnation: snapshot.popupIncarnation,
       surfaceId: snapshot.surfaceId,
       surfaceIncarnation: snapshot.surfaceIncarnation,
-      parentSurfaceId: snapshot.parentSurfaceId,
+      parentKey: surfaceKey(
+        snapshot.connectionGen,
+        snapshot.parentSurfaceId,
+        snapshot.parentSurfaceIncarnation,
+      ),
       root,
       surfaceHost,
-      geometry: snapshot.geometry,
+      geometry: NOWHERE,
+      place: null,
+      placed: null,
       grabbed: snapshot.grabbed,
       mapped: false,
     }
     this.#popups.set(key, mounted)
-    this.#bySurface.set(
-      `${snapshot.connectionGen}:${snapshot.surfaceId}:${snapshot.surfaceIncarnation}`,
-      mounted,
-    )
-    this.#positionPopup(mounted)
+    this.#bySurface.set(keyOf(mounted), mounted)
     return mounted
+  }
+
+  setArea({ width = this.#area.width, height = this.#area.height }: Partial<Size>): void {
+    this.#area = { width, height }
+    this.repositionAll()
+  }
+
+  /** Works out where the client's rules put its popup, and tells it. */
+  place({ connectionGen, popupId, popupIncarnation, rules, token }: PopupPlacementRequest): void {
+    const popup = this.#popups.get(popupKey(connectionGen, popupId))
+    if (popup?.popupIncarnation !== popupIncarnation) return
+    this.#tell(popup, rules, this.#fit(popup, rules), token)
   }
 
   getBySurfaceKey(surfaceKey: string): MountedPopup | undefined {
@@ -131,38 +181,16 @@ export class PopupLayer {
     this.repositionAll()
   }
 
+  /** Shows a popup or hides it, and along with it those that opened from it. */
   markMapped(popup: MountedPopup, mapped: boolean): void {
+    if (popup.mapped === mapped) return
     popup.mapped = mapped
-    this.#show(popup)
+    this.repositionAll()
   }
 
-  /** Hides the popups of `dragged`, and those that opened from them, until the next call. */
-  hideOver(dragged: PopupParent | null): void {
-    this.#dragged = dragged
-    for (const popup of this.#popups.values()) this.#show(popup)
-  }
-
-  #show(popup: MountedPopup): void {
-    const shown = popup.mapped && !this.#isDragged(popup)
-    popup.root.hidden = !shown
-    if (shown) this.#positionPopup(popup)
-  }
-
-  /** Whether `popup` opened from the dragged window, or from a popup that did. */
-  #isDragged({ connectionGen, parentSurfaceId }: MountedPopup): boolean {
-    const dragged = this.#dragged
-    if (dragged?.connectionGen !== connectionGen) return false
-    if (parentSurfaceId === dragged.surfaceId) return true
-    const parent = Array.from(this.#popups.values()).find(
-      (other) => other.connectionGen === connectionGen && other.surfaceId === parentSurfaceId,
-    )
-    return parent !== undefined && this.#isDragged(parent)
-  }
-
+  /** Windows have moved, and their popups go along. Each popup comes after the one it opened from. */
   repositionAll(): void {
-    for (const popup of this.#popups.values()) {
-      this.#positionPopup(popup)
-    }
+    for (const popup of this.#popups.values()) this.#update(popup)
   }
 
   unmap(connectionGen: number, popupId: number): MountedPopup | undefined {
@@ -170,7 +198,7 @@ export class PopupLayer {
     const popup = this.#popups.get(key)
     if (!popup) return undefined
     this.#popups.delete(key)
-    this.#bySurface.delete(`${popup.connectionGen}:${popup.surfaceId}:${popup.surfaceIncarnation}`)
+    this.#bySurface.delete(keyOf(popup))
     popup.root.remove()
     return popup
   }
@@ -193,11 +221,58 @@ export class PopupLayer {
     this.#overlay.remove()
   }
 
-  #positionPopup(popup: MountedPopup): void {
-    const origin = this.#resolveParentOrigin(popup.connectionGen, popup.parentSurfaceId)
-    popup.root.style.left = `${Math.round(origin.x + popup.geometry.x)}px`
-    popup.root.style.top = `${Math.round(origin.y + popup.geometry.y)}px`
-    popup.root.style.width = `${Math.max(1, Math.round(popup.geometry.width))}px`
-    popup.root.style.height = `${Math.max(1, Math.round(popup.geometry.height))}px`
+  /** Puts a popup where its parent now has it, and tells its client what is new about that. */
+  #update(popup: MountedPopup): void {
+    const parent = this.#parentPlace(popup)
+    popup.place = parent && popup.mapped ? { ...parent, ...from(parent, popup.geometry) } : null
+    popup.root.hidden = !popup.place?.isShown
+    if (popup.place) this.#draw(popup, popup.place)
+    this.#refit(popup)
+  }
+
+  #parentPlace({ parentKey }: MountedPopup): PlaceOnPage | null {
+    const parent = this.#bySurface.get(parentKey)
+    if (parent) return parent.place
+    const window = this.#port.windowPlace(parentKey)
+    return window && { ...window.now, isShown: window.isShown }
+  }
+
+  /** Where the parent comes to rest: a popup goes to where its client was last told. */
+  #parentRestingPlace({ parentKey }: MountedPopup): Point | null {
+    const parent = this.#bySurface.get(parentKey)
+    if (!parent) return this.#port.windowPlace(parentKey)?.atRest ?? null
+    const origin = this.#parentRestingPlace(parent)
+    return origin && parent.placed && from(origin, parent.placed.geometry)
+  }
+
+  #draw({ geometry, root }: MountedPopup, { x, y }: Point): void {
+    root.style.left = `${x}px`
+    root.style.top = `${y}px`
+    root.style.width = `${Math.max(1, geometry.width)}px`
+    root.style.height = `${Math.max(1, geometry.height)}px`
+  }
+
+  #refit(popup: MountedPopup): void {
+    const { placed } = popup
+    if (!placed?.rules.isReactive) return
+    const geometry = this.#fit(popup, placed.rules)
+    if (!sameRect(placed.geometry, geometry)) this.#tell(popup, placed.rules, geometry, null)
+  }
+
+  #tell(popup: MountedPopup, rules: PopupRules, geometry: Rect, token: number | null): void {
+    const { connectionGen, popupId, popupIncarnation } = popup
+    popup.placed = { rules, geometry }
+    this.#port.tell({ connectionGen, popupId, popupIncarnation, geometry, token })
+  }
+
+  /**
+   * Where the rules put the popup so that it stays on the page. Its client may wait for the answer
+   * before it draws the parent, which has no place until then, and nothing limits the popup.
+   */
+  #fit(popup: MountedPopup, rules: PopupRules): Rect {
+    const parent = this.#parentRestingPlace(popup)
+    if (!parent) return placePopup(rules, null)
+    const { width, height } = this.#area
+    return placePopup(rules, { x: -parent.x, y: -parent.y, width, height })
   }
 }

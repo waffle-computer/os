@@ -532,6 +532,50 @@ describe('Windows that change during a drag', () => {
     expect(layerOf(h).scrollLeft).toBe(100)
   })
 
+  test('every window rests where the strip goes when the pointer lets go', () => {
+    const h = open(LayoutMode.Scrolling)
+    const strip = () => layerOf(h).scrollLeft
+    const target = () => h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+    /** How far the strip is scrolled where window `id` is at `x` on the page. */
+    const scrollAt = (id: string, { x }: { x: number }) => rectOf(h, id)!.x - x
+    const atRest = (id: string) => scrollAt(id, h.views.placeOf(id)!.atRest)
+    const now = (id: string) => scrollAt(id, h.views.placeOf(id)!.now)
+    const front = (id: string) => {
+      h.engine.run([focus(id)])
+      h.engine.frame.flush()
+    }
+    const focusWhilePressed = () => {
+      front('c1')
+      const press = take(h, 'c1')
+      front('c8')
+      expect(strip()).not.toBe(target())
+      expect(atRest('c1')).toBe(target())
+      return press
+    }
+    focusWhilePressed().up(0)
+    expect(strip()).toBe(target())
+
+    // The browser pans the strip from there instead.
+    const { from } = focusWhilePressed()
+    h.doc.body.dispatchEvent(pointer('pointercancel', from.x, from.y))
+    expect(atRest('c1')).toBe(strip())
+    expect(atRest('c1')).not.toBe(target())
+
+    front('c2')
+    const { from: grip, move, up } = take(h, 'c2')
+    move(grip.x + 20)
+    move(WIDTH - 1, 300)
+    run(h, 500)
+    expect(strip()).not.toBe(target())
+    for (const id of IDS) {
+      expect(atRest(id)).toBe(target())
+      expect(now(id)).toBe(strip())
+    }
+    up(WIDTH - 1, 300)
+    expect(atRest('c2')).toBe(strip())
+    expect(atRest('c2')).toBe(target())
+  })
+
   test('a window that fills the desktop doesn’t drag, nor any under it unless they float', () => {
     const drags = (layout: LayoutModeValue, id: string) => {
       const h = open(layout, ['c1', 'c2'])

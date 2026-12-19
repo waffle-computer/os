@@ -4,6 +4,7 @@ import {
   WlDisplayEvent,
   WlSurfaceRequest,
   WorkerOutType,
+  XdgSurfaceEvent,
   type WorkerOutMessage,
 } from '../../../src/compositor/index'
 import { FuzzBuffers } from './fuzz-buffers'
@@ -14,7 +15,7 @@ import { createRandom, type Random } from './seeded-random'
 import { boxAround, WaylandModel, type ModelRect, type ModelSurface } from './wayland-model'
 import {
   above,
-  ackConfigure,
+  ackSerial,
   below,
   CLIENT,
   closePopup,
@@ -43,6 +44,9 @@ import {
 } from './worker-client'
 
 const DISPLAY_OBJECT = 1
+/** How far a window or popup is. Its client may draw it once it has heard a configure. */
+const RootStage = { Closed: 'closed', Opening: 'opening', Open: 'open' } as const
+type RootStageValue = (typeof RootStage)[keyof typeof RootStage]
 const FIRST_NEW_ID = 100
 /** Surfaces that are subsurfaces of each other and of the windows and the popup. */
 const LOOSE = [Id.Grandchild, Id.Inner, 40, 41, 42]
@@ -64,7 +68,9 @@ interface Root {
   readonly close: readonly Uint8Array[]
   /** Its client sets a window geometry at times. */
   readonly setsGeometry: boolean
-  isOpen: boolean
+  stage: RootStageValue
+  /** The last configure that its client had heard when it began to open it. */
+  serialBefore: number | undefined
 }
 
 const nameOf = (surfaceId: number, incarnation: number) => `${surfaceId}:${incarnation}`
@@ -125,7 +131,8 @@ export class SubsurfaceFuzz {
         open: openWindow,
         close: hideWindow,
         setsGeometry: setsGeometry(),
-        isOpen: true,
+        stage: RootStage.Open,
+        serialBefore: undefined,
       },
       {
         id: Id.Other,
@@ -133,7 +140,8 @@ export class SubsurfaceFuzz {
         open: openOther,
         close: hideOther,
         setsGeometry: setsGeometry(),
-        isOpen: false,
+        stage: RootStage.Closed,
+        serialBefore: undefined,
       },
       {
         id: Id.Child,
@@ -141,7 +149,8 @@ export class SubsurfaceFuzz {
         open: openPopup,
         close: closePopup,
         setsGeometry: setsGeometry(),
-        isOpen: false,
+        stage: RootStage.Closed,
+        serialBefore: undefined,
       },
     ]
     for (const id of [Id.Parent, Id.Other, Id.Child, Id.Grandchild, Id.Inner]) this.#create(id)
@@ -188,6 +197,27 @@ export class SubsurfaceFuzz {
     )
     if (failed) throw new Error(`protocol error on object ${failed.args[0]}`)
     this.#gpu.listen()
+    for (const root of this.#roots) this.#finishOpening(root)
+  }
+
+  #lastSerial({ xdgId }: Root): number | undefined {
+    const isConfigure = (e: { readonly objectId: number; readonly opcode: number }) =>
+      e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure
+    return this.#events().findLast(isConfigure)?.args[0]
+  }
+
+  #beginOpening(root: Root): void {
+    root.stage = RootStage.Opening
+    root.serialBefore = this.#lastSerial(root)
+  }
+
+  /** A popup hears where it goes once its window is on the page. Its client goes on meanwhile. */
+  #finishOpening(root: Root): void {
+    if (root.stage !== RootStage.Opening) return
+    const serial = this.#lastSerial(root)
+    if (serial === undefined || serial === root.serialBefore) return
+    this.#do(`ack ${root.id}`, ackSerial(root.xdgId, serial))
+    root.stage = RootStage.Open
   }
 
   #events() {
@@ -290,7 +320,7 @@ export class SubsurfaceFuzz {
   /** Windows and popups take no buffer before they are open, and are closed some other way. */
   #pickBuffer(id: number, root: Root | undefined): number | null | undefined {
     const { chance, pick } = this.#random
-    if (root && !root.isOpen) return undefined
+    if (root && root.stage !== RootStage.Open) return undefined
     if (chance(0.35)) return undefined
     if (!root && chance(0.15)) return null
     if (!this.#gpu.isUsedBy(id)) return pick(SIZES)
@@ -383,40 +413,36 @@ export class SubsurfaceFuzz {
   /** Hides a window or popup, or opens it up to its first frame. A window takes its popup along. */
   async #toggleRoot(root: Root): Promise<void> {
     const [window, , popup] = this.#roots
-    if (root.isOpen) {
-      if (root === window && popup!.isOpen) this.#close(popup!)
+    if (root.stage !== RootStage.Closed) {
+      if (root === window) this.#close(popup!)
       if (root === popup || this.#random.chance(0.5)) this.#close(root)
-      else await this.#remap(root)
+      else this.#remap(root)
       await this.#flush()
       return
     }
     if (root === popup && this.#model.shown(window!.id).length === 0) return
     this.#do(`open ${root.id}`, root.open)
     this.#model.commit(root.id, {})
-    await this.#configure(root)
+    this.#beginOpening(root)
+    await this.#flush()
   }
 
   #close(root: Root): void {
+    if (root.stage === RootStage.Closed) return
     this.#input.rootCloses(root.id)
     this.#do(`close ${root.id}`, this.#gpu.unbind(root.id), root.close)
     this.#model.commit(root.id, { buffer: null })
-    root.isOpen = false
+    root.stage = RootStage.Closed
   }
 
   /** Unmaps the window and starts it again on the same role objects. */
-  async #remap(root: Root): Promise<void> {
+  #remap(root: Root): void {
     if (this.#model.get(root.id).buffer === null) return
     this.#input.rootCloses(root.id)
     this.#do(`remap ${root.id}`, this.#gpu.unbind(root.id), unmap(root.id), commit(root.id))
     this.#model.commit(root.id, { buffer: null })
     this.#model.commit(root.id, {})
-    await this.#configure(root)
-  }
-
-  async #configure(root: Root): Promise<void> {
-    await this.#flush()
-    await ackConfigure(this.#page.gate, root.xdgId)
-    root.isOpen = true
+    this.#beginOpening(root)
   }
 
   /** Holds work back, or lets some of it go on. */
@@ -497,7 +523,9 @@ export class SubsurfaceFuzz {
   }
 
   #mapped(): Root[] {
-    return this.#roots.filter((root) => root.isOpen && this.#model.shown(root.id).length > 0)
+    return this.#roots.filter(
+      ({ id, stage }) => stage === RootStage.Open && this.#model.shown(id).length > 0,
+    )
   }
 
   #expectedScreen(): Screen {
@@ -605,7 +633,7 @@ export class SubsurfaceFuzz {
 
   /** In the end the page keeps nothing, and the client has every buffer back. */
   async #destroyAll(): Promise<void> {
-    for (const root of this.#roots.toReversed()) if (root.isOpen) this.#close(root)
+    for (const root of this.#roots.toReversed()) this.#close(root)
     for (const id of this.#alive()) {
       this.#do(`destroy ${id}`, destroySurface(id), this.#gpu.unbind(id), this.#buffers.dropOf(id))
     }

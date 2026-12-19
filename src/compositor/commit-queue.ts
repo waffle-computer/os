@@ -7,6 +7,8 @@ import { surfaceKey } from './surface-turns'
 interface QueuedUpdate {
   readonly conn: WaylandConnection
   readonly commits: Map<string, SurfaceCommitEvent>
+  /** Run in order once the page is done with the update, or while it is hidden. */
+  readonly followers: (() => void)[]
 }
 
 interface NextUpdate extends QueuedUpdate {
@@ -51,6 +53,10 @@ function isBehind(update: QueuedUpdate, ahead: ReadonlyMap<number, QueuedUpdate>
   return Array.from(ahead.values()).some((other) => sharesSurface(update, other))
 }
 
+function runFollowers({ followers }: QueuedUpdate): void {
+  for (const follow of followers.splice(0)) follow()
+}
+
 /**
  * Keeps at most two frames of each surface: one with the page, and the next one, which is read
  * meanwhile so that large frames lose no time.
@@ -66,6 +72,7 @@ export class CommitQueue {
   readonly #waiting = new Set<QueuedUpdate>()
   /** Surfaces that are gone, but that an update still names. */
   readonly #retiring = new Map<string, () => void>()
+  #isPageHidden = false
   #nextUpdate = 1
 
   constructor(port: CommitQueuePort) {
@@ -73,7 +80,8 @@ export class CommitQueue {
   }
 
   push(conn: WaylandConnection, commits: readonly SurfaceCommitEvent[]): void {
-    const update = { conn, commits: new Map(commits.map((commit) => [commitKey(commit), commit])) }
+    const named = commits.map((commit) => [commitKey(commit), commit] as const)
+    const update: QueuedUpdate = { conn, commits: new Map(named), followers: [] }
     for (const earlier of this.#waiting) this.#take(update, earlier)
     this.#waiting.add(update)
     this.#advance()
@@ -92,9 +100,30 @@ export class CommitQueue {
 
   /** The page has shown the update, or never will. */
   done(id: number): void {
-    if (!this.#onPage.delete(id) && !this.#next.delete(id)) return
+    const update = this.#onPage.get(id) ?? this.#next.get(id)
+    if (!update) return
+    this.#onPage.delete(id)
+    this.#next.delete(id)
+    runFollowers(update)
     this.#advance()
     this.#finishRetiring()
+  }
+
+  /**
+   * Runs `follow` once the page is done with what the surface has here by now. What a client asks of
+   * the page so comes after the commits that it made before, whether they show or get lost.
+   */
+  after(key: string, follow: () => void): void {
+    const last = this.#updates().findLast(({ commits }) => commits.has(key))
+    if (!last || this.#isPageHidden) follow()
+    else last.followers.push(follow)
+  }
+
+  /** Without animation frames, the page may be done with an update only once it shows again. */
+  setPageHidden(isHidden: boolean): void {
+    this.#isPageHidden = isHidden
+    if (!isHidden) return
+    for (const update of this.#updates()) runFollowers(update)
   }
 
   /** Drops what the surface has waiting, and runs `finish` once no update names the surface. */
@@ -126,6 +155,13 @@ export class CommitQueue {
       const newer = update.commits.get(key)
       update.commits.set(key, newer ? joinCommits(older, newer) : older)
     }
+    update.followers.push(...earlier.followers)
+  }
+
+  /** All that is here. Of the updates with the same surface, the one that comes first is first. */
+  #updates(): QueuedUpdate[] {
+    const onPage: QueuedUpdate[] = Array.from(this.#onPage.values())
+    return onPage.concat(Array.from(this.#next.values()), Array.from(this.#waiting))
   }
 
   #advance(): void {
@@ -148,16 +184,15 @@ export class CommitQueue {
     const commit = update.commits.get(key)
     if (!commit) return
     update.commits.delete(key)
-    if (update.commits.size === 0) this.#waiting.delete(update)
     this.#port.drop(update.conn, commit)
+    if (update.commits.size > 0) return
+    this.#waiting.delete(update)
+    runFollowers(update)
   }
 
   #finishRetiring(): void {
     if (this.#retiring.size === 0) return
-    const updates = Array.from(this.#waiting).concat(
-      Array.from(this.#next.values()),
-      Array.from(this.#onPage.values()),
-    )
+    const updates = this.#updates()
     for (const [key, finish] of this.#retiring) {
       if (updates.some((update) => names(update, key))) continue
       this.#retiring.delete(key)

@@ -216,18 +216,10 @@ export class WaylandServer {
   }
 
   dismissPopups(connectionGen?: number): void {
-    if (connectionGen !== undefined) {
-      const conn = this.#connections.get(connectionGen)
-      if (!conn || conn.dead) return
-      while (conn.dismissTopmostPopup(true)) {
-        // Dismiss topmost grabbed popup first.
-      }
-      return
-    }
     for (const conn of this.#connections.values()) {
       if (conn.dead) continue
-      while (conn.dismissTopmostPopup(true)) {
-        // Dismiss topmost grabbed popup first.
+      if (connectionGen === undefined || conn.connectionGen === connectionGen) {
+        conn.dismissGrabbedPopups()
       }
     }
   }

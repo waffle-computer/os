@@ -6,6 +6,8 @@ import type {
   OutputConfig,
   PointerLockOutcomeValue,
   PointerLockTarget,
+  PopupPlacement,
+  PopupPlacementRequest,
   PopupStateSnapshot,
   Rect,
   SelectionOfferEvent,
@@ -27,6 +29,7 @@ export const WorkerInType = {
   FrameTick: 'frame-tick',
   ConfigureToplevel: 'configure-toplevel',
   CloseToplevel: 'close-toplevel',
+  PopupPlaced: 'popup-placed',
   DismissPopups: 'dismiss-popups',
   PointerEnter: 'pointer-enter',
   PointerMotion: 'pointer-motion',
@@ -48,6 +51,7 @@ export const WorkerInType = {
   ReadSelection: 'read-selection',
   CancelSelectionTransfers: 'cancel-selection-transfers',
   OutputUpdate: 'output-update',
+  PageVisibility: 'page-visibility',
   SurfaceFullRefresh: 'surface-full-refresh',
   CommitDone: 'commit-done',
   Dispose: 'dispose',
@@ -65,6 +69,7 @@ export const WorkerOutType = {
   ToplevelMoveRequested: 'toplevel-move-requested',
   ToplevelResizeRequested: 'toplevel-resize-requested',
   PopupRegistered: 'popup-registered',
+  PopupPlacementRequested: 'popup-placement-requested',
   PopupUnmapped: 'popup-unmapped',
   SurfaceCommit: 'surface-commit',
   SurfaceTreeCommit: 'surface-tree-commit',
@@ -177,6 +182,7 @@ export type WorkerInMessage =
       readonly configure: ToplevelConfigureSpec
     })
   | (ToplevelTarget & { readonly type: typeof WorkerInType.CloseToplevel })
+  | { readonly type: typeof WorkerInType.PopupPlaced; readonly placement: PopupPlacement }
   | { readonly type: typeof WorkerInType.DismissPopups; readonly connectionGen?: number }
   | (InputTarget & {
       readonly type: typeof WorkerInType.PointerEnter
@@ -287,6 +293,7 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.OutputUpdate
       readonly output: Partial<OutputConfig>
     }
+  | { readonly type: typeof WorkerInType.PageVisibility; readonly isHidden: boolean }
   | {
       readonly type: typeof WorkerInType.SurfaceFullRefresh
       readonly connectionGen: number
@@ -338,6 +345,11 @@ export type WorkerOutMessage =
   | {
       readonly type: typeof WorkerOutType.PopupRegistered
       readonly snapshot: PopupStateSnapshot
+    }
+  | {
+      /** The page answers with `PopupPlaced`. */
+      readonly type: typeof WorkerOutType.PopupPlacementRequested
+      readonly request: PopupPlacementRequest
     }
   | {
       readonly type: typeof WorkerOutType.PopupUnmapped

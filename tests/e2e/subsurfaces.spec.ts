@@ -8,8 +8,6 @@ import {
   buildHeldSubsurfaceGuestWasm,
   buildNestedSubsurfaceGuestWasm,
   buildOutgrowingSubsurfaceGuestWasm,
-  buildPopupMoveGuestWasm,
-  buildPopupSubsurfaceGuestWasm,
   buildSubsurfaceMoveGuestWasm,
   buildSubsurfaceRemovalGuestWasm,
   buildSubsurfaceReshowGuestWasm,
@@ -18,12 +16,10 @@ import {
   MovesOn,
   OUTLYING,
   PICTURE_SIZE,
-  POPUP_MOVE,
-  POPUP_OPENS_AT,
   Removal,
   UnmapTiming,
 } from './subsurface-guests'
-import { runGuest, shownSurfaces } from './shown-surfaces'
+import { clickWindow, runGuest, shownSurfaces } from './shown-surfaces'
 import { closeBeforeLatchAnswer } from './worker-messages'
 import { test } from './workspace'
 
@@ -37,16 +33,6 @@ async function centreOf(page: Page, surface: number): Promise<Point> {
   const canvas = page.locator(`.wayland-window canvas[data-surface="${surface}"]`)
   const { x, y, width, height } = (await canvas.boundingBox())!
   return { x: x + width / 2, y: y + height / 2 }
-}
-
-/** Tells the guest to go on, with a click at a place in its window that has no subsurface. */
-async function clickWindow(
-  page: Page,
-  surface = 10,
-  position: Point = { x: 8, y: 56 },
-): Promise<void> {
-  const canvas = page.locator(`.wayland-window .wayland-canvas[data-surface="${surface}"]`)
-  await canvas.click({ position })
 }
 
 for (const removal of Object.values(Removal)) {
@@ -128,45 +114,6 @@ test('a subsurface of a subsurface shows at its place and in its order', async (
   await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [window, grandchild, child] })
   await clickWindow(page)
   await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [window, child, grandchild] })
-
-  await closeWaylandWindow(page)
-  await command(page, 'pwd', '/home/user')
-})
-
-test('a popup shows the subsurfaces that its first commit brings', async ({ page }) => {
-  await runGuest(page, await buildPopupSubsurfaceGuestWasm())
-  await expect
-    .poll(() => shownSurfaces(page))
-    .toEqual({
-      10: ['10 red at 0,0'],
-      50: ['50 red at 0,0', '13 red at 8,8', '15 blue at 12,12'],
-    })
-  await expect(page.locator('.wayland-popup')).toBeVisible()
-
-  await closeWaylandWindow(page)
-  await command(page, 'pwd', '/home/user')
-})
-
-/** Where the popup is, from the corner of its window. */
-async function popupFromWindow(page: Page): Promise<Point> {
-  const popup = (await page.locator('.wayland-popup').boundingBox())!
-  const window = (await page.locator('.wayland-window .wayland-surface-host').boundingBox())!
-  return { x: Math.round(popup.x - window.x), y: Math.round(popup.y - window.y) }
-}
-
-test('a popup moves to where its client repositions it', async ({ page }) => {
-  await runGuest(page, await buildPopupMoveGuestWasm())
-  await expect
-    .poll(() => shownSurfaces(page))
-    .toEqual({ 10: ['10 red at 0,0'], 50: ['50 blue at 0,0'] })
-  // A window that opens still rises into place, and its popup follows once it is there.
-  await expect.poll(() => popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
-  await clickWindow(page)
-  await expect
-    .poll(() => shownSurfaces(page))
-    .toEqual({ 10: ['10 red at 0,0'], 50: ['50 red at 0,0'] })
-  const { x, y } = POPUP_OPENS_AT
-  expect(await popupFromWindow(page)).toEqual({ x: x + POPUP_MOVE.x, y: y + POPUP_MOVE.y })
 
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')
