@@ -435,14 +435,13 @@ export class FrameView {
     const element = nodes.frame
     const scroll = layer.scrollLeft
     const { rect } = nodes.view
-    const { x, y } = this.#motion.liveOffset(element, layer, scroll, rect) ?? { x: 0, y: 0 }
-    const { left, top } = layer.getBoundingClientRect()
-    this.#motion.stopSlide(element)
+    const origin = layer.getBoundingClientRect()
+    const { x, y } = this.#motion.pickUp(element, origin, scroll, rect)
     const drag = new WindowDrag({
       id,
       element,
       layer,
-      origin: { x: left, y: top },
+      origin: { x: origin.left, y: origin.top },
       scroll,
       corner: { x: rect.x + x, y: rect.y + y },
       press,
