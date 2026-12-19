@@ -16,6 +16,7 @@ import { WORKSPACE } from '../../src/session/storage'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { US_OPTION_SHIFT } from '../mac-keyboard'
+import { navigate } from './navigation'
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
@@ -54,7 +55,7 @@ export function shellUrl(url: string, mode: ShellModeValue): string {
 
 /** Boots `url` in Console mode (or `mode`) and waits for a ready shell prompt. */
 export async function open(page: Page, url = '/', mode: ShellModeValue = ShellMode.Console) {
-  await page.goto(shellUrl(url, mode))
+  await navigate(page, shellUrl(url, mode))
   await ready(page)
 }
 
