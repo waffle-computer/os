@@ -123,11 +123,12 @@ test('the card and its shortcut row travel together when the keyboard opens mid-
       viewport.dispatchEvent(new Event('resize'))
       const resized = sample()
       const appHeight = app.offsetHeight
-      // Inspect the same part of the transition even if startup stalls the next frame.
-      for (const animation of document.querySelector('main')!.getAnimations()) {
-        animation.currentTime = Number(animation.effect!.getComputedTiming().endTime) / 3
+      let between = resized
+      while (between.bottom >= before.bottom && layer.hasAttribute('data-wm-cards')) {
+        await new Promise(requestAnimationFrame)
+        between = sample()
       }
-      return { before, resized, between: sample(), appHeight }
+      return { before, resized, between, appHeight }
     },
     FITTED,
   )
@@ -135,7 +136,7 @@ test('the card and its shortcut row travel together when the keyboard opens mid-
   expect(resized.bottom).toBeCloseTo(before.bottom, 0)
   expect(resized.row).toBeCloseTo(before.row, 0)
   expect(between.bottom).toBeLessThan(before.bottom)
-  expect(between.bottom).toBeGreaterThan(FITTED)
+  expect(between.bottom).toBeGreaterThan((before.bottom + FITTED) / 2)
   for (const { bottom, row, clip, focused } of [resized, between]) {
     expect(focused).toBe(true)
     expect(row).toBeCloseTo(bottom, 0)
@@ -145,30 +146,34 @@ test('the card and its shortcut row travel together when the keyboard opens mid-
   await expect(page.locator('#keys')).toBeVisible()
   const body = windowFrame(page, 'terminal-2').locator('.wos-win-body')
   expect(await body.evaluate((el: HTMLElement) => el.offsetHeight)).toBe(appHeight)
-  expect(await page.locator('#keys').evaluate((el) => el.getBoundingClientRect().bottom)).toBe(
-    FITTED,
-  )
+  await expect
+    .poll(() => page.locator('#keys').evaluate((el) => el.getBoundingClientRect().bottom))
+    .toBe(FITTED)
 })
 
-test('a late keyboard lifts the keys with the handle and respects reduced motion', async ({
-  page,
-}) => {
-  await openDesktop(page)
-  const edges = (height: number) =>
-    page.evaluate((height) => {
-      const viewport = window.visualViewport!
-      Object.defineProperty(viewport, 'height', { value: height, configurable: true })
-      viewport.dispatchEvent(new Event('resize'))
-      const row = document.querySelector('#keys')!.getBoundingClientRect()
-      const handle = document.querySelector('.wos-home-handle')!.getBoundingClientRect()
-      return { bottom: row.bottom, gap: row.top - handle.bottom }
-    }, height)
+function fitKeyboard(page: Page, height: number) {
+  return page.evaluate((height) => {
+    const viewport = window.visualViewport!
+    Object.defineProperty(viewport, 'height', { value: height, configurable: true })
+    viewport.dispatchEvent(new Event('resize'))
+    const row = document.querySelector('#keys')!.getBoundingClientRect()
+    const handle = document.querySelector('.wos-home-handle')!.getBoundingClientRect()
+    return { bottom: row.bottom, gap: row.top - handle.bottom }
+  }, height)
+}
 
-  const full = { bottom: PHONE.viewport.height, gap: 0 }
-  const fitted = { bottom: FITTED, gap: 0 }
-  expect(await edges(FITTED)).toEqual(full)
-  await expect.poll(() => edges(FITTED)).toEqual(fitted)
-  expect(await edges(PHONE.viewport.height)).toEqual(full)
+const full = { bottom: PHONE.viewport.height, gap: 0 }
+const fitted = { bottom: FITTED, gap: 0 }
+
+test('a late keyboard lifts the keys and handle together', async ({ page }) => {
+  await openDesktop(page)
+  expect(await fitKeyboard(page, FITTED)).toEqual(full)
+  await expect.poll(() => fitKeyboard(page, FITTED)).toEqual(fitted)
+  expect(await fitKeyboard(page, PHONE.viewport.height)).toEqual(full)
+})
+
+test('the keyboard fits at once with reduced motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' })
-  expect(await edges(FITTED)).toEqual(fitted)
+  await openDesktop(page)
+  expect(await fitKeyboard(page, FITTED)).toEqual(fitted)
 })
