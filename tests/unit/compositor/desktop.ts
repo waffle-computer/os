@@ -138,12 +138,12 @@ export class Desktop {
   readonly #engine: WmEngine
   readonly #clock: ManualClock
   readonly #views: WmViews
-  readonly #output: WmOutput
+  #output: WmOutput
   readonly firstPresentation = new AbortController()
   readonly #stage: FakeElement
-  readonly #strip: Strip
+  #strip: Strip
   readonly #newElement: () => FakeElement
-  readonly #abort = new AbortController()
+  #abort = new AbortController()
   #now = 0
   /** Where the pointer is while its button is down. */
   #pointer: PagePoint | null = null
@@ -173,11 +173,23 @@ export class Desktop {
       },
       now: () => this.#now,
     })
-    const { signal } = this.#abort
-    this.#output = this.#views.attachOutput(MAIN_OUTPUT, stage as unknown as HTMLElement, signal)
-    this.#layer.getBoundingClientRect = () => ({ left: 0, top: BAR_HEIGHT, width: 0, height: 0 })
+    this.#output = this.#attach()
     this.#strip = new Strip(this.#layer)
     this.present(this.firstPresentation.signal)
+  }
+
+  #attach(): WmOutput {
+    const stage = this.#stage as unknown as HTMLElement
+    const output = this.#views.attachOutput(MAIN_OUTPUT, stage, this.#abort.signal)
+    this.#layer.getBoundingClientRect = () => ({ left: 0, top: BAR_HEIGHT, width: 0, height: 0 })
+    return output
+  }
+
+  remount(): void {
+    this.#abort = new AbortController()
+    this.#output = this.#attach()
+    this.#strip = new Strip(this.#layer)
+    this.present()
   }
 
   present(signal = this.#abort.signal): void {

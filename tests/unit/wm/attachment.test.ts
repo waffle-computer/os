@@ -93,6 +93,64 @@ test('an old signal and a retired key table cannot strip or modify the next bind
   lifetime.abort()
 })
 
+test('the first footer measurement can abort and replace its own presentation', () => {
+  const h = phone('one')
+  h.presentation.abort()
+  const attempt = new AbortController()
+  let replacement: ReturnType<typeof present> | undefined
+  const footer = {
+    ...fakeFooter(h),
+    height() {
+      const old = boundKeys(h)!
+      attempt.abort()
+      expect(boundKeys(h)).toBeUndefined()
+      h.footer.height = 30
+      const current = present(h)
+      expect(current.keys).not.toBe(old)
+      replacement = current
+      return 90
+    },
+  }
+  expect(() => h.output.present({ footer }, attempt.signal)).toThrow(DOMException)
+  expect(replacement).toBeDefined()
+  expect(boundKeys(h)).toBe(replacement!.keys)
+  newTerminal(h)
+  expect(h.newTerminals).toBe(1)
+  expect(h.root.children[0]!.style.bottom).toBe('-30px')
+  expect(() => present(h)).toThrow('Output already presented')
+  expect(h.views.toggleOverview()).toBe(true)
+  expect(h.footer.covered).toBe(true)
+  replacement!.abort.abort()
+  expect(h.footer.covered).toBe(false)
+  expect(boundKeys(h)).toBeUndefined()
+  h.abort.abort()
+})
+
+test('the output stays reserved until the old footer finishes teardown', () => {
+  const h = phone('one')
+  h.presentation.abort()
+  const owner = new AbortController()
+  let rejected: unknown
+  const footer = {
+    ...fakeFooter(h),
+    cover(covered: boolean) {
+      if (covered) return
+      try {
+        present(h)
+      } catch (error) {
+        rejected = error
+      }
+    },
+  }
+  h.output.present({ footer }, owner.signal)
+  h.views.toggleOverview()
+  owner.abort()
+  expect(rejected).toEqual(new Error('Output already presented'))
+  present(h)
+  expectApp(h, 'one')
+  h.abort.abort()
+})
+
 test('failed initial rendering unwinds the presentation and leaves a usable output', () => {
   const h = phone('one')
   h.presentation.abort()

@@ -158,3 +158,46 @@ test.describe('on a touchscreen', () => {
     await expect(page.getByRole('button', { name: /^Restore/ })).toHaveCount(1)
   })
 })
+
+async function rebindDuringCapture(page: Page, during: string) {
+  const replace = await button(page, 'Rebind').elementHandle()
+  await page.getByRole('main').evaluate(
+    (root, { during, replace }) => {
+      const second = during === 'second press'
+      const click = during === 'first title click' ? 'click' : during
+      const type = second ? 'pointerdown' : click
+      let remaining = second ? 2 : 1
+      const change = () => {
+        if (--remaining) return
+        root.removeEventListener(type, change, true)
+        ;(replace as HTMLButtonElement).click()
+        root.dataset.swapped = during
+      }
+      root.addEventListener(type, change, true)
+    },
+    { during, replace },
+  )
+}
+
+for (const during of ['click', 'first title click', 'second press', 'dblclick']) {
+  test(`a capture-phase swap during ${during} leaves the next presentation alone`, async ({
+    page,
+  }) => {
+    await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+    const stage = page.getByRole('main')
+    const maximize = page.getByRole('button', { name: /^Maximize/ })
+    const title = stage.getByText('Tools', { exact: true }).first()
+    await rebindDuringCapture(page, during)
+    if (during === 'click') await maximize.last().click()
+    else await title.dblclick()
+    await expect(stage).toHaveAttribute('data-swapped', during)
+    await rendered(page)
+    expect(await maximize.count()).toBe(2)
+    if (during === 'click') await maximize.last().click()
+    else await title.dblclick()
+    const restore = page.getByRole('button', { name: /^Restore/ })
+    await expect(restore).toHaveCount(1)
+    await restore.press('Enter')
+    await expect(maximize).toHaveCount(2)
+  })
+}

@@ -301,7 +301,15 @@ describe('Window chrome', () => {
     expect(max.attributes.get('aria-pressed')).toBe('true')
     expect(max.attributes.get('aria-label')).toBe('Restore (Alt+Shift+M)')
 
-    h.part('term-1', 'wos-win-bar').dispatchEvent(new FakeEvent('dblclick', { bubbles: true }))
+    const title = h.part('term-1', 'wos-win-bar')
+    title.dispatchEvent(new FakeEvent('dblclick', { detail: 2 }))
+    expect(h.engine.get('term-1')!.requested.maximized).toBe(true)
+    for (const detail of [1, 2]) {
+      title.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse' }))
+      title.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'mouse' }))
+      title.dispatchEvent(new FakeEvent('click', { detail }))
+    }
+    title.dispatchEvent(new FakeEvent('dblclick', { detail: 2 }))
     h.clock.tick()
     expect(h.engine.get('term-1')!.requested.maximized).toBe(false)
     expect(max.attributes.get('aria-label')).toBe('Maximize (Alt+Shift+M)')

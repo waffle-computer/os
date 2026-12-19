@@ -18,6 +18,9 @@ test.each(['layout', 'drop', 'escape'])('replace the output inside drag release 
     onWindowHeld(id) {
       if (id !== null || h.abort.signal.aborted) return
       h.abort.abort()
+      // The disappearing layer reports once so any live popup can hide.
+      expect(h.layoutApplied).toBe(1)
+      h.layoutApplied = 0
       const output = h.views.attachOutput(MAIN_OUTPUT, element(h.root), next.signal)
       output.present({ footer: fakeFooter(h) }, next.signal)
     },

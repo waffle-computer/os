@@ -14,7 +14,14 @@ import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import type { Point } from '../engine/geometry'
 import { Presentation } from '../engine/model'
 import { WmShortcut, type WmShortcutValue } from '../sensors/catalogue'
-import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
+import {
+  hitPart,
+  isControlPart,
+  markPart,
+  WmPart,
+  type PartHit,
+  type WmPartValue,
+} from '../sensors/parts'
 import type { HeldWindow } from '../sensors/pointer'
 import { withShortcut } from '../sensors/shortcuts'
 import { describeReport } from './announce'
@@ -35,6 +42,7 @@ export interface FrameViewActions {
   allows(command: ArrangeCommand): boolean
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   held(id: string | null): void
+  takeActivation(event: MouseEvent, hit: PartHit): boolean
   focus(id: string): void
   close(id: string): void
   toggle(id: string, state: WindowStateKeyValue): void
@@ -792,6 +800,7 @@ export class FrameView {
   #onClick(event: MouseEvent): void {
     const hit = hitPart(event.target)
     if (!hit || !isControlPart(hit.part)) return
+    if (!this.#actions.takeActivation(event, hit)) return
     event.stopPropagation()
     const state = TOGGLE_PARTS.get(hit.part)
     if (state === undefined) {
@@ -804,7 +813,7 @@ export class FrameView {
   /** Double-clicking a title bar maximizes or restores its window. */
   #onDoubleClick(event: MouseEvent): void {
     const hit = hitPart(event.target)
-    if (hit?.part !== WmPart.Title) return
+    if (hit?.part !== WmPart.Title || !this.#actions.takeActivation(event, hit)) return
     this.#actions.toggle(hit.windowId, WindowStateKey.Maximized)
   }
 
@@ -829,8 +838,8 @@ export class FrameView {
     phone?.dispose(this.#frame)
     for (const nodes of this.#frames.values()) this.#motion.stop(nodes.frame)
     this.#motion.finishExits()
-    // Popups live outside the layer. The attached output still reports its visibility.
-    if (!this.#lifetime.aborted) this.#actions.layoutApplied()
+    // Popups live outside this layer. Report its disappearance while the mounts are still here.
+    if (this.#frames.size > 0) this.#actions.layoutApplied()
   }
 
   dispose(): void {

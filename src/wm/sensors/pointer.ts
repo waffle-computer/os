@@ -33,6 +33,9 @@ export const DomPointer = {
   PrimaryButton: 0,
   /** `PointerEvent.buttons` bit for the primary button. */
   PrimaryButtonMask: 1,
+  /** MouseEvent.detail on successive clicks of the same title. */
+  FirstClick: 1,
+  SecondClick: 2,
   HiddenVisibility: 'hidden',
 } as const
 
@@ -235,6 +238,8 @@ export class PointerSensor implements EventListenerObject {
   #pressed: number | null = null
   #grab: Grab | null = null
   #suppressClickIn: string | null = null
+  /** Clicks this binding admitted in capture, keyed by the part that can act on them. */
+  readonly #clicks = new WeakMap<PartNode, MouseEvent>()
   #disposed = false
 
   constructor(doc: Document, options: PointerSensorOptions, signal: AbortSignal) {
@@ -273,7 +278,7 @@ export class PointerSensor implements EventListenerObject {
       case PointerDomEvent.MouseDown:
         return this.#onMouseDown(event)
       case PointerDomEvent.Click:
-        return this.#onClick(event)
+        return this.#onClick(event as MouseEvent)
       case PointerDomEvent.ContextMenu:
         return this.#onContextMenu(event)
       case PointerDomEvent.Wheel:
@@ -719,24 +724,42 @@ export class PointerSensor implements EventListenerObject {
    * keyboard click (`detail` 0) follows neither, so it always goes through, even when the drag
    * produced no click of its own.
    */
-  #onClick(event: Event): void {
+  #onClick(event: MouseEvent): void {
     const hit = hitPart(event.target)
     const grabbed = this.#fromGrab
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
     if (grabbed && !this.#grab?.down) this.#grab = null
     if (!hit) return
-    const pointer = (event as MouseEvent).detail !== 0
+    const { detail } = event
+    const pointer = detail !== 0
     // A retained button or terminal padding can still receive the previous binding's click.
     const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
-    const missed = (isControlPart(hit.part) || padding) && this.#tracked?.part !== hit.element
+    const control = isControlPart(hit.part)
+    const pressed = this.#tracked?.part === hit.element
+    const missed = (control || padding) && !pressed
     if (pointer && this.#tracked) this.#tracked.part = null
     if (pointer && (grabbed || suppressed === hit.windowId || missed)) {
       event.preventDefault()
       event.stopPropagation()
       return
     }
+    if (control) this.#clicks.set(hit.element, event)
+    if (hit.part === WmPart.Title && pressed) {
+      const first = this.#clicks.get(hit.element)
+      if (detail === DomPointer.FirstClick || first?.detail === DomPointer.FirstClick) {
+        this.#clicks.set(hit.element, event)
+      }
+    }
     if (padding) this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
+  }
+
+  /** The host can replace the binding between document capture and activation on the layer. */
+  takeActivation(event: MouseEvent, hit: PartHit): boolean {
+    const click = this.#clicks.get(hit.element)
+    this.#clicks.delete(hit.element)
+    if (hit.part === WmPart.Title) return click?.detail === DomPointer.SecondClick
+    return click === event
   }
 
   #run(commands: readonly WmCommand[]): void {

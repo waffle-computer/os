@@ -56,24 +56,27 @@ export function presentations(
   output: AbortSignal,
   bind: (parts: WmParts, signal: AbortSignal) => HostedKeys,
 ): WmOutput {
-  let active: AbortController | null = null
-  output.addEventListener('abort', () => active?.abort(), { once: true })
+  let active: (() => void) | null = null
+  output.addEventListener('abort', () => active?.(), { once: true })
   return {
     present(parts, signal) {
       output.throwIfAborted()
       if (active) throw new Error('Output already presented')
-      const owner = lifetime(signal)
-      active = owner
+      signal.throwIfAborted()
+      const owner = new AbortController()
+      // Keep the slot through teardown, even if the first render is still on the stack.
       const release = () => {
-        if (active === owner) active = null
+        if (owner.signal.aborted) return
+        owner.abort()
+        if (active === release) active = null
       }
+      active = release
+      signal.addEventListener('abort', release, { once: true, signal: owner.signal })
       try {
         const keys = bind(parts, owner.signal)
         owner.signal.throwIfAborted()
-        owner.signal.addEventListener('abort', release, { once: true })
         return keys
       } catch (error) {
-        owner.abort()
         release()
         throw error
       }

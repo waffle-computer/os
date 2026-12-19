@@ -87,25 +87,32 @@ describe('a popup of a window that moves', () => {
     expect(page().popupAt(Id.Child)).toEqual(beside)
   })
 
-  test('hides between presentations and returns to the same mount without another commit', async () => {
-    await openMenu()
-    await page().send(draw(Id.Child, Id.SmallBuffer))
-    const shown = { ...WINDOW, ...MENU }
-    await page().shows(shown)
-    const [id, mount] = page().host.mounts.entries().next().value!
-    const position = desktop().placeOf(id)
-    const popup = page().popupAt(Id.Child)
-    expect(position?.now).toEqual(place())
-    desktop().firstPresentation.abort()
-    expect(page().screen()).toEqual({})
-    expect(desktop().placeOf(id)).toEqual(position)
-    expect(mount.isConnected).toBe(true)
-    desktop().present()
-    expect(page().host.mounts.get(id)).toBe(mount)
-    expect(page().screen()).toEqual(shown)
-    expect(page().popupAt(Id.Child)).toEqual(popup)
-    expect(toldPlaces(page())).toEqual([OPENED_AT])
-  })
+  test.each(['presentation', 'output'])(
+    'hides on %s abort and returns without another commit',
+    async (scope) => {
+      await openMenu()
+      await page().send(draw(Id.Child, Id.SmallBuffer))
+      const shown = { ...WINDOW, ...MENU }
+      await page().shows(shown)
+      const [id, mount] = page().host.mounts.entries().next().value!
+      const position = desktop().placeOf(id)
+      const popup = page().popupAt(Id.Child)
+      expect(position?.now).toEqual(place())
+      const full = scope === 'output'
+      if (full) desktop().dispose()
+      else desktop().firstPresentation.abort()
+      expect(page().screen()).toEqual({})
+      expect(desktop().placeOf(id)).toEqual(full ? null : position)
+      expect(mount.isConnected).toBe(!full)
+      if (full) desktop().remount()
+      else desktop().present()
+      expect(desktop().placeOf(id)).toEqual(position)
+      expect(page().host.mounts.get(id)).toBe(mount)
+      expect(page().screen()).toEqual(shown)
+      expect(page().popupAt(Id.Child)).toEqual(popup)
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+    },
+  )
 
   test('hides while the window is dragged, and its submenu too', async () => {
     await openMenu()
