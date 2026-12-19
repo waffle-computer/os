@@ -50,11 +50,18 @@ const DEFAULT_WAITS: StartupWaits = { limitMs: 30_000, promptMs: 1_000 }
 export const LINE_EDITOR_READS = '\x1b[?2004h'
 const NEWLINE = '\n'
 const ESCAPE = '\x1b'
-/**
- * Control sequences (`ESC [` up to a final letter) and charset choices (`ESC (B`): what a colour
- * reset is made of. They put no text on the line.
- */
-const SILENT = new RegExp(`${ESCAPE}(?:\\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~])`, 'g')
+const BELL = '\x07'
+/** Control sequences (`ESC [` up to a final letter), as in a colour reset. */
+const CONTROL_SEQUENCE = '\\[[0-?]*[ -/]*[@-~]'
+/** Charset choices (`ESC (B`), as in a colour reset. */
+const CHARSET_CHOICE = '[ -/]+[0-~]'
+/** Commands to the terminal (`ESC ]` up to a bell or `ESC \`), such as prompt marks and titles. */
+const TERMINAL_COMMAND = `\\][^${BELL}${ESCAPE}]*(?:${BELL}|${ESCAPE}\\\\)`
+/** None of these puts text on the line. */
+const SILENT = new RegExp(
+  `${ESCAPE}(?:${CONTROL_SEQUENCE}|${CHARSET_CHOICE}|${TERMINAL_COMMAND})`,
+  'g',
+)
 /** Enough to hold a silent sequence that output chunks split. */
 const LINE_KEPT = 64
 
