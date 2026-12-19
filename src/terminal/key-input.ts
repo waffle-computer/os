@@ -7,9 +7,13 @@ const ALT_GRAPH = 'AltGraph'
 const INTERRUPT_CODE = 'KeyC'
 const INTERRUPT_LETTER = 'c'
 const LATIN_LETTER = /^[a-z]$/i
-/** The keys that type no text and that a terminal takes. */
-const NAMED_KEY =
-  /^(Enter|Backspace|Escape|Insert|Delete|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right)|F[1-9][0-9]?)$/
+const REMAPPED_KEY = /^(Backspace|Delete|Enter|Escape)$/
+const NAVIGATION_KEY = /^(Insert|Delete|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right))$/
+const FUNCTION_KEY = /^F[1-9][0-9]?$/
+const KEYPAD_POSITION = /^Numpad(?:\d|Decimal)$/
+const KEYPAD_CENTER = 'Numpad5'
+const KEYPAD_BEGIN = 'NumpadBegin'
+const CLEAR_KEY_CODE = 12
 /** A modifier is held; which of its two keys makes no difference to what is sent. */
 const SOME_SIDE = 'unknown'
 /** What Ghostty sends on a Mac for the keys that edit by line (Command) and by word (Option). */
@@ -55,6 +59,16 @@ export function isPasteShortcut(event: KeyPress, apple = APPLE): boolean {
 /** Ctrl or Alt with a character. Option types characters on Apple keyboards. */
 const isChord = (event: KeyPress, apple: boolean) => event.ctrlKey || (event.altKey && !apple)
 
+/** Match Ghostty's terminalKeyCode. With Num Lock off even an unnamed center key means Begin. */
+function namedCode({ key, code, keyCode }: KeyPress): string | undefined {
+  if (code === KEYPAD_CENTER && keyCode === CLEAR_KEY_CODE) return KEYPAD_BEGIN
+  const navigation = NAVIGATION_KEY.test(key)
+  if (navigation && KEYPAD_POSITION.test(code)) return `Numpad${key.replace(/^Arrow/, '')}`
+  if (REMAPPED_KEY.test(key)) return code === `Numpad${key}` ? code : key
+  if (navigation || FUNCTION_KEY.test(key)) return code
+  return undefined
+}
+
 /** The text a terminal on a Mac sends for an editing key held with Command or Option alone. */
 export function macEdit(event: KeyPress, apple = APPLE): string | undefined {
   if (!apple || isComposing(event) || event.ctrlKey || event.shiftKey) return undefined
@@ -71,10 +85,11 @@ export function keyInput(event: KeyPress, apple = APPLE): TerminalKeyInput | und
   if (!event.code || isComposing(event) || isPasteShortcut(event, apple)) return undefined
   if (event.metaKey || event.getModifierState(ALT_GRAPH)) return undefined
   const text = isText(event.key) ? event.key : ''
-  const taken = text ? isChord(event, apple) : NAMED_KEY.test(event.key)
-  if (!taken) return undefined
+  if (text && !isChord(event, apple)) return undefined
+  const code = text ? event.code : namedCode(event)
+  if (!code) return undefined
   return {
-    ...stroke(event.code),
+    ...stroke(code),
     text,
     modifiers: {
       control: event.ctrlKey ? SOME_SIDE : undefined,

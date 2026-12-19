@@ -41,6 +41,37 @@ test('a key an input method is using stays with it', () => {
   expect(taken({ key: 'Dead', code: 'KeyE', altKey: true })).toBeUndefined()
 })
 
+test('remapped editing keys follow their names even with Ctrl held', () => {
+  expect(taken({ key: 'Backspace', code: 'CapsLock', keyCode: 8 })?.code).toBe('Backspace')
+  for (const key of ['Backspace', 'Delete', 'Enter', 'Escape']) {
+    expect(taken({ key, code: 'KeyC', ctrlKey: true })).toMatchObject({
+      code: key,
+      text: '',
+      modifiers: { control: 'unknown' },
+    })
+    expect(taken({ key, code: '' })).toBeUndefined()
+  }
+  expect(taken({ key: 'Backspace', code: 'KeyV', keyCode: 8, ctrlKey: true })?.code).toBe(
+    'Backspace',
+  )
+})
+
+test('navigation and function keys keep their positions outside the number pad', () => {
+  for (const key of ['ArrowLeft', 'Home', 'End', 'Insert', 'PageUp', 'F1']) {
+    expect(taken({ key, code: 'KeyA' })?.code).toBe('KeyA')
+  }
+  expect(taken({ key: 'Tab', code: 'KeyA' })).toBeUndefined()
+})
+
+test('number pad editing and navigation keys keep their keypad identity', () => {
+  expect(taken({ key: 'Enter', code: 'NumpadEnter' })?.code).toBe('NumpadEnter')
+  expect(taken({ key: 'Backspace', code: 'NumpadBackspace' })?.code).toBe('NumpadBackspace')
+  expect(taken({ key: 'ArrowLeft', code: 'Numpad4' })?.code).toBe('NumpadLeft')
+  expect(taken({ key: 'Home', code: 'Numpad7' })?.code).toBe('NumpadHome')
+  expect(taken({ key: 'Delete', code: 'NumpadDecimal' })?.code).toBe('NumpadDelete')
+  expect(taken({ key: 'Unidentified', code: 'Numpad5', keyCode: 12 })?.code).toBe('NumpadBegin')
+})
+
 test('text, Tab, Meta shortcuts and AltGraph characters stay with the browser', () => {
   expect(taken({})).toBeUndefined()
   expect(taken({ key: 'A', shiftKey: true })).toBeUndefined()

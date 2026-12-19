@@ -89,12 +89,20 @@ const presses: readonly Press[] = keys
   )
   .filter((press) => !isWmChord(press))
 
-// Dvorak V and K, then Russian М and Hebrew ה on the US V key.
+// Dvorak, Russian, Hebrew, remapped editing keys and keypad navigation.
 const layoutKeys: readonly Press[] = [
   { key: 'v', code: 'Period', keyCode: 86, ctrlKey: true },
   { key: 'k', code: 'KeyV', keyCode: 75, ctrlKey: true },
   { key: 'м', code: 'KeyV', keyCode: 86, ctrlKey: true },
   { key: 'ה', code: 'KeyV', keyCode: 86, ctrlKey: true },
+  { key: 'Backspace', code: 'CapsLock', keyCode: 8 },
+  { key: 'Backspace', code: 'KeyV', keyCode: 8, ctrlKey: true },
+  { key: 'Delete', code: 'KeyD' },
+  { key: 'Enter', code: 'KeyE' },
+  { key: 'Escape', code: 'CapsLock' },
+  { key: 'ArrowLeft', code: 'Numpad4' },
+  { key: 'Delete', code: 'NumpadDecimal' },
+  { key: 'Clear', code: 'Numpad5', keyCode: 12 },
 ]
 
 /** Keys the early field leaves to the browser, whatever a terminal does with them. */
