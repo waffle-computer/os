@@ -8,6 +8,7 @@ import {
   macEdit,
   type KeyPress,
 } from '../../src/terminal/key-input'
+import { ctrlLetters } from '../ctrl-letters'
 import { connectKeys } from '../../src/terminal/keys'
 
 interface Press extends Partial<KeyPress> {
@@ -164,28 +165,37 @@ function touchControl() {
   return { keys, send, sent }
 }
 
-test.each([
-  ['Dvorak', 'KeyI', 'c', 67, '\x03', '\x1b[99;5u', '\x1b[99::105;5u'],
-  ['AZERTY', 'KeyQ', 'a', 65, '\x01', '\x1b[97;5u', '\x1b[97::113;5u'],
-])(
-  'touch Ctrl encodes the %s letter with and without Kitty',
-  async (_, code, key, keyCode, plain, kitty, alternate) => {
-    const { keys, send, sent } = touchControl()
-    const session = await TerminalSession.create()
-    try {
-      expect(send({ key, code, keyCode })).toBe('claim')
-      const bytes = () => new TextDecoder().decode(session.key(sent[0]!))
-      expect(bytes()).toBe(plain)
-      session.write('\x1b[>1u')
-      expect(bytes()).toBe(kitty)
-      session.write('\x1b[>5u')
-      expect(bytes()).toBe(alternate)
-    } finally {
-      session.dispose()
-      keys.dispose()
-    }
-  },
-)
+const ctrlCases = ctrlLetters.map((sample) => [sample.label, sample] as const)
+
+test.each(ctrlCases)('%s at startup and with touch Ctrl', async (_, sample) => {
+  const { modifierCapsLock, ...letter } = sample.press
+  const event = {
+    ...letter,
+    getModifierState: (name: string) => name === 'CapsLock' && modifierCapsLock,
+  }
+  const { keys, send, sent } = touchControl()
+  const session = await TerminalSession.create()
+  try {
+    const startup = taken({ ...event, ctrlKey: true })!
+    expect(send(event)).toBe('claim')
+    const touch = sent[0]!
+    const bytes = (key: TerminalKeyInput) => new TextDecoder().decode(session.key(key))
+    const early = bytes(startup)
+    const legacy = bytes(touch)
+    session.write('\x1b[>1u')
+    const kitty = bytes(touch)
+    session.write('\x1b[>5u')
+    expect({ early, legacy, kitty, alternate: bytes(touch) }).toEqual({
+      early: sample.legacy,
+      legacy: sample.legacy,
+      kitty: sample.kitty,
+      alternate: sample.alternate,
+    })
+  } finally {
+    session.dispose()
+    keys.dispose()
+  }
+})
 
 test('touch Ctrl stays armed for paste and takes Dvorak K', () => {
   const { keys, send, sent } = touchControl()

@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { ctrlLetters } from '../ctrl-letters'
 import { command, paste, screen, submit } from './console'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
@@ -61,10 +62,7 @@ test('touch keys fit a scrollable row and send application cursor codes to the g
 })
 
 async function touchLayoutKeys(page: Page) {
-  for (const press of [
-    { key: 'c', code: 'KeyI', keyCode: 67 },
-    { key: 'a', code: 'KeyQ', keyCode: 65 },
-  ]) {
+  for (const { press } of ctrlLetters) {
     await tap(page, 'Ctrl')
     await input(page).evaluate((element, key) => {
       const options = { ...key, bubbles: true, cancelable: true }
@@ -78,15 +76,16 @@ async function touchLayoutKeys(page: Page) {
 test('touch Ctrl sends Dvorak and AZERTY letters and keeps their positions for Kitty', async ({
   page,
 }) => {
+  test.setTimeout(180_000)
   await raw(page)
   await touchLayoutKeys(page)
-  await expectRawKeys(page, '\x03\x01')
+  await expectRawKeys(page, ctrlLetters.map(({ legacy }) => legacy).join(''))
 
   // Ask for disambiguation and alternate keys while the guest has the terminal.
   await submit(page, String.raw`printf '\033[>5u'; ./raw; printf '\033[<u'`)
   await expect.poll(() => screen(page)).toMatch(/RAW\nsize \d+x\d+$/)
   await touchLayoutKeys(page)
-  await expectRawKeys(page, '\x1b[99::105;5u\x1b[97::113;5u')
+  await expectRawKeys(page, ctrlLetters.map(({ alternate }) => alternate).join(''))
 })
 
 test('Ctrl consumes one letter, preserving IME composition and clipboard contents', async ({
