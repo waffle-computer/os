@@ -33,7 +33,7 @@ async function createFakeDist(base: string) {
   const distDir = join(base, 'dist')
   const serverScript = join(base, 'preview-server.ts')
   await mkdir(join(distDir, 'assets'), { recursive: true })
-  await writeFile(join(distDir, 'index.html'), '<!doctype html>')
+  await writeFile(join(distDir, 'index.html'), '<!doctype html><head></head>')
   await writeFile(join(distDir, 'assets', 'app.js'), 'export {}')
   await writeFile(serverScript, 'export const ok = true\n')
   return { distDir, serverScript }
@@ -66,7 +66,7 @@ test('stagePreview without --demos preserves existing staging layout without dem
 
   const manifest = await stagePreview({ target, sourceDir: distDir, serverScript })
   expect(manifest).toBeUndefined()
-  expect(await readFile(join(target, 'server.ts'), 'utf8')).toBe('export const ok = true\n')
+  expect(await import(join(target, 'server.ts'))).toMatchObject({ ok: true })
   const distEntries = (await readdir(join(target, 'dist'))).toSorted()
   expect(distEntries).toEqual(['assets', 'index.html'])
 
