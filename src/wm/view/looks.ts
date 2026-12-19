@@ -41,9 +41,11 @@ export function fittedPitch(spec: LookSpec, width: number, card: number, gapPx?:
   const preset = card + spec.gapPx
   if (gapPx === undefined || !Number.isFinite(gapPx)) return preset
   const pitch = card + gapPx
-  if (pitch <= 0 || (spec.tuck && pitch < spec.tuck.nextPx)) return preset
-  const exposed = (width - card) / 2 - gapPx
-  return exposed > SwipeConst.EdgeGuardPx ? pitch : preset
+  if (spec.tuck && pitch < spec.tuck.nextPx) return preset
+  // Keep a whole CSS pixel between the guard and the next overlapping card.
+  const outsideGuard = (width - card) / 2 - gapPx - SwipeConst.EdgeGuardPx
+  const exposed = Math.min(outsideGuard, card, pitch)
+  return exposed >= 1 ? pitch : preset
 }
 
 /** Where a look draws a card `d` places right of the middle, in the picker at rest. */

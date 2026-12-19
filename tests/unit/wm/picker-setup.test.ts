@@ -98,6 +98,7 @@ for (const failure of Object.values(Failure)) {
     const { h, enter, attempts, retry, error } = setup(failure, 5)
     enter()
     h.views.toggleOverview()
+    const original = card(h, 'one')
     const before = attempts.length
     const add = (id: string) => addTerminal(id, { focus: false })
     expect(() => batch(h, add('three'), add('four'))).toThrow(error)
@@ -105,6 +106,8 @@ for (const failure of Object.values(Failure)) {
     expect(failed).toHaveLength(2)
     expectReleased(failed)
     for (const { button } of failed) button.click()
+    expect(overviewOpen(h)).toBe(true)
+    expect(card(h, 'one')).toBe(original)
     expect(h.newTerminals).toBe(0)
     retry('four')
   })

@@ -160,6 +160,12 @@ export class StripMotion {
     this.slot.target += delta
   }
 
+  /** A successor with the same ID must start without the old card's pose. */
+  retire(id: string): void {
+    for (const cards of this.#cards) cards.delete(id)
+    this.#lower()
+  }
+
   /** Drops what was kept for windows that are gone. */
   forget(live: ReadonlySet<string>): void {
     for (const cards of this.#cards) {

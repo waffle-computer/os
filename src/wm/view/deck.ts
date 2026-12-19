@@ -114,25 +114,40 @@ export class OverviewDeck {
     glass.setAttribute('aria-label', 'Open windows')
     glass.hidden = true
     this.element = glass
-    signal.addEventListener('abort', () => this.clear(), { once: true })
   }
 
-  clear(): void {
-    for (const [id, card] of this.#cards) this.#remove(id, card)
+  /** Revoke every target before releasing the footer. Only dispose this layout's parts. */
+  detach(): () => void {
     const action = this.#action
-    if (!action) return
     this.#action = null
-    this.#targets.delete(action.button)
-    action.button.remove()
-    action.binding.dispose()
+    if (action) {
+      this.#targets.delete(action.button)
+      action.button.remove()
+    }
+    const cards = Array.from(this.#cards.values())
+    this.#cards.clear()
+    for (const card of cards) this.#detach(card)
+    return () => {
+      for (const card of cards) card.binding.dispose()
+      action?.binding.dispose()
+    }
+  }
+
+  retire(id: string): void {
+    const card = this.#cards.get(id)
+    if (card) this.#remove(id, card)
   }
 
   #remove(id: string, card: DeckCard): void {
     this.#cards.delete(id)
+    this.#detach(card)
+    card.binding.dispose()
+  }
+
+  #detach(card: DeckCard): void {
     this.#targets.delete(card.button)
     card.button.remove()
     card.title.remove()
-    card.binding.dispose()
   }
 
   set visible(visible: boolean) {
@@ -157,22 +172,41 @@ export class OverviewDeck {
     }
     if (this.#signal.aborted) return
     if (!this.#action) this.#mountAction()
-    for (const id of order) {
-      if (this.#signal.aborted) return
-      const model = windows.get(id)!
-      const card = this.#cards.get(id) ?? this.#build(id)
-      if (this.#signal.aborted) return this.#remove(id, card)
-      if (card.model === model) continue
-      if (card.model?.label !== model.label) card.button.setAttribute('aria-label', model.label)
-      card.model = model
-      card.binding.update(model)
-    }
-    if (this.#signal.aborted) return
+    if (!this.#action || !this.#updateCards(order, windows)) return
     const focused = this.target(this.#doc.activeElement)
     const at = focused.kind === DeckTargetKind.Card ? order.indexOf(focused.id) : -1
-    this.#stand(order.slice(at + 1), this.#action!.button)
+    this.#stand(order.slice(at + 1), this.#action.button)
     const pivot = order[at]
     if (pivot !== undefined) this.#stand(order.slice(0, at), this.#cards.get(pivot)!.title)
+  }
+
+  /** Only roll back bindings created by this pass, including a failed initial update. */
+  #updateCards(order: readonly string[], windows: ReadonlyMap<string, WindowView>): boolean {
+    const action = this.#action
+    let added: Map<string, DeckCard> | undefined
+    try {
+      for (const id of order) {
+        const model = windows.get(id)!
+        const card = this.#cards.get(id) ?? this.#build(id)
+        if (!card) return false
+        if (card.model === model) continue
+        if (!card.model) (added ??= new Map()).set(id, card)
+        if (card.model?.label !== model.label) card.button.setAttribute('aria-label', model.label)
+        card.binding.update(model)
+        if (this.#action !== action || this.#cards.get(id) !== card) return false
+        card.model = model
+      }
+      return true
+    } catch (error) {
+      if (added) this.#rollback(added)
+      throw error
+    }
+  }
+
+  #rollback(added: ReadonlyMap<string, DeckCard>): void {
+    for (const [id, card] of added) {
+      if (this.#cards.get(id) === card) this.#remove(id, card)
+    }
   }
 
   /** Puts the cards `ids`, in that order, right before `next` in the document. */
@@ -254,14 +288,16 @@ export class OverviewDeck {
   }
 
   /** A chooser may keep the launch action only while its own binding is current. */
-  activate(actions: PickerActions): void {
+  activate(actions: PickerActions): boolean {
     const action = this.#action
-    if (!action || this.#signal.aborted) return
+    if (!action || this.#signal.aborted) return false
+    const current = () => this.#action === action && !this.#signal.aborted
     this.#parts.action.activate({
       newTerminal: () => {
-        if (this.#action === action && !this.#signal.aborted) actions.newTerminal()
+        if (current()) actions.newTerminal()
       },
     })
+    return current()
   }
 
   #mountAction(): void {
@@ -279,7 +315,8 @@ export class OverviewDeck {
     binding.update(action.label)
   }
 
-  #build(id: string): DeckCard {
+  #build(id: string): DeckCard | null {
+    const action = this.#action
     const button = this.#doc.createElement('button')
     button.type = 'button'
     button.className = 'wos-card'
@@ -293,6 +330,10 @@ export class OverviewDeck {
     name.className = 'wos-card-name'
     title.append(icon, name)
     const binding = mount<WindowView>((signal) => this.#parts.card({ button, icon, name, signal }))
+    if (this.#signal.aborted || this.#action !== action) {
+      binding.dispose()
+      return null
+    }
     const card = { button, title, icon, name, binding, model: null }
     this.#targets.set(button, { kind: DeckTargetKind.Card, id })
     if (this.#layout) this.#layOutCard(card, this.#layout.box)

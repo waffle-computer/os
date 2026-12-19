@@ -22,6 +22,7 @@ import {
   overviewOpen,
   phone,
   pickUp,
+  pointer,
   settle,
   step,
 } from './phone-harness'
@@ -34,10 +35,11 @@ function viewport(h: ViewHarness, viewport: ViewportMetrics) {
 }
 
 /** Keep the ID in every delivered frame, even though the client mount changes. */
-function replacingCard() {
+function replacingCard(moveToEnd = false) {
   const h = phone('front')
   const id = 'shared'
   const { mount } = h.mount(addTerminal(id, { title: 'Original' }))
+  if (moveToEnd) h.mount(addTerminal('last'))
   focus(h, 'front')
   h.presentation.abort()
   const signals = new Map<HTMLButtonElement, AbortSignal>()
@@ -61,15 +63,12 @@ function replacingCard() {
   const oldSignal = signalOf(old)
 
   function replace() {
-    const delivered: string[][] = []
-    h.engine.frame.subscribe(
-      (frame) => delivered.push(Array.from(frame.windows.keys())),
-      h.abort.signal,
-    )
+    const delivered: boolean[] = []
+    h.engine.frame.subscribe((frame) => delivered.push(frame.windows.has(id)), h.abort.signal)
     h.engine.run([{ kind: Cmd.RemoveWindow, id }])
     h.views.unregisterMount(id, element(mount))
     const next = h.mount(addTerminal(id, { title: 'Successor', focus: false }))
-    expect(delivered).toEqual([['front', id]])
+    expect(delivered).toEqual([true])
     expect(h.frameOf(id).contains(next.mount)).toBe(true)
     expect(overviewOpen(h)).toBe(true)
   }
@@ -77,6 +76,7 @@ function replacingCard() {
   function checkSuccessor() {
     const fresh = card(h, id)
     expect(oldSignal.aborted).toBe(true)
+    expect(disposed.filter((node) => node === element(old))).toHaveLength(1)
     expect(old.isConnected).toBe(false)
     expect(fresh).not.toBe(old)
     expect(signalOf(fresh)).not.toBe(oldSignal)
@@ -87,7 +87,15 @@ function replacingCard() {
     old.click()
     settle(h)
     expect(overviewOpen(h)).toBe(true)
-    fresh.click()
+    fresh.focus()
+    fresh.dispatchEvent(new FakeEvent('focusin'))
+    settle(h)
+    expect(h.frameOf(id).hidden).toBe(false)
+    expect(h.part(id, 'wos-card-under').children).toHaveLength(1)
+    const at = { x: MID_X, y: 400 }
+    fresh.dispatchEvent(pointer('pointerdown', at, 0))
+    lift(h, at)
+    fresh.dispatchEvent(new FakeEvent('click', { detail: 1 }))
     settle(h)
     expectApp(h, id)
     expect(h.log.closes).toEqual([])
@@ -98,14 +106,29 @@ function replacingCard() {
   return { h, id, replace, checkSuccessor }
 }
 
-test('a flying close cannot close a new mount with the same ID', () => {
+test.each([false, true])(
+  'a flying close cannot close a new mount with the same ID, reordered = %p',
+  (reordered) => {
+    const { h, id, replace, checkSuccessor } = replacingCard(reordered)
+    flick(h, id)
+    expect(card(h, id).inert).toBe(true)
+    expect(h.log.closes).toEqual([])
+    replace()
+    settle(h)
+    expect(h.log.closes).toEqual([])
+    checkSuccessor()
+  },
+)
+
+test('a trailing pointer click cannot select the successor of the pressed card', () => {
   const { h, id, replace, checkSuccessor } = replacingCard()
-  flick(h, id)
-  expect(card(h, id).inert).toBe(true)
-  expect(h.log.closes).toEqual([])
+  const at = { x: MID_X, y: 400 }
+  card(h, id).dispatchEvent(pointer('pointerdown', at, 0))
   replace()
+  lift(h, at)
+  card(h, id).dispatchEvent(new FakeEvent('click', { detail: 1 }))
   settle(h)
-  expect(h.log.closes).toEqual([])
+  expect(overviewOpen(h)).toBe(true)
   checkSuccessor()
 })
 

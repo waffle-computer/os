@@ -32,7 +32,7 @@ import {
 import { appsAt, arrivalOrder, type Arrival } from './arrival'
 import type { CardFooter } from './card-frames'
 import { CardLayout, drawnShare, type HandlePose } from './cards'
-import { DeckTargetKind } from './deck'
+import { DeckTargetKind, type DeckTarget } from './deck'
 import { PickerMotion, type PickerParts } from './picker'
 import { PickerSurface } from './picker-surface'
 import { Rearrange } from './rearrange'
@@ -175,6 +175,8 @@ export class PhoneView {
   /** The same windows, the front app first, then the last used. */
   #recent: readonly string[] = EMPTY_IDS
   #drag: Drag | null = null
+  /** A pointer click belongs to the registration it pressed, even if its ID was reused. */
+  #tapTarget: DeckTarget | null = null
   /** The card a finger holds, for as long as the drag is `Held`. */
   #rearrange: Rearrange | null = null
   /** The overview is giving focus to its front card, which must not move the strip. */
@@ -233,6 +235,26 @@ export class PhoneView {
   /** Whether the strip is bringing in window `id`, which just opened: it needs no entrance of its own. */
   arriving(id: string): boolean {
     return this.#arrival?.id === id
+  }
+
+  /** Unregistration can precede a paint that already contains a new client under this ID. */
+  retireMount(id: string): void {
+    if (!this.#active) return
+    this.#flicked.delete(id)
+    if (this.#going === id || this.#arrival?.id === id) {
+      this.#going = null
+      this.#arrival = null
+      const picker = { progress: 1, slot: this.#motion.slot.target }
+      this.#motion.settle(this.#overview ? picker : this.#appRest, null)
+    }
+    const drag = this.#drag
+    if (drag?.id === id) {
+      if (drag.kind === DragKind.Held) this.#putBack()
+      else if (drag.kind === DragKind.Lift) this.#deckSensor.cancel()
+      else drag.id = null
+    }
+    this.#motion.retire(id)
+    this.#surface.deck.retire(id)
   }
 
   /** A handle or strip drag (not just a press) is in progress. */
@@ -303,10 +325,16 @@ export class PhoneView {
     const opened = overview && !this.#overview
     const closed = !overview && this.#overview
     this.#overview = overview
-    this.#layOut(app)
-    if (!this.#active) return
-    this.#surface.sync(output.windowIds, frame.windows)
-    if (this.#signal.aborted) return
+    try {
+      this.#layOut(app)
+      if (!this.#active) return
+      this.#surface.sync(output.windowIds, frame.windows)
+    } catch (error) {
+      // The first phone frame can arrive long after presentation setup returned.
+      if (!wasActive) this.#deactivate(frame)
+      throw error
+    }
+    if (!this.#active || this.#signal.aborted) return
     this.#follow(output, wasActive)
     this.#surface.frames.suspend(this.#order, overview)
     if (opened) this.#opened()
@@ -552,6 +580,7 @@ export class PhoneView {
   }
 
   #opened(): void {
+    this.#tapTarget = null
     this.#standInPlace()
     this.#surface.mark.hide()
     this.#dropLifts()
@@ -843,8 +872,9 @@ export class PhoneView {
   }
 
   #pressDeck(event: PointerEvent): boolean {
-    if (!this.#overview || !this.#app || this.#nearEdge(event.clientX)) return false
     const target = this.#surface.deck.target(event.target)
+    this.#tapTarget = target
+    if (!this.#overview || !this.#app || this.#nearEdge(event.clientX)) return false
     this.#grab(DragKind.Press, target.kind === DeckTargetKind.Card ? target.id : null)
     return true
   }
@@ -911,6 +941,7 @@ export class PhoneView {
   }
 
   #endDeck(end: GestureEnd): void {
+    if (end.kind !== GestureEndKind.Tap) this.#tapTarget = null
     const drag = this.#drag
     const cards = this.#cards
     if (!drag || !cards) return
@@ -994,6 +1025,9 @@ export class PhoneView {
     // A tap's click follows its press; a key or a screen reader may click under a finger's drag.
     if (!this.#overview || this.#drag) return
     const target = this.#surface.deck.target(event.target)
+    const pressed = this.#tapTarget
+    this.#tapTarget = null
+    if (event.detail !== 0 && pressed !== target) return
     if (target.kind === DeckTargetKind.Card) {
       this.#pick(target.id)
       return
@@ -1040,7 +1074,6 @@ export class PhoneView {
 
   /** Let a synchronous launch start its zoom from the action before dismissing the picker. */
   #activate(): void {
-    this.#surface.deck.activate(this.#actions)
-    if (!this.#signal.aborted) this.#actions.run([CLOSE_OVERVIEW])
+    if (this.#surface.deck.activate(this.#actions)) this.#actions.run([CLOSE_OVERVIEW])
   }
 }

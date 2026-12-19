@@ -65,8 +65,8 @@ export class CardFrames {
   readonly #kind: (id: string) => WindowKindValue | undefined
   /** Frames drawn with a card transform. */
   readonly #posed = new Set<string>()
-  /** Windows whose card shows the footer as it looks now. */
-  readonly #pictured = new Set<string>()
+  /** A picture belongs to the frame that received it, even when a window ID is reused. */
+  #pictured = new WeakSet<HTMLElement>()
   readonly #parts = new WeakMap<HTMLElement, CardParts>()
   /** Behind the cards, as opaque as the strip is far from the app. */
   readonly #backdrop: HTMLElement
@@ -114,7 +114,7 @@ export class CardFrames {
     const inPlace = isIdentity(card)
     if (showing && (this.#overview || !inPlace)) {
       const parts = this.#parts.get(el) ?? this.#build(el)
-      if (!this.#pictured.has(id) && !this.#picture(id, parts.under)) return false
+      if (!this.#pictured.has(el) && !this.#picture(id, el, parts.under)) return false
       this.#dress(parts, el, card, level)
     }
     if (!showing || inPlace) {
@@ -177,8 +177,8 @@ export class CardFrames {
   }
 
   /** A terminal's card shows the footer as it is when cards are first drawn. */
-  #picture(id: string, under: HTMLElement): boolean {
-    this.#pictured.add(id)
+  #picture(id: string, el: HTMLElement, under: HTMLElement): boolean {
+    this.#pictured.add(el)
     const terminal = this.#kind(id) === WindowKind.Terminal
     const picture = terminal ? this.#footer.picture() : null
     if (this.#signal.aborted) return false
@@ -189,9 +189,7 @@ export class CardFrames {
 
   /** Drops what was kept for windows that are gone. */
   forget(live: ReadonlySet<string>): void {
-    for (const ids of [this.#posed, this.#pictured]) {
-      for (const id of Array.from(ids)) if (!live.has(id)) ids.delete(id)
-    }
+    for (const id of this.#posed) if (!live.has(id)) this.#posed.delete(id)
   }
 
   /** Puts every frame back as itself, shown where the engine shows it. */
@@ -224,7 +222,7 @@ export class CardFrames {
   #mark(cards: boolean): void {
     if (this.#cards === cards) return
     this.#cards = cards
-    this.#pictured.clear()
+    this.#pictured = new WeakSet()
     this.#layer.toggleAttribute(LayerAttr.Cards, cards)
     this.#footer.cover(cards)
   }

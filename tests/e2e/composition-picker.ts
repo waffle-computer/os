@@ -277,17 +277,21 @@ function gestureCases() {
 export function pickerCases(url: () => string) {
   test.describe('picker parts', () => {
     test.use({ hasTouch: true, viewport: { width: 1400, height: 900 } })
-    test.beforeEach(async ({ page }) => {
-      await navigate(page, url())
-      await expect(page.getByRole('article')).toHaveCount(2)
-    })
     test('a subpixel pitch leaves the focused client visible and tappable', async ({ page }) =>
       checkOverlap(page, url(), -313.995, 8))
     test('ordinary overlap leaves the focused client visible and tappable', async ({ page }) =>
       checkOverlap(page, url(), -12, -12))
-    geometryCases()
-    actionCases()
-    motionCases()
-    gestureCases()
+    test.describe('standard gap', () => standardCases(url))
   })
+}
+
+function standardCases(url: () => string) {
+  test.beforeEach(async ({ page }) => {
+    await navigate(page, url())
+    await expect(page.getByRole('article')).toHaveCount(2)
+  })
+  geometryCases()
+  actionCases()
+  motionCases()
+  gestureCases()
 }

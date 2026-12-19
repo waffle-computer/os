@@ -776,7 +776,13 @@ export class FrameView {
     const nodes = this.#frames.get(id)
     if (nodes?.mount !== mount) return
     nodes.retired = true
-    nodes.decoration?.retire()
+    const decoration = nodes.decoration
+    try {
+      this.#phone?.retireMount(id)
+    } finally {
+      // A card disposer can replace the frame before returning.
+      decoration?.retire()
+    }
   }
 
   hit(target: EventTarget | null): PartHit | null {

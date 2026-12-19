@@ -103,8 +103,12 @@ export class PickerSurface {
     this.handle.hidden = true
     this.deck.visible = false
     this.#layer.style.bottom = ''
-    this.frames.release(order, (id) => windows.get(id)?.visible ?? false)
-    this.deck.clear()
+    const dispose = this.deck.detach()
+    try {
+      this.frames.release(order, (id) => windows.get(id)?.visible ?? false)
+    } finally {
+      dispose()
+    }
   }
 
   dispose(ids: Iterable<string>): void {
