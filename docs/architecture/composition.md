@@ -8,6 +8,8 @@ Use `src/wm/core` for commands, effects, layout, snapshots and the frame clock. 
 
 This example runs from a module at the repository root. Pass a positioned stage with a size and a client element you own. The example uses a single window and a fixed viewport. A host that resizes the stage sends `SetViewport` with the new metrics.
 
+If a row of touch keys takes space below the stage, include it in the viewport height and report its height in `keyboardInsetBottom`. When focus shows or hides the row, the window stays under the pointer and the drop uses the updated work area. Resizing the desktop itself still cancels the drag.
+
 ```ts
 import {
   MAIN_OUTPUT,
