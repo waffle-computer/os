@@ -5,7 +5,13 @@ import {
   type WindowConstraints,
   type WindowRect,
 } from '../contract'
-import { DestinationKind, Direction, type DirectionValue, type Drop } from './commands'
+import {
+  DestinationKind,
+  Direction,
+  WmCommandKind,
+  type DirectionValue,
+  type Drop,
+} from './commands'
 import {
   clampSizeToConstraints,
   LayoutConst,
@@ -372,9 +378,15 @@ export function steppedFrame(
 }
 
 /** A floating window goes where it is let go, as far as its title bar stays within reach. */
-export function floatingDrop(drawn: WindowRect, corner: Point, workArea: WindowRect): Drop {
+export function floatingDrop(
+  id: string,
+  drawn: WindowRect,
+  corner: Point,
+  workArea: WindowRect,
+): Drop {
   const { x, y } = clampPosition({ ...drawn, x: corner.x, y: corner.y }, workArea)
-  return { to: { kind: DestinationKind.Position, x, y }, hint: null }
+  const to = { kind: DestinationKind.Position, x, y }
+  return { command: { kind: WmCommandKind.Place, id, to }, hint: null }
 }
 
 /** `step`, or as much of it as leaves an edge at `at` within the work area, which ends at `end`. */

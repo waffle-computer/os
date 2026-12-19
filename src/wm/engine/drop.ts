@@ -5,6 +5,7 @@ import { computeWorkArea, type Point } from './geometry'
 import { floatingDrop } from './layout-floating'
 import { columnDrop } from './layout-scrolling'
 import { Presentation, ShellMode } from './model'
+import { tileDrop } from './tile-drop'
 
 /** A dragged window and the pointer that holds it, in the coordinates windows are laid out in. */
 export interface DragPlace {
@@ -34,9 +35,8 @@ export function draggable(frame: WmFrame, id: string): boolean {
       // Windows overlap here, so one that fills the desktop is in the way of no other.
       return !isFilled(view)
     case LayoutMode.Scrolling:
-      return !windowsOn(frame, output).some(isFilled)
     case LayoutMode.Tiling:
-      return false
+      return !windowsOn(frame, output).some(isFilled)
   }
 }
 
@@ -44,16 +44,17 @@ export function draggable(frame: WmFrame, id: string): boolean {
 export function dropAt(frame: WmFrame, { id, pointer, corner }: DragPlace): Drop | null {
   const { output: outputId, rect } = frame.windows.get(id)!
   const output = frame.outputs.get(outputId)!
+  const work = computeWorkArea(output.viewport)
   switch (output.layout) {
     case LayoutMode.Floating:
-      return floatingDrop(rect, corner, computeWorkArea(output.viewport))
+      return floatingDrop(id, rect, corner, work)
     case LayoutMode.Scrolling:
-      return columnDrop(columnsOf(frame, output), id, pointer.x)
+      return columnDrop(rectsOn(frame, output), id, pointer)
     case LayoutMode.Tiling:
-      return null
+      return tileDrop({ id, pointer, tiles: rectsOn(frame, output), work })
   }
 }
 
-function columnsOf(frame: WmFrame, output: OutputView): ReadonlyMap<string, WindowRect> {
+function rectsOn(frame: WmFrame, output: OutputView): ReadonlyMap<string, WindowRect> {
   return new Map(windowsOn(frame, output).map(({ id, rect }) => [id, rect]))
 }

@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { LayoutConst, LayoutMode } from '../../src/wm'
-import { installBinary, screen, submit } from './console'
+import { screen } from './console'
 import {
   announcement,
   expectRect,
@@ -13,40 +13,13 @@ import {
   windowFrame,
 } from './desktop'
 import { openTerminals, PHONE, snapshot } from './phone'
-import { buildWaylandResizableGuestWasm } from './wayland-resizable'
+import { clientSize, expectClientFills, openClient } from './resizable-window'
 import { test } from './workspace'
 
-const CLIENT = '/home/user/wl-resizable'
 /** Between two tiles, and between tiles and the edge of the desktop. */
 const GAP = LayoutConst.DesktopGapPx
 
 const press = (page: Page, key: string) => page.keyboard.press(`Alt+Shift+${key}`)
-
-/** Opens a client that draws whatever size it is asked for, and returns its window's id. */
-async function openClient(page: Page): Promise<string> {
-  await installBinary(page, CLIENT, await buildWaylandResizableGuestWasm())
-  await submit(page, CLIENT)
-  await expect(page.locator('.wayland-window')).toBeVisible()
-  const id = (await page.locator('.wayland-window').getAttribute('data-window-id'))!
-  await expectClientFills(page, id)
-  return id
-}
-
-/** The size the client's own canvas is drawn at, which only its answer to a configure changes. */
-async function clientSize(page: Page): Promise<{ width: number; height: number }> {
-  const box = (await page.locator('.wayland-canvas').boundingBox())!
-  return { width: Math.round(box.width), height: Math.round(box.height) }
-}
-
-/** The client has drawn itself at the size of its window, title bar aside. */
-async function expectClientFills(page: Page, id: string): Promise<void> {
-  await expect
-    .poll(async () => {
-      const [frame, client] = [await rectOf(page, id), await clientSize(page)]
-      return { width: frame.width - client.width, height: frame.height - client.height }
-    })
-    .toEqual({ width: 0, height: LayoutConst.TitleBarHeightPx })
-}
 
 test('Scrolling: shortcuts move a column and set its width, and say so', async ({ page }) => {
   const desktop = await openDesktop(page)

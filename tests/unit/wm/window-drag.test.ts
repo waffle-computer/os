@@ -3,16 +3,21 @@ import {
   DEFAULT_VIEWPORT,
   DestinationKind,
   Direction,
+  LayoutConst,
   LayoutMode,
   MAIN_OUTPUT,
   PointerActivation,
+  Region,
   WindowStateKey,
   WmCommandKind,
   type ArrangeCommand,
+  type DirectionValue,
   type LayoutModeValue,
   type ViewportMetrics,
+  type WindowRect,
   type WmCommand,
 } from '../../../src/wm'
+import type { Destination } from '../../../src/wm/engine/commands'
 import { WindowDragConst } from '../../../src/wm/view/window-drag'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import { addTerminal, addWayland, clearLog, createViews, rectOf, type ViewHarness } from './harness'
@@ -20,6 +25,9 @@ import { addTerminal, addWayland, clearLog, createViews, rectOf, type ViewHarnes
 const SIZE = { width: 400, height: 300 }
 const IDS = ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'] as const
 const WIDTH = DEFAULT_VIEWPORT.width
+/** The layouts where windows share the desktop, and all of them. */
+const SHARED: readonly LayoutModeValue[] = [LayoutMode.Scrolling, LayoutMode.Tiling]
+const LAYOUTS = SHARED.concat(LayoutMode.Floating)
 /** Where a press takes a window, from its top left corner. */
 const GRIP = { x: 40, y: 12 }
 const FRAME_MS = 16
@@ -230,7 +238,7 @@ describe('Dragging a column', () => {
       },
     },
   ]
-  for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+  for (const layout of LAYOUTS) {
     for (const { name, end } of endings) {
       test(`${name} puts the window back and sends nothing, in ${layout}`, () => {
         const h = open(layout)
@@ -415,32 +423,36 @@ describe('Windows that change during a drag', () => {
       in: [LayoutMode.Scrolling, LayoutMode.Floating],
       commands: [layoutTo(LayoutMode.Tiling)],
     },
-    { name: 'Floating', in: [LayoutMode.Scrolling], commands: [layoutTo(LayoutMode.Floating)] },
-    { name: 'Scrolling', in: [LayoutMode.Floating], commands: [layoutTo(LayoutMode.Scrolling)] },
+    { name: 'Floating', in: SHARED, commands: [layoutTo(LayoutMode.Floating)] },
+    {
+      name: 'Scrolling',
+      in: [LayoutMode.Tiling, LayoutMode.Floating],
+      commands: [layoutTo(LayoutMode.Scrolling)],
+    },
     {
       name: 'another desktop size',
-      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      in: LAYOUTS,
       commands: [viewportTo({ ...DEFAULT_VIEWPORT, height: 500 })],
     },
     {
       name: 'a desktop as small as a phone',
-      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      in: LAYOUTS,
       commands: [viewportTo({ ...DEFAULT_VIEWPORT, width: 390, coarsePointer: true })],
     },
     {
       name: 'a held window that fills the desktop',
-      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      in: LAYOUTS,
       commands: [maximize('c1')],
     },
-    { name: 'another window that does', in: [LayoutMode.Scrolling], commands: [maximize('c2')] },
+    { name: 'another window that does', in: SHARED, commands: [maximize('c2')] },
     {
       name: 'a held window that closes',
-      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      in: LAYOUTS,
       commands: [{ kind: WmCommandKind.RemoveWindow, id: 'c1' }],
     },
     {
       name: 'a held window that goes to another output',
-      in: [LayoutMode.Scrolling, LayoutMode.Floating],
+      in: LAYOUTS,
       commands: [
         { kind: WmCommandKind.AttachOutput, id: 'side', viewport: DEFAULT_VIEWPORT },
         { kind: WmCommandKind.MoveToOutput, windowId: 'c1', output: 'side' },
@@ -520,7 +532,7 @@ describe('Windows that change during a drag', () => {
     expect(layerOf(h).scrollLeft).toBe(100)
   })
 
-  test('a window that fills the desktop doesn’t drag, nor any under it in Scrolling', () => {
+  test('a window that fills the desktop doesn’t drag, nor any under it unless they float', () => {
     const drags = (layout: LayoutModeValue, id: string) => {
       const h = open(layout, ['c1', 'c2'])
       h.engine.run([maximize('c1')])
@@ -528,8 +540,10 @@ describe('Windows that change during a drag', () => {
       take(h, id).move(600, 300)
       return h.held
     }
-    expect(drags(LayoutMode.Scrolling, 'c1')).toBeNull()
-    expect(drags(LayoutMode.Scrolling, 'c2')).toBeNull()
+    for (const layout of SHARED) {
+      expect(drags(layout, 'c1')).toBeNull()
+      expect(drags(layout, 'c2')).toBeNull()
+    }
     expect(drags(LayoutMode.Floating, 'c1')).toBeNull()
     expect(drags(LayoutMode.Floating, 'c2')).toBe('c2')
   })
@@ -559,7 +573,7 @@ describe('Alt+Shift and a press anywhere in a window', () => {
   }
 
   test('drags it, and the app sees no press', () => {
-    for (const layout of [LayoutMode.Scrolling, LayoutMode.Floating]) {
+    for (const layout of LAYOUTS) {
       const h = open(layout, ['c1', 'c2'])
       const { events, click } = app(h, 'c1')
       click(900)
@@ -612,6 +626,41 @@ describe('Alt+Shift and a press anywhere in a window', () => {
       send('wheel', 600)
       expect(events).toEqual(['wheel'])
     }
+  })
+
+  // The first button to come up is a move to the others, but WebKit calls it a release.
+  for (const released of ['pointermove', 'pointerup']) {
+    test(`with two buttons, the press is over once both are up, the first with a ${released}`, () => {
+      for (const x of [300, 600]) {
+        const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+        const { canvas, events, send } = app(h, 'c1')
+        send('pointerdown', 300)
+        if (x !== 300) send('pointermove', x)
+        send('pointermove', x, { button: 2, buttons: 3 })
+        canvas.dispatchEvent(new FakeEvent('mousedown', { button: 2, detail: 1 }))
+        send(released, x, { button: 0, buttons: 2 })
+        canvas.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+        expect(h.held).toBeNull()
+        send('pointermove', x + 10, { button: -1, buttons: 2 })
+        send('wheel', x)
+        send('pointerup', x, { button: 2, buttons: 0 })
+        expect(events).toEqual([])
+        send('pointermove', x, { button: -1, buttons: 0 })
+        send('pointerdown', x, { altKey: false })
+        expect(events).toEqual(['pointermove', 'pointerdown'])
+      }
+    })
+  }
+
+  test('a button that comes up outside the page ends the press with the next move', () => {
+    const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+    const { events, send } = app(h, 'c1')
+    send('pointerdown', 300)
+    send('pointermove', 310, { button: -1, buttons: 0 })
+    expect(events).toEqual([])
+    send('pointermove', 320, { button: -1, buttons: 0 })
+    send('wheel', 320)
+    expect(events).toEqual(['pointermove', 'wheel'])
   })
 
   test('a title bar that is dragged over an app keeps the wheel from it', () => {
@@ -676,12 +725,336 @@ describe('Alt+Shift and a press anywhere in a window', () => {
       expect(down.defaultPrevented).toBe(false)
       return events
     }
-    expect(passes(LayoutMode.Tiling, {})).toEqual(['pointerdown'])
-    expect(passes(LayoutMode.Scrolling, {}, [maximize('c2')])).toEqual(['pointerdown'])
+    for (const layout of SHARED) {
+      expect(passes(layout, {}, [maximize('c2')])).toEqual(['pointerdown'])
+    }
     expect(passes(LayoutMode.Scrolling, { ctrlKey: true })).toEqual(['pointerdown'])
     expect(passes(LayoutMode.Scrolling, { shiftKey: false })).toEqual(['pointerdown'])
-    expect(passes(LayoutMode.Scrolling, { button: 2 })).toEqual(['pointerdown'])
+    expect(passes(LayoutMode.Scrolling, { button: 2, buttons: 2 })).toEqual(['pointerdown'])
     expect(passes(LayoutMode.Scrolling, { pointerType: 'touch' })).toEqual(['pointerdown'])
+  })
+})
+
+describe('A drag with a second mouse button down', () => {
+  /** What a release is while another button is down: in Chromium and Firefox, and in WebKit. */
+  const releases = ['pointermove', 'pointerup']
+  const cases = LAYOUTS.flatMap((layout) => releases.map((release) => ({ layout, release })))
+
+  /** The left button holds `c1` over `c2`, and the right one goes down too. */
+  function chord(layout: LayoutModeValue) {
+    const h = open(layout, ['c1', 'c2'])
+    const { move, up } = take(h, 'c1')
+    move(900, 300)
+    const send = (type: string, x: number, button: number, buttons: number) =>
+      void h.doc.body.dispatchEvent(pointer(type, x, 300, { button, buttons }))
+    send('pointermove', 900, 2, 3)
+    return { h, move, up, send }
+  }
+
+  /** The windows after a drop there with one button. */
+  function dropped(layout: LayoutModeValue) {
+    const h = open(layout, ['c1', 'c2'])
+    const { move, up } = take(h, 'c1')
+    move(900, 300)
+    up(900, 300)
+    expect(h.log.reports).toHaveLength(1)
+    return look(h)
+  }
+
+  for (const { layout, release } of cases) {
+    test(`goes on when the right one comes up with a ${release}, in ${layout}`, () => {
+      const { h, move, up, send } = chord(layout)
+      send(release, 900, 2, 1)
+      expect(h.held).toBe('c1')
+      expect(h.log.reports).toEqual([])
+      const { x } = pose(h, 'c1')
+      move(860, 300)
+      h.clock.tick()
+      expect(pose(h, 'c1').x).toBeLessThan(x)
+      move(900, 300)
+      up(900, 300)
+      expect(h.held).toBeNull()
+      expect(look(h)).toEqual(dropped(layout))
+    })
+
+    test(`drops when the left one comes up first with a ${release}, in ${layout}`, () => {
+      const { h, send } = chord(layout)
+      send(release, 900, 0, 2)
+      expect(h.held).toBeNull()
+      expect(look(h)).toEqual(dropped(layout))
+      // The right button is still down, and has nothing to hold.
+      send('pointermove', 500, -1, 2)
+      send('pointerup', 500, 2, 0)
+      expect(look(h)).toEqual(dropped(layout))
+      expect(h.log.reports).toHaveLength(1)
+    })
+  }
+
+  for (const layout of LAYOUTS) {
+    test(`drops when Firefox on a Mac calls the left one the right with Ctrl down, in ${layout}`, () => {
+      const h = open(layout, ['c1', 'c2'])
+      take(h, 'c1').move(900, 300)
+      const release = { button: 2, buttons: 0, ctrlKey: true }
+      h.doc.body.dispatchEvent(pointer('pointerup', 900, 300, release))
+      expect(h.held).toBeNull()
+      expect(look(h)).toEqual(dropped(layout))
+    })
+  }
+
+  /** What the app of `c2` hears of a mouse that no element has captured, and of its menu. */
+  function below(h: ViewHarness) {
+    const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
+    const events: string[] = []
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'contextmenu']) {
+      canvas.addEventListener(type, () => events.push(type))
+    }
+    const send = (type: string, button: number, buttons: number) => {
+      const event = pointer(type, 900, 300, { button, buttons })
+      canvas.dispatchEvent(event)
+      return event
+    }
+    return { events, send }
+  }
+
+  for (const layout of LAYOUTS) {
+    test(`is never heard by the app below, though the capture ends early, in ${layout}`, () => {
+      const { h } = chord(layout)
+      const { events, send } = below(h)
+      expect(send('contextmenu', 2, 3).defaultPrevented).toBe(true)
+      send('pointerup', 2, 1)
+      send('pointermove', -1, 1)
+      // WebKit calls the second time that the right one goes down a press of its own.
+      send('pointerdown', 2, 3)
+      send('pointermove', -1, 3)
+      expect(h.held).toBe('c1')
+      send('pointerup', 0, 2)
+      expect(look(h)).toEqual(dropped(layout))
+      send('pointermove', -1, 2)
+      send('pointerup', 2, 0)
+      expect(events).toEqual([])
+      send('pointermove', -1, 0)
+      expect(send('contextmenu', 2, 2).defaultPrevented).toBe(false)
+      expect(events).toEqual(['pointermove', 'contextmenu'])
+    })
+  }
+
+  test('is not heard by the app below after Escape either, until the button is up', () => {
+    const h = open(LayoutMode.Floating, ['c1', 'c2'])
+    take(h, 'c1').move(900, 300)
+    const { events, send } = below(h)
+    h.doc.body.dispatchEvent(escape())
+    send('pointermove', -1, 1)
+    send('pointerup', 0, 0)
+    expect(events).toEqual([])
+    send('pointermove', -1, 0)
+    expect(events).toEqual(['pointermove'])
+  })
+})
+
+describe('Dragging a tile', () => {
+  const TILES = ['c1', 'c2', 'c3', 'c4'] as const
+  const { Left, Right, Down } = Direction
+
+  const tiles = (h: ViewHarness) => TILES.map((id) => rectOf(h, id)!)
+  /** The point these shares of the way across and down the tile of `id`. */
+  const into = (h: ViewHarness, id: string, across: number, down: number): [number, number] => {
+    const { x, y, width, height } = rectOf(h, id)!
+    return [x + width * across, y + height * down]
+  }
+  const drag = (h: ViewHarness, id: string, to: readonly [number, number]) => {
+    const { move, up } = take(h, id)
+    move(...to)
+    run(h, 300)
+    return () => up(...to)
+  }
+  const state = (h: ViewHarness) => Array.from(h.engine.frame.get().windows.values())
+
+  test('holds it small over an outline of its place, and resizes nothing until the drop', () => {
+    const h = open(LayoutMode.Tiling, TILES)
+    const before = tiles(h)
+    const drop = drag(h, 'c1', into(h, 'c4', 0.5, 0.5))
+    const [{ x, y, width, height }] = before as [WindowRect]
+    const { scale } = pose(h, 'c1')
+    expect(width * scale).toBeLessThanOrEqual(WindowDragConst.HeldWidthPx)
+    expect(height * scale).toBeLessThanOrEqual(WindowDragConst.HeldHeightPx)
+    expect(outline(h)!.style).toMatchObject({
+      translate: `${x}px ${y}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+    })
+    expect(tiles(h)).toEqual(before)
+    expect(h.log.configures).toEqual([])
+    drop()
+    // Each window whose size changed hears of it once.
+    const told = h.log.configures.map(({ id }) => id)
+    expect(told.toSorted()).toEqual(['c1', 'c4'])
+  })
+
+  test('the middle of another trades places, and both places say so', () => {
+    const h = open(LayoutMode.Tiling, TILES)
+    const other = rectOf(h, 'c4')!
+    const mine = rectOf(h, 'c1')!
+    const drop = drag(h, 'c1', into(h, 'c4', 0.5, 0.5))
+    expect(hint(h)!.style).toMatchObject({
+      translate: `${other.x}px ${other.y}px`,
+      width: `${other.width}px`,
+      height: `${other.height}px`,
+    })
+    expect(outline(h)!.classList.contains('is-trading')).toBe(true)
+    drop()
+    expect(rectOf(h, 'c1')).toEqual(other)
+    expect(rectOf(h, 'c4')).toEqual(mine)
+    expect(h.engine.focusedId).toBe('c1')
+    const said = layerOf(h).findFirst((el) => el.className === 'wos-wm-announcement')!
+    expect(said.textContent).toBe('c1 swapped with c4')
+  })
+
+  test('a side of another takes that half of it', () => {
+    const h = open(LayoutMode.Tiling, TILES)
+    const { x, y, width, height } = rectOf(h, 'c4')!
+    const drop = drag(h, 'c2', into(h, 'c4', 0.5, 0.8))
+    const shown = hint(h)!.style
+    expect(Number.parseFloat(shown.height!)).toBeLessThan(height / 2)
+    expect(shown).toMatchObject({ width: `${width}px` })
+    expect(shown.translate).toBe(`${x}px ${y + height - Number.parseFloat(shown.height!)}px`)
+    expect(outline(h)!.classList.contains('is-trading')).toBe(false)
+    drop()
+    const [above, below] = [rectOf(h, 'c4')!, rectOf(h, 'c2')!]
+    expect(below).toMatchObject({ x: above.x, width: above.width })
+    expect(below.y).toBe(above.y + above.height + LayoutConst.DesktopGapPx)
+    expect(Math.abs(above.height - below.height)).toBeLessThanOrEqual(1)
+  })
+
+  test('an edge of the desktop takes half of it, just where the hint is', () => {
+    const h = open(LayoutMode.Tiling, TILES)
+    const drop = drag(h, 'c4', [2, 360])
+    const { width, height, translate } = hint(h)!.style
+    drop()
+    const rect = rectOf(h, 'c4')!
+    expect({ translate, width, height }).toEqual({
+      translate: `${rect.x}px ${rect.y}px`,
+      width: `${rect.width}px`,
+      height: `${rect.height}px`,
+    })
+    expect(Math.abs(rect.width - (WIDTH - 3 * LayoutConst.DesktopGapPx) / 2)).toBeLessThanOrEqual(1)
+  })
+
+  test('a title bar by the top edge can be picked up and let go without a change', () => {
+    const h = open(LayoutMode.Tiling, TILES)
+    const before = look(h)
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 30, from.y - 4)
+    run(h, 300)
+    expect(h.held).toBe('c1')
+    expect(hint(h)).toBeNull()
+    up(from.x + 30, from.y - 4)
+    expect(look(h)).toEqual(before)
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('where the window already is, there is no hint and nothing to drop', () => {
+    const h = open(LayoutMode.Tiling, ['c1', 'c2'])
+    const before = look(h)
+    const drop = drag(h, 'c2', into(h, 'c1', 0.95, 0.5))
+    expect(hint(h)).toBeNull()
+    drop()
+    expect(look(h)).toEqual(before)
+    const alone = open(LayoutMode.Tiling, ['c1'])
+    drag(alone, 'c1', [2, 300])()
+    expect(alone.log.reports).toEqual([])
+  })
+
+  test('a drag, a shortcut and a command end in the same state', () => {
+    const ended = (act: (h: ViewHarness) => void) => {
+      const h = open(LayoutMode.Tiling, TILES)
+      act(h)
+      return state(h)
+    }
+    const place = (to: Destination): WmCommand => ({ kind: WmCommandKind.Place, id: 'c1', to })
+    const beside = (side: DirectionValue) =>
+      place({ kind: DestinationKind.Beside, windowId: 'c3', side })
+    const same: readonly {
+      readonly to: (h: ViewHarness) => readonly [number, number]
+      readonly commands: readonly WmCommand[]
+    }[] = [
+      {
+        // Of the two on its right, the one that was used last.
+        to: (h) => into(h, 'c3', 0.5, 0.5),
+        commands: [
+          { kind: WmCommandKind.Swap, id: 'c1', other: 'c3' },
+          { kind: WmCommandKind.Step, id: 'c1', direction: Right },
+        ],
+      },
+      { to: (h) => into(h, 'c3', 0.02, 0.5), commands: [beside(Left)] },
+      { to: (h) => into(h, 'c3', 0.5, 0.8), commands: [beside(Down)] },
+      {
+        to: () => [WIDTH - 3, 300],
+        commands: [place({ kind: DestinationKind.Region, region: Region.RightHalf })],
+      },
+    ]
+    for (const { to, commands } of same) {
+      const dragged = ended((h) => drag(h, 'c1', to(h))())
+      expect(dragged).not.toEqual(ended(() => {}))
+      for (const command of commands) {
+        expect(ended((h) => h.engine.run([command]))).toEqual(dragged)
+      }
+    }
+  })
+
+  test('tiles that change under it are aimed at as they are then', () => {
+    const h = open(LayoutMode.Tiling, TILES)
+    // By the right side of `c3`, which is nearer to its bottom once it gets the place of `c4`.
+    const drop = drag(h, 'c1', [900, 650])
+    const { x: aimed } = rectOf(h, 'c3')!
+    expect(Number.parseFloat(hint(h)!.style.translate!)).toBeGreaterThan(aimed)
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c4' }])
+    h.engine.frame.flush()
+    expect(h.held).toBe('c1')
+    const { x, width } = rectOf(h, 'c3')!
+    expect(Number.parseFloat(hint(h)!.style.translate!)).toBe(x)
+    expect(hint(h)!.style.width).toBe(`${width}px`)
+    drop()
+    expect(h.log.reports.map(({ command }) => command)).toEqual([
+      {
+        kind: WmCommandKind.Place,
+        id: 'c1',
+        to: { kind: DestinationKind.Beside, windowId: 'c3', side: Down },
+      },
+    ])
+  })
+
+  test('its own place changing size leaves it as small, and still under the pointer', () => {
+    for (const moving of [false, true]) {
+      const h = open(LayoutMode.Tiling, ['c1', 'c2'])
+      h.doc.defaultView.prefersReducedMotion = !moving
+      const { move } = take(h, 'c1')
+      move(900, 300)
+      run(h, 1000)
+      const grip = () => {
+        const { x, y, scale } = pose(h, 'c1')
+        const { width, height } = rectOf(h, 'c1')!
+        return {
+          across: (900 - x) / (width * scale),
+          down: (300 - y) / (height * scale),
+          width: width * scale,
+          height: height * scale,
+        }
+      }
+      const before = grip()
+      const size = rectOf(h, 'c1')!
+      h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 'c2' }])
+      h.engine.frame.flush()
+      expect(rectOf(h, 'c1')!.width).toBeGreaterThan(size.width)
+      // It is as wide as before at once, and then eases to the size it is held at.
+      if (moving) expect(grip().width).toBeCloseTo(before.width, 6)
+      run(h, 1000)
+      const after = grip()
+      expect(after.across).toBeCloseTo(before.across, 6)
+      expect(after.down).toBeCloseTo(before.down, 6)
+      expect(after.width).toBeLessThanOrEqual(WindowDragConst.HeldWidthPx + 0.01)
+      expect(after.height).toBeLessThanOrEqual(WindowDragConst.HeldHeightPx + 0.01)
+      expect(h.clock.pending).toBe(0)
+    }
   })
 })
 
@@ -866,6 +1239,27 @@ describe('The motion of a drag', () => {
     h.engine.frame.flush()
     expect(c1.style.transform).toBe(transform!)
     expect(running(c1).at(-1)!.keyframes).toEqual([{ opacity: 1 }, { opacity: 0 }])
+  })
+
+  test('the hint on a tile slides to the next one, but not out of nowhere', () => {
+    const h = animated(LayoutMode.Tiling)
+    const { from, move } = take(h, 'c1')
+    const middle = (id: string) => {
+      const { x, y, width, height } = rectOf(h, id)!
+      return [x + width / 2, y + height / 2] as const
+    }
+    const slides = () => hint(h)!.classList.contains('is-sliding')
+    move(...middle('c4'))
+    expect(slides()).toBe(false)
+    move(...middle('c3'))
+    h.clock.tick()
+    expect(slides()).toBe(true)
+    move(from.x, from.y)
+    h.clock.tick()
+    expect(hint(h)).toBeNull()
+    move(...middle('c3'))
+    h.clock.tick()
+    expect(slides()).toBe(false)
   })
 
   test('the hint slides between places, but not while the strip scrolls', () => {
