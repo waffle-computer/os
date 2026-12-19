@@ -264,6 +264,117 @@ describe('Dragging a column', () => {
     }
   }
 
+  function releasedCapture(h: ViewHarness) {
+    const drag = take(h, 'c1')
+    drag.move(700, 300)
+    h.clock.tick()
+    const mouse = { buttons: 0, button: -1 }
+    h.frameOf('c1').dispatchEvent(pointer('lostpointercapture', 700, 300, mouse))
+    h.doc.body.dispatchEvent(pointer('pointermove', 701, 302, mouse))
+    return drag
+  }
+
+  test('capture loss and a final buttonless move leave the release to choose the drop', () => {
+    const h = open(LayoutMode.Floating)
+    const { up } = releasedCapture(h)
+    up(714, 320)
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 714 - GRIP.x, y: 320 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+    expect(h.clock.pending).toBe(0)
+  })
+
+  test('a lost release puts the window back and cannot take a later release', () => {
+    const h = open(LayoutMode.Floating)
+    const before = look(h)
+    const { up } = releasedCapture(h)
+    h.clock.tick()
+    expect(h.held).toBeNull()
+    up(710, 310)
+    expect(look(h)).toEqual(before)
+    expect(h.log.reports).toEqual([])
+  })
+
+  for (const { name, end } of endings) {
+    test(`${name} cannot turn a lost capture into a late drop`, () => {
+      const h = open(LayoutMode.Floating)
+      const before = look(h)
+      const { up } = releasedCapture(h)
+      end(h)
+      h.clock.tick()
+      up(714, 320)
+      expect(look(h)).toEqual(before)
+      expect(h.log.reports).toEqual([])
+    })
+  }
+
+  test.each(['blur', 'Escape'])(
+    '%s after capture loss frees the wheel without a release',
+    (end) => {
+      const h = open(LayoutMode.Floating)
+      const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
+      let wheels = 0
+      canvas.addEventListener('wheel', () => wheels++)
+      releasedCapture(h)
+      if (end === 'blur') h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+      else h.doc.body.dispatchEvent(escape())
+      h.clock.tick()
+      canvas.dispatchEvent(new FakeEvent('wheel'))
+      expect(wheels).toBe(1)
+      expect(h.held).toBeNull()
+      expect(h.log.reports).toEqual([])
+      h.abort.abort()
+    },
+  )
+
+  test.each(['frame', 'pointercancel'])('a new press during %s still holds the strip', (end) => {
+    const h = createViews({
+      layout: LayoutMode.Scrolling,
+      onWindowHeld(id) {
+        if (id === null) take(h, 'c1')
+      },
+    })
+    for (const id of IDS) h.mount(addWayland(id, SIZE))
+    h.engine.run([focus('c1')])
+    h.engine.frame.flush()
+    releasedCapture(h)
+    if (end === 'pointercancel') {
+      const cancel = pointer('pointercancel', 700, 300, { buttons: 0 })
+      h.doc.body.dispatchEvent(cancel)
+      expect(cancel.propagationStopped).toBe(true)
+    }
+    h.clock.tick()
+    h.engine.run([focus('c2')])
+    h.engine.frame.flush()
+    expect(h.engine.focusedId).toBe('c2')
+    expect(layerOf(h).scrollLeft).toBe(0)
+    h.doc.body.dispatchEvent(pointer('pointerup', 720, 40))
+    expect(layerOf(h).scrollLeft).toBeGreaterThan(0)
+    h.abort.abort()
+  })
+
+  test('the release check belongs to the held pointer and its presentation', () => {
+    const h = open(LayoutMode.Floating)
+    releasedCapture(h)
+    h.doc.body.dispatchEvent(pointer('pointerup', 714, 320, { pointerId: 9 }))
+    expect(h.held).toBe('c1')
+    h.abort.abort()
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.reports).toEqual([])
+  })
+
+  test('a new press after losing capture belongs to its own window', () => {
+    const h = open(LayoutMode.Floating)
+    const before = rectOf(h, 'c1')
+    releasedCapture(h)
+    const next = take(h, 'c2')
+    next.move(710, 310)
+    h.clock.tick()
+    next.up(740, 330)
+    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(rectOf(h, 'c2')).toMatchObject({ x: 740 - GRIP.x, y: 330 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+  })
+
   test('Escape is the drag’s alone, and the click that follows it does nothing', () => {
     const h = open(LayoutMode.Scrolling)
     const { move, up } = take(h, 'c1')

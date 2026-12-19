@@ -19,6 +19,7 @@ export const PointerDomEvent = {
   PointerMove: 'pointermove',
   PointerUp: 'pointerup',
   PointerCancel: 'pointercancel',
+  LostCapture: 'lostpointercapture',
   MouseDown: 'mousedown',
   Click: PART_CLICK,
   ContextMenu: 'contextmenu',
@@ -30,6 +31,7 @@ export const PointerDomEvent = {
 /** DOM pointer values the WM sensors read. */
 export const DomPointer = {
   Touch: 'touch',
+  Mouse: 'mouse',
   PrimaryButton: 0,
   /** `PointerEvent.buttons` bit for the primary button. */
   PrimaryButtonMask: 1,
@@ -129,6 +131,7 @@ interface HeldGesture {
   readonly pointerId: number
   readonly windowId: string
   readonly window: HeldWindow
+  releaseFrame: number | null
 }
 
 interface ResizeGesture {
@@ -270,6 +273,8 @@ export class PointerSensor implements EventListenerObject {
         return this.#onMove(event as PointerEvent)
       case PointerDomEvent.PointerUp:
         return this.#onUp(event as PointerEvent)
+      case PointerDomEvent.LostCapture:
+        return this.#lostCapture(event as PointerEvent)
       case PointerDomEvent.PointerCancel:
         return this.#onCancel(event as PointerEvent)
       case PointerDomEvent.MouseDown:
@@ -308,11 +313,19 @@ export class PointerSensor implements EventListenerObject {
       case GesturePhase.Pending:
         this.#clearHold(gesture)
         return false
-      case GesturePhase.Held:
-        // The button is still down, and what it ends is not a click.
+      case GesturePhase.Held: {
+        // Keep suppressing input only while the button is still down. Putting a window
+        // back can start another press with the same pointer ID.
+        const lost = gesture.releaseFrame !== null ? this.#grab : null
+        this.#cancelReleaseCheck(gesture)
         this.#suppressClickIn = gesture.windowId
         gesture.window.putBack()
+        if (lost && this.#grab === lost) {
+          this.#grab = null
+          this.#release(gesture.pointerId, false)
+        }
         return active
+      }
       case GesturePhase.Resize:
         this.#stopFrames(gesture)
         this.#cancelResize(gesture)
@@ -376,6 +389,11 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #onDown(event: PointerEvent): void {
+    const previous = this.#gestureOf(event.pointerId)
+    if (previous?.phase === GesturePhase.Held && previous.releaseFrame !== null) {
+      this.cancel()
+      if (this.#disposed) return
+    }
     if (isSecondButton(event)) {
       if (this.#grab?.pointerId === event.pointerId) event.stopPropagation()
       return
@@ -471,7 +489,13 @@ export class PointerSensor implements EventListenerObject {
     if (!window?.held || this.#disposed) return
     // The host can retire the pressed role while handling pickup.
     if (this.#windows.hit(hit.element) !== hit) return window.putBack()
-    this.#gesture = { phase: GesturePhase.Held, pointerId, windowId: hit.windowId, window }
+    this.#gesture = {
+      phase: GesturePhase.Held,
+      pointerId,
+      windowId: hit.windowId,
+      window,
+      releaseFrame: null,
+    }
     if (!touch) this.#capture(window.element, pointerId)
   }
 
@@ -531,7 +555,37 @@ export class PointerSensor implements EventListenerObject {
     })
   }
 
+  /**
+   * Chromium can lose mouse capture on the final move, with no buttons reported, just before
+   * pointerup. Give that release the drop. Without it, put the window back on the next frame.
+   */
+  #lostCapture(event: PointerEvent): void {
+    if (event.pointerType !== DomPointer.Mouse || event.buttons !== 0) return
+    const gesture = this.#gestureOf(event.pointerId)
+    if (gesture?.phase !== GesturePhase.Held || gesture.releaseFrame !== null) return
+    if (event.target !== gesture.window.element || this.#grab?.capture !== event.target) return
+    this.#track(event, false)
+    gesture.releaseFrame = this.#clock.requestFrame(() => {
+      if (this.#gesture === gesture) this.cancel()
+    })
+  }
+
+  #cancelReleaseCheck(gesture: HeldGesture): void {
+    if (gesture.releaseFrame !== null) this.#clock.cancelFrame(gesture.releaseFrame)
+    gesture.releaseFrame = null
+  }
+
   #onMove(event: PointerEvent): void {
+    const gesture = this.#gesture
+    if (
+      gesture?.phase === GesturePhase.Held &&
+      gesture.releaseFrame !== null &&
+      event.pointerId === gesture.pointerId &&
+      primaryIn(event) === Primary.Up
+    ) {
+      event.stopPropagation()
+      return
+    }
     this.#keepGrabbed(event)
     this.#follow(event)
   }
@@ -669,7 +723,9 @@ export class PointerSensor implements EventListenerObject {
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
   }
 
-  #drop({ window, windowId }: HeldGesture, at: Point): void {
+  #drop(gesture: HeldGesture, at: Point): void {
+    this.#cancelReleaseCheck(gesture)
+    const { window, windowId } = gesture
     this.#gesture = null
     this.#suppressClickIn = windowId
     window.move(at)
@@ -687,11 +743,13 @@ export class PointerSensor implements EventListenerObject {
 
   #onCancel(event: PointerEvent): void {
     const { pointerId } = event
+    const grab = this.#grab
+    if (grab?.pointerId === pointerId) event.stopPropagation()
     if (this.#tracked?.pointerId === pointerId) this.#tracked = null
     if (this.#gestureOf(pointerId)) this.cancel()
+    if (this.#grab !== grab) return
     this.#release(pointerId, true)
-    if (this.#grab?.pointerId !== pointerId) return
-    event.stopPropagation()
+    if (grab?.pointerId !== pointerId || this.#grab !== grab) return
     this.#releaseCapture()
     this.#grab = null
   }
@@ -810,6 +868,7 @@ export class PointerSensor implements EventListenerObject {
     const gesture = this.#gesture
     this.#gesture = null
     if (gesture?.phase === GesturePhase.Pending) this.#clearHold(gesture)
+    if (gesture?.phase === GesturePhase.Held) this.#cancelReleaseCheck(gesture)
     if (gesture?.phase !== GesturePhase.Resize) return this.#releaseCapture()
     this.#stopFrames(gesture)
     this.#cancelResize(gesture)
