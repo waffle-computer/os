@@ -55,7 +55,7 @@ export async function closeBeforeLatchAnswer(page: Page): Promise<void> {
 
 export interface FrameBacklog {
   /** Frames of the surface that the compositor has sent the page. */
-  readonly received: number
+  readonly received: readonly { commitSeq: number; bgr: readonly number[] }[]
   /** The most of them that were on the page at once, before it passed them on to the display. */
   readonly mostWaiting: number
   /** The window has got the title that its client gives it last. */
@@ -101,10 +101,11 @@ export async function watchFrames(
       }
 
       const frames: ArrayBuffer[] = []
+      const received: { commitSeq: number; bgr: number[] }[] = []
       let mostWaiting = 0
       let isDrawn = false
       window.frameBacklog = {
-        report: () => ({ received: frames.length, mostWaiting, isDrawn }),
+        report: () => ({ received, mostWaiting, isDrawn }),
         showTab: () => {
           isHidden = false
           for (const callback of postponed.values()) request(callback)
@@ -121,6 +122,8 @@ export async function watchFrames(
             if (data?.type !== types.tree && data?.type !== types.commit) return
             for (const update of updates) {
               if (update.surfaceId !== surfaceId || !update.pixels) continue
+              const bgr = Array.from(new Uint8Array(update.pixels, 0, 3))
+              received.push({ commitSeq: update.commitSeq, bgr })
               frames.push(update.pixels)
               isHidden ||= hides && frames.length === 1
             }
