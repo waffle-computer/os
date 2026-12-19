@@ -1,9 +1,40 @@
 import { expect } from '@playwright/test'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
 import { command, runShellCapture, screen, submit } from './console'
-import { confirmBar, current, open, ready, sessionState, test, waitForReboot } from './workspace'
+import {
+  confirmBar,
+  current,
+  type Fixture,
+  open,
+  ready,
+  sessionState,
+  test,
+  waitForReboot,
+} from './workspace'
 
 const UPGRADE_TIMEOUT_MS = 120_000
+
+// Read names only. The installer can unlink the journal between stat and readlink.
+async function hasJournal({ runtime }: Fixture) {
+  const root = await runtime.filesystem.root('/.waffle')
+  const decoder = new TextDecoder()
+  try {
+    for await (const entries of root.readdir('.')) {
+      if (entries.some((entry) => decoder.decode(entry.name) === 'pending')) return true
+    }
+    return false
+  } finally {
+    await root.close()
+  }
+}
+
+// Programs become available before the installer finishes retiring the previous image.
+async function expectSettledImage(owner: Awaited<ReturnType<typeof current>>) {
+  await expect
+    .poll(() => owner.evaluate((s) => s.status()), { timeout: UPGRADE_TIMEOUT_MS })
+    .toMatchObject({ pending: 0, failed: 0 })
+  await expect.poll(() => owner.evaluate(hasJournal), { timeout: UPGRADE_TIMEOUT_MS }).toBe(false)
+}
 
 test('an upgrade keeps system edits across reboot until host-bar confirmed retirement with fingerprint revalidation', async ({
   page,
@@ -12,9 +43,7 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   test.setTimeout(600_000)
   await open(page)
   const owner = await current(page)
-  await expect
-    .poll(() => owner.evaluate((s) => s.status()), { timeout: UPGRADE_TIMEOUT_MS })
-    .toMatchObject({ pending: 0, failed: 0 })
+  await expectSettledImage(owner)
   const before = await owner.evaluate(async (s) => {
     const state = await s.status()
     const fs = s.runtime.filesystem
@@ -114,8 +143,9 @@ test('clean pre-/sbin workspace upgrades on reboot without falsely holding old g
   test.setTimeout(180_000)
   await open(page)
   const owner = await current(page)
+  await owner.evaluate((s) => s.installProgram('python'))
+  await expectSettledImage(owner)
   const oldGen = await owner.evaluate(async (s) => {
-    await s.installProgram('python')
     const state = await s.status()
     const fs = s.runtime.filesystem
     const root = await fs.root('/', { symlinks: 'reject' })

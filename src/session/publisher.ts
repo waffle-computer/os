@@ -10,7 +10,7 @@ import {
   type Manifest,
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
-import { inspect, materializeDirs } from './inventory'
+import { inspect, materializeDirs, type DirectoryVersions } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import type { Payload } from './download'
 
@@ -25,6 +25,7 @@ export interface Plan {
   additions: readonly Payload[]
   signal: AbortSignal
   scan?: Scan
+  live?: boolean
 }
 
 function contents(plan: Plan, id: string) {
@@ -129,6 +130,7 @@ async function switchImage(
 }
 
 export async function publish(fs: RuntimeFilesystem, plan: Plan) {
+  let mayHaveSwitched = false
   return rooted(fs, async (root) => {
     const { previous, signal } = plan
     const prior = previous?.generation
@@ -147,21 +149,35 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
       signal.throwIfAborted()
       await sync(root)
       signal.throwIfAborted()
-      if (prior && scan?.paths.length) await hold(root, prior)
+      // A guest can still replace a name until CURRENT switches. Recovery must
+      // keep the old image even if we never hear back from replaceSymlink.
+      if (prior && (plan.live || scan?.paths.length)) await hold(root, prior)
+      const recheck = plan.live && !scan?.paths.length ? scan?.directories : undefined
       await switchImage(fs, root, record, plan)
-      return record
+      mayHaveSwitched = true
+      return { record, recheck }
     } catch (error) {
-      if (signal.aborted || fs.ownershipLost || error instanceof Uncertain) throw error
+      mayHaveSwitched ||= error instanceof Uncertain
+      if (signal.aborted || fs.ownershipLost || mayHaveSwitched) throw error
       await pin(root, previous)
       await recover(root, prior, signal)
       throw error
     }
+  }).catch((cause) => {
+    // Closing the publication handle can fail after the durable switch.
+    if (!mayHaveSwitched || cause instanceof Uncertain) throw cause
+    throw new Uncertain('Reopen to verify the selected image.', { cause })
   })
 }
 
-export async function settle(fs: RuntimeFilesystem, record: Manifest, signal: AbortSignal) {
+export async function settle(
+  fs: RuntimeFilesystem,
+  record: Manifest,
+  signal: AbortSignal,
+  recheck?: DirectoryVersions,
+) {
   await rooted(fs, async (root) => {
     await pin(root, record)
-    await recover(root, record.generation, signal)
+    await recover(root, record.generation, signal, recheck)
   })
 }
