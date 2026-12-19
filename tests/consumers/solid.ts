@@ -11,9 +11,10 @@ interface Props {
   readonly parts: ShellParts
   readonly initial: ShellSlots
   readonly updated: () => void
+  readonly attached: (view: ReturnType<ShellHost['attach']>) => () => void
 }
 
-function Shell({ host, parts, initial, updated }: Props) {
+function Shell({ host, parts, initial, updated, attached }: Props) {
   let status!: HTMLElement
   let touchKeys!: HTMLElement
   let button!: HTMLButtonElement
@@ -22,6 +23,7 @@ function Shell({ host, parts, initial, updated }: Props) {
   bar.setAttribute('role', 'toolbar')
   bar.setAttribute('aria-label', 'Solid desktop')
   const topBar: TopBarBuilder = ({ slot, bind }) => {
+    slot.style.flex = '0 0 32px'
     slot.append(bar)
     const release = bind.newTerminal(button)
     return {
@@ -37,7 +39,7 @@ function Shell({ host, parts, initial, updated }: Props) {
   }
   onSettled(() => {
     const view = host.attach({ status, touchKeys }, { ...parts, topBar })
-    return () => view.dispose()
+    return attached(view)
   })
 
   const label = createComponent(Title, {
@@ -77,6 +79,7 @@ export function present(
   initial: ShellSlots,
   parts: ShellParts,
   signal: AbortSignal,
+  alternate = false,
 ) {
   const doc = initial.status.ownerDocument
   const root = doc.createElement('div')
@@ -88,22 +91,45 @@ export function present(
   const toggle = doc.createElement('button')
   const updates = doc.createElement('span')
   updates.setAttribute('aria-label', 'Solid updates')
-  controls.append(toggle, updates)
+  const lifetime = doc.createElement('span')
+  lifetime.setAttribute('aria-label', 'View lifetimes')
+  controls.append(toggle, updates, lifetime)
   doc.body.append(controls)
   let count = 0
   const updated = () => {
     updates.textContent = String(++count)
   }
+  let mounts = 0
+  let disposals = 0
+  function attached(view: ReturnType<ShellHost['attach']>) {
+    lifetime.textContent = `${++mounts}/${disposals}`
+    return () => {
+      view.dispose()
+      lifetime.textContent = `${mounts}/${++disposals}`
+    }
+  }
+  function mountStock() {
+    root.append(initial.touchKeys, initial.status)
+    const detach = attached(host.attach(initial, parts))
+    return () => {
+      detach()
+      root.replaceChildren()
+    }
+  }
+  const mountSolid = () =>
+    render(() => createComponent(Shell, { host, parts, initial, updated, attached }), root)
+  let stock = alternate
   let dispose: (() => void) | undefined
   function switchView() {
     if (dispose) {
       dispose()
       dispose = undefined
-      toggle.textContent = 'Mount Solid'
+      if (alternate) stock = !stock
+      toggle.textContent = stock ? 'Mount stock' : 'Mount Solid'
       return
     }
-    dispose = render(() => createComponent(Shell, { host, parts, initial, updated }), root)
-    toggle.textContent = 'Unmount Solid'
+    dispose = stock ? mountStock() : mountSolid()
+    toggle.textContent = stock ? 'Unmount stock' : 'Unmount Solid'
   }
   toggle.addEventListener('mousedown', (event) => event.preventDefault(), { signal })
   toggle.addEventListener('click', switchView, { signal })

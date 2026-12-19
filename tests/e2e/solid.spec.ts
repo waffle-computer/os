@@ -3,6 +3,8 @@ import { build } from 'vite'
 import { LayoutMode } from '../../src/wm'
 import { command } from './console'
 import { FIRST_TERMINAL, focusWindow, openDesktop, openTerminalWindow, setLayout } from './desktop'
+import { runLiveReplacement } from './live-replacement'
+import { snapshot } from './phone'
 import { shellOptions } from './shell-options'
 import { ready, test } from './workspace'
 
@@ -68,5 +70,53 @@ test('Solid follows focus and remounts on the same running Bash session', async 
   await focusWindow(page, desktop, FIRST_TERMINAL)
   await expect(title).toHaveText('Terminal 1')
   await command(page, 'echo "$held"', 'original')
+  expect(errors).toEqual([])
+})
+
+test('stock and Solid trade the live Bash and Wayland presentation without restarting either', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const errors: Error[] = []
+  page.on('pageerror', (error) => errors.push(error))
+  await page.setViewportSize({ width: 1600, height: 1100 })
+  await shellOptions(
+    page,
+    await consumer(),
+    '{ present: (...args) => solidShell.present(...args, true) }',
+  )
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  const lifetime = page.getByLabel('View lifetimes')
+  const updates = page.getByLabel('Solid updates')
+  let step = 0
+  await runLiveReplacement(page, async (advance) => {
+    const toSolid = step === 0
+    const clients = (await snapshot(page)).windowIds
+    expect(clients).toHaveLength(3)
+    const old = await button(toSolid ? '+ Term' : 'Open terminal').elementHandle()
+    await expect(lifetime).toHaveText(`${step + 1}/${step}`)
+    await button(toSolid ? 'Unmount stock' : 'Unmount Solid').click()
+    step++
+    await expect(lifetime).toHaveText(`${step}/${step}`)
+    await expect(page.getByRole('status')).toHaveCount(0)
+    expect(await old!.evaluate((node) => node.isConnected)).toBe(false)
+    const last = await updates.innerText()
+    await old!.dispatchEvent('click')
+    await page.keyboard.type('discard')
+    await advance()
+    expect(await updates.innerText()).toBe(last)
+    expect((await snapshot(page)).windowIds).toEqual(clients)
+    await button(toSolid ? 'Mount Solid' : 'Mount stock').click()
+    await expect(lifetime).toHaveText(`${step + 1}/${step}`)
+    const bar = page.getByRole('toolbar', { name: toSolid ? 'Solid desktop' : 'Desktop' })
+    await expect(bar).toContainText('Terminal 2')
+    await old!.dispatchEvent('click')
+    expect((await snapshot(page)).windowIds).toEqual(clients)
+    await expect(bar).toContainText('Terminal 2')
+  })
+  await expect(lifetime).toHaveText('3/2')
+  await button('Unmount stock').click()
+  await expect(lifetime).toHaveText('3/3')
+  await expect(page.getByRole('toolbar')).toHaveCount(0)
   expect(errors).toEqual([])
 })
