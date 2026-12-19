@@ -139,13 +139,12 @@ test('a follower that takes over boots from the saved disk and says so', async (
   await opened
   const states = reached(harness, (state) => state.phase === Phase.Ready)
   presence.rejoin()
-  const seen = await states
-  expect(seen[0]?.phase).toBe(Phase.Booting)
-  expect(seen[0]?.message).toBeUndefined()
-  expect(harness.session.state).toMatchObject({
-    phase: Phase.Ready,
-    message: RESTARTED,
-  })
+  const announcements = (await states).map(({ phase, message }) => ({ phase, message }))
+  expect(announcements).toEqual([
+    { phase: Phase.Booting, message: undefined },
+    { phase: Phase.Ready, message: RESTARTED },
+  ])
+  expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
   expect(harness.boots).toHaveLength(1)
   await harness.session.close()
 })
