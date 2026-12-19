@@ -42,12 +42,12 @@ export function draggable(frame: WmFrame, id: string): boolean {
 
 /** What letting a window that is `draggable` go does, as its layout sees it; `null` for nothing. */
 export function dropAt(frame: WmFrame, { id, pointer, corner }: DragPlace): Drop | null {
-  const { output: outputId, rect } = frame.windows.get(id)!
+  const { output: outputId, rect, titleBarHeightPx } = frame.windows.get(id)!
   const output = frame.outputs.get(outputId)!
   const work = computeWorkArea(output.viewport)
   switch (output.layout) {
     case LayoutMode.Floating:
-      return floatingDrop(id, rect, corner, work)
+      return floatingDrop(id, rect, corner, work, titleBarHeightPx)
     case LayoutMode.Scrolling:
       return columnDrop(rectsOn(frame, output), id, pointer)
     case LayoutMode.Tiling:

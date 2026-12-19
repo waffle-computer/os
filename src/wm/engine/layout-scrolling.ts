@@ -136,10 +136,6 @@ export function solveScrolling(
       zIndex: i + 1,
       visible: true,
       borderless: false,
-      configure: {
-        width: rect.width,
-        height: Math.max(1, rect.height - LayoutConst.TitleBarHeightPx),
-      },
       baseStates: SCROLLING_STATES,
       fill: WindowFill.None,
     })

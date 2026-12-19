@@ -398,8 +398,8 @@ describe('Arranging in Floating', () => {
 
   test('a size stops at the window’s own limits', () => {
     const h = createEngine()
-    const constraints = { minWidth: 400, maxWidth: 450 }
-    h.engine.run([addWayland('a', SIZE, { constraints })])
+    const contentConstraints = { minWidth: 400, maxWidth: 450 }
+    h.engine.run([addWayland('a', SIZE, { contentConstraints })])
     expect(run(h, size('a', SplitAxis.Horizontal, -1))).toEqual(refused(Refusal.AtLimit))
     run(h, size('a', SplitAxis.Horizontal, 1))
     expect(h.log.configures.at(-1)!.width).toBe(450)

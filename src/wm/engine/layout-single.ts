@@ -35,7 +35,6 @@ export function solveSingle(input: OutputPolicyInput): PolicyResult {
       zIndex: count - rank,
       visible: rank < drawn,
       borderless: true,
-      configure: { width: app.width, height: app.height },
       baseStates: SINGLE_STATES,
       fill: WindowFill.None,
     })

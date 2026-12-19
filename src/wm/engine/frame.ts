@@ -1,5 +1,6 @@
 import type { LayoutModeValue, ViewportMetrics, WindowKindValue, WindowRect } from '../contract'
 import { sameRect, type FormFactorValue } from './geometry'
+import { titleHeight } from './layout-fill'
 import type { LayerEntry } from './layers'
 import {
   WindowFill,
@@ -23,6 +24,8 @@ export interface WindowView {
   readonly visible: boolean
   readonly focused: boolean
   readonly borderless: boolean
+  /** Space above the client, including the separator. Zero hides the title. */
+  readonly titleBarHeightPx: number
   /**
    * The fill the layout applied, not merely requested, so restore and exit controls appear only
    * where they change something.
@@ -87,6 +90,7 @@ function sameChrome(a: WindowView, b: WindowView): boolean {
     a.label === b.label &&
     a.appId === b.appId &&
     a.borderless === b.borderless &&
+    a.titleBarHeightPx === b.titleBarHeightPx &&
     a.maximized === b.maximized &&
     a.fullscreen === b.fullscreen
   )
@@ -137,6 +141,7 @@ function sameOutputView(a: OutputView, b: OutputView): boolean {
 export function buildWindowView(
   win: WmWindow,
   placement: Placement,
+  titleBarHeightPx: number,
   focusedId: string | null,
   interactingId: string | null,
   prev: WindowView | undefined,
@@ -152,6 +157,7 @@ export function buildWindowView(
     visible: placement.visible,
     focused: win.id === focusedId,
     borderless: placement.borderless,
+    titleBarHeightPx: titleHeight(placement.rect, titleBarHeightPx),
     maximized: placement.fill === WindowFill.Maximized,
     fullscreen: placement.fill === WindowFill.Fullscreen,
     interacting: win.id === interactingId,

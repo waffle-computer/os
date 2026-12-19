@@ -1,7 +1,7 @@
 import { ResizeEdge, WindowKind, type ResizeEdgeValue, type WindowRect } from '../contract'
 import type { BeginResizeCommand } from './commands'
-import { computeWorkArea, LayoutConst, type Size } from './geometry'
-import { requestedFill } from './layout-fill'
+import { computeWorkArea, type Size } from './geometry'
+import { frameHeight, requestedFill } from './layout-fill'
 import { drawnFloatingRect, renderedFloatingRect, type EdgeMove } from './layout-floating'
 import { WindowFill, type ResizeAnchor, type WmWindow } from './model'
 import type { OutputState } from './outputs'
@@ -42,7 +42,7 @@ export class FloatingResize {
     if (wide && tall) return null
     return {
       width: wide ? stored.width : committed.width,
-      height: tall ? stored.height : committed.height + LayoutConst.TitleBarHeightPx,
+      height: tall ? stored.height : frameHeight(committed.height, this.#state.titleBarHeightPx),
     }
   }
 
@@ -92,7 +92,10 @@ export class FloatingResize {
     if (!anchor) return true
     const win = this.#state.windows.get(anchor.windowId)
     const stored = win ? this.#state.outputOf(win).floating.getRect(win.id) : undefined
-    const rendered = win && stored ? renderedFloatingRect(win, stored, anchor) : undefined
+    const rendered =
+      win && stored
+        ? renderedFloatingRect(win, stored, anchor, this.#state.titleBarHeightPx)
+        : undefined
     const caughtUp =
       rendered !== undefined &&
       rendered.width === stored?.width &&
@@ -129,7 +132,7 @@ export class FloatingResize {
     const output = win ? this.#state.outputOf(win) : undefined
     const stored = output?.floating.getRect(anchor.windowId)
     if (!win || !output || !stored) return
-    const rendered = renderedFloatingRect(win, stored, anchor)
+    const rendered = renderedFloatingRect(win, stored, anchor, this.#state.titleBarHeightPx)
     output.floating.setPosition(win.id, rendered.x, rendered.y)
   }
 

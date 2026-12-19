@@ -9,6 +9,8 @@ import '../../src/wm/wm.css'
 import { button, clock, engine, mounts, openWindows, run, showTabs, stage } from './tabs'
 
 const page = new AbortController()
+const origin = document.createElement('output')
+origin.setAttribute('aria-label', 'Client origin')
 const shortcuts = document.createElement('output')
 shortcuts.setAttribute('aria-label', 'Terminal requests')
 let count = 0
@@ -46,6 +48,12 @@ function stock() {
   signal.addEventListener('abort', () => rebind.remove(), { once: true })
 }
 
+function locate() {
+  const id = engine.frame.get().focusedId
+  const place = id && views.placeOf(id)
+  origin.value = place ? `${place.atRest.x}, ${place.atRest.y}` : ''
+}
+
 function replace() {
   active.abort()
   active = new AbortController()
@@ -73,6 +81,8 @@ document.body.prepend(
   button('Phone', phone, page.signal),
   button('Picker', () => views.toggleOverview(), page.signal),
   button('Detach', () => active.abort(), page.signal),
+  button('Locate', locate, page.signal),
+  origin,
   shortcuts,
 )
 window.addEventListener(

@@ -21,6 +21,7 @@ export interface OutputState {
 export function createOutputState(
   id: string,
   viewport: ViewportMetrics,
+  titleBarHeightPx: number,
   layout: LayoutModeValue = LayoutMode.Floating,
 ): OutputState {
   return {
@@ -29,7 +30,7 @@ export function createOutputState(
     layout,
     order: [],
     recent: [],
-    floating: new FloatingLayoutState(),
+    floating: new FloatingLayoutState(titleBarHeightPx),
     scroll: new Map(),
     tiling: new TilingSplitTree(),
   }

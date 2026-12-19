@@ -1,5 +1,4 @@
 import {
-  DEFAULT_CONSTRAINTS,
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   LayoutMode,
@@ -45,7 +44,7 @@ import {
   type DismissReasonValue,
   type LayerEntry,
 } from './layers'
-import { contentSize, requestedFill } from './layout-fill'
+import { contentSize, frameConstraints, requestedFill } from './layout-fill'
 import { kioskCycle } from './layout-kiosk'
 import { DEFAULT_SCROLL_FRACTION } from './layout-scrolling'
 import {
@@ -80,6 +79,8 @@ export interface WmEffectsPort {
 
 export interface EngineInit {
   readonly clock: FrameClock
+  /** Height of a decorated title in CSS pixels, including its separator. */
+  readonly titleBarHeightPx?: number
   readonly viewport?: ViewportMetrics
   readonly layout?: LayoutModeValue
   readonly shell?: ShellModeValue
@@ -156,6 +157,7 @@ export class WmEngine {
       init.shell ?? ShellMode.Desktop,
       init.viewport ?? DEFAULT_VIEWPORT,
       init.layout,
+      init.titleBarHeightPx,
     )
     this.#state = state
     this.#resize = new FloatingResize(state)
@@ -358,10 +360,15 @@ export class WmEngine {
       const placement = placements.get(win.id)
       if (!placement) continue
       const prevView = prev.windows.get(win.id)
-      windows.set(win.id, buildWindowView(win, placement, focusedId, resizingId, prevView))
+      const titleBarHeightPx = placement.borderless ? 0 : state.titleBarHeightPx
+      windows.set(
+        win.id,
+        buildWindowView(win, placement, titleBarHeightPx, focusedId, resizingId, prevView),
+      )
       const context = {
         focused: win.id === focusedId,
         resizing: win.id === resizingId,
+        titleBarHeightPx,
       }
       const configure = this.#configures.next(win, placement, context)
       if (!configure) continue
@@ -484,7 +491,7 @@ export class WmEngine {
       parentId: command.parentId ?? null,
       title: command.title ?? '',
       appId: command.appId ?? '',
-      constraints: { ...DEFAULT_CONSTRAINTS, ...command.constraints },
+      constraints: frameConstraints(command.contentConstraints ?? {}, state.titleBarHeightPx),
       committed,
       mappedSize: committed,
       requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
@@ -512,7 +519,9 @@ export class WmEngine {
     const { windows } = this.#state
     const win = windows.get(command.id)
     if (!win) return false
-    const constraints = { ...win.constraints, ...command.constraints }
+    const constraints = command.contentConstraints
+      ? frameConstraints(command.contentConstraints, this.#state.titleBarHeightPx, win.constraints)
+      : win.constraints
     const next: WmWindow = {
       ...win,
       parentId: command.parentId === undefined ? win.parentId : command.parentId,
@@ -555,7 +564,8 @@ export class WmEngine {
     output.floating.setSize(win.id, frame, win.constraints)
     const after = output.floating.getRect(win.id)!
     // A size outside the window's limits is still asked to fit them, once.
-    if (sameSize(contentSize(after, false), committed)) this.#configures.chose(win.id, committed)
+    if (sameSize(contentSize(after, this.#state.titleBarHeightPx), committed))
+      this.#configures.chose(win.id, committed)
     return after !== before
   }
 
@@ -642,7 +652,11 @@ export class WmEngine {
       windows: state.windowsOf(output.order),
       floating: (each: WmWindow) => {
         const drawn = this.#resize.drawnRect(each, output)
-        return { drawn, stored: output.floating.getRect(each.id)! }
+        return {
+          drawn,
+          stored: output.floating.getRect(each.id)!,
+          titleBarHeightPx: state.titleBarHeightPx,
+        }
       },
     }
     return planArrange(group, win, command)
@@ -724,7 +738,10 @@ export class WmEngine {
   #attachOutput(id: string, viewport: ViewportMetrics): boolean {
     const { outputs } = this.#state
     if (outputs.has(id)) return false
-    outputs.set(id, createOutputState(id, viewport, LayoutMode.Floating))
+    outputs.set(
+      id,
+      createOutputState(id, viewport, this.#state.titleBarHeightPx, LayoutMode.Floating),
+    )
     this.#revision++
     return true
   }

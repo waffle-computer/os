@@ -143,7 +143,7 @@ test('a size the client picks itself survives a layout trip', async ({ page }) =
 test('a width drag keeps the height the client chose as its text wrapped', async ({ page }) => {
   await openDesktop(page)
   const reflow = { width: OWN_FRAME.width - 40, height: RESIZABLE_CLIENT_SIZE.height + 60 }
-  const guest = await buildWaylandResizableGuestWasm(undefined, reflow)
+  const guest = await buildWaylandResizableGuestWasm(undefined, { reflow })
   const win = await launch(page, 'wl-reflow', guest)
   await expect.poll(async () => (await settled(win))?.frame).toMatchObject(OWN_FRAME)
   const handle = (await win.locator('.wos-resize-e').boundingBox())!

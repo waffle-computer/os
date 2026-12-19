@@ -551,7 +551,12 @@ describe('the place of a window', () => {
     const { mount } = h.mount(addWayland('wl-1', SIZE))
     const frame = h.frameOf('wl-1')
     Object.assign(frame, { clientLeft: 1, clientTop: 1 })
-    Object.assign(h.part('wl-1', 'wos-win-body'), { offsetLeft: 2, offsetTop: 33 })
+    Object.assign(h.part('wl-1', 'wos-win-body'), {
+      offsetLeft: 2,
+      offsetTop: 33,
+      clientLeft: 1,
+      clientTop: 2,
+    })
     Object.assign(mount, { offsetLeft: 4, offsetTop: 5 })
     const before = h.views.placeOf('wl-1')
     h.engine.run([
@@ -559,7 +564,7 @@ describe('the place of a window', () => {
     ])
     const { x, y } = rectOf(h, 'wl-1')!
     expect(frame.style.translate).not.toBe(`${x}px ${y}px`)
-    const place = { x: 10 + x + 7, y: 40 + y + 39 }
+    const place = { x: 10 + x + 8, y: 40 + y + 41 }
     expect(h.views.placeOf('wl-1')).toEqual({ now: place, atRest: place })
     expect(h.views.placeOf('wl-1')).not.toEqual(before)
   })
