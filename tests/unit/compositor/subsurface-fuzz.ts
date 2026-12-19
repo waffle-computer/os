@@ -54,6 +54,8 @@ const ROUNDS = 12
 const CHUNKS_PER_ROUND = 5
 const MAX_OPS_PER_CHUNK = 7
 const PROBES = 5
+/** More frames than the compositor keeps replaced buffers of. */
+const BURST_COMMITS = 12
 
 interface Root {
   readonly id: number
@@ -207,6 +209,10 @@ export class SubsurfaceFuzz {
     const target = this.#model.get(pick(this.#alive()))
     if (this.#gpu.canDraw(target.id) && roll(15) === 0) {
       this.#do(`unbind ${target.id}`, this.#gpu.unbind(target.id))
+      return
+    }
+    if (roll(40) === 0) {
+      for (let count = 0; count < BURST_COMMITS; count++) this.#commit(target)
       return
     }
     if (!LOOSE.includes(target.id) || roll(10) < 5) {
@@ -458,11 +464,9 @@ export class SubsurfaceFuzz {
   }
 
   async #checkRound(): Promise<void> {
-    const { gate, gpu, host } = this.#page
+    const { gpu } = this.#page
     this.#log.push('(check)')
-    gate.release()
-    host.display.hold = false
-    host.display.settle()
+    this.#page.letGo()
     gpu.hold = false
     gpu.show()
     await this.#gpuSettles()

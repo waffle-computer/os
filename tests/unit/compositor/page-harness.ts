@@ -95,6 +95,13 @@ export class Page {
     return this.gate.send(CLIENT, requests.flat() as Uint8Array[], pass)
   }
 
+  /** Lets everything on its way to the screen go on: pixel reads, and the frames after them. */
+  letGo(): void {
+    this.gate.release()
+    this.host.display.hold = false
+    this.host.display.settle()
+  }
+
   /** How often the client has got the buffer back. */
   releases(buffer: number): number {
     const isRelease = ({ objectId, opcode }: { objectId: number; opcode: number }) =>

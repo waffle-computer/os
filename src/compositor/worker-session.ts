@@ -638,17 +638,18 @@ export class CompositorWorkerSession {
     commitId: number,
     waited: readonly SurfaceCommitEvent[],
   ): void {
-    for (const { surfaceId, webGpuBuffer, bufferChanged } of waited) {
+    // The page may have got the pixels with an earlier commit, and the client has the buffer back.
+    const events = waited.map((event) =>
+      event.toRead?.stage === HoldStage.Ended ? { ...event, toRead: null } : event,
+    )
+    // Not left to the turn below: newer commits may end the holds before that starts.
+    for (const { toRead } of events) if (toRead) conn.beginRead(toRead)
+    for (const { surfaceId, webGpuBuffer, bufferChanged } of events) {
       const surface = conn.surfaces.get(surfaceId)
       if (surface) endReplacedHolds(conn, surface)
       if (webGpuBuffer && bufferChanged) conn.webGpu.passOn(webGpuBuffer)
     }
-    this.#turns.run(waited.map(commitKey), async () => {
-      // The page may have got the pixels with an earlier commit, and the client has the buffer back.
-      const events = waited.map((event) =>
-        event.toRead?.stage === HoldStage.Ended ? { ...event, toRead: null } : event,
-      )
-      for (const { toRead } of events) if (toRead) conn.beginRead(toRead)
+    this.#turns.run(events.map(commitKey), async () => {
       const payloads = await this.#readPayloads(conn, events)
       if (payloads) {
         // The turn ends here, as a WebGPU binding of the surface need not wait for the page.

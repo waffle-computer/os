@@ -22,12 +22,22 @@ const DISPLAY_OBJECT = 1
 /** Above every id that a test gives its objects. */
 const FIRST_SYNC_ID = 100_000
 
+/** Rectangles of a buffer that the worker reads, in the memory of the client. */
+export interface PixelRead {
+  readonly offset: number
+  readonly width: number
+  readonly stride: number
+  readonly rects: readonly {
+    readonly x: number
+    readonly y: number
+    readonly width: number
+    readonly height: number
+  }[]
+}
+
 interface ReadRequest {
   readonly id: number
-  readonly request: {
-    readonly width: number
-    readonly rects: readonly { readonly width: number; readonly height: number }[]
-  }
+  readonly request: PixelRead
 }
 
 interface ClientEvent {
@@ -46,6 +56,17 @@ interface ListenerRequest {
 }
 
 export const pidOf = (client: number) => 10 + client
+
+/** The pixels of each rectangle, row by row, as they are in the memory right now. */
+function copyPixels(memory: Uint32Array, { offset, stride, rects }: PixelRead) {
+  const rows = rects.flatMap((rect) =>
+    Array.from({ length: rect.height }, (_, row) => {
+      const start = (offset + (rect.y + row) * stride) / BYTES_PER_PIXEL + rect.x
+      return Array.from(memory.subarray(start, start + rect.width))
+    }),
+  )
+  return Uint32Array.from(rows.flat())
+}
 
 /**
  * A worker session whose pixel reads the test can hold. Buffers are told apart by their width,
@@ -67,6 +88,7 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
   const unfinished: number[] = []
   /** The clients' memory that the worker has open. */
   const openFiles = new Set<number>()
+  let memory: Uint32Array | null = null
   let isHoldingCommits = false
   let nextFile = 100
   let nextSync = FIRST_SYNC_ID
@@ -95,7 +117,7 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
 
   function reply({ id, request }: ReadRequest): void {
     const size = request.rects.reduce((sum, r) => sum + r.width * r.height * BYTES_PER_PIXEL, 0)
-    const buffer = new ArrayBuffer(size)
+    const { buffer } = memory ? copyPixels(memory, request) : new Uint8Array(size)
     readRects.port1.postMessage({ type: 'readRectsReply', id, ok: true, buffer }, [buffer])
   }
 
@@ -234,6 +256,10 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
     fail,
     events,
     waitFor,
+    /** Reads this memory for the pixels of every buffer, which are all zero without it. */
+    useMemory: (pixels: Uint32Array) => {
+      memory = pixels
+    },
     hold: (width: number) => heldWidths.add(width),
     reading: (count = 1) => waitFor(() => held.length >= count, `${count} held reads`),
     /** Lets the reads of one width go on, or all of them. */

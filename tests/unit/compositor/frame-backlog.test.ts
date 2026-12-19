@@ -40,6 +40,8 @@ const FIRST_NEW_ID = 100
 const MANY_FRAMES = 200
 /** More buffers than the compositor keeps back of a client that ignores their release. */
 const FEW_BUFFERS = 10
+/** More frames than the compositor keeps replaced buffers of. */
+const BURST = 12
 
 const drawWindow = draw(Id.Parent, Id.WideBuffer)
 const drawChild = draw(Id.Child, Id.SmallBuffer)
@@ -163,6 +165,47 @@ describe('a page that is behind with a frame', () => {
       () => 'the patches',
     )
     expect(uploads().slice(1)).toMatchObject([[patched(1)], [patched(5), patched(9)]])
+  })
+
+  test('gets what the first of many frames changed that its client sends at once', async () => {
+    await holdFrame(drawWindow)
+    await catchUp({ [Id.Parent]: [WINDOW_LAYER] })
+    heldAt = page().gate.emitted.length
+    const burst = Array.from({ length: BURST }, (_, index) => patch(index === 0 ? 12 : 1))
+    await page().send(burst.flat())
+    await page().until(
+      () => uploads().length === 2,
+      () => 'the burst',
+    )
+    expect(uploads()[0]).toMatchObject([patched(12)])
+    expect(uploads()[1]).not.toEqual([])
+    await page().send()
+    expect(page().gate.reads).toHaveLength(3)
+    expect(page().releases(Id.WideBuffer)).toBe(2)
+  })
+
+  test('gets a frame that many others replaced while a lost one was read again', async () => {
+    await holdFrame(drawWindow)
+    await page().send(patch(1))
+    page().gate.hold(WIDE)
+    page().host.display.hold = false
+    page().host.display.fail(new Error('the display lost the frame'))
+    page().step()
+    await page().gate.reading()
+
+    await page().send(patch(5))
+    for (let frame = 0; frame < BURST; frame++) await page().send(patch(9))
+    page().gate.release()
+    await page().until(
+      () => uploads().length === 4,
+      () => 'the frames that waited',
+    )
+    const everything = { x: 0, y: 0, width: WIDE, height: WIDE }
+    expect(uploads().slice(1, 3)).toMatchObject([[everything], [patched(5)]])
+    expect(uploads()[3]).not.toEqual([])
+    await page().send()
+    expect(page().gate.reads).toHaveLength(5)
+    expect(page().releases(Id.WideBuffer)).toBe(2)
   })
 
   test('gets all of the frame that was read ahead when it lost the one before', async () => {
