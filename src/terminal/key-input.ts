@@ -1,12 +1,9 @@
 import { APPLE } from './platform'
 import type { TerminalGeneratedInput, TerminalKeyInput } from 'ghostty-webgpu'
-import { stroke } from './keys'
+import { COMPOSING_KEY_CODE, isPasteKey, stroke } from './keys'
 
-/** What an input method is still working on arrives as a key with this code. */
-const COMPOSING_KEY_CODE = 229
 const COMPOSING_KEYS = /^(Dead|Process)$/
 const ALT_GRAPH = 'AltGraph'
-const PASTE_CODE = 'KeyV'
 const INTERRUPT_CODE = 'KeyC'
 const INTERRUPT_LETTER = 'c'
 const LATIN_LETTER = /^[a-z]$/i
@@ -50,7 +47,7 @@ const isComposing = (event: KeyPress) =>
 
 /** The browser's paste shortcut, whose text then arrives as a paste. */
 export function isPasteShortcut(event: KeyPress, apple = APPLE): boolean {
-  if (event.code !== PASTE_CODE || event.altKey) return false
+  if (!isPasteKey(event) || event.altKey) return false
   if (apple) return event.metaKey && !event.ctrlKey && !event.shiftKey
   return event.ctrlKey && !event.metaKey
 }
