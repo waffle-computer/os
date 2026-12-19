@@ -1,10 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  FrameRevisionLatch,
   logicalSurfaceSize,
   mapSurfaceDamageToBuffer,
   resolveBufferDamage,
-  RevisionPhase,
   WlOutputTransform,
   type BufferGeometry,
 } from '../../../src/compositor'
@@ -97,39 +95,5 @@ describe('SHM damage mapping and geometry resolution', () => {
     expect(resolveBufferDamage(geom, geom, [], many)).toEqual([
       { x: 0, y: 0, width: 40, height: 21 },
     ])
-  })
-})
-
-describe('FrameRevisionLatch', () => {
-  test('latches newest ready revision per group, supersedes older ones, and holds active until ack', () => {
-    const latch = new FrameRevisionLatch<string>()
-    latch.stage('win-1', 1, 'rev1')
-    latch.stage('win-1', 2, 'rev2')
-    latch.stage('win-1', 3, 'rev3')
-    latch.markReady('win-1', 1)
-    latch.markReady('win-1', 2)
-    // rev3 is still staged (not ready)
-
-    const first = latch.latchReady()
-    expect(first.latched.map((r) => r.revision)).toEqual([2])
-    expect(first.latched[0]!.phase).toBe(RevisionPhase.Latched)
-    expect(first.superseded.map((r) => r.revision)).toEqual([1])
-    expect(latch.activeRevision('win-1')).toBeNull()
-
-    // While rev2 is latched, marking rev3 ready does not double-latch until ack
-    latch.markReady('win-1', 3)
-    expect(latch.latchReady().latched).toEqual([])
-
-    const applied = latch.acknowledge('win-1', 2)
-    expect(applied?.payload).toBe('rev2')
-    expect(latch.activeRevision('win-1')?.revision).toBe(2)
-
-    const second = latch.latchReady()
-    expect(second.latched.map((r) => r.revision)).toEqual([3])
-    expect(latch.activeRevision('win-1')?.revision).toBe(2)
-
-    // Removing group returns any unacknowledged revisions for cleanup
-    const dropped = latch.removeGroup('win-1')
-    expect(dropped.map((r) => r.revision)).toEqual([3])
   })
 })

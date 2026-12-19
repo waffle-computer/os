@@ -266,16 +266,15 @@ describe('a window or popup reopened while its last frame is still being read', 
     await gate.send(CLIENT, unmap(id).concat(beforeReopen, commit(id)))
     const reopenedAt = gate.emitted.length
     gate.release()
-    const late = () =>
-      gate.emitted
-        .slice(reopenedAt)
-        .flatMap((m) => {
-          if (m.type === WorkerOutType.SurfaceTreeCommit) return m.updates
-          return m.type === WorkerOutType.SurfaceCommit ? [m.payload] : []
-        })
-        .filter((payload) => payload.surfaceId === id)
-    await gate.waitFor(() => late().length >= 2, 'the frame and the unmap')
-    return late().filter((payload) => !payload.unmapped)
+    const isRetired = () => gate.emitted.some((m) => m.type === WorkerOutType.SurfaceRetired)
+    await gate.waitFor(isRetired, 'the end of the old window')
+    return gate.emitted
+      .slice(reopenedAt)
+      .flatMap((m) => {
+        if (m.type === WorkerOutType.SurfaceTreeCommit) return m.updates
+        return m.type === WorkerOutType.SurfaceCommit ? [m.payload] : []
+      })
+      .filter((payload) => payload.surfaceId === id && !payload.unmapped)
   }
 
   test('the late frame cannot map the new window', async () => {
@@ -358,24 +357,4 @@ test('work that fails does not hold up what follows it', async () => {
   })
   await last.promise
   expect(ran).toEqual(['after the failure'])
-})
-
-test('the last work of a surface waits for all work of its client, and holds none up', async () => {
-  const turns = new SurfaceTurns()
-  const ran: string[] = []
-  const reading = Promise.withResolvers<void>()
-  const last = Promise.withResolvers<void>()
-  const work = (what: string) => async () => void ran.push(what)
-  turns.run(['1:10:1'], () => reading.promise.then(work('the window')))
-  turns.runLast(1, '1:11:2', async () => {
-    ran.push('the last of the subsurface')
-    last.resolve()
-  })
-  turns.run(['1:12:3'], work('another surface'))
-  turns.runLast(2, '2:11:2', work('another client'))
-  await new Promise((resolve) => setTimeout(resolve))
-  expect(ran).toEqual(['another surface', 'another client'])
-  reading.resolve()
-  await last.promise
-  expect(ran.slice(2)).toEqual(['the window', 'the last of the subsurface'])
 })

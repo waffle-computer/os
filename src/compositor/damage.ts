@@ -11,6 +11,10 @@ export interface BufferGeometry {
 
 const MAX_DAMAGE_RECTS = 16
 
+const MAX_BUFFER_SIZE = 0x7fffffff
+/** Damage to all of a buffer, whatever its size. */
+export const EVERYTHING: Rect = { x: 0, y: 0, width: MAX_BUFFER_SIZE, height: MAX_BUFFER_SIZE }
+
 export function isSwappedTransform(transform: number): boolean {
   return (
     transform === WlOutputTransform.V90 ||
@@ -173,6 +177,12 @@ export function boundingRect(rects: readonly Rect[]): Rect {
     if (r.y + r.height > maxY) maxY = r.y + r.height
   }
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
+}
+
+/** Damage that waits for more. A client may never stop adding to it, so the list stays short. */
+export function joinDamage(earlier: readonly Rect[], later: readonly Rect[]): Rect[] {
+  const all = earlier.concat(later)
+  return all.length > MAX_DAMAGE_RECTS ? [boundingRect(all)] : all
 }
 
 export function resolveBufferDamage(
