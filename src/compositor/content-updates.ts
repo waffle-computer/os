@@ -1,5 +1,4 @@
-import { NO_CONFIGURE } from '../wm/contract'
-import type { Size } from '../wm/engine/geometry'
+import { NO_CONFIGURE, type Size } from '../wm/core'
 import { EVERYTHING, geometriesCompatible, joinDamage, type BufferGeometry } from './damage'
 import type { SubsurfaceSnapshot, SurfaceCommitEvent } from './ports'
 import { WlDisplayError } from './protocol/enums'

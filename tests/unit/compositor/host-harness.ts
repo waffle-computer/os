@@ -19,6 +19,7 @@ import {
   DEFAULT_WINDOW_STATE,
   NO_CONFIGURE,
   WmEngine,
+  type WmViews,
   type WmCommand,
   type WmCommandKindValue,
 } from '../../../src/wm'
@@ -40,6 +41,7 @@ export interface HostHarness {
   /** Every command batch the host ran, by command kind. */
   readonly runs: WmCommandKindValue[][]
   readonly mounts: Map<string, HTMLElement>
+  readonly windows: { views?: WmViews }
   readonly posted: WorkerInMessage[]
   readonly display: FakeDisplay
   /** What the host reported as an error, in order. */
@@ -134,6 +136,7 @@ export function createHostHarness(
   const overlayRoot = doc.createElement('div')
   const runs: WmCommandKindValue[][] = []
   const mounts = new Map<string, HTMLElement>()
+  const windows: HostHarness['windows'] = {}
   const posted: WorkerInMessage[] = []
   const hostRef: { current: CompositorHost | null } = { current: null }
   const engine = new WmEngine(
@@ -154,8 +157,14 @@ export function createHostHarness(
       runs.push(commands.map((command) => command.kind))
       engine.run(commands)
     },
-    registerMount: (id, element) => mounts.set(id, element),
-    unregisterMount: (id) => mounts.delete(id),
+    registerMount: (id, element) => {
+      windows.views?.registerMount(id, element)
+      mounts.set(id, element)
+    },
+    unregisterMount: (id, element) => {
+      windows.views?.unregisterMount(id, element)
+      if (mounts.get(id) === element) mounts.delete(id)
+    },
     registerLayerElement: () => {},
     adopt: () => false,
   }
@@ -232,6 +241,7 @@ export function createHostHarness(
     engine,
     runs,
     mounts,
+    windows,
     posted,
     display,
     errors,

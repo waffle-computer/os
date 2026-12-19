@@ -198,6 +198,18 @@ export class CardFrames {
     this.drawn(0)
   }
 
+  dispose(order: readonly string[]): void {
+    this.#mark(false)
+    this.#backdrop.remove()
+    for (const id of order) {
+      const frame = this.#frame(id)
+      if (!frame) continue
+      const parts = this.#parts.get(frame)
+      parts?.under.remove()
+      parts?.shade.remove()
+    }
+  }
+
   #mark(cards: boolean): void {
     if (this.#cards === cards) return
     this.#cards = cards

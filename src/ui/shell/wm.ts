@@ -109,18 +109,17 @@ export class ShellWm {
       onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
       onWindowHeld: (id) => callbacks.windowHeld(id),
-      footer,
     })
     this.compositorPort = {
       run: (commands) => this.engine.run(commands),
       registerMount: (id, element) => this.views.registerMount(id, element),
-      unregisterMount: (id) => this.views.unregisterMount(id),
+      unregisterMount: (id, element) => this.views.unregisterMount(id, element),
       registerLayerElement: (layerId, element, signal) =>
         this.views.registerLayerElement(layerId, element, signal),
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
     }
-    this.views.attachOutput(MAIN_OUTPUT, stage, signal)
-    this.keys = this.views.keys(stage.ownerDocument)!
+    const output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
+    this.keys = output.present({ footer }, signal)
     // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
     // without a window resize when either appears.
     const resize = new ResizeObserver(() => this.updateViewport())
@@ -171,9 +170,9 @@ export class ShellWm {
     this.engine.frame.flush()
   }
 
-  removeWindow(id: string): void {
+  removeWindow(id: string, mount: HTMLElement): void {
     this.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
-    this.views.unregisterMount(id)
+    this.views.unregisterMount(id, mount)
     this.engine.frame.flush()
   }
 

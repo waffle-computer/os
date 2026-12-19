@@ -4,18 +4,27 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { violations } from './imports'
 
 const REPO = resolve(import.meta.dir, '../../..')
 const COPIED = ['standards.json', 'package.json', 'tsconfig.json', '.gitignore']
 
 /** One fixture per `src/wm` depth: `[specifier, banned]` imports and globals it uses. */
 const FIXTURES: Record<string, { imports: [string, boolean][]; globals: [string, boolean][] }> = {
+  'src/wm/core.ts': {
+    imports: [['./engine/model', false]],
+    globals: [
+      ['window', true],
+      ['document', true],
+    ],
+  },
   'src/wm/fixture.ts': {
     imports: [
       ['./contract', false],
@@ -126,5 +135,44 @@ describe('src/wm lint boundary', () => {
         .map((entry) => `${folder.name}/${entry.name}`),
     )
     expect(nested).toEqual([])
+  })
+})
+
+describe('public WM entries', () => {
+  test.each([
+    ['src/wm/core.ts', "export * from './engine/engine'", true],
+    ['src/wm/core.ts', "export type { HostedKeys } from './sensors/shortcuts'", false],
+    ['src/wm/contract.ts', "import './wm.css'", false],
+    ['src/wm/engine/probe.ts', "import './theme.css'", false],
+    ['src/wm/engine/probe.ts', "import type { Document } from '../index'", false],
+    ['src/wm/engine/probe.ts', "void import('../view/frames')", false],
+    ['src/wm/engine/probe.ts', "export * from '../contract'", true],
+    ['src/ui/shell/probe.ts', "import '../../wm/core'", true],
+    ['src/compositor/probe.ts', "import type { Size } from '../wm/engine/geometry'", false],
+    ['tests/consumers/probe.ts', "import '../../src/wm/wm.css'", true],
+    ['tests/consumers/probe.ts', "import type { WmFrame } from '../../src/wm'", true],
+    ['tests/consumers/probe.ts', "type X = import('../../src/wm/engine/frame').WmFrame", false],
+    ['tests/consumers/probe.ts', "void import('../../src/wm/../ui/desktop.ts')", false],
+    ['tests/consumers/probe.ts', 'void import(chunk)', false],
+    ['tests/consumers/probe.ts', "export { screen } from '../e2e/workspace'", false],
+    ['tests/consumers/probe.ts', "const x = require('../../src/session/browser')", false],
+    ['tests/consumers/probe.ts', "export * from './tabs'", true],
+  ] as const)('%s checks %s', (path, text, allowed) => {
+    expect(violations(path, text).length === 0).toBe(allowed)
+  })
+
+  test('only the desktop and workspace drivers import built page chunks by URL', () => {
+    const rejected: string[] = []
+    const sources = new Bun.Glob('{src,tests}/**/*.ts')
+    for (const file of sources.scanSync(REPO)) {
+      if (file.startsWith('tests/unit/')) continue
+      const text = readFileSync(join(REPO, file), 'utf8')
+      for (const spec of violations(file, text)) rejected.push(`${file}: ${spec}`)
+    }
+    expect(rejected.toSorted()).toEqual([
+      'tests/e2e/desktop.ts: <computed import>',
+      'tests/e2e/workspace.ts: <computed import>',
+      'tests/e2e/workspace.ts: <computed import>',
+    ])
   })
 })

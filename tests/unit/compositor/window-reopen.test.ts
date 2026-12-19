@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { MAIN_OUTPUT, WmViews } from '../../../src/wm'
 import { FakeDocument, type FakeElement } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
@@ -17,7 +17,6 @@ import {
 /** The window manager's own view of the page's windows, which draws them when it is told to. */
 class Windows {
   readonly #root: FakeElement
-  readonly #views: WmViews
 
   constructor(
     readonly page: Page,
@@ -27,7 +26,7 @@ class Windows {
     if (!(document instanceof FakeDocument)) throw new Error('no page to draw windows on')
     this.#root = document.createElement('div')
     document.body.append(this.#root)
-    this.#views = new WmViews({
+    const views = new WmViews({
       engine: page.host.engine,
       clock: new ManualClock(),
       client: () => null,
@@ -36,15 +35,16 @@ class Windows {
       onToggleOverview: () => false,
       onLayoutApplied: () => {},
       onWindowHeld: () => {},
-      footer: { height: () => 0, picture: () => null, cover: () => {} },
       platform: 'linux',
       now: () => 0,
     })
-    this.#views.attachOutput(MAIN_OUTPUT, this.#root as unknown as HTMLElement, signal)
+    page.host.windows.views = views
+    const output = views.attachOutput(MAIN_OUTPUT, this.#root as unknown as HTMLElement, signal)
+    const footer = { height: () => 0, picture: () => null, cover: () => {} }
+    output.present({ footer }, signal)
   }
 
   draw(): void {
-    for (const [id, mount] of this.page.host.mounts) this.#views.registerMount(id, mount)
     this.page.host.engine.frame.flush()
   }
 
@@ -64,9 +64,13 @@ describe('a window behind another that closes and opens again between two frames
   const page = installPage()
   const both = [Id.Parent, Id.Other].map(String).toSorted()
   let windows: Windows
+  let abort: AbortController
+
+  afterEach(() => abort.abort())
 
   beforeEach(async () => {
-    windows = new Windows(page(), new AbortController().signal)
+    abort = new AbortController()
+    windows = new Windows(page(), abort.signal)
     await page().send(draw(Id.Parent, Id.WideBuffer), openOther)
     await ackConfigure(page().gate, Id.OtherXdg)
     await page().send(draw(Id.Other, Id.SmallBuffer))

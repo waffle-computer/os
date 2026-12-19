@@ -23,6 +23,19 @@ export default defineConfig({
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
     programImage(),
     {
+      name: 'check-page-imports',
+      generateBundle() {
+        const modules = Array.from(this.getModuleIds())
+        if (!modules.some((id) => id.endsWith('/src/main.ts'))) return
+        const unexpected = modules.find((id) =>
+          /\/tests\/consumers\/|\/node_modules\/(?:@solidjs|solid-js|react|react-dom|vue|svelte)\//.test(
+            id,
+          ),
+        )
+        if (unexpected) this.error(`Unexpected page dependency: ${unexpected}`)
+      },
+    },
+    {
       name: 'waffle-preview-cache',
       config(_, { isPreview }) {
         // Missing payloads must not fall back to index.html with a successful status.

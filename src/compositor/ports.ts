@@ -1,4 +1,4 @@
-import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/core'
 import type { BufferHold } from './surface'
 
 export const FdKind = {

@@ -12,7 +12,7 @@ export interface OutputStore<T> {
   flush(): void
 }
 
-/** Holds the latest value and delivers it to subscribers at most once per frame. */
+/** Coalesces writes until the next frame unless a caller explicitly flushes them. */
 export class BatchedOutput<T> implements OutputStore<T> {
   readonly #clock: FrameClock
   readonly #listeners = new Set<(value: T) => void>()
@@ -41,8 +41,11 @@ export class BatchedOutput<T> implements OutputStore<T> {
 
   subscribe(listener: (value: T) => void, signal: AbortSignal): void {
     if (signal.aborted) return
-    this.#listeners.add(listener)
-    signal.addEventListener('abort', () => this.#listeners.delete(listener), { once: true })
+    const notify = (value: T) => {
+      if (!signal.aborted) listener(value)
+    }
+    this.#listeners.add(notify)
+    signal.addEventListener('abort', () => this.#listeners.delete(notify), { once: true })
   }
 
   flush(): void {
@@ -57,6 +60,10 @@ export class BatchedOutput<T> implements OutputStore<T> {
     const value = this.#value
     if (value === this.#delivered) return
     this.#delivered = value
-    for (const listener of Array.from(this.#listeners)) listener(value)
+    for (const listener of Array.from(this.#listeners)) {
+      // A listener may have flushed a newer frame synchronously.
+      if (this.#delivered !== value) return
+      listener(value)
+    }
   }
 }

@@ -1,5 +1,5 @@
 import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contract'
-import { WmCommandKind, type WmCommand } from '../engine/commands'
+import { WmCommandKind, type BeginResizeCommand, type WmCommand } from '../engine/commands'
 import type { Point } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
 import { hitPart, isControlPart, WmPart, type PartHit, type PartNode } from './parts'
@@ -45,7 +45,8 @@ export interface SensorEngine {
   run(commands: readonly WmCommand[]): void
   readonly frame: { flush(): void }
   readonly focusedId: string | null
-  readonly interacting: boolean
+  ownsResize(press: BeginResizeCommand): boolean
+  afterRun(cleanup: () => void): void
   get(id: string): { readonly kind: WindowKindValue } | undefined
 }
 
@@ -130,7 +131,8 @@ interface ResizeGesture {
   readonly phase: typeof GesturePhase.Resize
   readonly pointerId: number
   readonly windowId: string
-  readonly capture: CaptureTarget | null
+  readonly begin: BeginResizeCommand
+  capture: CaptureTarget | null
   lastX: number
   lastY: number
   dx: number
@@ -308,7 +310,7 @@ export class PointerSensor implements EventListenerObject {
         return active
       case GesturePhase.Resize:
         this.#stopFrames(gesture)
-        this.#run([{ kind: WmCommandKind.CancelInteraction }])
+        this.#cancelResize(gesture)
         return true
     }
   }
@@ -321,22 +323,14 @@ export class PointerSensor implements EventListenerObject {
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean {
     const tracked = this.#tracked
     if (this.#disposed || this.#locked || !tracked?.down || this.#gesture) return false
-    if (edge !== null) return this.#adoptResize(tracked, windowId, edge)
+    if (edge !== null) {
+      const begin = { kind: WmCommandKind.BeginResize, id: windowId, edge }
+      return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
+    }
     if (!this.#windows.draggable(windowId)) return false
     const { pointerId, press, touch, at } = tracked
     const pending = this.#pend({ pointerId, windowId, press, touch, start: DragStart.Distance })
     this.#checkDistance(pending, at)
-    return true
-  }
-
-  #adoptResize(
-    { pointerId, at }: TrackedPointer,
-    windowId: string,
-    edge: ResizeEdgeValue,
-  ): boolean {
-    this.#run([{ kind: WmCommandKind.BeginResize, id: windowId, edge }])
-    if (!this.#engine.interacting) return false
-    this.#startResize(pointerId, windowId, null, at)
     return true
   }
 
@@ -387,17 +381,20 @@ export class PointerSensor implements EventListenerObject {
       commands.push({ kind: WmCommandKind.Focus, id: hit.windowId })
     }
     if (resizes) {
-      commands.push({ kind: WmCommandKind.BeginResize, id: hit.windowId, edge: hit.edge })
+      const begin = { kind: WmCommandKind.BeginResize, id: hit.windowId, edge: hit.edge }
+      this.#beginResize(
+        begin,
+        commands,
+        event.pointerId,
+        pointOf(event),
+        asCaptureTarget(hit.element),
+      )
+      return
     }
     if (commands.length > 0) this.#run(commands)
     const { pointerId } = event
     const press = pointOf(event)
-    if (resizes) {
-      if (!this.#engine.interacting) return
-      this.#startResize(pointerId, hit.windowId, asCaptureTarget(hit.element), press)
-      return
-    }
-    if (!starts || (!grabs && hit.part !== WmPart.Title)) return
+    if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
     const start = touch ? DragStart.Hold : DragStart.Distance
     this.#pend({ pointerId, windowId: hit.windowId, press, touch, start })
   }
@@ -451,7 +448,7 @@ export class PointerSensor implements EventListenerObject {
   #lift({ pointerId, windowId, press, touch }: PendingGesture, at: Point): void {
     this.#gesture = null
     const window = this.#windows.lift(windowId, press, at)
-    if (!window) return
+    if (!window || this.#disposed) return
     this.#gesture = { phase: GesturePhase.Held, pointerId, windowId, window }
     if (!touch) this.#capture(window.element, pointerId)
   }
@@ -472,25 +469,46 @@ export class PointerSensor implements EventListenerObject {
     }
   }
 
-  /** Follows the pointer for a resize the engine already accepted. */
-  #startResize(
+  /** A focus effect may flush the first resizing frame and retire this press inside run(). */
+  #beginResize(
+    begin: BeginResizeCommand,
+    commands: WmCommand[],
     pointerId: number,
-    windowId: string,
-    capture: CaptureTarget | null,
     { x, y }: Point,
-  ): void {
-    this.#gesture = {
+    capture: CaptureTarget | null,
+  ): boolean {
+    const gesture: ResizeGesture = {
       phase: GesturePhase.Resize,
       pointerId,
-      windowId,
-      capture,
+      windowId: begin.id,
+      begin,
+      capture: null,
       lastX: x,
       lastY: y,
       dx: 0,
       dy: 0,
       frame: null,
     }
+    this.#gesture = gesture
+    commands.push(begin)
+    this.#run(commands)
+    if (this.#gesture !== gesture) return false
+    if (!this.#engine.ownsResize(begin)) {
+      this.#gesture = null
+      return false
+    }
+    gesture.capture = capture
     if (capture) this.#capture(capture, pointerId)
+    return this.#gesture === gesture
+  }
+
+  #cancelResize({ begin }: ResizeGesture): void {
+    const engine = this.#engine
+    engine.afterRun(() => {
+      if (!engine.ownsResize(begin)) return
+      engine.run([{ kind: WmCommandKind.CancelInteraction }])
+      engine.frame.flush()
+    })
   }
 
   #onMove(event: PointerEvent): void {
@@ -598,7 +616,7 @@ export class PointerSensor implements EventListenerObject {
   }
 
   #takeDelta(gesture: ResizeGesture): WmCommand[] {
-    if (gesture.dx === 0 && gesture.dy === 0) return []
+    if (!this.#engine.ownsResize(gesture.begin) || (gesture.dx === 0 && gesture.dy === 0)) return []
     const delta: WmCommand = { kind: WmCommandKind.PointerDelta, dx: gesture.dx, dy: gesture.dy }
     gesture.dx = 0
     gesture.dy = 0
@@ -634,6 +652,7 @@ export class PointerSensor implements EventListenerObject {
   #finishResize(gesture: ResizeGesture): WmCommand[] {
     this.#gesture = null
     this.#stopFrames(gesture)
+    if (!this.#engine.ownsResize(gesture.begin)) return []
     this.#suppressClickIn = gesture.windowId
     return this.#takeDelta(gesture).concat({ kind: WmCommandKind.EndInteraction })
   }
@@ -712,10 +731,13 @@ export class PointerSensor implements EventListenerObject {
       this.#clock.cancelFrame(gesture.frame)
       gesture.frame = null
     }
-    const capture = gesture.capture
+    this.#releaseCapture(gesture.capture, gesture.pointerId)
+  }
+
+  #releaseCapture(capture: CaptureTarget | null, pointerId: number): void {
     if (!capture || typeof capture.releasePointerCapture !== 'function') return
     try {
-      capture.releasePointerCapture(gesture.pointerId)
+      capture.releasePointerCapture(pointerId)
     } catch {
       // Capture was already released with the pointer.
     }
@@ -726,6 +748,11 @@ export class PointerSensor implements EventListenerObject {
     const gesture = this.#gesture
     this.#gesture = null
     if (gesture?.phase === GesturePhase.Pending) this.#clearHold(gesture)
-    if (gesture?.phase === GesturePhase.Resize) this.#stopFrames(gesture)
+    if (gesture?.phase === GesturePhase.Held) {
+      this.#releaseCapture(gesture.window.element, gesture.pointerId)
+    }
+    if (gesture?.phase !== GesturePhase.Resize) return
+    this.#stopFrames(gesture)
+    this.#cancelResize(gesture)
   }
 }

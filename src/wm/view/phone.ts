@@ -213,7 +213,14 @@ export class PhoneView {
     this.#mark = new FocusMark(glass, () => this.#drawFocus(), signal)
     glass.addEventListener('click', (event) => this.#onDeckClick(event), { signal })
     glass.addEventListener('focusin', (event) => this.#onDeckFocus(event), { signal })
-    signal.addEventListener('abort', () => this.#stopTicking(), { once: true })
+  }
+
+  dispose(frame: WmFrame | null): void {
+    const order = this.#order
+    if (frame) this.#deactivate(frame)
+    this.#frames.dispose(order)
+    this.handle.remove()
+    this.#deck.element.remove()
   }
 
   /** Whether the frame for `id` is drawn as a card (it then leaves without an exit fade). */
@@ -692,7 +699,7 @@ export class PhoneView {
   }
 
   #startTicking(): void {
-    if (this.#tick !== null) return
+    if (!this.#active || this.#tick !== null) return
     this.#last = this.#clock.now()
     this.#tick = this.#clock.requestFrame(() => this.#step())
   }

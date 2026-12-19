@@ -1,4 +1,4 @@
-import type { ConfigureSerial, WindowStateKeyValue } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue } from '../wm/core'
 import type {
   CommittedWebGpuBufferSnapshot,
   GpuKey,

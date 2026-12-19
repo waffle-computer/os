@@ -1,4 +1,4 @@
-import { TextInputSession } from '../wm/input'
+import { TextInputSession } from '../wm'
 import type { Rect, TextInputCommitPayload, TextInputStateEvent } from './ports'
 
 export interface ImeBridgeCallbacks {

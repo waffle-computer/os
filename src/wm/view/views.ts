@@ -2,20 +2,16 @@ import { DEFAULT_CARD_LOOK, type CardLookValue, type ResizeEdgeValue } from '../
 import type { ArrangeReport, RefusalValue } from '../engine/arrange'
 import { WmCommandKind, type ArrangeCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
+import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
 import type { WmFrame } from '../engine/frame'
 import { MAIN_OUTPUT } from '../engine/model'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
-import {
-  KeyboardRouter,
-  type CancellableDrag,
-  type KeyboardClient,
-  type RouterEngine,
-} from '../sensors/keyboard'
+import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
 import { PointerSensor, type PointerWindows, type SensorTimers } from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
-import type { CardFooter } from './card-frames'
+import { attach, presentations, type WmOutput } from './attachment'
 import { FrameView } from './frames'
 
 export interface ViewEngine extends RouterEngine {
@@ -41,8 +37,6 @@ export interface WmViewsOptions {
   readonly onLayoutApplied: () => void
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   readonly onWindowHeld: (id: string | null) => void
-  /** The screen under the output, which a phone's cards show under their window. */
-  readonly footer: CardFooter
   /** Overrides the document's own timers (tests). */
   readonly timers?: SensorTimers
   /** Overrides the detected platform for shortcut matching and labels (tests). */
@@ -52,6 +46,7 @@ export interface WmViewsOptions {
 }
 
 interface DocumentSensors {
+  readonly signal: AbortSignal
   readonly pointer: PointerSensor
   readonly keys: HostedKeys
 }
@@ -79,6 +74,7 @@ export class WmViews {
   readonly keymap: Keymap
   readonly #options: WmViewsOptions
   readonly #mounts = new Map<string, HTMLElement>()
+  readonly #registered = new WeakSet<HTMLElement>()
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
@@ -90,17 +86,24 @@ export class WmViews {
 
   /** How layers above the window manager bind keys on `doc`, once an output is attached there. */
   keys(doc: Document): HostedKeys | undefined {
-    return this.#documents.get(doc)?.keys
+    const sensors = this.#documents.get(doc)
+    return sensors?.signal.aborted ? undefined : sensors?.keys
   }
 
   /** Window owners register their DOM node before dispatching `AddWindow`. */
   registerMount(id: string, element: HTMLElement): void {
+    if (this.#mounts.has(id) || this.#registered.has(element)) {
+      throw new Error(`Mount or window already registered: ${id}`)
+    }
     this.#mounts.set(id, element)
+    this.#registered.add(element)
   }
 
   /** …and unregister it after `RemoveWindow`. */
-  unregisterMount(id: string): void {
+  unregisterMount(id: string, element: HTMLElement): void {
+    if (this.#mounts.get(id) !== element) return
     this.#mounts.delete(id)
+    this.#registered.delete(element)
   }
 
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void {
@@ -130,11 +133,36 @@ export class WmViews {
     for (const view of this.#views.values()) view.setCardLook(look)
   }
 
-  /** Draws `outputId` into `root` and binds sensors to its document until `signal` aborts. */
-  attachOutput(outputId: string, root: HTMLElement, signal: AbortSignal): FrameView {
+  /** Reserve an engine output and its document. Presentation can come and go independently. */
+  attachOutput(id: string, root: HTMLElement, signal: AbortSignal): WmOutput {
+    const { engine } = this.#options
+    const doc = root.ownerDocument
+    return attach(engine, id, doc, signal, (lifetime) => {
+      const view = this.#createView(id, root)
+      this.#views.set(id, view)
+      const output = presentations(lifetime, ({ footer }, binding) => {
+        view.present(footer, this.#cardLook, binding)
+        const keys = this.#bindDocument(doc, id, view, binding)
+        view.render(engine.frame.get())
+        return keys
+      })
+      lifetime.addEventListener(
+        'abort',
+        () => {
+          if (this.#views.get(id) === view) this.#views.delete(id)
+          view.dispose()
+        },
+        { once: true },
+      )
+      engine.frame.subscribe((frame) => view.render(frame), lifetime)
+      return output
+    })
+  }
+
+  #createView(outputId: string, root: HTMLElement): FrameView {
     const { engine, clock } = this.#options
     const timers = this.#options.timers ?? windowTimers(root.ownerDocument)
-    const view = new FrameView(
+    return new FrameView(
       root,
       outputId,
       this.#mounts,
@@ -157,9 +185,7 @@ export class WmViews {
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
         shortcut: (command) => this.keymap.label(command),
-        footer: this.#options.footer,
       },
-      this.#cardLook,
       {
         requestFrame: (callback) => clock.requestFrame(callback),
         cancelFrame: (handle) => clock.cancelFrame(handle),
@@ -167,91 +193,88 @@ export class WmViews {
         setTimer: (callback, ms) => timers.setTimer(callback, ms),
         clearTimer: (handle) => timers.clearTimer(handle),
       },
-      signal,
     )
-    this.#views.set(outputId, view)
-    signal.addEventListener('abort', () => this.#views.delete(outputId), { once: true })
-    this.#bindDocument(root.ownerDocument, outputId, signal)
-    engine.frame.subscribe((frame) => view.render(frame), signal)
-    view.render(engine.frame.get())
-    return view
   }
 
   /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean {
     for (const sensors of this.#documents.values()) {
-      if (sensors.pointer.pointerDown) return sensors.pointer.adopt(windowId, edge)
+      if (!sensors.signal.aborted && sensors.pointer.pointerDown)
+        return sensors.pointer.adopt(windowId, edge)
     }
     return false
   }
 
-  #bindDocument(doc: Document, outputId: string, signal: AbortSignal): void {
-    if (this.#documents.has(doc)) return
+  #bindDocument(doc: Document, outputId: string, view: FrameView, signal: AbortSignal): HostedKeys {
     const { engine, clock } = this.#options
     new LayerSensor(doc, engine, this.layerElements, signal)
     const timers = this.#options.timers ?? windowTimers(doc)
-    const windows = this.#pointerWindows()
+    const windows = this.#pointerWindows(view, signal)
     const pointer = new PointerSensor(doc, { engine, windows, clock, timers }, signal)
     const router = new KeyboardRouter(
       doc,
       {
         engine,
         output: outputId,
-        drags: [pointer, this.#gestures(doc)],
+        drags: [
+          pointer,
+          {
+            get active() {
+              return view.gesturing
+            },
+            cancel: () => view.cancelGestures(),
+          },
+        ],
         client: this.#options.client,
         keymap: this.keymap,
         onNewTerminal: this.#options.onNewTerminal,
         onToggleConsole: this.#options.onToggleConsole,
         onToggleOverview: this.#options.onToggleOverview,
-        arrangeTarget: () => this.#arrangeTarget(),
+        arrangeTarget: () => this.#arrangeTarget(view, signal),
       },
       signal,
     )
-    this.#documents.set(doc, { pointer, keys: router.keys })
-    signal.addEventListener('abort', () => this.#documents.delete(doc), { once: true })
+    const sensors = { pointer, keys: router.keys, signal }
+    this.#documents.set(doc, sensors)
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (this.#documents.get(doc) === sensors) this.#documents.delete(doc)
+        if (outputId === MAIN_OUTPUT) engine.afterRun(() => this.#closeOverview())
+      },
+      { once: true },
+    )
+    return router.keys
   }
 
-  /** The windows of every output, as the pointer moves them. */
-  #pointerWindows(): PointerWindows {
+  #closeOverview(): void {
+    const { engine } = this.#options
+    if (!engine.layers.includes(OVERVIEW_LAYER)) return
+    engine.run([
+      { kind: WmCommandKind.DismissLayer, id: OVERVIEW_LAYER.id, reason: DismissReason.Owner },
+    ])
+    engine.frame.flush()
+  }
+
+  #pointerWindows(view: FrameView, signal: AbortSignal): PointerWindows {
     const { frame: output } = this.#options.engine
-    const viewOf = (id: string) => this.#views.get(output.get().windows.get(id)?.output ?? '')
     return {
       draggable: (id) => draggable(output.get(), id),
       lift: (id, press, pointer) => {
         // A window is picked up from where it is now, not from where it was a frame ago.
         output.flush()
-        return viewOf(id)?.lift(id, press, pointer) ?? null
+        return signal.aborted ? null : view.lift(id, press, pointer)
       },
-      pressed: (id) => viewOf(id)?.holdStrip(),
-      released: (panned) => {
-        for (const view of this.#views.values()) view.releaseStrip(panned)
-      },
+      pressed: () => view.holdStrip(),
+      released: (panned) => view.releaseStrip(panned),
     }
   }
 
   /** The card with keyboard focus in an open phone overview, or else the focused window. */
-  #arrangeTarget(): string | null {
+  #arrangeTarget(view: FrameView, signal: AbortSignal): string | null {
     // The overview may have closed since the last frame, or the card's window with it.
     this.#options.engine.frame.flush()
-    for (const view of this.#views.values()) {
-      const card = view.focusedCard
-      if (card !== null) return card
-    }
-    return this.#options.engine.focusedId
-  }
-
-  /** The phone gestures of every output drawn on `doc`, as one drag. */
-  #gestures(doc: Document): CancellableDrag {
-    const views = () =>
-      Array.from(this.#views.values()).filter((view) => view.element.ownerDocument === doc)
-    return {
-      get active() {
-        return views().some((view) => view.gesturing)
-      },
-      cancel: () =>
-        views()
-          .map((view) => view.cancelGestures())
-          .includes(true),
-    }
+    if (signal.aborted) return null
+    return view.focusedCard ?? this.#options.engine.focusedId
   }
 }

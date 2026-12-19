@@ -164,6 +164,12 @@ export interface UpdateWindowCommand {
   readonly constraints?: Partial<WindowConstraints>
 }
 
+export interface BeginResizeCommand {
+  readonly kind: typeof WmCommandKind.BeginResize
+  readonly id: string
+  readonly edge: ResizeEdgeValue
+}
+
 export type WmCommand =
   | AddWindowCommand
   | UpdateWindowCommand
@@ -191,11 +197,7 @@ export type WmCommand =
       readonly id: string
       readonly state: WindowStateKeyValue
     }
-  | {
-      readonly kind: typeof WmCommandKind.BeginResize
-      readonly id: string
-      readonly edge: ResizeEdgeValue
-    }
+  | BeginResizeCommand
   | { readonly kind: typeof WmCommandKind.PointerDelta; readonly dx: number; readonly dy: number }
   | { readonly kind: typeof WmCommandKind.EndInteraction }
   | { readonly kind: typeof WmCommandKind.CancelInteraction }

@@ -424,7 +424,7 @@ export class Terminals {
     if (term.port) term.port.io.output = undefined
     this.#windows.delete(term.id)
     this.#recent = this.#recent.filter((other) => other !== term.id)
-    this.#options.wm.removeWindow(term.id)
+    this.#options.wm.removeWindow(term.id, term.mount)
     this.checkShell()
   }
 

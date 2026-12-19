@@ -612,3 +612,14 @@ describe('Keymap labels', () => {
     expect(titles('mac')).toEqual(['Maximize (⌥ ⇧ M)', 'Full screen (⌥ ⇧ F)', 'Restore (⌥ ⇧ M)'])
   })
 })
+
+test('retiring the binding releases held client keys exactly once through blur', () => {
+  const { h, log } = withClient()
+  key(h, 'keydown', { key: 'x', code: 'KeyX' })
+  h.presentation.abort()
+  key(h, 'keyup', { key: 'x', code: 'KeyX' })
+  h.abort.abort()
+  expect(log.downs).toEqual(['KeyX'])
+  expect(log.blurs).toBe(1)
+  expect(log.ups).toEqual([])
+})

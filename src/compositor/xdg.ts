@@ -5,7 +5,7 @@ import {
   type ConfigureSerial,
   type WindowStateKeyValue,
   type WindowStateSet,
-} from '../wm/contract'
+} from '../wm/core'
 import type { PopupStateSnapshot, Rect, ToplevelRegistration, ToplevelStateSnapshot } from './ports'
 import {
   XdgPositionerAnchor,
