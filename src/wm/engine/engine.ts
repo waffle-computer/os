@@ -35,14 +35,7 @@ import {
   type WindowView,
   type WmFrame,
 } from './frame'
-import {
-  computeWorkArea,
-  formFactorOf,
-  LayoutConst,
-  sameConstraints,
-  sameSize,
-  type Size,
-} from './geometry'
+import { computeWorkArea, formFactorOf, sameConstraints, sameSize, type Size } from './geometry'
 import {
   DismissReason,
   LayerKind,
@@ -532,20 +525,14 @@ export class WmEngine {
     return resized || chosen || settled
   }
 
-  /**
-   * A window that floats free keeps the size its client answers with, whether that is the one it
-   * was asked for or its own. The client already has that size, so it is not configured with it:
-   * two quick resizes would otherwise send it back and forth between them.
-   */
+  /** Echoing a client's own size can send it back and forth between two quick resizes. */
   #followClient(win: WmWindow, committed: Size): boolean {
-    if (requestedFill(win) !== WindowFill.None || this.#resize.windowId === win.id) return false
+    if (requestedFill(win) !== WindowFill.None) return false
     const output = this.#state.floatingDesktop(win)
     const before = output?.floating.getRect(win.id)
     if (!output || !before) return false
-    const frame = {
-      width: committed.width,
-      height: committed.height + LayoutConst.TitleBarHeightPx,
-    }
+    const frame = this.#resize.clientFrameSize(win.id, before, committed)
+    if (!frame) return false
     output.floating.setSize(win.id, frame, win.constraints)
     const after = output.floating.getRect(win.id)!
     // A size outside the window's limits is still asked to fit them, once.

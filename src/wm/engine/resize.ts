@@ -1,5 +1,5 @@
 import { ResizeEdge, WindowKind, type ResizeEdgeValue, type WindowRect } from '../contract'
-import { computeWorkArea } from './geometry'
+import { computeWorkArea, LayoutConst, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
 import { drawnFloatingRect, renderedFloatingRect, type EdgeMove } from './layout-floating'
 import { WindowFill, type ResizeAnchor, type WmWindow } from './model'
@@ -27,6 +27,18 @@ export class FloatingResize {
   /** The window that is being resized. */
   get windowId(): string | null {
     return this.#held?.windowId ?? null
+  }
+
+  /** A dragged edge controls one dimension. At a corner the client controls neither. */
+  clientFrameSize(id: string, stored: Size, committed: Size): Size | null {
+    const edge = this.#held?.windowId === id ? this.#held.edge : ResizeEdge.None
+    const wide = (edge & (ResizeEdge.Left | ResizeEdge.Right)) !== ResizeEdge.None
+    const tall = (edge & (ResizeEdge.Top | ResizeEdge.Bottom)) !== ResizeEdge.None
+    if (wide && tall) return null
+    return {
+      width: wide ? stored.width : committed.width,
+      height: tall ? stored.height : committed.height + LayoutConst.TitleBarHeightPx,
+    }
   }
 
   get anchor(): ResizeAnchor | null {
