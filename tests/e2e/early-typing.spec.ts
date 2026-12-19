@@ -15,6 +15,7 @@ import {
 } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import {
+  BOOT_TIMEOUT_MS,
   confirmBar,
   current,
   follower,
@@ -401,15 +402,27 @@ test('closing a ready Terminal 1 shows how far the second one is', async ({ page
   await expect(status(page)).toContainText('Ready')
 })
 
+// The next boot must be ready before its first window can ask for a terminal.
+async function waitForReboot(page: Page, previous: number | undefined) {
+  await expect
+    .poll(
+      async () => {
+        const state = await sessionState(page)
+        if (state.phase === Phase.Failed) throw new Error(state.message)
+        return state
+      },
+      { timeout: BOOT_TIMEOUT_MS },
+    )
+    .toMatchObject({ phase: Phase.Ready, bootId: previous! + 1 })
+}
+
 test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => {
   await page.goto(shellUrl('/', ShellMode.Desktop))
   await ready(page)
   const { bootId } = await sessionState(page)
   const release = await holdTerminals(page)
   await submit(page, 'reboot')
-  await expect
-    .poll(() => sessionState(page), { timeout: 60_000 })
-    .toMatchObject({ phase: Phase.Ready, bootId: bootId! + 1 })
+  await waitForReboot(page, bootId)
   await enter(page, `echo rebooted >>${LOG}`)
   await release()
   await ready(page)
@@ -525,6 +538,7 @@ test('closing the terminal in front while another opens leaves the typing to the
 
 test('a terminal still opening at a reboot takes nothing into the next boot', async ({ page }) => {
   await openDesktop(page)
+  const { bootId } = await sessionState(page)
   await closeWindow(page, FIRST_TERMINAL)
   const terminals = await queueTerminals(page)
   await page.getByRole('button', { name: 'New terminal', exact: true }).click()
@@ -533,6 +547,7 @@ test('a terminal still opening at a reboot takes nothing into the next boot', as
   await page.locator('.wos-top-launcher').click()
   await page.locator(`.wos-launcher-item[data-item="${LauncherItem.Reboot}"]`).click()
 
+  await waitForReboot(page, bootId)
   // The next boot's Terminal 1 asks, then the old request comes through.
   await terminals.open(1)
   await terminals.open(0)
