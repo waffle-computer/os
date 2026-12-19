@@ -7,8 +7,6 @@ import { OwnerLossReason, type OwnerLoss, type PowerAction, type Runtime } from 
  * loss the runtime reports, so nothing it leaves behind reaches a later attempt.
  */
 export class Attempt {
-  /** First startup only. Waiting for an earlier writer rules out fresh-home creation. */
-  mayInitializeHome = false
   private readonly controller = new AbortController()
   private held?: Runtime
   private ending = false
@@ -19,6 +17,17 @@ export class Attempt {
   private power?: PowerAction
   private reachedReady = false
   private unlock?: () => void
+
+  constructor(private initial = false) {}
+
+  get mayInitializeHome(): boolean {
+    return this.initial && !this.signal.aborted && !this.ending && !this.loss
+  }
+
+  /** A wait for an earlier writer rules out fresh-home creation even after storage opens. */
+  markStorageWait(): void {
+    this.initial = false
+  }
 
   get signal(): AbortSignal {
     return this.controller.signal

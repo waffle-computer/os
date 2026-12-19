@@ -425,9 +425,9 @@ export class Session {
    * publishing the state it starts in, so a close that state prompts ends it. One begun while a
    * close is under way starts aborted.
    */
-  private renew(): Attempt {
+  private renew(initial = false): Attempt {
     this.attempt.abort()
-    this.attempt = new Attempt()
+    this.attempt = new Attempt(initial)
     if (this.closing) this.attempt.abort()
     return this.attempt
   }
@@ -497,15 +497,14 @@ export class Session {
     if (this.closing) await Promise.race([this.closing, aborted(startup.signal)])
     startup.signal.throwIfAborted()
     if (this.closing || !this.belongs(membership)) throw new Error(BOOT_FAILED)
-    const attempt = this.renew()
+    // A repeated start keeps reset pins and messages, but never a first start's eligibility.
+    const { initial, ...plan } = this.plan ?? { message: this.restart }
+    if (initial) this.plan = plan
+    const attempt = this.renew(initial)
     this.ownerTeardown = false
     // Until it leads, the attempt ends when presence stops its start because another tab leads.
     const follow = () => attempt.abort()
     startup.signal.addEventListener('abort', follow, { once: true })
-    // A repeated start keeps reset pins and messages, but never a first start's eligibility.
-    const { initial, ...plan } = this.plan ?? { message: this.restart }
-    attempt.mayInitializeHome = initial === true
-    if (initial) this.plan = plan
     const booting = this.boot(attempt, plan, startup.onStartupStage, membership)
     this.leading = booting
     try {
@@ -954,7 +953,7 @@ export class Session {
       return
     const wait = startupWait(stage, detail)
     if (wait) {
-      attempt.mayInitializeHome = false
+      attempt.markStorageWait()
       this.update(wait)
       return
     }
