@@ -628,28 +628,29 @@ describe('Alt+Shift and a press anywhere in a window', () => {
     }
   })
 
-  test('with a second button, the press is over only once both are up', () => {
-    const right = { button: 2, detail: 1 }
-    for (const x of [300, 600]) {
-      const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
-      const { canvas, events, send } = app(h, 'c1')
-      send('pointerdown', 300)
-      if (x !== 300) send('pointermove', x)
-      // Only the first button to go down and the last to come up are a press and a release.
-      send('pointermove', x, { button: 2, buttons: 3 })
-      canvas.dispatchEvent(new FakeEvent('mousedown', right))
-      send('pointermove', x, { button: 0, buttons: 2 })
-      canvas.dispatchEvent(new FakeEvent('click', { detail: 1 }))
-      expect(h.held).toBeNull()
-      send('pointermove', x + 10, { button: -1, buttons: 2 })
-      send('wheel', x)
-      send('pointerup', x, { button: 2, buttons: 0 })
-      expect(events).toEqual([])
-      send('pointermove', x, { button: -1, buttons: 0 })
-      send('pointerdown', x, { altKey: false })
-      expect(events).toEqual(['pointermove', 'pointerdown'])
-    }
-  })
+  // The first button to come up is a move to the others, but WebKit calls it a release.
+  for (const released of ['pointermove', 'pointerup']) {
+    test(`with two buttons, the press is over once both are up, the first with a ${released}`, () => {
+      for (const x of [300, 600]) {
+        const h = open(LayoutMode.Scrolling, ['c1', 'c2'])
+        const { canvas, events, send } = app(h, 'c1')
+        send('pointerdown', 300)
+        if (x !== 300) send('pointermove', x)
+        send('pointermove', x, { button: 2, buttons: 3 })
+        canvas.dispatchEvent(new FakeEvent('mousedown', { button: 2, detail: 1 }))
+        send(released, x, { button: 0, buttons: 2 })
+        canvas.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+        expect(h.held).toBeNull()
+        send('pointermove', x + 10, { button: -1, buttons: 2 })
+        send('wheel', x)
+        send('pointerup', x, { button: 2, buttons: 0 })
+        expect(events).toEqual([])
+        send('pointermove', x, { button: -1, buttons: 0 })
+        send('pointerdown', x, { altKey: false })
+        expect(events).toEqual(['pointermove', 'pointerdown'])
+      }
+    })
+  }
 
   test('a button that comes up outside the page ends the press with the next move', () => {
     const h = open(LayoutMode.Scrolling, ['c1', 'c2'])

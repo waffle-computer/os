@@ -544,8 +544,9 @@ export class PointerSensor implements EventListenerObject {
     if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, pointOf(event))
     this.#release(pointerId, false)
     if (this.#grab?.pointerId !== pointerId) return
-    // Its click is the window manager's too, and comes after this.
-    this.#grab.down = false
+    // Its click is the window manager's too, and comes after this. WebKit sends a pointerup for each
+    // button, also while another is down.
+    this.#grab.down = event.buttons !== 0
     event.stopPropagation()
   }
 
