@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { LayoutConst, LayoutMode, type WindowRect } from '../../src/wm'
-import { screen } from './console'
+import { rendered, screen } from './console'
 import {
   announcement,
   expectRect,
@@ -393,6 +393,36 @@ for (const first of ['left', 'right'] as const) {
 
 test.describe('on a tablet', () => {
   test.use({ hasTouch: true })
+
+  test('a mouse drop survives the shortcut row appearing and disappearing', async ({ page }) => {
+    const desktop = await openDesktop(page)
+    const client = await openClient(page)
+    const keys = page.locator('#keys')
+    await expect(keys).toBeHidden()
+    const start = await rectOf(page, client)
+    const terminal = await rectOf(page, FIRST_TERMINAL)
+    const from = await take(page, client)
+
+    // Switch while held so even a fast compositor delivers the row change during the drag.
+    await page.keyboard.press('Alt+Shift+KeyL')
+    await expect(keys).toBeVisible()
+    await rendered(page)
+    await page.mouse.move(from.x - 120, from.y + 48)
+    await page.mouse.up()
+    await expectNoDrag(page)
+    await expectRect(page, client, { ...start, x: start.x - 120, y: start.y + 48 })
+    expect((await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
+
+    const next = await take(page, FIRST_TERMINAL)
+    await page.keyboard.press('Alt+Shift+KeyL')
+    await expect(keys).toBeHidden()
+    await rendered(page)
+    await page.mouse.move(next.x + 80, next.y + 40)
+    await page.mouse.up()
+    await expectNoDrag(page)
+    await expectRect(page, FIRST_TERMINAL, { ...terminal, x: terminal.x + 80, y: terminal.y + 40 })
+    expect((await snapshot(page)).focusedId).toBe(client)
+  })
 
   test('a hold on a title bar picks its window up', async ({ page }) => {
     const desktop = await openDesktop(page)

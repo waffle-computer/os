@@ -380,6 +380,24 @@ describe('The strip under a held window', () => {
 })
 
 describe('Windows that change during a drag', () => {
+  test('the keyboard changes the drop bounds without ending the drag', () => {
+    const h = open(LayoutMode.Floating, ['c1'])
+    const { from, move, up } = take(h, 'c1')
+    const x = from.x + 80
+    const y = DEFAULT_VIEWPORT.height - 20
+    move(x, y)
+    const inset = 90
+    h.engine.run([viewportTo({ ...DEFAULT_VIEWPORT, keyboardInsetBottom: inset })])
+    h.engine.frame.flush()
+    const top = DEFAULT_VIEWPORT.height - inset - LayoutConst.TitleBarHeightPx
+    expect(h.held).toBe('c1')
+    expect(pose(h, 'c1').y).toBe(top)
+    up(x, y)
+    expect(rectOf(h, 'c1')).toMatchObject({ x: x - GRIP.x, y: top })
+    expect(h.log.reports).toHaveLength(1)
+    h.abort.abort()
+  })
+
   test('a queued layout change cancels the drag before the release can place it', () => {
     const h = open(LayoutMode.Floating, ['c1', 'c2'])
     const { from, move, up } = take(h, 'c1')
@@ -450,6 +468,17 @@ describe('Windows that change during a drag', () => {
       name: 'another desktop size',
       in: LAYOUTS,
       commands: [viewportTo({ ...DEFAULT_VIEWPORT, height: 500 })],
+    },
+    {
+      name: 'a taller desktop with the same usable height',
+      in: LAYOUTS,
+      commands: [
+        viewportTo({
+          ...DEFAULT_VIEWPORT,
+          height: DEFAULT_VIEWPORT.height + 60,
+          keyboardInsetBottom: 60,
+        }),
+      ],
     },
     {
       name: 'a desktop as small as a phone',
