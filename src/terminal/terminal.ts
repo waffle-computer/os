@@ -103,11 +103,11 @@ function sharedEmulator(): Promise<GhosttyRuntime> {
 }
 
 export async function openTerminal(container: HTMLElement, callbacks: Callbacks) {
-  const runtime = await sharedEmulator()
+  // Not awaited first, so that the renderer downloads while the emulator does.
   const terminal = await Terminal.create({
     appearance: { font },
     clipboardWrite: () => DENY,
-    runtime: { kind: 'borrowed', runtime },
+    runtime: { kind: 'borrowed', runtime: sharedEmulator() },
   })
   try {
     terminal.setAccessibleLabel('Waffle OS terminal')

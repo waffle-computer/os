@@ -8,8 +8,9 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
+import { openWithoutTerminal } from './early'
 import { freeMemories } from './memories'
-import { current, screen, test } from './workspace'
+import { current, ready, screen, test } from './workspace'
 
 async function closeWindow(page: Page, id: string) {
   await windowFrame(page, id).locator('.wos-win-close').click()
@@ -46,6 +47,16 @@ test('a terminal window costs one WebAssembly memory and gives it back', async (
 
   for (const id of opened.toReversed()) await closeWindow(page, id)
   await expect.poll(() => freeMemories(page)).toBe(before)
+})
+
+test('the first terminal requests its renderer before the emulator has loaded', async ({
+  page,
+}) => {
+  const renderer = page.waitForRequest('**/assets/renderer-*.js')
+  const emulator = await openWithoutTerminal(page)
+  await renderer
+  emulator.release()
+  await ready(page)
 })
 
 test('terminals on one emulator keep their own screens', async ({ page }) => {
