@@ -1,4 +1,5 @@
 import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/core'
+import type { PopupRules } from './popup-placement'
 import type { BufferHold } from './surface'
 
 export const FdKind = {
@@ -194,9 +195,31 @@ export interface PopupStateSnapshot {
   readonly surfaceId: number
   readonly surfaceIncarnation: number
   readonly popupId: number
-  readonly parentSurfaceId: number | null
-  readonly geometry: Rect
+  readonly popupIncarnation: number
+  readonly parentSurfaceId: number
+  readonly parentSurfaceIncarnation: number
   readonly grabbed: boolean
+}
+
+/** Tells a popup from a later one that has its id. */
+export interface PopupTarget {
+  readonly connectionGen: number
+  readonly popupId: number
+  readonly popupIncarnation: number
+}
+
+/** Asks the page where a popup goes: only the page knows where its parent is. */
+export interface PopupPlacementRequest extends PopupTarget {
+  readonly rules: PopupRules
+  /** Names the `reposition` that asks for it, or `null` for a popup that opens. */
+  readonly token: number | null
+}
+
+export interface PopupPlacement extends PopupTarget {
+  /** From the window geometry of its parent. */
+  readonly geometry: Rect
+  /** The token of the request, or `null` also when the page places the popup again by itself. */
+  readonly token: number | null
 }
 
 export interface CursorUpdateEvent {
@@ -273,6 +296,11 @@ export interface CompositorSink {
     edges: number,
   ): void
   onPopupRegistered?(snapshot: PopupStateSnapshot): void
+  /**
+   * `WaylandConnection.popupPlaced` is the answer. The surface is that of the window which the popup
+   * opened from, by way of other popups or not.
+   */
+  onPopupPlacementRequested?(request: PopupPlacementRequest, windowKey: string): void
   onPopupUnmapped?(connectionGen: number, popupId: number): void
   onCursorUpdated?(event: CursorUpdateEvent): void
   onSelectionChanged?(event: SelectionOfferEvent): void

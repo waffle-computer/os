@@ -7,11 +7,9 @@ import {
   type WindowStateSet,
 } from '../wm/core'
 import type { PopupStateSnapshot, Rect, ToplevelRegistration, ToplevelStateSnapshot } from './ports'
+import type { PopupRules } from './popup-placement'
 import {
-  XdgPositionerAnchor,
-  XdgPositionerConstraintAdjustment,
   XdgPositionerError,
-  XdgPositionerGravity,
   XdgSurfaceError,
   XdgToplevelError,
   XdgWmBaseError,
@@ -26,215 +24,35 @@ import { ProtocolError } from './wire'
 
 export interface XdgPositionerState {
   readonly id: number
-  width: number
-  height: number
-  anchorX: number
-  anchorY: number
-  anchorWidth: number
-  anchorHeight: number
-  anchor: number
-  gravity: number
-  constraintAdjustment: number
-  offsetX: number
-  offsetY: number
-  reactive: boolean
+  rules: PopupRules
 }
 
-export function createPositionerState(id: number): XdgPositionerState {
-  return {
-    id,
-    width: 0,
-    height: 0,
-    anchorX: 0,
-    anchorY: 0,
-    anchorWidth: 0,
-    anchorHeight: 0,
-    anchor: XdgPositionerAnchor.None,
-    gravity: XdgPositionerGravity.None,
-    constraintAdjustment: XdgPositionerConstraintAdjustment.None,
-    offsetX: 0,
-    offsetY: 0,
-    reactive: false,
-  }
-}
-
-export function validatePositionerComplete(pos: XdgPositionerState, callerId: number): void {
-  if (pos.width <= 0 || pos.height <= 0) {
-    throw new ProtocolError(
-      callerId,
-      XdgWmBaseError.InvalidPositioner,
-      'xdg_positioner missing valid size',
-    )
-  }
-  if (pos.anchorWidth < 0 || pos.anchorHeight < 0) {
-    throw new ProtocolError(
-      callerId,
-      XdgWmBaseError.InvalidPositioner,
-      'xdg_positioner has negative anchor rect dimensions',
-    )
-  }
+/** What a popup takes from its positioner. The client may go on to change or destroy that one. */
+export function requireCompleteRules({ rules }: XdgPositionerState, callerId: number): PopupRules {
+  if (rules.width > 0 && rules.height > 0) return rules
+  throw new ProtocolError(
+    callerId,
+    XdgWmBaseError.InvalidPositioner,
+    'xdg_positioner missing valid size',
+  )
 }
 
 export function setPositionerSize(pos: XdgPositionerState, width: number, height: number): void {
   if (width <= 0 || height <= 0) {
     throw new ProtocolError(pos.id, XdgPositionerError.InvalidInput, 'positioner size must be > 0')
   }
-  pos.width = width
-  pos.height = height
+  pos.rules = { ...pos.rules, width, height }
 }
 
-export function setPositionerAnchorRect(
-  pos: XdgPositionerState,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-): void {
-  if (width < 0 || height < 0) {
+export function setPositionerAnchorRect(pos: XdgPositionerState, anchorRect: Rect): void {
+  if (anchorRect.width < 0 || anchorRect.height < 0) {
     throw new ProtocolError(
       pos.id,
       XdgPositionerError.InvalidInput,
       'positioner anchor rect dimensions must be >= 0',
     )
   }
-  pos.anchorX = x
-  pos.anchorY = y
-  pos.anchorWidth = width
-  pos.anchorHeight = height
-}
-
-function anchorPointX(pos: XdgPositionerState): number {
-  const a = pos.anchor
-  if (
-    a === XdgPositionerAnchor.Left ||
-    a === XdgPositionerAnchor.TopLeft ||
-    a === XdgPositionerAnchor.BottomLeft
-  ) {
-    return pos.anchorX
-  }
-  if (
-    a === XdgPositionerAnchor.Right ||
-    a === XdgPositionerAnchor.TopRight ||
-    a === XdgPositionerAnchor.BottomRight
-  ) {
-    return pos.anchorX + pos.anchorWidth
-  }
-  return pos.anchorX + Math.trunc(pos.anchorWidth / 2)
-}
-
-function anchorPointY(pos: XdgPositionerState): number {
-  const a = pos.anchor
-  if (
-    a === XdgPositionerAnchor.Top ||
-    a === XdgPositionerAnchor.TopLeft ||
-    a === XdgPositionerAnchor.TopRight
-  ) {
-    return pos.anchorY
-  }
-  if (
-    a === XdgPositionerAnchor.Bottom ||
-    a === XdgPositionerAnchor.BottomLeft ||
-    a === XdgPositionerAnchor.BottomRight
-  ) {
-    return pos.anchorY + pos.anchorHeight
-  }
-  return pos.anchorY + Math.trunc(pos.anchorHeight / 2)
-}
-
-function applyGravityX(x: number, width: number, gravity: number): number {
-  if (
-    gravity === XdgPositionerGravity.Left ||
-    gravity === XdgPositionerGravity.TopLeft ||
-    gravity === XdgPositionerGravity.BottomLeft
-  ) {
-    return x - width
-  }
-  if (
-    gravity === XdgPositionerGravity.Right ||
-    gravity === XdgPositionerGravity.TopRight ||
-    gravity === XdgPositionerGravity.BottomRight
-  ) {
-    return x
-  }
-  return x - Math.trunc(width / 2)
-}
-
-function applyGravityY(y: number, height: number, gravity: number): number {
-  if (
-    gravity === XdgPositionerGravity.Top ||
-    gravity === XdgPositionerGravity.TopLeft ||
-    gravity === XdgPositionerGravity.TopRight
-  ) {
-    return y - height
-  }
-  if (
-    gravity === XdgPositionerGravity.Bottom ||
-    gravity === XdgPositionerGravity.BottomLeft ||
-    gravity === XdgPositionerGravity.BottomRight
-  ) {
-    return y
-  }
-  return y - Math.trunc(height / 2)
-}
-
-function clampAxis(
-  pos: number,
-  size: number,
-  minBound: number,
-  maxBound: number,
-  allowSlide: boolean,
-  allowResize: boolean,
-): { pos: number; size: number } {
-  let nextPos = pos
-  let nextSize = size
-  if (allowSlide) {
-    if (nextPos + nextSize > maxBound) nextPos = maxBound - nextSize
-    if (nextPos < minBound) nextPos = minBound
-  }
-  if (allowResize) {
-    if (nextPos < minBound) {
-      nextSize -= minBound - nextPos
-      nextPos = minBound
-    }
-    if (nextPos + nextSize > maxBound) {
-      nextSize = maxBound - nextPos
-    }
-    if (nextSize < 1) nextSize = 1
-  }
-  return { pos: nextPos, size: nextSize }
-}
-
-export function computePopupGeometry(
-  pos: XdgPositionerState,
-  parentOriginX: number,
-  parentOriginY: number,
-  workArea: Rect,
-): Rect {
-  const rawX = applyGravityX(anchorPointX(pos), pos.width, pos.gravity) + pos.offsetX
-  const rawY = applyGravityY(anchorPointY(pos), pos.height, pos.gravity) + pos.offsetY
-  const adj = pos.constraintAdjustment
-  const minRelX = workArea.x - parentOriginX
-  const maxRelX = workArea.x + workArea.width - parentOriginX
-  const minRelY = workArea.y - parentOriginY
-  const maxRelY = workArea.y + workArea.height - parentOriginY
-
-  const horiz = clampAxis(
-    rawX,
-    pos.width,
-    minRelX,
-    maxRelX,
-    (adj & XdgPositionerConstraintAdjustment.SlideX) !== 0,
-    (adj & XdgPositionerConstraintAdjustment.ResizeX) !== 0,
-  )
-  const vert = clampAxis(
-    rawY,
-    pos.height,
-    minRelY,
-    maxRelY,
-    (adj & XdgPositionerConstraintAdjustment.SlideY) !== 0,
-    (adj & XdgPositionerConstraintAdjustment.ResizeY) !== 0,
-  )
-  return { x: horiz.pos, y: vert.pos, width: horiz.size, height: vert.size }
+  pos.rules = { ...pos.rules, anchorRect }
 }
 
 export interface XdgWmBaseState {
@@ -264,8 +82,10 @@ export interface XdgSurfaceState {
   pendingConfigures: PendingConfigure[]
   initialConfigureSent: boolean
   initialAcked: boolean
-  /** The window manager's serial of the configure this surface's next commit answers. */
-  answers: ConfigureSerial
+  /** The window manager's serial of the last configure that the client has agreed to. */
+  accepted: ConfigureSerial
+  /** The same for the last one that a commit has answered. */
+  answered: ConfigureSerial
   /** What the client asked for with `set_window_geometry`, until a commit takes it. */
   pendingGeometry: Rect | null
   /** What the client set as its window, or `null` while that is all its surfaces cover. */
@@ -297,8 +117,11 @@ const NO_LIMITS: SizeLimits = { minWidth: 0, minHeight: 0, maxWidth: 0, maxHeigh
 
 export interface XdgToplevelState {
   readonly id: number
-  /** Tells it from a later one that the client gives the same id. */
-  readonly incarnation: number
+  /**
+   * Tells the window from a later one with the same id. A client may also unmap its window and open
+   * the next one on the same object.
+   */
+  incarnation: number
   readonly xdgSurface: XdgSurfaceState
   destroyed: boolean
   title: string
@@ -330,16 +153,25 @@ export function sameToplevelConfigure(
 
 export interface XdgPopupState {
   readonly id: number
+  /** Tells the popup from a later one with the same id, or on the same object. */
+  incarnation: number
   readonly xdgSurface: XdgSurfaceState
-  readonly parent: XdgSurfaceState | null
+  readonly parent: XdgSurfaceState
   destroyed: boolean
-  /** Where the client last asked it to be, which the next configure says. */
-  geometry: Rect
-  /** Names the `reposition` that asked for that, until a configure has told the client. */
+  /** The client was told to destroy it. Until then it shows nothing, whatever the client draws. */
+  dismissed: boolean
+  /** Where the client last asked it to be. */
+  rules: PopupRules
+  /** Names the `reposition` that asked for that, until the page has been asked for the place. */
   repositionToken: number | null
   /** Where the configure puts it that this popup's next commit answers. */
   accepted: Rect | null
   grabbed: boolean
+}
+
+/** The window that the popup opened from, or the popup which opened from it. */
+export function windowOf({ parent }: XdgPopupState): XdgSurfaceState {
+  return parent.popup ? windowOf(parent.popup) : parent
 }
 
 /**
@@ -384,7 +216,8 @@ export function createXdgSurface(
     pendingConfigures: [],
     initialConfigureSent: false,
     initialAcked: false,
-    answers: NO_CONFIGURE,
+    accepted: NO_CONFIGURE,
+    answered: NO_CONFIGURE,
     pendingGeometry: null,
     setGeometry: null,
   }
@@ -446,17 +279,29 @@ export function setToplevelParent(
   toplevel.parent = parent
 }
 
+/**
+ * `parent` is `null` if another protocol is to name it, and there is none that does. One that has
+ * a role object comes before the popup, so no popup opens from itself, however far down.
+ */
 export function createXdgPopup(
   id: number,
   xdgSurface: XdgSurfaceState,
   parent: XdgSurfaceState | null,
-  geometry: Rect,
+  rules: PopupRules,
+  incarnation: number,
 ): XdgPopupState {
   if (xdgSurface.toplevel || xdgSurface.popup) {
     throw new ProtocolError(
       xdgSurface.id,
       XdgSurfaceError.AlreadyConstructed,
       `xdg_surface ${xdgSurface.id} already has a role object`,
+    )
+  }
+  if (!parent?.toplevel && !parent?.popup) {
+    throw new ProtocolError(
+      xdgSurface.wmBase.id,
+      XdgWmBaseError.InvalidPopupParent,
+      `the parent of xdg_popup ${id} is no window or popup`,
     )
   }
   assignSurfaceRole(
@@ -468,16 +313,23 @@ export function createXdgPopup(
   )
   const popup: XdgPopupState = {
     id,
+    incarnation,
     xdgSurface,
     parent,
     destroyed: false,
-    geometry,
+    dismissed: false,
+    rules,
     repositionToken: null,
     accepted: null,
     grabbed: false,
   }
   xdgSurface.popup = popup
   return popup
+}
+
+/** Whether the page has this window or popup, so that popups can open from it. */
+export function canHavePopups({ surface, initialConfigureSent, popup }: XdgSurfaceState): boolean {
+  return initialConfigureSent && !surface.destroyed && !popup?.dismissed
 }
 
 export function setXdgWindowGeometry(
@@ -508,7 +360,7 @@ export function ackXdgConfigure(xdgSurface: XdgSurfaceState, serial: number) {
   }
   const accepted = xdgSurface.pendingConfigures[idx]!
   xdgSurface.pendingConfigures.splice(0, idx + 1)
-  xdgSurface.answers = accepted.wmSerial
+  xdgSurface.accepted = accepted.wmSerial
   if (xdgSurface.popup) xdgSurface.popup.accepted = accepted.popupGeometry
   xdgSurface.initialAcked = true
   return accepted
@@ -538,8 +390,9 @@ export function validateXdgCommitBeforeApply(xdgSurface: XdgSurfaceState): XdgCo
     return { needsInitialConfigure: false, willUnmap: true }
   }
   // A commit between two role objects opens no window, so the next one still needs its own.
-  const hasRoleObject = xdgSurface.toplevel !== null || xdgSurface.popup !== null
-  if (!xdgSurface.initialConfigureSent && hasRoleObject) {
+  const { toplevel, popup } = xdgSurface
+  const canOpen = toplevel !== null || (popup !== null && !popup.dismissed)
+  if (!xdgSurface.initialConfigureSent && canOpen) {
     xdgSurface.initialConfigureSent = true
     return { needsInitialConfigure: true, willUnmap: false }
   }
@@ -620,8 +473,9 @@ export function snapshotPopup(connectionGen: number, popup: XdgPopupState): Popu
     surfaceId: popup.xdgSurface.surface.id,
     surfaceIncarnation: popup.xdgSurface.surface.incarnation,
     popupId: popup.id,
-    parentSurfaceId: popup.parent ? popup.parent.surface.id : null,
-    geometry: popup.geometry,
+    popupIncarnation: popup.incarnation,
+    parentSurfaceId: popup.parent.surface.id,
+    parentSurfaceIncarnation: popup.parent.surface.incarnation,
     grabbed: popup.grabbed,
   }
 }

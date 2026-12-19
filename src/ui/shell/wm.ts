@@ -117,6 +117,7 @@ export class ShellWm {
       registerLayerElement: (layerId, element, signal) =>
         this.views.registerLayerElement(layerId, element, signal),
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
+      placeOf: (windowId) => this.views.placeOf(windowId),
     }
     const output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
     this.keys = output.present({ footer }, signal)

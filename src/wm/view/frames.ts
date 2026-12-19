@@ -47,6 +47,17 @@ export interface FrameViewActions {
   shortcut(command: WmShortcutValue): string | null
 }
 
+/**
+ * Where the corner of a window's mount is on the page. The window may still slide, fade or be dragged:
+ * this is where it belongs.
+ */
+export interface WindowPlace {
+  /** As the strip is scrolled now. */
+  readonly now: Point
+  /** As the strip will be scrolled once nothing moves it any more. */
+  readonly atRest: Point
+}
+
 /** Title-bar control labels with their shortcuts. */
 interface ControlTitles {
   readonly fullscreen: string
@@ -85,6 +96,8 @@ const FrameDomEvent = {
   Click: 'click',
   DoubleClick: 'dblclick',
   FocusIn: 'focusin',
+  Scroll: 'scroll',
+  ScrollEnd: 'scrollend',
 } as const
 
 /** `data-wm-scroll` on the layer: whether the user may scroll the Scrolling strip. */
@@ -95,6 +108,7 @@ const LayerScroll = {
 
 /** Frames that slide carry the motion, so the strip under them jumps to its new scroll. */
 const SCROLL_JUMP: ScrollBehavior = 'instant'
+const SCROLL_AS_STYLED: ScrollBehavior = 'auto'
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
 
@@ -331,6 +345,8 @@ export class FrameView {
   /** The frame that is drawn, and this output in it. */
   #frame: WmFrame | null = null
   #output: OutputView | null = null
+  /** Where the strip is scrolling to, or `null` while it stays where the user left it. */
+  #scrollTarget: number | null = null
   /** The window the pointer holds, and then how it was let go, until that is drawn. */
   #drag: WindowDrag | null = null
   #landing: Landing | null = null
@@ -367,6 +383,8 @@ export class FrameView {
     layer.inert = true
     layer.style.visibility = 'hidden'
     this.#layer = layer
+    layer.addEventListener(FrameDomEvent.Scroll, () => this.#onScroll(), { signal: lifetime })
+    layer.addEventListener(FrameDomEvent.ScrollEnd, () => this.#onScrollEnd(), { signal: lifetime })
     root.append(layer)
   }
 
@@ -401,6 +419,27 @@ export class FrameView {
     layer.inert = false
     layer.style.visibility = ''
     signal.addEventListener('abort', () => this.#pause(), { once: true })
+  }
+
+  /** Where a window's mount is on the page, or `null` if it is not here. */
+  placeOf(id: string): WindowPlace | null {
+    const nodes = this.#frames.get(id)
+    if (!nodes?.view) return null
+    const { frame, body, mount, view } = nodes
+    const origin = this.#layer.getBoundingClientRect()
+    const x = origin.left + view.rect.x + frame.clientLeft + body.offsetLeft + mount.offsetLeft
+    const y = origin.top + view.rect.y + frame.clientTop + body.offsetTop + mount.offsetTop
+    return {
+      now: { x: x - this.#layer.scrollLeft, y },
+      atRest: { x: x - this.#restingScroll, y },
+    }
+  }
+
+  /** Where the strip is scrolled to once nothing moves it any more. A drag ends at the front window. */
+  get #restingScroll(): number {
+    const isDue = this.#drag !== null || this.#landing !== null || this.#scrollOwed
+    if (isDue) return this.#output?.scrollLeft ?? 0
+    return this.#scrollTarget ?? this.#layer.scrollLeft
   }
 
   /** Opens or closes the phone overview; `false` where windows are not presented one at a time. */
@@ -526,10 +565,10 @@ export class FrameView {
 
   /** The strip goes to the front window if that changed meanwhile, unless the browser pans it. */
   releaseStrip(panned: boolean): void {
-    const owed = this.#stripHeld && this.#scrollOwed && !panned
+    const owed = this.#stripHeld && this.#scrollOwed
     this.#freeStrip()
     if (!owed) return
-    this.#layer.scrollLeft = this.#output?.scrollLeft ?? 0
+    if (!panned) this.#scrollTo(this.#output?.scrollLeft ?? 0, SCROLL_AS_STYLED)
     this.#actions.layoutApplied()
   }
 
@@ -657,13 +696,27 @@ export class FrameView {
    */
   #applyScroll(output: OutputView, pass: RenderPass): number {
     const target = output.scrollLeft ?? 0
-    const layer = this.#layer
-    if (pass.slides.length > 0 || pass.landing || output.scrollPinned) {
-      layer.scrollTo({ left: target, behavior: SCROLL_JUMP })
-    } else {
-      layer.scrollLeft = target
-    }
+    const jumps = pass.slides.length > 0 || pass.landing !== null || output.scrollPinned
+    this.#scrollTo(target, jumps ? SCROLL_JUMP : SCROLL_AS_STYLED)
     return target - pass.scrollBefore
+  }
+
+  #scrollTo(left: number, behavior: ScrollBehavior): void {
+    this.#layer.scrollTo({ left, behavior })
+    this.#scrollTarget = left
+    this.#onScroll()
+  }
+
+  #onScroll(): void {
+    const target = this.#scrollTarget
+    if (target !== null && Math.abs(this.#layer.scrollLeft - target) < 1) this.#scrollTarget = null
+  }
+
+  /** The user has stopped the strip on its way. */
+  #onScrollEnd(): void {
+    if (this.#scrollTarget === null) return
+    this.#scrollTarget = null
+    this.#actions.layoutApplied()
   }
 
   /** Writes one window; a slide it should play is queued on the pass to start after scroll. */
@@ -776,6 +829,8 @@ export class FrameView {
     phone?.dispose(this.#frame)
     for (const nodes of this.#frames.values()) this.#motion.stop(nodes.frame)
     this.#motion.finishExits()
+    // Popups live outside the layer. The attached output still reports its visibility.
+    if (!this.#lifetime.aborted) this.#actions.layoutApplied()
   }
 
   dispose(): void {

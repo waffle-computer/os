@@ -16,15 +16,16 @@ import {
 } from '../../../src/compositor/worker-protocol'
 import type { DisplayHostGpuClient, WaylandRuntimePort } from '../../../src/session/wayland'
 import {
+  DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
   NO_CONFIGURE,
   WmEngine,
-  type WmViews,
   type WmCommand,
   type WmCommandKindValue,
 } from '../../../src/wm'
-import { FakeDocument, stubGlobalWindow } from '../wm/fake-dom'
+import { FakeDocument, stubGlobalWindow, type FakeElement } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
+import { Desktop, DESKTOP_VIEWPORT } from './desktop'
 import { FakeDisplay } from './fake-display'
 import { WorkerTurns } from './worker-turns'
 
@@ -41,9 +42,10 @@ export interface HostHarness {
   /** Every command batch the host ran, by command kind. */
   readonly runs: WmCommandKindValue[][]
   readonly mounts: Map<string, HTMLElement>
-  readonly windows: { views?: WmViews }
   readonly posted: WorkerInMessage[]
   readonly display: FakeDisplay
+  /** What draws the windows, if the test asked for that. */
+  readonly desktop: Desktop | null
   /** What the host reported as an error, in order. */
   readonly errors: string[]
   /** Hands the host a message in its turn, as the worker does. */
@@ -52,7 +54,16 @@ export interface HostHarness {
   readonly receive: (message: WorkerOutMessage) => void
   readonly openGpuClient: (client: DisplayHostGpuClient) => void
   readonly flush: () => Promise<void>
+  /** Where the window manager puts the windows that open. */
+  windowsAt: PagePoint
+  /** How far from its place each window is drawn, as while it opens. */
+  windowDrift: PagePoint
   readonly dispose: () => void
+}
+
+export interface PagePoint {
+  readonly x: number
+  readonly y: number
 }
 
 export function makeSnapshot(patch: Partial<ToplevelStateSnapshot> = {}): ToplevelStateSnapshot {
@@ -126,6 +137,10 @@ export interface HostHarnessOptions extends Pick<
 > {
   /** Hears which commits the host is done with, for a worker that keeps the turns. */
   readonly onCommitDone?: (commitId: number) => void
+  /** Hears that the host has another message for the worker. */
+  readonly onPosted?: (message: WorkerInMessage) => void
+  /** Leaves the windows to the real window manager. Without it, they all open at `windowsAt`. */
+  readonly hasDesktop?: boolean
 }
 
 export function createHostHarness(
@@ -137,39 +152,56 @@ export function createHostHarness(
   const doc = page instanceof FakeDocument ? page : new FakeDocument()
   const container = doc.createElement('div')
   const overlayRoot = doc.createElement('div')
+  const stage = doc.createElement('div')
+  doc.body.append(stage, overlayRoot)
   const runs: WmCommandKindValue[][] = []
   const mounts = new Map<string, HTMLElement>()
-  const windows: HostHarness['windows'] = {}
   const posted: WorkerInMessage[] = []
   const hostRef: { current: CompositorHost | null } = { current: null }
+  const clock = new ManualClock()
   const engine = new WmEngine(
     {
       configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
-      focusChanged: () => {},
-      focusRefreshed: () => {},
+      // Every window that opens gets the focus, and the window manager draws it right then.
+      focusChanged: () => drawWindows(),
+      focusRefreshed: () => desktop?.draw(),
       closeRequested: (id) => {
         hostRef.current?.handleWindowCloseRequested(id)
       },
       layerDismissed: (layer) => hostRef.current?.handleLayerDismissed(layer),
       arranged: () => {},
     },
-    { clock: new ManualClock() },
+    { clock, viewport: options.hasDesktop ? DESKTOP_VIEWPORT : DEFAULT_VIEWPORT },
   )
+  const desktop = options.hasDesktop
+    ? new Desktop(engine, clock, stage, {
+        layoutApplied: () => hostRef.current?.handleLayoutReported(),
+        windowHeld: (id) => hostRef.current?.handleWindowHeld(id),
+      })
+    : null
   const wm: CompositorWmPort = {
     run: (commands: readonly WmCommand[]) => {
       runs.push(commands.map((command) => command.kind))
       engine.run(commands)
     },
     registerMount: (id, element) => {
-      windows.views?.registerMount(id, element)
+      desktop?.registerMount(id, element)
       mounts.set(id, element)
     },
     unregisterMount: (id, element) => {
-      windows.views?.unregisterMount(id, element)
+      desktop?.unregisterMount(id, element)
       if (mounts.get(id) === element) mounts.delete(id)
     },
     registerLayerElement: () => {},
     adopt: () => false,
+    placeOf: (id) => {
+      if (desktop) return desktop.placeOf(id)
+      const element = mounts.get(id)
+      if (!element?.isConnected) return null
+      const { left: x, top: y } = element.getBoundingClientRect()
+      const { windowDrift } = harness
+      return { now: { x, y }, atRest: { x: x - windowDrift.x, y: y - windowDrift.y } }
+    },
   }
 
   let onGpuClientOpen: ((client: DisplayHostGpuClient) => void) | null = null
@@ -199,6 +231,7 @@ export function createHostHarness(
     postMessage(message: WorkerInMessage) {
       if (message.type !== WorkerInType.CommitDone) {
         posted.push(message)
+        options.onPosted?.(message)
         return
       }
       turns.done(message.commitId)
@@ -230,30 +263,55 @@ export function createHostHarness(
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
 
+  const drawWindows = () => {
+    if (desktop) {
+      desktop.draw()
+      return
+    }
+    const { x, y } = harness.windowsAt
+    const windows = Array.from(mounts.values()) as unknown as FakeElement[]
+    for (const element of windows.filter((window) => !window.isConnected)) {
+      element.getBoundingClientRect = () => {
+        const { windowDrift } = harness
+        return { left: x + windowDrift.x, top: y + windowDrift.y, width: 0, height: 0 }
+      }
+      const frame = doc.createElement('div')
+      frame.append(element)
+      stage.append(frame)
+    }
+    host.handleLayoutReported()
+  }
+
   const dispose = () => {
     host.dispose()
+    desktop?.dispose()
+    stage.remove()
+    overlayRoot.remove()
     channelA.port1.close()
     channelA.port2.close()
     channelB.port1.close()
     channelB.port2.close()
   }
 
-  return {
+  const harness: HostHarness = {
     host,
     overlay: overlayRoot as unknown as HTMLElement,
     engine,
     runs,
     mounts,
-    windows,
     posted,
     display,
+    desktop,
     errors,
     deliver: (message) => turns.deliver(message),
     receive,
     openGpuClient: (client) => onGpuClientOpen?.(client),
     flush,
+    windowsAt: { x: 0, y: 0 },
+    windowDrift: { x: 0, y: 0 },
     dispose,
   }
+  return harness
 }
 
 /** Registers toplevel 20 and maps it with a 320x240 SHM buffer. */

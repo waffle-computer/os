@@ -7,7 +7,7 @@ import {
 } from '../../../src/compositor/index'
 import { ResizeEdge, WindowStateKey, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { GpuPainter } from './gpu-painter'
-import { installPage, layer, type Page } from './page-harness'
+import { installDrawnPage, installPage, layer, type Page } from './page-harness'
 import {
   ackConfigure,
   CLIENT,
@@ -96,12 +96,7 @@ describe('a window whose first WebGPU frame was lost before its commit', () => {
 })
 
 describe('a window with a new role object on the same xdg_surface', () => {
-  const page = installPage()
-
-  beforeEach(async () => {
-    await page().send(draw(Id.Parent, Id.WideBuffer))
-    await page().shows({ [Id.Parent]: [layer(Id.Parent, WIDE)] })
-  })
+  const page = installDrawnPage()
 
   const commitsBetween = [
     { name: 'a commit that took its frame away', requests: unmap(Id.Parent) },
@@ -216,6 +211,30 @@ describe('a window that commits without a frame once it has agreed to a configur
     expect(rect()).toMatchObject({ x: x + SIZE - WIDER, width: WIDER })
   })
 
+  test('keeps its right edge also when its window geometry comes ahead of its frame', async () => {
+    const SHADOW = 20
+    const withShadow = (width: number) => ({ x: SHADOW, y: SHADOW, width, height: SIZE })
+    const drawWithShadow = async (width: number) => {
+      await painter.bind()
+      const geometry = setGeometry(Id.ParentXdg, withShadow(width))
+      await page().send(geometry, painter.draw(width + 2 * SHADOW))
+      await page().until(
+        () => rect().width === width,
+        () => `the window to be ${width} wide`,
+      )
+    }
+    await drawWithShadow(SIZE)
+    await agree()
+    const { x } = rect()
+    dragLeftEdge(SIZE - WIDER)
+    page().step()
+    await page().send()
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await page().send(setGeometry(Id.ParentXdg, withShadow(WIDER)), commit(Id.Parent))
+    await drawWithShadow(WIDER)
+    expect(rect()).toMatchObject({ x: x + SIZE - WIDER, width: WIDER })
+  })
+
   test('is not asked for its maximized size again before it draws at the old one', async () => {
     maximize(true)
     await agree()
@@ -275,6 +294,7 @@ describe('a window that makes way for a new one with the same id', () => {
   }
 
   const replacements = [
+    { on: 'the same xdg_toplevel', requests: unmap(Id.Parent).concat(commit(Id.Parent)) },
     {
       on: 'the same surface',
       requests: [

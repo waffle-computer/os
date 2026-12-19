@@ -55,4 +55,5 @@ export { Keymap, SHELL_KEY_CONTEXT, withShortcut, type HostedKeys } from './sens
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
 export type { WmOutput, WmParts } from './view/attachment'
 export type { CardFooter } from './view/card-frames'
+export type { WindowPlace } from './view/frames'
 export { WmViews, type WmViewsOptions } from './view/views'

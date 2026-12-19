@@ -33,14 +33,13 @@ import {
   type DataOfferState,
   type DataSourceState,
 } from './seat-output'
+import { NO_RULES } from './popup-placement'
 import { handleTextInput, handleTextInputManager, type TextInputState } from './text-input'
 import { assignSurfaceRole, SurfaceRole, type SurfaceState } from './surface'
 import { windowGeometry } from './window-geometry'
 import { asInt, asNullableString, asString, asUint, ProtocolError, type DecodedArg } from './wire'
 import {
   ackXdgConfigure,
-  computePopupGeometry,
-  createPositionerState,
   createXdgPopup,
   createXdgSurface,
   createXdgToplevel,
@@ -49,13 +48,13 @@ import {
   destroyXdgToplevel,
   destroyXdgWmBase,
   holdToplevelStateRequest,
+  requireCompleteRules,
   setPositionerAnchorRect,
   setPositionerSize,
   setToplevelParent,
   setXdgWindowGeometry,
   snapshotPopup,
   snapshotToplevel,
-  validatePositionerComplete,
   type XdgPopupState,
   type XdgPositionerState,
   type XdgSurfaceState,
@@ -153,7 +152,7 @@ function handleXdgWmBase(
   }
   if (opcode === XdgWmBaseRequest.CreatePositioner) {
     const id = asUint(args[0])
-    const pos = createPositionerState(id)
+    const pos: XdgPositionerState = { id, rules: NO_RULES }
     conn.objects.registerClient(id, InterfaceName.XdgPositioner, obj.version, pos, obj.id)
     return
   }
@@ -198,30 +197,32 @@ function handleXdgPositioner(
     return
   }
   if (opcode === XdgPositionerRequest.SetAnchorRect) {
-    setPositionerAnchorRect(pos, asInt(args[0]), asInt(args[1]), asInt(args[2]), asInt(args[3]))
+    const [x, y, width, height] = args.map(asInt)
+    setPositionerAnchorRect(pos, { x: x!, y: y!, width: width!, height: height! })
     return
   }
   if (opcode === XdgPositionerRequest.SetAnchor) {
-    pos.anchor = asUint(args[0])
+    pos.rules = { ...pos.rules, anchor: asUint(args[0]) }
     return
   }
   if (opcode === XdgPositionerRequest.SetGravity) {
-    pos.gravity = asUint(args[0])
+    pos.rules = { ...pos.rules, gravity: asUint(args[0]) }
     return
   }
   if (opcode === XdgPositionerRequest.SetConstraintAdjustment) {
-    pos.constraintAdjustment = asUint(args[0])
+    pos.rules = { ...pos.rules, constraintAdjustment: asUint(args[0]) }
     return
   }
   if (opcode === XdgPositionerRequest.SetOffset) {
-    pos.offsetX = asInt(args[0])
-    pos.offsetY = asInt(args[1])
+    pos.rules = { ...pos.rules, offsetX: asInt(args[0]), offsetY: asInt(args[1]) }
     return
   }
   if (opcode === XdgPositionerRequest.SetReactive) {
-    pos.reactive = true
+    pos.rules = { ...pos.rules, isReactive: true }
     return
   }
+  // Both say what the parent is about to be, which the compositor may use. The page places popups
+  // by where the parent is, and places a reactive one again once that has moved.
   if (
     opcode === XdgPositionerRequest.SetParentSize ||
     opcode === XdgPositionerRequest.SetParentConfigure
@@ -263,9 +264,8 @@ function handleXdgSurface(
       InterfaceName.XdgPositioner,
       obj.id,
     ).data
-    validatePositionerComplete(positioner, xdgSurface.wmBase.id)
-    const geometry = computePopupGeometry(positioner, 0, 0, conn.workArea)
-    const popup = createXdgPopup(id, xdgSurface, parent, geometry)
+    const rules = requireCompleteRules(positioner, xdgSurface.wmBase.id)
+    const popup = createXdgPopup(id, xdgSurface, parent, rules, conn.nextIncarnation())
     conn.objects.registerClient(id, InterfaceName.XdgPopup, obj.version, popup, obj.id)
     conn.popupStack.push(popup)
     return
@@ -294,6 +294,7 @@ function handleXdgToplevel(
   const toplevel = obj.data
   if (opcode === XdgToplevelRequest.Destroy) {
     const { surface, initialConfigureSent } = toplevel.xdgSurface
+    conn.dismissPopupsOn(toplevel.xdgSurface)
     destroyXdgToplevel(toplevel)
     conn.destroyClientObject(obj.id)
     if (!initialConfigureSent) return
@@ -381,19 +382,19 @@ function handleXdgPopup(
     }
     const idx = conn.popupStack.indexOf(popup)
     if (idx >= 0) conn.popupStack.splice(idx, 1)
-    const { surface, initialConfigureSent } = popup.xdgSurface
+    // After a dismissal the client may still have made popups from this one.
+    conn.dismissPopupsOn(popup.xdgSurface)
+    if (!popup.dismissed) conn.popupClosed(popup)
     destroyXdgPopup(popup)
     conn.destroyClientObject(obj.id)
-    if (!initialConfigureSent) return
-    conn.sink.onPopupUnmapped?.(conn.connectionGen, popup.id)
-    conn.retireSurface(surface)
     return
   }
   if (opcode === XdgPopupRequest.Grab) {
     conn.objects.require(asUint(args[0]), InterfaceName.WlSeat, obj.id)
     const serial = asUint(args[1])
+    if (popup.dismissed) return
     if (!hasValidInputSerial(conn.focus, serial)) {
-      conn.dismissTopmostPopup()
+      conn.dismissPopup(popup)
       return
     }
     popup.grabbed = true
@@ -409,11 +410,10 @@ function handleXdgPopup(
       InterfaceName.XdgPositioner,
       obj.id,
     ).data
-    validatePositionerComplete(positioner, popup.xdgSurface.wmBase.id)
-    popup.geometry = computePopupGeometry(positioner, 0, 0, conn.workArea)
+    popup.rules = requireCompleteRules(positioner, popup.xdgSurface.wmBase.id)
     popup.repositionToken = asUint(args[1])
     // A popup that is yet to open hears of it in its first configure.
-    if (popup.xdgSurface.initialConfigureSent) conn.sendPopupConfigure(popup)
+    if (popup.xdgSurface.initialConfigureSent) conn.requestPopupPlacement(popup)
     return
   }
   throw new ProtocolError(obj.id, WlDisplayError.InvalidMethod, `unknown xdg_popup#${opcode}`)

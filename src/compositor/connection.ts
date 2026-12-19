@@ -7,7 +7,7 @@ import type {
   CompositorSink,
   GpuPeer,
   OutputConfig,
-  Rect,
+  PopupPlacement,
   TextInputCommitPayload,
 } from './ports'
 import {
@@ -59,6 +59,7 @@ import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './po
 import type { ServedKeymap } from './served-keymap'
 import { ShmManager } from './shm'
 import type { BufferHold, SurfaceState } from './surface'
+import { surfaceKey } from './surface-turns'
 import { WebGpuManager } from './webgpu'
 import {
   encodeMessage,
@@ -71,6 +72,7 @@ import {
 import {
   sameToplevelConfigure,
   snapshotToplevel,
+  windowOf,
   type ToplevelConfigureSpec,
   type XdgPopupState,
   type XdgSurfaceState,
@@ -286,10 +288,6 @@ export class WaylandConnection {
         [nextScale120],
       )
     }
-  }
-
-  get workArea(): Rect {
-    return { x: 0, y: 0, width: this.#outputConfig.width, height: this.#outputConfig.height }
   }
 
   feed(bytes: Uint8Array, fds: readonly number[] = []): void {
@@ -530,7 +528,7 @@ export class WaylandConnection {
     const { width, height, states, wmSerial } = pending
     if (!pending.force && sameToplevelConfigure(toplevel.lastSentConfigure, pending)) {
       // The client acknowledged this very configure under an older serial.
-      toplevel.xdgSurface.answers = wmSerial
+      toplevel.xdgSurface.accepted = wmSerial
       return null
     }
     return this.sendToplevelConfigure(toplevel, width, height, states, wmSerial)
@@ -553,14 +551,29 @@ export class WaylandConnection {
     this.sendEvent(toplevel.id, InterfaceName.XdgToplevel, XdgToplevelEvent.Close, [])
   }
 
+  /** Asks for the place of a popup that opens, or whose client wants it elsewhere. */
+  requestPopupPlacement(popup: XdgPopupState): void {
+    const { rules, repositionToken } = popup
+    popup.repositionToken = null
+    const { id, incarnation } = windowOf(popup).surface
+    this.sink.onPopupPlacementRequested?.(
+      {
+        connectionGen: this.connectionGen,
+        popupId: popup.id,
+        popupIncarnation: popup.incarnation,
+        rules,
+        token: repositionToken,
+      },
+      surfaceKey(this.connectionGen, id, incarnation),
+    )
+  }
+
   /** Tells the client where its popup goes, after the token of the request that moves it there. */
-  sendPopupConfigure(popup: XdgPopupState): number {
-    const { geometry, repositionToken } = popup
-    if (repositionToken !== null) {
-      popup.repositionToken = null
-      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Repositioned, [
-        repositionToken,
-      ])
+  popupPlaced({ popupId, popupIncarnation, geometry, token }: PopupPlacement): void {
+    const popup = this.popupStack.find(({ id }) => id === popupId)
+    if (!popup || this.#dead || popup.incarnation !== popupIncarnation) return
+    if (token !== null) {
+      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Repositioned, [token])
     }
     const { x, y, width, height } = geometry
     this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.Configure, [x, y, width, height])
@@ -575,7 +588,6 @@ export class WaylandConnection {
     this.sendEvent(popup.xdgSurface.id, InterfaceName.XdgSurface, XdgSurfaceEvent.Configure, [
       serial,
     ])
-    return serial
   }
 
   sendDecorationConfigure(decorationId: number, mode: number): void {
@@ -587,20 +599,46 @@ export class WaylandConnection {
     )
   }
 
-  dismissTopmostPopup(grabbedOnly = false): boolean {
-    while (this.popupStack.length > 0) {
-      const popup = this.popupStack[this.popupStack.length - 1]!
-      if (popup.destroyed) {
-        this.popupStack.pop()
-        continue
-      }
-      if (grabbedOnly && !popup.grabbed) return false
-      this.popupStack.pop()
-      popup.grabbed = false
-      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
-      return true
+  /** The user is done with a menu. It goes with everything that opened on top of it. */
+  dismissGrabbedPopups(): void {
+    const first = this.popupStack.find((popup) => popup.grabbed)
+    if (first) this.dismissPopup(first)
+  }
+
+  /** Takes a popup off the screen, along with those above it. */
+  dismissPopup(popup: XdgPopupState): void {
+    const at = this.popupStack.indexOf(popup)
+    if (at >= 0) this.#dismissAll(this.popupStack.slice(at))
+  }
+
+  /** The same for all that opened from a window or popup that is about to go. */
+  dismissPopupsOn(parent: XdgSurfaceState): void {
+    const going = new Set([parent])
+    const popups: XdgPopupState[] = []
+    for (const popup of this.popupStack) {
+      if (!going.has(popup.parent)) continue
+      going.add(popup.xdgSurface)
+      popups.push(popup)
     }
-    return false
+    this.#dismissAll(popups)
+  }
+
+  /** The last one goes first: the client has to destroy them in that order too. */
+  #dismissAll(popups: readonly XdgPopupState[]): void {
+    for (const popup of popups.toReversed()) {
+      this.popupStack.splice(this.popupStack.lastIndexOf(popup), 1)
+      popup.grabbed = false
+      popup.dismissed = true
+      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
+      this.popupClosed(popup)
+    }
+  }
+
+  /** Takes a popup off the page, if it is there. */
+  popupClosed({ id, xdgSurface }: XdgPopupState): void {
+    if (!xdgSurface.initialConfigureSent) return
+    this.sink.onPopupUnmapped?.(this.connectionGen, id)
+    this.retireSurface(xdgSurface.surface)
   }
 
   sendPing(wmBase: XdgWmBaseState): number {

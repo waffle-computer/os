@@ -1,3 +1,4 @@
+import { sameRect } from '../wm/core'
 import { intersectRect, logicalSurfaceSize, unionRect } from './damage'
 import type { Rect } from './ports'
 import { XdgSurfaceError } from './protocol/enums'
@@ -33,11 +34,13 @@ function treeBounds(surface: SurfaceState): Rect | null {
  * It is cut to what the client's surfaces cover at that moment, so one that comes before the first
  * frame waits for that. It then holds until it is set again. The page shows it with the frame of
  * that commit, or with a later one if that got lost.
+ *
+ * Returns whether the client set more than it has drawn.
  */
-export function commitWindowGeometry(xdgSurface: XdgSurfaceState): void {
+export function commitWindowGeometry(xdgSurface: XdgSurfaceState): boolean {
   const request = xdgSurface.pendingGeometry
   const bounds = request && treeBounds(xdgSurface.surface)
-  if (!bounds) return
+  if (!bounds) return false
   xdgSurface.pendingGeometry = null
   const window = intersectRect(request, bounds)
   if (!window) {
@@ -48,6 +51,7 @@ export function commitWindowGeometry(xdgSurface: XdgSurfaceState): void {
     )
   }
   xdgSurface.setGeometry = window
+  return !sameRect(window, request)
 }
 
 /**

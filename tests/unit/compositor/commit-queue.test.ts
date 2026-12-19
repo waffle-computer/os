@@ -242,3 +242,76 @@ test('a client that is gone leaves nothing, and other clients as they were', asy
   expect(onPage.slice(handedOver.length)).toEqual([{ [WINDOW]: 2 }])
   expect(read.at(-1)).toEqual({ [WINDOW]: 3 })
 })
+
+describe('what a client asks after its commits', () => {
+  const asked: string[] = []
+  const ask = (surfaceId: number, name: string) =>
+    queue.after(commitKey(commitOf(surfaceId, 0)), () => asked.push(name))
+
+  beforeEach(() => asked.splice(0))
+
+  test('goes to the page at once when those are done', async () => {
+    ask(WINDOW, 'early')
+    await push(commitOf(WINDOW, 1))
+    queue.done(1)
+    ask(WINDOW, 'late')
+    expect(asked).toEqual(['early', 'late'])
+  })
+
+  test('waits for the last of them, and for no later one', async () => {
+    for (const seq of [1, 2, 3]) await push(commitOf(WINDOW, seq))
+    ask(WINDOW, 'menu')
+    ask(MENU, 'other')
+    // This one joins the third, and takes along what waits for that.
+    await push(commitOf(WINDOW, 4), commitOf(CHILD, 4))
+    ask(WINDOW, 'submenu')
+    expect(asked).toEqual(['other'])
+    for (const id of [1, 2]) {
+      queue.done(id)
+      await settle()
+      expect(asked).toEqual(['other'])
+    }
+    await push(commitOf(WINDOW, 5))
+    queue.done(3)
+    expect(asked).toEqual(['other', 'menu', 'submenu'])
+  })
+
+  test('goes there also when they never do', async () => {
+    isReading = true
+    await push(commitOf(WINDOW, 1))
+    ask(WINDOW, 'menu')
+    queue.done(1)
+    expect(asked).toEqual(['menu'])
+  })
+
+  test('goes there at once while the page is hidden', async () => {
+    for (const seq of [1, 2, 3]) await push(commitOf(WINDOW, seq))
+    ask(WINDOW, 'menu')
+    queue.setPageHidden(true)
+    ask(WINDOW, 'submenu')
+    expect(asked).toEqual(['menu', 'submenu'])
+    queue.setPageHidden(false)
+    ask(WINDOW, 'late')
+    for (const id of [1, 2]) await finish(id)
+    expect(asked).toEqual(['menu', 'submenu'])
+    await finish(3)
+    expect(asked).toEqual(['menu', 'submenu', 'late'])
+  })
+
+  test('goes there when the surface is gone', async () => {
+    for (const seq of [1, 2, 3]) await push(commitOf(WINDOW, seq))
+    ask(WINDOW, 'menu')
+    queue.retire(commitKey(commitOf(WINDOW, 3)), () => asked.push('retired'))
+    expect(asked).toEqual(['menu'])
+    for (const id of [1, 2]) await finish(id)
+    expect(asked).toEqual(['menu', 'retired'])
+  })
+
+  test('is dropped with the client', async () => {
+    await push(commitOf(WINDOW, 1))
+    ask(WINDOW, 'menu')
+    queue.disconnect(FIRST_CLIENT)
+    queue.done(1)
+    expect(asked).toEqual([])
+  })
+})
