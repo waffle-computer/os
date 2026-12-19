@@ -314,3 +314,62 @@ describe('A handle drag', () => {
     }
   })
 })
+
+describe('A fitted picker gap', () => {
+  const side = CardLook.SideBySide
+  const layout = (gap: number) => new CardLayout(BOX, side, side, gap)
+
+  test('both neighbours expose six pixels past the browser guard with a 12 px gap', () => {
+    const cards = layout(12)
+    const middle = cards.place(PICKER, 0)
+    const before = cards.place(PICKER, -1)
+    const after = cards.place(PICKER, 1)
+    expect(left(middle) - right(before)).toBeCloseTo(12)
+    expect(left(after) - right(middle)).toBeCloseTo(12)
+    expect(right(before) - SwipeConst.EdgeGuardPx).toBeCloseTo(6)
+    expect(WIDTH - left(after) - SwipeConst.EdgeGuardPx).toBeCloseTo(6)
+    expect(cards.pitch(PICKER)).toBeCloseTo(after.x)
+    expect(cards.pitch(at({}))).toBe(APP_PITCH)
+    expect(cards.pitch({ ...PICKER, zoom: 1 })).toBe(cards.rearrangePitch)
+  })
+
+  test.each([Number.NaN, Infinity, -Infinity, -314, -315, 18, 19])(
+    'uses the preset when %p would lose the pitch or a neighbour',
+    (gap) => {
+      const preset = new CardLayout(BOX, side)
+      expect(layout(gap).pitch(PICKER)).toBe(preset.pitch(PICKER))
+    },
+  )
+
+  test('uses the actual space beside a height-limited card and accepts overlap', () => {
+    const short = new CardLayout({ ...BOX, height: 200 }, side, side, 24)
+    expect(short.pitch(PICKER) - WIDTH * short.pickerScale).toBeCloseTo(24)
+    expect(layout(-12).pitch(PICKER)).toBeCloseTo(302)
+  })
+
+  test('fits both ends of a look change independently', () => {
+    // At 16 px the stack loses the right neighbour but Side by Side keeps it.
+    const cards = new CardLayout(BOX, side, CardLook.Stacked, 16)
+    const stack = new CardLayout(BOX, CardLook.Stacked)
+    const start = { ...PICKER, morph: 0 }
+    expect(cards.pitch(start)).toBe(stack.pitch(PICKER))
+    expect(cards.place(start, -1)).toEqual(stack.place(PICKER, -1))
+    expect(cards.pitch(PICKER)).toBeCloseTo(330)
+    expect(cards.pitch({ ...PICKER, morph: 0.5 })).toBeCloseTo((330 + stack.pitch(PICKER)) / 2)
+  })
+
+  test('a tucked pitch may equal the step between deeper cards, never fall below it', () => {
+    const stacked = CardLook.Stacked
+    const fitted = (width: number) => new CardLayout({ ...BOX, width }, stacked, stacked, -245)
+    expect(fitted(390).pitch(PICKER)).toBeCloseTo(75)
+    expect(fitted(327).pitch(PICKER)).toBeCloseTo(12)
+    // A pitch of 5 is positive, but would reverse the second and third cards.
+    const narrow = fitted(320)
+    expect(narrow.pitch(PICKER)).toBe(new CardLayout(narrow.box, stacked).pitch(PICKER))
+    const edges = [0, -1, -2, -3].map((slot) => {
+      const { x, scale } = narrow.place(PICKER, slot)
+      return x - (narrow.box.width * scale) / 2
+    })
+    expect(edges).toEqual(edges.toSorted((a, b) => b - a))
+  })
+})

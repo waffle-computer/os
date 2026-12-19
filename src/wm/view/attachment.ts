@@ -1,8 +1,10 @@
 import type { HostedKeys } from '../sensors/shortcuts'
 import type { DragHintBuilder, FrameBuilder } from './decoration'
 import type { CardFooter } from './card-frames'
+import type { PickerParts } from './picker'
 
 export interface WmParts {
+  readonly picker: PickerParts
   readonly frame: FrameBuilder
   readonly dragHint: DragHintBuilder
   /** Extra roots for this presentation's controls, in addition to the stage. */

@@ -1,4 +1,4 @@
-import { WindowKind } from '../contract'
+import { WindowKind, type WindowKindValue } from '../contract'
 import { cardTransform, drawnShare, isIdentity, RAISED, type CardPlacement } from './cards'
 
 /** What is on the screen under a phone's windows: each card shows it under its own. */
@@ -62,6 +62,7 @@ export class CardFrames {
   readonly #frame: (id: string) => HTMLElement | undefined
   readonly #footer: CardFooter
   readonly #signal: AbortSignal
+  readonly #kind: (id: string) => WindowKindValue | undefined
   /** Frames drawn with a card transform. */
   readonly #posed = new Set<string>()
   /** Windows whose card shows the footer as it looks now. */
@@ -79,11 +80,13 @@ export class CardFrames {
     frame: (id: string) => HTMLElement | undefined,
     footer: CardFooter,
     signal: AbortSignal,
+    kind: (id: string) => WindowKindValue | undefined,
   ) {
     this.#layer = layer
     this.#frame = frame
     this.#footer = footer
     this.#signal = signal
+    this.#kind = kind
     this.#backdrop = part(layer.ownerDocument, 'wos-card-backdrop')
     layer.append(this.#backdrop)
   }
@@ -111,7 +114,7 @@ export class CardFrames {
     const inPlace = isIdentity(card)
     if (showing && (this.#overview || !inPlace)) {
       const parts = this.#parts.get(el) ?? this.#build(el)
-      if (!this.#pictured.has(id) && !this.#picture(id, el, parts.under)) return false
+      if (!this.#pictured.has(id) && !this.#picture(id, parts.under)) return false
       this.#dress(parts, el, card, level)
     }
     if (!showing || inPlace) {
@@ -174,9 +177,9 @@ export class CardFrames {
   }
 
   /** A terminal's card shows the footer as it is when cards are first drawn. */
-  #picture(id: string, el: HTMLElement, under: HTMLElement): boolean {
+  #picture(id: string, under: HTMLElement): boolean {
     this.#pictured.add(id)
-    const terminal = el.dataset.windowKind === WindowKind.Terminal
+    const terminal = this.#kind(id) === WindowKind.Terminal
     const picture = terminal ? this.#footer.picture() : null
     if (this.#signal.aborted) return false
     under.replaceChildren()

@@ -4,8 +4,9 @@ import { withShortcut } from './sensors/shortcuts'
 import type { FrameBindings } from './sensors/parts'
 import type { FrameBuilder, FrameContext } from './view/decoration'
 import { defaultDragHint } from './view/default-hint'
+import { defaultPicker } from './view/default-picker'
 
-export { defaultDragHint }
+export { defaultDragHint, defaultPicker }
 
 const HANDLES = [
   ['wos-resize-e', ResizeEdge.Right],
@@ -94,4 +95,8 @@ export const defaultFrame: FrameBuilder = (context) => {
   }
 }
 
-export const defaultWindowParts = { frame: defaultFrame, dragHint: defaultDragHint } as const
+export const defaultWindowParts = {
+  frame: defaultFrame,
+  dragHint: defaultDragHint,
+  picker: defaultPicker,
+} as const

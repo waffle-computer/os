@@ -1,4 +1,5 @@
 import { CardLook, type CardLookValue } from '../contract'
+import { SwipeConst } from '../sensors/swipe'
 
 /** The cards to the left of the middle one, tucked away behind each other. */
 export interface Tuck {
@@ -33,6 +34,16 @@ export const LOOKS: Readonly<Record<CardLookValue, LookSpec>> = {
   },
   [CardLook.SideBySide]: { sidePx: 38, gapPx: 8, tuck: null },
   [CardLook.Overlap]: { sidePx: 32, gapPx: -22, tuck: null },
+}
+
+/** Refit the override after every size change. A shallower pitch reverses the tucked edges. */
+export function fittedPitch(spec: LookSpec, width: number, card: number, gapPx?: number): number {
+  const preset = card + spec.gapPx
+  if (gapPx === undefined || !Number.isFinite(gapPx)) return preset
+  const pitch = card + gapPx
+  if (pitch <= 0 || (spec.tuck && pitch < spec.tuck.nextPx)) return preset
+  const exposed = (width - card) / 2 - gapPx
+  return exposed > SwipeConst.EdgeGuardPx ? pitch : preset
 }
 
 /** Where a look draws a card `d` places right of the middle, in the picker at rest. */
