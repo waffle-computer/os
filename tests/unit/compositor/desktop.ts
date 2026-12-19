@@ -30,7 +30,7 @@ function add(a: PagePoint, b: PagePoint): PagePoint {
 }
 
 /** What a `translate` property, or a `transform` that does nothing else, moves an element by. */
-function translation(value: unknown): PagePoint {
+function translation(value: string | number | undefined): PagePoint {
   const css = String(value ?? '')
   const [first = 0, second = 0] = Array.from(css.matchAll(/-?[\d.]+(?=px)/g), Number)
   return css.startsWith('translateY') ? { x: 0, y: first } : { x: first, y: second }
@@ -51,7 +51,9 @@ class Strip {
     this.#layer = layer
     Object.defineProperty(layer, 'scrollLeft', {
       get: () => this.at,
-      set: (left: number) => this.#scrollTo(left, !this.#isSmooth),
+      set: (left: number) => {
+        this.#scrollTo(left, !this.#isSmooth)
+      },
     })
     layer.scrollTo = ({ left = 0, behavior }) =>
       this.#scrollTo(left, behavior === INSTANT || !this.#isSmooth)
@@ -124,7 +126,7 @@ export class Desktop {
   readonly #engine: WmEngine
   readonly #clock: ManualClock
   readonly #views: WmViews
-  readonly #layer: FakeElement
+  readonly #stage: FakeElement
   readonly #strip: Strip
   readonly #newElement: () => FakeElement
   readonly #abort = new AbortController()
@@ -137,6 +139,7 @@ export class Desktop {
   ) {
     this.#engine = engine
     this.#clock = clock
+    this.#stage = stage
     const doc = stage.ownerDocument
     this.#newElement = () => doc.createElement('div')
     doc.defaultView.prefersReducedMotion = false
@@ -158,9 +161,13 @@ export class Desktop {
       },
     })
     this.#views.attachOutput(MAIN_OUTPUT, stage as unknown as HTMLElement, this.#abort.signal)
-    this.#layer = stage.children.at(-1)!
     this.#layer.getBoundingClientRect = () => ({ left: 0, top: BAR_HEIGHT, width: 0, height: 0 })
     this.#strip = new Strip(this.#layer)
+  }
+
+  /** The window manager draws its windows in here, the first time before it has been set up. */
+  get #layer(): FakeElement {
+    return this.#stage.children.at(-1)!
   }
 
   registerMount(id: string, element: HTMLElement): void {
