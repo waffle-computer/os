@@ -5,6 +5,20 @@ import { confirmBar, current, open, ready, sessionState, test, waitForReboot } f
 
 const UPGRADE_TIMEOUT_MS = 120_000
 
+// Programs become available before the installer finishes retiring the previous image.
+// Wait for the journal entry itself, a symlink with no resolvable target, to disappear.
+async function expectSettledImage(owner: Awaited<ReturnType<typeof current>>) {
+  await expect
+    .poll(() => owner.evaluate((s) => s.status()), { timeout: UPGRADE_TIMEOUT_MS })
+    .toMatchObject({ pending: 0, failed: 0 })
+  await expect
+    .poll(
+      () => owner.evaluate((s) => s.runtime.filesystem.stat('/.waffle/pending', { follow: false })),
+      { timeout: UPGRADE_TIMEOUT_MS },
+    )
+    .toBeUndefined()
+}
+
 test('an upgrade keeps system edits across reboot until host-bar confirmed retirement with fingerprint revalidation', async ({
   page,
 }) => {
@@ -12,9 +26,7 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
   test.setTimeout(600_000)
   await open(page)
   const owner = await current(page)
-  await expect
-    .poll(() => owner.evaluate((s) => s.status()), { timeout: UPGRADE_TIMEOUT_MS })
-    .toMatchObject({ pending: 0, failed: 0 })
+  await expectSettledImage(owner)
   const before = await owner.evaluate(async (s) => {
     const state = await s.status()
     const fs = s.runtime.filesystem
@@ -114,8 +126,9 @@ test('clean pre-/sbin workspace upgrades on reboot without falsely holding old g
   test.setTimeout(180_000)
   await open(page)
   const owner = await current(page)
+  await owner.evaluate((s) => s.installProgram('python'))
+  await expectSettledImage(owner)
   const oldGen = await owner.evaluate(async (s) => {
-    await s.installProgram('python')
     const state = await s.status()
     const fs = s.runtime.filesystem
     const root = await fs.root('/', { symlinks: 'reject' })
