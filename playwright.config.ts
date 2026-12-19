@@ -1,6 +1,5 @@
 import { defineConfig, type Project } from '@playwright/test'
 import getPort from 'get-port'
-import { traceLoads } from './tests/e2e/navigation'
 import {
   E2eGpuMode,
   HARDWARE_GPU_PROJECT,
@@ -12,7 +11,6 @@ const host = '127.0.0.1'
 const port = process.env.PREVIEW_PORT ?? String(await getPort({ host }))
 process.env.PREVIEW_PORT = port
 const baseURL = `http://${host}:${port}`
-const previewConfig = traceLoads ? ' --config tests/e2e/preview.config.ts' : ''
 const hardwareTag = new RegExp(HARDWARE_GPU_TAG)
 
 // `WAFFLE_E2E_GPU=hardware` runs only the hardware-adapter specs on a real GPU.
@@ -46,7 +44,7 @@ export default defineConfig({
   use: { baseURL },
   projects,
   webServer: {
-    command: `bun run preview --host ${host} --port ${port} --strictPort${previewConfig}`,
+    command: `bun run preview --host ${host} --port ${port} --strictPort --config tests/e2e/preview.config.ts`,
     url: baseURL,
     reuseExistingServer: false,
   },

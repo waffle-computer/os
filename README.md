@@ -7,7 +7,9 @@ bun install --frozen-lockfile
 bun run dev
 ```
 
-Open the local URL in its own tab. Remote hosts need HTTPS and cross-origin isolation. Files live in this browser's origin-private storage. Clearing site data removes them, and Waffle OS then offers to start fresh.
+Open the local URL in its own tab. Remote hosts need HTTPS and cross-origin isolation. Files live in this browser's origin-private storage. Clearing site data in your browser or DevTools removes those files. If Waffle OS is still open, choose **Start fresh** to reload and open the new workspace.
+
+If the browser cannot open storage, your files may still be there. Close the site's tabs and restart the browser before trying again.
 
 The first boot installs commands in the background. Try `ls` or `python3 -c 'print(42)'`. A command waits for its files. Ctrl+C cancels the wait. Later boots reuse installed files from OPFS.
 

@@ -131,7 +131,7 @@ test('a start that meets both a held file and broken storage tries once more for
   })
 })
 
-test('a second failed start offers a fresh start without assuming that files are gone', async () => {
+test('a second failed start offers Retry without assuming that files are gone', async () => {
   const { session, options } = await openThrough([restartRequired, restartRequired])
   expect(options).toHaveLength(2)
   expect(session.state).toMatchObject({
@@ -139,8 +139,17 @@ test('a second failed start offers a fresh start without assuming that files are
     code: VfsErrorCode.StorageRestartRequired,
     detail: `${BROKEN_STORAGE.name}: ${BROKEN_STORAGE.message}`,
   })
-  expect(session.state.remedy).toBe(Remedy.StartFresh)
-  expect(session.state.message).toBe("The browser can't open its storage for this site.")
+  expect(session.state.remedy).toBe(Remedy.Retry)
+  expect(session.state.message).toBe(
+    "The browser can't open its storage for this site. Files may still be there. " +
+      'Close all Waffle OS tabs and restart the browser, then try again.',
+  )
+})
+
+test('a storage restart error without structured detail keeps the original reason', () => {
+  const reason = 'OPFS could not open the workspace'
+  const error = new VfsError(VfsErrorCode.StorageRestartRequired, OPFS_VFS, reason)
+  expect(failure(error)).toMatchObject({ detail: reason, remedy: Remedy.Retry })
 })
 
 test('storage the browser broke is never erased, and opening again meets it again', async () => {
@@ -152,7 +161,7 @@ test('storage the browser broke is never erased, and opening again meets it agai
   expect(session.state).toMatchObject({
     phase: Phase.Failed,
     code: VfsErrorCode.StorageRestartRequired,
-    remedy: Remedy.StartFresh,
+    remedy: Remedy.Retry,
   })
 })
 
