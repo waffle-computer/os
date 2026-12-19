@@ -164,9 +164,9 @@ describe('Recovery', () => {
   test('taking over clears the following notice as this tab boots', () => {
     const { bar, statusEl, recovery } = setup()
     recovery.render(following())
-    recovery.booting({ message: RESTARTED })
+    recovery.booting({})
     expect(bar.activeId).toBeUndefined()
-    expect(statusEl.textContent).toBe(RESTARTED)
+    expect(statusEl.textContent).toBe('Booting')
     recovery.live({ phase: Phase.Ready, backend: 'opfs', message: RESTARTED }, ShellReadiness.Ready)
     expect(bar.activeId).toBeUndefined()
     expect(statusEl.textContent).toBe(`${RESTARTED} Ready · /home/user · OPFS`)
@@ -175,11 +175,9 @@ describe('Recovery', () => {
   test('a superseded runtime returning through presence shows progress, not a failure', () => {
     const { bar, doc, statusEl, calls, recovery } = setup()
     recovery.render(following())
-    recovery.render(
-      closed({ haltReason: HaltReason.Superseded, message: RESTARTED, synced: false }),
-    )
+    recovery.render(closed({ haltReason: HaltReason.Superseded, synced: false }))
     expect(bar.activeId).toBeUndefined()
-    expect(statusEl.textContent).toBe(RESTARTED)
+    expect(statusEl.textContent).toBe('Booting')
     expect(doc.title).toBe('Waffle OS')
     expect(calls).toEqual([])
   })

@@ -164,14 +164,15 @@ test('a superseded runtime closes, then boots again through presence with the re
   const closed = settled(harness, closedSuperseded)
   lose(harness, SUPERSEDED_LOSS)
   const [presence] = harness.presences
-  expect((await closed).at(-1)).toMatchObject({ message: RESTARTED })
+  expect((await closed).at(-1)?.message).toBeUndefined()
   // Presence stays joined: it boots again or follows whoever replaced this page.
   expect(presence!.state.role).not.toBe(PresenceRole.Ended)
 
   const states = settled(harness, (state) => state.phase === Phase.Ready)
   presence!.rejoin()
   const seen = await states
-  expect(seen[0]).toMatchObject({ phase: Phase.Booting, message: RESTARTED })
+  expect(seen[0]?.phase).toBe(Phase.Booting)
+  expect(seen[0]?.message).toBeUndefined()
   expect(harness.session.state).toMatchObject({ phase: Phase.Ready, message: RESTARTED })
   expect(harness.session.state.parked).toBe(false)
   expect(harness.session.state.bootId).not.toBe(bootId)
@@ -187,10 +188,12 @@ test('a superseded page follows the tab that replaced it', async () => {
   await harness.session.open()
   const closed = settled(harness, closedSuperseded)
   lose(harness, { reason: OwnerLossReason.Superseded, message: 'Another owner wrote it' })
-  await closed
+  const closing = await closed
+  const following = settled(harness, (state) => state.phase === Phase.Following)
   const [presence] = harness.presences
   presence!.rejoin(false)
   presence!.follow()
+  expect(closing.concat(await following).map((state) => state.message)).not.toContain(RESTARTED)
   expect(harness.session.state.phase).toBe(Phase.Following)
   expect(harness.boots).toHaveLength(1)
   await harness.session.close()
@@ -209,10 +212,10 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
   }
   const closed = settled(harness, closedSuperseded)
   lose(harness, SUPERSEDED_LOSS)
-  await closed
+  const closing = await closed
   const failed = settled(harness, (state) => state.phase === Phase.Failed)
   harness.presences[0]!.rejoin()
-  await failed
+  expect(closing.concat(await failed).map((state) => state.message)).not.toContain(RESTARTED)
   expect(harness.session.state.message).toContain('already owns this page')
   expect(harness.boots).toHaveLength(1)
   harness.platform.createRuntime = create

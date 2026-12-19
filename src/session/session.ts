@@ -504,8 +504,7 @@ export class Session {
       return
     }
     // Looking for a leader again: a booting page keeps its own progress.
-    if (this.state.phase !== Phase.Booting)
-      this.publish(this.restart ? { ...fields, message: this.restart } : fields)
+    if (this.state.phase !== Phase.Booting) this.publish(fields)
   }
 
   /**
@@ -820,7 +819,6 @@ export class Session {
     this.publish({
       phase: Phase.Closed,
       haltReason: HaltReason.Superseded,
-      message: RESTART_MESSAGE,
       synced: false,
     })
     // Presence went on while the runtime was torn down: show where it is now. One that already
