@@ -21,7 +21,7 @@ const LifecycleState = { Frozen: 'frozen', Active: 'active' } as const
 /** The runtime's Web Lock for the waffle-os workspace's storage. */
 const WORKSPACE_LOCK = 'waffle-diskfs-lock-waffle-os'
 /** A same-origin page that does not boot Waffle OS. */
-const QUIET_PAGE = '/notices/runtime/LICENSE'
+const QUIET_PAGE = '/notices/ghostty-webgpu/LICENSE.txt'
 const FOLLOWING = 'Waffle OS is running in another tab.'
 
 test.describe.configure({ timeout: 180_000 })
