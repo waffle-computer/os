@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { TerminalSession } from 'ghostty-webgpu/core'
 import type { Terminal, TerminalInputHandler, TerminalKeyInput } from 'ghostty-webgpu'
 import {
   isInterruptKey,
@@ -162,6 +163,29 @@ function touchControl() {
   keys.toggleControl()
   return { keys, send, sent }
 }
+
+test.each([
+  ['Dvorak', 'KeyI', 'c', 67, '\x03', '\x1b[99;5u', '\x1b[99::105;5u'],
+  ['AZERTY', 'KeyQ', 'a', 65, '\x01', '\x1b[97;5u', '\x1b[97::113;5u'],
+])(
+  'touch Ctrl encodes the %s letter with and without Kitty',
+  async (_, code, key, keyCode, plain, kitty, alternate) => {
+    const { keys, send, sent } = touchControl()
+    const session = await TerminalSession.create()
+    try {
+      expect(send({ key, code, keyCode })).toBe('claim')
+      const bytes = () => new TextDecoder().decode(session.key(sent[0]!))
+      expect(bytes()).toBe(plain)
+      session.write('\x1b[>1u')
+      expect(bytes()).toBe(kitty)
+      session.write('\x1b[>5u')
+      expect(bytes()).toBe(alternate)
+    } finally {
+      session.dispose()
+      keys.dispose()
+    }
+  },
+)
 
 test('touch Ctrl stays armed for paste and takes Dvorak K', () => {
   const { keys, send, sent } = touchControl()
