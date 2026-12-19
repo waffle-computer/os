@@ -27,6 +27,9 @@ export const SELECTED_FAMILIES = [
   'bash',
 ] as const
 
+export const GZIP_MEDIA_TYPE = 'application/gzip'
+export type ReleaseFetch = (url: string, init: RequestInit) => Promise<Response>
+
 export interface CatalogRuntime {
   readonly name: string
   readonly version: string
@@ -133,7 +136,7 @@ export async function fetchVerifiedBytes(
   url: string,
   expectedSha256: string,
   maxBytes: number,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: ReleaseFetch = fetch,
 ): Promise<Uint8Array> {
   const response = await fetchImpl(url, { redirect: 'error' })
   const bytes = await readBoundedBytes(response, maxBytes, url)
@@ -145,7 +148,7 @@ export async function fetchVerifiedCatalog(
   options: {
     readonly url?: string
     readonly sha256?: string
-    readonly fetchImpl?: typeof fetch
+    readonly fetchImpl?: ReleaseFetch
   } = {},
 ): Promise<ProgramReleaseCatalog> {
   const url = options.url ?? CATALOG_URL
@@ -159,11 +162,47 @@ export async function fetchVerifiedCatalog(
   return catalog
 }
 
-export function selectFamilies(catalog: ProgramReleaseCatalog): readonly CatalogFamily[] {
-  const byName = new Map(catalog.families.map((family) => [family.name, family]))
-  return SELECTED_FAMILIES.map((name) => {
+function unique(seen: Set<string>, name: string, label: string) {
+  assert(!seen.has(name), `Duplicate ${label} ${name}`)
+  seen.add(name)
+}
+
+export function selectFamilies(
+  catalog: ProgramReleaseCatalog,
+  selection: readonly string[] = SELECTED_FAMILIES,
+): readonly CatalogFamily[] {
+  const byName = new Map<string, CatalogFamily>()
+  const artifacts = new Set<string>()
+  const payloadFiles = new Set<string>()
+  for (const family of catalog.families) {
+    assert(!byName.has(family.name), `Duplicate family ${family.name}`)
+    byName.set(family.name, family)
+    const payloads = new Set<string>()
+    for (const payload of family.payloads) {
+      unique(payloads, payload.name, `${family.name} payload`)
+      unique(payloadFiles, payload.filename, 'payload filename')
+    }
+    for (const artifact of family.artifacts) unique(artifacts, artifact.filename, 'artifact')
+  }
+  assert.equal(new Set(selection).size, selection.length, 'Duplicate selected family')
+  return selection.map((name) => {
     const family = byName.get(name)
     assert(family, `Catalog missing required family ${name}`)
     return family
   })
+}
+
+export function requireArtifact(family: CatalogFamily, filename: string): CatalogArtifact {
+  const entry = family.artifacts.find((artifact) => artifact.filename === filename)
+  assert(entry, `${family.name}: missing artifact ${filename}`)
+  return entry
+}
+
+export function checkPayloadArtifact(family: CatalogFamily, payload: CatalogPayload) {
+  const { filename, descriptor } = payload
+  const artifact = requireArtifact(family, filename)
+  assert.equal(artifact.mediaType, GZIP_MEDIA_TYPE, `${filename} media type`)
+  assert(Number.isSafeInteger(artifact.bytes) && artifact.bytes > 0, `${filename} invalid size`)
+  assert.equal(artifact.bytes, descriptor.compressedBytes, `${filename} byte mismatch`)
+  assert.equal(artifact.sha256, descriptor.compressedSha256, `${filename} sha256 mismatch`)
 }

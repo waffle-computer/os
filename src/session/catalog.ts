@@ -54,7 +54,12 @@ export interface ArchiveDescriptor {
   payloadFiles: number
   payloadBytes: number
 }
+export interface HomeDefault {
+  readonly path: string
+  readonly text: string
+}
 export interface Image {
+  readonly homeDefault?: HomeDefault
   id: string
   release: string
   host: number

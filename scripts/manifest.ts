@@ -1,20 +1,26 @@
 import assert from 'node:assert/strict'
-import { Link, Mode, PYTHON, DIRECTORIES, type Image, type Unit } from '../src/session/catalog.ts'
+import { posix } from 'node:path'
 import {
+  Link,
+  Mode,
+  PYTHON,
+  DIRECTORIES,
+  TREES,
+  type Image,
+  type Unit,
+} from '../src/session/catalog.ts'
+import { BTOP, buildHomeDefault } from './home-defaults.ts'
+import {
+  checkPayloadArtifact,
   fetchVerifiedCatalog,
+  requireArtifact,
   selectFamilies,
   sha256Hex,
-  type CatalogArtifact,
+  type ReleaseFetch,
   type CatalogFamily,
   type CatalogPayload,
   type ProgramReleaseCatalog,
 } from './release-pin.ts'
-
-function requireArtifact(family: CatalogFamily, filename: string): CatalogArtifact {
-  const entry = family.artifacts.find((artifact) => artifact.filename === filename)
-  assert(entry, `${family.name}: missing artifact ${filename}`)
-  return entry
-}
 
 const STDLIB = 'stdlib'
 
@@ -40,12 +46,11 @@ function buildPythonUnit(
   const { argv0 } = program
   assert(argv0, 'Catalog python program missing argv0')
   const wasm = requireArtifact(family, program.wasm)
-  const { filename, descriptor } = requireStdlib(family)
-  const stdlib = requireArtifact(family, filename)
+  const stdlib = requireStdlib(family)
+  checkPayloadArtifact(family, stdlib)
+  const { filename, descriptor } = stdlib
   assert.equal(wasm.bytes, program.prepared.output.bytes, 'python.wasm byte mismatch')
   assert.equal(wasm.sha256, program.prepared.output.sha256, 'python.wasm sha256 mismatch')
-  assert.equal(stdlib.bytes, descriptor.compressedBytes, 'python-stdlib byte mismatch')
-  assert.equal(stdlib.sha256, descriptor.compressedSha256, 'python-stdlib sha256 mismatch')
   const file = { path: argv0, mode: Mode.Executable, ...program.prepared.output }
   const links = [program.path]
     .concat(program.aliases)
@@ -65,13 +70,35 @@ function buildPythonUnit(
   }
 }
 
-export function buildImage(catalog: ProgramReleaseCatalog): Image {
+// Program paths and aliases must stay inside generation trees, disjoint from home.
+function checkTargets(units: readonly Unit[]) {
+  const targets = new Set<string>()
+  for (const unit of units) {
+    for (const path of [unit.file.path].concat(unit.links.map((link) => link.path))) {
+      assert.equal(posix.normalize(path), path, `Non-canonical image path ${path}`)
+      assert(
+        TREES.some((tree) => path.startsWith('/' + tree + '/')),
+        `Invalid image path ${path}`,
+      )
+      assert(!targets.has(path), `Conflicting image target ${path}`)
+      targets.add(path)
+    }
+  }
+}
+
+export async function buildImage(
+  catalog: ProgramReleaseCatalog,
+  selection?: readonly string[],
+  fetchImpl?: ReleaseFetch,
+): Promise<Image> {
+  const families = selectFamilies(catalog, selection)
+  const btop = families.find((family) => family.name === BTOP)
   const units: Unit[] = []
   const urls: Record<string, string> = {}
   const baseSet = new Set(catalog.baseFamilies)
   let archive: Image['archive'] | undefined
   let archiveUrl: string | undefined
-  for (const family of selectFamilies(catalog)) {
+  for (const family of families) {
     assert.equal(family.requires.length, 0, `${family.name}: no support for another family's files`)
     if (family.name === PYTHON) {
       const python = buildPythonUnit(catalog, family)
@@ -81,7 +108,8 @@ export function buildImage(catalog: ProgramReleaseCatalog): Image {
       archiveUrl = python.archiveUrl
       continue
     }
-    assert.equal(family.payloads.length, 0, `${family.name}: no support for payloads`)
+    if (family !== btop)
+      assert.equal(family.payloads.length, 0, `${family.name}: no support for payloads`)
     for (const program of family.programs) {
       const wasm = requireArtifact(family, program.wasm)
       assert.equal(wasm.bytes, program.prepared.output.bytes, `${program.id}: byte mismatch`)
@@ -104,6 +132,7 @@ export function buildImage(catalog: ProgramReleaseCatalog): Image {
   }
   assert(archive && archiveUrl, 'Catalog missing python family')
   assert.equal(Object.keys(urls).length, units.length)
+  checkTargets(units)
   const content = {
     release: catalog.tag,
     host: catalog.runtime.waffleHostInterface,
@@ -112,7 +141,10 @@ export function buildImage(catalog: ProgramReleaseCatalog): Image {
     directories: DIRECTORIES,
     dataMode: Mode.Data,
   }
-  return { ...content, id: sha256Hex(JSON.stringify(content)), archiveUrl, urls }
+  const image = { ...content, id: sha256Hex(JSON.stringify(content)), archiveUrl, urls }
+  if (!btop) return image
+  const homeDefault = await buildHomeDefault(catalog, btop, fetchImpl)
+  return { ...image, homeDefault }
 }
 
 export async function manifest(): Promise<Image> {
