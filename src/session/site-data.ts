@@ -121,8 +121,8 @@ async function refusesDirectory(host: SiteDataHost, changed: () => boolean): Pro
   } catch (error) {
     return error instanceof DOMException && error.name === BROKEN_ERROR
   }
-  // Left behind it is empty and harmless.
-  await root.removeEntry(name).catch(() => {})
+  // The root may be from before a clear by now. Left behind, the directory is empty and harmless.
+  if (!changed()) await root.removeEntry(name).catch(() => {})
   return false
 }
 

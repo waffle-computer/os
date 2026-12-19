@@ -102,6 +102,28 @@ for (const way of ['repairStorage', 'eraseStorage'] as const) {
   })
 }
 
+test('a check that a clear and a new system overtook after its create removes nothing', async () => {
+  const site = new Site()
+  site.failure = undefined
+  const { getDirectory } = site.host.storage
+  site.host.storage.getDirectory = async () => {
+    const root = await getDirectory()
+    const getDirectoryHandle = async (name: string, options?: FileSystemGetDirectoryOptions) => {
+      const created = await root.getDirectoryHandle(name, options)
+      // The page was suspended here.
+      site.clear()
+      siteData(site.host).systemRuns()
+      site.directories.add('new')
+      return created
+    }
+    return { ...root, getDirectoryHandle }
+  }
+  expect(await siteData(site.host).repairStorage(live())).toBe(StorageRepair.Running)
+  expect(site.staleUses).toBe(0)
+  expect(site.requests).toEqual([])
+  expect(Array.from(site.directories)).toEqual(['new'])
+})
+
 test('a root from before a clear that left no trace is not taken for broken storage', async () => {
   const site = new Site()
   const { getDirectory } = site.host.storage

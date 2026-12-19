@@ -41,7 +41,10 @@ export class Site {
             if (this.failure) throw this.failure
             this.directories.add(name)
           },
-          removeEntry: async (name: string) => void this.directories.delete(name),
+          removeEntry: async (name: string) => {
+            if (clears !== this.clears) this.staleUses++
+            this.directories.delete(name)
+          },
         }
       },
       estimate: async () => this.estimate,
