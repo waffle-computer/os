@@ -790,6 +790,17 @@ describe('A drag with a second mouse button down', () => {
     })
   }
 
+  for (const layout of LAYOUTS) {
+    test(`drops when Firefox on a Mac calls the left one the right with Ctrl down, in ${layout}`, () => {
+      const h = open(layout, ['c1', 'c2'])
+      take(h, 'c1').move(900, 300)
+      const release = { button: 2, buttons: 0, ctrlKey: true }
+      h.doc.body.dispatchEvent(pointer('pointerup', 900, 300, release))
+      expect(h.held).toBeNull()
+      expect(look(h)).toEqual(dropped(layout))
+    })
+  }
+
   /** What the app of `c2` hears of a mouse that no element has captured, and of its menu. */
   function below(h: ViewHarness) {
     const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!

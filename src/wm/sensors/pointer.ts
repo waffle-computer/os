@@ -177,10 +177,13 @@ type PrimaryValue = (typeof Primary)[keyof typeof Primary]
 
 /**
  * While another button is down, a release is a pointermove in Chromium and Firefox and a pointerup
- * in WebKit. So the buttons decide, and not the type of the event.
+ * in WebKit. So the buttons decide first, and not the type of the event. A pointerup that leaves the
+ * primary one up is its release whatever `button` says: Firefox on a Mac calls it the right button
+ * while Ctrl is down.
  */
 function primaryIn(event: PointerEvent): PrimaryValue {
   if ((event.buttons & DomPointer.PrimaryButtonMask) !== 0) return Primary.Down
+  if (event.type === PointerDomEvent.PointerUp) return Primary.Released
   return event.button === DomPointer.PrimaryButton ? Primary.Released : Primary.Up
 }
 
