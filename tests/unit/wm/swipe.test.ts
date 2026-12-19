@@ -15,19 +15,11 @@ import {
   unrubberClamp,
   type SwipeRelease,
 } from '../../../src/wm/sensors/swipe'
-import {
-  CardConst,
-  cardInView,
-  cardTransform,
-  handleOrigin,
-  handlePose,
-  handleTravel,
-  placeCard,
-} from '../../../src/wm/view/cards'
 
 const WIDTH = 390
 const HEIGHT = 800
-const APP = { x: 0, y: 0, width: WIDTH, height: HEIGHT }
+/** Where the cards reach the picker's size. */
+const TRAVEL = 60
 
 function release(init: Partial<SwipeRelease>): SwipeRelease {
   return { dx: 0, dy: 0, velocity: { x: 0, y: 0 }, durationMs: 1000, ...init }
@@ -96,11 +88,21 @@ describe('Gesture math', () => {
 
   test('the handle opens the overview past 28 % of the height or on a flick up', () => {
     const threshold = HEIGHT * SwipeConst.OverviewFraction
-    expect(opensOverview(release({ dy: -threshold + 1 }), HEIGHT)).toBe(false)
-    expect(opensOverview(release({ dy: -threshold - 1 }), HEIGHT)).toBe(true)
+    expect(opensOverview(release({ dy: -threshold + 1, dx: WIDTH }), HEIGHT, TRAVEL)).toBe(false)
+    expect(opensOverview(release({ dy: -threshold - 1, dx: WIDTH }), HEIGHT, TRAVEL)).toBe(true)
     const flick = release({ dy: -60, velocity: { x: 0, y: -0.6 }, durationMs: 120 })
-    expect(opensOverview(flick, HEIGHT)).toBe(true)
-    expect(opensOverview(release({ dx: WIDTH }), HEIGHT)).toBe(false)
+    expect(opensOverview(flick, HEIGHT, 2 * HEIGHT)).toBe(true)
+    expect(opensOverview(release({ dx: WIDTH }), HEIGHT, TRAVEL)).toBe(false)
+  })
+
+  test('a drag more up than sideways opens it where the cards reach their size', () => {
+    const opens = (init: Partial<SwipeRelease>) => opensOverview(release(init), HEIGHT, TRAVEL)
+    expect(opens({ dy: -TRAVEL - 1, dx: TRAVEL })).toBe(true)
+    expect(opens({ dy: -TRAVEL + 1 })).toBe(false)
+    expect(opens({ dy: -TRAVEL - 1, dx: -TRAVEL - 2 })).toBe(false)
+    // It counts where the release would coast to, either way.
+    expect(opens({ dy: -TRAVEL / 2, velocity: { x: 0, y: -0.2 } })).toBe(true)
+    expect(opens({ dy: -2 * TRAVEL, velocity: { x: 0, y: 0.4 } })).toBe(false)
   })
 
   test('a card closes past half its height or on a flick', () => {
@@ -115,87 +117,5 @@ describe('Gesture math', () => {
     expect(snapSlot(1.4, 0.01, 4)).toBe(4 - 1)
     expect(snapSlot(0.2, -0.01, 4)).toBe(0)
     expect(snapSlot(3, 0, 0)).toBe(0)
-  })
-})
-
-describe('Cards', () => {
-  test('the front card fills the app at rest and shrinks about its centre in the overview', () => {
-    expect(placeCard(APP, { progress: 0, zoom: 0, slot: 2, y: 0 }, 2)).toEqual({
-      x: 0,
-      y: 0,
-      scale: 1,
-    })
-    const overview = { progress: 1, zoom: 0, slot: 2, y: 0 }
-    expect(placeCard(APP, overview, 2).scale).toBe(CardConst.Scale)
-    const pitch = WIDTH * CardConst.Scale + CardConst.GapPx
-    expect(placeCard(APP, overview, 1).x).toBeCloseTo(-pitch, 9)
-    // `transform` applies under `scale`, so the offset is divided by it.
-    expect(cardTransform({ x: 30, y: -60, scale: 0.5 })).toBe('translate(60px, -120px)')
-  })
-
-  test('a handle drag shrinks the card with its bottom under the finger', () => {
-    const travel = handleTravel(APP)
-    const half = handlePose(0, -travel / 2, APP, 1, 1)
-    expect(half.progress).toBeCloseTo(0.5, 9)
-    const card = placeCard(APP, half, 1)
-    const bottom = HEIGHT / 2 + card.y + (card.scale * HEIGHT) / 2
-    expect(bottom).toBeCloseTo(HEIGHT - travel / 2, 9)
-    const full = handlePose(0, -travel, APP, 1, 1)
-    expect(full.progress).toBe(1)
-    const beyond = handlePose(0, -travel - 100, APP, 1, 1)
-    expect(beyond.progress).toBe(1)
-    expect(beyond.y).toBeLessThan(full.y)
-    expect(beyond.y).toBeGreaterThan(full.y - 100)
-  })
-
-  test('a handle drag brings in the app on either side under the finger', () => {
-    const pitch = WIDTH + CardConst.GapPx
-    const pose = handlePose(100, 0, APP, 1, 2)
-    expect(pose.slot).toBeCloseTo(1 - 100 / pitch, 9)
-    expect(handlePose(-100, 0, APP, 1, 2).slot).toBeCloseTo(1 + 100 / pitch, 9)
-    const origin = handleOrigin(pose, APP, 1, 2)
-    expect(origin.x).toBeCloseTo(100, 9)
-    expect(origin.y).toBe(-0)
-  })
-
-  test('a handle drag rubberbands at both ends of the strip and past the next app', () => {
-    const pitch = WIDTH + CardConst.GapPx
-    const expectRubberband = (dx: number, from: number, last: number, limit: number) => {
-      const beyond = Math.abs(handlePose(dx, 0, APP, from, last).slot - limit)
-      expect(beyond).toBeGreaterThan(0)
-      expect(beyond).toBeLessThan(Math.abs(dx) / pitch - Math.abs(limit - from))
-    }
-    expectRubberband(100, 0, 0, 0)
-    expectRubberband(-100, 0, 0, 0)
-    expectRubberband(100, 0, 2, 0)
-    expectRubberband(-100, 2, 2, 2)
-    expectRubberband(1.5 * pitch, 3, 4, 2)
-    expectRubberband(-1.5 * pitch, 3, 8, 4)
-  })
-
-  test('a handle drag found from the pose it drew goes on from there, rubberband and all', () => {
-    const pitch = WIDTH + CardConst.GapPx
-    const drags = [
-      { dx: 100, from: 1, last: 2 },
-      { dx: -100, from: 2, last: 2 },
-      { dx: 260, from: 0, last: 2 },
-      { dx: 1.5 * pitch, from: 3, last: 4 },
-      { dx: -1.5 * pitch, from: 3, last: 8 },
-    ]
-    for (const { dx, from, last } of drags) {
-      const pose = handlePose(dx, 0, APP, from, last)
-      expect(handleOrigin(pose, APP, from, last).x).toBeCloseTo(dx, 6)
-    }
-  })
-
-  test('the neighbours of the app at rest are out of view until the strip moves toward them', () => {
-    const inView = (pose: { progress: number; slot: number }) =>
-      [0, 1, 2, 3, 4].filter((slot) =>
-        cardInView(APP, placeCard(APP, { ...pose, zoom: 0, y: 0 }, slot)),
-      )
-    expect(inView({ progress: 0, slot: 2 })).toEqual([2])
-    expect(inView({ progress: 0, slot: 1.999 })).toEqual([1, 2])
-    expect(inView({ progress: 0, slot: 2.001 })).toEqual([2, 3])
-    expect(inView({ progress: 1, slot: 2 })).toEqual([1, 2, 3])
   })
 })

@@ -1,4 +1,6 @@
 export {
+  CardLook,
+  DEFAULT_CARD_LOOK,
   DEFAULT_CONSTRAINTS,
   DEFAULT_VIEWPORT,
   DEFAULT_WINDOW_STATE,
@@ -8,6 +10,7 @@ export {
   WindowKind,
   WindowStateFlag,
   WindowStateKey,
+  type CardLookValue,
   type ConfigureSerial,
   type LayoutModeValue,
   type ResizeEdgeValue,
@@ -144,4 +147,5 @@ export {
 } from './sensors/catalogue'
 export { Keymap, SHELL_KEY_CONTEXT, withShortcut, type HostedKeys } from './sensors/shortcuts'
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
+export type { CardFooter } from './view/card-frames'
 export { WmViews, type WmViewsOptions } from './view/views'

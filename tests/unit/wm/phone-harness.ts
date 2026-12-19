@@ -1,13 +1,15 @@
 import { expect } from 'bun:test'
 import {
+  DEFAULT_CARD_LOOK,
   DestinationKind,
   Direction,
   LayerKind,
   MAIN_OUTPUT,
   WmCommandKind,
+  type CardLookValue,
   type WmCommand,
 } from '../../../src/wm'
-import { CardConst } from '../../../src/wm/view/cards'
+import { CardConst, CardLayout } from '../../../src/wm/view/cards'
 import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import { addTerminal, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
 
@@ -16,8 +18,22 @@ export const MID_X = MOBILE_VIEWPORT.width / 2
 const STEP_MS = 50
 /** From one app to the one beside it, while apps fill the screen. */
 export const APP_PITCH = MOBILE_VIEWPORT.width + CardConst.GapPx
-/** From one card to the one beside it in the overview. */
-export const CARD_PITCH = MOBILE_VIEWPORT.width * CardConst.Scale + CardConst.GapPx
+const BOX = { x: 0, y: 0, width: MOBILE_VIEWPORT.width, height: MOBILE_VIEWPORT.height }
+/** The overview at rest with the card in slot 0 in the middle. */
+const OVERVIEW = { progress: 1, zoom: 0, morph: 1, slot: 0, y: 0 }
+
+/** Where the harness draws cards in `look`. */
+export function cardsOf(look: CardLookValue = DEFAULT_CARD_LOOK): CardLayout {
+  return new CardLayout(BOX, look)
+}
+
+/** The size of the cards in the overview. */
+export const CARD_SCALE = cardsOf().pickerScale
+
+/** How far right of the middle the card `slots` places along is, with the overview at rest. */
+export function cardX(slots: number, look?: CardLookValue): number {
+  return cardsOf(look).place(OVERVIEW, slots).x
+}
 
 interface Point {
   readonly x: number
@@ -160,11 +176,20 @@ export function visible(h: ViewHarness): string[] {
   return h.engine.windowIds.filter((id) => !h.frameOf(id).hidden)
 }
 
+/**
+ * How far right of and below the screen's middle the window `id` is drawn, in px. The overview also
+ * places the cards that are out of view.
+ */
+function drawnAt(h: ViewHarness, id: string): Point {
+  const { transform, scale } = (overviewOpen(h) ? card(h, id) : h.frameOf(id)).style
+  if (!transform) return { x: 0, y: 0 }
+  const [x, y] = transform.slice('translate('.length).split(', ').map(Number.parseFloat)
+  return { x: x! * Number(scale), y: y! * Number(scale) }
+}
+
 /** How far right of the screen's middle the window `id` is drawn, in px. */
 export function offset(h: ViewHarness, id: string): number {
-  const { transform, scale } = h.frameOf(id).style
-  if (!transform) return 0
-  return Number.parseFloat(transform.slice('translate('.length)) * Number(scale)
+  return drawnAt(h, id).x
 }
 
 /** Where every window in the strip is drawn, as `offset` has it. */
@@ -251,9 +276,14 @@ export function animatedOverview(...ids: string[]): ViewHarness {
   return h
 }
 
-/** The vertical part of the card transform drawn for `id`. */
-export function cardY(h: ViewHarness, id: string): string | undefined {
-  return h.frameOf(id).style.transform?.split(', ')[1]
+/** How far below the screen's middle the window `id` is drawn, in px. */
+export function offsetY(h: ViewHarness, id: string): number {
+  return drawnAt(h, id).y
+}
+
+/** How far off the strip card `id` is drawn in the overview at rest (negative is up), in px. */
+export function lifted(h: ViewHarness, id: string): number {
+  return offsetY(h, id) - cardsOf().place(OVERVIEW, 0).y
 }
 
 /** Flicks card `id` up and lets go. */
