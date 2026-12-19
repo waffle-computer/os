@@ -63,6 +63,9 @@ export interface PhoneClock extends GestureClock {
 /** A dropped frame never advances the springs by more than this. */
 const MAX_STEP_MS = 64
 const MS_PER_SECOND = 1000
+// Focusing a new window can stall Safari while it opens the keyboard and builds the terminal.
+// Spend at most one 60 Hz frame per draw on the arrival, so the stall cannot consume the zoom.
+const ARRIVAL_STEP_MS = MS_PER_SECOND / 60
 /** Dragging a card up closes it as it would one this tall, as a share of the screen. */
 const CLOSE_SHARE = 0.6
 
@@ -696,7 +699,8 @@ export class PhoneView {
     this.#tick = null
     if (!this.#active) return
     const now = this.#clock.now()
-    const dtMs = Math.min(MAX_STEP_MS, Math.max(0, now - this.#last))
+    const limit = this.#arrival ? ARRIVAL_STEP_MS : MAX_STEP_MS
+    const dtMs = Math.min(limit, Math.max(0, now - this.#last))
     this.#last = now
     const changing = !this.#motion.morph.resting
     const settling = this.#motion.step(dtMs)

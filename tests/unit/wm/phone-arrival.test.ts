@@ -99,6 +99,24 @@ describe('A window that opens from the picker', () => {
     }
   })
 
+  test('late frames during startup still show both halves of the zoom', () => {
+    const h = animatedOverview('t1', 't2')
+    tapNewTerminal(h, 't3')
+    const middle = (CARD_SCALE + 1) / 2
+    const sizes: number[] = []
+    // Gaps between draws while Safari opens the keyboard and the terminal starts.
+    for (const gap of [6, 105, 44, 81, 23, 16]) {
+      h.time += gap
+      h.clock.tick()
+      sizes.push(scale(h, 't3'))
+    }
+    expect(sizes[1]).toBeGreaterThan(CARD_SCALE)
+    expect(sizes[1]).toBeLessThan(middle)
+    expect(sizes.some((size) => size > middle && size < 1)).toBe(true)
+    settle(h)
+    expectApp(h, 't3')
+  })
+
   test('zooms up in the middle when + Term is all there is', () => {
     const h = animatedOverview('t1')
     remove(h, 't1')
@@ -175,6 +193,18 @@ describe('A window that opens over an app', () => {
     settle(h)
     tapNewTerminal(h, 't3')
     expect(h.frameOf('t3').animations).toEqual([])
+  })
+
+  test('a late first draw still shows the outgoing app beside the arriving one', () => {
+    const h = onApp('t1', 't1')
+    open(h, 't2')
+    h.time += 124
+    h.clock.tick()
+    expect(offset(h, 't2')).toBeGreaterThan(APP_PITCH / 2)
+    expect(offset(h, 't2')).toBeLessThan(APP_PITCH)
+    expect(visible(h)).toEqual(['t1', 't2'])
+    settle(h)
+    expectApp(h, 't2')
   })
 
   test('a second one carries on from where the first is drawn', () => {
