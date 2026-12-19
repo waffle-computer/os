@@ -131,15 +131,25 @@ async function settleByButton(pages: readonly Page[]): Promise<Page> {
   return leader
 }
 
-/** Press the first button of whatever banner shows until `page` runs Waffle OS, as a user would. */
-async function runAgain(page: Page) {
+/**
+ * Press the first button of whatever banner shows until `page` runs Waffle OS, as a user would, and
+ * say which ones that took.
+ */
+async function runAgain(page: Page): Promise<readonly string[]> {
   const button = confirmBar(page).getByRole('button').first()
+  const pressed: string[] = []
+  const press = async () => {
+    const label = await button.innerText({ timeout: 5_000 })
+    await button.click({ timeout: 5_000 })
+    pressed.push(label)
+  }
   await expect(async () => {
-    if (await button.isVisible()) await button.click({ timeout: 5_000 }).catch(() => {})
+    if (await button.isVisible()) await press().catch(() => {})
     const state = await settled(page).catch(() => undefined)
-    expect(state?.phase, JSON.stringify(state)).toBe(Phase.Ready)
+    expect(state?.phase, JSON.stringify({ state, pressed })).toBe(Phase.Ready)
   }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: [1_000] })
   await ready(page)
+  return pressed
 }
 
 /** The workspace is new, takes a file, and still has it after a reload. */
@@ -272,7 +282,9 @@ test('a page whose system was stopped before the clear runs one again', async ({
   await save(page, OLD_FILE, 'old')
   await closeSession(page)
   await clearSite(context, page)
-  await runAgain(page)
+  // Nobody told this page of the clear. If its own start cannot work, the next press must reload.
+  const pressed = await runAgain(page)
+  expect(pressed.length, pressed.join(', ')).toBeLessThanOrEqual(2)
   await expectUsable(page)
 })
 

@@ -103,6 +103,24 @@ test('a fresh start shows progress at once and reloads once, however often it is
   expect(harness.boots).toHaveLength(1)
 })
 
+for (const start of ['open', 'startFresh'] as const) {
+  test(`a listener that starts again while ${start} reloads the page asks for no second reload`, async () => {
+    const harness = await lost()
+    const { session } = harness
+    let again = 0
+    session.onChange = ({ phase }) => {
+      if (phase !== Phase.Booting) return
+      again++
+      void session.open()
+      void session.startFresh()
+    }
+    void session[start]()
+    await idle()
+    expect(again).toBe(1)
+    expect(count(harness, RELOAD)).toBe(1)
+  })
+}
+
 test('a reload that does not happen offers the fresh start again, with the reason', async () => {
   const harness = await lost()
   const { session, platform } = harness
