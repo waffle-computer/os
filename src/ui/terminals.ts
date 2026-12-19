@@ -1,3 +1,4 @@
+import { errno } from '../session/disk'
 import type { ManagedTerminalPort, Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { Phase } from '../session/state'
@@ -12,13 +13,24 @@ const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
 const MOUNT_CLASS = 'wos-terminal-mount'
 
+// PTY opens and init use WASI errno values, which differ from the runtime's VFS numbers.
+const WasiErrno = { EAGAIN: 6, ENOMEM: 48, ENOSPC: 51 } as const
+
+function refusal(number: number, reason?: string, code?: unknown): string {
+  if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
+  if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
+    return "There's no room for another terminal. Close a terminal or app and try again."
+  }
+  return sentences(`${TERMINAL_TITLE_PREFIX}${number} could not open.`, reason)
+}
+
 /**
  * A terminal window, from the moment it is asked for. Its view and then its port come later; until
  * the port does, what is typed into it waits in `early`, and goes with the window if it closes.
  */
 interface TerminalWindow {
   readonly id: string
-  readonly title: string
+  number: number
   readonly mount: HTMLElement
   readonly early: EarlyInput
   /** Takes the keyboard until the view opens. */
@@ -44,7 +56,7 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn'> {
   readonly consoleInFront: () => boolean
   /** `Terminals.shell` changed; a boot starts at `Starting`. */
   readonly shellChanged: (readiness: ShellReadiness) => void
-  /** A terminal window could not open and is gone. `message` says which, and why if that is known. */
+  /** A terminal window could not open and is gone. */
   readonly refused: (message: string) => void
   /** The one refused was the last one: nothing else has the keyboard. */
   readonly noneOpened: () => void
@@ -98,7 +110,8 @@ export class Terminals {
   readonly #windows = new Map<string, TerminalWindow>()
   /** Terminal windows, most recently focused first. */
   #recent: readonly string[] = []
-  #next = 1
+  #nextId = 1
+  #nextNumber = 1
   /** The boot whose terminals these are, until it stops. */
   #bootId: number | undefined
   #first: EarlyInput | undefined
@@ -189,7 +202,8 @@ export class Terminals {
   /** A new boot: window numbers restart, so every boot opens Terminal 1 first. */
   newBoot(bootId: number | undefined): void {
     this.#bootId = bootId
-    this.#next = 1
+    this.#nextId = 1
+    this.#nextNumber = 1
     this.#consoleEnded = false
     this.#shell = ShellReadiness.Starting
     const session = this.#options.session()
@@ -276,16 +290,23 @@ export class Terminals {
     try {
       await this.#start(session, term)
     } catch (error) {
-      this.#refused(term, describe(error))
+      this.#refused(term, describe(error), errno(error))
     }
     return term.disposed ? null : term.id
   }
 
   /** The window's terminal could not open. A window already closed has nothing more to say. */
-  #refused(term: TerminalWindow, reason?: string): void {
+  #refused(term: TerminalWindow, reason?: string, code?: unknown): void {
     if (term.disposed) return
     this.#remove(term)
-    this.#options.refused(sentences(`${term.title} could not open.`, reason))
+    // A later window may already be in use. Change only its title, keeping its ID and input.
+    this.#nextNumber--
+    for (const later of this.#windows.values()) {
+      if (later.number <= term.number) continue
+      later.number--
+      this.#options.wm.setTerminalTitle(later.id, `${TERMINAL_TITLE_PREFIX}${later.number}`)
+    }
+    this.#options.refused(refusal(term.number, reason, code))
     const { focusedId } = this.#options.wm.engine
     if (this.#windows.size === 0 && focusedId === null) this.#options.noneOpened()
   }
@@ -296,8 +317,8 @@ export class Terminals {
   }
 
   #add(early: EarlyInput): TerminalWindow {
-    const number = this.#next++
-    const id = `${TERMINAL_ID_PREFIX}${number}`
+    const number = this.#nextNumber++
+    const id = `${TERMINAL_ID_PREFIX}${this.#nextId++}`
     const title = `${TERMINAL_TITLE_PREFIX}${number}`
     const mount = document.createElement('div')
     mount.className = MOUNT_CLASS
@@ -305,7 +326,7 @@ export class Terminals {
     const field = new EarlyField(mount, early)
     const term: TerminalWindow = {
       id,
-      title,
+      number,
       mount,
       early,
       field,
@@ -343,8 +364,9 @@ export class Terminals {
     const port = await session.openExtraTerminal(geometryOf(view), {
       output: view.write,
       onExited: () => this.exited(term.id),
-      onFailed: (message: string) => {
-        if (!term.disposed) view.notice(message)
+      onFailed: (message, startup) => {
+        if (startup) this.#refused(term, message, startup.errno)
+        else if (!term.disposed) view.notice(message)
       },
     })
     if (term.disposed) {

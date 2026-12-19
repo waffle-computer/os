@@ -156,6 +156,10 @@ export class ShellWm {
     this.engine.frame.flush()
   }
 
+  setTerminalTitle(id: string, title: string): void {
+    this.engine.run([{ kind: WmCommandKind.UpdateWindow, id, title }])
+  }
+
   removeWindow(id: string): void {
     this.engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
     this.views.unregisterMount(id)

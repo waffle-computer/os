@@ -115,6 +115,9 @@ function aborted(signal: AbortSignal): Promise<void> {
 
 function ignore(): void {}
 
+/** Only failures to start the shell carry a second argument. */
+type TerminalFailureHandler = (message: string, startup?: { readonly errno?: number }) => void
+
 interface TrackedTerminal {
   readonly key: string
   readonly tty: string
@@ -128,7 +131,7 @@ interface TrackedTerminal {
   closed: boolean
   drainPromise?: Promise<void>
   onExited?: () => void
-  onFailed?: (error: string) => void
+  onFailed?: TerminalFailureHandler
 }
 
 function terminalKey(tty: string, generation: number): string {
@@ -912,11 +915,16 @@ export class Session {
     }
   }
 
-  private finishTerminalDrain(boot: BootedSystem, entry: TrackedTerminal, failure?: string): void {
+  private finishTerminalDrain(
+    boot: BootedSystem,
+    entry: TrackedTerminal,
+    failure?: string,
+    errno?: number,
+  ): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
         if (this.booted !== boot || entry.callerClosed) return
-        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure))
+        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, { errno }))
         notifySafely(entry.onExited)
       }),
     )
@@ -939,8 +947,8 @@ export class Session {
     entry.handshakeDone = true
     entry.closed = true
     this.terminals.delete(key)
-    const failure = event.event === LifecycleEvent.TtyFailed ? event.error : undefined
-    this.finishTerminalDrain(boot, entry, failure)
+    const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
+    this.finishTerminalDrain(boot, entry, failure?.error, failure?.errno)
   }
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
@@ -1013,7 +1021,7 @@ export class Session {
     callbacks: {
       readonly output: OutputSink
       readonly onExited: () => void
-      readonly onFailed?: (error: string) => void
+      readonly onFailed?: TerminalFailureHandler
     },
   ): Promise<ManagedTerminalPort | null> {
     const boot = this.booted
@@ -1026,8 +1034,9 @@ export class Session {
     let ready: { readonly slavePath: string; readonly generation: number }
     try {
       ready = await tty.ready
-    } catch {
+    } catch (error) {
       tty.close()
+      if (this.canAdmitExtraTerminal(boot, hostControl)) throw error
       return null
     }
     if (!this.canAdmitExtraTerminal(boot, hostControl)) {

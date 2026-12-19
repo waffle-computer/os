@@ -1,7 +1,13 @@
 import { expect, type Page } from '@playwright/test'
 import { LiveConfirm, NOTICE } from '../../src/ui/recovery'
 import { command, submit } from './console'
-import { FIRST_TERMINAL, focusWindow, openDesktop, windowFrame } from './desktop'
+import {
+  FIRST_TERMINAL,
+  focusWindow,
+  openDesktop,
+  openTerminalWindow,
+  windowFrame,
+} from './desktop'
 import { queueTerminals } from './early'
 import { confirmBar, screen, test } from './workspace'
 
@@ -39,7 +45,7 @@ test('a terminal that cannot open says why in the bar, and the window in use kee
   // The session can refuse one without a reason.
   await open('terminal-3')
   await terminals.refuse(1)
-  await expect(bar).toContainText('Terminal 3 could not open.')
+  await expect(bar).toContainText('Terminal 2 could not open.')
 })
 
 test('a terminal refused while a confirmation is waiting is reported once that has its answer', async ({
@@ -57,5 +63,34 @@ test('a terminal refused while a confirmation is waiting is reported once that h
   await reset.locator('[data-action="cancel"]').click()
   await expect(bar).toContainText('Terminal 2 could not open. Too many terminals.')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await command(page, 'echo back', 'back')
+})
+
+test('the kernel refuses a full set of terminals and closing one makes room', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Opening every shell is expensive.')
+  test.setTimeout(300_000)
+  const desktop = await openDesktop(page)
+  // The console holds one of the kernel's 64 terminals. Desktop has opened the first window.
+  const windows = 63
+  let last = FIRST_TERMINAL
+  for (let count = 1; count < windows; count++) last = await openTerminalWindow(page, desktop)
+  await command(page, 'echo full', 'full')
+
+  expect(await desktop.evaluate((d) => d.openNewTerminal())).toBeNull()
+  const bar = confirmBar(page, NOTICE)
+  await expect(bar.locator('.wos-confirm-title')).toHaveText(
+    'Too many terminals are open. Close one to open another.',
+  )
+  await bar.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(bar).toBeHidden()
+  await expect(page.locator('.wos-win')).toHaveCount(windows)
+
+  await windowFrame(page, last).locator('.wos-win-close').click()
+  await expect(windowFrame(page, last)).toHaveCount(0)
+  const next = await openTerminalWindow(page, desktop)
+  await expect(windowFrame(page, next).locator('.wos-win-title')).toHaveText('Terminal 64')
   await command(page, 'echo back', 'back')
 })
