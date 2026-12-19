@@ -8,7 +8,13 @@ import {
   type AcceptedSocket,
   type ReceivedHandleInfo,
 } from './local-port'
-import type { CommittedBufferSnapshot, CursorUpdateEvent, Rect, SurfaceCommitEvent } from './ports'
+import {
+  NO_LINK,
+  type CommittedBufferSnapshot,
+  type CursorUpdateEvent,
+  type Rect,
+  type SurfaceCommitEvent,
+} from './ports'
 import { CommitQueue, commitKey } from './commit-queue'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
@@ -24,6 +30,7 @@ import {
   WorkerInType,
   WorkerOutType,
   type CursorImagePayload,
+  type HitTarget,
   type InputTarget,
   type PackedDamageRect,
   type PixelFormatNameValue,
@@ -201,25 +208,25 @@ export class CompositorWorkerSession {
         this.#server?.getConnection(msg.placement.connectionGen)?.popupPlaced(msg.placement)
         return
       case WorkerInType.DismissPopups:
-        this.#dismissPopups(msg.connectionGen)
+        this.#inputTarget(msg)?.dismissGrabbedPopups(msg.surfaceId)
         return
       case WorkerInType.PointerEnter:
         this.#inputTarget(msg)?.sendPointerEnter(msg.surfaceId, msg.x, msg.y)
         return
       case WorkerInType.PointerMotion:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendPointerMotion(msg.timeMs, msg.x, msg.y, msg.relative)
+        this.#inputTarget(msg)?.sendPointerMotion(msg.timeMs, msg.x, msg.y, msg.relative)
         return
       case WorkerInType.PointerButton:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendPointerButton(msg.timeMs, msg.button, msg.state)
+        this.#inputTarget(msg)?.sendPointerButton(msg.timeMs, msg.button, msg.state)
         return
       case WorkerInType.PointerAxis:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendPointerAxis(msg.timeMs, msg.axis, msg.value, msg.discrete, msg.source)
+        this.#inputTarget(msg)?.sendPointerAxis(
+          msg.timeMs,
+          msg.axis,
+          msg.value,
+          msg.discrete,
+          msg.source,
+        )
         return
       case WorkerInType.PointerLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendPointerLeave(msg.surfaceId)
@@ -236,9 +243,7 @@ export class CompositorWorkerSession {
         this.#inputTarget(msg)?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
         return
       case WorkerInType.TouchMotion:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendTouchMotion(msg.timeMs, msg.touchId, msg.x, msg.y)
+        this.#inputTarget(msg)?.sendTouchMotion(msg.timeMs, msg.touchId, msg.x, msg.y)
         return
       case WorkerInType.TouchUp:
         this.#server?.getConnection(msg.connectionGen)?.sendTouchUp(msg.timeMs, msg.touchId)
@@ -253,21 +258,22 @@ export class CompositorWorkerSession {
         this.#enterKeyboard(msg, msg.keys)
         return
       case WorkerInType.KeyboardModifiers:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendKeyboardModifiers(msg.depressed, msg.latched, msg.locked, msg.group)
+        this.#inputTarget(msg)?.sendKeyboardModifiers(
+          msg.depressed,
+          msg.latched,
+          msg.locked,
+          msg.group,
+        )
         return
       case WorkerInType.KeyboardKey:
-        this.#server
-          ?.getConnection(msg.connectionGen)
-          ?.sendKeyboardKey(msg.timeMs, msg.key, msg.state)
+        this.#inputTarget(msg)?.sendKeyboardKey(msg.timeMs, msg.key, msg.state)
         return
       case WorkerInType.KeyboardLeave:
         this.#server?.getConnection(msg.connectionGen)?.sendKeyboardLeave(msg.surfaceId)
         this.#server?.notifyKeyboardFocus(null)
         return
       case WorkerInType.TextInputCommit:
-        this.#server?.getConnection(msg.connectionGen)?.sendTextInputCommit(msg.commit)
+        this.#inputTarget(msg)?.sendTextInputCommit(msg.commit)
         return
       case WorkerInType.SetHostSelection:
         this.#setHostSelection(msg.text)
@@ -297,14 +303,24 @@ export class CompositorWorkerSession {
   }
 
   /**
-   * The client of a surface that input begins on, if the surface is still there. The page can name
+   * The client of the surface the page addressed, if the surface is still there. The page can name
    * one that has just been destroyed, and its id may belong to a new one by now. An event with a
    * dead object id ends a libwayland client.
    */
-  #inputTarget(target: InputTarget): WaylandConnection | undefined {
+  #inputTarget(target: InputTarget | HitTarget): WaylandConnection | undefined {
     const conn = this.#server?.getConnection(target.connectionGen)
-    const surface = conn?.surfaces.get(target.surfaceId)
-    return surface?.incarnation === target.surfaceIncarnation ? conn : undefined
+    if (!conn || conn.dead) return
+    const surface = conn.surfaces.get(target.surfaceId)
+    if (surface?.incarnation !== target.surfaceIncarnation) return
+    if (!('rootIncarnation' in target)) return conn
+    let root = surface
+    let newestLink = NO_LINK
+    while (root.subsurface) {
+      newestLink = Math.max(newestLink, root.subsurface.link)
+      root = root.subsurface.parent
+    }
+    if (root.incarnation !== target.rootIncarnation || newestLink !== target.newestLink) return
+    return conn
   }
 
   /** Acts on a window, unless it is gone. Its id may belong to a new one by now. */
@@ -1053,10 +1069,6 @@ export class CompositorWorkerSession {
       })
     }
     return entry.retainPromise
-  }
-
-  #dismissPopups(connectionGen?: number): void {
-    this.#server?.dismissPopups(connectionGen)
   }
 
   #clearSurfaceGeom(connectionGen: number, surfaceId: number, incarnation: number): void {

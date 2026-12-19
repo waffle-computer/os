@@ -8,7 +8,7 @@ import {
   type Size,
 } from '../wm'
 import { unionRect } from './damage'
-import type { Rect, SubsurfaceLink, SubsurfaceSnapshot } from './ports'
+import { NO_LINK, type Rect, type SubsurfaceLink, type SubsurfaceSnapshot } from './ports'
 import { connectionPrefix, surfaceKey } from './surface-turns'
 
 /** Where a surface is on the page. */
@@ -63,9 +63,12 @@ export interface FrameExtent extends Size {
 
 export interface SurfaceHit {
   readonly key: string
+  readonly newestLink: number
   readonly x: number
   readonly y: number
 }
+
+type Place<Root> = (key: string, placement: Placement<Root>, previousRoot: Root | null) => void
 
 interface OpenRoot<Root> {
   readonly value: Root
@@ -93,6 +96,8 @@ interface SurfaceNode<Root> extends HitTestableSurface {
   parent: SurfaceNode<Root> | null
   /** The lowest link that may still place the surface. */
   link: number
+  /** The newest subsurface role between this node and its root. */
+  newestLink: number
   x: number
   y: number
   below: readonly SurfaceNode<Root>[]
@@ -105,7 +110,6 @@ interface PlacedChild<Root> {
   readonly snapshot: SubsurfaceSnapshot
 }
 
-const NO_LINK = 0
 const UNPLACED = { root: null, x: 0, y: 0, width: 0, height: 0, z: 0, visible: false } as const
 
 function samePlacement<Root>(a: Placement<Root>, b: Placement<Root>): boolean {
@@ -128,10 +132,10 @@ export class SurfaceTrees<Root> {
   readonly #nodes = new Map<string, SurfaceNode<Root>>()
   /** The roots of trees that changed since the last `fit`. */
   readonly #unfitted = new Set<SurfaceNode<Root>>()
-  readonly #place: (key: string, placement: Placement<Root>) => void
+  readonly #place: Place<Root>
 
-  /** `place` hears of every placement that changed. */
-  constructor(place: (key: string, placement: Placement<Root>) => void) {
+  /** Each changed placement includes the old root, even for descendants of a removed link. */
+  constructor(place: Place<Root>) {
     this.#place = place
   }
 
@@ -248,7 +252,9 @@ export class SurfaceTrees<Root> {
   hitTest(rootKey: string, x: number, y: number): SurfaceHit | null {
     const shown = this.#nodes.get(rootKey)?.root?.shown
     const hit = shown && hitTestSurfaces(shown, x, y)
-    return hit ? { key: hit.id, x: hit.localX, y: hit.localY } : null
+    if (!hit) return null
+    const { newestLink } = this.#nodes.get(hit.id)!
+    return { key: hit.id, newestLink, x: hit.localX, y: hit.localY }
   }
 
   /**
@@ -281,6 +287,7 @@ export class SurfaceTrees<Root> {
       closed: false,
       parent: null,
       link: NO_LINK,
+      newestLink: NO_LINK,
       x: 0,
       y: 0,
       below: [],
@@ -381,9 +388,10 @@ export class SurfaceTrees<Root> {
 
   #move(node: SurfaceNode<Root>, placement: Placement<Root>): void {
     if (samePlacement(node.placement, placement)) return
+    const previousRoot = node.placement.root
     node.placement = placement
     node.transform = { ...IDENTITY_AFFINE, e: placement.x, f: placement.y }
-    this.#place(node.id, placement)
+    this.#place(node.id, placement, previousRoot)
   }
 }
 
@@ -429,6 +437,7 @@ function collectSpots<Root>(
   parentVisible: boolean,
   out: Spot<Root>[],
 ): void {
+  node.newestLink = node.parent ? Math.max(node.parent.newestLink, node.link) : NO_LINK
   const visible = parentVisible && node.drawn
   for (const child of node.below) collectSpots(child, x + child.x, y + child.y, visible, out)
   out.push({ node, x, y, visible })

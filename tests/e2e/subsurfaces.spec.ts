@@ -8,6 +8,7 @@ import {
   buildHeldSubsurfaceGuestWasm,
   buildNestedSubsurfaceGuestWasm,
   buildOutgrowingSubsurfaceGuestWasm,
+  buildReattachedSubsurfaceGuestWasm,
   buildSubsurfaceMoveGuestWasm,
   buildSubsurfaceRemovalGuestWasm,
   buildSubsurfaceReshowGuestWasm,
@@ -115,6 +116,29 @@ test('a subsurface of a subsurface shows at its place and in its order', async (
   await clickWindow(page)
   await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [window, child, grandchild] })
 
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
+test('a still pointer reenters a reattached subtree on button up', async ({ page }) => {
+  await runGuest(page, await buildReattachedSubsurfaceGuestWasm())
+  const window = '10 red at 0,0'
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({
+      10: [window, '13 blue at 32,8', '15 red at 32,8'],
+    })
+  await expect.poll(() => windowArea(page)).not.toBeNull()
+  const { x, y } = await centreOf(page, 15)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await expect
+    .poll(() => shownSurfaces(page))
+    .toEqual({
+      10: [window, '13 blue at 33,8', '15 red at 33,8'],
+    })
+  await page.mouse.up()
+  await expect.poll(() => shownSurfaces(page)).toEqual({ 10: [window, '13 blue at 33,8'] })
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')
 })

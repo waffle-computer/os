@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { NO_LINK } from '../../../src/compositor/ports'
 import {
   CompositorWorkerSession,
   InterfaceName,
@@ -559,6 +560,8 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
     h.session.handleMessage({
       type: WorkerInType.PointerEnter,
       ...FIRST_SURFACE,
+      newestLink: NO_LINK,
+      rootIncarnation: FIRST_SURFACE.surfaceIncarnation,
       x: 10,
       y: 10,
     })
@@ -593,6 +596,8 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
     h.session.handleMessage({
       type: WorkerInType.PointerEnter,
       ...FIRST_SURFACE,
+      newestLink: NO_LINK,
+      rootIncarnation: FIRST_SURFACE.surfaceIncarnation,
       x: 5,
       y: 5,
     })

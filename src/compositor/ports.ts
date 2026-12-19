@@ -106,6 +106,8 @@ export interface CommittedWebGpuBufferSnapshot {
   readonly height: number
 }
 
+export const NO_LINK = 0
+
 /**
  * A surface in its role as a subsurface. Every `get_subsurface` gets a higher `link`, so a commit
  * that still names an ended role cannot take the surface back from its next parent.

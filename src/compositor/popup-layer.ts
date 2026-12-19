@@ -101,11 +101,11 @@ export class PopupLayer {
     return this.#popups.values()
   }
 
-  hasGrabbed(connectionGen: number): boolean {
+  firstGrabbed(connectionGen: number): MountedPopup | null {
     for (const popup of this.#popups.values()) {
-      if (popup.connectionGen === connectionGen && popup.grabbed) return true
+      if (popup.connectionGen === connectionGen && popup.grabbed) return popup
     }
-    return false
+    return null
   }
 
   applyCursor(connectionGen: number, css: string): void {

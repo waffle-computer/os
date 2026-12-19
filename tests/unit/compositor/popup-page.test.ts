@@ -127,10 +127,13 @@ describe('a popup on the page', () => {
       await page().send()
       serial = eventsOf(page(), Id.Pointer, WlPointerEvent.Button).at(-1)![0]!
     }
-    const dismiss = async () => {
+    const queueDismissal = () => {
       const [layer] = page().host.engine.frame.get().layers
       const reason = DismissReason.Escape
       page().host.engine.run([{ kind: WmCommandKind.DismissLayer, id: layer!.id, reason }])
+    }
+    const dismiss = async () => {
+      queueDismissal()
       page().step()
       await page().send()
     }
@@ -140,6 +143,23 @@ describe('a popup on the page', () => {
       await press()
       await page().send(openPopup.slice(0, -1), grabPopup(Id.ChildRole, serial), commit(Id.Child))
       await show(Id.Child, Id.ChildXdg, Id.SmallBuffer)
+    })
+
+    test('spares a new grab on the same surface if the dismissal arrives late', async () => {
+      queueDismissal()
+      await page().send(
+        destroyPopup(Id.ChildRole),
+        getPopup(Id.ChildXdg, Id.ChildRole, Id.ParentXdg),
+        grabPopup(Id.ChildRole, serial),
+        commit(Id.Child),
+      )
+      page().step()
+      await page().send()
+      expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.PopupDone)).toEqual([])
+      await show(Id.Child, Id.ChildXdg, Id.TinyBuffer)
+      await dismiss()
+      expect(isDone(Id.ChildRole)).toBe(true)
+      expect(page().screen()).toEqual(WINDOW_ONLY)
     })
 
     test('leaves it at once, whatever its client still draws', async () => {
