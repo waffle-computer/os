@@ -59,10 +59,9 @@ async function attachBoot(page: Page, glob: string) {
     read(pageLocks(page)),
     read(page.evaluate((key) => Reflect.get(window, key), FILESYSTEM_TRACE)),
   ])
-  await test.info().attach('boot.json', {
-    contentType: 'application/json',
-    body: JSON.stringify({ glob, session, locks, filesystem, packages: packages.get(page) }),
-  })
+  const body = JSON.stringify({ glob, session, locks, filesystem, packages: packages.get(page) })
+  await test.info().attach('boot.json', { contentType: 'application/json', body })
+  return body
 }
 
 /** Signal the first request before holding it and all later matches until release. */
@@ -91,8 +90,10 @@ export async function waitForAsset(page: Page, asset: Awaited<ReturnType<typeof 
     ])
     if (message !== undefined) throw new Error(message ?? 'Boot failed')
   } catch (error) {
-    await attachBoot(page, asset.glob)
-    throw new Error(`Waiting for ${asset.glob} failed. ${String(error)}`, { cause: error })
+    const report = await attachBoot(page, asset.glob)
+    throw new Error(`Waiting for ${asset.glob} failed. ${String(error)}\n${report}`, {
+      cause: error,
+    })
   } finally {
     stop.abort()
   }

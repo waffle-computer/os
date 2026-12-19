@@ -36,10 +36,13 @@ test('a failed session ends the wait with its message', async ({ page }, info) =
   const boot = await holdAsset(page, BOOT_PACKAGE)
   await page.goto('/')
   const message = 'Web Locks API is required for workspace presence'
-  await expect(waitForAsset(page, boot)).rejects.toThrow(message)
+  const waiting = waitForAsset(page, boot)
+  await expect(waiting).rejects.toThrow(message)
   // Even a broken lock query must leave the session's failure in the report.
   const report = info.attachments.find((item) => item.name === 'boot.json')
-  expect(JSON.parse(report!.body!.toString())).toMatchObject({
+  const body = report!.body!.toString()
+  await expect(waiting).rejects.toThrow(body)
+  expect(JSON.parse(body)).toMatchObject({
     session: { phase: Phase.Failed, message: expect.stringContaining(message) },
   })
 })
