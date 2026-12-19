@@ -274,7 +274,10 @@ export class ConfirmBar {
       button.className = this.#buttonClass(action)
       button.dataset.action = action.id
       button.textContent = action.label
-      button.addEventListener('click', () => action.onClick())
+      button.addEventListener('click', () => {
+        if (this.#actions === actions && button.isConnected && this.#actionsEl.contains(button))
+          action.onClick()
+      })
       this.#actionsEl.append(button)
     }
     this.#root.hidden = false
@@ -303,7 +306,7 @@ export class ConfirmBar {
 
   /** Runs the action that answers `command`; `false` leaves the key to its target. */
   #runKey(command: BannerCommandValue, event: KeyboardEvent | null): boolean {
-    if (!event || !this.#takesKey(command, event.target)) return false
+    if (!event || !this.#root.isConnected || !this.#takesKey(command, event.target)) return false
     const action = this.#actions.find((candidate) => candidate.commands?.includes(command))
     if (!action) return false
     if (!this.#root.contains(event.target as Node)) this.#root.focus()

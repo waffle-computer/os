@@ -102,7 +102,9 @@ export class Attempt {
   /** Dispose the runtime, once, as a step; every caller waits for the same disposal. */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= this.step(() => this.held?.dispose()).then(() => this.unlock?.())
+    this.disposal ??= this.step(() => this.held?.dispose()).then(() =>
+      this.step(() => this.unlock?.()),
+    )
     return this.disposal
   }
 

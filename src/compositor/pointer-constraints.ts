@@ -272,6 +272,18 @@ export class PointerConstraints {
     this.#evaluate(c)
   }
 
+  /**
+   * Escape disarms pending and active locks until the next click. Unlike a release reported by
+   * the browser, this still needs a cancellation on the page in case the browser grants the lock.
+   */
+  escapePressed(): void {
+    for (const c of this.#bySurface.values()) {
+      if (c.token === null) continue
+      c.armed = false
+      this.#deactivate(c, false)
+    }
+  }
+
   keyboardEntered(): void {
     const surfaceId = this.#conn.focus.pointerSurfaceId
     if (surfaceId !== null) this.#evaluateSurface(surfaceId)

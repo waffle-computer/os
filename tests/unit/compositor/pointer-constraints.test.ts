@@ -133,6 +133,37 @@ describe('zwp_pointer_constraints_v1', () => {
     h.server.dispose()
   })
 
+  test('Escape gives up a lock that the browser has yet to grant, until the next click', () => {
+    const h = setup()
+    h.focus()
+    h.send(constrain('lock', ZwpPointerConstraintsV1Lifetime.Persistent))
+    const token = h.requests[0]!.token
+    h.events()
+    h.conn.pointerConstraints.escapePressed()
+    expect(h.cancels).toEqual([token])
+
+    h.conn.pointerConstraints.lockOutcome(token, PointerLockOutcome.Locked)
+    h.conn.sendPointerMotion(1, 6, 6)
+    h.conn.sendPointerLeave(Id.Surface)
+    h.conn.sendPointerEnter(Id.Surface, 6, 6)
+    expect(h.events().filter((e) => e.objectId === Id.Locked)).toEqual([])
+    expect(h.requests).toHaveLength(1)
+
+    h.conn.sendPointerButton(2, BUTTON_LEFT, WlPointerButtonState.Pressed)
+    expect(h.requests).toHaveLength(2)
+    h.server.dispose()
+  })
+
+  test('Escape ends a lock that the browser granted before the page heard of the key', () => {
+    const h = setup()
+    const token = activeLock(h)
+    h.conn.pointerConstraints.escapePressed()
+    expectUnlockedAfterCancel(h, [token])
+    h.conn.sendPointerMotion(1, 6, 6)
+    expect(h.requests).toHaveLength(1)
+    h.server.dispose()
+  })
+
   test('activation needs the pointer inside the region and set_region applies on commit', () => {
     const h = setup()
     h.focus(50, 50)

@@ -37,6 +37,7 @@ export const WorkerInType = {
   PointerAxis: 'pointer-axis',
   PointerLeave: 'pointer-leave',
   PointerLockOutcome: 'pointer-lock-outcome',
+  PointerLockEscape: 'pointer-lock-escape',
   TouchDown: 'touch-down',
   TouchMotion: 'touch-motion',
   TouchUp: 'touch-up',
@@ -229,6 +230,7 @@ export type WorkerInMessage =
       readonly token: number
       readonly outcome: PointerLockOutcomeValue
     }
+  | { readonly type: typeof WorkerInType.PointerLockEscape; readonly connectionGen: number }
   | (HitTarget & {
       readonly type: typeof WorkerInType.TouchDown
       readonly timeMs: number

@@ -236,6 +236,9 @@ export class CompositorWorkerSession {
           ?.getConnection(msg.connectionGen)
           ?.pointerConstraints.lockOutcome(msg.token, msg.outcome)
         return
+      case WorkerInType.PointerLockEscape:
+        this.#server?.getConnection(msg.connectionGen)?.pointerConstraints.escapePressed()
+        return
       case WorkerInType.TouchDown:
         this.#inputTarget(msg)?.sendTouchDown(msg.timeMs, msg.surfaceId, msg.touchId, msg.x, msg.y)
         return
