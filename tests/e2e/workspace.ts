@@ -9,6 +9,7 @@ import {
   type Page,
 } from '@playwright/test'
 import type { Runtime } from '@waffle-os/runtime'
+import type { Provisioner } from '../../src/session/provision'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
@@ -145,6 +146,31 @@ export async function holdAsset(page: Page, glob: string) {
     await route.continue()
   })
   return { count: () => count, release: gate.resolve }
+}
+
+/**
+ * Counts the lookups that wait for `program` to download. Bash looks a program up before it starts a
+ * process, so nothing in /proc tells a waiting shell from an idle one. A Ctrl-C that comes before
+ * the lookup can be lost, as bash on Linux loses one sent before its program runs.
+ */
+export async function watchLookups(page: Page, program: string) {
+  const session = await current(page)
+  const lookups = await session.evaluateHandle((s, name) => {
+    const provisioner = Reflect.get(s, 'image') as Provisioner
+    const wait = provisioner.wait.bind(provisioner)
+    const lookups = { waiting: 0 }
+    provisioner.wait = async (units, signal) => {
+      const watched = units.some((unit) => unit.name === name)
+      if (watched) lookups.waiting++
+      try {
+        await wait(units, signal)
+      } finally {
+        if (watched) lookups.waiting--
+      }
+    }
+    return lookups
+  }, program)
+  return () => lookups.evaluate(({ waiting }) => waiting)
 }
 
 export function confirmBar(page: Page, id?: string) {

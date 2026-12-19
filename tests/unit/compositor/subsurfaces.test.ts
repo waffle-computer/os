@@ -3,6 +3,7 @@ import {
   WlBufferEvent,
   WlCallbackEvent,
   WlDisplayEvent,
+  WlOutputTransform,
   WlSurfaceRequest,
   WorkerInType,
   WorkerOutType,
@@ -28,6 +29,7 @@ import {
   setDesync,
   setScale,
   setSync,
+  setTransform,
   SMALL,
   surface,
   TINY,
@@ -44,6 +46,7 @@ const grandchildInChild = [
 ]
 
 const DISPLAY = 1
+const ALL_OF_SMALL = { x: 0, y: 0, width: SMALL, height: SMALL }
 const WINDOW_LAYER = layer(Id.Parent, WIDE)
 const CHILD_LAYER = layer(Id.Child, SMALL, 40, 30)
 const GRANDCHILD_LAYER = layer(Id.Grandchild, TINY, 44, 36)
@@ -73,14 +76,14 @@ const releases = (page: Page, buffer: number) =>
 const answered = (page: Page, callback: number) =>
   page.gate.events(CLIENT).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
 
-/** Which parts of its frames the child has sent to the page. */
-const childUploads = (page: Page) =>
+/** Which parts of its frames a surface has sent to the page. */
+const uploads = (page: Page, id: number) =>
   page.gate.emitted
     .flatMap((message) => {
       if (message.type === WorkerOutType.SurfaceTreeCommit) return message.updates
       return message.type === WorkerOutType.SurfaceCommit ? [message.payload] : []
     })
-    .filter(({ surfaceId }) => surfaceId === Id.Child)
+    .filter(({ surfaceId }) => surfaceId === id)
     .map(({ packedRects }) => packedRects)
 
 /** Whether the client may use the id again. */
@@ -528,7 +531,7 @@ describe('synchronized subsurfaces', () => {
     test(`send all of a frame after one that waited and showed ${what}`, async () => {
       await page().send(childInWindow, drawChild, drawWindow)
       await page().shows({ [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER] })
-      const before = childUploads(page()).length
+      const before = uploads(page(), Id.Child).length
       const patch = [
         surface(Id.Child, WlSurfaceRequest.Attach, [Id.SmallBuffer, 0, 0]),
         surface(Id.Child, WlSurfaceRequest.DamageBuffer, [0, 0, 1, 1]),
@@ -536,11 +539,42 @@ describe('synchronized subsurfaces', () => {
       ]
       await page().send(between, patch, commit(Id.Parent))
       await page().until(
-        () => childUploads(page()).length > before,
+        () => uploads(page(), Id.Child).length > before,
         () => 'the last frame',
       )
-      const everything = { x: 0, y: 0, width: SMALL, height: SMALL }
-      expect(childUploads(page()).slice(before)).toMatchObject([[everything]])
+      expect(uploads(page(), Id.Child).slice(before)).toMatchObject([[ALL_OF_SMALL]])
+    })
+  }
+
+  const changesAndBack = {
+    scale: [setScale(Id.Grandchild, 2), setScale(Id.Grandchild, 1)],
+    transform: [
+      setTransform(Id.Grandchild, WlOutputTransform.V180),
+      setTransform(Id.Grandchild, WlOutputTransform.Normal),
+    ],
+  } as const
+  for (const [what, [change, back]] of Object.entries(changesAndBack)) {
+    test(`send all of a frame after one that had its ${what} from a commit further up`, async () => {
+      await page().send(childInWindow, grandchildInChild)
+      await page().send(draw(Id.Grandchild, Id.SmallBuffer), drawChild, drawWindow)
+      const frames = () => uploads(page(), Id.Grandchild).filter((rects) => rects.length > 0)
+      await page().until(
+        () => frames().length === 1,
+        () => 'the first frame',
+      )
+      // The child takes the change along, and waits for the window with it.
+      await page().send(change, commit(Id.Grandchild), commit(Id.Child))
+      const attach = surface(Id.Grandchild, WlSurfaceRequest.Attach, [Id.SmallBuffer, 0, 0])
+      const half = surface(Id.Grandchild, WlSurfaceRequest.Damage, [0, 0, SMALL / 2, SMALL / 2])
+      const corner = surface(Id.Grandchild, WlSurfaceRequest.DamageBuffer, [0, 0, 1, 1])
+      await page().send(attach, half, commit(Id.Grandchild))
+      await page().send(back, attach, corner, commit(Id.Grandchild))
+      await page().send(commit(Id.Parent), commit(Id.Child), commit(Id.Parent))
+      await page().until(
+        () => frames().length === 2,
+        () => 'the last frame',
+      )
+      expect(frames().at(-1)).toMatchObject([ALL_OF_SMALL])
     })
   }
 
