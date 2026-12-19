@@ -1,9 +1,11 @@
 import { PowerAction } from '@waffle-os/runtime'
-import { expect, jest, spyOn, test } from 'bun:test'
+import { afterEach, expect, jest, spyOn, test } from 'bun:test'
 import { HostControlServer, LifecycleEvent } from '../../src/session/host-control'
 import type { ManagedTerminalPort } from '../../src/session/session'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { createMockBootedTerminal, fixture } from './fixture'
+
+afterEach(() => jest.useRealTimers())
 
 type App = ReturnType<typeof fixture>
 const full = Object.assign(new Error('host tty request failed'), { errno: WasiErrno.ENOSPC })
@@ -142,11 +144,14 @@ test('a missing exit permits one last attempt and leaves no wait behind', async 
 
 test('closing the session ends the wait without another attempt', async () => {
   const run = await boot()
+  jest.useFakeTimers()
   await closeWindow(run)
   const slots = atLimit(run)
   const opening = open(run)
   await slots.refused()
-  await run.session.close()
+  const closing = run.session.close()
+  expect(jest.getTimerCount()).toBe(0)
+  await closing
   expect(await opening).toBeNull()
   expect(slots.closed()).toBe(1)
 })
@@ -173,6 +178,7 @@ test('a window closed before tty-failed releases its master before another reque
   const run = await boot()
   const port = (await open(run))!
   const { tty, generation } = port
+  jest.useFakeTimers()
   await port.close()
   const slots = atLimit(run)
   const handle = run.app.boots[0]!.extraHandles[0]!
@@ -183,7 +189,10 @@ test('a window closed before tty-failed releases its master before another reque
   }
   const opening = open(run)
   await slots.refused()
+  expect(jest.getTimerCount()).toBe(1)
   run.report({ event: LifecycleEvent.TtyFailed, tty, generation, error: 'spawn failed' })
+  await port.close()
+  expect(jest.getTimerCount()).toBe(0)
   expect(await opening).not.toBeNull()
   expect(handle.drained).toBe(true)
   expect(slots.closed()).toBe(1)
@@ -195,13 +204,18 @@ test('losing init ends a wait even if the shell never reports an exit', async ()
   const peer = run.app.hostHub!.connect({ pid: 1, generation: 1 })
   peer.send('{"role":"init-lifecycle"}\n')
   await peer.readLine()
+  jest.useFakeTimers()
   await closeWindow(run)
+  await peer.readLine() // open-tty
+  await peer.readLine() // close-tty
   const slots = atLimit(run)
   const opening = open(run)
   await slots.refused()
   peer.close()
   await peer.closed
+  expect(jest.getTimerCount()).toBe(0)
   expect(await opening).toBeNull()
+  expect(run.session.terminalOpenError).toBe('Init lifecycle channel disconnected.')
   expect(slots.closed()).toBe(1)
   await run.session.close()
 })
@@ -224,4 +238,76 @@ test('a power request cancels the wait and its timer before another attempt', as
     jest.useRealTimers()
     await run.session.close()
   }
+})
+
+test('an exit between the allocation and the rejection still gives the open another try', async () => {
+  const run = await boot()
+  const port = await closeWindow(run)
+  const slots = atLimit(run)
+  // The kernel has already refused the request, but the page has not read the answer.
+  const opening = open(run)
+  slots.release()
+  exit(run, port)
+  expect(await opening).not.toBeNull()
+  expect(slots.closed()).toBe(1)
+  await run.session.close()
+})
+
+for (const shellFirst of [false, true]) {
+  const order = shellFirst ? 'the shell exits first' : 'the user closes first'
+  test(`when ${order}, the slot waits for output to drain`, async () => {
+    const run = await boot()
+    const port = (await open(run))!
+    const { tty, generation } = port
+    run.report({ event: LifecycleEvent.TtyStarted, tty, generation, pid: 7 })
+    const handle = run.app.boots[0]!.extraHandles[0]!
+    const drain = handle.terminal.closeAndDrain
+    const release = Promise.withResolvers<void>()
+    handle.terminal.closeAndDrain = async () => {
+      await release.promise
+      await drain()
+    }
+    jest.useFakeTimers()
+    if (shellFirst) exit(run, port)
+    const close = port.close()
+    const slots = atLimit(run)
+    const opening = open(run)
+    await slots.refused()
+    if (!shellFirst) exit(run, port)
+    expect(jest.getTimerCount()).toBe(1)
+    slots.release()
+    release.resolve()
+    await close
+    expect(await opening).not.toBeNull()
+    expect(slots.closed()).toBe(1)
+    await run.session.close()
+  })
+}
+
+test('a failed output sink closes the master and waits for the shell to exit', async () => {
+  const run = await boot()
+  const retired = Promise.withResolvers<void>()
+  const port = (await run.session.openExtraTerminal(
+    { cols: 80, rows: 24 },
+    {
+      output: () => {
+        throw new Error('sink failed')
+      },
+      onExited: retired.resolve,
+    },
+  ))!
+  const { tty, generation } = port
+  run.report({ event: LifecycleEvent.TtyStarted, tty, generation, pid: 7 })
+  const handle = run.app.boots[0]!.extraHandles[0]!
+  handle.pushOutput(new Uint8Array([65]))
+  await retired.promise
+  expect(handle.closed).toBe(true)
+  const slots = atLimit(run)
+  const opening = open(run)
+  await slots.refused()
+  slots.release()
+  exit(run, port)
+  expect(await opening).not.toBeNull()
+  expect(slots.closed()).toBe(1)
+  await run.session.close()
 })
