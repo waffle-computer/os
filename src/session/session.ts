@@ -51,6 +51,7 @@ import {
   WORKSPACE,
 } from './storage'
 import type { ShellSignal, StartupOptions } from './shell-startup'
+import { TerminalClosures } from './terminal-closures'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
 
@@ -216,6 +217,7 @@ export class Session {
   private readonly startup: StartupOptions = { parked: () => this.attempt.parked }
   private readonly primaryIo = new TerminalIo(undefined, this.startup)
   private readonly terminals = new Map<string, TrackedTerminal>()
+  private readonly terminalClosures = new TerminalClosures()
   private readonly terminalDrains = new Set<Promise<void>>()
   private nextBootId = 1
   /** The boot under way or last run; it owns the runtime and any loss that runtime reports. */
@@ -607,6 +609,9 @@ export class Session {
       signal.throwIfAborted()
 
       this.waiting = new AbortController()
+      this.waiting.signal.addEventListener('abort', () => this.terminalClosures.clear(), {
+        once: true,
+      })
       this.demos = new PreviewDemos()
       this.image = new Provisioner(
         runtime.filesystem,
@@ -923,7 +928,9 @@ export class Session {
   ): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
-        if (this.booted !== boot || entry.callerClosed) return
+        if (this.booted !== boot || this.hostControl !== entry.hostControl) return
+        // A close during the handshake kept the master until init replied. It is free now.
+        if (entry.callerClosed) return this.terminalClosures.finish(entry.key)
         if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, { errno }))
         notifySafely(entry.onExited)
       }),
@@ -938,7 +945,10 @@ export class Session {
     if (this.booted !== boot || this.hostControl !== hostControl) return
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
-    if (!entry) return
+    if (!entry) {
+      if (event.event !== LifecycleEvent.TtyStarted) this.terminalClosures.finish(key)
+      return
+    }
     if (event.event === LifecycleEvent.TtyStarted) {
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
@@ -953,6 +963,7 @@ export class Session {
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
     if (this.booted !== boot || this.hostControl !== hostControl) return
+    this.terminalClosures.clear()
     for (const entry of Array.from(this.terminals.values())) {
       if (entry.handshakeDone || entry.closed) continue
       entry.handshakeDone = true
@@ -988,6 +999,13 @@ export class Session {
   }
 
   private closeTrackedTerminal(entry: TrackedTerminal): Promise<void> {
+    if (
+      !entry.closed &&
+      !entry.callerClosed &&
+      this.canAdmitExtraTerminal(entry.boot, entry.hostControl)
+    ) {
+      this.terminalClosures.start(entry.key)
+    }
     entry.callerClosed = true
     if (entry.closed) return entry.drainPromise ?? Promise.resolve()
     if (!entry.handshakeDone && entry.hostControl.lifecycleAvailable) {
@@ -1022,24 +1040,17 @@ export class Session {
       readonly output: OutputSink
       readonly onExited: () => void
       readonly onFailed?: TerminalFailureHandler
+      readonly cancelled?: () => boolean
     },
   ): Promise<ManagedTerminalPort | null> {
     const boot = this.booted
     const hostControl = this.hostControl
-    if (!boot || !hostControl || !this.canAdmitExtraTerminal(boot, hostControl)) {
-      return null
-    }
-
-    const tty = boot.openTerminal(geometry)
-    let ready: { readonly slavePath: string; readonly generation: number }
-    try {
-      ready = await tty.ready
-    } catch (error) {
-      tty.close()
-      if (this.canAdmitExtraTerminal(boot, hostControl)) throw error
-      return null
-    }
-    if (!this.canAdmitExtraTerminal(boot, hostControl)) {
+    if (!boot || !hostControl) return null
+    const canOpen = () => this.canAdmitExtraTerminal(boot, hostControl)
+    const opened = await this.terminalClosures.open(boot, geometry, canOpen, callbacks.cancelled)
+    if (!opened) return null
+    const { tty, ready } = opened
+    if (!canOpen()) {
       tty.close()
       return null
     }
@@ -1064,7 +1075,7 @@ export class Session {
     io.attach(tty)
     this.terminals.set(key, entry)
     const sent = await hostControl.sendOpenTty(ready.slavePath, ready.generation)
-    if (!sent || entry.closed || !this.canAdmitExtraTerminal(boot, hostControl)) {
+    if (!sent || entry.closed || !canOpen()) {
       entry.callerClosed = true
       entry.closed = true
       this.terminals.delete(key)

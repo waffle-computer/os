@@ -3,6 +3,7 @@ import type { ManagedTerminalPort, Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { Phase } from '../session/state'
 import { describe, sentences } from '../session/storage'
+import { WasiErrno } from '../session/terminal-io'
 import { openTerminal, type View } from '../terminal/terminal'
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
@@ -12,9 +13,6 @@ import type { ShellWm } from './shell/wm'
 const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
 const MOUNT_CLASS = 'wos-terminal-mount'
-
-// PTY opens and init use WASI errno values, which differ from the runtime's VFS numbers.
-const WasiErrno = { EAGAIN: 6, ENOMEM: 48, ENOSPC: 51 } as const
 
 function refusal(number: number, reason?: string, code?: unknown): string {
   if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
@@ -363,6 +361,7 @@ export class Terminals {
     term.field = undefined
     const port = await session.openExtraTerminal(geometryOf(view), {
       output: view.write,
+      cancelled: () => term.disposed,
       onExited: () => this.exited(term.id),
       onFailed: (message, startup) => {
         if (startup) this.#refused(term, message, startup.errno)
@@ -375,6 +374,7 @@ export class Terminals {
       return
     }
     if (!port) {
+      if (!isLive(session, bootId)) return this.#remove(term)
       this.#refused(term)
       return
     }
