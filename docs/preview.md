@@ -20,7 +20,7 @@ Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"
 
 ## First update of an older preview
 
-Verify the previous workspace against its clean release. Prepare the list below **from that verified clean build** with GNU tools. Include the demo manifest when present. Check that all expected demo commands are present before the first update. Keep the list outside both stages.
+Verify the previous workspace against its clean release. Use GNU tools to make the checksum list below from a trusted copy of the original stage. A clean application build alone lacks the demo manifest. If the original stage is unavailable, stage the verified build again with the original verified demo inputs and the original staging script. Use that stage as `$clean`. Check the demo command names, byte lengths and hashes against the published set. Stop if you cannot establish which demos were present. Keep the checksum list outside both stages.
 
 ```sh
 (

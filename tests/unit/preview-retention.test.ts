@@ -238,6 +238,16 @@ test('the first inventory must also account for the previous demo manifest', asy
   const digest = sha256Hex(text(join(demosDir, 'manifest.json')))
   writeFileSync(bootstrapInventory, assets + `${digest}  demos/manifest.json\n`)
   expect((await stage())?.commands[0]?.sha256).toBe(sha256Hex(wasm))
+
+  rmSync(demosDir, { recursive: true })
+  const options = { sourceDir, previous, bootstrapInventory, target: join(root, 'replacement') }
+  await expect(stagePreview(options)).rejects.toThrow('Invalid bootstrap inventory')
+  const replace = () => stagePreview({ ...options, demosDir: input, replaceDemos: true })
+  const font = join(previous, 'dist/assets/mono.woff2')
+  writeFileSync(font, 'changed')
+  await expect(replace()).rejects.toThrow('Invalid bootstrap inventory')
+  writeFileSync(font, shared)
+  expect((await replace())?.commands[0]?.sha256).toBe(sha256Hex(wasm))
 })
 
 test('previous demos require explicit preservation or replacement and intact bytes and manifest', async () => {

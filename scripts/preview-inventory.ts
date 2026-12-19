@@ -96,7 +96,25 @@ function serialize(manifest: Inventory): string {
   return text
 }
 
-function readPrevious(stage: string, options: PreviousStage): Inventory {
+function matchesBootstrap(
+  text: string,
+  assets: readonly Asset[],
+  dist: string,
+  replace: boolean,
+): boolean {
+  const sums = assets.map((asset) => `${asset.sha256}  ${asset.path}\n`).join('')
+  if (!text.startsWith(sums)) return false
+  const tail = text.slice(sums.length)
+  const digest = tail ? tail.split(' ', 1)[0] : null
+  if (
+    tail &&
+    (!digest || !BUILD_ID_PATTERN.test(digest) || tail !== `${digest}  demos/manifest.json\n`)
+  )
+    return false
+  return replace || digest === demoDigest(dist)
+}
+
+function readPrevious(stage: string, options: PreviousStage): BuildAssets {
   const { bootstrapInventory: bootstrap, replaceDemos } = options
   const files = stageFiles(stage)
   const dist = join(stage, 'dist')
@@ -106,15 +124,15 @@ function readPrevious(stage: string, options: PreviousStage): Inventory {
   )
   const index = readMetadata(join(dist, INDEX))
   if (bootstrap !== undefined) {
-    const sums = assets.map((asset) => `${asset.sha256}  ${asset.path}\n`).join('')
-    const demoManifest = demoDigest(dist)
-    const demos = demoManifest ? `${demoManifest}  demos/manifest.json\n` : ''
-    if (files.includes(INVENTORY) || readMetadata(bootstrap) !== sums + demos) {
+    if (
+      files.includes(INVENTORY) ||
+      !matchesBootstrap(readMetadata(bootstrap), assets, dist, Boolean(replaceDemos))
+    ) {
       throw new Error('Invalid bootstrap inventory')
     }
     const id = identify(index, assets)
     stamp(index, id)
-    return { id, current: assets, previous: [], demoManifest }
+    return { id, current: assets, previous: [] }
   }
 
   // Manifest paths never reach the filesystem. Reconstruct the canonical manifest
