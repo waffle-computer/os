@@ -191,13 +191,18 @@ test('a pointer that leaves the surface while Pointer Lock is being acquired is 
   const grantLock = await clickWithHeldLock(page, center)
   await page.mouse.move(box.x + box.width + OUTSIDE_SURFACE_PX, center.y)
   await expect.poll(() => screen(page)).toContain(PointerLockMarker.Left)
-  // The browser may still grant the abandoned request; the page exits it without reporting.
+  // Firefox can move the pointer to the viewport center and back to the click on unlock.
+  // Keep the canvas clear of both positions while the page returns the abandoned grant.
+  await shiftWindow(page, WINDOW_SHIFT)
   await grantLock()
   await expect.poll(() => canvasLocked(page)).toBe(false)
   expect(await screen(page)).not.toContain(PointerLockMarker.Locked)
 
-  // Back inside, with requests no longer held, a click locks as usual.
-  await clickToLock(page, center)
+  // Restoring the window can itself re-enter the surface and request the first lock.
+  await shiftWindow(page, null)
+  await page.mouse.click(center.x, center.y)
+  await expect.poll(() => locksReported(page)).toBe(1)
+  await expect.poll(() => canvasLocked(page)).toBe(true)
   await releaseAndClose(page)
 })
 
