@@ -119,10 +119,13 @@ export {
 } from './input'
 export {
   KEY_LEVELS,
+  KEYPAD_KEYS,
   KeyboardLayout,
   KeyLevel,
+  KeypadState,
   LayoutGroup,
   type KeyCharacters,
+  type KeypadTypes,
   type LayoutGroupValue,
 } from './keyboard-layout'
 export { NO_CHARACTER_KEY, isCharacter } from './option-key'
@@ -142,4 +145,5 @@ export {
 export { Keymap, SHELL_KEY_CONTEXT, withShortcut, type HostedKeys } from './sensors/shortcuts'
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
 export type { CardFooter } from './view/card-frames'
+export type { WindowPlace } from './view/frames'
 export { WmViews, type WmViewsOptions } from './view/views'

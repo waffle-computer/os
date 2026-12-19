@@ -1,3 +1,4 @@
+import { SystemLoad, type ObserveLoad } from './load'
 import type {
   DisplayGpuClient,
   GraphicsSession,
@@ -167,6 +168,7 @@ async function ensureRuntimeDirectory(runtime: Runtime): Promise<void> {
 export async function openWaylandRuntime(
   runtime: Runtime,
   signal: AbortSignal,
+  observeLoad?: ObserveLoad,
 ): Promise<WaylandOwner> {
   signal.throwIfAborted()
   await ensureRuntimeDirectory(runtime)
@@ -178,13 +180,17 @@ export async function openWaylandRuntime(
 
   try {
     signal.throwIfAborted()
-    const network = await runtime.network()
+    const network = observeLoad
+      ? await observeLoad(SystemLoad.Network, () => runtime.network(), signal)
+      : await runtime.network()
     signal.throwIfAborted()
-    listener = await network.listenLocal({
-      directory: lease.handle,
-      name: WAYLAND_SOCKET_NAME,
-      credentials: COMPOSITOR_CREDENTIALS,
-    })
+    const bind = () =>
+      network.listenLocal({
+        directory: lease.handle,
+        name: WAYLAND_SOCKET_NAME,
+        credentials: COMPOSITOR_CREDENTIALS,
+      })
+    listener = observeLoad ? await observeLoad(SystemLoad.Listener, bind, signal) : await bind()
     signal.throwIfAborted()
     readRectsPort = await runtime.filesystem.createReadRectsPort()
     signal.throwIfAborted()

@@ -24,6 +24,7 @@ import {
   type ResizeEdgeValue,
   type Size,
   type WindowConfigure,
+  type WindowPlace,
   type WindowStateKeyValue,
   type WindowStateSet,
   type WmCommand,
@@ -34,7 +35,7 @@ import { ImeBridge } from './ime-bridge'
 import { InputLine } from './input-line'
 import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
-import { PopupLayer, type MountedPopup } from './popup-layer'
+import { PopupLayer, type MountedPopup, type ParentPlace, type Point } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
@@ -59,6 +60,9 @@ import { xkbKeymapBytes } from './xkb-keymap'
 
 const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
+const HIDDEN: DocumentVisibilityState = 'hidden'
+/** Of computed styles. */
+const VISIBLE = 'visible'
 const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
 const PASTE_LETTER = 'v'
 const BROWSER_SHORTCUT_LETTERS = new Set(['c', PASTE_LETTER, 'x', 't', 'w', 'r', 'l', 'n'])
@@ -81,6 +85,8 @@ export interface WorkerPort {
   terminate(): void
 }
 
+const CORNER = { x: 0, y: 0 } as const
+
 /** The window manager as the compositor sees it. */
 export interface CompositorWmPort {
   run(commands: readonly WmCommand[]): void
@@ -89,6 +95,8 @@ export interface CompositorWmPort {
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void
   /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean
+  /** Where the corner of a window's element is on the page, or `null` while the window is not open. */
+  placeOf(windowId: string): WindowPlace | null
 }
 
 export interface CompositorHostOptions {
@@ -147,6 +155,10 @@ interface MountedWindow {
   requested: WindowStateSet
   stateReply: boolean
   restoreKey: string | null
+}
+
+function isVisible(element: HTMLElement): boolean {
+  return element.ownerDocument.defaultView?.getComputedStyle(element).visibility === VISIBLE
 }
 
 /** A window or popup: its surface, and the element that holds the canvases of the surface's tree. */
@@ -291,6 +303,8 @@ export class CompositorHost {
   #displayPromise: Promise<DisplayHost> | null = null
   #display: DisplayHost | null = null
   #focusedWayland: MountedWindow | null = null
+  /** The window that is dragged. Its popups don't follow it, so they hide meanwhile. */
+  #heldWindowId: string | null = null
   /** The focused window, until its app says whether one of its text fields takes typing. */
   #undecided: MountedWindow | null = null
   #pendingClipboardText: string | null = null
@@ -315,9 +329,6 @@ export class CompositorHost {
         this.#userInput.post({ type: WorkerInType.TextInputCommit, connectionGen, commit })
       },
     })
-    this.#popups = new PopupLayer(overlayRoot, (connectionGen, surfaceId) =>
-      this.#resolveSurfaceOrigin(connectionGen, surfaceId),
-    )
 
     this.#pointerLock = new PointerLockController(
       options.container.ownerDocument,
@@ -363,6 +374,10 @@ export class CompositorHost {
       scale: Math.max(1, options.output?.scale ?? (window.devicePixelRatio || 1)),
       ...options.output,
     }
+    this.#popups = new PopupLayer(overlayRoot, output, {
+      windowPlace: (windowKey) => this.#windowPlace(windowKey),
+      tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
+    })
     this.#worker.postMessage(
       {
         type: WorkerInType.Init,
@@ -418,6 +433,7 @@ export class CompositorHost {
   updateOutput(output: Partial<OutputConfig>): void {
     if (this.#disposed) return
     this.#worker.postMessage({ type: WorkerInType.OutputUpdate, output })
+    this.#popups.setArea(output)
   }
 
   handleWindowConfigure({ id, size, states, force, serial }: WindowConfigure): void {
@@ -433,9 +449,10 @@ export class CompositorHost {
     })
   }
 
-  /** The user drags window `id`, or let it go (`null`): its popups hide meanwhile. */
+  /** The user drags window `id`, or let it go (`null`). */
   handleWindowHeld(id: string | null): void {
-    this.#popups.hideOver(id === null ? null : (this.#windowById.get(id) ?? null))
+    this.#heldWindowId = id
+    this.#popups.repositionAll()
   }
 
   /** A grabbed popup chain was dismissed by Escape or an outside press. */
@@ -778,6 +795,8 @@ export class CompositorHost {
 
   #bindGlobalListeners(doc: Document): void {
     const signal = this.#abort.signal
+    doc.addEventListener('visibilitychange', () => this.#reportVisibility(doc), { signal })
+    this.#reportVisibility(doc)
     doc.addEventListener(
       'paste',
       (event) => {
@@ -798,6 +817,13 @@ export class CompositorHost {
       },
       { signal },
     )
+  }
+
+  #reportVisibility({ visibilityState }: Document): void {
+    this.#worker.postMessage({
+      type: WorkerInType.PageVisibility,
+      isHidden: visibilityState === HIDDEN,
+    })
   }
 
   #postKeyPress(
@@ -902,6 +928,9 @@ export class CompositorHost {
         this.#trackPopupLayer(popup)
         return
       }
+      case WorkerOutType.PopupPlacementRequested:
+        this.#popups.place(msg.request)
+        return
       case WorkerOutType.PopupUnmapped: {
         const popup = this.#popups.unmap(msg.connectionGen, msg.popupId)
         if (!popup) return
@@ -986,18 +1015,18 @@ export class CompositorHost {
     this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
   }
 
-  /** Where the window geometry of a surface starts on the page: popups are placed from there. */
-  #resolveSurfaceOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
-    const isParent = (root: SurfaceRoot) =>
-      root.connectionGen === connectionGen && root.surfaceId === surfaceId
-    const roots = Array.from<SurfaceRoot>(this.#windows.values()).concat(
-      Array.from(this.#popups.all()),
-    )
-    const parent = roots.find(isParent)
-    if (!parent) return { x: 0, y: 0 }
-    const { left, top } = parent.surfaceHost.getBoundingClientRect()
-    const window = this.#trees.windowOf(keyOf(parent))
-    return { x: left + (window?.x ?? 0), y: top + (window?.y ?? 0) }
+  /** Where the window geometry of a window is: its popups are placed from there. */
+  #windowPlace(windowKey: string): ParentPlace | null {
+    const win = this.#windowBySurface.get(windowKey)
+    const place = win && this.#wm.placeOf(win.windowId)
+    if (!place) return null
+    const { x, y } = this.#trees.windowOf(windowKey) ?? CORNER
+    const inWindow = (at: Point) => ({ x: Math.round(at.x + x), y: Math.round(at.y + y) })
+    return {
+      now: inWindow(place.now),
+      atRest: inWindow(place.atRest),
+      isShown: isVisible(win.surfaceHost) && win.windowId !== this.#heldWindowId,
+    }
   }
 
   #registerToplevel(snapshot: ToplevelRegistration): void {

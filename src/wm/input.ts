@@ -1,7 +1,9 @@
 import type { WindowRect } from './contract'
 import {
+  KEYPAD_KEYS,
   KeyboardLayout,
   KeyLevel,
+  KeypadState,
   LayoutGroup,
   RightAlt,
   type LayoutGroupValue,
@@ -169,6 +171,19 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   F10: 68,
   NumLock: 69,
   ScrollLock: 70,
+  Numpad7: 71,
+  Numpad8: 72,
+  Numpad9: 73,
+  NumpadSubtract: 74,
+  Numpad4: 75,
+  Numpad5: 76,
+  Numpad6: 77,
+  NumpadAdd: 78,
+  Numpad1: 79,
+  Numpad2: 80,
+  Numpad3: 81,
+  Numpad0: 82,
+  NumpadDecimal: 83,
   IntlBackslash: 86,
   F11: 87,
   F12: 88,
@@ -176,6 +191,7 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   NumpadEnter: 96,
   ControlRight: 97,
   NumpadDivide: 98,
+  PrintScreen: 99,
   AltRight: 100,
   Home: 102,
   ArrowUp: 103,
@@ -187,9 +203,27 @@ export const DOM_CODE_TO_EVDEV: Readonly<Record<string, number>> = {
   PageDown: 109,
   Insert: 110,
   Delete: 111,
+  NumpadEqual: 117,
+  Pause: 119,
+  NumpadComma: 121,
   IntlYen: 124,
   MetaLeft: 125,
   MetaRight: 126,
+  ContextMenu: 127,
+  NumpadParenLeft: 179,
+  NumpadParenRight: 180,
+  F13: 183,
+  F14: 184,
+  F15: 185,
+  F16: 186,
+  F17: 187,
+  F18: 188,
+  F19: 189,
+  F20: 190,
+  F21: 191,
+  F22: 192,
+  F23: 193,
+  F24: 194,
 }
 
 export function mapKeyboardCodeToEvdev(code: string): number | null {
@@ -229,6 +263,23 @@ export interface ModifierMasks {
 
 const RIGHT_ALT_CODE = 'AltRight'
 const RIGHT_ALT_ROLES = Object.values(RightAlt)
+const KEYPAD_CODES = new Set(KEYPAD_KEYS)
+/** The keys of the keypad with two uses. */
+const NUM_LOCK_CODE = /^Numpad(\d|Decimal)$/
+/** What `KeyboardEvent.key` is for them while they do not type. */
+const CURSOR_KEYS: ReadonlySet<string> = new Set([
+  'Insert',
+  'End',
+  'ArrowDown',
+  'PageDown',
+  'ArrowLeft',
+  'Clear',
+  'ArrowRight',
+  'Home',
+  'ArrowUp',
+  'PageUp',
+  'Delete',
+])
 /** What `KeyboardEvent.keyCode` is for the keys with Latin letters, which is their capital. */
 const LETTER_KEY_CODES = { First: 65, Last: 90 } as const
 const SHORTCUT_MODIFIERS = XkbModBit.Control | XkbModBit.Mod1 | XkbModBit.Mod4
@@ -238,6 +289,13 @@ function levelOf({ depressed, locked }: ModifierMasks): number {
   const third = depressed & XkbModBit.Mod5 ? KeyLevel.Third : 0
   const caps = locked & XkbModBit.Lock ? KeyLevel.Caps : 0
   return shift | third | caps
+}
+
+/** Whether a key of the keypad with two uses types, or `null` if the press is no such key. */
+function typesOnKeypad({ code, key }: KeyEventLike): boolean | null {
+  if (!NUM_LOCK_CODE.test(code)) return null
+  if (isCharacter(key)) return true
+  return CURSOR_KEYS.has(key) ? false : null
 }
 
 /**
@@ -257,7 +315,7 @@ export interface KeyboardStateOptions {
 
 /** The keys that are held, and what the keyboard types. */
 export class KeyboardStateTracker {
-  readonly layout = new KeyboardLayout()
+  readonly layout: KeyboardLayout
   readonly #options: KeyboardStateOptions
   readonly #heldCodes = new Map<string, number>()
   /** What the right Alt key was at its last press, if the browser said so. */
@@ -266,6 +324,7 @@ export class KeyboardStateTracker {
 
   constructor(options: KeyboardStateOptions) {
     this.#options = options
+    this.layout = new KeyboardLayout(!options.isMac)
   }
 
   get heldKeycodes(): number[] {
@@ -280,9 +339,22 @@ export class KeyboardStateTracker {
     if (evdev === null || this.#heldCodes.has(code)) return null
     this.#heldCodes.set(code, evdev)
     if (code === RIGHT_ALT_CODE) this.#pressRightAlt(key)
-    const masks = this.deriveModifiers(event)
+    const masks = this.#pressKeypad(event, this.deriveModifiers(event))
     this.#group = this.layout.press(this.#typedKey(event, masks))
     return { evdev, masks: { ...masks, group: this.#group } }
+  }
+
+  /** Has the layout learn when the keypad types. Returns the modifiers with which it does. */
+  #pressKeypad(event: KeyEventLike, masks: ModifierMasks): ModifierMasks {
+    const isTyping = typesOnKeypad(event)
+    if (isTyping === null) return masks
+    const hasNumLock = (masks.locked & XkbModBit.Mod2) !== 0
+    // Num Lock alone always types. Windows lets go of Shift before a press that it turned around.
+    const isTurned = hasNumLock && !isTyping
+    const depressed = isTurned ? masks.depressed | XkbModBit.Shift : masks.depressed
+    const shift = depressed & XkbModBit.Shift ? KeypadState.Shift : 0
+    this.layout.pressKeypad(shift | (hasNumLock ? KeypadState.NumLock : 0), isTyping)
+    return { ...masks, depressed }
   }
 
   #pressRightAlt(key: string): void {
@@ -293,7 +365,7 @@ export class KeyboardStateTracker {
   #typedKey(event: KeyEventLike, masks: ModifierMasks): TypedKey {
     return {
       code: event.code,
-      level: levelOf(masks),
+      level: KEYPAD_CODES.has(event.code) ? KeyLevel.Base : levelOf(masks),
       character: this.#characterOf(event, masks),
       isShortcut: (masks.depressed & SHORTCUT_MODIFIERS) !== 0,
       shortcutLetter: shortcutLetterOf(event),

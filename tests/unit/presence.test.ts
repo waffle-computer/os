@@ -4,7 +4,7 @@ import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import type { bootImage } from '../../src/session/boot'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { WORKSPACE } from '../../src/session/storage'
-import { fixture, RELOAD, type FakePresence } from './fixture'
+import { fixture, joining, type FakePresence } from './fixture'
 
 type Harness = ReturnType<typeof fixture>
 
@@ -91,16 +91,6 @@ function reached(harness: ReturnType<typeof fixture>, done: (state: State) => bo
   return result.promise
 }
 
-/** Open with a presence that waits for the test to say who leads. */
-async function following(harness: ReturnType<typeof fixture>) {
-  harness.presenceControl.autoStart = false
-  const opened = harness.session.open()
-  // The session joins on its next turn.
-  for (let turn = 0; turn < 10 && !harness.presences.length; turn++) await Promise.resolve()
-  const presence = harness.presences.at(-1)!
-  return { opened, presence }
-}
-
 test('a page that finds no leader boots as the leader, waiting on the lock instead of failing', async () => {
   const harness = fixture()
   await harness.session.open()
@@ -115,7 +105,7 @@ test('a page that finds no leader boots as the leader, waiting on the lock inste
 
 test('a page follows another tab while it starts and once it runs, without a runtime', async () => {
   const harness = fixture()
-  const { opened, presence } = await following(harness)
+  const { opened, presence } = await joining(harness)
   expect(harness.session.state.phase).toBe(Phase.Booting)
   presence.follow(PresenceWait.Leader)
   await opened
@@ -134,7 +124,7 @@ test('a page follows another tab while it starts and once it runs, without a run
 
 test('a follower that takes over boots from the saved disk and says so', async () => {
   const harness = fixture()
-  const { opened, presence } = await following(harness)
+  const { opened, presence } = await joining(harness)
   presence.follow()
   await opened
   const states = reached(harness, (state) => state.phase === Phase.Ready)
@@ -174,7 +164,7 @@ test('another tab that leads mid-boot stops this boot and the page follows it', 
 
 test('a leader of another version is followed with a clear message', async () => {
   const harness = fixture()
-  const { opened, presence } = await following(harness)
+  const { opened, presence } = await joining(harness)
   presence.follow(PresenceWait.OtherVersion)
   await opened
   expect(harness.session.state).toMatchObject({ phase: Phase.Following, wait: Wait.OtherVersion })
@@ -205,7 +195,7 @@ test('storage a suspended tab holds shows while booting, and clears once the pag
 
 test('a page waiting for a tab from before a clear says so until it starts', async () => {
   const harness = fixture()
-  const { opened, presence } = await following(harness)
+  const { opened, presence } = await joining(harness)
   presence.set({ role: PresenceRole.Joining, wait: PresenceWait.OldPage })
   expect(harness.session.state).toMatchObject({ phase: Phase.Booting, wait: Wait.OldPage })
   expect(harness.session.state.message).toContain('Close that tab')
@@ -218,7 +208,7 @@ test('a page waiting for a tab from before a clear says so until it starts', asy
 
 test('closing a follower leaves presence and stops', async () => {
   const harness = fixture()
-  const { opened, presence } = await following(harness)
+  const { opened, presence } = await joining(harness)
   presence.follow()
   await opened
   await harness.session.close()
@@ -237,7 +227,7 @@ test('presence that fails under a running session closes it and says why', async
 
 test('presence that fails while following is shown as a failure', async () => {
   const harness = fixture()
-  const { opened, presence } = await following(harness)
+  const { opened, presence } = await joining(harness)
   presence.follow()
   await opened
   presence.end(new Error('Web Locks failed'))
@@ -564,43 +554,6 @@ test('a close while a closed session leaves its presence is the one in flight', 
   // An open during a close settles with it, without opening.
   expect(harness.presences).toHaveLength(1)
   expect(harness.session.state.phase).toBe(Phase.Closed)
-})
-
-/** What the runtime's presence ends with in a page from before the site's data was cleared. */
-const outdated = () =>
-  Object.assign(new Error('Reload the page to open the workspace again.'), {
-    code: VfsErrorCode.OwnerLost,
-  })
-
-test('a follower that is told of a clear says to reload, and Retry loads the page again', async () => {
-  const harness = fixture()
-  const { opened, presence } = await following(harness)
-  presence.follow()
-  await opened
-  presence.end(outdated())
-  expect(harness.session.state).toMatchObject({
-    phase: Phase.Failed,
-    message: 'Reload the page to open the workspace again.',
-    remedy: Remedy.Retry,
-  })
-  await harness.session.open()
-  expect(harness.events).toEqual([RELOAD])
-  expect(harness.presences).toHaveLength(1)
-})
-
-test('a presence that ended while it was joined fails the start instead of leaving it booting', async () => {
-  const harness = fixture()
-  const { joinWorkspace } = harness.platform
-  harness.presenceControl.autoStart = false
-  harness.platform.joinWorkspace = (workspace, options) => {
-    const presence = joinWorkspace(workspace, options) as FakePresence
-    presence.state = { role: PresenceRole.Ended, error: outdated() }
-    return presence
-  }
-  await harness.session.open()
-  expect(harness.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Retry })
-  await harness.session.open()
-  expect(harness.events).toEqual([RELOAD])
 })
 
 test('a superseded session that follows another tab fails when presence then fails', async () => {

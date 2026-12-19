@@ -4,6 +4,14 @@ A page can request a Worker or a module long after it opens. Each preview keeps 
 
 Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"` with an empty destination outside the build tree. Add `--demos "$inputs"` to include demo programs. Run `bun server.ts` from the staged directory.
 
+## When an open page loses a file
+
+If startup fails, the page checks the failed file only when it can identify a required script or stylesheet. A 404 from a different build offers **Reload**. Reload keeps the page URL and shell choice. It never erases the workspace. A missing speculative preload, an offline request or a Worker error without an attributable URL keeps the usual diagnostic.
+
+The stock shell loads its Wayland listener before the workspace is ready. It reuses that listener while programs run. The browser tests add two cold imports to a separate test build to exercise the live **Save and reload** action. This covers the save contract without treating an opaque Worker error as evidence of an update.
+
+**Later** leaves programs running. Before accepting, save any edits still in open programs. Session checks that the disk can be saved, asks init to power off, saves the last writes and leaves the workspace. A failed first save leaves the shell open. If shutdown or the final save fails, the page stays open and shows the reason.
+
 ## Update an existing preview
 
 1. Record the active server's nonzero generation, revision, command and port. Download its workspace into private scratch and check the generation and revision again. Restart if either changed. Extract with a safe archive reader that rejects links, special files, duplicate names and paths outside the destination. Never run the downloaded server.

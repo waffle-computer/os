@@ -98,10 +98,11 @@ describe('the keymap that apps get', () => {
 
   test('comes before anything that the user types', async () => {
     const h = createHostHarness()
-    expect(typesOf(h.posted)).toEqual([WorkerInType.Init])
+    const startup: WorkerInMessage['type'][] = [WorkerInType.Init, WorkerInType.PageVisibility]
+    expect(typesOf(h.posted)).toEqual(startup)
     await h.flush()
-    const [, keymap] = h.posted
-    expect(keymap).toMatchObject({ type: WorkerInType.Keymap, handle: 'keymap' })
+    expect(typesOf(h.posted)).toEqual(startup.concat(CHANGE))
+    expect(h.posted.at(-1)).toMatchObject({ type: WorkerInType.Keymap, handle: 'keymap' })
     h.dispose()
   })
 

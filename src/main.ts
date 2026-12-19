@@ -1,4 +1,8 @@
 import { createBrowserDispatcher } from '@shaulavo/hotkeys'
+import { FailedLoad } from './session/load'
+import { requiredLoad } from './update/load'
+import { MAIN_STARTED, PageLoad } from '../scripts/update-contract'
+import { offerReload } from './update/panic'
 import { describe } from './session/storage'
 
 const RETRY_COMMAND = 'panic.retry'
@@ -27,9 +31,14 @@ function retryOnEnter(retry: () => void): void {
 async function start() {
   const panic = document.querySelector<HTMLPreElement>('#panic')!
   try {
-    const ui = await import('./ui/desktop')
+    const ui = await requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'))
     await ui.desktop()
-  } catch (error) {
+  } catch (cause) {
+    const error = cause instanceof FailedLoad ? cause.error : cause
+    if (cause instanceof FailedLoad && (await cause.verified)) {
+      offerReload(panic, describe(error))
+      return
+    }
     panic.textContent = `Kernel panic: could not open tty1\n${describe(error)}\n\nPress Enter to retry.`
     panic.hidden = false
     retryOnEnter(() => {
@@ -38,4 +47,5 @@ async function start() {
     })
   }
 }
+window.dispatchEvent(new Event(MAIN_STARTED))
 void start()

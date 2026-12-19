@@ -36,6 +36,7 @@ const projects: Project[] =
 
 export default defineConfig({
   testDir: 'tests/e2e',
+  globalSetup: './tests/e2e/update-setup.ts',
   timeout: 60_000,
   expect: { timeout: 20_000 },
   // Each Firefox test runs several OS worker threads; a third worker overloads a 4-vCPU CI runner.

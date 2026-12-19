@@ -57,12 +57,19 @@ export interface GuestStep {
   readonly after?: GuestEvent
   /** The requests begin with an `ack_configure`, which takes the serial of that event. */
   readonly acks?: boolean
+  /** They begin with an `xdg_popup.grab`, which takes it. */
+  readonly grabs?: boolean
   /** How often it waits and sends them, once when absent. */
   readonly times?: number
 }
 
 interface ShmGuestScript {
   readonly title: string
+  /**
+   * Requests in the same message as the first frame of the window. The guest then goes on at once,
+   * without the frame callback.
+   */
+  readonly withFirstFrame?: readonly Uint8Array[]
   /** What the guest does once its window has drawn and the red patch is in its memory. */
   readonly steps: readonly GuestStep[]
   /**
@@ -86,6 +93,7 @@ const WINDOW_TOPLEVEL = 12
 const STEPS_ADDRESS = 0x8000
 /** A request's arguments follow the object id and the word with its size and opcode. */
 const FIRST_ARGUMENT = 8
+const SECOND_ARGUMENT = 12
 
 const waitEvent = ({ object, opcode }: GuestEvent) =>
   `(call $wait_event (local.get $sock) (i32.const ${object}) (i32.const ${opcode}))`
@@ -98,16 +106,15 @@ function assembleSteps(steps: readonly GuestStep[]): {
   const data: string[] = []
   const code: string[] = []
   let address = STEPS_ADDRESS
-  for (const { requests, after, acks, times = 1 } of steps) {
+  for (const { requests, after, acks, grabs, times = 1 } of steps) {
     const bytes = concatWaylandBytes(requests)
     const loop = `$step${address}`
     code.push(`(local.set $left (i32.const ${times}))`, `(loop ${loop}`)
     data.push(`(data (i32.const ${address}) "${toWatHex(bytes)}")`)
     if (after) {
       const wait = waitEvent(after)
-      code.push(
-        acks ? `(i32.store (i32.const ${address + FIRST_ARGUMENT}) ${wait})` : `(drop ${wait})`,
-      )
+      const serialAt = address + (grabs ? SECOND_ARGUMENT : FIRST_ARGUMENT)
+      code.push(acks || grabs ? `(i32.store (i32.const ${serialAt}) ${wait})` : `(drop ${wait})`)
     }
     code.push(
       `(call $send_all (local.get $sock) (i32.const ${address}) (i32.const ${bytes.byteLength}) (i32.const 0) (i32.const 0))`,
@@ -130,9 +137,11 @@ export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Arr
   ])
 
   // Serial at offset 8 inside ackConfigureMsg is patched at runtime from xdg_surface.configure.
-  const batch2 = buildShmFrameBatch(0, 64, [0, 0, 64, 64])
-
-  const { closesWith = WINDOW_TOPLEVEL } = script
+  const { closesWith = WINDOW_TOPLEVEL, withFirstFrame = [] } = script
+  const batch2 = concatWaylandBytes(
+    [buildShmFrameBatch(0, 64, [0, 0, 64, 64])].concat(withFirstFrame),
+  )
+  const awaitsFrame = withFirstFrame.length === 0
   const exits = closesWith === null
   const steps = assembleSteps(exits ? script.steps.concat({ requests: [SYNC] }) : script.steps)
   const end: GuestEvent = exits ? SYNCED : { object: closesWith, opcode: XdgToplevelEvent.Close }
@@ -323,7 +332,7 @@ export async function assembleShmGuest(script: ShmGuestScript): Promise<Uint8Arr
     (call $send_all (local.get $sock) (i32.const 0x0700) (i32.const ${batch2.byteLength}) (i32.const 0) (i32.const 0))
 
     ;; Wait for wl_callback(30).done(0)
-    (drop (call $wait_event (local.get $sock) (i32.const 30) (i32.const 0)))
+    ${awaitsFrame ? '(drop (call $wait_event (local.get $sock) (i32.const 30) (i32.const 0)))' : ''}
 
     ;; Frame 2: paint red center patch (16..48, 16..48) BGRA = [0x10, 0x20, 0xff, 0xff] => LE u32 0xffff2010
     (call $fill_rect (i32.const 16) (i32.const 16) (i32.const 32) (i32.const 32) (i32.const 0xffff2010))

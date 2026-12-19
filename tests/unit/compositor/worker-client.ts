@@ -72,7 +72,7 @@ const compositor = (opcode: number, args: number[]) =>
   encodeWaylandReq(Id.Compositor, InterfaceName.WlCompositor, opcode, args)
 const wmBase = (opcode: number, args: number[]) =>
   encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, opcode, args)
-const positioner = (opcode: number, args: number[]) =>
+export const positioner = (opcode: number, args: number[] = []) =>
   encodeWaylandReq(Id.Positioner, InterfaceName.XdgPositioner, opcode, args)
 export const createPool = (id: number, byteLength: number) =>
   encodeWaylandReq(Id.Shm, InterfaceName.WlShm, WlShmRequest.CreatePool, [id, 0, byteLength])
@@ -246,32 +246,49 @@ const hideToplevel = (id: number, xdgId: number, roleId: number) => [
 export const hideWindow = hideToplevel(Id.Parent, Id.ParentXdg, Id.ParentRole)
 export const hideOther = hideToplevel(Id.Other, Id.OtherXdg, Id.OtherRole)
 
-/** Makes the child surface a popup of that window. */
-export const openPopup = [
-  wmBase(XdgWmBaseRequest.CreatePositioner, [Id.Positioner]),
+export const getPopup = (xdgId: number, roleId: number, parentXdg: number) =>
+  encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.GetPopup, [
+    roleId,
+    parentXdg,
+    Id.Positioner,
+  ])
+
+export const createPositioner = wmBase(XdgWmBaseRequest.CreatePositioner, [Id.Positioner])
+
+/** Makes the child surface a popup of that window, by these rules on top of its size. */
+export const openPopupBy = (...rules: readonly Uint8Array[]) => [
+  createPositioner,
   positioner(XdgPositionerRequest.SetSize, [WIDE, WIDE]),
   positioner(XdgPositionerRequest.SetAnchorRect, [0, 0, 1, 1]),
+  ...rules,
   getXdgSurface(Id.ChildXdg, Id.Child),
-  encodeWaylandReq(Id.ChildXdg, InterfaceName.XdgSurface, XdgSurfaceRequest.GetPopup, [
-    Id.ChildRole,
-    Id.ParentXdg,
-    Id.Positioner,
-  ]),
+  getPopup(Id.ChildXdg, Id.ChildRole, Id.ParentXdg),
   commit(Id.Child),
 ]
+export const openPopup = openPopupBy()
+
+export const destroyPopup = (roleId: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgPopup, XdgPopupRequest.Destroy)
+/** Asks for all input until the popup closes. `serial` is of the press that opened it. */
+export const grabPopup = (roleId: number, serial: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgPopup, XdgPopupRequest.Grab, [Id.Seat, serial])
+
+/** Asks for a popup to go where the positioner now says. */
+export const repositionPopup = (roleId: number, token: number) =>
+  encodeWaylandReq(roleId, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
+    Id.Positioner,
+    token,
+  ])
 
 /** Asks for another place for the popup, by how far that is from where it opened. */
 export const reposition = (token: number, x: number, y: number) => [
   positioner(XdgPositionerRequest.SetOffset, [x, y]),
-  encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Reposition, [
-    Id.Positioner,
-    token,
-  ]),
+  repositionPopup(Id.ChildRole, token),
 ]
 
 /** Destroys the popup's role objects and its positioner, and leaves its surface without a buffer. */
 export const closePopup = [
-  encodeWaylandReq(Id.ChildRole, InterfaceName.XdgPopup, XdgPopupRequest.Destroy),
+  destroyPopup(Id.ChildRole),
   destroyXdgSurface(Id.ChildXdg),
   positioner(XdgPositionerRequest.Destroy, []),
   ...unmap(Id.Child),
@@ -280,14 +297,18 @@ export const closePopup = [
 export const ackSerial = (xdgId: number, serial: number) =>
   encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial])
 
-export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void> {
+export async function ackConfigure(
+  gate: ReadGate,
+  xdgId: number,
+  client: number = CLIENT,
+): Promise<void> {
   const configures = () =>
     gate
-      .events(CLIENT)
+      .events(client)
       .filter((e) => e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure)
   await gate.waitFor(() => configures().length > 0, 'a configure')
   const serial = configures().at(-1)!.args[0]!
-  await gate.send(CLIENT, [ackSerial(xdgId, serial)])
+  await gate.send(client, [ackSerial(xdgId, serial)])
 }
 
 export const getPointer = encodeWaylandReq(

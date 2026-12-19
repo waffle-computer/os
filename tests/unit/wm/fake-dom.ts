@@ -234,6 +234,11 @@ export class FakeWindow extends FakeTarget {
     return !event.defaultPrevented
   }
 
+  /** The styles that the host reads. */
+  getComputedStyle(element: FakeElement): Readonly<Record<string, string>> {
+    return { visibility: element.isInvisible ? 'hidden' : 'visible' }
+  }
+
   setTimeout(callback: () => void): number {
     const id = this.#nextTimer++
     this.#timers.set(id, callback)
@@ -293,6 +298,11 @@ export class FakeElement extends FakeTarget {
   hidden = false
   inert = false
   scrollLeft = 0
+  /** Where it starts in the parent, and how wide its own border is there. */
+  offsetLeft = 0
+  offsetTop = 0
+  clientLeft = 0
+  clientTop = 0
   /** How the last `scrollTo` asked to scroll. */
   scrollBehavior: string | null = null
   type = ''
@@ -490,6 +500,11 @@ export class FakeElement extends FakeTarget {
     readonly height: number
   } {
     return { left: 0, top: 0, width: 0, height: 0 }
+  }
+
+  /** The window manager's style sheet makes `hidden` elements invisible, with all in them. */
+  get isInvisible(): boolean {
+    return this.hidden || (this.parentElement?.isInvisible ?? false)
   }
 
   #invoke(event: FakeEvent, capture: boolean): void {
