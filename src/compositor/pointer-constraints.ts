@@ -273,8 +273,8 @@ export class PointerConstraints {
   }
 
   /**
-   * Ends every lock until the next click, also one that the browser has yet to grant. An Escape that
-   * reaches the page was pressed before the browser held the lock, or has just ended it there.
+   * Escape disarms pending and active locks until the next click. Unlike a release reported by
+   * the browser, this still needs a cancellation on the page in case the browser grants the lock.
    */
   escapePressed(): void {
     for (const c of this.#bySurface.values()) {

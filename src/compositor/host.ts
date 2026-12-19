@@ -802,9 +802,9 @@ export class CompositorHost {
     )
   }
 
-  /** The worker ends the lock: it alone knows of a request that is still on its way to the page. */
+  /** Follow the click that may start a lock in the worker, even if its request has yet to arrive. */
   #endPointerLock(connectionGen: number): void {
-    this.#worker.postMessage({ type: WorkerInType.PointerLockEscape, connectionGen })
+    this.#userInput.post({ type: WorkerInType.PointerLockEscape, connectionGen })
   }
 
   #postKeyPress(
