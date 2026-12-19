@@ -9,7 +9,7 @@ import {
   windowFrame,
 } from './desktop'
 import { queueTerminals } from './early'
-import { confirmBar, screen, test } from './workspace'
+import { confirmBar, current, screen, test } from './workspace'
 
 /** Terminal 1 in use, and more terminals that open or are refused when the test says so. */
 async function setup(page: Page) {
@@ -64,6 +64,36 @@ test('a terminal refused while a confirmation is waiting is reported once that h
   await expect(bar).toContainText('Terminal 2 could not open. Too many terminals.')
   await expect.poll(() => screen(page)).toMatch(/~ \$$/)
   await command(page, 'echo back', 'back')
+})
+
+test('losing init after the port opens leaves one refusal after the window closes', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  const session = await current(page)
+  const disconnect = await session.evaluateHandle((s) => {
+    const host = Reflect.get(s, 'hostControl') as {
+      sendOpenTty(): Promise<boolean>
+      lifecycleConn: unknown
+      dropClient(connection: unknown): void
+    }
+    // Accept the request without sending it to init, so tty-started cannot race the disconnect.
+    host.sendOpenTty = () => Promise.resolve(true)
+    return () => host.dropClient(host.lifecycleConn)
+  })
+  const id = await desktop.evaluate((d) => d.openNewTerminal())
+  expect(id).toBe('terminal-2')
+  await expect(windowFrame(page, id!)).toBeVisible()
+  await disconnect.evaluate((drop) => drop())
+  await expect(windowFrame(page, id!)).toHaveCount(0)
+  const bar = confirmBar(page, NOTICE)
+  await expect(bar.locator('.wos-confirm-title')).toHaveText(
+    'Terminal 2 could not open. Init lifecycle channel disconnected.',
+  )
+  await command(page, 'echo back', 'back')
+  await expect(bar).toBeVisible()
+  await bar.getByRole('button', { name: 'Dismiss' }).click()
+  await expect(bar).toBeHidden()
 })
 
 test('the kernel refuses a full set of terminals and closing one makes room', async ({

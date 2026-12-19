@@ -3,6 +3,7 @@ import { VfsErrorCode } from '@waffle-os/runtime'
 import { CLEAR_SITE_DATA_METHOD, CLEAR_SITE_DATA_PATH } from '../../src/session/site-data-contract'
 import { StorageRepair } from '../../src/session/site-data'
 import { Phase, Remedy, type State } from '../../src/session/state'
+import { navigate } from './navigation'
 import { park, parkWhenHidden, setVisibility, Visibility } from './visibility'
 import {
   closeSession,
@@ -207,7 +208,7 @@ test('a page in the background says so once the user comes back to it', async ({
   await open(page)
   await save(page, OLD_FILE, 'old')
   const settings = await context.newPage()
-  await settings.goto(QUIET_PAGE)
+  await navigate(settings, QUIET_PAGE)
   await setVisibility(page, Visibility.Hidden)
   await clearSite(context, settings, [page])
   await setVisibility(page, Visibility.Visible)
@@ -224,7 +225,7 @@ test('a page whose storage was parked in the background says so once it is shown
   await parkWhenHidden(page)
   await save(page, OLD_FILE, 'old')
   const settings = await context.newPage()
-  await settings.goto(QUIET_PAGE)
+  await navigate(settings, QUIET_PAGE)
   await park(page)
   await clearSite(context, settings)
   await setVisibility(page, Visibility.Visible)
@@ -240,9 +241,9 @@ test('a page opened after the data was cleared with none open boots by itself', 
   await open(page)
   await save(page, OLD_FILE, 'old')
   const settings = await context.newPage()
-  await settings.goto(QUIET_PAGE)
+  await navigate(settings, QUIET_PAGE)
   // Leaves no page of the site at work, so that nothing can meet the clear.
-  await page.goto('about:blank')
+  await navigate(page, 'about:blank')
   await clearSite(context, settings)
   await open(page)
   await expectUsable(page)
@@ -257,7 +258,7 @@ test('a page opened after the data was cleared under one that closed starts fres
   await clearSite(context, page, [page])
   const later = await context.newPage()
   await page.close()
-  await later.goto(shellUrl('/', ShellMode.Console))
+  await navigate(later, shellUrl('/', ShellMode.Console))
   await expectUsable(await settleByButton([later]))
 })
 
@@ -283,7 +284,7 @@ test('a follower whose leader closed before it noticed the clear gets a working 
   await save(page, OLD_FILE, 'old')
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   const settings = await context.newPage()
-  await settings.goto(QUIET_PAGE)
+  await navigate(settings, QUIET_PAGE)
   // Firefox holds the clear up until the leader is gone; the others are done well before that.
   const clearing = clearSite(context, settings)
   await Promise.race([clearing, new Promise((resolve) => setTimeout(resolve, UNNOTICED_MS))])
@@ -312,7 +313,7 @@ test.describe('storage that the clear left broken', () => {
   /** Clear `types`, then create a file through a directory handle from before. */
   async function clearUnderHandle(context: BrowserContext, page: Page, types: string) {
     const helper = await context.newPage()
-    await helper.goto(QUIET_PAGE)
+    await navigate(helper, QUIET_PAGE)
     const stale = await helper.evaluateHandle(
       async (path) => {
         let directory = await navigator.storage.getDirectory()
@@ -321,7 +322,7 @@ test.describe('storage that the clear left broken', () => {
       },
       await volumePath(helper),
     )
-    await page.goto('about:blank')
+    await navigate(page, 'about:blank')
     await clearOnce(context, helper, types)
     const created = await stale.evaluate((directory) =>
       directory.getFileHandle('probe', { create: true }).then(
@@ -351,7 +352,7 @@ test.describe('storage that the clear left broken', () => {
   }
 
   async function expectBroken(page: Page) {
-    await page.goto(shellUrl('/', ShellMode.Console))
+    await navigate(page, shellUrl('/', ShellMode.Console))
     await expectUnavailable(page)
   }
 
@@ -397,7 +398,7 @@ test.describe('storage that the clear left broken', () => {
     await open(page)
     await save(page, OLD_FILE, 'old')
     await breakStorage(context, page)
-    await page.goto(QUIET_PAGE)
+    await navigate(page, QUIET_PAGE)
     await page.evaluate((key) => localStorage.setItem(key, 'a system'), FILES_KEY)
     await expectBroken(page)
   }
@@ -474,7 +475,7 @@ test.describe('storage that the clear left broken', () => {
       }
 
       const newer = await context.newPage()
-      await newer.goto(QUIET_PAGE)
+      await navigate(newer, QUIET_PAGE)
       await clearOnce(context, newer)
       await open(newer)
       await save(newer, NEW_FILE, 'kept')
@@ -570,7 +571,7 @@ test('no other site can have the data cleared', async ({ context, page, baseURL 
   // The same server under another name is another site.
   const elsewhere = baseURL!.replace('127.0.0.1', 'localhost')
   const attacker = await context.newPage()
-  await attacker.goto(elsewhere + QUIET_PAGE)
+  await navigate(attacker, elsewhere + QUIET_PAGE)
   await attacker.evaluate(async (url) => {
     await fetch(url, { method: 'POST', mode: 'no-cors', credentials: 'include' }).catch(() => {})
     await fetch(url, { mode: 'no-cors' }).catch(() => {})
@@ -585,7 +586,7 @@ test('no other site can have the data cleared', async ({ context, page, baseURL 
   }, target)
   expect((await answer).status()).toBe(403)
   const link = await context.newPage()
-  expect((await link.goto(target))?.status()).toBe(405)
+  expect((await navigate(link, target))?.status()).toBe(405)
 
   await focus(page)
   await page.reload()

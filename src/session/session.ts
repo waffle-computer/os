@@ -1085,15 +1085,14 @@ export class Session {
   private finishTerminalDrain(
     boot: BootedSystem,
     entry: TrackedTerminal,
-    failure?: string,
-    startup?: { readonly errno?: number },
+    failure?: { readonly error: string; readonly errno?: number },
   ): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
         if (this.booted !== boot || this.hostControl !== entry.hostControl) return
         this.terminalClosures.drained(entry.key)
         if (entry.callerClosed) return
-        if (failure !== undefined) notifySafely(() => entry.onFailed?.(failure, startup))
+        if (failure) notifySafely(() => entry.onFailed?.(failure.error, failure))
         notifySafely(entry.onExited)
       }),
     )
@@ -1120,7 +1119,7 @@ export class Session {
     entry.closed = true
     this.terminals.delete(key)
     const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
-    this.finishTerminalDrain(boot, entry, failure?.error, failure)
+    this.finishTerminalDrain(boot, entry, failure)
   }
 
   private handleLifecycleDisconnected(boot: BootedSystem, hostControl: HostControlServer): void {
@@ -1132,7 +1131,7 @@ export class Session {
       entry.handshakeDone = true
       entry.closed = true
       this.terminals.delete(entry.key)
-      this.finishTerminalDrain(boot, entry, reason)
+      this.finishTerminalDrain(boot, entry, reason ? { error: reason } : undefined)
     }
   }
 

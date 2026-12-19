@@ -195,7 +195,7 @@ class Shell implements ShellWmCallbacks {
     const { frame } = this.#wm.engine
     frame.subscribe(() => this.#renderKeys(), this.#abort.signal)
     this.#renderKeys()
-    fitViewport(() => this.#fit())
+    fitViewport(elements, () => this.#fit())
     setController(this.#controller())
     typing.field.handTo(console)
   }

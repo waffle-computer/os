@@ -1,10 +1,89 @@
-import { expect } from '@playwright/test'
+import { expect, type Locator } from '@playwright/test'
 import { LayoutMode } from '../../src/wm'
-import { command } from './console'
-import { FIRST_TERMINAL, openDesktop, openTerminalWindow, windowFrame } from './desktop'
+import { command, rendered } from './console'
+import { FIRST_TERMINAL, openDesktop, openTerminalWindow, rectOf, windowFrame } from './desktop'
+import { expectNoDrag, take } from './drag'
+import { raw } from './raw'
 import { screen, test } from './workspace'
 
-test('stacked terminals only composite exposed canvases and reveal live content on focus', async ({
+async function expectRear(frame: Locator) {
+  await expect(frame).toHaveCSS('box-shadow', 'none')
+  await expect(frame).toHaveCSS('border-radius', '8px')
+  await expect(frame.locator('.wos-win-bar')).toHaveCSS('will-change', 'transform')
+  const body = frame.locator('.wos-win-body')
+  expect(await body.evaluate((el) => getComputedStyle(el, '::after').borderBottomLeftRadius)).toBe(
+    '7px',
+  )
+  expect(await body.evaluate((el) => getComputedStyle(el, '::before').backgroundColor)).toBe(
+    'rgb(17, 19, 26)',
+  )
+  await expect(frame.locator('.wos-terminal-mount')).toHaveCSS(
+    'background-color',
+    'rgba(0, 0, 0, 0)',
+  )
+  await expect(frame.locator('.ghostty-webgpu')).toHaveCSS(
+    'background-color',
+    'rgba(17, 19, 26, 0)',
+  )
+  await expect(frame.locator('canvas')).toBeVisible()
+}
+
+test('a raised terminal keeps its grid in place and takes the shadow with it', async ({ page }) => {
+  const desktop = await openDesktop(page)
+  const first = windowFrame(page, FIRST_TERMINAL)
+  const grid = first.locator('canvas')
+  await rectOf(page, FIRST_TERMINAL)
+  const before = await grid.boundingBox()
+  const second = windowFrame(page, await openTerminalWindow(page, desktop))
+  await expectRear(first)
+  expect(await grid.boundingBox()).toEqual(before)
+
+  await take(page, FIRST_TERMINAL)
+  await expect(first).not.toHaveCSS('box-shadow', 'none')
+  await expectRear(second)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expectNoDrag(page)
+  await expect(first).toHaveCSS('border-color', 'rgb(255, 197, 61)')
+  await expect(first).not.toHaveCSS('box-shadow', 'none')
+  expect(await grid.boundingBox()).toEqual(before)
+})
+
+test('fractional zoom keeps the grid and PTY stable behind other windows', async ({ page }) => {
+  // At 150% a 672px frame is one rounded border pixel away from losing a column.
+  await page.setViewportSize({ width: 720, height: 530 })
+  const desktop = await openDesktop(page)
+  await page.addStyleTag({ content: '.wos-terminal-window { zoom: 1.5 }' })
+  const second = windowFrame(page, await openTerminalWindow(page, desktop))
+  await raw(page)
+  const initial = await screen(page)
+  const canvas = second.locator('canvas')
+  const grid = async () => {
+    await rendered(page)
+    return canvas.evaluate((el: HTMLCanvasElement) => [el.width, el.height])
+  }
+  const before = await grid()
+
+  await windowFrame(page, FIRST_TERMINAL).locator('textarea').focus()
+  await expectRear(second)
+  const rear = await grid()
+  await second.locator('textarea').focus()
+  const raised = await grid()
+  await openTerminalWindow(page, desktop)
+  await expect(canvas).toBeHidden()
+  const covered = await grid()
+  await second.locator('textarea').focus()
+  await expect(canvas).toBeVisible()
+  const uncovered = await grid()
+
+  // The guest prints its PTY size on every SIGWINCH, even if it changes back before focus.
+  await page.keyboard.press('z')
+  await expect.poll(() => screen(page)).toMatch(/122$/)
+  expect(await screen(page)).toBe(`${initial}\n122`)
+  expect([rear, raised, covered, uncovered]).toEqual([before, before, before, before])
+})
+
+test('stacked terminals only paint exposed frames and reveal live content on focus', async ({
   page,
 }) => {
   // The cascade runs out of room after the first window. Every following frame lands on the same spot.
@@ -18,11 +97,17 @@ test('stacked terminals only composite exposed canvases and reveal live content 
   const painted = page.locator('.wos-terminal-window canvas:visible')
   await expect(painted).toHaveCount(1)
   await expect(windowFrame(page, third).locator('canvas')).toBeVisible()
-  const revealed = await windowFrame(page, second).evaluate((frame) => {
+  const back = windowFrame(page, second)
+  await expect(back).toHaveCSS('opacity', '0')
+  await expect(back.locator('.wos-win-bar')).toHaveCSS('will-change', 'auto')
+  const body = back.locator('.wos-win-body')
+  expect(await body.evaluate((el) => getComputedStyle(el, '::before').willChange)).toBe('auto')
+  const revealed = await back.evaluate((frame) => {
     frame.querySelector('textarea')!.focus({ preventScroll: true })
     return getComputedStyle(frame.querySelector('canvas')!).visibility
   })
   expect(revealed).toBe('visible')
+  await expect(back).toHaveCSS('opacity', '1')
   await expect(painted).toHaveCount(1)
   expect(await screen(page)).toContain('second')
   await windowFrame(page, FIRST_TERMINAL).locator('textarea').focus()

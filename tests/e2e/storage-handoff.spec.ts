@@ -1,5 +1,6 @@
 import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { VfsErrorCode } from '@waffle-os/runtime'
+import { navigate } from './navigation'
 import { Phase, Remedy, Wait } from '../../src/session/state'
 import { NOTICE } from '../../src/ui/recovery'
 import { confirmBar, current, expectNoHostPrompt, open, ready, test, volumePath } from './workspace'
@@ -72,7 +73,7 @@ async function expectNoOtherTabBlamed(page: Page) {
 // A same-origin dedicated worker holds a sync access handle without any Web Lock, as a closing
 // page's storage worker can after its lock is gone.
 async function holdHandle(helper: Page, file: string) {
-  await helper.goto(MISSING)
+  await navigate(helper, MISSING)
   const dir = await volumePath(helper)
   const result = await helper.evaluate(
     ({ file, dir, reply, command, key, contention }) => {
@@ -142,7 +143,7 @@ function releaseHandle(helper: Page) {
 // Delete the volume's `meta` and keep its extents, as a partial site clear can. The closed page's
 // storage worker may still hold `meta` for a moment, so retry until it lets go.
 async function removeMeta(helper: Page) {
-  await helper.goto(MISSING)
+  await navigate(helper, MISSING)
   return helper.evaluate(
     async ({ dir, removed, contention }) => {
       let directory = await navigator.storage.getDirectory()
@@ -198,7 +199,7 @@ async function bootPastStaleHandle(context: BrowserContext, page: Page, file: st
   const path = await holdHandle(page, file)
   await recordStatus(context)
   const app = await context.newPage()
-  await app.goto('/')
+  await navigate(app, '/')
   await untilHandoffWait(app)
   expect((await settled(app)).message).toContain(path)
   // The wait is shown in the bar, never written into a terminal.
@@ -259,7 +260,7 @@ test('clearing all site data under a stale handle and reloading at once reaches 
   // nothing but the held handle is left in the old bucket.
   await holdHandle(page, 'meta')
   await clearSiteData(context, page, 'all')
-  await page.goto('/', { waitUntil: 'commit' })
+  await navigate(page, '/', { waitUntil: 'commit' })
   await ready(page)
   await expectNoOtherTabBlamed(page)
 })
@@ -292,7 +293,7 @@ test('a workspace with extents but no meta offers erase, which boots an empty wo
   expect(removed.names.length).toBeGreaterThan(0)
 
   const app = await context.newPage()
-  await app.goto('/')
+  await navigate(app, '/')
   await phase(app).toBe(Phase.Failed)
   const failed = await settled(app)
   expect(failed.code).toBe(VfsErrorCode.CorruptDisk)
