@@ -13,6 +13,7 @@ import {
   WindowStateKey,
   WmCommandKind,
   WmReentryError,
+  type ResizeEdgeValue,
   type WmCommand,
 } from '../../../src/wm'
 import {
@@ -353,6 +354,14 @@ describe('Focus', () => {
   })
 })
 
+function resizedTerminal(edge: ResizeEdgeValue, steps: number) {
+  const h = createEngine()
+  h.engine.run([addTerminal('t1'), { kind: WmCommandKind.BeginResize, id: 't1', edge }])
+  const step = { kind: WmCommandKind.PointerDelta, dx: 60 / steps, dy: -45 / steps }
+  for (let i = 0; i < steps; i++) h.engine.run([step])
+  return rectOf(h, 't1')!
+}
+
 describe('Floating interactions', () => {
   test('a resize only starts on a floating desktop output', () => {
     for (const layout of [LayoutMode.Scrolling, LayoutMode.Tiling]) {
@@ -400,16 +409,10 @@ describe('Floating interactions', () => {
   test('many small steps of a resize end where one long one does', () => {
     const { Left, Right, Top, Bottom, TopLeft, BottomRight } = ResizeEdge
     for (const edge of [Left, Right, Top, Bottom, TopLeft, BottomRight]) {
-      const resized = (steps: number) => {
-        const h = createEngine()
-        h.engine.run([addTerminal('t1'), { kind: WmCommandKind.BeginResize, id: 't1', edge }])
-        const step = { kind: WmCommandKind.PointerDelta, dx: 60 / steps, dy: -45 / steps }
-        for (let i = 0; i < steps; i++) h.engine.run([step])
-        return rectOf(h, 't1')!
-      }
+      const single = resizedTerminal(edge, 1)
       // Pointers report fractions of a pixel. These steps are over half of one, and under it.
-      expect(resized(110)).toEqual(resized(1))
-      expect(resized(400)).toEqual(resized(1))
+      expect(resizedTerminal(edge, 110)).toEqual(single)
+      expect(resizedTerminal(edge, 400)).toEqual(single)
     }
   })
 

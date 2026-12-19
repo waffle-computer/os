@@ -412,10 +412,12 @@ describe('A resize by the user', () => {
       c.by(1, 1)
       const wide = left || (edge & ResizeEdge.Right) !== None
       const tall = top || (edge & ResizeEdge.Bottom) !== None
+      const widthChange = left ? -12 : 12
+      const heightChange = top ? -12 : 12
       expect(across(c.rect())).toEqual(across(start))
       expect(c.rect()).toMatchObject({
-        width: wide ? start.width + (left ? -12 : 12) : 600,
-        height: tall ? start.height + (top ? -12 : 12) : 500,
+        width: wide ? start.width + widthChange : 600,
+        height: tall ? start.height + heightChange : 500,
       })
     }
   })
