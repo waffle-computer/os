@@ -2,7 +2,7 @@ import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, Remedy, Wait } from '../../src/session/state'
 import { NOTICE } from '../../src/ui/recovery'
-import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
+import { confirmBar, current, expectNoHostPrompt, open, ready, screen, test } from './workspace'
 
 const OTHER_TAB = 'another tab'
 const MISSING = '/storage-handoff-helper'
@@ -238,6 +238,23 @@ test('clearing all site data under a stale handle and reloading at once reaches 
   await page.goto('/', { waitUntil: 'commit' })
   await ready(page)
   await expectNoOtherTabBlamed(page)
+})
+
+test('a page whose site data was cleared says so, and its button gets a working shell', async ({
+  context,
+  page,
+}) => {
+  await open(page)
+  await clearSiteData(context, page, 'all')
+  await page.evaluate(() => void window.dispatchEvent(new Event('focus')))
+  const banner = confirmBar(page, 'error')
+  await expect(banner).toContainText("the site's data was cleared", { timeout: SETTLE_TIMEOUT_MS })
+  await expect(banner).toContainText('Retry to load the page again.')
+  await banner.getByRole('button', { name: 'Retry' }).click()
+  await ready(page)
+  await page.keyboard.type('echo "works $((6 * 7))"')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => screen(page)).toContain('works 42')
 })
 
 const PROBE_FILE = 'probe'

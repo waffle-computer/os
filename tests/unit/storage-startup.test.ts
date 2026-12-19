@@ -11,7 +11,7 @@ import {
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { Phase, Remedy, Wait, type State } from '../../src/session/state'
 import { failure, lossFailure, WORKSPACE } from '../../src/session/storage'
-import { fixture, busy } from './fixture'
+import { fixture, busy, RELOAD } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
 const CONTENDED = {
@@ -334,16 +334,15 @@ for (const { name, text, ended } of [
     )
     expect(failure(new Error(text)).message).toBe(ended)
     expect(lossFailure({ reason: OwnerLossReason.StorageLost, message: text })).toMatchObject({
-      message: `${LOSS_LEAD} ${ended} Retry to boot again.`,
+      message: `${LOSS_LEAD} ${ended} Retry to load the page again.`,
       detail: text,
     })
   })
 }
 
-test('storage lost during startup shows the loss once, and boots again only on Retry', async () => {
+test('storage lost during startup shows the loss once, and Retry loads the page again', async () => {
   const harness = fixture()
-  const { session, fs, options, runtime, presences } = harness
-  const { ready } = fs
+  const { session, fs, options, runtime, presences, events } = harness
   const { dispose } = runtime
   const loss: OwnerLoss = { reason: OwnerLossReason.StorageLost, message: LOSS_TEXT }
   const error = new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, LOSS_TEXT)
@@ -373,7 +372,7 @@ test('storage lost during startup shows the loss once, and boots again only on R
     {
       phase: Phase.Failed,
       code: VfsErrorCode.OwnerLost,
-      message: `${LOSS_LEAD} ${LOSS_TEXT}. Retry to boot again.`,
+      message: `${LOSS_LEAD} ${LOSS_TEXT}. Retry to load the page again.`,
       detail: LOSS_TEXT,
       remedy: Remedy.Retry,
     },
@@ -382,9 +381,10 @@ test('storage lost during startup shows the loss once, and boots again only on R
   expect(options).toHaveLength(1)
   expect(presences.map((presence) => presence.left)).toEqual([true])
 
-  fs.ready = ready
-  runtime.dispose = dispose
+  // The runtime lets no later presence in this page lead, so Retry joins none.
+  expect(events).not.toContain(RELOAD)
   await session.open()
-  expect(session.state.phase).toBe(Phase.Ready)
-  await session.close()
+  expect(events.filter((event) => event === RELOAD)).toHaveLength(1)
+  expect(session.state).toMatchObject({ phase: Phase.Booting, message: 'Loading the page again.' })
+  expect(presences).toHaveLength(1)
 })
