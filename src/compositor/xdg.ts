@@ -13,6 +13,7 @@ import {
   XdgPositionerError,
   XdgPositionerGravity,
   XdgSurfaceError,
+  XdgToplevelError,
   XdgWmBaseError,
 } from './protocol/enums'
 import {
@@ -302,7 +303,8 @@ export interface XdgToplevelState {
   destroyed: boolean
   title: string
   appId: string
-  parentToplevelId: number | null
+  /** A window that is on the page. Once that closes, its own parent takes its place for good. */
+  parent: XdgToplevelState | null
   limits: SizeLimits
   /** What the next commit takes as `limits`: the same object, unless the client set new ones. */
   requestedLimits: SizeLimits
@@ -414,7 +416,7 @@ export function createXdgToplevel(
     destroyed: false,
     title: '',
     appId: '',
-    parentToplevelId: null,
+    parent: null,
     limits: NO_LIMITS,
     requestedLimits: NO_LIMITS,
     requestedBeforeRegistration: DEFAULT_WINDOW_STATE,
@@ -424,6 +426,24 @@ export function createXdgToplevel(
   }
   xdgSurface.toplevel = toplevel
   return toplevel
+}
+
+/** A parent without a window on the page counts as none. */
+export function setToplevelParent(
+  toplevel: XdgToplevelState,
+  wanted: XdgToplevelState | null,
+): void {
+  const parent = wanted?.xdgSurface.initialConfigureSent ? wanted : null
+  let ancestor = parent
+  while (ancestor && ancestor !== toplevel) ancestor = ancestor.parent
+  if (ancestor) {
+    throw new ProtocolError(
+      toplevel.id,
+      XdgToplevelError.InvalidParent,
+      `xdg_toplevel ${toplevel.id} cannot be its own ancestor`,
+    )
+  }
+  toplevel.parent = parent
 }
 
 export function createXdgPopup(
@@ -556,7 +576,7 @@ export function snapshotToplevel(
     toplevelIncarnation: toplevel.incarnation,
     title: toplevel.title,
     appId: toplevel.appId,
-    parentToplevelId: toplevel.parentToplevelId,
+    parentToplevelId: toplevel.parent?.id ?? null,
     ...toplevel.limits,
   }
 }
