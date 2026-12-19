@@ -69,7 +69,7 @@ function computeViewport() {
 }
 
 describe('Window manager layouts', () => {
-  test('FloatingLayoutState remembers rectangles, cascades, clamps move, and resizes from edges', () => {
+  test('FloatingLayoutState remembers rectangles, cascades and resizes from edges', () => {
     const state = new FloatingLayoutState()
     const r1 = state.ensureWindow('w1', WORK, DEFAULT_CONSTRAINTS)
     const r2 = state.ensureWindow('w2', WORK, DEFAULT_CONSTRAINTS)
@@ -80,20 +80,29 @@ describe('Window manager layouts', () => {
     state.raise('w1')
     expect(state.getZOrder()).toEqual(['w2', 'w1'])
 
-    state.move('w1', -5000, -5000, r1, WORK)
+    state.setPosition('w1', r1.x + 60, r1.y + 40)
     const moved = state.getRect('w1')!
-    expect(moved.y).toBe(0)
-    expect(moved.x + moved.width).toBeGreaterThanOrEqual(80)
+    expect(moved).toEqual({ ...r1, x: r1.x + 60, y: r1.y + 40 })
 
     const limits = { minWidth: 200, minHeight: 150, maxWidth: 800, maxHeight: 600 }
-    const resized = state.resize('w1', ResizeEdge.TopLeft, -40, 30, limits, WORK)!
+    const resized = state.resize(
+      'w1',
+      { from: moved, edge: ResizeEdge.TopLeft, dx: -40, dy: 30 },
+      limits,
+      WORK,
+    )!
     expect(resized.width).toBe(Math.min(800, moved.width + 40))
     expect(resized.height).toBe(moved.height - 30)
     expect(resized.y + resized.height).toBe(moved.y + moved.height)
 
     // Min constraint clamp, away from the edge of the work area
     state.setPosition('w1', 100, 100)
-    const tiny = state.resize('w1', ResizeEdge.BottomRight, -10000, -10000, limits, WORK)!
+    const tiny = state.resize(
+      'w1',
+      { from: state.getRect('w1')!, edge: ResizeEdge.BottomRight, dx: -10000, dy: -10000 },
+      limits,
+      WORK,
+    )!
     expect(tiny.width).toBe(200)
     expect(tiny.height).toBe(150)
 

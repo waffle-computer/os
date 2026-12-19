@@ -92,6 +92,7 @@ export type InitLifecycleEvent =
       readonly tty: string
       readonly generation: number
       readonly error: string
+      readonly errno?: number
     }
 
 export interface HostControlCallbacks {
@@ -230,7 +231,9 @@ function parseLifecycleEvent(obj: Record<string, unknown>): InitLifecycleEvent |
     return { event, tty, generation, pid: obj.pid, status: obj.status }
   }
   if (event === LifecycleEvent.TtyFailed && typeof obj.error === 'string') {
-    return { event, tty, generation, error: obj.error }
+    const errno =
+      typeof obj.errno === 'number' && Number.isSafeInteger(obj.errno) ? obj.errno : undefined
+    return { event, tty, generation, error: obj.error, errno }
   }
   return undefined
 }

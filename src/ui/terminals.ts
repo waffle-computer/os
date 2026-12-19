@@ -1,7 +1,9 @@
+import { errno } from '../session/disk'
 import type { ManagedTerminalPort, Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { Phase } from '../session/state'
 import { describe, sentences } from '../session/storage'
+import { WasiErrno } from '../session/terminal-io'
 import { openTerminal, type View } from '../terminal/terminal'
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
@@ -12,13 +14,21 @@ const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
 const MOUNT_CLASS = 'wos-terminal-mount'
 
+function refusal(number: number, reason?: string, code?: unknown): string {
+  if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
+  if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
+    return "There's no room for another terminal. Close a terminal or app and try again."
+  }
+  return sentences(`${TERMINAL_TITLE_PREFIX}${number} could not open.`, reason)
+}
+
 /**
  * A terminal window, from the moment it is asked for. Its view and then its port come later; until
  * the port does, what is typed into it waits in `early`, and goes with the window if it closes.
  */
 interface TerminalWindow {
   readonly id: string
-  readonly title: string
+  readonly number: number
   readonly mount: HTMLElement
   readonly early: EarlyInput
   /** Takes the keyboard until the view opens. */
@@ -44,7 +54,7 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn'> {
   readonly consoleInFront: () => boolean
   /** `Terminals.shell` changed; a boot starts at `Starting`. */
   readonly shellChanged: (readiness: ShellReadiness) => void
-  /** A terminal window could not open and is gone. `message` says which, and why if that is known. */
+  /** A terminal window could not open and is gone. */
   readonly refused: (message: string) => void
   /** The one refused was the last one: nothing else has the keyboard. */
   readonly noneOpened: () => void
@@ -98,7 +108,9 @@ export class Terminals {
   readonly #windows = new Map<string, TerminalWindow>()
   /** Terminal windows, most recently focused first. */
   #recent: readonly string[] = []
-  #next = 1
+  #nextId = 1
+  #nextNumber = 1
+  readonly #returnedNumbers: number[] = []
   /** The boot whose terminals these are, until it stops. */
   #bootId: number | undefined
   #first: EarlyInput | undefined
@@ -189,7 +201,9 @@ export class Terminals {
   /** A new boot: window numbers restart, so every boot opens Terminal 1 first. */
   newBoot(bootId: number | undefined): void {
     this.#bootId = bootId
-    this.#next = 1
+    this.#nextId = 1
+    this.#nextNumber = 1
+    this.#returnedNumbers.length = 0
     this.#consoleEnded = false
     this.#shell = ShellReadiness.Starting
     const session = this.#options.session()
@@ -265,7 +279,7 @@ export class Terminals {
 
   async #open(early: EarlyInput, first = false): Promise<string | null> {
     const session = this.#options.session()
-    if (!session || !isLive(session, session.state.bootId)) {
+    if (!session?.canRequestTerminal) {
       if (first) this.#first = undefined
       early.discard()
       return null
@@ -276,16 +290,19 @@ export class Terminals {
     try {
       await this.#start(session, term)
     } catch (error) {
-      this.#refused(term, describe(error))
+      this.#refused(term, describe(error), errno(error))
     }
     return term.disposed ? null : term.id
   }
 
   /** The window's terminal could not open. A window already closed has nothing more to say. */
-  #refused(term: TerminalWindow, reason?: string): void {
+  #refused(term: TerminalWindow, reason?: string, code?: unknown): void {
     if (term.disposed) return
     this.#remove(term)
-    this.#options.refused(sentences(`${term.title} could not open.`, reason))
+    // The next request takes the lowest unused number. Other windows keep their titles.
+    this.#returnedNumbers.push(term.number)
+    this.#returnedNumbers.sort((a, b) => b - a)
+    this.#options.refused(refusal(term.number, reason, code))
     const { focusedId } = this.#options.wm.engine
     if (this.#windows.size === 0 && focusedId === null) this.#options.noneOpened()
   }
@@ -296,8 +313,8 @@ export class Terminals {
   }
 
   #add(early: EarlyInput): TerminalWindow {
-    const number = this.#next++
-    const id = `${TERMINAL_ID_PREFIX}${number}`
+    const number = this.#returnedNumbers.pop() ?? this.#nextNumber++
+    const id = `${TERMINAL_ID_PREFIX}${this.#nextId++}`
     const title = `${TERMINAL_TITLE_PREFIX}${number}`
     const mount = document.createElement('div')
     mount.className = MOUNT_CLASS
@@ -305,7 +322,7 @@ export class Terminals {
     const field = new EarlyField(mount, early)
     const term: TerminalWindow = {
       id,
-      title,
+      number,
       mount,
       early,
       field,
@@ -323,6 +340,7 @@ export class Terminals {
   /** Opens the window's view, then its terminal. A window closed meanwhile takes neither. */
   async #start(session: Session, term: TerminalWindow): Promise<void> {
     const { bootId } = session.state
+    if (session.terminalOpenError) return this.#refused(term, session.terminalOpenError)
     const view = await openTerminal(term.mount, {
       resize: (cols, rows) => term.port?.io.resize(cols, rows),
       attached: () => isLive(session, bootId) && (term.port?.io.attached ?? !term.disposed),
@@ -342,9 +360,11 @@ export class Terminals {
     term.field = undefined
     const port = await session.openExtraTerminal(geometryOf(view), {
       output: view.write,
+      cancelled: () => term.disposed,
       onExited: () => this.exited(term.id),
-      onFailed: (message: string) => {
-        if (!term.disposed) view.notice(message)
+      onFailed: (message, startup) => {
+        if (startup) this.#refused(term, message, startup.errno)
+        else if (!term.disposed) view.notice(message)
       },
     })
     if (term.disposed) {
@@ -353,7 +373,8 @@ export class Terminals {
       return
     }
     if (!port) {
-      this.#refused(term)
+      if (!session.canRequestTerminal || session.state.bootId !== bootId) return this.#remove(term)
+      this.#refused(term, session.terminalOpenError)
       return
     }
     term.port = port

@@ -1,6 +1,5 @@
 import { WindowKind } from '../contract'
 import type { WindowView } from '../engine/frame'
-import type { WindowMotion } from './motion'
 
 interface Frame {
   readonly frame: HTMLElement
@@ -26,7 +25,7 @@ function covers(front: WindowView, back: WindowView): boolean {
  */
 export function updateCoverage(
   frames: Iterable<Frame>,
-  motion: WindowMotion,
+  moving: (frame: HTMLElement) => boolean,
   single: boolean,
 ): void {
   const stack = Array.from(frames)
@@ -34,7 +33,7 @@ export function updateCoverage(
   if (!single) stack.sort((a, b) => (b.view?.zIndex ?? 0) - (a.view?.zIndex ?? 0))
   for (const { frame, view } of stack) {
     if (!view) continue
-    const still = !single && view.visible && !motion.moving(frame)
+    const still = !single && view.visible && !moving(frame)
     const covered = still && above.some((other) => covers(other, view))
     if (view.kind === WindowKind.Terminal) frame.toggleAttribute(COVERED, covered)
     if (still && !covered) above.push(view)

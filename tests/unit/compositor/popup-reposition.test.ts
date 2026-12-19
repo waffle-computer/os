@@ -165,29 +165,62 @@ describe('a popup that is repositioned', () => {
   })
 })
 
-test('a popup that moves takes along the one that opened from it', () => {
+describe('The popups of a window', () => {
   const WINDOW = 1
-  const originOf = (_: number, surfaceId: number | null) => {
-    const { left, top } = layer.getBySurfaceKey(`1:${surfaceId}:1`)?.root.style ?? {}
-    return { x: Number.parseInt(left ?? '0', 10), y: Number.parseInt(top ?? '0', 10) }
+  const OTHER_WINDOW = 9
+
+  function openLayer() {
+    const originOf = (_: number, surfaceId: number | null) => {
+      const { left, top } = layer.getBySurfaceKey(`1:${surfaceId}:1`)?.root.style ?? {}
+      return { x: Number.parseInt(left ?? '0', 10), y: Number.parseInt(top ?? '0', 10) }
+    }
+    const root = new FakeDocument().createElement('div') as unknown as HTMLElement
+    const layer = new PopupLayer(root, originOf)
+    const open = (surfaceId: number, parentSurfaceId: number, x: number, y: number) =>
+      layer.register({
+        connectionGen: 1,
+        surfaceId,
+        surfaceIncarnation: 1,
+        popupId: surfaceId,
+        parentSurfaceId,
+        geometry: { x, y, width: SMALL, height: SMALL },
+        grabbed: false,
+      })
+    return { layer, open }
   }
-  const root = new FakeDocument().createElement('div') as unknown as HTMLElement
-  const layer = new PopupLayer(root, originOf)
-  const open = (surfaceId: number, parentSurfaceId: number, x: number, y: number) =>
-    layer.register({
-      connectionGen: 1,
-      surfaceId,
-      surfaceIncarnation: 1,
-      popupId: surfaceId,
-      parentSurfaceId,
-      geometry: { x, y, width: SMALL, height: SMALL },
-      grabbed: false,
-    })
-  const menu = open(2, WINDOW, 10, 20)
-  const submenu = open(3, 2, 5, 6)
-  expect(submenu.root.style).toMatchObject({ left: '15px', top: '26px' })
-  layer.move(menu, { x: 40, y: 50, width: SMALL, height: SMALL })
-  expect(menu.root.style).toMatchObject({ left: '40px', top: '50px' })
-  expect(submenu.root.style).toMatchObject({ left: '45px', top: '56px' })
-  layer.dispose()
+
+  test('one that moves takes along the one that opened from it', () => {
+    const { layer, open } = openLayer()
+    const menu = open(2, WINDOW, 10, 20)
+    const submenu = open(3, 2, 5, 6)
+    expect(submenu.root.style).toMatchObject({ left: '15px', top: '26px' })
+    layer.move(menu, { x: 40, y: 50, width: SMALL, height: SMALL })
+    expect(menu.root.style).toMatchObject({ left: '40px', top: '50px' })
+    expect(submenu.root.style).toMatchObject({ left: '45px', top: '56px' })
+    layer.dispose()
+  })
+
+  test('hide while the window is dragged, with those that open meanwhile', () => {
+    const { layer, open } = openLayer()
+    const menu = open(2, WINDOW, 10, 20)
+    const submenu = open(3, 2, 5, 6)
+    const other = open(4, OTHER_WINDOW, 0, 0)
+    const unmapped = open(5, WINDOW, 0, 0)
+    for (const popup of [menu, submenu, other]) layer.markMapped(popup, true)
+    const shown = () =>
+      Array.from(layer.all()).flatMap(({ surfaceId, root }) => (root.hidden ? [] : [surfaceId]))
+    expect(shown()).toEqual([2, 3, 4])
+    layer.hideOver({ connectionGen: 1, surfaceId: WINDOW })
+    expect(shown()).toEqual([4])
+    layer.markMapped(unmapped, true)
+    expect(shown()).toEqual([4])
+    // The same surface of another client is another window.
+    layer.hideOver({ connectionGen: 2, surfaceId: WINDOW })
+    expect(shown()).toEqual([2, 3, 4, 5])
+    layer.hideOver({ connectionGen: 1, surfaceId: WINDOW })
+    layer.markMapped(menu, false)
+    layer.hideOver(null)
+    expect(shown()).toEqual([3, 4, 5])
+    layer.dispose()
+  })
 })

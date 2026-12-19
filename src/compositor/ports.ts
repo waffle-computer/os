@@ -174,6 +174,7 @@ export interface ToplevelStateSnapshot {
   readonly toplevelIncarnation: number
   readonly title: string
   readonly appId: string
+  /** A window that is open when the page hears this. */
   readonly parentToplevelId: number | null
   readonly minWidth: number
   readonly minHeight: number
