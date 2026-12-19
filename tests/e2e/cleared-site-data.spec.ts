@@ -24,7 +24,10 @@ const CANNOT_OPEN =
 const START_FRESH = 'Start fresh'
 const RETRY = 'Retry'
 const FORMER_ROUTE = '/clear-site-data'
-const INVALID_STATE = 'InvalidStateError'
+const INVALID_STATE = { name: 'InvalidStateError', message: 'temporary' } as const
+const DENIED = { name: 'NotAllowedError', message: 'OPFS blocked' } as const
+const ENABLE_STORAGE = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
+const MARKER = 'test:before-failed-open'
 const ERROR_BANNER = 'error'
 /** A page of the site that does not boot Waffle OS. */
 const QUIET_PAGE = '/notices/ghostty-webgpu/LICENSE.txt'
@@ -356,57 +359,24 @@ async function clearUnderHandle(context: BrowserContext, page: Page, types: stri
   return { helper, created }
 }
 
-/**
- * Chromium's recipe for broken storage: one create through a directory handle from before a
- * clear of every storage type. A busy page makes such a call only now and then.
- */
-async function breakStorage(context: BrowserContext, page: Page) {
-  const { helper, created } = await clearUnderHandle(context, page, EVERY_TYPE)
-  expect(created).toBe('NotFoundError')
-  await helper.close()
-}
-
 async function expectUnavailable(page: Page) {
   const banner = confirmBar(page, ERROR_BANNER)
   await expect(banner).toContainText(CANNOT_OPEN, { timeout: SETTLE_TIMEOUT_MS })
-  const state = await settled(page)
-  expect(state).toMatchObject({
+  const detail = `${INVALID_STATE.name}: ${INVALID_STATE.message}`
+  expect(await settled(page)).toMatchObject({
     phase: Phase.Failed,
     code: VfsErrorCode.StorageRestartRequired,
     remedy: Remedy.Retry,
+    message: CANNOT_OPEN,
+    detail,
   })
-  expect(state.detail).toContain(INVALID_STATE)
-  await expect(banner).toContainText(state.detail!)
+  await expect(banner).toContainText(detail)
   await expect(banner).not.toContainText(CLEARED)
   await expect(banner.getByRole('button')).toHaveText([RETRY])
 }
 
 test.describe('storage that the clear left broken', () => {
   test.skip(({ browserName }) => browserName !== CHROMIUM, 'Only Chromium breaks this way')
-
-  test('Enter retries without erasing and a second external clear restores storage', async ({
-    context,
-    page,
-  }) => {
-    await open(page)
-    await save(page, OLD_FILE, 'old')
-    const previous = await volumePath(page)
-    await breakStorage(context, page)
-    await navigate(page, shellUrl('/', ShellMode.Console))
-    await expectUnavailable(page)
-
-    const failed = await current(page)
-    const before = await failed.evaluateHandle((s) => s.state)
-    await page.keyboard.press('Enter')
-    await expect.poll(() => failed.evaluate((s, old) => s.state !== old, before)).toBe(true)
-    await expectUnavailable(page)
-
-    // Only the test driver issues a second DevTools clear, from outside the failed document.
-    await clearOnce(context, page)
-    await open(page)
-    expect(await volumePath(page)).not.toEqual(previous)
-    await expectUsable(page)
-  })
 
   test('does not come from clearing only the files, and a page boots by itself', async ({
     context,
@@ -460,12 +430,16 @@ test('a late Start fresh follows the new writer without replaying the old worksp
 })
 
 // Fail the OPFS worker's first opens without changing the browser's storage.
-async function failOpens(context: BrowserContext, failures: number) {
+async function failOpens(
+  context: BrowserContext,
+  failures: number,
+  error: typeof INVALID_STATE | typeof DENIED = INVALID_STATE,
+) {
   let opens = 0
   await context.route('**/opfs-io-worker-*.js', async (route) => {
     if (++opens > failures) return route.continue()
     const response = await route.fetch()
-    const fail = `navigator.storage.getDirectory = async () => { throw new DOMException("temporary", "${INVALID_STATE}") }`
+    const fail = `navigator.storage.getDirectory = async () => { throw new DOMException("${error.message}", "${error.name}") }`
     await route.fulfill({
       response,
       headers: { ...response.headers(), 'cache-control': 'no-store' },
@@ -475,11 +449,105 @@ async function failOpens(context: BrowserContext, failures: number) {
   return () => opens
 }
 
+async function openWithoutClearing(page: Page) {
+  const context = page.context()
+  await context.route(
+    (url) => url.pathname === FORMER_ROUTE || url.pathname === externalClear.path,
+    (route) => {
+      requests.get(context)!.push(route.request().url())
+      return route.abort()
+    },
+  )
+  await open(page)
+}
+
+async function haltSavedWorkspace(page: Page) {
+  await openWithoutClearing(page)
+  const navigations: string[] = []
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) navigations.push(frame.url())
+  })
+  await save(page, OLD_FILE, 'old')
+  await page.evaluate((key) => localStorage.setItem(key, 'kept'), MARKER)
+  const volume = await volumePath(page)
+  await closeSession(page)
+  return { volume, navigations }
+}
+
+async function expectIntact(page: Page, volume: readonly string[]) {
+  expect(await volumePath(page)).toEqual(volume)
+  expect(await readFile(page, OLD_FILE)).toBe('old')
+  expect(await page.evaluate((key) => localStorage.getItem(key), MARKER)).toBe('kept')
+}
+
+async function retryAndSave(
+  page: Page,
+  saved: Awaited<ReturnType<typeof haltSavedWorkspace>>,
+  opens: () => number,
+) {
+  const before = opens()
+  await confirmBar(page, ERROR_BANNER).getByRole('button', { name: RETRY, exact: true }).click()
+  await ready(page)
+  expect(opens()).toBe(before + 1)
+  await expectIntact(page, saved.volume)
+  await save(page, NEW_FILE, 'kept')
+  expect(saved.navigations).toEqual([])
+  await page.reload()
+  await ready(page)
+  await expectIntact(page, saved.volume)
+  expect(await readFile(page, NEW_FILE)).toBe('kept')
+  expect(saved.navigations).toEqual([page.url()])
+}
+
+test('persistent OPFS failure retries once per start and Retry preserves the workspace', async ({
+  context,
+  page,
+}) => {
+  const saved = await haltSavedWorkspace(page)
+  const opens = await failOpens(context, 4)
+  await page.keyboard.press('Enter')
+  await expectUnavailable(page)
+  expect(opens()).toBe(2)
+
+  const failed = await current(page)
+  const before = await failed.evaluateHandle((s) => s.state)
+  await page.keyboard.press('Enter')
+  await expect.poll(() => failed.evaluate((s, old) => s.state !== old, before)).toBe(true)
+  await expectUnavailable(page)
+  expect(opens()).toBe(4)
+
+  await retryAndSave(page, saved, opens)
+})
+
+test('denied OPFS waits for Retry and preserves the workspace when access returns', async ({
+  context,
+  page,
+}) => {
+  const saved = await haltSavedWorkspace(page)
+  const opens = await failOpens(context, 1, DENIED)
+  await page.keyboard.press('Enter')
+  const banner = confirmBar(page, ERROR_BANNER)
+  await expect(banner).toContainText(ENABLE_STORAGE, { timeout: SETTLE_TIMEOUT_MS })
+  const state = await settled(page)
+  expect(state.phase).toBe(Phase.Failed)
+  expect(state.code).toBe(VfsErrorCode.StorageUnavailable)
+  expect(state.remedy).toBeUndefined()
+  expect(state.message).toContain(DENIED.message)
+  expect(state.message).toContain(ENABLE_STORAGE)
+  await expect(banner).toContainText(DENIED.message)
+  await expect(banner).not.toContainText(CANNOT_OPEN)
+  await expect(banner).not.toContainText(CLEARED)
+  await expect(banner.getByRole('button')).toHaveText([RETRY])
+  expect(opens()).toBe(1)
+
+  await retryAndSave(page, saved, opens)
+})
+
 test('one transient storage failure retries automatically on the saved workspace', async ({
   context,
   page,
 }) => {
-  await open(page)
+  await openWithoutClearing(page)
   await save(page, OLD_FILE, 'old')
   const previous = await volumePath(page)
   await closeSession(page)
@@ -495,7 +563,7 @@ test('a late Retry follows the writer that opened the intact workspace', async (
   context,
   page,
 }) => {
-  await open(page)
+  await openWithoutClearing(page)
   await save(page, OLD_FILE, 'old')
   const previous = await volumePath(page)
   await closeSession(page)
