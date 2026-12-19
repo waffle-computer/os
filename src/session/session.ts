@@ -536,7 +536,9 @@ export class Session {
    * the session caused itself were already shown; a close under way settles the rest.
    */
   private presenceEnded(membership: PresenceMembership, error: Error | undefined): void {
-    if (!this.belongs(membership) || this.closing) return
+    if (!this.belongs(membership)) return
+    if (error && isOutdated(error)) this.outdated = true
+    if (this.closing) return
     const { failed, retry } = this
     this.failed = undefined
     this.retry = undefined
@@ -579,7 +581,6 @@ export class Session {
    * followed ran nothing, so it loads again by itself and goes on following. Any other says so.
    */
   private pageOutdated({ message }: Error): void {
-    this.outdated = true
     const loss = { reason: OwnerLossReason.StorageLost, message } as const
     const { phase, haltReason } = this.state
     if (phase === Phase.Ready) {
