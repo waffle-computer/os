@@ -429,6 +429,7 @@
  * focus to a card off the screen can never push the strip aside.
  */
 .wos-wm[data-wm-presentation='single'] {
+  margin-bottom: calc(-1 * var(--wos-keyboard-travel, 0px));
   overflow: clip;
 }
 
@@ -445,7 +446,7 @@
 .wos-wm[data-wm-cards] .wos-win {
   /* Over the window's own inline place and size. */
   z-index: var(--wos-card-level) !important;
-  height: var(--wos-card-height) !important;
+  height: calc(var(--wos-card-height) + var(--wos-keyboard-travel, 0px)) !important;
   border-radius: 32px;
   box-shadow:
     0 0 0 1.5px rgb(220 228 250 / 26%),
@@ -470,7 +471,9 @@
 
 /* The screen under the window: the home handle's place, then the touch keys. */
 .wos-wm[data-wm-cards] .wos-card-under {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
   box-sizing: border-box;
   flex: 1;
   min-height: 0;
@@ -523,6 +526,7 @@
 
 .wos-home-handle {
   position: absolute;
+  translate: 0 var(--wos-keyboard-travel, 0px);
   z-index: 1000;
   display: flex;
   align-items: center;

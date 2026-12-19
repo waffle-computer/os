@@ -239,6 +239,7 @@ test('an input method opens by the text once the picker closes', async ({ page }
     return { x: Math.round(box.x + cursor.x), y: Math.round(box.y + cursor.y) }
   }
   await expect.poll(async () => (await snapshot(page)).imeEnabled).toBe(true)
+  await restingBox(windowFrame(page, id))
   await expect.poll(at).toEqual(await byText())
   const open = await at()
 
