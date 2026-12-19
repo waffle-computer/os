@@ -1,7 +1,13 @@
 import { expect, type Page } from '@playwright/test'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ShellMode, WindowKind, type LayoutModeValue, type ShellModeValue } from '../../src/wm'
+import {
+  ShellMode,
+  WindowKind,
+  type LayoutModeValue,
+  type ShellModeValue,
+  type WindowRect,
+} from '../../src/wm'
 import { open, screen } from './workspace'
 
 /** Desktop mode opens Terminal 1 in a window on every boot. */
@@ -20,6 +26,38 @@ export async function openDesktop(page: Page, url = '/') {
     .poll(() => desktop.evaluate((d) => d.desktopSnapshot().focusedId))
     .toBe(FIRST_TERMINAL)
   return desktop
+}
+
+/** What became of the last command that moves or sizes a window, as screen readers hear it. */
+export const announcement = (page: Page) => page.locator('.wos-wm-announcement')
+
+/** Where window `id` is once it stopped moving: opening and layout changes animate its position. */
+export async function rectOf(page: Page, id: string): Promise<WindowRect> {
+  const frame = windowFrame(page, id)
+  await expect.poll(() => frame.evaluate((el) => el.getAnimations().length)).toBe(0)
+  const box = await frame.boundingBox()
+  if (!box) throw new Error(`Window ${id} is not drawn`)
+  const entries = Object.entries(box).map(([key, value]) => [key, Math.round(value)])
+  return Object.fromEntries(entries) as WindowRect
+}
+
+/** The window is where `expected` says, once it has got there. */
+export async function expectRect(
+  page: Page,
+  id: string,
+  expected: Partial<WindowRect>,
+): Promise<void> {
+  await expect.poll(() => rectOf(page, id)).toMatchObject(expected)
+}
+
+export async function setLayout(
+  page: Page,
+  desktop: Awaited<ReturnType<typeof loadDesktopModule>>,
+  layout: LayoutModeValue,
+): Promise<void> {
+  await desktop.evaluate((d, mode) => d.setLayoutMode(mode), layout)
+  // The frame that has the new layout also has every window in its new place.
+  await expect(page.locator('.wos-wm')).toHaveAttribute('data-wm-mode', layout)
 }
 
 const ASSETS_DIR = 'dist/assets'

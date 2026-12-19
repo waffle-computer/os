@@ -16,6 +16,7 @@ import {
   clearLog,
   createEngine,
   MOBILE_VIEWPORT,
+  placeAt,
   type EngineHarness,
 } from './harness'
 
@@ -101,18 +102,14 @@ describe('Console mode (kiosk)', () => {
     expect(presented(h)).toBe('wl-2')
   })
 
-  test('the kiosk ignores the layout and has no interactive moves', () => {
+  test('the kiosk ignores the layout and moves no window', () => {
     const h = consoleEngine('wl-1', 'wl-2')
     h.engine.run([
       { kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout: LayoutMode.Tiling },
     ])
     expect(presented(h)).toBe('wl-2')
     expect(h.engine.frame.get().windows.get('wl-2')!.rect).toEqual(WORK)
-    h.engine.run([
-      { kind: WmCommandKind.BeginMove, id: 'wl-2' },
-      { kind: WmCommandKind.PointerDelta, dx: 40, dy: 40 },
-      { kind: WmCommandKind.EndInteraction },
-    ])
+    h.engine.run([placeAt('wl-2', 40, 40)])
     expect(h.engine.frame.get().windows.get('wl-2')!.rect).toEqual(WORK)
   })
 })

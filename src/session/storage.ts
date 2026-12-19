@@ -107,12 +107,20 @@ export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detai
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
 }
 
+/**
+ * Whether presence ended because this page is from before the site's data was cleared. Only the
+ * code tells: the runtime does not export the class of that error, which is no `VfsError`.
+ */
+export function isOutdated(error: Error): boolean {
+  return 'code' in error && error.code === VfsErrorCode.OwnerLost
+}
+
 type FailedLoss = Exclude<OwnerLossReason, typeof OwnerLossReason.Superseded>
 
 const LOSS_ADVICE: Record<FailedLoss, Required<Pick<Advice, 'lead' | 'hint'>>> = {
   [OwnerLossReason.StorageLost]: {
     lead: "This tab's Waffle OS storage is gone, for example because the site's data was cleared.",
-    hint: 'Retry to boot again.',
+    hint: 'Retry to load the page again.',
   },
   [OwnerLossReason.Fault]: {
     lead: 'Waffle OS storage stopped working.',

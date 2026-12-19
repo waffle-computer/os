@@ -1,4 +1,5 @@
 import { WindowStateFlag, type WindowRect, type WindowStateFlagValue } from '../contract'
+import { DestinationKind, Direction, type Drop } from './commands'
 import { LayoutConst } from './geometry'
 import { overlayFills } from './layout-fill'
 import {
@@ -85,6 +86,44 @@ export function computeScrollingColumns(
     totalWidth,
     maxScroll,
     scrollLeftForFocus: Math.min(scrollLeftForFocus, maxScroll),
+  }
+}
+
+/** How wide the bar is that shows the gap a column would go to. */
+const HINT_WIDTH_PX = 6
+
+/** How far `x` is from a column. */
+function distanceTo({ x: left, width }: WindowRect, x: number): number {
+  return Math.max(left - x, x - left - width, 0)
+}
+
+/**
+ * What letting the column `held` go at `x` along the strip does: it goes to the nearer side of the
+ * column there. For one right beside its own place that is always the far side, as the near one
+ * would change nothing. `columns` are in strip order.
+ */
+export function columnDrop(
+  columns: ReadonlyMap<string, WindowRect>,
+  held: string,
+  x: number,
+): Drop | null {
+  const ids = Array.from(columns.keys())
+  const away = (id: string) => distanceTo(columns.get(id)!, x)
+  const aimed = ids.reduce((best, id) => (away(id) < away(best) ? id : best))
+  if (aimed === held) return null
+  const rect = columns.get(aimed)!
+  const apart = ids.indexOf(aimed) - ids.indexOf(held)
+  const before = Math.abs(apart) === 1 ? apart < 0 : x < rect.x + rect.width / 2
+  const gap = before
+    ? rect.x - LayoutConst.DesktopGapPx / 2
+    : rect.x + rect.width + LayoutConst.DesktopGapPx / 2
+  return {
+    to: {
+      kind: DestinationKind.Beside,
+      windowId: aimed,
+      side: before ? Direction.Left : Direction.Right,
+    },
+    hint: { x: gap - HINT_WIDTH_PX / 2, y: rect.y, width: HINT_WIDTH_PX, height: rect.height },
   }
 }
 

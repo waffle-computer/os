@@ -1,3 +1,7 @@
+import type { Point } from '../engine/geometry'
+
+export type { Point }
+
 /**
  * Pure gesture math for the phone's home handle and overview: niri's `SwipeTracker` (a short
  * history of moves gives the release velocity and where the motion would coast to), the iOS
@@ -29,11 +33,6 @@ export const SwipeConst = {
   /** A card closes when its release coasts past this share of the card's height. */
   CloseFraction: 0.5,
 } as const
-
-export interface Point {
-  readonly x: number
-  readonly y: number
-}
 
 /** One move: its travel and the times it started and ended. */
 interface Sample {

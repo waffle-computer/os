@@ -9,4 +9,5 @@ export const session = new Session({
   probeRuntimeSupport,
   eraseCorrupt: (name) => workspaces.eraseCorrupt(name),
   joinWorkspace,
+  reloadPage: () => location.reload(),
 })
