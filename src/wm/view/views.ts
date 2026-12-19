@@ -155,7 +155,7 @@ export class WmViews {
         const roots = [root].concat(parts.inputRoots ?? [])
         if (roots.some((el) => el.ownerDocument !== doc))
           throw new Error('Input root in another document')
-        view.present(parts.footer, this.#cardLook, binding)
+        view.present(parts, this.#cardLook, binding)
         const keys = this.#bindDocument(doc, id, view, binding, roots, parts.pageKeys ?? false)
         view.decorate(parts, keys, binding)
         binding.throwIfAborted()

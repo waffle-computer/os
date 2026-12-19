@@ -4,6 +4,8 @@ import {
   DEFAULT_VIEWPORT,
   LayerKind,
   MAIN_OUTPUT,
+  PickerMotion,
+  type PickerParts,
   WmCommandKind as Command,
   WmViews,
   type WmOutput,
@@ -12,6 +14,7 @@ import {
 import '../../src/wm/wm.css'
 import '../../src/wm/defaults.css'
 import { customFrame, customHint, mixedFrame } from './frames'
+import { pickerExample } from './picker'
 import { button, clock, effects, engine, mounts, openWindows, run, showTabs, stage } from './tabs'
 
 const page = new AbortController()
@@ -43,6 +46,12 @@ const views: WmViews = new WmViews({
 })
 effects.focusChanged = (id) => {
   chosen.value = id ?? ''
+  if (id === null) return
+  const field = mounts.get(id)?.querySelector('input')
+  if (!field) return
+  engine.frame.flush()
+  const active = document.activeElement
+  if (active === document.body || stage.contains(active)) field.focus({ preventScroll: true })
 }
 effects.arranged = (report) => views.arranged(report)
 effects.closeRequested = (id) => {
@@ -106,9 +115,19 @@ function tabs() {
   showTabs(active.signal)
 }
 
-function phone() {
+const example = pickerExample(views, page.signal)
+const gap = new URLSearchParams(location.search).get('gapPx')
+
+function phone(picker: PickerParts = stock.picker) {
   views.setCardLook(CardLook.SideBySide)
-  present(stock, phoneViewport)
+  if (gap === null) return present({ ...stock, picker }, phoneViewport)
+  const fitted = { ...picker, gapPx: Number(gap) }
+  present({ ...stock, picker: fitted }, { ...phoneViewport, width: 390, height: 800 })
+}
+
+function fitKeyboard() {
+  const viewport = { ...phoneViewport, keyboardInsetBottom: 315 }
+  run({ kind: Command.SetViewport, output: MAIN_OUTPUT, viewport })
 }
 
 function openMenu() {
@@ -135,7 +154,15 @@ openWindows()
 present(stock)
 toolbar.append(
   button('Tabs', tabs, page.signal),
-  button('Phone', phone, page.signal),
+  button('Phone', () => phone(), page.signal),
+  button('Custom phone', () => phone(example.picker), page.signal),
+  button(
+    'Instant phone',
+    () => phone({ ...example.picker, motion: PickerMotion.Instant }),
+    page.signal,
+  ),
+  button('Fit keyboard', fitKeyboard, page.signal),
+  ...example.controls,
   button('Picker', () => views.toggleOverview(), page.signal),
   button('Detach', detach, page.signal),
   button('Stock', () => present(stock), page.signal),

@@ -6,6 +6,7 @@ import { build, preview, type Plugin, type PreviewServer } from 'vite'
 import { LayoutMode } from '../../src/wm/core'
 import { rendered } from './console'
 import { navigate } from './navigation'
+import { pickerCases } from './composition-picker'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'
@@ -456,3 +457,5 @@ test.describe('frame parts', () => {
     }
   })
 })
+
+pickerCases(() => new URL(SWITCH, server.resolvedUrls!.local[0]).href)

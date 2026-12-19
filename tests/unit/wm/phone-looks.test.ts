@@ -283,6 +283,9 @@ describe('What a card shows', () => {
     expect(height('--wos-card-height')).toBe(`${MOBILE_VIEWPORT.height}px`)
     expect(height('--wos-app-height')).toBe(`${MOBILE_VIEWPORT.height - 57 - 20}px`)
     expect(h.footer.covered).toBe(false)
+    // The frame builder need not expose the kind. The engine decides which cards get keys.
+    delete h.frameOf('t1').dataset.windowKind
+    delete h.frameOf('wl').dataset.windowKind
     h.views.toggleOverview()
     expect(h.footer.covered).toBe(true)
     // A terminal has keys under it, and a Wayland app does not.

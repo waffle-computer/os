@@ -13,6 +13,21 @@
       main article {
         flex: 1;
       }
+      /* Printing the measured origin must not move the stage. */
+      output[aria-label='Client origin'] {
+        display: block;
+        min-height: 1lh;
+      }
+      .picker-face {
+        display: grid;
+        place-items: center;
+        width: 100%;
+        height: 100%;
+        background: #22464944;
+        border-radius: inherit;
+        color: white;
+        font: 18px system-ui;
+      }
       .example-title {
         display: flex;
         align-items: center;

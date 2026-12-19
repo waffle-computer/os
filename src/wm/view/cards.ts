@@ -6,7 +6,7 @@ import {
   unrubberClamp,
   type SwipeRelease,
 } from '../sensors/swipe'
-import { dimmed, lookPlace, LOOKS, type LookPlace, type LookSpec } from './looks'
+import { dimmed, fittedPitch, lookPlace, LOOKS, type LookPlace, type LookSpec } from './looks'
 
 export const CardConst = {
   /** Cards are drawn at this share of their full size while one is held to rearrange them. */
@@ -122,12 +122,12 @@ class FittedLook {
   readonly pitch: number
   readonly #card: number
 
-  constructor(look: CardLookValue, { width, height }: WindowRect) {
+  constructor(look: CardLookValue, { width, height }: WindowRect, gapPx?: number) {
     this.spec = LOOKS[look]
     const tallest = height - CardConst.AbovePx - CardConst.BelowPx
     this.scale = Math.min(1 - (2 * this.spec.sidePx) / width, tallest / height)
     this.#card = width * this.scale
-    this.pitch = this.#card + this.spec.gapPx
+    this.pitch = fittedPitch(this.spec, width, this.#card, gapPx)
   }
 
   place(d: number): LookPlace {
@@ -139,7 +139,7 @@ class FittedLook {
  * Where the phone's app cards are drawn. A card is a whole screen: the app, and what is under it
  * down to the bottom, so one leaves the app and lands on it again without a jump. Every card fills
  * the same `box`, scaled about its centre and moved along one horizontal strip: the windows in the
- * engine's order, then the `+ Term` card. One pose describes the whole strip, from the app
+ * engine's order, then the action. One pose describes the whole strip, from the app
  * (progress 0, the centred card fills the screen) to the picker (progress 1), which a look lays out.
  */
 export class CardLayout {
@@ -149,11 +149,11 @@ export class CardLayout {
   /** The look the picker is on its way from. */
   readonly #from: FittedLook
 
-  constructor(box: WindowRect, look: CardLookValue, from: CardLookValue = look) {
+  constructor(box: WindowRect, look: CardLookValue, from: CardLookValue = look, gapPx?: number) {
     this.box = box
     this.look = look
-    this.#to = new FittedLook(look, box)
-    this.#from = from === look ? this.#to : new FittedLook(from, box)
+    this.#to = new FittedLook(look, box, gapPx)
+    this.#from = from === look ? this.#to : new FittedLook(from, box, gapPx)
   }
 
   /**

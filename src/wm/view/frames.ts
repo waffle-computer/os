@@ -317,7 +317,7 @@ export class FrameView {
     root.append(layer)
   }
 
-  present(footer: WmParts['footer'], look: CardLookValue, signal: AbortSignal): void {
+  present({ footer, picker }: WmParts, look: CardLookValue, signal: AbortSignal): void {
     const layer = this.#layer
     const actions = this.#actions
     this.#phone = new PhoneView(
@@ -339,6 +339,7 @@ export class FrameView {
       look,
       this.#clock,
       signal,
+      picker,
     )
     layer.addEventListener(FrameDomEvent.Click, (event) => this.#onClick(event), { signal })
     layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
@@ -716,6 +717,7 @@ export class FrameView {
   #enter(id: string, pass: RenderPass): void {
     const frame = this.#frames.get(id)?.frame
     if (!frame || !this.#phone || this.#phone.arriving(id)) return
+    if (pass.single && !this.#phone.animated) return
     const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
     this.#motion.enter(frame, rise, () => this.#settled())
   }
@@ -774,7 +776,13 @@ export class FrameView {
     const nodes = this.#frames.get(id)
     if (nodes?.mount !== mount) return
     nodes.retired = true
-    nodes.decoration?.retire()
+    const decoration = nodes.decoration
+    try {
+      this.#phone?.retireMount(id)
+    } finally {
+      // A card disposer can replace the frame before returning.
+      decoration?.retire()
+    }
   }
 
   hit(target: EventTarget | null): PartHit | null {

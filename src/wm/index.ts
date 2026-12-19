@@ -70,6 +70,15 @@ export type {
   DragHintBuilder,
 } from './view/decoration'
 export type { WmOutput, WmParts } from './view/attachment'
+export {
+  PickerMotion,
+  type PickerMotionValue,
+  type PickerParts,
+  type PickerTarget,
+  type PickerCardSlots,
+  type PickerActions,
+  type PickerAction,
+} from './view/picker'
 export type { CardFooter } from './view/card-frames'
 export type { WindowPlace } from './view/frames'
 export { WmViews, type WmViewsOptions } from './view/views'

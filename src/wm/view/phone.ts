@@ -30,11 +30,11 @@ import {
   type SwipeRelease,
 } from '../sensors/swipe'
 import { appsAt, arrivalOrder, type Arrival } from './arrival'
-import { CardFrames, type CardFooter } from './card-frames'
-import type { CardKey } from './card-springs'
-import { CardLayout, drawnShare, type CardPlacement, type HandlePose } from './cards'
-import { DeckTargetKind, OverviewDeck } from './deck'
-import { FocusMark } from './focus-mark'
+import type { CardFooter } from './card-frames'
+import { CardLayout, drawnShare, type HandlePose } from './cards'
+import { DeckTargetKind, type DeckTarget } from './deck'
+import { PickerMotion, type PickerParts } from './picker'
+import { PickerSurface } from './picker-surface'
 import { Rearrange } from './rearrange'
 import { SpringPreset, type SpringParams } from './spring'
 import { cardsOf, StripMotion, type StripTarget, type StripVelocity } from './strip'
@@ -154,16 +154,15 @@ function hasOverview(frame: WmFrame): boolean {
 export class PhoneView {
   /** The home handle; the deck's glass follows it in the layer. */
   readonly handle: HTMLElement
-  readonly #deck: OverviewDeck
+  readonly #surface: PickerSurface
+  readonly #picker: PickerParts
+  readonly #signal: AbortSignal
   readonly #doc: Document
-  readonly #layer: HTMLElement
   readonly #actions: PhoneActions
   readonly #clock: PhoneClock
   readonly #motion = new StripMotion()
   readonly #handleSensor: GestureSensor
   readonly #deckSensor: GestureSensor
-  readonly #frames: CardFrames
-  readonly #mark: FocusMark
   readonly #flicked = new Map<string, FlickStateValue>()
   #active = false
   #overview = false
@@ -176,6 +175,8 @@ export class PhoneView {
   /** The same windows, the front app first, then the last used. */
   #recent: readonly string[] = EMPTY_IDS
   #drag: Drag | null = null
+  /** A pointer click belongs to the registration it pressed, even if its ID was reused. */
+  #tapTarget: DeckTarget | null = null
   /** The card a finger holds, for as long as the drag is `Held`. */
   #rearrange: Rearrange | null = null
   /** The overview is giving focus to its front card, which must not move the strip. */
@@ -193,24 +194,25 @@ export class PhoneView {
     look: CardLookValue,
     clock: PhoneClock,
     signal: AbortSignal,
+    picker: PickerParts,
   ) {
     this.#look = look
     this.#doc = layer.ownerDocument
-    this.#layer = layer
+    this.#picker = picker
+    this.#signal = signal
     this.#actions = actions
     this.#clock = clock
-    this.#frames = new CardFrames(layer, (id) => actions.frame(id), actions.footer, signal)
-    const handle = this.#doc.createElement('div')
-    handle.className = 'wos-home-handle'
-    handle.setAttribute('aria-hidden', 'true')
-    handle.hidden = true
-    this.handle = handle
-    this.#deck = new OverviewDeck(this.#doc)
-    layer.append(handle, this.#deck.element)
-    this.#handleSensor = new GestureSensor(handle, this.#handleGestures(), clock, signal)
-    const glass = this.#deck.element
+    this.#surface = new PickerSurface(
+      layer,
+      (id) => actions.frame(id),
+      actions.footer,
+      picker,
+      signal,
+    )
+    this.handle = this.#surface.handle
+    const glass = this.#surface.deck.element
+    this.#handleSensor = new GestureSensor(this.handle, this.#handleGestures(), clock, signal)
     this.#deckSensor = new GestureSensor(glass, this.#deckGestures(), clock, signal)
-    this.#mark = new FocusMark(glass, () => this.#drawFocus(), signal)
     glass.addEventListener('click', (event) => this.#onDeckClick(event), { signal })
     glass.addEventListener('focusin', (event) => this.#onDeckFocus(event), { signal })
   }
@@ -218,19 +220,41 @@ export class PhoneView {
   dispose(frame: WmFrame | null): void {
     if (frame) this.#deactivate(frame)
     // The strip may already have given its windows back to the desktop.
-    this.#frames.dispose(frame?.windows.keys() ?? [])
-    this.handle.remove()
-    this.#deck.element.remove()
+    this.#surface.dispose(frame?.windows.keys() ?? [])
+  }
+
+  get animated(): boolean {
+    return this.#picker.motion !== PickerMotion.Instant && this.#actions.animated()
   }
 
   /** Whether the frame for `id` is drawn as a card (it then leaves without an exit fade). */
   posed(id: string): boolean {
-    return this.#frames.posed(id)
+    return this.#surface.frames.posed(id)
   }
 
   /** Whether the strip is bringing in window `id`, which just opened: it needs no entrance of its own. */
   arriving(id: string): boolean {
     return this.#arrival?.id === id
+  }
+
+  /** Unregistration can precede a paint that already contains a new client under this ID. */
+  retireMount(id: string): void {
+    if (!this.#active) return
+    this.#flicked.delete(id)
+    if (this.#going === id || this.#arrival?.id === id) {
+      this.#going = null
+      this.#arrival = null
+      const picker = { progress: 1, slot: this.#motion.slot.target }
+      this.#motion.settle(this.#overview ? picker : this.#appRest, null)
+    }
+    const drag = this.#drag
+    if (drag?.id === id) {
+      if (drag.kind === DragKind.Held) this.#putBack()
+      else if (drag.kind === DragKind.Lift) this.#deckSensor.cancel()
+      else drag.id = null
+    }
+    this.#motion.retire(id)
+    this.#surface.deck.retire(id)
   }
 
   /** A handle or strip drag (not just a press) is in progress. */
@@ -252,10 +276,10 @@ export class PhoneView {
     this.#look = look
     this.#putBack()
     if (!this.#cards) return
-    this.#cards = new CardLayout(this.#cards.box, look, from)
-    this.#deck.layOut(this.#cards)
+    this.#cards = new CardLayout(this.#cards.box, look, from, this.#picker.gapPx)
+    this.#surface.deck.layOut(this.#cards)
     this.#motion.changeLook()
-    if (!this.#actions.animated()) this.#motion.land()
+    if (!this.animated) this.#motion.land()
     this.#regrip()
     this.#draw()
     this.#startTicking()
@@ -279,8 +303,7 @@ export class PhoneView {
   /** The card with keyboard focus in the open overview, unless a finger or a pick has the strip. */
   get focusedCard(): string | null {
     if (!this.#overview || this.#drag || this.#going !== null) return null
-    const card = this.#deck.target(this.#doc.activeElement)
-    return card.kind === DeckTargetKind.Card ? card.id : null
+    return this.#surface.focusedCard
   }
 
   /** A command was run for window `id`: the strip is on its card if that has keyboard focus. */
@@ -299,19 +322,26 @@ export class PhoneView {
     this.#active = true
     const overview = hasOverview(frame)
     if (!overview || !this.#staysHeld(output, app)) this.#putBack()
+    try {
+      this.#layOut(app)
+      if (!this.#active) return
+      if (!this.#surface.sync(output.windowIds, frame)) return
+    } catch (error) {
+      // The first phone frame can arrive long after presentation setup returned.
+      if (!wasActive) this.#deactivate(frame)
+      throw error
+    }
+    if (!this.#active || this.#signal.aborted) return
     const opened = overview && !this.#overview
     const closed = !overview && this.#overview
     this.#overview = overview
-    this.#layOut(app)
-    if (!this.#active) return
-    this.#deck.sync(output.windowIds, (id) => frame.windows.get(id)?.label ?? id)
     this.#follow(output, wasActive)
-    this.#frames.suspend(this.#order, overview)
+    this.#surface.frames.suspend(this.#order, overview)
     if (opened) this.#opened()
     if (closed) this.#closed()
     if (!this.#active) return
     this.handle.hidden = overview || this.#order.length === 0
-    this.#deck.visible = overview
+    this.#surface.deck.visible = overview
     this.#draw()
     if (opened && this.#active) this.#focusFront()
     if (!this.#motion.resting) this.#startTicking()
@@ -338,26 +368,9 @@ export class PhoneView {
     if (prev && sameRect(prev, app)) return
     const below = this.#actions.footer.height()
     if (!this.#active) return
-    this.#cards = this.#layOutCards(app, below)
-    this.#deck.layOut(this.#cards)
-    const { style } = this.handle
-    style.left = `${app.x}px`
-    style.top = `${app.y + app.height}px`
-    style.width = `${app.width}px`
-    style.height = `${LayoutConst.HomeHandlePx}px`
-  }
-
-  /**
-   * A card is the app and the screen under it. The layer reaches down over that, so the cards can
-   * be drawn there, and a frame keeps its window at the app's size in its card.
-   */
-  #layOutCards(app: WindowRect, below: number): CardLayout {
     const height = app.height + LayoutConst.HomeHandlePx + below
-    const { style } = this.#layer
-    style.bottom = `${-below}px`
-    style.setProperty('--wos-app-height', `${app.height}px`)
-    style.setProperty('--wos-card-height', `${height}px`)
-    return new CardLayout({ ...app, height }, this.#look)
+    this.#cards = new CardLayout({ ...app, height }, this.#look, this.#look, this.#picker.gapPx)
+    this.#surface.layOut(app, below, this.#cards)
   }
 
   /** Whether a card held now can stay so through a frame that draws `output` on `app`. */
@@ -411,7 +424,7 @@ export class PhoneView {
     const front = this.#recent[0]
     if (front === undefined || prev.includes(front)) return false
     if (this.#overview || this.#drag?.kind === DragKind.Handle) return false
-    if (!this.#actions.animated()) return false
+    if (!this.animated) return false
     return this.#drawnAsCards || this.#onScreen(prev).length > 0
   }
 
@@ -438,7 +451,7 @@ export class PhoneView {
     this.#settle(this.#appRest, null, null, SpringPreset.AppSwitch)
   }
 
-  /** The new card is in its place at once: where `+ Term` was, at the end of the strip. */
+  /** The new card is in its place at once: where the action was, at the end of the strip. */
   #arriveAsCard(id: string, prev: readonly string[]): void {
     this.#arrival = { id, beside: EMPTY_IDS, picker: this.#placement(this.#cards!) }
     const from = snapSlot(this.#motion.slot.target, 0, prev.length + 1)
@@ -551,7 +564,7 @@ export class PhoneView {
     const from = snapSlot(this.#motion.slot.target, 0, prev.length + 1)
     const to = followCard(prev, order, from)
     this.#motion.reorder(prev, order, to - from)
-    if (!this.#actions.animated()) this.#motion.asides.clear()
+    if (!this.animated) this.#motion.asides.clear()
     // The picked app closed on the way in: the overview stays.
     if (this.#going === null || order.includes(this.#going)) return
     this.#settle({ progress: 1, slot: to }, null)
@@ -559,7 +572,11 @@ export class PhoneView {
 
   /** Drops what was kept for windows that are gone. */
   #forget(live: ReadonlySet<string>): void {
-    this.#frames.forget(live)
+    // Delivery can remove the frame before the old mount is unregistered.
+    const drag = this.#drag
+    if (drag?.kind === DragKind.Lift && drag.id !== null && !live.has(drag.id))
+      this.#deckSensor.cancel()
+    this.#surface.frames.forget(live)
     for (const id of Array.from(this.#flicked.keys())) {
       if (!live.has(id)) this.#flicked.delete(id)
     }
@@ -567,8 +584,9 @@ export class PhoneView {
   }
 
   #opened(): void {
+    this.#tapTarget = null
     this.#standInPlace()
-    this.#mark.hide()
+    this.#surface.mark.hide()
     this.#dropLifts()
     const card = this.#frontCard
     const slot = card === undefined ? this.#order.length : this.#order.indexOf(card)
@@ -597,21 +615,18 @@ export class PhoneView {
   /** Card `id` flies off: it is gone for focus and screen readers while its window closes. */
   #flick(id: string): void {
     this.#flicked.set(id, FlickState.Flying)
-    this.#deck.withdraw(id, true)
+    this.#surface.deck.withdraw(id, true)
   }
 
   /** The window behind a flicked card is still there: its card is back in the overview. */
   #unflick(id: string): void {
-    if (this.#flicked.delete(id)) this.#deck.withdraw(id, false)
+    if (this.#flicked.delete(id)) this.#surface.deck.withdraw(id, false)
   }
 
   /** The overview takes keyboard focus from the app, which also closes a phone's keyboard. */
   #focusFront(): void {
-    const active = this.#doc.activeElement as HTMLElement | null
-    if (active && this.#layer.contains(active)) active.blur()
-    if (!this.#active) return
     this.#focusingFront = true
-    this.#deck.focus(this.#frontCard ?? null)
+    this.#surface.focus(this.#frontCard ?? null)
     this.#focusingFront = false
   }
 
@@ -631,12 +646,9 @@ export class PhoneView {
     this.#recent = EMPTY_IDS
     this.#overview = false
     this.#motion.reset()
-    this.handle.hidden = true
-    this.#deck.visible = false
-    this.#layer.style.bottom = ''
     this.#app = null
     this.#cards = null
-    this.#frames.release(order, (id) => frame.windows.get(id)?.visible ?? false)
+    this.#surface.release(order, frame.windows)
   }
 
   /** A change in height can change the picker's fit. Finish a zoom from the one on screen. */
@@ -656,33 +668,15 @@ export class PhoneView {
     const layout = this.#placement(cards)
     const placed = keys.map((key, slot) => layout.place(pose, slot, this.#motion.away(key)))
     const showing = cards.showing(placed, raised === null ? -1 : keys.indexOf(raised))
-    for (const [slot, id] of order.entries()) {
-      // A hidden window takes no keyboard focus, and a new one has it before it is on the screen.
-      const shown = showing[slot]! || this.arriving(id)
-      if (!this.#frames.draw(id, placed[slot]!, slot + 1, shown)) return
-    }
-    if (this.#overview) this.#drawDeck(keys, placed, cards.titlesAtEdge(pose.morph))
-    this.#frames.raise(raised)
-    this.#deck.raise(raised)
-    this.#drawFocus()
-    // The app carries the handle away with it.
-    this.handle.style.opacity = String(1 - drawnShare(pose.progress))
-    this.#frames.drawn(pose.progress)
-  }
-
-  #drawDeck(
-    keys: readonly CardKey[],
-    placed: readonly CardPlacement[],
-    titlesAtEdge: number,
-  ): void {
-    for (const [slot, key] of keys.entries()) this.#deck.draw(key, placed[slot]!, titlesAtEdge)
-  }
-
-  /** The card with keyboard focus is marked where it is drawn, under the ones that lie over it. */
-  #drawFocus(): void {
-    const focused = this.#deck.target(this.#doc.activeElement)
-    const marked = this.#overview && this.#mark.shown && focused.kind === DeckTargetKind.Card
-    this.#frames.focus(marked ? focused.id : null)
+    this.#surface.draw({
+      keys,
+      placed,
+      showing,
+      raised,
+      arriving: this.#arrival?.id,
+      progress: pose.progress,
+      titlesAtEdge: this.#overview ? cards.titlesAtEdge(pose.morph) : null,
+    })
   }
 
   /** Heads for `target`, then brings `going` to the front; without motion both happen at once. */
@@ -693,7 +687,7 @@ export class PhoneView {
     params?: SpringParams,
   ): void {
     this.#going = going
-    if (this.#actions.animated()) {
+    if (this.animated) {
       this.#motion.settle(target, velocity, params)
       this.#startTicking()
       return
@@ -882,8 +876,9 @@ export class PhoneView {
   }
 
   #pressDeck(event: PointerEvent): boolean {
+    const target = this.#surface.deck.target(event.target)
+    this.#tapTarget = target
     if (!this.#overview || !this.#app || this.#nearEdge(event.clientX)) return false
-    const target = this.#deck.target(event.target)
     this.#grab(DragKind.Press, target.kind === DeckTargetKind.Card ? target.id : null)
     return true
   }
@@ -909,7 +904,7 @@ export class PhoneView {
     const cards = this.#cards
     if (drag?.kind !== DragKind.Press || drag.id === null || !cards) return false
     const { box } = cards
-    const glass = this.#deck.element.getBoundingClientRect()
+    const glass = this.#surface.deck.element.getBoundingClientRect()
     drag.kind = DragKind.Held
     this.#rearrange = new Rearrange(this.#motion, {
       cards,
@@ -919,9 +914,9 @@ export class PhoneView {
         x: clientX - glass.left - box.x - box.width / 2,
         y: clientY - glass.top - box.y - box.height / 2,
       },
-      animated: this.#actions.animated(),
+      animated: this.animated,
     })
-    this.#deck.rearranging = true
+    this.#surface.deck.rearranging = true
     this.#startTicking()
     return true
   }
@@ -950,6 +945,7 @@ export class PhoneView {
   }
 
   #endDeck(end: GestureEnd): void {
+    if (end.kind !== GestureEndKind.Tap) this.#tapTarget = null
     const drag = this.#drag
     const cards = this.#cards
     if (!drag || !cards) return
@@ -1003,7 +999,7 @@ export class PhoneView {
 
   #letGo(): void {
     this.#rearrange = null
-    this.#deck.rearranging = false
+    this.#surface.deck.rearranging = false
   }
 
   /**
@@ -1024,7 +1020,7 @@ export class PhoneView {
     }
     lift.retarget(-(box.y + box.height), Math.min(0, speed))
     this.#flick(id)
-    if (this.#actions.animated()) return
+    if (this.animated) return
     lift.jump(lift.target)
     this.#landFlicks()
   }
@@ -1032,13 +1028,16 @@ export class PhoneView {
   #onDeckClick(event: MouseEvent): void {
     // A tap's click follows its press; a key or a screen reader may click under a finger's drag.
     if (!this.#overview || this.#drag) return
-    const target = this.#deck.target(event.target)
+    const target = this.#surface.deck.target(event.target)
+    const pressed = this.#tapTarget
+    this.#tapTarget = null
+    if (event.detail !== 0 && pressed !== target) return
     if (target.kind === DeckTargetKind.Card) {
       this.#pick(target.id)
       return
     }
-    if (target.kind === DeckTargetKind.NewTerminal) {
-      this.#newTerminal()
+    if (target.kind === DeckTargetKind.Action) {
+      this.#activate()
       return
     }
     this.#returnToFront()
@@ -1047,7 +1046,7 @@ export class PhoneView {
   /** Focus that moves to another card (Tab, a screen reader) pans the strip to it. */
   #onDeckFocus(event: FocusEvent): void {
     if (this.#focusingFront) return
-    const target = this.#deck.target(event.target)
+    const target = this.#surface.deck.target(event.target)
     if (target.kind === DeckTargetKind.Glass) return
     const isCard = target.kind === DeckTargetKind.Card
     this.#panTo(isCard ? this.#order.indexOf(target.id) : this.#order.length)
@@ -1077,9 +1076,8 @@ export class PhoneView {
     this.#pick(front)
   }
 
-  /** The new window closes the overview as it opens; when none can, the strip returns to the app. */
-  #newTerminal(): void {
-    this.#actions.newTerminal()
-    this.#actions.run([CLOSE_OVERVIEW])
+  /** Let a synchronous launch start its zoom from the action before dismissing the picker. */
+  #activate(): void {
+    if (this.#surface.deck.activate(this.#actions)) this.#actions.run([CLOSE_OVERVIEW])
   }
 }

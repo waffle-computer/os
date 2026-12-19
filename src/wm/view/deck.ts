@@ -1,4 +1,5 @@
 import type { WindowRect } from '../contract'
+import type { WindowView } from '../engine/frame'
 import { sameRect } from '../engine/geometry'
 import {
   CardConst,
@@ -10,23 +11,23 @@ import {
   type CardLayout,
   type CardPlacement,
 } from './cards'
+import type { WmPartView } from './decoration'
+import type { PickerActions, PickerParts } from './picker'
 
 /** What a press or click in the overview landed on. */
 export const DeckTargetKind = {
   Card: 'card',
-  NewTerminal: 'new-terminal',
+  Action: 'action',
   /** The glass between and around the cards. */
   Glass: 'glass',
 } as const
 
 export type DeckTarget =
   | { readonly kind: typeof DeckTargetKind.Card; readonly id: string }
-  | { readonly kind: typeof DeckTargetKind.NewTerminal | typeof DeckTargetKind.Glass }
+  | { readonly kind: typeof DeckTargetKind.Action | typeof DeckTargetKind.Glass }
 
 const GLASS_TARGET: DeckTarget = { kind: DeckTargetKind.Glass }
-const NEW_TERMINAL_TARGET: DeckTarget = { kind: DeckTargetKind.NewTerminal }
-
-const NEW_TERMINAL_ACTION = 'new-terminal'
+const ACTION_TARGET: DeckTarget = { kind: DeckTargetKind.Action }
 
 /** How wide a card's name may be: it stays inside its card. */
 const NAME_WIDTH_PROPERTY = '--wos-card-name-width'
@@ -36,6 +37,8 @@ interface DeckCard {
   readonly title: HTMLElement
   readonly icon: HTMLElement
   readonly name: HTMLElement
+  readonly binding: WmPartView<WindowView>
+  model: WindowView | null
 }
 
 /** How deep a card is in the stack as its name starts to give way to its icon, and has. */
@@ -43,9 +46,22 @@ const NameFade = { From: 0.25, To: 0.6 } as const
 /** No more of a card shows than its edge this deep, and its icon goes. */
 const IconFade = { From: 2, To: 3 } as const
 
-/** A stack shows no more of a card than its left edge: a terminal's number, an app's initial. */
-function iconText(label: string): string {
-  return /\d+$/.exec(label)?.[0] ?? label.trim().charAt(0).toUpperCase()
+/** A part may go away independently of the rest of the deck. */
+function mount<Model>(build: (signal: AbortSignal) => WmPartView<Model>): WmPartView<Model> {
+  const abort = new AbortController()
+  try {
+    const part = build(abort.signal)
+    return {
+      update: (model) => part.update(model),
+      dispose() {
+        abort.abort()
+        part.dispose()
+      },
+    }
+  } catch (error) {
+    abort.abort()
+    throw error
+  }
 }
 
 function opacity(depth: number, fade: { readonly From: number; readonly To: number }): string {
@@ -80,27 +96,59 @@ export class OverviewDeck {
   readonly element: HTMLElement
   readonly #doc: Document
   readonly #cards = new Map<string, DeckCard>()
-  readonly #newTerminal: HTMLButtonElement
+  readonly #targets = new WeakMap<Element, DeckTarget>()
+  readonly #parts: PickerParts
+  readonly #signal: AbortSignal
+  #action: { button: HTMLButtonElement; binding: WmPartView<string> } | null = null
   #layout: CardLayout | null = null
   #rearranging = false
   #raised: string | null = null
 
-  constructor(doc: Document) {
+  constructor(doc: Document, parts: PickerParts, signal: AbortSignal) {
+    this.#parts = parts
+    this.#signal = signal
     this.#doc = doc
     const glass = doc.createElement('div')
     glass.className = 'wos-overview'
     glass.setAttribute('role', 'group')
     glass.setAttribute('aria-label', 'Open windows')
     glass.hidden = true
-    const newTerminal = doc.createElement('button')
-    newTerminal.type = 'button'
-    newTerminal.className = 'wos-card wos-card-new'
-    newTerminal.dataset.action = NEW_TERMINAL_ACTION
-    newTerminal.textContent = '+ Term'
-    newTerminal.setAttribute('aria-label', 'New terminal')
-    glass.append(newTerminal)
     this.element = glass
-    this.#newTerminal = newTerminal
+  }
+
+  /** Revoke every target before releasing the footer. Only dispose this layout's parts. */
+  detach(): () => void {
+    const action = this.#action
+    this.#action = null
+    this.#layout = null
+    if (action) {
+      this.#targets.delete(action.button)
+      action.button.remove()
+    }
+    const cards = Array.from(this.#cards.values())
+    this.#cards.clear()
+    for (const card of cards) this.#detach(card)
+    return () => {
+      for (const card of cards) card.binding.dispose()
+      action?.binding.dispose()
+    }
+  }
+
+  retire(id: string): void {
+    const card = this.#cards.get(id)
+    if (card) this.#remove(id, card)
+  }
+
+  #remove(id: string, card: DeckCard): void {
+    this.#cards.delete(id)
+    this.#detach(card)
+    card.binding.dispose()
+  }
+
+  #detach(card: DeckCard): void {
+    this.#targets.delete(card.button)
+    card.button.remove()
+    card.title.remove()
   }
 
   set visible(visible: boolean) {
@@ -117,27 +165,56 @@ export class OverviewDeck {
    * Keeps one card per window, in `order` in the document too: the order focus moves in. A card that
    * leaves the document loses focus, so the focused one stays and the others move around it.
    */
-  sync(order: readonly string[], label: (id: string) => string): void {
+  sync(order: readonly string[], windows: ReadonlyMap<string, WindowView>): void {
+    if (this.#signal.aborted) return
     const live = new Set(order)
-    for (const [id, card] of Array.from(this.#cards)) {
-      if (live.has(id)) continue
-      card.button.remove()
-      card.title.remove()
-      this.#cards.delete(id)
+    for (const [id, card] of this.#cards) {
+      if (!live.has(id)) this.#remove(id, card)
     }
-    for (const id of order) this.#label(this.#card(id), label(id))
+    if (this.#signal.aborted) return
+    if (!this.#action && !this.#mountAction()) return
+    if (!this.#action || !this.#updateCards(order, windows)) return
     const focused = this.target(this.#doc.activeElement)
     const at = focused.kind === DeckTargetKind.Card ? order.indexOf(focused.id) : -1
-    this.#stand(order.slice(at + 1), this.#newTerminal)
+    this.#stand(order.slice(at + 1), this.#action.button)
     const pivot = order[at]
-    if (pivot !== undefined) this.#stand(order.slice(0, at), this.#card(pivot).title)
+    if (pivot !== undefined) this.#stand(order.slice(0, at), this.#cards.get(pivot)!.title)
+  }
+
+  /** Only roll back bindings created by this pass, including a failed initial update. */
+  #updateCards(order: readonly string[], windows: ReadonlyMap<string, WindowView>): boolean {
+    const action = this.#action
+    let added: Map<string, DeckCard> | undefined
+    try {
+      for (const id of order) {
+        const model = windows.get(id)!
+        const card = this.#cards.get(id) ?? this.#build(id)
+        if (!card) return false
+        if (card.model === model) continue
+        if (!card.model) (added ??= new Map()).set(id, card)
+        if (card.model?.label !== model.label) card.button.setAttribute('aria-label', model.label)
+        card.binding.update(model)
+        if (this.#action !== action || this.#cards.get(id) !== card) return false
+        card.model = model
+      }
+      return true
+    } catch (error) {
+      if (added) this.#rollback(added)
+      throw error
+    }
+  }
+
+  #rollback(added: ReadonlyMap<string, DeckCard>): void {
+    for (const [id, card] of added) {
+      if (this.#cards.get(id) === card) this.#remove(id, card)
+    }
   }
 
   /** Puts the cards `ids`, in that order, right before `next` in the document. */
   #stand(ids: readonly string[], next: HTMLElement): void {
     let after = next
     for (const id of ids.toReversed()) {
-      const { button, title } = this.#card(id)
+      const { button, title } = this.#cards.get(id)!
       if (button.nextElementSibling !== after) {
         this.element.insertBefore(title, after)
         this.element.insertBefore(button, after)
@@ -152,17 +229,17 @@ export class OverviewDeck {
     this.#layout = layout
     this.#fitTitles()
     if (prev && sameRect(prev.box, layout.box)) return
-    layOut(this.#newTerminal, layout.box)
+    if (this.#action) layOut(this.#action.button, layout.box)
     for (const card of this.#cards.values()) this.#layOutCard(card, layout.box)
   }
 
   /**
-   * Draws the card for window `id`, or the new-terminal card for `null`, at `card`, with its title
+   * Draws the card for window `id`, or the action for `null`, at `card`, with its title
    * `atEdge` of the way from its middle to its left edge.
    */
   draw(id: string | null, card: CardPlacement, atEdge: number): void {
     if (id === null) {
-      pose(this.#newTerminal, card)
+      if (this.#action) pose(this.#action.button, card)
       return
     }
     const deckCard = this.#cards.get(id)
@@ -177,7 +254,7 @@ export class OverviewDeck {
     name.style.opacity = opacity(card.depth, NameFade)
   }
 
-  /** Draws the border and title of `id` above the other cards, and `+ Term`. */
+  /** Draws the border and title of `id` above the other cards, and the action. */
   raise(id: string | null): void {
     if (this.#raised === id) return
     for (const each of [this.#raised, id]) {
@@ -188,13 +265,14 @@ export class OverviewDeck {
     this.#raised = id
   }
 
-  /** The card `eventTarget` is in (cards hold only text, so it is the card or the glass). */
+  /** Only the registered button gives a nested icon or label its meaning. */
   target(eventTarget: EventTarget | null): DeckTarget {
-    const el = eventTarget as HTMLElement | null
-    if (!el || el === this.element || el.parentElement !== this.element) return GLASS_TARGET
-    const id = el.dataset.cardId
-    if (id !== undefined) return { kind: DeckTargetKind.Card, id }
-    if (el.dataset.action === NEW_TERMINAL_ACTION) return NEW_TERMINAL_TARGET
+    let node = eventTarget as Element | null
+    while (node && node !== this.element) {
+      const target = this.#targets.get(node)
+      if (target) return target
+      node = node.parentElement
+    }
     return GLASS_TARGET
   }
 
@@ -204,15 +282,47 @@ export class OverviewDeck {
     if (button) button.inert = withdrawn
   }
 
-  /** Moves keyboard focus to the card for `id` (the new-terminal card for `null`). */
+  /** Moves keyboard focus to the card for `id` (the action for `null`). */
   focus(id: string | null): void {
-    const button = id === null ? this.#newTerminal : this.#cards.get(id)?.button
+    const button = id === null ? this.#action?.button : this.#cards.get(id)?.button
     button?.focus({ preventScroll: true })
   }
 
-  #card(id: string): DeckCard {
-    const existing = this.#cards.get(id)
-    if (existing) return existing
+  /** A chooser may keep the launch action only while its own binding is current. */
+  activate(actions: PickerActions): boolean {
+    const action = this.#action
+    if (!action || this.#signal.aborted) return false
+    const current = () => this.#action === action && !this.#signal.aborted
+    this.#parts.action.activate({
+      newTerminal: () => {
+        if (current()) actions.newTerminal()
+      },
+    })
+    return current()
+  }
+
+  #mountAction(): boolean {
+    const { action } = this.#parts
+    const button = this.#doc.createElement('button')
+    button.type = 'button'
+    button.className = 'wos-card wos-card-action'
+    button.setAttribute('aria-label', action.label)
+    const binding = mount<string>((signal) => action.mount({ button, signal }))
+    // The host can synchronously leave phone layout or mount a new action before returning.
+    if (this.#signal.aborted || !this.#layout || this.#action) {
+      binding.dispose()
+      return false
+    }
+    this.#action = { button, binding }
+    this.#targets.set(button, ACTION_TARGET)
+    layOut(button, this.#layout.box)
+    this.element.append(button)
+    binding.update(action.label)
+    return this.#action?.button === button
+  }
+
+  #build(id: string): DeckCard | null {
+    const action = this.#action
     const button = this.#doc.createElement('button')
     button.type = 'button'
     button.className = 'wos-card'
@@ -225,7 +335,13 @@ export class OverviewDeck {
     const name = this.#doc.createElement('span')
     name.className = 'wos-card-name'
     title.append(icon, name)
-    const card = { button, title, icon, name }
+    const binding = mount<WindowView>((signal) => this.#parts.card({ button, icon, name, signal }))
+    if (this.#signal.aborted || this.#action !== action) {
+      binding.dispose()
+      return null
+    }
+    const card = { button, title, icon, name, binding, model: null }
+    this.#targets.set(button, { kind: DeckTargetKind.Card, id })
     if (this.#layout) this.#layOutCard(card, this.#layout.box)
     this.#cards.set(id, card)
     return card
@@ -245,12 +361,5 @@ export class OverviewDeck {
     const before = mix(CardConst.TitleMarginPx, CardConst.TitleIndentPx, layout.titlesAtEdge(1))
     const width = layout.box.width * share - before - CardConst.TitleMarginPx
     this.element.style.setProperty(NAME_WIDTH_PROPERTY, px(width))
-  }
-
-  #label(card: DeckCard, label: string): void {
-    if (card.name.textContent === label) return
-    card.name.textContent = label
-    card.icon.textContent = iconText(label)
-    card.button.setAttribute('aria-label', label)
   }
 }

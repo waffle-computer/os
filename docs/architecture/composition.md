@@ -2,7 +2,7 @@
 
 Use `src/wm/core` for commands, effects, layout, snapshots and the frame clock. It runs under Bun without a document. A host that draws its own windows can use this entry alone. See the [tab strip](../../tests/consumers/tabs.ts) and its [entry point](../../tests/consumers/tabs-only.ts).
 
-`src/wm` re-exports the core and adds the browser binding, input helpers and hosted shortcuts. Import `src/wm/wm.css` for the frame slots, input rules and phone picker. The stock title, grips and drag marks use `src/wm/defaults` and `src/wm/defaults.css`. These entries leave startup to the caller.
+`src/wm` re-exports the core and adds the browser binding, input helpers and hosted shortcuts. Import `src/wm/wm.css` for the frame slots, input rules and phone picker. The stock title, grips, drag marks and picker contents use `src/wm/defaults` and `src/wm/defaults.css`. These entries leave startup to the caller.
 
 ## Show a window
 
@@ -125,6 +125,25 @@ Bind committed refs wherever the framework creates them. Each call returns a fun
 
 The [alternate frames](../../tests/consumers/frames.ts) show a custom title with stock grips, a nested right grip and a replacement `dragHint`. The latter mounts once with an inert `slot` and an abort signal. It receives `null` at rest. While dragging a column or tile it gets the original `outline`, the permitted `target` or `null`, whether dropping would `swap`, and whether the hint may `slide`. Draw the rectangles in strip coordinates. The manager already accounted for scrolling and the visible edges. The existing drag clock drives these changes. Keep layout reads and extra animation loops out of the painter.
 
+## Customize the phone picker
+
+Pass `picker` to `output.present` with the other parts. To keep the stock contents and change the spacing or motion, import `defaultPicker` and replace the call to `output.present` in `showNotes` with the following setup.
+
+```ts
+import { CardLook, PickerMotion, type PickerParts } from './src/wm'
+import { defaultPicker } from './src/wm/defaults'
+
+const picker: PickerParts = { ...defaultPicker, gapPx: 12, motion: PickerMotion.Instant }
+views.setCardLook(CardLook.SideBySide)
+const keys = output.present({ ...parts, picker }, presentation.signal)
+```
+
+The gap applies between cards in the open strip. A negative gap overlaps them. Each time the size or look changes, the picker checks that the gap is finite, each neighbor exposes at least one CSS pixel past the browser's edge guard after overlap and the tucked cards stay in order. If any check fails it uses that look's preset. Omit `motion` or use `PickerMotion.System` for springs. Reduced motion and `Instant` both settle immediately. A held card still follows the pointer and scrolls the strip near an edge.
+
+The [custom picker](../../tests/consumers/picker.ts) supplies both builders. Use `card({ button, icon, name, signal })` to add non-interactive content to the button over the live client and the two title slots. The returned view gets the current `WindowView` immediately and each time the record changes. Render labels as text. The picker owns the accessible name, tab order, hit area and motion. It aborts the signal and calls `dispose()` when the window leaves, phone layout ends or the presentation stops. Reusing a window ID after unregistering its mount creates a fresh card. If a builder or its first update throws, the picker releases the new parts from that frame and can retry on the next frame change.
+
+The trailing tile has no window ID. Give `action` a label and a `mount({ button, signal })` builder that returns a view for that label. Handle a tap, Enter or Space in `activate(actions)`. The picker calls it once before dismissal, so a window opened there can zoom from the tile. The default calls `actions.newTerminal()`. A host can instead show its own chooser and call the action later while the tile is still mounted. Let the picker handle clicks on nested content and suppress clicks after a drag.
+
 ## Replace or release
 
 ```ts
@@ -138,7 +157,7 @@ app.lifetime.abort()
 ```
 
 - `views.attachOutput(id, root, signal)` reserves an output ID on its engine and a document across browser bindings. It returns a `WmOutput`. A second attachment to either fails before installing elements or listeners.
-- `output.present(parts, signal)` draws the latest frame and returns that presentation's `HostedKeys`. Pass both builders and a footer. To keep only one stock part, import `defaultFrame` or `defaultDragHint`. The footer supplies its height, an optional inert picture and a callback to cover or uncover the original.
+- `output.present(parts, signal)` draws the latest frame and returns that presentation's `HostedKeys`. Pass a frame, drag hint, picker and footer. Import `defaultFrame`, `defaultDragHint` or `defaultPicker` to keep an individual stock part. The footer supplies its height, an optional inert picture and a callback to cover or uncover the original.
 - Aborting the presentation releases input, cancels motion, uncovers the footer and closes the picker. A drag makes no drop. An accepted resize ends at the last applied size, even when the first resizing frame triggered the abort. The retained layer stays hidden and inert while it follows placement. Its clients keep their mounts.
 - The host can abort inside `onWindowHeld` or a footer callback. A replacement can draw as soon as `abort()` returns. It ignores the old press and its trailing click. Keyboard activation and new presses work immediately.
 - `views.placeOf(id)` flushes the pending frame and returns the mount’s page coordinates at the current scroll position (`now`) and at the end of the scroll (`atRest`). The output tracks both while the presentation is absent. Popups hide with the layer and return when the host presents it again.
