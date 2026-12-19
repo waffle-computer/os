@@ -51,7 +51,7 @@ The preview trusts a fixed build tree and serves regular files inside its canoni
 
 ### Prior art and verification
 
-Use Bun's file responses and HTTP server for the staged build. Vite preview remains the local development command. Follow the [Waffle PTY fixtures](https://github.com/waffle-computer/kernel/blob/6e3bce3a6b5ba618e651fb43f22bf5d6c4fbcf8b/packages/waffle/tests/fixtures/tty-guests.ts) and assemble a test guest with WABT. Verify signal delivery, terminal dimensions, raw-mode recovery after `SIGKILL`, and touch controls on the production build.
+Use Bun's file responses and HTTP server for the [staged build](../preview.md). Vite preview remains the local development command. Follow the [Waffle PTY fixtures](https://github.com/waffle-computer/kernel/blob/6e3bce3a6b5ba618e651fb43f22bf5d6c4fbcf8b/packages/waffle/tests/fixtures/tty-guests.ts) and assemble a test guest with WABT. Verify signal delivery, terminal dimensions, raw-mode recovery after `SIGKILL`, and touch controls on the production build.
 
 ## System image
 

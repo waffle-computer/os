@@ -1,0 +1,39 @@
+# Update a staged preview
+
+A page can request a Worker or a module long after it opens. Each preview keeps the immutable assets of the last distinct build alongside its own. Staging the same build again keeps both sets, even when the demos or server change. The next distinct build drops files that only the oldest page used. Switching servers can still interrupt a transfer already in progress.
+
+Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"` with an empty destination outside the build tree. Add `--demos "$inputs"` to include demo programs. Run `bun server.ts` from the staged directory.
+
+## Update an existing preview
+
+1. Record the active server's nonzero generation, revision, command and port. Download its workspace into private scratch and check the generation and revision again. Restart if either changed. Extract with a safe archive reader that rejects links, special files, duplicate names and paths outside the destination. Never run the downloaded server.
+2. Use that extracted directory as `$previous`. For the first update of an older preview without an inventory, follow the instructions below. For subsequent updates with demos, run
+
+   ```sh
+   bun run preview:stage "$next" --previous "$previous" --demos "$previous/dist/demos"
+   ```
+
+   Omit `--demos` for a preview without demos. Staging checks that the old demo manifest matches the names, lengths and SHA-256 hashes regenerated from the Wasm files. To replace the whole set, use `--demos "$inputs" --replace-demos`. Each demo can be up to 64 MiB and its manifest up to 1 MiB.
+
+3. Check the whole stage, including the server, metadata and compressed files. Staging allows up to 10,000 files and 256 MiB expanded. Check the packed upload against the same byte limit. Discard incomplete stages.
+4. Keep the same command and port. For a Mesh update use `--max-size 256MiB` and `--expected-generation` with the generation recorded before download. On conflict, download the new workspace and stage again in an empty directory. Check readiness, the served build ID, a retained asset and the demo hashes before removing scratch.
+
+## First update of an older preview
+
+Verify the previous workspace against its clean release. Use GNU tools to make the checksum list below from a trusted copy of the original stage. A clean application build alone lacks the demo manifest. If the original stage is unavailable, stage the verified build again with the original verified demo inputs and the original staging script. Use that stage as `$clean`. Check the demo command names, byte lengths and hashes against the published set. Stop if you cannot establish which demos were present. Keep the checksum list outside both stages.
+
+```sh
+(
+  cd "$clean/dist" || exit 1
+  find assets -type f ! -iname '*.br' ! -iname '*.gz' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  if test -f demos/manifest.json; then sha256sum demos/manifest.json; fi
+) > "$work/first.sha256"
+```
+
+Add `--bootstrap-inventory "$work/first.sha256"` to the update command once. A stamped preview requires its own intact `preview.json`. Stop if metadata is missing or damaged.
+
+## Inspect a stage
+
+`preview.json` sits beside the bundled server, outside the served `dist` directory. It records the build ID and two lists of paths, sizes and SHA-256 hashes. The current list and the original HTML determine the ID. A separate digest records the demo manifest, or null if there were no demos. This lets staging detect a missing demo directory without rotating the two builds when only the demos change. The other list contains only retained files. A shared URL must have identical bytes across builds. Staging regenerates all gzip and Brotli sidecars.
+
+The `waffle-build` meta element carries the ID. Both `/` and `/index.html` revalidate with an ETag for the build and encoding. A missing asset at a canonical URL returns 404 with `Cache-Control: no-store` and `X-Waffle-Build`. An unstaged site has no build marker.
