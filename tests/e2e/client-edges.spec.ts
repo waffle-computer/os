@@ -3,7 +3,7 @@ import { LayoutConst, LayoutMode } from '../../src/wm'
 import { expectEdges, expectInput, observeEdges } from './client-edges'
 import { installBinary, submit } from './console'
 import { openDesktop, setLayout } from './desktop'
-import { held } from './drag'
+import { expectNoDrag, held } from './drag'
 import { PHONE } from './phone'
 import { withTabZoom, zoomTab } from './tab-zoom'
 import { titleHeights } from './title-height'
@@ -13,11 +13,15 @@ import { test } from './workspace'
 const SHADOW = { left: 40, top: 30, right: 60, bottom: 50 }
 const NONE = { left: 0, top: 0, right: 0, bottom: 0 }
 
-async function launch(page: Page, shadow?: ShadowMargins) {
+async function launch(page: Page, shadow?: ShadowMargins, minHeight?: number) {
   await observeEdges(page)
   const desktop = await openDesktop(page)
   const path = '/home/user/marked'
-  await installBinary(page, path, await buildWaylandResizableGuestWasm(shadow, { marked: true }))
+  await installBinary(
+    page,
+    path,
+    await buildWaylandResizableGuestWasm(shadow, { marked: true, minHeight }),
+  )
   await submit(page, path)
   await expect(page.locator('.wayland-canvas')).toBeVisible()
   return desktop
@@ -102,6 +106,43 @@ for (const titleBarHeightPx of [1, 4, 44]) {
       width: box.width + 16,
       height: box.height + 8,
     })
+  })
+}
+
+for (const [titleBarHeightPx, minHeight] of [
+  [1, 5],
+  [4, 4],
+] as const) {
+  test(`bottom grips stay below a ${titleBarHeightPx} px title on a ${minHeight} px client`, async ({
+    page,
+  }) => {
+    await titleHeights(page, titleBarHeightPx)
+    await launch(page, SHADOW, minHeight)
+    const check = (height: number) =>
+      expectEdges(page, SHADOW, true, { titleBarHeightPx, frameHeight: titleBarHeightPx + height })
+    await check(240)
+    for (let step = 0; step < 4; step++) await page.keyboard.press('Alt+Shift+BracketLeft')
+    const box = await check(minHeight)
+    const win = page.locator('.wayland-window')
+    const center = box.x + box.width / 2
+    const grab = box.y - Math.ceil(titleBarHeightPx / 2)
+    await page.mouse.move(center, grab)
+    await page.mouse.down()
+    await page.mouse.move(center + 30, grab, { steps: 4 })
+    await page.mouse.up()
+    const x = box.x + 30
+    await expect.poll(async () => (await win.boundingBox())?.x).toBe(x)
+    await expectNoDrag(page)
+    for (const side of ['sw', 's', 'se']) {
+      const grip = await win.locator(`.wos-resize-${side}`).boundingBox()
+      expect(grip?.y).toBe(box.y)
+    }
+    const bottom = box.y + minHeight - 1
+    await page.mouse.move(center + 30, bottom)
+    await page.mouse.down()
+    await page.mouse.move(center + 30, bottom + 16)
+    await page.mouse.up()
+    expect(await check(minHeight + 16)).toEqual({ ...box, x, height: minHeight + 16 })
   })
 }
 

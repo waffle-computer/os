@@ -12,6 +12,7 @@ import {
   WpViewporterRequest,
   WpViewportRequest,
   XdgSurfaceRequest,
+  XdgToplevelRequest,
 } from '../../src/compositor'
 import {
   bindWaylandGlobal,
@@ -68,6 +69,7 @@ export async function buildWaylandResizableGuestWasm(
   shadow?: ShadowMargins,
   options: {
     readonly marked?: boolean
+    readonly minHeight?: number
     readonly reflow?: { readonly width: number; readonly height: number }
   } = {},
 ): Promise<Uint8Array> {
@@ -75,12 +77,18 @@ export async function buildWaylandResizableGuestWasm(
   const marginX = margins.left + margins.right
   const marginY = margins.top + margins.bottom
   const address = buildWaylandUnixAddr()
-  const setup = buildToplevelSetupBatch(RESIZABLE_CLIENT_TITLE, [
+  const beforeCommit = [
     bindWaylandGlobal(VIEWPORTER_GLOBAL, I.WpViewporter, 1, 6),
     encodeWaylandReq(6, I.WpViewporter, WpViewporterRequest.GetViewport, [7, 10]),
     bindWaylandGlobal(SEAT_GLOBAL, I.WlSeat, 7, 13),
     encodeWaylandReq(13, I.WlSeat, WlSeatRequest.GetPointer, [14]),
-  ])
+  ]
+  if (options.minHeight !== undefined) {
+    beforeCommit.push(
+      encodeWaylandReq(12, I.XdgToplevel, XdgToplevelRequest.SetMinSize, [0, options.minHeight]),
+    )
+  }
+  const setup = buildToplevelSetupBatch(RESIZABLE_CLIENT_TITLE, beforeCommit)
   const { marked, reflow } = options
   const side = marked ? STRIDE : BUFFER_PX
   // A cropped buffer may start partway through a row. Reserve the full final stride.

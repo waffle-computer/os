@@ -408,6 +408,13 @@
   cursor: ew-resize;
 }
 
+/* On a short client, leave the title free for dragging and the upper grips. */
+.wos-resize-s,
+.wos-resize-se,
+.wos-resize-sw {
+  max-height: calc(100% - var(--wos-title-height));
+}
+
 .wos-resize-s {
   left: 6px;
   right: 6px;
