@@ -1,4 +1,5 @@
 import { cacheControl, clearSiteData } from './scripts/preview-server.ts'
+import { updateRecovery } from './scripts/update.ts'
 import { programImage } from './scripts/program-assets.ts'
 import { waffle } from '@waffle-os/runtime/vite'
 import { defineConfig, type Connect } from 'vite'
@@ -35,6 +36,7 @@ export default defineConfig({
   plugins: [
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
     programImage(),
+    updateRecovery(),
     {
       name: 'check-page-imports',
       generateBundle() {

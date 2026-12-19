@@ -1,0 +1,131 @@
+import { expect, test } from 'bun:test'
+import { BUILD_HEADER } from '../../scripts/preview-contract'
+import { LoadEvidence } from '../../src/update/load'
+import { assetPath, changed } from '../../src/update/verify'
+
+const origin = 'https://os.example'
+const target = '/assets/runtime-C1XgUV7c.js'
+const dependency = '/assets/outbound-qL2EIY3X.js'
+const unrelated = '/assets/wafflify-a-b_cDEF.js'
+const original = new TypeError('Importing a module script failed.')
+const a = 'a'.repeat(64)
+const b = 'b'.repeat(64)
+
+function setup() {
+  const owner = new AbortController()
+  const answer = Promise.withResolvers<boolean>()
+  const checks: string[] = []
+  const evidence = new LoadEvidence(
+    new Set([target, dependency]),
+    (path) => {
+      checks.push(path)
+      return answer.promise
+    },
+    owner.signal,
+  )
+  evidence.preload(original)
+  return { evidence, owner, answer, checks }
+}
+
+for (const late of [true, false]) {
+  test(`a required link can fail ${late ? 'after' : 'before'} its owner rejects`, async () => {
+    const { evidence, checks, answer } = setup()
+    evidence.link(target, true)
+    evidence.link(unrelated, false)
+    if (!late) evidence.link(dependency, false)
+    expect(checks).toEqual([])
+    const result = evidence.verify(original)
+    evidence.link(dependency, false)
+    evidence.link(dependency, false)
+    expect(checks).toEqual([dependency])
+    answer.resolve(true)
+    expect(await result).toBe(true)
+    expect(evidence.signal.aborted).toBe(true)
+  })
+}
+
+test('neither a caught wrapper nor a successful fallback proposes an update', () => {
+  const { evidence, checks } = setup()
+  evidence.link(dependency, false)
+  expect(evidence.verify(new TypeError(original.message))).toBeUndefined()
+  expect(evidence.signal.aborted).toBe(true)
+  expect(checks).toEqual([])
+  const fallback = setup()
+  fallback.evidence.link(target, false)
+  fallback.evidence.close()
+  expect(fallback.evidence.verify(original)).toBeUndefined()
+  expect(fallback.checks).toEqual([])
+})
+
+test('a successful file and an unrelated missing file cannot explain an evaluation error', async () => {
+  const { evidence, owner, checks } = setup()
+  evidence.link(target, true)
+  evidence.link(unrelated, false)
+  const result = evidence.verify(original)
+  owner.abort()
+  expect(await result).toBe(false)
+  expect(checks).toEqual([])
+})
+
+test('replacement cancels a stalled HEAD and no later observation can revive it', async () => {
+  const { evidence, owner, checks, answer } = setup()
+  evidence.link(target, false)
+  const result = evidence.verify(original)
+  owner.abort()
+  evidence.link(dependency, false)
+  answer.resolve(true)
+  expect(await result).toBe(false)
+  expect(checks).toEqual([target])
+})
+
+test('only a literal local hashed module or stylesheet is eligible', () => {
+  for (const path of [target, unrelated, '/assets/desktop-DMLdVLkb.css'])
+    expect(assetPath(origin + path, origin)).toBe(path)
+  for (const url of [
+    'https://user:pw@os.example' + target,
+    'https://other.example' + target,
+    origin + '.evil' + target,
+    origin + target + '?v=2',
+    origin + target + '#next',
+    origin + '/assets/../' + target,
+    origin + '/assets/x-C1XgUV7c.js%3f',
+    origin + '/demos/unit-12345678.js',
+    origin + '/assets/worker.js',
+    origin + '/assets/program-12345678.wasm',
+    origin + '/assets/x-12345678.js.br',
+  ])
+    expect(assetPath(url, origin)).toBeUndefined()
+})
+
+test('proof needs the same address, a real 404 and a different valid stamp', async () => {
+  const url = origin + target
+  const signal = new AbortController().signal
+  const answer = async (status: number, id: string, path = url, redirected = false) =>
+    changed(
+      url,
+      a,
+      signal,
+      async (requested, init) => {
+        expect(requested).toBe(url)
+        expect(init).toEqual({
+          method: 'HEAD',
+          mode: 'same-origin',
+          cache: 'no-store',
+          redirect: 'error',
+          signal,
+        })
+        return { url: path, status, redirected, headers: new Headers({ [BUILD_HEADER]: id }) }
+      },
+      origin,
+    )
+  expect(await answer(404, b)).toBe(true)
+  for (const id of [a, '', 'b'.repeat(63), b.toUpperCase()])
+    expect(await answer(404, id)).toBe(false)
+  for (const status of [200, 301, 401, 500, 502]) expect(await answer(status, b)).toBe(false)
+  expect(await answer(404, b, url, true)).toBe(false)
+  expect(await answer(404, b, origin + dependency)).toBe(false)
+  const offline = async () => {
+    throw new TypeError('Offline')
+  }
+  expect(await changed(url, a, signal, offline, origin)).toBe(false)
+})
