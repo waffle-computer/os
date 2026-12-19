@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { XdgPopupEvent, XdgSurfaceEvent } from '../../../src/compositor/index'
 import { PopupLayer } from '../../../src/compositor/popup-layer'
 import { FakeDocument } from '../wm/fake-dom'
@@ -165,33 +165,50 @@ describe('a popup that is repositioned', () => {
   })
 })
 
-test('a popup that moves takes along the one that opened from it', () => {
-  const WINDOW = 1
-  const root = new FakeDocument().createElement('div') as unknown as HTMLElement
-  const layer = new PopupLayer(
-    root,
-    { width: 1280, height: 720 },
-    { windowOrigin: () => ({ x: 100, y: 200 }), tell: () => {} },
-  )
-  const open = (surfaceId: number, parentSurfaceId: number, x: number, y: number) => {
-    const popup = layer.register({
+describe('the popups on a page', () => {
+  const WINDOW = { surfaceId: 1, surfaceIncarnation: 1 }
+  const MENU = { surfaceId: 2, surfaceIncarnation: 1 }
+  let popups: PopupLayer
+
+  beforeEach(() => {
+    const root = new FakeDocument().createElement('div') as unknown as HTMLElement
+    const area = { width: 1280, height: 720 }
+    popups = new PopupLayer(root, area, {
+      windowOrigin: () => ({ x: 100, y: 200 }),
+      tell: () => {},
+    })
+  })
+  afterEach(() => popups.dispose())
+
+  const open = (surface: typeof WINDOW, parent: typeof WINDOW, x: number, y: number) => {
+    const popup = popups.register({
       connectionGen: 1,
-      surfaceId,
-      surfaceIncarnation: 1,
-      popupId: surfaceId,
+      ...surface,
+      popupId: 10 + surface.surfaceId,
       popupIncarnation: 1,
-      parentSurfaceId,
+      parentSurfaceId: parent.surfaceId,
+      parentSurfaceIncarnation: parent.surfaceIncarnation,
       grabbed: false,
     })
-    layer.move(popup, { x, y, width: SMALL, height: SMALL })
+    popups.move(popup, { x, y, width: SMALL, height: SMALL })
     return popup
   }
-  const menu = open(2, WINDOW, 10, 20)
-  const submenu = open(3, 2, 5, 6)
-  expect(menu.root.style).toMatchObject({ left: '110px', top: '220px' })
-  expect(submenu.root.style).toMatchObject({ left: '115px', top: '226px' })
-  layer.move(menu, { x: 40, y: 50, width: SMALL, height: SMALL })
-  expect(menu.root.style).toMatchObject({ left: '140px', top: '250px' })
-  expect(submenu.root.style).toMatchObject({ left: '145px', top: '256px' })
-  layer.dispose()
+
+  test('take along those that opened from them', () => {
+    const menu = open(MENU, WINDOW, 10, 20)
+    const submenu = open({ surfaceId: 3, surfaceIncarnation: 1 }, MENU, 5, 6)
+    expect(menu.root.style).toMatchObject({ left: '110px', top: '220px' })
+    expect(submenu.root.style).toMatchObject({ left: '115px', top: '226px' })
+    popups.move(menu, { x: 40, y: 50, width: SMALL, height: SMALL })
+    expect(menu.root.style).toMatchObject({ left: '140px', top: '250px' })
+    expect(submenu.root.style).toMatchObject({ left: '145px', top: '256px' })
+  })
+
+  test('tell their window from a later popup with the same surface id', () => {
+    const menu = open(MENU, WINDOW, 10, 20)
+    const submenu = open({ ...WINDOW, surfaceIncarnation: 2 }, MENU, 5, 6)
+    popups.repositionAll()
+    expect(menu.root.style).toMatchObject({ left: '110px', top: '220px' })
+    expect(submenu.root.style).toMatchObject({ left: '115px', top: '226px' })
+  })
 })

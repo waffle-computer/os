@@ -586,18 +586,33 @@ export class WaylandConnection {
     if (first) this.dismissPopup(first)
   }
 
-  /** Takes a popup off the screen, after those above it: its client has to go in that order too. */
+  /** Takes a popup off the screen, along with those above it. */
   dismissPopup(popup: XdgPopupState): void {
-    while (this.popupStack.includes(popup)) this.#dismissTopmostPopup()
+    const at = this.popupStack.indexOf(popup)
+    if (at >= 0) this.#dismissAll(this.popupStack.slice(at))
   }
 
-  #dismissTopmostPopup(): void {
-    const popup = this.popupStack.pop()
-    if (!popup) return
-    popup.grabbed = false
-    popup.dismissed = true
-    this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
-    this.popupClosed(popup)
+  /** The same for all that opened from a window or popup that is about to go. */
+  dismissPopupsOn(parent: XdgSurfaceState): void {
+    const going = new Set([parent])
+    const popups: XdgPopupState[] = []
+    for (const popup of this.popupStack) {
+      if (!going.has(popup.parent)) continue
+      going.add(popup.xdgSurface)
+      popups.push(popup)
+    }
+    this.#dismissAll(popups)
+  }
+
+  /** The last one goes first: the client has to destroy them in that order too. */
+  #dismissAll(popups: readonly XdgPopupState[]): void {
+    for (const popup of popups.toReversed()) {
+      this.popupStack.splice(this.popupStack.lastIndexOf(popup), 1)
+      popup.grabbed = false
+      popup.dismissed = true
+      this.sendEvent(popup.id, InterfaceName.XdgPopup, XdgPopupEvent.PopupDone, [])
+      this.popupClosed(popup)
+    }
   }
 
   /** Takes a popup off the page, if it is there. */

@@ -48,6 +48,7 @@ async function openPopup(
       popupId: surfaceId + 1,
       popupIncarnation: 1,
       parentSurfaceId,
+      parentSurfaceIncarnation: 1,
       grabbed: false,
     },
   })

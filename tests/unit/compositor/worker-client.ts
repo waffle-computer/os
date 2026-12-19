@@ -289,14 +289,18 @@ export const closePopup = [
 export const ackSerial = (xdgId: number, serial: number) =>
   encodeWaylandReq(xdgId, InterfaceName.XdgSurface, XdgSurfaceRequest.AckConfigure, [serial])
 
-export async function ackConfigure(gate: ReadGate, xdgId: number): Promise<void> {
+export async function ackConfigure(
+  gate: ReadGate,
+  xdgId: number,
+  client: number = CLIENT,
+): Promise<void> {
   const configures = () =>
     gate
-      .events(CLIENT)
+      .events(client)
       .filter((e) => e.objectId === xdgId && e.opcode === XdgSurfaceEvent.Configure)
   await gate.waitFor(() => configures().length > 0, 'a configure')
   const serial = configures().at(-1)!.args[0]!
-  await gate.send(CLIENT, [ackSerial(xdgId, serial)])
+  await gate.send(client, [ackSerial(xdgId, serial)])
 }
 
 export const getPointer = encodeWaylandReq(

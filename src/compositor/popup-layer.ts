@@ -1,6 +1,7 @@
 import { sameRect, type Size } from '../wm'
 import { placePopup, type PopupRules } from './popup-placement'
 import type { PopupPlacement, PopupPlacementRequest, PopupStateSnapshot, Rect } from './ports'
+import { surfaceKey } from './surface-turns'
 
 export interface MountedPopup {
   readonly key: string
@@ -9,12 +10,15 @@ export interface MountedPopup {
   readonly popupIncarnation: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
-  readonly parentSurfaceId: number | null
+  /** The surface of the window or popup that it opened from. */
+  readonly parentKey: string
   readonly root: HTMLElement
   /** Holds the canvases of the popup's surface tree. */
   readonly surfaceHost: HTMLElement
   /** Where it is, from the window geometry of its parent. */
   geometry: Rect
+  /** Where it starts on the page, in whole pixels, as the client counts in those. */
+  origin: Point
   /** What its client last asked for, and where it was told that this puts the popup. */
   placed: { readonly rules: PopupRules; readonly geometry: Rect } | null
   grabbed: boolean
@@ -28,7 +32,7 @@ interface Point {
 
 export interface PopupLayerPort {
   /** Where the window geometry of a window starts on the page. */
-  windowOrigin(connectionGen: number, surfaceId: number | null): Point
+  windowOrigin(windowKey: string): Point
   /** Tells the client where its popup goes. It moves there with the client's next commit. */
   tell(placement: PopupPlacement): void
 }
@@ -37,6 +41,10 @@ const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 }
 
 function roundPoint({ x, y }: Point): Point {
   return { x: Math.round(x), y: Math.round(y) }
+}
+
+function keyOf(popup: MountedPopup): string {
+  return surfaceKey(popup.connectionGen, popup.surfaceId, popup.surfaceIncarnation)
 }
 
 function popupKey(connectionGen: number, popupId: number): string {
@@ -117,19 +125,22 @@ export class PopupLayer {
       popupIncarnation: snapshot.popupIncarnation,
       surfaceId: snapshot.surfaceId,
       surfaceIncarnation: snapshot.surfaceIncarnation,
-      parentSurfaceId: snapshot.parentSurfaceId,
+      parentKey: surfaceKey(
+        snapshot.connectionGen,
+        snapshot.parentSurfaceId,
+        snapshot.parentSurfaceIncarnation,
+      ),
       root,
       surfaceHost,
       geometry: NOWHERE,
+      origin: NOWHERE,
       placed: null,
       grabbed: snapshot.grabbed,
       mapped: false,
     }
     this.#popups.set(key, mounted)
-    this.#bySurface.set(
-      `${snapshot.connectionGen}:${snapshot.surfaceId}:${snapshot.surfaceIncarnation}`,
-      mounted,
-    )
+    this.#bySurface.set(keyOf(mounted), mounted)
+    this.#positionPopup(mounted)
     return mounted
   }
 
@@ -161,7 +172,7 @@ export class PopupLayer {
     if (mapped) this.#positionPopup(popup)
   }
 
-  /** Windows have moved, and their popups go along. Each popup comes after the one it is on. */
+  /** Windows have moved, and their popups go along. Each popup comes after the one it opened from. */
   repositionAll(): void {
     for (const popup of this.#popups.values()) {
       this.#positionPopup(popup)
@@ -174,7 +185,7 @@ export class PopupLayer {
     const popup = this.#popups.get(key)
     if (!popup) return undefined
     this.#popups.delete(key)
-    this.#bySurface.delete(`${popup.connectionGen}:${popup.surfaceId}:${popup.surfaceIncarnation}`)
+    this.#bySurface.delete(keyOf(popup))
     popup.root.remove()
     return popup
   }
@@ -217,21 +228,17 @@ export class PopupLayer {
     return placePopup(rules, { x: -parent.x, y: -parent.y, width, height })
   }
 
-  /** In whole pixels, as the client counts in those. */
-  #parentOrigin({ connectionGen, parentSurfaceId }: MountedPopup): Point {
-    const parent = Array.from(this.#popups.values()).find(
-      (popup) => popup.connectionGen === connectionGen && popup.surfaceId === parentSurfaceId,
-    )
-    if (!parent) return roundPoint(this.#port.windowOrigin(connectionGen, parentSurfaceId))
-    const { x, y } = this.#parentOrigin(parent)
-    return { x: x + parent.geometry.x, y: y + parent.geometry.y }
+  #parentOrigin({ parentKey }: MountedPopup): Point {
+    const parent = this.#bySurface.get(parentKey)
+    return parent ? parent.origin : roundPoint(this.#port.windowOrigin(parentKey))
   }
 
   #positionPopup(popup: MountedPopup): void {
     const { geometry, root } = popup
     const parent = this.#parentOrigin(popup)
-    root.style.left = `${parent.x + geometry.x}px`
-    root.style.top = `${parent.y + geometry.y}px`
+    popup.origin = { x: parent.x + geometry.x, y: parent.y + geometry.y }
+    root.style.left = `${popup.origin.x}px`
+    root.style.top = `${popup.origin.y}px`
     root.style.width = `${Math.max(1, geometry.width)}px`
     root.style.height = `${Math.max(1, geometry.height)}px`
   }

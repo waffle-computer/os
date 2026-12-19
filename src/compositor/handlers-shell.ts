@@ -267,8 +267,6 @@ function handleXdgSurface(
     const popup = createXdgPopup(id, xdgSurface, parent, rules, conn.nextIncarnation())
     conn.objects.registerClient(id, InterfaceName.XdgPopup, obj.version, popup, obj.id)
     conn.popupStack.push(popup)
-    // The client may open a submenu before it hears that the menu is gone.
-    if (parent?.popup?.dismissed) conn.dismissPopup(popup)
     return
   }
   if (opcode === XdgSurfaceRequest.SetWindowGeometry) {
@@ -295,6 +293,7 @@ function handleXdgToplevel(
   const toplevel = obj.data
   if (opcode === XdgToplevelRequest.Destroy) {
     const { surface, initialConfigureSent } = toplevel.xdgSurface
+    conn.dismissPopupsOn(toplevel.xdgSurface)
     destroyXdgToplevel(toplevel)
     conn.destroyClientObject(obj.id)
     if (!initialConfigureSent) return

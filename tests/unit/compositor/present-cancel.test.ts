@@ -45,6 +45,7 @@ function commitPopup(h: HostHarness): void {
       popupId: POPUP_ID,
       popupIncarnation: 1,
       parentSurfaceId: ROOT_SURFACE,
+      parentSurfaceIncarnation: 1,
       grabbed: false,
     },
   })

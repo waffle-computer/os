@@ -363,7 +363,7 @@ export class CompositorHost {
       ...options.output,
     }
     this.#popups = new PopupLayer(overlayRoot, output, {
-      windowOrigin: (connectionGen, surfaceId) => this.#windowOrigin(connectionGen, surfaceId),
+      windowOrigin: (windowKey) => this.#windowOrigin(windowKey),
       tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
     })
     this.#worker.postMessage(
@@ -957,13 +957,11 @@ export class CompositorHost {
   }
 
   /** Where the window geometry of a window starts on the page: popups are placed from there. */
-  #windowOrigin(connectionGen: number, surfaceId: number | null): { x: number; y: number } {
-    const win = Array.from(this.#windows.values()).find(
-      (candidate) => candidate.connectionGen === connectionGen && candidate.surfaceId === surfaceId,
-    )
+  #windowOrigin(windowKey: string): { x: number; y: number } {
+    const win = this.#windowBySurface.get(windowKey)
     if (!win) return { x: 0, y: 0 }
     const { left, top } = win.surfaceHost.getBoundingClientRect()
-    const window = this.#trees.windowOf(keyOf(win))
+    const window = this.#trees.windowOf(windowKey)
     return { x: left + (window?.x ?? 0), y: top + (window?.y ?? 0) }
   }
 

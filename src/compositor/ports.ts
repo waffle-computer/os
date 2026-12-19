@@ -195,7 +195,8 @@ export interface PopupStateSnapshot {
   readonly surfaceIncarnation: number
   readonly popupId: number
   readonly popupIncarnation: number
-  readonly parentSurfaceId: number | null
+  readonly parentSurfaceId: number
+  readonly parentSurfaceIncarnation: number
   readonly grabbed: boolean
 }
 

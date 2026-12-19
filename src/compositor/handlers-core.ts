@@ -65,10 +65,12 @@ import { BufferKind, type WebGpuBinding } from './webgpu'
 import { commitWindowGeometry } from './window-geometry'
 import { asInt, asUint, asUntypedNewId, ProtocolError, type DecodedArg } from './wire'
 import {
+  canHavePopups,
   registerToplevel,
   snapshotPopup,
   snapshotToplevel,
   validateXdgCommitBeforeApply,
+  type XdgPopupState,
   type XdgSurfaceState,
   type XdgToplevelState,
 } from './xdg'
@@ -337,6 +339,8 @@ function handleSurface(
 
 function destroySurface(conn: WaylandConnection, surface: SurfaceState): void {
   const { subsurface } = surface
+  const xdgSurface = conn.xdgSurfacesBySurface.get(surface.id)
+  if (xdgSurface) conn.dismissPopupsOn(xdgSurface)
   for (const child of childrenOf(surface)) endRole(conn, child)
   conn.retireCallbacks(heldCallbacks(surface))
   dropSurfaceContent(conn, surface)
@@ -387,6 +391,7 @@ function commitSurface(conn: WaylandConnection, surface: SurfaceState): void {
     const result = validateXdgCommitBeforeApply(xdgSurface)
     needsInitialConfigure = result.needsInitialConfigure
     willUnmap = result.willUnmap
+    if (willUnmap) conn.dismissPopupsOn(xdgSurface)
   }
 
   const events = commitSurfaceTree(conn, surface)
@@ -440,11 +445,18 @@ function notifyXdgCommitOutcome(
       conn.sink.onToplevelRegistered?.(registerToplevel(conn.connectionGen, xdgSurface.toplevel))
       conn.sendToplevelConfigure(xdgSurface.toplevel, 0, 0, [], NO_CONFIGURE)
     }
-    if (xdgSurface.popup) {
-      conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, xdgSurface.popup))
-      conn.requestPopupPlacement(xdgSurface.popup)
-    }
+    if (xdgSurface.popup) openPopup(conn, xdgSurface.popup)
   }
+}
+
+function openPopup(conn: WaylandConnection, popup: XdgPopupState): void {
+  // The client may open a submenu before it hears that the menu is gone.
+  if (!canHavePopups(popup.parent)) {
+    conn.dismissPopup(popup)
+    return
+  }
+  conn.sink.onPopupRegistered?.(snapshotPopup(conn.connectionGen, popup))
+  conn.requestPopupPlacement(popup)
 }
 
 function handleRegion(

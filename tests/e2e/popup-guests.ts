@@ -1,5 +1,6 @@
 import {
   InterfaceName,
+  XdgPopupEvent,
   XdgPopupRequest,
   XdgPositionerConstraintAdjustment,
   XdgPositionerRequest,
@@ -155,6 +156,31 @@ export function buildPopupFarAwayGuestWasm(): Promise<Uint8Array> {
       { requests: [PATCH_COMMIT, BIND_POINTER] },
       { after: CLICK, requests: [openPopup(...rules)] },
       drawPopup,
+    ],
+  })
+}
+
+/**
+ * Opens a popup. A click in its window unmaps the window, which opens again once the client hears
+ * that the popup is gone.
+ */
+export function buildPopupLeftBehindGuestWasm(): Promise<Uint8Array> {
+  const { surface, xdg, buffer } = WINDOW
+  return assembleShmGuest({
+    title: 'waffle-wat-popup-left',
+    steps: [
+      { requests: [PATCH_COMMIT, BIND_POINTER, openPopup()] },
+      drawPopup,
+      { after: CLICK, requests: [draw(surface, null)] },
+      {
+        after: { object: POPUP.role, opcode: XdgPopupEvent.PopupDone },
+        requests: [popupReq(XdgPopupRequest.Destroy, []), commit(surface)],
+      },
+      {
+        after: configured(xdg),
+        acks: true,
+        requests: [ackConfigure(xdg), draw(surface, buffer)],
+      },
     ],
   })
 }

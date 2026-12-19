@@ -3,6 +3,7 @@ import { closeWaylandWindow, command } from './console'
 import {
   buildMenuGuestWasm,
   buildPopupFarAwayGuestWasm,
+  buildPopupLeftBehindGuestWasm,
   buildPopupMoveGuestWasm,
   buildPopupSubsurfaceGuestWasm,
   POPUP_MOVE,
@@ -86,6 +87,17 @@ test('a dismissed popup leaves the page, whatever its client does', async ({ pag
   await page.keyboard.press('Escape')
   await expect(page.locator(POPUP)).toHaveCount(0)
   expect(await shownSurfaces(page)).toEqual(WINDOW_LAYER)
+
+  await closeWaylandWindow(page)
+  await command(page, 'pwd', '/home/user')
+})
+
+test('a popup leaves with its window', async ({ page }) => {
+  await runGuest(page, await buildPopupLeftBehindGuestWasm())
+  await expect.poll(() => shownSurfaces(page)).toEqual(BOTH)
+  await clickWindow(page)
+  await expect(page.locator(POPUP)).toHaveCount(0)
+  await expect.poll(() => shownSurfaces(page)).toEqual(WINDOW_LAYER)
 
   await closeWaylandWindow(page)
   await command(page, 'pwd', '/home/user')

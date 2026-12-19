@@ -150,7 +150,7 @@ export interface XdgPopupState {
   /** Tells the popup from a later one with the same id, or on the same object. */
   incarnation: number
   readonly xdgSurface: XdgSurfaceState
-  readonly parent: XdgSurfaceState | null
+  readonly parent: XdgSurfaceState
   destroyed: boolean
   /** The client was told to destroy it. Until then it shows nothing, whatever the client draws. */
   dismissed: boolean
@@ -250,6 +250,10 @@ export function createXdgToplevel(
   return toplevel
 }
 
+/**
+ * `parent` is `null` if another protocol is to name it, and there is none that does. One that has
+ * a role object comes before the popup, so no popup opens from itself, however far down.
+ */
 export function createXdgPopup(
   id: number,
   xdgSurface: XdgSurfaceState,
@@ -262,6 +266,13 @@ export function createXdgPopup(
       xdgSurface.id,
       XdgSurfaceError.AlreadyConstructed,
       `xdg_surface ${xdgSurface.id} already has a role object`,
+    )
+  }
+  if (!parent?.toplevel && !parent?.popup) {
+    throw new ProtocolError(
+      xdgSurface.wmBase.id,
+      XdgWmBaseError.InvalidPopupParent,
+      `the parent of xdg_popup ${id} is no window or popup`,
     )
   }
   assignSurfaceRole(
@@ -285,6 +296,11 @@ export function createXdgPopup(
   }
   xdgSurface.popup = popup
   return popup
+}
+
+/** Whether the page has this window or popup, so that popups can open from it. */
+export function canHavePopups({ surface, initialConfigureSent, popup }: XdgSurfaceState): boolean {
+  return initialConfigureSent && !surface.destroyed && !popup?.dismissed
 }
 
 export function setXdgWindowGeometry(
@@ -429,7 +445,8 @@ export function snapshotPopup(connectionGen: number, popup: XdgPopupState): Popu
     surfaceIncarnation: popup.xdgSurface.surface.incarnation,
     popupId: popup.id,
     popupIncarnation: popup.incarnation,
-    parentSurfaceId: popup.parent ? popup.parent.surface.id : null,
+    parentSurfaceId: popup.parent.surface.id,
+    parentSurfaceIncarnation: popup.parent.surface.incarnation,
     grabbed: popup.grabbed,
   }
 }
