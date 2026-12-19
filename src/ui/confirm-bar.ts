@@ -1,6 +1,3 @@
-import type { KeymapEntry } from '@shaulavo/hotkeys'
-import type { HostedKeys, KeyScope } from '../wm'
-
 export const CONFIRM_BUSY_CODE = 'EBUSY'
 
 export class ConfirmBusyError extends Error {
@@ -19,312 +16,258 @@ export interface ConfirmRequestOptions {
   readonly danger?: boolean
 }
 
-export interface BannerAction {
-  readonly id: string
-  readonly label: string
-  readonly primary?: boolean
-  readonly danger?: boolean
-  /** Banner keys that run the action while the bar has focus. */
-  readonly commands?: readonly BannerCommandValue[]
-  readonly onClick: () => void
-}
-
-export interface BannerOptions {
-  readonly id: string
-  readonly title: string
-  readonly detail?: string
-  readonly actions: readonly BannerAction[]
-  /**
-   * A banner with actions to offer while no shell is live takes keyboard focus and handles its
-   * keys, also while focus rests on nothing (a browser may drop it to `<body>` when another window
-   * closes). Notices and live banners leave focus where it is.
-   */
-  readonly takeFocus?: boolean
-}
-
-interface ActiveConfirmation {
-  readonly token: number
-  readonly id: string
-  readonly layerId: string
-  readonly resolve: (accepted: boolean) => void
-  readonly cleanup: () => void
-}
-
-/** The window manager's layer stack, which owns `Escape` for pending requests. */
-export interface ConfirmLayers {
-  open(layerId: string): void
-  close(layerId: string): void
-}
-
-/** What a banner's keys ask for; each action lists the commands it answers. */
 export const BannerCommand = {
-  /** `Enter`: the banner's main action. */
   Accept: 'banner.accept',
   Retry: 'banner.retry',
 } as const
 
 export type BannerCommandValue = (typeof BannerCommand)[keyof typeof BannerCommand]
 
-const BANNER_CONTEXT = 'Banner'
+export const Answer = { Cancel: 'cancel', Confirm: 'confirm' } as const
 
-/**
- * Plain keys, letters in either case. Bindings match modifiers exactly and never during IME
- * composition, so browser shortcuts (Ctrl/Cmd+R reloads), Alt chords and keys an input method is
- * still composing never run an action.
- */
-const BANNER_KEYMAP: readonly KeymapEntry[] = [
-  { keys: 'Enter', command: BannerCommand.Accept, context: BANNER_CONTEXT },
-  { keys: 'Shift+Enter', command: BannerCommand.Accept, context: BANNER_CONTEXT },
-  { keys: 'R', command: BannerCommand.Retry, context: BANNER_CONTEXT },
-  { keys: 'Shift+R', command: BannerCommand.Retry, context: BANNER_CONTEXT },
-]
+export interface BannerAction {
+  readonly id: string
+  readonly label: string
+  readonly primary?: boolean
+  readonly danger?: boolean
+  readonly commands?: readonly BannerCommandValue[]
+  readonly onClick: () => void
+}
 
-const DEFAULT_CANCEL_LABEL = 'Cancel'
+interface PromptContent {
+  readonly id: string
+  readonly title: string
+  readonly detail?: string
+  readonly actions: readonly BannerAction[]
+  readonly takeFocus?: boolean
+}
+
+export interface Prompt extends PromptContent {
+  /** Check again before deferred focus or paint. Actions make the same check on their own. */
+  readonly isCurrent: () => boolean
+}
+
+export interface BannerOptions extends PromptContent {
+  /** A failed operation needs an explicit choice even after Escape or detachment. */
+  readonly persistentQuestion?: boolean
+  /** Validate against the owner before presenting or accepting a decision. */
+  readonly current?: () => boolean
+  /** Retire all alternatives before handing the choice to its owner. */
+  readonly once?: boolean
+}
+
+export interface ConfirmLayers {
+  open(layerId: string): void
+  close(layerId: string): void
+}
+
+export interface PromptView {
+  update(prompt: Prompt | null): void
+  dispose(): void
+}
+
+interface Pending {
+  readonly prompt: PromptContent
+  readonly resolve: (accepted: boolean) => void
+  readonly cleanup: () => void
+}
+
+interface Binding {
+  readonly lifetime: AbortController
+  readonly signal?: AbortSignal
+  view?: PromptView
+  shown?: PromptContent | null
+  delivery?: Prompt | null
+  updating?: boolean
+}
+
 const LAYER_PREFIX = 'confirm:'
-/** Focusable by script only, so a recovery banner can hold keyboard focus. */
-const SCRIPT_FOCUS_TAB_INDEX = -1
 
-/**
- * Host-owned `role="alertdialog"` confirmation and action bar rendered outside Ghostty, as a
- * normal flex child of `<main>` above the stage, so it pushes the console and windows down
- * instead of covering them. Serialized (at most one active confirmation); a live confirmation
- * never steals focus or global `Enter` from the terminal, cancels on `Escape` (a pending request
- * is a WM layer) or caller `AbortSignal`, and requires explicit click or keyboard focus into the
- * bar to confirm. One banner can be up as well: it makes way for a confirmation and is back once
- * that has its answer. Shown with `takeFocus`, it takes focus and handles its own keys.
- */
+/** One outstanding live decision. Only the current presentation may answer it. */
 export class ConfirmBar {
-  readonly #root: HTMLElement
-  readonly #titleEl: HTMLElement
-  readonly #detailEl: HTMLElement
-  readonly #actionsEl: HTMLElement
-  readonly #doc: Document
-  readonly #layers: ConfirmLayers
-  readonly #scope: KeyScope
-  readonly #onHide?: () => void
-  #nextToken = 1
-  #active?: ActiveConfirmation
-  /** Out of sight while a confirmation is pending. */
+  #binding?: Binding
+  #pending?: Pending
   #banner?: BannerOptions
-  #actions: readonly BannerAction[] = []
-  /** While a recovery banner is up, its keys also work while nothing holds focus. */
-  #pageKeys: (() => void)[] = []
+  #layer?: { id: string; prompt: PromptContent }
+  #nextLayer = 1
 
-  /** Renders into `parent`, before `before` (appended when `null`); its keys bind through `keys`. */
-  constructor(
-    parent: HTMLElement,
-    layers: ConfirmLayers,
-    keys: HostedKeys,
-    onHide?: () => void,
-    before: HTMLElement | null = null,
-  ) {
-    this.#doc = parent.ownerDocument
-    this.#layers = layers
-    this.#onHide = onHide
-    const bar = this.#doc.createElement('div')
-    bar.className = 'wos-confirm-bar'
-    bar.setAttribute('role', 'alertdialog')
-    bar.setAttribute('aria-modal', 'false')
-    bar.hidden = true
+  constructor(private readonly layers: ConfirmLayers) {}
 
-    const copy = this.#doc.createElement('div')
-    copy.className = 'wos-confirm-copy'
-
-    const titleEl = this.#doc.createElement('div')
-    titleEl.className = 'wos-confirm-title'
-    const detailEl = this.#doc.createElement('div')
-    detailEl.className = 'wos-confirm-detail'
-    detailEl.hidden = true
-    copy.append(titleEl, detailEl)
-
-    const actionsEl = this.#doc.createElement('div')
-    actionsEl.className = 'wos-confirm-actions'
-
-    bar.append(copy, actionsEl)
-    parent.insertBefore(bar, before)
-    this.#scope = keys.scope(bar, {
-      bindings: BANNER_KEYMAP,
-      context: BANNER_CONTEXT,
-      commands: {
-        [BannerCommand.Accept]: (event) => this.#runKey(BannerCommand.Accept, event.source),
-        [BannerCommand.Retry]: (event) => this.#runKey(BannerCommand.Retry, event.source),
-      },
-    })
-    this.#root = bar
-    this.#titleEl = titleEl
-    this.#detailEl = detailEl
-    this.#actionsEl = actionsEl
+  attach(
+    build: (signal: AbortSignal) => PromptView,
+    signal?: AbortSignal,
+  ): Pick<PromptView, 'dispose'> {
+    signal?.throwIfAborted()
+    if (this.#binding) throw new Error('Prompt presenter already attached')
+    const binding: Binding = { lifetime: new AbortController(), signal }
+    this.#binding = binding
+    const dispose = () => this.#detach(binding)
+    signal?.addEventListener('abort', dispose, { once: true, signal: binding.lifetime.signal })
+    try {
+      binding.view = build(binding.lifetime.signal)
+      if (this.#binding !== binding) binding.view.dispose()
+      else this.#refresh()
+      return { dispose }
+    } catch (error) {
+      dispose()
+      throw error
+    }
   }
 
   request(options: ConfirmRequestOptions, signal?: AbortSignal): Promise<boolean> {
-    if (signal?.aborted) return Promise.resolve(false)
-    if (this.#active) return Promise.reject(new ConfirmBusyError())
-
-    const token = this.#nextToken++
-    const layerId = `${LAYER_PREFIX}${token}`
-
-    return new Promise<boolean>((resolve) => {
-      const onAbort = () => this.#settleActive(token, false)
-      signal?.addEventListener('abort', onAbort, { once: true })
-      const cleanup = () => {
-        signal?.removeEventListener('abort', onAbort)
-      }
-      this.#active = { token, id: options.id, layerId, resolve, cleanup }
-      this.#layers.open(layerId)
-      this.#render(options.id, options.title, options.detail, [
-        {
-          id: 'cancel',
-          label: options.cancelLabel ?? DEFAULT_CANCEL_LABEL,
-          onClick: () => this.#settleActive(token, false),
-        },
-        {
-          id: 'confirm',
-          label: options.confirmLabel,
-          primary: true,
-          danger: options.danger,
-          onClick: () => this.#settleActive(token, true),
-        },
-      ])
-    })
+    if (signal?.aborted || !this.#binding?.view || this.#binding.signal?.aborted)
+      return Promise.resolve(false)
+    if (this.#pending || (this.#banner?.persistentQuestion && this.#current()))
+      return Promise.reject(new ConfirmBusyError())
+    const { promise, resolve } = Promise.withResolvers<boolean>()
+    const cancel = () => this.#settle(false)
+    const { id, title, detail, confirmLabel, cancelLabel, danger } = options
+    const actions = [
+      { id: Answer.Cancel, label: cancelLabel ?? 'Cancel', onClick: cancel },
+      {
+        id: Answer.Confirm,
+        label: confirmLabel,
+        primary: true,
+        danger,
+        onClick: () => this.#settle(!signal?.aborted),
+      },
+    ]
+    this.#pending = {
+      prompt: { id, title, detail, actions },
+      resolve,
+      cleanup: () => signal?.removeEventListener('abort', cancel),
+    }
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      this.#refresh()
+    } catch {
+      // Delivery retired the presenter and settled this request. Return that same decision.
+    }
+    return promise
   }
 
-  /** Shows a banner in place of the last one: now, or once a pending confirmation has its answer. */
   showBanner(options: BannerOptions): void {
     this.#banner = options
-    if (!this.#active) this.#renderBanner(options)
+    this.#refresh()
   }
 
   dismissBanner(id: string): void {
     if (this.#banner?.id !== id) return
     this.#banner = undefined
-    if (!this.#active) this.#hide()
+    this.#refresh()
   }
 
   cancelAll(): void {
     this.#banner = undefined
-    if (this.#active) {
-      this.#settleActive(this.#active.token, false)
-      return
-    }
-    this.#hide()
+    this.#settle(false)
   }
 
-  /** The layer stack dismissed a pending request (`Escape`): it settles as declined now. */
   handleLayerDismissed(layerId: string): void {
-    const active = this.#active
-    if (active?.layerId !== layerId) return
-    this.#settle(active, false)
+    if (this.#layer?.id !== layerId) return
+    this.#layer = undefined
+    if (this.#pending) return this.#settle(false)
+    // Escape retires the question. The failure still needs a decision.
+    if (!this.#banner?.persistentQuestion) return
+    this.#banner = { ...this.#banner, persistentQuestion: false }
+    this.#refresh()
   }
 
-  dispose(): void {
-    this.cancelAll()
-    this.#scope.dispose()
-    this.#root.remove()
+  #settle(accepted: boolean): void {
+    this.#resolve(accepted)
+    this.#refresh()
   }
 
-  #settleActive(token: number, accepted: boolean): void {
-    const active = this.#active
-    if (!active || active.token !== token) return
-    this.#layers.close(active.layerId)
-    this.#settle(active, accepted)
+  #resolve(accepted: boolean): void {
+    const pending = this.#pending
+    this.#pending = undefined
+    pending?.cleanup()
+    pending?.resolve(accepted)
   }
 
-  #settle(active: ActiveConfirmation, accepted: boolean): void {
-    if (this.#active !== active) return
-    this.#active = undefined
-    active.cleanup()
-    this.#hide()
-    if (this.#banner) this.#renderBanner(this.#banner)
-    active.resolve(accepted)
+  #detach(binding: Binding): void {
+    if (this.#binding !== binding) return
+    this.#binding = undefined
+    const layer = this.#layer
+    this.#layer = undefined
+    this.#resolve(false)
+    // Closing the layer may immediately mount a replacement with the same page keys.
+    binding.lifetime.abort()
+    try {
+      binding.view?.dispose()
+    } finally {
+      if (layer) this.layers.close(layer.id)
+    }
   }
 
-  #renderBanner(options: BannerOptions): void {
-    this.#render(options.id, options.title, options.detail, options.actions)
-    if (!options.takeFocus) return
-    this.#ownPageKeys()
-    this.#root.tabIndex = SCRIPT_FOCUS_TAB_INDEX
-    this.#root.focus()
+  #current(): PromptContent | null {
+    if (this.#pending) return this.#pending.prompt
+    if (this.#banner?.current && !this.#banner.current()) return null
+    return this.#banner ?? null
   }
 
-  #render(
-    id: string,
-    title: string,
-    detail: string | undefined,
-    actions: readonly BannerAction[],
-  ): void {
-    this.#root.dataset.confirmId = id
-    this.#actions = actions
-    this.#releasePageKeys()
-    this.#titleEl.textContent = title
-    this.#detailEl.textContent = detail ?? ''
-    this.#detailEl.hidden = !detail
-    this.#actionsEl.replaceChildren()
-    for (const action of actions) {
-      const button = this.#doc.createElement('button')
-      button.type = 'button'
-      button.className = this.#buttonClass(action)
-      button.dataset.action = action.id
-      button.textContent = action.label
-      button.addEventListener('click', () => {
-        if (this.#actions === actions && button.isConnected && this.#actionsEl.contains(button))
+  #closeLayer(): void {
+    const layer = this.#layer
+    if (!layer) return
+    this.#layer = undefined
+    this.layers.close(layer.id)
+  }
+
+  // Closing and opening a layer can both call back into the owner.
+  #syncLayer(prompt: PromptContent | null): boolean {
+    if (this.#layer && this.#layer.prompt !== prompt) {
+      this.#closeLayer()
+      return false
+    }
+    if (!prompt || this.#layer || (!this.#pending && !this.#banner?.persistentQuestion)) return true
+    this.#layer = { id: LAYER_PREFIX + this.#nextLayer++, prompt }
+    this.layers.open(this.#layer.id)
+    return false
+  }
+
+  #refresh(): void {
+    const binding = this.#binding
+    if (!binding?.view) return this.#closeLayer()
+    if (binding.updating) return
+    binding.updating = true
+    try {
+      while (binding === this.#binding) {
+        const prompt = this.#current()
+        if (!this.#syncLayer(prompt)) continue
+        if (binding.shown === prompt) break
+        binding.shown = prompt
+        binding.delivery = prompt && this.#scoped(binding, prompt)
+        binding.view.update(binding.delivery)
+      }
+    } catch (error) {
+      this.#detach(binding)
+      throw error
+    } finally {
+      binding.updating = false
+    }
+  }
+
+  #scoped(binding: Binding, prompt: PromptContent): Prompt {
+    const { id, title, detail, takeFocus } = prompt
+    const isCurrent = (): boolean =>
+      binding === this.#binding &&
+      !binding.signal?.aborted &&
+      binding.delivery === delivery &&
+      this.#current() === prompt
+    const actions = prompt.actions.map((action) => ({
+      ...action,
+      onClick: () => {
+        if (!isCurrent()) return
+        if (prompt !== this.#banner || !this.#banner.once) return action.onClick()
+        this.#banner = undefined
+        try {
           action.onClick()
-      })
-      this.#actionsEl.append(button)
-    }
-    this.#root.hidden = false
-  }
-
-  #buttonClass(action: BannerAction): string {
-    if (action.danger) return 'wos-btn is-danger'
-    if (action.primary) return 'wos-btn is-primary'
-    return 'wos-btn'
-  }
-
-  /**
-   * With no element focused, a key lands on `<body>`: the banner's keys reach it there too, so a
-   * recovery banner takes its focus back and handles the key as if it had kept focus.
-   */
-  #ownPageKeys(): void {
-    this.#releasePageKeys()
-    const page = [this.#doc.body, this.#doc.documentElement]
-    this.#pageKeys = page.map((el) => this.#scope.attach(el))
-  }
-
-  #releasePageKeys(): void {
-    for (const release of this.#pageKeys.splice(0)) release()
-  }
-
-  /** Runs the action that answers `command`; `false` leaves the key to its target. */
-  #runKey(command: BannerCommandValue, event: KeyboardEvent | null): boolean {
-    if (!event || !this.#root.isConnected || !this.#takesKey(command, event.target)) return false
-    const action = this.#actions.find((candidate) => candidate.commands?.includes(command))
-    if (!action) return false
-    if (!this.#root.contains(event.target as Node)) this.#root.focus()
-    action.onClick()
-    return true
-  }
-
-  /**
-   * The bar takes keys aimed at itself, and a recovery banner also those aimed at the page itself.
-   * `Enter` on one of its own buttons is left to the button's native activation, so it never runs
-   * twice.
-   */
-  #takesKey(command: BannerCommandValue, target: EventTarget | null): boolean {
-    if (this.#root.contains(target as Node)) {
-      return command !== BannerCommand.Accept || !this.#actionsEl.contains(target as Node)
-    }
-    if (this.#pageKeys.length === 0) return false
-    return target === this.#doc.body || target === this.#doc.documentElement
-  }
-
-  #hide(): void {
-    const wasVisible = !this.#root.hidden
-    this.#root.hidden = true
-    delete this.#root.dataset.confirmId
-    this.#actions = []
-    this.#releasePageKeys()
-    this.#actionsEl.replaceChildren()
-    if (wasVisible) this.#onHide?.()
+        } finally {
+          this.#refresh()
+        }
+      },
+    }))
+    const delivery: Prompt = { id, title, detail, takeFocus, actions, isCurrent }
+    return delivery
   }
 }
 

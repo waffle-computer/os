@@ -4,13 +4,13 @@ import { ShellReadiness } from '../session/shell-startup'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
 import { describe, sentences } from '../session/storage'
 import {
+  Answer,
   BannerCommand,
   summarizeHeldPaths,
   type BannerAction,
   type ConfirmBar,
 } from './confirm-bar'
-
-const TITLE_BASE = 'Waffle OS'
+import type { StatusLine } from './status'
 
 /**
  * Banners shown while no shell is live. `Halted` and `Error` take focus and answer their keys;
@@ -47,6 +47,10 @@ interface Offer {
   saving: boolean
 }
 
+function available({ session: { state }, bootId }: Offer): boolean {
+  return state.phase === Phase.Ready && state.bootId === bootId && !state.parked && !state.closing
+}
+
 const RecoveryAction = {
   Reload: 'reload',
   Save: 'save-reload',
@@ -77,22 +81,6 @@ const TitleSuffix = {
   Error: 'Error',
   Halted: 'Halted',
 } as const
-
-/** The live status region and the document title; the top bar mirrors it in Desktop mode. */
-export class StatusLine {
-  readonly #el: HTMLElement
-  onChange?: (text: string) => void
-
-  constructor(el: HTMLElement) {
-    this.#el = el
-  }
-
-  announce(summary: string, titleSuffix?: string): void {
-    this.#el.textContent = summary
-    this.#el.ownerDocument.title = titleSuffix ? `${TITLE_BASE} · ${titleSuffix}` : TITLE_BASE
-    this.onChange?.(summary)
-  }
-}
 
 export interface RecoveryActions {
   isCurrent(state: State | undefined): boolean
@@ -134,7 +122,6 @@ export class Recovery {
   readonly #bar: ConfirmBar
   readonly #status: StatusLine
   readonly #actions: RecoveryActions
-  #resetRetry: AbortController | undefined
   #failure?: State
   #offer?: Offer
   #notice = false
@@ -157,7 +144,7 @@ export class Recovery {
       this.#progress(message)
       return
     }
-    this.#status.announce(message)
+    if (!this.#announce(message)) return
     this.#bar.showBanner({ id: RecoveryBanner.Waiting, title: message, actions: [] })
   }
 
@@ -221,7 +208,7 @@ export class Recovery {
   #showOffer(offer: Offer): void {
     if (this.#notice || this.#offer !== offer) return
     const { state } = offer.session
-    if (state.phase !== Phase.Ready || state.bootId !== offer.bootId || state.parked) {
+    if (!available(offer)) {
       this.#bar.dismissBanner(UPDATE)
       return
     }
@@ -236,6 +223,7 @@ export class Recovery {
     ]
     this.#bar.showBanner({
       id: UPDATE,
+      current: () => this.#offer === offer && available(offer),
       title: offer.saving ? 'Saving…' : UPDATED,
       detail: sentences(
         state.saveError ?? offer.detail,
@@ -248,20 +236,16 @@ export class Recovery {
   #accept(offer: Offer, save: boolean): void {
     if (offer !== this.#offer || this.#notice || offer.saving) return
     const { session, bootId } = offer
-    if (
-      session.state.phase !== Phase.Ready ||
-      session.state.bootId !== bootId ||
-      session.state.parked
-    )
-      return
+    if (!available(offer)) return
     if (!save) {
       this.#offer = undefined
       this.#bar.dismissBanner(UPDATE)
       return
     }
     offer.saving = true
+    const saving = session.saveAndReload(bootId)
     this.#showOffer(offer)
-    void session.saveAndReload(bootId).then(() => {
+    void saving.then(() => {
       offer.saving = false
       this.#showOffer(offer)
     })
@@ -273,10 +257,11 @@ export class Recovery {
     this.#notice = false
     this.#bar.dismissBanner(NOTICE)
     this.#bar.dismissBanner(UPDATE)
+    this.#bar.dismissBanner(LiveConfirm.RetryReset)
   }
 
   updated(detail: string, reload: () => void): void {
-    this.#status.announce(UPDATED)
+    if (!this.#announce(UPDATED)) return
     this.#banner(UPDATE, UPDATED, detail, [
       { id: RecoveryAction.Reload, label: RELOAD, primary: true, onClick: reload },
     ])
@@ -284,8 +269,8 @@ export class Recovery {
 
   /** The session module could not load (no isolation, no secure context, ...). */
   unavailable(detail: string): void {
-    this.#status.announce(detail)
-    this.#banner(RecoveryBanner.Error, detail, undefined, [this.#retryAction(RecoveryAction.Retry)])
+    if (!this.#announce(detail)) return
+    this.#banner(RecoveryBanner.Error, detail, undefined, [this.#retryAction()])
   }
 
   /** Renders a state other than Booting, Resetting and Ready. */
@@ -309,9 +294,9 @@ export class Recovery {
       return
     }
     const message = state.message ?? Text.BootFailed
-    this.#status.announce(message, TitleSuffix.Error)
+    if (!this.#announce(message, TitleSuffix.Error)) return
     if (state.resetFailed) {
-      void this.#failedReset(message)
+      this.#failedReset(message)
       return
     }
     this.#banner(
@@ -325,7 +310,7 @@ export class Recovery {
   /** Only a damaged workspace offers erase. Its button never takes a banner shortcut. */
   #remedies(state: State): BannerAction[] {
     if (state.remedy === Remedy.StartFresh) return [this.#startFreshAction()]
-    const retry = this.#retryAction(RecoveryAction.Retry)
+    const retry = this.#retryAction()
     if (state.remedy !== Remedy.EraseWorkspace) return [retry]
     return [
       { ...retry, primary: false },
@@ -341,13 +326,19 @@ export class Recovery {
   /** Aborts a pending failed-reset question (the session is stopping). */
   cancel(): void {
     this.#retire()
-    this.#resetRetry?.abort()
-    this.#resetRetry = undefined
+    for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
+  }
+
+  /** A status listener can retire this failure or publish a newer one synchronously. */
+  #announce(text: string, suffix?: string): boolean {
+    const failure = this.#failure
+    this.#status.announce(text, suffix)
+    return failure === this.#failure && text === this.#status.get().text
   }
 
   /** The session moved on: the status follows, and a recovery banner no longer applies. */
   #progress(status: string): void {
-    this.#status.announce(status)
+    if (!this.#announce(status)) return
     for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
   }
 
@@ -357,7 +348,7 @@ export class Recovery {
    */
   #following(state: State): void {
     const message = state.message ?? Text.Following
-    this.#status.announce(message)
+    if (!this.#announce(message)) return
     const detail = state.wait === Wait.OtherVersion ? undefined : Text.FollowingDetail
     this.#bar.showBanner({ id: RecoveryBanner.Following, title: message, detail, actions: [] })
   }
@@ -374,10 +365,8 @@ export class Recovery {
     }
     if (state.saveError || (state.message && state.haltReason !== HaltReason.InitExited)) {
       const error = state.saveError ?? state.message!
-      this.#status.announce(error, TitleSuffix.Error)
-      this.#banner(RecoveryBanner.Error, error, undefined, [
-        this.#retryAction(RecoveryAction.Retry),
-      ])
+      if (!this.#announce(error, TitleSuffix.Error)) return
+      this.#banner(RecoveryBanner.Error, error, undefined, [this.#retryAction()])
       return
     }
     if (state.haltReason === HaltReason.InitExited) {
@@ -390,7 +379,7 @@ export class Recovery {
   }
 
   #halt(title: string, label: string): void {
-    this.#status.announce(title, TitleSuffix.Halted)
+    if (!this.#announce(title, TitleSuffix.Halted)) return
     this.#banner(RecoveryBanner.Halted, title, undefined, [
       {
         id: RecoveryAction.Boot,
@@ -412,9 +401,9 @@ export class Recovery {
     }
   }
 
-  #retryAction(id: string): BannerAction {
+  #retryAction(): BannerAction {
     return {
-      id,
+      id: RecoveryAction.Retry,
       label: 'Retry',
       primary: true,
       commands: [BannerCommand.Accept, BannerCommand.Retry],
@@ -427,43 +416,51 @@ export class Recovery {
     title: string,
     detail: string | undefined,
     actions: readonly BannerAction[],
+    persistentQuestion = false,
   ): void {
     const failure = this.#failure
-    const guarded = actions.map((action) => ({
-      ...action,
-      onClick: () => {
-        if (failure === this.#failure && this.#actions.isCurrent(failure)) action.onClick()
-      },
-    }))
-    this.#bar.showBanner({ id, title, detail, actions: guarded, takeFocus: true })
+    this.#bar.showBanner({
+      id,
+      title,
+      detail,
+      actions,
+      takeFocus: true,
+      once: true,
+      current: () => failure === this.#failure && this.#actions.isCurrent(failure),
+      persistentQuestion,
+    })
   }
 
-  async #failedReset(message: string): Promise<void> {
-    this.#resetRetry?.abort()
-    const abort = new AbortController()
-    this.#resetRetry = abort
-    try {
-      const retry = await this.#bar.request(
-        {
-          id: LiveConfirm.RetryReset,
-          title: 'Home may be partially removed. Retry reset?',
-          detail: message,
-          confirmLabel: 'Retry reset',
-          cancelLabel: 'Close session',
-          danger: true,
-        },
-        abort.signal,
-      )
-      if (abort.signal.aborted || !this.#actions.isCurrent(this.#failure)) return
-      await this.#actions.settleFailedReset(retry)
-    } catch (error) {
-      if (!abort.signal.aborted) this.#actions.report(describe(error))
+  #failedReset(message: string): void {
+    const settle = (retry: boolean) => {
+      void this.#actions
+        .settleFailedReset(retry)
+        .catch((error: unknown) => this.#actions.report(describe(error)))
     }
+    this.#banner(
+      LiveConfirm.RetryReset,
+      'Home may be partially removed. Retry reset?',
+      message,
+      [
+        { id: Answer.Cancel, label: 'Close session', onClick: () => settle(false) },
+        {
+          id: Answer.Confirm,
+          label: 'Retry reset',
+          danger: true,
+          primary: true,
+          onClick: () => settle(true),
+        },
+      ],
+      true,
+    )
   }
 }
 
 /** Host confirmations a live session asks for: reset and clean. */
-export function bindLiveConfirmations(session: Session, bar: ConfirmBar): void {
+export function bindLiveConfirmations(
+  session: Pick<Session, 'confirmations'>,
+  bar: ConfirmBar,
+): void {
   session.confirmations = {
     confirmReset: (signal) =>
       bar.request(

@@ -177,3 +177,34 @@ Shortcuts work inside the stage, extra `inputRoots`, registered elements of open
 Call `keys.scope(element, { context, bindings, commands }, signal?)` on the returned `HostedKeys`. A scope adds a child focus node to the existing dispatcher. Its bindings apply only when that node has focus, even if another scope uses the same context and command. `scope.attach(other)` returns an early removal function for another element. `scope.dispose()` removes the node, ties and table together. The signal or presentation ending does the same. For a control in a frame, `context.keys.scope(element, options)` automatically uses that frame's signal. Use `keys.label(command)` for platform labels. Use `keys.addKeymap(entries)` for shared remaps. It returns a function that removes them.
 
 A host control may have DOM focus while a Wayland window stays selected. `KeyboardClient.acceptsInput(target)` admits new presses at that client's focused surface or IME field. The compositor uses the same check for copy and paste. Its tracker matches releases of already delivered keys across focus changes and releases held keys on blur. Locked Escape still goes to the locked client.
+
+## Present host prompts and status
+
+A shell can keep running while its confirmation controls change. The bundled page uses `defaultPrompts` from `src/ui/defaults`. The [alternate presenter](../../tests/consumers/prompts.ts) replaces the bar and the live status text, then mounts the stock controls again. Both receive the same `PromptContext`. The context gives the presenter access to the current choices and status. It needs no session handle.
+
+```ts
+import { mountPrompts, type PromptPresentation } from './src/ui'
+import { defaultPrompt } from './src/ui/defaults'
+
+export const prompts: PromptPresentation = (context, signal) => {
+  mountPrompts(context.bar, context, defaultPrompt, signal)
+  context.status.subscribe(({ text }) => {
+    context.statusElement.textContent = text
+  }, signal)
+}
+```
+
+Pass a `PromptBuilder` in place of `defaultPrompt` to supply your own controls. Insert a root in `parent` before `before` and return `{ root, update, dispose }`. Use a non-interactive root that can take focus, with native buttons inside it. The builder receives a signal for its listeners. Remove only the elements you created on disposal.
+
+- `update(prompt)` runs immediately and when the visible prompt changes. Hide the root for `null`. Render `title`, `detail` and action labels as text. Show only the supplied actions, respect `primary` and `danger`, and call the corresponding `onClick` on explicit activation. A retained callback expires when its prompt or presenter changes. Check `prompt.isCurrent()` before deferred painting.
+- The binding handles `takeFocus` and shortcuts through the window manager's hosted keys. Use the shell's own parent so fields outside it keep focus. Recovery can take Enter or R at the root. Page fallback requires `pageKeys` on both the presentation and the WM. Enter and Space on buttons use native activation. Keep destructive controls out of autofocus and shortcuts.
+- `status.get()` returns the latest text and optional title suffix. `subscribe(listener, signal)` delivers the current value immediately and subsequent changes until abort. The page owns the document title.
+- Abort the binding's signal or call the returned `dispose()` before attaching another presenter. Use a separate signal for each mount and release it when the containing presentation ends. Overlapping bindings are rejected. The new controls get the current status and any outstanding banner, even when the WM frame has stayed the same.
+
+For a headless host, keep one `ConfirmBar` and one `StatusLine`. Supply the bar with layer open and close operations and forward dismissed layer IDs to `handleLayerDismissed`. Its `attach` takes a builder returning `update` and `dispose`. A live `request` owns the Escape layer. Overlap rejects with `EBUSY`. Escape, caller abort, detachment and a missing responder decline the request. The latest deferred banner returns after settlement.
+
+`Recovery` uses the same bar. After a failed reset, Escape retires the question but leaves Retry reset and Close session available. Only the latter closes the session. An action checks the presentation and the current failure object before any console change. Session owns retries, storage validation, saving and navigation. Reattaching never repeats an accepted action.
+
+### Page integration
+
+The page currently passes `prompts` in the options to its lazy `startShell` call alongside `titleBarHeightPx`. When the page gains a replaceable view, keep the prompt owner, recovery policy, status and Session callbacks with the running host. Give each view fresh slots, hosted keys and an abort signal. Move the status mirror with the top bar. Keep the document title with the page and restore focus only when the document body holds it. The [browser driver](../../tests/e2e/shell-options.ts) exercises both options at the page call site. Update it with that entry point.

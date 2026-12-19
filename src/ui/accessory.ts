@@ -43,6 +43,7 @@ export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl: HTMLButtonElement
+  readonly #buttons: HTMLButtonElement[] = []
   /** Cards draw the row. */
   #onCards = false
   /** The console is open over the windows, and the row types into it. */
@@ -66,9 +67,20 @@ export class TouchKeys implements CardFooter {
         if (code) terminal.keys.press(code, control)
         else terminal.keys.toggleControl()
       }
+      this.#buttons.push(button)
       row.append(button)
     }
     this.#ctrl = ctrl
+  }
+
+  dispose(): void {
+    for (const button of this.#buttons) {
+      button.onpointerdown = null
+      button.onmousedown = null
+      button.onclick = null
+      button.remove()
+    }
+    this.#buttons.length = 0
   }
 
   controlChanged(armed: boolean): void {
