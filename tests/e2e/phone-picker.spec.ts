@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test'
-import { command, installBinary, submit } from './console'
+import { command, screen, submit } from './console'
 import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import {
   cancelTouch,
@@ -23,7 +23,7 @@ import {
   visiblePart,
   WIDTH,
 } from './phone'
-import { test } from './workspace'
+import { current, test } from './workspace'
 
 test.use(PHONE)
 
@@ -209,10 +209,34 @@ test('a closed card gives its place to the next one, or the one before it at the
   expect(await focusOrder(page)).toEqual(['terminal-3', 'terminal-4', NEW_TERMINAL])
 })
 
+/** Let Bash exit under the finger without moving focus or waiting for sleep to install. */
+async function openWaitingShell(page: Page, number: number) {
+  // Finish opening the preceding terminal before capturing the next one's input.
+  await openTerminals(page, number - 1)
+  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  const session = await current(page)
+  const release = await session.evaluateHandle((s) => {
+    const open = s.openExtraTerminal.bind(s)
+    let port: Awaited<ReturnType<typeof open>>
+    s.openExtraTerminal = async (...args) => {
+      s.openExtraTerminal = open
+      port = await open(...args)
+      return port
+    }
+    return () => {
+      if (!port) throw new Error('Missing terminal for the waiting shell')
+      return port.io.send(new TextEncoder().encode('go\n'))
+    }
+  })
+  await openTerminals(page, number, number)
+  await submit(page, 'read -r -p waiting && [ "$REPLY" = go ] && exit')
+  await expect.poll(() => screen(page)).toMatch(/\nwaiting$/)
+  return () => release.evaluate((send) => send())
+}
+
 test('a strip pulled past the first card stays on it while another app exits', async ({ page }) => {
   await openDesktop(page)
-  await openTerminals(page, 2)
-  await submit(page, 'until [ -e go ]; do sleep 1; done; exit')
+  const exit = await openWaitingShell(page, 2)
   await openTerminals(page, 4, 3)
   await openOverview(page)
   await card(page, FIRST_TERMINAL).focus()
@@ -222,7 +246,7 @@ test('a strip pulled past the first card stays on it while another app exits', a
   await drag(page, '.wos-overview', { x: 25, y }, { ...SLOW, to, stayDown: true })
   const pulled = (await centre(card(page, FIRST_TERMINAL))).x
   expect(pulled).toBeGreaterThan(WIDTH / 2)
-  await installBinary(page, '/home/user/go', new Uint8Array())
+  await exit()
   await expect(card(page, 'terminal-2')).toHaveCount(0)
   expectNear((await centre(card(page, FIRST_TERMINAL))).x, pulled)
   await liftTouch(page, to)
@@ -252,8 +276,7 @@ test('a swipe counts the travel that arrives only with the release', async ({ pa
 
 test('a throw caught on its way drops what it carried when its app exits', async ({ page }) => {
   await openDesktop(page)
-  await openTerminals(page, 3)
-  await submit(page, 'until [ -e go ]; do sleep 1; done; exit')
+  const exit = await openWaitingShell(page, 3)
   await swipeHandle(page, 240, 0)
   await expectFront(page, 'terminal-2')
   const { y } = await centre(handle(page))
@@ -261,7 +284,7 @@ test('a throw caught on its way drops what it carried when its app exits', async
   const plan = { ...FLICK, steps: 6, to: { x: 155, y }, catchAt: at }
   await drag(page, '.wos-home-handle', { x: 235, y }, plan)
   expect((await windowFrame(page, 'terminal-2').boundingBox())!.x).toBeLessThan(0)
-  await installBinary(page, '/home/user/go', new Uint8Array())
+  await exit()
   await expect(windowFrame(page, 'terminal-3')).toHaveCount(0)
   // The app in front fills the screen under the finger that holds it.
   await expect.poll(async () => (await windowFrame(page, 'terminal-2').boundingBox())!.x).toBe(0)
