@@ -36,7 +36,7 @@ export function showNotes(stage: HTMLElement, notes: HTMLElement) {
       layerDismissed: noop,
       arranged: (report) => views.arranged(report),
     },
-    { clock },
+    { clock, titleBarHeightPx: 44 },
   )
   const views: WmViews = new WmViews({
     engine,
@@ -66,6 +66,14 @@ export function showNotes(stage: HTMLElement, notes: HTMLElement) {
 ```
 
 The window uses a terminal's focus and sizing rules with host content. A real Wayland host also handles configure, focus, close and layer effects. [ShellWm](../../src/ui/shell/wm.ts) shows that wiring.
+
+## Size the client area
+
+Choose `titleBarHeightPx` once when constructing the engine. The value is a positive integer in CSS pixels and includes the separator. The default is 32. The [switching example](../../tests/consumers/tabs.ts) uses 44 and keeps it when the host replaces the presentation. `WindowView.titleBarHeightPx` gives the actual height to draw. Fullscreen, Console mode and phone windows have no title. A short tile leaves the last pixel for the client, so a one-pixel tile has no title either. The title grows back with the tile.
+
+Pass `contentConstraints` in client pixels to `AddWindow` and `UpdateWindow`. A missing field keeps the current limit. Zero restores the default. The engine converts these limits to floating frame sizes and stores floating rectangles in frame pixels. During a resize the size requested in a configure can differ from the last committed size on the screen.
+
+The outline sits outside the Wayland client. In Floating, resize grips take the outer 6 px of input along the sides and bottom. The client still paints there. Maximized windows have no grips.
 
 ## Replace or release
 

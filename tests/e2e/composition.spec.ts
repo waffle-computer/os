@@ -118,6 +118,39 @@ test('stock windows, tabs and a phone share the engine and mounts until abort', 
   expect(errors).toEqual([])
 })
 
+test('a 44 px title stays above the same mount when the view is replaced', async ({ page }) => {
+  await navigate(page, new URL(SWITCH, server.resolvedUrls!.local[0]).href)
+  const client = page.getByRole('article').filter({ hasText: 'Tools' })
+  const original = await client.elementHandle()
+  const stage = page.getByRole('main')
+  const check = async (height: number) => {
+    await expect
+      .poll(async () => {
+        const area = await stage.boundingBox()
+        const box = await client.boundingBox()
+        return area && box && box.y - area.y
+      })
+      .toBe(height)
+    await button(page, 'Locate').click()
+    const box = (await client.boundingBox())!
+    await expect(page.getByLabel('Client origin')).toHaveText(`${box.x}, ${box.y}`)
+    expect(await original.evaluate((node) => node.isConnected)).toBe(true)
+  }
+
+  await page
+    .getByRole('button', { name: /^Maximize/ })
+    .last()
+    .click()
+  await check(44)
+  await stage.evaluate((el) => {
+    el.style.marginTop = '31px'
+  })
+  await button(page, 'Rebind').click()
+  await check(44)
+  await button(page, 'Phone').click()
+  await check(0)
+})
+
 test('a retained button accepts fresh mouse and keyboard activation after a mid-press swap', async ({
   page,
 }) => {

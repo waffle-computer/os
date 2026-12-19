@@ -438,8 +438,11 @@ export class FrameView {
     if (!nodes?.view) return null
     const { frame, body, mount, view } = nodes
     const origin = this.#layer.getBoundingClientRect()
-    const x = origin.left + view.rect.x + frame.clientLeft + body.offsetLeft + mount.offsetLeft
-    const y = origin.top + view.rect.y + frame.clientTop + body.offsetTop + mount.offsetTop
+    // Each offset starts inside its parent's border. Terminal bodies reserve a grid stroke.
+    const bodyX = origin.left + view.rect.x + frame.clientLeft + body.offsetLeft
+    const bodyY = origin.top + view.rect.y + frame.clientTop + body.offsetTop
+    const x = bodyX + body.clientLeft + mount.offsetLeft
+    const y = bodyY + body.clientTop + mount.offsetTop
     return {
       now: { x: x - this.#layer.scrollLeft, y },
       atRest: { x: x - this.#restingScroll, y },

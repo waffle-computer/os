@@ -67,7 +67,6 @@ export {
   type LayerEntry,
   type LayerKindValue,
 } from './engine/layers'
-export { frameConstraints } from './engine/layout-fill'
 export { FloatingLayoutState } from './engine/layout-floating'
 export { singleAppRect } from './engine/layout-single'
 export {

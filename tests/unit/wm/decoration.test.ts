@@ -11,7 +11,7 @@ import {
   WmEngine,
   type WindowConfigure,
   type WmCommand,
-} from '../../../src/wm'
+} from '../../../src/wm/core'
 import { addWayland, ManualClock, MOBILE_VIEWPORT, placeAt } from './harness'
 
 const TITLE = 44

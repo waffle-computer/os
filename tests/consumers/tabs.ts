@@ -23,7 +23,7 @@ export const engine = new WmEngine(
     layerDismissed: noop,
     arranged: noop,
   },
-  { clock },
+  { clock, titleBarHeightPx: 44 },
 )
 
 export const stage = document.createElement('main')
