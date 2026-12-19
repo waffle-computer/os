@@ -1,3 +1,4 @@
+import { ANSWER_TIMEOUT_MS, reloadPage } from './reload'
 import { CLEAR_SITE_DATA_METHOD, CLEAR_SITE_DATA_PATH } from './site-data-contract'
 
 export const StorageRepair = {
@@ -33,8 +34,6 @@ const RUNNING_LOCK = 'waffle-os-running'
 export const ERASE_TICKET = 'waffle-os-erase-ticket'
 const PROBE_PREFIX = 'waffle-os-storage-probe-'
 const BROKEN_ERROR = 'InvalidStateError'
-const ANSWER_TIMEOUT_MS = 15_000
-const STAYED = 'The page did not reload. Reload it yourself.'
 const REFUSED = 'The server did not clear the data'
 const STILL_BROKEN = 'The browser did not clear the data when the server was asked to.'
 
@@ -184,11 +183,6 @@ export function siteData(host: SiteDataHost, timeoutMs = ANSWER_TIMEOUT_MS): Sit
       if (asked === answer) asked = undefined
       return result
     },
-    reload: () => {
-      host.reload()
-      return new Promise((_, reject) => {
-        setTimeout(() => reject(new Error(STAYED)), timeoutMs)
-      })
-    },
+    reload: () => reloadPage(() => host.reload(), timeoutMs),
   }
 }

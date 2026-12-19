@@ -299,3 +299,22 @@ test('a disposed bar leaves no banner keys behind', () => {
   expect(runs).toEqual([])
   expect(h.views.keymap.label(BannerCommand.Accept)).toBeNull()
 })
+
+test('buttons retired by a pending request stay inert after its answer and after disposal', async () => {
+  const { bar, barEl } = barBeforeStage()
+  const runs: string[] = []
+  bar.showBanner(errorBanner(runs, []))
+  const button = () => barEl.children[1]!.children[0]!
+  const detached = button()
+  const answer = bar.request({ id: 'test', title: 'Proceed?', confirmLabel: 'Continue' })
+  detached.click()
+  button().click()
+  expect(await answer).toBe(false)
+  detached.click()
+  expect(runs).toEqual([])
+  const current = button()
+  current.click()
+  bar.dispose()
+  current.click()
+  expect(runs).toEqual(['retry'])
+})

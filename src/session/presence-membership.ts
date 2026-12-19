@@ -27,7 +27,9 @@ export interface MembershipHost {
 export class PresenceMembership {
   private readonly controller = new AbortController()
   private readonly presence: WorkspacePresence
-  private leaving?: Promise<void>
+  /** A successful leave settles teardown even when the membership itself failed. */
+  private endError?: Error
+  private leaving?: { outcome: Promise<void>; settled: Promise<void> }
   /** Presence reported `Ended`; leaving still waits for its teardown. */
   ended = false
 
@@ -40,6 +42,7 @@ export class PresenceMembership {
         return
       }
       this.ended = true
+      this.endError ??= state.error
       host.ended(this, state.error)
     }
     this.presence.onChange = report
@@ -57,9 +60,15 @@ export class PresenceMembership {
   }
 
   /** Stop acting for this membership and leave presence; settles once presence tore down. */
-  leave(): Promise<void> {
+  leave(strict = false): Promise<void> {
     this.controller.abort()
-    this.leaving ??= this.presence.leave().catch(ignore)
-    return this.leaving
+    if (!this.leaving) {
+      const outcome = this.presence.leave().then(() => {
+        if (this.endError) throw this.endError
+      })
+      this.leaving = { outcome, settled: outcome.catch(ignore) }
+    }
+    // Ordinary closes are best effort. Navigation needs proof that the same leave completed.
+    return strict ? this.leaving.outcome : this.leaving.settled
   }
 }

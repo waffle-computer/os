@@ -1,8 +1,12 @@
 import { CompositorHost } from '../compositor/host'
+import { FailedLoad } from '../session/load'
+import { reloadPage } from '../session/reload'
+import { SessionStart } from './session-start'
+import { requiredLoad } from '../update/load'
 import type { Session } from '../session/session'
 import type { ShellReadiness } from '../session/shell-startup'
 import { Phase, type State } from '../session/state'
-import { checkContext, describe, sentences } from '../session/storage'
+import { describe } from '../session/storage'
 import type { View } from '../terminal/terminal'
 import {
   LayerKind,
@@ -36,7 +40,6 @@ export {
   visibleLines,
 } from './controller'
 
-const LOAD_HINT = 'Open this page in its own HTTPS tab and retry.'
 const COMPOSITOR_UNAVAILABLE = 'Compositor unavailable'
 
 const POWER_CONFIRM: Readonly<Record<PowerModeValue, ConfirmRequestOptions>> = {
@@ -135,6 +138,18 @@ class Shell implements ShellWmCallbacks {
   readonly #abort = new AbortController()
   readonly #keys: TouchKeys
   #session: Session | undefined
+  readonly #startup = new SessionStart(
+    (session) => this.#open(session),
+    (detail, reload) => {
+      this.#terminals.forgetFirst()
+      if (!reload) return this.#recovery.unavailable(detail)
+      this.#recovery.updated(detail, reload)
+    },
+    () => {
+      this.#bar.cancelAll()
+      return reloadPage()
+    },
+  )
   #compositor: CompositorHost | undefined
   #compositorGeneration = 0
   #activeBootId: number | undefined
@@ -156,6 +171,8 @@ class Shell implements ShellWmCallbacks {
     )
     const status = new StatusLine(elements.status)
     this.#recovery = new Recovery(this.#bar, status, {
+      isCurrent: (state) => this.#session?.state === state,
+      reload: (state) => void this.#session?.reloadUpdate(state),
       reopen: () => this.#reopen(),
       eraseWorkspace: () => this.#eraseWorkspace(),
       startFresh: () => this.#startFresh(),
@@ -215,17 +232,13 @@ class Shell implements ShellWmCallbacks {
 
   /** Loads the session module, then boots; a failure offers a retry in the confirm bar. */
   async load(): Promise<void> {
+    if (this.#session) return
     this.#bar.cancelAll()
     this.#awaitShell()
-    let session: Session
-    try {
-      checkContext(globalThis.isSecureContext, globalThis.crossOriginIsolated, self === top)
-      session = (await import('../session/browser')).session
-    } catch (error) {
-      this.#terminals.forgetFirst()
-      this.#recovery.unavailable(sentences(describe(error), LOAD_HINT))
-      return
-    }
+    await this.#startup.open()
+  }
+
+  #open(session: Session): void {
     this.#session = session
     const { columns, rows } = this.#terminals.console.geometry()
     session.resize(columns, rows)
@@ -297,6 +310,7 @@ class Shell implements ShellWmCallbacks {
   }
 
   #connect(session: Session): void {
+    session.observeLoad = requiredLoad
     bindLiveConfirmations(session, this.#bar)
     session.onPrimaryExited = () => {
       this.#terminals.consoleExited()
@@ -309,7 +323,10 @@ class Shell implements ShellWmCallbacks {
   }
 
   #changed(state: State): void {
-    if (state.closing) return
+    if (state.closing) {
+      this.#recovery.cancel()
+      return
+    }
     if (state.phase === Phase.Booting) {
       this.#activeBootId = undefined
       this.#terminals.console.clear()
@@ -387,9 +404,17 @@ class Shell implements ShellWmCallbacks {
         onError: (message) => this.#report(message),
         onTextFieldKnown: () => this.#renderKeys(),
       })
-    } catch {
-      // The session closed or aborted before the Wayland listener came up.
+    } catch (error) {
+      await this.#liveFailure(session, generation, error)
     }
+  }
+
+  async #liveFailure(session: Session, generation: number, error: unknown): Promise<void> {
+    // Worker errors and closed listeners have no attributable module failure.
+    if (!(error instanceof FailedLoad) || !(await error.verified)) return
+    if (session !== this.#session || generation !== this.#compositorGeneration) return
+    if (!isLive(session.state) || session.state.bootId !== this.#activeBootId) return
+    this.#recovery.offer(session, describe(error.error))
   }
 
   #stopCompositor(): void {

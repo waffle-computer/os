@@ -1,0 +1,68 @@
+import { expect, test } from 'bun:test'
+import { readFileSync, readdirSync } from 'node:fs'
+import { posix } from 'node:path'
+import { SystemLoad } from '../../src/session/load'
+import { META_PREFIX, PageLoad, type Owner } from '../../scripts/update-contract'
+
+const html = readFileSync('dist/index.html', 'utf8')
+const scan = new Bun.Transpiler({ loader: 'js' })
+
+const files = readdirSync('dist/assets')
+
+function asset(stem: string, extension = 'js'): string {
+  const pattern = new RegExp(`^${stem}-[\\w-]{8}\\.${extension}$`)
+  const matches = files.filter((file) => pattern.test(file))
+  expect(matches).toHaveLength(1)
+  return '/assets/' + matches[0]
+}
+
+function graph(owner: Owner) {
+  const declaration = new RegExp(`name="${META_PREFIX}${owner}" content="([^"]+)"`)
+  const urls = html.match(declaration)?.[1]?.split(' ')
+  if (!urls?.length) throw new Error(`Missing loader ${owner}`)
+  return urls
+}
+
+test('the inline recovery runs before the emitted entry and the raw document has no build ID', () => {
+  expect(html).toContain('<head>')
+  expect(html).not.toContain('<meta name="waffle-build"')
+  expect(html).toMatch(/<script>[^]*<\/script>\s*<script type="module"[^>]+src="\/assets\/index-/)
+})
+
+test('each loader lists only its new static graph and stylesheet', () => {
+  const seen = new Set([asset('index')])
+  const loaders = [
+    [PageLoad.Desktop, ['desktop']],
+    [PageLoad.Session, ['browser']],
+    [SystemLoad.Network, ['runtime']],
+    [SystemLoad.Listener, ['dns-forwarder', 'local-listener']],
+    [SystemLoad.Boot, ['boot-system']],
+  ] as const
+  for (const [owner, roots] of loaders) {
+    const urls = graph(owner)
+    const pending = roots.map((root) => asset(root))
+    const expected = new Set<string>()
+    while (pending.length) {
+      const path = pending.pop()!
+      if (seen.has(path)) continue
+      seen.add(path)
+      expected.add(path)
+      const code = readFileSync('dist' + path, 'utf8')
+      pending.push(...staticImports(path, code))
+    }
+    if (owner === PageLoad.Desktop) expected.add(asset('desktop', 'css'))
+    expect(urls).toHaveLength(expected.size)
+    expect(new Set(urls)).toEqual(expected)
+  }
+  const network = graph(SystemLoad.Network)
+  expect(network[0]).toMatch(/\/runtime-/)
+  expect(network.some((file) => file.includes('/outbound-'))).toBe(true)
+  expect(network.some((file) => file.includes('/wafflify-'))).toBe(false)
+})
+
+function staticImports(path: string, code: string) {
+  return scan
+    .scan(code)
+    .imports.filter((item) => item.kind === 'import-statement')
+    .map((item) => posix.resolve(posix.dirname(path), item.path))
+}
