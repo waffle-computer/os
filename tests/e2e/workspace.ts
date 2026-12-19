@@ -125,6 +125,24 @@ export async function sessionState(page: Page) {
   }))
 }
 
+export async function waitForReboot(
+  page: Page,
+  previous: number | undefined,
+  timeout = BOOT_TIMEOUT_MS,
+) {
+  if (previous === undefined) throw new Error('Missing boot ID before reboot')
+  await expect
+    .poll(
+      async () => {
+        const state = await sessionState(page)
+        if (state.phase === Phase.Failed) throw new Error(state.message)
+        return state
+      },
+      { timeout },
+    )
+    .toMatchObject({ phase: Phase.Ready, bootId: previous + 1 })
+}
+
 export async function phase(page: Page) {
   return (await sessionState(page)).phase
 }

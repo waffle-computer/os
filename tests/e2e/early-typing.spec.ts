@@ -15,7 +15,6 @@ import {
 } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import {
-  BOOT_TIMEOUT_MS,
   confirmBar,
   current,
   follower,
@@ -27,6 +26,7 @@ import {
   sessionState,
   shellUrl,
   test,
+  waitForReboot,
 } from './workspace'
 
 const LOG = '~/typed'
@@ -401,20 +401,6 @@ test('closing a ready Terminal 1 shows how far the second one is', async ({ page
   await closeWindow(page, SECOND_TERMINAL)
   await expect(status(page)).toContainText('Ready')
 })
-
-// The next boot must be ready before its first window can ask for a terminal.
-async function waitForReboot(page: Page, previous: number | undefined) {
-  await expect
-    .poll(
-      async () => {
-        const state = await sessionState(page)
-        if (state.phase === Phase.Failed) throw new Error(state.message)
-        return state
-      },
-      { timeout: BOOT_TIMEOUT_MS },
-    )
-    .toMatchObject({ phase: Phase.Ready, bootId: previous! + 1 })
-}
 
 test('after a reboot, typing waits for the new Terminal 1', async ({ page }) => {
   await page.goto(shellUrl('/', ShellMode.Desktop))
