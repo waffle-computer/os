@@ -121,6 +121,9 @@ describe('a popup of a window that moves', () => {
     expect(desktop().isDragging).toBe(true)
     expect(place()).toEqual({ x: before.x + 300, y: before.y + 100 })
     await page().shows(WINDOW)
+    // Releasing the window makes its popups ask for placement, flushing this pending change.
+    const [id] = page().host.mounts.keys()
+    page().host.engine.run([{ kind: WmCommandKind.UpdateWindow, id: id!, title: 'Updated' }])
     desktop().letGo()
     desktop().settle()
     await page().shows({ ...WINDOW, ...MENU, ...SUBMENU })

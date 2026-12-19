@@ -641,7 +641,11 @@ export class PointerSensor implements EventListenerObject {
   /** Nothing is left to drop of a drag that ended by itself while `pointerId` was down. */
   #endOver(pointerId: number): void {
     const gesture = this.#gestureOf(pointerId)
-    if (gesture?.phase === GesturePhase.Held && !gesture.window.held) this.cancel()
+    if (gesture?.phase !== GesturePhase.Held) return
+    // A popup can flush pending placement on release. Apply that frame while it can still
+    // update or cancel the drag, before choosing a drop and starting its landing.
+    this.#engine.frame.flush()
+    if (this.#gesture === gesture && !gesture.window.held) this.cancel()
   }
 
   /**
