@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { siteData, StorageRepair } from '../../src/session/site-data'
 import { Phase } from '../../src/session/state'
-import { fixture, SYSTEM_RUNS } from './fixture'
+import { fixture } from './fixture'
 import { Site } from './site'
 
 async function heldClear() {
@@ -26,16 +26,16 @@ async function heldClear() {
   return { ...harness, site, opening, clearing, release: gate.resolve }
 }
 
-test('a boot behind an erase creates no runtime or Ready marker until the POST settles', async () => {
+test('a boot behind an erase cannot revoke consent or create a runtime until the POST settles', async () => {
   const { session, site, options, opening, clearing, release } = await heldClear()
   expect(session.state.phase).toBe(Phase.Booting)
-  expect(site.local?.size).toBe(0)
+  expect(site.local?.size).toBe(1)
   expect(options).toHaveLength(0)
   release()
   expect(await clearing).toBe(StorageRepair.Cleared)
   await opening
   expect(session.state.phase).toBe(Phase.Ready)
-  expect(site.local?.size).toBe(1)
+  expect(site.local?.size).toBe(0)
   expect(options).toHaveLength(1)
   await session.close()
 })
@@ -62,6 +62,27 @@ test('following a leader cancels a queued boot without opening the disk', async 
   await clearing
   expect(options).toHaveLength(0)
   await session.close()
+})
+
+test('an inaccessible erase ticket prevents a boot from writing behind a stale prompt', async () => {
+  const site = new Site()
+  const { platform, session, options } = fixture()
+  platform.site = siteData(site.host)
+  const other = siteData(site.host)
+  const { signal } = new AbortController()
+  expect(await other.repairStorage(signal)).toBe(StorageRepair.HoldsFiles)
+  const local = site.local
+  site.local = undefined
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(options).toHaveLength(0)
+  site.local = local
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Ready)
+  await session.close()
+  await site.released()
+  expect(await other.eraseStorage(signal)).toBe(StorageRepair.Running)
+  expect(site.requests).toEqual([])
 })
 
 test('a refused lock fails the boot before runtime creation and permits a retry', async () => {
@@ -123,7 +144,7 @@ test('each boot holds one lock through disposal, including failed starts', async
     expect(session.state.phase).toBe(Phase.Ready)
     await Promise.all([session.close(), session.close()])
   }
-  const complete = [acquired, created, SYSTEM_RUNS, 'dispose', released]
+  const complete = [acquired, created, 'dispose', released]
   expect(events.filter((event) => complete.includes(event))).toEqual(
     [acquired, created, 'dispose', released].concat(complete, complete),
   )

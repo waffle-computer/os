@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { siteData, StorageRepair } from '../../src/session/site-data'
+import { ERASE_TICKET, siteData, StorageRepair } from '../../src/session/site-data'
 import { CLEAR_SITE_DATA_METHOD, CLEAR_SITE_DATA_PATH } from '../../src/session/site-data-contract'
 import { Site } from './site'
 
@@ -63,9 +63,50 @@ test('a new question supersedes an answer queued behind the lock', async () => {
 test('a later system in the same bucket invalidates the answer', async () => {
   const site = new Site()
   const other = siteData(site.host)
-  other.systemRuns()
   const tab = await asked(site)
-  other.systemRuns()
+  const end = await other.acquire(live())
+  end()
+  await site.released()
+  expect(await tab.eraseStorage(live())).toBe(StorageRepair.Running)
+  expect(site.requests).toEqual([])
+})
+
+for (const preexisting of [false, true]) {
+  test(`a failed marker write after a new boot cannot revive consent (prior marker ${preexisting})`, async () => {
+    const site = new Site()
+    const other = siteData(site.host)
+    if (preexisting) site.local!.set(ERASE_TICKET, 'prior')
+    const tab = await asked(site)
+    const { failure } = site
+    site.failure = undefined
+    site.markerWriteFailure = new DOMException('full', 'QuotaExceededError')
+    const end = await other.acquire(live())
+    site.directories.add('new')
+    end()
+    await site.released()
+    site.failure = failure
+    await tab.eraseStorage(live())
+    expectPreserved(site)
+  })
+}
+
+test('a marker read failure cannot authorize deletion', async () => {
+  const site = new Site()
+  const tab = await asked(site)
+  site.markerReadFailure = new Error('denied')
+  site.directories.add('new')
+  await expect(tab.eraseStorage(live())).rejects.toThrow('denied')
+  expectPreserved(site)
+})
+
+test('unreadable storage or a failed initial write cannot issue an erase question', async () => {
+  const site = new Site()
+  const tab = siteData(site.host)
+  site.markerReadFailure = new Error('denied')
+  await expect(tab.repairStorage(live())).rejects.toThrow('denied')
+  site.markerReadFailure = undefined
+  site.markerWriteFailure = new Error('full')
+  await expect(tab.repairStorage(live())).rejects.toThrow('full')
   expect(await tab.eraseStorage(live())).toBe(StorageRepair.Running)
   expect(site.requests).toEqual([])
 })
@@ -73,7 +114,7 @@ test('a later system in the same bucket invalidates the answer', async () => {
 test('a marker change while comparing roots prevents any file operation', async () => {
   const site = new Site()
   site.afterComparison = () => {
-    site.afterComparison = () => siteData(site.host).systemRuns()
+    site.afterComparison = () => site.local!.set(ERASE_TICKET, 'new')
   }
   expect(await siteData(site.host).repairStorage(live())).toBe(StorageRepair.Running)
   expect(site.probes).toEqual([])
@@ -85,64 +126,76 @@ function replaceBucket(site: Site) {
   site.directories.add('new')
 }
 
-function replaceAfterRoot(site: Site) {
-  site.afterRoot = () => {
-    site.afterRoot = undefined
-    replaceBucket(site)
-  }
-}
-
 function expectPreserved(site: Site) {
   expect(site.staleUses).toBe(0)
   expect(site.requests).toEqual([])
   expect(Array.from(site.directories)).toEqual(['new'])
 }
 
-for (const note of ['missing', 'unavailable'] as const) {
-  function withoutNote() {
+function replaceKeepingTicket(site: Site) {
+  const ticket = site.local!.get(ERASE_TICKET)!
+  replaceBucket(site)
+  site.local!.set(ERASE_TICKET, ticket)
+}
+
+for (const action of ['repairStorage', 'eraseStorage'] as const) {
+  test(`${action} never creates through a stale root with the same ticket`, async () => {
     const site = new Site()
-    if (note === 'unavailable') site.local = undefined
-    return site
-  }
-
-  for (const action of ['repairStorage', 'eraseStorage'] as const) {
-    test(`${action} never creates through a stale root when the marker is ${note}`, async () => {
-      const site = withoutNote()
-      const tab = await asked(site)
-      replaceAfterRoot(site)
-      expect(await tab[action](live())).toBe(StorageRepair.Running)
-      expectPreserved(site)
-    })
-
-    test(`${action} never cleans up through a stale root when the marker is ${note}`, async () => {
-      const site = withoutNote()
-      const tab = await asked(site)
-      site.failure = undefined
-      site.afterCreate = () => replaceBucket(site)
-      expect(await tab[action](live())).toBe(StorageRepair.Running)
-      expectPreserved(site)
-    })
-  }
-
-  test(`a changed bucket invalidates consent even if still broken and the marker stays ${note}`, async () => {
-    const site = withoutNote()
     const tab = await asked(site)
-    const { failure } = site
-    replaceBucket(site)
-    site.failure = failure
-    expect(await tab.eraseStorage(live())).toBe(StorageRepair.Running)
+    site.afterRoot = () => {
+      site.afterRoot = undefined
+      replaceKeepingTicket(site)
+    }
+    expect(await tab[action](live())).toBe(StorageRepair.Running)
     expectPreserved(site)
   })
 
-  test(`an unchanged bucket recovered before erase keeps its files when the marker is ${note}`, async () => {
-    const site = withoutNote()
+  test(`${action} never cleans up through a stale root with the same ticket`, async () => {
+    const site = new Site()
     const tab = await asked(site)
     site.failure = undefined
-    site.directories.add('new')
-    expect(await tab.eraseStorage(live())).toBe(StorageRepair.Working)
+    site.afterCreate = () => replaceKeepingTicket(site)
+    expect(await tab[action](live())).toBe(StorageRepair.Running)
     expectPreserved(site)
   })
 }
+
+test('clearing a bucket without a ticket during a check never uses the stale root', async () => {
+  const site = new Site()
+  site.afterRoot = () => {
+    site.afterRoot = undefined
+    replaceBucket(site)
+  }
+  expect(await siteData(site.host).repairStorage(live())).toBe(StorageRepair.Running)
+  expectPreserved(site)
+})
+
+test('clearing a bucket without a ticket after creation prevents cleanup on the old root', async () => {
+  const site = new Site()
+  site.failure = undefined
+  site.afterCreate = () => replaceBucket(site)
+  expect(await siteData(site.host).repairStorage(live())).toBe(StorageRepair.Running)
+  expectPreserved(site)
+})
+
+test('a changed bucket invalidates consent even if still broken and the ticket stays', async () => {
+  const site = new Site()
+  const tab = await asked(site)
+  const { failure } = site
+  replaceKeepingTicket(site)
+  site.failure = failure
+  expect(await tab.eraseStorage(live())).toBe(StorageRepair.Running)
+  expectPreserved(site)
+})
+
+test('an unchanged bucket recovered before erase keeps its files', async () => {
+  const site = new Site()
+  const tab = await asked(site)
+  site.failure = undefined
+  site.directories.add('new')
+  expect(await tab.eraseStorage(live())).toBe(StorageRepair.Working)
+  expectPreserved(site)
+})
 
 test('identity failure is never evidence of broken storage, even for InvalidStateError', async () => {
   const site = new Site()

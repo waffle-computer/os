@@ -20,6 +20,8 @@ export class Site {
   afterComparison?: () => void
   identityFailure?: Error
   lockFailure?: Error
+  markerWriteFailure?: Error
+  markerReadFailure?: Error
   readonly queued = Promise.withResolvers<void>()
   readonly probes: string[] = []
   local: Map<string, string> | undefined = new Map()
@@ -41,8 +43,15 @@ export class Site {
       const { local } = this
       if (!local) throw new DOMException('refused', 'SecurityError')
       return {
-        getItem: (key: string) => local.get(key) ?? null,
-        setItem: (key: string, value: string) => void local.set(key, value),
+        getItem: (key: string) => {
+          if (this.markerReadFailure) throw this.markerReadFailure
+          return local.get(key) ?? null
+        },
+        setItem: (key: string, value: string) => {
+          if (this.markerWriteFailure) throw this.markerWriteFailure
+          local.set(key, value)
+        },
+        removeItem: (key: string) => void local.delete(key),
       }
     },
     locks: {

@@ -818,7 +818,6 @@ export class Session {
 
       const bootId = this.nextBootId++
       attempt.markRan()
-      this.platform.site.systemRuns()
       this.publish({
         phase: Phase.Ready,
         bootId,

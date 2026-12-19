@@ -45,7 +45,6 @@ export const busy = new VfsError(
 /** What the fixture's site records in `events`. */
 export const REPAIR = 'repair storage'
 export const RELOAD = 'reload page'
-export const SYSTEM_RUNS = 'system runs'
 export const ERASE_STORAGE = 'erase storage'
 
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
@@ -683,9 +682,6 @@ export function fixture(
     site: {
       async acquire() {
         return () => {}
-      },
-      systemRuns() {
-        events.push(SYSTEM_RUNS)
       },
       async repairStorage() {
         events.push(REPAIR)

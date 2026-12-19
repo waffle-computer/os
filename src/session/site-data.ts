@@ -13,8 +13,6 @@ export type StorageRepair = (typeof StorageRepair)[keyof typeof StorageRepair]
 export interface SiteData {
   /** Wait before creating a runtime. Release only after disposing it. */
   acquire(signal: AbortSignal): Promise<() => void>
-  /** Record that the system reached Ready. */
-  systemRuns(): void
   /** Check the storage and remember what the user is asked about. Never sends a clear. */
   repairStorage(signal: AbortSignal): Promise<StorageRepair>
   /** Check again and erase only the storage the user agreed to erase. */
@@ -25,14 +23,14 @@ export interface SiteData {
 export interface SiteDataHost {
   readonly storage: Pick<StorageManager, 'getDirectory'>
   readonly locks: Pick<LockManager, 'request'>
-  localStorage(): Pick<Storage, 'getItem' | 'setItem'>
+  localStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
   fetch(path: string, init: RequestInit): Promise<Response>
   reload(): void
 }
 
 const REPAIR_LOCK = 'waffle-os-storage-repair'
 const RUNNING_LOCK = 'waffle-os-running'
-const FILES_KEY = 'waffle-os-has-files'
+export const ERASE_TICKET = 'waffle-os-erase-ticket'
 const PROBE_PREFIX = 'waffle-os-storage-probe-'
 const BROKEN_ERROR = 'InvalidStateError'
 const ANSWER_TIMEOUT_MS = 15_000
@@ -41,12 +39,19 @@ const REFUSED = 'The server did not clear the data'
 const STILL_BROKEN = 'The browser did not clear the data when the server was asked to.'
 
 /** An abort cancels a queued request. Once granted, only disposal may release it. */
-function acquire(locks: SiteDataHost['locks'], signal: AbortSignal): Promise<() => void> {
+function acquire(host: SiteDataHost, signal: AbortSignal): Promise<() => void> {
   const grant = Promise.withResolvers<() => void>()
   const release = Promise.withResolvers<void>()
-  const held = locks.request(RUNNING_LOCK, { mode: 'shared', signal }, (lock) => {
+  const held = host.locks.request(RUNNING_LOCK, { mode: 'shared', signal }, (lock) => {
     signal.throwIfAborted()
     if (!lock) throw new Error('The browser refused the workspace storage lock.')
+    // Revoke every outstanding prompt before the first disk write. Removing a key
+    // does not need quota, even when a write to localStorage would fail.
+    const storage = host.localStorage()
+    storage.removeItem(ERASE_TICKET)
+    if (storage.getItem(ERASE_TICKET) !== null) {
+      throw new Error('The browser could not cancel an earlier erase prompt.')
+    }
     grant.resolve(release.resolve)
     return release.promise
   })
@@ -54,22 +59,25 @@ function acquire(locks: SiteDataHost['locks'], signal: AbortSignal): Promise<() 
   return grant.promise
 }
 
-function lastSystem(host: SiteDataHost): string | null | undefined {
-  try {
-    return host.localStorage().getItem(FILES_KEY)
-  } catch {
-    return undefined
-  }
-}
-
-/** A clear can replace the storage bucket without changing an absent or inaccessible marker. */
 interface Question {
-  readonly system: ReturnType<typeof lastSystem>
+  readonly ticket: string | null
   readonly root: FileSystemDirectoryHandle
 }
 
 async function snapshot(host: SiteDataHost): Promise<Question> {
-  return { system: lastSystem(host), root: await host.storage.getDirectory() }
+  const ticket = host.localStorage().getItem(ERASE_TICKET)
+  return { ticket, root: await host.storage.getDirectory() }
+}
+
+/** Concurrent prompts share a ticket until a boot revokes it or a clear replaces the bucket. */
+function ask(host: SiteDataHost, question: Question): Question {
+  const storage = host.localStorage()
+  const ticket = question.ticket ?? crypto.randomUUID()
+  if (!question.ticket) storage.setItem(ERASE_TICKET, ticket)
+  if (!ticket || storage.getItem(ERASE_TICKET) !== ticket) {
+    throw new Error('The browser could not record a storage check.')
+  }
+  return { ticket, root: question.root }
 }
 
 /** A failed comparison must never look like a failed directory creation. */
@@ -79,11 +87,11 @@ async function current(
   signal: AbortSignal,
 ): Promise<boolean> {
   signal.throwIfAborted()
-  if (lastSystem(host) !== question.system) return false
+  if (host.localStorage().getItem(ERASE_TICKET) !== question.ticket) return false
   const fresh = await host.storage.getDirectory()
   const same = await question.root.isSameEntry(fresh)
   signal.throwIfAborted()
-  return same && lastSystem(host) === question.system
+  return same && host.localStorage().getItem(ERASE_TICKET) === question.ticket
 }
 
 /** In Chromium even a lookup or cleanup on an old root can delete a newer system's files. */
@@ -94,7 +102,7 @@ async function probe(
 ): Promise<StorageRepair> {
   const root = await host.storage.getDirectory()
   if (!(await question.root.isSameEntry(root))) return StorageRepair.Running
-  const target = { system: question.system, root }
+  const target = { ticket: question.ticket, root }
   if (!(await current(host, target, signal))) return StorageRepair.Running
   const name = `${PROBE_PREFIX}${crypto.randomUUID()}`
   try {
@@ -143,7 +151,7 @@ export function siteData(host: SiteDataHost, timeoutMs = ANSWER_TIMEOUT_MS): Sit
     const result = await inspect(host, question, signal)
     if (result !== StorageRepair.HoldsFiles) return result
     if (!answered) {
-      asked = question
+      asked = ask(host, question)
       return StorageRepair.HoldsFiles
     }
     if (!(await current(host, answered, signal)) || asked !== answered) return StorageRepair.Running
@@ -162,14 +170,7 @@ export function siteData(host: SiteDataHost, timeoutMs = ANSWER_TIMEOUT_MS): Sit
     acquire(signal) {
       // Even a failed or cancelled attempt makes an earlier erase question obsolete.
       asked = undefined
-      return acquire(host.locks, signal)
-    },
-    systemRuns() {
-      try {
-        host.localStorage().setItem(FILES_KEY, crypto.randomUUID())
-      } catch {
-        // Neither a missing nor an unreadable marker is evidence that storage is empty.
-      }
+      return acquire(host, signal)
     },
     repairStorage(signal) {
       asked = undefined

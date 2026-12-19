@@ -3,15 +3,7 @@ import { OwnerLossReason, VfsError, VfsErrorCode, type OwnerLoss } from '@waffle
 import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import { siteData, StorageRepair } from '../../src/session/site-data'
 import { Phase, Remedy, type State } from '../../src/session/state'
-import {
-  ERASE_STORAGE,
-  type FakePresence,
-  fixture,
-  joining,
-  RELOAD,
-  REPAIR,
-  SYSTEM_RUNS,
-} from './fixture'
+import { ERASE_STORAGE, type FakePresence, fixture, joining, RELOAD, REPAIR } from './fixture'
 import { Site } from './site'
 
 type Harness = ReturnType<typeof fixture>
@@ -88,17 +80,16 @@ test('a running system that loses its storage says so, and that unsaved files we
   })
 })
 
-test('only a system that ran is announced, until its runtime is gone', async () => {
+test('the running lock stays held until the runtime is gone', async () => {
   const harness = fixture()
   const { events, platform, session } = harness
   const ended = 'system ended'
   platform.site.acquire = async () => () => void events.push(ended)
   await session.open()
-  expect([count(harness, SYSTEM_RUNS), count(harness, ended)]).toEqual([1, 0])
+  expect(count(harness, ended)).toBe(0)
   await session.close()
   expect(count(harness, ended)).toBe(1)
   expect(events.indexOf(ended)).toBeGreaterThan(events.indexOf('dispose'))
-  expect(count(await foundBroken(), SYSTEM_RUNS)).toBe(0)
 })
 
 test('a fresh start shows progress at once and reloads once, however often it is pressed', async () => {
@@ -175,7 +166,6 @@ test('a file another page saved survives when the runtime wrongly reports broken
   const site = new Site()
   site.failure = undefined
   site.directories.add('waffle-disks-other')
-  siteData(site.host).systemRuns()
 
   const harness = fixture()
   harness.platform.site = siteData(site.host)
