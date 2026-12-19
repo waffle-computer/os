@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { NO_LINK } from '../../../src/compositor/ports'
 import {
   WlBufferEvent,
   WlCallbackEvent,
@@ -42,6 +43,7 @@ describe('a client cursor', () => {
     gate.session.handleMessage({
       type: WorkerInType.PointerEnter,
       ...target,
+      newestLink: NO_LINK,
       rootIncarnation: target.surfaceIncarnation,
       x: 0,
       y: 0,

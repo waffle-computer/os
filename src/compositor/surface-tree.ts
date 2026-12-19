@@ -8,7 +8,7 @@ import {
   type Size,
 } from '../wm'
 import { unionRect } from './damage'
-import type { Rect, SubsurfaceLink, SubsurfaceSnapshot } from './ports'
+import { NO_LINK, type Rect, type SubsurfaceLink, type SubsurfaceSnapshot } from './ports'
 import { connectionPrefix, surfaceKey } from './surface-turns'
 
 /** Where a surface is on the page. */
@@ -63,6 +63,7 @@ export interface FrameExtent extends Size {
 
 export interface SurfaceHit {
   readonly key: string
+  readonly newestLink: number
   readonly x: number
   readonly y: number
 }
@@ -95,6 +96,8 @@ interface SurfaceNode<Root> extends HitTestableSurface {
   parent: SurfaceNode<Root> | null
   /** The lowest link that may still place the surface. */
   link: number
+  /** The newest subsurface role between this node and its root. */
+  newestLink: number
   x: number
   y: number
   below: readonly SurfaceNode<Root>[]
@@ -107,7 +110,6 @@ interface PlacedChild<Root> {
   readonly snapshot: SubsurfaceSnapshot
 }
 
-const NO_LINK = 0
 const UNPLACED = { root: null, x: 0, y: 0, width: 0, height: 0, z: 0, visible: false } as const
 
 function samePlacement<Root>(a: Placement<Root>, b: Placement<Root>): boolean {
@@ -250,7 +252,9 @@ export class SurfaceTrees<Root> {
   hitTest(rootKey: string, x: number, y: number): SurfaceHit | null {
     const shown = this.#nodes.get(rootKey)?.root?.shown
     const hit = shown && hitTestSurfaces(shown, x, y)
-    return hit ? { key: hit.id, x: hit.localX, y: hit.localY } : null
+    if (!hit) return null
+    const { newestLink } = this.#nodes.get(hit.id)!
+    return { key: hit.id, newestLink, x: hit.localX, y: hit.localY }
   }
 
   /**
@@ -283,6 +287,7 @@ export class SurfaceTrees<Root> {
       closed: false,
       parent: null,
       link: NO_LINK,
+      newestLink: NO_LINK,
       x: 0,
       y: 0,
       below: [],
@@ -432,6 +437,7 @@ function collectSpots<Root>(
   parentVisible: boolean,
   out: Spot<Root>[],
 ): void {
+  node.newestLink = node.parent ? Math.max(node.parent.newestLink, node.link) : NO_LINK
   const visible = parentVisible && node.drawn
   for (const child of node.below) collectSpots(child, x + child.x, y + child.y, visible, out)
   out.push({ node, x, y, visible })

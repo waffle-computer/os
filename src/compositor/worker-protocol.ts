@@ -151,6 +151,8 @@ export interface InputTarget {
 /** A subsurface can outlive the window or popup where the page hit it. */
 export interface HitTarget extends InputTarget {
   readonly rootIncarnation: number
+  /** Reattaching any ancestor under the same root creates a link newer than all the old ones. */
+  readonly newestLink: number
 }
 
 /** A window that the page talks to. Its `xdg_toplevel` id alone may name another one by then. */

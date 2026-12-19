@@ -8,7 +8,13 @@ import {
   type AcceptedSocket,
   type ReceivedHandleInfo,
 } from './local-port'
-import type { CommittedBufferSnapshot, CursorUpdateEvent, Rect, SurfaceCommitEvent } from './ports'
+import {
+  NO_LINK,
+  type CommittedBufferSnapshot,
+  type CursorUpdateEvent,
+  type Rect,
+  type SurfaceCommitEvent,
+} from './ports'
 import { CommitQueue, commitKey } from './commit-queue'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
@@ -305,8 +311,13 @@ export class CompositorWorkerSession {
     if (surface?.incarnation !== target.surfaceIncarnation) return
     if (!('rootIncarnation' in target)) return conn
     let root = surface
-    while (root.subsurface) root = root.subsurface.parent
-    return root.incarnation === target.rootIncarnation ? conn : undefined
+    let newestLink = NO_LINK
+    while (root.subsurface) {
+      newestLink = Math.max(newestLink, root.subsurface.link)
+      root = root.subsurface.parent
+    }
+    if (root.incarnation !== target.rootIncarnation || newestLink !== target.newestLink) return
+    return conn
   }
 
   /** Acts on a window, unless it is gone. Its id may belong to a new one by now. */

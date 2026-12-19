@@ -164,12 +164,13 @@ export class SurfaceInput {
     return this.#setFocus(pos && { ...focus, ...pos })
   }
 
-  #target({ connectionGen, surfaceId, surfaceIncarnation }: InputHit): HitTarget {
+  #target({ connectionGen, surfaceId, surfaceIncarnation, newestLink }: InputHit): HitTarget {
     return {
       connectionGen,
       surfaceId,
       surfaceIncarnation,
       rootIncarnation: this.#surfaces.rootIncarnation,
+      newestLink,
     }
   }
 
