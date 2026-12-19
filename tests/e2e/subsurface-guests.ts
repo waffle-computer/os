@@ -18,7 +18,14 @@ import {
   XdgWmBaseRequest,
 } from '../../src/compositor/index'
 import { bindWaylandGlobal, concatWaylandBytes, encodeWaylandReq } from '../wayland-helpers'
-import { assembleShmGuest, PATCH_COMMIT, surfaceReq, type GuestStep } from './wayland-client'
+import {
+  assembleShmGuest,
+  PATCH_COMMIT,
+  surfaceReq,
+  SYNC,
+  SYNCED,
+  type GuestStep,
+} from './wayland-client'
 
 /** The globals and the first window come from `assembleShmGuest`. */
 const COMPOSITOR = 3
@@ -132,6 +139,48 @@ function createSubsurface(sub: GuestSubsurface): Uint8Array {
     createBuffer(buffer, size, colour),
     draw(surface, buffer),
   ])
+}
+
+/** What the window is called once its client has drawn everything. */
+export const DRAWN_TITLE = 'all-drawn'
+
+/**
+ * Draws a blue subsurface at (40, 30) again and again, as fast as the compositor takes it, and
+ * then once in red. A synchronized one shows with a commit of the window each time.
+ */
+export function buildFastSubsurfaceGuestWasm(
+  frames: number,
+  isSynchronized: boolean,
+): Promise<Uint8Array> {
+  const redBuffer = 25
+  const child = { ...CHILD, parent: WINDOW.surface, size: 16, position: [40, 30] } as const
+  const setMode = isSynchronized ? WlSubsurfaceRequest.SetSync : WlSubsurfaceRequest.SetDesync
+  const frameOf = (buffer: number) =>
+    [draw(CHILD.surface, buffer)].concat(isSynchronized ? commit(WINDOW.surface) : [])
+  return assembleShmGuest({
+    title: 'waffle-wat-fast',
+    steps: [
+      {
+        requests: [
+          BIND_SUBCOMPOSITOR,
+          createSubsurface(child),
+          createBuffer(redBuffer, child.size, Colour.Red),
+          PATCH_COMMIT,
+          subsurfaceReq(CHILD.subsurface, setMode),
+          SYNC,
+        ],
+      },
+      { after: SYNCED, requests: frameOf(CHILD.buffer).concat(SYNC), times: frames },
+      {
+        after: SYNCED,
+        requests: frameOf(redBuffer).concat(
+          encodeWaylandReq(WINDOW.role, InterfaceName.XdgToplevel, XdgToplevelRequest.SetTitle, [
+            DRAWN_TITLE,
+          ]),
+        ),
+      },
+    ],
+  })
 }
 
 /** When the guest sends its subsurface unmap, relative to the commit that shows the subsurface. */

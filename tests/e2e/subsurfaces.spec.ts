@@ -23,55 +23,13 @@ import {
   Removal,
   UnmapTiming,
 } from './subsurface-guests'
+import { runGuest, shownSurfaces } from './shown-surfaces'
 import { closeBeforeLatchAnswer } from './worker-messages'
 import { test } from './workspace'
-
-const WINDOW_CANVAS = '.wayland-window .wayland-canvas'
 
 interface Point {
   readonly x: number
   readonly y: number
-}
-
-/**
- * Each window and popup by its surface, with the canvases it shows from the bottom to the top:
- * their surface, the colour in their middle and their place.
- */
-function shownSurfaces(page: Page): Promise<Record<string, string[]>> {
-  return page.evaluate(() => {
-    const colours: Record<string, string> = { '255,32,16': 'red', '16,32,255': 'blue' }
-    const colourOf = (canvas: HTMLCanvasElement): string => {
-      if (canvas.width === 0 || canvas.height === 0) return 'empty'
-      const probe = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!
-      probe.drawImage(canvas, 0, 0)
-      const [r, g, b] = probe.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data
-      return colours[`${r},${g},${b}`] ?? `${r},${g},${b}`
-    }
-    const layersOf = (host: Element): string[] => {
-      const origin = host.getBoundingClientRect()
-      return Array.from(host.querySelectorAll('canvas'))
-        .filter((canvas) => canvas.checkVisibility({ visibilityProperty: true }))
-        .toSorted((a, b) => Number(a.style.zIndex) - Number(b.style.zIndex))
-        .map((canvas) => {
-          const { left, top } = canvas.getBoundingClientRect()
-          const at = `${Math.round(left - origin.left)},${Math.round(top - origin.top)}`
-          return `${canvas.dataset.surface} ${colourOf(canvas)} at ${at}`
-        })
-    }
-    const hosts = Array.from(document.querySelectorAll('.wayland-surface-host'))
-    return Object.fromEntries(
-      hosts.map((host) => {
-        const root = host.closest<HTMLElement>('[data-surface]')
-        return [root?.dataset.surface ?? 'none', layersOf(host)]
-      }),
-    )
-  })
-}
-
-async function runGuest(page: Page, guest: Uint8Array): Promise<void> {
-  await openDesktop(page)
-  await installBinary(page, '/home/user/wl-guest', guest)
-  await submit(page, './wl-guest')
 }
 
 /** The middle of a surface's canvas, in the browser's window. */
@@ -295,14 +253,7 @@ for (const [when, timing] of UNMAP_CASES) {
     await submit(page, './wl-sub')
     await expect(page.locator('.wayland-window .wayland-title')).toHaveText('waffle-wat-subsurface')
 
-    await expect
-      .poll(() => sampleCanvasPixel(page, WINDOW_CANVAS, 32, 32))
-      .toEqual([0xff, 0x20, 0x10, 0xff])
-    // The unmap still applies, after the frame.
-    await expect
-      .poll(() => sampleCanvasPixel(page, '.wayland-subsurface-canvas', 4, 4))
-      .toEqual([0, 0, 0, 0])
-    await expect(page.locator('.wayland-subsurface-canvas')).toHaveCount(1)
+    await expect.poll(() => shownSurfaces(page)).toEqual({ 10: ['10 red at 0,0'] })
 
     await closeWaylandWindow(page)
     await command(page, 'pwd', '/home/user')

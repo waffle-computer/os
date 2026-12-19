@@ -4,7 +4,14 @@ import {
   type SurfaceCommitPayload,
   type WorkerOutMessage,
 } from '../../../src/compositor/worker-protocol'
-import { createHostHarness, makeShmCommit, mapToplevel, type HostHarness } from './host-harness'
+import {
+  commitOf,
+  createHostHarness,
+  makeShmCommit,
+  mapToplevel,
+  nextCommitId,
+  type HostHarness,
+} from './host-harness'
 
 export const ROOT_SURFACE = 10
 export const CHILD_SURFACE = 11
@@ -52,7 +59,7 @@ export const CHILD_SNAPSHOT = {
 } as const
 
 export function commit(h: HostHarness, patch: Partial<SurfaceCommitPayload> = {}): void {
-  h.deliver({ type: WorkerOutType.SurfaceCommit, payload: makeShmCommit(320, 240, patch) })
+  h.deliver(commitOf(makeShmCommit(320, 240, patch)))
 }
 
 interface TreePatch {
@@ -62,11 +69,11 @@ interface TreePatch {
 }
 
 /** The window's root, waiting on a frame callback, and one subsurface in a single revision. */
-export function commitTree(h: HostHarness, revision = 1, patch: TreePatch = {}): void {
+export function commitTree(h: HostHarness, patch: TreePatch = {}): void {
   h.deliver({
     type: WorkerOutType.SurfaceTreeCommit,
+    commitId: nextCommitId(),
     group: patch.group ?? 1,
-    revision,
     updates: [
       makeShmCommit(320, 240, {
         subsurfacesAbove: [CHILD_SNAPSHOT],

@@ -26,6 +26,7 @@ import {
   place,
   requestFrame,
   setDesync,
+  setScale,
   setSync,
   SMALL,
   surface,
@@ -71,6 +72,16 @@ const releases = (page: Page, buffer: number) =>
 
 const answered = (page: Page, callback: number) =>
   page.gate.events(CLIENT).some((e) => e.objectId === callback && e.opcode === WlCallbackEvent.Done)
+
+/** Which parts of its frames the child has sent to the page. */
+const childUploads = (page: Page) =>
+  page.gate.emitted
+    .flatMap((message) => {
+      if (message.type === WorkerOutType.SurfaceTreeCommit) return message.updates
+      return message.type === WorkerOutType.SurfaceCommit ? [message.payload] : []
+    })
+    .filter(({ surfaceId }) => surfaceId === Id.Child)
+    .map(({ packedRects }) => packedRects)
 
 /** Whether the client may use the id again. */
 const isFree = (page: Page, id: number) =>
@@ -507,6 +518,31 @@ describe('synchronized subsurfaces', () => {
     const after = [Id.SmallBuffer, Id.WideBuffer].map((id) => releases(page(), id))
     expect(after).toEqual(before.map((count) => count + 1))
   })
+
+  const shownBetween = {
+    'another size': draw(Id.Child, Id.TinyBuffer),
+    'another scale': [setScale(Id.Child, 2), drawChild, setScale(Id.Child, 1)].flat(),
+    nothing: unmap(Id.Child),
+  }
+  for (const [what, between] of Object.entries(shownBetween)) {
+    test(`send all of a frame after one that waited and showed ${what}`, async () => {
+      await page().send(childInWindow, drawChild, drawWindow)
+      await page().shows({ [Id.Parent]: [WINDOW_LAYER, CHILD_LAYER] })
+      const before = childUploads(page()).length
+      const patch = [
+        surface(Id.Child, WlSurfaceRequest.Attach, [Id.SmallBuffer, 0, 0]),
+        surface(Id.Child, WlSurfaceRequest.DamageBuffer, [0, 0, 1, 1]),
+        commit(Id.Child),
+      ]
+      await page().send(between, patch, commit(Id.Parent))
+      await page().until(
+        () => childUploads(page()).length > before,
+        () => 'the last frame',
+      )
+      const everything = { x: 0, y: 0, width: SMALL, height: SMALL }
+      expect(childUploads(page()).slice(before)).toMatchObject([[everything]])
+    })
+  }
 
   test('are synchronized again after set_sync', async () => {
     await page().send(drawAll, setDesync(Id.ChildSub), setSync(Id.ChildSub))

@@ -74,10 +74,12 @@ const wmBase = (opcode: number, args: number[]) =>
   encodeWaylandReq(Id.WmBase, InterfaceName.XdgWmBase, opcode, args)
 const positioner = (opcode: number, args: number[]) =>
   encodeWaylandReq(Id.Positioner, InterfaceName.XdgPositioner, opcode, args)
-export const createBuffer = (id: number, size: number) =>
-  encodeWaylandReq(Id.Pool, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
+export const createPool = (id: number, byteLength: number) =>
+  encodeWaylandReq(Id.Shm, InterfaceName.WlShm, WlShmRequest.CreatePool, [id, 0, byteLength])
+export const createBuffer = (id: number, size: number, pool: number = Id.Pool, offset = 0) =>
+  encodeWaylandReq(pool, InterfaceName.WlShmPool, WlShmPoolRequest.CreateBuffer, [
     id,
-    0,
+    offset,
     size,
     size,
     size * 4,
@@ -177,11 +179,7 @@ export const setup = [
   createSurface(Id.Grandchild),
   createSurface(Id.Inner),
   createSurface(Id.Other),
-  encodeWaylandReq(Id.Shm, InterfaceName.WlShm, WlShmRequest.CreatePool, [
-    Id.Pool,
-    0,
-    WIDE * WIDE * 4,
-  ]),
+  createPool(Id.Pool, WIDE * WIDE * 4),
   createBuffer(Id.WideBuffer, WIDE),
   createBuffer(Id.SmallBuffer, SMALL),
   createBuffer(Id.TinyBuffer, TINY),

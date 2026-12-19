@@ -38,6 +38,8 @@ export interface WebGpuBuffer {
   readonly height: number
   destroyed: boolean
   committed: boolean
+  /** The page was told to show it. */
+  onPage: boolean
   abandoned: boolean
   released: boolean
   callbacks: number[]
@@ -168,6 +170,7 @@ export class WebGpuManager {
       height,
       destroyed: false,
       committed: false,
+      onPage: false,
       abandoned: !binding.active,
       released: false,
       callbacks: [],
@@ -269,6 +272,33 @@ export class WebGpuManager {
     surface.committedFrameCallbacks = []
     surface.publishingCallbacks += buffer.callbacks.length
     binding.publishing.set(buffer.ticket, buffer)
+  }
+
+  /** The page is told to show the frame now. */
+  passOn({ bindingKey, ticket }: CommittedWebGpuBufferSnapshot): void {
+    const buffer = this.#bindingsByKey.get(bindingKey)?.publishing.get(ticket)
+    if (buffer) buffer.onPage = true
+  }
+
+  /**
+   * Takes back a committed frame that the page never heard of, because something newer replaced it.
+   * Its frame callbacks wait for that one. The client can't draw again until its ticket is free.
+   */
+  withdraw({
+    bindingKey,
+    ticket,
+  }: Pick<CommittedWebGpuBufferSnapshot, 'bindingKey' | 'ticket'>): void {
+    const binding = this.#bindingsByKey.get(bindingKey)
+    const buffer = binding?.publishing.get(ticket)
+    if (!binding || !buffer || buffer.onPage) return
+    binding.publishing.delete(ticket)
+    const { surface } = binding
+    surface.publishingCallbacks -= buffer.callbacks.length
+    surface.committedFrameCallbacks = buffer.callbacks.concat(surface.committedFrameCallbacks)
+    buffer.callbacks = []
+    if (buffer.destroyed) this.#buffers.delete(buffer)
+    this.#release(buffer)
+    this.#callbacks.abandonTicket(bindingKey, buffer.resizeGeneration, ticket)
   }
 
   published(key: number, generation: number, ticket: number, timestampMs: number): void {

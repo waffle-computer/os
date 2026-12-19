@@ -36,6 +36,8 @@ export class FakeDisplay implements DisplayHost {
   /** Keep presents in flight until `settle` or `fail`. */
   hold = false
   presents = 0
+  /** Hears of each frame that comes on screen, or of `null` for a surface that has none any more. */
+  onScreen: (surface: number, frame: DisplayHostShmFrame | null) => void = () => {}
   /** The frame each display surface shows, by surface id in creation order from 1. */
   readonly visible = new Map<number, DisplayHostShmFrame>()
   /** The canvas of each display surface that is not disposed. */
@@ -116,7 +118,10 @@ export class FakeDisplay implements DisplayHost {
   ): Promise<T> {
     const { promise, resolve, reject } = Promise.withResolvers<T>()
     const show = () => {
-      for (const [id, frame] of frames) this.visible.set(id, frame)
+      for (const [id, frame] of frames) {
+        this.visible.set(id, frame)
+        this.onScreen(id, frame)
+      }
       resolve(value)
     }
     if (!this.hold) {
@@ -130,6 +135,7 @@ export class FakeDisplay implements DisplayHost {
   /** Clears a surface, and its part in everything already on the way to the worker. */
   #hide(id: number): void {
     this.visible.delete(id)
+    this.onScreen(id, null)
     for (const present of this.#pending) present.frames.delete(id)
   }
 

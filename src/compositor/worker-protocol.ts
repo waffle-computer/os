@@ -48,6 +48,7 @@ export const WorkerInType = {
   CancelSelectionTransfers: 'cancel-selection-transfers',
   OutputUpdate: 'output-update',
   SurfaceFullRefresh: 'surface-full-refresh',
+  CommitDone: 'commit-done',
   Dispose: 'dispose',
 } as const
 
@@ -287,6 +288,8 @@ export type WorkerInMessage =
       readonly surfaceId: number
       readonly surfaceIncarnation: number
     }
+  /** The page has shown a commit, or never will. */
+  | { readonly type: typeof WorkerInType.CommitDone; readonly commitId: number }
   | { readonly type: typeof WorkerInType.Dispose }
 
 export type WorkerOutMessage =
@@ -337,17 +340,20 @@ export type WorkerOutMessage =
       readonly popupId: number
     }
   | {
+      /** The surface's next commit follows once the page has said `CommitDone` to this one. */
       readonly type: typeof WorkerOutType.SurfaceCommit
+      readonly commitId: number
       readonly payload: SurfaceCommitPayload
     }
   | {
+      /** The same for several surfaces, whose frames show together. */
       readonly type: typeof WorkerOutType.SurfaceTreeCommit
+      readonly commitId: number
       readonly group: number
-      readonly revision: number
       readonly updates: readonly SurfaceCommitPayload[]
     }
   | {
-      /** Hides the surface at once, ahead of commits that are still in its queue. */
+      /** Hides the surface at once, ahead of commits that still wait. */
       readonly type: typeof WorkerOutType.SubsurfaceRemoved
       readonly connectionGen: number
       readonly subsurface: SubsurfaceLink
@@ -359,7 +365,7 @@ export type WorkerOutMessage =
       readonly surfaceId: number
       readonly surfaceIncarnation: number
     }
-  /** A cursor surface waits for a frame callback, and no `SurfaceCommit` says so. */
+  /** A surface waits for a frame callback, and no commit on the page says so. */
   | { readonly type: typeof WorkerOutType.FrameTickNeeded }
   | {
       readonly type: typeof WorkerOutType.CursorUpdated

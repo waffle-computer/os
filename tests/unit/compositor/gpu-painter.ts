@@ -12,6 +12,8 @@ export class GpuPainter {
   #nextId: number
   #binding = 0
   #generation = 0
+  /** The buffer of its last frame, which is also the frame's ticket. */
+  lastBuffer = 0
 
   constructor(page: Page, surface: number) {
     this.#page = page
@@ -52,6 +54,7 @@ export class GpuPainter {
 
   #attach(size: number): Uint8Array[] {
     const id = this.#nextId++
+    this.lastBuffer = id
     this.#page.gpu.draw(id, size)
     return attachGpu(
       this.#binding,
