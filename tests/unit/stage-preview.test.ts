@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { brotliDecompressSync, gunzipSync } from 'node:zlib'
 import { preview } from '../../scripts/preview-server.ts'
+import { CLEAR_SITE_DATA_PATH } from '../../src/session/site-data-contract.ts'
 import { sha256Hex } from '../../scripts/release-pin.ts'
 import {
   DEMO_MANIFEST_SCHEMA,
@@ -66,13 +67,32 @@ test('stagePreview without --demos preserves existing staging layout without dem
 
   const manifest = await stagePreview({ target, sourceDir: distDir, serverScript })
   expect(manifest).toBeUndefined()
-  expect(await readFile(join(target, 'server.ts'), 'utf8')).toBe('export const ok = true\n')
+  expect(await import(join(target, 'server.ts'))).toMatchObject({ ok: true })
   const distEntries = (await readdir(join(target, 'dist'))).toSorted()
   expect(distEntries).toEqual(['assets', 'index.html'])
 
   await expect(stagePreview({ target, sourceDir: distDir, serverScript })).rejects.toThrow(
     'Choose an empty preview directory.',
   )
+})
+
+test('the staged server runs alone and answers the request that clears the site data', async () => {
+  const work = await makeTempDir('waffle-stage-server-')
+  const { distDir } = await createFakeDist(work)
+  const target = join(work, 'staged')
+  await stagePreview({ target, sourceDir: distDir })
+  const staged = (await import(join(target, 'server.ts'))) as { preview: typeof preview }
+  const server = staged.preview(join(target, 'dist'), 0)
+  try {
+    const response = await fetch(new URL(CLEAR_SITE_DATA_PATH, server.url), {
+      method: 'POST',
+      headers: { 'Sec-Fetch-Site': 'same-origin' },
+    })
+    expect(response.headers.get('Clear-Site-Data')).toBe('"storage"')
+    expect((await fetch(server.url)).status).toBe(200)
+  } finally {
+    await server.stop(true)
+  }
 })
 
 test('stagePreview with --demos stages valid wasm binaries and writes sorted SHA-256 manifest', async () => {

@@ -44,6 +44,7 @@ function setup() {
   const recovery = new Recovery(bar as unknown as ConfirmBar, new StatusLine(statusEl), {
     reopen: () => calls.push('reopen'),
     eraseWorkspace: () => calls.push('erase'),
+    startFresh: () => calls.push('fresh'),
     settleFailedReset: async (retry) => {
       calls.push(retry ? 'retry-reset' : 'close')
     },
@@ -111,6 +112,36 @@ describe('Recovery', () => {
 
     recovery.render({ phase: Phase.Failed, remedy: Remedy.Retry, message: 'Storage failed.' })
     expect(bar.banners.at(-1)!.actions.map((action) => action.label)).toEqual(['Retry'])
+  })
+
+  test('cleared site data offers only a fresh start, on Enter', () => {
+    const { bar, calls, recovery } = setup()
+    const message = "The browser's data for this site was cleared."
+    recovery.render({
+      phase: Phase.Failed,
+      code: VfsErrorCode.OwnerLost,
+      remedy: Remedy.StartFresh,
+      message,
+      detail: 'NotFoundError: gone',
+    })
+    const banner = only(bar)
+    expect(banner).toMatchObject({
+      id: RecoveryBanner.Error,
+      title: message,
+      detail: 'NotFoundError: gone',
+      takeFocus: true,
+    })
+    expect(banner.actions).toHaveLength(1)
+    expect(banner.actions[0]).toMatchObject({
+      label: 'Start fresh',
+      primary: true,
+      commands: [BannerCommand.Accept],
+    })
+    run(banner.actions[0])
+    expect(calls).toEqual(['fresh'])
+    // The session shows progress at once, so there is no button left to press twice.
+    recovery.booting({ message: 'Starting a fresh workspace.' })
+    expect(bar.activeId).toBeUndefined()
   })
 
   test('a boot the session starts by itself clears a recovery banner it no longer needs', () => {

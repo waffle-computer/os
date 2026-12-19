@@ -218,37 +218,35 @@ test('a superseded reboot ignores the loss its disposal reports, and fails if th
   harness.platform.createRuntime = create
 })
 
-for (const reason of [OwnerLossReason.StorageLost, OwnerLossReason.Fault]) {
-  test(`${reason} fails with the loss's code and text, and boots again only on Retry`, async () => {
-    const harness = fixture()
-    await harness.session.open()
-    const detail = 'The workspace volume is gone'
-    const states = settled(harness, (state) => state.phase === Phase.Failed)
-    lose(harness, { reason, message: detail })
-    const seen = await states
+test("a fault fails with the loss's code and text, and boots again only on Retry", async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const detail = 'The storage Worker stopped'
+  const states = settled(harness, (state) => state.phase === Phase.Failed)
+  lose(harness, { reason: OwnerLossReason.Fault, message: detail })
+  const seen = await states
 
-    expect(harness.session.state).toMatchObject({
-      phase: Phase.Failed,
-      code: VfsErrorCode.OwnerLost,
-      detail,
-      remedy: Remedy.Retry,
-    })
-    expect(harness.session.state.message).toContain(detail)
-    expect(seen.map((state) => state.phase)).not.toContain(Phase.Booting)
-    expect(harness.events).not.toContain('flush')
-    expect(harness.events.at(-1)).toBe('dispose')
-    expect(harness.boots).toHaveLength(1)
-    // Presence would boot again on a lost volume; the session leaves it to show the failure.
-    expect(harness.presences[0]!.state.role).toBe(PresenceRole.Ended)
-
-    // Retry boots a fresh runtime from what is stored.
-    harness.fs.ownershipLost = false
-    await harness.session.open()
-    expect(harness.session.state.phase).toBe(Phase.Ready)
-    expect(harness.boots).toHaveLength(2)
-    await harness.session.close()
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    code: VfsErrorCode.OwnerLost,
+    detail,
+    remedy: Remedy.Retry,
   })
-}
+  expect(harness.session.state.message).toContain(detail)
+  expect(seen.map((state) => state.phase)).not.toContain(Phase.Booting)
+  expect(harness.events).not.toContain('flush')
+  expect(harness.events.at(-1)).toBe('dispose')
+  expect(harness.boots).toHaveLength(1)
+  // Presence would boot again on a lost volume; the session leaves it to show the failure.
+  expect(harness.presences[0]!.state.role).toBe(PresenceRole.Ended)
+
+  // Retry boots a fresh runtime from what is stored.
+  harness.fs.ownershipLost = false
+  await harness.session.open()
+  expect(harness.session.state.phase).toBe(Phase.Ready)
+  expect(harness.boots).toHaveLength(2)
+  await harness.session.close()
+})
 
 test("a loss shows no Ready state carrying the runtime's raw error first", async () => {
   const harness = fixture()
@@ -350,7 +348,7 @@ test('a storage-lost loss during a close the session did not choose fails with i
     phase: Phase.Failed,
     code: VfsErrorCode.OwnerLost,
     detail,
-    remedy: Remedy.Retry,
+    remedy: Remedy.StartFresh,
   })
   expect(harness.options).toHaveLength(1)
 })
@@ -461,8 +459,8 @@ function loseWhileDisposing(harness: Harness, loss: OwnerLoss) {
 test('a storage loss while a reset lets its runtime go fails with the loss, and only once', async () => {
   const harness = fixture()
   await harness.session.open()
-  const detail = 'The workspace volume is gone'
-  loseWhileDisposing(harness, { reason: OwnerLossReason.StorageLost, message: detail })
+  const detail = 'The storage Worker stopped'
+  loseWhileDisposing(harness, { reason: OwnerLossReason.Fault, message: detail })
 
   await harness.session.resetHome()
   expect(harness.session.state).toMatchObject({

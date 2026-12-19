@@ -23,7 +23,12 @@ export const HaltReason = {
 } as const
 export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
-export const Remedy = { Retry: 'retry', EraseWorkspace: 'erase-workspace' } as const
+export const Remedy = {
+  Retry: 'retry',
+  EraseWorkspace: 'erase-workspace',
+  /** The site's data was cleared: nothing is left to lose, and a new page boots an empty workspace. */
+  StartFresh: 'start-fresh',
+} as const
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
 
 export const Wait = {

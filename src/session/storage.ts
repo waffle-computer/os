@@ -53,6 +53,10 @@ export function sentences(...parts: readonly (string | undefined)[]): string {
 
 const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'
 
+const CLEARED_MESSAGE = "The browser's data for this site was cleared."
+const UNSAVED = 'The files in Waffle OS are gone, including any that were not saved yet.'
+const CLEAR_BY_HAND =
+  "Clear this site's data once more in the browser's settings, then reload the page."
 interface Advice {
   readonly lead?: string
   readonly hint?: string
@@ -71,12 +75,6 @@ const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
     lead: "The browser is still holding this workspace's storage.",
     hint: 'Close every tab of this site and restart the browser, then retry.',
     remedy: Remedy.Retry,
-  },
-  // The browser broke this origin's storage, as Chromium does after site data is cleared under a
-  // page still using it. Only a browser restart clears it, so no remedy here can help.
-  [VfsErrorCode.StorageRestartRequired]: {
-    lead: "The browser's storage for this site stopped working.",
-    hint: 'Close every tab of this site and restart the browser.',
   },
   [VfsErrorCode.IoError]: { lead: 'Waffle OS storage failed.', remedy: Remedy.Retry },
   [VfsErrorCode.StorageUnavailable]: { hint: OPFS_HINT },
@@ -98,35 +96,71 @@ function classify(error: unknown): StorageVerdict | undefined {
   return { code: error.code, detail: `${error.detail.name}: ${error.detail.message}` }
 }
 
+export type FailureFields = Pick<State, 'message' | 'code' | 'detail' | 'remedy'>
+
+/** Broken storage that nothing may clear: it can still have files. */
+export const FILES_REMAIN: FailureFields = {
+  message:
+    "The browser's storage for this site stopped working, but it may still have files. " +
+    'Close every tab of this site and restart the browser, then retry.',
+  code: VfsErrorCode.StorageRestartRequired,
+  remedy: Remedy.Retry,
+}
+
+/** The site's data was cleared, so nothing that was stored is left. Only a new page starts again. */
+function cleared(verdict: StorageVerdict, ...more: readonly string[]): FailureFields {
+  return {
+    message: sentences(CLEARED_MESSAGE, ...more),
+    remedy: Remedy.StartFresh,
+    ...verdict,
+  }
+}
+
 /** The Failed state fields for a startup error: its code, the browser's text and a remedy. */
-export function failure(error: unknown): Pick<State, 'message' | 'code' | 'detail' | 'remedy'> {
+export function failure(error: unknown): FailureFields {
   const verdict = classify(error)
   if (!verdict) return { message: sentences(describe(error)) }
+  // Chromium breaks the site's storage when its data is cleared while a page creates files there.
+  if (verdict.code === VfsErrorCode.StorageRestartRequired) return cleared(verdict)
   const { lead, hint, remedy } = ADVICE[verdict.code] ?? {}
   const message = sentences(lead, describe(error), hint)
   return remedy ? { message, remedy, ...verdict } : { message, ...verdict }
 }
 
-type FailedLoss = Exclude<OwnerLossReason, typeof OwnerLossReason.Superseded>
-
-const LOSS_ADVICE: Record<FailedLoss, Required<Pick<Advice, 'lead' | 'hint'>>> = {
-  [OwnerLossReason.StorageLost]: {
-    lead: "This tab's Waffle OS storage is gone, for example because the site's data was cleared.",
-    hint: 'Retry to boot again.',
-  },
-  [OwnerLossReason.Fault]: {
-    lead: 'Waffle OS storage stopped working.',
-    hint: 'Retry to boot from the saved disk.',
-  },
+/** The Failed state fields for broken storage that was not cleared again, for `reason`. */
+export function repairFailure(reason: unknown): FailureFields {
+  const verdict = { code: VfsErrorCode.StorageRestartRequired, detail: describe(reason) }
+  return cleared(verdict, CLEAR_BY_HAND)
 }
 
-/** The Failed state fields for a runtime that lost its storage for a reason other than a successor. */
+/**
+ * Whether presence ended because this page is from before the site's data was cleared. Only the
+ * code tells: the runtime does not export the class of that error, which is no `VfsError`.
+ */
+export function isOutdated(error: Error): boolean {
+  return 'code' in error && error.code === VfsErrorCode.OwnerLost
+}
+
+type FailedLoss = Exclude<OwnerLossReason, typeof OwnerLossReason.Superseded>
+
+/**
+ * The Failed state fields for a runtime that lost its storage for a reason other than a successor.
+ * Under a system that `ran`, files that were not saved yet went with it.
+ */
 export function lossFailure(
   loss: OwnerLoss & { readonly reason: FailedLoss },
-): Required<Pick<State, 'message' | 'code' | 'detail' | 'remedy'>> {
-  const { lead, hint } = LOSS_ADVICE[loss.reason]
+  ran: boolean,
+): FailureFields {
+  if (loss.reason === OwnerLossReason.StorageLost) {
+    const verdict = { code: VfsErrorCode.OwnerLost, detail: loss.message }
+    return ran ? cleared(verdict, UNSAVED) : cleared(verdict)
+  }
   return {
-    message: sentences(lead, loss.message, hint),
+    message: sentences(
+      'Waffle OS storage stopped working.',
+      loss.message,
+      'Retry to boot from the saved disk.',
+    ),
     code: VfsErrorCode.OwnerLost,
     detail: loss.message,
     remedy: Remedy.Retry,

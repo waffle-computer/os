@@ -33,6 +33,7 @@ import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
+import { StorageRepair } from '../../src/session/site-data'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = new VfsError(
@@ -40,6 +41,11 @@ export const busy = new VfsError(
   'waffle-vfs-opfs',
   'Workspace is open in another owner',
 )
+
+/** What the fixture's site records in `events`. */
+export const REPAIR = 'repair storage'
+export const RELOAD = 'reload page'
+export const REMEMBER_FILES = 'remember files'
 
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
 afterEach(async () => {
@@ -674,6 +680,20 @@ export function fixture(
       presences.push(presence)
       return presence
     },
+    site: {
+      rememberFiles() {
+        events.push(REMEMBER_FILES)
+      },
+      async repairStorage() {
+        events.push(REPAIR)
+        return StorageRepair.Cleared
+      },
+      // As a page that is on its way out: nothing settles any more.
+      reload() {
+        events.push(RELOAD)
+        return new Promise<never>(() => {})
+      },
+    },
   }
   const session = new Session(platform, prepareImage)
   return {
@@ -694,4 +714,14 @@ export function fixture(
     presences,
     presenceControl,
   }
+}
+
+/** Open with a presence that waits for the test to say who leads. */
+export async function joining(harness: ReturnType<typeof fixture>) {
+  harness.presenceControl.autoStart = false
+  const opened = harness.session.open()
+  // The session joins on its next turn.
+  for (let turn = 0; turn < 10 && !harness.presences.length; turn++) await Promise.resolve()
+  const presence = harness.presences.at(-1)!
+  return { opened, presence }
 }

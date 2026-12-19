@@ -41,6 +41,7 @@ const RecoveryAction = {
   Boot: 'boot',
   Retry: 'retry',
   Erase: 'erase',
+  StartFresh: 'start-fresh',
   Dismiss: 'dismiss',
 } as const
 
@@ -85,6 +86,8 @@ export interface RecoveryActions {
   reopen(): void
   /** Erases a damaged workspace, then boots an empty one. */
   eraseWorkspace(): void
+  /** Starts an empty workspace after the browser's data for the site was cleared. */
+  startFresh(): void
   /** Retries a failed home reset (`true`) or closes the session (`false`). */
   settleFailedReset(retry: boolean): Promise<void>
   /** Prints an error on the console. */
@@ -204,10 +207,12 @@ export class Recovery {
   }
 
   /**
-   * Retry always, on Enter. A damaged workspace also offers to erase it: a button only, never a
-   * key, since erasing cannot be undone.
+   * Retry on Enter. A damaged workspace also offers to erase it: a button only, never a key, since
+   * erasing cannot be undone. Once the site's data was cleared nothing is left to retry or lose,
+   * so Enter starts fresh.
    */
   #remedies(state: State): BannerAction[] {
+    if (state.remedy === Remedy.StartFresh) return [this.#startFreshAction()]
     const retry = this.#retryAction(RecoveryAction.Retry)
     if (state.remedy !== Remedy.EraseWorkspace) return [retry]
     const erase: BannerAction = {
@@ -280,6 +285,16 @@ export class Recovery {
         onClick: () => this.#actions.reopen(),
       },
     ])
+  }
+
+  #startFreshAction(): BannerAction {
+    return {
+      id: RecoveryAction.StartFresh,
+      label: 'Start fresh',
+      primary: true,
+      commands: [BannerCommand.Accept],
+      onClick: () => this.#actions.startFresh(),
+    }
   }
 
   #retryAction(id: string): BannerAction {

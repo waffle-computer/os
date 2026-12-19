@@ -2,13 +2,12 @@ import { expect, type BrowserContext, type Page } from '@playwright/test'
 import { VfsErrorCode } from '@waffle-os/runtime'
 import { Phase, Remedy, Wait } from '../../src/session/state'
 import { NOTICE } from '../../src/ui/recovery'
-import { confirmBar, current, expectNoHostPrompt, open, ready, test } from './workspace'
+import { confirmBar, current, expectNoHostPrompt, open, ready, test, volumePath } from './workspace'
 
 const OTHER_TAB = 'another tab'
 const MISSING = '/storage-handoff-helper'
 const STATUS_LOG = '__statusLog'
 const STALE_WORKER = '__staleHandleWorker'
-const WORKSPACE_DIR = ['waffle-disks', 'waffle-os'] as const
 const HelperReply = { Held: 'held', Released: 'released', Removed: 'removed' } as const
 const HelperCommand = { Release: 'release' } as const
 // Two 20 s handoff budgets (the first attempt and its one automatic retry) plus boot.
@@ -59,6 +58,11 @@ async function settled(page: Page) {
   }))
 }
 
+/** The volume's file as errors name it; only storage made since a clear has a suffix. */
+function heldFile(file: string) {
+  return new RegExp(`waffle-disks(-[^/ ]+)?/waffle-os/${file}`)
+}
+
 function phase(page: Page) {
   return expect.poll(async () => (await settled(page).catch(() => undefined))?.phase, {
     timeout: SETTLE_TIMEOUT_MS,
@@ -104,7 +108,13 @@ async function holdHandle(helper: Page, file: string) {
         worker.postMessage(file)
       })
     },
-    { file, dir: WORKSPACE_DIR, reply: HelperReply, command: HelperCommand, key: STALE_WORKER },
+    {
+      file,
+      dir: await volumePath(helper),
+      reply: HelperReply,
+      command: HelperCommand,
+      key: STALE_WORKER,
+    },
   )
 }
 
@@ -141,7 +151,7 @@ async function removeMeta(helper: Page) {
         }
       }
     },
-    { dir: WORKSPACE_DIR, removed: HelperReply.Removed },
+    { dir: await volumePath(helper), removed: HelperReply.Removed },
   )
 }
 
@@ -160,7 +170,7 @@ async function expectHandoffTimeout(app: Page, file: string) {
   expect(state.remedy).toBe(Remedy.Retry)
   expect(state.detail).toContain('NoModificationAllowedError: ')
   expect(state.message).toContain(state.detail)
-  expect(state.message).toContain(`waffle-disks/waffle-os/${file}`)
+  expect(state.message).toMatch(heldFile(file))
   expect(state.message).toContain('restart the browser')
   await expect(app.getByRole('status')).toContainText('NoModificationAllowedError')
   // The failure is one error banner that retries; nothing is offered for erasing.
@@ -181,9 +191,9 @@ async function bootPastStaleHandle(context: BrowserContext, page: Page, file: st
   const app = await context.newPage()
   await app.goto('/')
   await untilHandoffWait(app)
-  expect((await settled(app)).message).toContain(`waffle-disks/waffle-os/${file}`)
+  expect((await settled(app)).message).toMatch(heldFile(file))
   // The wait is shown in the bar, never written into a terminal.
-  await expect(confirmBar(app, 'waiting')).toContainText(`waffle-disks/waffle-os/${file}`)
+  await expect(confirmBar(app, 'waiting')).toContainText(heldFile(file))
   await expectNoHostPrompt(app)
   return app
 }
@@ -240,66 +250,15 @@ test('clearing all site data under a stale handle and reloading at once reaches 
   await expectNoOtherTabBlamed(page)
 })
 
-const PROBE_FILE = 'probe'
-const CHROMIUM_STALE_STATE = 'the state had changed since it was read from disk'
-const RESTART_BROWSER = 'Close every tab of this site and restart the browser.'
-
-// A running workspace opens extent files as it writes, through directory handles from before any
-// clear. Chromium 159 breaks the origin's OPFS when such a handle creates a file after all site
-// data is cleared: every later directory create fails with `InvalidStateError` until the browser
-// restarts, and retrying does not help. The runtime reports that as `STORAGE_RESTART_REQUIRED`, so
-// the reload tells the user to restart the browser, offers no remedy, shows the browser's text and
-// never claims another tab holds the workspace. This is a Chromium bug: if Chromium fixes it, the
-// create no longer breaks OPFS and this test should expect Ready instead.
-test('an OPFS create through a handle from before clearing all site data asks for a browser restart', async ({
-  context,
-  page,
-}) => {
-  await recordStatus(context)
-  await open(page)
-  const staleDirectory = await page.evaluateHandle(async (dir) => {
-    let directory = await navigator.storage.getDirectory()
-    for (const name of dir) directory = await directory.getDirectoryHandle(name)
-    return directory
-  }, WORKSPACE_DIR)
-  await clearSiteData(context, page, 'all')
-  const created = await staleDirectory.evaluate(
-    (directory, file) =>
-      directory.getFileHandle(file, { create: true }).then(
-        () => 'created',
-        (error: unknown) => (error as DOMException).name,
-      ),
-    PROBE_FILE,
-  )
-  await staleDirectory.dispose()
-  expect(created).toBe('NotFoundError')
-
-  await page.reload({ waitUntil: 'commit' })
-  await phase(page).toBe(Phase.Failed)
-  const state = await settled(page)
-  expect(state.code).toBe(VfsErrorCode.StorageRestartRequired)
-  expect(state.remedy).toBeUndefined()
-  expect(state.detail).toContain('InvalidStateError: ')
-  expect(state.detail).toContain(CHROMIUM_STALE_STATE)
-  expect(state.message).toContain(state.detail)
-  expect(state.message).toContain(RESTART_BROWSER)
-  const banner = confirmBar(page, 'error')
-  await expect(banner).toContainText(CHROMIUM_STALE_STATE)
-  await expect(banner).toContainText(RESTART_BROWSER)
-  await expect(banner.getByRole('button', { name: 'Erase workspace' })).toHaveCount(0)
-  await expectNoHostPrompt(page)
-  await expectNoOtherTabBlamed(page)
-})
-
-// Chromium keeps the lock of a sync access handle open while `file_systems` is cleared without
-// the rest of the storage key, until the browser restarts, so no wait can reach Ready here.
-test('clearing site data the way DevTools does and reloading reports the held file', async ({
+// Chromium keeps the lock of a sync access handle that was open while only `file_systems` was cleared,
+// until the browser restarts. New storage has other paths, so the lock holds nobody up.
+test('clearing site data the way DevTools does and reloading reaches Ready', async ({
   context,
   page,
 }) => {
   await clearSiteDataAndReload(context, page, DEVTOOLS_STORAGE_TYPES)
-  await untilHandoffWait(page)
-  await expectHandoffTimeout(page, 'meta')
+  await ready(page)
+  await expectNoOtherTabBlamed(page)
 })
 
 test('a workspace with extents but no meta offers erase, which boots an empty workspace', async ({

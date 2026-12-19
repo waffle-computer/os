@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process'
 import { copyFile, cp, mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -27,6 +28,7 @@ const SIDECAR_BR = '.br'
 const SIDECAR_GZ = '.gz'
 const BINARY_COMPRESSIBLE_EXTENSIONS: ReadonlySet<string> = new Set(['.wasm'])
 
+const execFileAsync = promisify(execFile)
 const brotliCompressAsync = promisify(brotliCompress)
 const gzipAsync = promisify(gzip)
 
@@ -181,6 +183,11 @@ async function precompressTree(distDir: string): Promise<void> {
   await Promise.all(workers)
 }
 
+/** The preview runs away from this repository, so its server takes everything it imports along. */
+async function bundleServer(source: string, target: string): Promise<void> {
+  await execFileAsync('bun', ['build', source, '--target=bun', `--outfile=${target}`])
+}
+
 export async function stagePreview(
   options: StagePreviewOptions,
 ): Promise<StagedDemoManifest | undefined> {
@@ -196,7 +203,7 @@ export async function stagePreview(
   if ((await readdir(target)).length) throw new Error('Choose an empty preview directory.')
   const targetDist = join(target, 'dist')
   await cp(sourceDir, targetDist, { recursive: true })
-  await copyFile(serverScript, join(target, 'server.ts'))
+  await bundleServer(serverScript, join(target, 'server.ts'))
   const manifest = demosDir
     ? await stageDemos(demosDir, targetDist, maxWasmBytes, maxManifestBytes)
     : undefined
