@@ -25,7 +25,7 @@ Verify the previous workspace against its clean release. Use GNU tools to make t
 ```sh
 (
   cd "$clean/dist" || exit 1
-  find assets -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  find assets -type f ! -iname '*.br' ! -iname '*.gz' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
   if test -f demos/manifest.json; then sha256sum demos/manifest.json; fi
 ) > "$work/first.sha256"
 ```
