@@ -1,8 +1,7 @@
 import { expect } from '@playwright/test'
-import { current, open, ready, reset, test } from './workspace'
+import { current, open, ready, reset, test, TOTAL_PROGRAMS } from './workspace'
 
 const archive = '**/python-stdlib.tgz'
-const TOTAL_PROGRAMS = 46
 
 test('bad archive bytes never publish Python and can be retried', async ({ page }) => {
   test.setTimeout(180_000)

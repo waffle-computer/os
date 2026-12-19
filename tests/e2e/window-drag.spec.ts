@@ -225,6 +225,31 @@ test('Floating: a window follows the pointer, and stays where it is let go', asy
   await expect(announcement(page)).toHaveText(/ moved$/)
 })
 
+test('Floating: a terminal under a dragged window shows as soon as it is uncovered', async ({
+  page,
+}) => {
+  // There is no room for a cascade, so the third window opens right over the second.
+  await page.setViewportSize({ width: 700, height: 530 })
+  const desktop = await openDesktop(page)
+  const second = await openTerminalWindow(page, desktop)
+  const third = await openTerminalWindow(page, desktop)
+  const covered = windowFrame(page, second).locator('canvas')
+  await expect(covered).toBeHidden()
+
+  await take(page, third, 80)
+  await expect(covered).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expectNoDrag(page)
+  await expect(covered).toBeHidden()
+  await page.mouse.up()
+
+  await take(page, third, 80)
+  await expect(covered).toBeVisible()
+  await page.mouse.up()
+  await expectNoDrag(page)
+  await expect(covered).toBeVisible()
+})
+
 test('Alt+Shift drags a window from inside its app, which sees no press', async ({ page }) => {
   const desktop = await openDesktop(page)
   const client = await openClient(page)

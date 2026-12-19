@@ -56,6 +56,7 @@ function fallOut(px: number): Keyframe[] {
 
 export class WindowMotion {
   readonly #reduced: MediaQueryList | null
+  readonly #entering = new WeakSet<HTMLElement>()
   readonly #slides = new WeakMap<object, Animation>()
 
   constructor(doc: Document) {
@@ -79,7 +80,19 @@ export class WindowMotion {
       risePx === 0 ? FADE_IN : riseIn(risePx),
       WindowMotionConst.EnterMs,
     )
-    if (animation) animation.onfinish = done
+    if (!animation) return
+    this.#entering.add(el)
+    const settle = () => {
+      this.#entering.delete(el)
+      done()
+    }
+    animation.onfinish = settle
+    animation.oncancel = settle
+  }
+
+  /** While fading or sliding, the final rectangle cannot establish coverage in either direction. */
+  moving(el: HTMLElement): boolean {
+    return this.#entering.has(el) || this.#slides.has(el)
   }
 
   /**
@@ -119,8 +132,9 @@ export class WindowMotion {
   /** Ends a running slide at once: the frame jumps to its base position. */
   stopSlide(el: HTMLElement): void {
     el.classList.remove(LANDING_CLASS)
-    this.#slides.get(el)?.cancel()
+    const slide = this.#slides.get(el)
     this.#slides.delete(el)
+    slide?.cancel()
   }
 
   /** Slides `el` from `from` (relative to its new base position) to the base position. */
@@ -150,10 +164,13 @@ export class WindowMotion {
     )
     if (!animation) return false
     this.#slides.set(el, animation)
-    animation.onfinish = () => {
+    const settle = () => {
+      if (this.#slides.get(el) !== animation) return
       this.stopSlide(el)
       done()
     }
+    animation.onfinish = settle
+    animation.oncancel = settle
     return true
   }
 

@@ -18,6 +18,7 @@ import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../s
 import type { HeldWindow } from '../sensors/pointer'
 import { withShortcut } from '../sensors/shortcuts'
 import { describeReport } from './announce'
+import { updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import type { CardFooter } from './card-frames'
 import { PhoneView, type PhoneClock } from './phone'
@@ -453,6 +454,7 @@ export class FrameView {
     })
     this.#drag = drag
     layer.dataset.wmDragging = DRAGGING
+    this.#updateCoverage()
     this.#actions.held(id)
     return this.#heldBy(drag)
   }
@@ -561,11 +563,26 @@ export class FrameView {
     // Each slide starts where its frame was on screen, before the strip under it jumped.
     for (const { el, from } of pass.slides) {
       const start = { x: from.x + scrolled, y: from.y }
-      this.#motion.slide(el, start, () => this.#actions.layoutApplied())
+      this.#motion.slide(el, start, () => this.#settled())
     }
     if (landing) this.#comeDown(landing, scrolled)
     this.#phone.render(frame, output)
     if (wrote || landing) this.#actions.layoutApplied()
+    this.#updateCoverage()
+  }
+
+  #settled(): void {
+    this.#updateCoverage()
+    this.#actions.layoutApplied()
+  }
+
+  /** The pointer moves the window it holds without a render, so that one counts as moving. */
+  #updateCoverage(): void {
+    updateCoverage(
+      this.#frames.values(),
+      (frame) => frame === this.#drag?.element || this.#motion.moving(frame),
+      this.#output?.presentation === Presentation.Single,
+    )
   }
 
   /** Brings the window that was let go from where it was drawn to its place, unless it closed. */
@@ -575,9 +592,7 @@ export class FrameView {
     drag.letGo()
     const { rect } = view
     const start = { x: from.x - rect.x + scrolled, y: from.y - rect.y }
-    this.#motion.land(drag.element, start, from.width / rect.width, () =>
-      this.#actions.layoutApplied(),
-    )
+    this.#motion.land(drag.element, start, from.width / rect.width, () => this.#settled())
   }
 
   /** Moves the strip if this frame does, or owes it while the pointer is down. */
@@ -646,7 +661,7 @@ export class FrameView {
   /** A phone's strip draws where a window is, so there a new one only fades in. */
   #enter(frame: HTMLElement, pass: RenderPass): void {
     const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
-    this.#motion.enter(frame, rise, () => this.#actions.layoutApplied())
+    this.#motion.enter(frame, rise, () => this.#settled())
   }
 
   /** Where the frame is drawn now relative to its new base position (`nodes.view`). */
