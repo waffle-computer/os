@@ -33,6 +33,8 @@ export const Wait = {
   PreviousOwner: 'previous-owner',
   /** Booting: a page that does not answer, likely suspended, has held the workspace for seconds. */
   SuspendedLeader: 'suspended-leader',
+  /** Booting: a tab from before the site's data was cleared may still have its files open. */
+  OldPage: 'old-page',
   /** Following: the leading tab is still starting. */
   Leader: 'leader',
   /** Following: the leading tab runs another version of Waffle OS. */

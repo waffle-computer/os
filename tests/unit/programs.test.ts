@@ -83,7 +83,6 @@ async function bootUnitsFixture() {
     },
     archiveUrl: 'https://unit.test/python-stdlib.tgz',
     archive: {
-      cpython: '0'.repeat(40),
       argv0: '/cross-build/wasm32-wasip1/python.wasm',
       sha256: '0'.repeat(64),
       compressedBytes: 0,

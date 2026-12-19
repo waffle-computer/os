@@ -5,11 +5,19 @@ import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } fro
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { current, holdAsset, open, ready, reset, test, watchLookups } from './workspace'
+import {
+  current,
+  holdAsset,
+  open,
+  ready,
+  reset,
+  test,
+  TOTAL_PROGRAMS,
+  watchLookups,
+} from './workspace'
 
 test.use(SLOW_TAPS)
 
-const TOTAL_PROGRAMS = 46
 const MISSING_ONE = TOTAL_PROGRAMS - 1
 const WESTON_ENV = 'WESTON_SIMPLE_SHM_WASM'
 const TRIANGLE_ENV = 'WAFFLE_WGPU_TRIANGLE_WASM'

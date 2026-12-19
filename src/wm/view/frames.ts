@@ -15,6 +15,7 @@ import { WmShortcut, type WmShortcutValue } from '../sensors/catalogue'
 import { hitPart, isControlPart, markPart, WmPart, type WmPartValue } from '../sensors/parts'
 import { withShortcut } from '../sensors/shortcuts'
 import { describeReport } from './announce'
+import { updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import type { CardFooter } from './card-frames'
 import { PhoneView, type PhoneClock } from './phone'
@@ -442,10 +443,24 @@ export class FrameView {
     // Each slide starts where its frame was on screen, before the strip under it jumped.
     for (const { el, from } of pass.slides) {
       const start = { x: from.x + scrolled, y: from.y }
-      this.#motion.slide(el, start, () => this.#actions.layoutApplied())
+      this.#motion.slide(el, start, () => this.#settled())
     }
     this.#phone.render(frame, output)
     if (wrote) this.#actions.layoutApplied()
+    this.#updateCoverage()
+  }
+
+  #settled(): void {
+    this.#updateCoverage()
+    this.#actions.layoutApplied()
+  }
+
+  #updateCoverage(): void {
+    updateCoverage(
+      this.#frames.values(),
+      this.#motion,
+      this.#output?.presentation === Presentation.Single,
+    )
   }
 
   #applyOutput(output: OutputView, prev: OutputView | null): boolean {
@@ -513,7 +528,7 @@ export class FrameView {
   /** A phone's strip draws where a window is, so there a new one only fades in. */
   #enter(frame: HTMLElement, pass: RenderPass): void {
     const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
-    this.#motion.enter(frame, rise, () => this.#actions.layoutApplied())
+    this.#motion.enter(frame, rise, () => this.#settled())
   }
 
   /** Where the frame is drawn now relative to its new base position (`nodes.view`). */
