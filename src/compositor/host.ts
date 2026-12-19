@@ -422,6 +422,14 @@ export class CompositorHost {
     return this.#ime.enabled && this.#ime.focused
   }
 
+  /** WM selection survives a visit to a host control. Fresh input follows actual DOM focus. */
+  acceptsInput(target: EventTarget | null): boolean {
+    const win = this.#focusedWayland
+    if (this.#disposed || !win || target !== win.surfaceHost.ownerDocument.activeElement)
+      return false
+    return target === win.surfaceHost || target === this.#ime.element
+  }
+
   get focusedWindowId(): string | null {
     return this.#focusedWayland?.windowId ?? null
   }
@@ -804,7 +812,7 @@ export class CompositorHost {
     doc.addEventListener(
       'paste',
       (event) => {
-        if (!this.#focusedWayland) return
+        if (!this.acceptsInput(event.target)) return
         const text = event.clipboardData?.getData('text/plain')
         if (typeof text === 'string') {
           this.importHostClipboardText(text)
@@ -815,8 +823,8 @@ export class CompositorHost {
     )
     doc.addEventListener(
       'copy',
-      () => {
-        if (!this.#focusedWayland) return
+      (event) => {
+        if (!this.acceptsInput(event.target)) return
         void this.exportSelectionToHostClipboard()
       },
       { signal },
@@ -1015,7 +1023,9 @@ export class CompositorHost {
     this.#textInputStates.set(event.connectionGen, event)
     const focused = this.#focusedWayland
     const isFocused = focused?.connectionGen === event.connectionGen
-    this.#ime.updateState(event, isFocused)
+    const target = focused?.surfaceHost.ownerDocument.activeElement ?? null
+    const ownsFocus = this.acceptsInput(target)
+    this.#ime.updateState(event, isFocused, ownsFocus)
     if (!isFocused || !focused) return
     this.#syncImeOrigin(focused)
     if (event.surfaceId === focused.surfaceId) this.#settleTextField(focused, event.enabled)

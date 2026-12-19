@@ -73,7 +73,7 @@ export class ImeBridge {
     return this.#activeConnectionGen
   }
 
-  updateState(event: TextInputStateEvent, isWindowFocused: boolean): void {
+  updateState(event: TextInputStateEvent, isWindowFocused: boolean, takeFocus = true): void {
     if (!event.enabled || event.surfaceId === null) {
       if (this.#activeConnectionGen === event.connectionGen) {
         this.deactivate()
@@ -90,7 +90,7 @@ export class ImeBridge {
     this.#activeSurfaceId = event.surfaceId
     this.#enabled = true
     this.#positionTextarea()
-    this.focus()
+    if (takeFocus) this.focus()
   }
 
   focus(): void {
@@ -143,9 +143,17 @@ export class ImeBridge {
 
   #bindListeners(signal: AbortSignal): void {
     this.#textarea.addEventListener(
+      'blur',
+      () => {
+        this.#composing = false
+        this.#awaitsCharacter = false
+      },
+      { signal },
+    )
+    this.#textarea.addEventListener(
       'compositionstart',
       () => {
-        if (!this.#enabled) return
+        if (!this.focused || !this.#enabled) return
         this.#composing = true
       },
       { signal },
@@ -153,7 +161,7 @@ export class ImeBridge {
     this.#textarea.addEventListener(
       'compositionupdate',
       (event) => {
-        if (!this.#enabled || this.#activeConnectionGen === null) return
+        if (!this.focused || !this.#enabled || this.#activeConnectionGen === null) return
         this.#composing = true
         const text = event.data ?? this.#textarea.value
         const commit = this.#session.emitPreedit(this.#focusGen, text, text.length)
@@ -165,7 +173,7 @@ export class ImeBridge {
       'compositionend',
       (event) => {
         this.#composing = false
-        if (!this.#enabled || this.#activeConnectionGen === null) return
+        if (!this.focused || !this.#enabled || this.#activeConnectionGen === null) return
         const text = event.data ?? this.#textarea.value
         this.#textarea.value = ''
         const commit = this.#session.emitCommit(this.#focusGen, text)
@@ -193,7 +201,13 @@ export class ImeBridge {
         }
         const text = inputEvent.data ?? this.#textarea.value
         this.#textarea.value = ''
-        if (!this.#enabled || this.#activeConnectionGen === null || text.length === 0) return
+        if (
+          !this.focused ||
+          !this.#enabled ||
+          this.#activeConnectionGen === null ||
+          text.length === 0
+        )
+          return
         const commit = this.#session.emitCommit(this.#focusGen, text)
         if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
       },

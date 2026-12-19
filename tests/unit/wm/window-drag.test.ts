@@ -65,7 +65,9 @@ function layerOf(h: ViewHarness): FakeElement {
 }
 
 const marks = (h: ViewHarness, name: string) =>
-  layerOf(h).children.filter((el) => el.classList.contains(name))
+  layerOf(h)
+    .findFirst((el) => el.classList.contains('wos-wm-marks'))!
+    .children.filter((el) => el.classList.contains(name))
 const outline = (h: ViewHarness) => marks(h, 'wos-wm-outline')[0] ?? null
 const hint = (h: ViewHarness) =>
   marks(h, 'wos-wm-hint').find((el) => el.classList.contains('is-shown')) ?? null

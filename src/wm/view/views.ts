@@ -104,6 +104,7 @@ export class WmViews {
     if (this.#mounts.get(id) !== element) return
     this.#mounts.delete(id)
     this.#registered.delete(element)
+    for (const view of this.#views.values()) view.retireMount(id, element)
   }
 
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void {
@@ -150,9 +151,14 @@ export class WmViews {
     return attach(engine, id, doc, signal, (lifetime) => {
       const view = this.#createView(id, root, lifetime)
       this.#views.set(id, view)
-      const output = presentations(lifetime, ({ footer }, binding) => {
-        view.present(footer, this.#cardLook, binding)
-        const keys = this.#bindDocument(doc, id, view, binding)
+      const output = presentations(lifetime, (parts, binding) => {
+        const roots = [root].concat(parts.inputRoots ?? [])
+        if (roots.some((el) => el.ownerDocument !== doc))
+          throw new Error('Input root in another document')
+        view.present(parts.footer, this.#cardLook, binding)
+        const keys = this.#bindDocument(doc, id, view, binding, roots, parts.pageKeys ?? false)
+        view.decorate(parts, keys, binding)
+        binding.throwIfAborted()
         view.render(engine.frame.get(), true)
         return keys
       })
@@ -197,7 +203,6 @@ export class WmViews {
         newTerminal: () => this.#options.onNewTerminal(),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
-        shortcut: (command) => this.keymap.label(command),
       },
       {
         requestFrame: (callback) => clock.requestFrame(callback),
@@ -218,7 +223,14 @@ export class WmViews {
     return false
   }
 
-  #bindDocument(doc: Document, outputId: string, view: FrameView, signal: AbortSignal): HostedKeys {
+  #bindDocument(
+    doc: Document,
+    outputId: string,
+    view: FrameView,
+    signal: AbortSignal,
+    roots: readonly HTMLElement[],
+    pageKeys: boolean,
+  ): HostedKeys {
     const { engine, clock } = this.#options
     new LayerSensor(doc, engine, this.layerElements, signal)
     const timers = this.#options.timers ?? windowTimers(doc)
@@ -229,6 +241,9 @@ export class WmViews {
       {
         engine,
         output: outputId,
+        roots,
+        pageKeys,
+        layers: this.layerElements,
         drags: [
           pointer,
           {
@@ -272,11 +287,13 @@ export class WmViews {
   #pointerWindows(view: FrameView, signal: AbortSignal): PointerWindows {
     const { frame: output } = this.#options.engine
     return {
+      hit: (target) => view.hit(target),
       draggable: (id) => draggable(output.get(), id),
-      lift: (id, press, pointer) => {
+      lift: (hit, press, pointer) => {
         // A window is picked up from where it is now, not from where it was a frame ago.
         output.flush()
-        return signal.aborted ? null : view.lift(id, press, pointer)
+        if (signal.aborted || view.hit(hit.element) !== hit) return null
+        return view.lift(hit.windowId, press, pointer)
       },
       pressed: () => view.holdStrip(),
       released: (panned) => view.releaseStrip(panned),

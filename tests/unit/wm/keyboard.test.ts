@@ -35,9 +35,15 @@ interface ClientLog {
   blurs: number
 }
 
-function fakeClient(result: KeyForwardResultValue): { client: KeyboardClient; log: ClientLog } {
+function fakeClient(
+  h: ViewHarness,
+  result: KeyForwardResultValue,
+): { client: KeyboardClient; log: ClientLog } {
   const log: ClientLog = { downs: [], ups: [], blurs: 0 }
+  const surface = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+  surface.focus()
   const client: KeyboardClient = {
+    acceptsInput: (target) => target === (surface as unknown as EventTarget),
     keyDown: (event) => {
       log.downs.push(event.code)
       return result
@@ -87,7 +93,7 @@ function withWindows(init?: ViewHarnessInit): ViewHarness {
 /** Windows with a consuming Wayland client focused and the given layers open. */
 function withClient(...layers: LayerEntry[]): { h: ViewHarness; log: ClientLog } {
   const h = withWindows()
-  const { client, log } = fakeClient(KeyForwardResult.Consumed)
+  const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
   h.client = client
   h.engine.run(layers.map((entry) => ({ kind: WmCommandKind.OpenLayer, layer: entry })))
   return { h, log }
@@ -97,7 +103,7 @@ describe('KeyboardRouter', () => {
   test('WM chords run engine commands and swallow their keyup', () => {
     const h = withWindows()
     expect(h.engine.focusedId).toBe('wl-1')
-    const { client, log } = fakeClient(KeyForwardResult.Consumed)
+    const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
     h.client = client
 
     const next = press(h, { ...CHORD, code: 'KeyL', key: 'L' })
@@ -167,7 +173,7 @@ describe('KeyboardRouter', () => {
 
   test('IME composition passes through untouched, even Escape over an open layer', () => {
     const h = withWindows()
-    const { client, log } = fakeClient(KeyForwardResult.Consumed)
+    const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
     h.client = client
     h.engine.run([
       { kind: WmCommandKind.OpenLayer, layer: layer('menu', LayerKind.Launcher, true) },
@@ -196,7 +202,7 @@ describe('KeyboardRouter', () => {
       [KeyForwardResult.Ignored, false, false],
     ]
     for (const [result, prevented, stopped] of cases) {
-      const { client, log } = fakeClient(result)
+      const { client, log } = fakeClient(h, result)
       h.client = client
       const { down, up } = press(h, { key: 'a', code: 'KeyA' })
       expect(log.downs).toEqual(['KeyA'])
@@ -206,7 +212,7 @@ describe('KeyboardRouter', () => {
       expect(up.defaultPrevented).toBe(result !== KeyForwardResult.Ignored)
     }
 
-    const { client, log } = fakeClient(KeyForwardResult.Consumed)
+    const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
     h.client = client
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'term-1' }])
     const toTerminal = press(h, { key: 'a', code: 'KeyA' })
@@ -271,7 +277,7 @@ describe('KeyboardRouter', () => {
 
   test('window blur releases the client keyboard and forgets swallowed keys', () => {
     const h = withWindows()
-    const { client, log } = fakeClient(KeyForwardResult.Consumed)
+    const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
     h.client = client
     key(h, 'keydown', { ...CHORD, code: 'KeyL', key: 'L' })
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
@@ -313,21 +319,19 @@ function attachScope(h: ViewHarness): Pick<Scope, 'keys' | 'element' | 'calls'> 
     calls.push(command)
     return true
   }
-  const node = keys.dispatcher.createNode({
-    parent: keys.root,
+  const element = h.doc.createElement('div')
+  h.doc.body.append(element)
+  keys.scope(element as unknown as HTMLElement, {
+    bindings: [
+      { keys: 'Escape', command: ScopeCommand.Escape, context: SCOPE_CONTEXT },
+      { keys: 'A', command: ScopeCommand.Key, context: SCOPE_CONTEXT },
+    ],
     context: SCOPE_CONTEXT,
     commands: {
       [ScopeCommand.Escape]: record(ScopeCommand.Escape),
       [ScopeCommand.Key]: record(ScopeCommand.Key),
     },
   })
-  const element = h.doc.createElement('div')
-  h.doc.body.append(element)
-  keys.dispatcher.attachElement(node, element as unknown as HTMLElement)
-  keys.addKeymap([
-    { keys: 'Escape', command: ScopeCommand.Escape, context: SCOPE_CONTEXT },
-    { keys: 'A', command: ScopeCommand.Key, context: SCOPE_CONTEXT },
-  ])
   element.focus()
   return { keys, element, calls }
 }
@@ -377,11 +381,13 @@ describe('KeyboardRouter priority with hosted scopes', () => {
     expect(log.downs).toEqual([])
     expect(log.ups).toEqual([])
 
-    // Unbound keys, and the same key from outside the scope, still reach the client.
+    // Unbound keys stay with the control. Only the selected surface admits guest presses.
     press(h, { key: 'b', code: 'KeyB' })
-    h.doc.body.focus()
+    h.frameOf('wl-1')
+      .findFirst((el) => el.tagName === 'CANVAS')!
+      .focus()
     press(h, { key: 'a', code: 'KeyA' })
-    expect(log.downs).toEqual(['KeyB', 'KeyA'])
+    expect(log.downs).toEqual(['KeyA'])
     expect(calls).toEqual([ScopeCommand.Key])
   })
 
@@ -420,10 +426,10 @@ describe('KeyboardRouter priority with hosted scopes', () => {
       h.doc.pointerLockElement = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')
     press(h, { key: 'Escape', code: 'Escape' })
 
-    // The second stroke no longer completes the chord; it is an ordinary key for the client.
+    // The second stroke no longer completes the chord and stays with the scope.
     press(h, { ctrlKey: true, key: 'c', code: 'KeyC' })
     expect(calls).toEqual([])
-    expect(log.downs.at(-1)).toBe('KeyC')
+    expect(log.downs).not.toContain('KeyC')
   })
 
   test('the auto-repeat of a held window manager chord is swallowed, not run again', () => {
@@ -447,7 +453,7 @@ describe('KeyboardRouter priority with hosted scopes', () => {
     remove()
     press(h, { key: 'b', code: 'KeyB' })
     expect(calls).toEqual([ScopeCommand.Key])
-    expect(log.downs).toEqual(['KeyB'])
+    expect(log.downs).toEqual([])
   })
 })
 
@@ -465,7 +471,7 @@ describe('On a Mac', () => {
 
   function onMac(): { h: ViewHarness; log: ClientLog } {
     const h = withWindows({ platform: 'mac' })
-    const { client, log } = fakeClient(KeyForwardResult.Consumed)
+    const { client, log } = fakeClient(h, KeyForwardResult.Consumed)
     h.client = client
     return { h, log }
   }
@@ -622,4 +628,156 @@ test('retiring the binding releases held client keys exactly once through blur',
   expect(log.downs).toEqual(['KeyX'])
   expect(log.blurs).toBe(1)
   expect(log.ups).toEqual([])
+})
+
+test('a registered overlay owns keys and nested presses only while its layer is open', () => {
+  const { h, log } = withClient()
+  const menu = layer('menu', LayerKind.Launcher, true)
+  const owner = new AbortController()
+  const popover = h.doc.createElement('div')
+  const icon = h.doc.createElement('span')
+  h.doc.body.append(popover)
+  popover.append(icon)
+  const register = () =>
+    h.views.registerLayerElement(menu.id, popover as unknown as HTMLElement, owner.signal)
+  register()
+  expect(register).toThrow()
+  icon.focus()
+  const chord = { ...CHORD, code: 'Enter', key: 'Enter' }
+  expect(press(h, chord).down.defaultPrevented).toBe(false)
+  h.engine.run([{ kind: WmCommandKind.OpenLayer, layer: menu }])
+  icon.dispatchEvent(new FakeEvent('pointerdown'))
+  expect(h.engine.layers).toEqual([menu])
+  expect(press(h, chord).down.defaultPrevented).toBe(true)
+  expect(h.newTerminals).toBe(1)
+  expect(log.downs).toEqual([])
+  owner.abort()
+  expect(press(h, { key: 'Escape', code: 'Escape' }).down.defaultPrevented).toBe(false)
+  icon.dispatchEvent(new FakeEvent('pointerdown'))
+  expect(h.engine.layers).toEqual([])
+  h.abort.abort()
+})
+
+test('a sibling pointer lock has no claim on the selected guest keyboard', () => {
+  const { h, log } = withClient(layer('menu', LayerKind.Launcher, true))
+  const other = h.doc.createElement('canvas')
+  h.doc.body.append(other)
+  other.focus()
+  h.doc.pointerLockElement = other
+  expect(press(h, { key: 'Escape', code: 'Escape' }).down.defaultPrevented).toBe(false)
+  expect(h.engine.layers).toHaveLength(1)
+  expect(log.downs).toEqual([])
+  h.abort.abort()
+})
+
+describe('shortcut ownership by focus node', () => {
+  function controls() {
+    const h = createViews()
+    h.mount(addTerminal('client'))
+    const keys = h.views.keys(h.doc as unknown as Document)!
+    const control = () => {
+      const el = h.doc.createElement('button')
+      h.root.append(el)
+      return el as unknown as HTMLElement
+    }
+    const stroke = (code: string) => press(h, { code, key: code }).down.defaultPrevented
+    return { h, keys, control, stroke }
+  }
+
+  test('a context-free binding for a root command stays under its own element and aliases', () => {
+    const { h, keys, control, stroke } = controls()
+    const one = control()
+    const alias = control()
+    const two = control()
+    const scope = keys.scope(one, { bindings: [{ keys: 'F8', command: WmShortcut.CloseFocused }] })
+    const detach = scope.attach(alias)
+    two.focus()
+    expect(stroke('F8')).toBe(false)
+    expect(h.log.closes).toEqual([])
+    alias.focus()
+    expect(stroke('F8')).toBe(true)
+    detach()
+    expect(stroke('F8')).toBe(false)
+    one.focus()
+    expect(stroke('F8')).toBe(true)
+    expect(h.log.closes).toEqual(['client', 'client'])
+    h.abort.abort()
+  })
+
+  test('two instances can reuse one entry without sharing their other bindings', () => {
+    const { h, keys, control, stroke } = controls()
+    const shared = { keys: 'F7', command: ScopeCommand.Key, context: SCOPE_CONTEXT }
+    const calls: string[] = []
+    const counter = (code: string) => {
+      const element = control()
+      const scope = keys.scope(element, {
+        context: SCOPE_CONTEXT,
+        commands: {
+          [ScopeCommand.Key]: () => {
+            calls.push(code)
+          },
+        },
+        bindings: [{ ...shared, keys: code }, shared],
+      })
+      return { element, scope }
+    }
+    const a = counter('F8')
+    const b = counter('F9')
+    expect(keys.label(ScopeCommand.Key)).toBe('F8')
+    const remove = keys.addKeymap([{ ...shared, keys: 'F10' }])
+    for (const key of ['F8', 'F9', 'F7', 'F10']) {
+      a.element.focus()
+      stroke(key)
+      b.element.focus()
+      stroke(key)
+    }
+    expect(calls).toEqual(['F8', 'F9', 'F8', 'F9', 'F8', 'F9'])
+    a.scope.dispose()
+    expect(keys.label(ScopeCommand.Key)).toBe('F9')
+    expect(stroke('F7')).toBe(true)
+    remove()
+    expect(stroke('F10')).toBe(false)
+    b.scope.dispose()
+    expect(keys.label(ScopeCommand.Key)).toBeNull()
+    h.abort.abort()
+  })
+
+  test('an unavailable scope cannot swallow a chord prefix', () => {
+    const { h, keys, control, stroke } = controls()
+    const one = control()
+    const two = control()
+    keys.scope(one, { bindings: [{ keys: 'F6 F7', command: WmShortcut.NewTerminal }] })
+    two.focus()
+    expect(stroke('F6')).toBe(false)
+    one.focus()
+    expect(stroke('F6')).toBe(true)
+    expect(stroke('F7')).toBe(true)
+    expect(h.newTerminals).toBe(1)
+    h.abort.abort()
+  })
+
+  test('a local clear or unbind leaves a global remap intact in other scopes', () => {
+    const { h, keys, control, stroke } = controls()
+    const one = control()
+    const two = control()
+    const shared = { keys: 'F7', command: WmShortcut.NewTerminal }
+    const remove = keys.addKeymap([shared, { ...shared, keys: 'F8' }])
+    keys.scope(one, {
+      bindings: [
+        { keys: 'F7', command: null },
+        { keys: 'F8', unbind: shared.command },
+      ],
+    })
+    keys.scope(two, { bindings: [] })
+    one.focus()
+    expect(stroke('F7')).toBe(false)
+    expect(stroke('F8')).toBe(false)
+    two.focus()
+    expect(stroke('F7')).toBe(true)
+    expect(stroke('F8')).toBe(true)
+    expect(h.newTerminals).toBe(2)
+    remove()
+    expect(stroke('F7')).toBe(false)
+    h.abort.abort()
+  })
 })

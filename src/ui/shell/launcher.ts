@@ -263,21 +263,16 @@ export class Launcher {
       (command: LauncherCommandValue): CommandHandler<KeyboardEvent> =>
       (event) =>
         this.#move(command, event.source?.target ?? null)
-    const node = keys.dispatcher.createNode({
-      parent: keys.root,
-      context: LAUNCHER_CONTEXT,
-      commands: Object.fromEntries(
-        Object.values(LauncherCommand).map((command) => [command, move(command)]),
-      ),
-    })
-    const release = [keys.addKeymap(LAUNCHER_KEYMAP), keys.dispatcher.attachElement(node, menu)]
-    signal.addEventListener(
-      'abort',
-      () => {
-        for (const done of release) done()
-        node.remove()
+    keys.scope(
+      menu,
+      {
+        bindings: LAUNCHER_KEYMAP,
+        context: LAUNCHER_CONTEXT,
+        commands: Object.fromEntries(
+          Object.values(LauncherCommand).map((command) => [command, move(command)]),
+        ),
       },
-      { once: true },
+      signal,
     )
   }
 

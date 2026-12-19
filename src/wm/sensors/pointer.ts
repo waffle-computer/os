@@ -2,7 +2,7 @@ import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contr
 import { WmCommandKind, type BeginResizeCommand, type WmCommand } from '../engine/commands'
 import type { Point } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
-import { hitPart, isControlPart, WmPart, type PartHit, type PartNode } from './parts'
+import { isAction, PART_CLICK, WmPart, type PartHit } from './parts'
 
 /** Activation constraints for window drags (dnd-kit `PointerSensor` style). */
 export const PointerActivation = {
@@ -20,7 +20,7 @@ export const PointerDomEvent = {
   PointerUp: 'pointerup',
   PointerCancel: 'pointercancel',
   MouseDown: 'mousedown',
-  Click: 'click',
+  Click: PART_CLICK,
   ContextMenu: 'contextmenu',
   Wheel: 'wheel',
   VisibilityChange: 'visibilitychange',
@@ -72,12 +72,13 @@ export interface HeldWindow {
 
 /** The windows on screen, as the pointer moves them. */
 export interface PointerWindows {
+  hit(target: EventTarget | null): PartHit | null
   draggable(id: string): boolean
   /**
-   * Picks up window `id` for the pointer that pressed it at `press` and is at `pointer` now; `null`
+   * Picks up the window under the original registration at `press`, now at `pointer`; `null`
    * when it can't move where it is.
    */
-  lift(id: string, press: Point, pointer: Point): HeldWindow | null
+  lift(hit: PartHit, press: Point, pointer: Point): HeldWindow | null
   /** The pointer is down in window `id`: what is under it stays there until `released`. */
   pressed(id: string): void
   /** The pointer is up, or the browser took it to pan with (`panned`). */
@@ -115,7 +116,7 @@ type DragStartValue = (typeof DragStart)[keyof typeof DragStart]
 interface PendingGesture {
   readonly phase: typeof GesturePhase.Pending
   readonly pointerId: number
-  readonly windowId: string
+  readonly hit: PartHit
   readonly press: Point
   readonly start: DragStartValue
   /** A touch stays with what it pressed; a mouse or pen goes to the window it holds. */
@@ -159,7 +160,7 @@ interface TrackedPointer {
   readonly touch: boolean
   readonly press: Point
   /** Only a press observed by this binding can activate its retained frame part. */
-  part: PartNode | null
+  hit: PartHit | null
   at: Point
   down: boolean
 }
@@ -216,10 +217,6 @@ function distance(from: Point, to: Point): number {
   return Math.hypot(to.x - from.x, to.y - from.y)
 }
 
-function asCaptureTarget(node: PartNode): CaptureTarget {
-  return node as unknown as CaptureTarget
-}
-
 /**
  * Everything a pointer does to the windows of one document: focus on press, window drags with
  * activation constraints, edge resizes with rAF-coalesced deltas flushed in the same frame, and
@@ -239,7 +236,7 @@ export class PointerSensor implements EventListenerObject {
   #grab: Grab | null = null
   #suppressClickIn: string | null = null
   /** Clicks this binding admitted in capture, keyed by the part that can act on them. */
-  readonly #clicks = new WeakMap<PartNode, MouseEvent>()
+  readonly #clicks = new WeakMap<PartHit, MouseEvent>()
   #disposed = false
 
   constructor(doc: Document, options: PointerSensorOptions, signal: AbortSignal) {
@@ -330,14 +327,23 @@ export class PointerSensor implements EventListenerObject {
    */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean {
     const tracked = this.#tracked
-    if (this.#disposed || this.#locked || !tracked?.down || this.#gesture) return false
+    if (
+      this.#disposed ||
+      this.#locked ||
+      !tracked?.down ||
+      tracked.hit?.part !== WmPart.Body ||
+      tracked.hit.windowId !== windowId ||
+      this.#windows.hit(tracked.hit.element) !== tracked.hit ||
+      this.#gesture
+    )
+      return false
     if (edge !== null) {
       const begin = { kind: WmCommandKind.BeginResize, id: windowId, edge }
       return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
     }
     if (!this.#windows.draggable(windowId)) return false
-    const { pointerId, press, touch, at } = tracked
-    const pending = this.#pend({ pointerId, windowId, press, touch, start: DragStart.Distance })
+    const { pointerId, press, touch, at, hit } = tracked
+    const pending = this.#pend({ pointerId, hit, press, touch, start: DragStart.Distance })
     this.#checkDistance(pending, at)
     return true
   }
@@ -365,7 +371,7 @@ export class PointerSensor implements EventListenerObject {
       at,
       press: at,
       down: start && down,
-      part: down ? (hit?.element ?? null) : null,
+      hit: down ? (hit ?? null) : null,
     }
   }
 
@@ -374,13 +380,13 @@ export class PointerSensor implements EventListenerObject {
       if (this.#grab?.pointerId === event.pointerId) event.stopPropagation()
       return
     }
-    const hit = hitPart(event.target)
+    const hit = this.#windows.hit(event.target)
     this.#track(event, event.button === DomPointer.PrimaryButton, hit)
     this.#suppressClickIn = null
     // One that another pointer still holds down goes on.
     if (!this.#grab?.down || this.#grab.pointerId === event.pointerId) this.#grab = null
-    if (!hit) return
-    if (isControlPart(hit.part)) {
+    if (!hit || hit.part === WmPart.Control) return
+    if (isAction(hit.part)) {
       event.preventDefault()
       return
     }
@@ -401,13 +407,7 @@ export class PointerSensor implements EventListenerObject {
     }
     if (resizes) {
       const begin = { kind: WmCommandKind.BeginResize, id: hit.windowId, edge: hit.edge }
-      this.#beginResize(
-        begin,
-        commands,
-        event.pointerId,
-        pointOf(event),
-        asCaptureTarget(hit.element),
-      )
+      this.#beginResize(begin, commands, event.pointerId, pointOf(event), hit.element)
       return
     }
     if (commands.length > 0) this.#run(commands)
@@ -415,7 +415,7 @@ export class PointerSensor implements EventListenerObject {
     const press = pointOf(event)
     if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
     const start = touch ? DragStart.Hold : DragStart.Distance
-    this.#pend({ pointerId, windowId: hit.windowId, press, touch, start })
+    this.#pend({ pointerId, hit, press, touch, start })
   }
 
   /** Alt+Shift takes a window by any part of it, where it can be dragged. */
@@ -464,11 +464,14 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /** The press is a drag: the window follows the pointer from now on. */
-  #lift({ pointerId, windowId, press, touch }: PendingGesture, at: Point): void {
+  #lift({ pointerId, hit, press, touch }: PendingGesture, at: Point): void {
     this.#gesture = null
-    const window = this.#windows.lift(windowId, press, at)
-    if (!window || this.#disposed) return
-    this.#gesture = { phase: GesturePhase.Held, pointerId, windowId, window }
+    if (this.#windows.hit(hit.element) !== hit) return
+    const window = this.#windows.lift(hit, press, at)
+    if (!window?.held || this.#disposed) return
+    // The host can retire the pressed role while handling pickup.
+    if (this.#windows.hit(hit.element) !== hit) return window.putBack()
+    this.#gesture = { phase: GesturePhase.Held, pointerId, windowId: hit.windowId, window }
     if (!touch) this.#capture(window.element, pointerId)
   }
 
@@ -659,8 +662,8 @@ export class PointerSensor implements EventListenerObject {
    */
   #touchTitleFocus(event: PointerEvent): WmCommand[] {
     if (!isTouch(event) || this.#pressed !== event.pointerId) return []
-    const hit = hitPart(event.target)
-    if (hit?.part !== WmPart.Title || this.#tracked?.part !== hit.element) return []
+    const hit = this.#windows.hit(event.target)
+    if (hit?.part !== WmPart.Title || this.#tracked?.hit !== hit) return []
     if (this.#suppressClickIn === hit.windowId) return []
     if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return []
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
@@ -693,12 +696,20 @@ export class PointerSensor implements EventListenerObject {
     this.#grab = null
   }
 
+  /** Padding is the body itself or its direct terminal mount. */
+  #isPadding(event: Event, hit: PartHit): boolean {
+    if (hit.part !== WmPart.Body) return false
+    const target = event.target as Node
+    if (target !== hit.element && target.parentElement !== hit.element) return false
+    return this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
+  }
+
   #onMouseDown(event: Event): void {
-    const hit = hitPart(event.target)
+    const hit = this.#windows.hit(event.target)
     if (!hit) return
     const chrome = hit.part === WmPart.Title || hit.part === WmPart.Edge
     // Compatibility mousedown on chrome or terminal padding must not blur the focused input.
-    const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
+    const padding = this.#isPadding(event, hit)
     const grabbed = this.#fromGrab
     if (grabbed) event.stopPropagation()
     if (chrome || padding || grabbed) event.preventDefault()
@@ -725,7 +736,7 @@ export class PointerSensor implements EventListenerObject {
    * produced no click of its own.
    */
   #onClick(event: MouseEvent): void {
-    const hit = hitPart(event.target)
+    const hit = this.#windows.hit(event.target)
     const grabbed = this.#fromGrab
     const suppressed = this.#suppressClickIn
     this.#suppressClickIn = null
@@ -734,30 +745,30 @@ export class PointerSensor implements EventListenerObject {
     const { detail } = event
     const pointer = detail !== 0
     // A retained button or terminal padding can still receive the previous binding's click.
-    const padding = hit.direct && this.#engine.get(hit.windowId)?.kind === WindowKind.Terminal
-    const control = isControlPart(hit.part)
-    const pressed = this.#tracked?.part === hit.element
+    const padding = this.#isPadding(event, hit)
+    const control = hit.part === WmPart.Control || isAction(hit.part)
+    const pressed = this.#tracked?.hit === hit
     const missed = (control || padding) && !pressed
-    if (pointer && this.#tracked) this.#tracked.part = null
+    if (pointer && this.#tracked) this.#tracked.hit = null
     if (pointer && (grabbed || suppressed === hit.windowId || missed)) {
       event.preventDefault()
       event.stopPropagation()
       return
     }
-    if (control) this.#clicks.set(hit.element, event)
+    if (control) this.#clicks.set(hit, event)
     if (hit.part === WmPart.Title && pressed) {
-      const first = this.#clicks.get(hit.element)
+      const first = this.#clicks.get(hit)
       if (detail === DomPointer.FirstClick || first?.detail === DomPointer.FirstClick) {
-        this.#clicks.set(hit.element, event)
+        this.#clicks.set(hit, event)
       }
     }
     if (padding) this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
   }
 
-  /** The host can replace the binding between document capture and activation on the layer. */
+  /** The host can replace the binding between document capture and activation. */
   takeActivation(event: MouseEvent, hit: PartHit): boolean {
-    const click = this.#clicks.get(hit.element)
-    this.#clicks.delete(hit.element)
+    const click = this.#clicks.get(hit)
+    this.#clicks.delete(hit)
     if (hit.part === WmPart.Title) return click?.detail === DomPointer.SecondClick
     return click === event
   }

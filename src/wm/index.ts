@@ -51,8 +51,24 @@ export {
   type WmKeyContextValue,
   type WmShortcutValue,
 } from './sensors/catalogue'
-export { Keymap, SHELL_KEY_CONTEXT, withShortcut, type HostedKeys } from './sensors/shortcuts'
+export {
+  Keymap,
+  SHELL_KEY_CONTEXT,
+  withShortcut,
+  type HostedKeys,
+  type KeyScope,
+  type KeyScopeOptions,
+} from './sensors/shortcuts'
 export { PointerActivation, type SensorTimers } from './sensors/pointer'
+export type { FrameBindings } from './sensors/parts'
+export type {
+  FrameContext,
+  FrameBuilder,
+  FrameKeys,
+  WmPartView,
+  DragHint,
+  DragHintBuilder,
+} from './view/decoration'
 export type { WmOutput, WmParts } from './view/attachment'
 export type { CardFooter } from './view/card-frames'
 export type { WindowPlace } from './view/frames'

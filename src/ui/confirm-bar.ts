@@ -1,5 +1,5 @@
-import type { FocusNode, KeymapEntry } from '@shaulavo/hotkeys'
-import type { HostedKeys } from '../wm'
+import type { KeymapEntry } from '@shaulavo/hotkeys'
+import type { HostedKeys, KeyScope } from '../wm'
 
 export const CONFIRM_BUSY_CODE = 'EBUSY'
 
@@ -100,10 +100,8 @@ export class ConfirmBar {
   readonly #actionsEl: HTMLElement
   readonly #doc: Document
   readonly #layers: ConfirmLayers
-  readonly #keys: HostedKeys
-  readonly #node: FocusNode<KeyboardEvent>
+  readonly #scope: KeyScope
   readonly #onHide?: () => void
-  readonly #releaseKeys: (() => void)[] = []
   #nextToken = 1
   #active?: ActiveConfirmation
   /** Out of sight while a confirmation is pending. */
@@ -122,7 +120,6 @@ export class ConfirmBar {
   ) {
     this.#doc = parent.ownerDocument
     this.#layers = layers
-    this.#keys = keys
     this.#onHide = onHide
     const bar = this.#doc.createElement('div')
     bar.className = 'wos-confirm-bar'
@@ -145,19 +142,14 @@ export class ConfirmBar {
 
     bar.append(copy, actionsEl)
     parent.insertBefore(bar, before)
-    this.#node = keys.dispatcher.createNode({
-      parent: keys.root,
+    this.#scope = keys.scope(bar, {
+      bindings: BANNER_KEYMAP,
       context: BANNER_CONTEXT,
       commands: {
         [BannerCommand.Accept]: (event) => this.#runKey(BannerCommand.Accept, event.source),
         [BannerCommand.Retry]: (event) => this.#runKey(BannerCommand.Retry, event.source),
       },
     })
-    this.#releaseKeys.push(
-      keys.addKeymap(BANNER_KEYMAP),
-      keys.dispatcher.attachElement(this.#node, bar),
-    )
-
     this.#root = bar
     this.#titleEl = titleEl
     this.#detailEl = detailEl
@@ -226,8 +218,7 @@ export class ConfirmBar {
 
   dispose(): void {
     this.cancelAll()
-    for (const release of this.#releaseKeys.splice(0)) release()
-    this.#node.remove()
+    this.#scope.dispose()
     this.#root.remove()
   }
 
@@ -295,9 +286,8 @@ export class ConfirmBar {
    */
   #ownPageKeys(): void {
     this.#releasePageKeys()
-    const { dispatcher } = this.#keys
     const page = [this.#doc.body, this.#doc.documentElement]
-    this.#pageKeys = page.map((el) => dispatcher.attachElement(this.#node, el))
+    this.#pageKeys = page.map((el) => this.#scope.attach(el))
   }
 
   #releasePageKeys(): void {

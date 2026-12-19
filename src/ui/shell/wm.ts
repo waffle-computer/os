@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../wm/defaults'
 import type { CompositorWmPort } from '../../compositor/host'
 import {
   DismissReason,
@@ -74,6 +75,7 @@ export class ShellWm {
    */
   constructor(
     stage: HTMLElement,
+    main: HTMLElement,
     footer: CardFooter,
     shell: ShellModeValue,
     callbacks: ShellWmCallbacks,
@@ -121,7 +123,10 @@ export class ShellWm {
       placeOf: (windowId) => this.views.placeOf(windowId),
     }
     const output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
-    this.keys = output.present({ footer }, signal)
+    this.keys = output.present(
+      { ...defaultWindowParts, footer, inputRoots: [main], pageKeys: true },
+      signal,
+    )
     // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
     // without a window resize when either appears.
     const resize = new ResizeObserver(() => this.updateViewport())

@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../../src/wm/defaults'
 import {
   DEFAULT_VIEWPORT,
   DestinationKind,
@@ -317,7 +318,10 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
   const output = views.attachOutput(MAIN_OUTPUT, root as unknown as HTMLElement, abort.signal)
   const presentation = new AbortController()
   Object.assign(harness, { output, presentation })
-  output.present({ footer: fakeFooter(harness) }, presentation.signal)
+  output.present(
+    { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(harness) },
+    presentation.signal,
+  )
   harness.mount = (command) => {
     const mount = doc.createElement('div')
     const canvas = doc.createElement('canvas')

@@ -1,9 +1,21 @@
 import { ResizeEdge, type ResizeEdgeValue } from '../contract'
 
-/** The `data-wm-part` vocabulary that frame chrome carries and sensors read. */
+/** Bind committed elements. Each return value releases only that registration. */
+export interface FrameBindings {
+  title(element: HTMLElement): () => void
+  control(element: HTMLElement): () => void
+  close(element: HTMLElement): () => void
+  maximize(element: HTMLElement): () => void
+  fullscreen(element: HTMLElement): () => void
+  edge(element: HTMLElement, edge: Exclude<ResizeEdgeValue, typeof ResizeEdge.None>): () => void
+}
+
+export const PART_CLICK = 'click'
+
 export const WmPart = {
   Frame: 'frame',
   Title: 'title',
+  Control: 'control',
   Close: 'close',
   Maximize: 'maximize',
   Fullscreen: 'fullscreen',
@@ -13,71 +25,100 @@ export const WmPart = {
 
 export type WmPartValue = (typeof WmPart)[keyof typeof WmPart]
 
-/** Title-bar buttons: a press on one never focuses, raises or drags its window. */
-const CONTROL_PARTS: ReadonlySet<WmPartValue> = new Set([
-  WmPart.Close,
-  WmPart.Maximize,
-  WmPart.Fullscreen,
-])
-
-export function isControlPart(part: WmPartValue): boolean {
-  return CONTROL_PARTS.has(part)
+/** Window actions keep the client's DOM focus. A host control keeps native focus and editing. */
+export function isAction(part: WmPartValue): boolean {
+  return part === WmPart.Close || part === WmPart.Maximize || part === WmPart.Fullscreen
 }
 
-const PARTS: readonly string[] = Object.values(WmPart)
-const EDGES: readonly number[] = Object.values(ResizeEdge)
-
-/** The structural slice of an element that part lookup reads (fake DOMs in tests have it too). */
-export interface PartNode {
-  readonly dataset: DOMStringMap
-  readonly parentElement: PartNode | null
-}
-
+/** The same registration throughout a press, including on nested targets. */
 export interface PartHit {
   readonly windowId: string
   readonly part: WmPartValue
   readonly edge: ResizeEdgeValue
-  /** The press landed on the body itself or on the mount element directly inside it. */
-  readonly direct: boolean
-  /** The element carrying the innermost part. */
-  readonly element: PartNode
+  readonly element: HTMLElement
 }
 
-function isPartNode(target: unknown): target is PartNode {
-  return typeof target === 'object' && target !== null && 'dataset' in target
+interface Registration extends PartHit {
+  readonly slot: HTMLElement
+  readonly frame: HTMLElement
 }
 
-function partOf(node: PartNode): WmPartValue | null {
-  const part = node.dataset.wmPart
-  return part !== undefined && PARTS.includes(part) ? (part as WmPartValue) : null
+interface Slots {
+  readonly frame: HTMLElement
+  readonly bar: HTMLElement
+  readonly grips: HTMLElement
+  readonly body: HTMLElement
 }
 
-function edgeOf(node: PartNode): ResizeEdgeValue {
-  const edge = Number(node.dataset.wmEdge)
-  return EDGES.includes(edge) ? (edge as ResizeEdgeValue) : ResizeEdge.None
-}
+/** A single lookup for a presentation's document sensors and delegated frame events. */
+export class FrameTargets {
+  readonly #layer: HTMLElement
+  readonly #takeActivation: (event: MouseEvent, hit: PartHit) => boolean
+  readonly #refs = new WeakMap<Element, Registration>()
 
-/** Finds the frame part under an event target, or `null` outside window frames. */
-export function hitPart(target: EventTarget | null): PartHit | null {
-  if (!isPartNode(target)) return null
-  let inner: PartNode | null = null
-  let innerPart: WmPartValue | null = null
-  for (let node: PartNode | null = target; node; node = node.parentElement) {
-    const part = partOf(node)
-    if (part === null) continue
-    if (innerPart === null) {
-      inner = node
-      innerPart = part
-    }
-    if (part !== WmPart.Frame) continue
-    const windowId = node.dataset.windowId
-    if (windowId === undefined || !inner) return null
-    const direct = innerPart === WmPart.Body && (inner === target || target.parentElement === inner)
-    return { windowId, part: innerPart, edge: edgeOf(inner), direct, element: inner }
+  constructor(layer: HTMLElement, takeActivation: (event: MouseEvent, hit: PartHit) => boolean) {
+    this.#layer = layer
+    this.#takeActivation = takeActivation
   }
-  return null
-}
 
-export function markPart(el: HTMLElement, part: WmPartValue): void {
-  el.dataset.wmPart = part
+  bind(windowId: string, { frame, bar, grips, body }: Slots, signal: AbortSignal): FrameBindings {
+    const register = (
+      element: HTMLElement,
+      part: WmPartValue,
+      slot: HTMLElement,
+      edge: ResizeEdgeValue = ResizeEdge.None,
+    ) => {
+      signal.throwIfAborted()
+      if (!slot.contains(element)) throw new Error('Frame role outside its slot')
+      if (this.#refs.has(element)) throw new Error('Frame element already bound')
+      const ref = { windowId, part, edge, element, slot, frame }
+      this.#refs.set(element, ref)
+      const remove = () => {
+        signal.removeEventListener('abort', remove)
+        if (this.#refs.get(element) === ref) this.#refs.delete(element)
+      }
+      signal.addEventListener('abort', remove, { once: true })
+      return remove
+    }
+    register(frame, WmPart.Frame, frame)
+    register(body, WmPart.Body, body)
+    return {
+      title: (el) => register(el, WmPart.Title, bar),
+      control: (el) => this.#control(el, signal, register(el, WmPart.Control, bar)),
+      close: (el) => register(el, WmPart.Close, bar),
+      maximize: (el) => register(el, WmPart.Maximize, bar),
+      fullscreen: (el) => register(el, WmPart.Fullscreen, bar),
+      edge: (el, edge) => register(el, WmPart.Edge, grips, edge),
+    }
+  }
+
+  /** Native controls act at the target, before the layer can check the captured click. */
+  #control(el: HTMLElement, signal: AbortSignal, release: () => void): () => void {
+    const guard = (event: MouseEvent) => {
+      const hit = this.hit(event.target)
+      if (hit?.element !== el || this.#takeActivation(event, hit)) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    el.addEventListener(PART_CLICK, guard, { capture: true, signal })
+    return () => {
+      el.removeEventListener(PART_CLICK, guard, true)
+      release()
+    }
+  }
+
+  hit(target: EventTarget | null): PartHit | null {
+    if (!target || !('parentElement' in target) || !this.#layer.contains(target as Node))
+      return null
+    const start = target as HTMLElement
+    for (let el: HTMLElement | null = start; el && el !== this.#layer; el = el.parentElement) {
+      const ref = this.#refs.get(el)
+      if (!ref) continue
+      const { slot, frame } = ref
+      if (!slot.contains(el) || (slot !== frame && slot.parentElement !== frame)) return null
+      if (frame.parentElement !== this.#layer) return null
+      return ref
+    }
+    return null
+  }
 }

@@ -6,7 +6,63 @@
     <style>
       main {
         position: relative;
+        width: 1280px;
         height: 720px;
+      }
+
+      main article {
+        flex: 1;
+      }
+      .example-title {
+        display: flex;
+        align-items: center;
+        gap: min(1%, 6px);
+        height: 100%;
+        padding-inline: 8px 12px;
+        background: #224649;
+        user-select: none;
+      }
+      .example-title[data-active='true'] {
+        background: #226268;
+      }
+      .example-title strong {
+        flex: 1;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .example-title input {
+        box-sizing: border-box;
+        min-width: 0;
+        width: min(22%, 90px);
+        user-select: text;
+      }
+      .example-title button {
+        width: 24px;
+        height: 24px;
+        padding: 0;
+      }
+      .grip {
+        position: absolute;
+        inset: 0 0 0 auto;
+        width: 10px;
+        cursor: ew-resize;
+      }
+      .grip span {
+        display: block;
+        height: 100%;
+      }
+      .origin,
+      .destination {
+        position: absolute;
+        inset: 0 auto auto 0;
+        box-sizing: border-box;
+        border: 2px dashed #6bbbb8;
+      }
+      .destination {
+        z-index: 1001;
+        background: #224649aa;
+        text-align: center;
       }
     </style>
   </head>

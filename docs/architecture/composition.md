@@ -2,7 +2,7 @@
 
 Use `src/wm/core` for commands, effects, layout, snapshots and the frame clock. It runs under Bun without a document. A host that draws its own windows can use this entry alone. See the [tab strip](../../tests/consumers/tabs.ts) and its [entry point](../../tests/consumers/tabs-only.ts).
 
-`src/wm` re-exports the core and adds the browser binding, input helpers and hosted shortcuts. Import `src/wm/wm.css` for the built-in frames and phone picker. Both entries leave startup to the caller.
+`src/wm` re-exports the core and adds the browser binding, input helpers and hosted shortcuts. Import `src/wm/wm.css` for the frame slots, input rules and phone picker. The stock title, grips and drag marks use `src/wm/defaults` and `src/wm/defaults.css`. These entries leave startup to the caller.
 
 ## Show a window
 
@@ -16,8 +16,11 @@ import {
   WmEngine,
   WmViews,
   type FrameClock,
+  type FrameBuilder,
 } from './src/wm'
+import { defaultGrips, defaultWindowParts } from './src/wm/defaults'
 import './src/wm/wm.css'
+import './src/wm/defaults.css'
 
 export function showNotes(stage: HTMLElement, notes: HTMLElement) {
   const lifetime = new AbortController()
@@ -48,7 +51,10 @@ export function showNotes(stage: HTMLElement, notes: HTMLElement) {
     onLayoutApplied: noop,
     onWindowHeld: noop,
   })
-  const parts = { footer: { height: () => 0, picture: () => null, cover: noop } }
+  const parts = {
+    ...defaultWindowParts,
+    footer: { height: () => 0, picture: () => null, cover: noop },
+  }
   const output = views.attachOutput(MAIN_OUTPUT, stage, lifetime.signal)
   const presentation = new AbortController()
   const keys = output.present(parts, presentation.signal)
@@ -73,7 +79,51 @@ Choose `titleBarHeightPx` once when constructing the engine. The value is a posi
 
 Pass `contentConstraints` in client pixels to `AddWindow` and `UpdateWindow`. A missing field keeps the current limit. Zero restores the default. The engine converts these limits to floating frame sizes and stores floating rectangles in frame pixels. A floating window always reserves the full title and at least one client pixel, including when restored from a smaller frame. During a resize the size requested in a configure can differ from the last committed size on the screen.
 
-The outline sits outside the Wayland client. In Floating, resize grips take the outer 6 px of input along the sides and bottom. The client still paints there. The upper grips stay inside the title. On a one-pixel title, drag the middle to move the window or take either corner to resize it from above. Maximized windows have no grips.
+The outline sits outside the Wayland client. In Floating, the stock resize grips take the outer 6 px of input along the sides and bottom. The client still paints there. The upper grips stay inside the title. On a one-pixel title, drag the middle to move the window or take either corner to resize it from above. Maximized windows have no grips.
+
+## Replace the title
+
+A `FrameBuilder` mounts once for each window in the presentation. The window manager keeps its positioning box and client mount. Append controls to `bar` and absolutely positioned handles to `grips`. Each handle uses the window box as its containing block. The manager controls title height, client placement and transforms. It hides the grips when resizing is unavailable. Use an inset shadow for the separator. A top or bottom border can push the client down when the title is one pixel tall.
+
+```ts
+const myFrame: FrameBuilder = (context) => {
+  const { bar, bind } = context
+  const doc = bar.ownerDocument
+  const label = doc.createElement('strong')
+  const close = doc.createElement('button')
+  close.type = 'button'
+  close.style.cssFloat = 'inline-end'
+  close.textContent = 'Close'
+  bar.append(label, close)
+  bind.title(bar)
+  bind.close(close)
+  const removeGrips = defaultGrips(context)
+  return {
+    update(view) {
+      label.textContent = view.label
+      close.setAttribute('aria-label', `Close ${view.label}`)
+    },
+    dispose() {
+      removeGrips()
+      label.remove()
+      close.remove()
+    },
+  }
+}
+```
+
+The builder receives `window` at mount. Its returned view gets one immediate `update(window)`, then another when the record changes. Use `signal` to stop listeners as soon as the window retires. Its decoration can remain visible through an exit fade. The manager calls `dispose()` once when it removes the decoration. A new presentation sees the latest record even if the window changed while hidden.
+
+Bind committed refs wherever the framework creates them. Each call returns a function that removes that one binding. A second role on the same element or a ref outside its assigned slot fails. The innermost role wins, including on a button's icon. A pending drag needs the original registration and mount through pickup. Rebinding the same element ends the old press.
+
+| Binding                                                                  | Result                                                                                    |
+| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `bind.title(element)`                                                    | Press to focus, drag to move and double-click to maximize or restore.                     |
+| `bind.control(element)`                                                  | A native field, button or group keeps its own editing, activation and DOM focus.          |
+| `bind.maximize(button)`, `bind.fullscreen(button)`, `bind.close(button)` | A click runs the window action. Use native buttons for keyboard activation.               |
+| `bind.edge(handle, ResizeEdge.Right)`                                    | Resize from the named side or corner. The pointer sensor owns capture and final movement. |
+
+The [alternate frames](../../tests/consumers/frames.ts) show a custom title with stock grips, a nested right grip and a replacement `dragHint`. The latter mounts once with an inert `slot` and an abort signal. It receives `null` at rest. While dragging a column or tile it gets the original `outline`, the permitted `target` or `null`, whether dropping would `swap`, and whether the hint may `slide`. Draw the rectangles in strip coordinates. The manager already accounted for scrolling and the visible edges. The existing drag clock drives these changes. Keep layout reads and extra animation loops out of the painter.
 
 ## Replace or release
 
@@ -81,20 +131,28 @@ The outline sits outside the Wayland client. In Floating, resize grips take the 
 const app = showNotes(stage, notes)
 app.presentation.abort()
 const replacement = new AbortController()
-const keys = app.output.present(app.parts, replacement.signal)
+const keys = app.output.present({ ...app.parts, frame: myFrame }, replacement.signal)
 // At shutdown
 app.close()
 app.lifetime.abort()
 ```
 
 - `views.attachOutput(id, root, signal)` reserves an output ID on its engine and a document across browser bindings. It returns a `WmOutput`. A second attachment to either fails before installing elements or listeners.
-- `output.present(parts, signal)` draws the latest frame and returns that presentation's `HostedKeys`. Register scoped commands through its dispatcher. `addKeymap` returns an early removal function. Abort removes the remaining tables and the document's dispatcher. The footer supplies its height, an optional inert picture and a callback to cover or uncover the original.
+- `output.present(parts, signal)` draws the latest frame and returns that presentation's `HostedKeys`. Pass both builders and a footer. To keep only one stock part, import `defaultFrame` or `defaultDragHint`. The footer supplies its height, an optional inert picture and a callback to cover or uncover the original.
 - Aborting the presentation releases input, cancels motion, uncovers the footer and closes the picker. A drag makes no drop. An accepted resize ends at the last applied size, even when the first resizing frame triggered the abort. The retained layer stays hidden and inert while it follows placement. Its clients keep their mounts.
 - The host can abort inside `onWindowHeld` or a footer callback. A replacement can draw as soon as `abort()` returns. It ignores the old press and its trailing click. Keyboard activation and new presses work immediately.
 - `views.placeOf(id)` flushes the pending frame and returns the mount’s page coordinates at the current scroll position (`now`) and at the end of the scroll (`atRest`). The output tracks both while the presentation is absent. Popups hide with the layer and return when the host presents it again.
 - Aborting the output also ends its presentation, removes the layer and detaches mounts. The engine and windows survive. Use the same signal for both lifetimes if they always end together. Overlapping presentations and already aborted signals are rejected.
-- Register each element before `AddWindow`. After `RemoveWindow`, pass the original element to `unregisterMount(id, element)`. Late cleanup for a different element with the same ID leaves the replacement alone.
+- Register each element before `AddWindow`. After `RemoveWindow`, pass the original element to `unregisterMount(id, element)`. Unregistering ends frame input and shortcuts immediately. The decoration can still finish its exit animation. Late cleanup for a different element with the same ID leaves the replacement alone.
 
 A custom view subscribes to `engine.frame` with its own signal, then draws `engine.frame.get()` once. Ordinary writes share the next animation frame. An explicit `flush()` can deliver changes synchronously several times in one tick. Render the supplied frame and send commands from actions. The engine accepts one follow-up batch from effects. It rejects commands from effects of that follow-up.
 
 The [switching example](../../tests/consumers/switch.ts) releases the whole output to lend the same clients to tabs, then attaches the phone picker. Only the browser tests build these examples. Switching presentation sends no `AttachOutput`, `MoveToOutput` or `DetachOutput` command. Those commands change which logical outputs exist and where windows live.
+
+## Keyboard and focus
+
+Shortcuts work inside the stage, extra `inputRoots`, registered elements of open layers and hosted scopes. Use `pageKeys: true` when the application owns the otherwise unfocused page. This admits keys aimed directly at the body or document element. Other fields on the page keep their own keys. Pressing outside still dismisses an open menu. Escape can finish a drag even if DOM focus stayed elsewhere.
+
+Call `keys.scope(element, { context, bindings, commands }, signal?)` on the returned `HostedKeys`. A scope adds a child focus node to the existing dispatcher. Its bindings apply only when that node has focus, even if another scope uses the same context and command. `scope.attach(other)` returns an early removal function for another element. `scope.dispose()` removes the node, ties and table together. The signal or presentation ending does the same. For a control in a frame, `context.keys.scope(element, options)` automatically uses that frame's signal. Use `keys.label(command)` for platform labels. Use `keys.addKeymap(entries)` for shared remaps. It returns a function that removes them.
+
+A host control may have DOM focus while a Wayland window stays selected. `KeyboardClient.acceptsInput(target)` admits new presses at that client's focused surface or IME field. The compositor uses the same check for copy and paste. Its tracker matches releases of already delivered keys across focus changes and releases held keys on blur. Locked Escape still goes to the locked client.

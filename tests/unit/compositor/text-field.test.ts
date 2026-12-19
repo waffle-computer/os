@@ -202,6 +202,27 @@ describe('the page focus when an app gets the keyboard', () => {
     h.dispose()
   })
 
+  test('a late IME enable and cursor updates leave a host control in charge', async () => {
+    const { h, known } = await openApp('textarea')
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    const ime = document.activeElement
+    expect(h.host.acceptsInput(ime)).toBe(true)
+    const input = document.createElement('input')
+    input.focus()
+    says(h, true)
+    says(h, true)
+    expect(document.activeElement).toBe(input)
+    expect(known()).toBe(1)
+    expect(h.host.acceptsInput(input)).toBe(false)
+    expect(h.host.acceptsInput(ime)).toBe(false)
+    expect(h.host.imeActive).toBe(false)
+    h.host.restoreWindowDomFocus(WINDOW_ID)
+    expect(document.activeElement).toBe(ime)
+    expect(h.host.imeActive).toBe(true)
+    expect(h.host.acceptsInput(ime)).toBe(true)
+    h.dispose()
+  })
+
   test('is left alone when it has moved on before the app answers', async () => {
     const { h, known } = await openApp('textarea')
     h.host.handleWindowFocusChanged(WINDOW_ID)

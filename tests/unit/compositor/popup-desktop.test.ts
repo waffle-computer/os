@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
-import { XdgPositionerRequest } from '../../../src/compositor/index'
+import { beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { WorkerOutType, XdgPositionerRequest } from '../../../src/compositor/index'
 import { LayoutMode, MAIN_OUTPUT, WindowStateKey, WmCommandKind } from '../../../src/wm'
 import type { FakeElement } from '../wm/fake-dom'
 import { installPage, layer } from './page-harness'
@@ -113,6 +113,50 @@ describe('a popup of a window that moves', () => {
       expect(toldPlaces(page())).toEqual([OPENED_AT])
     },
   )
+
+  test('a placement read during reattachment restores the popup and IME origin once', async () => {
+    await openMenu()
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    const shown = { ...WINDOW, ...MENU }
+    await page().shows(shown)
+    const { host, mounts, engine, receive } = page().host
+    const [id, mount] = mounts.entries().next().value!
+    host.handleWindowFocusChanged(id)
+    const cursorRect = { x: 3, y: 7, width: 1, height: 18 }
+    receive({
+      type: WorkerOutType.TextInputState,
+      event: {
+        connectionGen: Number(mount.dataset.connection),
+        surfaceId: Id.Parent,
+        enabled: true,
+        cursorRect,
+      },
+    })
+    const ime = document.activeElement as HTMLElement
+    expect(ime.className).toBe('wos-ime-input')
+    const { x, y } = place()
+    expect(ime.style.top).toBe(`${y + cursorRect.y}px`)
+    const desk = desktop()
+    desk.firstPresentation.abort()
+    expect(page().screen()).toEqual({})
+    const shift = 20
+    desk.stageTop += shift
+    engine.run([{ kind: WmCommandKind.UpdateWindow, id, title: 'Changed while hidden' }])
+    const reported = spyOn(host, 'handleLayoutReported')
+    const current = { x, y: y + shift }
+    desk.present(undefined, () => ({
+      update() {
+        expect(desk.placeOf(id)?.now).toEqual(current)
+      },
+      dispose() {},
+    }))
+    desk.draw()
+    expect(reported).toHaveBeenCalledTimes(1)
+    expect(place()).toEqual(current)
+    expect(page().screen()).toEqual(shown)
+    expect(page().popupAt(Id.Child)).toEqual({ x: x + OPENED_AT.x, y: current.y + OPENED_AT.y })
+    expect(ime.style.top).toBe(`${current.y + cursorRect.y}px`)
+  })
 
   test('hides while the window is dragged, and its submenu too', async () => {
     await openMenu()

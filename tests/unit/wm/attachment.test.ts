@@ -1,3 +1,4 @@
+import { defaultWindowParts } from '../../../src/wm/defaults'
 import { expect, test } from 'bun:test'
 import {
   DEFAULT_VIEWPORT,
@@ -17,7 +18,10 @@ const boundKeys = (h: ViewHarness) => h.views.keys(h.doc as unknown as Document)
 
 function present(h: ViewHarness, output: WmOutput = h.output) {
   const abort = new AbortController()
-  const keys = output.present({ footer: fakeFooter(h) }, abort.signal)
+  const keys = output.present(
+    { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
+    abort.signal,
+  )
   expect(boundKeys(h)).toBe(keys)
   return { keys, abort }
 }
@@ -56,7 +60,12 @@ test('reserve the document and engine output independently, even between present
   expect(root.children.length + elsewhere.children.length).toBe(0)
   h.presentation.abort()
   expect(() => attach(h.views, 'second', root)).toThrow()
-  expect(() => h.output.present({ footer: fakeFooter(h) }, h.presentation.signal)).toThrow()
+  expect(() =>
+    h.output.present(
+      { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
+      h.presentation.signal,
+    ),
+  ).toThrow()
   h.abort.abort()
   expect(() => h.views.attachOutput(MAIN_OUTPUT, root, h.abort.signal)).toThrow()
   expect(() => present(h)).toThrow()
@@ -111,7 +120,9 @@ test('the first footer measurement can abort and replace its own presentation', 
       return 90
     },
   }
-  expect(() => h.output.present({ footer }, attempt.signal)).toThrow(DOMException)
+  expect(() =>
+    h.output.present({ ...defaultWindowParts, pageKeys: true, footer }, attempt.signal),
+  ).toThrow(DOMException)
   expect(replacement).toBeDefined()
   expect(boundKeys(h)).toBe(replacement!.keys)
   newTerminal(h)
@@ -142,7 +153,7 @@ test('the output stays reserved until the old footer finishes teardown', () => {
       }
     },
   }
-  h.output.present({ footer }, owner.signal)
+  h.output.present({ ...defaultWindowParts, pageKeys: true, footer }, owner.signal)
   h.views.toggleOverview()
   owner.abort()
   expect(rejected).toEqual(new Error('Output already presented'))
@@ -161,7 +172,9 @@ test('failed initial rendering unwinds the presentation and leaves a usable outp
     },
   }
   const attempt = new AbortController()
-  expect(() => h.output.present({ footer }, attempt.signal)).toThrow('no footer')
+  expect(() =>
+    h.output.present({ ...defaultWindowParts, pageKeys: true, footer }, attempt.signal),
+  ).toThrow('no footer')
   expect(boundKeys(h)).toBeUndefined()
   const live = present(h)
   attempt.abort()
