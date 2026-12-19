@@ -1,0 +1,66 @@
+import { describe, expect, test } from 'bun:test'
+import { PointerLockOutcome } from '../../../src/compositor'
+import { WorkerInType, WorkerOutType } from '../../../src/compositor/worker-protocol'
+import { FakeEvent, type FakeElement } from '../wm/fake-dom'
+import {
+  createHostHarness,
+  installHostGlobals,
+  mapToplevel,
+  WINDOW_ID,
+  type HostHarness,
+} from './host-harness'
+
+const LOCK = { connectionGen: 1, token: 1, surfaceId: 10, surfaceIncarnation: 1 }
+const INSIDE = { clientX: 32, clientY: 32 }
+
+describe('A window with a locked pointer', () => {
+  installHostGlobals()
+
+  /** Opens the window, and locks the pointer in it as the browser does. */
+  async function lockPointer(h: HostHarness) {
+    await mapToplevel(h)
+    const root = h.mounts.get(WINDOW_ID) as unknown as FakeElement
+    const canvas = root.children[0]!
+    const doc = h.overlay.ownerDocument as unknown as FakeElement['ownerDocument']
+    const requestPointerLock = async () => {
+      doc.pointerLockElement = canvas
+    }
+    const endLock = () => {
+      doc.pointerLockElement = null
+    }
+    Object.assign(canvas, { requestPointerLock })
+    Object.assign(doc, { exitPointerLock: endLock })
+    canvas.dispatchEvent(new FakeEvent('pointerover', INSIDE))
+    h.deliver({ type: WorkerOutType.PointerLockRequest, ...LOCK })
+    await h.flush()
+    expect(h.posted.at(-1)).toMatchObject({ outcome: PointerLockOutcome.Locked })
+    h.posted.length = 0
+    return { root, canvas, endLock }
+  }
+
+  test('reports the end of the lock before input that the browser sends ahead of it', async () => {
+    const h = createHostHarness()
+    const { root, canvas, endLock } = await lockPointer(h)
+    endLock()
+    root.dispatchEvent(new FakeEvent('pointerleave', INSIDE))
+    canvas.dispatchEvent(new FakeEvent('pointerover', INSIDE))
+    expect(h.posted).toEqual([
+      expect.objectContaining({
+        type: WorkerInType.PointerLockOutcome,
+        token: LOCK.token,
+        outcome: PointerLockOutcome.Released,
+      }),
+      expect.objectContaining({ type: WorkerInType.PointerLeave }),
+      expect.objectContaining({ type: WorkerInType.PointerEnter }),
+    ])
+    h.dispose()
+  })
+
+  test('does not end the lock when there is input in it', async () => {
+    const h = createHostHarness()
+    const { canvas } = await lockPointer(h)
+    canvas.dispatchEvent(new FakeEvent('pointermove', INSIDE))
+    expect(h.posted).toEqual([expect.objectContaining({ type: WorkerInType.PointerMotion })])
+    h.dispose()
+  })
+})
