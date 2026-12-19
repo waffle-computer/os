@@ -265,6 +265,8 @@ export class Session {
   private stopped = false
   /** This page cannot run the workspace again: only a new page can, so every start loads one. */
   private outdated = false
+  /** This page ran or followed a system, so it may be from before a clear that nobody told it of. */
+  private lived = false
   /** Two starts in a row found the site's storage broken, the second right after the first. */
   private brokenTwice = false
   /** The boot under way inside a presence start; closing waits for it. */
@@ -333,6 +335,7 @@ export class Session {
    */
   private publish(state: State): void {
     this.snapshot = state
+    if (state.phase === Phase.Ready || state.phase === Phase.Following) this.lived = true
     const settles = !state.closing && SETTLED.includes(state.phase)
     if (settles) {
       this.transition = undefined
@@ -900,7 +903,12 @@ export class Session {
 
   private afterLoss({ ran }: Attempt, { reason, message }: OwnerLoss): void {
     if (reason !== OwnerLossReason.Superseded) {
-      this.publish({ phase: Phase.Failed, ...lossFailure({ reason, message }, ran) })
+      const failed = lossFailure({ reason, message }, ran)
+      this.publish({ phase: Phase.Failed, ...failed })
+      // Such a start runs nothing, so a new page takes over by itself. That page has not lived yet:
+      // if its own start fails the same way, it says so instead of loading again and again.
+      if (reason === OwnerLossReason.Fault && !ran && this.lived)
+        void this.startInNewPage(RELOADING_MESSAGE, failed)
       return
     }
     this.restart = SUPERSEDED_MESSAGE

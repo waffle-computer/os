@@ -340,12 +340,39 @@ test('a running page that another page tells of the clear closes and offers the 
 
 // In Chromium a page from before a clear that nobody told of it loses its kernel Worker at startup,
 // each time it tries. The files may be fine, so it is a fault, but only a new page gets past it.
-test('a kernel Worker lost before the system ran makes Retry load a new page', async () => {
-  const harness = fixture()
+/** How a start ends in a Chromium page from before a clear that nobody told it of. */
+function loseEveryStart(harness: Harness): void {
   harness.fs.ready = async () => {
     lose(harness, { reason: OwnerLossReason.Fault, message: 'The kernel Worker exited' })
     throw new Error('The kernel Worker exited')
   }
+}
+
+test('a page that ran a system before loads again by itself when its next start cannot work', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  await harness.session.close()
+  loseEveryStart(harness)
+  void harness.session.open()
+  await until(() => count(harness, RELOAD) === 1)
+  expect(harness.session.state.phase).toBe(Phase.Booting)
+  await idle()
+  expect(count(harness, RELOAD)).toBe(1)
+  expect(harness.options).toHaveLength(2)
+})
+
+test('a follower whose own start cannot work loads again by itself', async () => {
+  const harness = fixture()
+  const presence = await following(harness)
+  loseEveryStart(harness)
+  presence.rejoin()
+  await until(() => count(harness, RELOAD) === 1)
+  expect(harness.session.state.phase).toBe(Phase.Booting)
+})
+
+test('a kernel Worker lost before the system ran makes Retry load a new page', async () => {
+  const harness = fixture()
+  loseEveryStart(harness)
   const failed = reached(harness, Phase.Failed)
   await harness.session.open()
   expect(await failed).toMatchObject({ remedy: Remedy.Retry })

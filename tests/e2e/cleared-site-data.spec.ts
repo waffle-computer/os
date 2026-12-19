@@ -270,7 +270,7 @@ test('a follower whose leader closed before it noticed the clear gets a working 
   await Promise.race([clearing, new Promise((resolve) => setTimeout(resolve, UNNOTICED_MS))])
   await page.close()
   await clearing
-  await runAgain(other)
+  expect((await runAgain(other)).length).toBeLessThanOrEqual(1)
   await expectUsable(other)
 })
 
@@ -282,9 +282,8 @@ test('a page whose system was stopped before the clear runs one again', async ({
   await save(page, OLD_FILE, 'old')
   await closeSession(page)
   await clearSite(context, page)
-  // Nobody told this page of the clear. If its own start cannot work, the next press must reload.
-  const pressed = await runAgain(page)
-  expect(pressed.length, pressed.join(', ')).toBeLessThanOrEqual(2)
+  // Nobody told this page of the clear. Its own start cannot work in Chromium, so it must reload.
+  expect(await runAgain(page)).toEqual(['Boot'])
   await expectUsable(page)
 })
 
