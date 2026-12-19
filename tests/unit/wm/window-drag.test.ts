@@ -534,39 +534,45 @@ describe('Windows that change during a drag', () => {
 
   test('every window rests where the strip goes when the pointer lets go', () => {
     const h = open(LayoutMode.Scrolling)
-    const shift = (id: string, x: number) => x - rectOf(h, id)!.x
-    const atRest = (id: string) => shift(id, h.views.placeOf(id)!.atRest.x)
-    const now = (id: string) => shift(id, h.views.placeOf(id)!.now.x)
-    const target = () => -h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
-    const focusWhilePressed = () => {
-      const press = take(h, 'c1')
-      h.engine.run([focus('c8')])
+    const strip = () => layerOf(h).scrollLeft
+    const target = () => h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+    /** How far the strip is scrolled where window `id` is at `x` on the page. */
+    const scrollAt = (id: string, { x }: { x: number }) => rectOf(h, id)!.x - x
+    const atRest = (id: string) => scrollAt(id, h.views.placeOf(id)!.atRest)
+    const now = (id: string) => scrollAt(id, h.views.placeOf(id)!.now)
+    const front = (id: string) => {
+      h.engine.run([focus(id)])
       h.engine.frame.flush()
-      expect(layerOf(h).scrollLeft).not.toBe(-target())
+    }
+    const focusWhilePressed = () => {
+      front('c1')
+      const press = take(h, 'c1')
+      front('c8')
+      expect(strip()).not.toBe(target())
       expect(atRest('c1')).toBe(target())
       return press
     }
     focusWhilePressed().up(0)
-    expect(layerOf(h).scrollLeft).toBe(-target())
+    expect(strip()).toBe(target())
 
     // The browser pans the strip from there instead.
     const { from } = focusWhilePressed()
     h.doc.body.dispatchEvent(pointer('pointercancel', from.x, from.y))
-    expect(atRest('c1')).toBe(-layerOf(h).scrollLeft)
+    expect(atRest('c1')).toBe(strip())
     expect(atRest('c1')).not.toBe(target())
 
-    h.engine.run([focus('c2')])
-    h.engine.frame.flush()
-    const { move, up } = take(h, 'c2')
+    front('c2')
+    const { from: grip, move, up } = take(h, 'c2')
+    move(grip.x + 20)
     move(WIDTH - 1, 300)
     run(h, 500)
-    expect(layerOf(h).scrollLeft).not.toBe(-target())
+    expect(strip()).not.toBe(target())
     for (const id of IDS) {
       expect(atRest(id)).toBe(target())
-      expect(now(id)).toBe(-layerOf(h).scrollLeft)
+      expect(now(id)).toBe(strip())
     }
     up(WIDTH - 1, 300)
-    expect(atRest('c2')).toBe(-layerOf(h).scrollLeft)
+    expect(atRest('c2')).toBe(strip())
     expect(atRest('c2')).toBe(target())
   })
 

@@ -1,3 +1,4 @@
+import { expect } from 'bun:test'
 import { WaffleWebgpuSurfaceV1Event } from '../../../src/compositor/index'
 import type { Page } from './page-harness'
 import { attachGpu, bindGpu, CLIENT, commit, unbindGpu } from './worker-client'
@@ -23,16 +24,30 @@ export class GpuPainter {
 
   /** Takes a binding, in place of the one before. */
   async bind(): Promise<void> {
+    await this.#page.send(this.rebind())
+    expect(this.isBound).toBe(true)
+  }
+
+  /** Asks for a binding, in place of the one before. Frames may come once it `isBound`. */
+  rebind(): readonly Uint8Array[] {
     const old = this.#binding
     this.#binding = this.#nextId++
-    await this.#page.send(old === 0 ? [] : unbindGpu(old), bindGpu(this.#binding, this.#surface))
-    const bound = this.#page.gate
-      .events(CLIENT)
-      .findLast(
-        ({ objectId, opcode }) =>
-          objectId === this.#binding && opcode === WaffleWebgpuSurfaceV1Event.Bound,
-      )
-    this.#generation = bound!.args[1]!
+    const bind = bindGpu(this.#binding, this.#surface)
+    return old === 0 ? [bind] : [unbindGpu(old), bind]
+  }
+
+  get isBound(): boolean {
+    return this.#news?.opcode === WaffleWebgpuSurfaceV1Event.Bound
+  }
+
+  /** The page has ended the binding, and shows no frame of it any more. */
+  get isRevoked(): boolean {
+    return this.#news?.opcode === WaffleWebgpuSurfaceV1Event.Revoked
+  }
+
+  /** The last that the client has heard of its binding. */
+  get #news() {
+    return this.#page.gate.events(CLIENT).findLast(({ objectId }) => objectId === this.#binding)
   }
 
   /** Gives up the binding, with whatever of it is not on screen yet. */
@@ -54,6 +69,8 @@ export class GpuPainter {
 
   #attach(size: number): Uint8Array[] {
     const id = this.#nextId++
+    const news = this.#news
+    if (news?.opcode === WaffleWebgpuSurfaceV1Event.Bound) this.#generation = news.args[1]!
     this.lastBuffer = id
     this.#page.gpu.draw(id, size)
     return attachGpu(

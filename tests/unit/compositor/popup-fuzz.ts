@@ -298,12 +298,20 @@ export class PopupFuzz {
     await this.#page.send(this.#frameOf(window))
   }
 
-  /** Each frame answers the last configure. */
+  /** Each frame answers the last configure. One with WebGPU waits until there is a binding for it. */
   #frameOf(window: FuzzWindow): readonly Uint8Array[] {
-    window.needsFrame = false
+    const { painter, surface } = window
     const acks = this.#ack(window)
-    if (window.painter) return acks.concat(window.painter.draw(WIDE))
-    return acks.concat(draw(window.surface, Id.WideBuffer))
+    window.needsFrame = painter?.isBound === false
+    if (painter?.isRevoked) return acks.concat(painter.rebind())
+    if (window.needsFrame) return acks
+    return acks.concat(painter?.draw(WIDE) ?? draw(surface, Id.WideBuffer))
+  }
+
+  /** Whether the client still has something to draw in it. */
+  #isBehind(window: FuzzWindow): boolean {
+    const { painter, needsFrame, answered } = window
+    return needsFrame || painter?.isRevoked === true || this.#serialOf(window) !== answered
   }
 
   async #closeWindow(): Promise<void> {
@@ -414,18 +422,15 @@ export class PopupFuzz {
 
   /** Draws all that has a new configure. Returns whether there was any. */
   #answerConfigures(): boolean {
-    const windows = this.#windows.filter(
-      (window) => window.needsFrame || this.#serialOf(window) !== window.answered,
-    )
+    const windows = this.#windows.filter((window) => this.#isBehind(window))
     const popups = this.#popups.filter((popup) => this.#serialOf(popup) !== popup.answered)
     const frames = windows
       .flatMap((window) => this.#frameOf(window))
       .concat(
         popups.flatMap((popup) => this.#ack(popup).concat(draw(popup.surface, Id.SmallBuffer))),
       )
-    if (frames.length === 0) return false
-    this.#page.gate.push(CLIENT, frames)
-    return true
+    if (frames.length > 0) this.#page.gate.push(CLIENT, frames)
+    return windows.length + popups.length > 0
   }
 
   #ack(drawn: Drawn): readonly Uint8Array[] {
