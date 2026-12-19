@@ -708,6 +708,7 @@ export class WaylandConnection {
   /** Ends the surface's focus while its id may still be used in events. */
   dropFocus(surfaceId: number): void {
     if (this.focus.pointerSurfaceId === surfaceId) {
+      this.focus.buttons.clear()
       this.focus.pointerSurfaceId = null
       this.focus.pointerEnterSerial = null
     }
@@ -720,6 +721,7 @@ export class WaylandConnection {
 
   sendPointerEnter(surfaceId: number, x: number, y: number): number {
     const serial = this.nextSerial()
+    this.focus.buttons.clear()
     this.focus.pointerSurfaceId = surfaceId
     this.focus.pointerEnterSerial = serial
     recordInputSerial(this.focus, serial)
@@ -769,6 +771,8 @@ export class WaylandConnection {
 
   sendPointerButton(timeMs: number, button: number, state: number): number | null {
     if (this.focus.pointerSurfaceId === null) return null
+    if (state === WlPointerButtonState.Pressed) this.focus.buttons.add(button)
+    else this.focus.buttons.delete(button)
     const serial = this.nextSerial()
     recordInputSerial(this.focus, serial)
     for (const seat of this.seats.values()) {
@@ -786,9 +790,22 @@ export class WaylandConnection {
     return serial
   }
 
+  /** End only presses admitted here. A queued hit may have lost its surface before delivery. */
+  endPointerInput(timeMs: number): void {
+    for (const button of this.focus.buttons) {
+      this.sendPointerButton(timeMs, button, WlPointerButtonState.Released)
+    }
+    // One cancel covers the connection, even when a popup owns some of the touches.
+    for (const id of this.focus.touchIds) this.sendTouchCancel(id)
+    this.pointerConstraints.escapePressed()
+    const { pointerSurfaceId } = this.focus
+    if (pointerSurfaceId !== null) this.sendPointerLeave(pointerSurfaceId)
+  }
+
   /** Does nothing for a surface without the focus: its id may name a newer one by now. */
   sendPointerLeave(surfaceId: number): number | null {
     if (this.focus.pointerSurfaceId !== surfaceId) return null
+    this.focus.buttons.clear()
     this.pointerConstraints.pointerLeft(surfaceId)
     const serial = this.nextSerial()
     this.focus.pointerSurfaceId = null

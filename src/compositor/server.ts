@@ -163,6 +163,12 @@ export class WaylandServer {
     return total
   }
 
+  endPointerInput(timeMs: number): void {
+    for (const conn of this.#connections.values()) {
+      if (!conn.dead) conn.endPointerInput(timeMs)
+    }
+  }
+
   tickFrame(timestampMs: number): number {
     if (this.#disposed) return 0
     let delivered = 0

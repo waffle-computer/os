@@ -227,6 +227,45 @@ describe('PointerLockController', () => {
     expect(h.controller.isLockedTo(third)).toBe(true)
   })
 
+  test('detaching exits a grant before its change event or promise arrives', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(7, 1), element)
+    h.doc.pointerLockElement = element as unknown as Element
+    h.controller.releaseAll()
+    expect(h.doc.pointerLockElement).toBeNull()
+    element.reject(new DOMException('Cancelled'))
+    await settle()
+    expect(h.reports).toEqual([])
+  })
+
+  test('a legacy error for a cancelled request leaves the next one alive', () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'legacy-silent')
+    h.controller.request(target(7, 1), element)
+    h.controller.releaseAll()
+    h.controller.request(target(7, 2), element)
+    h.doc.fireError()
+    h.doc.setLock(element)
+    expect(h.reports).toEqual([[7, 2, PointerLockOutcome.Locked]])
+  })
+
+  test('a stale grant cannot activate a new request on the retained canvas', async () => {
+    const h = harness()
+    const element = new FakeElement(h.doc, 'manual')
+    h.controller.request(target(7, 1), element)
+    const grantFirst = element.grant
+    h.controller.releaseAll()
+    h.controller.request(target(7, 2), element)
+    grantFirst()
+    await settle()
+    expect(h.doc.pointerLockElement).toBeNull()
+    expect(h.reports).toEqual([])
+    element.grant()
+    await settle()
+    expect(h.reports).toEqual([[7, 2, PointerLockOutcome.Locked]])
+  })
+
   test('a late grant to an abandoned attempt is exited after its replacement fails', async () => {
     const h = harness()
     const element = new FakeElement(h.doc, 'manual')

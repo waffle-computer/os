@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, mock, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import type { Session } from '../../src/session/session'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
@@ -6,27 +6,29 @@ import type { View } from '../../src/terminal/terminal'
 import { EarlyInput } from '../../src/ui/early-input'
 import type { ShellWm } from '../../src/ui/shell/wm'
 import type { Terminals as TerminalsType } from '../../src/ui/terminals'
-import { FakeDocument } from './wm/fake-dom'
+import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
 const { Starting, Ready, Ended } = ShellReadiness
 const BOOT_ID = 3
 
-const view = () => ({
-  focus: () => {},
-  notice: () => {},
-  write: () => {},
-  dispose: () => {},
+const view = (inputEnabled = () => true) => ({
+  focus: mock(() => {}),
+  keys: { reset: mock(() => {}) },
+  setInputEnabled: mock(() => {}),
+  inputEnabled,
+  type: mock(() => {}),
+  notice: mock(() => {}),
+  write: mock(() => {}),
+  dispose: mock(() => {}),
   geometry: () => ({ columns: 80, rows: 24 }),
 })
 
 // A real view needs a canvas and a font. Only `terminals.ts` opens one.
-await mock.module('../../src/terminal/terminal', () => ({
-  openTerminal: () => Promise.resolve(view()),
-}))
-const { Terminals } = await import('../../src/ui/terminals')
-
-beforeAll(() => Reflect.set(globalThis, 'document', new FakeDocument()))
-afterAll(() => Reflect.deleteProperty(globalThis, 'document'))
+const openTerminal = mock((_mount: HTMLElement, port: { inputEnabled?: () => boolean }) =>
+  Promise.resolve(view(port.inputEnabled)),
+)
+await mock.module('../../src/terminal/terminal', () => ({ openTerminal }))
+const { Terminals, openConsole } = await import('../../src/ui/terminals')
 
 /** One terminal's `TerminalIo`, as far as its shell's signal and its typing go. */
 class FakeIo {
@@ -53,6 +55,7 @@ class FakeIo {
 /** A terminal the session was asked for, which opens or is refused when the test says. */
 interface Request {
   readonly io: FakeIo
+  readonly callbacks: Parameters<Session['openExtraTerminal']>[1]
   closed: boolean
   open(): Promise<void>
   /** Throws `error`, or gives no reason. */
@@ -64,7 +67,8 @@ interface Request {
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /** The terminals of a live boot, and each change of the shell in view they reported. */
-function boot() {
+function boot(inputEnabled = () => true) {
+  const doc = new FakeDocument()
   const requests: Request[] = []
   const changes: ShellReadiness[] = []
   const state = { phase: Phase.Ready, bootId: BOOT_ID, closing: false }
@@ -81,6 +85,7 @@ function boot() {
     ) => {
       const answer = Promise.withResolvers<unknown>()
       const request: Request = {
+        callbacks,
         io: new FakeIo(),
         closed: false,
         open: async () => {
@@ -133,6 +138,8 @@ function boot() {
   }
   const first = new EarlyInput()
   const terminals: TerminalsType = new Terminals(view() as unknown as View, {
+    document: doc as unknown as Document,
+    inputEnabled,
     session: () => session as unknown as Session,
     first,
     wm: wm as unknown as ShellWm,
@@ -149,6 +156,7 @@ function boot() {
     terminals.consoleMoved()
   }
   return {
+    doc,
     terminals,
     session,
     requests,
@@ -437,4 +445,117 @@ test('a lost init channel explains a pending request and each new one while Read
   expect(refusals).toEqual([message, message])
   expect(requests).toHaveLength(1)
   expect(open).toEqual([])
+})
+
+test('a pending terminal keeps accepted typing and output across a presentation swap', async () => {
+  let enabled = true
+  const { doc, terminals, requests, open } = boot(() => enabled)
+  const opening = terminals.openFirst()
+  const field = doc.activeElement!
+  expect(field.tagName).toBe('TEXTAREA')
+  const enter = { key: 'Enter', code: 'Enter' }
+  field.dispatchEvent(new FakeEvent('keydown', enter))
+  enabled = false
+  terminals.setInputEnabled(false)
+  expect(doc.activeElement).toBeNull()
+  field.dispatchEvent(new FakeEvent('keydown', enter))
+  terminals.keyTarget('terminal-1').keys.press('Tab')
+  const outside = doc.createElement('input')
+  outside.focus()
+  await settled()
+  const terminal = terminals.visible('terminal-1')
+  expect(terminal.type).toHaveBeenCalledTimes(1)
+  expect(terminal.focus).not.toHaveBeenCalled()
+  const request = requests[0]!
+  expect(request.callbacks.cancelled?.()).toBe(false)
+  await request.open()
+  expect(await opening).toBe('terminal-1')
+  const bytes = encode('output')
+  await request.callbacks.output(bytes)
+  expect(terminal.write).toHaveBeenCalledWith(bytes)
+  enabled = true
+  terminals.setInputEnabled(true)
+  expect(doc.activeElement).toBe(outside)
+  expect(terminal.focus).not.toHaveBeenCalled()
+  terminals.focus('terminal-1')
+  expect(terminal.focus).toHaveBeenCalledTimes(1)
+  expect(open).toEqual(['terminal-1'])
+  expect(request.closed).toBe(false)
+  expect(requests).toHaveLength(1)
+  const closing = terminals.close('terminal-1')
+  expect(terminal.keys.reset).toHaveBeenCalledTimes(1)
+  await closing
+  request.callbacks.onExited()
+  expect(terminal.dispose).toHaveBeenCalledTimes(1)
+})
+
+test('an old exit, failure or output cannot touch a reused window number', async () => {
+  const { terminals, requests, open, refusals, state } = boot()
+  const opening = terminals.open()
+  await settled()
+  const old = requests[0]!
+  await old.open()
+  const id = await opening
+  const first = terminals.visible(id)
+  terminals.disposeWindows()
+  terminals.newBoot(++state.bootId)
+  const next = terminals.open()
+  await settled()
+  const current = requests[1]!
+  await current.open()
+  expect(await next).toBe(id)
+  const replacement = terminals.visible(id)
+  old.failShell('Old failure')
+  await old.callbacks.output(encode('old output'))
+  expect(old.callbacks.cancelled?.()).toBe(true)
+  expect(first.dispose).toHaveBeenCalledTimes(1)
+  expect(first.write).not.toHaveBeenCalled()
+  expect(replacement.write).not.toHaveBeenCalled()
+  expect(replacement.dispose).not.toHaveBeenCalled()
+  expect(refusals).toEqual([])
+  expect(open).toEqual(['terminal-1'])
+  current.callbacks.onExited()
+  current.callbacks.onExited()
+  expect(open).toEqual([])
+  expect(replacement.dispose).toHaveBeenCalledTimes(1)
+})
+
+test('a terminal view completed after stop is disposed before requesting a port', async () => {
+  const { terminals, requests } = boot()
+  const late = view()
+  openTerminal.mockResolvedValueOnce(late)
+  const opening = terminals.open()
+  terminals.disposeWindows()
+  expect(await opening).toBeNull()
+  expect(requests).toEqual([])
+  expect(late.dispose).toHaveBeenCalledTimes(1)
+  expect(late.focus).not.toHaveBeenCalled()
+})
+
+test('console padding belongs to a single open, including failed setup and disposal', async () => {
+  const mount = new FakeDocument().createElement('div')
+  let enabled = false
+  const options = {
+    inputEnabled: () => enabled,
+    session: () => undefined,
+    standIn: () => undefined,
+    controlChanged: () => {},
+  }
+  const start = () => openConsole(mount as unknown as HTMLElement, options)
+  openTerminal.mockRejectedValueOnce(new Error('Failed to open'))
+  await expect(start()).rejects.toThrow('Failed to open')
+  expect(mount.listenerCount('mousedown')).toBe(0)
+  const console = await start()
+  mount.click()
+  expect(console.focus).not.toHaveBeenCalled()
+  expect(mount.dispatchEvent(new FakeEvent('mousedown'))).toBe(true)
+  enabled = true
+  expect(mount.dispatchEvent(new FakeEvent('mousedown'))).toBe(false)
+  mount.click()
+  expect(console.focus).toHaveBeenCalledTimes(1)
+  console.dispose()
+  mount.click()
+  expect(console.focus).toHaveBeenCalledTimes(1)
+  expect(mount.listenerCount('mousedown')).toBe(0)
+  expect(mount.listenerCount('click')).toBe(0)
 })

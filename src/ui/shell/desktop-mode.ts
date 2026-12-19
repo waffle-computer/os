@@ -1,5 +1,4 @@
 import { ShellReadiness } from '../../session/shell-startup'
-import type { View } from '../../terminal/terminal'
 import {
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
@@ -11,13 +10,11 @@ import {
   type WmFrame,
 } from '../../wm'
 import { storedCardLook } from './card-look'
-import { CONSOLE_PANEL_LAYER, ConsolePanel } from './console-panel'
-import { LAUNCHER_LAYER, Launcher } from './launcher'
+import { ConsolePanel } from './console-panel'
+import { Launcher } from './launcher'
 import { TopBar } from './top-bar'
 import type { StoredChoice } from './stored-choice'
-import { PowerMode, type ShellUi, type ShellUiContext } from './ui'
-
-const CONSOLE_ENDED = 'Console session ended'
+import { mayTakeFocus, PowerMode, type ShellUi, type ShellUiContext } from './ui'
 
 function emptyHint(doc: Document, newTerminal: () => void, signal: AbortSignal): HTMLElement {
   const hint = doc.createElement('div')
@@ -61,6 +58,7 @@ export class DesktopUi implements ShellUi {
 
   constructor(ctx: ShellUiContext) {
     const { wm, signal } = ctx
+    signal.throwIfAborted()
     const doc = ctx.main.ownerDocument
     this.#ctx = ctx
     this.#topBar = new TopBar(
@@ -91,7 +89,7 @@ export class DesktopUi implements ShellUi {
       },
       signal,
     )
-    this.#cardLook = storedCardLook(() => localStorage)
+    this.#cardLook = storedCardLook(() => doc.defaultView!.localStorage)
     this.#showCardLook(this.#cardLook.read())
     this.#launcher.registerToggle(this.#topBar.launcherButton)
     this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal, () =>
@@ -100,6 +98,16 @@ export class DesktopUi implements ShellUi {
     this.#panel.registerControl(this.#topBar.consoleButton)
     this.#panel.registerControl(ctx.touchKeys)
     this.#hint = emptyHint(doc, () => this.newTerminal(), signal)
+    const { formFactor } = ctx.main.dataset
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.#hint.remove()
+        if (formFactor === undefined) delete ctx.main.dataset.formFactor
+        else ctx.main.dataset.formFactor = formFactor
+      },
+      { once: true },
+    )
     ctx.main.prepend(this.#topBar.element)
     ctx.main.append(this.#launcher.element)
     ctx.stage.prepend(this.#hint)
@@ -111,45 +119,51 @@ export class DesktopUi implements ShellUi {
    * Terminal 1's window opens at once and takes the keyboard, and what was typed on the console
    * for it, while its terminal starts; the console moves into its panel.
    */
-  booted(): void {
+  booted(admit: () => void): void {
+    if (this.#ctx.signal.aborted) return
     // Live first, so the status is Terminal 1's from the start; the console lets go of the
     // keyboard last, so an open phone keyboard stays up.
     this.#setLive(true)
-    void this.#ctx.terminals.openFirst()
+    admit()
+    this.#panel.toPanel()
+  }
+
+  resume(readiness: ShellReadiness): void {
+    if (this.#ctx.signal.aborted) return
+    this.#setLive(true)
+    this.shellChanged(readiness)
     this.#panel.toPanel()
   }
 
   shellChanged(readiness: ShellReadiness): void {
+    if (this.#ctx.signal.aborted) return
     this.#showsStatus = readiness === ShellReadiness.Starting
     if (!this.#showsStatus) this.#topBar.setStatus('')
   }
 
   /** The console takes the stage back, so boot output and recovery stay in view. */
   stopped(): void {
+    if (this.#ctx.signal.aborted) return
     this.#showsStatus = true
     this.#setLive(false)
     this.#launcher.hide()
-    this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
+    if (!this.#ctx.signal.aborted) this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
     this.#panel.toStage()
   }
 
   status(text: string): void {
-    if (this.#showsStatus) this.#topBar.setStatus(text)
-  }
-
-  consoleExited(): void {
-    this.#ctx.terminals.console.notice(CONSOLE_ENDED)
+    if (!this.#ctx.signal.aborted && this.#showsStatus) this.#topBar.setStatus(text)
   }
 
   /** The console comes forward over the launcher, which closes first. */
-  errorShown(): void {
-    if (!this.#live) return
+  errorShown(takeFocus = true): void {
+    if (this.#ctx.signal.aborted || !this.#live) return
     this.#launcher.hide()
-    this.#panel.show()
+    this.#panel.show(takeFocus)
   }
 
   toggleConsole(): void {
-    if (!this.#live) return
+    if (this.#ctx.signal.aborted || !this.#live) return
     this.#launcher.hide()
     this.#panel.toggle()
   }
@@ -157,7 +171,7 @@ export class DesktopUi implements ShellUi {
   /** The launcher closes first, so the new terminal takes focus. */
   newTerminal(): void {
     this.#launcher.hide()
-    void this.#ctx.newTerminal()
+    if (!this.#ctx.signal.aborted) void this.#ctx.newTerminal()
   }
 
   /**
@@ -165,37 +179,32 @@ export class DesktopUi implements ShellUi {
    * belongs to a live shell's windows, like the console panel.
    */
   toggleOverview(): boolean {
+    if (this.#ctx.signal.aborted || !this.#live) return false
     const output = this.#ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
-    if (!this.#live || output?.presentation !== Presentation.Single) return false
+    if (output?.presentation !== Presentation.Single) return false
     this.#launcher.hide()
     this.#panel.hide()
-    return this.#ctx.wm.toggleOverview()
+    return !this.#ctx.signal.aborted && this.#ctx.wm.toggleOverview()
   }
 
   layerDismissed(layer: LayerEntry): boolean {
-    if (layer.id === CONSOLE_PANEL_LAYER) {
+    if (layer === this.#panel.layer) {
       this.#panel.dismissed()
       return true
     }
-    if (layer.id !== LAUNCHER_LAYER) return false
+    if (layer !== this.#launcher.layer) return false
     this.#launcher.dismissed()
     return true
   }
 
   focusCleared(): void {}
 
-  visibleView(): View {
-    const { terminals, wm } = this.#ctx
-    if (this.consoleInFront()) return terminals.console
-    return terminals.visible(wm.engine.focusedId)
-  }
-
   consoleInFront(): boolean {
     return !this.#live || this.#panel.open
   }
 
   setPendingClipboard(pending: boolean): void {
-    this.#topBar.setPendingClipboard(pending)
+    if (!this.#ctx.signal.aborted) this.#topBar.setPendingClipboard(pending)
   }
 
   #setCardLook(look: CardLookValue): void {
@@ -212,7 +221,7 @@ export class DesktopUi implements ShellUi {
   #launcherChanged(open: boolean): void {
     const { terminals } = this.#ctx
     this.#topBar.setLauncherOpen(open)
-    if (!open && terminals.first) terminals.console.focus()
+    if (!open && terminals.first && mayTakeFocus(this.#ctx)) terminals.console.focus()
   }
 
   #setLive(live: boolean): void {

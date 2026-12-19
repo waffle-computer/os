@@ -7,6 +7,7 @@ const CONSUMERS = 'tests/consumers/'
 const PUBLIC = new Set([
   WM,
   'src/ui',
+  'src/ui/host',
   'src/ui/defaults',
   'src/wm/core',
   'src/wm/wm.css',

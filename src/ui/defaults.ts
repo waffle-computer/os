@@ -1,3 +1,5 @@
+import { defaultWindowParts } from '../wm/defaults'
+import type { ShellParts } from './host'
 import type { BannerAction } from './confirm-bar'
 import { mountPrompts, type PromptBuilder, type PromptPresentation } from './prompt-view'
 
@@ -65,3 +67,5 @@ export const defaultPrompts: PromptPresentation = (context, signal) => {
     context.statusElement.textContent = text
   }, signal)
 }
+
+export const defaultParts: ShellParts = { ...defaultWindowParts, prompts: defaultPrompts }

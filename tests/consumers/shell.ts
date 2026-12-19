@@ -1,0 +1,96 @@
+import type { ShellHost, ShellSlots, ShellParts } from '../../src/ui/host'
+import type { FrameBuilder } from '../../src/wm'
+import { customPrompts } from './prompts'
+
+const labelled: FrameBuilder = ({ bar, window }) => {
+  const label = bar.ownerDocument.createElement('strong')
+  label.dataset.client = window.id
+  bar.append(label)
+  return {
+    update(current) {
+      label.textContent = 'Client · ' + current.label
+    },
+    dispose: () => label.remove(),
+  }
+}
+
+/** Controls outside the borrowed area survive both presentations. */
+export function present(
+  host: ShellHost,
+  initial: ShellSlots,
+  parts: ShellParts,
+  signal: AbortSignal,
+) {
+  let slots = initial
+  const doc = slots.status.ownerDocument
+  const controls = doc.createElement('aside')
+  const feedback = doc.createElement('span')
+  feedback.setAttribute('aria-label', 'Host outcome')
+  Object.assign(controls.style, { position: 'fixed', bottom: '0', right: '0', zIndex: '9999' })
+  const custom = { ...parts, frame: labelled, prompts: customPrompts }
+  let active = new AbortController()
+  let view = host.attach(slots, parts, active.signal)
+
+  function add(name: string, action: () => void) {
+    const button = doc.createElement('button')
+    button.textContent = name
+    button.addEventListener('mousedown', (event) => event.preventDefault(), { signal })
+    button.addEventListener('click', action, { signal })
+    controls.append(button)
+  }
+
+  function attach(next: ShellParts) {
+    const previous = view
+    const status = initial.status.cloneNode(false) as HTMLElement
+    const touchKeys = initial.touchKeys.cloneNode(false) as HTMLElement
+    slots.status.replaceWith(status)
+    slots.touchKeys.replaceWith(touchKeys)
+    slots = { status, touchKeys }
+    active = new AbortController()
+    view = host.attach(slots, next, active.signal)
+    previous.dispose()
+  }
+
+  add('Detach shell', () => active.abort())
+  add('Dispose shell', () => view.dispose())
+  add('Stock shell', () => attach(parts))
+  add('Custom shell', () => attach(custom))
+  add('Duplicate shell', () => {
+    try {
+      host.attach(slots, custom)
+    } catch (error) {
+      feedback.textContent = String(error)
+    }
+  })
+  const broken: ShellParts = {
+    ...custom,
+    prompts(context, lifetime) {
+      custom.prompts(context, lifetime)
+      throw new Error('Declined setup')
+    },
+  }
+  add('Fail setup', () => {
+    try {
+      host.attach(slots, broken)
+    } catch (error) {
+      feedback.textContent = String(error)
+    }
+  })
+  add('Start twice', () => {
+    feedback.textContent = host.start() === host.start() ? 'Joined startup' : 'Started twice'
+  })
+  add('Shut down', () => {
+    const stopping = host.shutdown()
+    if (stopping !== host.shutdown()) throw new Error('Second shutdown')
+    void stopping.then(
+      () => {
+        controls.replaceChildren('Host stopped')
+      },
+      (error) => {
+        controls.replaceChildren(String(error))
+      },
+    )
+  })
+  controls.append(feedback)
+  doc.body.append(controls)
+}

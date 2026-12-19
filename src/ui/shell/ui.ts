@@ -1,6 +1,5 @@
 import type { Session } from '../../session/session'
 import type { ShellReadiness } from '../../session/shell-startup'
-import type { View } from '../../terminal/terminal'
 import type { LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
 import type { Terminals } from '../terminals'
@@ -16,7 +15,7 @@ export const PowerMode = {
 
 export type PowerModeValue = (typeof PowerMode)[keyof typeof PowerMode]
 
-/** What a shell mode gets from the shared wiring in `desktop.ts`. */
+/** What a shell mode gets from the shared wiring in `page-host.ts`. */
 export interface ShellUiContext {
   readonly main: HTMLElement
   readonly stage: HTMLElement
@@ -38,17 +37,17 @@ export interface ShellUiContext {
 /** The parts of the shell that differ between Console mode and Desktop mode. */
 export interface ShellUi {
   /** A new boot is live, and its first terminal's shell is `Starting`. */
-  booted(): void
+  booted(admit: () => void): void
+  /** Present an existing boot without starting or feeding its first shell again. */
+  resume(readiness: ShellReadiness): void
   /** Whether the terminal in view takes typing changed. */
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
   stopped(): void
   /** The session status changed. */
   status(text: string): void
-  /** The console's own shell exited. */
-  consoleExited(): void
   /** The console has something to say, or nothing else is left: it comes in front. */
-  errorShown(): void
+  errorShown(takeFocus?: boolean): void
   toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */
   newTerminal(): void
@@ -58,9 +57,29 @@ export interface ShellUi {
   layerDismissed(layer: LayerEntry): boolean
   /** No window has focus any more. */
   focusCleared(): void
-  /** The terminal the user is looking at. */
-  visibleView(): View
   /** Whether `/dev/console` is what the user is looking at. */
   consoleInFront(): boolean
   setPendingClipboard(pending: boolean): void
+}
+
+/** Only the layer opened by this binding may be dismissed by its deferred cleanup. */
+export function bindModeLayer(wm: ShellWm, template: LayerEntry, signal: AbortSignal): LayerEntry {
+  signal.throwIfAborted()
+  const layer = { ...template }
+  const close = () => {
+    if (wm.engine.layers.includes(layer)) wm.closeLayer(layer.id)
+  }
+  signal.addEventListener('abort', () => wm.engine.afterRun(close), { once: true })
+  return layer
+}
+
+/** Automatic focus handoffs leave controls outside the shell alone. */
+export function mayTakeFocus({ main, console }: Pick<ShellUiContext, 'main' | 'console'>): boolean {
+  const { activeElement, body } = main.ownerDocument
+  return (
+    !activeElement ||
+    activeElement === body ||
+    main.contains(activeElement) ||
+    console.contains(activeElement)
+  )
 }

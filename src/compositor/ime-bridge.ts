@@ -6,8 +6,7 @@ export interface ImeBridgeCallbacks {
 }
 
 /**
- * Persistent off-WM composition textarea so live WM swaps never detach or blur
- * an active browser IME session.
+ * The textarea and guest field outlive a presentation. Browser composition belongs to it.
  */
 export class ImeBridge {
   readonly #callbacks: ImeBridgeCallbacks
@@ -113,8 +112,23 @@ export class ImeBridge {
     }, 0)
   }
 
-  deactivate(): void {
-    this.#enabled = false
+  /** Clear a live preedit without committing it or disabling the guest field. */
+  suspend(): void {
+    if (this.#composing && this.#activeConnectionGen !== null) {
+      const clear = this.#session.emitPreedit(this.#focusGen, '', 0)
+      if (clear) this.#callbacks.onCommit(this.#activeConnectionGen, clear)
+    }
+    this.#resetComposition()
+    this.#textarea.disabled = true
+    if (this.focused) this.#textarea.blur()
+  }
+
+  resume(): void {
+    this.#textarea.disabled = false
+  }
+
+  #resetComposition(): void {
+    this.#textarea.value = ''
     this.#composing = false
     this.#awaitsCharacter = false
     this.#suppressNextInput = false
@@ -122,10 +136,14 @@ export class ImeBridge {
       clearTimeout(this.#suppressTimer)
       this.#suppressTimer = null
     }
+  }
+
+  deactivate(): void {
+    this.#enabled = false
+    this.#resetComposition()
     this.#activeConnectionGen = null
     this.#activeSurfaceId = null
     this.#session.leave()
-    this.#textarea.value = ''
   }
 
   dispose(): void {
@@ -153,7 +171,7 @@ export class ImeBridge {
     this.#textarea.addEventListener(
       'compositionstart',
       () => {
-        if (!this.focused || !this.#enabled) return
+        if (this.#textarea.disabled || !this.focused || !this.#enabled) return
         this.#composing = true
       },
       { signal },
@@ -161,8 +179,7 @@ export class ImeBridge {
     this.#textarea.addEventListener(
       'compositionupdate',
       (event) => {
-        if (!this.focused || !this.#enabled || this.#activeConnectionGen === null) return
-        this.#composing = true
+        if (!this.#composing || !this.focused || this.#activeConnectionGen === null) return
         const text = event.data ?? this.#textarea.value
         const commit = this.#session.emitPreedit(this.#focusGen, text, text.length)
         if (commit) this.#callbacks.onCommit(this.#activeConnectionGen, commit)
@@ -172,6 +189,7 @@ export class ImeBridge {
     this.#textarea.addEventListener(
       'compositionend',
       (event) => {
+        if (!this.#composing) return
         this.#composing = false
         if (!this.focused || !this.#enabled || this.#activeConnectionGen === null) return
         const text = event.data ?? this.#textarea.value
@@ -185,7 +203,7 @@ export class ImeBridge {
       'input',
       (event) => {
         const inputEvent = event as InputEvent
-        if (this.#composing || inputEvent.isComposing) return
+        if (this.#textarea.disabled || this.#composing || inputEvent.isComposing) return
         if (this.#suppressNextInput) {
           this.#suppressNextInput = false
           if (this.#suppressTimer !== null) {

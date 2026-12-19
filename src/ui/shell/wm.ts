@@ -1,4 +1,3 @@
-import { defaultWindowParts } from '../../wm/defaults'
 import type { CompositorWmPort } from '../../compositor/host'
 import {
   DismissReason,
@@ -8,7 +7,8 @@ import {
   WmCommandKind,
   WmEngine,
   WmViews,
-  type CardFooter,
+  type WmOutput,
+  type WmParts,
   type CardLookValue,
   type FrameClock,
   type HostedKeys,
@@ -63,41 +63,38 @@ export class ShellWm {
   readonly views: WmViews
   /** What the compositor host drives the window manager through. */
   readonly compositorPort: CompositorWmPort
-  /** How the shell binds keys and shows shortcuts on the stage's document. */
-  readonly keys: HostedKeys
+  readonly #output: WmOutput
+  get keys(): HostedKeys {
+    const keys = this.views.keys(this.#stage.ownerDocument)
+    if (!keys) throw new Error('No shell presentation')
+    return keys
+  }
   readonly #stage: HTMLElement
-  readonly #footer: CardFooter
   /** Any coarse pointer: with a narrow stage, the output is a phone. */
   readonly #coarse: MediaQueryList
 
-  /**
-   * Draws into `stage`, with `footer` under it, and watches its size for as long as `signal` is
-   * live.
-   */
+  /** The output and its client mounts outlive every presentation. */
   constructor(
     stage: HTMLElement,
-    main: HTMLElement,
-    footer: CardFooter,
     shell: ShellModeValue,
     callbacks: ShellWmCallbacks,
     signal: AbortSignal,
     titleBarHeightPx?: number,
   ) {
     this.#stage = stage
-    this.#footer = footer
     const view = stage.ownerDocument.defaultView!
     this.#coarse = view.matchMedia(COARSE_POINTER_QUERY)
     const clock = frameClock(view)
     this.engine = new WmEngine(
       {
         configure: (configure) => callbacks.configure(configure),
-        focusChanged: (id) => {
+        focusChanged: (id, explicit) => {
           this.engine.frame.flush()
-          callbacks.focusChanged(id)
+          callbacks.focusChanged(id, explicit)
         },
-        focusRefreshed: (id) => {
+        focusRefreshed: (id, explicit) => {
           this.engine.frame.flush()
-          callbacks.focusRefreshed(id)
+          callbacks.focusRefreshed(id, explicit)
         },
         closeRequested: (id) => callbacks.closeRequested(id),
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
@@ -124,17 +121,22 @@ export class ShellWm {
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
       placeOf: (windowId) => this.views.placeOf(windowId),
     }
-    const output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
-    this.keys = output.present(
-      { ...defaultWindowParts, footer, inputRoots: [main], pageKeys: true },
-      signal,
-    )
+    this.#output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
+  }
+
+  present(parts: WmParts, signal: AbortSignal): void {
+    this.#output.present(parts, signal)
+    signal.throwIfAborted()
+    const stage = this.#stage
     // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
     // without a window resize when either appears.
-    const resize = new ResizeObserver(() => this.updateViewport())
+    const fit = () => {
+      if (!signal.aborted) this.updateViewport(parts.footer)
+    }
+    const resize = new ResizeObserver(fit)
     resize.observe(stage)
     signal.addEventListener('abort', () => resize.disconnect(), { once: true })
-    this.#coarse.addEventListener('change', () => this.updateViewport(), { signal })
+    this.#coarse.addEventListener('change', fit, { signal })
   }
 
   get layout(): LayoutModeValue {
@@ -155,8 +157,8 @@ export class ShellWm {
     this.views.setCardLook(look)
   }
 
-  updateViewport(): void {
-    const viewport = this.#measureViewport()
+  updateViewport(footer: WmParts['footer'] | undefined): void {
+    const viewport = this.#measureViewport(footer)
     this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
   }
 
@@ -209,13 +211,13 @@ export class ShellWm {
   }
 
   /** The stage's padding is the part of it the screen keeps (the home indicator, notches). */
-  #measureViewport(): ViewportMetrics {
+  #measureViewport(footer?: WmParts['footer']): ViewportMetrics {
     const view = this.#stage.ownerDocument.defaultView!
     const rect = this.#stage.getBoundingClientRect()
     const style = view.getComputedStyle(this.#stage)
     // Focusing a terminal trades stage space for the shortcut row without resizing the desktop.
     const stageHeight = Math.max(1, rect.height || view.innerHeight)
-    const keys = this.#coarse.matches ? this.#footer.height() : 0
+    const keys = footer && this.#coarse.matches ? footer.height() : 0
     const height = Math.round(stageHeight + keys)
     return {
       width: Math.max(1, Math.round(rect.width || view.innerWidth)),

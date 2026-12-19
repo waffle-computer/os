@@ -35,7 +35,7 @@ const alternate: PromptBuilder = ({ parent, before }) => {
   }
 }
 
-const customPrompts: PromptPresentation = (context, signal) => {
+export const customPrompts: PromptPresentation = (context, signal) => {
   mountPrompts(context.bar, context, alternate, signal)
   context.status.subscribe(({ text }) => {
     context.statusElement.textContent = 'Custom · ' + text

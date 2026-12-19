@@ -6,16 +6,9 @@ import {
   type TypedInput,
 } from '../terminal/key-input'
 import { stroke } from '../terminal/keys'
+import { bindTyping, FieldEvent } from '../terminal/typing'
 import { TypingQueue, type EarlyInput } from './early-input'
 
-const FieldEvent = {
-  KeyDown: 'keydown',
-  BeforeInput: 'beforeinput',
-  Input: 'input',
-  CompositionStart: 'compositionstart',
-  CompositionEnd: 'compositionend',
-  Paste: 'paste',
-} as const
 const InputKind = { Key: 'key', Text: 'text', Paste: 'paste' } as const
 
 const PLAIN_TEXT = 'text/plain'
@@ -67,35 +60,54 @@ export class EarlyField {
   readonly #input: EarlyInput
   readonly #typed = new TypingQueue<TypedInput>()
   readonly #encoder = new TextEncoder()
+  readonly #enabled: () => boolean
+  readonly #typing: ReturnType<typeof bindTyping>
+  #removed = false
   #composing = false
 
-  constructor(mount: HTMLElement, input: EarlyInput) {
+  constructor(mount: HTMLElement, input: EarlyInput, inputEnabled?: () => boolean) {
     const field = createField(mount.ownerDocument)
-    field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event))
-    field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event))
-    field.addEventListener(FieldEvent.Input, (event) => this.#inserted(event as InputEvent))
-    field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true))
-    field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false))
-    field.addEventListener(FieldEvent.Paste, (event) => this.#paste(event))
+    this.#enabled = () => !this.#removed && (inputEnabled?.() ?? true)
+    this.#typing = bindTyping(field, this.#enabled)
+    const { signal } = this.#typing
+    field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event), { signal })
+    field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event), { signal })
+    field.addEventListener(FieldEvent.Input, (event) => this.#inserted(event as InputEvent), {
+      signal,
+    })
+    field.addEventListener(FieldEvent.CompositionStart, () => this.#compose(true), { signal })
+    field.addEventListener(FieldEvent.CompositionEnd, () => this.#compose(false), { signal })
+    field.addEventListener(FieldEvent.Paste, (event) => this.#paste(event), { signal })
     mount.append(field)
     this.#field = field
     this.#input = input
   }
 
   focus(): void {
-    this.#field.focus({ preventScroll: true })
+    if (this.#enabled()) this.#field.focus({ preventScroll: true })
+  }
+
+  /** Drop the unfinished edit, keeping everything already accepted for handoff. */
+  retireInput(): void {
+    this.#composing = false
+    this.#field.value = ''
+    this.#typing.retire()
   }
 
   /** The view opened in the field's place: it takes the typing, and the keyboard if the field had it. */
   handTo(view: FieldSuccessor): void {
     // Focus leaving the field commits a word still being composed there, which is typed first.
-    if (this.#field.ownerDocument.activeElement === this.#field) view.focus()
-    this.#compose(false)
+    if (this.#removed) return
+    if (this.#enabled() && this.#field.ownerDocument.activeElement === this.#field) view.focus()
+    if (this.#removed) return
+    if (this.#enabled()) this.#compose(false)
     for (const input of this.#typed.take()) view.type(input)
     this.remove()
   }
 
   remove(): void {
+    this.#removed = true
+    this.#typing.dispose()
     this.#field.remove()
   }
 
@@ -116,6 +128,7 @@ export class EarlyField {
   }
 
   #press(code: string, control = false): void {
+    if (!this.#enabled()) return
     const input = stroke(code, control)
     this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
   }

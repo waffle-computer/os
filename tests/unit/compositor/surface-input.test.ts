@@ -123,6 +123,7 @@ describe('input queued after the client got focus', () => {
       encodeWaylandReq(field, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Commit),
     )
     const compose = () => {
+      document.activeElement!.dispatchEvent(new FakeEvent('compositionstart') as unknown as Event)
       const event = Object.assign(new FakeEvent('compositionend'), { data: 'à' })
       document.activeElement!.dispatchEvent(event as unknown as Event)
     }

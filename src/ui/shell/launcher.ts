@@ -8,6 +8,7 @@ import {
   type LayerEntry,
   type LayoutModeValue,
 } from '../../wm'
+import { bindModeLayer } from './ui'
 import type { ShellWm } from './wm'
 
 export const LAUNCHER_LAYER = 'launcher'
@@ -85,6 +86,7 @@ export interface LauncherActions {
 export class Launcher {
   readonly element: HTMLElement
   readonly #wm: ShellWm
+  readonly layer: LayerEntry
   readonly #actions: LauncherActions
   readonly #items: HTMLButtonElement[] = []
   readonly #live: HTMLButtonElement[] = []
@@ -171,6 +173,8 @@ export class Launcher {
     this.#bindKeys(menu, signal)
     wm.views.registerLayerElement(LAUNCHER_LAYER, menu, signal)
 
+    signal.addEventListener('abort', () => menu.remove(), { once: true })
+    this.layer = bindModeLayer(wm, LAUNCHER, signal)
     this.element = menu
     this.#layouts = layouts
     this.#cardLooks = cardLooks
@@ -179,7 +183,7 @@ export class Launcher {
   }
 
   get open(): boolean {
-    return this.#wm.isOpen(LAUNCHER_LAYER)
+    return !this.#signal.aborted && this.#wm.isOpen(LAUNCHER_LAYER)
   }
 
   /** Presses on `el` (the top bar's button) count as inside the launcher. */
@@ -204,14 +208,15 @@ export class Launcher {
   }
 
   show(): void {
-    if (this.open) return
-    this.#wm.openLayer(LAUNCHER)
+    if (this.#signal.aborted || this.open) return
+    this.#wm.openLayer(this.layer)
+    if (this.#signal.aborted) return
     this.element.hidden = false
     // Opening is a separate style change from un-hiding, so the entrance transition runs.
     this.element.getBoundingClientRect()
     this.element.setAttribute(OPEN_ATTRIBUTE, '')
     this.#actions.openChanged(true)
-    this.#enabled()[0]?.focus()
+    if (!this.#signal.aborted) this.#enabled()[0]?.focus()
   }
 
   hide(): void {
@@ -225,11 +230,12 @@ export class Launcher {
    * already focused the window that was focused when it opened; with none, focus leaves the menu.
    */
   dismissed(): void {
+    if (this.#signal.aborted) return
     this.element.removeAttribute(OPEN_ATTRIBUTE)
     this.element.hidden = true
     this.#actions.openChanged(false)
     const active = this.element.ownerDocument.activeElement
-    if (active instanceof HTMLElement && this.element.contains(active)) active.blur()
+    this.#items.find((item) => item === active)?.blur()
   }
 
   setLayout(layout: LayoutModeValue): void {
@@ -249,7 +255,7 @@ export class Launcher {
   #run(action: () => void): void {
     // Close first, so the action's own focus (a new window, the console) wins.
     this.hide()
-    action()
+    if (!this.#signal.aborted) action()
   }
 
   #enabled(): readonly HTMLButtonElement[] {
@@ -277,6 +283,7 @@ export class Launcher {
   }
 
   #move(command: LauncherCommandValue, target: EventTarget | null): boolean {
+    if (!this.open) return false
     const items = this.#enabled()
     if (items.length === 0) return false
     const index = items.indexOf(target as HTMLButtonElement)

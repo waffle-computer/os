@@ -1,7 +1,7 @@
-import type { View } from '../../terminal/terminal'
+import type { ShellReadiness } from '../../session/shell-startup'
 import { LiveConfirm } from '../recovery'
 import { ConsolePlacement } from './console-panel'
-import { PowerMode, type ShellUi, type ShellUiContext } from './ui'
+import { mayTakeFocus, type ShellUi, type ShellUiContext } from './ui'
 
 /**
  * Console mode: `/dev/console` fills the stage with no chrome, and GUI clients are presented
@@ -13,14 +13,20 @@ export class ConsoleUi implements ShellUi {
   constructor(ctx: ShellUiContext) {
     this.#ctx = ctx
     ctx.console.dataset.placement = ConsolePlacement.Stage
+    ctx.signal.addEventListener('abort', () => ctx.bar.dismissBanner(LiveConfirm.Clipboard), {
+      once: true,
+    })
   }
 
   /** The console is the first shell. */
-  booted(): void {
-    const { terminals } = this.#ctx
-    if (this.consoleInFront()) terminals.console.focus()
-    terminals.useConsole()
+  booted(admit: () => void): void {
+    if (this.#ctx.signal.aborted) return
+    this.focusCleared()
+    admit()
   }
+
+  /** Placement is set on mount. There is no status bar or input handoff to repeat. */
+  resume(_readiness: ShellReadiness): void {}
 
   shellChanged(): void {}
 
@@ -28,17 +34,12 @@ export class ConsoleUi implements ShellUi {
 
   status(): void {}
 
-  /** As on a real console, ending its shell powers the machine off. */
-  consoleExited(): void {
-    this.#ctx.power(PowerMode.PowerOff, false)
-  }
-
   errorShown(): void {}
 
   toggleConsole(): void {}
 
   newTerminal(): void {
-    void this.#ctx.newTerminal()
+    if (!this.#ctx.signal.aborted) void this.#ctx.newTerminal()
   }
 
   /** Console mode presents one client at a time already: it has no overview. */
@@ -52,13 +53,8 @@ export class ConsoleUi implements ShellUi {
 
   /** Stepping past the last client, or closing it, brings the console to the front. */
   focusCleared(): void {
-    if (this.consoleInFront()) this.#ctx.terminals.console.focus()
-  }
-
-  visibleView(): View {
-    const { terminals, wm } = this.#ctx
-    if (this.consoleInFront()) return terminals.console
-    return terminals.visible(wm.engine.focusedId)
+    if (this.#ctx.signal.aborted || !this.consoleInFront() || !mayTakeFocus(this.#ctx)) return
+    this.#ctx.terminals.console.focus()
   }
 
   consoleInFront(): boolean {
@@ -67,7 +63,8 @@ export class ConsoleUi implements ShellUi {
 
   /** With no chrome, a clipboard export waiting for a click is offered in the confirm bar. */
   setPendingClipboard(pending: boolean): void {
-    const { bar } = this.#ctx
+    const { bar, signal } = this.#ctx
+    if (signal.aborted) return
     if (!pending) {
       bar.dismissBanner(LiveConfirm.Clipboard)
       return
@@ -75,6 +72,7 @@ export class ConsoleUi implements ShellUi {
     bar.showBanner({
       id: LiveConfirm.Clipboard,
       title: 'A program copied text.',
+      current: () => !signal.aborted,
       actions: [
         {
           id: LiveConfirm.Clipboard,

@@ -90,13 +90,18 @@ function eligible(input: TerminalInputEvent): TerminalKeyInput | undefined {
   }
 }
 
-export function connectKeys(terminal: Terminal, changed: (armed: boolean) => void) {
+export function connectKeys(
+  terminal: Terminal,
+  changed: (armed: boolean) => void,
+  enabled = () => true,
+) {
   let armed = false
   function set(value: boolean) {
     armed = value
     changed(value)
   }
   const connection = terminal.connectInput((input) => {
+    if (!enabled()) return Decision.Claim
     const jump = promptJump(input)
     if (jump) {
       terminal.scrollByPrompt(jump)
@@ -114,9 +119,15 @@ export function connectKeys(terminal: Terminal, changed: (armed: boolean) => voi
     return Decision.Claim
   })
   return {
-    reset: () => set(false),
-    toggleControl: () => set(!armed),
-    press: (code: string, control?: boolean) => terminal.key(stroke(code, control)),
+    reset() {
+      if (armed) set(false)
+    },
+    toggleControl() {
+      if (enabled()) set(!armed)
+    },
+    press(code: string, control?: boolean) {
+      if (enabled()) return terminal.key(stroke(code, control))
+    },
     dispose() {
       connection.dispose()
       if (armed) set(false)

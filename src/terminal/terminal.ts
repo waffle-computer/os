@@ -1,9 +1,6 @@
-import '@fontsource-variable/jetbrains-mono'
 import { Terminal } from 'ghostty-webgpu'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
-import type { TypedInput } from './key-input'
-import { connectKeys } from './keys'
-import { routeInput, type InputPort } from './input'
+import { connectInput, type TerminalPort } from './input'
 
 const font = {
   family: '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace',
@@ -49,8 +46,7 @@ function theme(terminal: Terminal) {
   })
 }
 
-interface Callbacks extends InputPort {
-  controlChanged(armed: boolean): void
+interface Callbacks extends TerminalPort {
   resize(cols: number, rows: number): void
 }
 
@@ -58,13 +54,12 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
   const { columns, rows } = terminal.geometry()
   callbacks.resize(columns, rows)
   const size = terminal.onResize((event) => callbacks.resize(event.cols, event.rows))
-  const data = terminal.onData(routeInput(callbacks))
-  const keys = connectKeys(terminal, callbacks.controlChanged)
+  const input = connectInput(terminal, callbacks)
   return {
-    keys,
+    ...input,
     geometry: () => terminal.geometry(),
     clear: () => {
-      keys.reset()
+      input.keys.reset()
       terminal.reset()
     },
     notice(text: string) {
@@ -74,13 +69,9 @@ function connect(terminal: Terminal, callbacks: Callbacks) {
       if (bytes.length >= BULK) await terminal.writeBatched(bytes)
       else terminal.write(bytes)
     },
-    focus: () => terminal.focus(),
-    /** Takes a key, a paste or text from elsewhere, as if it were typed here. */
-    type: (input: TypedInput) => void terminal.sendGeneratedInput(input),
     visibleLines: () => terminal.visibleLines(),
     dispose() {
-      keys.dispose()
-      data.dispose()
+      input.dispose()
       size.dispose()
       terminal.clear()
       terminal.dispose()

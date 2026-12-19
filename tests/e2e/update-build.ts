@@ -24,9 +24,9 @@ function liveImports(): Plugin {
       if (match) return `import {value} from "${SHARED}"; export const label = value + "${match}"`
     },
     transform(code, id) {
-      if (!id.endsWith('/src/ui/desktop.ts')) return
-      const anchor = 'session.observeLoad = requiredLoad'
-      assert(code.includes(anchor))
+      if (!id.endsWith('/src/ui/page-host.ts')) return
+      const anchor = 'bindLiveConfirmations(session, this.#bar)'
+      assert.equal(code.split(anchor).length, 2)
       const imports = LIVE.map(
         (name) => `
         window.addEventListener("${name}", async () => {
@@ -38,7 +38,8 @@ function liveImports(): Plugin {
           }
         }, {once:true})`,
       )
-      return code.replace(anchor, [anchor].concat(imports).join(';'))
+      const withProbes = code.replace(anchor, [anchor].concat(imports).join(';'))
+      return `import { requiredLoad } from '../update/load'\n${withProbes}`
     },
     transformIndexHtml: {
       order: 'post',

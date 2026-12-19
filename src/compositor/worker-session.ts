@@ -18,7 +18,7 @@ import {
 import { CommitQueue, commitKey } from './commit-queue'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
-import { SelectionPipeBridge } from './selection-pipes'
+import { SelectionPipeBridge } from './clipboard/selection-pipes'
 import { WaylandServer } from './server'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
@@ -165,6 +165,7 @@ export class CompositorWorkerSession {
   #nextFdNum = 1
   #nextGroupId = 1
   #disposed = false
+  #inputEnabled = true
 
   constructor(emit: WorkerEmit) {
     this.#emit = emit
@@ -192,6 +193,15 @@ export class CompositorWorkerSession {
         return
       case WorkerInType.Init:
         this.#init(msg)
+        return
+      case WorkerInType.InputEnabled:
+        this.#inputEnabled = msg.enabled
+        if (msg.enabled) {
+          this.#emit({ type: WorkerOutType.InputResumed })
+          return
+        }
+        this.#server?.endPointerInput(msg.timeMs)
+        this.#selectionPipes.cancelAll(this.#listener)
         return
       case WorkerInType.FrameTick:
         this.#server?.tickFrame(msg.timestampMs)
@@ -834,7 +844,7 @@ export class CompositorWorkerSession {
 
   #serveHostSelection(fdHandle: number): void {
     const entry = this.#fds.get(fdHandle)
-    if (!entry || entry.closed || !this.#listener) {
+    if (!this.#inputEnabled || !entry || entry.closed || !this.#listener) {
       this.#closeFd(fdHandle)
       return
     }

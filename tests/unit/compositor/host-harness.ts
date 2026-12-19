@@ -133,7 +133,7 @@ export function commitOf(payload: SurfaceCommitPayload): WorkerOutMessage {
 
 export interface HostHarnessOptions extends Pick<
   CompositorHostOptions,
-  'onTextFieldKnown' | 'platform'
+  'onTextFieldKnown' | 'platform' | 'inputEnabled' | 'onClipboardPending' | 'onClipboardStatus'
 > {
   /** Hears which commits the host is done with, for a worker that keeps the turns. */
   readonly onCommitDone?: (commitId: number) => void
@@ -251,6 +251,9 @@ export function createHostHarness(
     createWorker: () => worker,
     onTextFieldKnown: options.onTextFieldKnown,
     platform: options.platform,
+    inputEnabled: options.inputEnabled,
+    onClipboardPending: options.onClipboardPending,
+    onClipboardStatus: options.onClipboardStatus,
   })
   hostRef.current = host
 

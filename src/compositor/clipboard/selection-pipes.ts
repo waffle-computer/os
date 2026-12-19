@@ -1,4 +1,4 @@
-import type { LocalListenerClient } from './local-port'
+import type { LocalListenerClient } from '../local-port'
 
 const MAX_CLIPBOARD_BYTES = 1024 * 1024
 const PIPE_CHUNK_BYTES = 65_536
@@ -8,7 +8,6 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
 interface ActivePipeOp {
   cancelled: boolean
   requestId: number
-  readonly abort: () => void
 }
 
 export class SelectionPipeBridge {
@@ -34,12 +33,11 @@ export class SelectionPipeBridge {
   }
 
   cancelAll(listener: LocalListenerClient | null): void {
-    for (const op of Array.from(this.#active)) {
+    for (const op of this.#active) {
       op.cancelled = true
       if (listener && op.requestId > 0) {
         void listener.cancelPipe(op.requestId).catch(() => {})
       }
-      op.abort()
     }
     this.#active.clear()
   }
@@ -50,7 +48,7 @@ export class SelectionPipeBridge {
     closeTransfer: () => void,
   ): Promise<void> {
     const bytes = this.#hostClipboardBytes
-    const op: ActivePipeOp = { cancelled: false, requestId: 0, abort: () => {} }
+    const op: ActivePipeOp = { cancelled: false, requestId: 0 }
     this.#active.add(op)
     try {
       let offset = 0
@@ -80,12 +78,18 @@ export class SelectionPipeBridge {
   ): Promise<
     { readonly ok: true; readonly text: string } | { readonly ok: false; readonly error: string }
   > {
-    const pipe = await listener.createPipe()
-    const op: ActivePipeOp = { cancelled: false, requestId: 0, abort: () => {} }
+    const op: ActivePipeOp = { cancelled: false, requestId: 0 }
     this.#active.add(op)
+    let read: string | undefined
     const chunks: Uint8Array[] = []
     let totalBytes = 0
     try {
+      const pipe = await listener.createPipe()
+      read = pipe.read
+      if (op.cancelled) {
+        void listener.releaseTransfer(pipe.write).catch(() => {})
+        return { ok: false, error: 'Selection transfer cancelled' }
+      }
       sendWriteEnd(pipe.write)
       while (!op.cancelled) {
         const remaining = MAX_CLIPBOARD_BYTES - totalBytes
@@ -124,7 +128,7 @@ export class SelectionPipeBridge {
       }
     } finally {
       this.#active.delete(op)
-      void listener.releaseTransfer(pipe.read).catch(() => {})
+      if (read !== undefined) void listener.releaseTransfer(read).catch(() => {})
     }
   }
 }

@@ -1,5 +1,6 @@
 import type { View } from '../../terminal/terminal'
 import { LayerKind, type LayerEntry } from '../../wm'
+import { bindModeLayer } from './ui'
 import type { ShellWm } from './wm'
 
 /** Where `/dev/console` is drawn in Desktop mode. */
@@ -24,6 +25,20 @@ const PANEL_LAYER: LayerEntry = {
   dismissOnOutside: true,
 }
 
+export function bindConsolePlacement(root: HTMLElement, signal: AbortSignal): void {
+  signal.throwIfAborted()
+  const { placement } = root.dataset
+  root.dataset.placement = ConsolePlacement.Stage
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (placement === undefined) delete root.dataset.placement
+      else root.dataset.placement = placement
+    },
+    { once: true },
+  )
+}
+
 const OPEN_ATTRIBUTE = 'data-open'
 
 /** Focusable elements, HTML or SVG, can give their focus back. */
@@ -43,6 +58,7 @@ export class ConsolePanel {
   readonly #signal: AbortSignal
   /** The panel opened or closed, so another shell is in front. */
   readonly #changed: () => void
+  readonly layer: LayerEntry
   #placement: ConsolePlacementValue = ConsolePlacement.Stage
 
   constructor(
@@ -59,10 +75,12 @@ export class ConsolePanel {
     this.#changed = changed
     wm.views.registerLayerElement(CONSOLE_PANEL_LAYER, root, signal)
     this.#place(ConsolePlacement.Stage)
+    signal.addEventListener('abort', () => root.removeAttribute(OPEN_ATTRIBUTE), { once: true })
+    this.layer = bindModeLayer(wm, PANEL_LAYER, signal)
   }
 
   get open(): boolean {
-    return this.#wm.isOpen(CONSOLE_PANEL_LAYER)
+    return !this.#signal.aborted && this.#wm.isOpen(CONSOLE_PANEL_LAYER)
   }
 
   /**
@@ -75,11 +93,12 @@ export class ConsolePanel {
 
   toStage(): void {
     this.hide()
-    this.#place(ConsolePlacement.Stage)
+    if (!this.#signal.aborted) this.#place(ConsolePlacement.Stage)
   }
 
   /** The console leaves the stage; until its panel opens, no key may reach it. */
   toPanel(): void {
+    if (this.#signal.aborted) return
     this.#place(ConsolePlacement.Panel)
     this.#releaseFocus()
   }
@@ -89,12 +108,13 @@ export class ConsolePanel {
     else this.show()
   }
 
-  show(): void {
-    if (this.#placement !== ConsolePlacement.Panel || this.open) return
-    this.#wm.openLayer(PANEL_LAYER)
+  show(takeFocus = true): void {
+    if (this.#signal.aborted || this.#placement !== ConsolePlacement.Panel || this.open) return
+    this.#wm.openLayer(this.layer)
+    if (this.#signal.aborted) return
     this.#root.setAttribute(OPEN_ATTRIBUTE, '')
-    this.#view.focus()
-    this.#changed()
+    if (takeFocus) this.#view.focus()
+    if (!this.#signal.aborted) this.#changed()
   }
 
   hide(): void {
@@ -105,9 +125,10 @@ export class ConsolePanel {
 
   /** The panel's layer closed (`Escape`, outside press, or `hide()`). */
   dismissed(): void {
+    if (this.#signal.aborted) return
     this.#root.removeAttribute(OPEN_ATTRIBUTE)
     this.#releaseFocus()
-    this.#changed()
+    if (!this.#signal.aborted) this.#changed()
   }
 
   /** With no window to return to, keys must not keep reaching the hidden console. */
