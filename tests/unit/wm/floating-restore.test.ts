@@ -11,7 +11,10 @@ import {
   type AddWindowCommand,
   type ConfigureSerial,
   type LayoutModeValue,
+  type ResizeEdgeValue,
   type ViewportMetrics,
+  type WindowConstraints,
+  type WindowRect,
   type WindowStateKeyValue,
   type WmCommand,
 } from '../../../src/wm'
@@ -353,6 +356,75 @@ describe('A client that sizes its floating window itself', () => {
 })
 
 describe('A resize by the user', () => {
+  /** Takes `edge` of a 400 × 300 app, which answers every configure, and moves it 10 px each way. */
+  const dragged = (edge: ResizeEdgeValue) => {
+    const c = withClient(LayoutMode.Floating)
+    c.pick(400, 300)
+    const start = c.rect()
+    const by = (dx: number, dy: number) => c.settle({ kind: WmCommandKind.PointerDelta, dx, dy })
+    const limit = (constraints: Partial<WindowConstraints>) =>
+      c.settle({ kind: WmCommandKind.UpdateWindow, id: 'wl', constraints })
+    c.settle({ kind: WmCommandKind.BeginResize, id: 'wl', edge })
+    by(10, 10)
+    return { ...c, start, by, limit }
+  }
+
+  test('leaves the size along the axis that no edge moves on to the app', () => {
+    const { Left, Right, Top, Bottom } = ResizeEdge
+    for (const edge of [Left, Right]) {
+      const c = dragged(edge)
+      // The app is taller for a moment, and then takes any height again.
+      c.limit({ minHeight: 500 })
+      c.limit({ minHeight: 0 })
+      const own = c.rect()
+      const configures = c.inbox.length
+      c.by(0, 1)
+      expect(c.rect()).toEqual(own)
+      expect(c.inbox).toHaveLength(configures)
+      c.by(5, 0)
+      expect(c.rect().height).toBe(own.height)
+    }
+    for (const edge of [Top, Bottom]) {
+      const c = dragged(edge)
+      c.limit({ minWidth: 600 })
+      c.limit({ minWidth: 0 })
+      const own = c.rect()
+      c.by(1, 0)
+      expect(c.rect()).toEqual(own)
+      c.by(0, 5)
+      expect(c.rect().width).toBe(own.width)
+    }
+  })
+
+  test('holds the side across from each edge when the app raises its smallest size', () => {
+    const { None, ...edges } = ResizeEdge
+    for (const edge of Object.values(edges)) {
+      const left = (edge & ResizeEdge.Left) !== None
+      const top = (edge & ResizeEdge.Top) !== None
+      const across = ({ x, y, width, height }: WindowRect) => ({
+        x: left ? x + width : x,
+        y: top ? y + height : y,
+      })
+      const c = dragged(edge)
+      const { start } = c
+      c.limit({ minWidth: 600, minHeight: 500 })
+      c.by(1, 1)
+      expect(across(c.rect())).toEqual(across(start))
+      expect(c.rect()).toMatchObject({ width: 600, height: 500 })
+
+      // An edge goes back to the pointer once it may. The app keeps its size along the other axis.
+      c.limit({ minWidth: 0, minHeight: 0 })
+      c.by(1, 1)
+      const wide = left || (edge & ResizeEdge.Right) !== None
+      const tall = top || (edge & ResizeEdge.Bottom) !== None
+      expect(across(c.rect())).toEqual(across(start))
+      expect(c.rect()).toMatchObject({
+        width: wide ? start.width + (left ? -12 : 12) : 600,
+        height: tall ? start.height + (top ? -12 : 12) : 500,
+      })
+    }
+  })
+
   test('starts from the size the client picked, also after a trip it never saw', () => {
     for (const trip of [[], [setLayout(LayoutMode.Tiling), setLayout(LayoutMode.Floating)]]) {
       const c = withClient(LayoutMode.Floating)
