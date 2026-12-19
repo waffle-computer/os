@@ -5,7 +5,7 @@ import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } fro
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { current, holdAsset, open, ready, reset, test } from './workspace'
+import { current, holdAsset, open, ready, reset, test, watchLookups } from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -190,15 +190,20 @@ test('lazy materialization: pipelines in bash and dash wait for held grep and ho
     await open(page, '/')
     const owner = await current(page)
     await expect.poll(grepRequests).toBe(1)
+    const lookups = await watchLookups(page, 'grep')
+    const waiting = (count: number) =>
+      expect.poll(lookups, { timeout: POLL_TIMEOUT_MS }).toBe(count)
 
     await submit(page, `${Shell.Dash} -c 'echo WAIT_GREP; echo hello | grep hello'`)
     await waitForOutput(page, '\nWAIT_GREP')
+    await waiting(1)
     await page.keyboard.press('Control+c')
     await waitForPrompt(page, Prompt.Login)
+    await waiting(0)
     await command(page, 'pwd', '/home/user')
 
     await submit(page, `${Shell.Bash} -c 'echo hi | grep hi'`)
-    await waitForOutput(page, `~ $ ${Shell.Bash} -c 'echo hi | grep hi'`)
+    await waiting(1)
 
     grepHold.release()
     await waitForOutput(page, 'hi\n~ $')
