@@ -2,6 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { isCharacter, XkbModBit } from '../../../src/wm'
 import {
   GERMAN,
+  GREEK,
+  GREEK_ALTGR,
   KEYPAD,
   keypadKeyOf,
   System,
@@ -87,6 +89,26 @@ describe('the keypad', () => {
     expect(typist.keymaps).toBe(1)
     expect(typist.typeOnKeypad('NumpadDecimal').symbol).toBe('KP_Delete')
   })
+
+  const greek = [
+    { keyboard: GREEK, rightAlt: XkbModBit.Mod1, euro: undefined },
+    { keyboard: GREEK_ALTGR, rightAlt: XkbModBit.Mod5, euro: '€' },
+  ]
+  for (const { keyboard, rightAlt, euro } of greek) {
+    test(`changes nothing else on a ${keyboard.name} keyboard, also with AltGr if it has that`, () => {
+      const typist = new Typist(keyboard, System.Linux)
+      const held = { ...NUM_LOCK, third: true }
+      expect(typist.type('KeyA')?.got).toBe('α')
+      expect(typist.pressWithRightAlt('KeyE').modifiers).toEqual([rightAlt, rightAlt, rightAlt])
+      const { keymaps } = typist
+      expect(typist.typeOnKeypad('Numpad1', held).got).toBe('1')
+      // The browser has only the sign of this key, and no letter.
+      expect(typist.shortcut('KeyQ', { ctrl: true })).toBe('q')
+      expect(typist.type('KeyE', { third: true })?.got).toBe(euro)
+      expect(typist.pressWithRightAlt('KeyE').modifiers).toEqual([rightAlt, rightAlt, rightAlt])
+      expect(typist.keymaps).toBe(keymaps)
+    })
+  }
 
   test('leaves Num Lock alone for every other key', () => {
     const typist = new Typist(US, System.Linux)

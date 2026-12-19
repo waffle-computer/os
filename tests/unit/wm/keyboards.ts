@@ -177,6 +177,7 @@ export const RUSSIAN: Keyboard = {
   },
 }
 
+/** The `simple` variant on Linux, where the right Alt key is Alt. */
 export const GREEK: Keyboard = {
   name: 'Greek',
   systems: Object.values(System),
@@ -186,6 +187,14 @@ export const GREEK: Keyboard = {
     ...row(HOME_ROW, `αΑ σΣ δΔ φΦ γΓ ηΗ ξΞ κΚ λΛ ${DEAD}${DEAD} '"`),
     ...row(BOTTOM_ROW, 'ζΖ χΧ ψΨ ωΩ βΒ νΝ μΜ ,< .> /?'),
   },
+}
+
+/** The default variant on Linux, where the right Alt key is AltGr. */
+export const GREEK_ALTGR: Keyboard = {
+  ...GREEK,
+  name: 'Greek with AltGr',
+  systems: [System.Linux],
+  keys: { ...GREEK.keys, KeyQ: ';:·', KeyE: 'εΕ€' },
 }
 
 /** Shift gives signs and marks. */
