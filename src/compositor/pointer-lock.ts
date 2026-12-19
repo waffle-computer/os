@@ -116,11 +116,18 @@ export class PointerLockController {
     if (this.#active?.target.connectionGen === connectionGen) this.#exitActive()
   }
 
+  releaseAll(): void {
+    const pending = this.#pending
+    if (pending) this.#abandon(pending)
+    if (this.#active) this.#exitActive()
+    // The browser can have set pointerLockElement before either the event or the promise.
+    if (pending) this.#exitStaleGrant(pending.element)
+  }
+
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
-    if (this.#pending) this.#abandon(this.#pending)
-    if (this.#active) this.#exitActive()
+    this.releaseAll()
   }
 
   async #lock(attempt: LockAttempt): Promise<void> {
@@ -141,7 +148,7 @@ export class PointerLockController {
       return
     }
     // Engines differ on whether the promise settles before or after `pointerlockchange`.
-    this.#onChange()
+    this.#onChange(attempt)
   }
 
   /** Returns `false` when the attempt went stale before its fallback request was issued. */
@@ -173,24 +180,27 @@ export class PointerLockController {
     if (active && this.#doc.pointerLockElement === active.element) this.#doc.exitPointerLock()
   }
 
-  #onChange(): void {
+  #onChange(granted?: LockAttempt): void {
     this.reportEnded()
     const element = this.#doc.pointerLockElement
+    if (!element) return
     const pending = this.#pending
-    if (pending && element === pending.element) {
-      this.#promote(pending)
+    // A change names a canvas, not the request. When two views used that same canvas,
+    // wait for the granting promise. Legacy engines deliver the changes in request order.
+    for (const attempt of this.#abandoned) {
+      if (attempt.element !== element) continue
+      if (!attempt.legacy && pending === granted) continue
+      if (attempt.legacy) {
+        this.#abandoned.delete(attempt)
+        this.#exitStaleGrant(element)
+      }
       return
     }
-    this.#exitIfAbandoned(element)
+    if (pending && element === pending.element) this.#promote(pending)
   }
 
   #promote(attempt: LockAttempt): void {
     this.#pending = null
-    // The element now belongs to this attempt, so older grants to it are no longer stale.
-    // Clearing them any earlier would let a grant survive a replacement that then fails.
-    for (const old of this.#abandoned) {
-      if (old.element === attempt.element) this.#abandoned.delete(old)
-    }
     const previous = this.#active
     this.#active = attempt
     if (previous) this.#report(previous.target, PointerLockOutcome.Released)
@@ -200,28 +210,18 @@ export class PointerLockController {
   /** Exits a lock granted to an abandoned attempt unless a live attempt now owns it. */
   #exitStaleGrant(element: PointerLockElement): void {
     if (this.#doc.pointerLockElement !== element) return
-    if (element === this.#active?.element || element === this.#pending?.element) return
+    if (element === this.#active?.element) return
     this.#doc.exitPointerLock()
-  }
-
-  /**
-   * Legacy engines report grants only through `pointerlockchange`, so each change to an
-   * element with abandoned legacy attempts exits once and retires one of them. Promise-based
-   * attempts are retired by their own promise in `#lock`.
-   */
-  #exitIfAbandoned(element: Element | null): void {
-    if (element === null || element === this.#active?.element) return
-    for (const attempt of this.#abandoned) {
-      if (!attempt.legacy || attempt.element !== element) continue
-      this.#abandoned.delete(attempt)
-      this.#doc.exitPointerLock()
-      return
-    }
   }
 
   // Promise engines also fire `pointerlockerror` for the rejected unadjusted request, even
   // while the plain fallback is still pending, so only legacy engines settle from the event.
   #onError(): void {
+    for (const abandoned of this.#abandoned) {
+      if (!abandoned.legacy) continue
+      this.#abandoned.delete(abandoned)
+      return
+    }
     if (this.#pending?.legacy) this.#fail(this.#pending)
   }
 

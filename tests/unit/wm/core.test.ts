@@ -17,8 +17,8 @@ function engine(log: string[]) {
   return new WmEngine(
     {
       configure: ({ id }) => log.push(`configure ${id}`),
-      focusChanged: (id) => log.push(`focus ${id}`),
-      focusRefreshed: (id) => log.push(`refresh ${id}`),
+      focusChanged: (id, explicit) => log.push(`focus ${id} ${explicit}`),
+      focusRefreshed: (id, explicit) => log.push(`refresh ${id} ${explicit}`),
       closeRequested: (id) => log.push(`close ${id}`),
       layerDismissed: ({ id }) => log.push(`dismiss ${id}`),
       arranged: ({ command }) => log.push(`arrange ${command.id}`),
@@ -32,7 +32,7 @@ test('the public engine keeps focus and placement without a browser', () => {
   const first = engine(log)
   const add = { kind: Cmd.AddWindow, windowKind: WindowKind.Wayland, id: 'a', restoreKey: 'notes' }
   first.run([add, { kind: Cmd.Close, id: add.id }])
-  expect(log).toEqual(['configure a', 'focus a', 'close a'])
+  expect(log).toEqual(['configure a', 'focus a false', 'close a'])
   const frame = first.frame.get()
   first.run([add])
   expect(first.frame.get()).toBe(frame)
@@ -83,4 +83,25 @@ test('delivery skips retired registrations and never follows a nested flush with
   output.flush()
   expect(received).toEqual([3])
   lifetime.abort()
+})
+
+test('only a focus command for the current client requests DOM focus', () => {
+  const log: string[] = []
+  const wm = engine(log)
+  const a = { kind: Cmd.AddWindow, windowKind: WindowKind.Terminal, id: 'a' }
+  const b = { ...a, id: 'b' }
+  const select = { kind: Cmd.Focus, id: 'a' }
+  wm.run([a, b])
+  wm.run([select])
+  wm.run([select])
+  wm.run([{ kind: Cmd.RemoveWindow, id: 'a' }])
+  wm.run([{ ...a, focus: false }])
+  wm.run([select, { kind: Cmd.RemoveWindow, id: 'a' }, a])
+  expect(log.filter((entry) => !entry.startsWith('configure'))).toEqual([
+    'focus b false',
+    'focus a true',
+    'refresh a true',
+    'focus b false',
+    'focus a false',
+  ])
 })

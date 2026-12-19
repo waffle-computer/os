@@ -14,7 +14,7 @@ import {
   type CardLookValue,
   type LayerEntry,
 } from '../../src/wm'
-import { FakeElement, FakeEvent, type FakeEventInit } from './wm/fake-dom'
+import { type FakeElement, FakeEvent, type FakeEventInit } from './wm/fake-dom'
 import { createViews, type ViewHarness } from './wm/harness'
 
 const NO_ACTIONS: LauncherActions = {
@@ -41,6 +41,7 @@ function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): La
   const h = createViews()
   const doc = h.doc as unknown as Document
   const wm = {
+    engine: h.engine,
     keys: h.views.keys(doc)!,
     views: h.views,
     isOpen: (id: string) => h.engine.layers.some((layer) => layer.id === id),
@@ -148,18 +149,11 @@ describe('Window picker looks', () => {
     launcher.setCardLook(CardLook.Overlap)
     const checked = items(launcher).filter((el) => el.attributes.get('aria-checked') === 'true')
     expect(checked.map((el) => el.textContent)).toEqual(['Overlapping'])
-    const restore = stubGlobal('HTMLElement', FakeElement)
     items(launcher)[1]!.click()
-    restore()
     expect(asked).toEqual([CardLook.SideBySide])
     expect(launcher.open).toBe(false)
   })
 })
-
-function stubGlobal(name: string, value: unknown): () => void {
-  Reflect.set(globalThis, name, value)
-  return () => Reflect.deleteProperty(globalThis, name)
-}
 
 function documentOf(launcher: Launcher) {
   return (launcher.element as unknown as FakeElement).ownerDocument

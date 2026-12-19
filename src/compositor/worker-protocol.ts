@@ -23,6 +23,7 @@ import type { ToplevelConfigureSpec } from './xdg'
 
 export const WorkerInType = {
   Init: 'init',
+  InputEnabled: 'input-enabled',
   GpuBound: 'gpu-bound',
   GpuPublished: 'gpu-published',
   GpuRevoked: 'gpu-revoked',
@@ -60,6 +61,7 @@ export const WorkerInType = {
 
 export const WorkerOutType = {
   Ready: 'ready',
+  InputResumed: 'input-resumed',
   GpuBind: 'gpu-bind',
   GpuUnbind: 'gpu-unbind',
   GpuAbandon: 'gpu-abandon',
@@ -164,6 +166,11 @@ export interface ToplevelTarget {
 }
 
 export type WorkerInMessage =
+  | {
+      readonly type: typeof WorkerInType.InputEnabled
+      readonly enabled: boolean
+      readonly timeMs: number
+    }
   | (GpuKey & { readonly type: typeof WorkerInType.GpuBound; readonly bindingId: number })
   | (GpuKey & { readonly type: typeof WorkerInType.GpuRevoked; readonly reason: number })
   | (GpuKey & {
@@ -308,6 +315,7 @@ export type WorkerInMessage =
   | { readonly type: typeof WorkerInType.Dispose }
 
 export type WorkerOutMessage =
+  | { readonly type: typeof WorkerOutType.InputResumed }
   | (GpuTarget & { readonly type: typeof WorkerOutType.GpuBind })
   | (GpuKey & { readonly type: typeof WorkerOutType.GpuUnbind })
   | (GpuKey & { readonly type: typeof WorkerOutType.GpuAbandon; readonly ticket: number })

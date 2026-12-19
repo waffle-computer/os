@@ -73,10 +73,10 @@ import { WmState } from './state'
 /** Protocol effects of one solve, applied synchronously in this order. */
 export interface WmEffectsPort {
   configure(configure: WindowConfigure): void
-  /** Logical focus moved. */
-  focusChanged(focusedId: string | null): void
+  /** Logical focus moved. Only an explicit focus command requests DOM focus outside the shell. */
+  focusChanged(focusedId: string | null, explicit: boolean): void
   /** The focused window was focused again; DOM focus may have left it. */
-  focusRefreshed(focusedId: string): void
+  focusRefreshed(focusedId: string, explicit: boolean): void
   closeRequested(id: string): void
   /** A layer was dismissed by the user or with its parent; its owner settles it now. */
   layerDismissed(layer: LayerEntry, reason: DismissReasonValue): void
@@ -110,7 +110,7 @@ const RunPhase = {
 type RunPhaseValue = (typeof RunPhase)[keyof typeof RunPhase]
 
 interface PassEffects {
-  refreshId: string | null
+  requestedFocus: string | null
   refreshAfterLayer: boolean
   readonly closes: string[]
   readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
@@ -255,7 +255,7 @@ export class WmEngine {
   #pass(commands: readonly WmCommand[], effectsPhase: RunPhaseValue): void {
     this.#phase = RunPhase.Applying
     const fx: PassEffects = {
-      refreshId: null,
+      requestedFocus: null,
       refreshAfterLayer: false,
       closes: [],
       dismissed: [],
@@ -286,10 +286,11 @@ export class WmEngine {
   #emit(configures: readonly WindowConfigure[], prevFocus: string | null, fx: PassEffects): void {
     for (const configure of configures) this.#port.configure(configure)
     const focus = this.#focusedId
+    const explicit = focus !== null && fx.requestedFocus === focus
     if (focus !== prevFocus) {
-      this.#port.focusChanged(focus)
-    } else if (focus !== null && (fx.refreshId === focus || fx.refreshAfterLayer)) {
-      this.#port.focusRefreshed(focus)
+      this.#port.focusChanged(focus, explicit)
+    } else if (focus !== null && (explicit || fx.refreshAfterLayer)) {
+      this.#port.focusRefreshed(focus, explicit)
     }
     for (const id of fx.closes) this.#port.closeRequested(id)
     for (const { layer, reason } of fx.dismissed) {
@@ -413,6 +414,7 @@ export class WmEngine {
         return this.#setRequested(command.id, command.state, !win.requested[command.state], false)
       }
       case WmCommandKind.RemoveWindow:
+        if (fx.requestedFocus === command.id) fx.requestedFocus = null
         return this.#removeWindow(command.id)
       case WmCommandKind.Focus:
         return this.#focus(command.id, fx)
@@ -604,6 +606,7 @@ export class WmEngine {
     const state = this.#state
     const win = state.windows.get(id)
     if (!win) return false
+    fx.requestedFocus = id
     let changed = false
     const presents = state.shell === ShellMode.Console && state.consoleActive
     if (presents) state.consoleActive = false
@@ -618,7 +621,6 @@ export class WmEngine {
     }
     if (presents) return true
     if (this.#focusedId !== id) return changed
-    fx.refreshId = id
     return true
   }
 

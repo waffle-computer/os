@@ -1,0 +1,719 @@
+import { CompositorHost } from '../compositor/host'
+import { FailedLoad } from '../session/load'
+import { reloadPage } from '../session/reload'
+import { connectSession, SessionStart } from './session-start'
+import type { Session } from '../session/session'
+import type { ShellReadiness } from '../session/shell-startup'
+import { Phase, type State } from '../session/state'
+import { describe } from '../session/storage'
+import type { View } from '../terminal/terminal'
+import {
+  LayerKind,
+  ShellMode,
+  validateTitleBarHeight,
+  WindowKind,
+  type LayoutModeValue,
+  type KeyboardClient,
+  type LayerEntry,
+  type WindowConfigure,
+} from '../wm'
+import type { KeyTarget } from './accessory'
+import { ShellBinding, conceal } from './shell/binding'
+import type { ShellHost, ShellOptions, ShellParts, ShellSlots } from './host'
+import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
+import { bindLiveConfirmations, LiveConfirm, Recovery } from './recovery'
+import { StatusLine } from './status'
+import { EarlyField } from './early-field'
+import { EarlyInput } from './early-input'
+import { bindConsolePlacement } from './shell/console-panel'
+import { ConsoleUi } from './shell/console-mode'
+import { DesktopUi } from './shell/desktop-mode'
+import {
+  mayTakeFocus,
+  PowerMode,
+  type PowerModeValue,
+  type ShellUi,
+  type ShellUiContext,
+} from './shell/ui'
+import { ShellWm, type ShellWmCallbacks } from './shell/wm'
+import { openConsole, Terminals } from './terminals'
+
+const COMPOSITOR_UNAVAILABLE = 'Compositor unavailable'
+
+const POWER_CONFIRM: Readonly<Record<PowerModeValue, ConfirmRequestOptions>> = {
+  [PowerMode.PowerOff]: {
+    id: LiveConfirm.PowerOff,
+    title: 'Power off and close open apps?',
+    confirmLabel: 'Power off',
+    danger: true,
+  },
+  [PowerMode.Reboot]: {
+    id: LiveConfirm.Reboot,
+    title: 'Reboot and close open apps?',
+    confirmLabel: 'Reboot',
+    danger: true,
+  },
+}
+
+/** A pending confirmation is a layer, so `Escape` reaches it; it never holds focus. */
+function confirmLayer(id: string): LayerEntry {
+  return {
+    id,
+    kind: LayerKind.Confirm,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: false,
+    dismissOnEscape: true,
+    dismissOnOutside: false,
+  }
+}
+
+function isLive(state: State): boolean {
+  return state.phase === Phase.Ready && !state.closing
+}
+
+/** One page owns the session hooks and the client resources. Only the presentation changes. */
+class PageHost implements ShellWmCallbacks, ShellHost {
+  readonly #page = new AbortController()
+  readonly #wm: ShellWm
+  readonly #bar: ConfirmBar
+  readonly #status = new StatusLine()
+  readonly #recovery: Recovery
+  #binding?: ShellBinding
+  #reveal?: () => void
+  #field?: EarlyField
+  #terminals!: Terminals
+  #starting?: Promise<void>
+  #opening?: Promise<void>
+  #closing?: Promise<void>
+  #session: Session | undefined
+  readonly #startup = new SessionStart(
+    (session) => this.#open(session),
+    (detail, reload) => {
+      this.#terminals.forgetFirst()
+      if (!reload) return this.#recovery.unavailable(detail)
+      this.#recovery.updated(detail, reload)
+    },
+    () => {
+      this.#bar.cancelAll()
+      return reloadPage()
+    },
+  )
+  #compositor: CompositorHost | undefined
+  #compositorGeneration = 0
+  #activeBootId: number | undefined
+
+  constructor(private readonly options: ShellOptions) {
+    const { roots, titleBarHeightPx, mode } = options
+    if (titleBarHeightPx !== undefined) validateTitleBarHeight(titleBarHeightPx)
+    if (Object.values(roots).some((root: HTMLElement) => root.ownerDocument !== document))
+      throw new Error('Shell roots must belong to this page')
+    if (
+      roots.stage.parentElement !== roots.main ||
+      roots.stage === roots.console ||
+      roots.console === roots.terminal ||
+      !roots.stage.contains(roots.console) ||
+      !roots.console.contains(roots.terminal)
+    )
+      throw new Error('Missing shell resource area')
+    this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
+    bindConsolePlacement(roots.console, this.signal)
+    this.#reveal = conceal(roots.stage)
+    const previous = roots.main.dataset.shell
+    roots.main.dataset.shell = mode
+    this.#page.signal.addEventListener(
+      'abort',
+      () => {
+        if (previous === undefined) delete roots.main.dataset.shell
+        else roots.main.dataset.shell = previous
+      },
+      { once: true },
+    )
+    this.#bar = new ConfirmBar({
+      open: (id) => this.#wm.openLayer(confirmLayer(id)),
+      close: (id) => this.#closePrompt(id),
+    })
+    this.#recovery = new Recovery(this.#bar, this.#status, {
+      isCurrent: (state) => this.#session?.state === state,
+      reload: (state) => void this.#session?.reloadUpdate(state),
+      reopen: () => this.#reopen(),
+      eraseWorkspace: () => this.#eraseWorkspace(),
+      startFresh: () => this.#startFresh(),
+      settleFailedReset: (retry) => this.#settleFailedReset(retry),
+      report: (message) => this.#report(message),
+    })
+  }
+
+  get signal(): AbortSignal {
+    return this.#page.signal
+  }
+
+  subscribeTitle(listener: (suffix?: string) => void): void {
+    this.#status.subscribe(({ titleSuffix }) => listener(titleSuffix), this.signal)
+  }
+
+  get #ui(): ShellUi | undefined {
+    return this.#binding?.ui
+  }
+
+  #enabled = () => this.#binding?.enabled === true && !this.#closing
+
+  attach(slots: ShellSlots, parts: ShellParts, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    if (this.#closing) throw new Error('The page host is closing')
+    if (this.#binding) throw new Error('Shell already presented')
+    const { stage } = this.options.roots
+    const { status, touchKeys } = slots
+    const unavailable = (slot: HTMLElement) =>
+      slot.ownerDocument !== stage.ownerDocument || slot.contains(stage) || stage.contains(slot)
+    if (
+      unavailable(status) ||
+      unavailable(touchKeys) ||
+      status.contains(touchKeys) ||
+      touchKeys.contains(status) ||
+      status.childElementCount
+    )
+      throw new Error('Shell controls need separate leaves outside the stage')
+    const view = new ShellBinding(slots)
+    const dispose = () => this.#detach(view)
+    this.#binding = view
+    signal?.addEventListener('abort', dispose, { once: true, signal: view.signal })
+    try {
+      this.#reveal?.()
+      this.#reveal = undefined
+      view.mount(this.options, parts, {
+        wm: this.#wm,
+        bar: this.#bar,
+        status: this.#status,
+        target: () => this.#keyTarget(),
+        renderKeys: () => this.#renderKeys(),
+        restoreFocus: () => this.#restoreIfFree(),
+        fail: (error) => {
+          dispose()
+          this.#report(describe(error))
+        },
+      })
+      view.signal.throwIfAborted()
+      if (this.#terminals) this.#buildMode(view)
+      view.signal.throwIfAborted()
+      view.activate(this.options.roots, () => this.#fit())
+      this.#terminals?.setInputEnabled(true)
+      this.#compositor?.setInputEnabled(true)
+      this.#restoreIfFree()
+      view.signal.throwIfAborted()
+      return { dispose }
+    } catch (error) {
+      dispose()
+      throw error
+    }
+  }
+
+  #detach(view: ShellBinding): void {
+    if (this.#binding !== view || view.signal.aborted) return
+    const { stage } = this.options.roots
+    const bounds = stage.getBoundingClientRect()
+    try {
+      // Invalidate the presenter, document sensors and frame roles before any blur callback.
+      view.retire()
+      this.#compositor?.setInputEnabled(false)
+      this.#field?.retireInput()
+      this.#terminals?.setInputEnabled(false)
+      this.#reveal = conceal(stage, bounds)
+    } finally {
+      this.#binding = undefined
+    }
+  }
+
+  start(): Promise<void> {
+    if (this.#closing) return Promise.reject(new Error('The page host is closing'))
+    if (this.#starting) return this.#starting
+    const start = Promise.withResolvers<void>()
+    this.#starting = start.promise
+    const opening = Promise.withResolvers<void>()
+    this.#opening = opening.promise
+    void this.#openConsole().then(opening.resolve, opening.reject)
+    void this.#opening
+      .then(() => this.#load())
+      .then(start.resolve, async (error) => {
+        if (this.#closing) return start.resolve()
+        await this.shutdown().catch(start.reject)
+        start.reject(error)
+      })
+    return start.promise
+  }
+
+  async #openConsole(): Promise<void> {
+    const { terminal } = this.options.roots
+    const first = new EarlyInput()
+    const field = new EarlyField(terminal, first, this.#enabled)
+    this.#field = field
+    this.#restoreIfFree()
+    if (this.#closing) return
+    const console = await openConsole(terminal, {
+      session: () => this.#session,
+      standIn: () =>
+        this.#terminals ? this.#terminals.consoleTyping : (bytes) => first.write(bytes),
+      controlChanged: (armed) => this.#binding?.keys?.controlChanged(armed),
+      inputEnabled: this.#enabled,
+    })
+    if (this.#closing) {
+      console.dispose()
+      return
+    }
+    this.#terminals = new Terminals(console, {
+      first,
+      inputEnabled: this.#enabled,
+      document: terminal.ownerDocument,
+      wm: this.#wm,
+      session: () => this.#session,
+      consoleInFront: () => this.#consoleInFront(),
+      controlChanged: (armed) => this.#binding?.keys?.controlChanged(armed),
+      shellChanged: (readiness) => this.#shellChanged(readiness),
+      refused: (message) => {
+        console.notice(message)
+        this.#recovery.notice(message)
+      },
+      noneOpened: () => this.#ui?.errorShown(mayTakeFocus(this.options.roots)),
+      report: (message) => this.#report(message),
+    })
+
+    if (this.#binding) {
+      this.#buildMode(this.#binding)
+      this.#fit()
+    }
+    this.#terminals.setInputEnabled(this.#enabled())
+    field.handTo(console)
+    this.#field = undefined
+  }
+
+  #buildMode(view: ShellBinding): void {
+    const { roots: elements, mode } = this.options
+    const { signal } = view
+    const context: ShellUiContext = {
+      main: elements.main,
+      stage: elements.stage,
+      console: elements.console,
+      touchKeys: view.slots.touchKeys,
+      wm: this.#wm,
+      terminals: this.#terminals,
+      bar: this.#bar,
+      signal,
+      newTerminal: () => (signal.aborted ? Promise.resolve(null) : this.#terminals.open()),
+      confirmClipboard: () => {
+        if (!signal.aborted) void this.#compositor?.confirmPendingClipboardExport()
+      },
+      power: (powerMode, confirm) => {
+        if (!signal.aborted) void this.#power(powerMode, confirm)
+      },
+    }
+
+    const ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
+    signal.throwIfAborted()
+    view.ui = ui
+    if (this.#activeBootId !== undefined) ui.resume(this.#terminals.shell)
+    this.#status.subscribe(({ text }) => ui.status(text), signal)
+    if (this.#compositor?.hasPendingClipboardExport) ui.setPendingClipboard(true)
+  }
+
+  #consoleInFront(): boolean {
+    if (this.#ui) return this.#ui.consoleInFront()
+    return (
+      this.#activeBootId === undefined ||
+      (this.options.mode === ShellMode.Console && this.#wm.engine.frame.get().consoleFocused)
+    )
+  }
+
+  #visible(): View {
+    if (this.#consoleInFront()) return this.#terminals.console
+    return this.#terminals.visible(this.#wm.engine.focusedId)
+  }
+
+  /** Request close before joining pending setup. Session still owns the drain and final save. */
+  shutdown(): Promise<void> {
+    if (this.#closing) return this.#closing
+    const stop = Promise.withResolvers<void>()
+    this.#closing = stop.promise
+    void this.#shutdown().then(stop.resolve, stop.reject)
+    return stop.promise
+  }
+
+  async #shutdown(): Promise<void> {
+    this.#startup.dispose()
+    if (this.#binding) this.#detach(this.#binding)
+    this.#field?.remove()
+    const session = this.#session
+    try {
+      if (session) {
+        await session.close()
+        const failure = session.state.saveError ?? session.state.message
+        if (failure) throw new Error(failure)
+      }
+    } finally {
+      await this.#opening?.catch(() => {})
+      this.#stopCompositor()
+      this.#terminals?.disposeWindows()
+      this.#terminals?.console.dispose()
+      this.#reveal?.()
+      this.#page.abort()
+      this.#session = undefined
+    }
+  }
+
+  /** Loads the session module, then boots; a failure offers a retry in the confirm bar. */
+  async #load(): Promise<void> {
+    if (this.#closing || this.#session) return
+    this.#bar.cancelAll()
+    this.#awaitShell()
+    await this.#startup.open()
+  }
+
+  #open(session: Session): void {
+    if (this.#closing) return
+    this.#session = session
+    const { columns, rows } = this.#terminals.console.geometry()
+    session.resize(columns, rows)
+    bindLiveConfirmations(session, this.#bar)
+    connectSession(
+      session,
+      this.options.roots.main.ownerDocument,
+      this.#terminals.console.write,
+      {
+        onPrimaryExited: () => {
+          this.#terminals.consoleExited()
+          if (this.#closing) return
+          if (this.options.mode === ShellMode.Console) void this.#power(PowerMode.PowerOff, false)
+          else this.#terminals.console.notice('Console session ended')
+        },
+        onOutputError: (error) => this.#report(describe(error)),
+        onSaveError: (message) => this.#report(message),
+        onStopping: async () => this.#stopping(),
+        onChange: (state) => this.#changed(state),
+      },
+      this.signal,
+    )
+    void session.open()
+  }
+
+  configure(configure: WindowConfigure): void {
+    this.#compositor?.handleWindowConfigure(configure)
+  }
+
+  focusChanged(focusedId: string | null, explicit: boolean): void {
+    const takeFocus = explicit || mayTakeFocus(this.options.roots)
+    this.#compositor?.handleWindowFocusChanged(focusedId, takeFocus)
+    if (!this.#terminals) return
+    if (focusedId === null) this.#ui?.focusCleared()
+    else this.#terminals.focus(focusedId, takeFocus)
+    this.#terminals.checkShell()
+  }
+
+  focusRefreshed(focusedId: string, explicit: boolean): void {
+    if (explicit || mayTakeFocus(this.options.roots)) this.#restoreDomFocus(focusedId)
+  }
+
+  #closePrompt(id: string): void {
+    this.#wm.engine.afterRun(() => this.#wm.closeLayer(id))
+  }
+
+  closeRequested(id: string): void {
+    if (this.#compositor?.handleWindowCloseRequested(id)) return
+    if (this.#terminals?.has(id)) void this.#terminals.close(id)
+  }
+
+  layerDismissed(layer: LayerEntry): void {
+    if (layer.kind === LayerKind.Confirm) {
+      this.#bar.handleLayerDismissed(layer.id)
+      return
+    }
+    if (this.#ui?.layerDismissed(layer)) return
+    this.#compositor?.handleLayerDismissed(layer)
+  }
+
+  layoutApplied(): void {
+    this.#compositor?.handleLayoutReported()
+  }
+
+  windowHeld(id: string | null): void {
+    this.#compositor?.handleWindowHeld(id)
+  }
+
+  newTerminal(): void {
+    this.#ui?.newTerminal()
+  }
+
+  toggleConsole(): void {
+    this.#ui?.toggleConsole()
+  }
+
+  toggleOverview(): boolean {
+    return this.#ui?.toggleOverview() ?? false
+  }
+
+  keyboard(): KeyboardClient | null {
+    const host = this.#compositor
+    if (!host || !this.#enabled()) return null
+    return {
+      acceptsInput: (target) => host.acceptsInput(target),
+      keyDown: (event) => host.handleKeyDown(event),
+      keyUp: (event) => host.handleKeyUp(event),
+      blur: () => host.handleBlur(),
+    }
+  }
+
+  #changed(state: State): void {
+    if (this.#closing) return
+    const current = this.#session?.state === state
+    if (state.closing) {
+      this.#recovery.cancel()
+      return
+    }
+    if (state.phase === Phase.Booting) {
+      this.#activeBootId = undefined
+      this.#terminals.console.clear()
+      this.#terminals.awaitFirst()
+      if (current) {
+        this.#recovery.booting(state)
+        this.#restoreIfFree()
+      }
+      return
+    }
+    if (state.phase !== Phase.Ready) this.#terminals.forgetFirst()
+    if (state.phase === Phase.Resetting) {
+      this.#activeBootId = undefined
+      this.#bar.cancelAll()
+      this.#ui?.stopped()
+      this.#terminals.console.clear()
+      if (current) this.#recovery.resetting()
+      return
+    }
+    if (state.phase !== Phase.Ready) {
+      this.#activeBootId = undefined
+      this.#stopCompositor()
+      this.#ui?.stopped()
+      if (current) this.#recovery.render(state)
+      return
+    }
+    if (!current) return
+    // `onChange(Ready)` fires again for the same boot (save errors); only a new boot opens.
+    if (state.bootId === this.#activeBootId) {
+      this.#recovery.live(state, this.#terminals.shell)
+      return
+    }
+    this.#activeBootId = state.bootId
+    this.#terminals.newBoot(state.bootId)
+    this.#recovery.live(state, this.#terminals.shell)
+    this.#recovery.opened(state)
+    void this.#startCompositor()
+    const admit = () => {
+      if (this.options.mode === ShellMode.Console) this.#terminals.useConsole()
+      else void this.#terminals.openFirst()
+    }
+    if (this.#ui) this.#ui.booted(admit)
+    else admit()
+  }
+
+  /** A shell is on its way: typing waits for it from here on. */
+  #awaitShell(): void {
+    this.#terminals.awaitFirst()
+    this.#recovery.booting()
+  }
+
+  /** "Ready" is for the user: the terminal in view takes typing, not only has the system booted. */
+  #shellChanged(readiness: ShellReadiness): void {
+    const session = this.#session
+    if (!session || this.#closing || !isLive(session.state)) return
+    this.#ui?.shellChanged(readiness)
+    this.#recovery.live(session.state, readiness)
+  }
+
+  #stopping(): void {
+    this.#activeBootId = undefined
+    this.#terminals.forgetFirst()
+    this.#recovery.cancel()
+    this.#bar.cancelAll()
+    this.#stopCompositor()
+    this.#terminals.disposeWindows()
+    this.#ui?.stopped()
+  }
+
+  async #startCompositor(): Promise<void> {
+    const session = this.#session
+    if (!session || this.#compositor || !isLive(session.state)) return
+    const generation = ++this.#compositorGeneration
+    try {
+      const wayland = await session.openWayland()
+      if (
+        this.#closing ||
+        session.state.bootId !== this.#activeBootId ||
+        generation !== this.#compositorGeneration ||
+        !isLive(session.state)
+      )
+        return
+      this.#compositor = new CompositorHost({
+        container: this.options.roots.stage,
+        overlayRoot: this.options.roots.main,
+        wm: this.#wm.compositorPort,
+        wayland,
+        inputEnabled: this.#enabled(),
+        onClipboardStatus: (message) => this.#visible().notice(message),
+        onClipboardPending: (pending) => this.#ui?.setPendingClipboard(pending),
+        onError: (message) => this.#report(message),
+        onTextFieldKnown: () => this.#renderKeys(),
+      })
+    } catch (error) {
+      await this.#liveFailure(session, generation, error)
+    }
+  }
+
+  async #liveFailure(session: Session, generation: number, error: unknown): Promise<void> {
+    // Worker errors and closed listeners have no attributable module failure.
+    if (!(error instanceof FailedLoad) || !(await error.verified)) return
+    if (session !== this.#session || generation !== this.#compositorGeneration) return
+    if (!isLive(session.state) || session.state.bootId !== this.#activeBootId) return
+    this.#recovery.offer(session, describe(error.error))
+  }
+
+  #stopCompositor(): void {
+    this.#compositorGeneration++
+    this.#compositor?.dispose()
+    this.#compositor = undefined
+    this.#ui?.setPendingClipboard(false)
+  }
+
+  #reopen(): void {
+    const session = this.#session
+    if (!session) {
+      void this.#load()
+      return
+    }
+    this.#bootAgain()
+    void session.open()
+  }
+
+  #eraseWorkspace(): void {
+    this.#bootAgain()
+    void this.#session?.eraseWorkspace()
+  }
+
+  #startFresh(): void {
+    this.#bootAgain()
+    void this.#session?.startFresh()
+  }
+
+  #bootAgain(): void {
+    this.#bar.cancelAll()
+    this.#terminals.console.clear()
+    this.#awaitShell()
+    this.#terminals.console.focus()
+  }
+
+  async #settleFailedReset(retry: boolean): Promise<void> {
+    const session = this.#session
+    if (!session) return
+    if (retry) await session.resetHome()
+    else await session.close()
+  }
+
+  async #power(mode: PowerModeValue, confirm: boolean): Promise<void> {
+    const session = this.#session
+    if (!session || !isLive(session.state)) return
+    if (confirm && this.#wm.hasWindows(WindowKind.Wayland)) {
+      const accepted = await this.#bar.request(POWER_CONFIRM[mode]).catch(() => false)
+      if (!accepted || this.#closing || session.state.bootId !== this.#activeBootId) return
+    }
+    await session.requestPowerAction(mode)
+  }
+
+  #renderKeys(): void {
+    const frame = this.#wm.engine.frame.get()
+    const { focusedId } = frame
+    const held = focusedId !== null && Boolean(this.#compositor?.awaitsTextField(focusedId))
+    this.#binding?.keys?.render(frame, held)
+  }
+
+  /** What the touch keys type into. */
+  #keyTarget(): KeyTarget | undefined {
+    if (!this.#terminals) return this.#field
+    if (this.#ui?.consoleInFront()) return this.#terminals.console
+    return this.#terminals.keyTarget(this.#wm.engine.focusedId)
+  }
+
+  /** Errors go to the console, which the mode makes visible. */
+  #report(message: string): void {
+    this.#terminals.console.notice(message)
+    this.#ui?.errorShown(mayTakeFocus(this.options.roots))
+  }
+
+  #restoreDomFocus(id: string): void {
+    if (!this.#enabled() || !this.#terminals) return
+    if (this.#terminals.focus(id)) return
+    this.#compositor?.restoreWindowDomFocus(id)
+  }
+
+  #restoreIfFree(): void {
+    const doc = this.options.roots.main.ownerDocument
+    if (!this.#enabled() || doc.activeElement !== doc.body) return
+    if (this.#field) return this.#field.focus()
+    if (this.#terminals) this.#restoreFocus()
+  }
+
+  /** The confirm bar closed: focus returns to the focused window, else the console in front. */
+  #restoreFocus(): void {
+    const focused = this.#wm.engine.focusedId
+    if (focused !== null) {
+      this.#restoreDomFocus(focused)
+      return
+    }
+    if (this.#ui?.consoleInFront()) this.#terminals.console.focus()
+  }
+
+  /** The windows are drawn at the new size in the same frame as the page around them. */
+  #fit(): void {
+    this.#wm.updateViewport(this.#binding?.keys)
+    this.#wm.engine.frame.flush()
+    this.#compositor?.updateOutput({
+      width: Math.max(1, Math.round(window.innerWidth)),
+      height: Math.max(1, Math.round(window.innerHeight)),
+      scale: Math.max(1, window.devicePixelRatio || 1),
+    })
+  }
+
+  controller() {
+    return {
+      visibleLines: () => this.#visible().visibleLines(),
+      setLayout: (layout: LayoutModeValue) => this.#wm.setLayout(layout),
+      openTerminal: () => this.#terminals.open(),
+      exportClipboard: (write?: (text: string) => Promise<void>) =>
+        this.#compositor?.exportSelectionToHostClipboard(write) ??
+        Promise.resolve({ ok: false as const, error: COMPOSITOR_UNAVAILABLE }),
+      importClipboard: (text: string | null) => this.#compositor?.importHostClipboardText(text),
+      snapshot: () => this.#snapshot(),
+    }
+  }
+
+  #snapshot() {
+    const compositor = this.#compositor
+    const connection = compositor?.focusedConnectionGen ?? null
+    const cursor = connection === null ? undefined : compositor?.getAppliedCursor(connection)
+    const { engine } = this.#wm
+    return {
+      shell: this.options.mode,
+      layout: this.#wm.layout,
+      focusedId: engine.focusedId,
+      windowIds: engine.windowIds,
+      consoleInFront: this.#consoleInFront(),
+      consoleOpen: engine.layers.some((layer) => layer.kind === LayerKind.ConsolePanel),
+      overviewOpen: engine.layers.some((layer) => layer.kind === LayerKind.Overview),
+      cursorCss: cursor?.css ?? null,
+      cursorHotspot: cursor ? { x: cursor.hotspotX, y: cursor.hotspotY } : null,
+      imeEnabled: compositor?.imeActive ?? false,
+      popupCount: compositor?.popupCount ?? 0,
+      waylandSurfaces: compositor?.surfaceCount ?? 0,
+      gpuBindings: compositor?.gpuBindingCount ?? 0,
+    }
+  }
+}
+
+export function createShellHost(options: ShellOptions) {
+  return new PageHost(options)
+}

@@ -61,6 +61,7 @@ export interface InputHit extends SurfaceHit, InputTarget {}
 
 /** The surfaces of one window or popup, as its input sees them. */
 export interface InputSurfaces {
+  acceptsInput(): boolean
   readonly rootIncarnation: number
   readonly connectionGen: number
   /** The topmost surface that takes input at a point of the root. */
@@ -71,11 +72,14 @@ export interface InputSurfaces {
   isLocked(key: string): boolean
 }
 
+const POINTER_DOWN = 'pointerdown'
+const POINTER_UP = 'pointerup'
+
 type PointerEventName =
   | 'pointerover'
   | 'pointermove'
-  | 'pointerdown'
-  | 'pointerup'
+  | typeof POINTER_DOWN
+  | typeof POINTER_UP
   | 'pointercancel'
   | 'pointerleave'
 
@@ -96,25 +100,48 @@ export class SurfaceInput {
   #focus: InputHit | null = null
   /** The focused surface went away. No other surface gets the rest of a drag. */
   #lostFocus = false
+  /** A held pointer may cross roots after a swap. Only a new down starts another drag. */
+  #awaitsPress: boolean
 
   constructor(
     element: HTMLElement,
     surfaces: InputSurfaces,
     post: (message: WorkerInMessage) => void,
+    awaitsPress: boolean,
   ) {
     this.#element = element
     this.#surfaces = surfaces
     this.#post = post
+    this.#awaitsPress = awaitsPress
     // The client scrolls its own content, and the browser cancels every touch that it pans with.
     element.style.touchAction = 'none'
     // `pointerover` also fires for a still pointer when the canvas under it changes.
     this.#on('pointerover', (event) => void this.#updateFocus(event, isHeld(event)), ignore)
     this.#on('pointermove', this.#pointerMove, this.#touchMove)
-    this.#on('pointerdown', this.#pointerDown, this.#touchDown)
-    this.#on('pointerup', this.#pointerUp, this.#touchUp)
+    this.#on(POINTER_DOWN, this.#pointerDown, this.#touchDown)
+    this.#on(POINTER_UP, this.#pointerUp, this.#touchUp)
     this.#on('pointercancel', ignore, this.#touchCancel)
     this.#on('pointerleave', () => void this.#setFocus(null), ignore)
     element.addEventListener('wheel', this.#wheel, { passive: true })
+  }
+
+  /** Forget every root before releasing a capture can send another DOM event. */
+  static suspend(inputs: Iterable<SurfaceInput>): void {
+    const captures: [HTMLElement, number][] = []
+    for (const input of inputs) {
+      for (const id of input.#touches.keys()) captures.push([input.#element, id])
+      input.#touches.clear()
+      input.#awaitsPress = true
+      input.#focus = null
+      input.#lostFocus = false
+    }
+    for (const [element, id] of captures) {
+      try {
+        element.releasePointerCapture(id)
+      } catch {
+        // The browser may already have retired the pointer.
+      }
+    }
   }
 
   /** Defer the leave until the next pointer event, even if this surface rejoins first. */
@@ -133,8 +160,11 @@ export class SurfaceInput {
     touch: (event: PointerEvent) => void,
   ): void {
     this.#element.addEventListener(type, (event) => {
-      if (event.pointerType === TOUCH_POINTER) touch(event)
-      else pointer(event)
+      if (!this.#surfaces.acceptsInput()) return
+      if (event.pointerType === TOUCH_POINTER) return touch(event)
+      if (type === POINTER_DOWN) this.#awaitsPress = false
+      if (this.#awaitsPress && (isHeld(event) || type === POINTER_UP)) return
+      pointer(event)
     })
   }
 
@@ -310,6 +340,7 @@ export class SurfaceInput {
   }
 
   readonly #wheel = (event: WheelEvent): void => {
+    if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && isHeld(event))) return
     if (!this.#track(event, isHeld(event))) return
     this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
     this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)

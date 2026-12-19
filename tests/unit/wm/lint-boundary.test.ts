@@ -150,6 +150,8 @@ describe('public WM entries', () => {
     ['src/ui/shell/probe.ts', "import '../../wm/core'", true],
     ['src/compositor/probe.ts', "import type { Size } from '../wm/engine/geometry'", false],
     ['tests/consumers/probe.ts', "import type { PromptBuilder } from '../../src/ui'", true],
+    ['tests/consumers/probe.ts', "import { createShellHost } from '../../src/ui/host'", true],
+    ['tests/consumers/probe.ts', "import '../../src/ui/page-host'", false],
     ['tests/consumers/probe.ts', "import { defaultPrompt } from '../../src/ui/defaults'", true],
     ['tests/consumers/probe.ts', "import '../../src/ui/confirm-bar'", false],
     ['tests/consumers/probe.ts', "type X = import('../../src/ui/recovery').Recovery", false],

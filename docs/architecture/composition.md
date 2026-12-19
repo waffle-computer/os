@@ -172,6 +172,8 @@ The [switching example](../../tests/consumers/switch.ts) releases the whole outp
 
 ## Keyboard and focus
 
+The second argument of `focusChanged` and `focusRefreshed` tells you whether a focus command selected that client. Always keep the logical selection current. When a client opens or closes automatically, preserve focus in an outside editor. An explicit selection such as a title press can bring typing back into the selected client. Removing a client also retires its focus request, even if another client takes the same ID in that batch.
+
 Shortcuts work inside the stage, extra `inputRoots`, registered elements of open layers and hosted scopes. Use `pageKeys: true` when the application owns the otherwise unfocused page. This admits keys aimed directly at the body or document element. Other fields on the page keep their own keys. Pressing outside still dismisses an open menu. Escape can finish a drag even if DOM focus stayed elsewhere.
 
 Call `keys.scope(element, { context, bindings, commands }, signal?)` on the returned `HostedKeys`. A scope adds a child focus node to the existing dispatcher. Its bindings apply only when that node has focus, even if another scope uses the same context and command. `scope.attach(other)` returns an early removal function for another element. `scope.dispose()` removes the node, ties and table together. The signal or presentation ending does the same. For a control in a frame, `context.keys.scope(element, options)` automatically uses that frame's signal. Use `keys.label(command)` for platform labels. Use `keys.addKeymap(entries)` for shared remaps. It returns a function that removes them.
@@ -205,6 +207,41 @@ For a headless host, keep one `ConfirmBar` and one `StatusLine`. Supply the bar 
 
 `Recovery` uses the same bar. After a failed reset, Escape retires the question but leaves Retry reset and Close session available. Only the latter closes the session. An action checks the presentation and the current failure object before any console change. Session owns retries, storage validation, saving and navigation. Reattaching never repeats an accepted action.
 
-### Page integration
+### Keep a shell running across view changes
 
-The page currently passes `prompts` in the options to its lazy `startShell` call alongside `titleBarHeightPx`. When the page gains a replaceable view, keep the prompt owner, recovery policy, status and Session callbacks with the running host. Give each view fresh slots, hosted keys and an abort signal. Move the status mirror with the top bar. Keep the document title with the page and restore focus only when the document body holds it. The [browser driver](../../tests/e2e/shell-options.ts) exercises both options at the page call site. Update it with that entry point.
+Use [`createShellHost`](../../src/ui/host.ts) once for the page. The host holds the workspace connection, console, window manager and client mounts. A view owns the controls, keyboard bindings and viewport listeners. Keep the host outside the component that your framework replaces.
+
+Pass four stable elements from the same document. The stage is a direct child of `main`. The console sits inside the stage and contains the terminal mount. Give the stage a size. Leave those elements in place even while no controls are mounted. The touch row and live status are dedicated leaves that you can replace between views. The bundled [page](../../index.html) shows the layout and imports the default styles.
+
+```ts
+import { ShellMode } from './src/wm'
+import { createShellHost, type ShellRoots, type ShellSlots } from './src/ui/host'
+import { defaultParts } from './src/ui/defaults'
+
+export async function openPage(roots: ShellRoots, slots: ShellSlots) {
+  const host = createShellHost({ roots, mode: ShellMode.Desktop })
+  try {
+    let view = host.attach(slots, defaultParts)
+    await host.start()
+    return {
+      replace(next: ShellSlots, parts = defaultParts) {
+        view.dispose()
+        view = host.attach(next, parts)
+      },
+      shutdown: () => host.shutdown(),
+    }
+  } catch (error) {
+    await host.shutdown()
+    throw error
+  }
+}
+```
+
+Pass a copy of `defaultParts` with your own `frame`, `dragHint`, `picker` or `prompts`. The [alternate shell](../../tests/consumers/shell.ts) supplies a different frame and prompt presenter. A host can set `titleBarHeightPx` at creation. Enable `pageKeys` only for a shell that owns the otherwise unfocused document.
+
+- Call `attach(slots, parts, signal?)` after the elements are mounted. It returns a handle immediately. Only one presentation can be active. Failed setup releases its controls so you can attach again.
+- Call `start()` to open the console and request a boot. Concurrent calls share one promise. A recoverable load failure offers an action through the current prompt presenter. Shell readiness arrives separately through status.
+- Call `view.dispose()` or abort its signal before replacing controls. Input stops, live questions are declined and pending gestures end. Output and terminal replies continue. A failed reset still needs an explicit decision. Reattachment uses the current state and leaves outside focus alone.
+- Await `host.shutdown()` when the page gives up the workspace. It joins the final save and close before releasing the output and console. Handle a rejected shutdown so a save failure stays visible.
+
+The [browser tests](../../tests/e2e/live-replacement.spec.ts) exercise both modes and a follower that becomes the leader while detached. They also change views during a split UTF-8 write while a Wayland client draws into the same canvas.

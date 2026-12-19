@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
-import { SessionStart } from '../../src/ui/session-start'
+import { connectSession, SessionStart } from '../../src/ui/session-start'
 import { fixture } from './fixture'
 
 function setup() {
@@ -61,4 +61,58 @@ test('a refused pre-session reload supplies a fresh explicit action and invalida
   expect(offers[1]?.message).toContain('Refused')
   offers[1]!.reload!()
   expect(navigations).toEqual(['reload', 'reload'])
+})
+
+test('retiring the page rejects late module delivery and an outstanding reload offer', async () => {
+  const { start, opens, offers, navigations } = setup()
+  const old = Promise.withResolvers<Session>()
+  const pending = start.open(() => old.promise)
+  start.dispose()
+  old.resolve(fixture().session)
+  await pending
+  expect(opens).toBeEmpty()
+  expect(offers).toBeEmpty()
+  await start.open(async () => {
+    throw new FailedLoad(new Error('Expired'), Promise.resolve(true))
+  })
+  start.dispose()
+  offers[0]!.reload!()
+  expect(navigations).toBeEmpty()
+})
+
+test('checkpointing, terminal drain and teardown belong to one page', async () => {
+  const { session } = fixture()
+  const doc = Object.assign(new EventTarget(), { hidden: true })
+  const page = new AbortController()
+  const events: string[] = []
+  const checkpoint = session.checkpoint.bind(session)
+  session.checkpoint = () => {
+    events.push('checkpoint')
+    return checkpoint()
+  }
+  const output = async () => {
+    events.push('output')
+  }
+  const hooks = {
+    onChange: () => {},
+    onSaveError: () => {},
+    onOutputError: () => {},
+    onPrimaryExited: () => {},
+    onStopping: async () => {
+      events.push('stop')
+      await session.output!(new Uint8Array())
+    },
+  }
+  connectSession(session, doc as unknown as Document, output, hooks, page.signal)
+  doc.dispatchEvent(new Event('visibilitychange'))
+  await session.onStopping!()
+  const replacement = () => {}
+  session.onChange = replacement
+  page.abort()
+  doc.dispatchEvent(new Event('visibilitychange'))
+  expect(events).toEqual(['checkpoint', 'stop', 'output'])
+  expect(session.onChange).toBe(replacement)
+  expect(session.output).toBeUndefined()
+  expect(session.onStopping).toBeUndefined()
+  expect(session.observeLoad).toBeUndefined()
 })

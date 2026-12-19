@@ -41,6 +41,11 @@ export class SessionStart {
     this.ready(session)
   }
 
+  dispose(): void {
+    this.#opening?.abort()
+    this.#opening = undefined
+  }
+
   #replace() {
     this.#opening?.abort()
     this.#opening = new AbortController()
@@ -61,4 +66,42 @@ export class SessionStart {
       if (!signal.aborted) this.#offer(signal, message, describe(error))
     }
   }
+}
+
+type PageHooks = Required<
+  Pick<Session, 'onPrimaryExited' | 'onOutputError' | 'onSaveError' | 'onStopping' | 'onChange'>
+>
+
+/** Connect once per page. Keep the output sink and stopping callback through the final drain. */
+export function connectSession(
+  session: Session,
+  doc: Document,
+  output: NonNullable<Session['output']>,
+  hooks: PageHooks,
+  signal: AbortSignal,
+): void {
+  signal.throwIfAborted()
+  const owned = {
+    ...hooks,
+    output,
+    observeLoad: requiredLoad,
+    confirmations: session.confirmations,
+  }
+  Object.assign(session, owned)
+  signal.addEventListener(
+    'abort',
+    () => {
+      for (const key of Object.keys(owned) as (keyof typeof owned)[]) {
+        if (session[key] === owned[key]) session[key] = undefined
+      }
+    },
+    { once: true },
+  )
+  doc.addEventListener(
+    'visibilitychange',
+    () => {
+      if (doc.hidden && !session.state.closing) void session.checkpoint()
+    },
+    { signal },
+  )
 }

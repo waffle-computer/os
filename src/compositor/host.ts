@@ -30,6 +30,7 @@ import {
 } from '../wm'
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost } from './gpu-host'
+import { HostClipboard, type ClipboardExportResult } from './clipboard/host'
 import { ImeBridge } from './ime-bridge'
 import { InputLine } from './input-line'
 import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
@@ -64,7 +65,7 @@ const ESCAPE_KEY = 'Escape'
 const HIDDEN: DocumentVisibilityState = 'hidden'
 /** Of computed styles. */
 const VISIBLE = 'visible'
-const DEFAULT_CLIPBOARD_MIME = 'text/plain;charset=utf-8'
+const INPUT_DISABLED = { ok: false, error: 'Compositor input disabled' } as const
 const PASTE_LETTER = 'v'
 const BROWSER_SHORTCUT_LETTERS = new Set(['c', PASTE_LETTER, 'x', 't', 'w', 'r', 'l', 'n'])
 
@@ -101,6 +102,8 @@ export interface CompositorWmPort {
 }
 
 export interface CompositorHostOptions {
+  /** Defaults to true. A host may begin serving clients before its first presentation. */
+  readonly inputEnabled?: boolean
   readonly container: HTMLElement
   readonly overlayRoot?: HTMLElement
   readonly wm: CompositorWmPort
@@ -168,12 +171,7 @@ type SurfaceRoot = Pick<
   'connectionGen' | 'surfaceId' | 'surfaceIncarnation' | 'surfaceHost'
 >
 
-export interface ClipboardExportResult {
-  readonly ok: boolean
-  readonly denied?: boolean
-  readonly text?: string
-  readonly error?: string
-}
+export type { ClipboardExportResult } from './clipboard/host'
 
 /** Only the identity crosses to the worker, even when it comes from a mounted window. */
 function inputTarget({ connectionGen, surfaceId, surfaceIncarnation }: SurfaceName): InputTarget {
@@ -256,13 +254,6 @@ function waylandRestoreKey(appId: string, taken: ReadonlySet<string>): string | 
   }
 }
 
-function isGestureDenial(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  return (
-    error.name === 'NotAllowedError' || /denied|permission|gesture|activation/i.test(error.message)
-  )
-}
-
 export class CompositorHost {
   readonly #wayland: WaylandRuntimePort
   readonly #gpu: GpuHost
@@ -270,8 +261,7 @@ export class CompositorHost {
   readonly #worker: WorkerPort
   readonly #userInput: InputLine
   readonly #wm: CompositorWmPort
-  readonly #onClipboardStatus?: (message: string) => void
-  readonly #onClipboardPending?: (hasPending: boolean) => void
+  readonly #clipboard: HostClipboard
   readonly #onError?: (message: string) => void
   readonly #onTextFieldKnown?: () => void
   readonly #windows = new Map<string, MountedWindow>()
@@ -292,10 +282,6 @@ export class CompositorHost {
   })
   /** The input of each open window and popup, by the element holding its canvases. */
   readonly #inputs = new Map<HTMLElement, SurfaceInput>()
-  readonly #selectionWaiters = new Map<
-    number,
-    (res: { readonly ok: boolean; readonly text?: string; readonly error?: string }) => void
-  >()
   readonly #textInputStates = new Map<number, TextInputStateEvent>()
   readonly #keyboard: KeyboardStateTracker
   /** The version of the layout that apps have, or get once its file is made. */
@@ -314,9 +300,12 @@ export class CompositorHost {
   #heldWindowId: string | null = null
   /** The focused window, until its app says whether one of its text fields takes typing. */
   #undecided: MountedWindow | null = null
-  #pendingClipboardText: string | null = null
+  #inputEnabled = true
+  #keyboardEntered = false
+  #hasSuspended = false
+  /** A lock or move sent before the worker saw the swap belongs to the old view. */
+  #pendingResumes = 0
   #pendingPasteKey: PendingPasteKey | null = null
-  #nextSelectionReqId = 1
   #frameNeeded = false
   #rafId: number | null = null
   #disposed = false
@@ -324,8 +313,6 @@ export class CompositorHost {
   constructor(options: CompositorHostOptions) {
     this.#wayland = options.wayland
     this.#wm = options.wm
-    this.#onClipboardStatus = options.onClipboardStatus
-    this.#onClipboardPending = options.onClipboardPending
     this.#onError = options.onError
     this.#onTextFieldKnown = options.onTextFieldKnown
 
@@ -355,8 +342,18 @@ export class CompositorHost {
     const createWorker =
       options.createWorker ??
       (() => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }))
-    this.#worker = createWorker()
+    try {
+      this.#worker = createWorker()
+    } catch (error) {
+      this.#abortPageSetup()
+      throw error
+    }
     this.#userInput = new InputLine((message) => this.#worker.postMessage(message))
+    this.#clipboard = new HostClipboard(
+      this.#userInput,
+      options.onClipboardStatus,
+      options.onClipboardPending,
+    )
     this.#gpu = new GpuHost(
       (message) => this.#worker.postMessage(message),
       async (target) => {
@@ -386,23 +383,46 @@ export class CompositorHost {
       windowPlace: (windowKey) => this.#windowPlace(windowKey),
       tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
     })
-    this.#worker.postMessage(
-      {
-        type: WorkerInType.Init,
-        webGpuCapable:
-          options.webGpuCapable ?? (typeof navigator !== 'undefined' && 'gpu' in navigator),
-        listenerPort: options.wayland.listenerPort,
-        readRectsPort: options.wayland.readRectsPort,
-        output,
-      },
-      [options.wayland.listenerPort, options.wayland.readRectsPort],
-    )
+    try {
+      this.#worker.postMessage(
+        {
+          type: WorkerInType.Init,
+          webGpuCapable:
+            options.webGpuCapable ?? (typeof navigator !== 'undefined' && 'gpu' in navigator),
+          listenerPort: options.wayland.listenerPort,
+          readRectsPort: options.wayland.readRectsPort,
+          output,
+        },
+        [options.wayland.listenerPort, options.wayland.readRectsPort],
+      )
+    } catch (error) {
+      this.#abortPageSetup()
+      this.#gpu.dispose()
+      this.#popups.dispose()
+      this.#worker.onmessage = null
+      this.#worker.onerror = null
+      try {
+        this.#worker.terminate()
+      } catch {
+        // Keep the original Init failure.
+      }
+      throw error
+    }
     this.#keyboard = new KeyboardStateTracker({
       isMac: (options.platform ?? detectPlatform()) === 'mac',
       takesText: () => this.imeActive,
     })
+    if (options.inputEnabled === false) this.setInputEnabled(false)
     this.#sendKeymap()
     this.#bindGlobalListeners(options.container.ownerDocument)
+  }
+
+  /** The page is already listening when worker creation starts. */
+  #abortPageSetup(): void {
+    this.#disposed = true
+    this.#pointerLock.dispose()
+    this.#abort.abort()
+    this.#ime.dispose()
   }
 
   get surfaceCount(): number {
@@ -419,13 +439,13 @@ export class CompositorHost {
 
   /** A text field of the focused app takes typing, and the page's focus is where that goes. */
   get imeActive(): boolean {
-    return this.#ime.enabled && this.#ime.focused
+    return this.#inputEnabled && this.#ime.enabled && this.#ime.focused
   }
 
   /** WM selection survives a visit to a host control. Fresh input follows actual DOM focus. */
   acceptsInput(target: EventTarget | null): boolean {
     const win = this.#focusedWayland
-    if (this.#disposed || !win || target !== win.surfaceHost.ownerDocument.activeElement)
+    if (!this.#inputEnabled || !win || target !== win.surfaceHost.ownerDocument.activeElement)
       return false
     return target === win.surfaceHost || target === this.#ime.element
   }
@@ -439,7 +459,7 @@ export class CompositorHost {
   }
 
   get hasPendingClipboardExport(): boolean {
-    return this.#pendingClipboardText !== null
+    return this.#clipboard.hasPending
   }
 
   getAppliedCursor(connectionGen: number): AppliedCursor | undefined {
@@ -479,22 +499,57 @@ export class CompositorHost {
     if (first) this.#userInput.post({ type: WorkerInType.DismissPopups, ...inputTarget(first) })
   }
 
+  /**
+   * Stop input before retiring a presentation. The selected window keeps its keyboard and field.
+   * After reattaching, restoreWindowDomFocus can return DOM focus when the host allows it.
+   */
+  setInputEnabled(enabled: boolean): void {
+    if (this.#disposed || enabled === this.#inputEnabled) return
+    this.#inputEnabled = enabled
+    if (enabled) this.#pendingResumes++
+    this.#userInput.post({
+      type: WorkerInType.InputEnabled,
+      enabled,
+      timeMs: Math.round(performance.now()),
+    })
+    if (enabled) {
+      this.#ime.resume()
+      if (this.#focusedWayland && !this.#keyboardEntered)
+        this.#enterKeyboard(this.#focusedWayland, false)
+      return
+    }
+    this.#hasSuspended = true
+    SurfaceInput.suspend(this.#inputs.values())
+    this.#pointerLock.releaseAll()
+    this.#undecided = null
+    this.#releaseKeyboard()
+    this.#ime.suspend()
+    this.#focusedWayland?.surfaceHost.blur()
+    this.#clipboard.cancel()
+  }
+
   /** The page lost focus: release the focused client's held keys and pending transfers. */
   handleBlur(): void {
-    if (this.#disposed) return
-    this.#clearPendingPasteKey()
-    if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland)
+    if (!this.#inputEnabled) return
+    this.#releaseKeyboard()
     this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
   }
 
-  handleWindowFocusChanged(focusedId: string | null): void {
+  #releaseKeyboard(): void {
+    const pending = this.#pendingPasteKey?.evdev
+    this.#clearPendingPasteKey()
+    if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland, pending)
+  }
+
+  handleWindowFocusChanged(focusedId: string | null, takeFocus = true): void {
     if (this.#disposed) return
     const next = focusedId ? (this.#windowById.get(focusedId) ?? null) : null
     if (this.#focusedWayland === next) return
-    this.#clearPendingPasteKey()
-    this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
-    if (this.#focusedWayland) {
-      this.#releaseHeldKeysOn(this.#focusedWayland)
+    if (this.#inputEnabled) {
+      this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
+      this.#releaseKeyboard()
+    }
+    if (this.#focusedWayland && this.#keyboardEntered) {
       this.#userInput.post({
         type: WorkerInType.KeyboardLeave,
         connectionGen: this.#focusedWayland.connectionGen,
@@ -502,10 +557,16 @@ export class CompositorHost {
       })
       this.#ime.deactivate()
     }
-    const keepsTextField = next !== null && this.#keepsTextField(next)
-    this.#undecided = keepsTextField ? next : null
+    this.#keyboardEntered = false
+    this.#undecided = null
     this.#focusedWayland = next
-    if (!next) return
+    if (next && this.#inputEnabled) this.#enterKeyboard(next, takeFocus)
+  }
+
+  #enterKeyboard(next: MountedWindow, takeFocus: boolean): void {
+    this.#keyboardEntered = true
+    const keepsTextField = takeFocus && this.#keepsTextField(next)
+    this.#undecided = keepsTextField ? next : null
     this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
       ...inputTarget(next),
@@ -517,11 +578,11 @@ export class CompositorHost {
     }
     const tiState = this.#textInputStates.get(next.connectionGen)
     if (tiState && tiState.enabled) {
-      this.#ime.updateState(tiState, true)
+      this.#ime.updateState(tiState, true, takeFocus)
       this.#syncImeOrigin(next)
       return
     }
-    if (next.surfaceHost.ownerDocument.activeElement !== next.surfaceHost) {
+    if (takeFocus && next.surfaceHost.ownerDocument.activeElement !== next.surfaceHost) {
       next.surfaceHost.focus({ preventScroll: true })
     }
   }
@@ -532,6 +593,7 @@ export class CompositorHost {
    * on-screen keyboard neither closes nor opens again and nothing is laid out for it twice.
    */
   awaitsTextField(windowId: string): boolean {
+    if (!this.#inputEnabled) return false
     const win = this.#windowById.get(windowId)
     if (!win) return false
     return win === this.#focusedWayland ? win === this.#undecided : this.#keepsTextField(win)
@@ -552,7 +614,7 @@ export class CompositorHost {
   }
 
   restoreWindowDomFocus(windowId: string): void {
-    if (this.#disposed) return
+    if (!this.#inputEnabled) return
     const win = this.#windowById.get(windowId)
     if (!win || this.#focusedWayland !== win) return
     const takesText = this.#ime.enabled && this.#ime.activeConnectionGen === win.connectionGen
@@ -581,7 +643,7 @@ export class CompositorHost {
   }
 
   handleKeyDown(event: KeyboardEvent): KeyForwardResultValue {
-    if (this.#disposed || !this.#focusedWayland) return KeyForwardResult.Ignored
+    if (!this.#inputEnabled || !this.#focusedWayland) return KeyForwardResult.Ignored
     if (event.isComposing || event.key === 'Process' || this.#ime.takesKey(event)) {
       return KeyForwardResult.Ignored
     }
@@ -647,7 +709,7 @@ export class CompositorHost {
   }
 
   handleKeyUp(event: KeyboardEvent): boolean {
-    if (this.#disposed || !this.#focusedWayland) return false
+    if (!this.#inputEnabled || !this.#focusedWayland) return false
     const result = this.#keyboard.onKeyUp(event)
     if (!result) return false
     this.#flushPendingPasteKey()
@@ -671,85 +733,33 @@ export class CompositorHost {
   }
 
   importHostClipboardText(text: string | null): void {
-    if (this.#disposed) return
+    if (!this.#inputEnabled) return
     this.#userInput.post({ type: WorkerInType.SetHostSelection, text })
   }
 
-  readActiveSelectionText(
-    mimeType: string = DEFAULT_CLIPBOARD_MIME,
-  ): Promise<{ readonly ok: boolean; readonly text?: string; readonly error?: string }> {
-    if (this.#disposed) {
-      return Promise.resolve({ ok: false, error: 'Compositor disposed' })
-    }
-    const requestId = this.#nextSelectionReqId++
-    return new Promise((resolve) => {
-      this.#selectionWaiters.set(requestId, resolve)
-      this.#userInput.post({ type: WorkerInType.ReadSelection, requestId, mimeType })
-    })
+  readActiveSelectionText(mimeType?: string): Promise<ClipboardExportResult> {
+    if (!this.#inputEnabled) return Promise.resolve(INPUT_DISABLED)
+    return this.#clipboard.read(mimeType)
   }
 
-  async exportSelectionToHostClipboard(
+  exportSelectionToHostClipboard(
     writeClipboard?: (text: string) => Promise<void>,
   ): Promise<ClipboardExportResult> {
-    const read = await this.readActiveSelectionText(DEFAULT_CLIPBOARD_MIME)
-    if (!read.ok || read.text === undefined) {
-      return { ok: false, error: read.error ?? 'No active selection' }
-    }
-    const writer =
-      writeClipboard ??
-      (async (text: string) => {
-        if (!navigator.clipboard?.writeText) {
-          throw new DOMException('Clipboard API unavailable', 'NotAllowedError')
-        }
-        await navigator.clipboard.writeText(text)
-      })
-    try {
-      await writer(read.text)
-      this.#pendingClipboardText = null
-      this.#onClipboardPending?.(false)
-      this.#onClipboardStatus?.('Copied Wayland selection to clipboard.')
-      return { ok: true, text: read.text }
-    } catch (error) {
-      const denied = isGestureDenial(error)
-      const detail = error instanceof Error ? error.message : String(error)
-      if (denied) {
-        this.#pendingClipboardText = read.text
-        this.#onClipboardPending?.(true)
-        this.#onClipboardStatus?.('Clipboard write denied without a user gesture.')
-      }
-      return { ok: false, denied, text: read.text, error: detail }
-    }
+    if (!this.#inputEnabled) return Promise.resolve(INPUT_DISABLED)
+    return this.#clipboard.export(writeClipboard)
   }
 
-  async confirmPendingClipboardExport(
+  confirmPendingClipboardExport(
     writeClipboard?: (text: string) => Promise<void>,
   ): Promise<ClipboardExportResult> {
-    const text = this.#pendingClipboardText
-    if (text === null) return { ok: false, error: 'No pending clipboard export' }
-    const writer =
-      writeClipboard ??
-      (async (value: string) => {
-        if (!navigator.clipboard?.writeText) {
-          throw new DOMException('Clipboard API unavailable', 'NotAllowedError')
-        }
-        await navigator.clipboard.writeText(value)
-      })
-    try {
-      await writer(text)
-      this.#pendingClipboardText = null
-      this.#onClipboardPending?.(false)
-      this.#onClipboardStatus?.('Copied Wayland selection to clipboard.')
-      return { ok: true, text }
-    } catch (error) {
-      const denied = isGestureDenial(error)
-      const detail = error instanceof Error ? error.message : String(error)
-      return { ok: false, denied, text, error: detail }
-    }
+    if (!this.#inputEnabled) return Promise.resolve(INPUT_DISABLED)
+    return this.#clipboard.confirm(writeClipboard)
   }
 
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
+    this.#inputEnabled = false
     this.#pointerLock.dispose()
     this.#abort.abort()
     this.#gpu.dispose()
@@ -758,10 +768,7 @@ export class CompositorHost {
       this.#rafId = null
     }
     this.#frameNeeded = false
-    for (const waiter of this.#selectionWaiters.values()) {
-      waiter({ ok: false, error: 'Compositor disposed' })
-    }
-    this.#selectionWaiters.clear()
+    this.#clipboard.cancel()
     try {
       this.#worker.postMessage({ type: WorkerInType.Dispose })
     } catch {
@@ -796,8 +803,6 @@ export class CompositorHost {
     this.#focusedWayland = null
     this.#undecided = null
     this.#clearPendingPasteKey()
-    this.#pendingClipboardText = null
-    this.#onClipboardPending?.(false)
     this.#cursors.dispose()
     this.#ime.dispose()
     for (const registration of this.#popupLayerElements.values()) registration.abort()
@@ -882,10 +887,13 @@ export class CompositorHost {
     this.#pendingPasteKey = null
   }
 
-  #releaseHeldKeysOn(win: MountedWindow): void {
+  #releaseHeldKeysOn(win: MountedWindow, unsent?: number): void {
     const target = inputTarget(win)
-    const released = this.#keyboard.releaseAll()
-    for (const key of released.releasedKeycodes) {
+    const { releasedKeycodes } = this.#keyboard.releaseAll()
+    let sent = false
+    for (const key of releasedKeycodes) {
+      if (key === unsent) continue
+      sent = true
       this.#userInput.post({
         type: WorkerInType.KeyboardKey,
         ...target,
@@ -894,7 +902,7 @@ export class CompositorHost {
         state: WlKeyboardKeyState.Released,
       })
     }
-    if (released.releasedKeycodes.length > 0) {
+    if (sent) {
       this.#userInput.post({
         type: WorkerInType.KeyboardModifiers,
         ...target,
@@ -918,6 +926,9 @@ export class CompositorHost {
         return
       case WorkerOutType.GpuUnbind:
         this.#gpu.unbind(msg)
+        return
+      case WorkerOutType.InputResumed:
+        this.#pendingResumes--
         return
       case WorkerOutType.Ready:
         return
@@ -980,7 +991,8 @@ export class CompositorHost {
         return
       case WorkerOutType.PointerLockRequest: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
-        this.#pointerLock.request(msg, this.#surfaces.get(key)?.canvas)
+        const allowed = this.#inputEnabled && !this.#pendingResumes
+        this.#pointerLock.request(msg, allowed ? this.#surfaces.get(key)?.canvas : undefined)
         return
       }
       case WorkerOutType.PointerLockCancel:
@@ -991,14 +1003,9 @@ export class CompositorHost {
         return
       case WorkerOutType.SelectionChanged:
         return
-      case WorkerOutType.SelectionReadResult: {
-        const waiter = this.#selectionWaiters.get(msg.requestId)
-        if (waiter) {
-          this.#selectionWaiters.delete(msg.requestId)
-          waiter({ ok: msg.ok, text: msg.text, error: msg.error })
-        }
+      case WorkerOutType.SelectionReadResult:
+        this.#clipboard.receive(msg)
         return
-      }
       case WorkerOutType.ClientDisconnected:
         this.#cleanupClient(msg.connectionGen)
         return
@@ -1022,7 +1029,7 @@ export class CompositorHost {
   #handleTextInputState(event: TextInputStateEvent): void {
     this.#textInputStates.set(event.connectionGen, event)
     const focused = this.#focusedWayland
-    const isFocused = focused?.connectionGen === event.connectionGen
+    const isFocused = this.#keyboardEntered && focused?.connectionGen === event.connectionGen
     const target = focused?.surfaceHost.ownerDocument.activeElement ?? null
     const ownsFocus = this.acceptsInput(target)
     this.#ime.updateState(event, isFocused, ownsFocus)
@@ -1098,6 +1105,7 @@ export class CompositorHost {
       {
         connectionGen,
         rootIncarnation: root.surfaceIncarnation,
+        acceptsInput: () => this.#inputEnabled,
         hitTest: (x, y) => this.#hitTest(key, x, y),
         toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
@@ -1109,6 +1117,7 @@ export class CompositorHost {
         this.#pointerLock.reportEnded()
         this.#userInput.post(message)
       },
+      this.#hasSuspended,
     )
     this.#inputs.set(surfaceHost, input)
   }
@@ -1177,7 +1186,8 @@ export class CompositorHost {
 
   #adopt(connectionGen: number, toplevelId: number, edge: ResizeEdgeValue | null): void {
     const win = this.#windows.get(toplevelKey(connectionGen, toplevelId))
-    if (win?.mapped) this.#wm.adopt(win.windowId, edge)
+    if (this.#inputEnabled && !this.#pendingResumes && win?.mapped)
+      this.#wm.adopt(win.windowId, edge)
   }
 
   #mapWindowInTree(win: MountedWindow): void {

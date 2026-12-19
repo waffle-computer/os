@@ -1,0 +1,244 @@
+import { beforeEach, describe, expect, test } from 'bun:test'
+import {
+  InterfaceName,
+  WlPointerEvent,
+  WlTouchEvent,
+  XdgPopupEvent,
+  ZwpLockedPointerV1Event,
+  ZwpPointerConstraintsV1Lifetime,
+  ZwpPointerConstraintsV1Request,
+} from '../../../src/compositor'
+import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
+import { FakeEvent, type FakeElement } from '../wm/fake-dom'
+import { clientGets } from './input-events'
+import { installDrawnPage, layer } from './page-harness'
+import { eventsOf } from './popup-client'
+import {
+  ackConfigure,
+  commit,
+  destroySurface,
+  draw,
+  getKeyboard,
+  getPointer,
+  getTouch,
+  grabPopup,
+  Id,
+  makeSubsurface,
+  openOther,
+  openPopup,
+  setup,
+  SMALL,
+  WIDE,
+} from './worker-client'
+
+const held = { buttons: 1 }
+const first = { pointerType: 'touch', pointerId: 5 }
+const second = { ...first, pointerId: 6 }
+const parent = { [Id.Parent]: [layer(Id.Parent, WIDE)] }
+const key = (type: string, repeat = false) =>
+  new FakeEvent(type, { key: 'a', code: 'KeyA', repeat }) as unknown as KeyboardEvent
+
+describe('a presentation leaves a running client', () => {
+  const page = installDrawnPage()
+  const host = () => page().host.host
+  const swap = () => {
+    host().setInputEnabled(false)
+    host().setInputEnabled(true)
+  }
+  const canvas = (id: number) =>
+    Array.from(page().host.display.canvases.values()).find(
+      (entry) => entry.dataset.surface === String(id),
+    ) as unknown as FakeElement
+  const press = () => page().pointer('pointerdown', Id.Parent, 1, 1, held)
+  const release = () => page().pointer('pointerup', Id.Parent, 1, 1)
+  const focus = () => host().handleWindowFocusChanged(page().host.engine.focusedId)
+
+  beforeEach(async () => {
+    await page().send(getPointer, getTouch, getKeyboard)
+  })
+
+  test('ends delivered input once, leaves a grabbed popup open and admits the next gesture', async () => {
+    const down = () => {
+      focus()
+      host().handleKeyDown(key('keydown'))
+      press()
+    }
+    expect(await clientGets(page(), down)).toEqual([
+      'keys enter 10',
+      'modifiers 0',
+      'key 30 down',
+      'enter 10 at 1,1',
+      'press',
+    ])
+    const serial = eventsOf(page(), Id.Pointer, WlPointerEvent.Button).at(-1)![0]!
+    await page().send(openPopup.slice(0, -1), grabPopup(Id.ChildRole, serial), commit(Id.Child))
+    await ackConfigure(page().gate, Id.ChildXdg)
+    await page().send(draw(Id.Child, Id.SmallBuffer))
+    await page().shows({ ...parent, [Id.Child]: [layer(Id.Child, SMALL)] })
+    const contacts = (type: string) => {
+      page().pointer(type, Id.Parent, 2, 2, first)
+      page().pointer(type, Id.Child, 3, 3, second)
+    }
+    const touch = () => contacts('pointerdown')
+    const touches = ['touch 10 at 2,2', 'touch 11 at 3,3']
+    expect(await clientGets(page(), touch)).toEqual(touches)
+    const window = canvas(Id.Parent)
+    const popup = canvas(Id.Child)
+    expect(window.parentElement?.pointerCaptures).toEqual([first.pointerId])
+    expect(popup.parentElement?.pointerCaptures).toEqual([second.pointerId])
+    const layers = page().host.engine.layers
+    expect(layers).toHaveLength(1)
+
+    const replace = () => {
+      host().setInputEnabled(false)
+      host().setInputEnabled(false)
+      press()
+      touch()
+      host().handleKeyDown(key('keydown'))
+      host().setInputEnabled(true)
+      host().setInputEnabled(true)
+    }
+    expect(await clientGets(page(), replace)).toEqual([
+      'release',
+      'touches cancelled',
+      'leave 10',
+      'key 30 up',
+      'modifiers 0',
+    ])
+    expect(window.parentElement?.pointerCaptures).toEqual([])
+    expect(popup.parentElement?.pointerCaptures).toEqual([])
+    expect(canvas(Id.Parent)).toBe(window)
+    expect(canvas(Id.Child)).toBe(popup)
+    expect(page().host.engine.layers).toEqual(layers)
+    expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.PopupDone)).toEqual([])
+
+    const tails = () => {
+      contacts('pointermove')
+      contacts('pointerup')
+      page().pointer('pointermove', Id.Parent, 2, 2, held)
+      page().pointer('pointerover', Id.Child, 2, 2, held)
+      page().pointer('wheel', Id.Child, 2, 2, { ...held, deltaY: 2 })
+      page().pointer('pointerup', Id.Child, 2, 2)
+      release()
+      window.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+      host().handleKeyDown(key('keydown', true))
+      host().handleKeyUp(key('keyup'))
+    }
+    expect(await clientGets(page(), tails)).toEqual([])
+    const fresh = () => {
+      down()
+      release()
+      host().handleKeyUp(key('keyup'))
+      touch()
+      contacts('pointerup')
+    }
+    expect(await clientGets(page(), fresh)).toEqual([
+      'modifiers 0',
+      'key 30 down',
+      'enter 10 at 1,1',
+      'press',
+      'release',
+      'key 30 up',
+      'modifiers 0',
+      ...touches,
+      'touch up',
+      'touch up',
+    ])
+  })
+
+  test('cancels each connection even when the first local contact never reached the client', async () => {
+    const { gate } = page()
+    const other = 2
+    gate.connect(other)
+    await gate.send(other, setup.concat(openOther, getTouch))
+    await ackConfigure(gate, Id.OtherXdg, other)
+    await gate.send(other, draw(Id.Other, Id.WideBuffer))
+    await page().send(
+      makeSubsurface(Id.ChildSub, Id.Child, Id.Parent),
+      draw(Id.Child, Id.SmallBuffer),
+      commit(Id.Parent),
+    )
+    await page().shows({
+      [Id.Parent]: [layer(Id.Parent, WIDE), layer(Id.Child, SMALL)],
+      [Id.Other]: [layer(Id.Other, WIDE)],
+    })
+    const queue = () => {
+      page().pointer('pointerdown', Id.Parent, 1, 1, first)
+      page().pointer('pointerdown', Id.Parent, 9, 9, second)
+      page().pointer('pointerdown', Id.Other, 1, 1, { ...first, pointerId: 7 })
+      swap()
+    }
+    expect(await clientGets(page(), queue, [destroySurface(Id.Child)])).toEqual([
+      'touch 10 at 9,9',
+      'touches cancelled',
+    ])
+    await gate.send(other, [])
+    const otherTouches = gate.events(other).filter(({ objectId }) => objectId === Id.Touch)
+    expect(otherTouches.map(({ opcode }) => opcode)).toEqual([
+      WlTouchEvent.Down,
+      WlTouchEvent.Frame,
+      WlTouchEvent.Cancel,
+    ])
+  })
+
+  test('a press kept by the WM creates no button release, even after the pointer returns', async () => {
+    const over = () => page().pointer('pointerover', Id.Parent, 2, 2)
+    expect(await clientGets(page(), over)).toEqual(['enter 10 at 2,2'])
+    expect(await clientGets(page(), swap)).toEqual(['leave 10'])
+    expect(await clientGets(page(), over)).toEqual(['enter 10 at 2,2'])
+    expect(await clientGets(page(), release)).toEqual([])
+  })
+
+  test('a persistent lock waits for a new press after a stale browser grant', async () => {
+    const manager = 40
+    const lock = 41
+    const element = canvas(Id.Parent)
+    const doc = element.ownerDocument
+    const grant = Promise.withResolvers<void>()
+    const requests: number[] = []
+    Object.assign(element, {
+      requestPointerLock: async () => {
+        requests.push(lock)
+        await grant.promise
+        doc.pointerLockElement = element
+      },
+    })
+    Object.assign(doc, {
+      exitPointerLock: () => {
+        doc.pointerLockElement = null
+      },
+    })
+    await page().send(
+      bindWaylandGlobal(14, InterfaceName.ZwpPointerConstraintsV1, 1, manager),
+      encodeWaylandReq(
+        manager,
+        InterfaceName.ZwpPointerConstraintsV1,
+        ZwpPointerConstraintsV1Request.LockPointer,
+        [lock, Id.Parent, Id.Pointer, 0, ZwpPointerConstraintsV1Lifetime.Persistent],
+      ),
+    )
+    const click = () => {
+      press()
+      release()
+    }
+    await clientGets(page(), focus)
+    await clientGets(page(), click)
+    expect(requests).toHaveLength(1)
+    await clientGets(page(), swap)
+    grant.resolve()
+    await page().host.flush()
+    expect(doc.pointerLockElement).toBeNull()
+    await clientGets(page(), () => page().pointer('pointerover', Id.Parent, 1, 1))
+    expect(requests).toHaveLength(1)
+    expect(eventsOf(page(), lock, ZwpLockedPointerV1Event.Locked)).toEqual([])
+    await clientGets(page(), click)
+    await page().until(
+      () => eventsOf(page(), lock, ZwpLockedPointerV1Event.Locked).length === 1,
+      () => 'lock',
+    )
+    expect(doc.pointerLockElement).toBe(element)
+    await clientGets(page(), swap)
+    expect(doc.pointerLockElement).toBeNull()
+    expect(eventsOf(page(), lock, ZwpLockedPointerV1Event.Unlocked)).toHaveLength(1)
+  })
+})

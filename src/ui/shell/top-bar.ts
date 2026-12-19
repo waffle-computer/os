@@ -170,6 +170,7 @@ export class TopBar {
     end.append(exitFullscreen, copy, newTerminal, consoleButton, layouts)
     bar.append(launcher, title, app.pill, end)
 
+    signal.addEventListener('abort', () => bar.remove(), { once: true })
     this.element = bar
     this.launcherButton = launcher
     this.consoleButton = consoleButton
