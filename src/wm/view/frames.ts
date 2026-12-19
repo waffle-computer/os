@@ -9,7 +9,7 @@ import type { ArrangeReport } from '../engine/arrange'
 import type { ArrangeCommand, WmCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
-import type { Point } from '../engine/geometry'
+import { sameDesktop, type Point } from '../engine/geometry'
 import { Presentation } from '../engine/model'
 import {
   FrameTargets,
@@ -535,7 +535,13 @@ export class FrameView {
     if (!output.windowIds.includes(id) || !draggable(frame, id)) return false
     const nodes = this.#frames.get(id)
     if (!nodes || nodes.retired || nodes.mount !== this.#mounts.get(id)) return false
-    return output.layout === layout && output.viewport === viewport
+    if (output.layout !== layout) return false
+    if (output.viewport === viewport) return true
+    // A focus change can show or hide the touch keys. Recompute the drop in the new work area.
+    return (
+      output.viewport.keyboardInsetBottom !== viewport.keyboardInsetBottom &&
+      sameDesktop(output.viewport, viewport)
+    )
   }
 
   render(frame: WmFrame, notify = false): void {

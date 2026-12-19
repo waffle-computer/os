@@ -35,7 +35,14 @@ import {
   type WindowView,
   type WmFrame,
 } from './frame'
-import { computeWorkArea, formFactorOf, sameConstraints, sameSize, type Size } from './geometry'
+import {
+  computeWorkArea,
+  formFactorOf,
+  sameConstraints,
+  sameSize,
+  sameViewport,
+  type Size,
+} from './geometry'
 import {
   DismissReason,
   LayerKind,
@@ -115,20 +122,6 @@ const REPLY_STATES: readonly WindowStateKeyValue[] = [
   WindowStateKey.Maximized,
   WindowStateKey.Fullscreen,
 ]
-
-function sameViewport(a: ViewportMetrics, b: ViewportMetrics): boolean {
-  return (
-    a.width === b.width &&
-    a.height === b.height &&
-    a.safeTop === b.safeTop &&
-    a.safeRight === b.safeRight &&
-    a.safeBottom === b.safeBottom &&
-    a.safeLeft === b.safeLeft &&
-    a.keyboardInsetBottom === b.keyboardInsetBottom &&
-    a.scale === b.scale &&
-    a.coarsePointer === b.coarsePointer
-  )
-}
 
 /**
  * The single owner of window-manager state. `run()` applies commands, then solves once:

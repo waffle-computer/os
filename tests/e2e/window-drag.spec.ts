@@ -395,7 +395,7 @@ test.describe('on a tablet', () => {
   test.use({ hasTouch: true })
 
   test('a mouse drop survives the shortcut row appearing and disappearing', async ({ page }) => {
-    const desktop = await openDesktop(page)
+    await openDesktop(page)
     const client = await openClient(page)
     const keys = page.locator('#keys')
     await expect(keys).toBeHidden()

@@ -29,6 +29,26 @@ export interface Size {
   readonly height: number
 }
 
+/** The shortcut row shares the bottom edge with the safe area. Neither moves the origin. */
+export function sameDesktop(a: ViewportMetrics, b: ViewportMetrics): boolean {
+  return (
+    sameSize(a, b) &&
+    a.safeTop === b.safeTop &&
+    a.safeRight === b.safeRight &&
+    a.safeLeft === b.safeLeft &&
+    a.scale === b.scale &&
+    a.coarsePointer === b.coarsePointer
+  )
+}
+
+export function sameViewport(a: ViewportMetrics, b: ViewportMetrics): boolean {
+  return (
+    a.safeBottom === b.safeBottom &&
+    a.keyboardInsetBottom === b.keyboardInsetBottom &&
+    sameDesktop(a, b)
+  )
+}
+
 export function computeWorkArea(viewport: ViewportMetrics): WindowRect {
   const x = Math.max(0, Math.round(viewport.safeLeft))
   const y = Math.max(0, Math.round(viewport.safeTop))
