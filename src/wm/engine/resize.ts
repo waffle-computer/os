@@ -1,4 +1,5 @@
 import { ResizeEdge, WindowKind, type ResizeEdgeValue, type WindowRect } from '../contract'
+import type { BeginResizeCommand } from './commands'
 import { computeWorkArea, LayoutConst, type Size } from './geometry'
 import { requestedFill } from './layout-fill'
 import { drawnFloatingRect, renderedFloatingRect, type EdgeMove } from './layout-floating'
@@ -8,7 +9,7 @@ import type { WmState } from './state'
 
 /** The edge of a floating window that follows the pointer. */
 interface HeldEdge extends EdgeMove {
-  readonly windowId: string
+  readonly press: BeginResizeCommand
 }
 
 /**
@@ -26,12 +27,16 @@ export class FloatingResize {
 
   /** The window that is being resized. */
   get windowId(): string | null {
-    return this.#held?.windowId ?? null
+    return this.#held?.press.id ?? null
+  }
+
+  owns(press: BeginResizeCommand): boolean {
+    return this.#held?.press === press
   }
 
   /** A dragged edge controls one dimension. At a corner the client controls neither. */
   clientFrameSize(id: string, stored: Size, committed: Size): Size | null {
-    const edge = this.#held?.windowId === id ? this.#held.edge : ResizeEdge.None
+    const edge = this.#held?.press.id === id ? this.#held.edge : ResizeEdge.None
     const wide = (edge & (ResizeEdge.Left | ResizeEdge.Right)) !== ResizeEdge.None
     const tall = (edge & (ResizeEdge.Top | ResizeEdge.Bottom)) !== ResizeEdge.None
     if (wide && tall) return null
@@ -52,14 +57,15 @@ export class FloatingResize {
   }
 
   /** The pointer takes `edge` of window `id`, as that is drawn. A filled one has no edge to take. */
-  begin(id: string, edge: ResizeEdgeValue): boolean {
+  begin(press: BeginResizeCommand): boolean {
+    const { id, edge } = press
     const win = this.#state.windows.get(id)
     const output = win ? this.#state.floatingDesktop(win) : null
     if (!win || !output || edge === ResizeEdge.None) return false
     if (requestedFill(win) !== WindowFill.None) return false
     this.bake()
     const drawn = this.drawnRect(win, output)
-    this.#held = { windowId: id, edge, from: drawn, dx: 0, dy: 0 }
+    this.#held = { press, edge, from: drawn, dx: 0, dy: 0 }
     output.floating.setRect(id, drawn)
     this.#arm(win, edge, drawn)
     return true
@@ -69,7 +75,7 @@ export class FloatingResize {
   move(dx: number, dy: number): boolean {
     const held = this.#held
     if (!held || (dx === 0 && dy === 0)) return false
-    const win = this.#state.windows.get(held.windowId)!
+    const win = this.#state.windows.get(held.press.id)!
     const output = this.#state.outputOf(win)
     const work = computeWorkArea(output.viewport)
     // Count from the press so rounding and size limits never discard pointer travel.
@@ -98,7 +104,7 @@ export class FloatingResize {
 
   /** The pointer lets go of window `id`, or of whichever it has. Its anchor stays. */
   drop(id: string | null = this.windowId): void {
-    if (this.#held?.windowId === id) this.#held = null
+    if (this.#held?.press.id === id) this.#held = null
   }
 
   /** Window `id` stops following the pointer, and an edge it was resized from. */

@@ -23,6 +23,7 @@ import {
   WmCommandKind,
   type AddWindowCommand,
   type ArrangeCommand,
+  type BeginResizeCommand,
   type UpdateWindowCommand,
   type WmCommand,
 } from './commands'
@@ -147,6 +148,7 @@ export class WmEngine {
   #persistEpoch = 0
   #phase: RunPhaseValue = RunPhase.Idle
   #queued: readonly WmCommand[] = []
+  readonly #cleanup: (() => void)[] = []
 
   constructor(port: WmEffectsPort, init: EngineInit) {
     this.#port = port
@@ -204,6 +206,17 @@ export class WmEngine {
     return this.#resize.windowId !== null
   }
 
+  /** A refused press, or one superseded even on the same window, owns no interaction. */
+  ownsResize(press: BeginResizeCommand): boolean {
+    return this.#resize.owns(press)
+  }
+
+  /** Dispose at the first idle boundary, even when a focus effect flushed the frame. */
+  afterRun(cleanup: () => void): void {
+    if (this.#phase === RunPhase.Idle) return cleanup()
+    this.#cleanup.push(cleanup)
+  }
+
   get(id: string): Readonly<WmWindow> | undefined {
     return this.#state.windows.get(id)
   }
@@ -231,7 +244,13 @@ export class WmEngine {
     } finally {
       this.#phase = RunPhase.Idle
       this.#queued = []
+      if (this.#cleanup.length) this.#releaseOwners()
     }
+  }
+
+  #releaseOwners(): void {
+    // A release can itself run a command. Take only the work owed by the completed run.
+    for (const release of this.#cleanup.splice(0)) release()
   }
 
   serialize(): WmStateSnapshot {
@@ -409,7 +428,7 @@ export class WmEngine {
         fx.closes.push(command.id)
         return true
       case WmCommandKind.BeginResize:
-        return this.#resize.begin(command.id, command.edge)
+        return this.#resize.begin(command)
       case WmCommandKind.PointerDelta:
         return this.#resize.move(command.dx, command.dy)
       case WmCommandKind.EndInteraction:

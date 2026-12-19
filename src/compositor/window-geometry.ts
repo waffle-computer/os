@@ -1,4 +1,4 @@
-import { sameRect } from '../wm/engine/geometry'
+import { sameRect } from '../wm/core'
 import { intersectRect, logicalSurfaceSize, unionRect } from './damage'
 import type { Rect } from './ports'
 import { XdgSurfaceError } from './protocol/enums'

@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import {
   LayoutConst,
   ResizeEdge,
@@ -7,7 +7,15 @@ import {
   WmCommandKind,
 } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from './fake-dom'
-import { clearLog, commitSize, createViews, rectOf, type ViewHarness } from './harness'
+import {
+  addTerminal,
+  clearLog,
+  commitSize,
+  createViews,
+  fakeFooter,
+  rectOf,
+  type ViewHarness,
+} from './harness'
 
 function createWmHarness() {
   const h = createViews()
@@ -156,14 +164,22 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(key.defaultPrevented).toBe(false)
   })
 
-  test('aborting the views cancels a pending frame and renders nothing afterwards', () => {
+  test('abort ends the resize at its last applied size and drops a queued delta', () => {
     const { h, seHandle } = createWmHarness()
     down(seHandle, 500, 400)
+    move(h, 520, 435)
+    h.clock.tick()
     clearLog(h.log)
-    burst(h, 500, 400, 20, 5, 5)
+    burst(h, 520, 435, 20, 5, 5)
     expect(h.clock.pending).toBe(1)
 
     h.abort.abort()
+    expect(h.engine.interacting).toBe(false)
+    expect(seHandle.pointerCaptures).toEqual([])
+    expect(h.log.configures).toEqual([
+      { id: 'wl-1', width: 420, height: 335, states: [WindowStateFlag.Activated], force: false },
+    ])
+    clearLog(h.log)
     expect(h.clock.pending).toBe(0)
     expect(h.clock.tick()).toBe(0)
     expect(h.log.configures).toEqual([])
@@ -407,4 +423,103 @@ describe('Pointer sensor under a page Pointer Lock', () => {
     down(canvas, 300, 300)
     expect(h.views.adopt('wl-1', null)).toBe(true)
   })
+})
+
+describe('A resize owns its first dispatch', () => {
+  test.each(['edge', 'adopted'])(
+    'abort from the first interacting frame of an %s resize',
+    (path) => {
+      const { h, seHandle } = createWmHarness()
+      const app = h.frameOf('wl-1').findFirst((el) => el.tagName === 'CANVAS')!
+      const captures = spyOn(seHandle, 'setPointerCapture')
+      const states: boolean[] = []
+      h.engine.frame.subscribe((frame) => {
+        const resizing = frame.windows.get('wl-1')!.interacting
+        states.push(resizing)
+        if (resizing) h.presentation.abort()
+      }, h.abort.signal)
+      if (path === 'edge') down(seHandle, 500, 400)
+      if (path === 'adopted') {
+        down(app, 500, 400)
+        expect(h.views.adopt('wl-1', ResizeEdge.BottomRight)).toBe(false)
+      }
+      expect(states).toEqual([true, false])
+      expect(h.engine.interacting).toBe(false)
+      expect(captures).not.toHaveBeenCalled()
+      expect(h.log.configures.map(({ width, height, states }) => [width, height, states])).toEqual([
+        [400, 300, [WindowStateFlag.Activated, WindowStateFlag.Resizing]],
+        [400, 300, [WindowStateFlag.Activated]],
+      ])
+      clearLog(h.log)
+      h.output.present({ footer: fakeFooter(h) }, h.abort.signal)
+      move(h, 550, 450)
+      up(h)
+      expect(h.clock.tick()).toBe(0)
+      expect(h.log.configures).toEqual([])
+      down(h.part('wl-1', 'wos-resize-se'), 500, 400)
+      expect(h.engine.interacting).toBe(true)
+      move(h, 508, 409)
+      up(h)
+      expect(h.log.configures.at(-1)).toMatchObject({ width: 408, height: 309 })
+      expect(h.engine.interacting).toBe(false)
+      h.abort.abort()
+    },
+  )
+
+  test('a follow-up focus flush can retire the press before it takes capture', () => {
+    const { h, seHandle } = createWmHarness()
+    h.mount(addTerminal('other'))
+    clearLog(h.log)
+    const flush = h.onEffect
+    h.onEffect = (name) => {
+      if (name === 'focusChanged') {
+        h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
+        return
+      }
+      flush?.(name)
+    }
+    h.engine.frame.subscribe(() => {
+      if (h.engine.interacting) h.abort.abort()
+    }, h.abort.signal)
+    down(seHandle, 500, 400)
+    expect(h.log.focusRefreshed).toEqual(['wl-1'])
+    expect(h.log.configures.filter(({ id }) => id === 'wl-1').map(({ states }) => states)).toEqual([
+      [WindowStateFlag.Activated, WindowStateFlag.Resizing],
+      [WindowStateFlag.Activated],
+    ])
+    expect(h.engine.interacting).toBe(false)
+    expect(h.root.children).toEqual([])
+    expect(seHandle.pointerCaptures).toEqual([])
+    expect(h.clock.pending).toBe(0)
+  })
+
+  test('a queued delta and abort cannot affect a different press on the same window', () => {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400)
+    move(h, 525, 440)
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right }])
+    clearLog(h.log)
+    h.clock.tick()
+    h.abort.abort()
+    expect(h.engine.interacting).toBe(true)
+    expect(h.log.configures).toEqual([])
+  })
+})
+
+test('detach keeps the height a client chose during a horizontal resize', () => {
+  const { h } = createWmHarness()
+  const right = h.part('wl-1', 'wos-resize-e')
+  down(right, 500, 400)
+  move(h, 540, 425)
+  h.clock.tick()
+  commit(h, 440, 350)
+  clearLog(h.log)
+  move(h, 550, 465)
+  h.presentation.abort()
+  expect(h.engine.interacting).toBe(false)
+  expect(h.log.configures).toEqual([
+    { id: 'wl-1', width: 440, height: 350, states: [WindowStateFlag.Activated], force: false },
+  ])
+  expect(h.clock.tick()).toBe(0)
+  h.abort.abort()
 })

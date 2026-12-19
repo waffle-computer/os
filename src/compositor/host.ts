@@ -92,7 +92,7 @@ const CORNER = { x: 0, y: 0 } as const
 export interface CompositorWmPort {
   run(commands: readonly WmCommand[]): void
   registerMount(id: string, element: HTMLElement): void
-  unregisterMount(id: string): void
+  unregisterMount(id: string, element: HTMLElement): void
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void
   /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean
@@ -776,7 +776,7 @@ export class CompositorHost {
     }
     this.#wm.run(removals)
     for (const win of this.#windows.values()) {
-      this.#wm.unregisterMount(win.windowId)
+      this.#wm.unregisterMount(win.windowId, win.surfaceHost)
       win.surfaceHost.remove()
     }
     this.#windows.clear()
@@ -1206,7 +1206,7 @@ export class CompositorHost {
     win.mapped = false
     win.restoreKey = null
     this.#wm.run([{ kind: WmCommandKind.RemoveWindow, id: win.windowId }])
-    this.#wm.unregisterMount(win.windowId)
+    this.#wm.unregisterMount(win.windowId, win.surfaceHost)
   }
 
   /** Every popup root joins its connection's chain layer; a grabbed one opens the layer. */

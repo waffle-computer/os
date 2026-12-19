@@ -172,7 +172,8 @@ export class GestureSensor implements EventListenerObject {
     // A new primary press means the last one was let go where no pointerup reached us.
     if (primary) this.cancel()
     this.#suppressClick = false
-    if (this.#disposed || !primary || !this.#handler.press(event)) return
+    if (this.#disposed || !primary) return
+    if (!this.#handler.press(event) || this.#disposed) return
     // No compatibility mousedown: the terminal keeps its input focus until the drag decides.
     event.preventDefault()
     const press: Press = {
@@ -205,13 +206,15 @@ export class GestureSensor implements EventListenerObject {
    * ahead of moves it has not delivered yet; they come before the next frame, and may be a drag.
    */
   #holdSoon(press: Press): void {
+    if (this.#press !== press) return
     press.holdTimer = null
     press.holdFrame = this.#clock.requestFrame(() => this.#hold(press))
   }
 
   #hold(press: Press): void {
     press.holdFrame = null
-    if (!this.#handler.hold?.(press.lastX, press.lastY)) return
+    if (this.#press !== press || !this.#handler.hold?.(press.lastX, press.lastY)) return
+    if (this.#disposed) return
     press.x = press.lastX
     press.y = press.lastY
     press.dragging = true
@@ -277,7 +280,7 @@ export class GestureSensor implements EventListenerObject {
       this.#capture(press.pointerId)
       this.#handler.start(axis)
     }
-    this.#handler.move(dx, dy)
+    if (this.#press === press) this.#handler.move(dx, dy)
   }
 
   /** Ends `press` where the pointer was last seen at `time`: a drag is released. */
@@ -317,6 +320,13 @@ export class GestureSensor implements EventListenerObject {
   #dispose(): void {
     this.#disposed = true
     const press = this.#press
-    if (press) this.#end(press)
+    if (!press) return
+    this.#end(press)
+    if (!press.dragging) return
+    try {
+      this.#el.releasePointerCapture(press.pointerId)
+    } catch {
+      // The browser may already have released it.
+    }
   }
 }

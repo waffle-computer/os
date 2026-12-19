@@ -1,4 +1,4 @@
-import { WindowStateKey, type WindowStateKeyValue } from '../wm/contract'
+import { WindowStateKey, type WindowStateKeyValue } from '../wm/core'
 import type { WaylandConnection } from './connection'
 import type { ProtocolObject } from './objects'
 import {

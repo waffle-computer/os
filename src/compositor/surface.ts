@@ -1,4 +1,4 @@
-import type { Size } from '../wm/engine/geometry'
+import type { Size } from '../wm/core'
 import type { Rect, ViewportSnapshot } from './ports'
 import { WlSurfaceError, WpViewportError, WpViewporterError } from './protocol/enums'
 import type { ShmBuffer } from './shm'

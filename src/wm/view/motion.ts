@@ -66,7 +66,8 @@ function drawnOffset(
 export class WindowMotion {
   readonly #reduced: MediaQueryList | null
   /** A phone window fades in without a rise. Its strip owns the transform. */
-  readonly #entering = new WeakMap<HTMLElement, Animation | null>()
+  readonly #entering = new WeakMap<HTMLElement, { rise: Animation | null; fade: Animation }>()
+  readonly #exits = new Map<Animation, () => void>()
   readonly #slides = new WeakMap<object, Animation>()
 
   constructor(doc: Document) {
@@ -89,8 +90,9 @@ export class WindowMotion {
     const rise = risePx === 0 ? null : this.#animate(el, riseIn(risePx), EnterMs)
     const animation = this.#animate(el, FADE_IN, EnterMs)
     if (!animation) return
-    this.#entering.set(el, rise)
+    this.#entering.set(el, { rise, fade: animation })
     const settle = () => {
+      if (this.#entering.get(el)?.fade !== animation) return
       this.#entering.delete(el)
       done()
     }
@@ -118,8 +120,29 @@ export class WindowMotion {
       done()
       return
     }
-    animation.onfinish = done
-    animation.oncancel = done
+    this.#exits.set(animation, done)
+    const finish = () => {
+      if (this.#exits.delete(animation)) done()
+    }
+    animation.onfinish = finish
+    animation.oncancel = finish
+  }
+
+  /** The frame no longer participates in layout. Ignore even an already queued completion. */
+  stop(el: HTMLElement): void {
+    const enter = this.#entering.get(el)
+    this.#entering.delete(el)
+    enter?.rise?.cancel()
+    enter?.fade.cancel()
+    this.stopSlide(el)
+  }
+
+  finishExits(): void {
+    for (const [animation, detach] of this.#exits) {
+      this.#exits.delete(animation)
+      animation.cancel()
+      detach()
+    }
   }
 
   /**
@@ -133,7 +156,7 @@ export class WindowMotion {
 
   /** Take over the transform at its current position and let any fade finish. */
   pickUp(el: HTMLElement, origin: DOMRectReadOnly, scrollLeft: number, base: Offset): Offset {
-    const rise = this.#entering.get(el)
+    const rise = this.#entering.get(el)?.rise
     const moving = rise?.playState === RUNNING || this.#slides.get(el)?.playState === RUNNING
     const offset = moving ? drawnOffset(el, origin, scrollLeft, base) : { x: 0, y: 0 }
     this.stopSlide(el)

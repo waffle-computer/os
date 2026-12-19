@@ -26,6 +26,12 @@ describe('a popup of a window that moves', () => {
     await page().send(draw(Id.Parent, Id.WideBuffer))
     await page().shows(WINDOW)
   }
+  const openMenu = async () => {
+    await openWindow()
+    desktop().settle()
+    await page().send(openSlidingPopup)
+    await ackConfigure(page().gate, Id.ChildXdg)
+  }
   const place = () => {
     const [window] = page().host.mounts.values()
     const { left, top } = window!.getBoundingClientRect()
@@ -81,11 +87,35 @@ describe('a popup of a window that moves', () => {
     expect(page().popupAt(Id.Child)).toEqual(beside)
   })
 
+  test.each(['presentation', 'output'])(
+    'hides on %s abort and returns without another commit',
+    async (scope) => {
+      await openMenu()
+      await page().send(draw(Id.Child, Id.SmallBuffer))
+      const shown = { ...WINDOW, ...MENU }
+      await page().shows(shown)
+      const [id, mount] = page().host.mounts.entries().next().value!
+      const position = desktop().placeOf(id)
+      const popup = page().popupAt(Id.Child)
+      expect(position?.now).toEqual(place())
+      const full = scope === 'output'
+      if (full) desktop().dispose()
+      else desktop().firstPresentation.abort()
+      expect(page().screen()).toEqual({})
+      expect(desktop().placeOf(id)).toEqual(full ? null : position)
+      expect(mount.isConnected).toBe(!full)
+      if (full) desktop().remount()
+      else desktop().present()
+      expect(desktop().placeOf(id)).toEqual(position)
+      expect(page().host.mounts.get(id)).toBe(mount)
+      expect(page().screen()).toEqual(shown)
+      expect(page().popupAt(Id.Child)).toEqual(popup)
+      expect(toldPlaces(page())).toEqual([OPENED_AT])
+    },
+  )
+
   test('hides while the window is dragged, and its submenu too', async () => {
-    await openWindow()
-    desktop().settle()
-    await page().send(openSlidingPopup)
-    await ackConfigure(page().gate, Id.ChildXdg)
+    await openMenu()
     await page().send(draw(Id.Child, Id.SmallBuffer), openSubmenu(Id.ChildXdg))
     await ackConfigure(page().gate, Submenu.Xdg)
     await page().send(draw(Submenu.Surface, Id.TinyBuffer))
@@ -98,6 +128,9 @@ describe('a popup of a window that moves', () => {
     expect(desktop().isDragging).toBe(true)
     expect(place()).toEqual({ x: before.x + 300, y: before.y + 100 })
     await page().shows(WINDOW)
+    // Releasing the window makes its popups ask for placement, flushing this pending change.
+    const [id] = page().host.mounts.keys()
+    page().host.engine.run([{ kind: WmCommandKind.UpdateWindow, id: id!, title: 'Updated' }])
     desktop().letGo()
     desktop().settle()
     await page().shows({ ...WINDOW, ...MENU, ...SUBMENU })

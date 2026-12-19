@@ -1,4 +1,4 @@
-import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/contract'
+import type { ConfigureSerial, WindowStateKeyValue, WindowStateSet } from '../wm/core'
 import type { PopupRules } from './popup-placement'
 import type { BufferHold } from './surface'
 

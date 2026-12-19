@@ -17,6 +17,7 @@ import {
   clearLog,
   commitSize,
   createViews,
+  fakeFooter,
   moveBy,
   rectOf,
 } from './harness'
@@ -300,7 +301,15 @@ describe('Window chrome', () => {
     expect(max.attributes.get('aria-pressed')).toBe('true')
     expect(max.attributes.get('aria-label')).toBe('Restore (Alt+Shift+M)')
 
-    h.part('term-1', 'wos-win-bar').dispatchEvent(new FakeEvent('dblclick', { bubbles: true }))
+    const title = h.part('term-1', 'wos-win-bar')
+    title.dispatchEvent(new FakeEvent('dblclick', { detail: 2 }))
+    expect(h.engine.get('term-1')!.requested.maximized).toBe(true)
+    for (const detail of [1, 2]) {
+      title.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse' }))
+      title.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'mouse' }))
+      title.dispatchEvent(new FakeEvent('click', { detail }))
+    }
+    title.dispatchEvent(new FakeEvent('dblclick', { detail: 2 }))
     h.clock.tick()
     expect(h.engine.get('term-1')!.requested.maximized).toBe(false)
     expect(max.attributes.get('aria-label')).toBe('Maximize (Alt+Shift+M)')
@@ -596,6 +605,22 @@ describe('the place of a window', () => {
       // From here on the strip goes where the user scrolls it.
       moveTo(target + 30)
       expect(atRest()).toBe(inStrip - target - 30)
+    })
+
+    test('follows a scroll that ends between presentations', () => {
+      const { h, moveTo, atRest, inStrip, target } = open()
+      const layer = h.root.children[0]!
+      h.presentation.abort()
+      moveTo(target + 50)
+      expect(atRest()).toBe(inStrip - target)
+      const { layoutApplied } = h
+      layer.dispatchEvent(new FakeEvent('scrollend', { bubbles: false }))
+      expect(atRest()).toBe(inStrip - target - 50)
+      expect(h.layoutApplied).toBe(layoutApplied + 1)
+      h.output.present({ footer: fakeFooter(h) }, h.abort.signal)
+      expect(atRest()).toBe(inStrip - target - 50)
+      h.abort.abort()
+      expect(h.views.placeOf('wl-1')).toBeNull()
     })
 
     test('is where the user stops the strip', () => {

@@ -25,6 +25,7 @@
     "@shaulavo/standards": "0.2.20",
     "@types/bun": "1.4.4",
     "get-port": "7.1.0",
+    "oxc-parser": "0.161.0",
     "typescript": "7.0.2",
     "vite": "8.4.2",
     "wabt": "1.0.39"
