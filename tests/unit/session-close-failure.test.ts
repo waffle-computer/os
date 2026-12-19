@@ -6,6 +6,7 @@ type Harness = ReturnType<typeof fixture>
 
 const CLOSE_FAILURE = 'Could not close the workspace.'
 const HOOK_FAILURE = 'The app would not stop'
+const STOP_FAILURE = 'The guest would not stop'
 const LAZY_FAILURE = 'The lazy paths would not go'
 const LEAVE_FAILURE = 'The presence would not leave'
 const DISPOSE_FAILURE = 'The workspace lock would not let go'
@@ -127,6 +128,22 @@ test('a reset whose lazy path disposal throws fails, and the page starts again',
   expect(count(harness, 'dispose')).toBe(1)
   await harness.session.open()
   expect(harness.session.state.phase).toBe(Phase.Ready)
+})
+
+test('a reset reports both its stopping hook and its forced stop failing', async () => {
+  const harness = fixture()
+  failHook(harness)
+  await harness.session.open()
+  harness.boots[0]!.system.forceStop = async () => {
+    throw new Error(STOP_FAILURE)
+  }
+  await harness.session.resetHome()
+
+  expect(harness.session.state).toMatchObject({
+    phase: Phase.Failed,
+    message: `Could not stop guest before reset. ${HOOK_FAILURE}. ${STOP_FAILURE}.`,
+  })
+  expect(count(harness, 'dispose')).toBe(1)
 })
 
 test('a close during a reset whose lazy path disposal throws finishes', async () => {

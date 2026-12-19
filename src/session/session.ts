@@ -445,10 +445,10 @@ export class Session {
     startup: PresenceStartup,
   ): Promise<LeaderRuntime> {
     // A successor's restart waits for the lost runtime's teardown; leaving presence ends the wait.
-    // One wait is enough: with no runtime left, only a user's close can follow, and it leaves.
+    // One wait is enough: a close that began since is the user's, and it leaves presence.
     if (this.closing) await Promise.race([this.closing, aborted(startup.signal)])
     startup.signal.throwIfAborted()
-    if (!this.belongs(membership)) throw new Error(BOOT_FAILED)
+    if (this.closing || !this.belongs(membership)) throw new Error(BOOT_FAILED)
     const attempt = this.renew()
     this.ownerTeardown = false
     // Until it leads, the attempt ends when presence stops its start because another tab leads.
@@ -1272,7 +1272,7 @@ export class Session {
 
   /**
    * Stop the guest with `stopBoot` and wait for the host work it used. All of it ends before this
-   * throws what the app's stopping hook threw, or with `strict` what `stopBoot` did.
+   * throws what the app's stopping hook threw, and with `strict` what `stopBoot` did too.
    */
   private async joinHostResources(stopBoot?: () => Promise<void>, strict = false): Promise<void> {
     this.waiting.abort()
@@ -1283,8 +1283,11 @@ export class Session {
     await provision
     await this.slot
     await this.saving
-    if (hook.status === 'rejected') throw hook.reason
-    if (strict && stop.status === 'rejected') throw stop.reason
+    const failures = (strict ? [hook, stop] : [hook])
+      .filter((step) => step.status === 'rejected')
+      .map((step): unknown => step.reason)
+    if (failures.length === 0) return
+    throw new AggregateError(failures, sentences(...failures.map(describe)))
   }
 
   private async stopping(): Promise<void> {

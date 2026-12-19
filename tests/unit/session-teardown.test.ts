@@ -142,6 +142,30 @@ test('a close the superseded state prompts keeps the session from booting again'
   expect(harness.options).toHaveLength(1)
 })
 
+test('a close that begins as a superseded page starts again keeps it from booting', async () => {
+  const harness = fixture()
+  await harness.session.open()
+  const disposing = holdFailingDispose(harness)
+  supersede(harness)
+  const release = await disposing
+  // Presence already starts the page again, and that start waits for the close under way. The
+  // state shown once it settles prompts the user's close before the start goes on.
+  harness.presences[0]!.rejoin()
+  const { seen, closed } = closeOnBooting(harness, 1)
+  release()
+  await closed
+
+  expect(harness.presences[0]!.starts).toBe(2)
+  expectClosedWithoutBooting(harness, seen)
+  expect(harness.session.state.closing).toBeUndefined()
+  expect(harness.presences.every((presence) => presence.left)).toBe(true)
+
+  harness.session.onChange = undefined
+  await harness.session.open()
+  expect(harness.session.state.phase).toBe(Phase.Ready)
+  expect(harness.options).toHaveLength(2)
+})
+
 test('a user close during a close the session did not choose stays closed after a loss', async () => {
   const harness = fixture()
   await harness.session.open()
