@@ -131,7 +131,10 @@ export function commitOf(payload: SurfaceCommitPayload): WorkerOutMessage {
   return { type: WorkerOutType.SurfaceCommit, commitId: nextCommitId(), payload }
 }
 
-export interface HostHarnessOptions extends Pick<CompositorHostOptions, 'onTextFieldKnown'> {
+export interface HostHarnessOptions extends Pick<
+  CompositorHostOptions,
+  'onTextFieldKnown' | 'platform'
+> {
   /** Hears which commits the host is done with, for a worker that keeps the turns. */
   readonly onCommitDone?: (commitId: number) => void
   /** Hears that the host has another message for the worker. */
@@ -141,7 +144,7 @@ export interface HostHarnessOptions extends Pick<CompositorHostOptions, 'onTextF
 }
 
 export function createHostHarness(
-  overrides: Partial<Pick<WaylandRuntimePort, 'openDisplay'>> = {},
+  overrides: Partial<Pick<WaylandRuntimePort, 'createKeymap' | 'openDisplay'>> = {},
   options: HostHarnessOptions = {},
 ): HostHarness {
   // The page's own document, which the host makes its windows in.
@@ -210,8 +213,7 @@ export function createHostHarness(
   const wayland: WaylandRuntimePort = {
     listenerPort: channelA.port1,
     readRectsPort: channelB.port1,
-    keymapHandle: null,
-    keymapSize: 0,
+    createKeymap: async () => 'keymap',
     openDisplay: async () => display,
     async close() {},
     onGpuClientOpen: (listener) => {
@@ -248,6 +250,7 @@ export function createHostHarness(
     onError: (message) => errors.push(message),
     createWorker: () => worker,
     onTextFieldKnown: options.onTextFieldKnown,
+    platform: options.platform,
   })
   hostRef.current = host
 

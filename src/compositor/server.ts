@@ -11,6 +11,7 @@ import {
 } from './ports'
 import { InterfaceName } from './protocol/enums'
 import type { DataSourceState } from './seat-output'
+import { ServedKeymap } from './served-keymap'
 
 export const DEFAULT_ADVERTISED_GLOBALS: readonly GlobalSpec[] = [
   { name: 1, iface: InterfaceName.WlCompositor, version: 6 },
@@ -47,7 +48,6 @@ export interface WaylandServerOptions {
   readonly quotas?: Partial<CompositorQuotas>
   readonly output?: Partial<OutputConfig>
   readonly globals?: readonly GlobalSpec[]
-  readonly keymap?: KeymapSpec | null
 }
 
 export class WaylandServer {
@@ -56,7 +56,6 @@ export class WaylandServer {
   readonly #globals: readonly GlobalSpec[]
   readonly #gpuGlobals: readonly GlobalSpec[]
   readonly #webGpuCapable: boolean
-  readonly #keymap: KeymapSpec | null
   readonly #connections = new Map<number, WaylandConnection>()
   readonly #rotationOrder: number[] = []
   #outputConfig: OutputConfig
@@ -66,6 +65,7 @@ export class WaylandServer {
   #nextSerial = 1
   #nextIncarnation = 1
   #rotationCursor = 0
+  #keymap: ServedKeymap | null = null
   #disposed = false
 
   constructor(options: WaylandServerOptions) {
@@ -76,11 +76,17 @@ export class WaylandServer {
     this.#globals = globals.filter((global) => global.iface !== InterfaceName.WaffleWebgpuManagerV1)
     this.#webGpuCapable = options.webGpuCapable === true
     this.#gpuGlobals = globals
-    this.#keymap = options.keymap ?? null
   }
 
   get connectionCount(): number {
     return this.#connections.size
+  }
+
+  /** Gives every keyboard a new keymap, and takes over its file. */
+  setKeymap(spec: KeymapSpec): void {
+    this.#keymap?.replace()
+    this.#keymap = new ServedKeymap(spec, (fdHandle) => this.#sink.closeFd(fdHandle))
+    for (const conn of this.#connections.values()) conn.setKeymap(this.#keymap)
   }
 
   get disposed(): boolean {

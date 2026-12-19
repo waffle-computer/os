@@ -1,9 +1,6 @@
 import { PresenceRole, PresenceWait, type PresenceState } from '@waffle-os/runtime/workspaces'
 import { Phase, Wait, type State } from './state'
 
-export const LEADER_CLOSED_MESSAGE =
-  'The tab running Waffle OS closed; restarted here from its saved disk.'
-
 const FOLLOWING_MESSAGE = 'Waffle OS is running in another tab.'
 
 const FOLLOWER_WAIT: Partial<Record<PresenceWait, Wait>> = {

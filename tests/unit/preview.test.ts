@@ -259,6 +259,9 @@ test('missing files, malformed escapes, sidecar symlink escapes and out-of-tree 
   ])
     expect((await request(path)).status).toBe(404)
   expect((await request('/', { method: 'POST' })).status).toBe(405)
+  const unstaged = await request('/assets/missing.js')
+  expect(unstaged.status).toBe(404)
+  expect(unstaged.headers.get('X-Waffle-Build')).toBeNull()
 
   const escapeBr = await request('/escape-br.wasm', {
     headers: { 'Accept-Encoding': 'br' },

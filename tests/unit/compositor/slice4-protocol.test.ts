@@ -24,7 +24,8 @@ import {
   ZwpTextInputV3Request,
   type WorkerOutMessage,
 } from '../../../src/compositor'
-import { buildUsXkbKeymapBytes } from '../../../src/session/xkb-keymap'
+import { xkbKeymapBytes } from '../../../src/compositor/xkb-keymap'
+import { KeyboardLayout } from '../../../src/wm'
 import {
   bindWaylandGlobal,
   concatWaylandBytes,
@@ -255,14 +256,14 @@ function waitMicrotasks(turns = 6): Promise<void> {
 
 describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
   test('wl_seat.get_keyboard sends XKB v1 keymap FD and repeat_info, and keymap is NUL-terminated', () => {
-    const keymapBytes = buildUsXkbKeymapBytes()
+    const keymapBytes = xkbKeymapBytes(new KeyboardLayout())
     expect(keymapBytes[keymapBytes.byteLength - 1]).toBe(0)
 
     const closedFds: number[] = []
     const server = new WaylandServer({
-      keymap: { fdHandle: 42, size: keymapBytes.byteLength },
       sink: { closeFd: (fd) => closedFds.push(fd) },
     })
+    server.setKeymap({ fdHandle: 42, size: keymapBytes.byteLength })
     const transport = new RecordingTransport()
     const conn = server.accept(transport)
 

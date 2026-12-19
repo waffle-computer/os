@@ -8,13 +8,7 @@ import {
   type AcceptedSocket,
   type ReceivedHandleInfo,
 } from './local-port'
-import type {
-  CommittedBufferSnapshot,
-  CursorUpdateEvent,
-  KeymapSpec,
-  Rect,
-  SurfaceCommitEvent,
-} from './ports'
+import type { CommittedBufferSnapshot, CursorUpdateEvent, Rect, SurfaceCommitEvent } from './ports'
 import { CommitQueue, commitKey } from './commit-queue'
 import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
@@ -48,7 +42,6 @@ interface TrackedFd {
   readonly transferId: string
   readonly readable: boolean
   readonly pipe: boolean
-  readonly shared: boolean
   readFileHandle: number | null
   retainPromise: Promise<number> | null
   closed: boolean
@@ -250,6 +243,9 @@ export class CompositorWorkerSession {
       case WorkerInType.TouchCancel:
         this.#server?.getConnection(msg.connectionGen)?.sendTouchCancel(msg.touchId)
         return
+      case WorkerInType.Keymap:
+        this.#server?.setKeymap({ fdHandle: this.#registerKeymap(msg.handle), size: msg.size })
+        return
       case WorkerInType.KeyboardEnter:
         this.#enterKeyboard(msg, msg.keys)
         return
@@ -333,7 +329,7 @@ export class CompositorWorkerSession {
     this.#server?.dispose()
     this.#server = null
     for (const fdNum of Array.from(this.#fds.keys())) {
-      this.#closeFd(fdNum, true)
+      this.#closeFd(fdNum)
     }
     this.#surfaceStates.clear()
     this.#groupIds.clear()
@@ -355,17 +351,13 @@ export class CompositorWorkerSession {
     listenerPort,
     readRectsPort,
     output,
-    keymapHandle,
-    keymapSize,
     webGpuCapable,
   }: Extract<WorkerInMessage, { type: typeof WorkerInType.Init }>): void {
     if (this.#server) return
     this.#readRects = new ReadRectsPortClient(readRectsPort)
-    const keymap = this.#registerKeymap(keymapHandle, keymapSize)
     this.#server = new WaylandServer({
       webGpuCapable,
       output,
-      keymap,
       sink: {
         closeFd: (handle) => this.#closeFd(handle),
         onWebGpuBind: (target) => {
@@ -482,19 +474,17 @@ export class CompositorWorkerSession {
     this.#emit({ type: WorkerOutType.Ready })
   }
 
-  #registerKeymap(handle?: string | null, size?: number): KeymapSpec | null {
-    if (!handle || !size || size <= 0) return null
+  #registerKeymap(transferId: string): number {
     const fdNum = this.#nextFdNum++
     this.#fds.set(fdNum, {
-      transferId: handle,
+      transferId,
       readable: true,
       pipe: false,
-      shared: true,
       readFileHandle: null,
       retainPromise: null,
       closed: false,
     })
-    return { fdHandle: fdNum, size }
+    return fdNum
   }
 
   #runDispatchTurn(): void {
@@ -561,7 +551,6 @@ export class CompositorWorkerSession {
         transferId: handle.id,
         readable: handle.readable,
         pipe: handle.pipe,
-        shared: false,
         readFileHandle: null,
         retainPromise: null,
         closed: false,
@@ -577,7 +566,6 @@ export class CompositorWorkerSession {
       transferId,
       readable: false,
       pipe,
-      shared: false,
       readFileHandle: null,
       retainPromise: null,
       closed: false,
@@ -592,10 +580,9 @@ export class CompositorWorkerSession {
     }
   }
 
-  #closeFd(fdNum: number, forceShared = false): void {
+  #closeFd(fdNum: number): void {
     const entry = this.#fds.get(fdNum)
     if (!entry || entry.closed) return
-    if (entry.shared && !forceShared) return
     entry.closed = true
     this.#fds.delete(fdNum)
     const listener = this.#listener

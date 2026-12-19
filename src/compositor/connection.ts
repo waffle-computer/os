@@ -6,7 +6,6 @@ import type {
   CompositorQuotas,
   CompositorSink,
   GpuPeer,
-  KeymapSpec,
   OutputConfig,
   PopupPlacement,
   TextInputCommitPayload,
@@ -57,6 +56,7 @@ import {
   type InputFocusState,
 } from './seat-output'
 import { PointerConstraints, type RelativeMotion, type SurfacePoint } from './pointer-constraints'
+import type { ServedKeymap } from './served-keymap'
 import { ShmManager } from './shm'
 import type { BufferHold, SurfaceState } from './surface'
 import { surfaceKey } from './surface-turns'
@@ -104,7 +104,7 @@ export interface ConnectionContext {
   readonly sink: CompositorSink
   readonly globals: readonly GlobalSpec[]
   readonly outputConfig: OutputConfig
-  readonly keymap?: KeymapSpec | null
+  readonly keymap?: ServedKeymap | null
   readonly resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
   readonly gpuPeer?: GpuPeer
   readonly nextSerial: () => number
@@ -136,7 +136,7 @@ export class WaylandConnection {
   readonly pointerConstraints: PointerConstraints
   readonly nextSerial: () => number
   readonly nextIncarnation: () => number
-  readonly #keymap: KeymapSpec | null
+  #keymap: ServedKeymap | null
   readonly #resolveConnection?: (connectionGen: number) => WaylandConnection | undefined
   #activeSelectionSource: DataSourceState | null = null
   #outputConfig: OutputConfig
@@ -802,14 +802,28 @@ export class WaylandConnection {
     return serial
   }
 
-  sendKeyboardInit(keyboardId: number, version: number): void {
-    if (this.#keymap) {
-      this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.Keymap, [
-        WlKeyboardKeymapFormat.XkbV1,
-        this.#keymap.fdHandle,
-        this.#keymap.size,
-      ])
+  setKeymap(keymap: ServedKeymap): void {
+    this.#keymap = keymap
+    for (const seat of this.seats.values()) {
+      for (const keyboardId of seat.keyboards) this.#sendKeymap(keyboardId)
     }
+  }
+
+  #sendKeymap(keyboardId: number): void {
+    const keymap = this.#keymap
+    if (!keymap) return
+    const { fdHandle, size } = keymap.spec
+    this.sendEvent(
+      keyboardId,
+      InterfaceName.WlKeyboard,
+      WlKeyboardEvent.Keymap,
+      [WlKeyboardKeymapFormat.XkbV1, fdHandle, size],
+      keymap.beginSend(),
+    )
+  }
+
+  sendKeyboardInit(keyboardId: number, version: number): void {
+    this.#sendKeymap(keyboardId)
     if (version >= 4) {
       this.sendEvent(keyboardId, InterfaceName.WlKeyboard, WlKeyboardEvent.RepeatInfo, [
         KEY_REPEAT_RATE_HZ,

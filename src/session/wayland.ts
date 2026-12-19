@@ -12,7 +12,6 @@ import type {
   RuntimeLocalListener,
 } from '@waffle-os/runtime'
 import { DIRECTORY } from './storage'
-import { buildUsXkbKeymapBytes } from './xkb-keymap'
 
 export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
 export const WAYLAND_SOCKET_NAME = 'wayland-0'
@@ -105,8 +104,8 @@ export interface WaylandRuntimePort {
   onGpuClientOpen(listener: GpuListener): () => void
   readonly listenerPort: MessagePort
   readonly readRectsPort: MessagePort
-  readonly keymapHandle: string | null
-  readonly keymapSize: number
+  /** Puts a keymap where clients can read it, and returns the name that the listener knows. */
+  createKeymap(bytes: Uint8Array): Promise<string>
   openDisplay(): Promise<DisplayHost>
   close(): Promise<void>
 }
@@ -176,12 +175,9 @@ export async function openWaylandRuntime(
   const lease = await runtime.filesystem.directoryHandle(WAYLAND_RUNTIME_DIR)
   let listener: RuntimeLocalListener | undefined
   let readRectsPort: MessagePort | undefined
-  let keymapHandle: string | null = null
-  let keymapSize = 0
 
   try {
     signal.throwIfAborted()
-    const keymapBytes = buildUsXkbKeymapBytes()
     const network = await runtime.network()
     signal.throwIfAborted()
     listener = await network.listenLocal({
@@ -189,9 +185,6 @@ export async function openWaylandRuntime(
       name: WAYLAND_SOCKET_NAME,
       credentials: COMPOSITOR_CREDENTIALS,
     })
-    signal.throwIfAborted()
-    keymapHandle = await listener.createMemfd(keymapBytes, { name: WAYLAND_KEYMAP_NAME })
-    keymapSize = keymapBytes.byteLength
     signal.throwIfAborted()
     readRectsPort = await runtime.filesystem.createReadRectsPort()
     signal.throwIfAborted()
@@ -231,8 +224,10 @@ export async function openWaylandRuntime(
   return {
     listenerPort: activeListener.port,
     readRectsPort: activeReadRectsPort,
-    keymapHandle,
-    keymapSize,
+    async createKeymap(bytes) {
+      if (closed) throw new Error('Wayland runtime is closed')
+      return activeListener.createMemfd(bytes, { name: WAYLAND_KEYMAP_NAME })
+    },
     onGpuClientOpen(listener) {
       if (!closed) listeners.add(listener)
       return () => listeners.delete(listener)
