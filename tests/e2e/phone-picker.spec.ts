@@ -23,7 +23,7 @@ import {
   visiblePart,
   WIDTH,
 } from './phone'
-import { current, test } from './workspace'
+import { current, ready, test } from './workspace'
 
 test.use(PHONE)
 
@@ -211,9 +211,9 @@ test('a closed card gives its place to the next one, or the one before it at the
 
 /** Let Bash exit under the finger without moving focus or waiting for sleep to install. */
 async function openWaitingShell(page: Page, number: number) {
-  // Finish opening the preceding terminal before capturing the next one's input.
+  // Until the preceding window has its own view, the console can supply a prompt.
   await openTerminals(page, number - 1)
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+  await ready(page)
   const session = await current(page)
   const release = await session.evaluateHandle((s) => {
     const open = s.openExtraTerminal.bind(s)
