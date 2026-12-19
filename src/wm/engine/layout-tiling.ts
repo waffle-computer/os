@@ -298,10 +298,6 @@ export function solveTiling(input: OutputPolicyInput, tree: TilingSplitTree): Po
       zIndex: i + 1,
       visible: true,
       borderless: false,
-      configure: {
-        width: rect.width,
-        height: Math.max(1, rect.height - LayoutConst.TitleBarHeightPx),
-      },
       baseStates: TILING_STATES,
       fill: WindowFill.None,
     })

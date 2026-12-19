@@ -27,7 +27,6 @@ export function solveKiosk(input: OutputPolicyInput, activeId: string | null): P
       zIndex: visible ? ACTIVE_Z : INACTIVE_Z,
       visible,
       borderless: true,
-      configure: { width: work.width, height: work.height },
       baseStates: KIOSK_STATES,
       fill: WindowFill.None,
     })

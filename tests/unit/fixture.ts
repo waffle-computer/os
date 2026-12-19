@@ -33,7 +33,6 @@ import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
-import { StorageRepair } from '../../src/session/site-data'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = new VfsError(
@@ -43,9 +42,7 @@ export const busy = new VfsError(
 )
 
 /** What the fixture's site records in `events`. */
-export const REPAIR = 'repair storage'
 export const RELOAD = 'reload page'
-export const ERASE_STORAGE = 'erase storage'
 
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
 afterEach(async () => {
@@ -682,14 +679,6 @@ export function fixture(
     site: {
       async acquire() {
         return () => {}
-      },
-      async repairStorage() {
-        events.push(REPAIR)
-        return StorageRepair.Working
-      },
-      async eraseStorage() {
-        events.push(ERASE_STORAGE)
-        return StorageRepair.Cleared
       },
       // As a page that is on its way out: nothing settles any more.
       reload() {

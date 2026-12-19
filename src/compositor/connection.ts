@@ -600,9 +600,9 @@ export class WaylandConnection {
   }
 
   /** The user is done with a menu. It goes with everything that opened on top of it. */
-  dismissGrabbedPopups(): void {
-    const first = this.popupStack.find((popup) => popup.grabbed)
-    if (first) this.dismissPopup(first)
+  dismissGrabbedPopups(surfaceId: number): void {
+    const popup = this.xdgSurfacesBySurface.get(surfaceId)?.popup
+    if (popup?.grabbed) this.dismissPopup(popup)
   }
 
   /** Takes a popup off the screen, along with those above it. */

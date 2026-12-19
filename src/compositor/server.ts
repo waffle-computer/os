@@ -215,15 +215,6 @@ export class WaylandServer {
     }
   }
 
-  dismissPopups(connectionGen?: number): void {
-    for (const conn of this.#connections.values()) {
-      if (conn.dead) continue
-      if (connectionGen === undefined || conn.connectionGen === connectionGen) {
-        conn.dismissGrabbedPopups()
-      }
-    }
-  }
-
   #handleClientSelectionChanged(event: SelectionOfferEvent): void {
     const conn = this.#connections.get(event.connectionGen)
     if (!conn || conn.dead) return

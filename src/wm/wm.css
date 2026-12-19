@@ -50,7 +50,7 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  border: 1px solid #343948;
+  border: 0 solid #343948;
   border-radius: 8px;
   background: #181b24;
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
@@ -67,6 +67,17 @@
 .wos-win.is-focused {
   border-color: #ffc53d;
   box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
+}
+
+/* The client's rectangular buffer fills the frame below the separator, right up to its corners. */
+.wayland-window:not(.is-borderless) {
+  --curve: min(8px, var(--wos-title-height));
+  border-radius: var(--curve) var(--curve) 0 0;
+  outline: 1px solid #343948;
+}
+
+.wayland-window.is-focused:not(.is-borderless) {
+  outline-color: #ffc53d;
 }
 
 /*
@@ -173,12 +184,34 @@
   }
 }
 
+/* The terminal grid fits inside these strokes. Keep their device-pixel rounding on every focus change. */
+.wos-terminal-window:not(.is-borderless) {
+  .wos-win-bar,
+  .wos-win-body {
+    border-inline: 1px solid transparent;
+  }
+
+  .wos-win-body {
+    border-bottom: 1px solid transparent;
+  }
+}
+
+/* Draw one continuous stroke around the curves and across the title separator. */
+.wos-terminal-window:is(.is-focused, .is-held):not(.is-borderless)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid;
+  border-color: inherit;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
 /*
  * Chrome can composite solid rectangles without raster tiles. Clip the border fill and
  * body to the frame. Only the title and the curve along the bottom need tiles.
  */
 .wos-terminal-window:not(.is-focused, .is-held, .is-borderless, [hidden], [data-wm-covered]) {
-  border: 0;
   background: transparent;
   box-shadow: none;
 
@@ -196,22 +229,17 @@
     background: #343948;
   }
 
-  /* Match the focused border's pixel rounding at fractional zoom. Padding rounds differently. */
-  .wos-win-bar,
-  .wos-win-body {
-    border-inline: 1px solid transparent;
-  }
-
   .wos-win-bar {
-    border-top: 1px solid transparent;
     border-radius: 8px 8px 0 0;
     background-clip: padding-box;
+    box-shadow:
+      inset 0 1px #343948,
+      inset 0 -1px #343948;
     will-change: transform;
   }
 
   .wos-win-body {
     z-index: 0;
-    border-bottom: 1px solid transparent;
   }
 
   /* A second rounded clip around the whole body costs a full-size mask in Chrome. */
@@ -237,11 +265,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  height: 32px;
-  flex: 0 0 32px;
+  box-sizing: border-box;
+  height: var(--wos-title-height);
+  flex: none;
+  overflow: hidden;
   padding: 0 8px 0 10px;
   background: #1c202b;
-  border-bottom: 1px solid #343948;
+  /* A border can round up past a one-pixel title when the tab is zoomed out. */
+  box-shadow: inset 0 -1px #343948;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
@@ -355,13 +386,14 @@
 }
 
 .wos-win.is-borderless .wos-resize-handle,
+.wos-win.is-maximized .wos-resize-handle,
 .wos-wm:not(.wos-wm-floating) .wos-resize-handle,
 .wos-wm[data-wm-presentation='single'] .wos-resize-handle {
   display: none;
 }
 
 .wos-resize-e {
-  top: 6px;
+  top: min(6px, var(--wos-title-height));
   right: 0;
   bottom: 6px;
   width: 6px;
@@ -369,11 +401,18 @@
 }
 
 .wos-resize-w {
-  top: 6px;
+  top: min(6px, var(--wos-title-height));
   left: 0;
   bottom: 6px;
   width: 6px;
   cursor: ew-resize;
+}
+
+/* On a short client, leave the title free for dragging and the upper grips. */
+.wos-resize-s,
+.wos-resize-se,
+.wos-resize-sw {
+  max-height: calc(100% - var(--wos-title-height));
 }
 
 .wos-resize-s {
@@ -388,7 +427,8 @@
   left: 6px;
   right: 6px;
   top: 0;
-  height: 6px;
+  /* Leave the lower half for dragging. At one pixel only the corners resize from above. */
+  height: min(6px, var(--wos-title-height) / 2, var(--wos-title-height) - 1px);
   cursor: ns-resize;
 }
 
@@ -412,7 +452,7 @@
   right: 0;
   top: 0;
   width: 12px;
-  height: 12px;
+  height: min(12px, var(--wos-title-height));
   cursor: nesw-resize;
 }
 
@@ -420,7 +460,7 @@
   left: 0;
   top: 0;
   width: 12px;
-  height: 12px;
+  height: min(12px, var(--wos-title-height));
   cursor: nwse-resize;
 }
 

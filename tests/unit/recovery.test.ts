@@ -47,7 +47,6 @@ function setup(isCurrent: (state: State | undefined) => boolean = () => true) {
     reopen: () => calls.push('reopen'),
     eraseWorkspace: () => calls.push('erase'),
     startFresh: () => calls.push('fresh'),
-    eraseStorage: () => calls.push('erase-storage'),
     settleFailedReset: async (retry) => {
       calls.push(retry ? 'retry-reset' : 'close')
     },
@@ -91,17 +90,14 @@ describe('Recovery', () => {
     expect(statusEl.textContent).toBe('Booting')
   })
 
-  test.each([
-    [VfsErrorCode.CorruptDisk, Remedy.EraseWorkspace, 'Erase workspace', 'erase'],
-    [
-      VfsErrorCode.StorageRestartRequired,
-      Remedy.EraseStorage,
-      'Erase and start fresh',
-      'erase-storage',
-    ],
-  ])('%s offers erase as a button beside Retry', (code, remedy, label, call) => {
+  test('only a corrupt workspace offers an erase button beside Retry', () => {
     const { bar, calls, recovery } = setup()
-    recovery.render({ phase: Phase.Failed, code, remedy, message: 'Erase it to start again.' })
+    recovery.render({
+      phase: Phase.Failed,
+      code: VfsErrorCode.CorruptDisk,
+      remedy: Remedy.EraseWorkspace,
+      message: 'Erase it to start again.',
+    })
     const banner = only(bar)
     expect(banner.id).toBe(RecoveryBanner.Error)
     const [retry, erase] = banner.actions
@@ -110,12 +106,43 @@ describe('Recovery', () => {
       commands: [BannerCommand.Accept, BannerCommand.Retry],
     })
     expect(retry!.primary).toBe(false)
-    expect(erase).toMatchObject({ label, danger: true })
+    expect(banner.actions).toHaveLength(2)
+    expect(erase).toMatchObject({ label: 'Erase workspace', danger: true })
     // Erasing cannot be undone, so no key runs it.
     expect(erase!.commands).toBeUndefined()
     run(erase)
     run(retry)
-    expect(calls).toEqual([call, 'reopen'])
+    expect(calls).toEqual(['erase', 'reopen'])
+  })
+
+  test('a failed storage open offers only Retry and shows the browser error', () => {
+    const { bar, calls, recovery } = setup()
+    const message = 'Files may still be there.'
+    const detail = 'InvalidStateError: the state had changed'
+    recovery.render({
+      phase: Phase.Failed,
+      code: VfsErrorCode.StorageRestartRequired,
+      remedy: Remedy.Retry,
+      message,
+      detail,
+    })
+    const banner = only(bar)
+    expect(banner).toMatchObject({
+      id: RecoveryBanner.Error,
+      title: message,
+      detail,
+      takeFocus: true,
+    })
+    expect(banner.actions).toHaveLength(1)
+    const [retry] = banner.actions
+    expect(retry).toMatchObject({
+      label: 'Retry',
+      primary: true,
+      commands: [BannerCommand.Accept, BannerCommand.Retry],
+    })
+    run(retry)
+    expect(calls).toEqual(['reopen'])
+    expect(bar.requests).toEqual([])
   })
 
   test('other failures only retry', () => {
@@ -339,6 +366,21 @@ describe('Recovery', () => {
     expect(calls).toEqual(['reopen'])
   })
 })
+
+for (const remedy of [Remedy.StartFresh, Remedy.Retry, Remedy.EraseWorkspace]) {
+  test(`a stale ${remedy} banner cannot act on a new session`, () => {
+    let state: State = { phase: Phase.Failed, remedy }
+    const { recovery, bar, calls } = setup((candidate) => candidate === state)
+    recovery.render(state)
+    const { actions } = only(bar)
+    expect(actions.length).toBeGreaterThan(0)
+    state = { phase: Phase.Ready, bootId: 2 }
+    for (const action of actions) run(action)
+    recovery.live(state, ShellReadiness.Ready)
+    for (const action of actions) run(action)
+    expect(calls).toEqual([])
+  })
+}
 
 test('a replaced Failed object invalidates its actions even before the new state is rendered', () => {
   let state: State = { phase: Phase.Failed, remedy: Remedy.Reload, message: 'Network failed' }

@@ -1,23 +1,43 @@
-import type { Terminal, TerminalInputEvent, TerminalKeyInput } from 'ghostty-webgpu'
+import {
+  keyLetter,
+  terminalKeyCode,
+  type Terminal,
+  type TerminalInputEvent,
+  type TerminalKeyInput,
+} from 'ghostty-webgpu'
 import { APPLE } from './platform'
 
-export const COMPOSING_KEY_CODE = 229
-const MISSING_KEY_CODE = 0
-const PASTE_KEY_CODE = 86
-const PASTE_POSITION = 'KeyV'
+const COMPOSING_KEY_CODE = 229
+const COMPOSING_KEYS = /^(Dead|Process)$/
+const ALT_GRAPH = 'AltGraph'
+const PASTE_LETTER = 'V'
+const KEYPAD_BEGIN = 'NumpadBegin'
 
-/** Match Ghostty's keyLetter: use the position only when the browser gives no code or is composing. */
-export function isPasteKey({ keyCode, code }: Pick<KeyboardEvent, 'keyCode' | 'code'>): boolean {
-  if (keyCode === MISSING_KEY_CODE || keyCode === COMPOSING_KEY_CODE) return code === PASTE_POSITION
-  return keyCode === PASTE_KEY_CODE
-}
+type BrowserKey = Pick<
+  KeyboardEvent,
+  'key' | 'code' | 'keyCode' | 'isComposing' | 'getModifierState'
+>
+
+/** Safari ends composition before the key that confirmed it. */
+export const isComposing = (event: BrowserKey) =>
+  event.isComposing || event.keyCode === COMPOSING_KEY_CODE || COMPOSING_KEYS.test(event.key)
+
+export const isPasteKey = (event: BrowserKey) => keyLetter(event) === PASTE_LETTER
+
+export const keyText = (key: string) => (/^.$/su.test(key) ? key : '')
+
+/** AltGr can type a character or accompany an editing key. Only the character arrives as input. */
+export const isAltGraphText = (event: BrowserKey) =>
+  event.getModifierState(ALT_GRAPH) && keyText(event.key) !== ''
+
+export const isKeypadBegin = (code: string) => code === KEYPAD_BEGIN
 
 const Type = { Key: 'key', Text: 'text' } as const
 const Decision = { Claim: 'claim', Pass: 'pass' } as const
 const Action = { Press: 'press', Repeat: 'repeat', Release: 'release' } as const
 const UNKNOWN = 'unknown'
 const LETTER = /^[a-z]$/i
-const NON_STROKE = /^(Alt|Control|Shift|Meta|CapsLock|NumLock|AltGraph|Dead|Process|Unidentified)$/
+const NON_STROKE = /^(Alt|Control|Shift|Meta|CapsLock|NumLock|AltGraph|Unidentified)$/
 
 /** Command with these scrolls to the prompt before or after, as in Ghostty on a Mac. */
 const PROMPT_JUMPS: Readonly<Record<string, number>> = { ArrowUp: -1, ArrowDown: 1 }
@@ -49,17 +69,17 @@ function eligible(input: TerminalInputEvent): TerminalKeyInput | undefined {
     return
   }
   const key = input.event
-  if (key.type !== 'keydown' || key.isComposing || NON_STROKE.test(key.key)) return
+  if (key.type !== 'keydown' || isComposing(key) || isAltGraphText(key)) return
+  const code = terminalKeyCode(key)
+  if (!code || (NON_STROKE.test(key.key) && !isKeypadBegin(code))) return
   // Let the browser and Ghostty handle native paste shortcuts.
   if ((key.metaKey || key.ctrlKey) && isPasteKey(key)) return
   if (key.shiftKey && key.code === 'Insert') return
-  const code = LETTER.test(key.key) ? 'Key' + key.key.toUpperCase() : key.code
-  if (!code || key.getModifierState('AltGraph')) return
   return {
     code,
     composing: false,
     action: key.repeat ? Action.Repeat : Action.Press,
-    text: key.key.length === 1 ? key.key : '',
+    text: keyText(key.key),
     modifiers: {
       shift: key.shiftKey ? UNKNOWN : undefined,
       alt: key.altKey ? UNKNOWN : undefined,

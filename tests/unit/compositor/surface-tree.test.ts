@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import type { Rect, SubsurfaceSnapshot } from '../../../src/compositor/index'
+import { NO_LINK, type Rect, type SubsurfaceSnapshot } from '../../../src/compositor/ports'
 import {
   CommitFrame,
   SurfaceTrees,
@@ -282,9 +282,25 @@ describe('a hit test', () => {
   test('finds the topmost surface that takes input there', () => {
     show(2, { inputRegion: [{ x: 0, y: 0, width: 2, height: 2 }] })
     show(1, { subsurfacesAbove: [child(2, 1, 4, 4)] })
-    expect(trees.hitTest(keyOf(1), 5, 5)).toEqual({ key: keyOf(2), x: 1, y: 1 })
-    expect(trees.hitTest(keyOf(1), 8, 8)).toEqual({ key: keyOf(1), x: 8, y: 8 })
+    expect(trees.hitTest(keyOf(1), 5, 5)).toEqual({ key: keyOf(2), newestLink: 1, x: 1, y: 1 })
+    expect(trees.hitTest(keyOf(1), 8, 8)).toEqual({
+      key: keyOf(1),
+      newestLink: NO_LINK,
+      x: 8,
+      y: 8,
+    })
     expect(trees.hitTest(keyOf(1), 12, 12)).toBeNull()
+  })
+
+  test('names the newest link on the path, also when the parent was attached last', () => {
+    show(3)
+    show(2, { subsurfacesAbove: [child(3, 1)] })
+    show(1, { subsurfacesAbove: [child(2, 2)] })
+    const hit = () => trees.hitTest(keyOf(1), 1, 1)
+    expect(hit()).toEqual({ key: keyOf(3), newestLink: 2, x: 1, y: 1 })
+    unlink(3, 1)
+    place(2, { subsurfacesAbove: [child(3, 3)] })
+    expect(hit()).toEqual({ key: keyOf(3), newestLink: 3, x: 1, y: 1 })
   })
 
   test('also gives positions outside the surface that is asked for', () => {

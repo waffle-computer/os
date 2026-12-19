@@ -142,11 +142,18 @@ export interface CursorImagePayload {
   readonly pixels: ArrayBuffer | null
 }
 
-/** A surface that input begins on. Its `wl_surface` id alone may name another one by then. */
+/** The surface that the page queued input for. Its id alone may have changed hands. */
 export interface InputTarget {
   readonly connectionGen: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
+}
+
+/** A subsurface can outlive the window or popup where the page hit it. */
+export interface HitTarget extends InputTarget {
+  readonly rootIncarnation: number
+  /** Reattaching any ancestor under the same root creates a link newer than all the old ones. */
+  readonly newestLink: number
 }
 
 /** A window that the page talks to. Its `xdg_toplevel` id alone may name another one by then. */
@@ -184,36 +191,34 @@ export type WorkerInMessage =
     })
   | (ToplevelTarget & { readonly type: typeof WorkerInType.CloseToplevel })
   | { readonly type: typeof WorkerInType.PopupPlaced; readonly placement: PopupPlacement }
-  | { readonly type: typeof WorkerInType.DismissPopups; readonly connectionGen?: number }
-  | (InputTarget & {
+  | (InputTarget & { readonly type: typeof WorkerInType.DismissPopups })
+  | (HitTarget & {
       readonly type: typeof WorkerInType.PointerEnter
       readonly x: number
       readonly y: number
     })
-  | {
+  | (HitTarget & {
       readonly type: typeof WorkerInType.PointerMotion
-      readonly connectionGen: number
       readonly timeMs: number
       readonly x: number
       readonly y: number
       readonly relative?: RelativeMotion
-    }
-  | {
+    })
+  | (HitTarget & {
       readonly type: typeof WorkerInType.PointerButton
-      readonly connectionGen: number
       readonly timeMs: number
       readonly button: number
       readonly state: number
-    }
-  | {
+    })
+  | (HitTarget & {
       readonly type: typeof WorkerInType.PointerAxis
-      readonly connectionGen: number
       readonly timeMs: number
       readonly axis: number
       readonly value: number
       readonly discrete: number
       readonly source: number
-    }
+    })
+  // Leaves and touch endings finish what the client already received, even after unmap.
   | {
       readonly type: typeof WorkerInType.PointerLeave
       readonly connectionGen: number
@@ -226,21 +231,20 @@ export type WorkerInMessage =
       readonly outcome: PointerLockOutcomeValue
     }
   | { readonly type: typeof WorkerInType.PointerLockEscape; readonly connectionGen: number }
-  | (InputTarget & {
+  | (HitTarget & {
       readonly type: typeof WorkerInType.TouchDown
       readonly timeMs: number
       readonly touchId: number
       readonly x: number
       readonly y: number
     })
-  | {
+  | (HitTarget & {
       readonly type: typeof WorkerInType.TouchMotion
-      readonly connectionGen: number
       readonly timeMs: number
       readonly touchId: number
       readonly x: number
       readonly y: number
-    }
+    })
   | {
       readonly type: typeof WorkerInType.TouchUp
       readonly connectionGen: number
@@ -256,31 +260,28 @@ export type WorkerInMessage =
       readonly type: typeof WorkerInType.KeyboardEnter
       readonly keys: readonly number[]
     })
-  | {
+  | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardModifiers
-      readonly connectionGen: number
       readonly depressed: number
       readonly latched: number
       readonly locked: number
       readonly group: number
-    }
-  | {
+    })
+  | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardKey
-      readonly connectionGen: number
       readonly timeMs: number
       readonly key: number
       readonly state: number
-    }
+    })
   | {
       readonly type: typeof WorkerInType.KeyboardLeave
       readonly connectionGen: number
       readonly surfaceId: number
     }
-  | {
+  | (InputTarget & {
       readonly type: typeof WorkerInType.TextInputCommit
-      readonly connectionGen: number
       readonly commit: TextInputCommitPayload
-    }
+    })
   | {
       readonly type: typeof WorkerInType.SetHostSelection
       readonly text: string | null

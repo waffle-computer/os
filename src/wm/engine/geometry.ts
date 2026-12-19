@@ -13,6 +13,12 @@ export const LayoutConst = {
   MinVisibleTitlePx: 80,
 } as const
 
+export function validateTitleBarHeight(value: number): void {
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new RangeError('titleBarHeightPx must be a positive integer')
+  }
+}
+
 export interface Point {
   readonly x: number
   readonly y: number

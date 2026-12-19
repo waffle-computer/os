@@ -20,7 +20,7 @@ import {
   type Point,
   type Size,
 } from './geometry'
-import { contentSize, fillPlacement, requestedFill } from './layout-fill'
+import { fillPlacement, frameHeight, requestedFill, titleHeight } from './layout-fill'
 import { SplitAxis, type SplitAxisValue } from './layout-tiling'
 import {
   Presentation,
@@ -74,6 +74,11 @@ export class FloatingLayoutState {
   readonly #zOrder: string[] = []
   #cascadeIndex = 0
   #revision = 0
+  readonly titleBarHeightPx: number
+
+  constructor(titleBarHeightPx: number = LayoutConst.TitleBarHeightPx) {
+    this.titleBarHeightPx = titleBarHeightPx
+  }
 
   /** Bumps whenever a stored rect changes (z-order is not persisted). */
   get revision(): number {
@@ -185,7 +190,7 @@ export class FloatingLayoutState {
   ): WindowRect | undefined {
     const rect = this.#rects.get(id)
     if (!rect) return undefined
-    const next = resizedRect(rect, by, constraints, workArea)
+    const next = resizedRect(rect, by, constraints, workArea, this.titleBarHeightPx)
     this.#store(id, next)
     return next
   }
@@ -203,7 +208,7 @@ export class FloatingLayoutState {
       constraints,
     )
     const sized: WindowRect = { x: rect.x, y: rect.y, width: size.width, height: size.height }
-    this.setRect(id, clampPosition(sized, workArea))
+    this.setRect(id, clampPosition(sized, workArea, this.titleBarHeightPx))
   }
 
   remove(id: string): void {
@@ -229,13 +234,13 @@ interface TitleBarReach {
 }
 
 /** How far a window's edges may go before the user can no longer grab its title bar. */
-function titleBarReach(workArea: WindowRect): TitleBarReach {
+function titleBarReach(workArea: WindowRect, title: number): TitleBarReach {
   const { x, y, width, height } = workArea
   return {
     maxLeft: x + width - LayoutConst.MinVisibleTitlePx,
     minRight: x + LayoutConst.MinVisibleTitlePx,
     minTop: y,
-    maxTop: Math.max(y, y + height - LayoutConst.TitleBarHeightPx),
+    maxTop: Math.max(y, y + height - title),
   }
 }
 
@@ -258,8 +263,9 @@ function resizedRect(
   { from, edge, dx, dy }: EdgeMove,
   constraints: WindowConstraints,
   workArea: WindowRect,
+  titleBarHeightPx: number,
 ): WindowRect {
-  const reach = titleBarReach(workArea)
+  const reach = titleBarReach(workArea, titleHeight(rect, titleBarHeightPx))
   const leftEdge = (edge & ResizeEdge.Left) !== 0
   const topEdge = (edge & ResizeEdge.Top) !== 0
   const right = from.x + from.width
@@ -281,8 +287,12 @@ function resizedRect(
 }
 
 /** `rect`, moved no further than it takes to keep its title bar within the user's reach. */
-function clampPosition(rect: WindowRect, workArea: WindowRect): WindowRect {
-  const reach = titleBarReach(workArea)
+function clampPosition(
+  rect: WindowRect,
+  workArea: WindowRect,
+  titleBarHeightPx: number,
+): WindowRect {
+  const reach = titleBarReach(workArea, titleHeight(rect, titleBarHeightPx))
   const minLeft = reach.minRight - rect.width
   return {
     x: Math.round(Math.min(reach.maxLeft, Math.max(minLeft, rect.x))),
@@ -296,10 +306,10 @@ function hasCommittedSize(win: WmWindow): boolean {
   return win.committed.width > 0 && win.committed.height > 0
 }
 
-function preferredFor(win: WmWindow): FloatingPreferred | undefined {
+function preferredFor(win: WmWindow, titleBarHeightPx: number): FloatingPreferred | undefined {
   const { width, height } = win.mappedSize
   if (width <= 0 || height <= 0) return undefined
-  return { width, height: height + LayoutConst.TitleBarHeightPx }
+  return { width, height: frameHeight(height, titleBarHeightPx) }
 }
 
 /**
@@ -311,11 +321,12 @@ export function renderedFloatingRect(
   win: WmWindow,
   stored: WindowRect,
   anchor: ResizeAnchor | null,
+  titleBarHeightPx: number,
 ): WindowRect {
   if (win.kind !== WindowKind.Wayland || !hasCommittedSize(win)) return stored
   const size = clampSizeToConstraints(
     win.committed.width,
-    win.committed.height + LayoutConst.TitleBarHeightPx,
+    frameHeight(win.committed.height, titleBarHeightPx),
     win.constraints,
   )
   const right = anchor?.windowId === win.id ? anchor.right : null
@@ -335,8 +346,14 @@ export function drawnFloatingRect(
   anchor: ResizeAnchor | null,
   workArea: WindowRect,
 ): WindowRect {
-  const stored = state.ensureWindow(win.id, workArea, win.constraints, preferredFor(win))
-  return clampPosition(renderedFloatingRect(win, stored, anchor), workArea)
+  const stored = state.ensureWindow(
+    win.id,
+    workArea,
+    win.constraints,
+    preferredFor(win, state.titleBarHeightPx),
+  )
+  const drawn = renderedFloatingRect(win, stored, anchor, state.titleBarHeightPx)
+  return clampPosition(drawn, workArea, state.titleBarHeightPx)
 }
 
 /** A step of a window that a command moves or sizes. */
@@ -356,6 +373,7 @@ const STEP_VECTOR: Readonly<Record<DirectionValue, { readonly x: number; readonl
 export interface FloatingFrame {
   readonly drawn: WindowRect
   readonly stored: WindowRect
+  readonly titleBarHeightPx: number
 }
 
 /**
@@ -363,12 +381,12 @@ export interface FloatingFrame {
  * `null` when it is drawn there already.
  */
 export function placedFrame(
-  { drawn, stored }: FloatingFrame,
+  { drawn, stored, titleBarHeightPx }: FloatingFrame,
   x: number,
   y: number,
   workArea: WindowRect,
 ): WindowRect | null {
-  const placed = clampPosition({ ...drawn, x, y }, workArea)
+  const placed = clampPosition({ ...drawn, x, y }, workArea, titleBarHeightPx)
   if (sameRect(placed, drawn)) return null
   return { ...stored, x: placed.x, y: placed.y }
 }
@@ -389,8 +407,9 @@ export function floatingDrop(
   drawn: WindowRect,
   corner: Point,
   workArea: WindowRect,
+  titleBarHeightPx: number,
 ): Drop {
-  const { x, y } = clampPosition({ ...drawn, x: corner.x, y: corner.y }, workArea)
+  const { x, y } = clampPosition({ ...drawn, x: corner.x, y: corner.y }, workArea, titleBarHeightPx)
   const to = { kind: DestinationKind.Position, x, y }
   return { command: { kind: WmCommandKind.Place, id, to }, hint: null }
 }
@@ -405,7 +424,7 @@ function stepWithin(step: number, at: number, end: number): number {
  * at the window's own limits, or when the edge would leave the work area.
  */
 export function sizedFrame(
-  { drawn, stored }: FloatingFrame,
+  { drawn, stored, titleBarHeightPx }: FloatingFrame,
   axis: SplitAxisValue,
   delta: -1 | 1,
   constraints: WindowConstraints,
@@ -419,7 +438,7 @@ export function sizedFrame(
   const dx = wide ? stepWithin(step, x + width, workArea.x + workArea.width) : 0
   const dy = wide ? 0 : stepWithin(step, y + height, workArea.y + workArea.height)
   const edge = wide ? ResizeEdge.Right : ResizeEdge.Bottom
-  const next = resizedRect(from, { from, edge, dx, dy }, constraints, workArea)
+  const next = resizedRect(from, { from, edge, dx, dy }, constraints, workArea, titleBarHeightPx)
   return sameSize(next, stored) ? null : next
 }
 
@@ -437,7 +456,7 @@ function floatingPlacement(
     zIndex,
     visible: true,
     borderless: false,
-    configure: contentSize(state.getRect(win.id)!, false),
+    requestedFrame: state.getRect(win.id)!,
     baseStates: [],
     fill,
   }
@@ -446,7 +465,12 @@ function floatingPlacement(
 /** Every window has a rect, starting at the size its client mapped with, within its limits. */
 function syncFloatingRects(input: OutputPolicyInput, state: FloatingLayoutState): void {
   for (const win of input.windows) {
-    const rect = state.ensureWindow(win.id, input.work, win.constraints, preferredFor(win))
+    const rect = state.ensureWindow(
+      win.id,
+      input.work,
+      win.constraints,
+      preferredFor(win, state.titleBarHeightPx),
+    )
     state.setSize(win.id, rect, win.constraints)
   }
 }

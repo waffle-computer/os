@@ -78,6 +78,7 @@ export class ShellWm {
     shell: ShellModeValue,
     callbacks: ShellWmCallbacks,
     signal: AbortSignal,
+    titleBarHeightPx?: number,
   ) {
     this.#stage = stage
     const view = stage.ownerDocument.defaultView!
@@ -98,7 +99,7 @@ export class ShellWm {
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
         arranged: (report) => this.views.arranged(report),
       },
-      { clock, viewport: this.#measureViewport(), shell },
+      { clock, viewport: this.#measureViewport(), shell, titleBarHeightPx },
     )
     this.views = new WmViews({
       engine: this.engine,

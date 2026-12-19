@@ -1,8 +1,17 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { WorkerInType } from '../../../src/compositor/index'
+import {
+  InterfaceName,
+  WorkerInType,
+  ZwpTextInputManagerV3Request,
+  ZwpTextInputV3Event,
+  ZwpTextInputV3Request,
+  type WorkerInMessage,
+} from '../../../src/compositor/index'
+import { bindWaylandGlobal, encodeWaylandReq } from '../../wayland-helpers'
 import { FakeEvent, type FakeEventInit } from '../wm/fake-dom'
 import { clientGets } from './input-events'
 import { installPage, layer } from './page-harness'
+import { eventsOf } from './popup-client'
 import {
   ackConfigure,
   commit,
@@ -14,11 +23,13 @@ import {
   getKeyboard,
   getPointer,
   getTouch,
+  hideWindow,
   Id,
   leave,
   makeSubsurface,
   openOther,
   openPopup,
+  openWindow,
   place,
   setInputRegion,
   SMALL,
@@ -49,6 +60,93 @@ const drawAll = [
 const WINDOW_LAYER = layer(Id.Parent, WIDE)
 const ALL_LAYERS = [WINDOW_LAYER, layer(Id.Child, SMALL, 4, 2), layer(Id.Grandchild, TINY, 6, 4)]
 
+describe('input queued after the client got focus', () => {
+  const page = installPage()
+  const focus = () => {
+    const { host, engine } = page().host
+    host.handleWindowFocusChanged(engine.focusedId)
+    page().pointer('pointerover', Id.Parent, 1, 1)
+  }
+  const typeAndClick = () => {
+    const { host } = page().host
+    host.handleKeyDown(keyEvent('keydown'))
+    host.handleKeyUp(keyEvent('keyup'))
+    page().pointer('pointermove', Id.Parent, 2, 3)
+    page().pointer('wheel', Id.Parent, 2, 3, { deltaY: 3 })
+    page().pointer('pointerdown', Id.Parent, 2, 3, LEFT_HELD)
+    page().pointer('pointerup', Id.Parent, 2, 3)
+  }
+
+  beforeEach(async () => {
+    await page().send(getKeyboard, getPointer, getTouch, draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: [WINDOW_LAYER] })
+    expect(await clientGets(page(), focus)).toEqual(['keys enter 10', 'enter 10 at 1,1'])
+  })
+
+  test.each([
+    { what: 'remaps the window', reopen: unmap(Id.Parent).concat(commit(Id.Parent)) },
+    { what: 'replaces the role', reopen: hideWindow.concat(openWindow) },
+  ])('stays behind when the client $what on the same surface', async ({ reopen }) => {
+    expect(await clientGets(page(), typeAndClick, reopen)).toEqual(['leave 10'])
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await page().send(draw(Id.Parent, Id.SmallBuffer))
+    await page().shows({ [Id.Parent]: [layer(Id.Parent, SMALL)] })
+    expect(await clientGets(page(), focus)).toEqual([
+      'keys leave 10',
+      'keys enter 10',
+      'enter 10 at 1,1',
+    ])
+    expect(await clientGets(page(), typeAndClick)).toEqual([
+      'modifiers 0',
+      'key 30 down',
+      'key 30 up',
+      'modifiers 0',
+      'motion to 2,3',
+      'scroll 3',
+      'press',
+      'release',
+    ])
+  })
+
+  test('commits text only to the window that had the field', async () => {
+    const manager = 40
+    const field = 41
+    await page().send(
+      bindWaylandGlobal(11, InterfaceName.ZwpTextInputManagerV3, 1, manager),
+      encodeWaylandReq(
+        manager,
+        InterfaceName.ZwpTextInputManagerV3,
+        ZwpTextInputManagerV3Request.GetTextInput,
+        [field, Id.Seat],
+      ),
+      encodeWaylandReq(field, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Enable),
+      encodeWaylandReq(field, InterfaceName.ZwpTextInputV3, ZwpTextInputV3Request.Commit),
+    )
+    const compose = () => {
+      const event = Object.assign(new FakeEvent('compositionend'), { data: 'à' })
+      document.activeElement!.dispatchEvent(event as unknown as Event)
+    }
+    const commits = () => eventsOf(page(), field, ZwpTextInputV3Event.CommitString)
+    await clientGets(page(), compose)
+    expect(commits()).toHaveLength(1)
+    await clientGets(page(), compose, hideWindow.concat(openWindow))
+    expect(commits()).toHaveLength(1)
+  })
+
+  test('ends an existing touch without moving it over a reopened window', async () => {
+    const touch = (type: string, x: number) => page().pointer(type, Id.Parent, x, 1, TOUCH)
+    expect(await clientGets(page(), () => touch('pointerdown', 1))).toEqual(['touch 10 at 1,1'])
+    const drag = () => {
+      touch('pointermove', 2)
+      touch('pointerup', 2)
+    }
+    expect(await clientGets(page(), drag, hideWindow.concat(openWindow))).toEqual([
+      'touch up',
+      'leave 10',
+    ])
+  })
+})
+
 describe('input of a window with subsurfaces', () => {
   const page = installPage()
   const move = (x: number, y: number, init = {}) =>
@@ -58,6 +156,180 @@ describe('input of a window with subsurfaces', () => {
     await page().send([getPointer, getTouch], drawAll)
     await page().shows({ [Id.Parent]: ALL_LAYERS })
   }
+
+  /** Let the client replace a role between the press and the rest of the queued input. */
+  function splitAfterPress(act: () => void) {
+    let later: WorkerInMessage[] = []
+    const queue = () => {
+      act()
+      const { posted } = page().host
+      expect(posted[0]?.type).toBe(WorkerInType.PointerButton)
+      later = posted.splice(1)
+      expect(later.at(-1)?.type).toBe(WorkerInType.PointerButton)
+    }
+    const finish = () => page().host.posted.push(...later)
+    return { queue, finish }
+  }
+
+  describe('when the child leaves and rejoins with its grandchild', () => {
+    const detach = [leave(Id.ChildSub)]
+    const over = () => page().pointer('pointerover', Id.Parent, 7, 6)
+    const down = () => page().pointer('pointerdown', Id.Parent, 7, 6, LEFT_HELD)
+    const up = () => page().pointer('pointerup', Id.Parent, 7, 6)
+    const click = () => {
+      down()
+      up()
+    }
+    const drag = () => {
+      page().pointer('pointermove', Id.Parent, 8, 6, LEFT_HELD)
+      page().pointer('pointerover', Id.Parent, 1, 1, LEFT_HELD)
+      page().pointer('wheel', Id.Parent, 1, 1, { ...LEFT_HELD, deltaY: 3 })
+    }
+    const attach = [
+      makeSubsurface(Id.InnerSub, Id.Child, Id.Parent),
+      place(Id.InnerSub, 4, 2),
+      commit(Id.Parent),
+    ]
+    const rejoin = async () => {
+      await page().send(attach)
+      await page().shows({ [Id.Parent]: ALL_LAYERS })
+    }
+
+    beforeEach(showAll)
+
+    test('a click without a move enters again after a rejected enter', async () => {
+      expect(await clientGets(page(), over, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), click)).toEqual(['enter 12 at 1,2', 'press', 'release'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('a click ends the old focus first if the client received the enter', async () => {
+      expect(await clientGets(page(), over)).toEqual(['enter 12 at 1,2'])
+      await page().send(detach)
+      await rejoin()
+      expect(await clientGets(page(), click)).toEqual([
+        'leave 12',
+        'enter 12 at 1,2',
+        'press',
+        'release',
+      ])
+    })
+
+    test('a rejected press cannot drag, scroll or release after reattachment', async () => {
+      expect(await clientGets(page(), over)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), down, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), drag)).toEqual(['leave 12'])
+      expect(await clientGets(page(), up)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('a rejected enter and press leave no release on the next surface', async () => {
+      expect(await clientGets(page(), down, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), up)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    test('ends a held press with a leave when the subtree returns before button up', async () => {
+      expect(await clientGets(page(), down)).toEqual(['enter 12 at 1,2', 'press'])
+      await page().send(detach)
+      await rejoin()
+      expect(await clientGets(page(), up)).toEqual(['leave 12', 'enter 12 at 1,2'])
+      expect(await clientGets(page(), click)).toEqual(['press', 'release'])
+    })
+
+    const dragAndRelease = () => {
+      down()
+      drag()
+      up()
+    }
+
+    test.each([
+      { name: 'release', act: click },
+      { name: 'motion, wheel and release', act: dragAndRelease },
+    ])('drops the queued $name of a press rejected during detach', async ({ act }) => {
+      expect(await clientGets(page(), over)).toEqual(['enter 12 at 1,2'])
+      const { queue, finish } = splitAfterPress(act)
+      expect(await clientGets(page(), queue, detach)).toEqual([])
+      await rejoin()
+      expect(await clientGets(page(), finish)).toEqual([])
+      expect(await clientGets(page(), click)).toEqual([
+        'leave 12',
+        'enter 12 at 1,2',
+        'press',
+        'release',
+      ])
+    })
+
+    test('drops an entire click queued before the ancestor rejoined, including its enter', async () => {
+      expect(await clientGets(page(), click, detach.concat(attach))).toEqual([])
+      await page().shows({ [Id.Parent]: ALL_LAYERS })
+      expect(await clientGets(page(), click)).toEqual(['enter 12 at 1,2', 'press', 'release'])
+    })
+
+    test('drops a queued press even if the old enter succeeded', async () => {
+      expect(await clientGets(page(), over)).toEqual(['enter 12 at 1,2'])
+      expect(await clientGets(page(), dragAndRelease, detach.concat(attach))).toEqual([])
+      await page().shows({ [Id.Parent]: ALL_LAYERS })
+      expect(await clientGets(page(), click)).toEqual([
+        'leave 12',
+        'enter 12 at 1,2',
+        'press',
+        'release',
+      ])
+    })
+
+    const touch = () => page().pointer('pointerdown', Id.Parent, 7, 6, TOUCH)
+    const finishTouch = () => {
+      page().pointer('pointermove', Id.Parent, 8, 6, TOUCH)
+      page().pointer('pointerup', Id.Parent, 8, 6, TOUCH)
+    }
+
+    test('ends an admitted touch without moving it on the new attachment', async () => {
+      expect(await clientGets(page(), touch)).toEqual(['touch 12 at 1,2'])
+      expect(await clientGets(page(), finishTouch, detach.concat(attach))).toEqual(['touch up'])
+    })
+
+    test('drops a queued touch down and lets the next touch use the same id', async () => {
+      expect(await clientGets(page(), touch, detach.concat(attach))).toEqual([])
+      await page().shows({ [Id.Parent]: ALL_LAYERS })
+      expect(await clientGets(page(), finishTouch)).toEqual([])
+      expect(await clientGets(page(), touch)).toEqual(['touch 12 at 1,2'])
+      expect(await clientGets(page(), finishTouch)).toEqual(['touch to 2,2', 'touch up'])
+    })
+
+    test('a held pointer on a sibling survives the change of role', async () => {
+      await page().send(
+        makeSubsurface(Id.ParentSub, Id.Inner, Id.Parent),
+        draw(Id.Inner, Id.TinyBuffer),
+        commit(Id.Parent),
+      )
+      await page().shows({ [Id.Parent]: ALL_LAYERS.concat(layer(Id.Inner, TINY)) })
+      const press = () => page().pointer('pointerdown', Id.Parent, 1, 1, LEFT_HELD)
+      const release = () => page().pointer('pointerup', Id.Parent, 2, 1)
+      expect(await clientGets(page(), press)).toEqual(['enter 26 at 1,1', 'press'])
+      expect(await clientGets(page(), release, detach.concat(attach))).toEqual([
+        'motion to 2,1',
+        'release',
+      ])
+      expect(await clientGets(page(), press)).toEqual(['motion to 1,1', 'press'])
+    })
+  })
+
+  test('does not enter or press a surviving child through its old window', async () => {
+    await showAll()
+    const press = () => {
+      page().pointer('pointerdown', Id.Parent, 7, 6, LEFT_HELD)
+      page().pointer('pointerdown', Id.Parent, 7, 6, TOUCH)
+    }
+    expect(await clientGets(page(), press, hideWindow.concat(openWindow))).toEqual([])
+    await ackConfigure(page().gate, Id.ParentXdg)
+    await page().send(draw(Id.Parent, Id.WideBuffer))
+    await page().shows({ [Id.Parent]: ALL_LAYERS })
+    expect(await clientGets(page(), press)).toEqual(['enter 12 at 1,2', 'press', 'touch 12 at 1,2'])
+  })
 
   test('goes to the topmost surface, in its own coordinates', async () => {
     await showAll()

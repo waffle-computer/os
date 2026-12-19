@@ -8,6 +8,7 @@ import {
   buildPopupMoveGuestWasm,
   buildPopupsAtOnceGuestWasm,
   buildPopupSubsurfaceGuestWasm,
+  buildReactiveMenuGuestWasm,
   POPUP_MOVE,
   POPUP_OPENS_AT,
   POPUP_SIZE,
@@ -216,4 +217,39 @@ test.describe('on a phone', () => {
     await expect(page.locator(POPUP)).toBeVisible()
     expect(await popupFromWindow(page)).toEqual(POPUP_OPENS_AT)
   })
+})
+
+test('a nested menu follows an offset stage and refits against the page', async ({ page }) => {
+  await openDesktop(page)
+  const stage = page.locator('#desktop-stage')
+  await stage.evaluate((el) => {
+    el.style.margin = '47px 0 0 93px'
+    el.style.width = 'calc(100% - 93px)'
+  })
+  await startGuest(page, await buildReactiveMenuGuestWasm())
+  const menu = page.locator(`${POPUP}[data-surface="50"]`)
+  const submenu = page.locator(`${POPUP}[data-surface="60"]`)
+  await expect(submenu).toBeVisible()
+  const origin = await windowAtRest(page)
+  const corner = { x: origin.x, y: origin.y }
+  await expect.poll(() => menu.boundingBox()).toMatchObject(corner)
+  await expect
+    .poll(() => submenu.boundingBox())
+    .toMatchObject({
+      x: origin.x + POPUP_SIZE,
+      y: origin.y + POPUP_SIZE,
+    })
+
+  // The title remains reachable, but the submenu would run past the right and bottom edges.
+  const width = origin.x + POPUP_SIZE + 24
+  const height = origin.y + POPUP_SIZE + 16
+  await page.setViewportSize({ width, height })
+  await expect
+    .poll(() => submenu.boundingBox())
+    .toMatchObject({
+      x: width - POPUP_SIZE,
+      y: height - POPUP_SIZE,
+    })
+  const moved = await windowAtRest(page)
+  await expect.poll(() => menu.boundingBox()).toMatchObject({ x: moved.x, y: moved.y })
 })

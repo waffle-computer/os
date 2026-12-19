@@ -11,10 +11,7 @@ export const session = new Session({
   eraseCorrupt: (name) => workspaces.eraseCorrupt(name),
   joinWorkspace,
   site: siteData({
-    storage: navigator.storage,
     locks: navigator.locks,
-    localStorage: () => localStorage,
-    fetch: (path, init) => fetch(path, init),
     reload: () => location.reload(),
   }),
 })

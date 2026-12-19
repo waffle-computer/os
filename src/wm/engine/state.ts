@@ -1,5 +1,11 @@
 import { LayoutMode, type LayoutModeValue, type ViewportMetrics } from '../contract'
-import { computeWorkArea, FormFactor, formFactorOf } from './geometry'
+import {
+  computeWorkArea,
+  FormFactor,
+  formFactorOf,
+  LayoutConst,
+  validateTitleBarHeight,
+} from './geometry'
 import { DEFAULT_SCROLL_FRACTION } from './layout-scrolling'
 import { MAIN_OUTPUT, ShellMode, type ShellModeValue, type WmWindow } from './model'
 import { createOutputState, joinOutput, leaveOutput, type OutputState } from './outputs'
@@ -17,9 +23,21 @@ export class WmState {
   /** Kiosk policy (Console mode): `/dev/console` is in front instead of a client. */
   consoleActive = true
 
-  constructor(shell: ShellModeValue, viewport: ViewportMetrics, layout?: LayoutModeValue) {
+  readonly titleBarHeightPx: number
+
+  constructor(
+    shell: ShellModeValue,
+    viewport: ViewportMetrics,
+    layout?: LayoutModeValue,
+    titleBarHeightPx: number = LayoutConst.TitleBarHeightPx,
+  ) {
+    validateTitleBarHeight(titleBarHeightPx)
+    this.titleBarHeightPx = titleBarHeightPx
     this.shell = shell
-    this.outputs.set(MAIN_OUTPUT, createOutputState(MAIN_OUTPUT, viewport, layout))
+    this.outputs.set(
+      MAIN_OUTPUT,
+      createOutputState(MAIN_OUTPUT, viewport, titleBarHeightPx, layout),
+    )
   }
 
   get main(): OutputState {

@@ -1,12 +1,6 @@
 import { realpath, stat } from 'node:fs/promises'
 import { lstatSync, realpathSync } from 'node:fs'
 import { extname, join, sep } from 'node:path'
-import {
-  CLEAR_SITE_DATA_HEADER,
-  CLEAR_SITE_DATA_METHOD,
-  CLEAR_SITE_DATA_PATH,
-  CLEAR_STORAGE,
-} from '../src/session/site-data-contract.ts'
 import { buildId, INDEX, isAsset, readMetadata } from './preview-build.ts'
 import { BUILD_HEADER } from './preview-contract.ts'
 
@@ -18,7 +12,6 @@ const isolation = {
 const Status = {
   Ok: 200,
   NotModified: 304,
-  Forbidden: 403,
   Missing: 404,
   Unsupported: 405,
   NotAcceptable: 406,
@@ -27,14 +20,12 @@ const Status = {
 const HttpMethod = { Get: 'GET', Head: 'HEAD' } as const
 const Header = {
   AcceptEncoding: 'Accept-Encoding',
-  Allow: 'Allow',
   CacheControl: 'Cache-Control',
   ContentEncoding: 'Content-Encoding',
   ContentLength: 'Content-Length',
   ContentType: 'Content-Type',
   ETag: 'ETag',
   IfNoneMatch: 'If-None-Match',
-  SecFetchSite: 'Sec-Fetch-Site',
   Vary: 'Vary',
 } as const
 const Encoding = {
@@ -73,8 +64,6 @@ export const PREVIEW_IDLE_TIMEOUT_SECONDS = 120
 const QUALITY_MAX = 1
 const QUALITY_PATTERN = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/
 
-/** What `Sec-Fetch-Site` says of a request that one of the site's own pages made. */
-const OWN_PAGE = 'same-origin'
 const ABSENT = 'ENOENT'
 
 const missing = () => new Response(null, { status: Status.Missing, headers: isolation })
@@ -224,38 +213,6 @@ function matchesIfNoneMatch(header: string | null, etag: string): boolean {
   return false
 }
 
-/**
- * The answer to a request for `CLEAR_SITE_DATA_PATH`, or undefined for any other `path`. It has the
- * browser delete everything the site stored, so only the site's own page may ask: the browser sets
- * `Sec-Fetch-Site` itself and no page can, and a request without it is refused. `Origin` would not
- * do, because behind an HTTPS proxy this server does not know its own.
- */
-export function clearSiteData(
-  path: string,
-  method: string | undefined,
-  fetchSite: string | null | undefined,
-): Response | undefined {
-  if (path !== CLEAR_SITE_DATA_PATH) return undefined
-  const headers = { ...isolation, [Header.CacheControl]: 'no-store' }
-  if (method !== CLEAR_SITE_DATA_METHOD) {
-    return new Response(null, {
-      status: Status.Unsupported,
-      headers: { ...headers, [Header.Allow]: CLEAR_SITE_DATA_METHOD },
-    })
-  }
-  if (fetchSite !== OWN_PAGE) return new Response(null, { status: Status.Forbidden, headers })
-  return new Response(null, {
-    status: Status.Ok,
-    headers: { ...headers, [CLEAR_SITE_DATA_HEADER]: CLEAR_STORAGE },
-  })
-}
-
-function respond(site: Site, request: Request): Response | Promise<Response> {
-  const { pathname } = new URL(request.url)
-  const fetchSite = request.headers.get(Header.SecFetchSite)
-  return clearSiteData(pathname, request.method, fetchSite) ?? serveFile(site, request)
-}
-
 interface Site {
   readonly root: string
   readonly id?: string
@@ -355,7 +312,7 @@ export function preview(directory: string, port = Number(process.env.PORT ?? DEF
     hostname: process.env.HOST ?? '127.0.0.1',
     port,
     idleTimeout: PREVIEW_IDLE_TIMEOUT_SECONDS,
-    fetch: (request) => respond(site, request),
+    fetch: (request) => serveFile(site, request),
     error: () => new Response(null, { status: Status.Error, headers: isolation }),
   })
 }

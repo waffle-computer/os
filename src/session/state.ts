@@ -27,13 +27,8 @@ export const Remedy = {
   Retry: 'retry',
   Reload: 'reload',
   EraseWorkspace: 'erase-workspace',
-  /** Reload after a clear or check storage without erasing anything. */
+  /** Only a confirmed loss starts an empty workspace in a new document. */
   StartFresh: 'start-fresh',
-  /**
-   * The browser cannot open the site's storage and files may still be in it. Only the user may
-   * decide to delete them, so this is never what a key does.
-   */
-  EraseStorage: 'erase-storage',
 } as const
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
 

@@ -1,5 +1,5 @@
 import { DEFAULT_CONSTRAINTS, type WindowConstraints, type WindowRect } from '../contract'
-import { LayoutConst, type Size } from './geometry'
+import type { Size } from './geometry'
 import {
   WindowFill,
   type OutputPolicyInput,
@@ -15,21 +15,39 @@ export function requestedFill(win: Pick<WmWindow, 'requested'>): WindowFillValue
   return WindowFill.None
 }
 
-/** The client's share of `rect`: everything below the title bar, or all of it when borderless. */
-export function contentSize(rect: WindowRect, borderless: boolean): Size {
-  const chrome = borderless ? 0 : LayoutConst.TitleBarHeightPx
-  return { width: rect.width, height: Math.max(1, rect.height - chrome) }
+/** A tile can be shorter than its title. Leave the last pixel to the client. */
+export function titleHeight(frame: Size, titleBarHeightPx: number): number {
+  return Math.min(titleBarHeightPx, Math.max(0, frame.height - 1))
 }
 
-/** The limits on a window's frame, given its client's limits on its own content (0: none). */
-export function frameConstraints(content: WindowConstraints): WindowConstraints {
+export function contentSize(frame: Size, titleBarHeightPx: number): Size {
+  return { width: frame.width, height: frame.height - titleHeight(frame, titleBarHeightPx) }
+}
+
+export function frameHeight(contentHeight: number, titleBarHeightPx: number): number {
+  return contentHeight + titleBarHeightPx
+}
+
+/** Client limits are in content pixels. Omission keeps the previous limit, zero clears it. */
+export function frameConstraints(
+  content: Partial<WindowConstraints>,
+  titleBarHeightPx: number,
+  previous: WindowConstraints = DEFAULT_CONSTRAINTS,
+): WindowConstraints {
   const { minWidth, minHeight, maxWidth, maxHeight } = content
-  const chrome = LayoutConst.TitleBarHeightPx
+  function height(value: number | undefined, current: number, fallback: number): number {
+    if (value === undefined) return current
+    return value ? frameHeight(value, titleBarHeightPx) : fallback
+  }
   return {
-    minWidth: minWidth || DEFAULT_CONSTRAINTS.minWidth,
-    minHeight: minHeight ? minHeight + chrome : DEFAULT_CONSTRAINTS.minHeight,
-    maxWidth,
-    maxHeight: maxHeight ? maxHeight + chrome : DEFAULT_CONSTRAINTS.maxHeight,
+    minWidth: (minWidth ?? previous.minWidth) || DEFAULT_CONSTRAINTS.minWidth,
+    // A floating frame must reserve the full title even when the client has no minimum.
+    minHeight: Math.max(
+      frameHeight(1, titleBarHeightPx),
+      height(minHeight, previous.minHeight, DEFAULT_CONSTRAINTS.minHeight),
+    ),
+    maxWidth: maxWidth ?? previous.maxWidth,
+    maxHeight: height(maxHeight, previous.maxHeight, DEFAULT_CONSTRAINTS.maxHeight),
   }
 }
 
@@ -41,7 +59,6 @@ export function fillPlacement(fill: WindowFillValue, area: WindowRect, zIndex: n
     zIndex,
     visible: true,
     borderless,
-    configure: contentSize(area, borderless),
     baseStates: [],
     fill,
   }
