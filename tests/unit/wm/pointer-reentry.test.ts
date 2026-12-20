@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { LayoutMode, WmCommandKind } from '../../../src/wm'
+import { LayoutMode, ResizeEdge, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
 import {
   addTerminal,
@@ -87,7 +87,7 @@ test('putting back an interrupted pickup leaves the strip under the new press', 
   h.abort.abort()
 })
 
-test.each(['tap', 'hold'])(
+test.each(['tap', 'hold', 'mouse press'])(
   'a title %s cannot retire the resize started by its focus callback',
   (kind) => {
     const h = createViews({ layout: LayoutMode.Floating })
@@ -97,16 +97,19 @@ test.each(['tap', 'hold'])(
     h.engine.frame.flush()
     const title = h.part(ID, 'wos-win-bar')
     const edge = h.part(OTHER, 'wos-resize-se')
-    title.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
-    if (kind === 'hold') h.doc.defaultView.runTimers()
-    expect(h.held).toBe(kind === 'hold' ? ID : null)
     let replaced = false
     h.engine.frame.subscribe(() => {
       if (replaced || h.engine.focusedId !== ID) return
       replaced = true
       edge.dispatchEvent(mouse('pointerdown', 500))
     }, h.abort.signal)
-    title.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'touch' }))
+    if (kind === 'mouse press') title.dispatchEvent(mouse('pointerdown', 420))
+    else {
+      title.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+      if (kind === 'hold') h.doc.defaultView.runTimers()
+      expect(h.held).toBe(kind === 'hold' ? ID : null)
+      title.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'touch' }))
+    }
     expect(replaced).toBe(true)
     expect(edge.pointerCaptures).toEqual([1])
     expect(h.engine.interacting).toBe(true)
@@ -115,6 +118,29 @@ test.each(['tap', 'hold'])(
     expect(h.engine.interacting).toBe(false)
     expect(edge.pointerCaptures).toEqual([])
     expect(h.log.configures).toMatchObject([{ id: OTHER, width: 435, height: 300 }])
+    h.abort.abort()
+  },
+)
+
+test.each([LayoutMode.Scrolling, LayoutMode.Floating])(
+  'a client cannot claim a queued resize during focus in %s',
+  (layout) => {
+    const h = createViews({ layout })
+    h.mount(addWayland(ID, { width: 400, height: 300 }))
+    h.mount(addTerminal(OTHER))
+    h.engine.run([{ kind: WmCommandKind.Focus, id: OTHER }])
+    h.engine.frame.flush()
+    const accepted: boolean[] = []
+    h.engine.frame.subscribe(() => {
+      if (accepted.length || h.engine.focusedId !== ID) return
+      accepted.push(h.views.adopt(ID, ResizeEdge.Right))
+    }, h.abort.signal)
+    const canvas = h.frameOf(ID).querySelector('canvas')!
+    canvas.dispatchEvent(mouse('pointerdown', 500))
+    expect(accepted).toEqual([false])
+    expect(h.engine.interacting).toBe(false)
+    canvas.dispatchEvent(mouse('pointerup', 535))
+    expect(h.engine.interacting).toBe(false)
     h.abort.abort()
   },
 )

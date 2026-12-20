@@ -455,10 +455,12 @@ export class PointerSensor implements EventListenerObject {
       this.#beginResize(begin, commands, event.pointerId, pointOf(event), hit.element)
       return
     }
+    const tracked = this.#tracked
     if (commands.length > 0) this.#run(commands)
+    if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
+    if (this.#tracked !== tracked || !tracked?.down || this.#gesture) return
     const { pointerId } = event
     const press = pointOf(event)
-    if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
     const start = touch ? DragStart.Hold : DragStart.Distance
     this.#pend({ pointerId, hit, press, touch, start })
   }
@@ -569,6 +571,9 @@ export class PointerSensor implements EventListenerObject {
     this.#gesture = gesture
     commands.push(begin)
     this.#run(commands)
+    // A client request needs a synchronous answer. A queued begin has no owner yet.
+    if (!capture && this.#gesture === gesture && !this.#engine.ownsResize(begin))
+      this.#gesture = null
     // A focus callback can queue the begin command for the engine's follow-up pass.
     this.#engine.afterRun(() => {
       if (!this.#engine.ownsResize(begin)) {
