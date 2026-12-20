@@ -138,6 +138,7 @@ export class DesktopWindows {
 
   #present(child: SecondaryDesktopDocument) {
     const { wm, terminals } = this.ctx
+    terminals.bindBackdrop(child.stage, child.lifetime)
     const { output, main, fit } = wm.attachDesktop(child, (lost) => terminals.transfers.lost(lost))
     child.document.title = output.name + ' · Waffle OS'
     this.renderChild(child, output, new DesktopChoices(this.ctx, child, output))

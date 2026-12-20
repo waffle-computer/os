@@ -187,6 +187,10 @@ export class Terminals {
     return true
   }
 
+  bindBackdrop(stage: HTMLElement, signal: AbortSignal): void {
+    this.#options.styles?.bindBackdrop(stage, signal)
+  }
+
   /** The focused terminal window's view, else the most recently focused one's, else the console. */
   visible(focusedId: string | null): View {
     return this.#windowInView(focusedId)?.view ?? this.console
