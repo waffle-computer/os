@@ -1,6 +1,15 @@
 import { expect, type Page } from '@playwright/test'
 import { navigate } from './navigation'
-import { confirmBar, expectNoHostPrompt, ready, SESSION_MODULE, test } from './workspace'
+import {
+  confirmBar,
+  expectNoHostPrompt,
+  ready,
+  SESSION_MODULE,
+  test,
+  WorkspaceProfile,
+} from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 /** The failure is offered once, in the confirm bar, with a Retry that holds keyboard focus. */
 async function expectRetryBanner(page: Page, text: string | RegExp) {

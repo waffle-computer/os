@@ -31,10 +31,16 @@ export async function openDesktop(page: Page, url = '/') {
 /** What became of the last command that moves or sizes a window, as screen readers hear it. */
 export const announcement = (page: Page) => page.locator('.wos-wm-announcement')
 
+const RECT_POLL_INTERVALS = [50, 100]
+
 /** Where window `id` is once it stopped moving: opening and layout changes animate its position. */
 export async function rectOf(page: Page, id: string): Promise<WindowRect> {
   const frame = windowFrame(page, id)
-  await expect.poll(() => frame.evaluate((el) => el.getAnimations().length)).toBe(0)
+  await expect
+    .poll(() => frame.evaluate((el) => el.getAnimations().length), {
+      intervals: RECT_POLL_INTERVALS,
+    })
+    .toBe(0)
   const box = await frame.boundingBox()
   if (!box) throw new Error(`Window ${id} is not drawn`)
   const entries = Object.entries(box).map(([key, value]) => [key, Math.round(value)])
@@ -47,7 +53,9 @@ export async function expectRect(
   id: string,
   expected: Partial<WindowRect>,
 ): Promise<void> {
-  await expect.poll(() => rectOf(page, id)).toMatchObject(expected)
+  await expect
+    .poll(() => rectOf(page, id), { intervals: RECT_POLL_INTERVALS })
+    .toMatchObject(expected)
 }
 
 export async function setLayout(
