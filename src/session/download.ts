@@ -17,8 +17,11 @@ const RETRY: RetryPolicy = { attempts: 3, stallMs: 15_000, backoffMs: 1_000 }
 const STALL_CHECKS = 15
 export interface Payload {
   unit: Unit
-  bytes?: Uint8Array
-  library?: FileRecord[]
+  bytes: Uint8Array
+  library?: Library
+}
+export interface Library {
+  files: FileRecord[]
   members?: ReadonlyMap<string, Uint8Array>
 }
 
@@ -108,24 +111,19 @@ async function library(image: Image, signal: AbortSignal) {
       sha256: await digest(bytes),
     })
   }
-  return { members, library }
+  return { members, files: library }
 }
 
 export async function fetchUnit(
   image: Image,
   unit: Unit,
   signal: AbortSignal,
-  verified = new Map<string, FileRecord>(),
-  reuse?: FileRecord[],
+  needsLibrary = false,
+  existing?: Uint8Array,
 ): Promise<Payload> {
-  const payload: Payload = { unit }
   const { path, bytes, sha256 } = unit.file
-  const source = verified.get(path)
-  if (source?.sha256 !== sha256 || source.mode !== unit.file.mode) {
-    payload.bytes = await download(image.urls[unit.name]!, bytes, signal)
-    if ((await digest(payload.bytes)) !== sha256) throw new Error('Digest mismatch: ' + path)
-  }
-  if (unit.name !== PYTHON) return payload
-  if (reuse) return { ...payload, library: reuse }
-  return { ...payload, ...(await library(image, signal)) }
+  const data = existing ?? (await download(image.urls[unit.name]!, bytes, signal))
+  if ((await digest(data)) !== sha256) throw new Error('Digest mismatch: ' + path)
+  if (unit.name !== PYTHON || !needsLibrary) return { unit, bytes: data }
+  return { unit, bytes: data, library: await library(image, signal) }
 }

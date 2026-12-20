@@ -23,7 +23,7 @@ import {
 import { Announcer } from './announcer'
 import { Attempt } from './attempt'
 import { bootImage } from './boot'
-import { BOOT_CRITICAL_FAMILIES, type Image, type Manifest } from './catalog'
+import type { Image, Manifest } from './catalog'
 import { PreviewDemos } from './demos'
 import {
   type CheckpointResult,
@@ -31,7 +31,7 @@ import {
   type StatusSnapshot,
 } from './host-commands'
 import { HostControlServer, LifecycleEvent, type InitLifecycleEvent } from './host-control'
-import { registerCatalogLazyPaths, specForCommittedUnits } from './lazy-paths'
+import { LIBRARY_SPEC, registerCatalogLazyPaths } from './lazy-paths'
 import { FailedLoad, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
@@ -250,6 +250,7 @@ export class Session {
   private booted?: BootedSystem
   private image?: Provisioner
   private lazyRegistration?: LazyPathRegistration
+  private serving?: ReturnType<Runtime['filesystem']['servePending']>
   private hostControl?: HostControlServer
   private demos = new PreviewDemos()
   private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
@@ -700,7 +701,7 @@ export class Session {
         return undefined
       }
       const runtime = this.create(attempt, observe)
-      const { record, held, storage } = await this.prepareImage(
+      const { record, held, storage, pending } = await this.prepareImage(
         runtime,
         this.platform.image,
         signal,
@@ -720,19 +721,12 @@ export class Session {
         this.platform.image,
         record,
         held,
+        pending,
         (work) => this.exclusive(work),
         (error) => void this.stop(error.message),
-        (committed) => {
-          this.lazyRegistration?.markMaterialized(specForCommittedUnits(committed))
-        },
+        () => this.lazyRegistration?.markMaterialized(LIBRARY_SPEC),
       )
-
-      const bootUnits = this.platform.image.units.filter((unit) =>
-        BOOT_CRITICAL_FAMILIES.includes(unit.family),
-      )
-      await this.image.installBootUnits(bootUnits, signal)
-      signal.throwIfAborted()
-
+      this.serving = runtime.filesystem.servePending(this.image.serve.bind(this.image))
       this.lazyRegistration = await registerCatalogLazyPaths(
         runtime.filesystem,
         this.image,
@@ -1739,17 +1733,19 @@ export class Session {
 
   /** Let the attempt's runtime go. It never rejects; `outcome` reports what its steps left. */
   private async dispose(strict = false): Promise<void> {
-    const { attempt, hostControl, lazyRegistration, waylandPort, waylandPending } = this
+    const { attempt, hostControl, lazyRegistration, serving, waylandPort, waylandPending } = this
     attempt.retire()
     this.booted = undefined
     this.image = undefined
     this.lazyRegistration = undefined
+    this.serving = undefined
     this.hostControl = undefined
     this.demos = new PreviewDemos()
     this.waylandPort = undefined
     this.waylandPending = undefined
     this.primaryIo.onError = undefined
     this.terminals.clear()
+    await attempt.step(() => serving?.dispose())
     await attempt.step(() => lazyRegistration?.dispose())
     await attempt.step(() => {
       const closing = hostControl?.close()

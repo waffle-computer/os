@@ -2,10 +2,11 @@ import { afterEach, expect, spyOn, test } from 'bun:test'
 import { BootFamily, imagePath, Link, Mode, type Image, type Unit } from '../../src/session/catalog'
 import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../src/session/disk'
 import { DEMO_BIN_DIR } from '../../src/session/etc'
+import { readManifest } from '../../src/session/inventory'
 import { management, selection } from '../../src/session/ownership'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
-import { intercept, nextSettlement } from './fixtures/publication'
+import { intercept } from './fixtures/publication'
 
 async function syntheticUnit(
   name: string,
@@ -127,7 +128,7 @@ function servePayload(payloads: ReadonlyMap<string, Uint8Array>, url: string) {
 }
 
 test('cold boot pre-stages boot-critical units before PID 1 and lazily materializes remaining units', async () => {
-  const { session, payloads, boots, lazyCalls, disk } = await bootUnitsFixture()
+  const { session, payloads, boots, lazyCalls, pendingCalls, disk } = await bootUnitsFixture()
   const holdGrep = Promise.withResolvers<void>()
   const grepRequested = Promise.withResolvers<void>()
   mockFetch(async (url, signal) => {
@@ -147,36 +148,58 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     expect(boots).toHaveLength(1)
     expect(boots[0]!.executable).toBe('/sbin/init')
 
-    // All 4 boot-critical units installed before PID 1 started; grep stays pending in lazyPaths.
+    // All 4 boot-critical units installed before PID 1 started; grep already has an inode.
     const status = await session.status()
     expect(status.installed).toBe(4)
     expect(status.pending).toBe(1)
 
     expect(lazyCalls).toHaveLength(1)
     const reg = lazyCalls[0]!
-    expect(reg.spec.paths).toContain('/usr/bin/grep')
-    expect(reg.spec.paths).toContain('/.waffle/current/usr/bin/grep')
-    expect(reg.spec.paths).toContain('/bin/grep')
-    expect(reg.spec.paths).toContain('/.waffle/current/bin/grep')
-    expect(reg.spec.prefixes).toContain(`${DEMO_BIN_DIR}/`)
-
+    expect(reg.spec).toEqual({ prefixes: [DEMO_BIN_DIR + '/'] })
+    const base = imagePath(status.generation)
+    const info = await rooted(await disk, async (root) => {
+      const record = await readManifest(root, status.generation)
+      expect(record.installed).toEqual(['init', 'hostctl', 'dash', 'bash', 'grep'])
+      const file = await root.stat(base + '/usr/bin/grep')
+      expect(file.pending).toBe(true)
+      expect(file.nlink).toBe(2n)
+      expect((await root.stat(base + '/bin/grep')).ino).toBe(file.ino)
+      return { ...file, sha256: record.files.at(-1)!.sha256 }
+    })
+    expect(pendingCalls).toHaveLength(1)
+    const { handler } = pendingCalls[0]!
     await grepRequested.promise
     const cancel = new AbortController()
-    const abortedWait = reg.materialize('/usr/bin/grep', cancel.signal)
+    await expect(handler({ ...info, ino: info.ino + 1n }, cancel.signal)).rejects.toThrow('Unknown')
+    const abortedWait = handler(info, cancel.signal)
     cancel.abort(new Error('ctrl-c'))
     await expect(abortedWait).rejects.toThrow('ctrl-c')
 
-    const liveWait = reg.materialize('/.waffle/current/bin/grep', new AbortController().signal)
+    const liveWait = handler(info, new AbortController().signal)
     holdGrep.resolve()
     await liveWait
-
-    expect((await session.status()).installed).toBe(5)
-    expect(reg.marked.some((entry) => entry.paths?.includes('/usr/bin/grep'))).toBe(true)
+    expect(await session.status()).toMatchObject({ installed: 5, generation: status.generation })
+    expect(reg.marked).toEqual([])
+    await rooted(await disk, async (root) => {
+      const ready = await root.stat(base + '/usr/bin/grep')
+      expect(ready.pending).toBeUndefined()
+      expect(ready).toMatchObject({
+        ino: info.ino,
+        version: info.version,
+        mtimeNs: info.mtimeNs,
+        ctimeNs: info.ctimeNs,
+      })
+      expect((await root.readFile(base + '/bin/grep')).bytes).toEqual(
+        payloads.get('https://unit.test/grep.wasm')!,
+      )
+    })
     const demoDir = await rooted(await disk, (root) => stat(root, DEMO_BIN_DIR.slice(1)))
     expect(demoDir?.kind).toBe(Kind.Directory)
   } finally {
     holdGrep.resolve()
     await session.close()
+    expect(pendingCalls[0]?.disposed).toBe(true)
+    expect(lazyCalls[0]?.disposed).toBe(true)
   }
 })
 
@@ -187,7 +210,61 @@ test('unknown program install rejects cleanly', async () => {
   await session.close()
 })
 
-async function beforeBatch() {
+test('a failed boot download publishes nothing and a retry starts from a clean selection', async () => {
+  const { session, payloads, disk, boots } = await bootUnitsFixture()
+  const url = 'https://unit.test/dash.wasm'
+  const original = payloads.get(url)!
+  payloads.set(url, new Uint8Array(original.length))
+  mockFetch(async (url) => servePayload(payloads, url))
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(session.state.message).toContain('Digest mismatch')
+  expect(boots).toHaveLength(0)
+  await rooted(await disk, async (root) => {
+    expect(await stat(root, '.waffle/current')).toBeUndefined()
+    expect(await stat(root, '.waffle/pending')).toBeUndefined()
+  })
+  payloads.set(url, original)
+  await session.open()
+  await session.installProgram('grep')
+  expect(boots).toHaveLength(1)
+  await session.close()
+})
+
+test('a verified fill follows the inode through a rename and leaves a replacement alone', async () => {
+  const { session, payloads, disk } = await bootUnitsFixture()
+  const release = Promise.withResolvers<void>()
+  mockFetch(async (url) => {
+    if (url.endsWith('/grep.wasm')) await release.promise
+    return servePayload(payloads, url)
+  })
+  try {
+    await session.open()
+    const base = imagePath((await session.status()).generation)
+    const path = base + '/usr/bin/grep'
+    const replacement = new TextEncoder().encode('new file')
+    await rooted(await disk, async (root) => {
+      await root.unlink(base + '/bin/grep')
+      await root.rename(path, 'home/user/renamed')
+      const file = await root.open(path, { access: 'write', create: true, exclusive: true })
+      await file.write(replacement)
+      await file.close()
+    })
+    release.resolve()
+    await session.installProgram('grep')
+    await rooted(await disk, async (root) => {
+      expect((await root.readFile(path)).bytes).toEqual(replacement)
+      expect((await root.readFile('home/user/renamed')).bytes).toEqual(
+        payloads.get('https://unit.test/grep.wasm')!,
+      )
+    })
+  } finally {
+    release.resolve()
+    await session.close()
+  }
+})
+
+async function beforeGrep() {
   const app = await bootUnitsFixture()
   const { session, payloads, platform } = app
   const grep = platform.image.urls.grep!
@@ -201,93 +278,32 @@ async function beforeBatch() {
   return { ...app, generation }
 }
 
-const Switch = {
-  Normal: 'normal settlement',
-  Lost: 'a lost reply',
-  Close: 'a failed handle close',
-} as const
-test.each(Object.values(Switch))(
-  'a batch preserves a synced replacement through %s',
-  async (outcome) => {
-    const { fs, disk, session, generation, payloads } = await beforeBatch()
-    const program = '/usr/bin/bash'
-    const path = imagePath(generation) + program
-    const settled = nextSettlement(fs)
-    const closed = Promise.withResolvers<void>()
-    session.onChange = (state) => {
-      if (state.phase === Phase.Closed && !state.closing) closed.resolve()
-    }
-    let interrupted = false
-    intercept(fs, (root) => {
-      const replace = root.replaceSymlink.bind(root)
-      const close = root.close.bind(root)
-      root.replaceSymlink = async (...args) => {
-        const saved = 'home/user/saved'
-        await write(root, saved, encode('late'), Mode.Data, new AbortController().signal)
-        await root.rename(saved, path)
-        await sync(root)
-        const result = await replace(...args)
-        interrupted = outcome !== Switch.Normal
-        if (outcome === Switch.Lost) throw new Error('reply lost')
-        return result
-      }
-      root.close = async () => {
-        await close()
-        if (interrupted && outcome === Switch.Close) throw new Error('close failed')
-      }
-      if (interrupted) root.reconcile = async () => Promise.reject(new Error('unavailable'))
-    })
-    const install = session.installProgram('grep')
-    if (outcome === Switch.Normal) {
-      await install
-      await settled
-      await session.close()
-    } else {
-      await install.catch(() => undefined)
-      await closed.promise
-      expect(session.state.message).toContain('Reopen')
-    }
-    interrupted = false
-    await session.open()
-    const after = await session.status()
-    expect(after).toMatchObject({ held: [generation], installed: 5 })
-    const declined = await session.cleanImages(async (paths) => {
-      expect(paths).toContain('/' + path)
-      return false
-    })
-    expect(declined).toBe(false)
-    await rooted(await disk, async (root) => {
-      expect(decode((await root.readFile(path)).bytes)).toBe('late')
-      const current = await root.readFile(imagePath(after.generation) + program)
-      expect(current.bytes).toEqual(payloads.get('https://unit.test/bash.wasm')!)
-    })
-    await session.close()
-  },
-)
-
-test('a refused batch rolls back its hold and a clean retry reclaims the prior image', async () => {
-  const { session, fs, disk, generation } = await beforeBatch()
-  const open = fs.root
+test('a grep retry fills in place and leaves a saved bash replacement selected', async () => {
+  const { session, disk, fs, generation, payloads } = await beforeGrep()
+  const base = imagePath(generation)
+  const path = base + '/usr/bin/bash'
+  const saved = 'home/user/saved'
   intercept(fs, (root) => {
+    const fill = root.fillPending.bind(root)
+    root.fillPending = async (...args) => {
+      await write(root, saved, encode('late'), Mode.Data, new AbortController().signal)
+      await root.rename(saved, path)
+      await sync(root)
+      return fill(...args)
+    }
     root.replaceSymlink = async () => {
-      throw new Error('switch refused')
+      throw new Error('Ordinary fills must keep the current image')
     }
   })
-  const failure = await session.installProgram('grep').catch((error: unknown) => error)
-  expect(failure).toEqual(new Error('switch refused'))
-  fs.root = open
+  await session.installProgram('grep')
+  expect(await session.status()).toMatchObject({ generation, installed: 5, held: [] })
   await rooted(await disk, async (root) => {
     expect((await selection(root)).id).toBe(generation)
     expect(await management(root, generation)).toEqual([])
-  })
-  const settled = nextSettlement(fs)
-  await session.installProgram('grep')
-  await settled
-  const after = await session.status()
-  expect(after.generation).not.toBe(generation)
-  await rooted(await disk, async (root) => {
-    expect(await management(root, after.generation)).toEqual([])
-    expect(await stat(root, imagePath(generation))).toBeUndefined()
+    expect(decode((await root.readFile(path)).bytes)).toBe('late')
+    expect((await root.readFile(base + '/bin/bash')).bytes).toEqual(
+      payloads.get('https://unit.test/bash.wasm')!,
+    )
   })
   await session.close()
 })

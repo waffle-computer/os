@@ -11,6 +11,7 @@ import {
   type LocalSocketRequest,
   type OpenTerminalOptions,
   type OwnerLoss,
+  type PendingHandler,
   type RootedFilesystem,
   type Runtime,
   type RuntimeOptions,
@@ -451,6 +452,7 @@ export function fixture(
   const events: string[] = []
   const options: RuntimeOptions[] = []
   const boots: MockBootHandle[] = []
+  const pendingCalls: { handler: PendingHandler; disposed: boolean }[] = []
   const lazyCalls: {
     readonly spec: LazyPathSpec
     readonly materialize: LazyPathMaterializer
@@ -531,6 +533,15 @@ export function fixture(
         return close()
       }
       return handle as RootedFilesystem
+    },
+    servePending(handler: PendingHandler) {
+      const entry = { handler, disposed: false }
+      pendingCalls.push(entry)
+      return {
+        dispose() {
+          entry.disposed = true
+        },
+      }
     },
     registerLazyPaths(spec: LazyPathSpec, materialize: LazyPathMaterializer): LazyPathRegistration {
       const entry = { spec, materialize, marked: [] as Partial<LazyPathSpec>[], disposed: false }
@@ -699,6 +710,7 @@ export function fixture(
     events,
     boots,
     lazyCalls,
+    pendingCalls,
     get hostHub() {
       return hostHub
     },

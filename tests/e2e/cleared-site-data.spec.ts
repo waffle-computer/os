@@ -455,7 +455,21 @@ async function failOpens(
   await context.route('**/opfs-io-worker-*.js', async (route) => {
     if (++opens > failures) return route.continue()
     const response = await route.fetch()
-    const fail = `navigator.storage.getDirectory = async () => { throw new DOMException("${error.message}", "${error.name}") }`
+    const raise = `throw new DOMException("${error.message}", "${error.name}")`
+    // Permission denial fails acquisition. Restart advice requires a failed listing of a
+    // current root, so leave the next getDirectory and the native isSameEntry check intact.
+    const fail =
+      error === DENIED
+        ? `navigator.storage.getDirectory = async () => { ${raise} }`
+        : `{
+            const open = navigator.storage.getDirectory.bind(navigator.storage)
+            navigator.storage.getDirectory = async () => {
+              navigator.storage.getDirectory = open
+              const root = await open()
+              root.values = async function* () { ${raise} }
+              return root
+            }
+          }`
     await route.fulfill({
       response,
       headers: { ...response.headers(), 'cache-control': 'no-store' },

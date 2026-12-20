@@ -408,3 +408,12 @@ test('storage lost during startup shows the loss once, and only a new page start
   expect(options).toHaveLength(1)
   await session.close()
 })
+
+test('an unsupported disk tells the user to update without suggesting erasure', async () => {
+  const { session } = await openThrough([
+    () => new VfsError(VfsErrorCode.UnsupportedFormat, OPFS_VFS, 'Unsupported disk feature'),
+  ])
+  expect(session.state.code).toBe(VfsErrorCode.UnsupportedFormat)
+  expect(session.state.message).toContain('latest version of Waffle OS')
+  expect(session.state.remedy).toBeUndefined()
+})

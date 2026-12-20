@@ -65,6 +65,10 @@ interface Advice {
 }
 
 const ADVICE: Partial<Record<VfsErrorCode, Advice>> = {
+  [VfsErrorCode.UnsupportedFormat]: {
+    lead: 'This version of Waffle OS cannot open the workspace.',
+    hint: 'Open it with the latest version of Waffle OS.',
+  },
   [VfsErrorCode.CorruptDisk]: {
     lead: 'The Waffle OS workspace is damaged.',
     hint: 'Erase it to start with a fresh home and default settings.',

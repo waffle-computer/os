@@ -70,6 +70,14 @@ export async function command(page: Page, line: string, output = '') {
   await expect.poll(() => screen(page), { timeout: 120_000 }).toContain(ending)
 }
 
+/** The PID of the shell in front. */
+export async function shellPid(page: Page) {
+  await submit(page, 'echo shell=$$')
+  const pid = async () => (await screen(page)).match(/\nshell=(\d+)\n~ \$$/)?.[1]
+  await expect.poll(pid).toBeDefined()
+  return (await pid())!
+}
+
 export async function runShellCapture(
   page: Page,
   shellCmd: string,
