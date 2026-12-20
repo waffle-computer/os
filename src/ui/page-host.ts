@@ -120,7 +120,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       throw new Error('Missing shell resource area')
     this.#terminalStyles = new TerminalStyles(options.terminalAppearance)
     this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
-    if (options.cardLook) this.#wm.setCardLook(options.cardLook)
+    if (options.cardLook) this.#wm.views.setCardLook(options.cardLook)
     this.#terminalStyles.bindBackdrop(roots.stage, this.signal)
     bindConsolePlacement(roots.console, this.signal)
     this.#reveal = conceal(roots.stage)
@@ -557,6 +557,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   #stopping(): void {
+    this.#binding?.keys?.endBoot()
     this.#activeBootId = undefined
     this.#terminals.forgetFirst()
     this.#recovery.cancel()
@@ -664,6 +665,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   /** What the touch keys type into. */
   #keyTarget(): KeyTarget | undefined {
     if (!this.#terminals) return this.#field
+    // Between boots there is neither a live shell nor an early input queue.
+    if (this.#activeBootId === undefined && !this.#terminals.first) return
     if (this.#ui?.consoleInFront()) return this.#terminals.console
     return this.#terminals.keyTarget(this.#wm.engine.focusedId)
   }

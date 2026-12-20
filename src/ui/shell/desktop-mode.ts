@@ -79,7 +79,7 @@ export class DesktopUi implements ShellUi {
         toggleConsole: () => this.toggleConsole(),
         setLayout: (layout) => wm.setLayout(layout),
         setCardLook: (look) => {
-          wm.setCardLook(look)
+          wm.views.setCardLook(look)
           ctx.onCardLookChange?.(look)
           this.#render()
         },
@@ -298,7 +298,7 @@ export class DesktopUi implements ShellUi {
       overviewOpen: wm.isOpen(OVERVIEW_LAYER.id),
       phone: output.presentation === Presentation.Single,
       layout: output.layout,
-      cardLook: wm.cardLook,
+      cardLook: wm.views.cardLook,
       shortcuts: this.#shortcuts,
     }
   }

@@ -188,7 +188,7 @@ export class Launcher {
     if (!this.#signal.aborted) action()
   }
 
-  /** Arrow keys, Home and End move between items while focus is in the menu. */
+  /** Arrow keys, Home and End move between items while a bound button has focus. */
   #bindKeys(menu: HTMLElement, signal: AbortSignal): void {
     const { keys } = this.#wm
     const move =
@@ -211,8 +211,8 @@ export class Launcher {
   #move(command: LauncherCommandValue, target: EventTarget | null): boolean {
     if (!this.open) return false
     const items = this.#items.enabled()
-    if (items.length === 0) return false
     const index = items.indexOf(target as HTMLButtonElement)
+    if (index < 0) return false
     items[this.#target(command, index, items.length)]?.focus()
     return true
   }

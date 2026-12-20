@@ -37,35 +37,35 @@ export interface KeyTarget {
 const PRIMARY_BUTTON = 0
 
 /** Observe releases only while this button has a press, including releases outside it. */
-function trackPress(button: HTMLButtonElement, current: () => KeyTarget | undefined) {
+function trackPress(button: HTMLButtonElement, current: () => symbol | undefined) {
   const doc = button.ownerDocument
-  const held = new Map<number, HTMLElement>()
-  const released = new Map<number, { mount: HTMLElement; touch: boolean }>()
+  const held = new Map<number, symbol>()
+  const released = new Map<number, { owner: symbol; touch: boolean }>()
   let overlap = false
 
-  function awaitingTap(otherThan?: HTMLElement): boolean {
+  function awaitingTap(otherThan?: symbol): boolean {
     for (const up of released.values()) {
-      if (up.touch && up.mount !== otherThan) return true
+      if (up.touch && up.owner !== otherThan) return true
     }
     return false
   }
 
-  function discardStaleTaps(mount: HTMLElement) {
+  function discardStaleTaps(owner: symbol) {
     for (const [id, up] of released) {
-      if (up.touch && up.mount !== mount) released.delete(id)
+      if (up.touch && up.owner !== owner) released.delete(id)
     }
   }
 
-  function takeRelease(id: number, mount: HTMLElement, mouse: boolean): boolean {
+  function takeRelease(id: number, owner: symbol, mouse: boolean): boolean {
     const up = released.get(id)!
     // A mouse ID can also name WebKit's compatibility click for another finger.
     if (overlap && mouse && awaitingTap()) {
       if (!up.touch) released.delete(id)
-      discardStaleTaps(mount)
+      discardStaleTaps(owner)
       return false
     }
     released.delete(id)
-    return up.mount === mount
+    return up.owner === owner
   }
 
   function stopTracking() {
@@ -74,13 +74,13 @@ function trackPress(button: HTMLButtonElement, current: () => KeyTarget | undefi
   }
 
   function finish(event: PointerEvent) {
-    const mount = held.get(event.pointerId)
-    if (!mount) return
+    const owner = held.get(event.pointerId)
+    if (!owner) return
     held.delete(event.pointerId)
     if (!held.size) stopTracking()
     if (event.type === 'pointercancel' || event.button !== PRIMARY_BUTTON) return
     if (!event.composedPath().includes(button)) return
-    released.set(event.pointerId, { mount, touch: event.pointerType === 'touch' })
+    released.set(event.pointerId, { owner, touch: event.pointerType === 'touch' })
   }
 
   function down(event: PointerEvent) {
@@ -93,33 +93,33 @@ function trackPress(button: HTMLButtonElement, current: () => KeyTarget | undefi
       released.delete(event.pointerId)
     } else {
       // A previous shell's tap can arrive after the next press with a mouse ID.
-      overlap = awaitingTap(target.mount)
+      overlap = awaitingTap(target)
       released.clear()
       if (overlap && event.pointerType === 'mouse') return
       doc.addEventListener('pointerup', finish, true)
       doc.addEventListener('pointercancel', finish, true)
     }
-    held.set(event.pointerId, target.mount)
+    held.set(event.pointerId, target)
   }
 
-  function accepts(event: MouseEvent, mount: HTMLElement) {
+  function accepts(event: MouseEvent, owner: symbol) {
     if (event.button !== PRIMARY_BUTTON) return false
     const type = 'pointerType' in event ? event.pointerType : undefined
     if (!event.detail && !type) return true
     const id =
       'pointerId' in event && typeof event.pointerId === 'number' ? event.pointerId : undefined
     const mouse = !type || type === 'mouse'
-    if (id !== undefined && released.has(id)) return takeRelease(id, mount, mouse)
+    if (id !== undefined && released.has(id)) return takeRelease(id, owner, mouse)
     // WebKit reports a tap as a mouse click. Only infer the source for a solitary release.
     if (held.size) return false
     if (overlap) {
-      if (mouse && released.size === 1) discardStaleTaps(mount)
+      if (mouse && released.size === 1) discardStaleTaps(owner)
       return false
     }
     const up = released.values().next().value
     if (!up || (id !== undefined && !(up.touch && type === 'mouse'))) return false
     released.clear()
-    return up.mount === mount
+    return up.owner === owner
   }
 
   button.addEventListener('pointerdown', down)
@@ -154,6 +154,7 @@ export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl = new Set<HTMLButtonElement>()
+  #owners = new WeakMap<HTMLElement, symbol>()
   #part?: TouchKeysView
   #armed = false
   #available = false
@@ -204,6 +205,19 @@ export class TouchKeys implements CardFooter {
     return this.target()
   }
 
+  /** The console mount survives a reboot. Keep old pointers identifiable until their clicks arrive. */
+  endBoot(): void {
+    this.#owners = new WeakMap()
+  }
+
+  #owner({ mount }: KeyTarget): symbol {
+    const owner = this.#owners.get(mount)
+    if (owner) return owner
+    const fresh = Symbol()
+    this.#owners.set(mount, fresh)
+    return fresh
+  }
+
   #bind(
     controls: Controls<undefined>,
     button: HTMLButtonElement,
@@ -213,12 +227,18 @@ export class TouchKeys implements CardFooter {
     let press: ReturnType<typeof trackPress>
     const activate = (_: undefined, bound: () => boolean, event: MouseEvent) => {
       const target = this.#current()
-      if (!target || !press.accepts(event, target.mount)) return
+      if (!target) return
+      const owner = this.#owner(target)
+      if (!press.accepts(event, owner)) return
       target.focus()
-      if (bound() && this.#current() === target && controls.slot.contains(button)) send(target)
+      if (!bound() || this.#current() !== target || !controls.slot.contains(button)) return
+      if (this.#owner(target) === owner) send(target)
     }
     return controls.add(button, activate, undefined, () => {
-      press = trackPress(button, () => this.#current())
+      press = trackPress(button, () => {
+        const target = this.#current()
+        return target && this.#owner(target)
+      })
       if (!latch) return press.dispose
       const unwatch = this.#watchControl(button)
       return () => {
