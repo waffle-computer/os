@@ -31,6 +31,7 @@ import {
   type Size,
   type WmCommand,
 } from '../../../src/wm'
+import { LayerElements, LayerSensor } from '../../../src/wm/sensors/layers'
 import { FakeDocument, FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { ManualClock } from '../wm/harness'
 import { commitOf, installHostGlobals, makeRegistration, makeShmCommit } from './host-harness'
@@ -381,12 +382,13 @@ function setupHostMultiDoc(options: HostMultiDocOptions = {}) {
   engine.run([{ kind: WmCommandKind.AttachOutput, id: 'desktop-2', viewport: DEFAULT_VIEWPORT }])
 
   const point = options.placePoint
+  const layerElements = new LayerElements()
   const wm: CompositorWmPort = options.rawWm
     ? {
         run() {},
         registerMount() {},
         unregisterMount() {},
-        registerLayerElement() {},
+        registerLayerElement: (layerId, el, signal) => layerElements.register(layerId, el, signal),
         adopt: () => false,
         placeOf: () => null,
         observeDesktops: (listener) => listener(desktopB),
@@ -399,7 +401,7 @@ function setupHostMultiDoc(options: HostMultiDocOptions = {}) {
         unregisterMount: (id, el) => {
           if (mounts.get(id) === el) mounts.delete(id)
         },
-        registerLayerElement() {},
+        registerLayerElement: (layerId, el, signal) => layerElements.register(layerId, el, signal),
         adopt: () => false,
         placeOf: (id) => (point && mounts.has(id) ? { now: point, atRest: point } : null),
         observeDesktops: (listener) => listener(desktopB),
@@ -419,7 +421,19 @@ function setupHostMultiDoc(options: HostMultiDocOptions = {}) {
   const receive = (data: WorkerOutMessage) =>
     worker.onmessage?.({ data } as MessageEvent<WorkerOutMessage>)
 
-  return { mainDoc, side, sideAbort, posted, mounts, engine, host, receive, closeChannels }
+  return {
+    mainDoc,
+    mainOverlay,
+    layerElements,
+    side,
+    sideAbort,
+    posted,
+    mounts,
+    engine,
+    host,
+    receive,
+    closeChannels,
+  }
 }
 
 const flushTick = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
@@ -496,6 +510,37 @@ describe('CompositorHost multi-document popup & transient wiring', () => {
     }
   })
 
+  async function openConnections(
+    env: ReturnType<typeof setupHostMultiDoc>,
+    conns: readonly number[],
+  ): Promise<void> {
+    for (const conn of conns) {
+      env.receive({
+        type: WorkerOutType.ToplevelRegistered,
+        registration: makeRegistration({ connectionGen: conn, toplevelId: 20, surfaceId: 10 }),
+      })
+      env.receive(commitOf(makeShmCommit(200, 150, { connectionGen: conn, surfaceId: 10 })))
+    }
+    await flushTick()
+  }
+
+  function openLauncherLayer(env: ReturnType<typeof setupHostMultiDoc>): void {
+    env.engine.run([
+      {
+        kind: WmCommandKind.OpenLayer,
+        layer: {
+          id: 'launcher',
+          kind: LayerKind.Launcher,
+          parentId: null,
+          connectionGen: null,
+          holdsFocus: true,
+          dismissOnEscape: true,
+          dismissOnOutside: true,
+        },
+      },
+    ])
+  }
+
   test('routes secondary outside presses through LayerStack without dismissing other documents or lower chains', async () => {
     const dismissedLayers: string[] = []
     const env = setupHostMultiDoc({
@@ -504,49 +549,15 @@ describe('CompositorHost multi-document popup & transient wiring', () => {
     })
 
     try {
-      for (const conn of [1, 2, 3]) {
-        env.receive({
-          type: WorkerOutType.ToplevelRegistered,
-          registration: makeRegistration({ connectionGen: conn, toplevelId: 20, surfaceId: 10 }),
-        })
-        env.receive(commitOf(makeShmCommit(200, 150, { connectionGen: conn, surfaceId: 10 })))
-      }
-      await flushTick()
+      await openConnections(env, [1, 2, 3])
 
       for (const id of ['wl-2', 'wl-3']) {
         env.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: id, output: 'desktop-2' }])
         Object.assign(env.mounts.get(id)!, { ownerDocument: env.side.asDoc })
       }
 
-      for (const conn of [1, 2, 3]) {
-        env.receive({
-          type: WorkerOutType.PopupRegistered,
-          snapshot: {
-            connectionGen: conn,
-            popupId: 50,
-            popupIncarnation: 1,
-            surfaceId: 51,
-            surfaceIncarnation: 1,
-            parentSurfaceId: 10,
-            parentSurfaceIncarnation: 1,
-            grabbed: true,
-          },
-        })
-      }
-      env.engine.run([
-        {
-          kind: WmCommandKind.OpenLayer,
-          layer: {
-            id: 'launcher',
-            kind: LayerKind.Launcher,
-            parentId: null,
-            connectionGen: null,
-            holdsFocus: true,
-            dismissOnEscape: true,
-            dismissOnOutside: true,
-          },
-        },
-      ])
+      for (const conn of [1, 2, 3]) registerGrabbedPopup(env, conn)
+      openLauncherLayer(env)
 
       const sideOverlay = env.side.hostRoot.children[0]!
       const topSidePopup = sideOverlay.children[1]!
@@ -569,6 +580,76 @@ describe('CompositorHost multi-document popup & transient wiring', () => {
         expectOutsideDismissal(['popup-chain:3', 'popup-chain:2'], ['popup-chain:1', 'launcher'])
       }
     } finally {
+      env.sideAbort.abort()
+      env.host.dispose()
+      env.closeChannels()
+    }
+  })
+
+  test('Main LayerSensor scopes presses to Main layers when a secondary popup chain sits on top', async () => {
+    const dismissedLayers: string[] = []
+    const env = setupHostMultiDoc({
+      placePoint: { x: 100, y: 100 },
+      onLayerDismissed: (id) => dismissedLayers.push(id),
+    })
+    const mainSensorAbort = new AbortController()
+    const launcherAbort = new AbortController()
+    new LayerSensor(
+      env.mainDoc as unknown as Document,
+      env.engine,
+      env.layerElements,
+      mainSensorAbort.signal,
+    )
+
+    try {
+      await openConnections(env, [1, 2])
+
+      // Keep wl-1 on Main and move wl-2 to Desktop B.
+      const sideMount = env.mounts.get('wl-2')! as unknown as FakeElement
+      env.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 'wl-2', output: 'desktop-2' }])
+      env.side.doc.adoptNode(sideMount)
+      env.side.doc.body.append(sideMount)
+
+      // Stack bottom-to-top: launcher (Main) -> popup-chain:1 (Main) -> popup-chain:2 (Side).
+      const launcherEl = env.mainDoc.createElement('div')
+      env.mainDoc.body.append(launcherEl)
+      env.layerElements.register(
+        'launcher',
+        launcherEl as unknown as HTMLElement,
+        launcherAbort.signal,
+      )
+      openLauncherLayer(env)
+      registerGrabbedPopup(env, 1)
+      registerGrabbedPopup(env, 2)
+      expect(env.engine.layers.map((l) => l.id)).toEqual([
+        'launcher',
+        'popup-chain:1',
+        'popup-chain:2',
+      ])
+
+      // Pressing inside Main's popup must dismiss neither Main's nor Desktop B's chain.
+      const mainOverlay = env.mainOverlay.children.find((el) => el.className === 'wos-popup-layer')!
+      const mainPopupRoot = mainOverlay.children[0]!
+      mainPopupRoot.dispatchEvent(new FakeEvent('pointerdown'))
+      expect(dismissedLayers).toEqual([])
+      expect(env.posted.filter((m) => m.type === WorkerInType.DismissPopups)).toHaveLength(0)
+
+      // Main backdrop presses dismiss Main layers in LayerStack order while sparing Desktop B.
+      const mainBackdrop = env.mainDoc.createElement('div')
+      env.mainDoc.body.append(mainBackdrop)
+      const steps: Array<[string[], string[]]> = [
+        [['popup-chain:1'], ['launcher', 'popup-chain:2']],
+        [['popup-chain:1', 'launcher'], ['popup-chain:2']],
+        [['popup-chain:1', 'launcher'], ['popup-chain:2']],
+      ]
+      for (const [dismissed, remaining] of steps) {
+        mainBackdrop.dispatchEvent(new FakeEvent('pointerdown'))
+        expect(dismissedLayers).toEqual(dismissed)
+        expect(env.engine.layers.map((l) => l.id)).toEqual(remaining)
+      }
+    } finally {
+      launcherAbort.abort()
+      mainSensorAbort.abort()
       env.sideAbort.abort()
       env.host.dispose()
       env.closeChannels()

@@ -7,6 +7,7 @@ export interface LayerSensorEngine {
 }
 
 interface ContainerNode {
+  readonly ownerDocument?: Document | null
   contains(other: Node | null): boolean
 }
 
@@ -45,6 +46,19 @@ export class LayerElements {
     return inside
   }
 
+  /**
+   * True when `layerId` has no registered DOM elements (headless/default) or at least one element
+   * belonging to `doc`. Excludes layers whose registered elements all live in other documents.
+   */
+  belongsToDocument(layerId: string, doc: Document): boolean {
+    const elements = this.#elements.get(layerId)
+    if (!elements || elements.size === 0) return true
+    for (const element of elements) {
+      if (element.ownerDocument === undefined || element.ownerDocument === doc) return true
+    }
+    return false
+  }
+
   #unregister(layerId: string, el: ContainerNode): void {
     const set = this.#elements.get(layerId)
     if (!set) return
@@ -58,6 +72,7 @@ export class LayerElements {
  * outside it, for any button, before the press reaches a surface.
  */
 export class LayerSensor implements EventListenerObject {
+  readonly #doc: Document
   readonly #engine: LayerSensorEngine
   readonly #elements: LayerElements
 
@@ -67,14 +82,22 @@ export class LayerSensor implements EventListenerObject {
     elements: LayerElements,
     signal: AbortSignal,
   ) {
+    this.#doc = doc
     this.#engine = engine
     this.#elements = elements
     doc.addEventListener(OUTSIDE_PRESS_EVENT, this, { capture: true, signal })
   }
 
   handleEvent(event: Event): void {
-    if (!this.#engine.layers.some((layer) => layer.dismissOnOutside)) return
+    const scopeLayerIds: string[] = []
+    let anyOutside = false
+    for (const layer of this.#engine.layers) {
+      if (!this.#elements.belongsToDocument(layer.id, this.#doc)) continue
+      scopeLayerIds.push(layer.id)
+      if (layer.dismissOnOutside) anyOutside = true
+    }
+    if (!anyOutside) return
     const insideLayerIds = this.#elements.layersContaining(event.target)
-    this.#engine.run([{ kind: WmCommandKind.LayerOutsidePress, insideLayerIds }])
+    this.#engine.run([{ kind: WmCommandKind.LayerOutsidePress, insideLayerIds, scopeLayerIds }])
   }
 }
