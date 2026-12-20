@@ -90,14 +90,17 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #opening?: Promise<void>
   #consoleReady?: Promise<void>
   #consolePrepared = false
+  #updateOffered = false
   #loading?: Promise<void>
   #closing?: Promise<void>
   #session: Session | undefined
   readonly #startup = new SessionStart(
     (session) => this.#open(session),
     (detail, reload) => {
+      if (this.#closing) return
       this.#discardInput()
       if (!reload) return this.#recovery.unavailable(detail)
+      this.#updateOffered = true
       this.#recovery.updated(detail, reload)
     },
     () => {
@@ -251,7 +254,10 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     void this.#opening.catch(() => {})
     const consoleReady = this.#opening.then(
       () => this.#prepareShell(),
-      (error: unknown) => {
+      async (error: unknown) => {
+        if (this.#updateOffered) return
+        const verifying = this.#startup.verifying
+        if (verifying && (await verifying)) return
         this.#startup.dispose()
         throw error
       },
@@ -274,7 +280,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   #prepareShell(): void {
-    if (this.#closing || this.#session) return
+    if (this.#closing || this.#session || this.#updateOffered) return
     this.#consolePrepared = true
     this.#bar.cancelAll()
     this.#awaitShell()
@@ -669,7 +675,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #discardInput(): void {
     this.#binding?.keys?.endBoot()
     this.#activeBootId = undefined
-    this.#terminals.forgetFirst()
+    this.#terminals?.forgetFirst()
   }
 
   #stopping(): void {

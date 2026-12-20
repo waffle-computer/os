@@ -185,7 +185,7 @@ const RejectionTiming = {
 } as const
 
 test.each(Object.values(RejectionTiming))(
-  'prepareImage failure while overlapped network() and display() also reject %s causes zero unhandled rejections',
+  'prepareImage failure while overlapped network() also rejects %s causes zero unhandled rejections and defers display()',
   async (timing) => {
     const unhandled: unknown[] = []
     const listener = (reason: unknown) => {
@@ -195,24 +195,26 @@ test.each(Object.values(RejectionTiming))(
 
     const prepareGate = Promise.withResolvers<never>()
     const networkGate = Promise.withResolvers<never>()
-    const displayGate = Promise.withResolvers<never>()
     let networkStarted = false
     let displayStarted = false
     let networkStartedBeforePrepareSettled = false
-    let displayStartedBeforePrepareSettled = false
 
-    const { session, runtime, events } = fixture(undefined, async () => {
-      networkStartedBeforePrepareSettled = networkStarted
-      displayStartedBeforePrepareSettled = displayStarted
-      return prepareGate.promise
-    })
+    const { session, runtime, events } = fixture(
+      undefined,
+      async (_runtime, _image, _signal, _pinned, _mayInit, onReady) => {
+        expect(networkStarted).toBe(false)
+        onReady?.()
+        networkStartedBeforePrepareSettled = networkStarted
+        return prepareGate.promise
+      },
+    )
     runtime.network = () => {
       networkStarted = true
       return networkGate.promise
     }
     runtime.display = () => {
       displayStarted = true
-      return displayGate.promise
+      return Promise.reject(new Error('display should not start before network settles'))
     }
 
     try {
@@ -220,13 +222,11 @@ test.each(Object.values(RejectionTiming))(
       await Promise.resolve()
       await Bun.sleep(0)
       expect(networkStarted).toBe(true)
-      expect(displayStarted).toBe(true)
+      expect(displayStarted).toBe(false)
       expect(networkStartedBeforePrepareSettled).toBe(true)
-      expect(displayStartedBeforePrepareSettled).toBe(true)
 
       if (timing === RejectionTiming.BeforePrepare) {
         networkGate.reject(new Error('network init failed'))
-        displayGate.reject(new Error('display init failed'))
         await Promise.resolve()
         await Bun.sleep(0)
         prepareGate.reject(new Error('image preparation failed'))
@@ -234,7 +234,6 @@ test.each(Object.values(RejectionTiming))(
         prepareGate.reject(new Error('image preparation failed'))
         await Promise.resolve()
         networkGate.reject(new Error('late network init failed'))
-        displayGate.reject(new Error('late display init failed'))
       }
 
       await opening
@@ -242,6 +241,7 @@ test.each(Object.values(RejectionTiming))(
       await Bun.sleep(0)
 
       expect(unhandled).toEqual([])
+      expect(displayStarted).toBe(false)
       expect(session.state.phase).toBe(Phase.Failed)
       expect(session.state.message).toContain('image preparation failed')
       expect(events).toContain('dispose')
@@ -254,9 +254,13 @@ test.each(Object.values(RejectionTiming))(
 
 test('prepareImage failure aborts overlapped observeLoad warmup signal cleanly', async () => {
   let warmupSignal: AbortSignal | undefined
-  const { session } = fixture(undefined, async () => {
-    throw new Error('prepare failed first')
-  })
+  const { session } = fixture(
+    undefined,
+    async (_runtime, _image, _signal, _pinned, _mayInit, onReady) => {
+      onReady?.()
+      throw new Error('prepare failed first')
+    },
+  )
   session.observeLoad = async (_owner, run, signal) => {
     warmupSignal = signal
     return run()

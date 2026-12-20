@@ -109,10 +109,8 @@ export class GuestServices {
         ? observeLoad(SystemLoad.Network, () => runtime.network(), warmupSignal)
         : runtime.network(),
     )
-    const display = startRuntimeService(() => runtime.display())
     return {
       network,
-      display,
       cancel: () => control.abort(),
     }
   }

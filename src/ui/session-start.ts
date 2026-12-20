@@ -40,6 +40,11 @@ function waitGate(gate: Promise<void>, signal: AbortSignal): Promise<boolean> {
 /** The page owns one pending import or navigation, even as its buttons are replaced. */
 export class SessionStart {
   #opening?: AbortController
+  #verifying?: Promise<boolean>
+
+  get verifying(): Promise<boolean> | undefined {
+    return this.#verifying
+  }
 
   constructor(
     private readonly ready: (session: Session) => void,
@@ -89,13 +94,25 @@ export class SessionStart {
   async #handleFailure(cause: unknown, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return
     const error = cause instanceof FailedLoad ? cause.error : cause
-    const verified = cause instanceof FailedLoad && (await cause.verified.catch(() => false))
+    let verified = false
+    if (cause instanceof FailedLoad) {
+      const check = cause.verified.catch(() => false)
+      this.#verifying = check
+      try {
+        verified = await check
+      } finally {
+        if (this.#verifying === check) this.#verifying = undefined
+      }
+    }
     if (signal.aborted) return
+    if (verified) {
+      this.#offer(signal, describe(error))
+      return
+    }
     const gate = this.beforeDeliver?.()
     if (gate && !(await waitGate(gate, signal))) return
     if (signal.aborted) return
-    if (verified) this.#offer(signal, describe(error))
-    else this.failed(sentences(describe(error), LOAD_HINT))
+    this.failed(sentences(describe(error), LOAD_HINT))
   }
 
   dispose(): void {

@@ -1,4 +1,5 @@
 import { expect, mock, spyOn, test } from 'bun:test'
+import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import { defaultParts } from '../../src/ui/defaults'
@@ -254,6 +255,65 @@ test.each(Object.values(ShutdownScenario))(
         expect(ctx.events).not.toContain('open')
         expect(ctx.host.signal.aborted).toBe(true)
       } finally {
+        await ctx.cleanup()
+      }
+    })
+  },
+)
+
+test('verified FailedLoad shows Reload immediately and survives late console completion', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(async ({ events }) => {
+      events.push('import-failed-load')
+      throw new FailedLoad(
+        new Error('Failed to fetch dynamically imported module'),
+        Promise.resolve(true),
+      )
+    })
+    try {
+      await Promise.resolve()
+      await Bun.sleep(0)
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+
+      ctx.consoleGate.resolve()
+      await ctx.starting
+      expect(ctx.events).toEqual(['console-start', 'import-failed-load', 'console-ready'])
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+      expect(ctx.host.signal.aborted).toBe(false)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test.each([true, false])(
+  'FailedLoad with console rejection during verification settles cleanly (verified=%s)',
+  async (verifiedResult) => {
+    await withUnhandledGuard(async () => {
+      const verified = Promise.withResolvers<boolean>()
+      const ctx = startDelayedHost(async ({ events }) => {
+        events.push('import-failed-load')
+        throw new FailedLoad(new Error('Stale bundle chunk'), verified.promise)
+      })
+      try {
+        await Promise.resolve()
+        await Bun.sleep(0)
+        ctx.consoleGate.reject(new Error('Ghostty init failed'))
+        await Promise.resolve()
+        await Bun.sleep(0)
+        expect(ctx.host.signal.aborted).toBe(false)
+
+        verified.resolve(verifiedResult)
+        if (verifiedResult) {
+          await ctx.starting
+          expect(ctx.page.button()?.textContent).toBe('Reload')
+          expect(ctx.host.signal.aborted).toBe(false)
+          return
+        }
+        await expect(ctx.starting).rejects.toThrow('Ghostty init failed')
+        expect(ctx.host.signal.aborted).toBe(true)
+      } finally {
+        verified.resolve(false)
         await ctx.cleanup()
       }
     })

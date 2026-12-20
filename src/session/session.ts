@@ -881,13 +881,15 @@ export class Session {
           stopFollowing,
         )
       }
-      warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
       const { record, held, pending } = await this.prepareImage(
         runtime,
         this.platform.image,
         signal,
         pinned,
         () => attempt.mayInitializeHome,
+        () => {
+          warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
+        },
       )
       // The runtime exists now: an abort goes through `bootFailed`, which disposes it.
       signal.throwIfAborted()
@@ -917,7 +919,7 @@ export class Session {
         (event) => bound.terminals?.lifecycle(event),
         () => bound.terminals?.disconnected(),
         signal,
-        warmup.network,
+        warmup?.network,
       )
       signal.throwIfAborted()
 
