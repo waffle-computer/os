@@ -14,6 +14,7 @@ import { NOTICE, LiveConfirm, Recovery, RecoveryBanner } from '../../src/ui/reco
 function setup(
   isCurrent: (state: State | undefined) => boolean = () => true,
   onClose?: () => void,
+  openBootMenu?: () => void,
 ) {
   const layers = new Set<string>()
   const owner = new ConfirmBar({
@@ -41,6 +42,7 @@ function setup(
     isCurrent,
     reload: () => calls.push('reload'),
     reopen: () => calls.push('reopen'),
+    openBootMenu,
     eraseWorkspace: () => calls.push('erase'),
     startFresh: () => calls.push('fresh'),
     settleFailedReset: async (retry) => {
@@ -625,4 +627,61 @@ test('a replacement failure delivered during status cannot inherit the old remed
   run(current.actions[0])
   expect(calls).toEqual(['reopen'])
   controller.abort()
+})
+
+test('RecoveryBanner.Halted renders only Boot/Reboot when openBootMenu is omitted', () => {
+  const cases = [
+    [closed({ haltReason: HaltReason.PowerOff }), 'Boot'],
+    [closed({ haltReason: HaltReason.Halt }), 'Boot'],
+    [closed({ haltReason: HaltReason.InitExited, message: 'Kernel panic: init exited' }), 'Reboot'],
+  ] as const
+  for (const [state, label] of cases) {
+    const { bar, recovery } = setup()
+    recovery.render(state)
+    const banner = only(bar)
+    expect(banner.id).toBe(RecoveryBanner.Halted)
+    expect(banner.actions).toHaveLength(1)
+    expect(banner.actions[0]).toMatchObject({
+      label,
+      primary: true,
+      commands: [BannerCommand.Accept],
+    })
+  }
+})
+
+test('RecoveryBanner.Halted appends secondary Boot menu without touching RecoveryBanner.Error', () => {
+  let opened = 0
+  const { bar, recovery, calls } = setup(undefined, undefined, () => {
+    opened++
+  })
+
+  recovery.render(closed({ haltReason: HaltReason.PowerOff }))
+  const halted = only(bar)
+  expect(halted.id).toBe(RecoveryBanner.Halted)
+  expect(halted.actions.map((action) => action.label)).toEqual(['Boot', 'Boot menu'])
+  expect(halted.actions[0]).toMatchObject({
+    label: 'Boot',
+    primary: true,
+    commands: [BannerCommand.Accept],
+  })
+  expect(halted.actions[1]!.primary).toBeUndefined()
+  expect(halted.actions[1]!.commands).toBeUndefined()
+  run(halted.actions[1])
+  expect(opened).toBe(1)
+  expect(calls).toEqual([])
+
+  recovery.render(
+    closed({ haltReason: HaltReason.InitExited, message: 'Kernel panic: init exited' }),
+  )
+  const initExited = bar.banners.at(-1)!
+  expect(initExited.id).toBe(RecoveryBanner.Halted)
+  expect(initExited.actions.map((action) => action.label)).toEqual(['Reboot', 'Boot menu'])
+  run(initExited.actions[1])
+  expect(opened).toBe(2)
+
+  // RecoveryBanner.Error must never gain a Boot menu button.
+  recovery.render({ phase: Phase.Failed, remedy: Remedy.Retry, message: 'Storage failed.' })
+  const error = bar.banners.at(-1)!
+  expect(error.id).toBe(RecoveryBanner.Error)
+  expect(error.actions.map((action) => action.label)).toEqual(['Retry'])
 })

@@ -23,6 +23,8 @@ export interface ShellOptions extends Pick<EngineInit, 'titleBarHeightPx'> {
   onCardLookChange?(look: CardLookValue): void
   /** A mounted view failed after attach returned. It has retired and a replacement may attach. */
   onPresentationError?(cause: unknown): void
+  /** Optional pre-boot firmware menu entry shown on the Halted banner. */
+  readonly onBootMenu?: () => void
   /** Also route shortcuts when focus is on the otherwise empty page. */
   readonly pageKeys?: boolean
 }

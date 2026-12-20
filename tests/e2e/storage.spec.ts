@@ -127,7 +127,7 @@ test('Escape and detach leave a failed reset available until explicit Close sess
     await owner.evaluate((s, previous) => s.state === previous && s.state.resetFailed, failure),
   ).toBe(true)
   await dialog.getByRole('button', { name: 'Close session' }).press('Space')
-  await expect(dialog.getByRole('button', { name: 'Boot' })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Boot', exact: true })).toBeVisible()
 })
 
 // Keep the real root, unlink and directory creation. Fail the first commit only.
