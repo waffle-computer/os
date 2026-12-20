@@ -90,8 +90,8 @@ test('renders only Desktop and Console targets with injected firmware metadata a
   expect(rows[0]!.dataset[BootDataset.Target]).toBe(BootTarget.Desktop)
   expect(rows[1]!.dataset[BootDataset.Target]).toBe(BootTarget.Console)
   expect(allText(root)).toContain('v0.0.207 · ABI 8')
-  expect(allText(rows[0]!)).not.toContain('[DEFAULT]')
-  expect(allText(rows[1]!)).toContain('[DEFAULT]')
+  expect(allText(rows[0]!)).not.toContain('DEFAULT')
+  expect(allText(rows[1]!)).toContain('DEFAULT')
   expect(rows[0]!.tabIndex).toBe(-1)
   expect(rows[1]!.tabIndex).toBe(0)
   expect(rows[0]!.dataset[BootDataset.Selected]).toBeUndefined()
@@ -149,7 +149,7 @@ test('digit shortcuts activate immediately and single-flight lock blocks concurr
   pressKey(doc, BootKey.Two)
   expect(started).toEqual([ShellMode.Console])
   expect(root.dataset[BootDataset.Busy]).toBe('true')
-  expect(status.textContent).toBe('Starting /dev/console...')
+  expect(allText(status)).toContain('Starting /dev/console...')
   expect(Reflect.get(rows[0]!, 'disabled')).toBe(true)
   expect(Reflect.get(rows[1]!, 'disabled')).toBe(true)
 
@@ -184,7 +184,7 @@ test('unverified boot errors release the lock, show inline status, and allow ret
   expect(root.dataset[BootDataset.Busy]).toBeUndefined()
   expect(Reflect.get(rows[0]!, 'disabled')).toBe(false)
   expect(status.dataset[BootDataset.Error]).toBe('true')
-  expect(status.textContent).toContain('Chunk fetch failed')
+  expect(allText(status)).toContain('Chunk fetch failed')
   expect(doc.activeElement).toBe(rows[0]!)
 
   pressKey(doc, BootKey.Two)

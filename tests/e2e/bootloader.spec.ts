@@ -39,7 +39,7 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   await expect(group.getByRole('button')).toHaveCount(2)
   await expect(desktopButton(page)).toBeVisible()
   await expect(consoleButton(page)).toBeVisible()
-  await expect(consoleButton(page)).toContainText('[DEFAULT]')
+  await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await expect(desktopButton(page)).not.toHaveAttribute('data-selected', 'true')
 
@@ -74,7 +74,7 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
 
   // Returning via ?boot=menu marks Console as [DEFAULT]; selecting Desktop switches and persists.
   await navigate(page, '/?boot=menu')
-  await expect(consoleButton(page)).toContainText('[DEFAULT]')
+  await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await desktopButton(page).click()
 

@@ -8,13 +8,9 @@
     />
     <meta name="theme-color" content="#11131a" />
     <title>Waffle OS</title>
+    <!--wos-tokens-->
     <style id="wos-boot-style">
       #bootloader {
-        --boot-font:
-          ui-monospace, 'JetBrains Mono Variable', 'JetBrains Mono', 'SFMono-Regular', Menlo,
-          Consolas, monospace;
-        --boot-size: 15px;
-        --boot-row: 1.35rem;
         position: fixed;
         inset: 0;
         z-index: 300;
@@ -22,12 +18,16 @@
         display: flex;
         flex-direction: column;
         overflow-y: auto;
-        padding: max(var(--boot-row), env(safe-area-inset-top)) max(2ch, env(safe-area-inset-right))
-          max(var(--boot-row), env(safe-area-inset-bottom)) max(2ch, env(safe-area-inset-left));
-        background: #11131a;
-        color: #dcdfea;
-        font: var(--boot-size) / var(--boot-row) var(--boot-font);
+        padding: max(var(--theme-row), env(safe-area-inset-top))
+          max(2ch, env(safe-area-inset-right)) max(var(--theme-row), env(safe-area-inset-bottom))
+          max(2ch, env(safe-area-inset-left));
+        background: var(--theme-background);
+        color: var(--theme-text);
+        font-family: var(--font-family-mono);
+        font-size: var(--font-size);
+        line-height: var(--theme-line-height-base);
         font-variant-numeric: tabular-nums lining-nums;
+        text-rendering: geometricPrecision;
       }
       #bootloader[hidden] {
         display: none;
@@ -45,6 +45,10 @@
         visibility: visible;
       }
       #bootloader .boot-frame {
+        --card-double-border-width: 6px;
+        --card-double-top-gutter: 6px;
+        position: relative;
+        display: block;
         width: 100%;
         max-width: min(76ch, 100%);
         max-width: calc(min(76ch, round(down, 100%, 1ch)));
@@ -53,111 +57,159 @@
       #bootloader .boot-head {
         display: flex;
         align-items: flex-end;
-        min-height: var(--boot-row);
+        justify-content: space-between;
       }
       #bootloader .boot-corner-l,
       #bootloader .boot-corner-r,
       #bootloader .boot-rule {
-        height: calc(var(--boot-row) * 0.5);
         box-sizing: border-box;
+        border-top: var(--card-double-border-width) double var(--theme-text);
+        padding-top: calc(var(--card-double-top-gutter) * var(--theme-line-height-base));
       }
       #bootloader .boot-corner-l {
         flex-shrink: 0;
-        width: 2ch;
-        border-top: 1px solid #343948;
-        border-left: 1px solid #343948;
+        border-left: var(--card-double-border-width) double var(--theme-text);
+        padding-left: 1ch;
+        padding-right: calc(1ch - var(--card-double-border-width));
       }
       #bootloader .boot-corner-r {
         flex-shrink: 0;
-        width: 2ch;
-        border-top: 1px solid #343948;
-        border-right: 1px solid #343948;
+        border-right: var(--card-double-border-width) double var(--theme-text);
+        padding-left: calc(1ch - var(--card-double-border-width));
+        padding-right: 1ch;
       }
       #bootloader .boot-rule {
         flex: 1;
         min-width: 1ch;
-        border-top: 1px solid #343948;
       }
       #bootloader .boot-title {
         flex-shrink: 0;
         padding: 0 1ch;
-        color: #dcdfea;
-        letter-spacing: 0.04em;
+        color: var(--theme-text);
+        font-size: var(--font-size);
+        font-weight: 400;
         white-space: nowrap;
       }
       #bootloader .boot-meta {
         flex-shrink: 0;
         padding: 0 1ch;
-        color: #8991a6;
+        color: var(--theme-text-muted);
         white-space: nowrap;
       }
       #bootloader .boot-body {
-        border-left: 1px solid #343948;
-        border-right: 1px solid #343948;
-        padding: calc(var(--boot-row) * 0.75) 2ch;
+        border-left: var(--card-double-border-width) double var(--theme-text);
+        border-right: var(--card-double-border-width) double var(--theme-text);
+        padding: calc(var(--theme-row) * 0.5) calc(2ch - var(--card-double-border-width))
+          calc(var(--theme-row) * 0.75);
+      }
+      #bootloader .boot-body:last-child {
+        border-bottom: var(--card-double-border-width) double var(--theme-text);
+        padding-bottom: calc(var(--theme-row) - var(--card-double-border-width));
       }
       #bootloader .boot-kicker {
-        margin: 0 0 calc(var(--boot-row) * 0.5);
-        color: #8991a6;
+        margin: 0 0 calc(var(--theme-row) * 0.5);
+        color: var(--theme-text-muted);
         letter-spacing: 0.06em;
       }
       #bootloader .boot-note {
         margin: 0;
-        color: #dcdfea;
+        color: var(--theme-text);
       }
       #bootloader .boot-foot {
-        border: 1px solid #343948;
-        background: #181b24;
-        padding: calc(var(--boot-row) * 0.4) 2ch;
+        border-top: 1px solid var(--theme-border);
+        border-left: var(--card-double-border-width) double var(--theme-text);
+        border-right: var(--card-double-border-width) double var(--theme-text);
+        border-bottom: var(--card-double-border-width) double var(--theme-text);
+        background: var(--theme-background-modal);
+        padding: calc(var(--theme-row) * 0.5) calc(2ch - var(--card-double-border-width))
+          calc(var(--theme-row) - var(--card-double-border-width));
       }
-      #bootloader .boot-keybtn {
+      #bootloader .wos-tui-ab {
         display: inline-flex;
-        align-items: center;
-        gap: 1ch;
-        padding: 0 1ch;
-        border: 1px solid #343948;
+        align-items: stretch;
+        justify-content: space-between;
+        flex-shrink: 0;
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+        border: 0;
         border-radius: 0;
-        background: #11131a;
-        color: #dcdfea;
+        outline: 0;
+        background: transparent;
+        color: var(--theme-text);
         font: inherit;
         cursor: pointer;
         appearance: none;
       }
-      #bootloader .boot-keybtn:focus-visible {
-        outline: 1px solid #ffc53d;
+      #bootloader .wos-tui-ab-hotkey {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        padding: 0 1ch;
+        background: var(--theme-button-foreground);
+        color: var(--theme-text);
+        font-weight: 400;
+        text-indent: 0;
+        user-select: none;
+      }
+      #bootloader .wos-tui-ab-content {
+        display: inline-flex;
+        align-items: center;
+        flex-shrink: 0;
+        padding: 0 1ch;
+        background: var(--theme-button-background);
+        color: var(--theme-text);
+        box-shadow: inset 0 0 0 2px var(--theme-button-foreground);
+        font-weight: 400;
+        text-indent: 0;
+        text-transform: uppercase;
+        user-select: none;
+      }
+      #bootloader .wos-tui-ab:focus-visible {
+        outline: 1px solid var(--theme-focused-foreground);
         outline-offset: 2px;
       }
-      #bootloader .boot-cap {
-        color: #ffc53d;
+      #bootloader .wos-tui-ab:focus-visible .wos-tui-ab-hotkey,
+      #bootloader .wos-tui-ab:active .wos-tui-ab-hotkey {
+        background: var(--theme-focused-foreground);
+        color: var(--theme-focused-text);
+      }
+      #bootloader .wos-tui-ab:focus-visible .wos-tui-ab-content,
+      #bootloader .wos-tui-ab:active .wos-tui-ab-content {
+        box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
+      }
+      #bootloader .wos-tui-ab[data-selected='true'] .wos-tui-ab-content {
+        background: var(--theme-focused-foreground);
+        color: var(--theme-focused-text);
+      }
+      #bootloader .wos-tui-ab:disabled {
+        cursor: wait;
+        opacity: 0.6;
       }
       @media (hover: hover) and (pointer: fine) {
-        #bootloader .boot-keybtn:hover {
-          border-color: #ffc53d;
-          background: #ffc53d;
-          color: #11131a;
+        #bootloader .wos-tui-ab:not(:disabled):hover .wos-tui-ab-hotkey {
+          background: var(--theme-focused-foreground);
+          color: var(--theme-focused-text);
         }
-        #bootloader .boot-keybtn:hover .boot-cap {
-          color: #11131a;
+        #bootloader .wos-tui-ab:not(:disabled):hover .wos-tui-ab-content {
+          box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
         }
       }
       @media (max-width: 480px) {
         #bootloader {
-          --boot-size: 14px;
           padding-left: max(1ch, env(safe-area-inset-left));
           padding-right: max(1ch, env(safe-area-inset-right));
         }
-        #bootloader .boot-body,
-        #bootloader .boot-foot {
-          padding-left: 1ch;
-          padding-right: 1ch;
-        }
       }
       @media (any-pointer: coarse), (max-width: 520px) {
-        #bootloader .boot-keybtn {
+        #bootloader .wos-tui-ab {
           min-height: 44px;
-          padding: 0 1.5ch;
           touch-action: manipulation;
           -webkit-tap-highlight-color: transparent;
+        }
+        #bootloader .wos-tui-ab-hotkey,
+        #bootloader .wos-tui-ab-content {
+          padding: 0 1.25ch;
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -192,9 +244,9 @@
           <p class="boot-note">Booting default target...</p>
         </div>
         <div class="boot-foot">
-          <button type="button" class="boot-keybtn" data-boot-trigger>
-            <span class="boot-cap">[F2]</span>
-            <span>Boot menu</span>
+          <button type="button" class="wos-tui-ab" data-boot-trigger>
+            <span class="wos-tui-ab-hotkey">F2</span>
+            <span class="wos-tui-ab-content">BOOT MENU</span>
           </button>
         </div>
       </div>

@@ -25,7 +25,7 @@ function graph(owner: Owner) {
 
 const STYLESHEETS = new Map([
   [asset('bootloader'), asset('bootloader', 'css')],
-  [asset('desktop'), asset('desktop', 'css')],
+  [asset('mode'), asset('mode', 'css')],
 ])
 
 function collectGraph(roots: readonly string[], seen: Set<string>) {
