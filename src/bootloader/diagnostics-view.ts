@@ -170,7 +170,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
   content.className = 'boot-diag-content'
 
   const status = doc.createElement('div')
-  status.className = 'boot-status'
+  status.className = 'boot-status boot-status-pinned'
   status.setAttribute('aria-live', 'polite')
 
   const copyButton = buildActionControl(doc, DiagnosticsAction.Copy, 'C', 'COPY REPORT')
@@ -180,7 +180,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
 
   const inner = doc.createElement('div')
   inner.className = 'boot-main-inner'
-  inner.append(mobileMeta, content, status)
+  inner.append(mobileMeta, content)
 
   const main = doc.createElement('div')
   main.className = 'boot-main'
@@ -192,7 +192,7 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
 
   const frame = doc.createElement('div')
   frame.className = 'boot-frame'
-  frame.append(buildTopBar(doc, metaText), main, bottomBar)
+  frame.append(buildTopBar(doc, metaText), main, status, bottomBar)
 
   function setStatus(text: string, tone: AlertToneValue = AlertTone.Ok): void {
     if (!text) {

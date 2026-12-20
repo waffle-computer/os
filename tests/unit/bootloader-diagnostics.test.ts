@@ -378,6 +378,37 @@ describe('runDiagnostics', () => {
     expect(clearSpy).toHaveBeenCalled()
   })
 
+  test('keeps an independent browser AbortError from getDirectory local to OPFS while signal is live', async () => {
+    const controller = new AbortController()
+    const report = await runDiagnostics(
+      FIRMWARE,
+      controller.signal,
+      healthyEnv({
+        storage: {
+          getDirectory: async () => {
+            throw new DOMException('request aborted', 'AbortError')
+          },
+          estimate: async () => DEFAULT_ESTIMATE,
+          persisted: async () => false,
+        },
+      }),
+    )
+
+    expect(findProbe(report, 'OPFS root')).toEqual({
+      label: 'OPFS root',
+      status: ProbeStatus.Fail,
+      detail: 'AbortError',
+    })
+    expect(findProbe(report, 'Secure context').status).toBe(ProbeStatus.Pass)
+    expect(findProbe(report, 'WebGPU').status).toBe(ProbeStatus.Pass)
+    expect(findProbe(report, 'Storage estimate').detail).toBe('14.2 MiB / 120.0 GiB')
+    expect(findProbe(report, 'Web Locks API').status).toBe(ProbeStatus.Pass)
+
+    const formatted = formatDiagnosticsReport(report)
+    expect(formatted).toContain('OPFS root')
+    expect(formatted).toContain('AbortError')
+  })
+
   test('cancels in-flight probes cleanly on AbortSignal without unhandled rejections', async () => {
     const controller = new AbortController()
     const deferred = Promise.withResolvers<never>()

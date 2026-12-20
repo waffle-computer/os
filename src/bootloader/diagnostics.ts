@@ -97,14 +97,17 @@ function abortError(reason: unknown): Error {
   return error
 }
 
-function isAbortError(error: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true
-  return error instanceof Error && error.name === ABORT_ERROR_NAME
+function isBatchAborted(signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted)
 }
 
 function errorLabel(error: unknown): string {
   if (error instanceof ProbeTimeoutError) return 'timed out'
   if (error instanceof Error && error.name) return error.name
+  if (typeof error === 'object' && error !== null && 'name' in error) {
+    const name = Reflect.get(error, 'name')
+    if (typeof name === 'string' && name) return name
+  }
   return 'error'
 }
 
@@ -379,7 +382,7 @@ async function probeWebGpu(
       detail: formatAdapterSummary(adapter, format),
     }
   } catch (error) {
-    if (isAbortError(error, signal)) throw error
+    if (isBatchAborted(signal)) throw error
     return {
       label: 'WebGPU',
       status: ProbeStatus.Fallback,
@@ -401,7 +404,7 @@ async function probeOpfs(
     await withTimeout(() => storage.getDirectory!(), timeoutMs, signal)
     return { label: 'OPFS root', status: ProbeStatus.Pass, detail: 'accessible' }
   } catch (error) {
-    if (isAbortError(error, signal)) throw error
+    if (isBatchAborted(signal)) throw error
     return { label: 'OPFS root', status: ProbeStatus.Fail, detail: errorLabel(error) }
   }
 }
@@ -427,7 +430,7 @@ async function probeStorageEstimate(
       detail: `${usage ?? 'unknown'} / ${quota ?? 'unknown'}`,
     }
   } catch (error) {
-    if (isAbortError(error, signal)) throw error
+    if (isBatchAborted(signal)) throw error
     return { label: 'Storage estimate', status: ProbeStatus.Info, detail: errorLabel(error) }
   }
 }
@@ -448,7 +451,7 @@ async function probeStoragePersisted(
       detail: persisted ? 'yes' : 'no',
     }
   } catch (error) {
-    if (isAbortError(error, signal)) throw error
+    if (isBatchAborted(signal)) throw error
     return { label: 'Persistent storage', status: ProbeStatus.Info, detail: 'unknown' }
   }
 }

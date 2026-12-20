@@ -1,8 +1,10 @@
 import { expect, type Page } from '@playwright/test'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
+import { command, runShellCapture } from './console'
 import { holdAsset } from './held-asset'
 import { navigate } from './navigation'
 import {
+  closeSession,
   confirmBar,
   halted,
   open,
@@ -28,6 +30,18 @@ function consoleButton(page: Page) {
 
 function diagnosticsButton(page: Page) {
   return page.getByRole('button', { name: /Diagnostics/ })
+}
+
+function resetTargetButton(page: Page) {
+  return page.getByRole('button', { name: /Reset workspace/ })
+}
+
+function cancelResetButton(page: Page) {
+  return page.getByRole('button', { name: /^Cancel$/i })
+}
+
+function confirmResetButton(page: Page) {
+  return page.getByRole('button', { name: /^Reset \/home\/user$/i })
 }
 
 function copyReportButton(page: Page) {
@@ -67,12 +81,13 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   await expect(bootloader).toContainText('ABI ')
 
   const group = page.getByRole('group', { name: 'Boot targets' })
-  await expect(group.getByRole('button')).toHaveCount(3)
+  await expect(group.getByRole('button')).toHaveCount(4)
   await expect(desktopButton(page)).toBeVisible()
   await expect(consoleButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toContainText('READ-ONLY')
-  await expect(bootloader).not.toContainText('Reset workspace')
+  await expect(resetTargetButton(page)).toBeVisible()
+  await expect(resetTargetButton(page)).toContainText('/HOME/USER')
   await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await expect(desktopButton(page)).not.toHaveAttribute('data-selected', 'true')
@@ -337,17 +352,139 @@ test('#panic opens the firmware menu via F2 and boots via digit shortcut', async
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 })
 
+test('Firmware Reset deletes /home/user files, keeps installed system programs intact, and navigates cleanly to Console', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+
+  await open(page, '/?shell=console')
+  await command(
+    page,
+    'echo RESET_MARKER > /home/user/marker.txt && cat /home/user/marker.txt',
+    'RESET_MARKER',
+  )
+  await closeSession(page)
+
+  await navigate(page, '/?boot=menu')
+  const bootloader = page.locator('#bootloader')
+  await expect(resetTargetButton(page)).toBeVisible()
+
+  await page.keyboard.press('4')
+  await expect(bootloader).toHaveAttribute('data-boot-view', 'reset')
+  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // RESET WORKSPACE')
+  await expect(bootloader).toContainText('Deletes all files in /home/user.')
+  await expect(cancelResetButton(page)).toBeFocused()
+  await expect(confirmResetButton(page)).not.toBeFocused()
+
+  await confirmResetButton(page).click()
+  await expect(bootloader).toContainText('OK: /home/user reset.', { timeout: 60_000 })
+
+  await page.getByRole('button', { name: /^Boot Console$/i }).click()
+  await ready(page)
+  await expect(bootloader).toBeHidden()
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
+  expect(new URL(page.url()).search).toBe('')
+
+  const check = await runShellCapture(
+    page,
+    'test ! -e /home/user/marker.txt && echo MARKER_GONE && jq -n 42 && bash --version | head -n 1',
+  )
+  expect(check.code).toBe(0)
+  expect(check.stdout).toContain('MARKER_GONE')
+  expect(check.stdout).toContain('42')
+  expect(check.stdout).toContain('GNU bash')
+})
+
+test('Firmware Reset reports Following when another tab leads and leaves its /home/user files untouched', async ({
+  context,
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+
+  await open(page, '/?shell=console')
+  await command(
+    page,
+    'echo KEEP_SAFE > /home/user/keep.txt && cat /home/user/keep.txt',
+    'KEEP_SAFE',
+  )
+
+  const tab2 = await context.newPage()
+  try {
+    await navigate(tab2, '/?boot=menu')
+    const bootloader = tab2.locator('#bootloader')
+    await expect(resetTargetButton(tab2)).toBeVisible()
+
+    await resetTargetButton(tab2).click()
+    await expect(bootloader).toHaveAttribute('data-boot-view', 'reset')
+    await confirmResetButton(tab2).click()
+
+    await expect(bootloader).toContainText(
+      "Waffle OS is running in another tab. Close other tabs or run 'reset' inside the running shell.",
+      { timeout: 60_000 },
+    )
+    await expect(tab2.getByRole('button', { name: /^Back to menu$/i })).toBeVisible()
+  } finally {
+    await tab2.close()
+  }
+
+  const check = await runShellCapture(page, 'cat /home/user/keep.txt')
+  expect(check.code).toBe(0)
+  expect(check.stdout.trim()).toBe('KEEP_SAFE')
+})
+
+test('holding Enter across Reset settlement does not auto-activate Boot Desktop until a fresh press', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await navigate(page, '/?boot=menu')
+  await resetTargetButton(page).click()
+  await expect(cancelResetButton(page)).toBeFocused()
+
+  const confirm = confirmResetButton(page)
+  await confirm.focus()
+  await expect(confirm).toBeFocused()
+
+  // Hold Enter down on Reset /home/user and send repeated Enter keydowns after settlement.
+  await page.keyboard.down('Enter')
+  const bootDesktop = page.getByRole('button', { name: /^Boot Desktop$/i })
+  await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.', {
+    timeout: 60_000,
+  })
+  await expect(bootDesktop).toBeFocused()
+
+  // Dispatch repeated Enter keydowns (simulating key auto-repeat while Enter remains held).
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.')
+  expect(new URL(page.url()).searchParams.get('boot')).toBe('menu')
+  await expect(bootDesktop).toBeFocused()
+
+  // Releasing and pressing Enter fresh activates Boot Desktop cleanly.
+  await page.keyboard.up('Enter')
+  await page.keyboard.press('Enter')
+  await ready(page)
+  await expect(page.locator('#bootloader')).toBeHidden()
+  expect(new URL(page.url()).searchParams.has('boot')).toBe(false)
+})
+
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
-  test('fits without horizontal overflow, keeps >= 44px touch targets in Menu and Diagnostics, and boots on tap', async ({
+  test('fits without horizontal overflow, pins Diagnostics copy status in viewport, keeps >= 44px touch targets in Menu/Diagnostics/Reset, and boots on tap', async ({
     page,
   }) => {
     test.setTimeout(HANG_CAP)
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: { writeText: async () => {} },
+      })
+    })
     await navigate(page, '/?boot=menu')
     await expect(desktopButton(page)).toBeVisible()
     await expect(consoleButton(page)).toBeVisible()
     await expect(diagnosticsButton(page)).toBeVisible()
+    await expect(resetTargetButton(page)).toBeVisible()
 
     const checkNoOverflow = () =>
       page.evaluate(() => {
@@ -363,11 +500,14 @@ test.describe('mobile 390x844 touch layout', () => {
     const desktopBox = await desktopButton(page).boundingBox()
     const consoleBox = await consoleButton(page).boundingBox()
     const diagBox = await diagnosticsButton(page).boundingBox()
+    const resetBox = await resetTargetButton(page).boundingBox()
     expect(desktopBox!.height).toBeGreaterThanOrEqual(44)
     expect(consoleBox!.height).toBeGreaterThanOrEqual(44)
     expect(diagBox!.height).toBeGreaterThanOrEqual(44)
+    expect(resetBox!.height).toBeGreaterThanOrEqual(44)
 
-    // Open Diagnostics on mobile, verify zero horizontal overflow and >= 44px footer buttons.
+    // Open Diagnostics on mobile, verify zero horizontal overflow, >= 44px footer buttons,
+    // and that tapping COPY REPORT shows feedback inside the 390x844 viewport without scrolling.
     await diagnosticsButton(page).tap()
     await expect(copyReportButton(page)).toBeEnabled()
     expect(await checkNoOverflow()).toEqual({ docOverflow: false, bootOverflow: false })
@@ -379,8 +519,29 @@ test.describe('mobile 390x844 touch layout', () => {
     expect(rerunBox!.height).toBeGreaterThanOrEqual(44)
     expect(backBox!.height).toBeGreaterThanOrEqual(44)
 
-    // Return to root menu and boot Console via tap.
+    await copyReportButton(page).tap()
+    const diagStatus = page.locator('#bootloader .boot-status')
+    await expect(diagStatus).toHaveText('Report copied')
+    const statusBox = await diagStatus.boundingBox()
+    expect(statusBox).not.toBeNull()
+    expect(statusBox!.y).toBeGreaterThanOrEqual(0)
+    expect(statusBox!.y + statusBox!.height).toBeLessThanOrEqual(844)
+
+    // Return to root menu, inspect Reset workspace confirm on mobile: zero overflow & >= 44px buttons.
     await backButton(page).tap()
+    await expect(resetTargetButton(page)).toBeVisible()
+    await resetTargetButton(page).tap()
+    await expect(cancelResetButton(page)).toBeVisible()
+    await expect(confirmResetButton(page)).toBeVisible()
+    expect(await checkNoOverflow()).toEqual({ docOverflow: false, bootOverflow: false })
+
+    const cancelBox = await cancelResetButton(page).boundingBox()
+    const confirmBox = await confirmResetButton(page).boundingBox()
+    expect(cancelBox!.height).toBeGreaterThanOrEqual(44)
+    expect(confirmBox!.height).toBeGreaterThanOrEqual(44)
+
+    // Return to root menu via Cancel and boot Console via tap.
+    await cancelResetButton(page).tap()
     await expect(consoleButton(page)).toBeVisible()
     await consoleButton(page).tap()
     await ready(page)

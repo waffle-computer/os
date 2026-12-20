@@ -9,6 +9,7 @@ import {
   ProbeGroup,
   ProbeStatus,
   cleanBootUrl,
+  type BootSessionContext,
   type ClipboardLike,
   type DiagnosticsReport,
   type FirmwareInfo,
@@ -17,15 +18,14 @@ import { formatDiagnosticsReport } from '../../src/bootloader/diagnostics'
 import { MenuActionKind, mountBootMenu, resolveMenuKey } from '../../src/bootloader/menu'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm/core'
-import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
-
-const FIRMWARE: FirmwareInfo = {
-  runtimeVersion: '0.0.207',
-  ghosttyVersion: '0.3.46',
-  releaseTag: 'programs-v0.0.42',
-  hostInterface: 8,
-  familyCount: 14,
-}
+import {
+  allText,
+  collectButtons,
+  flushMicrotasks,
+  pressKey,
+  TEST_FIRMWARE,
+} from './fixtures/bootloader'
+import { FakeDocument } from './wm/fake-dom'
 
 function sampleReport(detail = 'accessible'): DiagnosticsReport {
   return {
@@ -46,27 +46,10 @@ function sampleReport(detail = 'accessible'): DiagnosticsReport {
   }
 }
 
-function collectButtons(root: FakeElement): FakeElement[] {
-  const found: FakeElement[] = []
-  function walk(node: FakeElement): void {
-    if (node.tagName === 'BUTTON') found.push(node)
-    for (const child of node.children) walk(child)
-  }
-  walk(root)
-  return found
-}
-
-function allText(node: FakeElement): string {
-  const parts: string[] = []
-  if (node.textContent) parts.push(node.textContent)
-  for (const child of node.children) parts.push(allText(child))
-  return parts.join(' ')
-}
-
 function mountFixture(
   options: {
     defaultMode?: ShellModeValue
-    onBoot?: (mode: ShellModeValue) => Promise<void>
+    onBoot?: (mode: ShellModeValue, context: BootSessionContext) => Promise<void>
     runDiagnostics?: (firmware: FirmwareInfo, signal?: AbortSignal) => Promise<DiagnosticsReport>
     clipboard?: ClipboardLike | null
   } = {},
@@ -77,7 +60,7 @@ function mountFixture(
   const handle = mountBootMenu({
     root: root as unknown as HTMLElement,
     defaultMode: options.defaultMode ?? ShellMode.Desktop,
-    firmware: FIRMWARE,
+    firmware: TEST_FIRMWARE,
     trigger: BootTrigger.Query,
     onBoot: options.onBoot ?? (async () => {}),
     runDiagnostics: options.runDiagnostics ?? (async () => sampleReport()),
@@ -88,57 +71,42 @@ function mountFixture(
   return { doc, root, handle, rows, status }
 }
 
-function pressKey(
-  doc: FakeDocument,
-  key: string,
-  modifiers: Partial<
-    Pick<FakeEvent, 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey' | 'isComposing'>
-  > = {},
-) {
-  const event = new FakeEvent('keydown', { key, ...modifiers })
-  const target = doc.activeElement ?? doc.body
-  target.dispatchEvent(event)
-  return event
-}
-
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
-}
-
-test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/Enter/Space', () => {
-  expect(resolveMenuKey(BootKey.ArrowDown, 0, 3)).toEqual({ kind: MenuActionKind.Move, index: 1 })
-  expect(resolveMenuKey(BootKey.ArrowDown, 2, 3)).toEqual({ kind: MenuActionKind.Move, index: 0 })
-  expect(resolveMenuKey(BootKey.ArrowUp, 0, 3)).toEqual({ kind: MenuActionKind.Move, index: 2 })
-  expect(resolveMenuKey(BootKey.Next, 0, 3)).toEqual({ kind: MenuActionKind.Move, index: 1 })
-  expect(resolveMenuKey(BootKey.Prev, 1, 3)).toEqual({ kind: MenuActionKind.Move, index: 0 })
-  expect(resolveMenuKey(BootKey.Home, 2, 3)).toEqual({ kind: MenuActionKind.Move, index: 0 })
-  expect(resolveMenuKey(BootKey.End, 0, 3)).toEqual({ kind: MenuActionKind.Move, index: 2 })
-  expect(resolveMenuKey(BootKey.One, 1, 3)).toEqual({ kind: MenuActionKind.Activate, index: 0 })
-  expect(resolveMenuKey(BootKey.Two, 0, 3)).toEqual({ kind: MenuActionKind.Activate, index: 1 })
-  expect(resolveMenuKey(BootKey.Three, 0, 3)).toEqual({ kind: MenuActionKind.Activate, index: 2 })
+test('resolveMenuKey wraps up/down, jumps Home/End, and activates 1/2/3/4/Enter/Space', () => {
+  expect(resolveMenuKey(BootKey.ArrowDown, 0, 4)).toEqual({ kind: MenuActionKind.Move, index: 1 })
+  expect(resolveMenuKey(BootKey.ArrowDown, 3, 4)).toEqual({ kind: MenuActionKind.Move, index: 0 })
+  expect(resolveMenuKey(BootKey.ArrowUp, 0, 4)).toEqual({ kind: MenuActionKind.Move, index: 3 })
+  expect(resolveMenuKey(BootKey.Next, 0, 4)).toEqual({ kind: MenuActionKind.Move, index: 1 })
+  expect(resolveMenuKey(BootKey.Prev, 1, 4)).toEqual({ kind: MenuActionKind.Move, index: 0 })
+  expect(resolveMenuKey(BootKey.Home, 3, 4)).toEqual({ kind: MenuActionKind.Move, index: 0 })
+  expect(resolveMenuKey(BootKey.End, 0, 4)).toEqual({ kind: MenuActionKind.Move, index: 3 })
+  expect(resolveMenuKey(BootKey.One, 1, 4)).toEqual({ kind: MenuActionKind.Activate, index: 0 })
+  expect(resolveMenuKey(BootKey.Two, 0, 4)).toEqual({ kind: MenuActionKind.Activate, index: 1 })
+  expect(resolveMenuKey(BootKey.Three, 0, 4)).toEqual({ kind: MenuActionKind.Activate, index: 2 })
   expect(resolveMenuKey(BootKey.Three, 0, 2)).toBeNull()
-  expect(resolveMenuKey(BootKey.Enter, 2, 3)).toEqual({ kind: MenuActionKind.Activate, index: 2 })
-  expect(resolveMenuKey(BootKey.Space, 0, 3)).toEqual({ kind: MenuActionKind.Activate, index: 0 })
-  expect(resolveMenuKey('4', 0, 3)).toBeNull()
+  expect(resolveMenuKey(BootKey.Four, 0, 4)).toEqual({ kind: MenuActionKind.Activate, index: 3 })
+  expect(resolveMenuKey(BootKey.Four, 0, 3)).toBeNull()
+  expect(resolveMenuKey(BootKey.Enter, 3, 4)).toEqual({ kind: MenuActionKind.Activate, index: 3 })
+  expect(resolveMenuKey(BootKey.Space, 0, 4)).toEqual({ kind: MenuActionKind.Activate, index: 0 })
+  expect(resolveMenuKey('5', 0, 4)).toBeNull()
 })
 
-test('renders Desktop, Console, and Diagnostics targets with injected firmware metadata and clean ARIA', () => {
+test('renders Desktop, Console, Diagnostics, and Reset targets with injected firmware metadata and clean ARIA', () => {
   const { root, rows, handle } = mountFixture({ defaultMode: ShellMode.Console })
-  expect(rows).toHaveLength(3)
+  expect(rows).toHaveLength(4)
   expect(rows[0]!.dataset[BootDataset.Target]).toBe(BootTarget.Desktop)
   expect(rows[1]!.dataset[BootDataset.Target]).toBe(BootTarget.Console)
   expect(rows[2]!.dataset[BootDataset.Target]).toBe(BootTarget.Diagnostics)
+  expect(rows[3]!.dataset[BootDataset.Target]).toBe(BootTarget.Reset)
   expect(allText(root)).toContain('v0.0.207 · ABI 8')
-  expect(allText(root)).toContain('1-3')
-  expect(allText(root)).not.toContain('Reset workspace')
+  expect(allText(root)).toContain('1-4')
   expect(allText(rows[0]!)).not.toContain('DEFAULT')
   expect(allText(rows[1]!)).toContain('DEFAULT')
   expect(allText(rows[2]!)).toContain('READ-ONLY')
+  expect(allText(rows[3]!)).toContain('/HOME/USER')
   expect(rows[0]!.tabIndex).toBe(-1)
   expect(rows[1]!.tabIndex).toBe(0)
   expect(rows[2]!.tabIndex).toBe(-1)
+  expect(rows[3]!.tabIndex).toBe(-1)
   expect(rows[1]!.dataset[BootDataset.Selected]).toBe('true')
   expect(root.findFirst((el) => ['HEADER', 'NAV', 'DIALOG'].includes(el.tagName))).toBeNull()
   expect(root.findFirst((el) => el.attributes.get('role') === 'alertdialog')).toBeNull()
@@ -166,47 +134,51 @@ test('keyboard navigation moves focus and roving tabIndex while ignoring modifie
   expect(doc.activeElement).toBe(rows[1]!)
   pressKey(doc, BootKey.ArrowDown)
   expect(doc.activeElement).toBe(rows[2]!)
-  expect(rows[2]!.tabIndex).toBe(0)
+  pressKey(doc, BootKey.ArrowDown)
+  expect(doc.activeElement).toBe(rows[3]!)
+  expect(rows[3]!.tabIndex).toBe(0)
   expect(rows[1]!.tabIndex).toBe(-1)
 
   pressKey(doc, BootKey.ArrowDown)
   expect(doc.activeElement).toBe(rows[0]!)
   pressKey(doc, BootKey.Prev)
-  expect(doc.activeElement).toBe(rows[2]!)
+  expect(doc.activeElement).toBe(rows[3]!)
   pressKey(doc, BootKey.Home)
   expect(doc.activeElement).toBe(rows[0]!)
   pressKey(doc, BootKey.End)
-  expect(doc.activeElement).toBe(rows[2]!)
+  expect(doc.activeElement).toBe(rows[3]!)
 
   handle.dispose()
   expect(doc.body.listenerCount('keydown')).toBe(0)
 })
 
 test('digit shortcuts activate immediately and single-flight lock blocks concurrent boots', async () => {
-  const started: ShellModeValue[] = []
+  const started: { mode: ShellModeValue; sessionTouched: boolean }[] = []
   const pending = Promise.withResolvers<void>()
   const { doc, root, rows, status, handle } = mountFixture({
     defaultMode: ShellMode.Desktop,
-    onBoot: async (mode) => {
-      started.push(mode)
+    onBoot: async (mode, context) => {
+      started.push({ mode, sessionTouched: context.sessionTouched })
       await pending.promise
     },
   })
 
   pressKey(doc, BootKey.Two)
-  expect(started).toEqual([ShellMode.Console])
+  expect(started).toEqual([{ mode: ShellMode.Console, sessionTouched: false }])
   expect(root.dataset[BootDataset.Busy]).toBe('true')
   expect(allText(status())).toContain('Starting /dev/console...')
   expect(Reflect.get(rows[0]!, 'disabled')).toBe(true)
   expect(Reflect.get(rows[1]!, 'disabled')).toBe(true)
   expect(Reflect.get(rows[2]!, 'disabled')).toBe(true)
+  expect(Reflect.get(rows[3]!, 'disabled')).toBe(true)
 
   pressKey(doc, BootKey.One)
   pressKey(doc, BootKey.Three)
+  pressKey(doc, BootKey.Four)
   pressKey(doc, BootKey.ArrowUp)
   pressKey(doc, BootKey.Enter)
   rows[0]!.click()
-  expect(started).toEqual([ShellMode.Console])
+  expect(started).toEqual([{ mode: ShellMode.Console, sessionTouched: false }])
 
   pending.resolve()
   await Promise.resolve()
@@ -303,10 +275,11 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   expect(Reflect.get(copyBtn, 'disabled')).toBe(true)
   expect(doc.activeElement).toBe(backBtn)
 
-  // Digit keys 1-3 are completely disabled inside Diagnostics.
+  // Digit keys 1-4 are completely disabled inside Diagnostics.
   expect(pressKey(doc, BootKey.One).defaultPrevented).toBe(false)
   expect(pressKey(doc, BootKey.Two).defaultPrevented).toBe(false)
   expect(pressKey(doc, BootKey.Three).defaultPrevented).toBe(false)
+  expect(pressKey(doc, BootKey.Four).defaultPrevented).toBe(false)
   expect(booted).toEqual([])
 
   // Press 'r' while first run is in flight: cancels first run and ignores stale resolution.

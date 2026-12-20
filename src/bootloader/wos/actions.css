@@ -234,16 +234,16 @@ button.wos-tui-ab:disabled {
 
 .wos-tui-btn-danger {
   background: var(--theme-background);
-  color: var(--theme-text);
-  box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
+  color: var(--theme-status-error);
+  box-shadow: inset 0 0 0 2px var(--theme-status-error);
 }
 
 .wos-tui-btn-danger:not(:disabled):focus,
 .wos-tui-btn-danger:not(:disabled):focus-visible,
 .wos-tui-btn-danger:not(:disabled):active {
-  background: var(--theme-focused-foreground);
+  background: var(--theme-status-error);
   color: var(--theme-focused-text);
-  box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
+  box-shadow: inset 0 0 0 2px var(--theme-status-error);
 }
 
 .wos-tui-btn:disabled {
@@ -302,9 +302,9 @@ button.wos-tui-ab:disabled {
   }
 
   .wos-tui-btn-danger:not(:disabled):hover {
-    background: var(--theme-focused-foreground);
+    background: var(--theme-status-error);
     color: var(--theme-focused-text);
-    box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
+    box-shadow: inset 0 0 0 2px var(--theme-status-error);
   }
 }
 
