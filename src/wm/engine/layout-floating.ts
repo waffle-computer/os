@@ -101,15 +101,31 @@ export class FloatingLayoutState {
   ): WindowRect {
     const existing = this.#rects.get(id)
     if (existing) return existing
+    const size = this.#initialSize(workArea, constraints, preferred)
+    const rect =
+      this.#rects.size === 0
+        ? centeredRect(workArea, size)
+        : { ...this.#cascadeOrigin(workArea, size), ...size }
+    this.#store(id, rect)
+    this.#zOrder.push(id)
+    return rect
+  }
+
+  /** As after relocation and Place, without advancing the cascade or joining this output. */
+  preview(win: WmWindow, previous: Size | undefined, work: WindowRect, corner: Point): WindowRect {
+    const preferred = previous ?? preferredFor(win, this.titleBarHeightPx)
+    const size = this.#initialSize(work, win.constraints, preferred)
+    return clampPosition({ ...corner, ...size }, work, this.titleBarHeightPx)
+  }
+
+  #initialSize(
+    workArea: WindowRect,
+    constraints: WindowConstraints,
+    preferred?: FloatingPreferred,
+  ): Size {
     if (this.#rects.size === 0) {
       const size = firstWindowSize(workArea, preferred)
-      const rect = centeredRect(
-        workArea,
-        clampSizeToConstraints(size.width, size.height, constraints),
-      )
-      this.#store(id, rect)
-      this.#zOrder.push(id)
-      return rect
+      return clampSizeToConstraints(size.width, size.height, constraints)
     }
     const baseW =
       preferred && preferred.width > 0
@@ -125,11 +141,7 @@ export class FloatingLayoutState {
             LayoutConst.DefaultFloatHeightPx,
             Math.max(MIN_DEFAULT_HEIGHT, workArea.height - DEFAULT_MARGIN),
           )
-    const desired = clampSizeToConstraints(baseW, baseH, constraints)
-    const rect: WindowRect = { ...this.#cascadeOrigin(workArea, desired), ...desired }
-    this.#store(id, rect)
-    this.#zOrder.push(id)
-    return rect
+    return clampSizeToConstraints(baseW, baseH, constraints)
   }
 
   /**

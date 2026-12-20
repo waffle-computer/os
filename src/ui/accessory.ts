@@ -1,5 +1,5 @@
 import { touchKeyText } from '../terminal/key-input'
-import { LayerKind, type CardFooter, type WmFrame } from '../wm'
+import { LayerKind, MAIN_OUTPUT, type CardFooter, type WmFrame } from '../wm'
 import { Controls } from './shell/controls'
 
 export interface TouchKeysView {
@@ -295,9 +295,10 @@ export class TouchKeys implements CardFooter {
   }
 
   render(frame: WmFrame, held: boolean): void {
-    this.#available = frame.keysVisible
+    const local = !frame.focusedId || frame.windows.get(frame.focusedId)?.output === MAIN_OUTPUT
+    this.#available = local && frame.keysVisible
     this.syncControl()
-    const shown = frame.keysVisible || (held && !this.#row.hidden)
+    const shown = this.#available || (local && held && !this.#row.hidden)
     if (this.#row.hidden === shown) this.#row.hidden = !shown
     const state = shown ? KeysState.Shown : KeysState.Hidden
     if (this.#main.dataset.keys !== state) this.#main.dataset.keys = state

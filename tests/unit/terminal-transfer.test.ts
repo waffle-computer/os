@@ -1,0 +1,366 @@
+import { expect, test } from 'bun:test'
+import type { View } from '../../src/terminal/terminal'
+import { TerminalTransfers, type TerminalClient } from '../../src/ui/terminal-transfer'
+import { followDesktopFocus, type DesktopOutput } from '../../src/ui/shell/outputs'
+import { DEFAULT_VIEWPORT, LayoutMode, MAIN_OUTPUT, WmCommandKind as Command } from '../../src/wm'
+import { defaultWindowParts } from '../../src/wm/defaults'
+import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
+import { addTerminal, createViews, fakeFooter, rectOf } from './wm/harness'
+
+const SIDE = 'desktop-2'
+const THIRD = 'desktop-3'
+const ID = 'terminal-1'
+const element = (node: FakeElement) => node as unknown as HTMLElement
+const settle = () => new Promise<void>((resolve) => queueMicrotask(() => setImmediate(resolve)))
+
+function desktop(id: string, stage: FakeElement, lifetime: AbortSignal): DesktopOutput {
+  Object.assign(stage.ownerDocument.defaultView, { focus() {} })
+  return { id, stage: element(stage), name: id, lifetime, current: () => !lifetime.aborted }
+}
+
+/** The real engine and both views. Only the terminal decides when its two promises settle. */
+function setup() {
+  const h = createViews()
+  const clients = new Map<string, TerminalClient>()
+  const { engine, views } = h
+  const main = desktop(MAIN_OUTPUT, h.root, h.abort.signal)
+  const desktops = new Map([[MAIN_OUTPUT, main]])
+  const outputs = { main, get: (id: string) => desktops.get(id) }
+  const transfers = new TerminalTransfers({ engine, views, outputs }, clients, () => true)
+  const attach = (id: string) => {
+    const child = new FakeDocument()
+    const root = child.createElement('div')
+    child.body.append(root)
+    const controller = new AbortController()
+    const side = desktop(id, root, controller.signal)
+    desktops.set(id, side)
+    engine.run([{ kind: Command.AttachOutput, id, viewport: DEFAULT_VIEWPORT }])
+    side.lifetime.addEventListener('abort', () => transfers.lost(side))
+    const output = views.attachOutput(id, side.stage, side.lifetime)
+    output.present({ ...defaultWindowParts, footer: fakeFooter(h) }, side.lifetime)
+    return { side, close: () => controller.abort() }
+  }
+  const { side, close } = attach(SIDE)
+  const add = (id: string) => {
+    const { mount } = h.mount(addTerminal(id))
+    const moves: { next: HTMLElement; signal: AbortSignal; done: PromiseWithResolvers<void> }[] = []
+    const drawings: PromiseWithResolvers<void>[] = []
+    const events: string[] = []
+    const view = {
+      moveTo(next: HTMLElement, signal: AbortSignal) {
+        const done = Promise.withResolvers<void>()
+        moves.push({ next, signal, done })
+        return done.promise
+      },
+      prepare() {
+        const draw = Promise.withResolvers<void>()
+        drawings.push(draw)
+        return draw.promise
+      },
+      focus: () => events.push('focus'),
+      retireRoute: () => events.push('retire'),
+      covered: () => events.push('covered'),
+      reveal: () => events.push('revealed'),
+    }
+    const term: TerminalClient = {
+      id,
+      mount: element(mount),
+      field: undefined,
+      view: view as unknown as View,
+    }
+    clients.set(id, term)
+    const choose = (target: DesktopOutput) => transfers.choose(id, term.mount, target)
+    const finish = async () => {
+      moves.at(-1)!.done.resolve()
+      await settle()
+      drawings.at(-1)!.resolve()
+      await settle()
+    }
+    return { term, moves, drawings, events, choose, finish }
+  }
+  return { h, main, side, clients, transfers, add, close, attach, ...add(ID) }
+}
+
+test('the same view moves by identity before calibration, then by grip, only after final drawing', async () => {
+  const { h, side, transfers, term, moves, drawings, events, choose, finish } = setup()
+  const { engine, views } = h
+  const original = term.mount
+  engine.run([{ kind: Command.SetLayout, output: SIDE, layout: LayoutMode.Tiling }])
+  choose(side)
+  choose(side)
+  expect(moves).toHaveLength(1)
+  const first = moves[0]!
+  expect(first.next.inert).toBe(true)
+  expect(side.stage.contains(first.next)).toBe(true)
+  expect(views.mountOf(ID)).toBe(original)
+  first.done.resolve()
+  await settle()
+  expect(engine.get(ID)?.output).toBe(SIDE)
+  expect(views.mountOf(ID)).toBe(first.next)
+  expect(original.isConnected).toBe(false)
+  expect(first.next.inert).toBe(true)
+  expect(events).toEqual(['covered'])
+  drawings[0]!.resolve()
+  await settle()
+  expect(first.next.inert).toBe(false)
+  expect(events).toEqual(['covered', 'revealed', 'focus'])
+  const valid = () => views.mountOf(ID) === first.next
+  transfers.drop({
+    source: SIDE,
+    destination: MAIN_OUTPUT,
+    windowId: ID,
+    mount: first.next,
+    corner: { x: 31, y: 60 },
+    valid,
+  })
+  await finish()
+  expect(rectOf(h, ID)).toMatchObject({ x: 31, y: 60 })
+  expect(engine.focusedId).toBe(ID)
+  expect(engine.layoutOf(SIDE)).toBe(LayoutMode.Tiling)
+  expect(engine.layoutOf(MAIN_OUTPUT)).toBe(LayoutMode.Floating)
+  expect(term.mount.ownerDocument).toBe(original.ownerDocument)
+  expect(events.slice(-3)).toEqual(['covered', 'revealed', 'focus'])
+  transfers.choose(ID, original, side)
+  expect(moves).toHaveLength(2)
+})
+
+test('losing a destination before the switch leaves the old input and registration intact', async () => {
+  const { h, term, side, close, moves, choose, events } = setup()
+  const original = term.mount
+  choose(side)
+  close()
+  expect(moves[0]!.signal.aborted).toBe(true)
+  moves[0]!.done.reject(new Error('cancelled'))
+  await settle()
+  expect(h.views.mountOf(ID)).toBe(original)
+  expect(original.isConnected).toBe(true)
+  expect(events).not.toContain('retire')
+  expect(moves[0]!.next.isConnected).toBe(false)
+  choose(side)
+  expect(moves).toHaveLength(1)
+})
+
+test('a committed winner lost before the caller wakes returns through a single main placeholder', async () => {
+  const { h, term, side, close, moves, choose, finish } = setup()
+  choose(side)
+  moves[0]!.done.resolve()
+  close()
+  await settle()
+  expect(h.engine.layoutOf(SIDE)).toBeUndefined()
+  expect(term.placeholder).toBeDefined()
+  expect(h.views.mountOf(ID)).toBe(term.placeholder)
+  expect(moves).toHaveLength(2)
+  await finish()
+  expect(term.placeholder).toBeUndefined()
+  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
+  expect(term.mount.isConnected).toBe(true)
+})
+
+test('closing the source on an already committed return finishes main without moving twice', async () => {
+  const { h, main, side, close, moves, choose, finish, term } = setup()
+  choose(side)
+  await finish()
+  choose(main)
+  moves[1]!.done.resolve()
+  close()
+  expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
+  await finish()
+  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
+  expect(term.mount.inert).toBe(false)
+  expect(moves).toHaveLength(2)
+})
+
+test('loss during final painting does not wait for the departed clock or expose its late frame', async () => {
+  const { h, side, close, moves, drawings, choose, finish, events } = setup()
+  choose(side)
+  moves[0]!.done.resolve()
+  await settle()
+  expect(drawings).toHaveLength(1)
+  close()
+  await settle()
+  expect(moves).toHaveLength(2)
+  await finish()
+  drawings[0]!.resolve()
+  await settle()
+  expect(events.filter((kind) => kind === 'revealed')).toHaveLength(1)
+  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
+  expect(h.engine.focusedId).toBe(ID)
+})
+
+test('a live but unusable winner and failed first return keep retry on the original execution', async () => {
+  const { h, side, moves, drawings, choose, finish, term, events } = setup()
+  choose(side)
+  moves[0]!.done.resolve()
+  await settle()
+  drawings[0]!.reject(new Error('drawing failed after native resize'))
+  await settle()
+  moves[1]!.done.reject(new Error('recovery unavailable'))
+  await settle()
+  const retry = term.mount.querySelector('button')!
+  expect(retry.textContent).toBe('Retry')
+  expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
+  expect(side.current()).toBe(true)
+  expect(events).not.toContain('revealed')
+  retry.onclick!(new FakeEvent('click') as unknown as PointerEvent)
+  await finish()
+  expect(h.views.mountOf(ID)).toBe(moves[2]!.next)
+  expect(events.slice(-2)).toEqual(['revealed', 'focus'])
+})
+
+test.each([
+  { route: 'main to child', fromChild: false, switched: true },
+  { route: 'child to child before switch', fromChild: true, switched: false },
+  { route: 'child to child after switch', fromChild: true, switched: true },
+])(
+  'a newer editor in the opener keeps focus during a move from $route',
+  async ({ fromChild, switched }) => {
+    const { h, side, attach, choose, moves, events, finish, term } = setup()
+    const target = fromChild ? attach(THIRD).side : side
+    const raises: string[] = []
+    Object.assign(target.stage.ownerDocument.defaultView!, { focus: () => raises.push(target.id) })
+    const editor = h.doc.createElement('input')
+    h.doc.body.append(editor)
+    if (fromChild) {
+      choose(side)
+      await finish()
+      events.length = 0
+    }
+    const source = term.mount
+    choose(target)
+    const pending = moves.at(-1)!
+    editor.focus()
+    editor.dispatchEvent(new FakeEvent('focusin'))
+    editor.dispatchEvent(new FakeEvent('keydown', { code: 'KeyX', key: 'x' }))
+    expect(pending.signal.aborted).toBe(true)
+    if (switched) await finish()
+    else {
+      pending.done.reject(pending.signal.reason)
+      await settle()
+    }
+    expect(events).toEqual(switched ? ['covered', 'revealed'] : [])
+    expect(raises).toEqual([])
+    expect(h.doc.activeElement).toBe(editor)
+    expect(h.views.mountOf(ID)).toBe(switched ? pending.next : source)
+    expect(term.mount.inert).toBe(false)
+  },
+)
+
+test('a late completion cannot replace a new client using the old id', async () => {
+  const { h, side, clients, moves, choose, term, add } = setup()
+  choose(side)
+  clients.delete(ID)
+  h.engine.run([{ kind: Command.RemoveWindow, id: ID }])
+  h.views.unregisterMount(ID, term.mount)
+  const successor = add(ID)
+  moves[0]!.done.resolve()
+  await settle()
+  expect(moves[0]!.next.isConnected).toBe(false)
+  expect(h.views.mountOf(ID)).toBe(successor.term.mount)
+  expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
+})
+
+test('loss during effects rehomes clients together, retaining recency even when the back one finishes first', async () => {
+  const { h, side, close, choose, finish, add, term } = setup()
+  choose(side)
+  await finish()
+  const second = add('terminal-2')
+  second.choose(side)
+  await second.finish()
+  const before = h.engine.frame.get().outputs.get(SIDE)!.recentIds
+  const previous = h.onEffect
+  h.onEffect = (effect) => {
+    previous?.(effect)
+    if (effect === 'focusRefreshed') close()
+  }
+  h.engine.run([{ kind: Command.Focus, id: second.term.id }])
+  expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.recentIds).toEqual(before)
+  expect(term.placeholder?.isConnected).toBe(true)
+  expect(second.term.placeholder?.isConnected).toBe(true)
+  await finish()
+  expect(second.term.placeholder?.isConnected).toBe(true)
+  await second.finish()
+  expect(h.engine.focusedId).toBe(second.term.id)
+  expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.recentIds).toEqual(before)
+})
+
+test('a stale drop cannot move a client after its geometry changes', async () => {
+  const { h, side, transfers, term, moves, finish } = setup()
+  let valid = false
+  const drop = {
+    source: MAIN_OUTPUT,
+    destination: SIDE,
+    windowId: ID,
+    mount: term.mount,
+    corner: { x: 31, y: 60 },
+    valid: () => valid,
+  }
+  transfers.drop(drop)
+  expect(moves).toHaveLength(0)
+  valid = true
+  transfers.drop(drop)
+  valid = false
+  moves[0]!.done.resolve()
+  await settle()
+  expect(term.placeholder?.isConnected).toBe(true)
+  await finish()
+  expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
+  expect(side.stage.contains(term.mount)).toBe(false)
+})
+
+test('returning to a window with an active textarea restores local focus but leaves editors alone', async () => {
+  const { h, main, side, add } = setup()
+  const signal = new AbortController()
+  followDesktopFocus(main, signal.signal, h.engine, h.views)
+  const other = add('terminal-2')
+  other.choose(side)
+  await other.finish()
+  const input = h.doc.createElement('textarea')
+  const mount = h.views.mountOf(ID)!
+  mount.append(element(input))
+  const outside = h.doc.createElement('input')
+  h.doc.body.append(outside)
+  const activate = () => h.doc.defaultView.dispatchEvent(new FakeEvent('focus'))
+  outside.focus()
+  activate()
+  expect(h.engine.focusedId).toBe(other.term.id)
+  input.focus()
+  activate()
+  expect(h.engine.focusedId).toBe(ID)
+  signal.abort()
+  h.engine.run([{ kind: Command.Focus, id: other.term.id }])
+  activate()
+  expect(h.engine.focusedId).toBe(other.term.id)
+})
+
+test('a hidden opener retains the terminal and resumes preparation once it can draw', async () => {
+  const { h, side, choose, close, moves, finish, term } = setup()
+  choose(side)
+  await finish()
+  Object.assign(h.doc, { hidden: true })
+  close()
+  await settle()
+  expect(term.placeholder?.isConnected).toBe(true)
+  expect(moves).toHaveLength(1)
+  Object.assign(h.doc, { hidden: false })
+  h.doc.body.dispatchEvent(new FakeEvent('visibilitychange'))
+  await settle()
+  expect(moves).toHaveLength(2)
+  await finish()
+  expect(term.placeholder).toBeUndefined()
+  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
+})
+
+test('the final source read can itself discover closure after a committed return', async () => {
+  const { h, main, side, close, moves, choose, finish, term } = setup()
+  choose(side)
+  await finish()
+  choose(main)
+  side.current = () => {
+    close()
+    return false
+  }
+  await finish()
+  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
+  expect(term.mount.inert).toBe(false)
+  expect(moves).toHaveLength(2)
+})

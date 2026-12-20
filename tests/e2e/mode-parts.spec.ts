@@ -375,3 +375,39 @@ test.describe('phone controls', () => {
     )
   })
 })
+
+test('custom desktop controls move the same shell and a retired choice cannot move it again', async ({
+  page,
+}) => {
+  // Retire the route with the entry request. Chromium can stall unroute once workers start.
+  await shellConsumer(page, ShellMode.Desktop, 1)
+  await openDesktop(page)
+  await custom(page)
+  await command(page, 'saved=$$')
+  await button(page, 'Apps').click()
+  const popup = page.waitForEvent('popup')
+  await item(page, 'Add desktop').click()
+  const other = await popup
+  try {
+    const send = button(page, 'Send to Desktop 2')
+    await expect(send).toBeVisible()
+    const old = await send.elementHandle()
+    await send.click()
+    const back = button(other, 'Send to Main desktop')
+    await expect(back).toBeVisible()
+    await other.bringToFront()
+    await submit(other, 'echo moved-$saved-$$')
+    await expect.poll(() => screen(page)).toMatch(/moved-(\d+)-\1\n~ \$$/)
+    await back.click()
+    await expect(send).toBeVisible()
+    await old!.evaluate((node) => (node as HTMLButtonElement).click())
+    await page.bringToFront()
+    await submit(page, 'echo returned-$saved-$$')
+    await expect.poll(() => screen(page)).toMatch(/returned-(\d+)-\1\n~ \$$/)
+    await expect(send).toBeVisible()
+    await expect(back).toHaveCount(0)
+  } finally {
+    await other.close()
+  }
+  await expect(button(page, 'Send to Desktop 2')).toHaveCount(0)
+})

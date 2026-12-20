@@ -1,4 +1,4 @@
-import type { LauncherBuilder, LauncherModel, ModeParts } from '../../src/ui'
+import type { DesktopDestination, LauncherBuilder, LauncherModel, ModeParts } from '../../src/ui'
 import { CardLook, LayoutMode } from '../../src/wm'
 
 function button(slot: HTMLElement, text: string) {
@@ -24,6 +24,9 @@ export const modes: ModeParts = {
     slot.setAttribute('aria-label', 'Workspace')
     Object.assign(slot.style, { display: 'flex', height: '32px', flexShrink: '0' })
     const menu = button(slot, 'Apps')
+    const moves = slot.ownerDocument.createElement('span')
+    slot.append(moves)
+    let destinations: readonly DesktopDestination[] | undefined
     const note = editor(slot, 'Window note')
     const title = slot.ownerDocument.createElement('strong')
     title.style.margin = 'auto'
@@ -38,6 +41,16 @@ export const modes: ModeParts = {
     return {
       update(model) {
         title.textContent = model.title
+        menu.hidden = Boolean(model.secondaryName)
+        if (model.destinations !== destinations) {
+          moves.replaceChildren()
+          destinations = model.destinations
+          for (const target of destinations ?? []) {
+            const control = button(moves, 'Send to ' + target.name)
+            control.onmousedown = (event) => event.preventDefault()
+            control.onclick = target.move
+          }
+        }
         menu.setAttribute('aria-expanded', String(model.launcherOpen))
         consoleButton.setAttribute('aria-pressed', String(model.panelOpen))
         note.hidden = model.phone
@@ -112,9 +125,12 @@ function mountItems(slot: HTMLElement, bind: Parameters<LauncherBuilder>[0]['bin
   const releaseLayout = bind.setLayout(tile, LayoutMode.Tiling)
   const look = item('Spread cards')
   const releaseLook = bind.setCardLook(look, CardLook.SideBySide)
+  const desktop = item('Add desktop')
+  const releaseDesktop = bind.openDesktop(desktop)
   const releaseLog = bind.toggleConsole(item('Show log'))
   return {
     update(model: LauncherModel) {
+      desktop.hidden = model.phone
       tile.hidden = model.phone
       tile.setAttribute('aria-pressed', String(model.layout === LayoutMode.Tiling))
       look.hidden = !model.phone
@@ -124,6 +140,7 @@ function mountItems(slot: HTMLElement, bind: Parameters<LauncherBuilder>[0]['bin
       releaseTerminal()
       releaseLayout()
       releaseLook()
+      releaseDesktop()
       releaseLog()
       slot.replaceChildren()
     },

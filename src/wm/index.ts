@@ -82,3 +82,5 @@ export {
 export type { CardFooter } from './view/card-frames'
 export type { WindowPlace } from './view/frames'
 export { WmViews, type WmViewsOptions } from './view/views'
+export type { OutputDrop } from './view/output-drag'
+export type { OutputViewport } from './view/projection'

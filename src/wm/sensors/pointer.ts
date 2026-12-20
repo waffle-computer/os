@@ -52,12 +52,17 @@ export interface SensorEngine {
   readonly focusedId: string | null
   ownsResize(press: BeginResizeCommand): boolean
   afterRun(cleanup: () => void): void
-  get(id: string): { readonly kind: WindowKindValue } | undefined
+  get(id: string): { readonly kind: WindowKindValue; readonly output: string } | undefined
 }
 
 export interface SensorTimers {
   setTimer(callback: () => void, ms: number): number
   clearTimer(handle: number): void
+}
+
+export interface DragPoint extends Point {
+  readonly screenX?: number
+  readonly screenY?: number
 }
 
 /** A window that follows the pointer until it is let go. */
@@ -66,7 +71,7 @@ export interface HeldWindow {
   /** `false` once the drag ended by itself: the window closed, or the desktop changed. */
   readonly held: boolean
   /** The pointer is at `pointer` on the page. */
-  move(pointer: Point): void
+  move(pointer: DragPoint): void
   drop(): void
   /** Gives up: the window goes back to its place. */
   putBack(): void
@@ -80,7 +85,7 @@ export interface PointerWindows {
    * Picks up the window under the original registration at `press`, now at `pointer`; `null`
    * when it can't move where it is.
    */
-  lift(hit: PartHit, press: Point, pointer: Point): HeldWindow | null
+  lift(hit: PartHit, press: Point, pointer: DragPoint): HeldWindow | null
   /** The pointer is down in window `id`: what is under it stays there until `released`. */
   pressed(id: string): void
   /** The pointer is up, or the browser took it to pan with (`panned`). */
@@ -196,6 +201,7 @@ type PrimaryValue = (typeof Primary)[keyof typeof Primary]
 function primaryIn(event: PointerEvent): PrimaryValue {
   if ((event.buttons & DomPointer.PrimaryButtonMask) !== 0) return Primary.Down
   if (event.type === PointerDomEvent.PointerUp) return Primary.Released
+  if (event.buttons === 0) return Primary.Up
   return event.button === DomPointer.PrimaryButton ? Primary.Released : Primary.Up
 }
 
@@ -214,6 +220,12 @@ function isDragChord({ altKey, shiftKey, ctrlKey, metaKey }: PointerEvent): bool
 
 function pointOf({ clientX, clientY }: PointerEvent): Point {
   return { x: clientX, y: clientY }
+}
+
+function dragPoint(event: PointerEvent): DragPoint {
+  const { clientX: x, clientY: y } = event
+  if (event.pointerType !== DomPointer.Mouse) return { x, y }
+  return { x, y, screenX: event.screenX, screenY: event.screenY }
 }
 
 function distance(from: Point, to: Point): number {
@@ -390,9 +402,16 @@ export class PointerSensor implements EventListenerObject {
 
   #onDown(event: PointerEvent): void {
     const previous = this.#gestureOf(event.pointerId)
-    if (previous?.phase === GesturePhase.Held && previous.releaseFrame !== null) {
+    // A new primary press proves the prior release was missed, even if capture
+    // ended with buttons still down. A second button belongs to the same press.
+    const grace = previous?.phase === GesturePhase.Held && previous.releaseFrame !== null
+    if (previous && (grace || isPrimaryPress(event))) {
+      const tracked = this.#tracked
+      this.#releaseCapture()
       this.cancel()
-      if (this.#disposed) return
+      if (this.#disposed || this.#tracked !== tracked) return
+      this.#release(event.pointerId, false)
+      if (this.#disposed || this.#tracked !== tracked) return
     }
     if (isSecondButton(event)) {
       if (this.#grab?.pointerId === event.pointerId) event.stopPropagation()
@@ -631,10 +650,10 @@ export class PointerSensor implements EventListenerObject {
     if (!gesture) return
     switch (gesture.phase) {
       case GesturePhase.Pending:
-        this.#checkActivation(gesture, pointOf(event))
+        this.#checkActivation(gesture, dragPoint(event))
         return
       case GesturePhase.Held:
-        gesture.window.move(pointOf(event))
+        gesture.window.move(dragPoint(event))
         return
       case GesturePhase.Resize:
         this.#stretch(gesture, event)
@@ -650,7 +669,7 @@ export class PointerSensor implements EventListenerObject {
     const commands = ended.concat(this.#touchTitleFocus(event))
     if (commands.length > 0) this.#run(commands)
     if (gesture?.phase === GesturePhase.Pending) this.cancel()
-    if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, pointOf(event))
+    if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, event)
   }
 
   /** The button came up somewhere else. A resize ends where it got to; the rest is given up. */
@@ -723,12 +742,13 @@ export class PointerSensor implements EventListenerObject {
     return [{ kind: WmCommandKind.Focus, id: hit.windowId }]
   }
 
-  #drop(gesture: HeldGesture, at: Point): void {
+  #drop(gesture: HeldGesture, event: PointerEvent): void {
     this.#cancelReleaseCheck(gesture)
     const { window, windowId } = gesture
     this.#gesture = null
     this.#suppressClickIn = windowId
-    window.move(at)
+    if (event.buttons === 0) this.#releaseCapture()
+    window.move(dragPoint(event))
     window.drop()
   }
 

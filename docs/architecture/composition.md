@@ -170,6 +170,29 @@ A custom view subscribes to `engine.frame` with its own signal, then draws `engi
 
 The [switching example](../../tests/consumers/switch.ts) releases the whole output to lend the same clients to tabs, then attaches the phone picker. Only the browser tests build these examples. Switching presentation sends no `AttachOutput`, `MoveToOutput` or `DetachOutput` command. Those commands change which logical outputs exist and where windows live.
 
+## Move a terminal between desktops
+
+In Desktop mode, choose **Waffle OS → Open desktop**. The new window has its own layout and terminal button. Choose **Move to…** on either toolbar to move the selected terminal immediately. Closing the second window returns its terminals to Main. Keep Main open while you work.
+
+You can also drag a terminal by its title. Move the pointer across each desktop so the browser can report where it sits on screen. The outline appears when the window manager can identify one destination. Floating keeps the point you grabbed within the available work area. Scroll and Tile place the terminal with their usual layout rules. Escape cancels the move. If the browser hides coordinates or the windows overlap at the drop point, use **Move to…**.
+
+### Replace the desktop controls
+
+Bind a launcher button to `bind.openDesktop(button)`. The launcher closes first and opens the window during the same activation. The top bar and empty hint builders run once per desktop. Create elements with `slot.ownerDocument`. Use `model.secondaryName` to label a secondary and omit the main launcher, Console and clipboard controls there. New terminal and layout controls act on their own desktop.
+
+Each entry in `model.destinations`, when present, has an `id`, a `name` and a `move()` action. Render the current list and discard old actions when it changes. An action only applies to the terminal mount and destination it was created for. The optional `dragHint` describes how to make a drag available. The [alternate controls](../../tests/consumers/modes.ts) use buttons for the same destinations as the stock chooser.
+
+### Connect a second output
+
+Use one engine and one `WmViews`. Dispatch `AttachOutput` for the new desktop, then call `views.attachOutput` and `output.present` in its document. The `onNewTerminal` callback receives the output ID. The stock shell keeps Console, the phone picker and Wayland clients on Main.
+
+- Supply `readViewport` for each output. An `OutputViewport` describes its visible area, document lifetime, revision and measured position with error bounds. Return an uncertain placement until you can map both axes. Invalidate measurements when the window moves or the viewport changes. CSS coordinates and canvas pixel density are separate.
+- Use `canTransfer` to check the exact client and mount. On a confirmed drop, `onOutputDrop` receives an `OutputDrop`. Its `corner` is in the destination's CSS pixels or `null` for automatic placement. The preview never owns input.
+- Prepare the new presentation in a concealed, measurable mount. Recheck `drop.valid()` before unregistering the original. Pass that element to `views.unregisterMount(id, original)`. Dispatch `MoveToOutput` and any floating placement together, flush the frame, register the new element and call `views.refreshMount(id, element)`. Reveal only after the live client has painted at its final size. A newer selection or edit keeps focus.
+- When a document disappears, call `output.retireDocument()` before aborting either binding signal. It leaves the focused subtree intact during page exit. Retire input and unregister each expected old mount. Dispatch `DetachOutput` once, flush the frame, then register and refresh the replacements on Main. If unregistration or refresh returns false, recheck which client owns the mount before continuing. Use the ordinary output signal to dispose a view in a document that stays open.
+
+The [stock shell](../../src/ui/terminal-transfer.ts) keeps one terminal and process through each move. The [browser tests](../../tests/e2e/multi-desktop.spec.ts) check the same shell variable, process ID, pixels and keyboard input after each crossing.
+
 ## Keyboard and focus
 
 The second argument of `focusChanged` and `focusRefreshed` tells you whether a focus command selected that client. Always keep the logical selection current. When a client opens or closes automatically, preserve focus in an outside editor. An explicit selection such as a title press can bring typing back into the selected client. Removing a client also retires its focus request, even if another client takes the same ID in that batch. In Console mode, `focusChanged(null, true)` means the user stepped to the console. An automatic fallback or a layer taking focus reports `false` for the second argument.
@@ -287,13 +310,13 @@ A launcher can mount items only while `launcherOpen` is true. Release each bindi
 
 A native field or editable region in a mode slot keeps focus when the first terminal opens or a Wayland window appears. The bar can show the newly selected window while the field still takes typing. Selecting a window or asking for a new terminal transfers typing to it. Escape from a launcher search field returns typing to the selected client. An editor outside the closing menu keeps its focus.
 
-| Part                  | Bindings and behavior                                                                                                                                                                                                                                                              |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultTopBar`       | `toggleLauncher`, `toggleConsole`, `newTerminal`, `toggleOverview`, `exitFullscreen`, `setLayout(button, layout)` and `confirmClipboard`. Toggles count as inside their layers. Use `title` for the focused window and `frontTitle` for the app behind the overview.               |
-| `defaultLauncher`     | `newTerminal`, `toggleConsole`, `setLayout(button, layout)`, `setCardLook(button, look)`, `reboot` and `powerOff`. The hosted shortcuts move focus with arrows, Home and End. The launcher closes before running a choice. Use `phone` to choose between picker looks and layouts. |
-| `defaultEmptyHint`    | `newTerminal` hands typing to the opening window. The hint appears only on a live desktop with no windows.                                                                                                                                                                         |
-| `defaultConsolePanel` | `close` and `focusConsole` work while the panel is open. The stock toggle lives in the bar, so the default needs no slot. Keep added controls clear of terminal text.                                                                                                              |
-| `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Kiosk cycling stays with the window manager.                                                   |
+| Part                  | Bindings and behavior                                                                                                                                                                                                                                                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultTopBar`       | `toggleLauncher`, `toggleConsole`, `newTerminal`, `toggleOverview`, `exitFullscreen`, `setLayout(button, layout)` and `confirmClipboard`. Toggles count as inside their layers. Use `title` for the focused window and `frontTitle` for the app behind the overview.                              |
+| `defaultLauncher`     | `openDesktop`, `newTerminal`, `toggleConsole`, `setLayout(button, layout)`, `setCardLook(button, look)`, `reboot` and `powerOff`. The hosted shortcuts move focus with arrows, Home and End. The launcher closes before running a choice. Use `phone` to choose between picker looks and layouts. |
+| `defaultEmptyHint`    | `newTerminal` hands typing to the opening window. The hint appears only on a live desktop with no windows.                                                                                                                                                                                        |
+| `defaultConsolePanel` | `close` and `focusConsole` work while the panel is open. The stock toggle lives in the bar, so the default needs no slot. Keep added controls clear of terminal text.                                                                                                                             |
+| `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Kiosk cycling stays with the window manager.                                                                  |
 
 The host keeps the chosen picker look across view changes. Pass `cardLook` and `onCardLookChange` at creation to supply a preference and remember later choices. Only the bundled page reads the query and browser storage.
 

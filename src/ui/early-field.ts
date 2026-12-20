@@ -70,10 +70,11 @@ export class EarlyField {
     readonly mount: HTMLElement,
     input: EarlyInput,
     inputEnabled?: () => boolean,
+    acceptsEdit?: () => boolean,
   ) {
     const field = createField(mount.ownerDocument)
-    this.#enabled = () => !this.#removed && (inputEnabled?.() ?? true)
-    this.#typing = bindTyping(field, this.#enabled)
+    this.#enabled = () => !this.#typing.signal.aborted && (inputEnabled?.() ?? true)
+    this.#typing = bindTyping(field, () => this.#enabled() && (acceptsEdit?.() ?? true))
     const { signal } = this.#typing
     field.addEventListener(FieldEvent.KeyDown, (event) => this.#key(event), { signal })
     field.addEventListener(FieldEvent.BeforeInput, (event) => this.#delete(event), { signal })
@@ -92,8 +93,14 @@ export class EarlyField {
     if (this.#enabled()) this.#field.focus({ preventScroll: true })
   }
 
+  /** Release listeners in a disappearing window without blurring or removing its active field. */
+  retireDocument(): void {
+    this.#typing.dispose()
+  }
+
   /** Drop the unfinished edit, keeping everything already accepted for handoff. */
   retireInput(): void {
+    if (this.#typing.signal.aborted) return
     this.#composing = false
     this.#field.value = ''
     this.#typing.retire()
@@ -112,6 +119,7 @@ export class EarlyField {
 
   remove(): void {
     this.#removed = true
+    if (this.#typing.signal.aborted) return
     this.#typing.dispose()
     this.#field.remove()
   }

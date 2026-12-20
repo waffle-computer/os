@@ -5,6 +5,7 @@ import { connectInput, type TerminalPort } from './input'
 
 const BULK = 4096
 const DENY = 'denied'
+const READY = 'ready'
 
 interface Callbacks extends TerminalPort {
   readonly styles?: TerminalStyles
@@ -14,11 +15,28 @@ interface Callbacks extends TerminalPort {
 function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, unbind: () => void) {
   const { columns, rows } = terminal.geometry()
   callbacks.resize(columns, rows)
-  const size = terminal.onResize((event) => callbacks.resize(event.cols, event.rows))
+  let previousCols = columns
+  let previousRows = rows
+  const size = terminal.onResize(({ cols, rows }) => {
+    if (cols === previousCols && rows === previousRows) return
+    previousCols = cols
+    previousRows = rows
+    callbacks.resize(cols, rows)
+  })
   const input = connectInput(terminal, callbacks)
   return {
     ...input,
-    mount,
+    get mount() {
+      return mount
+    },
+    async moveTo(parent: HTMLElement, signal: AbortSignal) {
+      await terminal.moveTo(parent, { signal })
+      mount = parent
+    },
+    async prepare() {
+      if ((await terminal.prepareSurface()) !== READY)
+        throw new Error('Terminal surface unavailable')
+    },
     geometry: () => terminal.geometry(),
     clear: () => {
       input.keys.reset()

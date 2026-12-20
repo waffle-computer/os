@@ -13,6 +13,7 @@ import {
   ShellMode,
   validateTitleBarHeight,
   WindowKind,
+  type OutputDrop,
   type LayoutModeValue,
   type KeyboardClient,
   type LayerEntry,
@@ -330,7 +331,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       terminals: this.#terminals,
       bar: this.#bar,
       signal,
-      newTerminal: () => (signal.aborted ? Promise.resolve(null) : this.#terminals.open()),
+      newTerminal: (output) =>
+        signal.aborted ? Promise.resolve(null) : this.#terminals.open(output),
       confirmClipboard: () => {
         if (!signal.aborted) void this.#compositor?.confirmPendingClipboardExport()
       },
@@ -467,8 +469,16 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#compositor?.handleWindowHeld(id)
   }
 
-  newTerminal(): void {
-    this.#ui?.newTerminal()
+  canTransfer(id: string, mount: HTMLElement): boolean {
+    return this.#terminals?.transfers.available(id, mount) ?? false
+  }
+
+  outputDrop(drop: OutputDrop): void {
+    this.#terminals?.transfers.drop(drop)
+  }
+
+  newTerminal(output: string): void {
+    this.#ui?.newTerminal(output)
   }
 
   toggleConsole(): void {

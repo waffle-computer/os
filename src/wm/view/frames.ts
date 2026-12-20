@@ -19,12 +19,13 @@ import {
   type PartHit,
   type WmPartValue,
 } from '../sensors/parts'
-import type { HeldWindow } from '../sensors/pointer'
+import type { OutputDrag } from './output-drag'
+import type { DragPoint, HeldWindow } from '../sensors/pointer'
 import type { HostedKeys } from '../sensors/shortcuts'
 import { describeReport } from './announce'
 import { updateCoverage } from './coverage'
 import { WindowMotion, WindowMotionConst, type Offset } from './motion'
-import type { WmParts } from './attachment'
+import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
 import { PhoneView, type PhoneClock } from './phone'
@@ -317,6 +318,24 @@ export class FrameView {
     root.append(layer)
   }
 
+  get layer(): HTMLElement {
+    return this.#layer
+  }
+
+  get activeId(): string | null {
+    return this.#output?.activeId ?? null
+  }
+
+  mounted(id: string, expected: HTMLElement): boolean {
+    const nodes = this.#frames.get(id)
+    return (
+      nodes?.mount === expected &&
+      !nodes.retired &&
+      expected.parentElement === nodes.body &&
+      expected.isConnected
+    )
+  }
+
   present({ footer, picker }: WmParts, look: CardLookValue, signal: AbortSignal): void {
     const layer = this.#layer
     const actions = this.#actions
@@ -419,7 +438,12 @@ export class FrameView {
    * Picks up window `id` for the pointer that pressed it at `press` and is at `pointer` now, both
    * on the page; `null` when it can't move where it is.
    */
-  lift(id: string, press: Point, pointer: Point): HeldWindow | null {
+  lift(
+    id: string,
+    press: Point,
+    pointer: DragPoint,
+    crossing: OutputDrag | null,
+  ): HeldWindow | null {
     const frame = this.#frame
     const nodes = this.#frames.get(id)
     if (!this.#hint || !frame || !nodes?.view || this.#drag || !draggable(frame, id)) return null
@@ -432,6 +456,7 @@ export class FrameView {
     const drag = new WindowDrag({
       id,
       element,
+      crossing,
       layer,
       origin: { x: origin.left, y: origin.top },
       scroll,
@@ -468,7 +493,7 @@ export class FrameView {
       get held() {
         return holds()
       },
-      move: whileHeld((pointer: Point) => drag.move(pointer)),
+      move: whileHeld((pointer: DragPoint) => drag.move(pointer)),
       drop: whileHeld(() => this.#drop(drag)),
       putBack: whileHeld(() => this.#land(drag)),
     }
@@ -476,6 +501,16 @@ export class FrameView {
 
   /** Lets the window go where it is, with one command if that changes anything. */
   #drop(drag: WindowDrag): void {
+    if (this.#frames.get(drag.id)?.retired) return this.#land(drag)
+    const crossing = drag.crossing
+    if (crossing && !crossing.local) {
+      const deliver = crossing.release()
+      if (this.#drag !== drag) return
+      this.#land(drag)
+      deliver?.()
+      return
+    }
+    if (crossing && !crossing.confirmLocal()) return this.#land(drag)
     if (!this.#letGo(drag)) return
     const { target } = drag
     if (target) this.#actions.run([target])
@@ -750,7 +785,7 @@ export class FrameView {
 
   #build(view: WindowView): FrameNodes | undefined {
     const mount = this.#mounts.get(view.id)
-    if (!mount) return undefined
+    if (!mount || mount.ownerDocument !== this.#doc) return undefined
     const nodes = buildFrame(this.#doc, view, mount)
     this.#frames.set(view.id, nodes)
     this.#layer.insertBefore(nodes.frame, this.#phone?.handle ?? null)
@@ -766,7 +801,15 @@ export class FrameView {
       // A card already left (flicked away, or out of the overview): no fade where it was.
       this.#motion.stop(nodes.frame)
       nodes.decoration?.retire()
-      if (this.#placing !== pass || !nodes.view?.visible || !this.#phone || this.#phone.posed(id)) {
+      // A relocated window is still live elsewhere. Only a closing client can fade here.
+      const moved = this.#frame?.windows.has(id)
+      if (
+        moved ||
+        this.#placing !== pass ||
+        !nodes.view?.visible ||
+        !this.#phone ||
+        this.#phone.posed(id)
+      ) {
         detach(nodes)
         continue
       }
@@ -782,6 +825,7 @@ export class FrameView {
     const nodes = this.#frames.get(id)
     if (nodes?.mount !== mount) return
     nodes.retired = true
+    if (this.#drag?.id === id) this.#drag.crossing?.end()
     const decoration = nodes.decoration
     try {
       this.#phone?.retireMount(id)
@@ -796,7 +840,7 @@ export class FrameView {
     const hit = this.#targets.hit(target)
     if (!hit) return null
     const nodes = this.#frames.get(hit.windowId)
-    return nodes && nodes.mount === this.#mounts.get(hit.windowId) ? hit : null
+    return nodes && !nodes.retired && nodes.mount === this.#mounts.get(hit.windowId) ? hit : null
   }
 
   #onClick(event: MouseEvent): void {
@@ -828,6 +872,7 @@ export class FrameView {
 
   /** Keep live mounts and their last positions while the output has no presentation. */
   #pause(): void {
+    if (this.#lifetime.reason === DOCUMENT_RETIRED) return this.#retireDocument()
     const phone = this.#phone
     this.#phone = null
     this.#presentation = null
@@ -854,8 +899,29 @@ export class FrameView {
     if (this.#frames.size > 0) this.#actions.layoutApplied()
   }
 
+  /** Hiding, disabling or removing a focused field's ancestors during pagehide can
+   * crash WebKit. Quiesce the presentation and let document destruction remove them. */
+  #retireDocument(): void {
+    this.#placing = null
+    this.#presentation = null
+    const drag = this.#drag
+    this.#drag = null
+    drag?.stop()
+    this.#phone?.retireDocument()
+    this.#phone = null
+    this.#hint?.dispose()
+    this.#hint = null
+    for (const nodes of this.#frames.values()) {
+      this.#motion.forget(nodes.frame)
+      nodes.decoration?.dispose()
+    }
+    this.#motion.finishExits()
+    if (drag) this.#actions.held(null)
+  }
+
   dispose(): void {
     this.#placing = null
+    if (this.#lifetime.reason === DOCUMENT_RETIRED) return this.#frames.clear()
     for (const nodes of this.#frames.values()) detach(nodes)
     this.#frames.clear()
     this.#layer.remove()

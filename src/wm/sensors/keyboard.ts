@@ -8,7 +8,7 @@ import {
 } from '../contract'
 import { WmCommandKind, type WmCommand } from '../engine/commands'
 import type { LayerEntry } from '../engine/layers'
-import type { ShellModeValue } from '../engine/model'
+import { MAIN_OUTPUT, ShellMode, type ShellModeValue } from '../engine/model'
 import { KeyForwardResult, type KeyForwardResultValue } from '../input'
 import type { LayerElements } from './layers'
 import type { SensorEngine } from './pointer'
@@ -67,6 +67,9 @@ export interface CancellableDrag {
 export interface KeyboardRouterOptions {
   readonly engine: RouterEngine
   readonly output: string
+  readonly local: (id: string) => boolean
+  /** The presented front terminal containing this field, when outputs share focus. */
+  readonly frontTerminal: (field: Element) => string | null
   readonly roots: readonly HTMLElement[]
   readonly pageKeys: boolean
   readonly layers: LayerElements
@@ -160,12 +163,13 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #onKeyDown(event: KeyboardEvent): void {
-    if (isComposing(event)) return
+    if (isComposing(event) || !this.#doc.hasFocus()) return
     if (this.#isUnlockEscape(event)) {
       this.#dispatcher.cancel(END_CHORD)
       if (this.#owns(this.#doc.pointerLockElement)) this.#toClient(event, this.#focusedClient())
       return
     }
+    if (!this.#restoreTerminalFocus(event)) return
     const client = this.#focusedClient()
     const guest = client?.acceptsInput(event.target) ?? false
     const owned = guest || this.#owns(event.target)
@@ -176,6 +180,27 @@ export class KeyboardRouter implements EventListenerObject {
     // A claimed binding has already been prevented and stopped by the dispatcher.
     if (this.#dispatcher.claimKeybinding(event)) return
     if (guest) this.#toClient(event, client)
+  }
+
+  /** Returning to a document can leave its field active without another focusin.
+   * Select it before matching shortcuts or passing this very key to the terminal. */
+  #restoreTerminalFocus(event: KeyboardEvent): boolean {
+    if (!event.isTrusted || event.repeat || this.#doc.pointerLockElement) return true
+    const field = this.#doc.activeElement
+    if (!field || field !== event.target) return true
+    const { engine, frontTerminal } = this.#options
+    const id = frontTerminal(field)
+    if (id === null || id === engine.focusedId) return true
+    if (engine.shell !== ShellMode.Desktop || engine.layers.some((layer) => layer.holdsFocus))
+      return true
+    engine.run([{ kind: WmCommandKind.Focus, id }])
+    // Focus effects can synchronously replace this presentation or the field.
+    return (
+      engine.focusedId === id &&
+      this.#doc.hasFocus() &&
+      this.#doc.activeElement === field &&
+      frontTerminal(field) === id
+    )
   }
 
   /** Escape under a page Pointer Lock unlocks it; only the locked client also sees it. */
@@ -208,7 +233,7 @@ export class KeyboardRouter implements EventListenerObject {
       this.#consume(event)
       return true
     }
-    if (!owned) return false
+    if (!owned || this.#options.output !== MAIN_OUTPUT) return false
     const { engine } = this.#options
     if (!engine.layers.some((layer) => layer.dismissOnEscape)) return false
     this.#consume(event)
@@ -226,6 +251,7 @@ export class KeyboardRouter implements EventListenerObject {
   }
 
   #onKeyUp(event: KeyboardEvent): void {
+    if (!this.#doc.hasFocus()) return
     if (this.#consumedCodes.delete(event.code)) {
       consume(event)
       return
@@ -242,25 +268,33 @@ export class KeyboardRouter implements EventListenerObject {
     this.#consumedCodes.add(event.code)
   }
 
+  #localFocus(): string | null {
+    const { engine, local } = this.#options
+    const id = engine.focusedId
+    return id !== null && local(id) ? id : null
+  }
+
   #focusedClient(): KeyboardClient | null {
     const { engine } = this.#options
-    const focused = engine.focusedId === null ? undefined : engine.get(engine.focusedId)
+    const id = this.#localFocus()
+    const focused = id === null ? undefined : engine.get(id)
     if (focused?.kind !== WindowKind.Wayland) return null
     return this.#options.client()
   }
 
   #handlers(): WmHandlers {
-    const { onNewTerminal, onToggleConsole, onToggleOverview } = this.#options
+    const { onNewTerminal, onToggleConsole, onToggleOverview, output } = this.#options
+    const main = output === MAIN_OUTPUT
     const run = (command: () => WmCommand | null) => once(() => this.#run(command()))
     const arrange = ARRANGE_ENTRIES.map((entry) => [entry.id, run(() => this.#arrange(entry))])
     return {
       ...Object.fromEntries(arrange),
       [WmShortcut.NewTerminal]: once(() => onNewTerminal()),
-      [WmShortcut.ToggleConsole]: once(() => onToggleConsole()),
-      [WmShortcut.ToggleOverview]: (event) => !event.input?.repeat && onToggleOverview(),
+      [WmShortcut.ToggleConsole]: main ? once(onToggleConsole) : () => false,
+      [WmShortcut.ToggleOverview]: (event) => main && !event.input?.repeat && onToggleOverview(),
       [WmShortcut.CloseFocused]: run(() => this.#closeFocused()),
-      [WmShortcut.FocusPrev]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: -1 })),
-      [WmShortcut.FocusNext]: run(() => ({ kind: WmCommandKind.FocusAdjacent, delta: 1 })),
+      [WmShortcut.FocusPrev]: run(() => this.#adjacent(-1)),
+      [WmShortcut.FocusNext]: run(() => this.#adjacent(1)),
       [WmShortcut.CycleLayout]: run(() => this.#nextLayout()),
       [WmShortcut.ToggleMaximize]: run(() => this.#toggle(WindowStateKey.Maximized)),
       [WmShortcut.ToggleFullscreen]: run(() => this.#toggle(WindowStateKey.Fullscreen)),
@@ -273,16 +307,23 @@ export class KeyboardRouter implements EventListenerObject {
 
   #arrange(entry: ArrangeEntry): WmCommand | null {
     const target = this.#options.arrangeTarget()
-    return target === null ? null : entry.command(target)
+    return target !== null && this.#options.local(target) ? entry.command(target) : null
+  }
+
+  #adjacent(delta: -1 | 1): WmCommand | null {
+    const { engine, output } = this.#options
+    if (engine.shell === ShellMode.Console && output !== MAIN_OUTPUT) return null
+    if (engine.shell !== ShellMode.Console && this.#localFocus() === null) return null
+    return { kind: WmCommandKind.FocusAdjacent, delta }
   }
 
   #closeFocused(): WmCommand | null {
-    const focused = this.#options.engine.focusedId
+    const focused = this.#localFocus()
     return focused === null ? null : { kind: WmCommandKind.Close, id: focused }
   }
 
   #toggle(state: WindowStateKeyValue): WmCommand | null {
-    const focused = this.#options.engine.focusedId
+    const focused = this.#localFocus()
     if (focused === null) return null
     return { kind: WmCommandKind.ToggleState, id: focused, state }
   }

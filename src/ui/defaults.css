@@ -367,3 +367,32 @@
     transform: scale(0.97);
   }
 }
+.wos-desktop-name {
+  padding: 0 8px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.wos-move-terminal {
+  width: 100px;
+  color: #dcdfea;
+  background-color: #232835;
+}
+.wos-secondary-bar .wos-top-layouts {
+  display: flex;
+}
+.wos-top-bar:has(.wos-move-terminal),
+.wos-secondary-bar {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.wos-terminal-recovery {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font:
+    13px/1.4 system-ui,
+    sans-serif;
+  color: #dcdfea;
+}

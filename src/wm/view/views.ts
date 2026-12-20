@@ -1,31 +1,45 @@
-import { DEFAULT_CARD_LOOK, type CardLookValue, type ResizeEdgeValue } from '../contract'
+import {
+  DEFAULT_CARD_LOOK,
+  WindowKind,
+  type CardLookValue,
+  type ResizeEdgeValue,
+  type WindowRect,
+} from '../contract'
 import type { ArrangeReport, RefusalValue } from '../engine/arrange'
 import { WmCommandKind, type ArrangeCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
+import type { Point } from '../engine/geometry'
 import type { WmFrame } from '../engine/frame'
 import { MAIN_OUTPUT } from '../engine/model'
 import type { FrameClock, OutputStore } from '../engine/output'
 import type { Platform } from '@shaulavo/hotkeys'
 import { KeyboardRouter, type KeyboardClient, type RouterEngine } from '../sensors/keyboard'
 import { LayerElements, LayerSensor } from '../sensors/layers'
-import { PointerSensor, type PointerWindows, type SensorTimers } from '../sensors/pointer'
+import {
+  PointerSensor,
+  type DragPoint,
+  type PointerWindows,
+  type SensorTimers,
+} from '../sensors/pointer'
 import { Keymap, type HostedKeys } from '../sensors/shortcuts'
 import { attach, presentations, type WmOutput } from './attachment'
+import { bounds, OutputDrag, type OutputDragOptions } from './output-drag'
 import { FrameView, type WindowPlace } from './frames'
 
 export interface ViewEngine extends RouterEngine {
   readonly frame: OutputStore<WmFrame>
   /** Why `run` would refuse `command` now, or `null` when it would not. */
   check(command: ArrangeCommand): RefusalValue | null
+  previewFloating(id: string, destination: string, corner: Point): WindowRect | null
 }
 
-export interface WmViewsOptions {
+export interface WmViewsOptions extends OutputDragOptions {
   readonly engine: ViewEngine
   readonly clock: FrameClock
   /** The focused Wayland client's keyboard, when a compositor runs. */
   readonly client: () => KeyboardClient | null
-  readonly onNewTerminal: () => void
+  readonly onNewTerminal: (output: string) => void
   /** Shows or hides the `/dev/console` panel (Desktop mode chord). */
   readonly onToggleConsole: () => void
   /**
@@ -74,7 +88,7 @@ export class WmViews {
   readonly keymap: Keymap
   readonly #options: WmViewsOptions
   readonly #mounts = new Map<string, HTMLElement>()
-  readonly #registered = new WeakSet<HTMLElement>()
+  readonly #registered = new WeakMap<HTMLElement, object>()
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
@@ -96,15 +110,38 @@ export class WmViews {
       throw new Error(`Mount or window already registered: ${id}`)
     }
     this.#mounts.set(id, element)
-    this.#registered.add(element)
+    this.#registered.set(element, {})
   }
 
-  /** …and unregister it after `RemoveWindow`. */
-  unregisterMount(id: string, element: HTMLElement): void {
-    if (this.#mounts.get(id) !== element) return
+  mountOf(id: string): HTMLElement | undefined {
+    return this.#mounts.get(id)
+  }
+
+  /** Mount after the engine has moved the window, even if effects already flushed that frame. */
+  refreshMount(id: string, expected: HTMLElement): boolean {
+    const registration = this.#registered.get(expected)
+    const { engine } = this.#options
+    const output = engine.get(id)?.output
+    if (!registration || output === undefined || this.mountOf(id) !== expected) return false
+    const view = this.#views.get(output)
+    if (!view || view.layer.ownerDocument !== expected.ownerDocument) return false
+    const current = () =>
+      this.#registered.get(expected) === registration &&
+      this.#views.get(output) === view &&
+      engine.get(id)?.output === output
+    engine.frame.flush()
+    if (!current()) return false
+    view.render(engine.frame.get(), true)
+    return current() && view.mounted(id, expected)
+  }
+
+  /** Retire only the expected registration. Disposers may register its successor. */
+  unregisterMount(id: string, element: HTMLElement): boolean {
+    if (this.#mounts.get(id) !== element) return false
     this.#mounts.delete(id)
     this.#registered.delete(element)
     for (const view of this.#views.values()) view.retireMount(id, element)
+    return true
   }
 
   registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void {
@@ -204,7 +241,7 @@ export class WmViews {
             { kind: WmCommandKind.Focus, id },
             { kind: WmCommandKind.ToggleState, id, state },
           ]),
-        newTerminal: () => this.#options.onNewTerminal(),
+        newTerminal: () => this.#options.onNewTerminal(outputId),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
       },
@@ -220,11 +257,11 @@ export class WmViews {
 
   /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
   adopt(windowId: string, edge: ResizeEdgeValue | null): boolean {
-    for (const sensors of this.#documents.values()) {
-      if (!sensors.signal.aborted && sensors.pointer.pointerDown)
-        return sensors.pointer.adopt(windowId, edge)
-    }
-    return false
+    const mount = this.#mounts.get(windowId)
+    if (!mount) return false
+    const sensors = this.#documents.get(mount.ownerDocument)
+    if (!sensors || sensors.signal.aborted || !sensors.pointer.pointerDown) return false
+    return sensors.pointer.adopt(windowId, edge)
   }
 
   #bindDocument(
@@ -236,7 +273,7 @@ export class WmViews {
     pageKeys: boolean,
   ): HostedKeys {
     const { engine, clock } = this.#options
-    new LayerSensor(doc, engine, this.layerElements, signal)
+    if (outputId === MAIN_OUTPUT) new LayerSensor(doc, engine, this.layerElements, signal)
     const timers = this.#options.timers ?? windowTimers(doc)
     const windows = this.#pointerWindows(view, signal)
     const pointer = new PointerSensor(doc, { engine, windows, clock, timers }, signal)
@@ -245,6 +282,23 @@ export class WmViews {
       {
         engine,
         output: outputId,
+        local: (id) => {
+          const mount = this.#mounts.get(id)
+          return (
+            mount !== undefined && engine.get(id)?.output === outputId && view.mounted(id, mount)
+          )
+        },
+        frontTerminal: (field) => {
+          if (signal.aborted || this.#views.size < 2) return null
+          const id = view.activeId
+          const frame = engine.frame.get()
+          if (id === null || frame.outputs.get(outputId)?.activeId !== id) return null
+          const win = frame.windows.get(id)
+          if (win?.kind !== WindowKind.Terminal || win.output !== outputId || !win.visible)
+            return null
+          const mount = this.#mounts.get(id)
+          return mount?.contains(field) && view.mounted(id, mount) ? id : null
+        },
         roots,
         pageKeys,
         layers: this.layerElements,
@@ -257,9 +311,9 @@ export class WmViews {
             cancel: () => view.cancelGestures(),
           },
         ],
-        client: this.#options.client,
+        client: outputId === MAIN_OUTPUT ? this.#options.client : () => null,
         keymap: this.keymap,
-        onNewTerminal: this.#options.onNewTerminal,
+        onNewTerminal: () => this.#options.onNewTerminal(outputId),
         onToggleConsole: this.#options.onToggleConsole,
         onToggleOverview: this.#options.onToggleOverview,
         arrangeTarget: () => this.#arrangeTarget(view, signal),
@@ -297,11 +351,56 @@ export class WmViews {
         // A window is picked up from where it is now, not from where it was a frame ago.
         output.flush()
         if (signal.aborted || view.hit(hit.element) !== hit) return null
-        return view.lift(hit.windowId, press, pointer)
+        const crossing = this.#crossing(hit.windowId, pointer)
+        if (signal.aborted || view.hit(hit.element) !== hit) {
+          crossing?.end()
+          return null
+        }
+        const held = view.lift(hit.windowId, press, pointer, crossing)
+        if (!held) crossing?.end()
+        return held
       },
       pressed: () => view.holdStrip(),
       released: (panned) => view.releaseStrip(panned),
     }
+  }
+
+  #crossing(windowId: string, pointer: DragPoint): OutputDrag | null {
+    if (this.#views.size < 2 || pointer.screenX === undefined) return null
+    const { engine, canTransfer, readViewport, onOutputDrop } = this.#options
+    const mount = this.mountOf(windowId)
+    const win = engine.get(windowId)
+    if (!mount || !onOutputDrop || win?.kind !== WindowKind.Terminal) return null
+    const registration = this.#registered.get(mount)
+    // A read can synchronously retire an attachment. Keep the original set for this gesture.
+    const attached = Array.from(this.#views, ([id, view]) => ({
+      id,
+      layer: view.layer,
+      binding: this.#documents.get(view.layer.ownerDocument)?.signal,
+      rect: bounds(view.layer),
+    }))
+    const stages = attached.map((stage) => ({ ...stage, sample: readViewport?.(stage.id) }))
+    const registered = () =>
+      mount.isConnected &&
+      this.#registered.get(mount) === registration &&
+      stages.length === this.#views.size &&
+      stages.every((stage) => this.#views.get(stage.id)?.layer === stage.layer)
+    const source = stages.find((stage) => stage.id === win.output)
+    if (!source) return null
+    return new OutputDrag(
+      {
+        source,
+        windowId,
+        mount,
+        engine,
+        stages,
+        registered,
+        readViewport,
+        onOutputDrop,
+        canTransfer,
+      },
+      pointer,
+    )
   }
 
   /** The card with keyboard focus in an open phone overview, or else the focused window. */

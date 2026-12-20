@@ -31,9 +31,9 @@ let built: Promise<string> | undefined
 
 let shell: Promise<string> | undefined
 
-export async function shellConsumer(page: Page, mode?: ShellModeValue) {
+export async function shellConsumer(page: Page, mode?: ShellModeValue, times?: number) {
   const code = await (shell ??= bundle('tests/consumers/shell.ts'))
-  await shellOptions(page, code, 'presenters.shell()', mode)
+  await shellOptions(page, code, 'presenters.shell()', mode, times)
 }
 
 export async function promptConsumer(page: Page, mode?: ShellModeValue) {

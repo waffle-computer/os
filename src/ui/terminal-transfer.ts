@@ -1,0 +1,406 @@
+import type { View } from '../terminal/terminal'
+import {
+  DestinationKind,
+  MAIN_OUTPUT,
+  Presentation,
+  WmCommandKind,
+  type OutputDrop,
+  type WmCommand,
+} from '../wm'
+import type { EarlyField } from './early-field'
+import type { DesktopOutput } from './shell/outputs'
+import type { ShellWm } from './shell/wm'
+
+const MOUNT_CLASS = 'wos-terminal-mount'
+const STAGING = 'is-staging'
+const COVERED = 'is-covered'
+
+export function terminalMount(doc: Document, id: string) {
+  const mount = doc.createElement('div')
+  mount.className = MOUNT_CLASS
+  mount.dataset.terminalId = id
+  return mount
+}
+
+/** The presentation fields on the running terminal record. */
+export interface TerminalClient {
+  readonly id: string
+  mount: HTMLElement
+  field: EarlyField | undefined
+  view: View | undefined
+  move?: Move
+  placeholder?: HTMLElement
+}
+
+interface Move {
+  readonly owner: AbortController
+  readonly source: DesktopOutput
+  readonly target: DesktopOutput
+  readonly original: HTMLElement
+  readonly candidate: HTMLElement
+  readonly drop?: OutputDrop
+  readonly recovery: boolean
+  focus: boolean
+}
+
+function stage(target: DesktopOutput) {
+  const mount = target.stage.ownerDocument.createElement('div')
+  mount.className = MOUNT_CLASS
+  mount.classList.add(COVERED)
+  mount.classList.add(STAGING)
+  mount.inert = true
+  target.stage.append(mount)
+  return mount
+}
+
+/** A hidden opener can retain the execution but cannot prepare the replacement surface yet. */
+function foreground(doc: Document, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const visible = Promise.withResolvers<void>()
+  const show = () => {
+    if (!doc.hidden) visible.resolve()
+  }
+  const cancel = () => visible.reject(signal.reason)
+  doc.addEventListener('visibilitychange', show, { signal })
+  signal.addEventListener('abort', cancel, { once: true })
+  return visible.promise.finally(() => {
+    signal.removeEventListener('abort', cancel)
+    doc.removeEventListener('visibilitychange', show)
+  })
+}
+
+/** A dead document cannot supply a frame to complete an outstanding preparation. */
+function prepare(view: View, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const lost = Promise.withResolvers<never>()
+  const cancel = () => lost.reject(signal.reason)
+  signal.addEventListener('abort', cancel, { once: true })
+  return Promise.race([view.prepare(), lost.promise]).finally(() =>
+    signal.removeEventListener('abort', cancel),
+  )
+}
+
+interface TransferHost extends Pick<ShellWm, 'engine' | 'views'> {
+  readonly outputs: Pick<ShellWm['outputs'], 'main' | 'get'>
+}
+
+/** Only the client record can authorize either half of a mount exchange. */
+export class TerminalTransfers {
+  readonly #listeners = new Set<() => void>()
+
+  constructor(
+    private readonly wm: TransferHost,
+    private readonly clients: ReadonlyMap<string, TerminalClient>,
+    private readonly enabled: () => boolean,
+  ) {}
+
+  subscribe(listener: () => void, signal: AbortSignal): void {
+    this.#listeners.add(listener)
+    signal.addEventListener('abort', () => this.#listeners.delete(listener), { once: true })
+  }
+
+  changed(): void {
+    for (const listener of this.#listeners) listener()
+  }
+
+  available(id: string, mount: HTMLElement): boolean {
+    const term = this.clients.get(id)
+    return (
+      term?.view !== undefined &&
+      !term.field &&
+      !term.move &&
+      !term.placeholder &&
+      term.mount === mount &&
+      this.wm.views.mountOf(id) === mount &&
+      this.enabled()
+    )
+  }
+
+  /** The chooser captures the client and exact mount, including across reboots and id reuse. */
+  choose(id: string, mount: HTMLElement, destination: DesktopOutput): void {
+    const { engine } = this.wm
+    const source = engine.get(id)?.output
+    if (
+      engine.focusedId === null ||
+      !source ||
+      source === destination.id ||
+      !this.available(id, mount)
+    )
+      return
+    if (!destination.current() || !this.#selected(source, id)) return
+    if (engine.focusedId !== id) engine.run([{ kind: WmCommandKind.Focus, id }])
+    this.#move(id, mount, source, destination)
+  }
+
+  #selected(output: string, id: string) {
+    const current = this.wm.engine.frame.get().outputs.get(output)
+    return current?.presentation === Presentation.Windows && current.recentIds[0] === id
+  }
+
+  drop(drop: OutputDrop): void {
+    const target = this.wm.outputs.get(drop.destination)
+    if (target) this.#move(drop.windowId, drop.mount, drop.source, target, drop)
+  }
+
+  #move(id: string, mount: HTMLElement, from: string, target: DesktopOutput, drop?: OutputDrop) {
+    const { engine, outputs } = this.wm
+    const source = outputs.get(from)
+    if (!source?.current() || !target.current() || source === target) return
+    if (drop && !drop.valid()) return
+    const term = this.clients.get(id)
+    if (!term || !this.available(id, mount) || engine.focusedId !== id || !this.#selected(from, id))
+      return
+    if (engine.get(id)?.output !== from || !source.stage.contains(mount)) return
+    void this.#start(term, source, target, drop)
+  }
+
+  async #start(
+    term: TerminalClient,
+    source: DesktopOutput,
+    target: DesktopOutput,
+    drop?: OutputDrop,
+  ) {
+    const view = term.view!
+    const move: Move = {
+      source,
+      target,
+      drop,
+      owner: new AbortController(),
+      original: term.mount,
+      candidate: stage(target),
+      recovery: Boolean(term.placeholder),
+      focus: this.wm.engine.focusedId === term.id,
+    }
+    term.move = move
+    this.#watchRequest(move)
+    this.changed()
+    let switched = false
+    try {
+      const doc = target.stage.ownerDocument
+      if (move.recovery && doc.hidden) await foreground(doc, move.owner.signal)
+      move.owner.signal.throwIfAborted()
+      await view.moveTo(move.candidate, move.owner.signal)
+      switched = true
+      if (!this.#owns(term, move)) return
+      view.covered()
+      this.#install(term, move)
+      await prepare(view, target.lifetime)
+      this.#confirm(term, move)
+      view.reveal()
+      move.candidate.classList.remove(COVERED)
+      move.candidate.inert = false
+      term.placeholder = undefined
+      this.#focus(term, move)
+    } catch {
+      if (!this.#owns(term, move)) return
+      if (switched) this.#park(term)
+      if (move.recovery) this.#retry(term)
+      else if (!term.placeholder) this.#focus(term, move)
+    } finally {
+      move.owner.abort()
+      if (term.mount !== move.candidate) move.candidate.remove()
+      if (this.#owns(term, move)) this.#finish(term, move)
+    }
+  }
+
+  #watchRequest(move: Move): void {
+    const cancel = () => {
+      move.focus = false
+      if (!move.recovery) move.owner.abort()
+    }
+    // An editor on any desktop can supersede a move between two others.
+    for (const id of this.wm.engine.frame.get().outputs.keys()) {
+      const output = this.wm.outputs.get(id)
+      if (!output) continue
+      const doc = output.stage.ownerDocument
+      const signal = AbortSignal.any([move.owner.signal, output.lifetime])
+      doc.addEventListener('pointerdown', cancel, { capture: true, signal })
+      doc.addEventListener('focusin', cancel, { capture: true, signal })
+      // During recovery the old field or the empty page can still receive a key.
+      // Only a new press or focus change there should override caret restoration.
+      if (!move.recovery || output !== move.target)
+        doc.addEventListener('keydown', cancel, { capture: true, signal })
+    }
+  }
+
+  #owns(term: TerminalClient, move: Move): boolean {
+    return this.clients.get(term.id) === term && term.move === move
+  }
+
+  #finish(term: TerminalClient, move: Move) {
+    term.move = undefined
+    if (term.placeholder && !move.recovery) this.recover(term)
+    this.changed()
+  }
+
+  #focus(term: TerminalClient, move: Move): void {
+    const { engine } = this.wm
+    if (!move.focus || !this.enabled() || engine.focusedId !== term.id) return
+    const doc = term.mount.ownerDocument
+    const active = doc.activeElement
+    if (
+      active &&
+      active !== doc.body &&
+      !term.mount.contains(active) &&
+      !move.target.stage.contains(active)
+    )
+      return
+    term.view?.focus()
+    if (
+      !move.recovery &&
+      term.mount === move.candidate &&
+      this.#owns(term, move) &&
+      engine.focusedId === term.id
+    )
+      doc.defaultView?.focus()
+  }
+
+  #install(term: TerminalClient, move: Move): void {
+    const { views, engine } = this.wm
+    const { target, source, drop, candidate } = move
+    if (!target.current() || !target.stage.contains(candidate)) throw new Error('Lost destination')
+    // Either read can discover a missed closure and detach the source synchronously.
+    const valid = source.current() && (!drop || drop.valid())
+    const returning = term.placeholder && target === this.wm.outputs.main
+    if (!returning && !valid) throw new Error('Stale drop')
+    const expected = returning ? term.placeholder : move.original
+    if (!expected || term.mount !== expected || !this.#owns(term, move))
+      throw new Error('Stale client')
+    if (!views.unregisterMount(term.id, expected)) throw new Error('Stale registration')
+    delete expected.dataset.terminalId
+    if (
+      !this.#owns(term, move) ||
+      !target.current() ||
+      term.mount !== expected ||
+      views.mountOf(term.id)
+    )
+      throw new Error('Retired client')
+    if (!returning) {
+      if (engine.get(term.id)?.output !== source.id) throw new Error('Lost source')
+      this.#relocate(term.id, target.id, drop?.corner)
+    }
+    if (!this.#owns(term, move) || term.mount !== expected) throw new Error('Replaced terminal')
+    candidate.dataset.terminalId = term.id
+    candidate.classList.remove(STAGING)
+    this.#register(term, candidate, target)
+    this.#confirm(term, move)
+  }
+
+  #relocate(id: string, output: string, corner?: OutputDrop['corner']) {
+    const commands: WmCommand[] = [{ kind: WmCommandKind.MoveToOutput, windowId: id, output }]
+    if (corner)
+      commands.push({
+        kind: WmCommandKind.Place,
+        id,
+        to: { kind: DestinationKind.Position, ...corner },
+      })
+    this.wm.engine.run(commands)
+    this.wm.engine.frame.flush()
+  }
+
+  #register(term: TerminalClient, mount: HTMLElement, target: DesktopOutput) {
+    const { engine, views } = this.wm
+    if (
+      !target.current() ||
+      this.clients.get(term.id) !== term ||
+      engine.get(term.id)?.output !== target.id
+    )
+      throw new Error('Lost placement')
+    views.registerMount(term.id, mount)
+    term.mount = mount
+    if (!views.refreshMount(term.id, mount)) throw new Error('Could not place terminal')
+  }
+
+  #confirm(term: TerminalClient, move: Move) {
+    const { target, candidate } = move
+    if (
+      !target.current() ||
+      !this.#owns(term, move) ||
+      this.wm.engine.get(term.id)?.output !== target.id ||
+      this.wm.views.mountOf(term.id) !== candidate ||
+      term.mount !== candidate ||
+      !target.stage.contains(candidate)
+    ) {
+      throw new Error('Terminal placement changed')
+    }
+  }
+
+  /** Invalidate before any disposer runs. Detach as a group to preserve WM focus history. */
+  lost(output: DesktopOutput): void {
+    const { engine } = this.wm
+    const returning: TerminalClient[] = []
+    for (const term of this.clients.values()) {
+      const move = term.move
+      if (move && (move.target === output || move.source === output)) move.owner.abort()
+      if (engine.get(term.id)?.output !== output.id) continue
+      this.#retireMount(term)
+      returning.push(term)
+    }
+    engine.afterRun(() => {
+      engine.run([{ kind: WmCommandKind.DetachOutput, id: output.id }])
+      engine.frame.flush()
+      for (const term of returning) this.#park(term)
+    })
+  }
+
+  #retireMount(term: TerminalClient) {
+    term.field?.retireDocument()
+    term.view?.retireRoute()
+    this.wm.views.unregisterMount(term.id, term.mount)
+  }
+
+  #park(term: TerminalClient): void {
+    const { engine, outputs, views } = this.wm
+    if (this.clients.get(term.id) !== term || !outputs.main.current()) return
+    if (term.placeholder === term.mount && views.mountOf(term.id) === term.mount)
+      return this.recover(term)
+    if (views.mountOf(term.id) === term.mount) this.#retireMount(term)
+    if (this.clients.get(term.id) !== term || views.mountOf(term.id)) return
+    const client = engine.get(term.id)
+    if (!client) return
+    if (client.output !== MAIN_OUTPUT) this.#relocate(term.id, MAIN_OUTPUT)
+    if (this.clients.get(term.id) !== term) return
+    const placeholder = outputs.main.stage.ownerDocument.createElement('div')
+    placeholder.className = 'wos-terminal-recovery'
+    placeholder.textContent = 'Returning terminal…'
+    term.placeholder = placeholder
+    this.#register(term, placeholder, outputs.main)
+    this.#releaseOldCaret(term)
+    this.recover(term)
+  }
+
+  /** Firefox can replay focusin on the opener's old field as the popup closes.
+   * Release only a background terminal's caret, leaving outside editors alone. */
+  #releaseOldCaret(term: TerminalClient): void {
+    if (this.wm.engine.focusedId !== term.id) return
+    const active = term.mount.ownerDocument.activeElement
+    if (!active || !('blur' in active) || typeof active.blur !== 'function') return
+    for (const other of this.clients.values()) {
+      if (other === term || other.placeholder || !other.mount.contains(active)) continue
+      if (this.wm.views.mountOf(other.id) === other.mount) active.blur()
+      return
+    }
+  }
+
+  recover(term: TerminalClient): void {
+    if (term.move || !term.placeholder || !term.view || this.clients.get(term.id) !== term) return
+    const main = this.wm.outputs.main
+    void this.#start(term, main, main)
+  }
+
+  #retry(term: TerminalClient) {
+    const placeholder = term.placeholder
+    if (!placeholder || placeholder !== term.mount) return
+    const button = placeholder.ownerDocument.createElement('button')
+    button.className = 'wos-btn'
+    button.type = 'button'
+    button.textContent = 'Retry'
+    button.onclick = () => {
+      if (term.placeholder !== placeholder || !button.isConnected || term.move) return
+      placeholder.textContent = 'Returning terminal…'
+      this.recover(term)
+    }
+    placeholder.textContent = 'Could not display this terminal.'
+    placeholder.append(button)
+  }
+}

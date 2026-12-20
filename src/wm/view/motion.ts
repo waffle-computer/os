@@ -137,6 +137,19 @@ export class WindowMotion {
     this.stopSlide(el)
   }
 
+  /** The browser is discarding the document. Forget callbacks without changing the frame. */
+  forget(el: HTMLElement): void {
+    const fade = this.#entering.get(el)?.fade
+    const slide = this.#slides.get(el)
+    this.#entering.delete(el)
+    this.#slides.delete(el)
+    for (const animation of [fade, slide]) {
+      if (!animation) continue
+      animation.onfinish = null
+      animation.oncancel = null
+    }
+  }
+
   finishExits(): void {
     for (const [animation, detach] of this.#exits) {
       this.#exits.delete(animation)

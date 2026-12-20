@@ -32,3 +32,12 @@
 [data-wos-touch][data-covered] {
   visibility: hidden;
 }
+
+.wos-terminal-mount.is-staging {
+  position: absolute;
+  inset: 0;
+}
+.wos-terminal-mount.is-covered {
+  visibility: hidden;
+  pointer-events: none;
+}

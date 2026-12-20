@@ -21,6 +21,7 @@ export const LauncherItem = {
   NewTerminal: 'new-terminal',
   Console: 'console',
   Layout: 'layout',
+  OpenDesktop: 'open-desktop',
   CardLook: 'card-look',
   Reboot: 'reboot',
   PowerOff: 'power-off',
@@ -58,6 +59,7 @@ const OPEN_ATTRIBUTE = 'data-open'
 export interface LauncherActions {
   active(): boolean
   newTerminal(): void
+  openDesktop(): void
   toggleConsole(): void
   setLayout(layout: LayoutModeValue): void
   setCardLook(look: CardLookValue): void
@@ -113,6 +115,8 @@ export class Launcher {
       )
     refs.mount(build, {
       newTerminal: (button) => item(button, actions.newTerminal, live),
+      openDesktop: (button) =>
+        item(button, actions.openDesktop, (state) => state.live && !state.phone),
       toggleConsole: (button) => item(button, actions.toggleConsole),
       setLayout: (button, layout) =>
         item(

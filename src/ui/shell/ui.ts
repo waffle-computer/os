@@ -37,7 +37,7 @@ export interface ShellUiContext {
   readonly bar: ConfirmBar
   readonly signal: AbortSignal
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
-  newTerminal(): Promise<string | null>
+  newTerminal(output?: string): Promise<string | null>
   confirmClipboard(): void
   /** With `confirm`, asks first when GUI clients would be closed. */
   power(mode: PowerModeValue, confirm: boolean): void
@@ -57,7 +57,7 @@ export interface ShellUi {
   errorShown(takeFocus?: boolean): void
   toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */
-  newTerminal(): void
+  newTerminal(output?: string): void
   /** The overview chord: opens or closes the phone overview; `false` leaves the key alone. */
   toggleOverview(): boolean
   /** A layer this mode owns closed; `false` when it is not one of its own. */
