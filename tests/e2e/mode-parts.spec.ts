@@ -9,7 +9,7 @@ import { PHONE, keys } from './phone'
 import { shellConsumer, structuralConsumer } from './prompt-consumer'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { mirrorReady, open, ready, screen, test } from './workspace'
+import { mirrorReady, open, ready, screen, test, WorkspaceProfile } from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -24,62 +24,66 @@ async function custom(page: Page) {
   await ready(page)
 }
 
-test('automatic first admission leaves typing in the mode editor until an explicit switch', async ({
-  page,
-}) => {
-  await shellConsumer(page)
-  const boot = await holdAsset(page, BOOT_PACKAGE)
-  const editor = page.getByLabel('Window note')
-  try {
-    await navigate(page, '/')
-    await waitForAsset(page, boot)
-    await detach(page)
-    await button(page, 'Mixed shell').click()
-    await editor.click()
-    await page.keyboard.type('before ')
-  } finally {
-    boot.release()
-  }
-  await ready(page)
-  await page.keyboard.type('echo after')
-  await page.keyboard.press('Enter')
-  await expect(editor).toBeFocused()
-  await expect(editor).toHaveValue('before echo after')
-  await page.keyboard.press('Alt+Shift+Enter')
-  await expect(toolbar(page)).toContainText('Terminal 2')
-  await command(page, 'echo switched', 'switched')
-  await page.keyboard.press('Alt+Shift+H')
-  await expect(toolbar(page)).toContainText('Terminal 1')
-  await command(page, 'echo original', 'original')
-  expect(await screen(page)).not.toContain('echo after')
-})
+test.describe('during cold boot', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
-test('structural shell CSS alone places and conceals the custom console panel', async ({
-  page,
-}) => {
-  await structuralConsumer(page)
-  const boot = await holdAsset(page, BOOT_PACKAGE)
-  const stage = page.locator('#desktop-stage')
-  const panel = page.locator('#console')
-  try {
-    await navigate(page, '/')
-    await waitForAsset(page, boot)
-    await stage.evaluate((el) => {
-      Object.assign(el.style, { position: 'relative', height: '600px' })
-    })
-    await expect(panel).toBeVisible()
-    expect(await panel.boundingBox()).toEqual(await stage.boundingBox())
-  } finally {
-    boot.release()
-  }
-  await ready(page)
-  await expect(panel).toHaveCSS('visibility', 'hidden')
-  await button(page, 'Log').click()
-  await expect(button(page, 'Hide log')).toBeVisible()
-  expect(await panel.boundingBox()).toEqual({ ...(await stage.boundingBox()), height: 270 })
-  await expect(panel).toHaveCSS('box-shadow', 'none')
-  await button(page, 'Hide log').click()
-  await expect(panel).toHaveCSS('visibility', 'hidden')
+  test('automatic first admission leaves typing in the mode editor until an explicit switch', async ({
+    page,
+  }) => {
+    await shellConsumer(page)
+    const boot = await holdAsset(page, BOOT_PACKAGE)
+    const editor = page.getByLabel('Window note')
+    try {
+      await navigate(page, '/')
+      await waitForAsset(page, boot)
+      await detach(page)
+      await button(page, 'Mixed shell').click()
+      await editor.click()
+      await page.keyboard.type('before ')
+    } finally {
+      boot.release()
+    }
+    await ready(page)
+    await page.keyboard.type('echo after')
+    await page.keyboard.press('Enter')
+    await expect(editor).toBeFocused()
+    await expect(editor).toHaveValue('before echo after')
+    await page.keyboard.press('Alt+Shift+Enter')
+    await expect(toolbar(page)).toContainText('Terminal 2')
+    await command(page, 'echo switched', 'switched')
+    await page.keyboard.press('Alt+Shift+H')
+    await expect(toolbar(page)).toContainText('Terminal 1')
+    await command(page, 'echo original', 'original')
+    expect(await screen(page)).not.toContain('echo after')
+  })
+
+  test('structural shell CSS alone places and conceals the custom console panel', async ({
+    page,
+  }) => {
+    await structuralConsumer(page)
+    const boot = await holdAsset(page, BOOT_PACKAGE)
+    const stage = page.locator('#desktop-stage')
+    const panel = page.locator('#console')
+    try {
+      await navigate(page, '/')
+      await waitForAsset(page, boot)
+      await stage.evaluate((el) => {
+        Object.assign(el.style, { position: 'relative', height: '600px' })
+      })
+      await expect(panel).toBeVisible()
+      expect(await panel.boundingBox()).toEqual(await stage.boundingBox())
+    } finally {
+      boot.release()
+    }
+    await ready(page)
+    await expect(panel).toHaveCSS('visibility', 'hidden')
+    await button(page, 'Log').click()
+    await expect(button(page, 'Hide log')).toBeVisible()
+    expect(await panel.boundingBox()).toEqual({ ...(await stage.boundingBox()), height: 270 })
+    await expect(panel).toHaveCSS('box-shadow', 'none')
+    await button(page, 'Hide log').click()
+    await expect(panel).toHaveCSS('visibility', 'hidden')
+  })
 })
 
 test('mixed controls use the stock menu, restore focus and release retired buttons', async ({
@@ -282,26 +286,30 @@ test('late failure during console creation preserves accepted typing for the fir
   await expect(outcome).toHaveText('Panel failure 1')
 })
 
-test('boot leaves the Console editor in charge of typing', async ({ page }) => {
-  await shellConsumer(page, ShellMode.Console)
-  const boot = await holdAsset(page, BOOT_PACKAGE)
-  const note = page.getByLabel('Console note')
-  try {
-    await navigate(page, '/?shell=console')
-    await waitForAsset(page, boot)
-    await detach(page)
-    await button(page, 'Custom shell').click()
-    await note.focus()
-    await page.keyboard.type('kept')
-  } finally {
-    boot.release()
-  }
-  await ready(page)
-  await page.keyboard.type(' here')
-  await expect(note).toHaveValue('kept here')
-  await button(page, 'Type here').click()
-  await command(page, 'echo back', 'back')
-  expect(await screen(page)).not.toContain('kept here')
+test.describe('during cold Console boot', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
+
+  test('boot leaves the Console editor in charge of typing', async ({ page }) => {
+    await shellConsumer(page, ShellMode.Console)
+    const boot = await holdAsset(page, BOOT_PACKAGE)
+    const note = page.getByLabel('Console note')
+    try {
+      await navigate(page, '/?shell=console')
+      await waitForAsset(page, boot)
+      await detach(page)
+      await button(page, 'Custom shell').click()
+      await note.focus()
+      await page.keyboard.type('kept')
+    } finally {
+      boot.release()
+    }
+    await ready(page)
+    await page.keyboard.type(' here')
+    await expect(note).toHaveValue('kept here')
+    await button(page, 'Type here').click()
+    await command(page, 'echo back', 'back')
+    expect(await screen(page)).not.toContain('kept here')
+  })
 })
 
 test('a Console step takes typing from an editor while automatic fallback preserves it', async ({

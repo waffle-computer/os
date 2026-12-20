@@ -8,7 +8,13 @@ import { snapshot } from './phone'
 import { shellOptions } from './shell-options'
 import { ready, test } from './workspace'
 
-async function consumer() {
+let builtConsumer: Promise<string> | undefined
+
+function consumer(): Promise<string> {
+  return (builtConsumer ??= buildConsumer())
+}
+
+async function buildConsumer(): Promise<string> {
   const entry = 'tests/consumers/solid.ts'
   const output = await build({
     configFile: false,

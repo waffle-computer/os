@@ -226,6 +226,8 @@ export type WmCommand =
   | {
       readonly kind: typeof WmCommandKind.LayerOutsidePress
       readonly insideLayerIds: readonly string[]
+      /** When provided, limits dismissal to layers in this set (e.g. a secondary document's layers). */
+      readonly scopeLayerIds?: readonly string[]
     }
   | {
       readonly kind: typeof WmCommandKind.AttachOutput

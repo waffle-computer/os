@@ -96,13 +96,18 @@ export class LayerStack {
 
   /**
    * The topmost outside-dismissable layer that a press is outside of, counting presses inside
-   * any of its descendants as inside it.
+   * any of its descendants as inside it. When `scopeLayerIds` is set, only layers in that set
+   * are eligible for dismissal.
    */
-  outsidePressTarget(insideLayerIds: ReadonlySet<string>): LayerEntry | undefined {
+  outsidePressTarget(
+    insideLayerIds: ReadonlySet<string>,
+    scopeLayerIds?: ReadonlySet<string>,
+  ): LayerEntry | undefined {
     for (const entry of this.#entries.toReversed()) {
       const subtree = this.#subtree(entry.id)
       const inside = Array.from(subtree.keys()).some((id) => insideLayerIds.has(id))
       if (inside) return undefined
+      if (scopeLayerIds && !scopeLayerIds.has(entry.id)) continue
       if (entry.dismissOnOutside) return entry
     }
     return undefined

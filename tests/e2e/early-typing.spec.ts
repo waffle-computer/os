@@ -30,6 +30,7 @@ import {
   shellUrl,
   test,
   waitForReboot,
+  WorkspaceProfile,
 } from './workspace'
 
 const LOG = '~/typed'
@@ -253,38 +254,42 @@ function expectTimed(text: string) {
   expect(next).toBeGreaterThan(report)
 }
 
-test('Desktop: typing at any moment of a boot runs in Terminal 1, once and in order', async ({
-  page,
-}) => {
-  await typeThroughBoot(page, ShellMode.Desktop)
-  await expectEarlyTyping(page, ['half', 'pasted', 'opening'])
-  expect(await terminalIds(page)).toEqual([FIRST_TERMINAL])
-})
+test.describe('during cold boot', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
-test('Console: typing at any moment of a boot runs on the console, once and in order', async ({
-  page,
-}) => {
-  await typeThroughBoot(page, ShellMode.Console)
-  await expectEarlyTyping(page, ['half', 'pasted'])
-})
+  test('Desktop: typing at any moment of a boot runs in Terminal 1, once and in order', async ({
+    page,
+  }) => {
+    await typeThroughBoot(page, ShellMode.Desktop)
+    await expectEarlyTyping(page, ['half', 'pasted', 'opening'])
+    expect(await terminalIds(page)).toEqual([FIRST_TERMINAL])
+  })
 
-test('Desktop: no key is lost while the console gives way to Terminal 1', async ({ page }) => {
-  await typeWithoutBreak(page, (letter) => page.keyboard.press(letter))
-})
+  test('Console: typing at any moment of a boot runs on the console, once and in order', async ({
+    page,
+  }) => {
+    await typeThroughBoot(page, ShellMode.Console)
+    await expectEarlyTyping(page, ['half', 'pasted'])
+  })
 
-test('the launcher keeps the keyboard when Terminal 1 opens under it', async ({ page }) => {
-  const boot = await openBooting(page, ShellMode.Desktop)
-  await page.keyboard.type('echo under')
-  const launcher = page.getByRole('menu')
-  await page.locator('[data-action="launcher"]').click()
-  await expect(launcher).toBeVisible()
-  boot.release()
-  await expect(status(page)).toContainText('Ready', { timeout: 60_000 })
-  await expect(launcher).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(launcher).toBeHidden()
-  await enter(page, ` >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual(['under'])
+  test('Desktop: no key is lost while the console gives way to Terminal 1', async ({ page }) => {
+    await typeWithoutBreak(page, (letter) => page.keyboard.press(letter))
+  })
+
+  test('the launcher keeps the keyboard when Terminal 1 opens under it', async ({ page }) => {
+    const boot = await openBooting(page, ShellMode.Desktop)
+    await page.keyboard.type('echo under')
+    const launcher = page.getByRole('menu')
+    await page.locator('[data-action="launcher"]').click()
+    await expect(launcher).toBeVisible()
+    boot.release()
+    await expect(status(page)).toContainText('Ready', { timeout: 60_000 })
+    await expect(launcher).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(launcher).toBeHidden()
+    await enter(page, ` >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['under'])
+  })
 })
 
 for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
@@ -429,39 +434,76 @@ test('Ctrl+C before the shell starts takes back what was typed', async ({ page }
   await expect.poll(() => logged(page)).toEqual(['kept'])
 })
 
-test('Ctrl+C takes back a full queue of early typing', async ({ page }) => {
-  const boot = await openBooting(page, ShellMode.Desktop)
-  await paste(page, 'x'.repeat(MIB))
-  await page.keyboard.press('Control+c')
-  await enter(page, `echo after >>${LOG}`)
-  boot.release()
-  await ready(page)
-  await expect.poll(() => logged(page)).toEqual(['after'])
-})
+test.describe('during cold Terminal 1 startup', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
-test("a window opened while Terminal 1 starts takes none of Terminal 1's typing", async ({
-  page,
-}) => {
-  const boot = await openBooting(page, ShellMode.Desktop)
-  await enter(page, `echo FIRST_ONLY >>${LOG}`)
-  const terminals = await queueTerminals(page)
-  boot.release()
-  await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
-  await page.keyboard.press('Alt+Shift+Enter')
-  await terminals.open(1)
-  await expect(windowFrame(page, SECOND_TERMINAL)).toBeVisible()
-  await ready(page)
-  await enter(page, `echo second >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual(['second'])
-  await expectTyped(page, [`echo second >>${LOG}`])
+  test('Ctrl+C takes back a full queue of early typing', async ({ page }) => {
+    const boot = await openBooting(page, ShellMode.Desktop)
+    await paste(page, 'x'.repeat(MIB))
+    await page.keyboard.press('Control+c')
+    await enter(page, `echo after >>${LOG}`)
+    boot.release()
+    await ready(page)
+    await expect.poll(() => logged(page)).toEqual(['after'])
+  })
 
-  // Terminal 1 never opens, and what was typed for it goes with it. Terminal 2 keeps the keyboard.
-  await page.keyboard.type('echo mine')
-  await terminals.refuse(0)
-  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
-  await enter(page, ` >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual(['second', 'mine'])
-  await expect(page.locator('#console')).toBeHidden()
+  test("a window opened while Terminal 1 starts takes none of Terminal 1's typing", async ({
+    page,
+  }) => {
+    const boot = await openBooting(page, ShellMode.Desktop)
+    await enter(page, `echo FIRST_ONLY >>${LOG}`)
+    const terminals = await queueTerminals(page)
+    boot.release()
+    await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
+    await page.keyboard.press('Alt+Shift+Enter')
+    await terminals.open(1)
+    await expect(windowFrame(page, SECOND_TERMINAL)).toBeVisible()
+    await ready(page)
+    await enter(page, `echo second >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['second'])
+    await expectTyped(page, [`echo second >>${LOG}`])
+
+    // Terminal 1 never opens, and what was typed for it goes with it. Terminal 2 keeps the keyboard.
+    await page.keyboard.type('echo mine')
+    await terminals.refuse(0)
+    await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+    await enter(page, ` >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['second', 'mine'])
+    await expect(page.locator('#console')).toBeHidden()
+  })
+
+  test('closing Terminal 1 while it starts leaves the keyboard with the window opened since', async ({
+    page,
+  }) => {
+    const terminals = await closeWhileStarting(page)
+    await page.keyboard.press('Alt+Shift+Enter')
+    await terminals.open(1)
+    await ready(page)
+    await page.keyboard.type('echo mine')
+    // Terminal 1's port comes through with no window left for it.
+    await terminals.open(0)
+    await expect.poll(terminals.closed).toBe(1)
+    await enter(page, ` >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['mine'])
+    await expect(page.locator('#console')).toBeHidden()
+    expect(await terminalIds(page)).toEqual([SECOND_TERMINAL])
+  })
+
+  test('the console comes forward when Terminal 1 is refused, not when it is closed', async ({
+    page,
+  }) => {
+    const terminals = await closeWhileStarting(page)
+    await terminals.open(0)
+    await expect.poll(terminals.closed).toBe(1)
+    await expect(page.getByText('No windows open')).toBeVisible()
+    await expect(page.locator('#console')).toBeHidden()
+
+    await page.keyboard.press('Alt+Shift+Enter')
+    await terminals.refuse(1)
+    await expect(page.locator('#console')).toBeVisible()
+    await enter(page, `echo console >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['console'])
+  })
 })
 
 /** Boots Desktop and closes Terminal 1 while its port is held, with the holds for the next ones. */
@@ -473,39 +515,6 @@ async function closeWhileStarting(page: Page) {
   await closeWindow(page, FIRST_TERMINAL)
   return terminals
 }
-
-test('closing Terminal 1 while it starts leaves the keyboard with the window opened since', async ({
-  page,
-}) => {
-  const terminals = await closeWhileStarting(page)
-  await page.keyboard.press('Alt+Shift+Enter')
-  await terminals.open(1)
-  await ready(page)
-  await page.keyboard.type('echo mine')
-  // Terminal 1's port comes through with no window left for it.
-  await terminals.open(0)
-  await expect.poll(terminals.closed).toBe(1)
-  await enter(page, ` >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual(['mine'])
-  await expect(page.locator('#console')).toBeHidden()
-  expect(await terminalIds(page)).toEqual([SECOND_TERMINAL])
-})
-
-test('the console comes forward when Terminal 1 is refused, not when it is closed', async ({
-  page,
-}) => {
-  const terminals = await closeWhileStarting(page)
-  await terminals.open(0)
-  await expect.poll(terminals.closed).toBe(1)
-  await expect(page.getByText('No windows open')).toBeVisible()
-  await expect(page.locator('#console')).toBeHidden()
-
-  await page.keyboard.press('Alt+Shift+Enter')
-  await terminals.refuse(1)
-  await expect(page.locator('#console')).toBeVisible()
-  await enter(page, `echo console >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual(['console'])
-})
 
 test('closing the terminal in front while another opens leaves the typing to the new one', async ({
   page,
@@ -677,51 +686,59 @@ test('before there is a terminal, Tab and Shift+Tab move on', async ({ page }) =
   wasm.release()
 })
 
-test('a follower drops waiting input and runs live input once across takeover', async ({
-  page,
-}) => {
-  const boot = await openBooting(page, ShellMode.Console)
-  let other: Page
-  try {
-    other = await follower(page, shellUrl('/', ShellMode.Console))
-    await expect.poll(async () => (await sessionState(other)).wait).toBe(Wait.Leader)
-    await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
-    await enter(other, `echo stale >>${LOG}`)
-  } finally {
+test.describe('during cold follower and IME boot', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
+
+  test('a follower drops waiting input and runs live input once across takeover', async ({
+    page,
+  }) => {
+    const boot = await openBooting(page, ShellMode.Console)
+    let other: Page
+    try {
+      other = await follower(page, shellUrl('/', ShellMode.Console))
+      await expect.poll(async () => (await sessionState(other)).wait).toBe(Wait.Leader)
+      await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+      await enter(other, `echo stale >>${LOG}`)
+    } finally {
+      boot.release()
+    }
+    await ready(page)
+    await mirrorReady(other)
+    await expect(confirmBar(other, RecoveryBanner.Following)).toBeHidden()
+    const pid = await shellPid(page)
+    await expect.poll(() => screen(other)).toContain(`shell=${pid}\n~ $`)
+    await command(other, `echo live-$$ >>${LOG}`)
+    expect(await logged(page)).toEqual([`live-${pid}`])
+    const leader = await current(page)
+    expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
+    await page.close()
+    await ready(other)
+    await command(other, `echo fresh >>${LOG}`)
+    expect(await logged(other)).toEqual([`live-${pid}`, 'fresh'])
+  })
+
+  test('a word still being composed goes to Terminal 1 with the rest', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Only Chromium can drive an input method from a test.')
+    const boot = await openBooting(page, ShellMode.Desktop)
+    await page.keyboard.type('echo ')
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Input.imeSetComposition', { text: 'word', selectionStart: 4, selectionEnd: 4 })
     boot.release()
-  }
-  await ready(page)
-  await mirrorReady(other)
-  await expect(confirmBar(other, RecoveryBanner.Following)).toBeHidden()
-  const pid = await shellPid(page)
-  await expect.poll(() => screen(other)).toContain(`shell=${pid}\n~ $`)
-  await command(other, `echo live-$$ >>${LOG}`)
-  expect(await logged(page)).toEqual([`live-${pid}`])
-  const leader = await current(page)
-  expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
-  await page.close()
-  await ready(other)
-  await command(other, `echo fresh >>${LOG}`)
-  expect(await logged(other)).toEqual([`live-${pid}`, 'fresh'])
+    await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$ echo word$/)
+    await enter(page, ` >>${LOG}`)
+    await expect.poll(() => logged(page)).toEqual(['word'])
+  })
 })
 
-test('a word still being composed goes to Terminal 1 with the rest', async ({
-  page,
-  browserName,
-}) => {
-  test.skip(browserName !== 'chromium', 'Only Chromium can drive an input method from a test.')
-  const boot = await openBooting(page, ShellMode.Desktop)
-  await page.keyboard.type('echo ')
-  const cdp = await page.context().newCDPSession(page)
-  await cdp.send('Input.imeSetComposition', { text: 'word', selectionStart: 4, selectionEnd: 4 })
-  boot.release()
-  await expect.poll(() => screen(page), { timeout: 60_000 }).toMatch(/~ \$ echo word$/)
-  await enter(page, ` >>${LOG}`)
-  await expect.poll(() => logged(page)).toEqual(['word'])
-})
-
-test.describe('on a phone', () => {
-  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+test.describe('on a phone during cold boot', () => {
+  test.use({
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+    workspaceProfile: WorkspaceProfile.Cold,
+  })
 
   test('no soft key is lost while the console gives way to Terminal 1', async ({ page }) => {
     await typeWithoutBreak(page, (letter) => softType(page, letter))
@@ -740,6 +757,30 @@ test.describe('on a phone', () => {
     await enter(page, `echo hard >>${LOG}`)
     await expect.poll(() => logged(page)).toEqual(['soft', 'hard'])
   })
+
+  test('the touch keys reach the first shell in order with typing', async ({ page }) => {
+    const boot = await openBooting(page, ShellMode.Console)
+    const key = (name: string) =>
+      page
+        .getByRole('group', { name: 'Terminal keys' })
+        .getByRole('button', { name, exact: true })
+        .tap()
+    await softType(page, `echo abandoned >>${LOG}`)
+    await key('Ctrl-C')
+    await softType(page, `cho kept >>${LOG}`)
+    for (let i = 0; i < `cho kept >>${LOG}`.length; i++) await key('←')
+    await softType(page, 'e')
+    await page.keyboard.press('Enter')
+    boot.release()
+    await ready(page)
+    await expect.poll(() => logged(page)).toEqual(['kept'])
+    await enter(page, 'exit')
+    await halted(page)
+  })
+})
+
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
   test('a soft keyboard treats the early field as it does a terminal', async ({ page }) => {
     const wasm = await openWithoutTerminal(page)
@@ -773,25 +814,5 @@ test.describe('on a phone', () => {
     wasm.release()
     await ready(page)
     await expect.poll(() => logged(page)).toEqual(['soft', 'ZMARK'])
-  })
-
-  test('the touch keys reach the first shell in order with typing', async ({ page }) => {
-    const boot = await openBooting(page, ShellMode.Console)
-    const key = (name: string) =>
-      page
-        .getByRole('group', { name: 'Terminal keys' })
-        .getByRole('button', { name, exact: true })
-        .tap()
-    await softType(page, `echo abandoned >>${LOG}`)
-    await key('Ctrl-C')
-    await softType(page, `cho kept >>${LOG}`)
-    for (let i = 0; i < `cho kept >>${LOG}`.length; i++) await key('←')
-    await softType(page, 'e')
-    await page.keyboard.press('Enter')
-    boot.release()
-    await ready(page)
-    await expect.poll(() => logged(page)).toEqual(['kept'])
-    await enter(page, 'exit')
-    await halted(page)
   })
 })

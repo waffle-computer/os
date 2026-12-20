@@ -3,8 +3,13 @@ import { build } from 'vite'
 import type { ShellModeValue } from '../../src/wm'
 import { shellOptions } from './shell-options'
 
+interface StructuralBundle {
+  readonly code: string
+  readonly css: string
+}
+
 /** The alternate consumer stays in memory, outside the production graph. */
-async function bundle(entry = 'tests/consumers/prompts.ts', structuralPage?: Page) {
+async function bundle(entry = 'tests/consumers/prompts.ts'): Promise<string> {
   const output = await build({
     configFile: false,
     logLevel: 'error',
@@ -15,21 +20,32 @@ async function bundle(entry = 'tests/consumers/prompts.ts', structuralPage?: Pag
   })
   const result = Array.isArray(output) ? output[0] : output
   if (!result || !('output' in result)) throw new Error('Missing prompt consumer')
-  if (structuralPage) {
-    const css = result.output.find((file) => file.fileName.endsWith('.css'))
-    if (css?.type !== 'asset' || typeof css.source !== 'string')
-      throw new Error('Missing shell styles')
-    const body = css.source
-    await structuralPage.route('**/assets/index-*.css', (route) =>
-      route.fulfill({ contentType: 'text/css', body }),
-    )
-  }
   return result.output[0].code
+}
+
+async function bundleStructural(): Promise<StructuralBundle> {
+  const output = await build({
+    configFile: false,
+    logLevel: 'error',
+    build: {
+      write: false,
+      lib: { entry: 'tests/consumers/structural.ts', formats: ['iife'], name: 'presenters' },
+    },
+  })
+  const result = Array.isArray(output) ? output[0] : output
+  if (!result || !('output' in result)) throw new Error('Missing prompt consumer')
+  const css = result.output.find((file) => file.fileName.endsWith('.css'))
+  if (css?.type !== 'asset' || typeof css.source !== 'string') {
+    throw new Error('Missing shell styles')
+  }
+  return { code: result.output[0].code, css: css.source }
 }
 
 let built: Promise<string> | undefined
 
 let shell: Promise<string> | undefined
+
+let structural: Promise<StructuralBundle> | undefined
 
 export async function shellConsumer(page: Page, mode?: ShellModeValue, times?: number) {
   const code = await (shell ??= bundle('tests/consumers/shell.ts'))
@@ -62,7 +78,10 @@ export async function failFirstPresenter(page: Page) {
 }
 
 export async function structuralConsumer(page: Page) {
-  const code = await bundle('tests/consumers/structural.ts', page)
+  const { code, css } = await (structural ??= bundleStructural())
+  await page.route('**/assets/index-*.css', (route) =>
+    route.fulfill({ contentType: 'text/css', body: css }),
+  )
   await shellOptions(page, code, '{ present: presenters.present }')
 }
 

@@ -12,7 +12,10 @@ import {
   test,
   TOTAL_PROGRAMS,
   watchDownload,
+  WorkspaceProfile,
 } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HTTP_UNAVAILABLE = 503
 
@@ -273,44 +276,48 @@ test('a stalled boot download is retried and the session boots', async ({ page, 
   }
 })
 
-test('reboot, poweroff, halt, and piped reset confirmation guards work end-to-end', async ({
-  page,
-}) => {
-  test.setTimeout(180_000)
-  await open(page)
-  await command(page, 'touch saved')
+test.describe('warm power transitions', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Warm })
 
-  // Piped stdin (`echo y | reset`) and pressing global Enter MUST NOT confirm host reset!
-  await submit(page, 'echo y | reset')
-  const resetBar = confirmBar(page, 'reset-home')
-  await expect(resetBar).toBeVisible()
-  await page.keyboard.press('Enter')
-  await expect(resetBar).toBeVisible()
-  await page.keyboard.press('Escape')
-  await expect(resetBar).toBeHidden()
-  await expect.poll(() => screen(page)).toMatch(/~ \$$/)
-  await command(page, 'ls', 'saved')
+  test('reboot, poweroff, halt, and piped reset confirmation guards work end-to-end', async ({
+    page,
+  }) => {
+    test.setTimeout(180_000)
+    await open(page)
+    await command(page, 'touch saved')
 
-  // Reboot clears screen, reboots PID 1 in place, and preserves OPFS files.
-  await submit(page, 'reboot')
-  await expect.poll(() => screen(page)).not.toContain('touch saved')
-  await ready(page)
-  await command(page, 'ls', 'saved')
+    // Piped stdin (`echo y | reset`) and pressing global Enter MUST NOT confirm host reset!
+    await submit(page, 'echo y | reset')
+    const resetBar = confirmBar(page, 'reset-home')
+    await expect(resetBar).toBeVisible()
+    await page.keyboard.press('Enter')
+    await expect(resetBar).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(resetBar).toBeHidden()
+    await expect.poll(() => screen(page)).toMatch(/~ \$$/)
+    await command(page, 'ls', 'saved')
 
-  // Halt enters CPU-stopped halted state and boots again via [Boot] button or Enter.
-  await submit(page, 'halt')
-  await halted(page)
-  await expect(confirmBar(page, 'halted')).toContainText('System halted (CPU stopped).')
-  await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
-  await ready(page)
-  await command(page, 'ls', 'saved')
+    // Reboot clears screen, reboots PID 1 in place, and preserves OPFS files.
+    await submit(page, 'reboot')
+    await expect.poll(() => screen(page)).not.toContain('touch saved')
+    await ready(page)
+    await command(page, 'ls', 'saved')
 
-  // Poweroff enters halted state and boots again on Enter.
-  await submit(page, 'poweroff')
-  await halted(page)
-  await page.keyboard.press('Enter')
-  await ready(page)
-  await command(page, 'ls', 'saved')
+    // Halt enters CPU-stopped halted state and boots again via [Boot] button or Enter.
+    await submit(page, 'halt')
+    await halted(page)
+    await expect(confirmBar(page, 'halted')).toContainText('System halted (CPU stopped).')
+    await confirmBar(page, 'halted').locator('[data-action="boot"]').click()
+    await ready(page)
+    await command(page, 'ls', 'saved')
+
+    // Poweroff enters halted state and boots again on Enter.
+    await submit(page, 'poweroff')
+    await halted(page)
+    await page.keyboard.press('Enter')
+    await ready(page)
+    await command(page, 'ls', 'saved')
+  })
 })
 
 test('Vite preview revalidates the shell and caches hashed payloads', async ({ request }) => {

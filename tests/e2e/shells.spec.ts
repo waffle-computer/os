@@ -1,4 +1,4 @@
-import { expect, type BrowserContext, type Page, type Request } from '@playwright/test'
+import { expect, type Page, type Request } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
 import {
   command,
@@ -14,7 +14,17 @@ import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { holdAsset, waitForAsset } from './held-asset'
-import { current, open, ready, reset, test, TOTAL_PROGRAMS, watchDownload } from './workspace'
+import {
+  current,
+  open,
+  ready,
+  reset,
+  test,
+  TOTAL_PROGRAMS,
+  watchDownload,
+  withPersistentContext,
+  WorkspaceProfile,
+} from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -188,121 +198,125 @@ async function verifyWaylandWindowFromShell(
   await waitForPrompt(page, Prompt.Login)
 }
 
-test('lazy materialization: pipelines in bash and dash wait for held grep and honour Ctrl-C', async ({
-  page,
-}) => {
-  test.setTimeout(LONG_TIMEOUT_MS)
-  const grepHold = await holdAsset(page, '**/grep.wasm')
-  try {
-    await open(page, '/')
-    const owner = await current(page)
-    await waitForAsset(page, grepHold)
-    const download = await watchDownload(page, 'grep', await shellPid(page))
+test.describe('lazy materialization', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
-    await submit(page, `${Shell.Dash} -c 'echo WAIT_GREP; echo hello | grep hello'`)
-    await waitForOutput(page, '\nWAIT_GREP')
-    await download.interrupt()
-    await command(page, 'pwd', '/home/user')
+  test('lazy materialization: pipelines in bash and dash wait for held grep and honour Ctrl-C', async ({
+    page,
+  }) => {
+    test.setTimeout(LONG_TIMEOUT_MS)
+    const grepHold = await holdAsset(page, '**/grep.wasm')
+    try {
+      await open(page, '/')
+      const owner = await current(page)
+      await waitForAsset(page, grepHold)
+      const download = await watchDownload(page, 'grep', await shellPid(page))
 
-    await submit(page, `${Shell.Bash} -c 'echo hi | grep hi'`)
-    await expect.poll(download.waiting).toBe(1)
+      await submit(page, `${Shell.Dash} -c 'echo WAIT_GREP; echo hello | grep hello'`)
+      await waitForOutput(page, '\nWAIT_GREP')
+      await download.interrupt()
+      await command(page, 'pwd', '/home/user')
 
-    grepHold.release()
-    await waitForOutput(page, 'hi\n~ $')
-    await expect
-      .poll(() => owner.evaluate((s) => s.status()), { timeout: POLL_TIMEOUT_MS })
-      .toMatchObject({ installed: TOTAL_PROGRAMS, total: TOTAL_PROGRAMS, pending: 0, failed: 0 })
-  } finally {
-    grepHold.release()
-  }
-})
+      await submit(page, `${Shell.Bash} -c 'echo hi | grep hi'`)
+      await expect.poll(download.waiting).toBe(1)
 
-test('interactive dash interrupts a pending grep after the child takes the terminal', async ({
-  page,
-}) => {
-  test.setTimeout(LONG_TIMEOUT_MS)
-  const held = await holdAsset(page, '**/grep.wasm')
-  try {
-    await open(page)
-    await waitForAsset(page, held)
-    const download = await watchDownload(page, 'grep', await shellPid(page))
-    // exec keeps the PID that watchDownload checks when the foreground group changes.
-    await submit(page, 'exec /bin/dash -i')
-    await waitForPrompt(page, Prompt.Dash)
-    await runInShell(page, 'test -x /bin/grep && echo visible', 'visible', Prompt.Dash)
-    expect(await download.waiting()).toBe(0)
-    await submit(page, 'grep match /etc/passwd')
-    await download.interrupt(Prompt.Dash)
-    await runInShell(page, 'echo "DASH_RC=$?"', 'DASH_RC=130', Prompt.Dash)
-    await submit(page, 'echo match | /.waffle/current/bin/grep match')
-    await expect.poll(download.waiting).toBe(1)
-    held.release()
-    await waitForOutput(page, '\nmatch\n$')
-  } finally {
-    held.release()
-  }
-})
-
-test('recovery: failed download surfaces on pkg install retry cleanly', async ({ page }) => {
-  test.setTimeout(LONG_TIMEOUT_MS)
-  let failGrep = true
-  await page.route('**/grep.wasm', async (route) => {
-    if (failGrep) {
-      await route.fulfill({ status: HTTP_UNAVAILABLE })
-      return
+      grepHold.release()
+      await waitForOutput(page, 'hi\n~ $')
+      await expect
+        .poll(() => owner.evaluate((s) => s.status()), { timeout: POLL_TIMEOUT_MS })
+        .toMatchObject({ installed: TOTAL_PROGRAMS, total: TOTAL_PROGRAMS, pending: 0, failed: 0 })
+    } finally {
+      grepHold.release()
     }
-    await route.continue()
   })
-  await open(page, '/')
-  const owner = await current(page)
-  await expect
-    .poll(() => owner.evaluate((s) => s.status()), { timeout: POLL_TIMEOUT_MS })
-    .toMatchObject({ installed: MISSING_ONE, total: TOTAL_PROGRAMS, pending: 0, failed: 1 })
 
-  failGrep = false
-  await command(page, 'pkg install grep', 'grep ready')
-  await command(page, `${Shell.Dash} -c 'echo hello | grep hello'`, 'hello')
-  await command(page, `${Shell.BinSh} -c 'echo ok | grep ok'`, 'ok')
-  await command(page, `${Shell.Bash} -c 'echo hi | grep hi'`, 'hi')
-})
+  test('interactive dash interrupts a pending grep after the child takes the terminal', async ({
+    page,
+  }) => {
+    test.setTimeout(LONG_TIMEOUT_MS)
+    const held = await holdAsset(page, '**/grep.wasm')
+    try {
+      await open(page)
+      await waitForAsset(page, held)
+      const download = await watchDownload(page, 'grep', await shellPid(page))
+      // exec keeps the PID that watchDownload checks when the foreground group changes.
+      await submit(page, 'exec /bin/dash -i')
+      await waitForPrompt(page, Prompt.Dash)
+      await runInShell(page, 'test -x /bin/grep && echo visible', 'visible', Prompt.Dash)
+      expect(await download.waiting()).toBe(0)
+      await submit(page, 'grep match /etc/passwd')
+      await download.interrupt(Prompt.Dash)
+      await runInShell(page, 'echo "DASH_RC=$?"', 'DASH_RC=130', Prompt.Dash)
+      await submit(page, 'echo match | /.waffle/current/bin/grep match')
+      await expect.poll(download.waiting).toBe(1)
+      held.release()
+      await waitForOutput(page, '\nmatch\n$')
+    } finally {
+      held.release()
+    }
+  })
 
-test('partial reset resumes missing downloads cleanly through the pending Python executable', async ({
-  page,
-}) => {
-  test.setTimeout(LONG_TIMEOUT_MS)
-  const stdlibRequests = inFlight(page, '/python-stdlib.tgz')
-  const stdlibHold = await holdAsset(page, '**/python-stdlib.tgz')
-  try {
+  test('recovery: failed download surfaces on pkg install retry cleanly', async ({ page }) => {
+    test.setTimeout(LONG_TIMEOUT_MS)
+    let failGrep = true
+    await page.route('**/grep.wasm', async (route) => {
+      if (failGrep) {
+        await route.fulfill({ status: HTTP_UNAVAILABLE })
+        return
+      }
+      await route.continue()
+    })
     await open(page, '/')
     const owner = await current(page)
     await expect
       .poll(() => owner.evaluate((s) => s.status()), { timeout: POLL_TIMEOUT_MS })
-      .toMatchObject({ installed: MISSING_ONE, total: TOTAL_PROGRAMS, pending: 1, failed: 0 })
+      .toMatchObject({ installed: MISSING_ONE, total: TOTAL_PROGRAMS, pending: 0, failed: 1 })
 
-    await reset(page)
-    await expect(page.getByRole('status')).toContainText('Home reset.')
-    await ready(page)
-    await expect.poll(stdlibRequests, { timeout: SETTLED_TIMEOUT_MS }).toBe(0)
-    expect(await owner.evaluate((s) => s.status())).toMatchObject({
-      installed: MISSING_ONE,
-      pending: 1,
-      failed: 0,
-    })
+    failGrep = false
+    await command(page, 'pkg install grep', 'grep ready')
+    await command(page, `${Shell.Dash} -c 'echo hello | grep hello'`, 'hello')
+    await command(page, `${Shell.BinSh} -c 'echo ok | grep ok'`, 'ok')
+    await command(page, `${Shell.Bash} -c 'echo hi | grep hi'`, 'hi')
+  })
 
-    await submit(page, `python3 -c 'print(6 * 7)' | grep 42`)
-    await expect.poll(stdlibRequests).toBe(1)
+  test('partial reset resumes missing downloads cleanly through the pending Python executable', async ({
+    page,
+  }) => {
+    test.setTimeout(LONG_TIMEOUT_MS)
+    const stdlibRequests = inFlight(page, '/python-stdlib.tgz')
+    const stdlibHold = await holdAsset(page, '**/python-stdlib.tgz')
+    try {
+      await open(page, '/')
+      const owner = await current(page)
+      await expect
+        .poll(() => owner.evaluate((s) => s.status()), { timeout: POLL_TIMEOUT_MS })
+        .toMatchObject({ installed: MISSING_ONE, total: TOTAL_PROGRAMS, pending: 1, failed: 0 })
 
-    stdlibHold.release()
-    await waitForOutput(page, '42\n~ $')
-    expect(await owner.evaluate((s) => s.status())).toMatchObject({
-      installed: TOTAL_PROGRAMS,
-      total: TOTAL_PROGRAMS,
-      pending: 0,
-      failed: 0,
-    })
-  } finally {
-    stdlibHold.release()
-  }
+      await reset(page)
+      await expect(page.getByRole('status')).toContainText('Home reset.')
+      await ready(page)
+      await expect.poll(stdlibRequests, { timeout: SETTLED_TIMEOUT_MS }).toBe(0)
+      expect(await owner.evaluate((s) => s.status())).toMatchObject({
+        installed: MISSING_ONE,
+        pending: 1,
+        failed: 0,
+      })
+
+      await submit(page, `python3 -c 'print(6 * 7)' | grep 42`)
+      await expect.poll(stdlibRequests).toBe(1)
+
+      stdlibHold.release()
+      await waitForOutput(page, '42\n~ $')
+      expect(await owner.evaluate((s) => s.status())).toMatchObject({
+        installed: TOTAL_PROGRAMS,
+        total: TOTAL_PROGRAMS,
+        pending: 0,
+        failed: 0,
+      })
+    } finally {
+      stdlibHold.release()
+    }
+  })
 })
 
 test('interactive dash -i runs pipelines, redirections, subshells, command substitution, Ctrl-C ($?=130), and Ctrl-D exit', async ({
@@ -478,43 +492,41 @@ test.describe('Chromium software WebGPU from shells', () => {
     baseURL,
   }) => {
     test.setTimeout(LONG_TIMEOUT_MS)
-    let context: BrowserContext | undefined
-    try {
-      context = await playwright.chromium.launchPersistentContext('', {
-        baseURL,
-        args: SOFTWARE_WEBGPU_ARGS,
-      })
-      const page = await context.newPage()
-      const replay = recordReplayRequests(page)
-      const desktop = await openDesktop(page)
+    await withPersistentContext(
+      playwright.chromium,
+      { baseURL, args: SOFTWARE_WEBGPU_ARGS },
+      async (context) => {
+        const page = await context.newPage()
+        const replay = recordReplayRequests(page)
+        const desktop = await openDesktop(page)
 
-      await command(page, `${Shell.BinDash} -c 'echo no-replay-dash'`, 'no-replay-dash')
-      await command(page, `${Shell.BinBash} -c 'echo no-replay-bash'`, 'no-replay-bash')
-      expect(replay).toEqual([])
+        await command(page, `${Shell.BinDash} -c 'echo no-replay-dash'`, 'no-replay-dash')
+        await command(page, `${Shell.BinBash} -c 'echo no-replay-bash'`, 'no-replay-bash')
+        expect(replay).toEqual([])
 
-      const compiled = optionalCompiledBinary(TRIANGLE_ENV)
-      const bytes = compiled ?? (await gpuGuest())
-      await installBinary(page, GPU_GUEST_PATH, bytes)
-      const mark = compiled ? Color.TriangleFill : Color.GpuGreen
+        const compiled = optionalCompiledBinary(TRIANGLE_ENV)
+        const bytes = compiled ?? (await gpuGuest())
+        await installBinary(page, GPU_GUEST_PATH, bytes)
+        const mark = compiled ? Color.TriangleFill : Color.GpuGreen
 
-      await verifyWaylandWindowFromShell(
-        page,
-        `${Shell.BinDash} -c '${GPU_GUEST_PATH}'`,
-        mark,
-        Boolean(compiled),
-      )
-      await verifyWaylandWindowFromShell(
-        page,
-        `${Shell.BinBash} -c '${GPU_GUEST_PATH}'`,
-        mark,
-        Boolean(compiled),
-      )
+        await verifyWaylandWindowFromShell(
+          page,
+          `${Shell.BinDash} -c '${GPU_GUEST_PATH}'`,
+          mark,
+          Boolean(compiled),
+        )
+        await verifyWaylandWindowFromShell(
+          page,
+          `${Shell.BinBash} -c '${GPU_GUEST_PATH}'`,
+          mark,
+          Boolean(compiled),
+        )
 
-      expect(replay.length).toBeGreaterThan(0)
-      await verifyDesktopIdle(page, desktop)
-    } finally {
-      await context?.close()
-    }
+        expect(replay.length).toBeGreaterThan(0)
+        await verifyDesktopIdle(page, desktop)
+      },
+      WorkspaceProfile.Warm,
+    )
   })
 })
 
