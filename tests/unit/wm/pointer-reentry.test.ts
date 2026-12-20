@@ -127,6 +127,12 @@ test.each([LayoutMode.Scrolling, LayoutMode.Floating])(
   (layout) => {
     const h = createViews({ layout })
     h.mount(addWayland(ID, { width: 400, height: 300 }))
+    if (layout === LayoutMode.Floating) {
+      const edge = h.part(ID, 'wos-resize-se')
+      edge.dispatchEvent(mouse('pointerdown', 500))
+      edge.dispatchEvent(mouse('pointerup', 535))
+      expect(h.log.configures.at(-1)).toMatchObject({ id: ID, width: 435 })
+    }
     h.mount(addTerminal(OTHER))
     h.engine.run([{ kind: WmCommandKind.Focus, id: OTHER }])
     h.engine.frame.flush()
@@ -134,13 +140,19 @@ test.each([LayoutMode.Scrolling, LayoutMode.Floating])(
     h.engine.frame.subscribe(() => {
       if (accepted.length || h.engine.focusedId !== ID) return
       accepted.push(h.views.adopt(ID, ResizeEdge.Right))
+      clearLog(h.log)
     }, h.abort.signal)
     const canvas = h.frameOf(ID).querySelector('canvas')!
     canvas.dispatchEvent(mouse('pointerdown', 500))
     expect(accepted).toEqual([false])
+    expect(h.log.configures).toEqual([])
     expect(h.engine.interacting).toBe(false)
     canvas.dispatchEvent(mouse('pointerup', 535))
     expect(h.engine.interacting).toBe(false)
+    if (layout === LayoutMode.Floating) {
+      h.engine.run([{ kind: WmCommandKind.Focus, id: OTHER }])
+      expect(h.log.configures.find((c) => c.id === ID)?.width).toBe(435)
+    }
     h.abort.abort()
   },
 )

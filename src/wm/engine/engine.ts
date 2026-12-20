@@ -209,6 +209,11 @@ export class WmEngine {
     return this.#resize.owns(press)
   }
 
+  /** A caller that needs a synchronous decision must not queue a command during effects. */
+  get canRunImmediately(): boolean {
+    return this.#phase === RunPhase.Idle
+  }
+
   /** Dispose at the first idle boundary, even when a focus effect flushed the frame. */
   afterRun(cleanup: () => void): void {
     if (this.#phase === RunPhase.Idle) return cleanup()

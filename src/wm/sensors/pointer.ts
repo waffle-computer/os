@@ -50,6 +50,7 @@ export interface SensorEngine {
   run(commands: readonly WmCommand[]): void
   readonly frame: { flush(): void }
   readonly focusedId: string | null
+  readonly canRunImmediately: boolean
   ownsResize(press: BeginResizeCommand): boolean
   afterRun(cleanup: () => void): void
   get(id: string): { readonly kind: WindowKindValue; readonly output: string } | undefined
@@ -369,6 +370,7 @@ export class PointerSensor implements EventListenerObject {
     )
       return false
     if (edge !== null) {
+      if (!this.#engine.canRunImmediately) return false
       const begin = { kind: WmCommandKind.BeginResize, id: windowId, edge }
       return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
     }
@@ -571,9 +573,6 @@ export class PointerSensor implements EventListenerObject {
     this.#gesture = gesture
     commands.push(begin)
     this.#run(commands)
-    // A client request needs a synchronous answer. A queued begin has no owner yet.
-    if (!capture && this.#gesture === gesture && !this.#engine.ownsResize(begin))
-      this.#gesture = null
     // A focus callback can queue the begin command for the engine's follow-up pass.
     this.#engine.afterRun(() => {
       if (!this.#engine.ownsResize(begin)) {
