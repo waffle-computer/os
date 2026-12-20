@@ -25,6 +25,12 @@ async function boot(app: App = fixture()) {
 
 type Boot = Awaited<ReturnType<typeof boot>>
 
+/** Stop the fixture disk's background sync timer before switching to fake timers. */
+async function useFakeTimers({ app }: Boot) {
+  await (await app.disk).dispose()
+  jest.useFakeTimers()
+}
+
 function open({ session }: Boot, cancelled?: () => boolean) {
   return session.openExtraTerminal(
     { cols: 80, rows: 24 },
@@ -126,7 +132,7 @@ test('a window closed during the wait never claims the freed slot', async () => 
 
 test('a missing exit permits one last attempt and leaves no wait behind', async () => {
   const run = await boot()
-  jest.useFakeTimers()
+  await useFakeTimers(run)
   try {
     await closeWindow(run)
     const slots = atLimit(run)
@@ -144,7 +150,7 @@ test('a missing exit permits one last attempt and leaves no wait behind', async 
 
 test('closing the session ends the wait without another attempt', async () => {
   const run = await boot()
-  jest.useFakeTimers()
+  await useFakeTimers(run)
   await closeWindow(run)
   const slots = atLimit(run)
   const opening = open(run)
@@ -178,7 +184,7 @@ test('a window closed before tty-failed releases its master before another reque
   const run = await boot()
   const port = (await open(run))!
   const { tty, generation } = port
-  jest.useFakeTimers()
+  await useFakeTimers(run)
   await port.close()
   const slots = atLimit(run)
   const handle = run.app.boots[0]!.extraHandles[0]!
@@ -204,7 +210,7 @@ test('losing init ends a wait even if the shell never reports an exit', async ()
   const peer = run.app.hostHub!.connect({ pid: 1, generation: 1 })
   peer.send('{"role":"init-lifecycle"}\n')
   await peer.readLine()
-  jest.useFakeTimers()
+  await useFakeTimers(run)
   await closeWindow(run)
   await peer.readLine() // open-tty
   await peer.readLine() // close-tty
@@ -222,7 +228,7 @@ test('losing init ends a wait even if the shell never reports an exit', async ()
 
 test('a power request cancels the wait and its timer before another attempt', async () => {
   const run = await boot()
-  jest.useFakeTimers()
+  await useFakeTimers(run)
   try {
     await closeWindow(run)
     const slots = atLimit(run)
@@ -267,7 +273,7 @@ for (const shellFirst of [false, true]) {
       await release.promise
       await drain()
     }
-    jest.useFakeTimers()
+    await useFakeTimers(run)
     if (shellFirst) exit(run, port)
     const close = port.close()
     const slots = atLimit(run)

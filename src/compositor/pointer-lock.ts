@@ -20,6 +20,7 @@ export interface PointerLockDocument {
 }
 
 export interface PointerLockElement {
+  readonly ownerDocument?: PointerLockDocument | null
   requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> | void
 }
 
@@ -31,8 +32,29 @@ export type PointerLockReport = (
 interface LockAttempt {
   readonly target: PointerLockTarget
   readonly element: PointerLockElement
+  readonly doc: PointerLockDocument
   /** Engines without the promise API report failure only through `pointerlockerror`. */
   legacy: boolean
+  /** Set once cancelled, superseded, released, or retired so late promise grants exit once. */
+  cancelled: boolean
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    (typeof value === 'object' || typeof value === 'function') &&
+    value !== null &&
+    'then' in value &&
+    typeof value.then === 'function'
+  )
+}
+
+function isNotSupportedError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    error.name === NOT_SUPPORTED_ERROR
+  )
 }
 
 /** Converts a DOM event timestamp (ms since the time origin) to whole microseconds. */
@@ -44,14 +66,25 @@ function sameTarget(a: PointerLockTarget, connectionGen: number, token: number):
   return a.connectionGen === connectionGen && a.token === token
 }
 
+function exitLockSafe(doc: PointerLockDocument): void {
+  if (typeof doc.exitPointerLock !== 'function') return
+  try {
+    doc.exitPointerLock()
+  } catch {
+    // Closing or detached documents may reject exitPointerLock; state is already cleared.
+  }
+}
+
 /**
  * Page half of `zwp_locked_pointer_v1`: turns worker lock requests into browser Pointer Lock
  * and reports `Locked`, `Failed` or `Released` (Escape, blur, element removal) back.
  * The browser owns the escape gesture; this controller never re-requests on its own.
  */
 export class PointerLockController {
-  readonly #doc: PointerLockDocument
+  readonly #defaultDoc: PointerLockDocument
   readonly #report: PointerLockReport
+  readonly #signal: AbortSignal
+  readonly #docs = new Map<PointerLockDocument, AbortController>()
   #pending: LockAttempt | null = null
   #active: LockAttempt | null = null
   /** Cancelled or superseded attempts the browser may still grant; such a grant is exited. */
@@ -59,18 +92,75 @@ export class PointerLockController {
   #disposed = false
 
   constructor(doc: PointerLockDocument, report: PointerLockReport, signal: AbortSignal) {
-    this.#doc = doc
+    this.#defaultDoc = doc
     this.#report = report
-    doc.addEventListener(LockEvent.Change, () => this.#onChange(), { signal })
-    doc.addEventListener(LockEvent.Error, () => this.#onError(), { signal })
+    this.#signal = signal
+    this.observeDocument(doc)
+    signal.addEventListener('abort', () => this.#stopAllDocs(), { once: true })
   }
 
   get activeTarget(): PointerLockTarget | null {
     return this.#active?.target ?? null
   }
 
+  observeDocument(doc: PointerLockDocument): void {
+    if (this.#disposed || this.#signal.aborted || this.#docs.has(doc)) return
+    const abort = new AbortController()
+    this.#docs.set(doc, abort)
+    const signal = AbortSignal.any([this.#signal, abort.signal])
+    doc.addEventListener(LockEvent.Change, () => this.#onChange(doc), { signal })
+    doc.addEventListener(LockEvent.Error, () => this.#onError(doc), { signal })
+  }
+
+  /** Stops observing a retiring document and releases any pending or active lock held there. */
+  retireDocument(doc: PointerLockDocument): void {
+    const abort = this.#docs.get(doc)
+    if (abort) {
+      this.#docs.delete(doc)
+      abort.abort()
+    }
+    if (this.#pending?.doc === doc) {
+      const pending = this.#pending
+      pending.cancelled = true
+      this.#pending = null
+      this.#exitStaleGrant(pending)
+      this.#report(pending.target, PointerLockOutcome.Failed)
+    }
+    if (this.#active?.doc === doc) {
+      const active = this.#active
+      active.cancelled = true
+      this.#active = null
+      if (doc.pointerLockElement === active.element) exitLockSafe(doc)
+      this.#report(active.target, PointerLockOutcome.Released)
+    }
+    for (const attempt of Array.from(this.#abandoned)) {
+      if (attempt.doc !== doc) continue
+      attempt.cancelled = true
+      this.#abandoned.delete(attempt)
+      this.#exitStaleGrant(attempt)
+    }
+  }
+
+  /** Releases any pending or active lock bound to an element being detached or replaced. */
+  releaseElement(element: PointerLockElement): void {
+    if (this.#pending?.element === element) {
+      const pending = this.#pending
+      this.#abandon(pending)
+      this.#exitStaleGrant(pending)
+      this.#report(pending.target, PointerLockOutcome.Failed)
+    }
+    if (this.#active?.element === element) {
+      const active = this.#active
+      active.cancelled = true
+      this.#active = null
+      if (active.doc.pointerLockElement === active.element) exitLockSafe(active.doc)
+      this.#report(active.target, PointerLockOutcome.Released)
+    }
+  }
+
   isLockedTo(element: PointerLockElement): boolean {
-    return this.#active?.element === element && this.#doc.pointerLockElement === element
+    const active = this.#active
+    return active?.element === element && active.doc.pointerLockElement === element
   }
 
   /**
@@ -80,7 +170,7 @@ export class PointerLockController {
    */
   reportEnded(): void {
     const active = this.#active
-    if (!active || this.#doc.pointerLockElement === active.element) return
+    if (!active || active.doc.pointerLockElement === active.element) return
     this.#active = null
     this.#report(active.target, PointerLockOutcome.Released)
   }
@@ -91,12 +181,14 @@ export class PointerLockController {
       this.#report(target, PointerLockOutcome.Failed)
       return
     }
+    const doc = element.ownerDocument ?? this.#defaultDoc
+    this.observeDocument(doc)
     const superseded = this.#pending
     if (superseded) {
       this.#abandon(superseded)
       this.#report(superseded.target, PointerLockOutcome.Failed)
     }
-    const attempt: LockAttempt = { target, element, legacy: false }
+    const attempt: LockAttempt = { target, element, doc, legacy: false, cancelled: false }
     this.#pending = attempt
     void this.#lock(attempt)
   }
@@ -121,13 +213,14 @@ export class PointerLockController {
     if (pending) this.#abandon(pending)
     if (this.#active) this.#exitActive()
     // The browser can have set pointerLockElement before either the event or the promise.
-    if (pending) this.#exitStaleGrant(pending.element)
+    if (pending) this.#exitStaleGrant(pending)
   }
 
   dispose(): void {
     if (this.#disposed) return
     this.#disposed = true
     this.releaseAll()
+    this.#stopAllDocs()
   }
 
   async #lock(attempt: LockAttempt): Promise<void> {
@@ -143,12 +236,12 @@ export class PointerLockController {
       return
     }
     // A settled promise names the attempt it granted, so each stale grant is exited once.
-    if (!attempt.legacy && this.#abandoned.delete(attempt)) {
-      this.#exitStaleGrant(attempt.element)
+    if (!attempt.legacy && (this.#abandoned.delete(attempt) || attempt.cancelled)) {
+      this.#exitStaleGrant(attempt)
       return
     }
     // Engines differ on whether the promise settles before or after `pointerlockchange`.
-    this.#onChange(attempt)
+    this.#onChange(attempt.doc, attempt)
   }
 
   /** Returns `false` when the attempt went stale before its fallback request was issued. */
@@ -156,20 +249,21 @@ export class PointerLockController {
     try {
       // Raw deltas suit 3D viewports. Engines without OS support reject with NotSupportedError.
       const result = attempt.element.requestPointerLock({ unadjustedMovement: true })
-      attempt.legacy = !(result instanceof Promise)
+      attempt.legacy = !isPromiseLike(result)
       await result
       return true
     } catch (error) {
-      if (!(error instanceof DOMException) || error.name !== NOT_SUPPORTED_ERROR) throw error
+      if (!isNotSupportedError(error)) throw error
     }
     if (this.#pending !== attempt) return false
     const fallback = attempt.element.requestPointerLock()
-    attempt.legacy = !(fallback instanceof Promise)
+    attempt.legacy = !isPromiseLike(fallback)
     await fallback
     return true
   }
 
   #abandon(attempt: LockAttempt): void {
+    attempt.cancelled = true
     if (this.#pending === attempt) this.#pending = null
     this.#abandoned.add(attempt)
   }
@@ -177,26 +271,28 @@ export class PointerLockController {
   #exitActive(): void {
     const active = this.#active
     this.#active = null
-    if (active && this.#doc.pointerLockElement === active.element) this.#doc.exitPointerLock()
+    if (!active) return
+    active.cancelled = true
+    if (active.doc.pointerLockElement === active.element) exitLockSafe(active.doc)
   }
 
-  #onChange(granted?: LockAttempt): void {
+  #onChange(doc: PointerLockDocument, granted?: LockAttempt): void {
     this.reportEnded()
-    const element = this.#doc.pointerLockElement
+    const element = doc.pointerLockElement
     if (!element) return
     const pending = this.#pending
     // A change names a canvas, not the request. When two views used that same canvas,
     // wait for the granting promise. Legacy engines deliver the changes in request order.
     for (const attempt of this.#abandoned) {
-      if (attempt.element !== element) continue
+      if (attempt.doc !== doc || attempt.element !== element) continue
       if (!attempt.legacy && pending === granted) continue
       if (attempt.legacy) {
         this.#abandoned.delete(attempt)
-        this.#exitStaleGrant(element)
+        this.#exitStaleGrant(attempt)
       }
       return
     }
-    if (pending && element === pending.element) this.#promote(pending)
+    if (pending && pending.doc === doc && element === pending.element) this.#promote(pending)
   }
 
   #promote(attempt: LockAttempt): void {
@@ -208,21 +304,21 @@ export class PointerLockController {
   }
 
   /** Exits a lock granted to an abandoned attempt unless a live attempt now owns it. */
-  #exitStaleGrant(element: PointerLockElement): void {
-    if (this.#doc.pointerLockElement !== element) return
-    if (element === this.#active?.element) return
-    this.#doc.exitPointerLock()
+  #exitStaleGrant(attempt: Pick<LockAttempt, 'doc' | 'element'>): void {
+    if (attempt.doc.pointerLockElement !== attempt.element) return
+    if (attempt.element === this.#active?.element) return
+    exitLockSafe(attempt.doc)
   }
 
   // Promise engines also fire `pointerlockerror` for the rejected unadjusted request, even
   // while the plain fallback is still pending, so only legacy engines settle from the event.
-  #onError(): void {
+  #onError(doc: PointerLockDocument): void {
     for (const abandoned of this.#abandoned) {
-      if (!abandoned.legacy) continue
+      if (!abandoned.legacy || abandoned.doc !== doc) continue
       this.#abandoned.delete(abandoned)
       return
     }
-    if (this.#pending?.legacy) this.#fail(this.#pending)
+    if (this.#pending?.legacy && this.#pending.doc === doc) this.#fail(this.#pending)
   }
 
   #fail(attempt: LockAttempt): void {
@@ -230,5 +326,10 @@ export class PointerLockController {
     if (this.#pending !== attempt) return
     this.#pending = null
     this.#report(attempt.target, PointerLockOutcome.Failed)
+  }
+
+  #stopAllDocs(): void {
+    for (const abort of this.#docs.values()) abort.abort()
+    this.#docs.clear()
   }
 }

@@ -148,6 +148,15 @@ export class SurfaceTrees<Root> {
     return this.#nodes.get(key)?.placement ?? UNPLACED
   }
 
+  /** Every surface currently placed inside `root` (the root surface itself and its subsurfaces). */
+  keysInRoot(root: Root): string[] {
+    const keys: string[] = []
+    for (const node of this.#nodes.values()) {
+      if (node.placement.root === root) keys.push(node.id)
+    }
+    return keys
+  }
+
   openRoot(key: string, value: Root): void {
     this.announce(key)
     const node = this.#ensure(key)
