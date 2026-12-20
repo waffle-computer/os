@@ -1,14 +1,12 @@
 import type { View } from '../terminal/terminal'
-import {
-  DestinationKind,
-  MAIN_OUTPUT,
-  Presentation,
-  WmCommandKind,
-  type OutputDrop,
-  type WmCommand,
-} from '../wm'
+import { DestinationKind, MAIN_OUTPUT, WmCommandKind, type OutputDrop, type WmCommand } from '../wm'
 import type { EarlyField } from './early-field'
-import type { DesktopOutput } from './shell/outputs'
+import {
+  hasExpectedMount,
+  isSelectedOnOutput,
+  type DesktopOutput,
+  type OutputRetirementParticipant,
+} from './shell/outputs'
 import type { ShellWm } from './shell/wm'
 
 const MOUNT_CLASS = 'wos-terminal-mount'
@@ -81,18 +79,23 @@ function prepare(view: View, signal: AbortSignal) {
 }
 
 interface TransferHost extends Pick<ShellWm, 'engine' | 'views'> {
-  readonly outputs: Pick<ShellWm['outputs'], 'main' | 'get'>
+  readonly outputs: Pick<ShellWm['outputs'], 'main' | 'get' | 'registerRetirement'>
 }
 
 /** Only the client record can authorize either half of a mount exchange. */
-export class TerminalTransfers {
+export class TerminalTransfers implements OutputRetirementParticipant {
   readonly #listeners = new Set<() => void>()
+  readonly #retiring = new Set<TerminalClient>()
 
   constructor(
     private readonly wm: TransferHost,
     private readonly clients: ReadonlyMap<string, TerminalClient>,
     private readonly enabled: (id: string) => boolean,
-  ) {}
+  ) {
+    const { outputs } = wm
+    outputs.registerRetirement(this, outputs.main.lifetime)
+    outputs.main.lifetime.addEventListener('abort', () => this.#retiring.clear(), { once: true })
+  }
 
   subscribe(listener: () => void, signal: AbortSignal): void {
     this.#listeners.add(listener)
@@ -111,7 +114,7 @@ export class TerminalTransfers {
       !term.move &&
       !term.placeholder &&
       term.mount === mount &&
-      this.wm.views.mountOf(id) === mount &&
+      hasExpectedMount(this.wm.views, id, mount) &&
       this.enabled(id)
     )
   }
@@ -133,8 +136,7 @@ export class TerminalTransfers {
   }
 
   #selected(output: string, id: string) {
-    const current = this.wm.engine.frame.get().outputs.get(output)
-    return current?.presentation === Presentation.Windows && current.recentIds[0] === id
+    return isSelectedOnOutput(this.wm.engine, output, id)
   }
 
   drop(drop: OutputDrop): void {
@@ -193,9 +195,9 @@ export class TerminalTransfers {
       this.#focus(term, move)
     } catch {
       if (!this.#owns(term, move)) return
-      if (switched) this.#park(term)
+      if (switched && !this.#retiring.has(term)) this.#park(term)
       if (move.recovery) this.#retry(term)
-      else if (!term.placeholder) this.#focus(term, move)
+      else if (!term.placeholder && !this.#retiring.has(term)) this.#focus(term, move)
     } finally {
       move.owner.abort()
       if (term.mount !== move.candidate) move.candidate.remove()
@@ -260,14 +262,18 @@ export class TerminalTransfers {
     const { views, engine } = this.wm
     const { target, source, drop, candidate } = move
     if (!target.current() || !target.stage.contains(candidate)) throw new Error('Lost destination')
-    // Either read can discover a missed closure and detach the source synchronously.
+    // Either read can discover a missed closure and retire the source synchronously.
     const valid = source.current() && (!drop || drop.valid())
-    const returning = term.placeholder && target === this.wm.outputs.main
-    if (!returning && !valid) throw new Error('Stale drop')
+    const returning = Boolean(term.placeholder && target === this.wm.outputs.main)
+    const retiringReturn = !returning && this.#retiring.has(term) && target === this.wm.outputs.main
+    if (!returning && !retiringReturn && !valid) throw new Error('Stale drop')
     const expected = returning ? term.placeholder : move.original
     if (!expected || term.mount !== expected || !this.#owns(term, move))
       throw new Error('Stale client')
-    if (!views.unregisterMount(term.id, expected)) throw new Error('Stale registration')
+    const cleared = retiringReturn
+      ? !views.mountOf(term.id)
+      : views.unregisterMount(term.id, expected)
+    if (!cleared) throw new Error('Stale registration')
     delete expected.dataset.terminalId
     if (
       !this.#owns(term, move) ||
@@ -285,6 +291,7 @@ export class TerminalTransfers {
     candidate.classList.remove(STAGING)
     this.#register(term, candidate, target)
     this.#confirm(term, move)
+    if (retiringReturn) this.#retiring.delete(term)
   }
 
   #relocate(id: string, output: string, corner?: OutputDrop['corner']) {
@@ -326,8 +333,8 @@ export class TerminalTransfers {
     }
   }
 
-  /** Invalidate before any disposer runs. Detach as a group to preserve WM focus history. */
-  lost(output: DesktopOutput): void {
+  /** Synchronous Phase 1 freeze and registration retirement; returns Phase 2 Main fallback. */
+  retire(output: DesktopOutput): () => void {
     const { engine } = this.wm
     const returning: TerminalClient[] = []
     for (const term of this.clients.values()) {
@@ -335,13 +342,31 @@ export class TerminalTransfers {
       if (move && (move.target === output || move.source === output)) move.owner.abort()
       if (engine.get(term.id)?.output !== output.id) continue
       this.#retireMount(term)
+      this.#retiring.add(term)
       returning.push(term)
     }
-    engine.afterRun(() => {
-      engine.run([{ kind: WmCommandKind.DetachOutput, id: output.id }])
-      engine.frame.flush()
-      for (const term of returning) this.#park(term)
-    })
+    return () => {
+      const pending = returning.filter((term) => this.#retiring.delete(term))
+      let firstError: unknown
+      let hasError = false
+      const capture = (error: unknown) => {
+        if (hasError) return
+        hasError = true
+        firstError = error
+      }
+      for (const term of pending) {
+        this.#parkSafely(term, capture)
+      }
+      if (hasError) throw firstError
+    }
+  }
+
+  #parkSafely(term: TerminalClient, capture: (error: unknown) => void): void {
+    try {
+      this.#park(term)
+    } catch (error) {
+      capture(error)
+    }
   }
 
   #retireMount(term: TerminalClient) {

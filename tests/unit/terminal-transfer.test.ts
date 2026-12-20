@@ -1,44 +1,42 @@
 import { expect, test } from 'bun:test'
 import type { View } from '../../src/terminal/terminal'
 import { TerminalTransfers, type TerminalClient } from '../../src/ui/terminal-transfer'
-import { followDesktopFocus, type DesktopOutput } from '../../src/ui/shell/outputs'
-import { DEFAULT_VIEWPORT, LayoutMode, MAIN_OUTPUT, WmCommandKind as Command } from '../../src/wm'
+import { DesktopOutputs, followDesktopFocus, type DesktopOutput } from '../../src/ui/shell/outputs'
+import { LayoutMode, MAIN_OUTPUT, WmCommandKind as Command } from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
-import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
+import {
+  createSecondaryDesktop,
+  nextMacrotask,
+  stubDesktopWindowApis,
+} from './ui/desktop-test-helpers'
+import { FakeEvent, type FakeElement } from './wm/fake-dom'
 import { addTerminal, createViews, fakeFooter, rectOf } from './wm/harness'
 
 const SIDE = 'desktop-2'
 const THIRD = 'desktop-3'
 const ID = 'terminal-1'
 const element = (node: FakeElement) => node as unknown as HTMLElement
-const settle = () => new Promise<void>((resolve) => queueMicrotask(() => setImmediate(resolve)))
-
-function desktop(id: string, stage: FakeElement, lifetime: AbortSignal): DesktopOutput {
-  Object.assign(stage.ownerDocument.defaultView, { focus() {} })
-  return { id, stage: element(stage), name: id, lifetime, current: () => !lifetime.aborted }
+const settle = async () => {
+  await nextMacrotask()
+  await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
-/** The real engine and both views. Only the terminal decides when its two promises settle. */
+/** The real engine, views, and DesktopOutputs. Only the terminal decides when its two promises settle. */
 function setup(enabled = (_id: string) => true) {
   const h = createViews()
+  stubDesktopWindowApis(h.doc)
   const clients = new Map<string, TerminalClient>()
   const { engine, views } = h
-  const main = desktop(MAIN_OUTPUT, h.root, h.abort.signal)
-  const desktops = new Map([[MAIN_OUTPUT, main]])
-  const outputs = { main, get: (id: string) => desktops.get(id) }
+  const outputs = new DesktopOutputs(element(h.root), h.abort.signal)
+  const main = outputs.main
   const transfers = new TerminalTransfers({ engine, views, outputs }, clients, enabled)
-  const attach = (id: string) => {
-    const child = new FakeDocument()
-    const root = child.createElement('div')
-    child.body.append(root)
-    const controller = new AbortController()
-    const side = desktop(id, root, controller.signal)
-    desktops.set(id, side)
-    engine.run([{ kind: Command.AttachOutput, id, viewport: DEFAULT_VIEWPORT }])
-    side.lifetime.addEventListener('abort', () => transfers.lost(side))
-    const output = views.attachOutput(id, side.stage, side.lifetime)
-    output.present({ ...defaultWindowParts, footer: fakeFooter(h) }, side.lifetime)
-    return { side, close: () => controller.abort() }
+  const attach = (_id: string) => {
+    const sec = createSecondaryDesktop(h.doc)
+    const { output: side } = outputs.attach(sec.child, engine, views, {
+      ...defaultWindowParts,
+      footer: fakeFooter(h),
+    })
+    return { side, close: sec.close }
   }
   const { side, close } = attach(SIDE)
   const add = (id: string) => {
@@ -171,9 +169,10 @@ test.each([true, false])(
     } else {
       moves[1]!.done.resolve()
       close()
-      expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
     }
     await finish()
+    expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
+    expect(h.engine.layoutOf(SIDE)).toBeUndefined()
     expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
     expect(term.mount.inert).toBe(false)
     expect(moves).toHaveLength(2)
@@ -283,6 +282,7 @@ test('loss during effects rehomes clients together, retaining recency even when 
     if (effect === 'focusRefreshed') close()
   }
   h.engine.run([{ kind: Command.Focus, id: second.term.id }])
+  await settle()
   expect(h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.recentIds).toEqual(before)
   expect(term.placeholder?.isConnected).toBe(true)
   expect(second.term.placeholder?.isConnected).toBe(true)
@@ -318,28 +318,41 @@ test('a stale drop cannot move a client after its geometry changes', async () =>
 })
 
 test('returning to a window with an active textarea restores local focus but leaves editors alone', async () => {
-  const { h, main, side, add } = setup()
+  const h = createViews()
+  const main: DesktopOutput = {
+    id: MAIN_OUTPUT,
+    name: 'Main desktop',
+    stage: element(h.root),
+    lifetime: h.abort.signal,
+    current: () => !h.abort.signal.aborted,
+  }
+  const { mount: firstMount } = h.mount(addTerminal(ID))
+  const otherId = 'terminal-2'
+  h.engine.run([
+    {
+      kind: Command.AttachOutput,
+      id: SIDE,
+      viewport: h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.viewport,
+    },
+  ])
+  h.mount(addTerminal(otherId, { output: SIDE }))
   const signal = new AbortController()
   followDesktopFocus(main, signal.signal, h.engine, h.views)
-  const other = add('terminal-2')
-  other.choose(side)
-  await other.finish()
   const input = h.doc.createElement('textarea')
-  const mount = h.views.mountOf(ID)!
-  mount.append(element(input))
+  firstMount.append(input)
   const outside = h.doc.createElement('input')
   h.doc.body.append(outside)
   const activate = () => h.doc.defaultView.dispatchEvent(new FakeEvent('focus'))
   outside.focus()
   activate()
-  expect(h.engine.focusedId).toBe(other.term.id)
+  expect(h.engine.focusedId).toBe(otherId)
   input.focus()
   activate()
   expect(h.engine.focusedId).toBe(ID)
   signal.abort()
-  h.engine.run([{ kind: Command.Focus, id: other.term.id }])
+  h.engine.run([{ kind: Command.Focus, id: otherId }])
   activate()
-  expect(h.engine.focusedId).toBe(other.term.id)
+  expect(h.engine.focusedId).toBe(otherId)
 })
 
 test('a hidden opener retains the terminal and resumes preparation once it can draw', async () => {
