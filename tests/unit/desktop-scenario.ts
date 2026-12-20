@@ -1,50 +1,14 @@
 import { expect, mock, spyOn, test } from 'bun:test'
 import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
-import type { Terminal, TerminalDataEvent } from 'ghostty-webgpu'
 import { Announcer } from '../../src/session/announcer'
 import type { Session } from '../../src/session/session'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { HaltReason, Phase, type State } from '../../src/session/state'
-import { connectInput } from '../../src/terminal/input'
-import type { openTerminal } from '../../src/terminal/terminal'
-import { FieldEvent } from '../../src/terminal/typing'
 import { fixture } from './fixture'
-import { desktopPage, Scenario, startConsole } from './fixtures/desktop'
+import { desktopPage, openFakeTerminal, Scenario, startConsole } from './fixtures/desktop'
 import { encode } from './fixtures/terminal-view'
 
-// Use the page's real typing gates. Only the emulator and its renderer are absent.
-async function openView(mount: HTMLElement, port: Parameters<typeof openTerminal>[1]) {
-  const textarea = mount.ownerDocument.createElement('textarea')
-  mount.append(textarea)
-  const terminal = {
-    textarea,
-    focus: () => textarea.focus(),
-    connectInput: () => ({ dispose() {} }),
-    onData(listener: (data: TerminalDataEvent) => void) {
-      const send = () => {
-        listener({ origin: 'input', bytes: encode(textarea.value) })
-        textarea.value = ''
-      }
-      textarea.addEventListener(FieldEvent.Input, send)
-      return { dispose: () => textarea.removeEventListener(FieldEvent.Input, send) }
-    },
-  }
-  const input = connectInput(terminal as unknown as Terminal, port)
-  return {
-    ...input,
-    mount,
-    clear: input.keys.reset,
-    notice() {},
-    async write() {},
-    geometry: () => ({ columns: 80, rows: 24 }),
-    dispose() {
-      input.dispose()
-      textarea.remove()
-    },
-  }
-}
-
-await mock.module('../../src/terminal/terminal', () => ({ openTerminal: openView }))
+await mock.module('../../src/terminal/terminal', () => ({ openTerminal: openFakeTerminal }))
 
 function nextClosed(session: Session) {
   const closed = Promise.withResolvers<State>()

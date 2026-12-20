@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { holdAsset } from './held-asset'
 import { navigate } from './navigation'
-import { ready, SESSION_MODULE, test } from './workspace'
+import { confirmBar, halted, open, ready, SESSION_MODULE, test } from './workspace'
 
 const HANG_CAP = 180_000
 const DESKTOP_MODULE = /\/assets\/desktop-.*\.js$/
@@ -16,9 +16,23 @@ function consoleButton(page: Page) {
   return page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
 }
 
-test('?boot=menu renders immediately without fetching desktop, ghostty, or session assets', async ({
-  page,
-}) => {
+function diagnosticsButton(page: Page) {
+  return page.getByRole('button', { name: /Diagnostics/ })
+}
+
+function copyReportButton(page: Page) {
+  return page.getByRole('button', { name: /Copy report/ })
+}
+
+function rerunButton(page: Page) {
+  return page.getByRole('button', { name: /Re-run/ })
+}
+
+function backButton(page: Page) {
+  return page.getByRole('button', { name: /Back/ })
+}
+
+function trackLazyRequests(page: Page): string[] {
   const lazyRequests: string[] = []
   page.on('request', (request) => {
     const url = request.url()
@@ -26,6 +40,13 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
       lazyRequests.push(url)
     }
   })
+  return lazyRequests
+}
+
+test('?boot=menu renders immediately without fetching desktop, ghostty, or session assets', async ({
+  page,
+}) => {
+  const lazyRequests = trackLazyRequests(page)
 
   await navigate(page, '/?shell=console&boot=menu')
   const bootloader = page.locator('#bootloader')
@@ -36,9 +57,12 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   await expect(bootloader).toContainText('ABI ')
 
   const group = page.getByRole('group', { name: 'Boot targets' })
-  await expect(group.getByRole('button')).toHaveCount(2)
+  await expect(group.getByRole('button')).toHaveCount(3)
   await expect(desktopButton(page)).toBeVisible()
   await expect(consoleButton(page)).toBeVisible()
+  await expect(diagnosticsButton(page)).toBeVisible()
+  await expect(diagnosticsButton(page)).toContainText('READ-ONLY')
+  await expect(bootloader).not.toContainText('Reset workspace')
   await expect(consoleButton(page)).toContainText('[DEFAULT]')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await expect(desktopButton(page)).not.toHaveAttribute('data-selected', 'true')
@@ -47,6 +71,103 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
   await expect(page.locator('header, nav, dialog, [role="alertdialog"]')).toHaveCount(0)
   expect(lazyRequests).toEqual([])
+})
+
+test('Diagnostics runs read-only probes without creating OPFS files or acquiring locks, supports Copy/Re-run/Esc', async ({
+  page,
+}) => {
+  const lazyRequests = trackLazyRequests(page)
+
+  await page.addInitScript(() => {
+    const copied: string[] = []
+    ;(globalThis as Record<string, unknown>).__copiedReports = copied
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied.push(text)
+        },
+      },
+    })
+  })
+
+  await navigate(page, '/?boot=menu')
+  await expect(diagnosticsButton(page)).toBeVisible()
+
+  // Record OPFS entries before entering Diagnostics (fresh persistent context starts empty).
+  const beforeEntries = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    const names: string[] = []
+    for await (const name of root.keys()) names.push(name)
+    return names
+  })
+  expect(beforeEntries).toEqual([])
+
+  // Open Diagnostics via digit shortcut '3'.
+  await page.keyboard.press('3')
+  const bootloader = page.locator('#bootloader')
+  await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
+  await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  await expect(copyReportButton(page)).toBeEnabled()
+
+  // Verify live probe rows and verdicts.
+  const probeRow = (name: string) =>
+    bootloader.locator('.boot-diag-row', {
+      has: page.locator('.boot-diag-label', { hasText: name }),
+    })
+  await expect(probeRow('Secure context')).toContainText('PASS')
+  await expect(probeRow('Cross-origin isolated')).toContainText('PASS')
+  await expect(probeRow('SharedArrayBuffer')).toContainText('PASS')
+  await expect(probeRow('WebAssembly & Workers')).toContainText('PASS')
+  await expect(probeRow('WebGPU').locator('.boot-diag-badge')).toHaveText(/^(PASS|FALLBACK)$/)
+  await expect(probeRow('OPFS root')).toContainText('PASS')
+  await expect(probeRow('Web Locks API')).toContainText('PASS')
+  await expect(probeRow('Web Locks API')).toContainText('available (not acquired)')
+  await expect(probeRow('Runtime / Ghostty')).toContainText('INFO')
+  await expect(probeRow('Programs release')).toContainText('ABI ')
+
+  // Verify strictly zero OPFS files created, zero Waffle locks held, and zero shell chunks loaded.
+  const afterState = await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    const names: string[] = []
+    for await (const name of root.keys()) names.push(name)
+    const locks = (await navigator.locks?.query?.()) ?? { held: [], pending: [] }
+    const heldNames = (locks.held ?? []).map((lock) => lock.name ?? '')
+    return { names, heldNames }
+  })
+  expect(afterState.names).toEqual([])
+  expect(afterState.heldNames.some((name) => name.includes('waffle-os-running'))).toBe(false)
+  expect(lazyRequests).toEqual([])
+
+  // Digit keys 1 and 2 are disabled inside Diagnostics.
+  await page.keyboard.press('1')
+  await page.keyboard.press('2')
+  await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
+  expect(lazyRequests).toEqual([])
+
+  // Press 'c' to copy plain-text ASCII report.
+  await page.keyboard.press('c')
+  await expect(bootloader.locator('.boot-status')).toHaveText('Report copied')
+  const copiedText = await page.evaluate(
+    () => ((globalThis as Record<string, unknown>).__copiedReports as string[])[0] ?? '',
+  )
+  expect(copiedText).toMatch(/^[\n\x20-\x7e]+$/)
+  expect(copiedText).toContain('WAFFLE OS DIAGNOSTICS')
+  expect(copiedText).toContain('OPFS root')
+  expect(copiedText).toContain('Programs release')
+  expect(copiedText).not.toContain('?boot=')
+
+  // Press 'r' to re-run probes.
+  await page.keyboard.press('r')
+  await expect(copyReportButton(page)).toBeEnabled()
+  await expect(probeRow('OPFS root')).toContainText('PASS')
+  await expect(bootloader.locator('.boot-status')).toHaveText('')
+
+  // Press 'Esc' to return to root menu with focus restored to [3] Diagnostics.
+  await page.keyboard.press('Escape')
+  await expect(bootloader).toHaveAttribute('data-boot-view', 'root')
+  await expect(diagnosticsButton(page)).toBeFocused()
+  await expect(diagnosticsButton(page)).toHaveAttribute('data-selected', 'true')
 })
 
 test('selecting Console and Desktop from the menu persists mode and cleans the URL', async ({
@@ -83,6 +204,34 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'desktop')
   expect(new URL(page.url()).search).toBe('')
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBe('desktop')
+})
+
+test('Halted banner shows [Boot] first and [Boot menu] second, and [Boot menu] shuts down cleanly into ?boot=menu', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await open(page, '/?shell=console')
+  await page.keyboard.type('poweroff')
+  await page.keyboard.press('Enter')
+  await halted(page)
+
+  const banner = confirmBar(page, 'halted')
+  const buttons = banner.getByRole('button')
+  await expect(buttons).toHaveCount(2)
+  await expect(buttons.nth(0)).toHaveText('Boot')
+  await expect(buttons.nth(1)).toHaveText('Boot menu')
+
+  await buttons.nth(1).click()
+  const bootloader = page.locator('#bootloader')
+  await expect(bootloader).toBeVisible()
+  await expect(bootloader).toHaveAttribute('data-boot-state', 'menu')
+  expect(new URL(page.url()).searchParams.get('boot')).toBe('menu')
+
+  // Menu targets work cleanly after returning from a halted shell.
+  await consoleButton(page).click()
+  await ready(page)
+  await expect(bootloader).toBeHidden()
+  await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 })
 
 async function expectPhaseAInterrupt(
@@ -180,28 +329,48 @@ test('#panic opens the firmware menu via F2 and boots via digit shortcut', async
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
-  test('fits without horizontal overflow, keeps >= 44px touch targets, and boots on tap', async ({
+  test('fits without horizontal overflow, keeps >= 44px touch targets in Menu and Diagnostics, and boots on tap', async ({
     page,
   }) => {
     test.setTimeout(HANG_CAP)
     await navigate(page, '/?boot=menu')
     await expect(desktopButton(page)).toBeVisible()
     await expect(consoleButton(page)).toBeVisible()
+    await expect(diagnosticsButton(page)).toBeVisible()
 
-    const overflow = await page.evaluate(() => {
-      const boot = document.getElementById('bootloader')!
-      return {
-        docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        bootOverflow: boot.scrollWidth > boot.clientWidth,
-      }
-    })
-    expect(overflow).toEqual({ docOverflow: false, bootOverflow: false })
+    const checkNoOverflow = () =>
+      page.evaluate(() => {
+        const boot = document.getElementById('bootloader')!
+        return {
+          docOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          bootOverflow: boot.scrollWidth > boot.clientWidth,
+        }
+      })
+
+    expect(await checkNoOverflow()).toEqual({ docOverflow: false, bootOverflow: false })
 
     const desktopBox = await desktopButton(page).boundingBox()
     const consoleBox = await consoleButton(page).boundingBox()
+    const diagBox = await diagnosticsButton(page).boundingBox()
     expect(desktopBox!.height).toBeGreaterThanOrEqual(44)
     expect(consoleBox!.height).toBeGreaterThanOrEqual(44)
+    expect(diagBox!.height).toBeGreaterThanOrEqual(44)
 
+    // Open Diagnostics on mobile, verify zero horizontal overflow and >= 44px footer buttons.
+    await diagnosticsButton(page).tap()
+    await expect(copyReportButton(page)).toBeEnabled()
+    expect(await checkNoOverflow()).toEqual({ docOverflow: false, bootOverflow: false })
+
+    const copyBox = await copyReportButton(page).boundingBox()
+    const rerunBox = await rerunButton(page).boundingBox()
+    const backBox = await backButton(page).boundingBox()
+    expect(copyBox!.height).toBeGreaterThanOrEqual(44)
+    expect(rerunBox!.height).toBeGreaterThanOrEqual(44)
+    expect(backBox!.height).toBeGreaterThanOrEqual(44)
+
+    // Return to root menu and boot Console via tap.
+    await backButton(page).tap()
+    await expect(consoleButton(page)).toBeVisible()
     await consoleButton(page).tap()
     await ready(page)
     await expect(page.locator('#bootloader')).toBeHidden()

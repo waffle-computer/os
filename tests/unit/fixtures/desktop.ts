@@ -1,10 +1,50 @@
 import { expect, spyOn } from 'bun:test'
+import type { Terminal, TerminalDataEvent } from 'ghostty-webgpu'
 import type { Session } from '../../../src/session/session'
+import { connectInput } from '../../../src/terminal/input'
+import type { openTerminal } from '../../../src/terminal/terminal'
 import { FieldEvent } from '../../../src/terminal/typing'
+import type { ShellRoots } from '../../../src/ui/host'
 import { SessionStart } from '../../../src/ui/session-start'
 import { SHELL_QUERY_PARAM } from '../../../src/ui/shell/mode'
 import { ShellMode } from '../../../src/wm'
 import { FakeDocument, FakeEvent } from '../wm/fake-dom'
+import { encode } from './terminal-view'
+
+/** Use the page's real typing gates. Only the emulator and its renderer are absent. */
+export async function openFakeTerminal(
+  mount: HTMLElement,
+  port: Parameters<typeof openTerminal>[1],
+) {
+  const textarea = mount.ownerDocument.createElement('textarea')
+  mount.append(textarea)
+  const terminal = {
+    textarea,
+    focus: () => textarea.focus(),
+    connectInput: () => ({ dispose() {} }),
+    onData(listener: (data: TerminalDataEvent) => void) {
+      const send = () => {
+        listener({ origin: 'input', bytes: encode(textarea.value) })
+        textarea.value = ''
+      }
+      textarea.addEventListener(FieldEvent.Input, send)
+      return { dispose: () => textarea.removeEventListener(FieldEvent.Input, send) }
+    },
+  }
+  const input = connectInput(terminal as unknown as Terminal, port)
+  return {
+    ...input,
+    mount,
+    clear: input.keys.reset,
+    notice() {},
+    async write() {},
+    geometry: () => ({ columns: 80, rows: 24 }),
+    dispose() {
+      input.dispose()
+      textarea.remove()
+    },
+  }
+}
 
 export const Scenario = {
   Reboot: 'connecting before the shutdown announcement keeps Boot until a fresh reboot',
@@ -57,6 +97,12 @@ export function desktopPage() {
   location.searchParams.set(SHELL_QUERY_PARAM, ShellMode.Console)
   Object.assign(globalThis, { document: doc, window, ResizeObserver, location })
   return {
+    roots: {
+      main: main as unknown as HTMLElement,
+      stage: stage as unknown as HTMLElement,
+      console: console as unknown as HTMLElement,
+      terminal: terminal as unknown as HTMLElement,
+    } satisfies ShellRoots,
     status,
     type(text: string) {
       const field = terminal.querySelector('textarea')!

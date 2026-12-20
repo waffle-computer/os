@@ -4,7 +4,7 @@ import { reloadPage } from '../session/reload'
 import { connectSession, SessionStart } from './session-start'
 import type { Session } from '../session/session'
 import type { ShellReadiness } from '../session/shell-startup'
-import { Phase, Remedy, Wait, type State } from '../session/state'
+import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
 import { describe } from '../session/storage'
 import { TerminalStyles, type TerminalAppearance } from '../terminal/appearance'
 import type { View } from '../terminal/terminal'
@@ -146,6 +146,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       isCurrent: (state) => this.#session?.state === state,
       reload: (state) => void this.#session?.reloadUpdate(state),
       reopen: () => this.#reopen(),
+      openBootMenu: options.onBootMenu,
       eraseWorkspace: () => this.#eraseWorkspace(),
       startFresh: () => this.#startFresh(),
       settleFailedReset: (retry) => this.#settleFailedReset(retry),
@@ -389,8 +390,12 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     try {
       if (session) {
         await session.close()
-        const failure = session.state.saveError ?? session.state.message
+        const { phase, haltReason, saveError, message } = session.state
+        const failure =
+          saveError ??
+          (phase !== Phase.Closed || haltReason !== HaltReason.InitExited ? message : undefined)
         if (failure) throw new Error(failure)
+        if (phase !== Phase.Closed) throw new Error('Could not close the workspace.')
       }
     } finally {
       await this.#opening?.catch(() => {})

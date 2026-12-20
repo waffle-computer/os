@@ -111,10 +111,101 @@
   color: #8991a6;
 }
 
+#bootloader .boot-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--boot-row) * 0.35) 1.5ch;
+  align-items: center;
+}
+
+#bootloader .boot-keybtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+#bootloader .boot-diag-content {
+  margin: 0 0 calc(var(--boot-row) * 0.5);
+}
+
+#bootloader .boot-diag-loading {
+  margin: 0 0 var(--boot-row);
+  color: #8991a6;
+}
+
+#bootloader .boot-diag-groups {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--boot-row) * 0.75);
+}
+
+#bootloader .boot-diag-group .boot-section {
+  margin-bottom: calc(var(--boot-row) * 0.25);
+}
+
+#bootloader .boot-diag-list {
+  display: flex;
+  flex-direction: column;
+}
+
+#bootloader .boot-diag-row {
+  display: grid;
+  grid-template-columns: 23ch 9ch minmax(0, 1fr);
+  column-gap: 1.5ch;
+  align-items: baseline;
+  padding: calc(var(--boot-row) * 0.08) 0;
+}
+
+#bootloader .boot-diag-label {
+  color: #dcdfea;
+  min-width: 0;
+}
+
+#bootloader .boot-diag-badge {
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+#bootloader .boot-diag-badge[data-probe-status='PASS'] {
+  color: #95d99d;
+}
+
+#bootloader .boot-diag-badge[data-probe-status='WARN'] {
+  color: #ffc53d;
+}
+
+#bootloader .boot-diag-badge[data-probe-status='FAIL'] {
+  color: #ff8585;
+}
+
+#bootloader .boot-diag-badge[data-probe-status='FALLBACK'] {
+  color: #ffc53d;
+}
+
+#bootloader .boot-diag-badge[data-probe-status='INFO'] {
+  color: #88baff;
+}
+
+#bootloader .boot-diag-detail {
+  color: #8991a6;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 @media (hover: hover) and (pointer: fine) {
   #bootloader .boot-row:not([data-selected='true']):not(:disabled):hover {
     background: #181b24;
     color: #ffffff;
+  }
+
+  #bootloader .boot-keybtn:disabled:hover {
+    border-color: #343948;
+    background: #11131a;
+    color: #dcdfea;
+  }
+
+  #bootloader .boot-keybtn:disabled:hover .boot-cap {
+    color: #ffc53d;
   }
 }
 
@@ -138,6 +229,12 @@
 }
 
 @media (max-width: 520px) {
+  #bootloader .boot-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   #bootloader .boot-row {
     grid-template-columns: 2.5ch auto minmax(0, 1fr);
     row-gap: 2px;
@@ -150,6 +247,26 @@
   #bootloader .boot-tag {
     grid-column: 2 / -1;
     font-size: 0.9em;
+  }
+
+  #bootloader .boot-diag-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 2px;
+    padding: calc(var(--boot-row) * 0.2) 0;
+    border-bottom: 1px solid #1e222e;
+  }
+
+  #bootloader .boot-diag-row:last-child {
+    border-bottom: 0;
+  }
+
+  #bootloader .boot-diag-badge {
+    justify-self: end;
+  }
+
+  #bootloader .boot-diag-detail {
+    grid-column: 1 / -1;
+    font-size: 0.92em;
   }
 
   #bootloader .boot-head .boot-meta {
