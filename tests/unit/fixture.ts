@@ -457,6 +457,18 @@ export interface PresenceControl {
   abandonStarts: number
 }
 
+function createMockDisplaySurface(id: number) {
+  return {
+    id,
+    async presentShm() {},
+    async rebindSink(_canvas: HTMLCanvasElement) {
+      return { republished: false, retainedLost: false }
+    },
+    unmap() {},
+    dispose() {},
+  }
+}
+
 export function fixture(
   image: Image = {
     units: [],
@@ -669,13 +681,7 @@ export function fixture(
           return { revoke() {} }
         },
         createSurface() {
-          const id = nextId++
-          return {
-            id,
-            async presentShm() {},
-            unmap() {},
-            dispose() {},
-          }
+          return createMockDisplaySurface(nextId++)
         },
         async stageRevision(group: number, revision: number) {
           return { group, revision, latchedRevision: revision, applied: true }

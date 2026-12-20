@@ -38,6 +38,9 @@ function fixture() {
   const surface = (id: number): DisplayHostSurface => ({
     id,
     async presentShm() {},
+    async rebindSink() {
+      return { republished: false, retainedLost: false }
+    },
     unmap() {},
     dispose() {},
   })
