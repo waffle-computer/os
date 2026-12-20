@@ -161,7 +161,7 @@ export class WmEngine {
     const empty: WmFrame = {
       shell: state.shell,
       focusedId: null,
-      consoleFocused: state.shell === ShellMode.Console,
+      consoleFocused: state.kioskConsole,
       keysVisible: false,
       windows: new Map(),
       outputs: new Map(),
@@ -459,6 +459,11 @@ export class WmEngine {
         this.#closeStaleOverview(fx)
         this.#revision++
         return true
+      case WmCommandKind.SetConsoleAvailable:
+        if (command.available === this.#state.consoleAvailable) return false
+        this.#state.consoleAvailable = command.available
+        this.#state.consoleActive = command.available && this.windowCount === 0
+        return this.#state.shell === ShellMode.Console
       case WmCommandKind.OpenLayer:
         return this.#openLayer(command.layer)
       case WmCommandKind.DismissLayer:
@@ -610,7 +615,7 @@ export class WmEngine {
     this.#configures.forget(id)
     leaveOutput(state.outputOf(win), id)
     this.#resize.letGo(id)
-    if (state.windows.size === 0) state.consoleActive = true
+    if (state.windows.size === 0) state.consoleActive = state.consoleAvailable
     this.#revision++
     return true
   }
@@ -639,8 +644,10 @@ export class WmEngine {
 
   /** Steps through the windows of the output that has keyboard focus. */
   #focusAdjacent(delta: -1 | 1, fx: PassEffects): boolean {
-    const ids = this.#state.active.order
-    if (this.#state.shell === ShellMode.Console) return this.#kioskStep(ids, delta, fx)
+    const state = this.#state
+    const ids = state.active.order
+    if (state.shell === ShellMode.Console && state.consoleAvailable)
+      return this.#kioskStep(ids, delta, fx)
     if (ids.length <= 1) return false
     const current = this.#focusedId === null ? -1 : ids.indexOf(this.#focusedId)
     const next = current < 0 ? 0 : (current + delta + ids.length) % ids.length

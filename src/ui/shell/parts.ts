@@ -4,8 +4,14 @@ import type { CardLookValue, LayoutModeValue, WindowView, WmPartView } from '../
 type Button = (button: HTMLButtonElement) => () => void
 type LayoutButton = (button: HTMLButtonElement, layout: LayoutModeValue) => () => void
 
-export interface ConsoleModel {
+export interface ShellAvailability {
+  /** Either the local boot or a group of shared terminals is on stage. */
   readonly live: boolean
+  readonly following: boolean
+  readonly consoleAvailable: boolean
+}
+
+export interface ConsoleModel extends ShellAvailability {
   readonly readiness: ShellReadiness
   readonly status: string
   readonly focused: WindowView | undefined
@@ -13,8 +19,8 @@ export interface ConsoleModel {
   readonly pendingClipboard: boolean
 }
 
-export interface LauncherModel {
-  readonly live: boolean
+export interface LauncherModel extends ShellAvailability {
+  readonly newTerminalAvailable: boolean
   readonly phone: boolean
   readonly layout: LayoutModeValue
   readonly cardLook: CardLookValue
@@ -82,7 +88,14 @@ export type LauncherBuilder = Builder<
 
 export type EmptyHintBuilder = Builder<DesktopModel, { newTerminal: Button }>
 export type ConsolePanelBuilder = Builder<DesktopModel, { close: Button; focusConsole: Button }>
-export type ConsoleBuilder = Builder<ConsoleModel, { focusConsole: Button }>
+export interface ConsoleModeModel extends ConsoleModel {
+  readonly canCycle: boolean
+}
+
+export type ConsoleBuilder = Builder<
+  ConsoleModeModel,
+  { focusConsole: Button; nextTerminal: Button }
+>
 
 export interface ModeParts {
   readonly topBar: TopBarBuilder

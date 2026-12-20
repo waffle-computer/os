@@ -1,8 +1,9 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { connectSession, SessionStart } from '../../src/ui/session-start'
 import { fixture } from './fixture'
+import { follower } from './fixtures/terminal-view'
 
 function setup() {
   const opens: Session[] = []
@@ -97,12 +98,14 @@ test('checkpointing, terminal drain and teardown belong to one page', async () =
     onChange: () => {},
     onSaveError: () => {},
     onOutputError: () => {},
+    onBeforeLocalConsole: () => {},
     onPrimaryExited: () => {},
     onStopping: async () => {
       events.push('stop')
       await session.output!(new Uint8Array())
     },
   }
+  await session.open()
   connectSession(session, doc as unknown as Document, output, hooks, page.signal)
   doc.dispatchEvent(new Event('visibilitychange'))
   await session.onStopping!()
@@ -115,4 +118,36 @@ test('checkpointing, terminal drain and teardown belong to one page', async () =
   expect(session.output).toBeUndefined()
   expect(session.onStopping).toBeUndefined()
   expect(session.observeLoad).toBeUndefined()
+  expect(session.onBeforeLocalConsole).toBeUndefined()
+  await session.close()
+})
+
+test('hiding a follower does not request a checkpoint on the other tab’s boot', async () => {
+  const { session, presence, opened } = await follower()
+  presence.follow()
+  await opened
+  const doc = Object.assign(new EventTarget(), { hidden: true })
+  const page = new AbortController()
+  using checkpoint = spyOn(session, 'checkpoint')
+  try {
+    connectSession(
+      session,
+      doc as unknown as Document,
+      async () => {},
+      {
+        onChange: () => {},
+        onSaveError: () => {},
+        onOutputError: () => {},
+        onBeforeLocalConsole: () => {},
+        onPrimaryExited: () => {},
+        onStopping: async () => {},
+      },
+      page.signal,
+    )
+    doc.dispatchEvent(new Event('visibilitychange'))
+    expect(checkpoint).not.toHaveBeenCalled()
+  } finally {
+    page.abort()
+    await session.close()
+  }
 })

@@ -91,7 +91,7 @@ export class TerminalTransfers {
   constructor(
     private readonly wm: TransferHost,
     private readonly clients: ReadonlyMap<string, TerminalClient>,
-    private readonly enabled: () => boolean,
+    private readonly enabled: (id: string) => boolean,
   ) {}
 
   subscribe(listener: () => void, signal: AbortSignal): void {
@@ -112,7 +112,7 @@ export class TerminalTransfers {
       !term.placeholder &&
       term.mount === mount &&
       this.wm.views.mountOf(id) === mount &&
-      this.enabled()
+      this.enabled(id)
     )
   }
 
@@ -235,7 +235,7 @@ export class TerminalTransfers {
 
   #focus(term: TerminalClient, move: Move): void {
     const { engine } = this.wm
-    if (!move.focus || !this.enabled() || engine.focusedId !== term.id) return
+    if (!move.focus || !this.enabled(term.id) || engine.focusedId !== term.id) return
     const doc = term.mount.ownerDocument
     const active = doc.activeElement
     if (
@@ -250,6 +250,7 @@ export class TerminalTransfers {
       !move.recovery &&
       term.mount === move.candidate &&
       this.#owns(term, move) &&
+      this.enabled(term.id) &&
       engine.focusedId === term.id
     )
       doc.defaultView?.focus()

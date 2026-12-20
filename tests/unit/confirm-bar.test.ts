@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { Remedy, Wait, type State } from '../../src/session/state'
 import {
   BannerCommand,
   ConfirmBar,
@@ -294,6 +295,76 @@ test('recovery banner keys leave browser shortcuts and IME composition alone', (
   expect(keyDown(barEl, 'R', { shiftKey: true }).defaultPrevented).toBe(true)
   expect(keyDown(barEl, 'R').defaultPrevented).toBe(true)
   expect(runs).toEqual(['retry', 'retry'])
+  view.dispose()
+})
+
+test('retirement drops old controls and keys until the user retries a fresh failure', async () => {
+  const { h, doc, bar, barEl, view } = barBeforeStage()
+  const status = new StatusLine()
+  const calls: string[] = []
+  const session = {
+    state: { phase: Phase.Ready, bootId: 1 } as State,
+    async saveAndReload() {
+      calls.push('save')
+    },
+  }
+  const recovery = new Recovery(bar, status, {
+    isCurrent: (state) => session.state === state,
+    reload: () => calls.push('reload'),
+    reopen: () => calls.push('boot'),
+    eraseWorkspace: () => calls.push('erase'),
+    startFresh: () => calls.push('fresh'),
+    settleFailedReset: async () => {
+      calls.push('reset')
+    },
+    report: (message) => calls.push(message),
+  })
+  const show = (state: State) => {
+    session.state = state
+    if (state.phase === Phase.Booting) recovery.booting(state)
+    else recovery.render(state)
+  }
+  const actions = barEl.children[1]!
+  const passive = () => {
+    recovery.updated('Stale update', () => calls.push('reload'))
+    recovery.unavailable('Stale load failure')
+    recovery.notice('Retired terminal')
+    expect(bar.visible).toBe(true)
+    expect(barEl.hidden).toBe(false)
+    expect(actions.children).toHaveLength(0)
+    expect(session.state.message).toBe(status.get().text)
+    for (const target of [doc.body, barEl]) {
+      expect(keyDown(target, 'Enter').defaultPrevented).toBe(false)
+      expect(keyDown(target, 'r').defaultPrevented).toBe(false)
+    }
+    expect(doc.activeElement).toBe(h.root)
+    expect(calls).toBeEmpty()
+  }
+  recovery.offer(session, 'New image')
+  const save = actions.children[1]!
+  expect(save.textContent).toBe('Save and reload')
+  const question = bar.request({ id: 'clean', title: 'Discard?', confirmLabel: 'Discard' })
+  h.root.focus()
+  show({ phase: Phase.Booting, wait: Wait.Retirement, message: 'Waiting for shutdown' })
+  passive()
+  expect(await question).toBe(false)
+  const retry: State = { phase: Phase.Failed, remedy: Remedy.Retry, message: 'Stop failed' }
+  show(retry)
+  const previous = actions.children[0]!
+  expect(previous.textContent).toBe('Retry')
+  h.root.focus()
+  show({ ...retry, remedy: Remedy.Unavailable, detail: 'Worker still running' })
+  save.click()
+  previous.click()
+  passive()
+  expect(barEl.children[0]!.children[1]!.textContent).toBe('Worker still running')
+  show({ ...retry })
+  save.click()
+  previous.click()
+  expect(calls).toBeEmpty()
+  expect(doc.activeElement).toBe(barEl)
+  expect(keyDown(doc.body, 'r').defaultPrevented).toBe(true)
+  expect(calls).toEqual(['boot'])
   view.dispose()
 })
 

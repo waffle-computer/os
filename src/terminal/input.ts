@@ -10,6 +10,8 @@ type RouteValue = (typeof Route)[keyof typeof Route]
 
 export interface InputPort {
   attached(): boolean
+  /** Only the local display answers, including while its shell is still opening. */
+  canReply(): boolean
   /** What the user typed or pasted. */
   writeInput(bytes: Uint8Array): Promise<void>
   /** What the terminal answers a program that asked, which may be waiting for nothing else. */
@@ -20,9 +22,9 @@ export interface InputPort {
 /** Keys reach the guest only while a shell is attached; host prompts live in the confirm bar. */
 export function routeInput(port: InputPort, inputEnabled?: () => boolean) {
   return ({ bytes, origin }: TerminalDataEvent) => {
-    if (!port.attached()) return
-    if (origin !== REPLY && inputEnabled?.() === false) return
-    const sent = origin === REPLY ? port.writeReply(bytes) : port.writeInput(bytes)
+    const reply = origin === REPLY
+    if (reply ? !port.canReply() : !port.attached() || inputEnabled?.() === false) return
+    const sent = reply ? port.writeReply(bytes) : port.writeInput(bytes)
     void sent.catch(port.report)
   }
 }
@@ -59,6 +61,8 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
     },
     reveal() {
       typing = bindTyping(terminal.textarea!, edit)
+      // A composition started on the previous document cannot finish on this field.
+      typing.retire()
       route = Route.Active
     },
     focus() {

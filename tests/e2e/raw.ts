@@ -4,7 +4,7 @@ import wabt from 'wabt'
 import { screen, submit } from './console'
 import { current } from './workspace'
 
-export async function raw(page: Page) {
+export async function raw(page: Page, keyboard = page) {
   const source = readFileSync(new URL('./raw.wat', import.meta.url), 'utf8')
   const module = (await wabt()).parseWat('raw.wat', source)
   try {
@@ -17,6 +17,6 @@ export async function raw(page: Page) {
   } finally {
     module.destroy()
   }
-  await submit(page, './raw')
-  await expect.poll(() => screen(page)).toMatch(/RAW\nsize \d+x\d+$/)
+  await submit(keyboard, './raw')
+  await expect.poll(() => screen(keyboard)).toMatch(/RAW\nsize \d+x\d+$/)
 }

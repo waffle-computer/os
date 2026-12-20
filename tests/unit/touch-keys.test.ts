@@ -483,3 +483,26 @@ test('a terminal in another document cannot enable the opener touch row', () => 
   keys.render(frame as unknown as WmFrame, false)
   expect(row.hidden).toBe(false)
 })
+
+test('a replacement console grant rejects delayed keys and Ctrl on the same mount', () => {
+  const { row, render, state, owner } = touchKeys()
+  const target = client(false)
+  const replace = () => {
+    state.target = { ...target, grant: { id: 'console' } }
+    render()
+  }
+  replace()
+  const key = row.querySelector('button')!
+  const ctrl = row.findFirst((el) => el.textContent === 'Ctrl')!
+  for (const button of [key, ctrl]) {
+    button.dispatchEvent(new FakeEvent('pointerdown'))
+    replace()
+    button.dispatchEvent(new FakeEvent('pointerup'))
+    button.dispatchEvent(new FakeEvent('click', { detail: 1 }))
+  }
+  expect(target.sent).toBeEmpty()
+  expect(target.keys.controlArmed).toBe(false)
+  key.click()
+  expect(target.sent).toEqual(['Escape'])
+  owner.abort()
+})

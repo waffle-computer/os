@@ -20,6 +20,7 @@ export const defaultPicker: PickerParts = {
   },
   action: {
     label: 'New terminal',
+    available: ({ newTerminal }) => newTerminal,
     mount({ button }) {
       button.classList.add('wos-card-new')
       button.dataset.action = NEW_TERMINAL_ACTION

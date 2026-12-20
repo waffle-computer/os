@@ -93,6 +93,10 @@ export class ConfirmBar {
 
   constructor(private readonly layers: ConfirmLayers) {}
 
+  get visible(): boolean {
+    return this.#binding?.delivery?.isCurrent() ?? false
+  }
+
   attach(
     build: (signal: AbortSignal) => PromptView,
     signal?: AbortSignal,

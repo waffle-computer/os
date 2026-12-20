@@ -19,6 +19,7 @@ function setup(attached: boolean) {
   }
   const port = {
     attached: () => attached,
+    canReply: () => attached,
     writeInput: record('input'),
     writeReply: record('reply'),
     report: () => calls.push('error'),
@@ -254,6 +255,9 @@ test('losing a document rejects new edits but keeps the outgoing claim until the
     view.reveal()
     expect(next.listenerCount('keydown')).toBe(1)
     expect(next.dispatchEvent(new FakeEvent('keydown', { code: 'KeyA', repeat: true }))).toBe(false)
+    expect(next.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
+    expect(next.dispatchEvent(new FakeEvent('compositionstart'))).toBe(true)
+    expect(next.dispatchEvent(new FakeEvent('compositionend'))).toBe(true)
     session.sendInput('fresh')
     expect(calls).toEqual(['input settled', 'reply \x1b[1;7R', 'input fresh'])
   } finally {
@@ -279,4 +283,25 @@ test('retiring the document leaves the focused early field in place and hands ov
   expect(doc.activeElement).toBe(target)
   expect(target.isConnected).toBe(true)
   expect(target.listenerCount('keydown')).toBe(0)
+})
+
+test('a mirror accepts fresh typing and never answers the parser', async () => {
+  const { port, calls } = setup(true)
+  const session = await TerminalSession.create()
+  const terminal = host(session, new FakeDocument())
+  const view = connectInput(terminal as unknown as Terminal, {
+    ...port,
+    canReply: () => false,
+    controlChanged() {},
+  })
+  try {
+    session.write('prompt\x1b[6n')
+    view.keys.press('Enter')
+    view.setInputEnabled(false)
+    session.write('\x1b[6n')
+    expect(calls).toEqual(['input \r'])
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
 })

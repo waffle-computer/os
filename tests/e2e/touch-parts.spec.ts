@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { command, submit } from './console'
 import { openDesktop } from './desktop'
@@ -9,9 +10,11 @@ import { card, expectFront, openOn, openTerminals, PHONE } from './phone'
 import { touchConsumer } from './prompt-consumer'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
+import { setVisibility, Visibility } from './visibility'
 import {
   confirmBar,
   current,
+  mirrorReady,
   open,
   ready,
   screen,
@@ -213,9 +216,41 @@ test('entering Following discards a Ctrl-D awaiting its click before takeover', 
   await open(page)
   const other = await page.context().newPage()
   const checkEnd = await pressDuringImport(other, 'released', false)
-  await expect(confirmBar(other, 'following')).toBeVisible()
+  await mirrorReady(other)
   await page.close()
   await checkEnd()
+})
+
+test('a replacement console grant drops the old Ctrl latch and pending touch', async ({ page }) => {
+  await open(page)
+  const other = await page.context().newPage()
+  await touchConsumer(other, ShellMode.Console)
+  await navigate(other, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  await raw(page, other)
+  const session = await current(other)
+  const changed = await session.evaluateHandle((s) => {
+    const before = s.mirrors!.console
+    return () => Boolean(s.mirrors?.console && s.mirrors.console !== before)
+  })
+  const send = endPointer(other)
+  await modifier(other).tap()
+  await expect(modifier(other)).toHaveAttribute('aria-pressed', 'true')
+  await send('pointerdown', 8)
+  await send('pointerup', 8)
+  await setVisibility(other, Visibility.Hidden)
+  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+  await setVisibility(other, Visibility.Visible)
+  await mirrorReady(other)
+  expect(await changed.evaluate((replaced) => replaced())).toBe(true)
+  await expect(modifier(other)).toHaveAttribute('aria-pressed', 'false')
+  await send('click', 8)
+  await other.keyboard.type('x')
+  await button(other, 'End').tap()
+  await other.keyboard.type('y')
+  await expect.poll(() => screen(page)).toMatch(/121$/)
+  const output = (await screen(page)).split('RAW\n').at(-1)!
+  expect(output.replaceAll(/size \d+x\d+\s*/g, '').trim()).toBe('120 004 121')
 })
 
 test('overlapping pointers cannot transfer a held end-of-file to the next terminal', async ({

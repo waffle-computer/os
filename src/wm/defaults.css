@@ -257,6 +257,13 @@
   transition: background-color 120ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.wos-card-new:active {
+.wos-card-new:disabled {
+  cursor: not-allowed;
+  color: #777f92;
+  border-color: #404656;
+  background: #13161e;
+}
+
+.wos-card-new:enabled:active {
   background: #1c202b;
 }

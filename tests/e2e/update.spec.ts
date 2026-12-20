@@ -2,9 +2,9 @@ import { expect, type Page } from '@playwright/test'
 import { BUILD_META } from '../../scripts/preview-contract'
 import { RELOAD, UPDATED } from '../../src/update/panic'
 import { navigate } from './navigation'
-import { command } from './console'
+import { command, screen } from './console'
 import { Phase } from '../../src/session/state'
-import { follower, loaded, open, phase, ready, sessionState, test } from './workspace'
+import { follower, loaded, mirrorReady, open, phase, ready, sessionState, test } from './workspace'
 import { Scenario, startServers, switchSite } from './update-proxy'
 
 const HANG_CAP = 180_000
@@ -212,6 +212,7 @@ test('explicit reload leaves the same-origin opener and existing workspace tabs 
   await open(leader, url)
   const boot = await sessionState(leader)
   const waiting = await follower(leader, url)
+  await mirrorReady(waiting)
   const before = site.documents
   await Promise.all([child.waitForEvent('framenavigated'), button(child).click()])
   await loaded(child)
@@ -221,4 +222,7 @@ test('explicit reload leaves the same-origin opener and existing workspace tabs 
   expect(await page.title()).toBe('Opener still here')
   expect(await sessionState(leader)).toEqual(boot)
   expect(await phase(waiting)).toBe(Phase.Following)
+  await mirrorReady(child)
+  await command(child, 'echo updated', 'updated')
+  await expect.poll(() => screen(waiting)).toContain('updated\n~ $')
 })

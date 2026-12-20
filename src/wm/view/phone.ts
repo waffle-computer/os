@@ -275,6 +275,13 @@ export class PhoneView {
     return handle || deck
   }
 
+  setNewTerminalAvailable(newTerminal: boolean): void {
+    const available = this.#picker.action.available?.({ newTerminal }) ?? true
+    if (this.#signal.aborted) return
+    if (!available && this.#tapTarget?.kind === DeckTargetKind.Action) this.#tapTarget = null
+    this.#surface.deck.setActionAvailable(available, this.#frontCard ?? null)
+  }
+
   /** Lays the overview out in another look; every card goes there from where it is drawn. */
   setLook(look: CardLookValue): void {
     if (look === this.#look) return
@@ -882,8 +889,10 @@ export class PhoneView {
   }
 
   #pressDeck(event: PointerEvent): boolean {
-    const target = this.#surface.deck.target(event.target)
-    this.#tapTarget = target
+    const deck = this.#surface.deck
+    const target = deck.target(event.target)
+    const blocked = target.kind === DeckTargetKind.Action && !deck.actionAvailable
+    this.#tapTarget = blocked ? null : target
     if (!this.#overview || !this.#app || this.#nearEdge(event.clientX)) return false
     this.#grab(DragKind.Press, target.kind === DeckTargetKind.Card ? target.id : null)
     return true
@@ -1043,6 +1052,7 @@ export class PhoneView {
       return
     }
     if (target.kind === DeckTargetKind.Action) {
+      if (!this.#surface.deck.actionAvailable) return
       this.#activate()
       return
     }

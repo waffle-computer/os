@@ -79,6 +79,10 @@ export class Controls<M> {
     signal.throwIfAborted()
   }
 
+  get model(): M {
+    return this.#model
+  }
+
   update(model: M): void {
     if (this.signal.aborted) return
     this.#model = model

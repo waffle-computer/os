@@ -1,3 +1,4 @@
+import type { MirrorSet } from '../../session/session'
 import { ShellReadiness } from '../../session/shell-startup'
 import {
   MAIN_OUTPUT,
@@ -15,8 +16,18 @@ import type { DesktopOutput } from './outputs'
 import { ConsolePanel } from './console-panel'
 import { Controls, modeEditor, noControls } from './controls'
 import { Launcher, LAUNCHER_LAYER } from './launcher'
-import type { DesktopModel } from './parts'
-import { mayTakeFocus, PowerMode, type ShellUi, type ShellUiContext } from './ui'
+import type { DesktopModel, ShellAvailability } from './parts'
+import {
+  initialAvailability,
+  LOCAL_BOOT,
+  localBoot,
+  mayTakeFocus,
+  PowerMode,
+  sharedTerminals,
+  STOPPED,
+  type ShellUi,
+  type ShellUiContext,
+} from './ui'
 
 /** A Wayland app keeps its own name while the shell is starting. */
 function title(view: WindowView | undefined, status: string): string {
@@ -41,7 +52,7 @@ export class DesktopUi implements ShellUi {
   readonly #panelControls?: Controls<DesktopModel>
   readonly #hint: Controls<DesktopModel>
   readonly #shortcuts: DesktopModel['shortcuts']
-  #live: boolean
+  #availability: ShellAvailability
   #readiness: ShellReadiness
   #status: string
   #pending: boolean
@@ -49,10 +60,10 @@ export class DesktopUi implements ShellUi {
   constructor(private readonly ctx: ShellUiContext) {
     const { wm, signal, parts, main, stage, terminals } = ctx
     signal.throwIfAborted()
-    this.#live = ctx.readiness !== undefined
+    this.#availability = initialAvailability(ctx)
     this.#readiness = ctx.readiness ?? ShellReadiness.Starting
     this.#status = ctx.status ?? ''
-    this.#pending = ctx.pendingClipboard ?? false
+    this.#pending = !ctx.following && Boolean(ctx.pendingClipboard)
     this.#shortcuts = {
       newTerminal: wm.keys.label(WmShortcut.NewTerminal),
       toggleOverview: wm.keys.label(WmShortcut.ToggleOverview),
@@ -72,7 +83,7 @@ export class DesktopUi implements ShellUi {
       this.#render()
     })
     this.#panel.registerControl(ctx.touchKeys)
-    if (this.#live) this.#panel.toPanel()
+    if (this.#availability.live) this.#panel.toPanel()
     signal.throwIfAborted()
     this.#windows = new DesktopWindows(
       ctx,
@@ -106,6 +117,7 @@ export class DesktopUi implements ShellUi {
     this.#hint = this.#mountHint(stage, signal, model, MAIN_OUTPUT)
     if (parts.consolePanel !== noControls) this.#panelControls = this.#mountPanel(model)
     wm.engine.frame.subscribe(() => this.#render(), signal)
+    wm.views.onNewTerminalAvailabilityChange(() => this.#render(), signal)
   }
 
   #secondary(child: SecondaryDesktopDocument, output: DesktopOutput, choices: DesktopChoices) {
@@ -157,13 +169,13 @@ export class DesktopUi implements ShellUi {
         panel.add(
           button,
           () => this.#panel.hide(),
-          (state) => state.panelOpen,
+          (state) => state.panelOpen && state.consoleAvailable,
         ),
       focusConsole: (button) =>
         panel.add(
           button,
           () => terminals.console.focus(),
-          (state) => state.panelOpen,
+          (state) => state.panelOpen && state.consoleAvailable,
         ),
     })
     return panel
@@ -189,14 +201,14 @@ export class DesktopUi implements ShellUi {
         bar.add(
           button,
           () => this.toggleConsole(),
-          (state) => main && state.live,
+          (state) => main && state.live && state.consoleAvailable,
           main ? layerControl((signal) => this.#panel.registerControl(button, signal)) : undefined,
         ),
       newTerminal: (button) =>
         bar.add(
           button,
           () => this.newTerminal(id),
-          (state) => state.live,
+          (state) => state.newTerminalAvailable,
         ),
       setLayout: (button, layout) =>
         bar.add(
@@ -231,10 +243,28 @@ export class DesktopUi implements ShellUi {
   /** Terminal 1 takes queued typing even if painting that change retires the presentation. */
   booted(admit: () => void): void {
     if (this.ctx.signal.aborted) return
-    this.#live = true
+    this.#availability = LOCAL_BOOT
     this.#render()
     admit()
     this.#panel.toPanel()
+  }
+
+  following(mirrors: MirrorSet | undefined): void {
+    if (this.ctx.signal.aborted) return
+    const entering = !this.#availability.live
+    this.#availability = sharedTerminals(mirrors)
+    this.#pending = false
+    if (!mirrors) {
+      this.#readiness = ShellReadiness.Starting
+      this.ctx.wm.closeLayer(OVERVIEW_LAYER.id)
+      this.#panel.toStage()
+      this.#render()
+      return
+    }
+    if (entering) this.#panel.toPanel()
+    if (!mirrors.console) this.#panel.hide()
+    else if (!mirrors.extras.length) this.#panel.show(this.ctx.terminals.canFocus())
+    this.#render()
   }
 
   shellChanged(readiness: ShellReadiness): void {
@@ -245,7 +275,7 @@ export class DesktopUi implements ShellUi {
   stopped(): void {
     if (this.ctx.signal.aborted) return
     this.#readiness = ShellReadiness.Starting
-    this.#live = false
+    this.#availability = STOPPED
     this.#windows.close()
     this.#launcher.hide()
     if (!this.ctx.signal.aborted) this.ctx.wm.closeLayer(OVERVIEW_LAYER.id)
@@ -260,31 +290,42 @@ export class DesktopUi implements ShellUi {
   }
 
   errorShown(takeFocus = true): void {
-    if (this.ctx.signal.aborted || !this.#live) return
+    if (this.ctx.signal.aborted || !this.#availability.live || !this.#availability.consoleAvailable)
+      return
     this.#launcher.hide()
     this.#panel.show(takeFocus)
   }
 
   toggleConsole(): void {
-    if (this.ctx.signal.aborted || !this.#live) return
+    if (this.ctx.signal.aborted || !this.#availability.live || !this.#availability.consoleAvailable)
+      return
     this.#launcher.hide()
     this.#panel.toggle()
   }
 
   newTerminal(output = MAIN_OUTPUT): void {
+    if (!this.#canOpenTerminal()) return
     this.#launcher.hide()
-    if (this.ctx.signal.aborted || !this.#live) return
+    if (!this.#canOpenTerminal()) return
     const doc =
       output === MAIN_OUTPUT
         ? this.ctx.main.ownerDocument
         : this.ctx.wm.outputs.get(output)?.stage.ownerDocument
     if (!doc) return
     modeEditor(doc)?.blur()
-    if (!this.ctx.signal.aborted) void this.ctx.newTerminal(output)
+    if (this.#canOpenTerminal()) void this.ctx.newTerminal(output)
+  }
+
+  #canOpenTerminal(): boolean {
+    return (
+      !this.ctx.signal.aborted &&
+      localBoot(this.#availability) &&
+      this.ctx.wm.views.newTerminalAvailable
+    )
   }
 
   toggleOverview(): boolean {
-    if (this.ctx.signal.aborted || !this.#live) return false
+    if (this.ctx.signal.aborted || !this.#availability.live) return false
     const output = this.ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
     if (output?.presentation !== Presentation.Single) return false
     this.#launcher.hide()
@@ -305,19 +346,20 @@ export class DesktopUi implements ShellUi {
   focusCleared(): void {}
 
   consoleInFront(): boolean {
-    return !this.#live || this.#panel.open
+    return !this.#availability.live || this.#panel.open
   }
 
   setPendingClipboard(pending: boolean): void {
-    this.#pending = pending
+    this.#pending = pending && !this.#availability.following
     this.#render()
   }
 
   #launcherChanged(open: boolean): void {
     this.#render()
     const { terminals, signal } = this.ctx
-    if (!signal.aborted && !open && terminals.first && mayTakeFocus(this.ctx))
-      terminals.console.focus()
+    if (signal.aborted || open || !mayTakeFocus(this.ctx)) return
+    if (this.#availability.following) return terminals.restoreMirrorFocus()
+    if (terminals.first) terminals.console.focus()
   }
 
   #model(secondary?: DesktopOutput, choices = this.#windows.main): DesktopModel {
@@ -332,11 +374,12 @@ export class DesktopUi implements ShellUi {
     const focused = choices ? front : selected
     const starting = this.#readiness === ShellReadiness.Starting && (!choices || selected === front)
     const progress = starting ? this.#status : ''
+    const newTerminalAvailable = this.#canOpenTerminal()
     return {
       secondaryName: secondary?.name,
       destinations: choices?.current(id),
       dragHint: choices?.hint,
-      live: this.#live,
+      ...this.#availability,
       readiness: this.#readiness,
       status: this.#status,
       pendingClipboard: !secondary && this.#pending,
@@ -345,7 +388,8 @@ export class DesktopUi implements ShellUi {
       front,
       frontTitle: title(front, progress),
       windowCount: output.windowIds.length,
-      empty: this.#live && !output.windowIds.length,
+      newTerminalAvailable,
+      empty: newTerminalAvailable && !output.windowIds.length,
       consoleInFront: this.consoleInFront(),
       panelOpen: !secondary && this.#panel.open,
       launcherOpen: !secondary && wm.isOpen(LAUNCHER_LAYER),

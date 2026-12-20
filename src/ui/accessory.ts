@@ -26,6 +26,8 @@ export type TouchKeysBuilder = (context: {
 export interface KeyTarget {
   /** Stable while the early field hands typing to its live view. */
   readonly mount: HTMLElement
+  /** The console reuses its mount when another attachment takes over. */
+  readonly grant?: object
   focus(): void
   readonly keys: {
     press(code: string, control?: boolean, text?: string): unknown
@@ -154,7 +156,7 @@ export class TouchKeys implements CardFooter {
   readonly #row: HTMLElement
   readonly #main: HTMLElement
   readonly #ctrl = new Set<HTMLButtonElement>()
-  #owners = new WeakMap<HTMLElement, symbol>()
+  #owners = new WeakMap<object, symbol>()
   #part?: TouchKeysView
   #armed = false
   #available = false
@@ -210,11 +212,12 @@ export class TouchKeys implements CardFooter {
     this.#owners = new WeakMap()
   }
 
-  #owner({ mount }: KeyTarget): symbol {
-    const owner = this.#owners.get(mount)
+  #owner({ mount, grant }: KeyTarget): symbol {
+    const identity = grant ?? mount
+    const owner = this.#owners.get(identity)
     if (owner) return owner
     const fresh = Symbol()
-    this.#owners.set(mount, fresh)
+    this.#owners.set(identity, fresh)
     return fresh
   }
 

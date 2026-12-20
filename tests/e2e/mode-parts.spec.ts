@@ -9,7 +9,7 @@ import { PHONE, keys } from './phone'
 import { shellConsumer, structuralConsumer } from './prompt-consumer'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { open, ready, screen, test } from './workspace'
+import { mirrorReady, open, ready, screen, test } from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -165,6 +165,32 @@ test('Escape returns typing from a launcher search and leaves a surviving editor
   const lines = await screen(page)
   expect(lines.match(/^resumed$/gm)).toHaveLength(1)
   expect(lines).not.toContain('still editing')
+})
+
+test('custom controls keep the granted console without local launch authority', async ({
+  page,
+}) => {
+  await open(page)
+  const other = await page.context().newPage()
+  await shellConsumer(other)
+  await navigate(other, '/')
+  await mirrorReady(other)
+  await detach(other)
+  await button(other, 'Custom shell').click()
+  await expect(other.getByRole('status')).toHaveText(
+    'Custom · Following another tab · Terminal ready',
+  )
+  await button(other, 'Apps').click()
+  await expect(item(other, 'Open shell')).toBeDisabled()
+  await expect(item(other, 'Add desktop')).toBeEnabled()
+  await expect(item(other, 'Show log')).toBeEnabled()
+  await other.keyboard.press('Escape')
+  await expect(button(other, 'Start a shell')).toBeHidden()
+  const log = button(other, 'Log')
+  if ((await log.getAttribute('aria-pressed')) !== 'true') await log.click()
+  await expect(other.locator('#console textarea')).toBeFocused()
+  await command(other, 'echo from-copy', 'from-copy')
+  await expect.poll(() => screen(page)).toContain('from-copy\n~ $')
 })
 
 test('custom menu navigates enabled refs, runs once and returns to the empty desktop', async ({

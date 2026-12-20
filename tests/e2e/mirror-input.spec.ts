@@ -1,0 +1,184 @@
+import { expect, type Page } from '@playwright/test'
+import type { MirroredTerminalOffer } from '../../src/session/session'
+import type { OutputSink } from '../../src/session/terminal-io'
+import { RecoveryBanner } from '../../src/ui/recovery'
+import { ShellMode } from '../../src/wm'
+import { command, rendered, submit } from './console'
+import { openDesktop } from './desktop'
+import { softType } from './early'
+import { setVisibility, Visibility } from './visibility'
+import {
+  confirmBar,
+  current,
+  follower,
+  mirrorReady,
+  open,
+  screen,
+  shellUrl,
+  test,
+} from './workspace'
+
+test.describe.configure({ timeout: 120_000 })
+
+async function closeConsole(page: Page) {
+  await page.keyboard.press('Alt+Shift+C')
+  await submit(page, 'exit')
+  await expect(page.getByRole('status')).toHaveText('Shell ended')
+  await page.keyboard.press('Escape')
+}
+
+/** The last edit of the old composition can arrive after the browser has moved focus.
+ * Let Chromium do the edit and report it as a final IME input, without a second start. */
+async function lateCommit(page: Page) {
+  await page.evaluate(() => {
+    const field = document.activeElement!
+    document.addEventListener(
+      'input',
+      (event) => {
+        event.stopImmediatePropagation()
+        const options = {
+          bubbles: true,
+          data: '旧',
+          inputType: 'insertCompositionText',
+          isComposing: true,
+        }
+        field.dispatchEvent(new InputEvent('input', options))
+        field.dispatchEvent(new CompositionEvent('compositionend', options))
+      },
+      { once: true, capture: true },
+    )
+    if (!document.execCommand('insertText', false, '旧')) throw new Error('Missing text input')
+  })
+}
+
+async function disconnect(other: Page) {
+  await setVisibility(other, Visibility.Hidden)
+  await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+}
+
+/** Intercept the display sink before the host consumes the new offer. */
+async function delayReplay(other: Page, console: boolean) {
+  const session = await current(other)
+  return session.evaluateHandle((s, primary) => {
+    const release = Promise.withResolvers<void>()
+    let entered = false
+    const delay =
+      (write: OutputSink): OutputSink =>
+      async (bytes) => {
+        entered = true
+        await release.promise
+        await write(bytes)
+      }
+    const output = s.output!
+    const changed = s.onChange!
+    const intercept = (offer: MirroredTerminalOffer) => {
+      s.onChange = changed
+      const open = offer.open
+      offer.open = (geometry, write) => open(geometry, delay(write))
+    }
+    if (primary) s.output = delay(output)
+    else
+      s.onChange = (state) => {
+        const offer = s.mirrors?.extras[0]
+        if (offer) intercept(offer)
+        changed(state)
+      }
+    return {
+      entered: () => entered,
+      resume() {
+        if (primary) s.output = output
+        s.onChange = changed
+        release.resolve()
+      },
+    }
+  }, console)
+}
+
+for (const mode of [ShellMode.Console, ShellMode.Desktop]) {
+  test(`a ${mode} mirror discards unadmitted IME edits before the next soft key`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Driving a native input method requires Chromium.')
+    await open(page, '/', mode)
+    if (mode === ShellMode.Desktop) await closeConsole(page)
+    await command(page, 'echo selected', 'selected')
+    const other = await follower(page, shellUrl('/', mode))
+    await mirrorReady(other)
+    const cdp = await other.context().newCDPSession(other)
+    const compose = (text: string) =>
+      cdp.send('Input.imeSetComposition', {
+        text,
+        selectionStart: text.length,
+        selectionEnd: text.length,
+      })
+    await disconnect(other)
+    const gate = await delayReplay(other, mode === ShellMode.Console)
+    try {
+      await setVisibility(other, Visibility.Visible)
+      await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
+      await expect(other.getByRole('status')).toHaveText('Following another tab · Connecting…')
+      await compose('未')
+      await cdp.send('Input.insertText', { text: '未' })
+    } finally {
+      await gate.evaluate((g) => g.resume())
+    }
+    await mirrorReady(other)
+    await rendered(other)
+    await softType(other, 'x')
+    await expect.poll(() => screen(page)).toMatch(/x$/)
+    expect((await screen(page)).split('\n').at(-1)).toBe('~ $ x')
+    await compose('中')
+    await compose('')
+    await softType(other, 'y')
+    await expect.poll(() => screen(page)).toMatch(/~ \$ xy$/)
+    await compose('旧')
+    await disconnect(other)
+    await setVisibility(other, Visibility.Visible)
+    await mirrorReady(other)
+    await lateCommit(other)
+    await softType(other, 'z')
+    await expect.poll(() => screen(page)).toMatch(/z$/)
+    expect((await screen(page)).split('\n').at(-1)).toBe('~ $ xyz')
+    await compose('新')
+    await cdp.send('Input.insertText', { text: '新' })
+    await expect.poll(() => screen(page)).toMatch(/~ \$ xyz新$/)
+  })
+}
+
+test('closing the follower launcher returns the keyboard to the selected terminal', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await closeConsole(page)
+  const other = await follower(page, shellUrl('/', ShellMode.Desktop))
+  await mirrorReady(other)
+  const launcher = other.getByRole('button', { name: 'Waffle OS' })
+  await launcher.click()
+  await expect(other.getByRole('menu')).toBeVisible()
+  await other.keyboard.press('Escape')
+  await expect(other.getByRole('menu')).toBeHidden()
+  await mirrorReady(other)
+  expect(await other.evaluate(() => document.activeElement?.tagName)).toBe('TEXTAREA')
+  await command(other, 'echo returned', 'returned')
+})
+
+test('a follower waiting notice leaves an outside field focused on reattachment', async ({
+  page,
+}) => {
+  await open(page)
+  const other = await follower(page, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  await disconnect(other)
+  const outside = await other.evaluateHandle(() => {
+    const field = document.createElement('input')
+    document.body.append(field)
+    field.focus()
+    return field
+  })
+  await setVisibility(other, Visibility.Visible)
+  await mirrorReady(other)
+  expect(await outside.evaluate((field) => document.activeElement === field)).toBe(true)
+  await other.keyboard.type('outside')
+  expect(await outside.evaluate((field) => field.value)).toBe('outside')
+})

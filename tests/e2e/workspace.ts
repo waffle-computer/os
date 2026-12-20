@@ -68,6 +68,9 @@ export interface Fixture extends Pick<
   | 'confirmations'
   | 'geometry'
   | 'resize'
+  | 'output'
+  | 'onChange'
+  | 'mirrors'
   | 'console'
   | 'openExtraTerminal'
   | 'resetHome'
@@ -149,6 +152,14 @@ export async function waitForReboot(
 
 export async function phase(page: Page) {
   return (await sessionState(page)).phase
+}
+
+/** Following can precede both the grant and the first replay into the focused terminal. */
+export async function mirrorReady(page: Page) {
+  await expect(page.getByRole('status')).toHaveText('Following another tab · Terminal ready', {
+    timeout: BOOT_TIMEOUT_MS,
+  })
+  expect(await phase(page)).toBe(Phase.Following)
 }
 
 /** Opens `url` in a second page of the leader's browser and waits until it follows the leader. */

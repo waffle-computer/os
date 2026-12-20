@@ -92,6 +92,8 @@ export class WmViews {
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
+  #newTerminalAvailable = true
+  readonly #terminalListeners = new Set<() => void>()
 
   constructor(options: WmViewsOptions) {
     this.#options = options
@@ -175,6 +177,30 @@ export class WmViews {
     this.#views.get(at)?.arranged(report, frame)
   }
 
+  get newTerminalAvailable(): boolean {
+    return this.#newTerminalAvailable
+  }
+
+  /** A power request can disable launching before any window or layer changes. */
+  onNewTerminalAvailabilityChange(listener: () => void, signal: AbortSignal): void {
+    signal.throwIfAborted()
+    this.#terminalListeners.add(listener)
+    signal.addEventListener('abort', () => this.#terminalListeners.delete(listener), { once: true })
+  }
+
+  /** Update all outputs, including presentations mounted after this change. */
+  setNewTerminalAvailable(available: boolean): void {
+    if (available === this.#newTerminalAvailable) return
+    this.#newTerminalAvailable = available
+    for (const view of this.#views.values())
+      view.setNewTerminalAvailable(this.#newTerminalAvailable)
+    for (const notify of this.#terminalListeners) notify()
+  }
+
+  #newTerminal(output: string): void {
+    if (this.#newTerminalAvailable) this.#options.onNewTerminal(output)
+  }
+
   get cardLook(): CardLookValue {
     return this.#cardLook
   }
@@ -197,6 +223,8 @@ export class WmViews {
         if (roots.some((el) => el.ownerDocument !== doc))
           throw new Error('Input root in another document')
         view.present(parts, this.#cardLook, binding)
+        view.setNewTerminalAvailable(this.#newTerminalAvailable)
+        binding.throwIfAborted()
         const keys = this.#bindDocument(doc, id, view, binding, roots, parts.pageKeys ?? false)
         view.decorate(parts, keys, binding)
         binding.throwIfAborted()
@@ -241,7 +269,7 @@ export class WmViews {
             { kind: WmCommandKind.Focus, id },
             { kind: WmCommandKind.ToggleState, id, state },
           ]),
-        newTerminal: () => this.#options.onNewTerminal(outputId),
+        newTerminal: () => this.#newTerminal(outputId),
         focusedId: () => engine.focusedId,
         layoutApplied: () => this.#options.onLayoutApplied(),
       },
@@ -313,7 +341,7 @@ export class WmViews {
         ],
         client: outputId === MAIN_OUTPUT ? this.#options.client : () => null,
         keymap: this.keymap,
-        onNewTerminal: () => this.#options.onNewTerminal(outputId),
+        onNewTerminal: () => this.#newTerminal(outputId),
         onToggleConsole: this.#options.onToggleConsole,
         onToggleOverview: this.#options.onToggleOverview,
         arrangeTarget: () => this.#arrangeTarget(view, signal),
