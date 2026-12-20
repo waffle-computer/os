@@ -233,30 +233,113 @@ test('destroying the toplevel during a wide read acknowledges cleanly without re
   })
 })
 
+const FRESH = 50
+const FRESH_SUB = 51
+const FRESH_BUFFER = 52
+
+function linkFresh(withBuffer: boolean) {
+  const setupFresh = [createSurface(FRESH)]
+  if (withBuffer) setupFresh.push(xrgb(FRESH_BUFFER, TINY))
+  return setupFresh.concat(makeSubsurface(FRESH_SUB, FRESH, Id.Parent), place(FRESH_SUB, 8, 4))
+}
+
+async function drawFreshDesync(gate: ReadGate, commitId: number, label: string) {
+  await gate.send(CLIENT, [setDesync(FRESH_SUB)].concat(draw(FRESH, FRESH_BUFFER)))
+  await waitCommitDone(gate, commitId, label)
+}
+
+function expectFreshVisible() {
+  const { h, display, views } = page()
+  const host = views.mountOf(WINDOW_ID)!
+  const output = display.outputs[0]!
+  expect(h.errors).toEqual([])
+  expect(output.decisions.at(-1)!.map((layer) => [layer.x, layer.y])).toContainEqual([8, 4])
+  expect(page().hit(host, 8, 4)).toEqual([FRESH])
+}
+
 test('a fresh child linked before its first buffer installs on its first independent desync draw', async () => {
   await withGate(async (gate) => {
-    const { h, display, views } = page()
+    const { h, views } = page()
     const host = views.mountOf(WINDOW_ID)!
-    const output = display.outputs[0]!
-    const FRESH = 50
-    const FRESH_SUB = 51
-    const FRESH_BUFFER = 52
 
-    await gate.send(CLIENT, [
-      createSurface(FRESH),
-      xrgb(FRESH_BUFFER, TINY),
-      makeSubsurface(FRESH_SUB, FRESH, Id.Parent),
-      place(FRESH_SUB, 8, 4),
-      commit(Id.Parent),
-    ])
+    await gate.send(CLIENT, linkFresh(true).concat(commit(Id.Parent)))
     await waitCommitDone(gate, 3, 'parent commit linking undrawn child')
     expect(h.errors).toEqual([])
     expect(page().hit(host, 8, 4)).toEqual([Id.Parent])
 
-    await gate.send(CLIENT, [setDesync(FRESH_SUB)].concat(draw(FRESH, FRESH_BUFFER)))
-    await waitCommitDone(gate, 4, 'desync child first draw')
+    await drawFreshDesync(gate, 4, 'desync child first draw')
+    expectFreshVisible()
+  })
+})
+
+test('a first desync draw survives while its parent link read is held', async () => {
+  await withGate(async (gate) => {
+    const { h, replies } = page()
+
+    gate.hold(WIDE)
+    await gate.send(CLIENT, linkFresh(true).concat(patch(Id.Parent, ROOT_BUFFER)))
+    await gate.reading(1)
+
+    await drawFreshDesync(gate, 4, 'desync child draw during held parent read')
     expect(h.errors).toEqual([])
-    expect(output.decisions.at(-1)!.map((layer) => [layer.x, layer.y])).toContainEqual([8, 4])
-    expect(page().hit(host, 8, 4)).toEqual([FRESH])
+    expect(replies).toEqual([{ type: WorkerInType.CommitDone, commitId: 4 }])
+
+    gate.release(WIDE)
+    await waitCommitDone(gate, 3, 'parent link commit released')
+    expect(replies).toEqual([
+      { type: WorkerInType.CommitDone, commitId: 4 },
+      { type: WorkerInType.CommitDone, commitId: 3 },
+    ])
+    expectFreshVisible()
+  })
+})
+
+test('a first desync draw installs cleanly when its parent linking group is already staged and held', async () => {
+  await withGate(async (gate) => {
+    const { h, proof, replies } = page()
+
+    proof.arm()
+    await gate.send(
+      CLIENT,
+      linkFresh(true).concat(patch(CHILD, CHILD_BUFFER), patch(Id.Parent, ROOT_BUFFER)),
+    )
+    await gate.waitFor(() => proof.read().held, 'parent linking group held')
+
+    await drawFreshDesync(gate, 4, 'desync child draw while parent group held')
+    expect(h.errors).toEqual([])
+    expect(proof.read().held).toBe(true)
+
+    proof.release()
+    await waitCommitDone(gate, 3, 'held parent linking group released')
+    expect(replies).toEqual([
+      { type: WorkerInType.CommitDone, commitId: 4 },
+      { type: WorkerInType.CommitDone, commitId: 3 },
+    ])
+    expectFreshVisible()
+  })
+})
+
+test('unlinking a fresh pending child while its parent group is held cancels cleanly without onError', async () => {
+  await withGate(async (gate) => {
+    const p = page()
+    p.proof.arm()
+    await gate.send(
+      CLIENT,
+      linkFresh(false).concat(patch(CHILD, CHILD_BUFFER), patch(Id.Parent, ROOT_BUFFER)),
+    )
+    await gate.waitFor(() => p.proof.read().held, 'parent group linking fresh child held')
+
+    await gate.send(CLIENT, [leave(FRESH_SUB)])
+    p.proof.release()
+    await waitCommitDone(gate, 3, 'obsolete parent group acknowledged')
+
+    expect(p.h.errors).toEqual([])
+    expect(p.replies).toEqual([
+      { type: WorkerInType.SurfaceFullRefresh, ...inputTarget(gate.emitted, Id.Parent) },
+      { type: WorkerInType.SurfaceFullRefresh, ...inputTarget(gate.emitted, CHILD) },
+      { type: WorkerInType.CommitDone, commitId: 3 },
+    ])
+    expect(p.display.outputs[0]!.pending.size).toBe(0)
+    expect(p.hit(p.views.mountOf(WINDOW_ID)!, 8, 4)).toEqual([Id.Parent])
   })
 })

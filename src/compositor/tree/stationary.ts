@@ -8,6 +8,7 @@ import {
 import {
   stationarySession,
   type DisplayHost,
+  type DisplayHostPackedRect,
   type DisplayHostShmFrame,
   type SoftwareBatch,
   type SoftwareImage,
@@ -15,8 +16,13 @@ import {
 } from '../../session/wayland'
 import { WAYLAND_CANVAS_CLASS } from '../mounted-surface'
 import { CommitFrame, StageStatus, type FittedRoot, type SurfaceTrees } from './surface-tree'
-import type { InputTarget, SurfaceCommitPayload } from '../worker-protocol'
-import { surfaceKey } from '../surface-turns'
+import {
+  StationaryPhase,
+  type InputTarget,
+  type StationaryProbe,
+  type SurfaceCommitPayload,
+} from '../worker-protocol'
+import { connectionPrefix, surfaceKey } from '../surface-turns'
 
 const Step = {
   Staged: 'staged',
@@ -57,6 +63,66 @@ interface Ports {
 interface Content extends InputTarget {
   image: SoftwareImage
   sequence: number
+}
+interface UnplacedSurface {
+  payload: Payload
+  readonly frame: DisplayHostShmFrame
+  readonly buffer: Uint8Array
+}
+
+const BYTES_PER_PIXEL = 4
+
+function copyPackedRect(
+  src: Uint8Array,
+  dst: Uint8Array,
+  dstStride: number,
+  rect: DisplayHostPackedRect,
+): void {
+  const rowBytes = rect.width * BYTES_PER_PIXEL
+  for (let row = 0; row < rect.height; row++) {
+    const srcStart = rect.byteOffset + row * rect.stride
+    const dstStart = (rect.y + row) * dstStride + rect.x * BYTES_PER_PIXEL
+    dst.set(src.subarray(srcStart, srcStart + rowBytes), dstStart)
+  }
+}
+
+function mergeUnplacedFrame(
+  existing: UnplacedSurface | undefined,
+  payload: Payload,
+  frame: DisplayHostShmFrame,
+): UnplacedSurface {
+  if (!frame.packedRects) {
+    const stride = frame.stride ?? frame.width * BYTES_PER_PIXEL
+    const buffer = new Uint8Array(frame.pixels.slice(0))
+    return {
+      payload,
+      buffer,
+      frame: {
+        width: frame.width,
+        height: frame.height,
+        format: frame.format,
+        stride,
+        pixels: buffer.buffer,
+      },
+    }
+  }
+  if (
+    !existing ||
+    existing.frame.width !== frame.width ||
+    existing.frame.height !== frame.height ||
+    existing.frame.format !== frame.format
+  ) {
+    throw Error('Missing initial unplaced pixels')
+  }
+  const src = new Uint8Array(frame.pixels)
+  const dstStride = existing.frame.stride ?? existing.frame.width * BYTES_PER_PIXEL
+  for (const rect of frame.packedRects) copyPackedRect(src, existing.buffer, dstStride, rect)
+  existing.payload = payload
+  return existing
+}
+
+function cloneFrame(frame: DisplayHostShmFrame): DisplayHostShmFrame {
+  return { ...frame, pixels: frame.pixels.slice(0) }
 }
 
 function keyOf(p: InputTarget) {
@@ -170,6 +236,7 @@ class Output {
   host: HTMLElement
   readonly #ports: Ports
   readonly #proof: StationaryProof
+  readonly #unplaced: Map<string, UnplacedSurface>
   readonly #opening: Promise<SoftwareOutput>
   #topology = new AbortController()
   #destinationWatch?: AbortController
@@ -178,11 +245,18 @@ class Output {
   #fit?: Fit
   #registration?: Registration
   #closed = false
-  constructor(ports: Ports, proof: StationaryProof, root: Payload, host: HTMLElement) {
+  constructor(
+    ports: Ports,
+    proof: StationaryProof,
+    unplaced: Map<string, UnplacedSurface>,
+    root: Payload,
+    host: HTMLElement,
+  ) {
     this.root = root
     this.host = host
     this.#proof = proof
     this.#ports = ports
+    this.#unplaced = unplaced
     this.#opening = this.#open().catch((error) => {
       this.#stop(error)
       throw error
@@ -242,9 +316,10 @@ class Output {
     return content
   }
   #prepareOrThrow(stage: Stage, initialTopology: AbortSignal, fallback: string): Candidate {
-    const prepared = stage.prepare()
-    if (prepared) return prepared
-    if (initialTopology.aborted) throw new TopologyCancelled('Topology superseded')
+    const result = stage.prepareResult()
+    if (result.status === StageStatus.Ready) return result.prepared
+    if (result.status === StageStatus.Obsolete || initialTopology.aborted)
+      throw new TopologyCancelled('Topology superseded')
     throw Error(fallback)
   }
   #commitContext(commitId: number, updates: readonly Payload[]) {
@@ -252,6 +327,31 @@ class Output {
     const log = (op: StepName) =>
       this.#proof.record({ op, root: this.root.surfaceId, ids, commitId })
     return { log, initialTopology: this.#topology.signal }
+  }
+  async #adoptUnplaced(output: SoftwareOutput, candidate: Candidate): Promise<void> {
+    const pending: { key: string; entry: UnplacedSurface }[] = []
+    for (const { key } of candidate.shown) {
+      if (this.content.has(key)) continue
+      const entry = this.#unplaced.get(key)
+      if (entry) pending.push({ key, entry })
+    }
+    if (!pending.length) return
+    const changes = []
+    for (const { key, entry } of pending) {
+      const stored = this.content.get(key) ?? (await this.#allocate(output, entry.payload))
+      changes.push({
+        image: stored.image,
+        frame: cloneFrame(entry.frame),
+        sequence: ++stored.sequence,
+      })
+    }
+    const batch = await output.stage(changes)
+    try {
+      await output.retain(batch)
+      for (const { key } of pending) this.#unplaced.delete(key)
+    } finally {
+      if (!output.retired.aborted) await batch.discard()
+    }
   }
   async #presentStaged(
     output: SoftwareOutput,
@@ -261,13 +361,18 @@ class Output {
     batch: SoftwareBatch | undefined,
     onInstalled: (cold: boolean) => void,
   ): Promise<boolean> {
+    let prepared: Candidate | undefined
+    let handedOff = false
     try {
-      const prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete proposal')
+      prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete proposal')
+      await this.#adoptUnplaced(output, prepared)
+      handedOff = true
       const cold = await this.#present(output, prepared, batch, onInstalled)
       const fit = prepared.fitted
       if (fit) this.#ports.applied(updates, fit)
       return cold
     } finally {
+      if (prepared && !handedOff) prepared.rollback()
       if (!output.retired.aborted) await batch?.discard()
     }
   }
@@ -314,12 +419,16 @@ class Output {
       const batch = await this.#upload(output, updates)
       this.lifetime.signal.throwIfAborted()
       log(Step.Staged)
+      let prepared: Candidate | undefined
+      let promoted = false
       try {
-        const prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete unplaced proposal')
+        prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete unplaced proposal')
         if (batch) await output.retain(batch)
         if (!prepared.promote()) throw Error('Stale unplaced geometry')
+        promoted = true
         log(Step.Retained)
       } finally {
+        if (prepared && !promoted) prepared.rollback()
         if (!output.retired.aborted) await batch?.discard()
       }
     })
@@ -470,7 +579,7 @@ class Output {
     } catch (error) {
       if (consumed) this.#stop(error)
       if (!consumed && this.#closed) throw new TopologyCancelled('Output closed')
-      if (!consumed && topology.aborted && !this.lifetime.signal.aborted)
+      if (!consumed && !this.lifetime.signal.aborted && (topology.aborted || candidate.obsolete()))
         throw new TopologyCancelled('Topology superseded')
       throw error
     } finally {
@@ -536,11 +645,32 @@ class Output {
 
 export class Stationary {
   readonly #outputs = new Map<string, Output>()
+  readonly #unplaced = new Map<string, UnplacedSurface>()
+  readonly #readScopes = new Map<number, () => void>()
   readonly #proof: StationaryProof
   readonly #ports: Ports
   constructor(ports: Ports) {
     this.#proof = new StationaryProof(this.#outputs, ports.crossing)
     this.#ports = ports
+  }
+  probe(msg: StationaryProbe) {
+    if (msg.phase === StationaryPhase.Read) {
+      if (!this.#readScopes.has(msg.updateId)) {
+        this.#readScopes.set(msg.updateId, this.#ports.trees.trackRetirement())
+      }
+      return
+    }
+    if (msg.phase === StationaryPhase.Done) this.#releaseReadScope(msg.updateId)
+  }
+  #releaseReadScope(commitId: number) {
+    const release = this.#readScopes.get(commitId)
+    if (!release) return
+    this.#readScopes.delete(commitId)
+    release()
+  }
+  #releaseAllReadScopes() {
+    for (const release of this.#readScopes.values()) release()
+    this.#readScopes.clear()
   }
   find(key: string): InputTarget | undefined {
     for (const output of this.#outputs.values()) {
@@ -562,6 +692,7 @@ export class Stationary {
       this.#ports.failed(updates, error)
       return false
     } finally {
+      this.#releaseReadScope(commitId)
       this.#proof.active--
     }
   }
@@ -576,31 +707,70 @@ export class Stationary {
     if (staged.status === StageStatus.Obsolete) throw new TopologyCancelled('Obsolete topology')
     if (staged.status !== StageStatus.Ready) throw Error('Invalid tree commit')
     const { stage } = staged
-    const key = stage.rootKey
-    let output = key && this.#outputs.get(key)
-    if (!output && !updates.some((p) => p.pixels)) {
-      const pending = stage.prepare()
-      if (!pending?.promote()) throw Error('Invalid initial geometry')
-      return false
+    try {
+      return await this.#executeStaged(commitId, updates, stage)
+    } finally {
+      stage.discard()
     }
+  }
+  #promotePrepared(stage: Stage, fallback: string): void {
+    const result = stage.prepareResult()
+    if (result.status === StageStatus.Obsolete) throw new TopologyCancelled('Topology superseded')
+    if (result.status !== StageStatus.Ready || !result.prepared.promote()) throw Error(fallback)
+  }
+  #commitUnplaced(stage: Stage, update: Payload): void {
+    const id = keyOf(update)
+    const frame = this.#ports.frame(update)
+    if (!frame) {
+      this.#promotePrepared(stage, 'Invalid initial geometry')
+      if (update.unmapped) this.#unplaced.delete(id)
+      return
+    }
+    const result = stage.prepareResult()
+    if (result.status === StageStatus.Obsolete) throw new TopologyCancelled('Topology superseded')
+    if (result.status !== StageStatus.Ready) throw Error('Invalid unplaced geometry')
+    let merged: UnplacedSurface
+    try {
+      merged = mergeUnplacedFrame(this.#unplaced.get(id), update, frame)
+    } catch (error) {
+      result.prepared.rollback()
+      throw error
+    }
+    if (!result.prepared.promote()) throw Error('Invalid unplaced geometry')
+    this.#unplaced.set(id, merged)
+  }
+  async #executeStaged(
+    commitId: number,
+    updates: readonly Payload[],
+    stage: Stage,
+  ): Promise<boolean> {
+    const trees = this.#ports.trees
+    const key = stage.rootKey
     if (!key) {
       const update = updates.length === 1 ? updates[0] : undefined
-      const owner =
-        update && Array.from(this.#outputs.values()).find((o) => o.content.has(keyOf(update)))
-      if (owner) {
+      if (!update) throw Error('No owner for software commit')
+      const id = keyOf(update)
+      const owner = Array.from(this.#outputs.values()).find((o) => o.content.has(id))
+      if (owner && update.pixels) {
         await owner.retainUpdate(commitId, updates, stage)
         return false
       }
-      if (update && trees.hasClosedRetainedRoot(keyOf(update))) {
+      if (!owner && trees.hasClosedRetainedRoot(id)) {
         throw new TopologyCancelled('Retained root closed')
       }
-      throw Error('No owner for software commit')
+      this.#commitUnplaced(stage, update)
+      return false
+    }
+    let output = this.#outputs.get(key)
+    if (!output && !updates.some((p) => p.pixels)) {
+      this.#promotePrepared(stage, 'Invalid initial geometry')
+      return false
     }
     const root = updates.find((p) => keyOf(p) === key)
     if (!output) {
       const host = this.#ports.mount(key)
       if (!root?.pixels || !host) throw Error('Missing first root')
-      output = new Output(this.#ports, this.#proof, root, host)
+      output = new Output(this.#ports, this.#proof, this.#unplaced, root, host)
       this.#outputs.set(key, output)
     }
     for (const p of updates) {
@@ -615,6 +785,7 @@ export class Stationary {
     }
   }
   retire(key: string, previousRoot: HTMLElement | null) {
+    this.#unplaced.delete(key)
     if (this.#outputs.has(key)) {
       this.close(key)
       return
@@ -625,6 +796,13 @@ export class Stationary {
         return
       }
     }
+  }
+  forgetConnection(connectionGen: number) {
+    const prefix = connectionPrefix(connectionGen)
+    for (const key of Array.from(this.#unplaced.keys())) {
+      if (key.startsWith(prefix)) this.#unplaced.delete(key)
+    }
+    this.#releaseAllReadScopes()
   }
   close(key: string) {
     const output = this.#outputs.get(key)
@@ -643,6 +821,8 @@ export class Stationary {
   }
   dispose() {
     for (const key of this.#outputs.keys()) this.close(key)
+    this.#unplaced.clear()
+    this.#releaseAllReadScopes()
     this.#proof.dispose()
   }
 }

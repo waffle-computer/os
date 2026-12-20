@@ -108,7 +108,6 @@ export class StationaryOutput implements SoftwareOutput {
   }
 
   async retain(batch: SoftwareBatch) {
-    if (!this.allowLifecycle) throw Error('Unexpected retain')
     if (batch instanceof Batch) {
       this.#consume(batch)
       this.retainedBatches.push(batch.changes)

@@ -771,6 +771,7 @@ export class CompositorHost {
     }
     switch (msg.type) {
       case WorkerOutType.StationaryProbe:
+        this.#stationary?.probe(msg)
         return
       case WorkerOutType.GpuBind:
         this.#trees.announce(surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation))
@@ -1226,6 +1227,7 @@ export class CompositorHost {
     for (const mounted of Array.from(this.#surfaces.values())) {
       if (mounted.connectionGen === connectionGen) this.#disposeSurface(mounted.key)
     }
+    this.#stationary?.forgetConnection(connectionGen)
     this.#trees.forgetConnection(connectionGen)
   }
 

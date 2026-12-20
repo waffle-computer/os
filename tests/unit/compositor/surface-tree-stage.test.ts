@@ -261,13 +261,50 @@ test('stageResult separates obsolete unlink, retirement and root closure from ma
     trees.stageResult([update(10, 2, { subsurfacesAbove: [{ ...LEFT, x: Infinity }] })]).status,
   ).toBe(StageStatus.Invalid)
 
+  const release = trees.trackRetirement()
   trees.forget(SIBLING)
   expect(trees.stageResult([update(10, 2, { subsurfacesAbove: [RIGHT] })]).status).toBe(
     StageStatus.Obsolete,
   )
+  release()
+  expect(trees.retiredCount).toBe(0)
 
   trees.closeRoot(ROOT)
   expect(trees.stageResult([update(10, 2)]).status).toBe(StageStatus.Obsolete)
+})
+
+test('prepareResult classifies fresh-child unlink and retirement as obsolete while allowing compatible unplaced draws', () => {
+  open()
+  const link = { surfaceId: 20, incarnation: 1, link: 5, x: 20, y: 20 }
+
+  const forUnlink = trees.stage([update(10, 2, { subsurfacesAbove: [LEFT, RIGHT, link] })])!
+  trees.unlink(1, link)
+  expect(forUnlink.prepareResult().status).toBe(StageStatus.Obsolete)
+  expect(trees.retiredCount).toBe(0)
+
+  const FRESH_TWO = key(21)
+  const linkTwo = { surfaceId: 21, incarnation: 1, link: 6, x: 20, y: 20 }
+  const forRetire = trees.stage([update(10, 2, { subsurfacesAbove: [LEFT, RIGHT, linkTwo] })])!
+  trees.forget(FRESH_TWO)
+  expect(forRetire.prepareResult().status).toBe(StageStatus.Obsolete)
+  expect(trees.retiredCount).toBe(0)
+
+  const FRESH_THREE = key(22)
+  const linkThree = { surfaceId: 22, incarnation: 1, link: 7, x: 20, y: 20 }
+  const heldParent = trees.stage([update(10, 2, { subsurfacesAbove: [LEFT, RIGHT, linkThree] })])!
+  trees.announce(FRESH_THREE)
+  const childDraw = trees.stage([update(22, 1)])!
+  expect(childDraw.rootKey).toBeNull()
+  expect(childDraw.prepare()?.promote()).toBe(true)
+
+  const ready = heldParent.prepareResult()
+  expect(ready.status).toBe(StageStatus.Ready)
+  if (ready.status === StageStatus.Ready) {
+    expect(ready.prepared.shown.map(({ key: id }) => id)).toContain(FRESH_THREE)
+    expect(ready.prepared.promote()).toBe(true)
+  }
+  expect(trees.hitTest(ROOT, 21, 21)).toEqual({ key: FRESH_THREE, newestLink: 7, x: 1, y: 1 })
+  expect(trees.retiredCount).toBe(0)
 })
 
 test('a fresh undrawn child linked in a parent commit is reversible until promoted and then accepts independent draws', () => {
@@ -287,4 +324,38 @@ test('a fresh undrawn child linked in a parent commit is reversible until promot
   expect(firstDraw.rootKey).toBe(ROOT)
   expect(firstDraw.prepare()?.promote()).toBe(true)
   expect(trees.hitTest(ROOT, 21, 21)).toEqual({ key: FRESH, newestLink: 5, x: 1, y: 1 })
+})
+
+test('stationary announce, commit and forget churn releases retired bookkeeping once idle', () => {
+  open()
+  for (let i = 1; i <= 1000; i++) {
+    const tempKey = surfaceKey(1, 50, i)
+    const release = trees.trackRetirement()
+    trees.announce(tempKey)
+    const staged = trees.stage([
+      {
+        key: tempKey,
+        frame: CommitFrame.Arrived,
+        payload: {
+          connectionGen: 1,
+          surfaceId: 50,
+          surfaceIncarnation: i,
+          commitSeq: 1,
+          windowGeometry: null,
+          logicalWidth: 8,
+          logicalHeight: 8,
+          inputRegion: null,
+          unmapped: false,
+          subsurfacesBelow: [],
+          subsurfacesAbove: [],
+        },
+      },
+    ])!
+    expect(staged.prepare()?.promote()).toBe(true)
+    trees.forget(tempKey)
+    expect(trees.retiredCount).toBe(1)
+    release()
+    expect(trees.retiredCount).toBe(0)
+  }
+  expect(trees.retiredCount).toBe(0)
 })

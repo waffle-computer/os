@@ -47,9 +47,16 @@ export type StageResult<Root> =
   | { readonly status: typeof StageStatus.Obsolete }
   | { readonly status: typeof StageStatus.Invalid }
 
+export type PrepareResult<Root> =
+  | { readonly status: typeof StageStatus.Ready; readonly prepared: PreparedTree<Root> }
+  | { readonly status: typeof StageStatus.Obsolete }
+  | { readonly status: typeof StageStatus.Invalid }
+
 export interface StagedTree<Root> {
   readonly rootKey: string | null
   prepare(): PreparedTree<Root> | null
+  prepareResult(): PrepareResult<Root>
+  discard(): void
 }
 
 export interface PreparedTree<Root> extends TreeDecision {
@@ -60,12 +67,16 @@ export interface PreparedTree<Root> extends TreeDecision {
 
 export interface TreeDecision {
   valid(): boolean
+  obsolete(): boolean
   promote(): boolean
   rollback(): void
 }
 
 type Nodes<Root> = Map<string, SurfaceNode<Root>>
 type Fork<Root> = () => { tree: SurfaceTrees<Root>; nodes: Nodes<Root> }
+export interface KeySet {
+  has(key: string): boolean
+}
 
 // One software image owner, including retained layers outside the crop.
 const MAX_SURFACES = 32
@@ -157,7 +168,7 @@ type MemberResult<Root> =
       readonly rootKey: string | null
       readonly touched: Set<string>
       readonly affected: Set<SurfaceNode<Root>>
-      readonly fresh: Set<string>
+      readonly fresh: Map<string, number>
     }
   | { readonly status: typeof StageStatus.Obsolete }
   | { readonly status: typeof StageStatus.Invalid }
@@ -165,7 +176,7 @@ type MemberResult<Root> =
 /** This experiment admits one level of linked children and no reparenting. */
 function members<Root>(
   nodes: Nodes<Root>,
-  retired: ReadonlySet<string>,
+  retired: KeySet,
   updates: readonly TreeUpdate[],
 ): MemberResult<Root> {
   if (!updates.length || updates.length > MAX_SURFACES) return { status: StageStatus.Invalid }
@@ -198,7 +209,7 @@ function members<Root>(
   if (obsolete) return { status: StageStatus.Obsolete }
   if (!root && updates.length !== 1) return { status: StageStatus.Invalid }
   const affected = new Set<SurfaceNode<Root>>()
-  const fresh = new Set<string>()
+  const fresh = new Map<string, number>()
   if (root) {
     const rootPayload = updates.find(({ key }) => key === root.id)?.payload
     const childCheck = includeChildren(nodes, retired, root, rootPayload, affected, fresh)
@@ -227,14 +238,14 @@ function collectRootChildren<Root>(root: SurfaceNode<Root>, affected: Set<Surfac
 
 function checkChildLink<Root>(
   nodes: Nodes<Root>,
-  retired: ReadonlySet<string>,
+  retired: KeySet,
   root: SurfaceNode<Root>,
   connectionGen: number,
   { surfaceId, incarnation, link, x, y }: SubsurfaceSnapshot,
   listed: Set<string>,
   links: Set<number>,
   affected: Set<SurfaceNode<Root>>,
-  fresh: Set<string>,
+  fresh: Map<string, number>,
 ): LinkCheckValue {
   if (!positive(surfaceId) || !positive(incarnation)) return LinkCheck.Invalid
   if (!coordinate(x) || !coordinate(y) || !positive(link)) return LinkCheck.Invalid
@@ -245,7 +256,7 @@ function checkChildLink<Root>(
   if (retired.has(key)) return LinkCheck.Obsolete
   const child = nodes.get(key)
   if (!child) {
-    fresh.add(key)
+    fresh.set(key, link)
     return LinkCheck.Valid
   }
   if (child.root) return LinkCheck.Invalid
@@ -258,11 +269,11 @@ function checkChildLink<Root>(
 
 function includeChildren<Root>(
   nodes: Nodes<Root>,
-  retired: ReadonlySet<string>,
+  retired: KeySet,
   root: SurfaceNode<Root>,
   payload: TreePayload | undefined,
   affected: Set<SurfaceNode<Root>>,
-  fresh: Set<string>,
+  fresh: Map<string, number>,
 ): LinkCheckValue {
   if (!collectRootChildren(root, affected)) return LinkCheck.Invalid
   if (!payload) return LinkCheck.Valid
@@ -300,24 +311,74 @@ const Read = {
 type ReadKind = (typeof Read)[keyof typeof Read]
 
 /** A held parent reads sibling placement, but only its own group's content. */
-function observe<Root>(nodes: Nodes<Root>, node: SurfaceNode<Root>, read: ReadKind) {
+function observe<Root>(
+  nodes: Nodes<Root>,
+  node: SurfaceNode<Root>,
+  read: ReadKind,
+): () => LinkCheckValue {
   const { id, parent, link, placement, transform, root, below, above } = node
   const { sequence, inputRegion, windowGeometry, drawn, outdated } = node
   return () => {
     if (nodes.get(id) !== node || node.closed || node.parent !== parent || node.link !== link)
-      return false
-    if (node.transform !== transform || node.root !== root) return false
-    if (node.below !== below || node.above !== above) return false
-    if (read === Read.Selected && node.placement !== placement) return false
-    if (read === Read.Sibling) return true
-    return (
+      return LinkCheck.Obsolete
+    if (node.root !== root || node.below !== below || node.above !== above)
+      return LinkCheck.Obsolete
+    if (read === Read.Selected && node.placement !== placement) return LinkCheck.Invalid
+    if (read === Read.Sibling) {
+      if (parent !== null && node.transform !== transform) return LinkCheck.Invalid
+      return LinkCheck.Valid
+    }
+    if (node.transform !== transform) return LinkCheck.Invalid
+    const sameContent =
       node.sequence === sequence &&
       node.inputRegion === inputRegion &&
       node.windowGeometry === windowGeometry &&
       node.drawn === drawn &&
       node.outdated === outdated
-    )
+    return sameContent ? LinkCheck.Valid : LinkCheck.Invalid
   }
+}
+
+/** Fresh children may be announced and drawn while unplaced, until unlinked or retired. */
+function checkFresh<Root>(
+  nodes: Nodes<Root>,
+  retired: KeySet,
+  rootKey: string | null,
+  key: string,
+  link: number,
+): LinkCheckValue {
+  if (retired.has(key)) return LinkCheck.Obsolete
+  const node = nodes.get(key)
+  if (!node) return LinkCheck.Valid
+  if (node.closed || link < node.link) return LinkCheck.Obsolete
+  if (node.root || node.parent || node.below.length || node.above.length) return LinkCheck.Invalid
+  if (node.retainedRoot && node.retainedRoot !== rootKey) return LinkCheck.Invalid
+  return LinkCheck.Valid
+}
+
+function observeAbsent<Root>(
+  nodes: Nodes<Root>,
+  retired: KeySet,
+  key: string,
+  link: number,
+): () => LinkCheckValue {
+  return () => {
+    if (retired.has(key)) return LinkCheck.Obsolete
+    const current = nodes.get(key)
+    if (!current) return LinkCheck.Valid
+    if (current.closed || link < current.link) return LinkCheck.Obsolete
+    return LinkCheck.Invalid
+  }
+}
+
+function evaluateChecks(checks: readonly (() => LinkCheckValue)[]): LinkCheckValue {
+  let obsolete = false
+  for (const check of checks) {
+    const status = check()
+    if (status === LinkCheck.Invalid) return LinkCheck.Invalid
+    if (status === LinkCheck.Obsolete) obsolete = true
+  }
+  return obsolete ? LinkCheck.Obsolete : LinkCheck.Valid
 }
 
 /** Remap the entire bounded set before running layout, then back before publication. */
@@ -370,18 +431,29 @@ function publishAll<Root>(live: Nodes<Root>, nodes: Nodes<Root>): void {
 
 function prepare<Root>(
   live: Nodes<Root>,
-  retired: ReadonlySet<string>,
+  retired: KeySet,
   affected: ReadonlySet<SurfaceNode<Root>>,
-  fresh: ReadonlySet<string>,
+  fresh: ReadonlyMap<string, number>,
   updates: readonly TreeUpdate[],
   rootKey: string | null,
   fork: Fork<Root>,
+  release: () => void,
 ): PreparedTree<Root> | null {
   const { tree, nodes } = fork()
-  const checks = Array.from(affected, (node) => observe(live, node, Read.Selected)).concat(
-    Array.from(fresh, (key) => () => !live.has(key) && !retired.has(key)),
+  const checks: (() => LinkCheckValue)[] = Array.from(affected, (node) =>
+    observe(live, node, Read.Selected),
   )
-  for (const node of affected) nodes.set(node.id, { ...node, root: node.root && { ...node.root } })
+  const toCopy = new Set(affected)
+  for (const [key, link] of fresh) {
+    const existing = live.get(key)
+    if (existing) {
+      toCopy.add(existing)
+      checks.push(observe(live, existing, Read.Selected))
+    } else {
+      checks.push(observeAbsent(live, retired, key, link))
+    }
+  }
+  for (const node of toCopy) nodes.set(node.id, { ...node, root: node.root && { ...node.root } })
   for (const node of nodes.values()) wire(node, nodes)
   for (const { key, payload, frame } of updates) {
     if (!tree.commit(key, payload)) return null
@@ -396,23 +468,36 @@ function prepare<Root>(
   if (fitted && !fitsBacking(fitted)) return null
   const shown = root ? root.shown.map(({ id, placement }) => ({ key: id, ...placement })) : []
   if (!shown.every(rectangle)) return null
-  const decision = reserve(checks, () => publishAll(live, nodes))
+  const decision = reserve(checks, () => publishAll(live, nodes), release)
   return { fitted, shown, ...decision }
 }
 
-function reserve(checks: readonly (() => boolean)[], apply: () => void): TreeDecision {
+function reserve(
+  checks: readonly (() => LinkCheckValue)[],
+  apply: () => void,
+  release?: () => void,
+): TreeDecision {
   let pending = true
-  const valid = () => pending && checks.every((current) => current())
+  const status = () => (pending ? evaluateChecks(checks) : LinkCheck.Invalid)
+  const settle = () => {
+    if (!pending) return
+    pending = false
+    release?.()
+  }
   return {
-    valid,
+    valid: () => status() === LinkCheck.Valid,
+    obsolete: () => status() === LinkCheck.Obsolete,
     promote() {
-      if (!valid()) return false
-      pending = false
+      if (status() !== LinkCheck.Valid) {
+        if (release) settle()
+        return false
+      }
+      settle()
       apply()
       return true
     },
     rollback() {
-      pending = false
+      settle()
     },
   }
 }
@@ -443,7 +528,9 @@ export function prepareHost<Root>(
     return null
   const affected = new Set<SurfaceNode<Root>>()
   if (!collectRootChildren(top, affected)) return null
-  const checks = [() => root.fitted === fitted && available(nodes, to)]
+  const checks: (() => LinkCheckValue)[] = [
+    () => (root.fitted === fitted && available(nodes, to) ? LinkCheck.Valid : LinkCheck.Invalid),
+  ]
   for (const node of affected) {
     if (node.placement.root !== from || node.closed || node.outdated) return null
     if (node !== top && (node.parent !== top || node.below.length || node.above.length)) return null
@@ -472,9 +559,10 @@ function fitsBacking({ window, surface }: FittedRoot<unknown>): boolean {
 
 export function stageTree<Root>(
   nodes: Nodes<Root>,
-  retired: ReadonlySet<string>,
+  retired: KeySet,
   updates: readonly TreeUpdate[],
   fork: Fork<Root>,
+  trackRetirement: () => () => void,
 ): StageResult<Root> {
   const group = members(nodes, retired, updates)
   if (group.status !== StageStatus.Ready) return group
@@ -482,18 +570,50 @@ export function stageTree<Root>(
     return { status: StageStatus.Invalid }
   const { affected, fresh, touched, rootKey } = group
   const geometry = updates.map(snapshot)
-  const checks = Array.from(affected, (node) =>
+  const checks: (() => LinkCheckValue)[] = Array.from(affected, (node) =>
     observe(nodes, node, touched.has(node.id) ? Read.Held : Read.Sibling),
-  ).concat(Array.from(fresh, (key) => () => !nodes.has(key) && !retired.has(key)))
+  ).concat(
+    Array.from(
+      fresh,
+      ([key, link]) =>
+        () =>
+          checkFresh(nodes, retired, rootKey, key, link),
+    ),
+  )
+  const release = trackRetirement()
   let selected = false
+  const prepareResult = (): PrepareResult<Root> => {
+    if (selected) return { status: StageStatus.Invalid }
+    selected = true
+    const check = evaluateChecks(checks)
+    if (check === LinkCheck.Obsolete) {
+      release()
+      return { status: StageStatus.Obsolete }
+    }
+    if (check === LinkCheck.Invalid) {
+      release()
+      return { status: StageStatus.Invalid }
+    }
+    const prepared = prepare(nodes, retired, affected, fresh, geometry, rootKey, fork, release)
+    if (!prepared) {
+      release()
+      return { status: StageStatus.Invalid }
+    }
+    return { status: StageStatus.Ready, prepared }
+  }
   return {
     status: StageStatus.Ready,
     stage: {
       rootKey,
+      prepareResult,
       prepare() {
-        if (selected || !checks.every((current) => current())) return null
+        const result = prepareResult()
+        return result.status === StageStatus.Ready ? result.prepared : null
+      },
+      discard() {
+        if (selected) return
         selected = true
-        return prepare(nodes, retired, affected, fresh, geometry, rootKey, fork)
+        release()
       },
     },
   }

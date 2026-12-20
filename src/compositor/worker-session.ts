@@ -748,6 +748,7 @@ export class CompositorWorkerSession {
         return
       }
       this.#endReads(conn, events)
+      if (!conn.dead) this.#stationary?.done(commitId)
       this.#commits.done(commitId)
     })
   }
@@ -768,7 +769,10 @@ export class CompositorWorkerSession {
     this.#turns.run(events.map(commitKey), async () => {
       const complete = await this.#readPayloads(conn, commitId, events, payloads)
       if (complete) this.#emitCommit(commitId, complete)
-      else this.#commits.done(commitId)
+      else {
+        if (!conn.dead) this.#stationary?.done(commitId)
+        this.#commits.done(commitId)
+      }
       this.#endReads(conn, events)
     })
   }
