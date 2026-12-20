@@ -195,6 +195,61 @@ test('Floating: a window follows the pointer, and stays where it is let go', asy
   await expect(announcement(page)).toHaveText(/ moved$/)
 })
 
+test('Floating: a Chromium buttonless move ahead of mouse release does not snap back', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(
+    browserName !== 'chromium',
+    'CDP dispatches Chromium raw mouseMoved before mouseReleased',
+  )
+  await openDesktop(page)
+  const id = FIRST_TERMINAL
+  const start = await rectOf(page, id)
+  const session = await page.context().newCDPSession(page)
+
+  // Active pointer capture: rAF-aligned mouseMoved(buttons: 0) triggers lostpointercapture
+  // immediately before rAF in the same BeginMainFrame, while mouseReleased arrives right after.
+  const from = await take(page, id)
+  const target = { x: from.x + 120, y: from.y + 40 }
+  await page.mouse.move(target.x - 10, target.y, { steps: 4 })
+  await session.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    button: 'none',
+    buttons: 0,
+    x: target.x - 4,
+    y: target.y,
+  })
+  await session.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    button: 'left',
+    buttons: 0,
+    x: target.x,
+    y: target.y,
+    clickCount: 1,
+  })
+  await expectNoDrag(page)
+  const landed = { ...start, x: start.x + 120, y: start.y + 40 }
+  await expectRect(page, id, landed)
+
+  // Quick single-move drag (pending capture discarded without lostpointercapture) and a
+  // genuinely dropped mouseReleased both stay where dragged instead of snapping back.
+  const quickFrom = { x: landed.x + GRIP.x, y: landed.y + GRIP.y }
+  await page.mouse.move(quickFrom.x, quickFrom.y)
+  await page.mouse.down()
+  await page.mouse.move(quickFrom.x - 90, quickFrom.y - 30)
+  await expect(held(page)).toHaveAttribute('data-window-id', id)
+  await session.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    button: 'none',
+    buttons: 0,
+    x: quickFrom.x - 96,
+    y: quickFrom.y - 30,
+  })
+  await expectNoDrag(page)
+  await expectRect(page, id, { ...landed, x: landed.x - 90, y: landed.y - 30 })
+})
+
 test('a window that is picked up as it opens follows the pointer', async ({ page }) => {
   const desktop = await openDesktop(page)
   // Keep the opening animation running until the pointer has moved.

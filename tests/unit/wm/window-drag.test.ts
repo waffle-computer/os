@@ -218,15 +218,14 @@ describe('Dragging a column', () => {
     expect(order((h) => h.engine.run([step]))).toEqual(dragged)
   })
 
-  const endings: readonly { readonly name: string; readonly end: (h: ViewHarness) => void }[] = [
+  const cancellations: readonly {
+    readonly name: string
+    readonly end: (h: ViewHarness) => void
+  }[] = [
     { name: 'Escape', end: (h) => void h.doc.body.dispatchEvent(escape()) },
     {
       name: 'a pointer the browser takes',
       end: (h) => void h.doc.body.dispatchEvent(pointer('pointercancel', 0, 0)),
-    },
-    {
-      name: 'a button that came up elsewhere',
-      end: (h) => void h.doc.body.dispatchEvent(pointer('pointermove', 900, 300, { buttons: 0 })),
     },
     {
       name: 'a page that loses focus',
@@ -240,8 +239,15 @@ describe('Dragging a column', () => {
       },
     },
   ]
+  const buttonlessMove = {
+    name: 'a button that came up elsewhere',
+    end: (h: ViewHarness) =>
+      void h.doc.body.dispatchEvent(pointer('pointermove', 900, 300, { buttons: 0 })),
+  }
+  const endings = cancellations.concat(buttonlessMove)
   for (const layout of LAYOUTS) {
-    for (const { name, end } of endings) {
+    const layoutEndings = layout === LayoutMode.Floating ? cancellations : endings
+    for (const { name, end } of layoutEndings) {
       test(`${name} puts the window back and sends nothing, in ${layout}`, () => {
         const h = open(layout)
         const before = look(h)
@@ -264,6 +270,23 @@ describe('Dragging a column', () => {
     }
   }
 
+  test('a button that came up elsewhere keeps a floating window at its last pressed place', () => {
+    const h = open(LayoutMode.Floating)
+    const { move, up } = take(h, 'c1')
+    move(700, 300)
+    h.clock.tick()
+    expect(h.held).toBe('c1')
+    buttonlessMove.end(h)
+    expect(h.held).toBeNull()
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 700 - GRIP.x, y: 300 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+    move(400, 200)
+    h.clock.tick()
+    up(400, 200)
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 700 - GRIP.x, y: 300 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+  })
+
   function releasedCapture(h: ViewHarness) {
     const drag = take(h, 'c1')
     drag.move(700, 300)
@@ -283,23 +306,94 @@ describe('Dragging a column', () => {
     expect(h.clock.pending).toBe(0)
   })
 
-  test('a lost release puts the window back and cannot take a later release', () => {
+  test.each(LAYOUTS)(
+    'capture loss waits past the current rendering step for a trailing release in %s',
+    (layout) => {
+      const h = open(layout)
+      const { up } = releasedCapture(h)
+      // rAF callbacks in the same BeginMainFrame as rAF-aligned input must not preempt pointerup.
+      h.clock.tick()
+      expect(h.held).toBe('c1')
+      const targetX = layout === LayoutMode.Floating ? 714 : rectOf(h, 'c2')!.x + 60
+      const targetY = layout === LayoutMode.Floating ? 320 : rectOf(h, 'c2')!.y + 40
+      up(targetX, targetY)
+      expect(h.held).toBeNull()
+      expect(h.log.reports).toHaveLength(1)
+      expect(h.clock.pending).toBe(0)
+      if (layout === LayoutMode.Floating) {
+        expect(rectOf(h, 'c1')).toMatchObject({ x: 714 - GRIP.x, y: 320 - GRIP.y })
+      }
+    },
+  )
+
+  test('a buttonless move after silent pending-capture loss still honors the trailing release', () => {
     const h = open(LayoutMode.Floating)
-    const before = look(h)
-    const { up } = releasedCapture(h)
+    const { from, move, up } = take(h, 'c1')
+    move(from.x + 24, from.y + 12)
+    // Simulate Blink discarding pending capture on a buttonless move without lostpointercapture.
+    h.frameOf('c1').releasePointerCapture(1)
+    h.doc.body.dispatchEvent(
+      pointer('pointermove', from.x + 30, from.y + 16, { buttons: 0, button: -1 }),
+    )
     h.clock.tick()
+    expect(h.held).toBe('c1')
+    up(from.x + 42, from.y + 22)
     expect(h.held).toBeNull()
-    up(710, 310)
-    expect(look(h)).toEqual(before)
-    expect(h.log.reports).toEqual([])
+    expect(rectOf(h, 'c1')).toMatchObject({
+      x: from.x + 42 - GRIP.x,
+      y: from.y + 22 - GRIP.y,
+    })
+    expect(h.log.reports).toHaveLength(1)
+    expect(h.clock.pending).toBe(0)
   })
 
-  for (const { name, end } of endings) {
+  function watchWheel(h: ViewHarness) {
+    const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
+    let count = 0
+    canvas.addEventListener('wheel', () => count++)
+    return () => {
+      canvas.dispatchEvent(new FakeEvent('wheel'))
+      return count
+    }
+  }
+
+  test('a lost release in Floating settles at the last pressed place and frees the wheel', () => {
+    const h = open(LayoutMode.Floating)
+    const spin = watchWheel(h)
+    const { up } = releasedCapture(h)
+    h.clock.tick()
+    h.clock.tick()
+    expect(h.held).toBeNull()
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 700 - GRIP.x, y: 300 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+    expect(spin()).toBe(1)
+    up(710, 310)
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 700 - GRIP.x, y: 300 - GRIP.y })
+    expect(h.log.reports).toHaveLength(1)
+  })
+
+  test.each(SHARED)(
+    'a lost release puts the window back and cannot take a later release in %s',
+    (layout) => {
+      const h = open(layout)
+      const before = look(h)
+      const { up } = releasedCapture(h)
+      h.clock.tick()
+      h.clock.tick()
+      expect(h.held).toBeNull()
+      up(710, 310)
+      expect(look(h)).toEqual(before)
+      expect(h.log.reports).toEqual([])
+    },
+  )
+
+  for (const { name, end } of cancellations) {
     test(`${name} cannot turn a lost capture into a late drop`, () => {
       const h = open(LayoutMode.Floating)
       const before = look(h)
       const { up } = releasedCapture(h)
       end(h)
+      h.clock.tick()
       h.clock.tick()
       up(714, 320)
       expect(look(h)).toEqual(before)
@@ -311,15 +405,13 @@ describe('Dragging a column', () => {
     '%s after capture loss frees the wheel without a release',
     (end) => {
       const h = open(LayoutMode.Floating)
-      const canvas = h.frameOf('c2').findFirst((el) => el.tagName === 'CANVAS')!
-      let wheels = 0
-      canvas.addEventListener('wheel', () => wheels++)
+      const spin = watchWheel(h)
       releasedCapture(h)
       if (end === 'blur') h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
       else h.doc.body.dispatchEvent(escape())
       h.clock.tick()
-      canvas.dispatchEvent(new FakeEvent('wheel'))
-      expect(wheels).toBe(1)
+      h.clock.tick()
+      expect(spin()).toBe(1)
       expect(h.held).toBeNull()
       expect(h.log.reports).toEqual([])
       h.abort.abort()
@@ -343,6 +435,7 @@ describe('Dragging a column', () => {
       expect(cancel.propagationStopped).toBe(true)
     }
     h.clock.tick()
+    h.clock.tick()
     h.engine.run([focus('c2')])
     h.engine.frame.flush()
     expect(h.engine.focusedId).toBe('c2')
@@ -362,17 +455,17 @@ describe('Dragging a column', () => {
     expect(h.log.reports).toEqual([])
   })
 
-  test('a new press after losing capture belongs to its own window', () => {
+  test('a new press after losing capture settles the first floating drag and owns its own window', () => {
     const h = open(LayoutMode.Floating)
-    const before = rectOf(h, 'c1')
     releasedCapture(h)
     const next = take(h, 'c2')
     next.move(710, 310)
     h.clock.tick()
+    h.clock.tick()
     next.up(740, 330)
-    expect(rectOf(h, 'c1')).toEqual(before)
+    expect(rectOf(h, 'c1')).toMatchObject({ x: 700 - GRIP.x, y: 300 - GRIP.y })
     expect(rectOf(h, 'c2')).toMatchObject({ x: 740 - GRIP.x, y: 330 - GRIP.y })
-    expect(h.log.reports).toHaveLength(1)
+    expect(h.log.reports).toHaveLength(2)
   })
 
   test('Escape is the drag’s alone, and the click that follows it does nothing', () => {
