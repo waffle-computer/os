@@ -2,7 +2,7 @@ import { expect } from '@playwright/test'
 import { navigate } from './navigation'
 import { runLiveReplacement } from './live-replacement'
 import { promptConsumer, shellConsumer, switchPrompts } from './prompt-consumer'
-import { current, mirrorReady, open, ready, screen, test } from './workspace'
+import { current, mirrorReady, open, ready, screen, SESSION_MODULE, test } from './workspace'
 import { ShellMode } from '../../src/wm'
 import { Phase } from '../../src/ui'
 import { command, submit } from './console'
@@ -216,10 +216,31 @@ test('shutdown while loading the console releases its late view without acquirin
   await expect(page.getByText('Host stopped')).toBeVisible()
   await expect(page.locator('#terminal > *, .wos-wm')).toHaveCount(0)
   await expect(page.locator('#panic')).toBeHidden()
-  const acquired = await page.evaluate(() =>
-    performance
+  const workspaceState = await page.evaluate(async (source) => {
+    const locks = await navigator.locks.query()
+    const url = performance
       .getEntriesByType('resource')
-      .some((entry) => entry.name.includes('/assets/browser-')),
-  )
-  expect(acquired).toBe(false)
+      .find((entry) => new RegExp(source).test(entry.name))?.name
+    const session = url
+      ? (
+          (await import(url)) as {
+            session: { attached: boolean; state: { phase: string; bootId: number } }
+          }
+        ).session
+      : null
+    return {
+      heldLocks: locks.held?.length ?? 0,
+      pendingLocks: locks.pending?.length ?? 0,
+      attached: session?.attached ?? false,
+      phase: session?.state.phase ?? null,
+      bootId: session?.state.bootId ?? 0,
+    }
+  }, SESSION_MODULE.source)
+  expect(workspaceState).toEqual({
+    heldLocks: 0,
+    pendingLocks: 0,
+    attached: false,
+    phase: workspaceState.phase === null ? null : Phase.Closed,
+    bootId: 0,
+  })
 })
