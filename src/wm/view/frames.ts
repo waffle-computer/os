@@ -120,6 +120,14 @@ interface RenderPass {
   readonly entering: string[]
 }
 
+/** Presentation inputs held until a frame actually enters `Presentation.Single`. */
+interface PhoneConfig {
+  readonly footer: WmParts['footer']
+  readonly picker: WmParts['picker']
+  readonly signal: AbortSignal
+  look: CardLookValue
+}
+
 /**
  * Whether this frame moves the strip. A pinned strip is put back on every frame, wherever focus
  * or the browser scrolled it; a free one follows only a new scroll target or front window, so
@@ -159,6 +167,9 @@ export class FrameView {
   readonly #doc: Document
   readonly #layer: HTMLElement
   #phone: PhoneView | null = null
+  #phoneAbort: AbortController | null = null
+  #phoneConfig: PhoneConfig | null = null
+  #newTerminalAvailable = true
   /** Holds the Scrolling strip at its full width, however its frames are drawn. */
   readonly #strip: HTMLElement
   /** What became of the last arrange command, for screen readers. */
@@ -290,11 +301,19 @@ export class FrameView {
     }
   }
 
-  present({ footer, picker }: WmParts, look: CardLookValue, signal: AbortSignal): void {
-    const layer = this.#layer
+  get #presented(): boolean {
+    return this.#phoneConfig !== null
+  }
+
+  #ensurePhone(): PhoneView | null {
+    if (this.#phone) return this.#phone
+    const config = this.#phoneConfig
+    if (!config) return null
+    const { footer, picker, look, signal } = config
     const actions = this.#actions
-    this.#phone = new PhoneView(
-      layer,
+    const phoneAbort = new AbortController()
+    const phone = new PhoneView(
+      this.#layer,
       {
         run: (commands) => {
           if (!signal.aborted) actions.run(commands)
@@ -311,9 +330,18 @@ export class FrameView {
       },
       look,
       this.#clock,
-      signal,
+      phoneAbort.signal,
       picker,
     )
+    this.#phone = phone
+    this.#phoneAbort = phoneAbort
+    phone.setNewTerminalAvailable(this.#newTerminalAvailable)
+    return phone
+  }
+
+  present({ footer, picker }: WmParts, look: CardLookValue, signal: AbortSignal): void {
+    const layer = this.#layer
+    this.#phoneConfig = { footer, picker, look, signal }
     layer.addEventListener(FrameDomEvent.Click, (event) => this.#onClick(event), { signal })
     layer.addEventListener(FrameDomEvent.DoubleClick, (event) => this.#onDoubleClick(event), {
       signal,
@@ -368,17 +396,19 @@ export class FrameView {
 
   /** Says what became of a command in `frame`, which is drawn. */
   arranged(report: ArrangeReport, frame: WmFrame): void {
-    if (!this.#phone) return
+    if (!this.#presented) return
     this.#announcement.textContent = describeReport(report, frame)
-    this.#phone.arranged(report.command.id)
+    this.#phone?.arranged(report.command.id)
   }
 
   setNewTerminalAvailable(available: boolean): void {
+    this.#newTerminalAvailable = available
     this.#phone?.setNewTerminalAvailable(available)
   }
 
   /** Lays the phone overview's cards out in another look. */
   setCardLook(look: CardLookValue): void {
+    if (this.#phoneConfig) this.#phoneConfig.look = look
     this.#phone?.setLook(look)
   }
 
@@ -593,7 +623,9 @@ export class FrameView {
       this.#motion.slide(el, start, () => this.#settled())
     }
     if (landing) this.#comeDown(landing, scrolled)
-    const phone = this.#phone
+    const wasPresented = this.#presented
+    const phone = pass.single ? this.#ensurePhone() : this.#phone
+    if (wasPresented && !this.#presented) return
     phone?.render(frame, output)
     if (this.#phone !== phone) return
     for (const id of pass.entering) this.#enter(id, pass)
@@ -712,7 +744,7 @@ export class FrameView {
     const prev = nodes.view
     nodes.view = view
     const from =
-      this.#phone && slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
+      this.#presented && slides(view, prev, pass) ? this.#slideOrigin(nodes, prev!, pass) : null
     // A moved frame drops an older slide: a resize follows the pointer, a new slide is queued.
     if (from || view.interacting || movedFrom(prev, view)) this.#motion.stopSlide(nodes.frame)
     if (writeFrame(nodes, view, prev)) pass.reportLayout = true
@@ -728,8 +760,8 @@ export class FrameView {
    */
   #enter(id: string, pass: RenderPass): void {
     const frame = this.#frames.get(id)?.frame
-    if (!frame || !this.#phone || this.#phone.arriving(id)) return
-    if (pass.single && !this.#phone.animated) return
+    if (!frame || !this.#presented || this.#phone?.arriving(id)) return
+    if (pass.single && this.#phone && !this.#phone.animated) return
     const rise = pass.single ? 0 : WindowMotionConst.OffsetPx
     this.#motion.enter(frame, rise, () => this.#settled())
   }
@@ -778,8 +810,8 @@ export class FrameView {
         moved ||
         this.#placing !== pass ||
         !nodes.view?.visible ||
-        !this.#phone ||
-        this.#phone.posed(id)
+        !this.#presented ||
+        this.#phone?.posed(id)
       ) {
         detach(nodes)
         continue
@@ -845,7 +877,10 @@ export class FrameView {
   #pause(): void {
     if (this.#lifetime.reason === DOCUMENT_RETIRED) return this.#retireDocument()
     const phone = this.#phone
+    const phoneAbort = this.#phoneAbort
     this.#phone = null
+    this.#phoneAbort = null
+    this.#phoneConfig = null
     this.#presentation = null
     this.#layer.inert = true
     this.#layer.style.visibility = 'hidden'
@@ -854,6 +889,7 @@ export class FrameView {
     this.#landing?.drag.letGo()
     this.#landing = null
     this.#freeStrip()
+    phoneAbort?.abort()
     phone?.dispose(this.#frame)
     this.#hint?.dispose()
     this.#hint = null
@@ -878,8 +914,11 @@ export class FrameView {
     const drag = this.#drag
     this.#drag = null
     drag?.stop()
+    this.#phoneAbort?.abort()
+    this.#phoneAbort = null
     this.#phone?.retireDocument()
     this.#phone = null
+    this.#phoneConfig = null
     this.#hint?.dispose()
     this.#hint = null
     for (const nodes of this.#frames.values()) {

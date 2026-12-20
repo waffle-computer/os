@@ -15,39 +15,19 @@ import {
   RuntimeStartupStage,
   VfsErrorCode,
 } from '@waffle-os/runtime'
-import { Remedy, Wait, type State } from './state'
+import { checkContext, describe, Remedy, sentences, Wait, type State } from './state'
+
+export { checkContext, describe, sentences }
 
 export const WORKSPACE = 'waffle-os'
 export const OPFS = 'opfs'
 export const DIRECTORY = 'dir'
 export const HOME = `/${HOME_ENTRY}`
-export function checkContext(secure: boolean, isolated: boolean, topLevel: boolean) {
-  if (!secure) throw new Error('A secure context is required.')
-  if (!topLevel) throw new Error('Embedded pages cannot open this workspace.')
-  if (!isolated) throw new Error('Cross-origin isolation is missing. Check COOP and COEP headers.')
-}
 
 export function checkSupport(support: RuntimeSupport) {
   if (!support.worker) throw new Error('The module worker could not start.')
   if (!support.sharedArrayBuffer)
     throw new Error('SharedArrayBuffer is unavailable across threads.')
-}
-
-export function describe(error: unknown) {
-  if (error instanceof Error) return error.message || error.name || 'Unknown error'
-  return typeof error === 'string' && error ? error : 'Unknown error'
-}
-
-/** A full stop or the like, which a closing bracket or quote may follow. */
-const SENTENCE_END = /[.!?…][)\]"'”’]*$/
-
-/** Joins the parts there are, each ended as a sentence: an error's own text may lack a full stop. */
-export function sentences(...parts: readonly (string | undefined)[]): string {
-  return parts
-    .map((part) => part?.trim() ?? '')
-    .filter(Boolean)
-    .map((part) => (SENTENCE_END.test(part) ? part : `${part}.`))
-    .join(' ')
 }
 
 const OPFS_HINT = 'Open Waffle OS in its own HTTPS tab with OPFS storage enabled and retry.'

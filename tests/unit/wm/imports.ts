@@ -13,6 +13,7 @@ const PUBLIC = new Set([
   'src/ui/defaults',
   'src/ui/shell.css',
   'src/ui/defaults.css',
+  'src/wm/contract',
   'src/wm/core',
   'src/wm/wm.css',
   'src/wm/defaults',

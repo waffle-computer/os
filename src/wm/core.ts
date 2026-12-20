@@ -7,6 +7,7 @@ export {
   LayoutMode,
   NO_CONFIGURE,
   ResizeEdge,
+  ShellMode,
   WindowKind,
   WindowStateFlag,
   WindowStateKey,
@@ -14,6 +15,7 @@ export {
   type ConfigureSerial,
   type LayoutModeValue,
   type ResizeEdgeValue,
+  type ShellModeValue,
   type ViewportMetrics,
   type WindowConstraints,
   type WindowKindValue,
@@ -82,13 +84,6 @@ export {
   type SplitAxisValue,
   type SplitNode,
 } from './engine/layout-tiling'
-export {
-  MAIN_OUTPUT,
-  Presentation,
-  ShellMode,
-  type PresentationValue,
-  type ShellModeValue,
-  type WmWindow,
-} from './engine/model'
+export { MAIN_OUTPUT, Presentation, type PresentationValue, type WmWindow } from './engine/model'
 export { BatchedOutput, type FrameClock, type OutputStore } from './engine/output'
 export { parseSnapshot, WM_SNAPSHOT_VERSION, type WmStateSnapshot } from './engine/snapshot'

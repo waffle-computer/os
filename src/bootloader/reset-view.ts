@@ -1,4 +1,4 @@
-import { ShellMode } from '../wm/core'
+import { ShellMode } from '../wm/contract'
 import {
   BootDataset,
   BootKey,
