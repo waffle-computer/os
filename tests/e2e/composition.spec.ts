@@ -7,11 +7,13 @@ import { LayoutMode } from '../../src/wm/core'
 import { rendered } from './console'
 import { navigate } from './navigation'
 import { pickerCases } from './composition-picker'
+import { runOnceAcrossWorkers } from './warm-profile'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'
 const HOST = '127.0.0.1'
-let outDir: string
+const BUILD_TIMEOUT_MS = 60_000
+let ownedOutDir: string | undefined
 let server: PreviewServer
 
 /** Walk the built tabs entry, including shared and dynamically imported chunks. */
@@ -36,8 +38,7 @@ const checkTabs: Plugin = {
   },
 }
 
-test.beforeAll(async () => {
-  outDir = await mkdtemp(join(tmpdir(), 'wm-consumer-'))
+async function buildConsumers(outDir: string): Promise<void> {
   await build({
     // These independent consumers have no OS startup graph for update recovery.
     configFile: false,
@@ -45,6 +46,22 @@ test.beforeAll(async () => {
     build: { outDir, rolldownOptions: { input: [resolve(SWITCH), resolve(TABS)] } },
     plugins: [checkTabs],
   })
+}
+
+async function prepareConsumers(): Promise<string> {
+  const seedRoot = process.env.WAFFLE_E2E_SEED_DIR
+  if (!seedRoot) {
+    ownedOutDir = await mkdtemp(join(tmpdir(), 'wm-consumer-'))
+    await buildConsumers(ownedOutDir)
+    return ownedOutDir
+  }
+  const outDir = join(seedRoot, 'wm-consumer')
+  await runOnceAcrossWorkers(outDir, BUILD_TIMEOUT_MS, () => buildConsumers(outDir))
+  return outDir
+}
+
+test.beforeAll(async () => {
+  const outDir = await prepareConsumers()
   server = await preview({
     logLevel: 'error',
     build: { outDir },
@@ -56,7 +73,7 @@ test.afterAll(async () => {
   try {
     await server?.close()
   } finally {
-    if (outDir) await rm(outDir, { recursive: true, force: true })
+    if (ownedOutDir) await rm(ownedOutDir, { recursive: true, force: true })
   }
 })
 

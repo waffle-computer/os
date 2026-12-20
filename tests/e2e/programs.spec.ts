@@ -1,26 +1,30 @@
 import { expect } from '@playwright/test'
 import { runShellCapture } from './console'
-import { current, open, test } from './workspace'
+import { current, open, test, WorkspaceProfile } from './workspace'
 
-test('base, family and alias requests join committed installs', async ({ page }) => {
-  test.setTimeout(180_000)
-  await open(page)
-  const owner = await current(page)
-  await owner.evaluate(async (s) => {
-    await Promise.all(
-      ['base', 'diffutils', '/bin/python3', 'python3'].map((name) => s.installProgram(name)),
-    )
+test.describe('cold install dedupe', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
+
+  test('base, family and alias requests join committed installs', async ({ page }) => {
+    test.setTimeout(180_000)
+    await open(page)
+    const owner = await current(page)
+    await owner.evaluate(async (s) => {
+      await Promise.all(
+        ['base', 'diffutils', '/bin/python3', 'python3'].map((name) => s.installProgram(name)),
+      )
+    })
+    const list = await owner.evaluate((s) => s.listPrograms())
+    expect(list.find((unit) => unit.name === 'python')?.aliases).toEqual([
+      '/usr/bin/python3',
+      '/bin/python3',
+    ])
+    expect(
+      list
+        .filter((unit) => ['diffutils', 'coreutils', 'python'].includes(unit.package))
+        .every((unit) => unit.state.kind === 'installed'),
+    ).toBe(true)
   })
-  const list = await owner.evaluate((s) => s.listPrograms())
-  expect(list.find((unit) => unit.name === 'python')?.aliases).toEqual([
-    '/usr/bin/python3',
-    '/bin/python3',
-  ])
-  expect(
-    list
-      .filter((unit) => ['diffutils', 'coreutils', 'python'].includes(unit.package))
-      .every((unit) => unit.state.kind === 'installed'),
-  ).toBe(true)
 })
 
 test('prepared bytes in home need execute permission', async ({ page }) => {

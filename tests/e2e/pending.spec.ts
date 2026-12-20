@@ -1,7 +1,9 @@
 import { expect } from '@playwright/test'
 import { runShellCapture } from './console'
 import { holdAsset } from './held-asset'
-import { closeSession, current, open, test, type Fixture } from './workspace'
+import { closeSession, current, open, test, type Fixture, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 async function moveGrep(s: Fixture, options: { deletePython: boolean }) {
   const { generation } = await s.status()

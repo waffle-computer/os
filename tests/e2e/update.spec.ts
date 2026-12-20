@@ -4,8 +4,20 @@ import { RELOAD, UPDATED } from '../../src/update/panic'
 import { navigate } from './navigation'
 import { command, screen } from './console'
 import { Phase } from '../../src/session/state'
-import { follower, loaded, mirrorReady, open, phase, ready, sessionState, test } from './workspace'
+import {
+  follower,
+  loaded,
+  mirrorReady,
+  open,
+  phase,
+  ready,
+  sessionState,
+  test,
+  WorkspaceProfile,
+} from './workspace'
 import { Scenario, startServers, switchSite } from './update-proxy'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HANG_CAP = 180_000
 let stages: Awaited<ReturnType<typeof startServers>>

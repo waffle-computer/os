@@ -17,6 +17,15 @@ import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { US_OPTION_SHIFT } from '../mac-keyboard'
 import { navigate } from './navigation'
+import {
+  isWarmSeedReady,
+  SEED_TIMEOUT_MS,
+  withWarmProfile,
+  WorkspaceProfile,
+  type WorkspaceProfileValue,
+} from './warm-profile'
+
+export { WorkspaceProfile, type WorkspaceProfileValue }
 
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
@@ -286,6 +295,58 @@ export async function typeLikeAMac(context: BrowserContext): Promise<void> {
   }, US_OPTION_SHIFT)
 }
 
+const SEED_SETTLE_TIMEOUT_MS = 120_000
+const warmContexts = new WeakSet<BrowserContext>()
+
+export function isWarmContext(context: BrowserContext): boolean {
+  return warmContexts.has(context)
+}
+
+async function hasPendingJournal(session: Fixture): Promise<boolean> {
+  const root = await session.runtime.filesystem.root('/.waffle')
+  const decoder = new TextDecoder()
+  try {
+    let found = false
+    for await (const page of root.readdir('.')) {
+      found = found || page.some((entry) => decoder.decode(entry.name) === 'pending')
+    }
+    return found
+  } finally {
+    await root.close()
+  }
+}
+
+async function seedBoot(page: Page): Promise<void> {
+  await open(page, '/', ShellMode.Console)
+  const owner = await current(page)
+  await expect
+    .poll(() => owner.evaluate((s) => s.status()), { timeout: SEED_SETTLE_TIMEOUT_MS })
+    .toMatchObject({ pending: 0, installed: TOTAL_PROGRAMS, failed: 0 })
+  await expect
+    .poll(() => owner.evaluate(hasPendingJournal), { timeout: SEED_SETTLE_TIMEOUT_MS })
+    .toBe(false)
+  await owner.evaluate((s) => s.close())
+}
+
+async function runPersistentContext(
+  browser: BrowserType,
+  profileDir: string,
+  homeDir: string | undefined,
+  options: PersistentOptions,
+  warm: boolean,
+  use: (context: BrowserContext) => Promise<void>,
+): Promise<void> {
+  const env = homeDir ? { env: { ...process.env, ...options.env, CFFIXED_USER_HOME: homeDir } } : {}
+  const context = await browser.launchPersistentContext(profileDir, { ...options, ...env })
+  if (warm) warmContexts.add(context)
+  try {
+    await typeLikeAMac(context)
+    await use(context)
+  } finally {
+    await context.close()
+  }
+}
+
 /**
  * Runs `use` in a context with storage of its own on disk, then closes it. Playwright deletes the
  * profile on close; a storage home goes after that, or when the launch fails.
@@ -294,17 +355,17 @@ export async function withPersistentContext(
   browser: BrowserType,
   options: PersistentOptions,
   use: (context: BrowserContext) => Promise<void>,
+  profile: WorkspaceProfileValue = WorkspaceProfile.Cold,
 ): Promise<void> {
+  if (profile === WorkspaceProfile.Warm && options.baseURL) {
+    await withWarmProfile(browser, options.baseURL, seedBoot, ({ profileDir, homeDir }) =>
+      runPersistentContext(browser, profileDir, homeDir, options, profileDir !== '', use),
+    )
+    return
+  }
   const home = await storageHome(browser)
-  const env = home ? { env: { ...process.env, CFFIXED_USER_HOME: home } } : {}
   try {
-    const context = await browser.launchPersistentContext('', { ...options, ...env })
-    try {
-      await typeLikeAMac(context)
-      await use(context)
-    } finally {
-      await context.close()
-    }
+    await runPersistentContext(browser, '', home, options, false, use)
   } finally {
     // A closing browser's helper processes may still be writing, so retry as Playwright does.
     if (home) await rm(home, { recursive: true, force: true, maxRetries: 10 })
@@ -312,7 +373,25 @@ export async function withPersistentContext(
 }
 
 // Exercise each engine’s disk-backed OPFS.
-export const test = base.extend({
-  context: ({ browserName, playwright, baseURL, hasTouch, viewport }, use) =>
-    withPersistentContext(playwright[browserName], { baseURL, hasTouch, viewport }, use),
+export const test = base.extend<{ workspaceProfile: WorkspaceProfileValue }>({
+  workspaceProfile: [WorkspaceProfile.Warm, { option: true }],
+  context: async (
+    { browserName, playwright, baseURL, hasTouch, viewport, launchOptions, workspaceProfile },
+    use,
+    testInfo,
+  ) => {
+    if (
+      workspaceProfile === WorkspaceProfile.Warm &&
+      baseURL &&
+      !isWarmSeedReady(browserName, baseURL)
+    ) {
+      testInfo.setTimeout(testInfo.timeout + SEED_TIMEOUT_MS)
+    }
+    await withPersistentContext(
+      playwright[browserName],
+      { ...launchOptions, baseURL, hasTouch, viewport },
+      use,
+      workspaceProfile,
+    )
+  },
 })

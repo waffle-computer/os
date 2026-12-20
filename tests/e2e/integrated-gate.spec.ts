@@ -15,7 +15,7 @@ import {
 } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { test, withPersistentContext } from './workspace'
+import { test, withPersistentContext, WorkspaceProfile } from './workspace'
 
 // Real compiled clients run when their paths are set. Otherwise the built-in guests keep the
 // three-window gate running everywhere.
@@ -277,13 +277,18 @@ test('WebGPU client, SHM client and Ghostty run together across layouts', async 
 }) => {
   test.setTimeout(300_000)
   const args = browserName === 'chromium' ? SOFTWARE_WEBGPU_ARGS : []
-  await withPersistentContext(playwright[browserName], { baseURL, args }, async (context) => {
-    const page = await context.newPage()
-    await openDesktop(page)
-    test.skip(
-      !(await hasWorkerWebGpuAdapter(page)),
-      `${browserName} offers no WebGPU adapter in Workers`,
-    )
-    await runThreeWindowGate(page)
-  })
+  await withPersistentContext(
+    playwright[browserName],
+    { baseURL, args },
+    async (context) => {
+      const page = await context.newPage()
+      await openDesktop(page)
+      test.skip(
+        !(await hasWorkerWebGpuAdapter(page)),
+        `${browserName} offers no WebGPU adapter in Workers`,
+      )
+      await runThreeWindowGate(page)
+    },
+    WorkspaceProfile.Warm,
+  )
 })

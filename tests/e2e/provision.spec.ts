@@ -1,6 +1,8 @@
 import { expect } from '@playwright/test'
 import { submit } from './console'
-import { current, follower, halted, open, ready, test } from './workspace'
+import { current, follower, halted, open, ready, test, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 test('a follower finishes the install the leader powered off during library writes', async ({
   page,

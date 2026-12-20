@@ -2,7 +2,9 @@ import { test, type Page } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { capped, pageLocks } from './settle'
-import { BOOT_TIMEOUT_MS, confirmBar, sessionState } from './workspace'
+import { BOOT_TIMEOUT_MS, confirmBar, isWarmContext, sessionState } from './workspace'
+
+const PACKAGE_ASSET_GLOB = /(?:\.tgz|(?<!ghostty-vt-\*)\.wasm)$/
 
 const READ_TIMEOUT_MS = 2_000
 interface PackageRequest {
@@ -66,6 +68,11 @@ async function attachBoot(page: Page, glob: string) {
 
 /** Signal the first request before holding it and all later matches until release. */
 export async function holdAsset(page: Page, glob: string) {
+  if (isWarmContext(page.context()) && PACKAGE_ASSET_GLOB.test(glob)) {
+    throw new Error(
+      `holdAsset(${JSON.stringify(glob)}) requires test.use({ workspaceProfile: WorkspaceProfile.Cold }) so the package is not already installed in OPFS.`,
+    )
+  }
   await watchBoot(page)
   const first = Promise.withResolvers<void>()
   const gate = Promise.withResolvers<void>()

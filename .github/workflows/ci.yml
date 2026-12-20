@@ -22,22 +22,53 @@ jobs:
       - run: bun run check
       - run: bun run build
       - run: bun run test
-  e2e:
+  e2e-shard:
+    name: e2e (${{ matrix.browser }} ${{ matrix.shard }}/${{ matrix.total }})
     runs-on: ubuntu-24.04
-    # Firefox can reach 45 minutes while still starting tests. Playwright limits each test separately.
-    timeout-minutes: ${{ (matrix.browser == 'firefox' && 60) || (matrix.browser == 'webkit' && 45) || 30 }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit]
+        include:
+          - browser: chromium
+            shard: 1
+            total: 2
+          - browser: chromium
+            shard: 2
+            total: 2
+          - browser: firefox
+            shard: 1
+            total: 4
+          - browser: firefox
+            shard: 2
+            total: 4
+          - browser: firefox
+            shard: 3
+            total: 4
+          - browser: firefox
+            shard: 4
+            total: 4
+          - browser: webkit
+            shard: 1
+            total: 3
+          - browser: webkit
+            shard: 2
+            total: 3
+          - browser: webkit
+            shard: 3
+            total: 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
       - run: bun run build
+      - name: Read Playwright version
+        id: pw
+        shell: bash
+        run: echo "version=$(node -p 'require("./node_modules/@playwright/test/package.json").version')" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-${{ matrix.browser }}-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          key: playwright-${{ matrix.browser }}-${{ runner.os }}-${{ steps.pw.outputs.version }}
       - name: Install Playwright browser and system packages
         shell: bash
         env:
@@ -54,6 +85,20 @@ jobs:
             sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade --no-install-recommends "${missing[@]}"
           fi
           APT_CONFIG="$probe_config" bun run playwright install-deps --dry-run "$BROWSER"
-      - run: bun run e2e --project "$BROWSER"
+      - run: bun run e2e --project "$BROWSER" --shard="$SHARD/$TOTAL"
         env:
           BROWSER: ${{ matrix.browser }}
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ matrix.total }}
+  e2e:
+    name: e2e
+    runs-on: ubuntu-24.04
+    needs: [e2e-shard]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Require all E2E shards to pass
+        shell: bash
+        env:
+          RESULT: ${{ needs.e2e-shard.result }}
+        run: test "$RESULT" = "success"

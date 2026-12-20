@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { BrowserType, Page } from '@playwright/test'
-import { withPersistentContext } from './workspace'
+import { withPersistentContext, WorkspaceProfile } from './workspace'
 
 interface Tabs {
   query(filter: { active: boolean; currentWindow: boolean }): Promise<{ id: number }[]>
@@ -34,10 +34,15 @@ export async function withTabZoom(
       viewport: { width: 1280, height: 800 },
       args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
     }
-    await withPersistentContext(chromium, options, async (context) => {
-      const page = context.pages()[0]!
-      await use(page)
-    })
+    await withPersistentContext(
+      chromium,
+      options,
+      async (context) => {
+        const page = context.pages()[0]!
+        await use(page)
+      },
+      WorkspaceProfile.Warm,
+    )
   } finally {
     await rm(extension, { recursive: true, force: true })
   }

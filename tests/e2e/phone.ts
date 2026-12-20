@@ -46,16 +46,23 @@ export async function centre(locator: Locator): Promise<Point> {
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
 
+/** Polling cadence for settled springs and picker cards; avoids Playwright's 1 s backoff. */
+const MOTION_POLL_INTERVALS = [100]
+const LAYOUT_POLL_INTERVALS = [50, 100]
+
 /** The box once two samples apart agree: the strip's springs have come to rest. */
 export async function restingBox(locator: Locator) {
   let last = ''
   await expect
-    .poll(async () => {
-      const box = JSON.stringify(await locator.boundingBox())
-      const resting = box === last
-      last = box
-      return resting
-    })
+    .poll(
+      async () => {
+        const box = JSON.stringify(await locator.boundingBox())
+        const resting = box === last
+        last = box
+        return resting
+      },
+      { intervals: MOTION_POLL_INTERVALS },
+    )
     .toBe(true)
   return (await locator.boundingBox())!
 }
@@ -300,7 +307,9 @@ export async function openTerminals(page: Page, last: number, first = 2): Promis
 }
 
 export async function expectCentred(locator: Locator, width = WIDTH): Promise<void> {
-  await expect.poll(async () => Math.round((await centre(locator)).x)).toBe(Math.round(width / 2))
+  await expect
+    .poll(async () => Math.round((await centre(locator)).x), { intervals: LAYOUT_POLL_INTERVALS })
+    .toBe(Math.round(width / 2))
 }
 
 /** The ids of the first `count` terminals, in the order they open. */
@@ -318,7 +327,13 @@ export async function openOn(page: Page, id: string): Promise<void> {
 /** The picker is closed and window `id` is the app on screen. */
 export async function expectFront(page: Page, id: string): Promise<void> {
   await expect(glass(page)).toBeHidden()
-  await expect.poll(async () => (await snapshot(page)).focusedId).toBe(id)
+  await expect
+    .poll(async () => (await snapshot(page)).focusedId, { intervals: LAYOUT_POLL_INTERVALS })
+    .toBe(id)
   await expect(windowFrame(page, id)).toBeVisible()
-  await expect.poll(async () => (await windowFrame(page, id).boundingBox())!.x).toBe(0)
+  await expect
+    .poll(async () => (await windowFrame(page, id).boundingBox())!.x, {
+      intervals: LAYOUT_POLL_INTERVALS,
+    })
+    .toBe(0)
 }
