@@ -16,6 +16,7 @@ import {
   addTerminal,
   addWayland,
   createViews,
+  expectDeferredScroll,
   fakeFooter,
   ManualClock,
   placeAt,
@@ -716,10 +717,6 @@ test('a viewport read that starts a new press keeps its strip still until releas
   expect(secondary.preview()).toBeNull()
   expect(h.frameOf(ID).pointerCaptures).toEqual([])
   expect(h.held).toBeNull()
-  const requested = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
-  expect(requested).toBeGreaterThan(0)
-  expect(layer.scrollLeft).toBe(0)
-  h.doc.body.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'mouse', clientX: 800 }))
-  expect(layer.scrollLeft).toBe(requested)
+  expectDeferredScroll(h, layer, new FakeEvent('pointerup', { pointerType: 'mouse', clientX: 800 }))
   h.abort.abort()
 })

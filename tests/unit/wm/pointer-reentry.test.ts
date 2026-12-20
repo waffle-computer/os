@@ -1,7 +1,14 @@
 import { expect, test } from 'bun:test'
-import { LayoutMode, MAIN_OUTPUT, WmCommandKind } from '../../../src/wm'
+import { LayoutMode, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { addTerminal, addWayland, clearLog, createViews, type ViewHarness } from './harness'
+import {
+  addTerminal,
+  addWayland,
+  clearLog,
+  createViews,
+  expectDeferredScroll,
+  type ViewHarness,
+} from './harness'
 
 const ID = 'client'
 const OTHER = 'other'
@@ -76,11 +83,7 @@ test('putting back an interrupted pickup leaves the strip under the new press', 
   lift(h)
   expect(h.engine.focusedId).toBe(OTHER)
   expect(h.held).toBeNull()
-  const requested = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
-  expect(requested).toBeGreaterThan(0)
-  expect(layer.scrollLeft).toBe(0)
-  h.doc.body.dispatchEvent(mouse('pointerup', 800))
-  expect(layer.scrollLeft).toBe(requested)
+  expectDeferredScroll(h, layer, mouse('pointerup', 800))
   h.abort.abort()
 })
 
