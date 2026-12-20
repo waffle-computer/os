@@ -109,6 +109,36 @@ export function current(page: Page) {
   }, SESSION_MODULE.source)
 }
 
+/** Read lock and session state without triggering a session load or workspace acquisition. */
+export async function workspaceAcquisitionState(page: Page): Promise<{
+  readonly heldLocks: number
+  readonly pendingLocks: number
+  readonly attached: boolean
+  readonly phase: Phase | null
+  readonly bootId: number
+}> {
+  const { heldLocks, pendingLocks, hasSessionModule } = await page.evaluate(async (source) => {
+    const locks = await navigator.locks.query()
+    return {
+      heldLocks: locks.held?.length ?? 0,
+      pendingLocks: locks.pending?.length ?? 0,
+      hasSessionModule: performance
+        .getEntriesByType('resource')
+        .some((entry) => new RegExp(source).test(entry.name)),
+    }
+  }, SESSION_MODULE.source)
+  if (!hasSessionModule) {
+    return { heldLocks, pendingLocks, attached: false, phase: null, bootId: 0 }
+  }
+  const handle = await current(page)
+  const snapshot = await handle.evaluate((s) => ({
+    attached: s.attached,
+    phase: s.state.phase,
+    bootId: s.state.bootId ?? 0,
+  }))
+  return { heldLocks, pendingLocks, ...snapshot }
+}
+
 /** Wait until a freshly opened page has loaded the session module that `current` reads. */
 export async function loaded(page: Page) {
   await page.waitForFunction(
