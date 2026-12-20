@@ -45,16 +45,12 @@ const LAUNCHER_KEYMAP: readonly KeymapEntry[] = [
   { keys: 'End', command: LauncherCommand.Last, context: LAUNCHER_CONTEXT },
 ]
 
-function menuItem(button: HTMLButtonElement, signal: AbortSignal): void {
+function menuItem(button: HTMLButtonElement) {
   const { tabIndex } = button
   button.tabIndex = -1
-  signal.addEventListener(
-    'abort',
-    () => {
-      button.tabIndex = tabIndex
-    },
-    { once: true },
-  )
+  return () => {
+    button.tabIndex = tabIndex
+  }
 }
 
 const OPEN_ATTRIBUTE = 'data-open'
@@ -113,7 +109,7 @@ export class Launcher {
         button,
         () => this.#run(run),
         available,
-        (signal) => menuItem(button, signal),
+        () => menuItem(button),
       )
     refs.mount(build, {
       newTerminal: (button) => item(button, actions.newTerminal, live),

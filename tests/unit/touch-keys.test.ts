@@ -442,3 +442,33 @@ test('a rejected tap after mouse cancellation leaves the next primary click inta
   send('click', 1)
   expect(next.sent).toEqual(['KeyD'])
 })
+
+test('rebinding a key during focus cancels only the retired activation', () => {
+  let replace!: () => void
+  const { row, render, state, owner } = touchKeys(({ slot, bind }) => {
+    const button = slot.ownerDocument.createElement('button')
+    slot.append(button)
+    const release = bind.key(button, 'KeyD', { control: true })
+    replace = () => {
+      release()
+      bind.key(button, 'Tab')
+      release()
+    }
+    return { dispose() {} }
+  })
+  const target = client(false, () => replace())
+  state.target = target
+  render()
+  const button = row.querySelector('button')!
+  button.click()
+  expect(target.sent).toEqual([])
+  replace = () => {}
+  button.click()
+  expect(target.sent).toEqual(['Tab'])
+  button.dispatchEvent(new FakeEvent('pointerdown'))
+  owner.abort()
+  for (const type of ['pointerdown', 'click', 'mousedown'])
+    expect(button.listenerCount(type)).toBe(0)
+  for (const type of ['pointerup', 'pointercancel'])
+    expect(row.ownerDocument.body.listenerCount(type)).toBe(0)
+})

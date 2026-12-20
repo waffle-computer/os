@@ -21,6 +21,14 @@ function title(view: WindowView | undefined, status: string): string {
   return status || (view?.label ?? '')
 }
 
+function layerControl(register: (signal: AbortSignal) => void) {
+  return () => {
+    const owner = new AbortController()
+    register(owner.signal)
+    return () => owner.abort()
+  }
+}
+
 export class DesktopUi implements ShellUi {
   readonly #topBar: Controls<DesktopModel>
   readonly #launcher: Launcher
@@ -92,9 +100,9 @@ export class DesktopUi implements ShellUi {
       newTerminal: (button) =>
         hint.add(
           button,
-          (_, lifetime) => {
+          (_, bound) => {
             button.blur()
-            if (!lifetime.aborted) this.newTerminal()
+            if (bound()) this.newTerminal()
           },
           (state) => state.empty,
         ),
@@ -133,14 +141,14 @@ export class DesktopUi implements ShellUi {
           button,
           () => this.#launcher.toggle(),
           undefined,
-          (signal) => wm.views.registerLayerElement(LAUNCHER_LAYER, button, signal),
+          layerControl((signal) => wm.views.registerLayerElement(LAUNCHER_LAYER, button, signal)),
         ),
       toggleConsole: (button) =>
         bar.add(
           button,
           () => this.toggleConsole(),
           (state) => state.live,
-          (signal) => this.#panel.registerControl(button, signal),
+          layerControl((signal) => this.#panel.registerControl(button, signal)),
         ),
       newTerminal: (button) =>
         bar.add(

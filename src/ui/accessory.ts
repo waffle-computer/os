@@ -37,11 +37,7 @@ export interface KeyTarget {
 const PRIMARY_BUTTON = 0
 
 /** Observe releases only while this button has a press, including releases outside it. */
-function trackPress(
-  button: HTMLButtonElement,
-  signal: AbortSignal,
-  current: () => KeyTarget | undefined,
-) {
+function trackPress(button: HTMLButtonElement, current: () => KeyTarget | undefined) {
   const doc = button.ownerDocument
   const held = new Map<number, HTMLElement>()
   const released = new Map<number, { mount: HTMLElement; touch: boolean }>()
@@ -72,14 +68,16 @@ function trackPress(
     return up.mount === mount
   }
 
+  function stopTracking() {
+    doc.removeEventListener('pointerup', finish, true)
+    doc.removeEventListener('pointercancel', finish, true)
+  }
+
   function finish(event: PointerEvent) {
     const mount = held.get(event.pointerId)
     if (!mount) return
     held.delete(event.pointerId)
-    if (!held.size) {
-      doc.removeEventListener('pointerup', finish, true)
-      doc.removeEventListener('pointercancel', finish, true)
-    }
+    if (!held.size) stopTracking()
     if (event.type === 'pointercancel' || event.button !== PRIMARY_BUTTON) return
     if (!event.composedPath().includes(button)) return
     released.set(event.pointerId, { mount, touch: event.pointerType === 'touch' })
@@ -98,13 +96,13 @@ function trackPress(
       overlap = awaitingTap(target.mount)
       released.clear()
       if (overlap && event.pointerType === 'mouse') return
-      doc.addEventListener('pointerup', finish, { capture: true, signal })
-      doc.addEventListener('pointercancel', finish, { capture: true, signal })
+      doc.addEventListener('pointerup', finish, true)
+      doc.addEventListener('pointercancel', finish, true)
     }
     held.set(event.pointerId, target.mount)
   }
-  button.addEventListener('pointerdown', down, { signal })
-  return (event: MouseEvent, mount: HTMLElement) => {
+
+  function accepts(event: MouseEvent, mount: HTMLElement) {
     if (event.button !== PRIMARY_BUTTON) return false
     const type = 'pointerType' in event ? event.pointerType : undefined
     if (!event.detail && !type) return true
@@ -122,6 +120,15 @@ function trackPress(
     if (!up || (id !== undefined && !(up.touch && type === 'mouse'))) return false
     released.clear()
     return up.mount === mount
+  }
+
+  button.addEventListener('pointerdown', down)
+  return {
+    accepts,
+    dispose() {
+      button.removeEventListener('pointerdown', down)
+      if (held.size) stopTracking()
+    },
   }
 }
 
@@ -203,32 +210,32 @@ export class TouchKeys implements CardFooter {
     send: (target: KeyTarget) => void,
     latch = false,
   ): () => void {
-    let accepts: ReturnType<typeof trackPress>
-    const activate = (_: undefined, signal: AbortSignal, event: MouseEvent) => {
+    let press: ReturnType<typeof trackPress>
+    const activate = (_: undefined, bound: () => boolean, event: MouseEvent) => {
       const target = this.#current()
-      if (!target || !accepts(event, target.mount)) return
+      if (!target || !press.accepts(event, target.mount)) return
       target.focus()
-      if (!signal.aborted && this.#current() === target && controls.slot.contains(button))
-        send(target)
+      if (bound() && this.#current() === target && controls.slot.contains(button)) send(target)
     }
-    return controls.add(button, activate, undefined, (signal) => {
-      accepts = trackPress(button, signal, () => this.#current())
-      if (latch) this.#watchControl(button, signal)
+    return controls.add(button, activate, undefined, () => {
+      press = trackPress(button, () => this.#current())
+      if (!latch) return press.dispose
+      const unwatch = this.#watchControl(button)
+      return () => {
+        press.dispose()
+        unwatch()
+      }
     })
   }
 
-  #watchControl(button: HTMLButtonElement, signal: AbortSignal): void {
+  #watchControl(button: HTMLButtonElement) {
     const previous = button.ariaPressed
     this.#ctrl.add(button)
     button.ariaPressed = String(this.#armed)
-    signal.addEventListener(
-      'abort',
-      () => {
-        this.#ctrl.delete(button)
-        button.ariaPressed = previous
-      },
-      { once: true },
-    )
+    return () => {
+      this.#ctrl.delete(button)
+      button.ariaPressed = previous
+    }
   }
 
   syncControl(): void {
