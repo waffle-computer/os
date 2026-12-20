@@ -74,7 +74,10 @@ export interface HeldWindow {
   /** The pointer is at `pointer` on the page. */
   move(pointer: DragPoint): void
   drop(): void
-  /** The release was missed: keeps a local floating move where it was last held, and puts the rest back. */
+  /**
+   * The release was missed: keeps a single-desktop floating move where it was last held, and puts
+   * the rest back.
+   */
   settle(): void
   /** Gives up: the window goes back to its place. */
   putBack(): void

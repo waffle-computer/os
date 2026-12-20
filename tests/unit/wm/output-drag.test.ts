@@ -405,6 +405,66 @@ test('unmeasured output leaves local placement intact, including a reentry befor
   h.abort.abort()
 })
 
+for (const { name, miss } of [
+  {
+    name: 'buttonless re-entry',
+    miss: (d: ReturnType<typeof desktop>, startX: number, startY: number) =>
+      d.send('pointermove', startX, startY, 0),
+  },
+  {
+    name: 'lost-capture timeout',
+    miss: (d: ReturnType<typeof desktop>, startX: number, startY: number) => {
+      d.send('lostpointercapture', DEFAULT_VIEWPORT.width - 2, startY, 0)
+      d.send('pointermove', startX, startY, 0)
+      d.h.clock.tick()
+      d.h.clock.tick()
+    },
+  },
+]) {
+  test(`uncalibrated multi-desktop drag puts the window back on ${name} after moving near the edge`, () => {
+    const d = desktop()
+    const { h, side, samples, send, move, initial, drops } = d
+    samples.set(MAIN_OUTPUT, { ...samples.get(MAIN_OUTPUT)!, placement: { kind: 'uncertain' } })
+    samples.set(SIDE, { ...samples.get(SIDE)!, placement: { kind: 'uncertain' } })
+    const startX = initial.x + 50
+    const startY = initial.y + 42
+    send('pointerdown', startX, startY, 1)
+    move(startX + 20, startY)
+    // Last in-viewport move before leaving the viewport (Firefox may drop outside moves and up).
+    move(DEFAULT_VIEWPORT.width - 2, startY)
+    h.clock.tick()
+    expect(h.held).toBe(ID)
+    miss(d, startX, startY)
+    expect(h.held).toBeNull()
+    expect(h.frameOf(ID).pointerCaptures).toEqual([])
+    expect(side.preview()).toBeNull()
+    expect(drops).toHaveLength(0)
+    expect(h.log.reports).toEqual([])
+    expect(rectOf(h, ID)).toEqual(initial)
+    h.abort.abort()
+  })
+}
+
+test('a local floating drop with rAF-aligned capture loss still settles at the release position with a second desktop open', () => {
+  const { h, side, samples, send, move, up, initial, drops } = desktop()
+  samples.set(MAIN_OUTPUT, { ...samples.get(MAIN_OUTPUT)!, placement: { kind: 'uncertain' } })
+  samples.set(SIDE, { ...samples.get(SIDE)!, placement: { kind: 'uncertain' } })
+  send('pointerdown', initial.x + 50, initial.y + 42, 1)
+  move(400, 350)
+  h.clock.tick()
+  send('lostpointercapture', 404, 352, 0)
+  send('pointermove', 406, 354, 0)
+  h.clock.tick()
+  expect(h.held).toBe(ID)
+  up(412, 360)
+  expect(h.held).toBeNull()
+  expect(side.preview()).toBeNull()
+  expect(drops).toHaveLength(0)
+  expect(h.log.reports).toHaveLength(1)
+  expect(rectOf(h, ID)).toEqual({ ...initial, x: 362, y: 318 })
+  h.abort.abort()
+})
+
 test('released before the destination paints, the release alone decides and no late hint appears', () => {
   const { h, side, send, initial, move, up, drops } = desktop()
   send('pointerdown', initial.x + 50, initial.y + 42, 1)

@@ -507,10 +507,13 @@ export class FrameView {
     }
   }
 
-  /** A missed release keeps a local floating move at its last pressed place; other drags go back. */
+  /**
+   * A missed release keeps a single-desktop floating move at its last pressed place. Multi-output
+   * drags cannot tell whether a missed release happened locally or outside the viewport, so they
+   * and non-floating drags go back.
+   */
   #settle(drag: WindowDrag): void {
-    if (this.#output?.layout !== LayoutMode.Floating) return this.#land(drag)
-    if (drag.crossing && !drag.crossing.local) return this.#land(drag)
+    if (this.#output?.layout !== LayoutMode.Floating || drag.crossing) return this.#land(drag)
     this.#drop(drag)
   }
 
