@@ -83,10 +83,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
   expect(network.some((file) => file.includes('/wafflify-'))).toBe(false)
 })
 
-test('index.html preloads shared startup modules and Latin font without preloading lazy roots or lazy CSS', () => {
-  const desktopRoot = asset('desktop')
-  const browserRoot = asset('browser')
-  const bootloaderRoot = asset('bootloader')
+test('index.html preloads only the Latin font and emits zero static modulepreload links', () => {
   const modeStyle = asset('mode', 'css')
   const latinFonts = files.filter((file) =>
     /^jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/.test(file),
@@ -94,18 +91,7 @@ test('index.html preloads shared startup modules and Latin font without preloadi
   expect(latinFonts).toHaveLength(1)
   const latinFont = '/assets/' + latinFonts[0]
 
-  const expectedModulePreloads = graph(PageLoad.Desktop).filter(
-    (url) => url !== desktopRoot && url.endsWith('.js'),
-  )
-  const actualModulePreloads = Array.from(
-    html.matchAll(/<link rel="modulepreload" crossorigin href="([^"]+)">/g),
-    (match) => match[1]!,
-  )
-  expect(actualModulePreloads.toSorted()).toEqual(expectedModulePreloads.toSorted())
-  expect(actualModulePreloads).not.toContain(desktopRoot)
-  expect(actualModulePreloads).not.toContain(browserRoot)
-  expect(actualModulePreloads).not.toContain(bootloaderRoot)
-
+  expect(html).not.toContain('rel="modulepreload"')
   expect(html).not.toContain(`href="${modeStyle}"`)
   expect(html).toContain(
     `<link rel="preload" as="font" type="font/woff2" crossorigin href="${latinFont}">`,

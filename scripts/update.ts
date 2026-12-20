@@ -23,15 +23,9 @@ const SESSION_CHAIN: readonly Owner[] = [
 ]
 
 const LATIN_FONT_ASSET = /^assets\/jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/
-const JS_EXTENSION = '.js'
 const FONT_WOFF2_TYPE = 'font/woff2'
-const LINK_REL = {
-  ModulePreload: 'modulepreload',
-  Preload: 'preload',
-} as const
-const PRELOAD_AS = {
-  Font: 'font',
-} as const
+const LINK_REL_PRELOAD = 'preload'
+const PRELOAD_AS_FONT = 'font'
 
 function findEntryChunk(bundle: Rolldown.OutputBundle, source: string): Rolldown.OutputChunk {
   const root = Object.values(bundle).find(
@@ -79,36 +73,26 @@ function findLatinFontAsset(bundle: Rolldown.OutputBundle): string | undefined {
 }
 
 /**
- * Preload shared startup helper modules and the primary Latin font face in parallel with the entry
- * script. Lazy root chunks (`desktop-*.js`, `browser-*.js`, `bootloader-*.js`) and lazy CSS
- * (`mode-*.css`) stay out of static HTML preloads so `?boot=menu` fetches no desktop/session
- * bundles and stale-chunk verification observes fresh `<link>` errors during `requiredLoad()`.
+ * Preload only the primary Latin font face in parallel with the entry script.
+ * Lazy JS and CSS chunks stay out of static HTML preloads so `?boot=menu` fetches no desktop or
+ * session helpers and Vite creates `<link>` elements inside `requiredLoad()` for stale-chunk
+ * update verification.
  */
-function preloadTags(bundle: Rolldown.OutputBundle, entryFile: string): HtmlTagDescriptor[] {
-  const desktopRoot = findEntryChunk(bundle, SOURCES[PageLoad.Desktop][0]!).fileName
-  const desktopFiles = collectRequiredFiles(bundle, SOURCES[PageLoad.Desktop], new Set([entryFile]))
-  const tags: HtmlTagDescriptor[] = []
-  for (const file of desktopFiles) {
-    if (file === desktopRoot || !file.endsWith(JS_EXTENSION)) continue
-    tags.push({
-      tag: 'link',
-      attrs: { rel: LINK_REL.ModulePreload, crossorigin: true, href: '/' + file },
-    })
-  }
+function preloadTags(bundle: Rolldown.OutputBundle): HtmlTagDescriptor[] {
   const latinFont = findLatinFontAsset(bundle)
-  if (latinFont) {
-    tags.push({
+  if (!latinFont) return []
+  return [
+    {
       tag: 'link',
       attrs: {
-        rel: LINK_REL.Preload,
-        as: PRELOAD_AS.Font,
+        rel: LINK_REL_PRELOAD,
+        as: PRELOAD_AS_FONT,
         type: FONT_WOFF2_TYPE,
         crossorigin: true,
         href: '/' + latinFont,
       },
-    })
-  }
-  return tags
+    },
+  ]
 }
 
 /** Compile the entry fallback separately so it can run before any external script. */
@@ -149,7 +133,7 @@ export function updateRecovery(): Plugin {
           content: requiredFiles(bundle, SOURCES[owner], sessionLoaded),
         },
       }))
-      const tags = independentTags.concat(sessionTags, preloadTags(bundle, chunk.fileName))
+      const tags = independentTags.concat(sessionTags, preloadTags(bundle))
       const entry = '<script type="module"'
       if (!html.includes(entry)) throw new Error('Missing module script')
       const inline = await fallback()

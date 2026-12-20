@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test'
+import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { command, runShellCapture } from './console'
 import { holdAsset } from './held-asset'
@@ -67,10 +68,40 @@ function trackLazyRequests(page: Page): string[] {
   return lazyRequests
 }
 
+function trackAssetPaths(page: Page): Set<string> {
+  const paths = new Set<string>()
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (pathname.startsWith('/assets/')) paths.add(pathname)
+  })
+  return paths
+}
+
+async function desktopOrSessionOnlyGraph(page: Page): Promise<string[]> {
+  return page.evaluate(
+    ({ prefix, bootloader, desktop, session }) => {
+      const read = (owner: string) =>
+        (
+          document.querySelector<HTMLMetaElement>(`meta[name="${prefix}${owner}"]`)?.content ?? ''
+        ).split(' ')
+      const allowed = new Set(read(bootloader).filter(Boolean))
+      const combined = read(desktop).concat(read(session))
+      return Array.from(new Set(combined.filter((path) => path && !allowed.has(path))))
+    },
+    {
+      prefix: META_PREFIX,
+      bootloader: PageLoad.Bootloader,
+      desktop: PageLoad.Desktop,
+      session: PageLoad.Session,
+    },
+  )
+}
+
 test('?boot=menu renders immediately without fetching desktop, ghostty, or session assets', async ({
   page,
 }) => {
   const lazyRequests = trackLazyRequests(page)
+  const requestedAssets = trackAssetPaths(page)
 
   await navigate(page, '/?shell=console&boot=menu')
   const bootloader = page.locator('#bootloader')
@@ -96,6 +127,9 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   expect(await page.evaluate((key) => localStorage.getItem(key), SHELL_STORAGE_KEY)).toBeNull()
   await expect(page.locator('header, nav, dialog, [role="alertdialog"]')).toHaveCount(0)
   expect(lazyRequests).toEqual([])
+  const forbiddenGraph = await desktopOrSessionOnlyGraph(page)
+  expect(forbiddenGraph.length).toBeGreaterThan(0)
+  expect(forbiddenGraph.filter((path) => requestedAssets.has(path))).toEqual([])
 })
 
 test('Diagnostics runs read-only probes without creating OPFS files or acquiring locks, supports Copy/Re-run/Esc', async ({

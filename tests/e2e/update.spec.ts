@@ -84,7 +84,8 @@ test('an old network import survives the cutover with retained files', async ({ 
   expect(site.documents).toBe(1)
 })
 
-const isolated = ['dns-forwarder', 'local-listener', 'outbound']
+const networkIsolated = ['dns-forwarder', 'local-listener', 'outbound']
+const isolated = ['terminal-io'].concat(networkIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
   isolated,
 )) {
@@ -95,12 +96,15 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     await expect(button(page)).toBeVisible()
     await expect(page.locator('#bootloader')).toBeHidden()
     await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+    await expect(page.locator('#panic')).not.toContainText('Kernel panic')
     expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
     await expect(button(page, 'Retry')).toHaveCount(0)
     const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path === site.target)
     expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
     if (scenario === Scenario.Isolated) {
-      expect(site.requests).toContainEqual({ method: 'GET', path: site.network, status: 200 })
+      if (networkIsolated.includes(name)) {
+        expect(site.requests).toContainEqual({ method: 'GET', path: site.network, status: 200 })
+      }
       expect(
         site.requests
           .filter((r) => r.path.startsWith('/assets/') && r.status === 404)
@@ -122,34 +126,40 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
   })
 }
 
-test('an expired bootloader offers one explicit reload and hides the firmware overlay', async ({
-  page,
-}) => {
-  await using site = await switchSite(stages, 'bootloader', Scenario.Expire)
-  const events = await cross(page, site, '/?boot=menu#home')
-  await expect(page.locator('#bootloader')).toBeHidden()
-  await expect(button(page)).toBeVisible()
-  await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
-  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
-  const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path === site.target)
-  expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
-  expect(events.some((event) => event.includes(site.target))).toBe(true)
-  expect(site.documents).toBe(1)
+for (const [name, scenario] of [
+  ['bootloader', Scenario.Expire],
+  ['mode', Scenario.Isolated],
+] as const) {
+  test(`an expired ${name} offers one explicit reload and hides the firmware overlay`, async ({
+    page,
+  }) => {
+    await using site = await switchSite(stages, name, scenario)
+    const events = await cross(page, site, '/?boot=menu#home')
+    await expect(page.locator('#bootloader')).toBeHidden()
+    await expect(button(page)).toBeVisible()
+    await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+    await expect(page.locator('#panic')).not.toContainText('Kernel panic')
+    expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
+    const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path === site.target)
+    expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
+    expect(events.some((event) => event.includes(site.target))).toBe(true)
+    expect(site.documents).toBe(1)
 
-  const original = page.url()
-  const meta = page.locator(`meta[name="${BUILD_META}"]`)
-  const id = await meta.getAttribute('content')
-  const action = button(page)
-  await action.focus()
-  await Promise.all([
-    page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
-    action.press('Enter'),
-  ])
-  await expect(page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })).toBeVisible()
-  expect(page.url()).toBe(original)
-  await expect(meta).not.toHaveAttribute('content', id!)
-  expect(site.documents).toBe(2)
-})
+    const original = page.url()
+    const meta = page.locator(`meta[name="${BUILD_META}"]`)
+    const id = await meta.getAttribute('content')
+    const action = button(page)
+    await action.focus()
+    await Promise.all([
+      page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
+      action.press('Enter'),
+    ])
+    await expect(page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })).toBeVisible()
+    expect(page.url()).toBe(original)
+    await expect(meta).not.toHaveAttribute('content', id!)
+    expect(site.documents).toBe(2)
+  })
+}
 
 test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
   page,
