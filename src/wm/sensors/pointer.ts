@@ -50,6 +50,7 @@ export interface SensorEngine {
   run(commands: readonly WmCommand[]): void
   readonly frame: { flush(): void }
   readonly focusedId: string | null
+  readonly canRunImmediately: boolean
   ownsResize(press: BeginResizeCommand): boolean
   afterRun(cleanup: () => void): void
   get(id: string): { readonly kind: WindowKindValue; readonly output: string } | undefined
@@ -85,7 +86,12 @@ export interface PointerWindows {
    * Picks up the window under the original registration at `press`, now at `pointer`; `null`
    * when it can't move where it is.
    */
-  lift(hit: PartHit, press: Point, pointer: DragPoint): HeldWindow | null
+  lift(
+    hit: PartHit,
+    press: Point,
+    pointer: DragPoint,
+    stillPressed: () => boolean,
+  ): HeldWindow | null
   /** The pointer is down in window `id`: what is under it stays there until `released`. */
   pressed(id: string): void
   /** The pointer is up, or the browser took it to pan with (`panned`). */
@@ -364,6 +370,7 @@ export class PointerSensor implements EventListenerObject {
     )
       return false
     if (edge !== null) {
+      if (!this.#engine.canRunImmediately) return false
       const begin = { kind: WmCommandKind.BeginResize, id: windowId, edge }
       return this.#beginResize(begin, [], tracked.pointerId, tracked.at, null)
     }
@@ -450,10 +457,12 @@ export class PointerSensor implements EventListenerObject {
       this.#beginResize(begin, commands, event.pointerId, pointOf(event), hit.element)
       return
     }
+    const tracked = this.#tracked
     if (commands.length > 0) this.#run(commands)
+    if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
+    if (this.#tracked !== tracked || !tracked?.down || this.#gesture) return
     const { pointerId } = event
     const press = pointOf(event)
-    if (this.#disposed || !starts || (!grabs && hit.part !== WmPart.Title)) return
     const start = touch ? DragStart.Hold : DragStart.Distance
     this.#pend({ pointerId, hit, press, touch, start })
   }
@@ -507,10 +516,14 @@ export class PointerSensor implements EventListenerObject {
   #lift({ pointerId, hit, press, touch }: PendingGesture, at: Point): void {
     this.#gesture = null
     if (this.#windows.hit(hit.element) !== hit) return
-    const window = this.#windows.lift(hit, press, at)
+    const tracked = this.#tracked
+    const pressed = this.#pressed
+    // Both sampling the desktops and reporting pickup can replace this press.
+    const stillPressed = () =>
+      !this.#disposed && this.#tracked === tracked && this.#pressed === pressed && !this.#gesture
+    const window = this.#windows.lift(hit, press, at, stillPressed)
     if (!window?.held || this.#disposed) return
-    // The host can retire the pressed role while handling pickup.
-    if (this.#windows.hit(hit.element) !== hit) return window.putBack()
+    if (!stillPressed() || this.#windows.hit(hit.element) !== hit) return window.putBack()
     this.#gesture = {
       phase: GesturePhase.Held,
       pointerId,
@@ -560,12 +573,15 @@ export class PointerSensor implements EventListenerObject {
     this.#gesture = gesture
     commands.push(begin)
     this.#run(commands)
-    if (this.#gesture !== gesture) return false
-    if (!this.#engine.ownsResize(begin)) {
-      this.#gesture = null
-      return false
-    }
-    if (capture) this.#capture(capture, pointerId)
+    // A focus callback can queue the begin command for the engine's follow-up pass.
+    this.#engine.afterRun(() => {
+      if (!this.#engine.ownsResize(begin)) {
+        if (this.#gesture === gesture) this.#gesture = null
+        return
+      }
+      if (this.#gesture !== gesture) return this.#cancelResize(gesture)
+      if (capture) this.#capture(capture, pointerId)
+    })
     return this.#gesture === gesture
   }
 
@@ -678,11 +694,13 @@ export class PointerSensor implements EventListenerObject {
 
   /** The button came up here: a held window drops, and a press that never became a drag is over. */
   #finish(event: PointerEvent): void {
-    this.#endOver(event.pointerId)
     const gesture = this.#gestureOf(event.pointerId)
+    this.#endOver(event.pointerId)
+    if (gesture !== this.#gestureOf(event.pointerId)) return
     const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture, event) : []
     const commands = ended.concat(this.#touchTitleFocus(event))
     if (commands.length > 0) this.#run(commands)
+    if (this.#gesture !== gesture) return
     if (gesture?.phase === GesturePhase.Pending) this.cancel()
     if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, event)
   }

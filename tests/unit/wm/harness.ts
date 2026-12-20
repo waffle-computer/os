@@ -1,3 +1,4 @@
+import { expect } from 'bun:test'
 import { defaultWindowParts } from '../../../src/wm/defaults'
 import {
   DEFAULT_VIEWPORT,
@@ -26,7 +27,7 @@ import {
   type WmViewsOptions,
 } from '../../../src/wm'
 import type { Platform } from '@shaulavo/hotkeys'
-import { FakeDocument, type FakeElement } from './fake-dom'
+import { FakeDocument, type FakeEvent, type FakeElement } from './fake-dom'
 
 /** A frame clock that runs callbacks only when the test says so. */
 export class ManualClock implements FrameClock {
@@ -341,4 +342,13 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
   harness.part = (id, className) =>
     harness.frameOf(id).findFirst((el) => el.classList.contains(className))!
   return harness
+}
+
+/** The replacement press owns the strip until its own release. */
+export function expectDeferredScroll(h: ViewHarness, layer: FakeElement, release: FakeEvent) {
+  const requested = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
+  expect(requested).toBeGreaterThan(0)
+  expect(layer.scrollLeft).toBe(0)
+  h.doc.body.dispatchEvent(release)
+  expect(layer.scrollLeft).toBe(requested)
 }

@@ -278,7 +278,7 @@ export class FrameView {
   #landing: Landing | null = null
   readonly #clock: PhoneClock
   /** The pointer is down in a window, so the strip holds still, and whether it has yet to move. */
-  #stripHeld = false
+  #stripPressed = false
   #scrollOwed = false
 
   constructor(
@@ -469,6 +469,8 @@ export class FrameView {
       hint: this.#hint,
       allows: (command) => this.#actions.allows(command),
     })
+    // Pickup takes over the strip. A press during the callback has its own hold.
+    this.#stripPressed = false
     this.#drag = drag
     layer.dataset.wmDragging = DRAGGING
     this.#updateCoverage()
@@ -529,14 +531,11 @@ export class FrameView {
     this.render(this.#frame!)
   }
 
-  /**
-   * The drag is over, and the next render brings the window to its place. The strip is free again
-   * too: that render moves it, and the release of the pointer has nothing left to move.
-   */
+  /** The next render lands this window. A newer press can still hold the strip. */
   #letGo(drag: WindowDrag): boolean {
     const presentation = this.#presentation
     this.#drag = null
-    this.#freeStrip()
+    if (!this.#stripPressed) this.#scrollOwed = false
     this.#landing = { drag, from: drag.end() }
     delete this.#layer.dataset.wmDragging
     this.#actions.held(null)
@@ -547,12 +546,12 @@ export class FrameView {
 
   /** The pointer is down in a window, so the strip under it holds still until it is let go. */
   holdStrip(): void {
-    this.#stripHeld = true
+    this.#stripPressed = true
   }
 
   /** The strip goes to the front window if that changed meanwhile, unless the browser pans it. */
   releaseStrip(panned: boolean): void {
-    const owed = this.#stripHeld && this.#scrollOwed
+    const owed = this.#stripPressed && this.#scrollOwed
     this.#freeStrip()
     if (!owed) return
     if (!panned) this.#scrollTo(this.#output?.scrollLeft ?? 0, SCROLL_AS_STYLED)
@@ -560,7 +559,7 @@ export class FrameView {
   }
 
   #freeStrip(): void {
-    this.#stripHeld = false
+    this.#stripPressed = false
     this.#scrollOwed = false
   }
 
@@ -663,7 +662,7 @@ export class FrameView {
     const lands = pass.landing !== null && output.scrollLeft !== null
     if (!lands && !movesStrip(output, prev)) return 0
     const free = output.scrollLeft !== null && !output.scrollPinned
-    if (this.#stripHeld && free && !lands) {
+    if (free && (this.#stripPressed || this.#drag)) {
       this.#scrollOwed = true
       return 0
     }

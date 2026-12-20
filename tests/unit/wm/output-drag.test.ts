@@ -16,6 +16,7 @@ import {
   addTerminal,
   addWayland,
   createViews,
+  expectDeferredScroll,
   fakeFooter,
   ManualClock,
   placeAt,
@@ -676,5 +677,46 @@ test('retirement cancels a held drag and its preview without tearing down the so
   expect(side.preview()).toBeNull()
   expect(side.clock.pending).toBe(0)
   expect(h.clock.pending).toBe(0)
+  h.abort.abort()
+})
+
+test('a viewport read that starts a new press keeps its strip still until release', () => {
+  let changed = false
+  const h = createViews({
+    layout: LayoutMode.Scrolling,
+    onOutputDrop: () => {
+      throw Error('stale drop')
+    },
+    readViewport: () => {
+      if (!changed) {
+        changed = true
+        h.part('next', 'wos-win-bar').dispatchEvent(
+          new FakeEvent('pointerdown', { pointerType: 'mouse', clientX: 800, buttons: 1 }),
+        )
+      }
+      return undefined
+    },
+  })
+  const secondary = attach(h, SIDE)
+  observe(h.doc)
+  stage(h.doc, 10, 30)
+  for (const id of [ID, 'next', 'third', 'fourth']) h.mount(addTerminal(id))
+  h.engine.run([{ kind: Cmd.Focus, id: ID }])
+  h.engine.frame.flush()
+  const layer = h.root.findFirst((el) => el.classList.contains('wos-wm'))!
+  expect(layer.scrollLeft).toBe(0)
+  h.part(ID, 'wos-win-bar').dispatchEvent(
+    new FakeEvent('pointerdown', { pointerType: 'mouse', clientX: 500, buttons: 1 }),
+  )
+  const move = new FakeEvent('pointermove', { pointerType: 'mouse', clientX: 520, buttons: 1 })
+  h.doc.body.dispatchEvent(Object.assign(move, { screenX: 520, screenY: 100 }))
+  expect(changed).toBe(true)
+  expect(h.engine.focusedId).toBe('next')
+  h.clock.tick()
+  secondary.clock.tick()
+  expect(secondary.preview()).toBeNull()
+  expect(h.frameOf(ID).pointerCaptures).toEqual([])
+  expect(h.held).toBeNull()
+  expectDeferredScroll(h, layer, new FakeEvent('pointerup', { pointerType: 'mouse', clientX: 800 }))
   h.abort.abort()
 })

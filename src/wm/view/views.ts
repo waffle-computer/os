@@ -347,12 +347,12 @@ export class WmViews {
     return {
       hit: (target) => view.hit(target),
       draggable: (id) => draggable(output.get(), id),
-      lift: (hit, press, pointer) => {
+      lift: (hit, press, pointer, stillPressed) => {
         // A window is picked up from where it is now, not from where it was a frame ago.
         output.flush()
-        if (signal.aborted || view.hit(hit.element) !== hit) return null
+        if (!stillPressed() || signal.aborted || view.hit(hit.element) !== hit) return null
         const crossing = this.#crossing(hit.windowId, pointer)
-        if (signal.aborted || view.hit(hit.element) !== hit) {
+        if (!stillPressed() || signal.aborted || view.hit(hit.element) !== hit) {
           crossing?.end()
           return null
         }
