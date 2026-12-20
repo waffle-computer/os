@@ -226,16 +226,16 @@ export class Terminals {
     const term = this.#windows.get(id)
     if (!term) return false
     const input = term.view ?? term.field
-    const eligible =
-      !term.offer || (this.#mirrorInput(term) && this.canFocus(term.mount.ownerDocument))
+    const eligible = !term.offer || this.#mirrorInput(term)
     if (takeFocus && !term.placeholder && this.#admitted() && eligible) input?.focus()
     this.#recent = [id].concat(this.#recent.filter((other) => other !== id))
     return true
   }
 
   /** An automatic selection change must leave prompts and outside editors alone. */
-  canFocus(doc = this.#options.document): boolean {
+  canFocus(doc = this.#options.document, explicit = false): boolean {
     if (!this.#admitted() || this.#options.hasPrompt()) return false
+    if (explicit) return true
     const active = doc.activeElement
     if (!active || active === doc.body || this.#options.consoleMount.contains(active)) return true
     for (const term of this.#windows.values()) {

@@ -1,7 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { command, installBinary, submit } from './console'
-import { FIRST_TERMINAL, loadDesktopModule, openDesktop } from './desktop'
+import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
 import { BOOT_PACKAGE, openWithoutTerminal } from './early'
@@ -526,3 +526,34 @@ test.describe('desktop to phone', () => {
     await expect(action).toBeHidden()
   })
 })
+
+for (const mode of [ShellMode.Desktop, ShellMode.Console]) {
+  test(`explicit selection takes typing from an editor on a ${mode} follower`, async ({ page }) => {
+    await openDesktop(page)
+    await command(page, 'mark=window')
+    const other = await page.context().newPage()
+    const kiosk = mode === ShellMode.Console
+    await shellConsumer(other, mode)
+    await navigate(other, '/')
+    await mirrorReady(other)
+    const frame = windowFrame(other, FIRST_TERMINAL)
+    await expect(frame.locator('.wos-terminal-mount')).toHaveJSProperty('inert', false)
+    await detach(other)
+    await button(other, kiosk ? 'Custom shell' : 'Mixed shell').click()
+    const editor = other.getByLabel(kiosk ? 'Console note' : 'Window note')
+    await editor.focus()
+    await other.keyboard.type('kept')
+    await expect(editor).toHaveValue('kept')
+    if (kiosk) await other.keyboard.press('Alt+Shift+L')
+    else await frame.locator('.wos-win-title').click()
+    await expect(frame.locator('textarea')).toBeFocused()
+    await command(other, 'echo selected-$mark', 'selected-window')
+    await expect(editor).toHaveValue('kept')
+    if (!kiosk) return
+    await editor.focus()
+    await other.keyboard.press('Alt+Shift+H')
+    await expect(other.locator('#console textarea')).toBeFocused()
+    await command(other, 'echo console-${mark:-primary}', 'console-primary')
+    await expect(editor).toHaveValue('kept')
+  })
+}

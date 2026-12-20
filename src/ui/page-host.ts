@@ -455,23 +455,24 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#compositor?.handleWindowConfigure(configure)
   }
 
-  #mayTakeFocus(id: string | null): boolean {
+  #mayTakeFocus(id: string | null, explicit: boolean): boolean {
     const { roots } = this.options
     const doc = id === null ? undefined : this.#wm.views.mountOf(id)?.ownerDocument
-    return mayTakeFocus(roots, doc)
+    if (this.#following) return this.#terminals.canFocus(doc, explicit)
+    return explicit || mayTakeFocus(roots, doc)
   }
 
   focusChanged(focusedId: string | null, explicit: boolean): void {
-    const takeFocus = explicit || this.#mayTakeFocus(focusedId)
+    const takeFocus = this.#mayTakeFocus(focusedId, explicit)
     this.#compositor?.handleWindowFocusChanged(focusedId, takeFocus)
     if (!this.#terminals) return
     if (focusedId !== null) this.#terminals.focus(focusedId, takeFocus)
-    else if (!this.#following || this.#terminals.canFocus()) this.#ui?.focusCleared(takeFocus)
+    else this.#ui?.focusCleared(takeFocus)
     this.#terminals.checkShell()
   }
 
   focusRefreshed(focusedId: string, explicit: boolean): void {
-    if (explicit || this.#mayTakeFocus(focusedId)) this.#restoreDomFocus(focusedId)
+    if (this.#mayTakeFocus(focusedId, explicit)) this.#restoreDomFocus(focusedId)
   }
 
   #closePrompt(id: string): void {
