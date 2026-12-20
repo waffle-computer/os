@@ -24,6 +24,14 @@ import {
   stubDesktopWindowApis,
 } from './desktop-test-helpers'
 
+function trackBlur(target: FakeElement): { readonly blurred: () => boolean } {
+  let didBlur = false
+  target.blur = () => {
+    didBlur = true
+  }
+  return { blurred: () => didBlur }
+}
+
 function setupTransferEnv() {
   const page: unknown = Reflect.get(globalThis, 'document')
   if (!(page instanceof FakeDocument)) throw new Error('Expected FakeDocument')
@@ -161,25 +169,18 @@ describe('WaylandTransfers cross-desktop move and abrupt retirement recovery', (
       expect(await env.transfers.move('wl-1', sideId)).toBe(true)
       const canvasB2 = env.display.canvases.get(1)! as unknown as FakeElement
       mount.focus()
-      let blurred = false
-      mount.blur = () => {
-        blurred = true
-      }
-
-      const expectOnMain = () => {
-        expect(env.wm.engine.get('wl-1')?.output).toBe(MAIN_OUTPUT)
-        expect(env.wm.views.mountOf('wl-1')).toBe(mount as unknown as HTMLElement)
-        expect(mount.ownerDocument).toBe(env.mainDoc)
-      }
+      const blur = trackBlur(mount)
 
       secondary.close()
-      expect(blurred).toBe(false)
+      expect(blur.blurred()).toBe(false)
       expect(mount.isConnected).toBe(true)
 
       await nextMacrotask()
       await env.flush()
 
-      expectOnMain()
+      expect(env.wm.engine.get('wl-1')?.output).toBe(MAIN_OUTPUT)
+      expect(env.wm.views.mountOf('wl-1')).toBe(mount as unknown as HTMLElement)
+      expect(mount.ownerDocument).toBe(env.mainDoc)
       const recoveredCanvas = env.display.canvases.get(1)! as unknown as FakeElement
       expect(recoveredCanvas).not.toBe(canvasB2)
       expect(recoveredCanvas.ownerDocument).toBe(env.mainDoc)

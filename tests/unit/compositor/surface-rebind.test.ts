@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { WorkerOutType } from '../../../src/compositor/worker-protocol'
-import { WmCommandKind } from '../../../src/wm'
+import { MAIN_OUTPUT, WmCommandKind } from '../../../src/wm'
 import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { commitOf, installHostGlobals, makeRegistration, makeShmCommit } from './host-harness'
 import { SIDE_OUTPUT, setupMultiDesktopHostEnv } from './multi-output-helpers'
@@ -74,6 +74,18 @@ async function moveAndMountOnSideDoc(env: RebindEnv) {
   const [canvasB] = canvasesOf(surfaceHost as unknown as HTMLElement)
   env.sideDoc.body.append(surfaceHost)
   return { surfaceHost, canvasB: canvasB! }
+}
+
+async function registerTransientOnSideParent(env: RebindEnv): Promise<number> {
+  await env.mapShmWindow()
+  env.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 'wl-1', output: SIDE_OUTPUT }])
+  expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
+  const rebindsBefore = env.display.rebinds.length
+  env.receive({
+    type: WorkerOutType.ToplevelRegistered,
+    registration: makeRegistration({ toplevelId: 21, surfaceId: 12, parentToplevelId: 20 }),
+  })
+  return rebindsBefore
 }
 
 function trackBlur(target: FakeElement): { readonly blurred: () => boolean } {
@@ -363,15 +375,7 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   test('mounts transients directly in parent desktop document without rebind', async () => {
     const env = setupMultiDesktopHostEnv()
     try {
-      await env.mapShmWindow()
-      env.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 'wl-1', output: SIDE_OUTPUT }])
-      expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
-
-      const rebindsBefore = env.display.rebinds.length
-      env.receive({
-        type: WorkerOutType.ToplevelRegistered,
-        registration: makeRegistration({ toplevelId: 21, surfaceId: 12, parentToplevelId: 20 }),
-      })
+      const rebindsBefore = await registerTransientOnSideParent(env)
       env.receive(commitOf(makeShmCommit(120, 90, { surfaceId: 12 })))
       await env.flush()
 
@@ -379,6 +383,38 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
       expect(transientCanvas.ownerDocument).toBe(env.sideDoc)
       expect(transientCanvas.dataset.surface).toBe('12')
       expect(env.display.rebinds.length).toBe(rebindsBefore)
+      expect(env.errors).toEqual([])
+    } finally {
+      env.dispose()
+    }
+  })
+
+  test('maps a transient on Main when its parent desktop closes between registration and first SHM commit', async () => {
+    const env = setupMultiDesktopHostEnv()
+    try {
+      await registerTransientOnSideParent(env)
+
+      // Close Desktop B and recover parent to Main before the transient sends its first frame.
+      env.sideAbort.abort()
+      env.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 'wl-1', output: MAIN_OUTPUT }])
+      expect(await env.host.moveWindowToDocument('wl-1', env.asMainDoc)).toBe(true)
+      expect(env.engine.get('wl-2')).toBeUndefined()
+      expect(env.mounts.get('wl-2')).toBeUndefined()
+
+      // First SHM commit must adopt the unmapped transient host to Main, present pixels, and map in WM.
+      const presentsBefore = env.display.presents
+      env.receive(commitOf(makeShmCommit(120, 90, { surfaceId: 12 })))
+      await env.flush()
+
+      expect(env.display.presents).toBe(presentsBefore + 1)
+      expect(env.engine.get('wl-2')).toMatchObject({ output: MAIN_OUTPUT, parentId: 'wl-1' })
+      const transientHost = env.mounts.get('wl-2')!
+      expect(transientHost).toBeDefined()
+      expect(transientHost.ownerDocument).toBe(env.asMainDoc)
+      const transientCanvases = canvasesOf(transientHost)
+      expect(transientCanvases).toHaveLength(1)
+      expect(transientCanvases[0]!.ownerDocument).toBe(env.mainDoc)
+      expect(transientCanvases[0]!.dataset.surface).toBe('12')
       expect(env.errors).toEqual([])
     } finally {
       env.dispose()

@@ -26,6 +26,7 @@ import { ImeBridge, type TaggedTextInputState } from './ime-bridge'
 import { InputLine } from './input-line'
 import {
   createSurfaceCanvas,
+  findUnmappedWindow,
   HostDesktops,
   HostKeyboard,
   inputTarget,
@@ -1244,6 +1245,8 @@ export class CompositorHost {
     if (this.#disposed) return false
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
     this.#fitRoots(arrivals)
+    await this.#resolveUnmappedRoots(arrivals)
+    if (this.#disposed) return false
     for (const arrival of arrivals) this.#arriveInRoot(arrival)
     const recovering = this.#rebinder.recoverCommits(
       arrivals.map(({ key }) => key),
@@ -1264,6 +1267,23 @@ export class CompositorHost {
     }
     for (const { key } of arrivals) this.#mapRoot(key)
     return true
+  }
+
+  /** Adopts any unmapped root whose document retired or diverged before presenting its first frame. */
+  async #resolveUnmappedRoots(arrivals: readonly ArrivedCommit[]): Promise<void> {
+    const seen = new Set<MountedWindow>()
+    const pending: Promise<boolean>[] = []
+    for (const { key } of arrivals) {
+      const win = findUnmappedWindow(key, this.#windowBySurface, this.#windows.values(), (k) =>
+        this.#trees.placementOf(k),
+      )
+      if (!win || seen.has(win)) continue
+      seen.add(win)
+      const targetDoc = this.#resolveTransientTarget(win.snapshot).document
+      if (win.surfaceHost.ownerDocument === targetDoc) continue
+      pending.push(this.#adoptRootElement(win.surfaceHost, win.surfaceHost, targetDoc, keyOf(win)))
+    }
+    if (pending.length > 0) await Promise.all(pending)
   }
 
   /** What a commit of a window or popup says about that itself, next to what it covers. */

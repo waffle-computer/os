@@ -23,6 +23,49 @@ const KEY_PRESS: WorkerInMessage['type'][] = [
   WorkerInType.KeyboardKey,
 ]
 
+function stubSidePointerLock(
+  sideDoc: FakeElement['ownerDocument'],
+  canvas: FakeElement,
+  deferred = false,
+) {
+  let exits = 0
+  let pending: PromiseWithResolvers<void> | null = null
+  const exitPointerLock = () => {
+    exits++
+    sideDoc.pointerLockElement = null
+    sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+  }
+  const grant = () => {
+    sideDoc.pointerLockElement = canvas
+    sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+    pending?.resolve()
+  }
+  const requestPointerLock = () => {
+    if (!deferred) {
+      grant()
+      return Promise.resolve()
+    }
+    pending = Promise.withResolvers<void>()
+    return pending.promise
+  }
+  Object.assign(sideDoc, { exitPointerLock })
+  Object.assign(canvas, { requestPointerLock })
+  return { exits: () => exits, grant }
+}
+
+async function mountWindowOnSideDesktop(
+  env: ReturnType<typeof setupMultiDesktopHostEnv>,
+  deferred = false,
+) {
+  await env.mapShmWindow(320, 240)
+  expect(await env.host.moveWindowToDocument(WINDOW_ID, env.asSideDoc)).toBe(true)
+  const root = env.mounts.get(WINDOW_ID) as unknown as FakeElement
+  env.sideDoc.body.append(root)
+  const canvasB = root.children[0]!
+  expect(canvasB.ownerDocument).toBe(env.sideDoc)
+  return { canvasB, sideLock: stubSidePointerLock(env.sideDoc, canvasB, deferred) }
+}
+
 describe('A window with a locked pointer', () => {
   installHostGlobals()
 
@@ -167,26 +210,7 @@ describe('A window with a locked pointer', () => {
   test('grants lock on desktop B, releases on Escape on B, and releases + cleans up when B retires while locked', async () => {
     const env = setupMultiDesktopHostEnv({ platform: System.Linux })
     try {
-      await env.mapShmWindow(320, 240)
-
-      expect(await env.host.moveWindowToDocument(WINDOW_ID, env.asSideDoc)).toBe(true)
-      const root = env.mounts.get(WINDOW_ID) as unknown as FakeElement
-      env.sideDoc.body.append(root)
-      const canvasB = root.children[0]!
-      expect(canvasB.ownerDocument).toBe(env.sideDoc)
-      let sideExits = 0
-      const exitSideLock = () => {
-        sideExits++
-        env.sideDoc.pointerLockElement = null
-        env.sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
-      }
-      Object.assign(env.sideDoc, { exitPointerLock: exitSideLock })
-      Object.assign(canvasB, {
-        requestPointerLock: async () => {
-          env.sideDoc.pointerLockElement = canvasB
-          env.sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
-        },
-      })
+      const { canvasB, sideLock } = await mountWindowOnSideDesktop(env)
 
       // 1. Grant pointer lock on desktop B's canvas (Main remains unlocked).
       env.host.handleWindowFocusChanged(WINDOW_ID, true)
@@ -231,7 +255,7 @@ describe('A window with a locked pointer', () => {
 
       env.posted.length = 0
       env.sideAbort.abort()
-      expect(sideExits).toBe(1)
+      expect(sideLock.exits()).toBe(1)
       expect(env.sideDoc.body.listenerCount('pointerlockchange')).toBe(0)
       expect(env.sideDoc.body.listenerCount('pointerlockerror')).toBe(0)
       expect(env.posted).toContainEqual(
@@ -241,6 +265,39 @@ describe('A window with a locked pointer', () => {
           outcome: PointerLockOutcome.Released,
         }),
       )
+    } finally {
+      env.dispose()
+    }
+  })
+
+  test('exits a deferred pointer-lock grant when desktop B retires before the grant resolves', async () => {
+    const env = setupMultiDesktopHostEnv({ platform: System.Linux })
+    try {
+      const { sideLock: deferred } = await mountWindowOnSideDesktop(env, true)
+
+      env.posted.length = 0
+      env.receive({ type: WorkerOutType.PointerLockRequest, ...LOCK })
+      expect(env.sideDoc.body.listenerCount('pointerlockchange')).toBe(1)
+
+      env.sideAbort.abort()
+      expect(deferred.exits()).toBe(0)
+      expect(env.sideDoc.body.listenerCount('pointerlockchange')).toBe(0)
+      expect(env.sideDoc.body.listenerCount('pointerlockerror')).toBe(0)
+      expect(env.posted).toEqual([
+        expect.objectContaining({
+          type: WorkerInType.PointerLockOutcome,
+          token: LOCK.token,
+          outcome: PointerLockOutcome.Failed,
+        }),
+      ])
+
+      deferred.grant()
+      await env.flush()
+      expect(deferred.exits()).toBe(1)
+      expect(env.sideDoc.pointerLockElement).toBeNull()
+      expect(env.posted).toHaveLength(1)
+      expect(env.sideDoc.body.listenerCount('pointerlockchange')).toBe(0)
+      expect(env.sideDoc.body.listenerCount('pointerlockerror')).toBe(0)
     } finally {
       env.dispose()
     }

@@ -8,6 +8,33 @@ import {
 } from '../../src/session/wayland'
 import { fixture } from './fixture'
 
+function createMockDisplaySurface(reboundCanvases: HTMLCanvasElement[]) {
+  return {
+    id: 1,
+    presentShm: async () => {},
+    rebindSink: async (canvas: HTMLCanvasElement) => {
+      reboundCanvases.push(canvas)
+      return { republished: true, retainedLost: false }
+    },
+    unmap: () => {},
+    dispose: () => {},
+  }
+}
+
+function createMockDisplay(reboundCanvases: HTMLCanvasElement[]) {
+  return {
+    createGraphicsSession() {
+      return { revoke() {} }
+    },
+    createSurface() {
+      return createMockDisplaySurface(reboundCanvases)
+    },
+    async stageRevision(group: number, revision: number) {
+      return { group, revision, latchedRevision: revision, applied: true }
+    },
+  }
+}
+
 test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display lazy until openDisplay/graphics, and tears down on close', async () => {
   const { fs, runtime } = fixture()
   const calls: string[] = []
@@ -59,26 +86,7 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   })
   runtime.display = async () => {
     displayOpened = true
-    return {
-      createGraphicsSession() {
-        return { revoke() {} }
-      },
-      createSurface() {
-        return {
-          id: 1,
-          presentShm: async () => {},
-          rebindSink: async (canvas: HTMLCanvasElement) => {
-            reboundCanvases.push(canvas)
-            return { republished: true, retainedLost: false }
-          },
-          unmap: () => {},
-          dispose: () => {},
-        }
-      },
-      async stageRevision(group: number, revision: number) {
-        return { group, revision, latchedRevision: revision, applied: true }
-      },
-    }
+    return createMockDisplay(reboundCanvases)
   }
 
   const port = await openWaylandRuntime(runtime as unknown as Runtime, new AbortController().signal)

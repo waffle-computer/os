@@ -200,6 +200,22 @@ export function toplevelKey(connectionGen: number, toplevelId: number): string {
   return `${connectionGen}:${toplevelId}`
 }
 
+export function findUnmappedWindow(
+  key: string,
+  windowBySurface: ReadonlyMap<string, MountedWindow>,
+  windows: Iterable<MountedWindow>,
+  placementOf: (key: string) => Placement<HTMLElement>,
+): MountedWindow | null {
+  const direct = windowBySurface.get(key)
+  if (direct) return direct.mapped ? null : direct
+  const root = placementOf(key).root
+  if (!root) return null
+  for (const win of windows) {
+    if (!win.mapped && win.surfaceHost === root) return win
+  }
+  return null
+}
+
 export function toShmFrame(payload: SurfaceCommitPayload): DisplayHostShmFrame | null {
   if (!payload.pixels) return null
   const format = payload.format as DisplayFormatValue

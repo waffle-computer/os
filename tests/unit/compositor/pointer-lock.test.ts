@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { runInNewContext } from 'node:vm'
 import { PointerLockOutcome, type PointerLockOutcomeValue } from '../../../src/compositor'
 import {
   eventMicroseconds,
@@ -18,6 +19,43 @@ type LockBehavior =
   | 'legacy-silent'
 
 const unsupported = () => new DOMException('raw input unavailable', 'NotSupportedError')
+
+const wrapForeignPromise = runInNewContext(
+  '(source) => new Promise((resolve, reject) => source.then(resolve, reject))',
+) as <T>(source: Promise<T>) => Promise<T>
+
+function createForeignNotSupportedError(): Error {
+  return runInNewContext(
+    "Object.assign(new Error('raw input unavailable'), { name: 'NotSupportedError' })",
+  ) as Error
+}
+
+function createCrossRealmFallbackElement(doc: FakeDocument) {
+  const calls: (boolean | undefined)[] = []
+  const element: PointerLockElement = {
+    ownerDocument: doc,
+    requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> {
+      calls.push(options?.unadjustedMovement)
+      if (options?.unadjustedMovement) {
+        setTimeout(() => doc.fireError(), 0)
+        const foreignError = createForeignNotSupportedError()
+        expect(foreignError instanceof DOMException).toBe(false)
+        const foreign = wrapForeignPromise(Promise.reject(foreignError))
+        expect(foreign instanceof Promise).toBe(false)
+        return foreign
+      }
+      const { promise, resolve } = Promise.withResolvers<void>()
+      setTimeout(() => {
+        doc.setLock(element as unknown as FakeElement)
+        resolve()
+      }, 5)
+      const foreign = wrapForeignPromise(promise)
+      expect(foreign instanceof Promise).toBe(false)
+      return foreign
+    },
+  }
+  return { element, calls }
+}
 
 class FakeDocument implements PointerLockDocument {
   pointerLockElement: Element | null = null
@@ -409,5 +447,63 @@ describe('PointerLockController', () => {
       [10, 2, PointerLockOutcome.Locked],
       [10, 2, PointerLockOutcome.Released],
     ])
+  })
+
+  test('exits a late deferred pointer-lock grant on a retired document without retaining listeners', async () => {
+    const h = harness()
+    const docB = new FakeDocument()
+    const elB = new FakeElement(docB, 'manual')
+
+    h.controller.request(target(10, 3), elB)
+    expect(docB.listenerCount('pointerlockchange')).toBe(1)
+
+    h.controller.retireDocument(docB)
+    expect(h.reports).toEqual([[10, 3, PointerLockOutcome.Failed]])
+    expect(docB.exits).toBe(0)
+    expect(docB.listenerCount('pointerlockchange')).toBe(0)
+    expect(docB.listenerCount('pointerlockerror')).toBe(0)
+
+    elB.grant()
+    await settle()
+    expect(docB.exits).toBe(1)
+    expect(docB.pointerLockElement).toBeNull()
+    expect(h.reports).toEqual([[10, 3, PointerLockOutcome.Failed]])
+    expect(docB.listenerCount('pointerlockchange')).toBe(0)
+    expect(docB.listenerCount('pointerlockerror')).toBe(0)
+  })
+
+  test('exits a late deferred pointer-lock grant when releaseElement precedes retireDocument', async () => {
+    const h = harness()
+    const docB = new FakeDocument()
+    const elB = new FakeElement(docB, 'manual')
+
+    h.controller.request(target(10, 4), elB)
+    h.controller.releaseElement(elB)
+    h.controller.retireDocument(docB)
+    expect(h.reports).toEqual([[10, 4, PointerLockOutcome.Failed]])
+    expect(docB.exits).toBe(0)
+
+    elB.grant()
+    await settle()
+    expect(docB.exits).toBe(1)
+    expect(docB.pointerLockElement).toBeNull()
+    expect(h.reports).toEqual([[10, 4, PointerLockOutcome.Failed]])
+    expect(docB.listenerCount('pointerlockchange')).toBe(0)
+    expect(docB.listenerCount('pointerlockerror')).toBe(0)
+  })
+
+  test('falls back across JS realms when requestPointerLock returns a foreign thenable and NotSupportedError', async () => {
+    const h = harness()
+    const docB = new FakeDocument()
+    const { element, calls } = createCrossRealmFallbackElement(docB)
+
+    h.controller.request(target(11, 1), element)
+    await settle()
+
+    expect(calls).toStrictEqual([true, undefined])
+    expect(h.reports).toEqual([[11, 1, PointerLockOutcome.Locked]])
+    expect(h.controller.isLockedTo(element)).toBe(true)
+    expect(docB.exits).toBe(0)
+    expect(docB.pointerLockElement).toBe(element as unknown as Element)
   })
 })

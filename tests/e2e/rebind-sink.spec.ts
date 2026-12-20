@@ -22,8 +22,121 @@ const FOURTH_OUTPUT = 'desktop-4'
 const SHM_RED: readonly [number, number, number] = [255, 32, 16]
 const GPU_GREEN: readonly [number, number, number] = [0, 255, 0]
 const CHANNEL_TOLERANCE = 6
+const REBIND_GATE_KEY = '__wosRebindGate'
 
 type DesktopHandle = Awaited<ReturnType<typeof openDesktop>>
+
+interface RebindGateHandle {
+  reset(hold: boolean): void
+  state(): { readonly started: number; readonly heldCount: number }
+  popupClosedAt(index: number): boolean
+  releaseAll(): void
+}
+
+function installRebindGateScript(key: string): void {
+  const REBIND_REQ = 'surface-rebind'
+  const REBIND_RES = 'surface-rebound'
+  const held: (() => void)[] = []
+  const popups: Window[] = []
+  const gate = {
+    hold: false,
+    started: 0,
+    reset(hold: boolean) {
+      this.hold = hold
+      this.started = 0
+    },
+    state() {
+      return { started: this.started, heldCount: held.length }
+    },
+    popupClosedAt(index: number) {
+      return popups[index]?.closed ?? true
+    },
+    releaseAll() {
+      this.hold = false
+      while (held.length > 0) held.shift()!()
+    },
+  }
+  Reflect.set(window, key, gate)
+
+  const origOpen = window.open.bind(window)
+  window.open = (...args: Parameters<Window['open']>): Window | null => {
+    const child = origOpen(...args)
+    if (child) popups.push(child)
+    return child
+  }
+
+  const origPostMessage = Worker.prototype.postMessage
+  Worker.prototype.postMessage = function (
+    this: Worker,
+    message: unknown,
+    transfer?: unknown,
+  ): void {
+    const isRebind =
+      typeof message === 'object' &&
+      message !== null &&
+      'type' in message &&
+      message.type === REBIND_REQ
+    if (isRebind) gate.started++
+    Reflect.apply(origPostMessage, this, transfer === undefined ? [message] : [message, transfer])
+  }
+
+  const desc = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')
+  if (!desc?.set) return
+  const rawSet = desc.set
+  const rawGet = desc.get
+  const wrap = (handler: (this: Worker, event: MessageEvent) => unknown) =>
+    function (this: Worker, event: MessageEvent) {
+      const data: unknown = event.data
+      const isReply =
+        typeof data === 'object' && data !== null && 'type' in data && data.type === REBIND_RES
+      if (!gate.hold || !isReply) return handler.call(this, event)
+      held.push(() => handler.call(this, event))
+    }
+  Object.defineProperty(Worker.prototype, 'onmessage', {
+    configurable: true,
+    enumerable: desc.enumerable ?? true,
+    get() {
+      return rawGet?.call(this) ?? null
+    },
+    set(handler: ((this: Worker, event: MessageEvent) => unknown) | null) {
+      rawSet.call(this, typeof handler === 'function' ? wrap(handler) : handler)
+    },
+  })
+}
+
+async function resetRebindGate(page: Page, hold: boolean): Promise<void> {
+  await page.evaluate(
+    ({ key, nextHold }) => {
+      const gate = Reflect.get(window, key) as RebindGateHandle
+      gate.reset(nextHold)
+    },
+    { key: REBIND_GATE_KEY, nextHold: hold },
+  )
+}
+
+async function readRebindGate(page: Page): Promise<{ started: number; heldCount: number }> {
+  return page.evaluate((key) => {
+    const gate = Reflect.get(window, key) as RebindGateHandle
+    return gate.state()
+  }, REBIND_GATE_KEY)
+}
+
+async function isPopupClosedAt(page: Page, index: number): Promise<boolean> {
+  return page.evaluate(
+    ({ key, idx }) => {
+      const gate = Reflect.get(window, key) as RebindGateHandle
+      return gate.popupClosedAt(idx)
+    },
+    { key: REBIND_GATE_KEY, idx: index },
+  )
+}
+
+async function releaseRebindGate(page: Page): Promise<void> {
+  await page.evaluate((key) => {
+    const gate = Reflect.get(window, key) as RebindGateHandle
+    gate.releaseAll()
+  }, REBIND_GATE_KEY)
+}
 
 function windowCanvasSelector(windowId: string): string {
   return `.wayland-window[data-window-id="${windowId}"] .wayland-canvas`
@@ -245,30 +358,41 @@ test('Wayland window recovers cleanly when target or source desktop closes mid-m
   page,
 }) => {
   test.setTimeout(180_000)
+  await page.addInitScript(installRebindGateScript, REBIND_GATE_KEY)
   const { desktop, pageErrors } = await openTrackedDesktop(page)
   const { windowId, surfaceId } = await launchShmWindow(page, '/home/user/shm-inflight')
   await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
 
-  // 1. Close target B while A -> B move is in flight -> window stays/recovers live on Main with focus.
+  // 1. Hold the A -> B rebind reply in flight, close target B while held, then release -> rollback to Main.
   const second = await openSecondDesktop(page)
+  await resetRebindGate(page, true)
   const moveToB = tryMoveWindow(desktop, windowId, SECOND_OUTPUT)
+  await expect.poll(() => readRebindGate(page)).toEqual({ started: 1, heldCount: 1 })
   await second.close()
-  await moveToB
+  await expect.poll(() => isPopupClosedAt(page, 0)).toBe(true)
+  await releaseRebindGate(page)
+  expect(await moveToB).toBe(false)
   await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(windowId)
 
-  // 2. Subsequent move to a fresh desktop C works, and closing source C during C -> D still recovers to Main.
+  // 2. Move to C, hold the C -> D rebind reply in flight, close source C while held (D stays open),
+  //    wait for Main recovery's pipelined rebind to queue, then release and verify Main while D is still open.
   const third = await openSecondDesktop(page)
   await moveWindow(desktop, windowId, THIRD_OUTPUT)
   await expectWaylandColor(third, windowId, surfaceId, SHM_RED, page)
 
   const fourth = await openSecondDesktop(page)
+  await resetRebindGate(page, true)
   const moveToD = tryMoveWindow(desktop, windowId, FOURTH_OUTPUT)
+  await expect.poll(() => readRebindGate(page)).toEqual({ started: 1, heldCount: 1 })
   await third.close()
-  await moveToD
-  await fourth.close()
-  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
+  await expect.poll(() => isPopupClosedAt(page, 1)).toBe(true)
+  await expect.poll(() => readRebindGate(page)).toEqual({ started: 2, heldCount: 2 })
+  await releaseRebindGate(page)
+  expect(await moveToD).toBe(false)
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED, fourth)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(windowId)
+  await fourth.close()
 
   await closeWaylandWindow(page)
   await expectNoWaylandLeaks(page, desktop)
