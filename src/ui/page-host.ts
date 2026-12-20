@@ -92,7 +92,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   readonly #startup = new SessionStart(
     (session) => this.#open(session),
     (detail, reload) => {
-      this.#terminals.forgetFirst()
+      this.#discardInput()
       if (!reload) return this.#recovery.unavailable(detail)
       this.#recovery.updated(detail, reload)
     },
@@ -507,9 +507,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       }
       return
     }
-    if (state.phase !== Phase.Ready) this.#terminals.forgetFirst()
+    if (state.phase !== Phase.Ready) this.#discardInput()
     if (state.phase === Phase.Resetting) {
-      this.#activeBootId = undefined
       this.#bar.cancelAll()
       this.#ui?.stopped()
       this.#terminals.console.clear()
@@ -517,7 +516,6 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       return
     }
     if (state.phase !== Phase.Ready) {
-      this.#activeBootId = undefined
       this.#stopCompositor()
       this.#ui?.stopped()
       if (current) this.#recovery.render(state)
@@ -556,10 +554,15 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#recovery.live(session.state, readiness)
   }
 
-  #stopping(): void {
+  /** A startup can lose its input queue before a live session exists to call onStopping. */
+  #discardInput(): void {
     this.#binding?.keys?.endBoot()
     this.#activeBootId = undefined
     this.#terminals.forgetFirst()
+  }
+
+  #stopping(): void {
+    this.#discardInput()
     this.#recovery.cancel()
     this.#bar.cancelAll()
     this.#stopCompositor()
