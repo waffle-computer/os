@@ -1,14 +1,15 @@
 import { expect, test } from 'bun:test'
-import { Errno, VfsErrnoError } from '@waffle-os/runtime'
+import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { manifest } from '../../scripts/manifest'
 import { fetchVerifiedBytes } from '../../scripts/release-pin'
-import { CURRENT, imagePath } from '../../src/session/catalog'
+import { CURRENT, imagePath, PYTHON } from '../../src/session/catalog'
 import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
 import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
-import { intercept, nextSettlement } from './fixtures/publication'
+import { intercept } from './fixtures/publication'
+import { buildTar, VALID_ENTRIES } from './fixtures/python-archive'
 
 const catalog = await manifest()
 const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
@@ -44,13 +45,10 @@ function release(revision: string, names: readonly ReleaseUnit[]) {
 async function original() {
   const app = fixture(release('a', ['echo', 'clear']))
   await app.session.open()
-  // Echo and clear can arrive in separate batches. Wait for the one that installed both.
-  const settled = nextSettlement(app.fs, () =>
-    app.session.listPrograms().every((unit) => unit.state.kind === 'installed'),
-  )
+  // Both programs fill in place. Neither fill publishes a new generation.
   await app.session.installProgram('base')
-  await settled
-  const { generation } = await app.session.status()
+  const { generation, installed } = await app.session.status()
+  expect(installed).toBe(2)
   await app.session.close()
   app.platform.image = release('b', ['clear', 'cat'])
   return { ...app, generation }
@@ -220,8 +218,22 @@ test('fixed links and the selected manifest must still match before home deletio
   expect(session.state.message).toContain('/bin')
 })
 
-test('an uncertain first install closes admission and reopens the selected image', async () => {
-  const { session, fs } = fixture(release('d', ['echo']))
+function pythonImage(entries = VALID_ENTRIES) {
+  const { compressed, descriptor } = buildTar(entries)
+  const python = catalog.units.find((unit) => unit.name === PYTHON)!
+  const echo = catalog.units.find((unit) => unit.name === 'echo')!
+  const file = { ...echo.file, path: python.file.path }
+  return {
+    ...catalog,
+    units: [{ ...python, file }],
+    urls: { python: dataUrl('echo') },
+    archive: descriptor,
+    archiveUrl: 'data:application/gzip;base64,' + Buffer.from(compressed).toString('base64'),
+  }
+}
+
+test('an uncertain library install closes admission and reopens the selected image', async () => {
+  const { session, fs, platform } = fixture(pythonImage())
   const closed = Promise.withResolvers<void>()
   session.onChange = (state) => {
     if (state.phase === Phase.Closed && !state.closing) closed.resolve()
@@ -245,7 +257,219 @@ test('an uncertain first install closes admission and reopens the selected image
   expect(session.state.haltReason).toBe(HaltReason.PowerOff)
   expect(session.state.message).toContain('Reopen')
   broken = false
+  platform.image.archiveUrl = 'data:,must-not-fetch'
   await session.open()
+  await session.installProgram(PYTHON)
   expect((await session.status()).installed).toBe(1)
+  await session.close()
+})
+
+test('the first start on a partial same-image disk adds missing names and keeps completed files', async () => {
+  const { session, disk, platform } = fixture(release('a', ['echo']))
+  await session.open()
+  await session.installProgram('echo')
+  const first = await session.status()
+  await session.close()
+  const original = await rooted(await disk, async (root) => {
+    await root.symlink('/usr/bin/echo', 'home/user/my-echo')
+    return root.stat(imagePath(first.generation) + '/bin/echo')
+  })
+  platform.image = release('a', ['echo', 'cat'])
+  platform.image.urls.echo = 'data:,must-not-fetch'
+  platform.image.urls.cat = 'data:,wrong'
+  await session.open()
+  await expect(session.installProgram('cat')).rejects.toThrow('length mismatch')
+  const partial = await session.status()
+  expect(partial.generation).not.toBe(first.generation)
+  expect(partial).toMatchObject({ installed: 1, failed: 1, held: [] })
+  const pending = await rooted(await disk, async (root) => {
+    const base = imagePath(partial.generation)
+    expect((await readManifest(root, partial.generation)).installed).toEqual(['cat', 'echo'])
+    expect(await root.stat(base + '/bin/echo')).toMatchObject({
+      ino: original.ino,
+      mtimeNs: original.mtimeNs,
+    })
+    expect(decode(await root.readlink('home/user/my-echo'))).toBe('/usr/bin/echo')
+    return root.stat(base + '/bin/cat')
+  })
+  expect(pending.pending).toBe(true)
+  await session.close()
+  platform.image.urls.cat = dataUrl('cat')
+  await session.open()
+  await session.installProgram('cat')
+  expect(await session.status()).toMatchObject({
+    generation: partial.generation,
+    installed: 2,
+    failed: 0,
+  })
+  await session.close()
+})
+
+test('an upgrade reuses a pending inode without reading it and replaces changed content', async () => {
+  const image = release('a', ['echo', 'cat'])
+  image.urls.cat = 'data:,unavailable'
+  image.urls.echo = 'data:,unavailable'
+  const { session, disk, platform } = fixture(image)
+  await session.open()
+  await expect(session.installProgram('base')).rejects.toThrow('length mismatch')
+  const first = await session.status()
+  await session.close()
+  const base = imagePath(first.generation)
+  const before = await rooted(await disk, async (root) => ({
+    cat: await root.stat(base + '/bin/cat'),
+    echo: await root.stat(base + '/bin/echo'),
+  }))
+  const next = release('b', ['echo', 'cat'])
+  const clear = release('b', ['clear']).units[0]!
+  next.units = next.units.map((unit) =>
+    unit.name === 'echo' ? { ...unit, file: { ...clear.file, path: unit.file.path } } : unit,
+  )
+  next.urls.echo = dataUrl('clear')
+  platform.image = next
+  await session.open()
+  await session.installProgram('base')
+  const updated = await session.status()
+  expect(updated.held).toEqual([])
+  const fresh = imagePath(updated.generation)
+  await rooted(await disk, async (root) => {
+    const cat = await root.stat(fresh + '/bin/cat')
+    expect(cat.ino).toBe(before.cat.ino)
+    expect(cat.version.file).toBe(before.cat.version.file)
+    expect(cat.mtimeNs).toBe(before.cat.mtimeNs)
+    const echo = await root.stat(fresh + '/bin/echo')
+    expect(echo.version.file).not.toBe(before.echo.version.file)
+    expect(echo.size).toBe(BigInt(clear.file.bytes))
+  })
+  await session.close()
+})
+
+test('a full disk after library publication leaves Python pending and reuses the archive on reopen', async () => {
+  const { session, fs, disk, lazyCalls, platform } = fixture(pythonImage())
+  let full = true
+  intercept(fs, (root) => {
+    const fill = root.fillPending.bind(root)
+    root.fillPending = async (...args) => {
+      if (full) throw new VfsErrnoError(Errno.ENOSPC, 'no space for executable')
+      await fill(...args)
+    }
+  })
+  await session.open()
+  const registration = lazyCalls[0]!
+  const library = ['/Lib/', '/.waffle/current/Lib/']
+  expect(registration.spec.prefixes).toEqual(expect.arrayContaining(library))
+  const failure = await session.installProgram(PYTHON).catch((error: unknown) => error)
+  expect(failure).toMatchObject({ errno: Errno.ENOSPC })
+  expect(registration.marked).toEqual([{ prefixes: library }])
+  const before = await session.status()
+  expect(before).toMatchObject({ installed: 0, failed: 1 })
+  const path = imagePath(before.generation) + platform.image.archive.argv0
+  const pending = await rooted(await disk, async (root) => {
+    expect((await readManifest(root, before.generation)).archive).toBe(
+      platform.image.archive.sha256,
+    )
+    expect(
+      decode((await root.readFile(imagePath(before.generation) + '/Lib/os.py')).bytes),
+    ).toContain('posix')
+    return root.stat(path)
+  })
+  expect(pending.pending).toBe(true)
+  await session.close()
+  full = false
+  platform.image.archiveUrl = 'data:,must-not-fetch'
+  await session.open()
+  expect(lazyCalls[1]!.spec.prefixes).toEqual(['/run/waffle-demos/'])
+  await session.installProgram('/bin/python3')
+  expect(await session.status()).toMatchObject({ generation: before.generation, installed: 1 })
+  await rooted(await disk, async (root) => {
+    const ready = await root.stat(path)
+    expect(ready.pending).toBeUndefined()
+    expect(ready.ino).toBe(pending.ino)
+    expect(ready.version).toEqual(pending.version)
+  })
+  await session.close()
+})
+
+test('both library prefixes wait for the new archive while the unchanged Python stays pending', async () => {
+  const { session, platform, disk, lazyCalls } = fixture(pythonImage())
+  await session.open()
+  await session.installProgram(PYTHON)
+  await session.close()
+  const upgrade = pythonImage(VALID_ENTRIES.concat([['Lib/new.py', 'value = 42']]))
+  upgrade.id = '8'.repeat(64)
+  const archiveUrl = upgrade.archiveUrl
+  upgrade.archiveUrl = 'data:,broken'
+  upgrade.urls.python = 'data:,must-not-fetch'
+  platform.image = upgrade
+  await session.open()
+  const rejected = await session.installProgram(PYTHON).catch((error: unknown) => error)
+  expect(rejected).toBeInstanceOf(Error)
+  const before = await session.status()
+  const python = upgrade.archive.argv0
+  const original = await rooted(await disk, async (root) => {
+    expect((await readManifest(root, before.generation)).archive).toBeUndefined()
+    return root.stat(imagePath(before.generation) + python)
+  })
+  expect(original.pending).toBe(true)
+  const registration = lazyCalls[1]!
+  expect(registration.marked).toEqual([])
+  upgrade.archiveUrl = archiveUrl
+  const signal = new AbortController().signal
+  await Promise.all([
+    registration.materialize('/Lib/new.py', signal),
+    registration.materialize('/.waffle/current/Lib/new.py', signal),
+  ])
+  const after = await session.status()
+  expect(after.installed).toBe(1)
+  expect(after.generation).not.toBe(before.generation)
+  await rooted(await disk, async (root) => {
+    const base = imagePath(after.generation)
+    const entry = await root.stat(base + python)
+    expect(entry.ino).toBe(original.ino)
+    expect(entry.pending).toBeUndefined()
+    expect(decode((await root.readFile(base + '/Lib/new.py')).bytes)).toBe('value = 42')
+  })
+  await session.close()
+})
+
+test('stopping with a finished stage aborts it before the fill and a new boot can retry', async () => {
+  const { session, fs, disk } = fixture(release('a', ['cat']))
+  const finished = Promise.withResolvers<void>()
+  const stopped = Promise.withResolvers<void>()
+  let aborted = false
+  session.onStopping = async () => stopped.resolve()
+  intercept(fs, (root) => {
+    const stageFile = root.stageFile.bind(root)
+    root.stageFile = async (options) => {
+      const stage = await stageFile(options)
+      return holdStage(stage)
+    }
+  })
+  function holdStage(stage: Awaited<ReturnType<RootedFilesystem['stageFile']>>) {
+    const finish = stage.finish.bind(stage)
+    const abort = stage.abort.bind(stage)
+    stage.finish = async () => {
+      await finish()
+      finished.resolve()
+      await stopped.promise
+    }
+    stage.abort = async () => {
+      await abort()
+      aborted = true
+    }
+    return stage
+  }
+  await session.open()
+  await finished.promise
+  const before = await session.status()
+  await session.close()
+  expect(aborted).toBe(true)
+  const path = imagePath(before.generation) + '/usr/bin/cat'
+  const pending = await rooted(await disk, (root) => root.stat(path))
+  expect(pending.pending).toBe(true)
+  await session.open()
+  await session.installProgram('cat')
+  const entry = await rooted(await disk, (root) => root.stat(path))
+  expect(entry.ino).toBe(pending.ino)
+  expect(entry.pending).toBeUndefined()
   await session.close()
 })

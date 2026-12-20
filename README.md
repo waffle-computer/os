@@ -11,6 +11,8 @@ Open the local URL in its own tab. Remote hosts need HTTPS and cross-origin isol
 
 If the browser cannot open storage, your files may still be there. Close the site's tabs and restart the browser before trying again.
 
+**Workspace upgrades are one-way.** Once Waffle OS saves the workspace with runtime 0.0.207, older versions cannot open it. If you see an unsupported format error, open the latest Waffle OS on the same site in the same browser profile. Keep your site data.
+
 The first boot installs commands in the background. Try `ls` or `python3 -c 'print(42)'`. A command waits for its files. Ctrl+C cancels the wait. Later boots reuse installed files from OPFS.
 
 Use `pkg list` to see what is installed and `pkg install NAME` to retry a download. After an upgrade, `status` shows where to find any saved system edits. Copy what you want into home before running `pkg clean`.

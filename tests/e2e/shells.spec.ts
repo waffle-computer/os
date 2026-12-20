@@ -1,12 +1,20 @@
 import { expect, type BrowserContext, type Page, type Request } from '@playwright/test'
 import { existsSync, readFileSync } from 'node:fs'
-import { command, installBinary, sampleCanvasPixel, screen, start, submit } from './console'
+import {
+  command,
+  installBinary,
+  sampleCanvasPixel,
+  screen,
+  shellPid,
+  start,
+  submit,
+} from './console'
 import { canvasDigest, isGpuReplayUrl, openDesktop, type loadDesktopModule } from './desktop'
 import { gpuGuest, SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { SLOW_TAPS } from './touch'
 import { buildWaylandShmGuestWasm } from './wayland-client'
 import { holdAsset, waitForAsset } from './held-asset'
-import { current, open, ready, reset, test, TOTAL_PROGRAMS, watchLookups } from './workspace'
+import { current, open, ready, reset, test, TOTAL_PROGRAMS, watchDownload } from './workspace'
 
 test.use(SLOW_TAPS)
 
@@ -189,20 +197,15 @@ test('lazy materialization: pipelines in bash and dash wait for held grep and ho
     await open(page, '/')
     const owner = await current(page)
     await waitForAsset(page, grepHold)
-    const lookups = await watchLookups(page, 'grep')
-    const waiting = (count: number) =>
-      expect.poll(lookups, { timeout: POLL_TIMEOUT_MS }).toBe(count)
+    const download = await watchDownload(page, 'grep', await shellPid(page))
 
     await submit(page, `${Shell.Dash} -c 'echo WAIT_GREP; echo hello | grep hello'`)
     await waitForOutput(page, '\nWAIT_GREP')
-    await waiting(1)
-    await page.keyboard.press('Control+c')
-    await waitForPrompt(page, Prompt.Login)
-    await waiting(0)
+    await download.interrupt()
     await command(page, 'pwd', '/home/user')
 
     await submit(page, `${Shell.Bash} -c 'echo hi | grep hi'`)
-    await waiting(1)
+    await expect.poll(download.waiting).toBe(1)
 
     grepHold.release()
     await waitForOutput(page, 'hi\n~ $')
@@ -211,6 +214,32 @@ test('lazy materialization: pipelines in bash and dash wait for held grep and ho
       .toMatchObject({ installed: TOTAL_PROGRAMS, total: TOTAL_PROGRAMS, pending: 0, failed: 0 })
   } finally {
     grepHold.release()
+  }
+})
+
+test('interactive dash interrupts a pending grep after the child takes the terminal', async ({
+  page,
+}) => {
+  test.setTimeout(LONG_TIMEOUT_MS)
+  const held = await holdAsset(page, '**/grep.wasm')
+  try {
+    await open(page)
+    await waitForAsset(page, held)
+    const download = await watchDownload(page, 'grep', await shellPid(page))
+    // exec keeps the PID that watchDownload checks when the foreground group changes.
+    await submit(page, 'exec /bin/dash -i')
+    await waitForPrompt(page, Prompt.Dash)
+    await runInShell(page, 'test -x /bin/grep && echo visible', 'visible', Prompt.Dash)
+    expect(await download.waiting()).toBe(0)
+    await submit(page, 'grep match /etc/passwd')
+    await download.interrupt(Prompt.Dash)
+    await runInShell(page, 'echo "DASH_RC=$?"', 'DASH_RC=130', Prompt.Dash)
+    await submit(page, 'echo match | /.waffle/current/bin/grep match')
+    await expect.poll(download.waiting).toBe(1)
+    held.release()
+    await waitForOutput(page, '\nmatch\n$')
+  } finally {
+    held.release()
   }
 })
 
@@ -237,7 +266,9 @@ test('recovery: failed download surfaces on pkg install retry cleanly', async ({
   await command(page, `${Shell.Bash} -c 'echo hi | grep hi'`, 'hi')
 })
 
-test('partial reset resumes missing downloads cleanly via kernel lazyPaths', async ({ page }) => {
+test('partial reset resumes missing downloads cleanly through the pending Python executable', async ({
+  page,
+}) => {
   test.setTimeout(LONG_TIMEOUT_MS)
   const stdlibRequests = inFlight(page, '/python-stdlib.tgz')
   const stdlibHold = await holdAsset(page, '**/python-stdlib.tgz')

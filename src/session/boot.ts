@@ -1,41 +1,56 @@
 import type { Runtime, RuntimeFilesystem } from '@waffle-os/runtime'
-import { Mode, PYTHON, type Image, type Manifest } from './catalog'
+import { imagePath, Mode, PYTHON, type Image, type Manifest } from './catalog'
 import { rooted } from './disk'
-import { fetchUnit, SLOTS, type Payload } from './download'
+import type { Library } from './download'
 import { writeEtc } from './etc'
-import { checkMembership, inspect, readManifest } from './inventory'
+import { checkMembership, inspect, readManifest, reusable } from './inventory'
 import { management, recover, selection } from './ownership'
-import { publish, settle } from './publisher'
+import { pendingPrograms } from './pending'
+import { publish, settle, type Scan } from './publisher'
 import { prepare, storageInfo } from './storage'
+
+function previousLibrary(previous: Manifest, image: Image, scan: Scan): Library | undefined {
+  if (previous.archive !== image.archive.sha256) return
+  const files = previous.files.filter((file) => file.mode === Mode.Data)
+  if (
+    files.length !== image.archive.payloadFiles ||
+    !files.every((file) => scan.verified.has(file.path))
+  )
+    return
+  return { files }
+}
 
 async function upgrade(
   fs: RuntimeFilesystem,
   image: Image,
-  previous: Manifest,
   signal: AbortSignal,
+  previous?: Manifest,
 ) {
-  const scan = await rooted(fs, (root) => inspect(root, previous, signal))
-  const library = previous.files.filter((file) => file.mode === Mode.Data)
-  const reusable =
-    previous.archive === image.archive.sha256 &&
-    library.length === image.archive.payloadFiles &&
-    library.every((file) => scan.verified.has(file.path))
-  const additions: Payload[] = []
-  const queue = image.units.slice()
-  const stop = new AbortController()
-  const joined = AbortSignal.any([signal, stop.signal])
-  async function worker() {
-    while (queue.length && !joined.aborted) {
-      const unit = queue.shift()!
-      const reuse = reusable && unit.name === PYTHON ? library : undefined
-      additions.push(await fetchUnit(image, unit, joined, scan.verified, reuse))
-    }
+  const scan = previous && (await rooted(fs, (root) => inspect(root, previous, signal)))
+  const unit = image.units.find((unit) => unit.name === PYTHON)
+  const library = unit && previous && scan && previousLibrary(previous, image, scan)
+  // A library-only update needs a pending executable until the archive is published.
+  // Keep the verified local bytes for that fill instead of downloading Python again.
+  let python: Uint8Array | undefined
+  if (unit && previous && !library && reusable(scan?.verified.get(unit.file.path), unit.file)) {
+    const path = imagePath(previous.generation) + unit.file.path
+    python = await rooted(
+      fs,
+      async (root) => (await root.readFile(path, { maxBytes: unit.file.bytes })).bytes,
+    )
   }
-  await Promise.allSettled(
-    Array.from({ length: SLOTS }, () => worker().catch((error) => stop.abort(error))),
-  )
-  joined.throwIfAborted()
-  return publish(fs, { image, previous, signal, scan, additions })
+  const { record, pending } = await publish(fs, {
+    image,
+    previous,
+    signal,
+    scan,
+    python,
+    library,
+    live: false,
+  })
+  await settle(fs, record, signal)
+  const held = await rooted(fs, (root) => management(root, record.generation))
+  return { record, held, pending }
 }
 
 export async function bootImage(
@@ -58,18 +73,21 @@ export async function bootImage(
     const held = await management(root, id)
     return { record: current, held }
   })
-  if (record?.image === image.id) checkMembership(record, image)
-  else {
+  let pending
+  if (record?.image === image.id) {
+    checkMembership(record, image)
+    const selected = record
+    if (selected.installed.length === image.units.length)
+      pending = await rooted(fs, (root) => pendingPrograms(root, image, selected, signal))
+  }
+  if (!record || !pending) {
     if (pinned) throw new Error('Cannot upgrade during reset.')
-    const next = record
-      ? await upgrade(fs, image, record, signal)
-      : await publish(fs, { image, signal, additions: [] })
+    const next = await upgrade(fs, image, signal, record)
     record = next.record
-    await settle(fs, record, signal)
-    const selected = record.generation
-    held = await rooted(fs, (root) => management(root, selected))
+    held = next.held
+    pending = next.pending
   }
   await writeEtc(fs, image.release, signal)
   signal.throwIfAborted()
-  return { record, held, storage }
+  return { record, held, storage, pending }
 }
