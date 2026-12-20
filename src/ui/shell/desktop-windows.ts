@@ -28,7 +28,6 @@ export class DesktopChoices {
 
   observe(render: () => void) {
     const { lifetime } = this.desktop
-    this.ctx.terminals.transfers.subscribe(render, lifetime)
     this.desktop.subscribe(({ placement }) => {
       let text = ''
       if (placement.kind === PlacementKind.Uncertain && placement.reason !== Uncertainty.Hidden)
@@ -156,6 +155,7 @@ export class DesktopWindows {
       },
       { once: true },
     )
+    terminals.transfers.subscribe(this.renderMain, main.lifetime)
     choices.observe(this.renderMain)
     this.renderMain()
   }

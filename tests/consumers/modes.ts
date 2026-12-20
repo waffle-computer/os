@@ -18,6 +18,16 @@ function editor(slot: HTMLElement, label: string) {
   return field
 }
 
+function moveButton(slot: HTMLElement, target: DesktopDestination, updates: () => number) {
+  const control = button(slot, 'Send to ' + target.name)
+  control.onmousedown = (event) => event.preventDefault()
+  control.onclick = () => {
+    const before = updates()
+    target.move()
+    slot.dataset.transferUpdates = String(updates() - before)
+  }
+}
+
 export const modes: ModeParts = {
   topBar({ slot, bind }) {
     slot.setAttribute('role', 'toolbar')
@@ -26,6 +36,7 @@ export const modes: ModeParts = {
     const menu = button(slot, 'Apps')
     const moves = slot.ownerDocument.createElement('span')
     slot.append(moves)
+    let updates = 0
     let destinations: readonly DesktopDestination[] | undefined
     const note = editor(slot, 'Window note')
     const title = slot.ownerDocument.createElement('strong')
@@ -40,15 +51,14 @@ export const modes: ModeParts = {
     bind.confirmClipboard(copy)
     return {
       update(model) {
+        updates++
         title.textContent = model.title
         menu.hidden = Boolean(model.secondaryName)
         if (model.destinations !== destinations) {
           moves.replaceChildren()
           destinations = model.destinations
           for (const target of destinations ?? []) {
-            const control = button(moves, 'Send to ' + target.name)
-            control.onmousedown = (event) => event.preventDefault()
-            control.onclick = target.move
+            moveButton(moves, target, () => updates)
           }
         }
         menu.setAttribute('aria-expanded', String(model.launcherOpen))

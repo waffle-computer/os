@@ -393,12 +393,18 @@ test('custom desktop controls move the same shell and a retired choice cannot mo
     await expect(send).toBeVisible()
     const old = await send.elementHandle()
     await send.click()
+    expect(
+      await toolbar(page).locator('[data-transfer-updates]').getAttribute('data-transfer-updates'),
+    ).toBe('1')
     const back = button(other, 'Send to Main desktop')
     await expect(back).toBeVisible()
     await other.bringToFront()
     await submit(other, 'echo moved-$saved-$$')
     await expect.poll(() => screen(page)).toMatch(/moved-(\d+)-\1\n~ \$$/)
     await back.click()
+    expect(
+      await toolbar(other).locator('[data-transfer-updates]').getAttribute('data-transfer-updates'),
+    ).toBe('1')
     await expect(send).toBeVisible()
     await old!.evaluate((node) => (node as HTMLButtonElement).click())
     await page.bringToFront()
@@ -443,7 +449,6 @@ test('a secondary note keeps typing through terminal fallback', async ({ page })
     await expect(note).toBeFocused()
     expect(await screen(page)).not.toContain('second')
     await child.keyboard.press('Alt+Shift+Enter')
-    // The closed terminal's display number may still be reserved during its exit animation.
     await expect(child.locator('strong[data-client="terminal-4"]')).toBeVisible()
     await submit(child, 'echo fresh-$owner')
     await expect.poll(() => screen(page)).toContain('~ $ echo fresh-$owner\nfresh-\n~ $')
