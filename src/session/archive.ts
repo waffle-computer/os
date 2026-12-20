@@ -10,6 +10,7 @@ const END_BLOCKS = 2
 const END = BLOCK * END_BLOCKS
 const PAX_LIMIT = 4096
 const INPUT_CHUNK = 64 * 1024
+const INPUT_PER_TURN = 8 * INPUT_CHUNK
 const SPACE = 0x20
 const TarType = { File: '0', Pax: 'x' } as const
 const Header = {
@@ -224,16 +225,39 @@ class StdlibTar {
   }
 }
 
+// A stream write can settle entirely in microtasks. Give the page a task
+// boundary during inflation so terminal input and Worker replies can run.
+async function nextTurn(channel: MessageChannel, signal: AbortSignal) {
+  signal.throwIfAborted()
+  const turn = Promise.withResolvers<void>()
+  const resume = () => turn.resolve()
+  channel.port1.onmessage = resume
+  signal.addEventListener('abort', resume, { once: true })
+  try {
+    channel.port2.postMessage(null)
+    await turn.promise
+  } finally {
+    signal.removeEventListener('abort', resume)
+  }
+}
+
 async function writeCompressed(
   writer: WritableStreamDefaultWriter<BufferSource>,
   bytes: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
 ) {
-  for (let offset = 0; offset < bytes.length; offset += INPUT_CHUNK) {
-    signal.throwIfAborted()
-    await writer.write(bytes.subarray(offset, offset + INPUT_CHUNK))
+  const channel = new MessageChannel()
+  try {
+    for (let offset = 0; offset < bytes.length; offset += INPUT_CHUNK) {
+      if (offset && offset % INPUT_PER_TURN === 0) await nextTurn(channel, signal)
+      signal.throwIfAborted()
+      await writer.write(bytes.subarray(offset, offset + INPUT_CHUNK))
+    }
+    await writer.close()
+  } finally {
+    channel.port1.close()
+    channel.port2.close()
   }
-  await writer.close()
 }
 
 async function readTar(
