@@ -18,6 +18,7 @@ import type {
   ToplevelRegistration,
   ToplevelStateSnapshot,
 } from './ports'
+import type { AcceptedSocket } from './local-port'
 import type { RelativeMotion } from './pointer-constraints'
 import type { ToplevelConfigureSpec } from './xdg'
 
@@ -187,6 +188,7 @@ export type WorkerInMessage =
       readonly listenerPort: MessagePort
       readonly readRectsPort: MessagePort
       readonly output: OutputConfig
+      readonly accepted?: readonly AcceptedSocket[]
     }
   | {
       /** What the keyboard types from here on. `handle` names a file with an XKB keymap. */

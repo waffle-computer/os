@@ -1,6 +1,7 @@
 import { afterEach, beforeEach } from 'bun:test'
 import {
   CompositorHost,
+  preloadCompositorRuntime,
   type CompositorHostOptions,
   type CompositorWmPort,
   type WorkerPort,
@@ -31,6 +32,8 @@ import { WorkerTurns } from './worker-turns'
 
 /** The window manager's name for the first window that opens. */
 export const WINDOW_ID = 'wl-1'
+
+await preloadCompositorRuntime()
 /** The constants of the browser's `WheelEvent`. */
 const WHEEL_DELTA_MODES = { DOM_DELTA_PIXEL: 0, DOM_DELTA_LINE: 1, DOM_DELTA_PAGE: 2 } as const
 

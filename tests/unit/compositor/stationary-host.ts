@@ -1,4 +1,5 @@
 import { afterEach, beforeEach } from 'bun:test'
+import { preloadStationaryHost } from '../../../src/compositor/host'
 import { DEFAULT_VIEWPORT, MAIN_OUTPUT, WmCommandKind, WmViews } from '../../../src/wm'
 import { defaultWindowParts } from '../../../src/wm/defaults'
 import { WorkerInType, type WorkerInMessage } from '../../../src/compositor/worker-protocol'
@@ -26,6 +27,8 @@ const page = globalThis as typeof globalThis & {
   __stationary?: Proof
   __stationaryEnabled?: boolean
 }
+
+await preloadStationaryHost()
 
 /** Supply the measurements a browser would give the stock frame and its client body. */
 function layout(layer: FakeElement) {

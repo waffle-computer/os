@@ -1,6 +1,6 @@
 import type { ClientTransport, Rect, SocketPeer } from './ports'
 
-const LocalOp = {
+export const LocalOp = {
   Send: 'send',
   Receive: 'receive',
   Close: 'close',
