@@ -2,8 +2,6 @@ import type { DisplayHost } from '../../session/wayland'
 import {
   DEFAULT_WINDOW_STATE,
   sameSize,
-  WindowKind,
-  WmCommandKind,
   type AddWindowCommand,
   type ConfigureSerial,
   type Size,
@@ -13,7 +11,13 @@ import { placeRoot, type CompositorWmPort } from '../mounted-surface'
 import type { ToplevelStateSnapshot } from '../ports'
 import type { InputHit, SurfaceInput } from '../surface-input'
 import type { SurfaceCommitPayload } from '../worker-protocol'
-import { FLEX_NO_SHRINK, keyOf, toplevelTitle, toShmFrame, waylandRestoreKey } from './host-helpers'
+import {
+  buildWindowCommand,
+  FLEX_NO_SHRINK,
+  keyOf,
+  toShmFrame,
+  waylandRestoreKey,
+} from './host-helpers'
 import type { Crossing, MoveRefusalValue, Registration, SurfaceDestination } from './relocate'
 import { Stationary } from './stationary'
 import type { FittedRoot, SurfaceTrees } from './surface-tree'
@@ -90,32 +94,6 @@ export function prepareColdHost(fitted: FittedRoot<HTMLElement>): string {
   placeRoot(fitted)
   fitted.value.style.flexShrink = FLEX_NO_SHRINK
   return fitted.value.style.clipPath
-}
-
-export function buildWindowCommand(
-  win: ColdWindowTarget,
-  parentId: string | null,
-  restoreKey: string | null,
-  committed: Size,
-  focus: boolean,
-  output?: string,
-): AddWindowCommand {
-  const snap = win.snapshot
-  return {
-    kind: WmCommandKind.AddWindow,
-    id: win.windowId,
-    windowKind: WindowKind.Wayland,
-    ...(output === undefined ? {} : { output }),
-    restoreKey,
-    parentId,
-    title: toplevelTitle(snap),
-    appId: snap.appId,
-    contentConstraints: snap,
-    committed,
-    requested: win.requested,
-    stateReply: win.stateReply,
-    focus,
-  }
 }
 
 export function reserveColdWindow<W extends ColdWindowTarget>(

@@ -405,6 +405,7 @@ export class CompositorWorkerSession {
     output,
     webGpuCapable,
     stationary,
+    accepted,
   }: Extract<WorkerInMessage, { type: typeof WorkerInType.Init }>): void {
     if (this.#server) return
     if (stationary && (webGpuCapable !== false || output.scale !== NORMAL_SCALE)) {
@@ -555,6 +556,12 @@ export class CompositorWorkerSession {
     this.#dispatchTurns.port1.start()
     this.#listener = new LocalListenerClient(listenerPort, (socket) => this.#acceptClient(socket))
     this.#emit({ type: WorkerOutType.Ready })
+    if (accepted) {
+      for (const socket of accepted) {
+        if (this.#disposed) break
+        this.#acceptClient(socket)
+      }
+    }
   }
 
   #registerKeymap(transferId: string): number {

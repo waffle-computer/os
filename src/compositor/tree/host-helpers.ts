@@ -1,5 +1,13 @@
 import type { DisplayFormatValue, DisplayHostShmFrame } from '../../session/wayland'
-import { LayerKind, type LayerEntry } from '../../wm'
+import {
+  LayerKind,
+  WindowKind,
+  WmCommandKind,
+  type AddWindowCommand,
+  type LayerEntry,
+  type Size,
+  type WindowStateSet,
+} from '../../wm'
 import type { ToplevelStateSnapshot } from '../ports'
 import { surfaceKey } from '../surface-turns'
 import type { InputTarget, SurfaceCommitPayload } from '../worker-protocol'
@@ -93,6 +101,39 @@ export function popupChainLayer(connectionGen: number): LayerEntry {
     holdsFocus: false,
     dismissOnEscape: true,
     dismissOnOutside: true,
+  }
+}
+
+export interface WindowCommandTarget {
+  readonly windowId: string
+  readonly snapshot: ToplevelStateSnapshot
+  readonly requested: WindowStateSet
+  readonly stateReply: boolean
+}
+
+export function buildWindowCommand(
+  win: WindowCommandTarget,
+  parentId: string | null,
+  restoreKey: string | null,
+  committed: Size,
+  focus: boolean,
+  output?: string,
+): AddWindowCommand {
+  const snap = win.snapshot
+  return {
+    kind: WmCommandKind.AddWindow,
+    id: win.windowId,
+    windowKind: WindowKind.Wayland,
+    ...(output === undefined ? {} : { output }),
+    restoreKey,
+    parentId,
+    title: toplevelTitle(snap),
+    appId: snap.appId,
+    contentConstraints: snap,
+    committed,
+    requested: win.requested,
+    stateReply: win.stateReply,
+    focus,
   }
 }
 
