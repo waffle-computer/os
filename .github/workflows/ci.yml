@@ -24,8 +24,8 @@ jobs:
       - run: bun run test
   e2e:
     runs-on: ubuntu-24.04
-    # Firefox can reach 45 minutes while still starting tests. Playwright limits each test separately.
-    timeout-minutes: ${{ (matrix.browser == 'firefox' && 60) || (matrix.browser == 'webkit' && 45) || 30 }}
+    # Firefox can reach 45 minutes and Chromium/WebKit can pass 30 minutes on the full suite. Playwright limits each test separately.
+    timeout-minutes: ${{ matrix.browser == 'firefox' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
