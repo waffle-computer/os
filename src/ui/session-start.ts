@@ -7,9 +7,12 @@ import { PageLoad } from '../../scripts/update-contract'
 
 const LOAD_HINT = 'Open this page in its own HTTPS tab and retry.'
 
-async function browser(signal: AbortSignal): Promise<Session> {
+export async function loadSession(
+  signal?: AbortSignal,
+  load: () => Promise<{ readonly session: Session }> = () => import('../session/browser'),
+): Promise<Session> {
   checkContext(globalThis.isSecureContext, globalThis.crossOriginIsolated, self === top)
-  const module = await requiredLoad(PageLoad.Session, () => import('../session/browser'), signal)
+  const module = await requiredLoad(PageLoad.Session, load, signal)
   return module.session
 }
 
@@ -23,7 +26,7 @@ export class SessionStart {
     private readonly navigate: () => Promise<never>,
   ) {}
 
-  async open(load = browser): Promise<void> {
+  async open(load: (signal: AbortSignal) => Promise<Session> = loadSession): Promise<void> {
     const signal = this.#replace()
     let session: Session
     try {

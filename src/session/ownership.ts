@@ -1,5 +1,15 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
-import { CONTROL, CURRENT, IMAGES, imagePath, Mode, SBIN, TREES, type Manifest } from './catalog'
+import {
+  CONTROL,
+  CURRENT,
+  IMAGES,
+  imagePath,
+  LEGACY_TREES,
+  Mode,
+  SBIN,
+  TREES,
+  type Manifest,
+} from './catalog'
 import {
   COMMITTED,
   conflict,
@@ -53,13 +63,18 @@ async function fixed(
   return true
 }
 
+function parseCurrentId(current: Awaited<ReturnType<typeof link>>): string | undefined {
+  if (!current) return undefined
+  const id = current.target.split('/').at(-1)
+  if (!id || !generationPattern.test(id) || current.target !== target(id)) throw conflict(CURRENT)
+  return id
+}
+
 export async function selection(root: RootedFilesystem, bootstrap = false) {
   await directory(root, CONTROL, bootstrap)
   await directory(root, IMAGES, bootstrap)
   const current = await link(root, CURRENT)
-  const id = current?.target.split('/').at(-1)
-  if (current && (!id || !generationPattern.test(id) || current.target !== target(id)))
-    throw conflict(CURRENT)
+  const id = parseCurrentId(current)
   let migrated = false
   for (const path of TREES) {
     const fresh = bootstrap && !current
@@ -69,6 +84,31 @@ export async function selection(root: RootedFilesystem, bootstrap = false) {
   }
   if (migrated) await sync(root)
   return { id, version: current?.version }
+}
+
+/**
+ * Read-only validation before an offline `/home/user` reset. Accepts blank and pre-`.waffle`
+ * disks, committed generations (including pre-`/sbin` workspaces without mutating `/sbin`), and
+ * interrupted first bootstraps while rejecting malformed control or fixed-tree entries.
+ */
+export async function validateOfflineWorkspace(
+  root: RootedFilesystem,
+): Promise<{ readonly initialized: boolean }> {
+  if (!(await stat(root, CONTROL))) return { initialized: false }
+  await directory(root, CONTROL, false)
+  const id = parseCurrentId(await link(root, CURRENT))
+  if (id) {
+    await directory(root, IMAGES, false)
+    for (const path of LEGACY_TREES) await fixed(root, path, false, false)
+    if (await stat(root, SBIN)) await fixed(root, SBIN, false, false)
+    await readManifest(root, id)
+    return { initialized: true }
+  }
+  if (await stat(root, IMAGES)) await directory(root, IMAGES, false)
+  for (const path of TREES) {
+    if (await stat(root, path)) await fixed(root, path, false, false)
+  }
+  return { initialized: true }
 }
 
 export async function pin(root: RootedFilesystem, record?: Manifest) {

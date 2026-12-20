@@ -55,6 +55,7 @@ const RecoveryAction = {
   Save: 'save-reload',
   Later: 'later',
   Boot: 'boot',
+  BootMenu: 'boot-menu',
   Retry: 'retry',
   Erase: 'erase',
   StartFresh: 'start-fresh',
@@ -88,6 +89,8 @@ export interface RecoveryActions {
   reload(state: State): void
   /** Boots the workspace again from a clean console. */
   reopen(): void
+  /** Optional entry into the bundled page's pre-boot firmware menu. */
+  readonly openBootMenu?: () => void
   /** Erases a damaged workspace, then boots a fresh one. */
   eraseWorkspace(): void
   /** Starts a fresh workspace after the browser's data for the site was cleared. */
@@ -403,7 +406,7 @@ export class Recovery {
 
   #halt(title: string, label: string): void {
     if (!this.#announce(title, TitleSuffix.Halted)) return
-    this.#banner(RecoveryBanner.Halted, title, undefined, [
+    const actions: BannerAction[] = [
       {
         id: RecoveryAction.Boot,
         label,
@@ -411,7 +414,16 @@ export class Recovery {
         commands: [BannerCommand.Accept],
         onClick: () => this.#actions.reopen(),
       },
-    ])
+    ]
+    const openBootMenu = this.#actions.openBootMenu
+    if (openBootMenu) {
+      actions.push({
+        id: RecoveryAction.BootMenu,
+        label: 'Boot menu',
+        onClick: () => openBootMenu(),
+      })
+    }
+    this.#banner(RecoveryBanner.Halted, title, undefined, actions)
   }
 
   #startFreshAction(): BannerAction {

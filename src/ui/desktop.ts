@@ -1,4 +1,7 @@
 import '@fontsource-variable/jetbrains-mono'
+import { BOOT_MENU_VALUE, BOOT_QUERY_PARAM } from '../bootloader/contract'
+import { reloadPage } from '../session/reload'
+import { describe } from '../session/storage'
 import type { ShellModeValue } from '../wm'
 import { setController } from './controller'
 import { defaultParts } from './defaults'
@@ -28,6 +31,22 @@ interface PageOptions
   ) => void
 }
 
+async function navigateToBootMenu(host: ShellHost): Promise<void> {
+  await host.shutdown()
+  const next = new URL(location.href)
+  next.searchParams.set(BOOT_QUERY_PARAM, BOOT_MENU_VALUE)
+  await reloadPage(
+    next.href === location.href ? () => location.reload() : () => location.assign(next.href),
+  )
+}
+
+function reportBootMenuFailure(error: unknown): void {
+  const panic = document.querySelector<HTMLElement>('#panic')
+  if (!panic) return
+  panic.hidden = false
+  panic.textContent = `Could not open boot menu\n${describe(error)}`
+}
+
 /** Only the bundled page owns these selectors, mode preference, title and browser driver. */
 export async function desktop(
   mode: ShellModeValue = resolveShellMode(location.search, () => localStorage),
@@ -50,6 +69,15 @@ export async function desktop(
     status: document.querySelector<HTMLElement>('[role="status"]')!,
   }
   const look = storedCardLook(() => localStorage)
+  let openingBootMenu = false
+  const openBootMenu = () => {
+    if (openingBootMenu) return
+    openingBootMenu = true
+    void navigateToBootMenu(host).catch((error: unknown) => {
+      openingBootMenu = false
+      reportBootMenuFailure(error)
+    })
+  }
   const host = createShellHost({
     roots,
     mode,
@@ -57,6 +85,7 @@ export async function desktop(
     terminalAppearance,
     pageKeys: true,
     onPresentationError,
+    onBootMenu: openBootMenu,
     cardLook: look.read(),
     onCardLookChange: (value) => look.remember(value),
   })
