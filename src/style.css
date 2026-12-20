@@ -1,18 +1,14 @@
+@import './tokens.css';
 @import './wm/wm.css';
 @import './wm/defaults.css';
 @import './ui/shell.css';
 @import './ui/defaults.css';
 
 :root {
-  color-scheme: dark;
-  background: #11131a;
-  color: #dcdfea;
+  background: var(--theme-background);
+  color: var(--theme-text);
   -webkit-tap-highlight-color: transparent;
   -webkit-text-size-adjust: 100%;
-  --gold: #ffc53d;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --left: max(10px, env(safe-area-inset-left));
-  --right: max(10px, env(safe-area-inset-right));
 }
 html,
 body {
@@ -37,7 +33,7 @@ main {
   min-height: 0;
   width: 100%;
   overflow: hidden;
-  background: #11131a;
+  background: var(--theme-background);
 }
 #terminal,
 .wos-terminal-mount,
@@ -47,7 +43,7 @@ main {
     var(--left);
 }
 #terminal {
-  background: var(--wos-terminal-background, #11131a);
+  background: var(--wos-terminal-background, var(--theme-background));
 }
 #terminal,
 .wos-terminal-mount {
@@ -61,8 +57,8 @@ main {
 #panic {
   margin: 0;
   overflow: auto;
-  background: #11131a;
-  font: 16px/1.5 monospace;
+  background: var(--theme-background);
+  font: 16px/1.5 var(--font-family-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -109,11 +105,11 @@ main[data-form-factor='mobile'] #desktop-stage {
 .wayland-popup {
   position: absolute;
   pointer-events: auto;
-  background: #181b24;
+  background: var(--theme-background-modal);
   border-radius: 6px;
   /* The line is a shadow, because a border would move the popup off its place. */
   box-shadow:
-    0 0 0 1px #343948,
+    0 0 0 1px var(--theme-border),
     0 12px 28px rgb(0 0 0 / 50%);
   overflow: hidden;
 }
@@ -143,9 +139,9 @@ main[data-form-factor='mobile'] #desktop-stage {
   justify-content: space-between;
   gap: 8px 14px;
   padding: 8px var(--right) 8px var(--left);
-  border-bottom: 1px solid #343948;
-  background: #181b24;
-  color: #dcdfea;
+  border-bottom: 1px solid var(--theme-border);
+  background: var(--theme-background-modal);
+  color: var(--theme-text);
   font:
     400 13px/1.4 system-ui,
     sans-serif;
@@ -163,11 +159,11 @@ main[data-shell='console'] .wos-confirm-bar {
 }
 .wos-confirm-title {
   font-weight: 500;
-  color: #ffffff;
+  color: var(--theme-text-strong);
 }
 .wos-confirm-detail {
   margin-top: 2px;
-  color: #8991a6;
+  color: var(--theme-text-muted);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -180,10 +176,10 @@ main[data-shell='console'] .wos-confirm-bar {
 .wos-btn {
   min-height: 32px;
   padding: 0 12px;
-  border: 1px solid #343948;
+  border: 1px solid var(--theme-border);
   border-radius: 7px;
-  background: #1c202b;
-  color: #dcdfea;
+  background: var(--theme-background-input);
+  color: var(--theme-text);
   font:
     500 13px/1 system-ui,
     sans-serif;
@@ -194,12 +190,12 @@ main[data-shell='console'] .wos-confirm-bar {
 .wos-btn.is-primary {
   border-color: var(--gold);
   background: var(--gold);
-  color: #11131a;
+  color: var(--theme-focused-text);
 }
 .wos-btn.is-danger {
-  border-color: #ff8585;
-  background: #ff8585;
-  color: #11131a;
+  border-color: var(--theme-status-error);
+  background: var(--theme-status-error);
+  color: var(--theme-background);
 }
 .wos-btn:focus-visible {
   outline: 2px solid var(--gold);
@@ -210,16 +206,16 @@ main[data-shell='console'] .wos-confirm-bar {
 }
 @media (hover: hover) and (pointer: fine) {
   .wos-btn:hover {
-    background: #2b3140;
-    color: #ffffff;
+    background: var(--theme-button-foreground);
+    color: var(--theme-text-strong);
   }
   .wos-btn.is-primary:hover {
-    background: #ffdc83;
-    color: #11131a;
+    background: var(--theme-focused-hover);
+    color: var(--theme-focused-text);
   }
   .wos-btn.is-danger:hover {
-    background: #ffa9a2;
-    color: #11131a;
+    background: var(--theme-status-error-hover);
+    color: var(--theme-background);
   }
 }
 @media (any-pointer: coarse) {

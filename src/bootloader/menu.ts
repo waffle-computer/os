@@ -1,0 +1,328 @@
+import { ShellMode, type ShellModeValue } from '../wm/core'
+import {
+  BootDataset,
+  BootKey,
+  BootState,
+  BootTarget,
+  type BootMenuHandle,
+  type BootMenuOptions,
+  type BootTargetValue,
+  type FirmwareInfo,
+} from './contract'
+import {
+  AlertTone,
+  BadgeTone,
+  CardMode,
+  createActionButton,
+  createActionListItem,
+  createAlertBanner,
+  createBadge,
+  createBlockLoader,
+  createCard,
+  type ActionListItemElements,
+} from './wos'
+
+interface TargetEntry {
+  readonly target: BootTargetValue
+  readonly mode: ShellModeValue
+  readonly shortcut: string
+  readonly label: string
+  readonly startingText: string
+}
+
+const TARGETS: readonly TargetEntry[] = [
+  {
+    target: BootTarget.Desktop,
+    mode: ShellMode.Desktop,
+    shortcut: BootKey.One,
+    label: 'Boot Desktop (GUI)',
+    startingText: 'Starting Desktop...',
+  },
+  {
+    target: BootTarget.Console,
+    mode: ShellMode.Console,
+    shortcut: BootKey.Two,
+    label: 'Boot Console (/dev/console)',
+    startingText: 'Starting /dev/console...',
+  },
+]
+
+const HINTS: readonly (readonly [hotkey: string, label: string])[] = [
+  ['↑↓/JK', 'Move'],
+  ['1-2', 'Jump'],
+  ['ENTER', 'Select'],
+]
+
+export const MenuActionKind = {
+  Move: 'move',
+  Activate: 'activate',
+} as const
+
+export type MenuKeyAction =
+  | { readonly kind: typeof MenuActionKind.Move; readonly index: number }
+  | { readonly kind: typeof MenuActionKind.Activate; readonly index: number }
+
+function isModified(event: KeyboardEvent): boolean {
+  return event.ctrlKey || event.metaKey || event.altKey || event.isComposing
+}
+
+/** Pure keyboard reducer for root boot target navigation and direct jump keys. */
+export function resolveMenuKey(key: string, selected: number, count: number): MenuKeyAction | null {
+  if (count <= 0) return null
+  if (key === BootKey.ArrowUp || key === BootKey.Prev) {
+    return { kind: MenuActionKind.Move, index: (selected - 1 + count) % count }
+  }
+  if (key === BootKey.ArrowDown || key === BootKey.Next) {
+    return { kind: MenuActionKind.Move, index: (selected + 1) % count }
+  }
+  if (key === BootKey.Home) {
+    return { kind: MenuActionKind.Move, index: 0 }
+  }
+  if (key === BootKey.End) {
+    return { kind: MenuActionKind.Move, index: count - 1 }
+  }
+  if (key === BootKey.One) {
+    return { kind: MenuActionKind.Activate, index: 0 }
+  }
+  if (key === BootKey.Two && count > 1) {
+    return { kind: MenuActionKind.Activate, index: 1 }
+  }
+  if (key === BootKey.Enter || key === BootKey.Space) {
+    return { kind: MenuActionKind.Activate, index: selected }
+  }
+  return null
+}
+
+function formatFirmwareMeta(firmware: FirmwareInfo): string {
+  return `v${firmware.runtimeVersion} · ABI ${firmware.hostInterface}`
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message
+  return String(error)
+}
+
+interface TargetRow {
+  readonly entry: TargetEntry
+  readonly item: ActionListItemElements
+}
+
+function buildTargetRow(doc: Document, entry: TargetEntry): TargetRow {
+  const item = createActionListItem(doc, {
+    icon: entry.shortcut,
+    label: entry.label,
+  })
+  item.button.dataset[BootDataset.Target] = entry.target
+  return { entry, item }
+}
+
+function buildTopBar(doc: Document, metaText: string): HTMLElement {
+  const bar = doc.createElement('div')
+  bar.className = 'boot-topbar'
+  const title = doc.createElement('span')
+  title.className = 'boot-title'
+  title.textContent = 'WAFFLE OS FIRMWARE'
+  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
+  badge.classList.add('boot-meta-desktop')
+  bar.append(title, badge)
+  return bar
+}
+
+function buildBottomBar(doc: Document): HTMLElement {
+  const bar = doc.createElement('div')
+  bar.className = 'boot-bottombar'
+  for (const [hotkey, label] of HINTS) {
+    const button = createActionButton(doc, { hotkey, label, interactive: false })
+    button.classList.add('boot-hints')
+    bar.append(button)
+  }
+  const touchHint = doc.createElement('p')
+  touchHint.className = 'boot-touch-hint'
+  touchHint.textContent = 'Tap a target above to boot.'
+  bar.append(touchHint)
+  return bar
+}
+
+function defaultTargetIndex(mode: ShellModeValue): number {
+  const found = TARGETS.findIndex((entry) => entry.mode === mode)
+  return found >= 0 ? found : 0
+}
+
+/** Mount the full-screen WOS character-grid firmware boot menu onto `#bootloader`. */
+export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
+  const { root, defaultMode, firmware, onBoot } = options
+  const doc = root.ownerDocument
+  const controller = new AbortController()
+  const { signal } = controller
+
+  const metaText = formatFirmwareMeta(firmware)
+  const mobileMeta = doc.createElement('div')
+  mobileMeta.className = 'boot-meta-mobile'
+  mobileMeta.append(createBadge(doc, metaText, BadgeTone.Neutral))
+
+  const list = doc.createElement('div')
+  list.className = 'boot-list'
+  list.setAttribute('role', 'group')
+  list.setAttribute('aria-label', 'Boot targets')
+
+  const rows = TARGETS.map((entry) => buildTargetRow(doc, entry))
+  for (const row of rows) list.append(row.item.button)
+
+  const targetCard = createCard(doc, {
+    title: 'SELECT BOOT TARGET',
+    mode: CardMode.Left,
+    children: list,
+  })
+
+  const caption = doc.createElement('p')
+  caption.className = 'boot-caption'
+  caption.textContent = 'Default mode is saved in local site storage.'
+
+  const status = doc.createElement('div')
+  status.className = 'boot-status'
+  status.setAttribute('aria-live', 'polite')
+
+  const inner = doc.createElement('div')
+  inner.className = 'boot-main-inner'
+  inner.append(mobileMeta, targetCard.root, caption, status)
+
+  const main = doc.createElement('div')
+  main.className = 'boot-main'
+  main.append(inner)
+
+  const frame = doc.createElement('div')
+  frame.className = 'boot-frame'
+  frame.append(buildTopBar(doc, metaText), main, buildBottomBar(doc))
+
+  root.hidden = false
+  root.dataset[BootDataset.State] = BootState.Menu
+  root.dataset[BootDataset.Visible] = '1'
+  delete root.dataset[BootDataset.Busy]
+  root.replaceChildren()
+  root.append(frame)
+
+  let effectiveDefault = defaultMode
+  let selected = defaultTargetIndex(defaultMode)
+  let booting = false
+  let loaderAbort: AbortController | null = null
+
+  function stopLoader(): void {
+    loaderAbort?.abort()
+    loaderAbort = null
+  }
+
+  function syncDefaultBadges(): void {
+    for (const row of rows) {
+      row.item.metaEl.replaceChildren()
+      if (row.entry.mode === effectiveDefault) {
+        row.item.metaEl.append(createBadge(doc, 'DEFAULT', BadgeTone.Accent))
+      }
+    }
+  }
+
+  function syncSelection(focusRow: boolean): void {
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!
+      const active = index === selected
+      row.item.button.tabIndex = active ? 0 : -1
+      row.item.iconEl.textContent = active ? '▸' : row.entry.shortcut
+      if (active) row.item.button.dataset[BootDataset.Selected] = 'true'
+      else delete row.item.button.dataset[BootDataset.Selected]
+    }
+    if (focusRow) rows[selected]?.item.button.focus()
+  }
+
+  function setBusy(busy: boolean): void {
+    booting = busy
+    for (const row of rows) row.item.button.disabled = busy
+    if (busy) root.dataset[BootDataset.Busy] = 'true'
+    else delete root.dataset[BootDataset.Busy]
+  }
+
+  function renderStarting(text: string): void {
+    stopLoader()
+    loaderAbort = new AbortController()
+    const row = doc.createElement('span')
+    row.className = 'boot-status-row'
+    const label = doc.createElement('span')
+    label.textContent = text
+    row.append(createBlockLoader(doc, loaderAbort.signal), label)
+    delete status.dataset[BootDataset.Error]
+    status.replaceChildren()
+    status.append(row)
+  }
+
+  function renderError(message: string): void {
+    stopLoader()
+    status.dataset[BootDataset.Error] = 'true'
+    status.replaceChildren()
+    status.append(createAlertBanner(doc, `Boot failed: ${message}`, AlertTone.Error))
+  }
+
+  async function activate(index: number): Promise<void> {
+    if (booting || signal.aborted) return
+    const target = rows[index]
+    if (!target) return
+    selected = index
+    syncSelection(false)
+    setBusy(true)
+    renderStarting(target.entry.startingText)
+    try {
+      await onBoot(target.entry.mode)
+    } catch (error) {
+      if (signal.aborted) return
+      effectiveDefault = target.entry.mode
+      syncDefaultBadges()
+      setBusy(false)
+      renderError(errorText(error))
+      rows[selected]?.item.button.focus()
+    }
+  }
+
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index]!
+    row.item.button.addEventListener(
+      'focus',
+      () => {
+        if (booting || selected === index) return
+        selected = index
+        syncSelection(false)
+      },
+      { signal },
+    )
+    row.item.button.addEventListener(
+      'click',
+      () => {
+        void activate(index)
+      },
+      { signal },
+    )
+  }
+
+  doc.addEventListener(
+    'keydown',
+    (event) => {
+      if (booting || isModified(event)) return
+      const action = resolveMenuKey(event.key, selected, rows.length)
+      if (!action) return
+      event.preventDefault()
+      if (action.kind === MenuActionKind.Move) {
+        selected = action.index
+        syncSelection(true)
+        return
+      }
+      void activate(action.index)
+    },
+    { signal },
+  )
+
+  syncDefaultBadges()
+  syncSelection(true)
+
+  return {
+    dispose() {
+      stopLoader()
+      controller.abort()
+    },
+  }
+}
