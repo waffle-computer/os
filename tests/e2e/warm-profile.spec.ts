@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { expect } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
-import { navigate } from './navigation'
+import { navigate, navigateWith } from './navigation'
 import {
   findPidsMatchingText,
   LOCK_PORT_ENV,
@@ -42,6 +42,9 @@ const PLAYWRIGHT_TEST_TIMEOUT_MS = 180_000
 const POLL_INTERVAL_MS = 50
 const POLL_TIMEOUT_MS = 90_000
 const HTTP_OK = 200
+const HELD_DOC_TIMEOUT_MS = 1_500
+const HELD_DOC_STALL_CHECK_MS = 400
+const HELD_DOC_PROBE_TIMEOUT_MS = 300
 
 const ConditionalHeader = {
   IfNoneMatch: 'if-none-match',
@@ -562,5 +565,38 @@ test.describe('warm profile HTTP cache stripping', () => {
       installed: TOTAL_PROGRAMS,
       failed: 0,
     })
+  })
+
+  test('held document route calling route.fetch() fails closed without retrying on Linux WebKit', async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(
+      browserName !== 'webkit' || process.platform !== 'linux',
+      'Provisional-load stall recovery applies only to Linux WebKit.',
+    )
+    let routeHits = 0
+    const release = Promise.withResolvers<void>()
+    await page.route(
+      '/',
+      async (route) => {
+        routeHits++
+        await route.fetch()
+        await release.promise
+        await route.abort().catch(() => {})
+      },
+      { times: 1 },
+    )
+    try {
+      await expect(
+        navigateWith(page, ['/', { timeout: HELD_DOC_TIMEOUT_MS }], {
+          stallCheckMs: HELD_DOC_STALL_CHECK_MS,
+          probeTimeoutMs: HELD_DOC_PROBE_TIMEOUT_MS,
+        }),
+      ).rejects.toThrow(/Timeout/)
+      expect(routeHits).toBe(1)
+    } finally {
+      release.resolve()
+    }
   })
 })

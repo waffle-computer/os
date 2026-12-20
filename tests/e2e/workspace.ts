@@ -16,7 +16,7 @@ import { WORKSPACE } from '../../src/session/storage'
 import { SHELL_QUERY_PARAM } from '../../src/ui/shell/mode'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { US_OPTION_SHIFT } from '../mac-keyboard'
-import { navigate } from './navigation'
+import { navigate, trackDocumentRoutes } from './navigation'
 import {
   isWarmSeedReady,
   RUN_DIR_ENV,
@@ -341,6 +341,7 @@ async function runPersistentContext(
   const context = await browser.launchPersistentContext(profileDir, { ...options, ...env })
   if (warm) warmContexts.add(context)
   try {
+    trackDocumentRoutes(context)
     await typeLikeAMac(context)
     await use(context)
   } finally {

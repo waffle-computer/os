@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
-import type { Page, Response } from '@playwright/test'
+import type { Page, Response, Route } from '@playwright/test'
 import {
   extractNavToken,
   formatNavCompletion,
   hasCompletedServerOk,
   navigateWith,
+  trackDocumentRoutes,
   type NavigateRuntime,
 } from '../e2e/navigation'
 
@@ -50,18 +51,23 @@ function fakeResponse(status = HTTP_OK, url = ABSOLUTE_TARGET): Response {
   return { status: () => status, url: () => url } as unknown as Response
 }
 
-function fakeRequest(resourceType: string, url = ABSOLUTE_TARGET, failure: unknown = null) {
+function fakeRequest(
+  resourceType: string,
+  url = ABSOLUTE_TARGET,
+  failure: unknown = null,
+  headers: Record<string, string> = {},
+) {
   return {
     resourceType: () => resourceType,
     url: () => url,
     failure: () => failure,
+    headers: () => headers,
   }
 }
 
 interface GotoCall {
   readonly url: string
   readonly options: Parameters<Page['goto']>[1]
-  readonly startedAt: number
 }
 
 interface FakePageOptions {
@@ -83,6 +89,8 @@ interface FakePageHarness {
   setUrl(url: string): void
   emit(event: string, payload?: unknown): void
   listenerCount(event: string): number
+  triggerRoute(resourceType: string, headers?: Record<string, string>): Promise<void>
+  registeredRouteCount(): number
 }
 
 function createFakePage(options: FakePageOptions): FakePageHarness {
@@ -90,10 +98,16 @@ function createFakePage(options: FakePageOptions): FakePageHarness {
   let currentUrl = options.initialUrl ?? ABOUT_BLANK
   const calls: GotoCall[] = []
   const workers = options.workers ?? []
+  const routes: Parameters<Page['route']>[1][] = []
   const browser =
     options.browserName === null
       ? null
       : { browserType: () => ({ name: () => options.browserName ?? BrowserName.WebKit }) }
+  const context = {
+    browser: () => browser,
+    route: async () => {},
+    unroute: async () => {},
+  }
 
   const harness: FakePageHarness = {
     page: undefined as unknown as Page,
@@ -107,12 +121,31 @@ function createFakePage(options: FakePageOptions): FakePageHarness {
     listenerCount(event: string) {
       return emitter.listenerCount(event)
     },
+    async triggerRoute(resourceType: string, headers: Record<string, string> = {}) {
+      const request = fakeRequest(resourceType, ABSOLUTE_TARGET, null, headers)
+      const route = { request: () => request } as unknown as Route
+      for (const handler of routes) await handler(route, request as never)
+    },
+    registeredRouteCount() {
+      return routes.length
+    },
   }
 
   const page = {
     url: () => currentUrl,
     workers: () => workers,
-    context: () => ({ browser: () => browser }),
+    context: () => context,
+    route: async (_url: unknown, handler: Parameters<Page['route']>[1]) => {
+      routes.push(handler)
+    },
+    unroute: async (_url: unknown, handler?: Parameters<Page['route']>[1]) => {
+      if (!handler) {
+        routes.length = 0
+        return
+      }
+      const index = routes.indexOf(handler)
+      if (index >= 0) routes.splice(index, 1)
+    },
     on(event: string, listener: (...args: unknown[]) => void) {
       emitter.on(event, listener)
       return page
@@ -124,7 +157,7 @@ function createFakePage(options: FakePageOptions): FakePageHarness {
     evaluate: () =>
       options.documentState ? options.documentState() : Promise.resolve(BLANK_DOCUMENT),
     goto: (url: string, gotoOptions?: Parameters<Page['goto']>[1]) => {
-      calls.push({ url, options: gotoOptions, startedAt: Date.now() })
+      calls.push({ url, options: gotoOptions })
       return options.onGoto(url, gotoOptions, calls.length, harness)
     },
   } as unknown as Page
@@ -141,6 +174,18 @@ function pendingUntilTimeout(options: Parameters<Page['goto']>[1]) {
   return new Promise<Response | null>((_resolve, reject) => {
     setTimeout(() => reject(timeoutError(ms)), ms)
   })
+}
+
+function createInterruptibleAttempt(timeoutMs: number) {
+  let interrupt: (() => void) | undefined
+  const promise = new Promise<Response | null>((_resolve, reject) => {
+    const timer = setTimeout(() => reject(timeoutError(timeoutMs)), 500)
+    interrupt = () => {
+      clearTimeout(timer)
+      reject(new Error('Navigation interrupted by another navigation'))
+    }
+  })
+  return { promise, interrupt: () => interrupt?.() }
 }
 
 function linuxWebKitRuntime(overrides: NavigateRuntime = {}): NavigateRuntime {
@@ -184,20 +229,15 @@ describe('navigateWith Linux WebKit provisional-load stall recovery', () => {
   test('retries once inside the single deadline when server logged completed 200 for this token', async () => {
     const logs: unknown[][] = []
     const ok = fakeResponse()
-    let interruptAttempt1: (() => void) | undefined
+    let pending: ReturnType<typeof createInterruptibleAttempt> | undefined
     const fake = createFakePage({
       onGoto: async (_url, options, attempt, harness) => {
         if (attempt === 1) {
           harness.emit('request', fakeRequest('document'))
-          return new Promise<Response | null>((_resolve, reject) => {
-            const timer = setTimeout(() => reject(timeoutError(options?.timeout ?? 0)), 500)
-            interruptAttempt1 = () => {
-              clearTimeout(timer)
-              reject(new Error('Navigation interrupted by another navigation'))
-            }
-          })
+          pending = createInterruptibleAttempt(options?.timeout ?? CALLER_TIMEOUT_MS)
+          return pending.promise
         }
-        interruptAttempt1?.()
+        pending?.interrupt()
         harness.setUrl(ABSOLUTE_TARGET)
         return ok
       },
@@ -266,33 +306,110 @@ describe('navigateWith Linux WebKit provisional-load stall recovery', () => {
     }
   })
 
-  test('enforces one single caller deadline across attempt 1, document probe, and retry', async () => {
-    const start = Date.now()
-    const callerTimeout = 130
-    const probeDelay = 30
+  async function runClockDeadlineCase(steps: {
+    readonly startClock: number
+    readonly callerTimeout: number
+    readonly stallAdvance: number
+    readonly probeAdvance: number
+    readonly logAdvance: number
+  }) {
+    let clock = steps.startClock
     const fake = createFakePage({
       documentState: async () => {
-        await new Promise((r) => setTimeout(r, probeDelay))
+        clock += steps.probeAdvance
         return BLANK_DOCUMENT
       },
-      onGoto: (_url, options, _attempt, harness) => {
-        harness.emit('request', fakeRequest('document'))
-        return pendingUntilTimeout(options)
+      onGoto: (_url, options, attempt, harness) => {
+        if (attempt === 1) {
+          harness.emit('request', fakeRequest('document'))
+          return pendingUntilTimeout(options)
+        }
+        return Promise.reject(timeoutError(options?.timeout ?? 0))
       },
     })
 
     await expect(
       navigateWith(
         fake.page,
-        [TARGET_URL, { timeout: callerTimeout }],
-        linuxWebKitRuntime({ stallCheckMs: 35, probeTimeoutMs: 50 }),
+        [TARGET_URL, { timeout: steps.callerTimeout }],
+        linuxWebKitRuntime({
+          stallCheckMs: 25,
+          probeTimeoutMs: 50,
+          now: () => clock,
+          readPreview: () => {
+            clock += steps.stallAdvance
+            return serverOkLines()
+          },
+          log: () => {
+            clock += steps.logAdvance
+          },
+        }),
       ),
     ).rejects.toThrow(/Timeout/)
 
-    const elapsed = Date.now() - start
-    expect(fake.calls).toHaveLength(2)
-    expect(fake.calls[1]!.options?.timeout).toBeLessThanOrEqual(callerTimeout - 35 - probeDelay + 5)
-    expect(elapsed).toBeLessThan(callerTimeout + 60)
+    return fake.calls
+  }
+
+  test('deducts probe and diagnostic logging deterministically from the single caller deadline', async () => {
+    const calls = await runClockDeadlineCase({
+      startClock: 1_000,
+      callerTimeout: 100,
+      stallAdvance: 30,
+      probeAdvance: 25,
+      logAdvance: 10,
+    })
+
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.options?.timeout).toBe(100)
+    expect(calls[1]!.options?.timeout).toBe(35)
+  })
+
+  test('refuses to dispatch retry when diagnostic logging exhausts the remaining deadline', async () => {
+    const calls = await runClockDeadlineCase({
+      startClock: 2_000,
+      callerTimeout: 100,
+      stallAdvance: 30,
+      probeAdvance: 55,
+      logAdvance: 15,
+    })
+
+    expect(calls).toHaveLength(1)
+  })
+
+  test('trackDocumentRoutes blocks recovery on intercepted document loads but allows subresource routes', async () => {
+    const fakeDoc = createFakePage({
+      onGoto: (_url, options, _attempt, harness) => {
+        harness.emit('request', fakeRequest('document'))
+        void harness.triggerRoute('document', { referer: options?.referer ?? '' })
+        return pendingUntilTimeout(options)
+      },
+    })
+    trackDocumentRoutes(fakeDoc.page)
+    const docHandler = () => {}
+    await fakeDoc.page.route('/', docHandler)
+    await expect(navigateWith(fakeDoc.page, [TARGET_URL], linuxWebKitRuntime())).rejects.toThrow(
+      /Timeout/,
+    )
+    expect(fakeDoc.calls).toHaveLength(1)
+    await fakeDoc.page.unroute('/', docHandler)
+    expect(fakeDoc.registeredRouteCount()).toBe(0)
+
+    const ok = fakeResponse()
+    const fakeSub = createFakePage({
+      onGoto: async (_url, options, attempt, harness) => {
+        if (attempt === 1) {
+          harness.emit('request', fakeRequest('document'))
+          await harness.triggerRoute('script')
+          return pendingUntilTimeout(options)
+        }
+        return ok
+      },
+    })
+    trackDocumentRoutes(fakeSub.page)
+    await fakeSub.page.route('**/*.js', () => {})
+    const result = await navigateWith(fakeSub.page, [TARGET_URL], linuxWebKitRuntime())
+    expect(result).toBe(ok)
+    expect(fakeSub.calls).toHaveLength(2)
   })
 
   test('falls back to envBrowser when persistent context browser() is null', async () => {

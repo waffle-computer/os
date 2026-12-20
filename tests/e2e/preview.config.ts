@@ -1,4 +1,5 @@
-import { appendFileSync, createWriteStream, mkdirSync } from 'node:fs'
+import { appendFileSync, createWriteStream, mkdirSync, type WriteStream } from 'node:fs'
+import type { ServerResponse } from 'node:http'
 import { dirname } from 'node:path'
 import { mergeConfig, type Plugin } from 'vite'
 import config from '../../vite.config.ts'
@@ -11,6 +12,21 @@ const Platform = {
 
 const logNavCompletions = Boolean(traceLoads) || process.platform === Platform.Linux
 
+function recordPreviewClose(
+  response: ServerResponse,
+  log: WriteStream | undefined,
+  id: number,
+  url: string,
+  navToken: string | undefined,
+): void {
+  const result = response.writableFinished ? response.statusCode : 'aborted'
+  if (navToken) {
+    appendFileSync(previewLog, formatNavCompletion(Date.now(), id, result, url, navToken))
+    return
+  }
+  if (log) log.write(`${Date.now()} ${id} ${result}\n`)
+}
+
 const accessLog: Plugin = {
   name: 'webkit-preview-log',
   configurePreviewServer({ middlewares }) {
@@ -22,14 +38,7 @@ const accessLog: Plugin = {
       const url = request.url ?? '/'
       const navToken = extractNavToken(request.headers.referer)
       if (log) log.write(`${Date.now()} ${id} ${url}\n`)
-      response.once('close', () => {
-        const result = response.writableFinished ? response.statusCode : 'aborted'
-        if (navToken) {
-          appendFileSync(previewLog, formatNavCompletion(Date.now(), id, result, url, navToken))
-          return
-        }
-        if (log) log.write(`${Date.now()} ${id} ${result}\n`)
-      })
+      response.once('close', () => recordPreviewClose(response, log, id, url, navToken))
       next()
     })
   },

@@ -1,4 +1,4 @@
-import type { Page, Request, Response } from '@playwright/test'
+import type { BrowserContext, Page, Request, Response, Route } from '@playwright/test'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 
@@ -39,6 +39,8 @@ const EventKind = {
 
 type EventKindValue = (typeof EventKind)[keyof typeof EventKind]
 type GotoResult = Awaited<ReturnType<Page['goto']>>
+type RouteHandler = Parameters<Page['route']>[1]
+type RouteTarget = Pick<Page, 'route' | 'unroute'>
 
 interface ObservedEvent {
   readonly time: number
@@ -68,9 +70,91 @@ export interface NavigateRuntime {
   readonly reportAfterMs?: number
   readonly stallCheckMs?: number
   readonly probeTimeoutMs?: number
+  readonly now?: () => number
   readonly readPreview?: (start: number) => readonly string[] | string
   readonly createToken?: () => string
   readonly log?: (...args: unknown[]) => void
+}
+
+const trackedRouteTargets = new WeakSet<object>()
+const documentInterceptions = new WeakMap<object, number>()
+const interceptedTokens = new Set<string>()
+const wrappedHandlers = new WeakMap<object, WeakMap<object, RouteHandler>>()
+
+function handlersFor(target: object): WeakMap<object, RouteHandler> {
+  let map = wrappedHandlers.get(target)
+  if (!map) {
+    map = new WeakMap<object, RouteHandler>()
+    wrappedHandlers.set(target, map)
+  }
+  return map
+}
+
+function recordDocumentInterception(target: object, route: Route): void {
+  const request = route.request()
+  if (request.resourceType() !== ResourceType.Document) return
+  documentInterceptions.set(target, (documentInterceptions.get(target) ?? 0) + 1)
+  const token = extractNavToken(request.headers().referer)
+  if (token) interceptedTokens.add(token)
+}
+
+function wrapRouteHandler(target: object, handler: RouteHandler): RouteHandler {
+  const map = handlersFor(target)
+  const existing = map.get(handler)
+  if (existing) return existing
+  const wrapped: RouteHandler = (route, request) => {
+    recordDocumentInterception(target, route)
+    return handler(route, request)
+  }
+  map.set(handler, wrapped)
+  return wrapped
+}
+
+function patchRouteTarget(target: RouteTarget): void {
+  if (trackedRouteTargets.has(target)) return
+  trackedRouteTargets.add(target)
+  const originalRoute = target.route.bind(target)
+  const originalUnroute = target.unroute.bind(target)
+  target.route = (url, handler, options) =>
+    originalRoute(url, wrapRouteHandler(target, handler), options)
+  target.unroute = (url, handler) =>
+    originalUnroute(url, handler ? (handlersFor(target).get(handler) ?? handler) : undefined)
+}
+
+function isBrowserContext(target: Page | BrowserContext): target is BrowserContext {
+  return 'pages' in target && typeof target.pages === 'function'
+}
+
+/**
+ * Tracks `page.route()` and `context.route()` handlers that intercept `document` requests so
+ * stalled-navigation recovery fails closed whenever a test intercepts the document load (including
+ * handlers that call `route.fetch()` and hold fulfillment).
+ */
+export function trackDocumentRoutes(target: Page | BrowserContext): void {
+  patchRouteTarget(target)
+  if (!isBrowserContext(target)) return
+  for (const page of target.pages()) patchRouteTarget(page)
+  target.on('page', (page) => patchRouteTarget(page))
+}
+
+interface InterceptSnapshot {
+  readonly pageCount: number
+  readonly contextCount: number
+  readonly token: string
+}
+
+function snapshotInterceptions(page: Page, token: string): InterceptSnapshot {
+  return {
+    pageCount: documentInterceptions.get(page) ?? 0,
+    contextCount: documentInterceptions.get(page.context()) ?? 0,
+    token,
+  }
+}
+
+function wasDocumentIntercepted(page: Page, snapshot: InterceptSnapshot): boolean {
+  if (interceptedTokens.has(snapshot.token)) return true
+  if ((documentInterceptions.get(page) ?? 0) > snapshot.pageCount) return true
+  return (documentInterceptions.get(page.context()) ?? 0) > snapshot.contextCount
 }
 
 function previewSince(start: number): string[] | string {
@@ -170,32 +254,32 @@ function formatEvent(event: ObservedEvent): unknown[] {
   return [event.time, event.kind, event.url]
 }
 
-function observe(page: Page, onProgress?: () => void) {
+function observe(page: Page, now: () => number, onProgress?: () => void) {
   const events: ObservedEvent[] = []
   const noteProgress = () => onProgress?.()
   const request = (r: Request) => {
     const resourceType = r.resourceType()
-    events.push({ time: Date.now(), kind: EventKind.Request, detail: resourceType, url: r.url() })
+    events.push({ time: now(), kind: EventKind.Request, detail: resourceType, url: r.url() })
     if (resourceType !== ResourceType.Document) noteProgress()
   }
   const response = (r: Response) => {
-    events.push({ time: Date.now(), kind: EventKind.Response, detail: r.status(), url: r.url() })
+    events.push({ time: now(), kind: EventKind.Response, detail: r.status(), url: r.url() })
     noteProgress()
   }
   const finished = (r: Request) => {
-    events.push({ time: Date.now(), kind: EventKind.Finished, url: r.url() })
+    events.push({ time: now(), kind: EventKind.Finished, url: r.url() })
     noteProgress()
   }
   const failed = (r: Request) => {
-    events.push({ time: Date.now(), kind: EventKind.Failed, detail: r.failure(), url: r.url() })
+    events.push({ time: now(), kind: EventKind.Failed, detail: r.failure(), url: r.url() })
     noteProgress()
   }
   const loaded = () => {
-    events.push({ time: Date.now(), kind: EventKind.Load })
+    events.push({ time: now(), kind: EventKind.Load })
     noteProgress()
   }
   const interactive = () => {
-    events.push({ time: Date.now(), kind: EventKind.DomContentLoaded })
+    events.push({ time: now(), kind: EventKind.DomContentLoaded })
     noteProgress()
   }
   page.on('request', request).on('response', response)
@@ -251,6 +335,7 @@ async function probeDocumentState(
 interface AttemptOptions {
   readonly trace: boolean
   readonly reportAfterMs: number
+  readonly now: () => number
   readonly readPreview: (start: number) => readonly string[] | string
   readonly log: (...args: unknown[]) => void
 }
@@ -289,8 +374,8 @@ async function runAttempt(
 ): Promise<GotoResult> {
   if (!options.trace) return page.goto(...args)
   const [target] = args
-  const start = Date.now()
-  const { events, stop } = observe(page)
+  const start = options.now()
+  const { events, stop } = observe(page, options.now)
   const timer = armPendingReport(page, target, start, events, options)
   try {
     return await page.goto(...args)
@@ -305,6 +390,7 @@ interface GuardedConfig {
   readonly targetPath: string
   readonly previewOrigin: string
   readonly gotoOptions: Parameters<Page['goto']>[1]
+  readonly start: number
   readonly deadline: number | undefined
   readonly stallCheckMs: number
   readonly probeTimeoutMs: number
@@ -312,9 +398,9 @@ interface GuardedConfig {
   readonly attemptOptions: AttemptOptions
 }
 
-function remainingTimeout(deadline: number | undefined): number | undefined {
+function remainingBudget(deadline: number | undefined, now: () => number): number | undefined {
   if (deadline === undefined) return undefined
-  return Math.max(1, deadline - Date.now())
+  return deadline - now()
 }
 
 function withTimeout(
@@ -325,15 +411,45 @@ function withTimeout(
   return { ...gotoOptions, timeout }
 }
 
+interface StallEvidence {
+  readonly state: DocumentState
+  readonly preview: readonly string[] | string
+}
+
+async function verifyStallEvidence(
+  page: Page,
+  events: readonly ObservedEvent[],
+  intercepts: InterceptSnapshot,
+  config: GuardedConfig,
+  isSettled: () => boolean,
+): Promise<StallEvidence | undefined> {
+  if (isSettled() || !isStalledOnClient(page, events) || wasDocumentIntercepted(page, intercepts)) {
+    return undefined
+  }
+  const preview = config.attemptOptions.readPreview(config.start)
+  if (!hasCompletedServerOk(preview, config.targetPath, config.token)) return undefined
+
+  const beforeProbe = remainingBudget(config.deadline, config.attemptOptions.now)
+  const probeBudget =
+    beforeProbe === undefined ? config.probeTimeoutMs : Math.min(config.probeTimeoutMs, beforeProbe)
+  const state = await probeDocumentState(page, probeBudget)
+  if (isSettled() || !isStalledOnClient(page, events) || wasDocumentIntercepted(page, intercepts)) {
+    return undefined
+  }
+  if (!state || state.url !== ABOUT_BLANK || state.navigation.length > 0) return undefined
+  return { state, preview }
+}
+
 async function runGuardedNavigation(page: Page, config: GuardedConfig): Promise<GotoResult> {
-  const { target, targetPath, previewOrigin, gotoOptions, deadline, token, attemptOptions } = config
-  const start = Date.now()
+  const { target, previewOrigin, gotoOptions, start, deadline, token, attemptOptions } = config
+  const { now } = attemptOptions
+  const intercepts = snapshotInterceptions(page, token)
   const result = Promise.withResolvers<GotoResult>()
   let settled = false
   let retrying = false
   let stallTimer: ReturnType<typeof setTimeout> | undefined
 
-  const { events, stop } = observe(page, () => {
+  const { events, stop } = observe(page, now, () => {
     clearTimeout(stallTimer)
     stallTimer = undefined
   })
@@ -344,17 +460,17 @@ async function runGuardedNavigation(page: Page, config: GuardedConfig): Promise<
     stallTimer = undefined
     clearTimeout(reportTimer)
     stop()
+    interceptedTokens.delete(token)
   }
 
-  const attempt1Timeout = remainingTimeout(deadline)
+  const initialBudget = remainingBudget(deadline, now)
   const attempt1Options = {
     ...gotoOptions,
     referer: `${previewOrigin}${NAV_TOKEN_PATH}${token}`,
-    ...(attempt1Timeout !== undefined ? { timeout: attempt1Timeout } : {}),
+    ...(initialBudget !== undefined ? { timeout: Math.max(1, initialBudget) } : {}),
   }
 
-  const attempt1 = page.goto(target, attempt1Options)
-  void attempt1.then(
+  void page.goto(target, attempt1Options).then(
     (response) => {
       if (retrying || settled) return
       settled = true
@@ -370,35 +486,33 @@ async function runGuardedNavigation(page: Page, config: GuardedConfig): Promise<
   )
 
   const checkStall = async () => {
-    if (settled || !isStalledOnClient(page, events)) return
-    const preview = attemptOptions.readPreview(start)
-    if (!hasCompletedServerOk(preview, targetPath, token)) return
+    const evidence = await verifyStallEvidence(page, events, intercepts, config, () => settled)
+    if (!evidence) return
 
-    const probeBudget =
-      deadline === undefined
-        ? config.probeTimeoutMs
-        : Math.min(config.probeTimeoutMs, deadline - Date.now())
-    const state = await probeDocumentState(page, probeBudget)
-    if (settled || !isStalledOnClient(page, events)) return
-    if (!state || state.url !== ABOUT_BLANK || state.navigation.length > 0) return
+    const beforeLog = remainingBudget(deadline, now)
+    if (beforeLog !== undefined && beforeLog <= 0) return
 
-    const retryBudget = deadline === undefined ? undefined : deadline - Date.now()
-    if (retryBudget !== undefined && retryBudget <= 0) return
-
-    retrying = true
-    cleanupAttempt1()
     const diagnostic = {
       target,
-      elapsedMs: Date.now() - start,
+      elapsedMs: now() - start,
       events: events.map(formatEvent),
-      document: state,
-      preview,
+      document: evidence.state,
+      preview: evidence.preview,
     }
     attemptOptions.log(
       'Retrying stalled Linux WebKit provisional navigation once',
       JSON.stringify(diagnostic),
     )
 
+    // Recheck deadline and state immediately before dispatch after both probe and logging.
+    const retryBudget = remainingBudget(deadline, now)
+    if (retryBudget !== undefined && retryBudget <= 0) return
+    if (settled || !isStalledOnClient(page, events) || wasDocumentIntercepted(page, intercepts)) {
+      return
+    }
+
+    retrying = true
+    cleanupAttempt1()
     const retryArgs: Parameters<Page['goto']> = [
       target,
       withTimeout(gotoOptions, retryBudget === undefined ? undefined : Math.max(1, retryBudget)),
@@ -438,10 +552,11 @@ export async function navigateWith(
   const reportAfterMs = runtime.reportAfterMs ?? REPORT_AFTER_MS
   const stallCheckMs = runtime.stallCheckMs ?? STALL_CHECK_MS
   const probeTimeoutMs = runtime.probeTimeoutMs ?? DOCUMENT_PROBE_TIMEOUT_MS
+  const now = runtime.now ?? Date.now
   const readPreview = runtime.readPreview ?? previewSince
   const createToken = runtime.createToken ?? defaultToken
   const log = runtime.log ?? console.log
-  const attemptOptions: AttemptOptions = { trace, reportAfterMs, readPreview, log }
+  const attemptOptions: AttemptOptions = { trace, reportAfterMs, now, readPreview, log }
 
   const [target, gotoOptions] = args
   const targetPath = resolvePreviewTarget(target, previewOrigin)
@@ -456,12 +571,14 @@ export async function navigateWith(
 
   if (!canRecover) return runAttempt(page, args, attemptOptions)
 
-  const deadline = callerTimeout === 0 ? undefined : Date.now() + callerTimeout
+  const start = now()
+  const deadline = callerTimeout === 0 ? undefined : start + callerTimeout
   return runGuardedNavigation(page, {
     target,
     targetPath,
     previewOrigin,
     gotoOptions,
+    start,
     deadline,
     stallCheckMs,
     probeTimeoutMs,
