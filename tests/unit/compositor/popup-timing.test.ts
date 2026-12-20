@@ -64,6 +64,11 @@ describe('a popup that its client opens', () => {
 
     test('goes where its client asked last', async () => {
       await askEarly(reposition(1, 30, 20), reposition(2, 40, 60))
+      // The initial configure can arrive before either requested placement.
+      await page().until(
+        () => toldPlaces(page()).length >= 3,
+        () => 'both popup repositions',
+      )
       const { x, y } = OPENED_AT
       expect(toldPlaces(page()).at(-1)).toEqual({ x: x + 40, y: y + 60 })
       expect(eventsOf(page(), Id.ChildRole, XdgPopupEvent.Repositioned)).toEqual([[1], [2]])
