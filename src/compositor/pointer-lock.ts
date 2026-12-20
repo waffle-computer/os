@@ -99,6 +99,10 @@ export class PointerLockController {
     signal.addEventListener('abort', () => this.#stopAllDocs(), { once: true })
   }
 
+  get busy(): boolean {
+    return Boolean(this.#active ?? this.#pending ?? this.#abandoned.size)
+  }
+
   get activeTarget(): PointerLockTarget | null {
     return this.#active?.target ?? null
   }

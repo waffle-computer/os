@@ -1,7 +1,7 @@
 import type { RelativeMotion } from './pointer-constraints'
 import { eventMicroseconds } from './pointer-lock'
 import { WlPointerAxis, WlPointerAxisSource, WlPointerButtonState } from './protocol/enums'
-import type { SurfaceHit } from './surface-tree'
+import type { SurfaceHit } from './tree/surface-tree'
 import {
   WorkerInType,
   type HitTarget,
@@ -39,6 +39,7 @@ const PointerEventName = {
   Leave: 'pointerleave',
   Wheel: 'wheel',
   PageHide: 'pagehide',
+  Blur: 'blur',
 } as const
 
 function isLiveDocument(doc: Document, hiding: WeakSet<Document>): boolean {
@@ -338,6 +339,8 @@ export class SurfaceInput {
   readonly #contacts: TouchContactSeat
   /** Live touches on this root, keyed by local browser pointer ID. */
   readonly #touches = new Map<number, LiveTouchContact>()
+  readonly #lifetime = new AbortController()
+  #pressed = false
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
   /** The focused surface went away. No other surface gets the rest of a drag. */
@@ -360,13 +363,49 @@ export class SurfaceInput {
     // The client scrolls its own content, and the browser cancels every touch that it pans with.
     element.style.touchAction = 'none'
     // `pointerover` also fires for a still pointer when the canvas under it changes.
-    this.#on(PointerEventName.Over, (event) => void this.#updateFocus(event, isHeld(event)), ignore)
+    this.#on(
+      PointerEventName.Over,
+      (event) => {
+        if (!isHeld(event)) this.#pressed = false
+        void this.#updateFocus(event, isHeld(event))
+      },
+      ignore,
+    )
     this.#on(PointerEventName.Move, this.#pointerMove, this.#touchMove)
     this.#on(PointerEventName.Down, this.#pointerDown, this.#touchDown)
     this.#on(PointerEventName.Up, this.#pointerUp, this.#touchUp)
-    this.#on(PointerEventName.Cancel, ignore, this.#touchCancel)
+    this.#on(
+      PointerEventName.Cancel,
+      () => {
+        this.#pressed = false
+      },
+      this.#touchCancel,
+    )
     this.#on(PointerEventName.Leave, () => void this.#setFocus(null), ignore)
-    element.addEventListener(PointerEventName.Wheel, this.#wheel, { passive: true })
+    const signal = this.#lifetime.signal
+    element.addEventListener(PointerEventName.Wheel, this.#wheel, { passive: true, signal })
+    const doc = element.ownerDocument
+    doc.addEventListener(
+      PointerEventName.Up,
+      (event) => {
+        if (event.pointerType !== TOUCH_POINTER && !isHeld(event)) this.#pressed = false
+      },
+      { capture: true, signal },
+    )
+    doc.addEventListener(
+      PointerEventName.Cancel,
+      (event) => {
+        if (event.pointerType !== TOUCH_POINTER) this.#pressed = false
+      },
+      { capture: true, signal },
+    )
+    doc.defaultView?.addEventListener(
+      PointerEventName.Blur,
+      () => {
+        this.#pressed = false
+      },
+      { signal },
+    )
   }
 
   get element(): HTMLElement {
@@ -380,6 +419,7 @@ export class SurfaceInput {
       for (const pointerId of input.#touches.keys()) captures.push([input.#element, pointerId])
       input.#touches.clear()
       input.#awaitsPress = true
+      input.#pressed = false
       input.#focus = null
       input.#lostFocus = false
     }
@@ -409,18 +449,33 @@ export class SurfaceInput {
     this.#setFocus(null)
   }
 
+  get held(): boolean {
+    return this.#pressed || this.#touches.size > 0
+  }
+
+  retire(): void {
+    this.#pressed = false
+    this.leave()
+    this.loseTouches()
+    this.#lifetime.abort()
+  }
+
   #on(
     type: SurfacePointerEvent,
     pointer: (event: PointerEvent) => void,
     touch: (event: PointerEvent) => void,
   ): void {
-    this.#element.addEventListener(type, (event) => {
-      if (!this.#surfaces.acceptsInput()) return
-      if (event.pointerType === TOUCH_POINTER) return touch(event)
-      if (type === PointerEventName.Down) this.#awaitsPress = false
-      if (this.#awaitsPress && (isHeld(event) || type === PointerEventName.Up)) return
-      pointer(event)
-    })
+    this.#element.addEventListener(
+      type,
+      (event) => {
+        if (!this.#surfaces.acceptsInput()) return
+        if (event.pointerType === TOUCH_POINTER) return touch(event)
+        if (type === PointerEventName.Down) this.#awaitsPress = false
+        if (this.#awaitsPress && (isHeld(event) || type === PointerEventName.Up)) return
+        pointer(event)
+      },
+      { signal: this.#lifetime.signal },
+    )
   }
 
   #pointOf(event: MouseEvent): { x: number; y: number } {
@@ -489,7 +544,9 @@ export class SurfaceInput {
   }
 
   readonly #pointerMove = (event: PointerEvent): void => {
-    this.#track(event, isHeld(event), {
+    const held = isHeld(event)
+    if (!held) this.#pressed = false
+    this.#track(event, held, {
       utimeUs: eventMicroseconds(event.timeStamp),
       dx: event.movementX,
       dy: event.movementY,
@@ -497,7 +554,9 @@ export class SurfaceInput {
   }
 
   readonly #pointerDown = (event: PointerEvent): void => {
-    if (this.#track(event, false)) this.#button(event, WlPointerButtonState.Pressed)
+    if (!this.#track(event, false)) return
+    this.#pressed = true
+    this.#button(event, WlPointerButtonState.Pressed)
   }
 
   #motion(event: MouseEvent, focus: InputHit, relative?: RelativeMotion): void {
@@ -517,7 +576,8 @@ export class SurfaceInput {
     if (this.#focus && this.#track(event, true)) {
       this.#button(event, WlPointerButtonState.Released)
     }
-    if (!isHeld(event)) this.#track(event, false)
+    this.#pressed = isHeld(event)
+    if (!this.#pressed) this.#track(event, false)
   }
 
   #button(event: PointerEvent, state: number): void {
@@ -630,8 +690,10 @@ export class SurfaceInput {
   }
 
   readonly #wheel = (event: WheelEvent): void => {
-    if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && isHeld(event))) return
-    if (!this.#track(event, isHeld(event))) return
+    const held = isHeld(event)
+    if (!held) this.#pressed = false
+    if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && held)) return
+    if (!this.#track(event, held)) return
     this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
     this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
   }

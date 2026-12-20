@@ -75,7 +75,10 @@ function copyPixels(memory: Uint32Array, { offset, stride, rects }: PixelRead) {
  * `page` gets each message as the worker sends it. Without one, every commit shows at once, unless
  * `holdCommits` keeps them on the page until `finishCommits`.
  */
-export function createReadGate(page?: (message: WorkerOutMessage) => void) {
+export function createReadGate(
+  page?: (message: WorkerOutMessage) => void,
+  options: { readonly stationary?: boolean; readonly webGpuCapable?: boolean } = {},
+) {
   const listener = new MessageChannel()
   const readRects = new MessageChannel()
   const emitted: WorkerOutMessage[] = []
@@ -158,6 +161,7 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
   session.handleMessage({
     type: WorkerInType.Init,
     webGpuCapable: true,
+    ...options,
     listenerPort: listener.port2,
     readRectsPort: readRects.port2,
     output: DEFAULT_OUTPUT_CONFIG,
@@ -173,14 +177,14 @@ export function createReadGate(page?: (message: WorkerOutMessage) => void) {
     }
   }
 
-  function connect(client: number): void {
+  function connect(client: number, graphicsEligible = true): void {
     inbox.set(client, [])
     sent.set(client, [])
     listener.port1.postMessage({
       op: 'accepted',
       client,
       generation: 1,
-      graphicsEligible: true,
+      graphicsEligible,
       credentials: { pid: pidOf(client), uid: 1000, gid: 1000 },
     })
   }

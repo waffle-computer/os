@@ -61,6 +61,7 @@ export const WorkerInType = {
 
 export const WorkerOutType = {
   Ready: 'ready',
+  StationaryProbe: 'stationary-probe',
   InputResumed: 'input-resumed',
   GpuBind: 'gpu-bind',
   GpuUnbind: 'gpu-unbind',
@@ -182,6 +183,7 @@ export type WorkerInMessage =
   | {
       readonly type: typeof WorkerInType.Init
       readonly webGpuCapable?: boolean
+      readonly stationary?: boolean
       readonly listenerPort: MessagePort
       readonly readRectsPort: MessagePort
       readonly output: OutputConfig
@@ -318,7 +320,24 @@ export type WorkerInMessage =
   | { readonly type: typeof WorkerInType.CommitDone; readonly commitId: number }
   | { readonly type: typeof WorkerInType.Dispose }
 
+export const StationaryPhase = {
+  Read: 'read',
+  Pixels: 'pixels',
+  Pass: 'pass',
+  Done: 'done',
+} as const
+
+export interface StationaryProbe {
+  readonly type: typeof WorkerOutType.StationaryProbe
+  readonly phase: (typeof StationaryPhase)[keyof typeof StationaryPhase]
+  /** Same value as commitId. Only actual updates carry commitId and require an acknowledgement. */
+  readonly updateId: number
+  readonly surfaces: readonly (InputTarget & { readonly commitSeq: number })[]
+  readonly bytes: number
+}
+
 export type WorkerOutMessage =
+  | StationaryProbe
   | { readonly type: typeof WorkerOutType.InputResumed }
   | (GpuTarget & { readonly type: typeof WorkerOutType.GpuBind })
   | (GpuKey & { readonly type: typeof WorkerOutType.GpuUnbind })

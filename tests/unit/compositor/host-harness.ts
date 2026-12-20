@@ -139,6 +139,8 @@ export interface HostHarnessOptions extends Pick<
   readonly onCommitDone?: (commitId: number) => void
   /** Hears that the host has another message for the worker. */
   readonly onPosted?: (message: WorkerInMessage) => void
+  readonly wm?: Partial<CompositorWmPort>
+  readonly onFocusChanged?: (id: string | null) => void
   /** Leaves the windows to the real window manager. Without it, they all open at `windowsAt`. */
   readonly hasDesktop?: boolean
 }
@@ -163,7 +165,10 @@ export function createHostHarness(
     {
       configure: (configure) => hostRef.current?.handleWindowConfigure(configure),
       // Every window that opens gets the focus, and the window manager draws it right then.
-      focusChanged: () => drawWindows(),
+      focusChanged: (id) => {
+        drawWindows()
+        options.onFocusChanged?.(id)
+      },
       focusRefreshed: () => desktop?.draw(),
       closeRequested: (id) => {
         hostRef.current?.handleWindowCloseRequested(id)
@@ -202,6 +207,7 @@ export function createHostHarness(
       const { windowDrift } = harness
       return { now: { x, y }, atRest: { x: x - windowDrift.x, y: y - windowDrift.y } }
     },
+    ...options.wm,
   }
 
   let onGpuClientOpen: ((client: DisplayHostGpuClient) => void) | null = null

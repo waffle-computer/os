@@ -6,7 +6,7 @@ import {
   type CommittedSurface,
   type FrameExtent,
   type Placement,
-} from '../../../src/compositor/surface-tree'
+} from '../../../src/compositor/tree/surface-tree'
 import type { Size } from '../../../src/wm'
 
 const CONNECTION = 1
@@ -173,6 +173,16 @@ describe('what is remembered', () => {
     show(2)
     trees.forgetConnection(CONNECTION)
     expect([1, 2].map((id) => trees.isLive(keyOf(id)))).toEqual([false, false])
+  })
+
+  test('does not accumulate retired keys across announce and forget churn on the default path', () => {
+    for (let incarnation = 1; incarnation <= 1000; incarnation++) {
+      const k = `${CONNECTION}:99:${incarnation}`
+      trees.announce(k)
+      trees.forget(k)
+    }
+    expect(trees.isLive(`${CONNECTION}:99:1000`)).toBe(false)
+    expect(trees.retiredCount).toBe(0)
   })
 })
 

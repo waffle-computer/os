@@ -56,6 +56,10 @@ export class SessionRestore {
     this.#relocate = relocate
   }
 
+  get pending(): boolean {
+    return this.#windows.size > 0 || this.#tiling.size > 0
+  }
+
   install(snapshot: WmStateSnapshot): void {
     this.discard()
     for (const win of snapshot.windows) this.#windows.set(win.restoreKey, win)
