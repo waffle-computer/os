@@ -270,3 +270,40 @@ test('prepareImage failure aborts overlapped observeLoad warmup signal cleanly',
   expect(warmupSignal?.aborted).toBe(true)
   await session.close()
 })
+
+test('network warmup waits for filesystem.ready() before starting during openWorkspace', async () => {
+  const readyGate = Promise.withResolvers<void>()
+  const { session, runtime } = fixture()
+  const originalReady = runtime.filesystem.ready.bind(runtime.filesystem)
+  const originalNetwork = runtime.network.bind(runtime)
+  let networkStarted = false
+  let readyResolved = false
+  let networkSawReady = false
+
+  runtime.filesystem.ready = async () => {
+    await readyGate.promise
+    await originalReady()
+    readyResolved = true
+  }
+  runtime.network = () => {
+    networkStarted = true
+    networkSawReady = readyResolved
+    return originalNetwork()
+  }
+
+  try {
+    const opening = session.open()
+    await Promise.resolve()
+    await Bun.sleep(0)
+    expect(networkStarted).toBe(false)
+
+    readyGate.resolve()
+    await opening
+    expect(session.state.phase).toBe(Phase.Ready)
+    expect(networkStarted).toBe(true)
+    expect(networkSawReady).toBe(true)
+  } finally {
+    readyGate.resolve()
+    await session.close()
+  }
+})

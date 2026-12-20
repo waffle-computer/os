@@ -168,7 +168,6 @@ async function ensureRuntimeDirectory(runtime: Runtime): Promise<void> {
 
 export interface WaylandRuntimePrefetch {
   readonly network?: Promise<RuntimeNetwork>
-  readonly display?: Promise<RuntimeDisplay>
 }
 
 function openNetwork(
@@ -219,7 +218,7 @@ export async function openWaylandRuntime(
 
   let closed = false
   let closing: Promise<void> | undefined
-  let raw: Promise<RuntimeDisplay> | undefined = prefetched?.display
+  let raw: Promise<RuntimeDisplay> | undefined
   let displayPromise: Promise<DisplayHost> | undefined
   let policy: GraphicsSession | undefined
   const surfaces = new WeakMap<DisplayHostSurface, DisplaySurface>()
