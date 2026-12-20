@@ -81,9 +81,14 @@ export function bindModeLayer(wm: ShellWm, template: LayerEntry, signal: AbortSi
 }
 
 /** Automatic focus handoffs leave host editors and controls outside the shell alone. */
-export function mayTakeFocus({ main, console }: Pick<ShellUiContext, 'main' | 'console'>): boolean {
-  if (modeEditor(main.ownerDocument)) return false
-  const { activeElement, body } = main.ownerDocument
+export function mayTakeFocus(
+  { main, console }: Pick<ShellUiContext, 'main' | 'console'>,
+  doc = main.ownerDocument,
+): boolean {
+  if (modeEditor(doc)) return false
+  // Only the opener shares its document with controls outside the desktop.
+  if (doc !== main.ownerDocument) return true
+  const { activeElement, body } = doc
   return (
     !activeElement ||
     activeElement === body ||

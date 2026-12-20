@@ -430,8 +430,14 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#compositor?.handleWindowConfigure(configure)
   }
 
+  #mayTakeFocus(id: string | null): boolean {
+    const { roots } = this.options
+    const doc = id === null ? undefined : this.#wm.views.mountOf(id)?.ownerDocument
+    return mayTakeFocus(roots, doc)
+  }
+
   focusChanged(focusedId: string | null, explicit: boolean): void {
-    const takeFocus = explicit || mayTakeFocus(this.options.roots)
+    const takeFocus = explicit || this.#mayTakeFocus(focusedId)
     this.#compositor?.handleWindowFocusChanged(focusedId, takeFocus)
     if (!this.#terminals) return
     if (focusedId === null) this.#ui?.focusCleared(takeFocus)
@@ -440,7 +446,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   focusRefreshed(focusedId: string, explicit: boolean): void {
-    if (explicit || mayTakeFocus(this.options.roots)) this.#restoreDomFocus(focusedId)
+    if (explicit || this.#mayTakeFocus(focusedId)) this.#restoreDomFocus(focusedId)
   }
 
   #closePrompt(id: string): void {

@@ -36,6 +36,7 @@ export class DesktopUi implements ShellUi {
   readonly #topBar: Controls<DesktopModel>
   readonly #launcher: Launcher
   readonly #windows: DesktopWindows
+  readonly #otherBars = new Set<() => void>()
   readonly #panel: ConsolePanel
   readonly #panelControls?: Controls<DesktopModel>
   readonly #hint: Controls<DesktopModel>
@@ -124,7 +125,8 @@ export class DesktopUi implements ShellUi {
         if (!lifetime.aborted) this.ctx.fail(error)
       }
     }
-    this.ctx.wm.engine.frame.subscribe(render, lifetime)
+    this.#otherBars.add(render)
+    lifetime.addEventListener('abort', () => this.#otherBars.delete(render), { once: true })
     choices.observe(render)
     render()
   }
@@ -328,7 +330,8 @@ export class DesktopUi implements ShellUi {
     const id = output.recentIds[0]
     const front = id === undefined ? undefined : frame.windows.get(id)
     const focused = choices ? front : selected
-    const progress = this.#readiness === ShellReadiness.Starting ? this.#status : ''
+    const starting = this.#readiness === ShellReadiness.Starting && (!choices || selected === front)
+    const progress = starting ? this.#status : ''
     return {
       secondaryName: secondary?.name,
       destinations: choices?.current(id),
@@ -356,8 +359,10 @@ export class DesktopUi implements ShellUi {
 
   #render(): void {
     if (this.ctx.signal.aborted) return
+    const main = this.ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
+    if (main?.presentation === Presentation.Single) this.#windows.close()
+    if (this.ctx.signal.aborted) return
     const model = this.#model()
-    if (model.phone) this.#windows.close()
     if (this.#hint.slot.hidden === model.empty) this.#hint.slot.hidden = !model.empty
     const panel = this.#panelControls
     if (panel && panel.slot.hidden === model.panelOpen) panel.slot.hidden = !model.panelOpen
@@ -366,6 +371,7 @@ export class DesktopUi implements ShellUi {
       this.#launcher.update(model)
       this.#hint.update(model)
       panel?.update(model)
+      for (const render of this.#otherBars) render()
     } catch (error) {
       this.ctx.fail(error)
     }
