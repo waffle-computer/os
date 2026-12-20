@@ -27,9 +27,11 @@ function requestUrl(input: Parameters<typeof fetch>[0]): string {
 function trackFetches(
   app: ReturnType<typeof programs>,
   heldNames: ReadonlySet<string>,
+  failedNames: ReadonlySet<string> = new Set(),
 ): {
   readonly started: string[]
-  release(): void
+  release(name?: string): void
+  waitStarted(name: string): Promise<void>
 } {
   const nameByUrl = new Map<string, string>()
   for (const unit of app.platform.image.units) {
@@ -39,6 +41,7 @@ function trackFetches(
     nameByUrl.set(descriptor.url, key)
   }
   const gates = new Map(Array.from(heldNames, (name) => [name, Promise.withResolvers<void>()]))
+  const arrivals = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>()
   const started: string[] = []
   const native = globalThis.fetch
   const intercepted = async (...args: Parameters<typeof native>) => {
@@ -46,6 +49,8 @@ function trackFetches(
     const label = nameByUrl.get(url)
     if (label) {
       started.push(label)
+      arrivals.get(label)?.resolve()
+      if (failedNames.has(label)) return new Response('missing', { status: 404 })
       const gate = gates.get(label)
       if (gate) await gate.promise
     }
@@ -57,8 +62,21 @@ function trackFetches(
   activeSpies.add(spy)
   return {
     started,
-    release() {
+    release(name?: string) {
+      if (name !== undefined) {
+        gates.get(name)?.resolve()
+        return
+      }
       for (const gate of gates.values()) gate.resolve()
+    },
+    async waitStarted(name: string) {
+      if (started.includes(name)) return
+      let arrival = arrivals.get(name)
+      if (!arrival) {
+        arrival = Promise.withResolvers<void>()
+        arrivals.set(name, arrival)
+      }
+      await arrival.promise
     },
   }
 }
@@ -106,11 +124,15 @@ test('publishing a payload waits for independent fills to drain', () => {
 
 async function openDeferredProvision(
   units: readonly string[],
-  options: { readonly held?: readonly string[]; readonly stdlib?: boolean } = {},
+  options: {
+    readonly held?: readonly string[]
+    readonly failed?: readonly string[]
+    readonly stdlib?: boolean
+  } = {},
 ) {
   const app = programs(...units)
   if (options.stdlib) setPayloadUrl(app.platform.image, PYTHON_STDLIB_KEY, archiveUrl)
-  const fetches = trackFetches(app, new Set(options.held ?? []))
+  const fetches = trackFetches(app, new Set(options.held ?? []), new Set(options.failed ?? []))
   await app.session.open()
   expect(app.session.state.phase).toBe(Phase.Ready)
   expect(app.session.console.readiness).toBe(ShellReadiness.Starting)
@@ -247,6 +269,86 @@ test('reopening creates a fresh attempt whose background provisioning stays gate
     expect(await ctx.app.session.console.ready).toBe(ShellReadiness.Ready)
     await waitForInstalled(ctx.app.session, 2)
     expect(ctx.fetches.started.toSorted()).toEqual(['cat', 'grep'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+async function startPythonDemandAcrossReadiness(
+  ctx: Awaited<ReturnType<typeof openDeferredProvision>>,
+): Promise<{ readonly read: Promise<void> }> {
+  const read = ctx.app.lazyCalls[0]!.materialize('/Lib/os.py', new AbortController().signal)
+  await ctx.fetches.waitStarted(PYTHON_STDLIB_KEY)
+  ctx.app.boots[0]!.consoleHandle.pushOutput(PROMPT)
+  expect(await ctx.app.session.console.ready).toBe(ShellReadiness.Ready)
+  await ctx.fetches.waitStarted('cat')
+  return { read }
+}
+
+test('in-flight payload demand completes across readiness while priority fetch stays held', async () => {
+  const ctx = await openDeferredProvision([PYTHON, 'cat', 'grep'], {
+    held: [PYTHON_STDLIB_KEY, 'cat'],
+    stdlib: true,
+  })
+  try {
+    const { read } = await startPythonDemandAcrossReadiness(ctx)
+
+    // Release python stdlib while `cat` remains held: the lazy read must complete immediately.
+    ctx.fetches.release(PYTHON_STDLIB_KEY)
+    await read
+    const statusWhileHeld = await ctx.app.session.status()
+    expect(statusWhileHeld.installed).toBeGreaterThanOrEqual(1)
+    expect(ctx.app.session.listPrograms().find((item) => item.name === 'cat')?.state.kind).toBe(
+      'pending',
+    )
+
+    ctx.fetches.release('cat')
+    await waitForInstalled(ctx.app.session, 3)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('failed priority fetch after readiness never deadlocks in-flight payload demand or remaining queue', async () => {
+  const ctx = await openDeferredProvision([PYTHON, 'cat', 'grep'], {
+    held: [PYTHON_STDLIB_KEY],
+    failed: ['cat'],
+    stdlib: true,
+  })
+  try {
+    const { read } = await startPythonDemandAcrossReadiness(ctx)
+    await flushTurns()
+
+    ctx.fetches.release(PYTHON_STDLIB_KEY)
+    await read
+    await waitForInstalled(ctx.app.session, 2)
+    expect(await ctx.app.session.status()).toMatchObject({ installed: 2, failed: 1, pending: 0 })
+    expect(ctx.app.session.listPrograms().find((item) => item.name === 'cat')?.state.kind).toBe(
+      'failed',
+    )
+    expect(ctx.app.session.listPrograms().find((item) => item.name === 'grep')?.state.kind).toBe(
+      'installed',
+    )
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('cancelled pre-prompt request whose fetch stays held never stalls an unrelated payload demand', async () => {
+  const ctx = await openDeferredProvision([PYTHON, 'cat'], {
+    held: ['cat'],
+    stdlib: true,
+  })
+  try {
+    const cancel = new AbortController()
+    const catInstall = ctx.app.session.installProgram('cat', cancel.signal)
+    await ctx.fetches.waitStarted('cat')
+    cancel.abort()
+    await expect(catInstall).rejects.toThrow()
+
+    // `cat` fetch is still held; demanding python's payload must still complete immediately.
+    await ctx.app.lazyCalls[0]!.materialize('/Lib/os.py', new AbortController().signal)
+    expect(await ctx.app.session.status()).toMatchObject({ installed: 1, pending: 1, failed: 0 })
   } finally {
     await ctx.close()
   }
