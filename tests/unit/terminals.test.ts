@@ -888,7 +888,7 @@ for (const primary of [true, false]) {
   })
 }
 
-test.each(['idle', 'ime', 'held'])(
+test.each(['idle', 'ime', 'held', 'ending', 'retained', 'refocused'])(
   'promoted console retires %s input with its old grant',
   async (state) => {
     const { session, terminals, screens, grant, presence, doc } = await mirrorHost(true)
@@ -899,14 +899,23 @@ test.each(['idle', 'ime', 'held'])(
       release.resolve()
       await settled()
       expect(doc.activeElement).toBe(field)
-      if (state === 'ime') field.dispatchEvent(new FakeEvent('compositionstart'))
+      if (state === 'ime' || state === 'ending' || state === 'refocused')
+        field.dispatchEvent(new FakeEvent('compositionstart'))
+      if (state === 'ending') field.dispatchEvent(new FakeEvent('compositionend'))
+      if (state === 'retained') field.value = 'old'
+      if (state === 'refocused') {
+        field.dispatchEvent(new FakeEvent('keydown', { code: 'AltLeft' }))
+        field.blur()
+        field.dispatchEvent(new FakeEvent('blur'))
+        field.focus()
+      }
       if (state === 'held')
         field.dispatchEvent(new FakeEvent('keydown', { ctrlKey: true, keyCode: 86, code: 'KeyV' }))
       const opening = changed(session, () => session.state.phase === Phase.Booting)
       presence.rejoin()
       await opening
       terminals.leaveFollowing()
-      expect(doc.activeElement).toBe(state === 'idle' ? field : null)
+      expect(doc.activeElement).toBe(state === 'idle' || state === 'refocused' ? field : null)
       expect(field.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
       if (state === 'held') expect(field.dispatchEvent(new FakeEvent('paste'))).toBe(false)
       expect(field.dispatchEvent(new FakeEvent('keyup', { code: 'KeyV' }))).toBe(false)

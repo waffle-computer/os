@@ -1,6 +1,7 @@
 import { isPasteShortcut } from './key-input'
 
 export const FieldEvent = {
+  Blur: 'blur',
   KeyDown: 'keydown',
   KeyUp: 'keyup',
   Paste: 'paste',
@@ -23,7 +24,15 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   let pastePending = false
   let cancelledPaste = false
   let cancelledComposition = false
-  let composing = false
+  // A compositionend can leave Ghostty waiting for a final input event
+  // even when the textarea is empty. Only blur proves that edit retired.
+  let composedSinceBlur = false
+
+  function onBlur() {
+    pressed.clear()
+    composedSinceBlur = false
+  }
+  field.addEventListener(FieldEvent.Blur, onBlur, options)
 
   field.addEventListener(
     FieldEvent.KeyDown,
@@ -55,15 +64,14 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     FieldEvent.CompositionStart,
     (event) => {
       cancelledComposition = !enabled()
-      composing = !cancelledComposition
-      if (cancelledComposition) decline(event)
+      if (cancelledComposition) return decline(event)
+      composedSinceBlur = true
     },
     options,
   )
   field.addEventListener(
     FieldEvent.CompositionEnd,
     (event) => {
-      composing = false
       if (enabled() && !cancelledComposition) return
       decline(event)
       field.value = ''
@@ -84,8 +92,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     retire({ keepIdleFocus = false } = {}) {
       // Blur also interrupts Ghostty's composition and releases held keys.
       // Finish that work while the outgoing input route is still disabled.
-      const blur = !keepIdleFocus || composing || pressed.size > 0
-      composing = false
+      const blur = !keepIdleFocus || composedSinceBlur || pressed.size > 0 || field.value !== ''
       pressed.clear()
       cancelledPaste ||= pastePending
       cancelledComposition = true

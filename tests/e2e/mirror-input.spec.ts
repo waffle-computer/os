@@ -1,6 +1,7 @@
 import { expect, type Page } from '@playwright/test'
 import type { MirroredTerminalOffer } from '../../src/session/session'
 import type { OutputSink } from '../../src/session/terminal-io'
+import { Phase } from '../../src/session/state'
 import { RecoveryBanner } from '../../src/ui/recovery'
 import { ShellMode } from '../../src/wm'
 import { command, rendered, submit } from './console'
@@ -183,6 +184,42 @@ test('a follower waiting notice leaves an outside field focused on reattachment'
   expect(await outside.evaluate((field) => field.value)).toBe('outside')
 })
 
+async function holdPromotion(other: Page, endAtPromotion = false) {
+  const owner = await current(other)
+  // Keep the local parser reset pending while the page already accepts typing.
+  return owner.evaluateHandle(
+    (s, endAt) => {
+      const changed = s.onChange!
+      const field = document.activeElement!
+      // End before final input, in the same task as the handoff. Ghostty
+      // can still have a deferred commit even with an empty DOM field.
+      s.onChange = (state) => {
+        if (state.phase !== endAt) return changed(state)
+        s.onChange = changed
+        field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '旧' }))
+        changed(state)
+      }
+      const probe = s.platform.probeRuntimeSupport
+      const release = Promise.withResolvers<void>()
+      let entered = false
+      s.platform.probeRuntimeSupport = async () => {
+        entered = true
+        await release.promise
+        return probe.call(s.platform)
+      }
+      return {
+        entered: () => entered,
+        resume() {
+          s.onChange = changed
+          s.platform.probeRuntimeSupport = probe
+          release.resolve()
+        },
+      }
+    },
+    endAtPromotion ? Phase.Booting : undefined,
+  )
+}
+
 test('promotion ends a live composition before admitting early console typing', async ({
   page,
   browserName,
@@ -191,25 +228,7 @@ test('promotion ends a live composition before admitting early console typing', 
   await open(page)
   const other = await follower(page, shellUrl('/', ShellMode.Console))
   await mirrorReady(other)
-  const owner = await current(other)
-  // Keep the local parser reset pending while the page already accepts typing.
-  const gate = await owner.evaluateHandle((s) => {
-    const probe = s.platform.probeRuntimeSupport
-    const release = Promise.withResolvers<void>()
-    let entered = false
-    s.platform.probeRuntimeSupport = async () => {
-      entered = true
-      await release.promise
-      return probe.call(s.platform)
-    }
-    return {
-      entered: () => entered,
-      resume() {
-        s.platform.probeRuntimeSupport = probe
-        release.resolve()
-      },
-    }
-  })
+  const gate = await holdPromotion(other)
   const field = other.locator('#console textarea')
   const cdp = await other.context().newCDPSession(other)
   try {
@@ -231,3 +250,37 @@ test('promotion ends a live composition before admitting early console typing', 
   await expect.poll(() => screen(other)).toContain('~ $ echo early\nearly\n~ $')
   expect(await screen(other)).not.toContain('日')
 })
+
+async function typeOldWord(page: Page) {
+  const field = page.locator('#console textarea')
+  const key = { key: 'Unidentified', code: '' }
+  await field.dispatchEvent('keydown', key)
+  await softType(page, 'old')
+  await field.dispatchEvent('keyup', key)
+}
+
+for (const edit of ['pending composition', 'soft keyboard text']) {
+  test(`promotion discards ${edit} before the first new command`, async ({ page }) => {
+    await open(page)
+    const other = await follower(page, shellUrl('/', ShellMode.Console))
+    await mirrorReady(other)
+    const field = other.locator('#console textarea')
+    await expect(field).toBeFocused()
+    const pending = edit === 'pending composition'
+    const gate = await holdPromotion(other, pending)
+    try {
+      if (pending) await field.dispatchEvent('compositionstart', { bubbles: true })
+      else await typeOldWord(other)
+      await expect(field).toHaveValue(pending ? '' : 'old')
+      await page.close()
+      await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
+      await expect(field).toBeFocused()
+      await expect(field).toHaveValue('')
+      await other.keyboard.type('echo first')
+      await other.keyboard.press('Enter')
+    } finally {
+      await gate.evaluate((g) => g.resume())
+    }
+    await expect.poll(() => screen(other)).toContain('~ $ echo first\nfirst\n~ $')
+  })
+}
