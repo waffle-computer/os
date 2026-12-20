@@ -26,6 +26,7 @@ const DEFAULT_UNAVAILABLE_MESSAGE = 'Close this tab and open Waffle OS in a new 
 const DEFAULT_START_FRESH_MESSAGE = 'Site data was cleared. Start fresh in a new page.'
 const DEFAULT_RELOAD_MESSAGE = 'Waffle OS was updated. Reload the page to continue.'
 const DEFAULT_FAILED_MESSAGE = 'Could not reset /home/user.'
+const DEFAULT_CLOSE_FAILED_MESSAGE = 'Could not close the workspace.'
 const SESSION_CLOSED_MESSAGE = 'Session closed. /home/user was not reset.'
 
 const WAIT_FALLBACK_TEXT: Readonly<Record<Wait, string>> = {
@@ -102,13 +103,28 @@ export type ResetViewState =
 
 export interface CleanBootNavigationOptions {
   readonly mode: ShellModeValue
-  readonly session: Pick<BootSession, 'close'> | null
+  readonly session: Pick<BootSession, 'state' | 'close'> | null
   readonly rememberMode: (mode: ShellModeValue) => boolean
   readonly shellParam: string
   readonly href: string
   readonly assign: (url: string) => void
   readonly reload: () => void
   readonly navigate: (action: () => void) => Promise<never>
+}
+
+/** Raised when `session.close()` leaves a close/save error or retained runtime before navigation. */
+export class PostResetCloseError extends Error {
+  readonly sessionState: State
+  readonly unavailable: boolean
+
+  constructor(sessionState: State) {
+    const message = nonEmpty(sessionState.message) ?? DEFAULT_CLOSE_FAILED_MESSAGE
+    const detail = formatResetDetail(sessionState)
+    super(detail ? sentences(message, detail) : message)
+    this.name = 'PostResetCloseError'
+    this.sessionState = sessionState
+    this.unavailable = sessionState.remedy === Remedy.Unavailable
+  }
 }
 
 export interface ResetControllerOptions {
@@ -220,27 +236,69 @@ export function classifyFailedState(state: State): ResetViewState {
   }
 }
 
+function reconcileFailureState(fallbackState: State, currentState?: State): ResetViewState {
+  if (!currentState || currentState === fallbackState) {
+    return classifyFailedState(fallbackState)
+  }
+  if (isCleanClosed(currentState)) {
+    return { stage: ResetStage.Failed, message: SESSION_CLOSED_MESSAGE, tone: AlertTone.Warn }
+  }
+  return classifyFailedState(currentState)
+}
+
 /** Map a ResetOutcome returned by `Session.resetOfflineHome()` onto a Reset view stage. */
-export function classifyResetOutcome(outcome: ResetOutcome): ResetViewState {
+export function classifyResetOutcome(
+  outcome: ResetOutcome,
+  currentState?: State,
+  initialState?: State,
+): ResetViewState {
   if (outcome.kind === ResetOutcomeKind.Reset) {
     return { stage: ResetStage.ResetDone }
   }
   if (outcome.kind === ResetOutcomeKind.Following) {
     return { stage: ResetStage.Following, message: formatFollowingMessage(outcome.state) }
   }
-  return classifyFailedState(outcome.state)
+  const latest = currentState && currentState !== initialState ? currentState : outcome.state
+  return reconcileFailureState(outcome.state, latest)
 }
 
 function isCleanClosed(state: State): boolean {
   return state.phase === Phase.Closed && !state.closing && !state.message && !state.saveError
 }
 
+function nextViewForSessionChange(
+  current: ResetViewState,
+  sessionState: State,
+  inFlight: boolean,
+): ResetViewState | null {
+  if (inFlight) {
+    if (current.stage !== ResetStage.Running) return null
+    const text = progressMessageForState(sessionState)
+    return text && text !== current.message ? { stage: ResetStage.Running, message: text } : null
+  }
+  if (current.stage === ResetStage.Unavailable) {
+    return isCleanClosed(sessionState)
+      ? { stage: ResetStage.Failed, message: SESSION_CLOSED_MESSAGE, tone: AlertTone.Warn }
+      : classifyFailedState(sessionState)
+  }
+  if (current.stage !== ResetStage.ResetFailed) return null
+  if (sessionState.resetFailed || sessionState.closing) return null
+  return isCleanClosed(sessionState)
+    ? { stage: ResetStage.Failed, message: SESSION_CLOSED_MESSAGE, tone: AlertTone.Warn }
+    : classifyFailedState(sessionState)
+}
+
 /**
- * Close any touched Session unconditionally, persist the chosen shell mode, clean the URL,
- * and navigate cleanly (reloading when URL matches to avoid same-document fragment scrolls).
+ * Close any touched Session unconditionally, verify a clean closed state before persisting mode,
+ * clean the URL, and navigate cleanly (reloading when URL matches to avoid fragment scrolls).
  */
 export async function navigatePostResetBoot(options: CleanBootNavigationOptions): Promise<never> {
-  if (options.session) await options.session.close()
+  if (options.session) {
+    await options.session.close()
+    if (!isCleanClosed(options.session.state)) {
+      throw new PostResetCloseError(options.session.state)
+    }
+  }
   const saved = options.rememberMode(options.mode)
   const next = cleanBootUrl(options.href, options.mode, saved, options.shellParam)
   return options.navigate(
@@ -274,30 +332,8 @@ export function createResetController(options: ResetControllerOptions): ResetCon
 
   function handleState(sessionState: State): void {
     if (subView.signal.aborted) return
-    if (inFlight) {
-      if (state.stage !== ResetStage.Running) return
-      const text = progressMessageForState(sessionState)
-      if (text && text !== state.message) {
-        publish({ stage: ResetStage.Running, message: text })
-      }
-      return
-    }
-    if (state.stage === ResetStage.Unavailable) {
-      if (isCleanClosed(sessionState)) {
-        publish({ stage: ResetStage.Failed, message: SESSION_CLOSED_MESSAGE, tone: AlertTone.Warn })
-        return
-      }
-      publish(classifyFailedState(sessionState))
-      return
-    }
-    if (state.stage === ResetStage.ResetFailed) {
-      if (sessionState.resetFailed || sessionState.closing) return
-      if (isCleanClosed(sessionState)) {
-        publish({ stage: ResetStage.Failed, message: SESSION_CLOSED_MESSAGE, tone: AlertTone.Warn })
-        return
-      }
-      publish(classifyFailedState(sessionState))
-    }
+    const next = nextViewForSessionChange(state, sessionState, inFlight)
+    if (next) publish(next)
   }
 
   function attachSession(loaded: BootSession): void {
@@ -315,6 +351,18 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     )
   }
 
+  async function reportLoadError(cause: unknown): Promise<null> {
+    if (subView.signal.aborted) return null
+    if (cause instanceof FailedLoad && (await cause.verified)) {
+      if (!subView.signal.aborted) options.onStaleLoad?.(describe(cause.error))
+      return null
+    }
+    const error = cause instanceof FailedLoad ? cause.error : cause
+    inFlight = false
+    publish({ stage: ResetStage.Failed, message: describe(error) })
+    return null
+  }
+
   async function ensureSession(): Promise<BootSession | null> {
     options.onSessionTouched(session)
     if (session) return session
@@ -325,16 +373,7 @@ export function createResetController(options: ResetControllerOptions): ResetCon
       options.onSessionTouched(loaded)
       return loaded
     } catch (cause) {
-      if (subView.signal.aborted) return null
-      if (cause instanceof FailedLoad && (await cause.verified)) {
-        if (subView.signal.aborted) return null
-        options.onStaleLoad?.(describe(cause.error))
-        return null
-      }
-      const error = cause instanceof FailedLoad ? cause.error : cause
-      inFlight = false
-      publish({ stage: ResetStage.Failed, message: describe(error) })
-      return null
+      return reportLoadError(cause)
     }
   }
 
@@ -347,12 +386,13 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     })
     const active = await ensureSession()
     if (!active || subView.signal.aborted) return
+    const beforeState = active.state
     publish({ stage: ResetStage.Running, message: DEFAULT_RESETTING_TEXT })
     try {
       const outcome = await active.resetOfflineHome()
       if (subView.signal.aborted) return
       inFlight = false
-      publish(classifyResetOutcome(outcome))
+      publish(classifyResetOutcome(outcome, active.state, beforeState))
     } catch (error) {
       if (subView.signal.aborted) return
       inFlight = false
@@ -436,6 +476,10 @@ export function createResetController(options: ResetControllerOptions): ResetCon
     } catch (error) {
       if (subView.signal.aborted) return
       inFlight = false
+      if (error instanceof PostResetCloseError && error.unavailable) {
+        publish(reconcileFailureState(error.sessionState, session?.state ?? error.sessionState))
+        return
+      }
       publish({ stage: previous, bootError: errorText(error) })
     }
   }

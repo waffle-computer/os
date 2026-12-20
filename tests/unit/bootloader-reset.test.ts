@@ -9,7 +9,7 @@ import {
   type BootSessionContext,
 } from '../../src/bootloader/contract'
 import { mountBootMenu } from '../../src/bootloader/menu'
-import { navigatePostResetBoot } from '../../src/bootloader/reset'
+import { navigatePostResetBoot, PostResetCloseError } from '../../src/bootloader/reset'
 import { ResetKeyAction, resolveResetKey } from '../../src/bootloader/reset-view'
 import { FailedLoad, type ObserveLoad } from '../../src/session/load'
 import {
@@ -60,9 +60,14 @@ class FakeBootSession implements BootSession {
     this.onChange?.(state)
   }
 
-  resetOfflineHome(): Promise<ResetOutcome> {
+  async resetOfflineHome(): Promise<ResetOutcome> {
     this.resetCalls++
-    return this.nextReset()
+    const before = this.state
+    const outcome = await this.nextReset()
+    if (this.state === before && outcome.kind === ResetOutcomeKind.Failed) {
+      this.state = outcome.state
+    }
+    return outcome
   }
 
   eraseWorkspace(options?: { readonly boot?: boolean }): Promise<void> {
@@ -161,6 +166,38 @@ function mountMenuWithReset(
   }
 }
 
+function createNavHarness() {
+  let remembered = 0
+  let navigated = 0
+  const boot = (mode: ShellModeValue, session: Pick<BootSession, 'state' | 'close'> | null) =>
+    navigatePostResetBoot({
+      mode,
+      session,
+      rememberMode: () => {
+        remembered++
+        return true
+      },
+      shellParam: SHELL_QUERY_PARAM,
+      href: 'https://waffleos.dev/?boot=menu',
+      assign: () => {
+        navigated++
+      },
+      reload: () => {
+        navigated++
+      },
+      navigate: async (action) => {
+        action()
+        return new Promise<never>(() => {})
+      },
+    })
+  return {
+    boot,
+    onBoot: (mode: ShellModeValue, context: BootSessionContext) => boot(mode, context.session),
+    getRemembered: () => remembered,
+    getNavigated: () => navigated,
+  }
+}
+
 describe('Reset workspace sub-view', () => {
   test('resolveResetKey only allows Escape when unlocked and disables 1-4 digit keys', () => {
     expect(resolveResetKey(BootKey.Escape, true)).toBe(ResetKeyAction.Back)
@@ -246,7 +283,10 @@ describe('Reset workspace sub-view', () => {
     }
 
     // Settle with ResetOutcomeKind.Reset.
-    deferred.resolve({ kind: ResetOutcomeKind.Reset, state: { phase: Phase.Closed, synced: true } })
+    deferred.resolve({
+      kind: ResetOutcomeKind.Reset,
+      state: { phase: Phase.Closed, synced: true },
+    })
     await flushMicrotasks()
 
     expect(allText(root)).toContain('OK: /home/user reset.')
@@ -571,6 +611,163 @@ describe('Reset workspace sub-view', () => {
     retry.handle.dispose()
   })
 
+  test('early runtime release delivering Retry before resetOfflineHome settles unlocks Reset instead of locking Unavailable', async () => {
+    const unavailableState: State = {
+      phase: Phase.Failed,
+      remedy: Remedy.Unavailable,
+      message: 'Close this tab and open Waffle OS in a new tab.',
+      detail: 'Held owner during fs.ready',
+    }
+    const releasedState: State = {
+      phase: Phase.Failed,
+      remedy: Remedy.Retry,
+      message: 'The previous session ended.',
+    }
+    const deferred = Promise.withResolvers<ResetOutcome>()
+    const session = new FakeBootSession()
+    session.nextReset = () => deferred.promise
+
+    const { doc, root, handle } = mountMenuWithReset({ session })
+    pressKey(doc, BootKey.Four)
+    findAction(root, ResetAction.Confirm)!.click()
+    await flushMicrotasks()
+
+    // While resetOfflineHome is still inFlight, owner retention fires Unavailable and releases
+    // into Retry before the older Failed(Unavailable) outcome resolves.
+    session.emit(unavailableState)
+    session.emit(releasedState)
+    deferred.resolve({ kind: ResetOutcomeKind.Failed, state: unavailableState })
+    await flushMicrotasks()
+
+    expect(allText(root)).toContain('The previous session ended.')
+    expect(findAction(root, ResetAction.Retry)).not.toBeNull()
+    expect(findAction(root, ResetAction.Back)).not.toBeNull()
+
+    // Esc is unlocked and returns to the root menu cleanly.
+    const esc = pressKey(doc, BootKey.Escape)
+    expect(esc.defaultPrevented).toBe(true)
+    expect(root.dataset[BootDataset.View]).toBe(BootView.Root)
+    handle.dispose()
+  })
+
+  test('repeated Enter and Space keydowns are prevented before native button activation across Reset and Root', async () => {
+    const session = new FakeBootSession()
+    const { doc, root, bootCalls, handle } = await openAndConfirm(session)
+
+    // After ResetDone settles, Boot Desktop is focused; repeated Enter/Space must be suppressed.
+    const bootBtn = findAction(root, ResetAction.BootDesktop)!
+    expect(doc.activeElement).toBe(bootBtn)
+    expect(pressKey(doc, BootKey.Enter, { repeat: true }).defaultPrevented).toBe(true)
+    expect(pressKey(doc, BootKey.Space, { repeat: true }).defaultPrevented).toBe(true)
+    expect(bootCalls).toEqual([])
+
+    // In root menu, repeated Enter/Space/digit activations are also suppressed.
+    findAction(root, ResetAction.Back)!.click()
+    expect(root.dataset[BootDataset.View]).toBe(BootView.Root)
+    expect(pressKey(doc, BootKey.Enter, { repeat: true }).defaultPrevented).toBe(true)
+    expect(pressKey(doc, BootKey.One, { repeat: true }).defaultPrevented).toBe(true)
+    expect(bootCalls).toEqual([])
+    handle.dispose()
+  })
+
+  test('boot from Root and Reset stays safe on resolved close errors and locks retained owners until release', async () => {
+    // 1. Partial reset -> Close session resolves with disposal error -> Back -> Root boot
+    const errorSession = new FakeBootSession()
+    const closeErrorState: State = {
+      phase: Phase.Closed,
+      message: 'Could not close the workspace.',
+      detail: 'Disposal failed',
+    }
+    errorSession.nextReset = async () => ({
+      kind: ResetOutcomeKind.Failed,
+      state: { phase: Phase.Failed, resetFailed: true, message: 'Partial unlink.' },
+    })
+    errorSession.nextClose = async () => {
+      errorSession.state = closeErrorState
+    }
+
+    const nav = createNavHarness()
+    const first = mountMenuWithReset({ session: errorSession, onBoot: nav.onBoot })
+    pressKey(first.doc, BootKey.Four)
+    findAction(first.root, ResetAction.Confirm)!.click()
+    await flushMicrotasks()
+    findAction(first.root, ResetAction.CloseSession)!.click()
+    await flushMicrotasks()
+    findAction(first.root, ResetAction.Back)!.click()
+    expect(first.root.dataset[BootDataset.View]).toBe(BootView.Root)
+
+    // Attempting to boot Console from Root must neither persist nor navigate.
+    pressKey(first.doc, BootKey.Two)
+    await flushMicrotasks()
+    expect(nav.getRemembered()).toBe(0)
+    expect(nav.getNavigated()).toBe(0)
+    expect(allText(first.root)).toContain('Boot failed: Could not close the workspace.')
+    // DEFAULT badge must remain on Desktop since rememberMode never ran.
+    const desktopRow = first.root.findFirst((el) => el.dataset[BootDataset.Target] === 'desktop')!
+    expect(allText(desktopRow)).toContain('DEFAULT')
+    first.handle.dispose()
+
+    // 2. Root boot hitting retained runtime (Remedy.Unavailable) locks root until release.
+    const retainedRoot = new FakeBootSession()
+    const unavailableState: State = {
+      phase: Phase.Failed,
+      remedy: Remedy.Unavailable,
+      message: 'Close this tab and open Waffle OS in a new tab.',
+    }
+    retainedRoot.nextClose = async () => {
+      retainedRoot.state = unavailableState
+    }
+    const second = mountMenuWithReset({ session: retainedRoot, onBoot: nav.onBoot })
+    pressKey(second.doc, BootKey.Four)
+    findAction(second.root, ResetAction.Confirm)!.click()
+    await flushMicrotasks()
+    findAction(second.root, ResetAction.Back)!.click()
+    pressKey(second.doc, BootKey.One)
+    await flushMicrotasks()
+
+    expect(nav.getRemembered()).toBe(0)
+    expect(nav.getNavigated()).toBe(0)
+    expect(second.root.dataset[BootDataset.Busy]).toBe('true')
+    expect(collectButtons(second.root).every((btn) => btn.disabled)).toBe(true)
+    expect(allText(second.root)).toContain('Close this tab and open Waffle OS in a new tab.')
+
+    // Releasing the retained owner unlocks root menu cleanly.
+    retainedRoot.emit({
+      phase: Phase.Failed,
+      remedy: Remedy.Retry,
+      message: 'The previous session ended.',
+    })
+    expect(second.root.dataset[BootDataset.Busy]).toBeUndefined()
+    expect(collectButtons(second.root).every((btn) => !btn.disabled)).toBe(true)
+    expect(allText(second.root)).toContain('The previous session ended.')
+    second.handle.dispose()
+
+    // 3. Reset sub-view boot hitting retained runtime transitions to locked Unavailable until release.
+    const retainedSubView = new FakeBootSession()
+    retainedSubView.nextClose = async () => {
+      retainedSubView.state = unavailableState
+    }
+    const third = mountMenuWithReset({ session: retainedSubView, onBoot: nav.onBoot })
+    pressKey(third.doc, BootKey.Four)
+    findAction(third.root, ResetAction.Confirm)!.click()
+    await flushMicrotasks()
+    findAction(third.root, ResetAction.BootDesktop)!.click()
+    await flushMicrotasks()
+
+    expect(findAction(third.root, ResetAction.Back)).toBeNull()
+    expect(pressKey(third.doc, BootKey.Escape).defaultPrevented).toBe(false)
+    expect(allText(third.root)).toContain('Close this tab and open Waffle OS in a new tab.')
+
+    retainedSubView.emit({
+      phase: Phase.Failed,
+      remedy: Remedy.Retry,
+      message: 'The previous session ended.',
+    })
+    expect(findAction(third.root, ResetAction.Back)).not.toBeNull()
+    expect(findAction(third.root, ResetAction.Retry)).not.toBeNull()
+    third.handle.dispose()
+  })
+
   test('verified FailedLoad from loadSession hands off to onStaleLoad; unverified error shows inline failure', async () => {
     const stale = mountMenuWithReset({
       loadSession: async () => {
@@ -676,6 +873,44 @@ describe('navigatePostResetBoot', () => {
     expect(session.closeCalls).toBe(1)
     expect(assigned).toEqual([])
     expect(reloaded).toBe(1)
+  })
+
+  test('rejects with PostResetCloseError without persisting or navigating on close/save failure or retained owner', async () => {
+    const nav = createNavHarness()
+    const closeFailure = new FakeBootSession()
+    closeFailure.nextClose = async () => {
+      closeFailure.state = {
+        phase: Phase.Closed,
+        message: 'Could not close the workspace.',
+        saveError: 'Checkpoint flush failed.',
+      }
+    }
+
+    const closeErr = await nav
+      .boot(ShellMode.Console, closeFailure)
+      .catch((error: unknown) => error)
+    expect(closeErr).toBeInstanceOf(PostResetCloseError)
+    expect((closeErr as PostResetCloseError).unavailable).toBe(false)
+    expect((closeErr as Error).message).toContain('Could not close the workspace.')
+    expect((closeErr as Error).message).toContain('Checkpoint flush failed.')
+    expect(nav.getRemembered()).toBe(0)
+    expect(nav.getNavigated()).toBe(0)
+
+    const retained = new FakeBootSession()
+    retained.nextClose = async () => {
+      retained.state = {
+        phase: Phase.Failed,
+        remedy: Remedy.Unavailable,
+        message: 'Close this tab and open Waffle OS in a new tab.',
+      }
+    }
+
+    const retainedErr = await nav.boot(ShellMode.Desktop, retained).catch((error: unknown) => error)
+    expect(retainedErr).toBeInstanceOf(PostResetCloseError)
+    expect((retainedErr as PostResetCloseError).unavailable).toBe(true)
+    expect((retainedErr as PostResetCloseError).sessionState.remedy).toBe(Remedy.Unavailable)
+    expect(nav.getRemembered()).toBe(0)
+    expect(nav.getNavigated()).toBe(0)
   })
 
   test('rejects cleanly when navigation is refused so callers can restore controls', async () => {

@@ -30,7 +30,7 @@ export function pressKey(
   doc: FakeDocument,
   key: string,
   modifiers: Partial<
-    Pick<FakeEvent, 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey' | 'isComposing'>
+    Pick<FakeEvent, 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'repeat'>
   > = {},
 ): FakeEvent {
   const event = new FakeEvent('keydown', { key, ...modifiers })

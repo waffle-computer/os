@@ -1,3 +1,4 @@
+import { Remedy, type State } from '../session/state'
 import { ShellMode, type ShellModeValue } from '../wm/core'
 import {
   BootDataset,
@@ -14,6 +15,7 @@ import {
 } from './contract'
 import { runDiagnostics as defaultRunDiagnostics } from './diagnostics'
 import { createDiagnosticsView, type DiagnosticsViewHandle } from './diagnostics-view'
+import { PostResetCloseError } from './reset'
 import { createResetView, type ResetViewHandle } from './reset-view'
 import {
   AlertTone,
@@ -29,7 +31,6 @@ import {
 } from './wos'
 
 interface BootTargetEntry {
-  readonly kind: 'boot'
   readonly target: typeof BootTarget.Desktop | typeof BootTarget.Console
   readonly mode: ShellModeValue
   readonly shortcut: string
@@ -38,7 +39,6 @@ interface BootTargetEntry {
 }
 
 interface DiagnosticsTargetEntry {
-  readonly kind: 'diagnostics'
   readonly target: typeof BootTarget.Diagnostics
   readonly shortcut: string
   readonly label: string
@@ -46,7 +46,6 @@ interface DiagnosticsTargetEntry {
 }
 
 interface ResetTargetEntry {
-  readonly kind: 'reset'
   readonly target: typeof BootTarget.Reset
   readonly shortcut: string
   readonly label: string
@@ -58,7 +57,6 @@ type TargetEntry = BootTargetEntry | SubViewTargetEntry
 
 const TARGETS: readonly TargetEntry[] = [
   {
-    kind: 'boot',
     target: BootTarget.Desktop,
     mode: ShellMode.Desktop,
     shortcut: BootKey.One,
@@ -66,7 +64,6 @@ const TARGETS: readonly TargetEntry[] = [
     startingText: 'Starting Desktop...',
   },
   {
-    kind: 'boot',
     target: BootTarget.Console,
     mode: ShellMode.Console,
     shortcut: BootKey.Two,
@@ -74,20 +71,28 @@ const TARGETS: readonly TargetEntry[] = [
     startingText: 'Starting /dev/console...',
   },
   {
-    kind: 'diagnostics',
     target: BootTarget.Diagnostics,
     shortcut: BootKey.Three,
     label: 'Diagnostics',
     metaTag: 'READ-ONLY',
   },
   {
-    kind: 'reset',
     target: BootTarget.Reset,
     shortcut: BootKey.Four,
     label: 'Reset workspace',
     metaTag: '/HOME/USER',
   },
 ]
+
+const SESSION_RELEASED_NOTE = 'The previous session ended.'
+
+function isBootTarget(entry: TargetEntry): entry is BootTargetEntry {
+  return entry.target === BootTarget.Desktop || entry.target === BootTarget.Console
+}
+
+function isActivationKey(key: string): boolean {
+  return key === BootKey.Enter || key === BootKey.Space
+}
 
 const HINTS: readonly (readonly [hotkey: string, label: string])[] = [
   ['↑↓/JK', 'Move'],
@@ -183,12 +188,12 @@ function buildBottomBar(doc: Document): HTMLElement {
 }
 
 function defaultTargetIndex(mode: ShellModeValue): number {
-  const found = TARGETS.findIndex((entry) => entry.kind === 'boot' && entry.mode === mode)
+  const found = TARGETS.findIndex((entry) => isBootTarget(entry) && entry.mode === mode)
   return found >= 0 ? found : 0
 }
 
-function targetIndexOf(kind: SubViewTargetEntry['kind']): number {
-  return TARGETS.findIndex((entry) => entry.kind === kind)
+function targetIndexOf(target: SubViewTargetEntry['target']): number {
+  return TARGETS.findIndex((entry) => entry.target === target)
 }
 
 /** Mount the full-screen WOS character-grid firmware boot menu onto `#bootloader`. */
@@ -248,6 +253,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   let selected = defaultTargetIndex(defaultMode)
   let booting = false
   let loaderAbort: AbortController | null = null
+  let releaseCleanup: (() => void) | null = null
+
+  function clearReleaseWatch(): void {
+    releaseCleanup?.()
+    releaseCleanup = null
+  }
 
   function stopLoader(): void {
     loaderAbort?.abort()
@@ -264,7 +275,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   function syncDefaultBadges(): void {
     for (const row of rows) {
       row.item.metaEl.replaceChildren()
-      if (row.entry.kind !== 'boot') {
+      if (!isBootTarget(row.entry)) {
         row.item.metaEl.append(createBadge(doc, row.entry.metaTag, BadgeTone.Neutral))
         continue
       }
@@ -302,11 +313,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
 
   function openDiagnostics(): void {
     if (booting || signal.aborted) return
+    clearReleaseWatch()
     stopLoader()
     disposeSubViews()
     view = BootView.Diagnostics
     root.dataset[BootDataset.View] = BootView.Diagnostics
-    const diagIndex = targetIndexOf('diagnostics')
+    const diagIndex = targetIndexOf(BootTarget.Diagnostics)
     const subView = createDiagnosticsView({
       doc,
       firmware,
@@ -324,6 +336,16 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     subView.focusInitial()
   }
 
+  function restoreAfterResetBootFailure(mode: ShellModeValue, error: unknown): void {
+    if (signal.aborted) return
+    if (!(error instanceof PostResetCloseError)) {
+      effectiveDefault = mode
+      syncDefaultBadges()
+    }
+    booting = false
+    delete root.dataset[BootDataset.Busy]
+  }
+
   async function bootFromReset(mode: ShellModeValue): Promise<void> {
     if (booting || signal.aborted) return
     booting = true
@@ -331,23 +353,19 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     try {
       await onBoot(mode, { sessionTouched: true, session: touchedSession })
     } catch (error) {
-      if (!signal.aborted) {
-        effectiveDefault = mode
-        syncDefaultBadges()
-        booting = false
-        delete root.dataset[BootDataset.Busy]
-      }
+      restoreAfterResetBootFailure(mode, error)
       throw error
     }
   }
 
   function openReset(): void {
     if (booting || signal.aborted) return
+    clearReleaseWatch()
     stopLoader()
     disposeSubViews()
     view = BootView.Reset
     root.dataset[BootDataset.View] = BootView.Reset
-    const resetIndex = targetIndexOf('reset')
+    const resetIndex = targetIndexOf(BootTarget.Reset)
     const subView = createResetView({
       doc,
       firmware,
@@ -378,6 +396,42 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     else delete root.dataset[BootDataset.Busy]
   }
 
+  function renderNotice(message: string): void {
+    stopLoader()
+    delete status.dataset[BootDataset.Error]
+    status.replaceChildren()
+    status.append(createAlertBanner(doc, message, AlertTone.Warn))
+  }
+
+  function unlockAfterRelease(releasedState: State): void {
+    clearReleaseWatch()
+    setBusy(false)
+    const trimmed = releasedState.message?.trim()
+    renderNotice(trimmed && trimmed.length > 0 ? trimmed : SESSION_RELEASED_NOTE)
+    rows[selected]?.item.button.focus()
+  }
+
+  function lockRootForUnavailable(failedState: State): void {
+    clearReleaseWatch()
+    const watched = touchedSession
+    const live = watched?.state ?? failedState
+    if (live.remedy !== Remedy.Unavailable) {
+      unlockAfterRelease(live)
+      return
+    }
+    setBusy(true)
+    renderNotice(new PostResetCloseError(live).message)
+    if (!watched) return
+    const onRelease = (nextState: State) => {
+      if (signal.aborted || nextState.remedy === Remedy.Unavailable) return
+      unlockAfterRelease(nextState)
+    }
+    watched.onChange = onRelease
+    releaseCleanup = () => {
+      if (watched.onChange === onRelease) watched.onChange = undefined
+    }
+  }
+
   function renderStarting(text: string): void {
     stopLoader()
     loaderAbort = new AbortController()
@@ -405,11 +459,11 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     selected = index
     syncSelection(false)
     const { entry } = target
-    if (entry.kind === 'diagnostics') {
+    if (entry.target === BootTarget.Diagnostics) {
       openDiagnostics()
       return
     }
-    if (entry.kind === 'reset') {
+    if (entry.target === BootTarget.Reset) {
       openReset()
       return
     }
@@ -419,8 +473,14 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       await onBoot(entry.mode, { sessionTouched, session: touchedSession })
     } catch (error) {
       if (signal.aborted) return
-      effectiveDefault = entry.mode
-      syncDefaultBadges()
+      if (error instanceof PostResetCloseError && error.unavailable) {
+        lockRootForUnavailable(error.sessionState)
+        return
+      }
+      if (!(error instanceof PostResetCloseError)) {
+        effectiveDefault = entry.mode
+        syncDefaultBadges()
+      }
       setBusy(false)
       renderError(errorText(error))
       rows[selected]?.item.button.focus()
@@ -447,36 +507,40 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     )
   }
 
-  doc.addEventListener(
-    'keydown',
-    (event) => {
-      if (booting || isModified(event)) return
-      if (view === BootView.Diagnostics) {
-        if (diagnosticsView?.handleKey(event.key)) event.preventDefault()
-        return
-      }
-      if (view === BootView.Reset) {
-        if (resetView?.handleKey(event.key)) event.preventDefault()
-        return
-      }
-      const action = resolveMenuKey(event.key, selected, rows.length)
-      if (!action) return
+  function handleKeyDown(event: KeyboardEvent): void {
+    if (event.repeat && isActivationKey(event.key)) {
       event.preventDefault()
-      if (action.kind === MenuActionKind.Move) {
-        selected = action.index
-        syncSelection(true)
-        return
-      }
-      void activate(action.index)
-    },
-    { signal },
-  )
+      return
+    }
+    if (booting || isModified(event)) return
+    if (view === BootView.Diagnostics) {
+      if (diagnosticsView?.handleKey(event.key)) event.preventDefault()
+      return
+    }
+    if (view === BootView.Reset) {
+      if (resetView?.handleKey(event.key)) event.preventDefault()
+      return
+    }
+    const action = resolveMenuKey(event.key, selected, rows.length)
+    if (!action) return
+    event.preventDefault()
+    if (action.kind === MenuActionKind.Move) {
+      selected = action.index
+      syncSelection(true)
+      return
+    }
+    if (event.repeat) return
+    void activate(action.index)
+  }
+
+  doc.addEventListener('keydown', handleKeyDown, { capture: true, signal })
 
   syncDefaultBadges()
   showRoot(selected)
 
   return {
     dispose() {
+      clearReleaseWatch()
       disposeSubViews()
       stopLoader()
       controller.abort()

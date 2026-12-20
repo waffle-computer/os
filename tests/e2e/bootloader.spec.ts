@@ -432,6 +432,41 @@ test('Firmware Reset reports Following when another tab leads and leaves its /ho
   expect(check.stdout.trim()).toBe('KEEP_SAFE')
 })
 
+test('holding Enter across Reset settlement does not auto-activate Boot Desktop until a fresh press', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await navigate(page, '/?boot=menu')
+  await resetTargetButton(page).click()
+  await expect(cancelResetButton(page)).toBeFocused()
+
+  const confirm = confirmResetButton(page)
+  await confirm.focus()
+  await expect(confirm).toBeFocused()
+
+  // Hold Enter down on Reset /home/user and send repeated Enter keydowns after settlement.
+  await page.keyboard.down('Enter')
+  const bootDesktop = page.getByRole('button', { name: /^Boot Desktop$/i })
+  await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.', {
+    timeout: 60_000,
+  })
+  await expect(bootDesktop).toBeFocused()
+
+  // Dispatch repeated Enter keydowns (simulating key auto-repeat while Enter remains held).
+  await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await expect(page.locator('#bootloader')).toContainText('OK: /home/user reset.')
+  expect(new URL(page.url()).searchParams.get('boot')).toBe('menu')
+  await expect(bootDesktop).toBeFocused()
+
+  // Releasing and pressing Enter fresh activates Boot Desktop cleanly.
+  await page.keyboard.up('Enter')
+  await page.keyboard.press('Enter')
+  await ready(page)
+  await expect(page.locator('#bootloader')).toBeHidden()
+  expect(new URL(page.url()).searchParams.has('boot')).toBe(false)
+})
+
 test.describe('mobile 390x844 touch layout', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
