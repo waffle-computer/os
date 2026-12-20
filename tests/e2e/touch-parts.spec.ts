@@ -10,10 +10,12 @@ import { touchConsumer } from './prompt-consumer'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
 import {
+  confirmBar,
   current,
   open,
   ready,
   screen,
+  SESSION_MODULE,
   sessionState,
   shellUrl,
   test,
@@ -140,24 +142,21 @@ function endPointer(page: Page) {
     )
 }
 
-for (const press of ['held', 'released'] as const) {
-  test(`a ${press} Ctrl-D cannot cross a console reboot`, async ({ page }) => {
-    await touchConsumer(page, ShellMode.Console)
-    await open(page)
-    const { bootId } = await sessionState(page)
-    const end = button(page, 'End')
-    const send = endPointer(page)
-    if (press === 'held') {
-      await end.hover()
-      await page.mouse.down()
-    } else {
-      await send('pointerdown', 8)
-      await send('pointerup', 8)
-    }
-    await submit(page, 'reboot')
-    await waitForReboot(page, bootId)
+async function pendingEnd(page: Page, press: 'held' | 'released') {
+  const end = button(page, 'End')
+  const original = await end.elementHandle()
+  const send = endPointer(page)
+  if (press === 'held') {
+    await end.hover()
+    await page.mouse.down()
+  } else {
+    await send('pointerdown', 8)
+    await send('pointerup', 8)
+  }
+  return async () => {
     await ready(page)
     await raw(page)
+    expect(await end.evaluate((node, old) => node === old, original)).toBe(true)
     if (press === 'held') await page.mouse.up()
     else await send('click', 8)
     await page.keyboard.type('x')
@@ -165,8 +164,59 @@ for (const press of ['held', 'released'] as const) {
     await page.keyboard.type('y')
     await expect.poll(() => screen(page)).toMatch(/121$/)
     expect(await screen(page)).toMatch(/size \d+x\d+\s+120\s+004\s+121$/)
+  }
+}
+
+async function pressDuringImport(page: Page, press: 'held' | 'released', fail: boolean) {
+  await touchConsumer(page, ShellMode.Console)
+  const requested = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await page.route(SESSION_MODULE, async (route) => {
+    requested.resolve()
+    await release.promise
+    if (fail) await route.abort()
+    else await route.continue()
+  })
+  try {
+    await navigate(page, shellUrl('/', ShellMode.Console))
+    await requested.promise
+    return await pendingEnd(page, press)
+  } finally {
+    release.resolve()
+  }
+}
+
+for (const press of ['held', 'released'] as const) {
+  test(`a ${press} Ctrl-D cannot cross a console reboot`, async ({ page }) => {
+    await touchConsumer(page, ShellMode.Console)
+    await open(page)
+    const { bootId } = await sessionState(page)
+    const checkEnd = await pendingEnd(page, press)
+    await submit(page, 'reboot')
+    await waitForReboot(page, bootId)
+    await checkEnd()
+  })
+
+  test(`Retry discards a ${press} Ctrl-D after a failed session import`, async ({ page }) => {
+    const checkEnd = await pressDuringImport(page, press, true)
+    await expect(button(page, 'Retry')).toBeVisible()
+    await expect(confirmBar(page)).toBeFocused()
+    await page.unroute(SESSION_MODULE)
+    await page.keyboard.press('Enter')
+    await checkEnd()
   })
 }
+
+test('entering Following discards a Ctrl-D awaiting its click before takeover', async ({
+  page,
+}) => {
+  await open(page)
+  const other = await page.context().newPage()
+  const checkEnd = await pressDuringImport(other, 'released', false)
+  await expect(confirmBar(other, 'following')).toBeVisible()
+  await page.close()
+  await checkEnd()
+})
 
 test('overlapping pointers cannot transfer a held end-of-file to the next terminal', async ({
   page,
