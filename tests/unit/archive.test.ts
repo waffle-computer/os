@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test'
+import { BTOP } from '../../scripts/home-defaults.ts'
 import { buildImage } from '../../scripts/manifest.ts'
 import {
   CATALOG_SHA256,
   CATALOG_URL,
   RELEASE_TAG,
+  SELECTED_FAMILIES,
   fetchVerifiedCatalog,
   readBoundedBytes,
 } from '../../scripts/release-pin.ts'
@@ -67,11 +69,15 @@ test('readBoundedBytes cancels the underlying stream when a response crosses max
   expect(pulls).toBe(2)
 })
 
-test('changing only catalog assetBase changes delivery URLs without changing image identity', async () => {
+test('program delivery URLs can change without changing image identity, but home settings require the release origin', async () => {
   const catalog = await fetchVerifiedCatalog()
   const mirrorBase = `https://mirror.example/v1/program-releases/${RELEASE_TAG}/`
-  const primary = await buildImage(catalog)
-  const mirrored = await buildImage({ ...catalog, assetBase: mirrorBase })
+  const mirror = { ...catalog, assetBase: mirrorBase }
+  await expect(buildImage(mirror)).rejects.toThrow('Unexpected profile origin')
+
+  const programs = SELECTED_FAMILIES.filter((name) => name !== BTOP)
+  const primary = await buildImage(catalog, programs)
+  const mirrored = await buildImage(mirror, programs)
   expect(mirrored.id).toBe(primary.id)
   expect(mirrored.archive).toEqual(primary.archive)
   expect(mirrored.archiveUrl).not.toBe(primary.archiveUrl)

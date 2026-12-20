@@ -103,7 +103,7 @@ describe('Pointer sensor rAF coalescing', () => {
     // 10 more moves (+30, +20) and pointerup before the frame: one final configure.
     burst(h, 620, 472, 10, 3, 2)
     expect(h.clock.pending).toBe(1)
-    up(h)
+    up(h, 650, 492)
     expect(h.clock.pending).toBe(0)
     expect(seHandle.pointerCaptures).toEqual([])
     expect(h.log.configures).toEqual([
@@ -281,10 +281,10 @@ describe('Pointer sensor rAF coalescing', () => {
     expect(h.engine.interacting).toBe(true)
     clearLog(h.log)
     burst(h, 305, 305, 4, 10, 5)
-    up(h)
+    up(h, 350, 321)
     expect(h.engine.interacting).toBe(false)
-    expect(h.log.configures.at(-1)).toMatchObject({ width: 440, height: 320 })
-    commit(h, 440, 320)
+    expect(h.log.configures.at(-1)).toMatchObject({ width: 445, height: 316 })
+    commit(h, 445, 316)
 
     // Released before the client's request arrived: nothing starts and nothing wedges.
     bar.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 2 }))
@@ -336,10 +336,10 @@ describe('Pointer sensor rAF coalescing', () => {
       h.clock.tick()
       expect(h.log.configures.at(-1)!.width).toBe(440)
       send('pointermove', 540, 2, 3)
-      send(release, 540, 0, 2)
+      send(release, 553, 0, 2)
       expect(h.engine.interacting).toBe(false)
       const { width, states } = h.log.configures.at(-1)!
-      expect({ width, states }).toEqual({ width: 440, states: [WindowStateFlag.Activated] })
+      expect({ width, states }).toEqual({ width: 453, states: [WindowStateFlag.Activated] })
     })
   }
 
@@ -463,7 +463,7 @@ describe('A resize owns its first dispatch', () => {
       down(h.part('wl-1', 'wos-resize-se'), 500, 400)
       expect(h.engine.interacting).toBe(true)
       move(h, 508, 409)
-      up(h)
+      up(h, 508, 409)
       expect(h.log.configures.at(-1)).toMatchObject({ width: 408, height: 309 })
       expect(h.engine.interacting).toBe(false)
       h.abort.abort()
@@ -526,4 +526,125 @@ test('detach keeps the height a client chose during a horizontal resize', () => 
   ])
   expect(h.clock.tick()).toBe(0)
   h.abort.abort()
+})
+
+describe('Ending a resize', () => {
+  function loseCapture() {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400)
+    clearLog(h.log)
+    move(h, 513, 407)
+    const mouse = { pointerType: 'mouse', button: -1, buttons: 0 }
+    seHandle.dispatchEvent(
+      new FakeEvent('lostpointercapture', { ...mouse, clientX: 520, clientY: 416 }),
+    )
+    const hover = new FakeEvent('pointermove', { ...mouse, clientX: 530, clientY: 422 })
+    h.doc.body.dispatchEvent(hover)
+    expect(hover.propagationStopped).toBe(true)
+    expect(h.log.configures).toEqual([])
+    return { h, seHandle }
+  }
+
+  function expectEnded(h: ViewHarness, width: number, height: number) {
+    expect(h.engine.interacting).toBe(false)
+    expect(h.clock.pending).toBe(0)
+    expect(h.log.configures).toEqual([
+      { id: 'wl-1', width, height, states: [WindowStateFlag.Activated], force: false },
+    ])
+  }
+
+  test.each(['mouse', 'touch', 'pen'])('%s release alone can resize a window', (pointerType) => {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400, pointerType)
+    clearLog(h.log)
+    seHandle.dispatchEvent(new FakeEvent('pointerup', { pointerType, clientX: 535, clientY: 392 }))
+    expectEnded(h, 435, 292)
+  })
+
+  test('after capture loss only the resizing pointer can finish at its release', () => {
+    const { h } = loseCapture()
+    h.doc.body.dispatchEvent(new FakeEvent('pointerup', { pointerId: 2, clientX: 900 }))
+    up(h, 535, 425)
+    expectEnded(h, 435, 325)
+  })
+
+  test('a missed release ends at the last pressed point and frees the wheel', () => {
+    const { h } = loseCapture()
+    h.clock.tick()
+    const wheel = new FakeEvent('wheel')
+    h.doc.body.dispatchEvent(wheel)
+    expect(wheel.propagationStopped).toBe(false)
+    up(h, 535, 425)
+    expectEnded(h, 413, 307)
+  })
+
+  test.each(['pointercancel', 'Escape', 'blur', 'detach'])(
+    '%s after capture loss drops pending travel',
+    (end) => {
+      const { h } = loseCapture()
+      if (end === 'pointercancel') h.doc.body.dispatchEvent(new FakeEvent('pointercancel'))
+      if (end === 'Escape')
+        h.doc.body.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', code: 'Escape' }))
+      if (end === 'blur') h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+      if (end === 'detach') h.presentation.abort()
+      up(h, 535, 425)
+      expectEnded(h, 400, 300)
+    },
+  )
+
+  test.each(['frame', 'release'])('the %s cannot end a superseding resize', (end) => {
+    const { h } = loseCapture()
+    h.engine.run([{ kind: WmCommandKind.BeginResize, id: 'wl-1', edge: ResizeEdge.Right }])
+    clearLog(h.log)
+    if (end === 'release') up(h, 535, 425)
+    h.clock.tick()
+    expect(h.engine.interacting).toBe(true)
+    expect(h.log.configures).toEqual([])
+    h.abort.abort()
+  })
+
+  test.each(['frame', 'release', 'press'])(
+    'a resize started during cleanup by %s keeps its capture',
+    (end) => {
+      const { h, seHandle } = loseCapture()
+      let pressed = false
+      h.engine.frame.subscribe((frame) => {
+        if (pressed || frame.windows.get('wl-1')!.interacting) return
+        pressed = true
+        down(seHandle, 600, 500)
+      }, h.abort.signal)
+      if (end === 'release') up(h, 535, 425)
+      if (end === 'press') down(seHandle, 615, 530)
+      h.clock.tick()
+      expect(pressed).toBe(true)
+      expect(h.engine.interacting).toBe(true)
+      expect(seHandle.pointerCaptures).toEqual([1])
+      clearLog(h.log)
+      const release = new FakeEvent('pointerup', {
+        pointerType: 'mouse',
+        clientX: 612,
+        clientY: 519,
+      })
+      seHandle.dispatchEvent(release)
+      expect(release.propagationStopped).toBe(true)
+      expect(seHandle.pointerCaptures).toEqual([])
+      expectEnded(h, 412, 319)
+    },
+  )
+
+  test('a new press settles the missed release and keeps its own capture', () => {
+    const { h, seHandle } = loseCapture()
+    down(seHandle, 600, 500)
+    expect(h.log.configures[0]).toMatchObject({
+      width: 413,
+      height: 307,
+      states: [WindowStateFlag.Activated],
+    })
+    expect(seHandle.pointerCaptures).toEqual([1])
+    clearLog(h.log)
+    h.clock.tick()
+    expect(h.engine.interacting).toBe(true)
+    up(h, 612, 519)
+    expectEnded(h, 412, 319)
+  })
 })
