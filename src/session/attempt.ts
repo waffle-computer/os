@@ -47,7 +47,10 @@ export class Attempt {
   private reachedReady = false
   private unlock?: () => void
 
-  constructor(private initial = false) {}
+  constructor(
+    private initial = false,
+    readonly offlineReset = false,
+  ) {}
 
   get mayInitializeHome(): boolean {
     return this.initial && !this.signal.aborted && !this.ending && !this.loss
