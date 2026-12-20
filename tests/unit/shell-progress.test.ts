@@ -475,12 +475,19 @@ test('retiring during the first live update still admits Terminal 1 once and sto
   h.abort.abort()
 })
 
-test('the stock Console needs no control slot beside the stage', () => {
+test('the stock Console needs no control slot beside the stage and subscribes no frame listener', () => {
   const { h, ctx, main } = context(ShellMode.Console)
+  let subscriptions = 0
+  const origSubscribe = h.engine.frame.subscribe.bind(h.engine.frame)
+  h.engine.frame.subscribe = ((listener, signal) => {
+    subscriptions++
+    return origSubscribe(listener, signal)
+  }) as typeof h.engine.frame.subscribe
   const ui = new ConsoleUi(ctx)
   ui.booted(() => {})
   ui.status(STARTING)
   expect(main.children).toHaveLength(0)
+  expect(subscriptions).toBe(0)
   h.abort.abort()
 })
 
@@ -497,6 +504,7 @@ test('the stock console panel leaves its terminal as the sole child', () => {
 test('startup progress updates the title without rewriting unchanged layout choices', () => {
   const { h, main, ctx } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
+  byAction(main, TopBarAction.Launcher).click()
   const layout = byAction(main, TopBarAction.Layout)
   const item = main.findFirst((el) => el.dataset.item === LauncherItem.Layout)!
   const writes: string[] = []
@@ -613,9 +621,9 @@ test('withdrawing terminal admission updates the desktop before the next window 
   const { ctx, main, h, calls } = context(ShellMode.Desktop)
   const ui = new DesktopUi({ ...ctx, readiness: ShellReadiness.Ready })
   const button = byAction(main, TopBarAction.NewTerminal)
-  const item = main.findFirst((el) => el.dataset.item === LauncherItem.NewTerminal)!
   const hint = byClass(h.root, 'wos-desktop-hint')
   byAction(main, TopBarAction.Launcher).click()
+  const item = main.findFirst((el) => el.dataset.item === LauncherItem.NewTerminal)!
   h.views.setNewTerminalAvailable(false)
   expect(button).toMatchObject({ disabled: true })
   expect(item).toMatchObject({ disabled: true })
@@ -662,5 +670,37 @@ test('a custom Console switch follows the group and retires with its presentatio
   view.abort()
   next.click()
   expect(h.engine.focusedId).toBe('first')
+  h.abort.abort()
+})
+
+test('DesktopUi routes lazy launcher mount failure through ctx.fail and recovers on replacement', () => {
+  const { ctx, main, h } = context(ShellMode.Desktop)
+  const first = new AbortController()
+  const failures: unknown[] = []
+  const broken = new Error('Broken launcher')
+  const failingLauncher: LauncherBuilder = () => {
+    throw broken
+  }
+  new DesktopUi({
+    ...ctx,
+    signal: first.signal,
+    parts: { ...ctx.parts, launcher: failingLauncher },
+    fail(error) {
+      failures.push(error)
+      first.abort()
+    },
+  })
+  byAction(main, TopBarAction.Launcher).click()
+  expect(failures).toEqual([broken])
+  expect(h.engine.layers).toHaveLength(0)
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
+  expect(main.children).toHaveLength(0)
+
+  const second = new AbortController()
+  new DesktopUi({ ...ctx, signal: second.signal, readiness: ShellReadiness.Ready })
+  byAction(main, TopBarAction.Launcher).click()
+  expect(h.engine.layers).toHaveLength(1)
+  expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.NewTerminal)
+  second.abort()
   h.abort.abort()
 })

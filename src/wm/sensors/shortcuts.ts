@@ -157,6 +157,7 @@ export class Keymap {
   }
 
   add(entries: readonly KeymapEntry[]): () => void {
+    if (!entries.length) return () => {}
     const table = entries.slice()
     this.#publish(this.#tables.concat([table]))
     return () => {
@@ -200,11 +201,18 @@ export class Keymap {
     return dispatcher
   }
 
-  /** Compiling first means a rejected table leaves the keymap and every dispatcher unchanged. */
+  #applyKeymap(entries: readonly KeymapEntry[]): void {
+    if (!this.#dispatchers.size) {
+      compileKeymap(entries, this.platform)
+      return
+    }
+    for (const dispatcher of this.#dispatchers) dispatcher.setKeymap(entries)
+  }
+
+  /** Every live dispatcher compiles before mutating; validate directly when none are attached. */
   #publish(tables: readonly (readonly KeymapEntry[])[]): void {
     const entries = tables.flat()
-    compileKeymap(entries, this.platform)
-    for (const dispatcher of this.#dispatchers) dispatcher.setKeymap(entries)
+    this.#applyKeymap(entries)
     this.#tables = tables
     this.#entries = entries
   }

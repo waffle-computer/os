@@ -121,6 +121,7 @@ export class DesktopUi implements ShellUi {
         reboot: () => ctx.power(PowerMode.Reboot, true),
         powerOff: () => ctx.power(PowerMode.PowerOff, true),
         openChanged: (open) => this.#launcherChanged(open),
+        fail: ctx.fail,
       },
       signal,
       parts.launcher,

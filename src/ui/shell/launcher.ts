@@ -67,6 +67,7 @@ export interface LauncherActions {
   powerOff(): void
   /** The top bar follows the launcher. */
   openChanged(open: boolean): void
+  fail(error: unknown): void
 }
 
 /**
@@ -75,12 +76,14 @@ export interface LauncherActions {
  * presses close it through the window manager like every other transient surface.
  */
 export class Launcher {
-  readonly element: HTMLElement
+  readonly #parent: HTMLElement
   readonly #wm: ShellWm
   readonly layer: LayerEntry
   readonly #actions: LauncherActions
-  readonly #items: Controls<LauncherModel>
   readonly #signal: AbortSignal
+  readonly #build: LauncherBuilder
+  #items?: Controls<LauncherModel>
+  #model: LauncherModel
 
   constructor(
     parent: HTMLElement,
@@ -90,56 +93,27 @@ export class Launcher {
     build: LauncherBuilder,
     model: LauncherModel,
   ) {
+    signal.throwIfAborted()
+    this.#parent = parent
     this.#wm = wm
     this.#actions = actions
     this.#signal = signal
+    this.#build = build
+    this.#model = model
     this.layer = bindModeLayer(wm, LAUNCHER, signal)
-    const refs = new Controls(parent, signal, model, actions.active)
-    this.#items = refs
-    this.element = refs.slot
-    this.element.hidden = true
-    this.element.tabIndex = -1
-    this.#bindKeys(this.element, signal)
-    wm.views.registerLayerElement(LAUNCHER_LAYER, this.element, signal)
-    const item = (
-      button: HTMLButtonElement,
-      run: () => void,
-      available?: (state: LauncherModel) => boolean,
-    ) =>
-      refs.add(
-        button,
-        () => this.#run(run, available),
-        available,
-        () => menuItem(button),
-      )
-    refs.mount(build, {
-      newTerminal: (button) =>
-        item(button, actions.newTerminal, (state) => state.newTerminalAvailable),
-      openDesktop: (button) =>
-        item(button, actions.openDesktop, (state) => state.live && !state.phone),
-      toggleConsole: (button) =>
-        item(button, actions.toggleConsole, (state) => state.consoleAvailable),
-      setLayout: (button, layout) =>
-        item(
-          button,
-          () => actions.setLayout(layout),
-          (state) => !state.phone,
-        ),
-      setCardLook: (button, look) =>
-        item(
-          button,
-          () => actions.setCardLook(look),
-          (state) => state.phone,
-        ),
-      reboot: (button) => item(button, actions.reboot, localBoot),
-      powerOff: (button) => item(button, actions.powerOff, localBoot),
-    })
+  }
+
+  get element(): HTMLElement | undefined {
+    return this.#items?.slot
   }
 
   update(model: LauncherModel): void {
+    this.#model = model
+    const items = this.#items
+    if (!items) return
     // The focus effect flushes the closed model before it decides where typing goes.
-    if (!model.launcherOpen && !this.element.hidden) this.#releaseFocus()
-    this.#items.update(model)
+    if (!model.launcherOpen && !items.slot.hidden) this.#releaseFocus()
+    items.update(model)
   }
 
   get open(): boolean {
@@ -153,14 +127,17 @@ export class Launcher {
 
   show(): void {
     if (this.#signal.aborted || this.open) return
+    const items = this.#ensureMounted()
+    if (!items || this.#signal.aborted) return
     this.#wm.openLayer(this.layer)
     if (this.#signal.aborted) return
-    this.element.hidden = false
+    const element = items.slot
+    element.hidden = false
     // Opening is a separate style change from un-hiding, so the entrance transition runs.
-    this.element.getBoundingClientRect()
-    this.element.setAttribute(OPEN_ATTRIBUTE, '')
+    element.getBoundingClientRect()
+    element.setAttribute(OPEN_ATTRIBUTE, '')
     this.#actions.openChanged(true)
-    if (this.open) (this.#items.enabled()[0] ?? this.element).focus()
+    if (this.open) (items.enabled()[0] ?? element).focus()
   }
 
   hide(): void {
@@ -174,16 +151,83 @@ export class Launcher {
    * already focused the window that was focused when it opened; with none, focus leaves the menu.
    */
   dismissed(): void {
-    if (this.#signal.aborted || this.element.hidden) return
-    this.element.removeAttribute(OPEN_ATTRIBUTE)
-    this.element.hidden = true
+    const element = this.#items?.slot
+    if (this.#signal.aborted || !element || element.hidden) return
+    element.removeAttribute(OPEN_ATTRIBUTE)
+    element.hidden = true
     this.#releaseFocus()
     if (!this.#signal.aborted) this.#actions.openChanged(false)
   }
 
+  #ensureMounted(): Controls<LauncherModel> | undefined {
+    if (this.#items) return this.#items
+    const mount = new AbortController()
+    const stop = () => mount.abort()
+    this.#signal.addEventListener('abort', stop, { once: true })
+    try {
+      const refs = this.#mountControls(mount.signal)
+      if (this.#signal.aborted) {
+        mount.abort()
+        return undefined
+      }
+      this.#items = refs
+      return refs
+    } catch (error) {
+      this.#signal.removeEventListener('abort', stop)
+      mount.abort()
+      if (!this.#signal.aborted) this.#actions.fail(error)
+      return undefined
+    }
+  }
+
+  #mountControls(signal: AbortSignal): Controls<LauncherModel> {
+    const refs = new Controls(this.#parent, signal, this.#model, this.#actions.active)
+    const element = refs.slot
+    element.hidden = true
+    element.tabIndex = -1
+    this.#bindKeys(element, signal)
+    this.#wm.views.registerLayerElement(LAUNCHER_LAYER, element, signal)
+    const item = (
+      button: HTMLButtonElement,
+      run: () => void,
+      available?: (state: LauncherModel) => boolean,
+    ) =>
+      refs.add(
+        button,
+        () => this.#run(run, available),
+        available,
+        () => menuItem(button),
+      )
+    refs.mount(this.#build, {
+      newTerminal: (button) =>
+        item(button, this.#actions.newTerminal, (state) => state.newTerminalAvailable),
+      openDesktop: (button) =>
+        item(button, this.#actions.openDesktop, (state) => state.live && !state.phone),
+      toggleConsole: (button) =>
+        item(button, this.#actions.toggleConsole, (state) => state.consoleAvailable),
+      setLayout: (button, layout) =>
+        item(
+          button,
+          () => this.#actions.setLayout(layout),
+          (state) => !state.phone,
+        ),
+      setCardLook: (button, look) =>
+        item(
+          button,
+          () => this.#actions.setCardLook(look),
+          (state) => state.phone,
+        ),
+      reboot: (button) => item(button, this.#actions.reboot, localBoot),
+      powerOff: (button) => item(button, this.#actions.powerOff, localBoot),
+    })
+    return refs
+  }
+
   #releaseFocus(): void {
-    const active = this.element.ownerDocument.activeElement
-    if (active && this.element.contains(active) && 'blur' in active) (active as HTMLElement).blur()
+    const element = this.#items?.slot
+    if (!element) return
+    const active = element.ownerDocument.activeElement
+    if (active && element.contains(active) && 'blur' in active) (active as HTMLElement).blur()
   }
 
   #run(action: () => void, available?: (state: LauncherModel) => boolean): void {
@@ -191,7 +235,7 @@ export class Launcher {
     // The click already passed ref validation. Closing may unmount every menu item.
     this.hide()
     if (this.#signal.aborted || !this.#actions.active()) return
-    if (!available || available(this.#items.model)) action()
+    if (!available || available(this.#model)) action()
   }
 
   /** Arrow keys, Home and End move between items while a bound button has focus. */
@@ -215,7 +259,7 @@ export class Launcher {
   }
 
   #move(command: LauncherCommandValue, target: EventTarget | null): boolean {
-    if (!this.open) return false
+    if (!this.open || !this.#items) return false
     const items = this.#items.enabled()
     const index = items.indexOf(target as HTMLButtonElement)
     if (index < 0) return false

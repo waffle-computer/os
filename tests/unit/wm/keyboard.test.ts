@@ -17,7 +17,7 @@ import {
   type LayerEntry,
 } from '../../../src/wm'
 import { US_OPTION_SHIFT } from '../../mac-keyboard'
-import { FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
+import { FakeDocument, FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
 import {
   addTerminal,
   addWayland,
@@ -597,6 +597,39 @@ describe('Keymap labels', () => {
     expect(() => keymap.add([{ keys: 'Mod+', command: 'scope.bad' }])).toThrow()
     keymap.add([{ keys: 'Mod+K', command: 'scope.palette' }])
     expect(keymap.label('scope.palette')).toBe('Ctrl+K')
+  })
+
+  test('publishes once per live dispatcher without redundant compilation and skips empty tables', () => {
+    const keymap = new Keymap('linux')
+    const doc = new FakeDocument()
+    const owner = new AbortController()
+    const dispatcher = keymap.dispatcher(doc as unknown as Document, owner.signal)
+    let setCalls = 0
+    const origSet = dispatcher.setKeymap.bind(dispatcher)
+    Object.assign(dispatcher, {
+      setKeymap(entries: Parameters<typeof dispatcher.setKeymap>[0]) {
+        setCalls++
+        return origSet(entries)
+      },
+    })
+
+    const noop = keymap.add([])
+    noop()
+    expect(setCalls).toBe(0)
+
+    const remove = keymap.add([{ keys: 'Mod+K', command: 'scope.palette' }])
+    expect(setCalls).toBe(1)
+    expect(keymap.label('scope.palette')).toBe('Ctrl+K')
+
+    expect(() => keymap.add([{ keys: 'BadMod+K', command: 'scope.bad' }])).toThrow()
+    expect(setCalls).toBe(2)
+    expect(keymap.label('scope.bad')).toBeNull()
+    expect(keymap.label('scope.palette')).toBe('Ctrl+K')
+
+    remove()
+    expect(setCalls).toBe(3)
+    expect(keymap.label('scope.palette')).toBeNull()
+    owner.abort()
   })
 
   test('frame controls label their shortcuts from the keymap', () => {

@@ -2,6 +2,7 @@ import { defaultFrame } from '../../wm/defaults'
 import type { WindowView, WmPartView } from '../../wm'
 import { type KeyTarget, TouchKeys } from '../accessory'
 import type { ConfirmBar } from '../confirm-bar'
+import { defaultTouchKeys } from '../defaults'
 import type { ShellOptions, ShellParts, ShellSlots } from '../host'
 import type { StatusLine } from '../status'
 import { fitViewport } from '../viewport'
@@ -9,7 +10,10 @@ import type { ShellUi } from './ui'
 import type { ShellWm } from './wm'
 
 /** Keep the clients measurable while the surrounding controls are absent. */
-export function conceal(stage: HTMLElement, bounds = stage.getBoundingClientRect()): () => void {
+export function conceal(
+  stage: HTMLElement,
+  bounds: Pick<DOMRectReadOnly, 'width' | 'height'> = stage.getBoundingClientRect(),
+): () => void {
   const { style, inert } = stage
   const { visibility, flex, width, height } = style
   stage.inert = true
@@ -89,7 +93,7 @@ export class ShellBinding {
       slots.status.textContent = previous
     }
     row.toggleAttribute('data-wos-touch', true)
-    keys.mount(this.parts.touchKeys)
+    keys.mount(this.parts.touchKeys, { defer: this.parts.touchKeys === defaultTouchKeys })
     signal.throwIfAborted()
     const { prompts, frame: build, dragHint, picker } = this.parts
     const frame = this.#frameBuilder(build, page)

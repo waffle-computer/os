@@ -15,6 +15,7 @@ import {
   type LayerEntry,
   type LayoutModeValue,
   type ShellModeValue,
+  type ViewportMetrics,
   type WindowKindValue,
   type WindowStateKeyValue,
   type WmEffectsPort,
@@ -50,12 +51,41 @@ export interface TerminalWindowOptions {
 
 const COARSE_POINTER_QUERY = '(any-pointer: coarse)'
 
+function sameObservedViewport(
+  entries: readonly ResizeObserverEntry[] | undefined,
+  last: ViewportMetrics,
+  stage: HTMLElement,
+  coarse: boolean,
+): boolean {
+  const entry = entries?.at(-1)
+  if (!entry?.contentRect) return false
+  const view = stage.ownerDocument.defaultView
+  const scale = Math.max(1, view?.devicePixelRatio ?? 1)
+  if (coarse !== last.coarsePointer || scale !== last.scale) return false
+  const border = entry.borderBoxSize?.[0]
+  const content = entry.contentRect
+  const width = Math.round(border ? border.inlineSize : content.width)
+  const height = Math.round(border ? border.blockSize : content.height)
+  const lastStageHeight = last.height - last.keyboardInsetBottom
+  if (width !== last.width || height !== lastStageHeight) return false
+  const expectedContentWidth = Math.max(0, last.width - Math.round(last.safeLeft + last.safeRight))
+  const expectedContentHeight = Math.max(
+    0,
+    lastStageHeight - Math.round(last.safeTop + last.safeBottom),
+  )
+  return (
+    Math.round(content.width) === expectedContentWidth &&
+    Math.round(content.height) === expectedContentHeight
+  )
+}
+
 /** The window manager as the shell uses it: one engine, its views and the compositor port. */
 export class ShellWm {
   readonly outputs: DesktopOutputs
   #parts?: WmParts
   #stockFrame = false
   #presentation?: AbortSignal
+  #viewport: ViewportMetrics
   readonly engine: WmEngine
   readonly views: WmViews
   /** What the compositor host drives the window manager through. */
@@ -83,6 +113,7 @@ export class ShellWm {
     this.#coarse = view.matchMedia(COARSE_POINTER_QUERY)
     this.outputs = new DesktopOutputs(stage, signal)
     const { clock } = this.outputs
+    this.#viewport = measureViewport(stage, this.#coarse.matches)
     this.engine = new WmEngine(
       {
         configure: (configure) => callbacks.configure(configure),
@@ -98,7 +129,7 @@ export class ShellWm {
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
         arranged: (report) => this.views.arranged(report),
       },
-      { clock, viewport: measureViewport(stage, this.#coarse.matches), shell, titleBarHeightPx },
+      { clock, viewport: this.#viewport, shell, titleBarHeightPx },
     )
     this.views = new WmViews({
       engine: this.engine,
@@ -171,7 +202,11 @@ export class ShellWm {
     const fit = () => {
       if (!signal.aborted) this.updateViewport(parts.footer)
     }
-    const resize = new ResizeObserver(fit)
+    const resize = new ResizeObserver((entries) => {
+      if (signal.aborted) return
+      if (sameObservedViewport(entries, this.#viewport, stage, this.#coarse.matches)) return
+      this.updateViewport(parts.footer)
+    })
     resize.observe(stage)
     signal.addEventListener('abort', () => resize.disconnect(), { once: true })
     this.#coarse.addEventListener('change', fit, { signal })
@@ -197,6 +232,7 @@ export class ShellWm {
 
   updateViewport(footer: WmParts['footer'] | undefined): void {
     const viewport = measureViewport(this.#stage, this.#coarse.matches, footer)
+    this.#viewport = viewport
     this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
   }
 

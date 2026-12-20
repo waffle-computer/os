@@ -75,6 +75,11 @@ function isLive(state: State): boolean {
   return state.phase === Phase.Ready && !state.closing
 }
 
+export interface PageHostInit {
+  /** Keep `roots.stage` concealed until the first `attach()`. Defaults to `true`. */
+  readonly conceal?: boolean
+}
+
 /** One page owns the session hooks and the client resources. Only the presentation changes. */
 class PageHost implements ShellWmCallbacks, ShellHost {
   readonly #page = new AbortController()
@@ -117,7 +122,10 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #following = false
   #mirrorReset = false
 
-  constructor(private readonly options: ShellOptions) {
+  constructor(
+    private readonly options: ShellOptions,
+    init?: PageHostInit,
+  ) {
     const { roots, titleBarHeightPx, mode } = options
     if (titleBarHeightPx !== undefined) validateTitleBarHeight(titleBarHeightPx)
     if (Object.values(roots).some((root: HTMLElement) => root.ownerDocument !== document))
@@ -132,12 +140,14 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       throw new Error('Missing shell resource area')
     this.#terminalStyles = new TerminalStyles(options.terminalAppearance)
     this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
+    // Capture detached bounds immediately while ShellWm's layout measurement is still clean.
+    const concealBounds = init?.conceal === false ? undefined : roots.stage.getBoundingClientRect()
     this.#waylandTransfers = new WaylandTransfers(this.#wm, () => this.#compositor)
     this.#wm.setNewTerminalAvailable(false)
     if (options.cardLook) this.#wm.views.setCardLook(options.cardLook)
     this.#terminalStyles.bindBackdrop(roots.stage, this.signal)
     bindConsolePlacement(roots.console, this.signal)
-    this.#reveal = conceal(roots.stage)
+    if (concealBounds !== undefined) this.#reveal = conceal(roots.stage, concealBounds)
     const previous = roots.main.dataset.shell
     roots.main.dataset.shell = mode
     this.#page.signal.addEventListener(
@@ -250,6 +260,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   start(): Promise<void> {
     if (this.#closing) return Promise.reject(new Error('The page host is closing'))
     if (this.#starting) return this.#starting
+    if (!this.#binding && !this.#reveal) this.#reveal = conceal(this.options.roots.stage)
     const start = Promise.withResolvers<void>()
     this.#starting = start.promise
     const opening = Promise.withResolvers<void>()
@@ -882,6 +893,6 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 }
 
-export function createShellHost(options: ShellOptions) {
-  return new PageHost(options)
+export function createShellHost(options: ShellOptions, init?: PageHostInit) {
+  return new PageHost(options, init)
 }

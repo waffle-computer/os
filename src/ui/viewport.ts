@@ -87,14 +87,21 @@ export function fitViewport(
   const covered = () => viewport.height < doc.documentElement.clientHeight
   const fit = () => {
     if (signal.aborted || viewport.scale > NORMAL_SCALE) return
-    const keyboard = covered() && editing(doc)
+    const keyboard = editing(doc) && covered()
+    if (!keyboard) {
+      if (style.maxHeight !== maxHeight) style.maxHeight = maxHeight
+      if (style.top !== top) style.top = top
+      onFit()
+      if (!signal.aborted) follow(0)
+      return
+    }
     const before = main.clientHeight
-    style.maxHeight = keyboard ? `${viewport.height}px` : maxHeight
-    style.top = keyboard ? `${viewport.offsetTop}px` : top
+    style.maxHeight = `${viewport.height}px`
+    style.top = `${viewport.offsetTop}px`
     onFit()
     if (signal.aborted) return
     const delta = before - main.clientHeight
-    if (delta || !keyboard) follow(keyboard ? delta : 0)
+    if (delta) follow(delta)
   }
   let pending: number | null = null
   // Focus often leaves a text field and comes back at once, so read it just before drawing.

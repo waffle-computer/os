@@ -1,4 +1,4 @@
-import type { Terminal } from 'ghostty-webgpu'
+import type { Terminal, TerminalTheme } from 'ghostty-webgpu'
 
 /** Colors are opaque #RRGGBB. ANSI entries run from black through bright white. */
 export interface TerminalPalette {
@@ -22,6 +22,15 @@ const SIZE = 16
 const MIN_SIZE = 6
 const MAX_SIZE = 96
 const BACKDROP = '--wos-terminal-background'
+const DEFAULT_BACKGROUND = '#11131a'
+const DEFAULT_MINIMUM_CONTRAST = 1
+const CUBE_LEVELS = [0, 0x5f, 0x87, 0xaf, 0xd7, 0xff] as const
+const CUBE_SIZE = CUBE_LEVELS.length
+const CUBE_START = 16
+const GRAY_START = 232
+const GRAY_BASE = 8
+const GRAY_STEP = 10
+const PALETTE_LENGTH = 256
 const ANSI = [
   '#34394a',
   '#ff8585',
@@ -40,6 +49,24 @@ const ANSI = [
   '#a8f6fa',
   '#ffffff',
 ]
+
+function buildExtendedPalette() {
+  const extended: { readonly r: number; readonly g: number; readonly b: number }[] = []
+  for (let i = CUBE_START; i < GRAY_START; i++) {
+    const offset = i - CUBE_START
+    const r = CUBE_LEVELS[Math.floor(offset / (CUBE_SIZE * CUBE_SIZE))]!
+    const g = CUBE_LEVELS[Math.floor((offset % (CUBE_SIZE * CUBE_SIZE)) / CUBE_SIZE)]!
+    const b = CUBE_LEVELS[offset % CUBE_SIZE]!
+    extended.push({ r, g, b })
+  }
+  for (let i = GRAY_START; i < PALETTE_LENGTH; i++) {
+    const level = GRAY_BASE + GRAY_STEP * (i - GRAY_START)
+    extended.push({ r: level, g: level, b: level })
+  }
+  return extended
+}
+
+const EXTENDED_PALETTE = buildExtendedPalette()
 
 function rgb(hex: string) {
   if (typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex))
@@ -70,7 +97,7 @@ function resolve(options: TerminalAppearance) {
       throw new TypeError('Expected terminal appearance options')
   }
   const {
-    background = '#11131a',
+    background = DEFAULT_BACKGROUND,
     foreground = '#dcdfea',
     cursor = '#ffc53d',
     cursorText = background,
@@ -80,28 +107,38 @@ function resolve(options: TerminalAppearance) {
   } = palette
   if (!Array.isArray(ansi) || ansi.length !== ANSI.length)
     throw new RangeError('Expected 16 ANSI colors')
+  const ansiRgb = Array.from(ansi, rgb)
+  const theme: TerminalTheme = {
+    background: rgb(background),
+    foreground: rgb(foreground),
+    cursor: rgb(cursor),
+    cursorText: rgb(cursorText),
+    selectionBackground: rgb(selectionBackground),
+    selectionForeground: rgb(selectionForeground),
+    minimumContrast: DEFAULT_MINIMUM_CONTRAST,
+    palette: ansiRgb.concat(EXTENDED_PALETTE),
+  }
   return {
     font: fontSettings(font),
     background,
-    theme: {
-      background: rgb(background),
-      foreground: rgb(foreground),
-      cursor: rgb(cursor),
-      cursorText: rgb(cursorText),
-      selectionBackground: rgb(selectionBackground),
-      selectionForeground: rgb(selectionForeground),
-      palette: Array.from(ansi, rgb),
-    },
+    ansi: ansiRgb,
+    theme,
   }
 }
 
+export type ResolvedTerminalAppearance = ReturnType<typeof resolve>
+
 type Target = Pick<Terminal, 'appearance' | 'setAppearance'>
+
+interface BoundStage {
+  written: boolean
+}
 
 /** One appearance per page. A terminal joins only once open, reading the latest settings. */
 export class TerminalStyles {
-  #current: ReturnType<typeof resolve>
+  #current: ResolvedTerminalAppearance
   readonly #targets = new Set<Target>()
-  readonly #stages = new Set<HTMLElement>()
+  readonly #stages = new Map<HTMLElement, BoundStage>()
 
   constructor(options: TerminalAppearance = {}) {
     this.#current = resolve(options)
@@ -111,18 +148,26 @@ export class TerminalStyles {
     return this.#current.font
   }
 
+  /** Snapshot of the resolved font and 256-color theme for `Terminal.create()`. */
+  snapshot(): ResolvedTerminalAppearance {
+    return this.#current
+  }
+
   bindBackdrop(stage: HTMLElement, signal: AbortSignal): void {
     signal.throwIfAborted()
     const { style } = stage
     const previous = style.getPropertyValue(BACKDROP)
     const priority = style.getPropertyPriority(BACKDROP)
-    this.#stages.add(stage)
-    style.setProperty(BACKDROP, this.#current.background)
+    const value = this.#current.background
+    const written = value !== DEFAULT_BACKGROUND || Boolean(previous)
+    const entry: BoundStage = { written }
+    this.#stages.set(stage, entry)
+    if (written) style.setProperty(BACKDROP, value)
     signal.addEventListener(
       'abort',
       () => {
         this.#stages.delete(stage)
-        style.setProperty(BACKDROP, previous, priority)
+        if (entry.written) style.setProperty(BACKDROP, previous, priority)
       },
       { once: true },
     )
@@ -130,20 +175,26 @@ export class TerminalStyles {
 
   set(options: TerminalAppearance = {}): void {
     this.#current = resolve(options)
-    for (const stage of this.#stages) stage.style.setProperty(BACKDROP, this.#current.background)
+    for (const [stage, entry] of this.#stages) {
+      entry.written = true
+      stage.style.setProperty(BACKDROP, this.#current.background)
+    }
     for (const target of this.#targets) this.#apply(target)
   }
 
-  bind(target: Target): () => void {
-    this.#apply(target)
+  bind(target: Target, applied?: ResolvedTerminalAppearance): () => void {
+    if (applied !== this.#current) this.#apply(target)
     this.#targets.add(target)
     return () => this.#targets.delete(target)
   }
 
   #apply(target: Target): void {
-    const { font, theme } = this.#current
+    const { font, ansi, theme } = this.#current
     const base = target.appearance.theme
-    const palette = theme.palette.concat(base.palette.slice(ANSI.length))
-    target.setAppearance({ font, theme: { ...base, ...theme, palette } })
+    const palette = ansi.concat(base.palette.slice(ANSI.length))
+    target.setAppearance({
+      font,
+      theme: { ...base, ...theme, minimumContrast: base.minimumContrast, palette },
+    })
   }
 }
