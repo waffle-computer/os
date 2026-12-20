@@ -74,6 +74,8 @@ Before starting PID 1, the session publishes a generation with every program and
 
 Up to four downloads run at once. A command can look up names and permissions immediately. When it needs the bytes, Waffle calls `servePending` with the inode and version. The session joins the download and fills that inode after checking the size and SHA-256. Ctrl+C stops the wait. The background download can still finish.
 
+When a fill finishes, the oldest live request with a verified program gets first choice. If it passes an older ready program, that program goes next. An interruption removes only that caller’s preference. The active fill always finishes its turn.
+
 Python's library paths become known only after the archive arrives. The session publishes the library in a separate generation, records its digest in `archive`, then fills the Python executable. Only the library prefixes (`/Lib/` and `/.waffle/current/Lib/`) and `/run/waffle-demos/` use `registerLazyPaths`. Publishing the library retires both library prefixes. Staged preview demos resolve on demand into `/var/cache/waffle-demos/`.
 
 Before switching to the library generation, the publisher saves a hold on the current one. A guest can still replace a file after the publisher has linked it into the new image. Once the link switches, the provisioner adopts the new inventory. It can retire the old image automatically only if the initial scan was clean, the switch has a committed receipt and the original directories still have the same identities and metadata versions. A restart loses that scan, so recovery leaves the hold for explicit cleanup.
