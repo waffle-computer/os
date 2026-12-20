@@ -1,4 +1,5 @@
 import { sameRect, type Size } from '../wm'
+import { adoptElement } from './mounted-surface'
 import { placePopup, type PopupRules } from './popup-placement'
 import type { PopupPlacement, PopupPlacementRequest, PopupStateSnapshot, Rect } from './ports'
 import { surfaceKey } from './surface-turns'
@@ -43,16 +44,44 @@ export interface ParentPlace {
   readonly atRest: Point
   /** `false` while its popups hide: the window is dragged, or a phone shows another app. */
   readonly isShown: boolean
+  /** The document currently hosting the parent window; defaults to the main overlay document. */
+  readonly document?: Document
+}
+
+/** A capture-phase pointerdown in a secondary document while grabbed popups are mounted there. */
+export interface PopupOutsidePress {
+  readonly document: Document
+  readonly grabbed: readonly number[]
+  readonly inside: readonly number[]
 }
 
 export interface PopupLayerPort {
   /** Where a window is, or `null` while it is not open. */
   windowPlace(windowKey: string): ParentPlace | null
+  /** Which document owns a window, even before it has a layout place. */
+  windowDocument?(windowKey: string): Document | null
   /** Tells the client where its popup goes. It moves there with the client's next commit. */
   tell(placement: PopupPlacement): void
+  /** A capture-phase pointerdown in a secondary document landed outside at least one grabbed chain there. */
+  outsidePress?(press: PopupOutsidePress): void
+  /** A secondary document retired while grabbed popup chains had popups mounted in it. */
+  documentRetired?(doc: Document, grabbedConnections: readonly number[]): void
+}
+
+interface DocumentOverlay {
+  readonly document: Document
+  readonly overlay: HTMLElement
+  readonly abort: AbortController
+  area: Size
+  readonly isMain: boolean
 }
 
 const NOWHERE: Rect = { x: 0, y: 0, width: 0, height: 0 }
+const OVERLAY_CLASS = 'wos-popup-layer'
+const POPUP_CLASS = 'wayland-popup'
+const SURFACE_HOST_CLASS = 'wayland-surface-host'
+const SCROLL_EVENT = 'scroll'
+const OUTSIDE_PRESS_EVENT = 'pointerdown'
 
 function from(parent: Point, { x, y }: Point): Point {
   return { x: parent.x + x, y: parent.y + y }
@@ -67,25 +96,32 @@ function popupKey(connectionGen: number, popupId: number): string {
 }
 
 export class PopupLayer {
-  readonly #overlay: HTMLElement
+  readonly #main: DocumentOverlay
+  readonly #overlays = new Map<Document, DocumentOverlay>()
   readonly #popups = new Map<string, MountedPopup>()
   readonly #bySurface = new Map<string, MountedPopup>()
   readonly #abort = new AbortController()
   readonly #port: PopupLayerPort
-  /** What popups are to stay in: the whole page. */
-  #area: Size
+  #disposed = false
 
   constructor(hostRoot: HTMLElement, area: Size, port: PopupLayerPort) {
-    this.#area = area
     this.#port = port
-    const overlay = hostRoot.ownerDocument.createElement('div')
-    overlay.className = 'wos-popup-layer'
+    const doc = hostRoot.ownerDocument
+    const overlay = doc.createElement('div')
+    overlay.className = OVERLAY_CLASS
     hostRoot.append(overlay)
-    this.#overlay = overlay
+    this.#main = {
+      document: doc,
+      overlay,
+      abort: this.#abort,
+      area: { ...area },
+      isMain: true,
+    }
+    this.#overlays.set(doc, this.#main)
 
-    // Dismissal belongs to the WM layer stack: each connection's grabbed chain is one layer.
-    hostRoot.ownerDocument.addEventListener(
-      'scroll',
+    // Dismissal on Main belongs to the WM layer stack: each connection's grabbed chain is one layer.
+    doc.addEventListener(
+      SCROLL_EVENT,
       () => {
         if (this.#popups.size > 0) this.repositionAll()
       },
@@ -95,6 +131,59 @@ export class PopupLayer {
 
   get count(): number {
     return this.#popups.size
+  }
+
+  overlayOf(doc: Document): HTMLElement | undefined {
+    return this.#overlays.get(doc)?.overlay
+  }
+
+  /** Binds a popup overlay to an attached secondary desktop document until `signal` aborts. */
+  attachDocument(hostRoot: HTMLElement, area: Size, signal: AbortSignal): void {
+    if (this.#disposed || signal.aborted) return
+    const doc = hostRoot.ownerDocument
+    if (this.#overlays.has(doc)) {
+      this.setDocumentArea(doc, area)
+      return
+    }
+    const overlay = doc.createElement('div')
+    overlay.className = OVERLAY_CLASS
+    hostRoot.append(overlay)
+    const abort = new AbortController()
+    const entry: DocumentOverlay = {
+      document: doc,
+      overlay,
+      abort,
+      area: { ...area },
+      isMain: false,
+    }
+    this.#overlays.set(doc, entry)
+    doc.addEventListener(
+      SCROLL_EVENT,
+      () => {
+        if (this.#popups.size > 0) this.repositionAll()
+      },
+      { signal: abort.signal, capture: true, passive: true },
+    )
+    doc.addEventListener(
+      OUTSIDE_PRESS_EVENT,
+      (event) => this.#handleOutsidePress(doc, event.target),
+      { signal: abort.signal, capture: true },
+    )
+    signal.addEventListener('abort', () => this.retireDocument(doc), {
+      once: true,
+      signal: abort.signal,
+    })
+    this.repositionAll()
+  }
+
+  setDocumentArea(doc: Document, area: Partial<Size>): void {
+    const entry = this.#overlays.get(doc)
+    if (!entry) return
+    entry.area = {
+      width: area.width ?? entry.area.width,
+      height: area.height ?? entry.area.height,
+    }
+    this.repositionAll()
   }
 
   all(): IterableIterator<MountedPopup> {
@@ -123,16 +212,22 @@ export class PopupLayer {
       existing.grabbed = snapshot.grabbed
       return existing
     }
-    const root = this.#overlay.ownerDocument.createElement('div')
-    root.className = 'wayland-popup'
+    const parentKey = surfaceKey(
+      snapshot.connectionGen,
+      snapshot.parentSurfaceId,
+      snapshot.parentSurfaceIncarnation,
+    )
+    const target = this.#overlayForParent(parentKey) ?? this.#main
+    const root = target.document.createElement('div')
+    root.className = POPUP_CLASS
     root.dataset.connection = String(snapshot.connectionGen)
     root.dataset.popup = String(snapshot.popupId)
     root.dataset.surface = String(snapshot.surfaceId)
     root.hidden = true
-    const surfaceHost = this.#overlay.ownerDocument.createElement('div')
-    surfaceHost.className = 'wayland-surface-host'
+    const surfaceHost = target.document.createElement('div')
+    surfaceHost.className = SURFACE_HOST_CLASS
     root.append(surfaceHost)
-    this.#overlay.append(root)
+    target.overlay.append(root)
     const mounted: MountedPopup = {
       key,
       connectionGen: snapshot.connectionGen,
@@ -140,11 +235,7 @@ export class PopupLayer {
       popupIncarnation: snapshot.popupIncarnation,
       surfaceId: snapshot.surfaceId,
       surfaceIncarnation: snapshot.surfaceIncarnation,
-      parentKey: surfaceKey(
-        snapshot.connectionGen,
-        snapshot.parentSurfaceId,
-        snapshot.parentSurfaceIncarnation,
-      ),
+      parentKey,
       root,
       surfaceHost,
       geometry: NOWHERE,
@@ -158,9 +249,8 @@ export class PopupLayer {
     return mounted
   }
 
-  setArea({ width = this.#area.width, height = this.#area.height }: Partial<Size>): void {
-    this.#area = { width, height }
-    this.repositionAll()
+  setArea(area: Partial<Size>): void {
+    this.setDocumentArea(this.#main.document, area)
   }
 
   /** Works out where the client's rules put its popup, and tells it. */
@@ -214,20 +304,62 @@ export class PopupLayer {
   }
 
   dispose(): void {
+    if (this.#disposed) return
+    this.#disposed = true
     this.#abort.abort()
+    for (const entry of this.#overlays.values()) {
+      entry.abort.abort()
+      entry.overlay.remove()
+    }
+    this.#overlays.clear()
     for (const popup of this.#popups.values()) popup.root.remove()
     this.#popups.clear()
     this.#bySurface.clear()
-    this.#overlay.remove()
   }
 
   /** Puts a popup where its parent now has it, and tells its client what is new about that. */
   #update(popup: MountedPopup): void {
+    const target = this.#overlayForParent(popup.parentKey)
+    if (!target) {
+      popup.place = null
+      this.#hidePopup(popup)
+      return
+    }
+    if (popup.root.parentElement !== target.overlay) {
+      adoptElement(target.document, popup.root)
+      target.overlay.append(popup.root)
+    }
     const parent = this.#parentPlace(popup)
     popup.place = parent && popup.mapped ? { ...parent, ...from(parent, popup.geometry) } : null
     popup.root.hidden = !popup.place?.isShown
     if (popup.place) this.#draw(popup, popup.place)
     this.#refit(popup)
+  }
+
+  #hidePopup(popup: MountedPopup): void {
+    const active = popup.root.ownerDocument.activeElement
+    if (!active || !popup.root.contains(active)) popup.root.hidden = true
+  }
+
+  #rootWindowKey(startKey: string): string {
+    let key = startKey
+    const visited = new Set<string>()
+    while (!visited.has(key)) {
+      visited.add(key)
+      const parent = this.#bySurface.get(key)
+      if (!parent) return key
+      key = parent.parentKey
+    }
+    return key
+  }
+
+  #overlayForParent(parentKey: string): DocumentOverlay | undefined {
+    const windowKey = this.#rootWindowKey(parentKey)
+    const doc =
+      this.#port.windowDocument?.(windowKey) ??
+      this.#port.windowPlace(windowKey)?.document ??
+      this.#main.document
+    return this.#overlays.get(doc)
   }
 
   #parentPlace({ parentKey }: MountedPopup): PlaceOnPage | null {
@@ -266,13 +398,58 @@ export class PopupLayer {
   }
 
   /**
-   * Where the rules put the popup so that it stays on the page. Its client may wait for the answer
-   * before it draws the parent, which has no place until then, and nothing limits the popup.
+   * Where the rules put the popup so that it stays on its document. Its client may wait for the
+   * answer before it draws the parent, which has no place until then, and nothing limits the popup.
    */
   #fit(popup: MountedPopup, rules: PopupRules): Rect {
     const parent = this.#parentRestingPlace(popup)
     if (!parent) return placePopup(rules, null)
-    const { width, height } = this.#area
+    const target = this.#overlayForParent(popup.parentKey)
+    if (!target) return placePopup(rules, null)
+    const { width, height } = target.area
     return placePopup(rules, { x: -parent.x, y: -parent.y, width, height })
+  }
+
+  #handleOutsidePress(doc: Document, target: EventTarget | null): void {
+    const grabbed = new Set<number>()
+    for (const popup of this.#popups.values()) {
+      if (popup.grabbed && popup.root.ownerDocument === doc) grabbed.add(popup.connectionGen)
+    }
+    if (grabbed.size === 0) return
+    const inside: number[] = []
+    for (const connectionGen of grabbed) {
+      if (this.#containsTarget(connectionGen, doc, target)) inside.push(connectionGen)
+    }
+    if (inside.length === grabbed.size) return
+    this.#port.outsidePress?.({ document: doc, grabbed: Array.from(grabbed), inside })
+  }
+
+  #containsTarget(connectionGen: number, doc: Document, target: EventTarget | null): boolean {
+    if (!target) return false
+    const node = target as Node
+    for (const popup of this.#popups.values()) {
+      if (popup.connectionGen !== connectionGen) continue
+      if (popup.root.ownerDocument !== doc) continue
+      if (popup.root.contains(node)) return true
+    }
+    return false
+  }
+
+  retireDocument(doc: Document): void {
+    const entry = this.#overlays.get(doc)
+    if (!entry || entry.isMain) return
+    this.#overlays.delete(doc)
+    entry.abort.abort()
+    const active = doc.activeElement
+    const grabbed = new Set<number>()
+    for (const popup of this.#popups.values()) {
+      if (popup.root.ownerDocument !== doc && popup.root.parentElement !== entry.overlay) continue
+      popup.place = null
+      if (!active || !popup.root.contains(active)) popup.root.hidden = true
+      if (popup.grabbed) grabbed.add(popup.connectionGen)
+    }
+    // Never remove a focused subtree in a dying WebKit document during pagehide.
+    if (!active || !entry.overlay.contains(active)) entry.overlay.remove()
+    if (grabbed.size > 0) this.#port.documentRetired?.(doc, Array.from(grabbed))
   }
 }
