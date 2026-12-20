@@ -364,7 +364,7 @@ test('a full disk after library publication leaves Python pending and reuses the
   expect(before).toMatchObject({ installed: 0, failed: 1 })
   const path = imagePath(before.generation) + PYTHON_ARGV0
   const pending = await rooted(await disk, async (root) => {
-    expect((await readManifest(root, before.generation)).payloads[PYTHON_STDLIB_KEY]).toBe(
+    expect((await readManifest(root, before.generation)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
       platform.image.payloads[PYTHON_STDLIB_KEY]!.sha256,
     )
     expect(
@@ -406,7 +406,7 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   const before = await session.status()
   const original = await rooted(await disk, async (root) => {
     expect(
-      (await readManifest(root, before.generation)).payloads[PYTHON_STDLIB_KEY],
+      (await readManifest(root, before.generation)).payloads?.[PYTHON_STDLIB_KEY],
     ).toBeUndefined()
     return root.stat(imagePath(before.generation) + PYTHON_ARGV0)
   })

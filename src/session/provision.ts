@@ -61,7 +61,7 @@ export class Provisioner {
     private pending: PendingPrograms,
     private exclusive: Exclusive,
     private fatal: (error: Error) => void,
-    private onPayloads: (keys: readonly string[]) => void,
+    private onPayloads: (keys: readonly string[], record: Manifest) => void,
   ) {}
 
   private installed(unit: Unit) {
@@ -201,14 +201,14 @@ export class Provisioner {
   }
   private missingPayloads(unit: Unit): readonly string[] {
     return unit.payloads.filter(
-      (key) => this.record.payloads[key] !== this.image.payloads[key]?.sha256,
+      (key) => this.record.payloads?.[key] !== this.image.payloads[key]?.sha256,
     )
   }
   private async loadPayload(
     descriptor: PayloadDescriptor,
     signal: AbortSignal,
   ): Promise<HydratedPayload | undefined> {
-    if (this.record.payloads[descriptor.key] === descriptor.sha256) return undefined
+    if (this.record.payloads?.[descriptor.key] === descriptor.sha256) return undefined
     const ready = this.readyPayloads.get(descriptor.key)
     if (ready) return ready
     const existing = this.payloadFetches.get(descriptor.key)
@@ -217,7 +217,7 @@ export class Provisioner {
     this.payloadFetches.set(descriptor.key, task)
     try {
       const hydrated = await task
-      if (!signal.aborted && this.record.payloads[descriptor.key] !== descriptor.sha256) {
+      if (!signal.aborted && this.record.payloads?.[descriptor.key] !== descriptor.sha256) {
         this.readyPayloads.set(descriptor.key, hydrated)
       }
       return hydrated
@@ -254,7 +254,7 @@ export class Provisioner {
       await this.exclusive(async () => {
         signal.throwIfAborted()
         const pendingPayloads = payloads?.filter(
-          (item) => this.record.payloads[item.key] !== item.sha256,
+          (item) => this.record.payloads?.[item.key] !== item.sha256,
         )
         if (pendingPayloads?.length) await this.publishPayloads(pendingPayloads, signal)
         if (this.missingPayloads(unit).length) {
@@ -291,13 +291,20 @@ export class Provisioner {
     this.jobs.delete(unit)
   }
   private async publishPayloads(payloads: readonly HydratedPayload[], signal: AbortSignal) {
-    const { record, pending, recheck } = await publish(this.fs, {
-      image: this.image,
-      previous: this.record,
-      payloads,
-      signal,
-      live: true,
-    })
+    let published
+    try {
+      published = await publish(this.fs, {
+        image: this.image,
+        previous: this.record,
+        payloads,
+        signal,
+        live: true,
+      })
+    } catch (error) {
+      for (const item of payloads) this.readyPayloads.delete(item.key)
+      throw error
+    }
+    const { record, pending, recheck } = published
     for (const [unit, next] of pending) {
       const prior = this.pending.get(unit)
       if (prior && sameIdentity(prior.identity, next.identity)) {
@@ -313,12 +320,12 @@ export class Provisioner {
     this.pending = pending
     const materialized: string[] = []
     for (const item of payloads) {
-      if (record.payloads[item.key] !== item.sha256) continue
+      if (record.payloads?.[item.key] !== item.sha256) continue
       this.readyPayloads.delete(item.key)
       materialized.push(item.key)
     }
     this.scheduleMissing()
-    if (materialized.length) this.onPayloads(materialized)
+    if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
     await settle(this.fs, this.record, signal, recheck)
     this.held = await rooted(this.fs, (root) => management(root, this.record.generation))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { gunzipSync } from 'node:zlib'
 import { readDeterministicTarGzEntries } from '@waffle-os/runtime/tooling'
-import type { HomeDefault } from '../src/session/catalog.ts'
+import { SKEL_MOUNT, type HomeDefault } from '../src/session/catalog.ts'
 import {
   checkPayloadArtifact,
   fetchVerifiedBytes,
@@ -53,7 +53,7 @@ export async function buildHomeDefault(
     `Expected only ${HOME_DEFAULTS_PAYLOAD}`,
   )
   assert.equal(payload.filename, FILENAME, 'Unexpected profile filename')
-  assert.equal(payload.mountPath, '/etc/skel', 'Unexpected profile base')
+  assert.equal(payload.mountPath, SKEL_MOUNT, 'Unexpected profile base')
   checkPayloadArtifact(family, payload)
   const { compressedBytes, compressedSha256, tarBytes, payloadCount, payloadBytes } =
     payload.descriptor

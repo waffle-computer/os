@@ -58,7 +58,7 @@ export function requestedProgram(
 function hasUnhydratedPayload(unit: Unit, image: Image, record: Manifest): boolean {
   return unit.payloads.some((key) => {
     const expected = image.payloads[key]?.sha256
-    return !expected || record.payloads[key] !== expected
+    return !expected || record.payloads?.[key] !== expected
   })
 }
 

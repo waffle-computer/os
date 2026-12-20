@@ -6,6 +6,7 @@ import {
   Link,
   materializeDirs,
   Mode,
+  ROOT_MOUNT,
   STAMP,
   validImagePaths,
   type FileRecord,
@@ -35,18 +36,23 @@ type Plan = {
 }
 
 export function reusablePayloads(previous: Manifest, image: Image, scan: Scan): HydratedPayload[] {
+  const previousPayloads = previous.payloads
+  if (!previousPayloads) return []
+  const allowedKeys = new Set(image.units.flatMap((unit) => unit.payloads))
   const reused: HydratedPayload[] = []
   for (const [key, descriptor] of Object.entries(image.payloads)) {
-    if (previous.payloads[key] !== descriptor.sha256) continue
+    if (!allowedKeys.has(key) || previousPayloads[key] !== descriptor.sha256) continue
+    const prefix = descriptor.mountPath === ROOT_MOUNT ? '/' : descriptor.mountPath + '/'
     const files = previous.files.filter((file) => file.payload === key)
     const totalBytes = files.reduce((sum, file) => sum + file.bytes, 0)
-    if (
-      files.length !== descriptor.payloadFiles ||
-      totalBytes !== descriptor.payloadBytes ||
-      !files.every((file) => scan.verified.has(file.path))
-    ) {
-      continue
-    }
+    const valid =
+      files.length === descriptor.payloadFiles &&
+      totalBytes === descriptor.payloadBytes &&
+      files.every(
+        (file) =>
+          file.mode === Mode.Data && file.path.startsWith(prefix) && scan.verified.has(file.path),
+      )
+    if (!valid) continue
     reused.push({ key, sha256: descriptor.sha256, files })
   }
   return reused

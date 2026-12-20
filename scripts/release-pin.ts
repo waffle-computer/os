@@ -179,6 +179,7 @@ function validateFamilyCatalog(
   artifacts: Set<string>,
   payloadFiles: Set<string>,
 ) {
+  assert(PAYLOAD_NAME_PATTERN.test(family.name), `Invalid family name ${family.name}`)
   assert(!byName.has(family.name), `Duplicate family ${family.name}`)
   byName.set(family.name, family)
   const payloads = new Set<string>()

@@ -144,7 +144,7 @@ async function switchWithEdit(app: App, outcome: Switch) {
     expect(id).not.toBe(generation)
     expect(Boolean(await stat(root, JOURNAL))).toBe(!settled)
     expect(decode((await root.readFile(app.path)).bytes)).toBe(EDIT)
-    expect((await readManifest(root, id!)).payloads[PYTHON_STDLIB_KEY]).toBe(descriptor.sha256)
+    expect((await readManifest(root, id!)).payloads?.[PYTHON_STDLIB_KEY]).toBe(descriptor.sha256)
     expect(Boolean((await root.stat(imagePath(id!) + PYTHON_ARGV0)).pending)).toBe(!settled)
     return id!
   })
@@ -206,7 +206,7 @@ test('a refused switch rolls back the hold and a clean retry retires the prior i
       expect(selected).not.toBe(generation)
       expect(await management(root, selected)).toEqual([])
       expect(await stat(root, imagePath(generation))).toBeUndefined()
-      expect((await readManifest(root, selected)).payloads[PYTHON_STDLIB_KEY]).toBe(
+      expect((await readManifest(root, selected)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
         descriptor.sha256,
       )
       expect((await root.stat(imagePath(selected) + PYTHON_ARGV0)).ino).toBe(args[0].ino)

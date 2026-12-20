@@ -10,7 +10,6 @@ import {
   Mode,
   STAMP,
   type Image,
-  type Manifest,
 } from '../../src/session/catalog'
 import { decode, digest, encode, rooted, stat, write } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
@@ -25,7 +24,7 @@ async function seedLegacyWorkspace(
   const echoBytes = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 1)
   const echoHash = await digest(echoBytes)
   const oldGen = '11111111-1111-4111-8111-111111111111'
-  const manifest: Manifest = {
+  const manifest = {
     generation: oldGen,
     image: 'a'.repeat(64),
     installed: ['echo'],
@@ -33,7 +32,6 @@ async function seedLegacyWorkspace(
       { path: '/usr/bin/echo', mode: Mode.Executable, bytes: echoBytes.length, sha256: echoHash },
     ],
     links: [{ path: '/bin/echo', target: '/usr/bin/echo', kind: Link.Hard }],
-    payloads: {},
   }
   await rooted(await disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })

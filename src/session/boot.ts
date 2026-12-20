@@ -18,10 +18,11 @@ async function cachedUnitBytes(
   const existingByUnit = new Map<string, Uint8Array>()
   for (const unit of image.units) {
     if (!unit.payloads.some((key) => !reusedKeys.has(key))) continue
-    if (!reusable(scan.verified.get(unit.file.path), unit.file)) continue
+    const verified = scan.verified.get(unit.file.path)
+    if (!verified || !reusable(verified, unit.file)) continue
     // A payload-only update needs a pending executable until the archive is published.
     // Keep the verified local bytes for that fill instead of downloading the program again.
-    const path = imagePath(previous.generation) + unit.file.path
+    const path = imagePath(previous.generation) + verified.path
     const bytes = await rooted(
       fs,
       async (root) => (await root.readFile(path, { maxBytes: unit.file.bytes })).bytes,

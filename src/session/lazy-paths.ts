@@ -9,6 +9,7 @@ import {
   PYTHON_STDLIB_KEY,
   ROOT_MOUNT,
   type Image,
+  type Manifest,
   type PayloadDescriptor,
   type Unit,
 } from './catalog'
@@ -33,43 +34,86 @@ export function payloadLazyPrefixes(descriptor: PayloadDescriptor): readonly str
   return [prefix, `/${CURRENT}${prefix}`]
 }
 
+function appendUnique(target: string[], items: readonly string[]) {
+  for (const item of items) {
+    if (!target.includes(item)) target.push(item)
+  }
+}
+
 export function payloadLazySpec(image: Image, keys: readonly string[]): LazyPathSpec {
   const prefixes: string[] = []
   for (const key of keys) {
     const descriptor = image.payloads[key]
-    if (!descriptor) continue
-    for (const prefix of payloadLazyPrefixes(descriptor)) {
-      if (!prefixes.includes(prefix)) prefixes.push(prefix)
-    }
+    if (descriptor) appendUnique(prefixes, payloadLazyPrefixes(descriptor))
   }
   return { prefixes }
 }
 
-export function buildLazySpec(provisioner: Provisioner): LazyPathSpec {
-  const required = new Set(provisioner.image.units.flatMap((unit) => unit.payloads))
-  const pendingKeys = Object.values(provisioner.image.payloads)
+function unhydratedRequiredKeys(image: Image, record: Manifest): readonly string[] {
+  const required = new Set(image.units.flatMap((unit) => unit.payloads))
+  return Object.values(image.payloads)
     .filter(
       (descriptor) =>
-        required.has(descriptor.key) &&
-        provisioner.record.payloads[descriptor.key] !== descriptor.sha256,
+        required.has(descriptor.key) && record.payloads?.[descriptor.key] !== descriptor.sha256,
     )
     .map((descriptor) => descriptor.key)
+}
+
+export function buildLazySpec(provisioner: Provisioner): LazyPathSpec {
+  const pendingKeys = unhydratedRequiredKeys(provisioner.image, provisioner.record)
   return {
     prefixes: [DEMO_PREFIX].concat(payloadLazySpec(provisioner.image, pendingKeys).prefixes),
   }
 }
 
-function findPayloadForPath(image: Image, path: string): PayloadDescriptor | undefined {
-  let best: PayloadDescriptor | undefined
-  let bestLength = 0
-  for (const descriptor of Object.values(image.payloads)) {
-    for (const prefix of payloadLazyPrefixes(descriptor)) {
-      if (!path.startsWith(prefix) || prefix.length <= bestLength) continue
-      best = descriptor
-      bestLength = prefix.length
-    }
+/** Return only those prefixes of `keys` that have no remaining unhydrated required payload. */
+export function materializedLazySpec(
+  image: Image,
+  record: Manifest,
+  keys: readonly string[],
+): LazyPathSpec {
+  const stillPending = new Set(
+    payloadLazySpec(image, unhydratedRequiredKeys(image, record)).prefixes,
+  )
+  const prefixes = payloadLazySpec(image, keys).prefixes.filter(
+    (prefix) => !stillPending.has(prefix),
+  )
+  return { prefixes }
+}
+
+function matchesLazyPrefix(path: string, prefix: string): boolean {
+  if (path.startsWith(prefix)) return true
+  return path.length === prefix.length - 1 && prefix.startsWith(path)
+}
+
+function longestMatchingPrefix(descriptor: PayloadDescriptor, path: string): number {
+  let best = 0
+  for (const prefix of payloadLazyPrefixes(descriptor)) {
+    if (matchesLazyPrefix(path, prefix) && prefix.length > best) best = prefix.length
   }
   return best
+}
+
+function matchingUnhydratedPayloads(
+  provisioner: Provisioner,
+  path: string,
+): readonly PayloadDescriptor[] {
+  const pendingKeys = new Set(unhydratedRequiredKeys(provisioner.image, provisioner.record))
+  let bestLength = 0
+  let matched: PayloadDescriptor[] = []
+  for (const key of pendingKeys) {
+    const descriptor = provisioner.image.payloads[key]
+    if (!descriptor) continue
+    const matchLength = longestMatchingPrefix(descriptor, path)
+    if (!matchLength || matchLength < bestLength) continue
+    if (matchLength > bestLength) {
+      bestLength = matchLength
+      matched = [descriptor]
+      continue
+    }
+    matched.push(descriptor)
+  }
+  return matched
 }
 
 function findHydratingUnit(image: Image, descriptor: PayloadDescriptor): Unit | undefined {
@@ -133,11 +177,16 @@ export async function materializeLazyPath(
     await linkDemoCommand(fs, name, cachedPath, signal)
     return
   }
-  const descriptor = findPayloadForPath(provisioner.image, path)
-  if (!descriptor) return
-  if (provisioner.record.payloads[descriptor.key] === descriptor.sha256) return
-  const unit = findHydratingUnit(provisioner.image, descriptor)
-  if (unit) await provisioner.wait([unit], signal)
+  const descriptors = matchingUnhydratedPayloads(provisioner, path)
+  if (!descriptors.length) return
+  const units = Array.from(
+    new Set(
+      descriptors
+        .map((descriptor) => findHydratingUnit(provisioner.image, descriptor))
+        .filter((unit): unit is Unit => unit !== undefined),
+    ),
+  )
+  if (units.length) await provisioner.wait(units, signal)
 }
 
 export async function registerCatalogLazyPaths(

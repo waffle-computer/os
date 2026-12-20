@@ -28,40 +28,48 @@ import {
 
 const STDLIB = 'stdlib'
 
+function registerFamilyPayloads(
+  catalog: ProgramReleaseCatalog,
+  family: CatalogFamily,
+  payloads: Record<string, PayloadDescriptor>,
+) {
+  for (const payload of family.payloads) {
+    if (payload.mountPath === SKEL_MOUNT) {
+      assert(
+        family.name === BTOP && payload.name === HOME_DEFAULTS_PAYLOAD,
+        `${family.name}: unsupported ${SKEL_MOUNT} payload ${payload.name}`,
+      )
+      continue
+    }
+    assert(
+      validImageMountPath(payload.mountPath),
+      `${family.name}/${payload.name}: invalid image mountPath ${payload.mountPath}`,
+    )
+    checkPayloadArtifact(family, payload)
+    const key = payloadKey(family.name, payload.name)
+    const { descriptor } = payload
+    payloads[key] = {
+      key,
+      family: family.name,
+      name: payload.name,
+      mountPath: payload.mountPath,
+      url: catalog.assetBase + payload.filename,
+      sha256: descriptor.compressedSha256,
+      compressedBytes: descriptor.compressedBytes,
+      tarBytes: descriptor.tarBytes,
+      payloadFiles: descriptor.payloadCount,
+      payloadBytes: descriptor.payloadBytes,
+    }
+  }
+}
+
 function collectImagePayloads(
   catalog: ProgramReleaseCatalog,
   families: readonly CatalogFamily[],
 ): Record<string, PayloadDescriptor> {
   const payloads: Record<string, PayloadDescriptor> = {}
   for (const family of families) {
-    for (const payload of family.payloads) {
-      if (payload.mountPath === SKEL_MOUNT) {
-        assert(
-          family.name === BTOP && payload.name === HOME_DEFAULTS_PAYLOAD,
-          `${family.name}: unsupported ${SKEL_MOUNT} payload ${payload.name}`,
-        )
-        continue
-      }
-      assert(
-        validImageMountPath(payload.mountPath),
-        `${family.name}/${payload.name}: invalid image mountPath ${payload.mountPath}`,
-      )
-      checkPayloadArtifact(family, payload)
-      const key = payloadKey(family.name, payload.name)
-      const { descriptor } = payload
-      payloads[key] = {
-        key,
-        family: family.name,
-        name: payload.name,
-        mountPath: payload.mountPath,
-        url: catalog.assetBase + payload.filename,
-        sha256: descriptor.compressedSha256,
-        compressedBytes: descriptor.compressedBytes,
-        tarBytes: descriptor.tarBytes,
-        payloadFiles: descriptor.payloadCount,
-        payloadBytes: descriptor.payloadBytes,
-      }
-    }
+    registerFamilyPayloads(catalog, family, payloads)
   }
   return payloads
 }

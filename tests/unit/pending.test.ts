@@ -47,7 +47,7 @@ test('reopen repairs a missing pending Python and waits for the library before f
   await session.installProgram(PYTHON)
   const ready = await session.status()
   await rooted(await disk, async (root) => {
-    expect((await readManifest(root, ready.generation)).payloads[PYTHON_STDLIB_KEY]).toBe(
+    expect((await readManifest(root, ready.generation)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
       descriptor.sha256,
     )
     const file = await root.stat(imagePath(ready.generation) + PYTHON_ARGV0)

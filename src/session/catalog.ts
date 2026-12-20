@@ -84,7 +84,8 @@ export interface Manifest {
   installed: string[]
   files: FileRecord[]
   links: Alias[]
-  payloads: Readonly<Record<string, string>>
+  /** Present on all v5+ generations; omitted only on pre-v5 manifests read for upgrade or retirement. */
+  payloads?: Readonly<Record<string, string>>
 }
 
 export function payloadKey(family: string, name: string): string {

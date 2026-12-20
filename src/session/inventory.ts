@@ -28,7 +28,10 @@ function validPayloadsMap(payloads: unknown): payloads is Readonly<Record<string
   return true
 }
 
-function validFile(file: FileRecord, payloads: Readonly<Record<string, string>>): boolean {
+function validFile(
+  file: FileRecord,
+  payloads: Readonly<Record<string, string>> | undefined,
+): boolean {
   if (
     file === null ||
     typeof file !== 'object' ||
@@ -38,8 +41,10 @@ function validFile(file: FileRecord, payloads: Readonly<Record<string, string>>)
   )
     return false
   if (file.mode === Mode.Executable) return file.payload === undefined
-  if (file.mode === Mode.Data)
+  if (file.mode === Mode.Data) {
+    if (payloads === undefined) return file.payload === undefined
     return typeof file.payload === 'string' && Object.hasOwn(payloads, file.payload)
+  }
   return false
 }
 
@@ -70,7 +75,7 @@ export async function readManifest(root: RootedFilesystem, id: string) {
     !HASH.test(value.image) ||
     !Array.isArray(value.installed) ||
     !value.installed.every((name) => typeof name === 'string') ||
-    !validPayloadsMap(value.payloads)
+    (value.payloads !== undefined && !validPayloadsMap(value.payloads))
   )
     throw conflict(path)
   if (
@@ -92,6 +97,7 @@ function verifyPayloadMembership(
   allowedKeys: ReadonlySet<string>,
   dataFiles: readonly FileRecord[],
 ) {
+  if (record.payloads === undefined) throw conflict(imagePath(record.generation))
   const counts = new Map<string, number>()
   const totals = new Map<string, number>()
   for (const [key, sha256] of Object.entries(record.payloads)) {
