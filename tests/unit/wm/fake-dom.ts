@@ -286,7 +286,7 @@ class FakeStyle {
 export class FakeElement extends FakeTarget {
   readonly nodeType = 1
   readonly tagName: string
-  readonly ownerDocument: FakeDocument
+  ownerDocument: FakeDocument
   readonly style = new FakeStyle() as FakeStyle & Record<string, string>
   readonly dataset: Record<string, string> = {}
   readonly attributes = new Map<string, string>()
@@ -297,6 +297,7 @@ export class FakeElement extends FakeTarget {
   textContent = ''
   hidden = false
   inert = false
+  disabled = false
   scrollLeft = 0
   /** Where it starts in the parent, and how wide its own border is there. */
   offsetLeft = 0
@@ -558,6 +559,26 @@ export class FakeDocument {
 
   createElement(tag: string): FakeElement {
     return new FakeElement(tag, this)
+  }
+
+  adoptNode(node: FakeElement): FakeElement {
+    node.remove()
+    const adoptTree = (el: FakeElement) => {
+      el.ownerDocument = this
+      for (const child of el.children) adoptTree(child)
+    }
+    adoptTree(node)
+    return node
+  }
+
+  getElementsByClassName(name: string): FakeElement[] {
+    const matches: FakeElement[] = []
+    const visit = (el: FakeElement) => {
+      if (el.classList.contains(name)) matches.push(el)
+      for (const child of el.children) visit(child)
+    }
+    visit(this.documentElement)
+    return matches
   }
 
   /** Document listeners live on `<body>`, which every dispatch in these tests passes. */

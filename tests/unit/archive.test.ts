@@ -9,29 +9,30 @@ import {
   fetchVerifiedCatalog,
   readBoundedBytes,
 } from '../../scripts/release-pin.ts'
-import { readPythonStdlib } from '../../src/session/archive.ts'
+import { readPayloadArchive } from '../../src/session/archive.ts'
+import { PYTHON_STDLIB_KEY } from '../../src/session/catalog.ts'
 import { buildTar, VALID_ENTRIES } from './fixtures/python-archive'
 
-test('readPythonStdlib unpacks a valid archive and rejects tampered digest or paths', async () => {
+test('readPayloadArchive unpacks a valid archive and rejects tampered digest or paths', async () => {
   const { compressed, descriptor } = buildTar(VALID_ENTRIES)
-  const members = await readPythonStdlib(compressed, descriptor, new AbortController().signal)
+  const members = await readPayloadArchive(compressed, descriptor, new AbortController().signal)
   expect(members.size).toBe(VALID_ENTRIES.length)
-  expect(new TextDecoder().decode(members.get('Lib/os.py'))).toBe('name = "posix"\n')
+  expect(new TextDecoder().decode(members.get('/Lib/os.py'))).toBe('name = "posix"\n')
 
   const tampered = new Uint8Array(compressed)
   tampered[tampered.length - 1] = (tampered[tampered.length - 1]! + 1) & 0xff
   await expect(
-    readPythonStdlib(tampered, descriptor, new AbortController().signal),
-  ).rejects.toThrow('Python archive SHA-256 mismatch')
+    readPayloadArchive(tampered, descriptor, new AbortController().signal),
+  ).rejects.toThrow('Payload archive SHA-256 mismatch')
 
   const traversal = buildTar(VALID_ENTRIES.concat([['Lib/../escape.py', 'bad']]))
   await expect(
-    readPythonStdlib(traversal.compressed, traversal.descriptor, new AbortController().signal),
-  ).rejects.toThrow('Unsafe Python tar path')
+    readPayloadArchive(traversal.compressed, traversal.descriptor, new AbortController().signal),
+  ).rejects.toThrow('Unsafe payload tar path')
 
   const aborted = new AbortController()
   aborted.abort(new Error('cancelled'))
-  await expect(readPythonStdlib(compressed, descriptor, aborted.signal)).rejects.toThrow(
+  await expect(readPayloadArchive(compressed, descriptor, aborted.signal)).rejects.toThrow(
     'cancelled',
   )
 })
@@ -79,9 +80,11 @@ test('program delivery URLs can change without changing image identity, but home
   const primary = await buildImage(catalog, programs)
   const mirrored = await buildImage(mirror, programs)
   expect(mirrored.id).toBe(primary.id)
-  expect(mirrored.archive).toEqual(primary.archive)
-  expect(mirrored.archiveUrl).not.toBe(primary.archiveUrl)
-  expect(mirrored.archiveUrl.startsWith(mirrorBase)).toBe(true)
+  const { url: primaryUrl, ...primaryStdlib } = primary.payloads[PYTHON_STDLIB_KEY]!
+  const { url: mirroredUrl, ...mirroredStdlib } = mirrored.payloads[PYTHON_STDLIB_KEY]!
+  expect(mirroredStdlib).toEqual(primaryStdlib)
+  expect(mirroredUrl).not.toBe(primaryUrl)
+  expect(mirroredUrl.startsWith(mirrorBase)).toBe(true)
   expect(mirrored.urls['ls']).not.toBe(primary.urls['ls'])
   expect(mirrored.urls['ls']?.startsWith(mirrorBase)).toBe(true)
 })

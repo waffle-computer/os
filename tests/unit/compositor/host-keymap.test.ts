@@ -326,7 +326,12 @@ describe('the keymap that apps get', () => {
       const app = await openApp()
       const cursorRect = { x: 0, y: 0, width: 1, height: 18 }
       const event = { connectionGen: 1, surfaceId: 10, enabled: true, cursorRect }
-      app.h.deliver({ type: WorkerOutType.TextInputState, event })
+      app.h.deliver({
+        type: WorkerOutType.TextInputState,
+        event,
+        surfaceIncarnation: 1,
+        focusGen: 1,
+      })
       app.h.posted.length = 0
       return app
     }

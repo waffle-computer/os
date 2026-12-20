@@ -1,6 +1,11 @@
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 
 export const PYTHON = 'python'
+export const PYTHON_STDLIB_KEY = 'python/stdlib'
+export const ROOT_MOUNT = '/'
+export const SKEL_MOUNT = '/etc/skel'
+export const PAYLOAD_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/
+export const PAYLOAD_KEY_PATTERN = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/
 export const BASE = 'base'
 export const SBIN = 'sbin'
 export const BootFamily = {
@@ -32,6 +37,7 @@ export interface FileRecord {
   mode: number
   bytes: number
   sha256: string
+  payload?: string
 }
 export interface Alias {
   path: string
@@ -44,15 +50,20 @@ export interface Unit {
   base: boolean
   file: FileRecord
   links: Alias[]
+  payloads: readonly string[]
   receipt: PreparedReceipt
 }
-export interface ArchiveDescriptor {
-  argv0: string
-  sha256: string
-  compressedBytes: number
-  tarBytes: number
-  payloadFiles: number
-  payloadBytes: number
+export interface PayloadDescriptor {
+  readonly key: string
+  readonly family: string
+  readonly name: string
+  readonly mountPath: string
+  readonly url: string
+  readonly sha256: string
+  readonly compressedBytes: number
+  readonly tarBytes: number
+  readonly payloadFiles: number
+  readonly payloadBytes: number
 }
 export interface HomeDefault {
   readonly path: string
@@ -64,8 +75,7 @@ export interface Image {
   release: string
   host: number
   units: Unit[]
-  archive: ArchiveDescriptor
-  archiveUrl: string
+  payloads: Readonly<Record<string, PayloadDescriptor>>
   urls: Record<string, string>
 }
 export interface Manifest {
@@ -74,7 +84,31 @@ export interface Manifest {
   installed: string[]
   files: FileRecord[]
   links: Alias[]
-  archive?: string
+  /** Present on all v5+ generations; omitted only on pre-v5 manifests read for upgrade or retirement. */
+  payloads?: Readonly<Record<string, string>>
+}
+
+export function payloadKey(family: string, name: string): string {
+  return `${family}/${name}`
+}
+
+export function isCanonicalMountPath(mountPath: string): boolean {
+  if (mountPath === ROOT_MOUNT) return true
+  if (!mountPath.startsWith('/') || mountPath.endsWith('/')) return false
+  return mountPath
+    .slice(1)
+    .split('/')
+    .every((part) => Boolean(part) && part !== '.' && part !== '..' && !/[\\\0]/.test(part))
+}
+
+export function validImageMountPath(mountPath: string): boolean {
+  if (mountPath === ROOT_MOUNT) return true
+  if (!isCanonicalMountPath(mountPath)) return false
+  return /^\/(usr|bin|sbin|Lib|cross-build)(?:\/|$)/.test(mountPath)
+}
+
+export function mountMemberPath(mountPath: string, memberPath: string): string {
+  return mountPath === ROOT_MOUNT ? '/' + memberPath : mountPath + '/' + memberPath
 }
 
 export function member(unit: Unit, path: string) {
@@ -118,18 +152,19 @@ export function materializeDirs(
   return collectDirs(DIRECTORIES, files, links)
 }
 
-const safe = (path: string) =>
+export const isSafeImagePath = (path: string) =>
   typeof path === 'string' &&
   /^\/(usr|bin|sbin|Lib|cross-build)\//.test(path) &&
   path
     .slice(1)
     .split('/')
-    .every((part) => part && part !== '.' && part !== '..' && !part.includes('\0'))
+    .every((part) => Boolean(part) && part !== '.' && part !== '..' && !/[\\\0]/.test(part))
 
 /** The catalog and installed generations share one namespace, including implicit parents. */
 export function validImagePaths(files: readonly FileRecord[], links: readonly Alias[]): boolean {
-  if (!files.every((file) => safe(file.path))) return false
-  if (!links.every((link) => safe(link.path) && safe(link.target))) return false
+  if (!files.every((file) => isSafeImagePath(file.path))) return false
+  if (!links.every((link) => isSafeImagePath(link.path) && isSafeImagePath(link.target)))
+    return false
   const paths = files
     .map((file) => file.path)
     .concat(

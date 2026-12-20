@@ -1,5 +1,5 @@
-import { readPythonStdlib } from './archive'
-import { Mode, PYTHON, type Image, type Unit, type FileRecord } from './catalog'
+import { readPayloadArchive } from './archive'
+import { Mode, type FileRecord, type Image, type PayloadDescriptor, type Unit } from './catalog'
 import { digest } from './disk'
 import { withPageTurns } from './page-turn'
 
@@ -17,15 +17,21 @@ const RETRY: RetryPolicy = { attempts: 3, stallMs: 15_000, backoffMs: 1_000 }
 // A blocked thread runs its late timers before it reads bytes that arrived meanwhile. Counting
 // checks instead of time makes a block of any length one quiet check, not a stall.
 const STALL_CHECKS = 15
+export interface HydratedPayload {
+  readonly key: string
+  readonly sha256: string
+  readonly files: readonly FileRecord[]
+  readonly members?: ReadonlyMap<string, Uint8Array>
+}
 export interface Payload {
-  unit: Unit
-  bytes: Uint8Array
-  library?: Library
+  readonly unit: Unit
+  readonly bytes: Uint8Array
+  readonly payloads?: readonly HydratedPayload[]
 }
-export interface Library {
-  files: FileRecord[]
-  members?: ReadonlyMap<string, Uint8Array>
-}
+export type PayloadLoader = (
+  descriptor: PayloadDescriptor,
+  signal: AbortSignal,
+) => Promise<HydratedPayload | undefined>
 
 // The origin answered and the answer is wrong: asking again returns the same bytes.
 class Permanent extends Error {}
@@ -100,23 +106,27 @@ export async function download(
   }
 }
 
-async function library(image: Image, signal: AbortSignal) {
-  const archive = await download(image.archiveUrl, image.archive.compressedBytes, signal)
-  const members = await readPythonStdlib(archive, image.archive, signal)
+export async function fetchPayload(
+  descriptor: PayloadDescriptor,
+  signal: AbortSignal,
+): Promise<HydratedPayload> {
+  const archive = await download(descriptor.url, descriptor.compressedBytes, signal)
+  const members = await readPayloadArchive(archive, descriptor, signal)
   return withPageTurns(signal, async (nextTurn) => {
-    const library: FileRecord[] = []
-    for (const [name, bytes] of members) {
-      if (library.length && library.length % MEMBERS_PER_TURN === 0) await nextTurn()
+    const files: FileRecord[] = []
+    for (const [path, bytes] of members) {
+      if (files.length && files.length % MEMBERS_PER_TURN === 0) await nextTurn()
       signal.throwIfAborted()
-      library.push({
-        path: '/' + name,
+      files.push({
+        path,
         mode: Mode.Data,
         bytes: bytes.length,
         sha256: await digest(bytes),
+        payload: descriptor.key,
       })
     }
     signal.throwIfAborted()
-    return { members, files: library }
+    return { key: descriptor.key, sha256: descriptor.sha256, members, files }
   })
 }
 
@@ -124,12 +134,20 @@ export async function fetchUnit(
   image: Image,
   unit: Unit,
   signal: AbortSignal,
-  needsLibrary = false,
+  missingPayloadKeys: readonly string[] = [],
   existing?: Uint8Array,
+  loadPayload: PayloadLoader = fetchPayload,
 ): Promise<Payload> {
   const { path, bytes, sha256 } = unit.file
   const data = existing ?? (await download(image.urls[unit.name]!, bytes, signal))
   if ((await digest(data)) !== sha256) throw new Error('Digest mismatch: ' + path)
-  if (unit.name !== PYTHON || !needsLibrary) return { unit, bytes: data }
-  return { unit, bytes: data, library: await library(image, signal) }
+  if (!missingPayloadKeys.length) return { unit, bytes: data }
+  const payloads: HydratedPayload[] = []
+  for (const key of missingPayloadKeys) {
+    const descriptor = image.payloads[key]
+    if (!descriptor) throw new Error('Unknown payload: ' + key)
+    const hydrated = await loadPayload(descriptor, signal)
+    if (hydrated) payloads.push(hydrated)
+  }
+  return payloads.length ? { unit, bytes: data, payloads } : { unit, bytes: data }
 }

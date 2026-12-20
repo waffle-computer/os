@@ -10,7 +10,6 @@ import {
   Mode,
   STAMP,
   type Image,
-  type Manifest,
 } from '../../src/session/catalog'
 import { decode, digest, encode, rooted, stat, write } from '../../src/session/disk'
 import { DEFAULT_INIT_TOML, DEFAULT_TERMCAP, writeEtc } from '../../src/session/etc'
@@ -25,7 +24,7 @@ async function seedLegacyWorkspace(
   const echoBytes = Uint8Array.of(0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 1)
   const echoHash = await digest(echoBytes)
   const oldGen = '11111111-1111-4111-8111-111111111111'
-  const manifest: Manifest = {
+  const manifest = {
     generation: oldGen,
     image: 'a'.repeat(64),
     installed: ['echo'],
@@ -82,6 +81,7 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
           sha256: echoHash,
         },
         links: [{ path: '/bin/echo', target: '/usr/bin/echo', kind: Link.Hard }],
+        payloads: [],
         receipt: {} as Image['units'][number]['receipt'],
       },
       {
@@ -95,6 +95,7 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
           sha256: initHash,
         },
         links: [{ path: '/sbin/reboot', target: '/sbin/init', kind: Link.Hard }],
+        payloads: [],
         receipt: {} as Image['units'][number]['receipt'],
       },
     ],
@@ -102,15 +103,7 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
       echo: 'data:application/wasm;base64,' + Buffer.from(echoBytes).toString('base64'),
       init: 'data:application/wasm;base64,' + Buffer.from(initBytes).toString('base64'),
     },
-    archiveUrl: 'data:application/gzip;base64,',
-    archive: {
-      argv0: '/cross-build/wasm32-wasip1/python.wasm',
-      sha256: '0'.repeat(64),
-      compressedBytes: 0,
-      tarBytes: 0,
-      payloadFiles: 0,
-      payloadBytes: 0,
-    },
+    payloads: {},
   }
 }
 

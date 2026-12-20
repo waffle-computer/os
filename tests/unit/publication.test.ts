@@ -2,14 +2,15 @@ import { expect, test } from 'bun:test'
 import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { manifest } from '../../scripts/manifest'
 import { fetchVerifiedBytes } from '../../scripts/release-pin'
-import { CURRENT, imagePath, PYTHON } from '../../src/session/catalog'
+import { CURRENT, imagePath, PYTHON, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
 import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
 import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
+import { setPayloadUrl } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
-import { buildTar, VALID_ENTRIES } from './fixtures/python-archive'
+import { buildTar, PYTHON_ARGV0, VALID_ENTRIES } from './fixtures/python-archive'
 
 const catalog = await manifest()
 const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
@@ -219,7 +220,7 @@ test('fixed links and the selected manifest must still match before home deletio
 })
 
 function pythonImage(entries = VALID_ENTRIES) {
-  const { compressed, descriptor } = buildTar(entries)
+  const { descriptor } = buildTar(entries)
   const python = catalog.units.find((unit) => unit.name === PYTHON)!
   const echo = catalog.units.find((unit) => unit.name === 'echo')!
   const file = { ...echo.file, path: python.file.path }
@@ -227,8 +228,7 @@ function pythonImage(entries = VALID_ENTRIES) {
     ...catalog,
     units: [{ ...python, file }],
     urls: { python: dataUrl('echo') },
-    archive: descriptor,
-    archiveUrl: 'data:application/gzip;base64,' + Buffer.from(compressed).toString('base64'),
+    payloads: { [PYTHON_STDLIB_KEY]: descriptor },
   }
 }
 
@@ -257,7 +257,7 @@ test('an uncertain library install closes admission and reopens the selected ima
   expect(session.state.haltReason).toBe(HaltReason.PowerOff)
   expect(session.state.message).toContain('Reopen')
   broken = false
-  platform.image.archiveUrl = 'data:,must-not-fetch'
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, 'data:,must-not-fetch')
   await session.open()
   await session.installProgram(PYTHON)
   expect((await session.status()).installed).toBe(1)
@@ -362,10 +362,10 @@ test('a full disk after library publication leaves Python pending and reuses the
   expect(registration.marked).toEqual([{ prefixes: library }])
   const before = await session.status()
   expect(before).toMatchObject({ installed: 0, failed: 1 })
-  const path = imagePath(before.generation) + platform.image.archive.argv0
+  const path = imagePath(before.generation) + PYTHON_ARGV0
   const pending = await rooted(await disk, async (root) => {
-    expect((await readManifest(root, before.generation)).archive).toBe(
-      platform.image.archive.sha256,
+    expect((await readManifest(root, before.generation)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
+      platform.image.payloads[PYTHON_STDLIB_KEY]!.sha256,
     )
     expect(
       decode((await root.readFile(imagePath(before.generation) + '/Lib/os.py')).bytes),
@@ -375,7 +375,7 @@ test('a full disk after library publication leaves Python pending and reuses the
   expect(pending.pending).toBe(true)
   await session.close()
   full = false
-  platform.image.archiveUrl = 'data:,must-not-fetch'
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, 'data:,must-not-fetch')
   await session.open()
   expect(lazyCalls[1]!.spec.prefixes).toEqual(['/run/waffle-demos/'])
   await session.installProgram('/bin/python3')
@@ -396,23 +396,24 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   await session.close()
   const upgrade = pythonImage(VALID_ENTRIES.concat([['Lib/new.py', 'value = 42']]))
   upgrade.id = '8'.repeat(64)
-  const archiveUrl = upgrade.archiveUrl
-  upgrade.archiveUrl = 'data:,broken'
+  const archiveUrl = upgrade.payloads[PYTHON_STDLIB_KEY]!.url
+  setPayloadUrl(upgrade, PYTHON_STDLIB_KEY, 'data:,broken')
   upgrade.urls.python = 'data:,must-not-fetch'
   platform.image = upgrade
   await session.open()
   const rejected = await session.installProgram(PYTHON).catch((error: unknown) => error)
   expect(rejected).toBeInstanceOf(Error)
   const before = await session.status()
-  const python = upgrade.archive.argv0
   const original = await rooted(await disk, async (root) => {
-    expect((await readManifest(root, before.generation)).archive).toBeUndefined()
-    return root.stat(imagePath(before.generation) + python)
+    expect(
+      (await readManifest(root, before.generation)).payloads?.[PYTHON_STDLIB_KEY],
+    ).toBeUndefined()
+    return root.stat(imagePath(before.generation) + PYTHON_ARGV0)
   })
   expect(original.pending).toBe(true)
   const registration = lazyCalls[1]!
   expect(registration.marked).toEqual([])
-  upgrade.archiveUrl = archiveUrl
+  setPayloadUrl(upgrade, PYTHON_STDLIB_KEY, archiveUrl)
   const signal = new AbortController().signal
   await Promise.all([
     registration.materialize('/Lib/new.py', signal),
@@ -423,7 +424,7 @@ test('both library prefixes wait for the new archive while the unchanged Python 
   expect(after.generation).not.toBe(before.generation)
   await rooted(await disk, async (root) => {
     const base = imagePath(after.generation)
-    const entry = await root.stat(base + python)
+    const entry = await root.stat(base + PYTHON_ARGV0)
     expect(entry.ino).toBe(original.ino)
     expect(entry.pending).toBeUndefined()
     expect(decode((await root.readFile(base + '/Lib/new.py')).bytes)).toBe('value = 42')

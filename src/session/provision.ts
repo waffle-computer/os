@@ -1,6 +1,14 @@
 import type { PendingFile, RuntimeFilesystem } from '@waffle-os/runtime'
-import { BASE, PYTHON, member, type Image, type Manifest, type Unit } from './catalog'
-import { fetchUnit, SLOTS, type Library, type Payload } from './download'
+import {
+  BASE,
+  member,
+  PYTHON,
+  type Image,
+  type Manifest,
+  type PayloadDescriptor,
+  type Unit,
+} from './catalog'
+import { fetchPayload, fetchUnit, SLOTS, type HydratedPayload, type Payload } from './download'
 import { publish, settle, Uncertain } from './publisher'
 import { fill, requestedProgram, sameIdentity, type PendingPrograms, type Target } from './pending'
 import { rooted } from './disk'
@@ -19,9 +27,9 @@ interface Demand {
   requested?: Target
 }
 
-// Only Python can need another generation. Drain the independent fills before that switch.
+// Payload-bearing units need another generation. Drain the independent fills before that switch.
 export function nextFill(complete: readonly Payload[], drained: boolean) {
-  const ready = complete.find((payload) => !payload.library)
+  const ready = complete.find((payload) => !payload.payloads?.length)
   if (ready || !drained) return ready
   return complete[0]
 }
@@ -32,6 +40,8 @@ export class Provisioner {
   private active = 0
   private complete: Payload[] = []
   private readonly demand = new Set<Demand>()
+  private readonly payloadFetches = new Map<string, Promise<HydratedPayload>>()
+  private readonly readyPayloads = new Map<string, HydratedPayload>()
   private oldestNext = false
   private publishing = false
   // A download can supply the current program and moved copies. Each fill has
@@ -51,7 +61,7 @@ export class Provisioner {
     private pending: PendingPrograms,
     private exclusive: Exclusive,
     private fatal: (error: Error) => void,
-    private onLibrary: () => void,
+    private onPayloads: (keys: readonly string[], record: Manifest) => void,
   ) {}
 
   private installed(unit: Unit) {
@@ -139,6 +149,8 @@ export class Provisioner {
     await Promise.allSettled(this.tasks)
     this.complete = []
     this.demand.clear()
+    this.payloadFetches.clear()
+    this.readyPayloads.clear()
     this.oldestNext = false
     this.queue = []
     this.jobs.clear()
@@ -179,12 +191,40 @@ export class Provisioner {
     for (const { units, signal, requested } of this.demand) {
       if (signal.aborted || units.some((unit) => (requested ?? this.pending.get(unit))?.failure))
         continue
-      const ready = this.complete.find(({ unit, library }) => {
-        if (library || !units.includes(unit)) return false
+      const ready = this.complete.find(({ unit, payloads }) => {
+        if (payloads?.length || !units.includes(unit)) return false
         const target = requested ?? this.pending.get(unit)
         return target && !target.filled && this.jobs.get(unit)?.has(target)
       })
       if (ready) return ready
+    }
+  }
+  private missingPayloads(unit: Unit): readonly string[] {
+    return unit.payloads.filter(
+      (key) => this.record.payloads?.[key] !== this.image.payloads[key]?.sha256,
+    )
+  }
+  private async loadPayload(
+    descriptor: PayloadDescriptor,
+    signal: AbortSignal,
+  ): Promise<HydratedPayload | undefined> {
+    if (this.record.payloads?.[descriptor.key] === descriptor.sha256) return undefined
+    const ready = this.readyPayloads.get(descriptor.key)
+    if (ready) return ready
+    const existing = this.payloadFetches.get(descriptor.key)
+    if (existing) return existing
+    const task = fetchPayload(descriptor, signal)
+    this.payloadFetches.set(descriptor.key, task)
+    try {
+      const hydrated = await task
+      if (!signal.aborted && this.record.payloads?.[descriptor.key] !== descriptor.sha256) {
+        this.readyPayloads.set(descriptor.key, hydrated)
+      }
+      return hydrated
+    } finally {
+      if (this.payloadFetches.get(descriptor.key) === task) {
+        this.payloadFetches.delete(descriptor.key)
+      }
     }
   }
   private async download(unit: Unit) {
@@ -194,8 +234,9 @@ export class Provisioner {
         this.image,
         unit,
         signal,
-        !this.record.archive,
+        this.missingPayloads(unit),
         this.pending.get(unit)?.existing,
+        (descriptor, fetchSignal) => this.loadPayload(descriptor, fetchSignal),
       )
       if (!signal.aborted) this.complete.push(result)
     } catch (error) {
@@ -208,11 +249,17 @@ export class Provisioner {
   }
   private async commit(payload: Payload) {
     const { signal } = this.controller
-    const { unit, library } = payload
+    const { unit, payloads } = payload
     try {
       await this.exclusive(async () => {
         signal.throwIfAborted()
-        if (library) await this.publishLibrary(library, signal)
+        const pendingPayloads = payloads?.filter(
+          (item) => this.record.payloads?.[item.key] !== item.sha256,
+        )
+        if (pendingPayloads?.length) await this.publishPayloads(pendingPayloads, signal)
+        if (this.missingPayloads(unit).length) {
+          throw new Error('Required payloads are missing for ' + unit.name)
+        }
         await this.fillTargets(payload, signal)
         this.priority = false
       })
@@ -243,14 +290,21 @@ export class Provisioner {
     }
     this.jobs.delete(unit)
   }
-  private async publishLibrary(library: Library, signal: AbortSignal) {
-    const { record, pending, recheck } = await publish(this.fs, {
-      image: this.image,
-      previous: this.record,
-      library,
-      signal,
-      live: true,
-    })
+  private async publishPayloads(payloads: readonly HydratedPayload[], signal: AbortSignal) {
+    let published
+    try {
+      published = await publish(this.fs, {
+        image: this.image,
+        previous: this.record,
+        payloads,
+        signal,
+        live: true,
+      })
+    } catch (error) {
+      for (const item of payloads) this.readyPayloads.delete(item.key)
+      throw error
+    }
+    const { record, pending, recheck } = published
     for (const [unit, next] of pending) {
       const prior = this.pending.get(unit)
       if (prior && sameIdentity(prior.identity, next.identity)) {
@@ -264,8 +318,14 @@ export class Provisioner {
     }
     this.record = record
     this.pending = pending
+    const materialized: string[] = []
+    for (const item of payloads) {
+      if (record.payloads?.[item.key] !== item.sha256) continue
+      this.readyPayloads.delete(item.key)
+      materialized.push(item.key)
+    }
     this.scheduleMissing()
-    this.onLibrary()
+    if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
     await settle(this.fs, this.record, signal, recheck)
     this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
@@ -280,6 +340,8 @@ export class Provisioner {
     this.queue = []
     this.complete = []
     this.demand.clear()
+    this.payloadFetches.clear()
+    this.readyPayloads.clear()
     this.oldestNext = false
     this.controller.abort(error)
   }

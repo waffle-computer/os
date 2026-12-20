@@ -11,7 +11,8 @@ async function moveGrep(s: Fixture, options: { deletePython: boolean }) {
   try {
     await root.rename(path, 'home/user/search')
     await root.unlink(base + '/bin/grep')
-    if (options.deletePython) await root.unlink(base + s.platform.image.archive.argv0)
+    const python = s.platform.image.units.find((unit) => unit.name === 'python')!
+    if (options.deletePython) await root.unlink(base + python.file.path)
     else {
       const replacement = await root.open(path, { access: 'write', create: true, exclusive: true })
       await replacement.write(new TextEncoder().encode('mine'))

@@ -44,6 +44,7 @@ function fakeClient(
   surface.focus()
   const client: KeyboardClient = {
     acceptsInput: (target) => target === (surface as unknown as EventTarget),
+    ownsImeField: () => false,
     keyDown: (event) => {
       log.downs.push(event.code)
       return result
