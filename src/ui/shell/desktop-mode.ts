@@ -1,4 +1,5 @@
 import type { MirrorSet } from '../../session/session'
+import { stationarySession } from '../../session/wayland'
 import { ShellReadiness } from '../../session/shell-startup'
 import {
   MAIN_OUTPUT,
@@ -90,6 +91,18 @@ export class DesktopUi implements ShellUi {
       () => this.#render(),
       (child, output, choices) => this.#secondary(child, output, choices),
     )
+    if (stationarySession()) {
+      const open = () => this.#windows.open()
+      const scope = globalThis as typeof globalThis & { __openProofDesk?: () => Promise<void> }
+      scope.__openProofDesk = open
+      signal.addEventListener(
+        'abort',
+        () => {
+          if (scope.__openProofDesk === open) delete scope.__openProofDesk
+        },
+        { once: true },
+      )
+    }
     const model = this.#model()
     this.#launcher = new Launcher(
       main,

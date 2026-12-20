@@ -1,4 +1,4 @@
-import type { DisplayHost, WaylandRuntimePort } from '../session/wayland'
+import { stationarySession, type WaylandRuntimePort } from '../session/wayland'
 import {
   DEFAULT_WINDOW_STATE,
   DismissReason,
@@ -6,7 +6,6 @@ import {
   LayerKind,
   NO_CONFIGURE,
   sameSize,
-  WindowKind,
   WindowStateKey,
   WmCommandKind,
   type ConfigureSerial,
@@ -25,32 +24,17 @@ import { GpuHost } from './gpu-host'
 import { ImeBridge, type TaggedTextInputState } from './ime-bridge'
 import { InputLine } from './input-line'
 import {
-  createSurfaceCanvas,
   findUnmappedWindow,
   HostDesktops,
   HostKeyboard,
-  inputTarget,
-  isFullRefreshError,
-  isVisible,
-  keyOf,
   placeRoot,
-  popupChainLayer,
-  sameToplevelMetadata,
-  SurfaceRebinder,
-  toplevelKey,
-  toplevelTitle,
-  toShmFrame,
-  waylandRestoreKey,
   type ArrivedCommit,
   type CompositorDesktop,
   type CompositorHostOptions,
   type CompositorWmPort,
-  type MountedSurface,
   type MountedWindow,
-  type PresentedSurface,
   type SurfaceName,
   type SurfaceRoot,
-  type TreeCommit,
   type WorkerPort,
 } from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
@@ -59,12 +43,26 @@ import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
   type Rect,
+  type SubsurfaceLink,
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from './ports'
 import { DocumentLifecycle, SurfaceInput, TouchContactSeat, type InputHit } from './surface-input'
-import { CommitFrame, SurfaceTrees } from './surface-tree'
 import { surfaceKey } from './surface-turns'
+import { buildWindowCommand, createStationaryHost } from './tree/host-crossing'
+import {
+  inputTarget,
+  isVisible,
+  keyOf,
+  popupChainLayer,
+  sameToplevelMetadata,
+  toplevelKey,
+  toplevelTitle,
+  waylandRestoreKey,
+} from './tree/host-helpers'
+import { HostSurfaces } from './tree/host-surfaces'
+import type { Stationary } from './tree/stationary'
+import { CommitFrame, SurfaceTrees } from './tree/surface-tree'
 import {
   WorkerInType,
   WorkerOutType,
@@ -103,16 +101,14 @@ export class CompositorHost {
    * closed, before the window manager has drawn that it did.
    */
   #opened = 0
+  readonly #stationary?: Stationary
   readonly #windowBySurface = new Map<string, MountedWindow>()
-  /** A canvas belongs to its surface: it outlives the window that shows it. */
-  readonly #surfaces = new Map<string, MountedSurface>()
   /** Where each surface is. Windows and popups are roots, opened with the element for canvases. */
   readonly #trees = new SurfaceTrees<HTMLElement>((key, placement, previousRoot) => {
     if (previousRoot && previousRoot !== placement.root) this.#inputs.get(previousRoot)?.detach(key)
-    const mounted = this.#surfaces.get(key)
-    if (mounted) this.#rebinder.place(mounted, placement)
+    this.#surfaces.place(key, placement)
   })
-  readonly #rebinder: SurfaceRebinder
+  readonly #surfaces: HostSurfaces
   /** The input of each open window and popup, by the element holding its canvases. */
   readonly #inputs = new Map<HTMLElement, SurfaceInput>()
   /** Surface roots retired on their current document until adopted elsewhere or re-entered. */
@@ -131,8 +127,6 @@ export class CompositorHost {
   readonly #desktops: HostDesktops
   readonly #pointerLock: PointerLockController
   readonly #abort = new AbortController()
-  #displayPromise: Promise<DisplayHost> | null = null
-  #display: DisplayHost | null = null
   #focusedWayland: MountedWindow | null = null
   /** The window that is dragged. Its popups don't follow it, so they hide meanwhile. */
   #heldWindowId: string | null = null
@@ -157,14 +151,6 @@ export class CompositorHost {
     this.#overlayRoot = overlayRoot
     this.#docs = new DocumentLifecycle((doc) => this.retireDocument(doc, true))
     this.#docs.watch(overlayRoot.ownerDocument)
-    this.#rebinder = new SurfaceRebinder({
-      isDisposed: () => this.#disposed,
-      isDocumentLive: this.#docs.isLive,
-      placementOf: (key) => this.#trees.placementOf(key),
-      requestFullRefresh: (surface) => this.#requestSurfaceFullRefresh(surface),
-      onCanvasDetached: (canvas) => this.#pointerLock.releaseElement(canvas),
-      onError: this.#onError,
-    })
     this.#desktops = new HostDesktops(this.#mainDocument, options.wm.clock ?? null, {
       isDocumentLive: this.#docs.isLive,
       onFrameTick: (timestampMs) => {
@@ -241,10 +227,27 @@ export class CompositorHost {
     this.#gpu = new GpuHost(
       (message) => this.#worker.postMessage(message),
       async (target) => {
-        const mounted = await this.#mountSurface(target)
+        const mounted = await this.#surfaces.mount(target)
         return mounted?.displaySurface
       },
     )
+    this.#surfaces = new HostSurfaces({
+      mainDocument: this.#mainDocument,
+      wayland: this.#wayland,
+      gpu: this.#gpu,
+      trees: this.#trees,
+      isDisposed: () => this.#disposed,
+      isDocumentLive: this.#docs.isLive,
+      onCanvasDetached: (canvas) => this.#pointerLock.releaseElement(canvas),
+      requestFullRefresh: (surface) => this.#requestSurfaceFullRefresh(surface),
+      scheduleFrameTick: () => this.#scheduleFrameTick(),
+      onFitRoots: (commits) => this.#fitRoots(commits),
+      onResolveUnmappedRoots: (arrivals) => this.#resolveUnmappedRoots(arrivals),
+      onArriveInRoot: (arrival) => this.#arriveInRoot(arrival),
+      onMapRoot: (key) => this.#mapRoot(key),
+      onSurfaceUnmapped: (key) => this.#unmapSurface(key),
+      onError: this.#onError,
+    })
     this.#abort.signal.addEventListener(
       'abort',
       this.#wayland.onGpuClientOpen((client) => this.#gpu.opened(client)),
@@ -255,6 +258,7 @@ export class CompositorHost {
     this.#worker.onerror = (event) => {
       this.#onError?.(event.message || 'Compositor worker error')
     }
+    if (stationarySession()) this.#stationary = this.#createStationary()
 
     const output: OutputConfig = {
       ...DEFAULT_OUTPUT_CONFIG,
@@ -278,14 +282,16 @@ export class CompositorHost {
         ]),
       documentRetired: (_doc, grabbedConnections) => this.#dismissRetiredGrabs(grabbedConnections),
       adoptPopup: (popup, targetDoc) =>
-        void this.#adoptRootElement(popup.root, popup.surfaceHost, targetDoc, keyOf(popup)),
+        void this.#surfaces.adoptRoot(popup.root, popup.surfaceHost, targetDoc, keyOf(popup)),
     })
     try {
       this.#worker.postMessage(
         {
           type: WorkerInType.Init,
+          stationary: this.#stationary ? true : undefined,
           webGpuCapable:
-            options.webGpuCapable ?? (typeof navigator !== 'undefined' && 'gpu' in navigator),
+            !this.#stationary &&
+            (options.webGpuCapable ?? (typeof navigator !== 'undefined' && 'gpu' in navigator)),
           listenerPort: options.wayland.listenerPort,
           readRectsPort: options.wayland.readRectsPort,
           output,
@@ -333,7 +339,7 @@ export class CompositorHost {
   }
 
   get surfaceCount(): number {
-    return this.#surfaces.size
+    return this.#surfaces.count
   }
 
   get gpuBindingCount(): number {
@@ -463,7 +469,7 @@ export class CompositorHost {
     if (this.#disposed || !this.#docs.isLive(targetDoc)) return false
     const win = this.#windowById.get(windowId)
     if (!win) return false
-    const rebound = await this.#adoptRootElement(
+    const rebound = await this.#surfaces.adoptRoot(
       win.surfaceHost,
       win.surfaceHost,
       targetDoc,
@@ -479,7 +485,7 @@ export class CompositorHost {
     const win = this.#windowById.get(windowId)
     if (!win || this.#disposed) return
     this.#retiredHosts.set(win.surfaceHost, win.surfaceHost.ownerDocument)
-    for (const surface of this.#mountedInRoot(win.surfaceHost)) {
+    for (const surface of this.#surfaces.mountedInRoot(win.surfaceHost)) {
       this.#pointerLock.releaseElement(surface.canvas)
     }
     const input = this.#inputs.get(win.surfaceHost)
@@ -711,6 +717,7 @@ export class CompositorHost {
     this.#inputEnabled = false
     this.#pointerLock.dispose()
     this.#abort.abort()
+    this.#stationary?.dispose()
     this.#gpu.dispose()
     this.#desktops.dispose()
     this.#clipboard.cancel()
@@ -722,13 +729,8 @@ export class CompositorHost {
     this.#worker.onmessage = null
     this.#worker.onerror = null
     this.#worker.terminate()
-    this.#rebinder.dispose()
-    for (const surface of this.#surfaces.values()) {
-      surface.disposed = true
-      surface.displaySurface.unmap()
-      surface.displaySurface.dispose()
-    }
-    this.#surfaces.clear()
+    this.#surfaces.disposeAll()
+    for (const input of this.#inputs.values()) input.retire()
     this.#inputs.clear()
     const removals: WmCommand[] = []
     for (const win of this.#windows.values()) {
@@ -791,7 +793,21 @@ export class CompositorHost {
 
   #handleWorkerMessage(msg: WorkerOutMessage): void {
     if (this.#disposed) return
+    if (
+      this.#stationary &&
+      (msg.type === WorkerOutType.SurfaceCommit || msg.type === WorkerOutType.SurfaceTreeCommit)
+    ) {
+      const updates = msg.type === WorkerOutType.SurfaceCommit ? [msg.payload] : msg.updates
+      const work = this.#stationary.commit(msg.commitId, updates).then((frameTicked) => {
+        if (!frameTicked && updates.some((p) => p.hasFrameCallbacks)) this.#scheduleFrameTick()
+      })
+      this.#finishCommit(msg.commitId, work)
+      return
+    }
     switch (msg.type) {
+      case WorkerOutType.StationaryProbe:
+        this.#stationary?.probe(msg)
+        return
       case WorkerOutType.GpuBind:
         this.#trees.announce(surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation))
         this.#gpu.bind(msg)
@@ -844,18 +860,19 @@ export class CompositorHost {
         return
       }
       case WorkerOutType.SurfaceCommit:
-        this.#finishCommit(msg.commitId, this.#applySurfaceCommit(msg.payload))
+        this.#finishCommit(msg.commitId, this.#surfaces.applySurfaceCommit(msg.payload))
         return
       case WorkerOutType.SurfaceTreeCommit:
-        this.#finishCommit(msg.commitId, this.#applyTreeCommit(msg))
+        this.#finishCommit(msg.commitId, this.#surfaces.applyTreeCommit(msg))
         return
       case WorkerOutType.SubsurfaceRemoved:
-        this.#trees.unlink(msg.connectionGen, msg.subsurface)
-        this.#fitRoots()
+        this.#removeSubsurface(msg.connectionGen, msg.subsurface)
         return
       case WorkerOutType.SurfaceRetired: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
-        this.#disposeSurface(key)
+        const previousRoot = this.#trees.placementOf(key).root
+        this.#surfaces.disposeSurface(key)
+        this.#stationary?.retire(key, previousRoot)
         return
       }
       case WorkerOutType.CursorUpdated:
@@ -867,8 +884,8 @@ export class CompositorHost {
       case WorkerOutType.PointerLockRequest: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
         const allowed =
-          this.#inputEnabled && !this.#pendingResumes && !this.#rebinder.hasPending(key)
-        const canvas = allowed ? this.#surfaces.get(key)?.canvas : undefined
+          this.#inputEnabled && !this.#pendingResumes && !this.#surfaces.hasPendingRebind(key)
+        const canvas = allowed ? this.#surfaces.canvasOf(key) : undefined
         const target = canvas && this.#docs.isLive(canvas.ownerDocument) ? canvas : undefined
         this.#pointerLock.request(msg, target)
         return
@@ -896,12 +913,22 @@ export class CompositorHost {
     }
   }
 
+  #removeSubsurface(connectionGen: number, subsurface: SubsurfaceLink): void {
+    const key = surfaceKey(connectionGen, subsurface.surfaceId, subsurface.incarnation)
+    const previousRoot = this.#trees.placementOf(key).root
+    this.#trees.unlink(connectionGen, subsurface)
+    if (!this.#stationary) {
+      this.#fitRoots()
+      return
+    }
+    if (previousRoot) this.#stationary.unlinked(previousRoot)
+  }
+
   #applyCursor(payload: CursorImagePayload): void {
     void this.#cursors.apply(payload, (connectionGen, applied) => {
       for (const win of this.#windows.values()) {
-        if (win.connectionGen === connectionGen) {
-          win.surfaceHost.style.cursor = applied.css
-        }
+        if (win.connectionGen !== connectionGen) continue
+        win.surfaceHost.style.cursor = applied.css
       }
       this.#popups.applyCursor(connectionGen, applied.css)
     })
@@ -982,20 +1009,33 @@ export class CompositorHost {
     const key = surfaceKey(connectionGen, root.surfaceId, root.surfaceIncarnation)
     if (this.#inputs.has(surfaceHost)) return
     this.#trees.openRoot(key, surfaceHost)
-    const input = new SurfaceInput(
+    this.#listen(root, key)
+  }
+
+  #leaveOtherInputs(activeHost: HTMLElement): void {
+    for (const [otherHost, otherInput] of this.#inputs) {
+      if (otherHost !== activeHost) otherInput.leave()
+    }
+  }
+
+  #listen(root: SurfaceRoot, key: string): void {
+    const { connectionGen, surfaceHost } = root
+    const input: SurfaceInput = new SurfaceInput(
       surfaceHost,
       {
         connectionGen,
         rootIncarnation: root.surfaceIncarnation,
-        acceptsInput: () => this.#acceptsRootInput(surfaceHost),
+        acceptsInput: () =>
+          this.#acceptsRootInput(surfaceHost) && this.#inputs.get(surfaceHost) === input,
         hitTest: (x, y) => this.#hitTest(key, x, y),
         toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
-          const canvas = this.#surfaces.get(hit)?.canvas
+          const canvas = this.#surfaces.canvasOf(hit)
           return canvas !== undefined && this.#pointerLock.isLockedTo(canvas)
         },
       },
       (message) => {
+        if (message.type === WorkerInType.PointerEnter) this.#leaveOtherInputs(surfaceHost)
         this.#pointerLock.reportEnded()
         this.#userInput.post(message)
       },
@@ -1007,7 +1047,7 @@ export class CompositorHost {
 
   #hitTest(rootKey: string, x: number, y: number): InputHit | null {
     const hit = this.#trees.hitTest(rootKey, x, y)
-    const mounted = hit && this.#surfaces.get(hit.key)
+    const mounted = hit && (this.#stationary?.find(hit.key) ?? this.#surfaces.get(hit.key))
     if (!mounted) return null
     const { connectionGen, surfaceId, surfaceIncarnation } = mounted
     return { ...hit, connectionGen, surfaceId, surfaceIncarnation }
@@ -1020,11 +1060,10 @@ export class CompositorHost {
   #closeRoot(root: SurfaceRoot): void {
     const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
     this.#gpu.removeSurface(key)
-    const input = this.#inputs.get(root.surfaceHost)
-    input?.leave()
-    input?.loseTouches()
+    this.#inputs.get(root.surfaceHost)?.retire()
     this.#inputs.delete(root.surfaceHost)
     this.#retiredHosts.delete(root.surfaceHost)
+    this.#stationary?.close(key)
     this.#trees.closeRoot(key)
   }
 
@@ -1042,7 +1081,7 @@ export class CompositorHost {
         title: toplevelTitle(snapshot),
         appId: snapshot.appId,
         parentId: this.#parentWindowId(snapshot),
-        contentConstraints: snapshot,
+        contentConstraints: this.#stationary ? undefined : snapshot,
       },
     ])
   }
@@ -1076,6 +1115,56 @@ export class CompositorHost {
       this.#wm.adopt(win.windowId, edge)
   }
 
+  #createStationary(): Stationary {
+    return createStationaryHost({
+      trees: this.#trees,
+      wm: this.#wm,
+      windows: this.#windows,
+      windowsBySurface: this.#windowBySurface,
+      inputs: this.#inputs,
+      isDisposed: () => this.#disposed,
+      focusedWindow: () => this.#focusedWayland,
+      focusedWindowId: () => this.focusedWindowId,
+      canCross: () => this.#canCross(),
+      hitTest: (key, x, y) => this.#hitTest(key, x, y),
+      rebindInput: (win, key) => this.#listen(win, key),
+      parentWindowId: (snapshot) => this.#parentWindowId(snapshot),
+      mappedRestoreKeys: () => this.#mappedRestoreKeys(),
+      ensureDisplay: () => this.#surfaces.ensureDisplay(),
+      commitSize: (win, size, answers) => this.#commitSize(win, size, answers),
+      flushFrameTickNow: () => this.#desktops.flushFrameTickNow(),
+      refresh: (payload) => this.#refresh(payload),
+      stop: (error) => {
+        if (this.#disposed) return
+        this.dispose()
+        this.#onError?.(String(error))
+      },
+      reportError: (error) => this.#onError?.(String(error)),
+    })
+  }
+
+  #refresh(payload: SurfaceCommitPayload): void {
+    if (!payload.pixels || !this.#trees.isLive(keyOf(payload))) return
+    this.#worker.postMessage({ type: WorkerInType.SurfaceFullRefresh, ...inputTarget(payload) })
+  }
+
+  #canCross(): boolean {
+    if (this.#disposed || !this.#inputEnabled || this.#pendingResumes || this.#heldWindowId)
+      return false
+    if (!this.#focusedWayland || !this.#keyboardEntered || this.#keyboard.heldKeycodes.length)
+      return false
+    if (
+      this.#ime.composing ||
+      this.#clipboard.hasPending ||
+      this.#keyboard.hasPendingPasteKey ||
+      this.#userInput.pending ||
+      this.#pointerLock.busy
+    )
+      return false
+    for (const input of this.#inputs.values()) if (input.held) return false
+    return true
+  }
+
   #resolveTransientTarget(snapshot: ToplevelStateSnapshot) {
     const parentId = this.#parentWindowId(snapshot)
     const parent = parentId ? (this.#windowById.get(parentId) ?? null) : null
@@ -1094,24 +1183,10 @@ export class CompositorHost {
     win.restoreKey = waylandRestoreKey(snap.appId, this.#mappedRestoreKeys())
     const parentId = this.#parentWindowId(snap)
     const target = this.#resolveTransientTarget(snap)
-    void this.#adoptRootElement(win.surfaceHost, win.surfaceHost, target.document, keyOf(win))
+    void this.#surfaces.adoptRoot(win.surfaceHost, win.surfaceHost, target.document, keyOf(win))
     this.#wm.registerMount(win.windowId, win.surfaceHost)
     this.#wm.run([
-      {
-        kind: WmCommandKind.AddWindow,
-        id: win.windowId,
-        windowKind: WindowKind.Wayland,
-        output: target.output,
-        restoreKey: win.restoreKey,
-        parentId,
-        title: toplevelTitle(snap),
-        appId: snap.appId,
-        contentConstraints: snap,
-        committed: win.committed,
-        requested: win.requested,
-        stateReply: win.stateReply,
-        focus: true,
-      },
+      buildWindowCommand(win, parentId, win.restoreKey, win.committed, true, target.output),
     ])
     win.requested = DEFAULT_WINDOW_STATE
     win.stateReply = false
@@ -1192,9 +1267,8 @@ export class CompositorHost {
         this.#unmapToplevel(win.connectionGen, win.toplevelId)
       }
     }
-    for (const mounted of Array.from(this.#surfaces.values())) {
-      if (mounted.connectionGen === connectionGen) this.#disposeSurface(mounted.key)
-    }
+    this.#surfaces.disposeConnection(connectionGen)
+    this.#stationary?.forgetConnection(connectionGen)
     this.#trees.forgetConnection(connectionGen)
   }
 
@@ -1204,69 +1278,6 @@ export class CompositorHost {
       if (!this.#disposed) this.#worker.postMessage({ type: WorkerInType.CommitDone, commitId })
     }
     void work.then(finish, finish)
-  }
-
-  async #applySurfaceCommit(payload: SurfaceCommitPayload): Promise<void> {
-    this.#trees.announce(keyOf(payload))
-    if (payload.hasFrameCallbacks) this.#scheduleFrameTick()
-    const presented = await this.#applyUpdate([payload], ([only]) =>
-      only!.surface.displaySurface.presentShm(only!.frame),
-    )
-    if (presented && payload.hasFrameCallbacks) this.#scheduleFrameTick()
-  }
-
-  /** Answers the tree's frame callbacks after its turn, whatever became of it. */
-  async #applyTreeCommit({ commitId, group, updates }: TreeCommit): Promise<void> {
-    for (const payload of updates) this.#trees.announce(keyOf(payload))
-    try {
-      const display = await this.#ensureDisplay()
-      await this.#applyUpdate(updates, (presented) => {
-        const frames = presented.map(({ surface, frame }) => ({
-          surface: surface.displaySurface,
-          frame,
-        }))
-        return display.stageRevision(group, commitId, frames)
-      })
-    } finally {
-      if (updates.some((payload) => payload.hasFrameCallbacks)) this.#scheduleFrameTick()
-    }
-  }
-
-  /**
-   * Applies the commits of one update. All waiting comes first: the places and sizes then change in
-   * one go, and `present` takes the pixels at once. Returns whether there were any, and the page
-   * shows them.
-   */
-  async #applyUpdate(
-    updates: readonly SurfaceCommitPayload[],
-    present: (surfaces: readonly PresentedSurface[]) => Promise<unknown>,
-  ): Promise<boolean> {
-    const arrivals = await Promise.all(updates.map((payload) => this.#receive(payload)))
-    if (this.#disposed) return false
-    const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
-    this.#fitRoots(arrivals)
-    await this.#resolveUnmappedRoots(arrivals)
-    if (this.#disposed) return false
-    for (const arrival of arrivals) this.#arriveInRoot(arrival)
-    const recovering = this.#rebinder.recoverCommits(
-      arrivals.map(({ key }) => key),
-      (key) => this.#surfaces.get(key),
-      (root) => this.#trees.keysInRoot(root),
-    )
-    if (recovering) {
-      await recovering
-      if (this.#disposed) return false
-    }
-    const ready = presented.filter(({ surface }) => this.#rebinder.canPresent(surface))
-    if (ready.length === 0) return false
-    try {
-      await present(ready)
-    } catch (error) {
-      this.#handlePresentError(error, ready)
-      return false
-    }
-    for (const { key } of arrivals) this.#mapRoot(key)
-    return true
   }
 
   /** Adopts any unmapped root whose document retired or diverged before presenting its first frame. */
@@ -1281,7 +1292,9 @@ export class CompositorHost {
       seen.add(win)
       const targetDoc = this.#resolveTransientTarget(win.snapshot).document
       if (win.surfaceHost.ownerDocument === targetDoc) continue
-      pending.push(this.#adoptRootElement(win.surfaceHost, win.surfaceHost, targetDoc, keyOf(win)))
+      pending.push(
+        this.#surfaces.adoptRoot(win.surfaceHost, win.surfaceHost, targetDoc, keyOf(win)),
+      )
     }
     if (pending.length > 0) await Promise.all(pending)
   }
@@ -1293,40 +1306,6 @@ export class CompositorHost {
     if (win) this.#commitSize(win, win.committed, payload.answers)
     this.#movePopup(key, payload.popupGeometry)
     if (payload.gpu) this.#mapRoot(key)
-  }
-
-  /** Waits for a canvas for the commit's pixels, or for its WebGPU frame to be on screen. */
-  async #receive(payload: SurfaceCommitPayload): Promise<ArrivedCommit> {
-    const key = keyOf(payload)
-    if (payload.gpu) {
-      const isShown = await this.#gpu.commit(payload)
-      return { key, payload, frame: isShown ? CommitFrame.Arrived : CommitFrame.Missing }
-    }
-    if (payload.pixels) {
-      const hasCanvas = this.#surfaces.has(key) || (await this.#mountSurface(payload)) !== null
-      return { key, payload, frame: hasCanvas ? CommitFrame.Arrived : CommitFrame.Missing }
-    }
-    return { key, payload, frame: payload.frameMissing ? CommitFrame.Missing : CommitFrame.None }
-  }
-
-  /**
-   * Applies all of a commit but its pixels, and returns those if there are any to show. The frame
-   * of a closed window or popup is dropped, because its canvas is about to go.
-   */
-  #takeCommit({ key, payload, frame }: ArrivedCommit): PresentedSurface | null {
-    if (!this.#trees.commit(key, payload)) return null
-    if (payload.unmapped) {
-      this.#unmapSurface(key)
-      return null
-    }
-    this.#trees.draw(key, frame, {
-      width: payload.logicalWidth,
-      height: payload.logicalHeight,
-      windowGeometry: payload.windowGeometry,
-    })
-    const surface = this.#surfaces.get(key)
-    const pixels = toShmFrame(payload)
-    return surface && pixels ? { payload, surface, frame: pixels } : null
   }
 
   /** Fits each window and popup that changed to what its surfaces cover now. */
@@ -1382,21 +1361,6 @@ export class CompositorHost {
     if (popup) this.#popups.markMapped(popup, true)
   }
 
-  /**
-   * A present the compositor cancelled by disposing one of its surfaces is no error. Whatever
-   * the reason, the surfaces that stay lost a frame, so their next one uploads in full.
-   */
-  #handlePresentError(error: unknown, presented: readonly PresentedSurface[]): void {
-    const staying = presented.filter(({ surface }) => !surface.disposed)
-    const cancelled = staying.length < presented.length
-    if (!cancelled && !isFullRefreshError(error)) {
-      this.#onError?.(error instanceof Error ? error.message : String(error))
-    }
-    for (const { payload } of staying) {
-      this.#requestSurfaceFullRefresh(payload)
-    }
-  }
-
   #requestSurfaceFullRefresh(surface: SurfaceName): void {
     if (this.#disposed) return
     this.#worker.postMessage({
@@ -1405,90 +1369,12 @@ export class CompositorHost {
     })
   }
 
-  #adoptRootElement(
-    container: HTMLElement,
-    surfaceHost: HTMLElement,
-    targetDoc: Document,
-    rootKey: string,
-  ): Promise<boolean> {
-    return this.#rebinder.adoptRoot(
-      container,
-      surfaceHost,
-      targetDoc,
-      rootKey,
-      (root) => this.#mountedInRoot(root),
-      (key) => this.#surfaces.has(key),
-    )
-  }
-
-  #mountedInRoot(root: HTMLElement): MountedSurface[] {
-    const list: MountedSurface[] = []
-    for (const key of this.#trees.keysInRoot(root)) {
-      const surface = this.#surfaces.get(key)
-      if (surface && !surface.disposed) list.push(surface)
-    }
-    return list
-  }
-
   #unmapSurface(key: string): void {
-    this.#surfaces.get(key)?.displaySurface.unmap()
     this.#trees.clear(key)
     const popup = this.#popups.getBySurfaceKey(key)
     if (popup) this.#popups.markMapped(popup, false)
     const win = this.#windowBySurface.get(key)
     if (win) this.#unmapWindow(win)
-  }
-
-  async #ensureDisplay(): Promise<DisplayHost> {
-    if (this.#display) return this.#display
-    this.#displayPromise ??= this.#wayland.openDisplay().then((display) => {
-      this.#display = display
-      return display
-    })
-    return this.#displayPromise
-  }
-
-  /** The surface's canvas, unless the surface has gone by the time the display is open. */
-  async #mountSurface(name: SurfaceName): Promise<MountedSurface | null> {
-    const key = keyOf(name)
-    const existing = this.#surfaces.get(key)
-    if (existing) return existing
-    const display = await this.#ensureDisplay()
-    if (this.#disposed || !this.#trees.isLive(key)) return null
-    const again = this.#surfaces.get(key)
-    if (again) return again
-
-    const { connectionGen, surfaceId, surfaceIncarnation } = name
-    const placement = this.#trees.placementOf(key)
-    const rootDoc = placement.root?.ownerDocument
-    const initialDoc = rootDoc && this.#docs.isLive(rootDoc) ? rootDoc : this.#mainDocument
-    const canvas = createSurfaceCanvas(initialDoc, surfaceId)
-    const mounted: MountedSurface = {
-      key,
-      connectionGen,
-      surfaceId,
-      surfaceIncarnation,
-      canvas,
-      displaySurface: display.createSurface(canvas, { imageId: connectionGen }),
-      disposed: false,
-    }
-    this.#surfaces.set(key, mounted)
-    this.#rebinder.place(mounted, this.#trees.placementOf(key))
-    return mounted
-  }
-
-  #disposeSurface(key: string): void {
-    this.#gpu.removeSurface(key)
-    this.#trees.forget(key)
-    this.#rebinder.forget(key)
-    const mounted = this.#surfaces.get(key)
-    if (!mounted) return
-    this.#surfaces.delete(key)
-    mounted.disposed = true
-    this.#pointerLock.releaseElement(mounted.canvas)
-    mounted.displaySurface.unmap()
-    mounted.displaySurface.dispose()
-    this.#rebinder.detach(mounted.canvas)
   }
 
   #scheduleFrameTick(): void {

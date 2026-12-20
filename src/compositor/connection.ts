@@ -733,6 +733,9 @@ export class WaylandConnection {
   }
 
   sendPointerEnter(surfaceId: number, x: number, y: number): number {
+    if (this.focus.pointerSurfaceId !== null && this.focus.pointerSurfaceId !== surfaceId) {
+      this.sendPointerLeave(this.focus.pointerSurfaceId)
+    }
     const serial = this.nextSerial()
     this.focus.buttons.clear()
     this.focus.pointerSurfaceId = surfaceId

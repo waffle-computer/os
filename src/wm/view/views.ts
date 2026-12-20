@@ -6,7 +6,8 @@ import {
   type WindowRect,
 } from '../contract'
 import type { ArrangeReport, RefusalValue } from '../engine/arrange'
-import { WmCommandKind, type ArrangeCommand } from '../engine/commands'
+import type { WmEngine } from '../engine/engine'
+import { WmCommandKind, type AddWindowCommand, type ArrangeCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
 import { DismissReason, OVERVIEW_LAYER } from '../engine/layers'
 import type { Point } from '../engine/geometry'
@@ -27,7 +28,24 @@ import { attach, presentations, type WmOutput } from './attachment'
 import { bounds, OutputDrag, type OutputDragOptions } from './output-drag'
 import { FrameView, type WindowPlace } from './frames'
 
+export const MoveRefusal = { Solved: 'solved', Placed: 'placed' } as const
+export type MoveRefusalValue = (typeof MoveRefusal)[keyof typeof MoveRefusal]
+
+interface Registration {
+  /** Only the unfocused member of a reserved pair has a control registration. */
+  readonly control?: Registration
+  readonly mounted?: () => boolean
+}
+
+interface MovingMount {
+  readonly mount: HTMLElement
+  readonly current: () => boolean
+  readonly release: () => void
+}
+
 export interface ViewEngine extends RouterEngine {
+  readonly prepareMove?: WmEngine['prepareMove']
+  readonly prepareCold?: WmEngine['prepareCold']
   readonly frame: OutputStore<WmFrame>
   /** Why `run` would refuse `command` now, or `null` when it would not. */
   check(command: ArrangeCommand): RefusalValue | null
@@ -88,7 +106,8 @@ export class WmViews {
   readonly keymap: Keymap
   readonly #options: WmViewsOptions
   readonly #mounts = new Map<string, HTMLElement>()
-  readonly #registered = new WeakMap<HTMLElement, object>()
+  #reserved?: { id: string; mount: HTMLElement }
+  readonly #registered = new WeakMap<HTMLElement, Registration>()
   readonly #documents = new Map<Document, DocumentSensors>()
   readonly #views = new Map<string, FrameView>()
   #cardLook: CardLookValue = DEFAULT_CARD_LOOK
@@ -108,11 +127,150 @@ export class WmViews {
 
   /** Window owners register their DOM node before dispatching `AddWindow`. */
   registerMount(id: string, element: HTMLElement): void {
-    if (this.#mounts.has(id) || this.#registered.has(element)) {
+    if (
+      this.#mounts.has(id) ||
+      this.#registered.has(element) ||
+      this.#reserved?.id === id ||
+      this.#reserved?.mount === element
+    ) {
       throw new Error(`Mount or window already registered: ${id}`)
     }
     this.#mounts.set(id, element)
     this.#registered.set(element, {})
+  }
+
+  registered(id: string, mount: HTMLElement): string | undefined {
+    const output = this.#options.engine.get(id)?.output
+    if (!output || this.#mounts.get(id) !== mount) return undefined
+    const token = this.#registered.get(mount)
+    if (!token || !this.#views.get(output)?.mounted(id, mount)) return undefined
+    if (token.mounted && !token.mounted()) return undefined
+    return output
+  }
+
+  reserveCold(command: AddWindowCommand, mount: HTMLElement) {
+    if (this.#mounts.has(command.id)) return null
+    const solved = this.#options.engine.prepareCold?.(command)
+    if (!solved) return null
+    return this.#reserve(command.id, mount, solved, command.focus === false)
+  }
+
+  reserveMove(
+    id: string,
+    source: HTMLElement,
+    output: string,
+    target: HTMLElement,
+    refuse?: MoveRefusalValue,
+  ) {
+    const { engine } = this.#options
+    const from = this.registered(id, source)
+    const token = this.#registered.get(source)
+    if (!from || !token?.control || from === output) return null
+    const origin = this.#views.get(from)
+    const before = engine.frame.get()
+    const control = before.focusedId && this.mountOf(before.focusedId)
+    if (!control || this.#registered.get(control) !== token.control) return null
+    const doc = source.ownerDocument
+    const focus = doc.activeElement
+    if (!origin?.canPlace(before) || source.contains(focus) || target.ownerDocument === doc)
+      return null
+    const solved = engine.prepareMove?.(id, output)
+    if (!solved || refuse === MoveRefusal.Solved) return null
+    const moving = {
+      mount: source,
+      current: () =>
+        this.#registered.get(source) === token &&
+        origin.canPlace(before) &&
+        origin.mounted(id, source) &&
+        doc.activeElement === focus,
+      release: () => origin.releaseMove(id, source),
+    }
+    return this.#reserve(id, target, solved, true, moving, refuse)
+  }
+
+  /** A declined bitmap never registers the mount or reaches the frame store. */
+  #reserve(
+    id: string,
+    mount: HTMLElement,
+    solved: NonNullable<ReturnType<WmEngine['prepareCold']>>,
+    movable: boolean,
+    moving?: MovingMount,
+    refuse?: MoveRefusalValue,
+  ) {
+    if (this.#reserved || this.#registered.has(mount) || this.#pressed()) return null
+    const window = solved.frame.windows.get(id)
+    if (!window?.visible) return null
+    const output = window.output
+    const view = this.#views.get(output)
+    const doc = mount.ownerDocument
+    const sensors = this.#documents.get(doc)
+    if (!view || !sensors || sensors.signal.aborted) return null
+    const { engine } = this.#options
+    const before = engine.frame.get()
+    const focus = doc.activeElement
+    const control = movable ? before.focusedId : null
+    const prior = control ? this.mountOf(control) : undefined
+    const token = prior && this.#registered.get(prior)
+    if (movable && !token?.mounted) return null
+    const main = this.#views.get(MAIN_OUTPUT)
+    const placed = view.prepareMount(before, window, mount)
+    if (!placed) return null
+    const registration = { id, mount, control: token, mounted: placed.mounted }
+    this.#reserved = registration
+    const discard = () => {
+      if (this.#reserved !== registration) return
+      this.#reserved = undefined
+      placed.discard()
+    }
+    const eligible = () => {
+      if (sensors.signal.aborted || this.#views.get(output) !== view || this.#pressed())
+        return false
+      if (this.#reserved !== registration || !solved.current() || !placed.attached()) return false
+      if (doc.activeElement !== focus || (moving && !moving.current())) return false
+      if (!control) return true
+      if (!prior || !token || this.#registered.get(prior) !== token) return false
+      return main?.mounted(control, prior) === true
+    }
+    const current = () => {
+      if (sensors.signal.aborted || this.#views.get(output) !== view) return false
+      if (this.#registered.get(mount) === registration) return this.registered(id, mount) === output
+      if (!eligible() || !placed.current()) return false
+      if (moving && this.registered(id, moving.mount) === undefined) return false
+      return !control || Boolean(prior && this.registered(control, prior) === MAIN_OUTPUT)
+    }
+    // Failure in the runtime after validation has no installed callback. Never retain the slot.
+    queueMicrotask(discard)
+    if (!current() || refuse === MoveRefusal.Placed) {
+      discard()
+      return null
+    }
+    return {
+      current,
+      discard,
+      commit: () => {
+        // The runtime validated geometry before consuming the bitmap. No layout reads here.
+        if (!eligible()) {
+          discard()
+          return false
+        }
+        this.#reserved = undefined
+        if (moving) this.#registered.delete(moving.mount)
+        this.#mounts.set(id, mount)
+        this.#registered.set(mount, registration)
+        moving?.release()
+        moving = undefined
+        placed.promote()
+        solved.commit()
+        return true
+      },
+    }
+  }
+
+  #pressed(): boolean {
+    for (const { pointer } of this.#documents.values()) {
+      if (pointer.pointerDown || pointer.active) return true
+    }
+    return false
   }
 
   mountOf(id: string): HTMLElement | undefined {

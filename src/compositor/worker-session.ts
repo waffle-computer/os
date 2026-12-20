@@ -20,6 +20,7 @@ import { ObjectIdRange } from './objects'
 import { WlDisplayError, WlShmError, WlShmFormat } from './protocol/enums'
 import { SelectionPipeBridge } from './clipboard/selection-pipes'
 import { WaylandServer } from './server'
+import { NORMAL_SCALE, StationaryWorker } from './tree/stationary-worker'
 import { surfaceKey, SurfaceTurns } from './surface-turns'
 import type { ShmBuffer } from './shm'
 import { HoldStage, type BufferHold } from './surface'
@@ -160,6 +161,7 @@ export class CompositorWorkerSession {
   #listener: LocalListenerClient | null = null
   #readRects: ReadRectsPortClient | null = null
   #server: WaylandServer | null = null
+  #stationary: StationaryWorker | null = null
   #dispatchTurns: MessageChannel | null = null
   #dispatchScheduled = false
   #nextFdNum = 1
@@ -303,6 +305,18 @@ export class CompositorWorkerSession {
         this.#selectionPipes.cancelAll(this.#listener)
         return
       case WorkerInType.OutputUpdate:
+        if (
+          this.#stationary &&
+          msg.output.scale !== undefined &&
+          msg.output.scale !== NORMAL_SCALE
+        ) {
+          this.#emit({
+            type: WorkerOutType.Error,
+            message: 'Stationary session requires unit scale',
+          })
+          this.dispose()
+          return
+        }
         this.#server?.updateOutput(msg.output)
         return
       case WorkerInType.PageVisibility:
@@ -312,6 +326,7 @@ export class CompositorWorkerSession {
         this.#clearSurfaceGeom(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
         return
       case WorkerInType.CommitDone:
+        this.#stationary?.done(msg.commitId)
         this.#commits.done(msg.commitId)
         return
       case WorkerInType.Dispose:
@@ -389,8 +404,20 @@ export class CompositorWorkerSession {
     readRectsPort,
     output,
     webGpuCapable,
+    stationary,
   }: Extract<WorkerInMessage, { type: typeof WorkerInType.Init }>): void {
     if (this.#server) return
+    if (stationary && (webGpuCapable !== false || output.scale !== NORMAL_SCALE)) {
+      listenerPort.close()
+      readRectsPort.close()
+      this.#emit({
+        type: WorkerOutType.Error,
+        message: 'Stationary session requires disabled graphics and unit scale',
+      })
+      this.dispose()
+      return
+    }
+    if (stationary) this.#stationary = new StationaryWorker(this.#emit)
     this.#readRects = new ReadRectsPortClient(readRectsPort)
     this.#server = new WaylandServer({
       webGpuCapable,
@@ -433,12 +460,15 @@ export class CompositorWorkerSession {
           this.#handleSurfaceRetired(connectionGen, surfaceId, incarnation)
         },
         onToplevelRegistered: (registration) => {
+          this.#stationary?.register(registration)
           this.#emit({ type: WorkerOutType.ToplevelRegistered, registration })
         },
         onToplevelUpdated: (snapshot) => {
+          this.#stationary?.window(snapshot)
           this.#emit({ type: WorkerOutType.ToplevelUpdated, snapshot })
         },
         onToplevelStateRequested: (connectionGen, toplevelId, state, value) => {
+          this.#stationary?.reject('a window state request')
           this.#emit({
             type: WorkerOutType.ToplevelStateRequested,
             connectionGen,
@@ -451,6 +481,7 @@ export class CompositorWorkerSession {
           this.#emit({ type: WorkerOutType.ToplevelUnmapped, connectionGen, toplevelId })
         },
         onToplevelMoveRequested: (connectionGen, toplevelId, serial) => {
+          this.#stationary?.reject('a move request')
           this.#emit({
             type: WorkerOutType.ToplevelMoveRequested,
             connectionGen,
@@ -459,6 +490,7 @@ export class CompositorWorkerSession {
           })
         },
         onToplevelResizeRequested: (connectionGen, toplevelId, serial, edges) => {
+          this.#stationary?.reject('a resize request')
           this.#emit({
             type: WorkerOutType.ToplevelResizeRequested,
             connectionGen,
@@ -468,6 +500,7 @@ export class CompositorWorkerSession {
           })
         },
         onPopupRegistered: (snapshot) => {
+          this.#stationary?.reject('a popup')
           this.#emit({ type: WorkerOutType.PopupRegistered, snapshot })
         },
         onPopupPlacementRequested: (request, windowKey) => {
@@ -478,6 +511,7 @@ export class CompositorWorkerSession {
           this.#emit({ type: WorkerOutType.PopupUnmapped, connectionGen, popupId })
         },
         onCursorUpdated: (event) => {
+          this.#stationary?.reject('a cursor')
           this.#handleCursorUpdated(event)
         },
         onSelectionChanged: (event) => {
@@ -552,6 +586,15 @@ export class CompositorWorkerSession {
 
   #acceptClient(socket: AcceptedSocket): void {
     if (this.#disposed || !this.#listener || !this.#server) return
+    if (this.#stationary && !this.#stationary.accept(socket.graphicsEligible)) {
+      void this.#listener.closeClient(socket.client).catch(() => {})
+      this.#emit({
+        type: WorkerOutType.Error,
+        message: 'Stationary session requires one graphics-ineligible client',
+      })
+      this.dispose()
+      return
+    }
     const transport = new LocalSocketTransport(
       this.#listener,
       socket,
@@ -658,6 +701,7 @@ export class CompositorWorkerSession {
     const root = events[0]!
     const conn = this.#server?.getConnection(root.connectionGen)
     if (!conn) return
+    this.#stationary?.validate(conn, events)
     const isCursor = this.#tryQueueCursorCommit(root)
     const drawn = isCursor ? events.slice(1) : events
     if (drawn.length > 0) this.#commits.push(conn, drawn)
@@ -684,6 +728,7 @@ export class CompositorWorkerSession {
     commitId: number,
     waited: readonly SurfaceCommitEvent[],
   ): void {
+    this.#stationary?.read(commitId, waited)
     // The page may have got the pixels with an earlier commit, and the client has the buffer back.
     const events = waited.map((event) =>
       event.toRead?.stage === HoldStage.Ended ? { ...event, toRead: null } : event,
@@ -696,13 +741,14 @@ export class CompositorWorkerSession {
       if (webGpuBuffer && bufferChanged) conn.webGpu.passOn(webGpuBuffer)
     }
     this.#turns.run(events.map(commitKey), async () => {
-      const payloads = await this.#readPayloads(conn, events)
+      const payloads = await this.#readPayloads(conn, commitId, events)
       if (payloads) {
         // The turn ends here, as a WebGPU binding of the surface need not wait for the page.
         this.#commits.isRead(commitId, () => this.#passCommit(conn, commitId, events, payloads))
         return
       }
       this.#endReads(conn, events)
+      if (!conn.dead) this.#stationary?.done(commitId)
       this.#commits.done(commitId)
     })
   }
@@ -721,9 +767,12 @@ export class CompositorWorkerSession {
       return
     }
     this.#turns.run(events.map(commitKey), async () => {
-      const complete = await this.#readPayloads(conn, events, payloads)
+      const complete = await this.#readPayloads(conn, commitId, events, payloads)
       if (complete) this.#emitCommit(commitId, complete)
-      else this.#commits.done(commitId)
+      else {
+        if (!conn.dead) this.#stationary?.done(commitId)
+        this.#commits.done(commitId)
+      }
       this.#endReads(conn, events)
     })
   }
@@ -932,6 +981,7 @@ export class CompositorWorkerSession {
   }
 
   #emitCommit(commitId: number, payloads: readonly SurfaceCommitPayload[]): void {
+    this.#stationary?.pass(commitId, payloads)
     const transfers = payloads.flatMap(({ pixels }) => pixels ?? [])
     const [payload] = payloads
     if (payloads.length === 1) {
@@ -948,16 +998,20 @@ export class CompositorWorkerSession {
   /** Reads an update, or what of it has become outdated. Returns `null` if the client is gone. */
   async #readPayloads(
     conn: WaylandConnection,
+    commitId: number,
     events: readonly SurfaceCommitEvent[],
     earlier: readonly SurfaceCommitPayload[] = [],
   ): Promise<readonly SurfaceCommitPayload[] | null> {
     const payloads: SurfaceCommitPayload[] = []
     for (const [index, event] of events.entries()) {
       if (this.#disposed || conn.dead) return null
+      if (this.#stationary && !this.#stationary.canRead(conn, event)) return null
       const known = earlier[index]
       const isKnown = known && !this.#lacksPixels(event, known)
       const payload = isKnown ? known : await this.#readSurfaceCommit(conn, event)
       if (!payload) return null
+      if (this.#stationary && !isKnown && payload.pixels)
+        this.#stationary.pixels(commitId, event, payload.pixels.byteLength)
       payloads.push(payload)
     }
     return this.#disposed || conn.dead ? null : payloads

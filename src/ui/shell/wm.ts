@@ -19,7 +19,7 @@ import {
   type WindowStateKeyValue,
   type WmEffectsPort,
 } from '../../wm'
-import { DesktopOutputs, measureViewport } from './outputs'
+import { DesktopOutputs, measureViewport, type DesktopOutput } from './outputs'
 import type { SecondaryDesktopDocument } from '../desktop-document'
 
 const TERMINAL_RESTORE_PREFIX = 'term:'
@@ -54,6 +54,8 @@ const COARSE_POINTER_QUERY = '(any-pointer: coarse)'
 export class ShellWm {
   readonly outputs: DesktopOutputs
   #parts?: WmParts
+  #stockFrame = false
+  #presentation?: AbortSignal
   readonly engine: WmEngine
   readonly views: WmViews
   /** What the compositor host drives the window manager through. */
@@ -113,6 +115,24 @@ export class ShellWm {
     })
     this.compositorPort = {
       run: (commands) => this.engine.run(commands),
+      presentationSignal: () => this.#presentation,
+      output: (secondary) => this.#outputFor(secondary),
+      registered: (id, mount) => this.views.registered(id, mount),
+      reserveMove: (id, source, output, target, refuse) => {
+        if (!this.#stockFrame) return null
+        const from = this.engine.get(id)?.output
+        const origin = from && this.outputs.get(from)
+        const destination = this.outputs.get(output)
+        if (!origin || !destination || !origin.current() || !destination.current()) return null
+        if (
+          !origin.stage.contains(source) ||
+          target.ownerDocument !== destination.stage.ownerDocument
+        )
+          return null
+        return this.views.reserveMove(id, source, output, target, refuse)
+      },
+      reserveCold: (command, mount) =>
+        this.#stockFrame ? this.views.reserveCold(command, mount) : null,
       registerMount: (id, element) => this.views.registerMount(id, element),
       unregisterMount: (id, element) => this.views.unregisterMount(id, element),
       registerLayerElement: (layerId, element, signal) =>
@@ -129,13 +149,18 @@ export class ShellWm {
     this.#output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
   }
 
-  present(parts: WmParts, signal: AbortSignal): void {
+  present(parts: WmParts, signal: AbortSignal, stockFrame = false): void {
     this.#output.present(parts, signal)
     this.#parts = parts
+    this.#stockFrame = stockFrame
+    this.#presentation = signal
     signal.addEventListener(
       'abort',
       () => {
+        if (this.#presentation !== signal) return
+        this.#presentation = undefined
         this.#parts = undefined
+        this.#stockFrame = false
       },
       { once: true },
     )
@@ -230,5 +255,13 @@ export class ShellWm {
   /** Closes a layer its owner closed; the owner is not told again. */
   closeLayer(id: string): void {
     this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
+  }
+
+  #outputFor(secondary: boolean): DesktopOutput | undefined {
+    if (!secondary) return this.outputs.main
+    for (const id of this.engine.frame.get().outputs.keys()) {
+      if (id !== MAIN_OUTPUT) return this.outputs.get(id)
+    }
+    return undefined
   }
 }

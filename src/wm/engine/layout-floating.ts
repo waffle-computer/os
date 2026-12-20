@@ -72,12 +72,32 @@ function firstWindowSize(workArea: WindowRect, preferred: FloatingPreferred | un
 export class FloatingLayoutState {
   readonly #rects = new Map<string, WindowRect>()
   readonly #zOrder: string[] = []
+  #front: { readonly id: string; readonly zIndex: number } | null = null
   #cascadeIndex = 0
   #revision = 0
   readonly titleBarHeightPx: number
 
   constructor(titleBarHeightPx: number = LayoutConst.TitleBarHeightPx) {
     this.titleBarHeightPx = titleBarHeightPx
+  }
+
+  fork(): FloatingLayoutState {
+    const staged = new FloatingLayoutState(this.titleBarHeightPx)
+    for (const [id, rect] of this.#rects) staged.#rects.set(id, rect)
+    for (const id of this.#zOrder) staged.#zOrder.push(id)
+    staged.#front = this.#front
+    staged.#cascadeIndex = this.#cascadeIndex
+    staged.#revision = this.#revision
+    return staged
+  }
+
+  /** Keep the foreground frame at its exact rank while a lower client is on another output. */
+  holdFront(front: { readonly id: string; readonly zIndex: number } | null): void {
+    this.#front = front && { id: front.id, zIndex: front.zIndex }
+  }
+
+  frontRank(id: string, rank: number): number {
+    return this.#front?.id === id ? Math.max(rank, this.#front.zIndex) : rank
   }
 
   /** Bumps whenever a stored rect changes (z-order is not persisted). */
@@ -224,6 +244,7 @@ export class FloatingLayoutState {
   }
 
   remove(id: string): void {
+    if (this.#front?.id === id) this.#front = null
     this.#rects.delete(id)
     const idx = this.#zOrder.indexOf(id)
     if (idx >= 0) this.#zOrder.splice(idx, 1)
@@ -497,7 +518,8 @@ export function solveFloating(input: OutputPolicyInput, state: FloatingLayoutSta
   for (let i = 0; i < zOrder.length; i++) {
     const win = byId.get(zOrder[i]!)
     if (!win) continue
-    placements.set(win.id, floatingPlacement(win, state, input, i + 1))
+    const rank = win.id === input.frontId ? state.frontRank(win.id, i + 1) : i + 1
+    placements.set(win.id, floatingPlacement(win, state, input, rank))
   }
   return {
     placements,

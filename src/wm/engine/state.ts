@@ -1,4 +1,11 @@
-import { LayoutMode, type LayoutModeValue, type ViewportMetrics } from '../contract'
+import type { AddWindowCommand } from './commands'
+import { frameConstraints } from './layout-fill'
+import {
+  DEFAULT_WINDOW_STATE,
+  LayoutMode,
+  type LayoutModeValue,
+  type ViewportMetrics,
+} from '../contract'
 import {
   computeWorkArea,
   FormFactor,
@@ -16,8 +23,8 @@ import { createOutputState, joinOutput, leaveOutput, type OutputState } from './
  */
 export class WmState {
   shell: ShellModeValue
-  readonly windows = new Map<string, WmWindow>()
-  readonly outputs = new Map<string, OutputState>()
+  windows = new Map<string, WmWindow>()
+  outputs = new Map<string, OutputState>()
   /** The output whose window was focused last, which keyboard focus stays on while it has one. */
   activeId = MAIN_OUTPUT
   /** Whether the console can participate in the kiosk focus cycle. */
@@ -40,6 +47,74 @@ export class WmState {
       MAIN_OUTPUT,
       createOutputState(MAIN_OUTPUT, viewport, titleBarHeightPx, layout),
     )
+  }
+
+  /** Every solve can raise and clamp windows, including on the other floating outputs. */
+  forkFloating(): WmState | null {
+    if (this.shell !== ShellMode.Desktop) return null
+    const staged = new WmState(
+      this.shell,
+      this.main.viewport,
+      this.main.layout,
+      this.titleBarHeightPx,
+    )
+    for (const [id, output] of this.outputs) {
+      if (output.layout !== LayoutMode.Floating || output.tiling.root || this.single(output))
+        return null
+      staged.outputs.set(id, {
+        ...output,
+        floating: output.floating.fork(),
+        scroll: new Map(output.scroll),
+      })
+    }
+    staged.windows = new Map(this.windows)
+    staged.activeId = this.activeId
+    staged.consoleAvailable = this.consoleAvailable
+    staged.consoleActive = this.consoleActive
+    return staged
+  }
+
+  adoptFloating(next: WmState): void {
+    this.windows = next.windows
+    this.outputs = next.outputs
+    this.activeId = next.activeId
+    this.consoleActive &&= next.consoleActive
+  }
+
+  add(command: AddWindowCommand): boolean {
+    if (this.windows.has(command.id)) return false
+    const output = this.outputs.get(command.output ?? MAIN_OUTPUT) ?? this.main
+    const committed = command.committed ?? { width: 0, height: 0 }
+    const win: WmWindow = {
+      id: command.id,
+      kind: command.windowKind,
+      output: output.id,
+      restoreKey: command.restoreKey ?? null,
+      parentId: command.parentId ?? null,
+      title: command.title ?? '',
+      appId: command.appId ?? '',
+      constraints: frameConstraints(command.contentConstraints ?? {}, this.titleBarHeightPx),
+      committed,
+      mappedSize: committed,
+      requested: { ...DEFAULT_WINDOW_STATE, ...command.requested },
+      pendingStateReply: command.stateReply ?? false,
+    }
+    if (output.tiling.root !== null) {
+      output.tiling.insert(win.id, output.recent[0] ?? null, computeWorkArea(output.viewport))
+    }
+    output.scroll.set(win.id, DEFAULT_SCROLL_FRACTION)
+    this.windows.set(win.id, win)
+    const focus = command.focus ?? true
+    joinOutput(output, win.id, focus)
+    if (focus) {
+      this.activeId = output.id
+      this.consoleActive = false
+    }
+    return true
+  }
+
+  replied(win: WmWindow): void {
+    this.windows.set(win.id, { ...win, pendingStateReply: false })
   }
 
   get main(): OutputState {
