@@ -58,18 +58,23 @@ function host(session: TerminalSession, doc: FakeDocument) {
   }
 }
 
-test('detach keeps queued typing and parser replies, retires Ctrl and admits one fresh key', async () => {
+async function consoleInput(inputEnabled = () => true) {
   const { port, calls } = setup(true)
   const doc = new FakeDocument()
   const session = await TerminalSession.create()
   const terminal = host(session, doc)
   const control: boolean[] = []
-  let enabled = true
   const view = connectInput(terminal as unknown as Terminal, {
     ...port,
     controlChanged: (value) => control.push(value),
-    inputEnabled: () => enabled,
+    inputEnabled,
   })
+  return { view, session, terminal, doc, calls, control }
+}
+
+test('detach keeps queued typing and parser replies, retires Ctrl and admits one fresh key', async () => {
+  let enabled = true
+  const { view, session, terminal, doc, calls, control } = await consoleInput(() => enabled)
   try {
     view.focus()
     expect(doc.activeElement).toBe(terminal.textarea)
@@ -300,6 +305,26 @@ test('a mirror accepts fresh typing and never answers the parser', async () => {
     view.setInputEnabled(false)
     session.write('\x1b[6n')
     expect(calls).toEqual(['input \r'])
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
+})
+
+test('promotion disarms Ctrl while keeping an idle console focused', async () => {
+  const { view, session, terminal, doc, calls, control } = await consoleInput()
+  try {
+    view.focus()
+    view.keys.toggleControl()
+    expect(view.keys.controlArmed).toBe(true)
+    view.setInputEnabled(false, { keepIdleFocus: true })
+    view.setInputEnabled(true)
+    expect(doc.activeElement).toBe(terminal.textarea)
+    expect(view.keys.controlArmed).toBe(false)
+    expect(control).toEqual([true, false])
+    expect(calls).toBeEmpty()
+    view.keys.press('KeyC', false, 'c')
+    expect(calls).toEqual(['input c'])
   } finally {
     view.dispose()
     session.dispose()

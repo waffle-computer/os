@@ -408,12 +408,11 @@ export class Terminals {
     this.#consoleTarget = undefined
     // Promotion reuses the same field. Firefox can defer a blur until after
     // the new boot focuses it, leaving the first command addressed to the body.
-    if (this.#options.session()?.state.phase === Phase.Booting) this.console.discardEdits()
-    else this.#retireEdits(this.console)
+    this.#retireEdits(this.console, this.#options.session()?.state.phase === Phase.Booting)
   }
 
-  #retireEdits(view: View): void {
-    view.setInputEnabled(false)
+  #retireEdits(view: View, keepIdleFocus = false): void {
+    view.setInputEnabled(false, { keepIdleFocus })
     if (this.#inputEnabled) view.setInputEnabled(true)
   }
 

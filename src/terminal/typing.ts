@@ -23,6 +23,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   let pastePending = false
   let cancelledPaste = false
   let cancelledComposition = false
+  let composing = false
 
   field.addEventListener(
     FieldEvent.KeyDown,
@@ -37,8 +38,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   field.addEventListener(
     FieldEvent.KeyUp,
     (event) => {
-      pressed.delete(event.code)
-      if (!enabled()) decline(event)
+      if (!pressed.delete(event.code) || !enabled()) decline(event)
     },
     options,
   )
@@ -55,6 +55,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     FieldEvent.CompositionStart,
     (event) => {
       cancelledComposition = !enabled()
+      composing = !cancelledComposition
       if (cancelledComposition) decline(event)
     },
     options,
@@ -62,6 +63,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   field.addEventListener(
     FieldEvent.CompositionEnd,
     (event) => {
+      composing = false
       if (enabled() && !cancelledComposition) return
       decline(event)
       field.value = ''
@@ -69,26 +71,25 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     options,
   )
   const edit = (event: InputEvent) => {
-    const composing = event.isComposing || event.inputType?.includes('Composition')
-    if (enabled() && !(composing && cancelledComposition)) return
+    const compositionEdit = event.isComposing || event.inputType?.includes('Composition')
+    if (enabled() && !(compositionEdit && cancelledComposition)) return
     decline(event)
     if (event.type === FieldEvent.Input) field.value = ''
   }
   field.addEventListener(FieldEvent.BeforeInput, edit, options)
   field.addEventListener(FieldEvent.Input, (event) => edit(event as InputEvent), options)
 
-  function discardEdits() {
-    pressed.clear()
-    cancelledPaste ||= pastePending
-    cancelledComposition = true
-  }
-
   return {
     signal: listeners.signal,
-    discardEdits,
-    retire() {
-      discardEdits()
-      field.blur()
+    retire({ keepIdleFocus = false } = {}) {
+      // Blur also interrupts Ghostty's composition and releases held keys.
+      // Finish that work while the outgoing input route is still disabled.
+      const blur = !keepIdleFocus || composing || pressed.size > 0
+      composing = false
+      pressed.clear()
+      cancelledPaste ||= pastePending
+      cancelledComposition = true
+      if (blur) field.blur()
     },
     dispose: () => listeners.abort(),
   }

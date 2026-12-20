@@ -182,3 +182,52 @@ test('a follower waiting notice leaves an outside field focused on reattachment'
   await other.keyboard.type('outside')
   expect(await outside.evaluate((field) => field.value)).toBe('outside')
 })
+
+test('promotion ends a live composition before admitting early console typing', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Driving a native input method requires Chromium.')
+  await open(page)
+  const other = await follower(page, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  const owner = await current(other)
+  // Keep the local parser reset pending while the page already accepts typing.
+  const gate = await owner.evaluateHandle((s) => {
+    const probe = s.platform.probeRuntimeSupport
+    const release = Promise.withResolvers<void>()
+    let entered = false
+    s.platform.probeRuntimeSupport = async () => {
+      entered = true
+      await release.promise
+      return probe.call(s.platform)
+    }
+    return {
+      entered: () => entered,
+      resume() {
+        s.platform.probeRuntimeSupport = probe
+        release.resolve()
+      },
+    }
+  })
+  const field = other.locator('#console textarea')
+  const cdp = await other.context().newCDPSession(other)
+  try {
+    await expect(field).toBeFocused()
+    await cdp.send('Input.imeSetComposition', { text: '日', selectionStart: 1, selectionEnd: 1 })
+    await expect(field).toHaveValue('日')
+    await field.dispatchEvent('keydown', { key: 'Backspace', code: 'Backspace', isComposing: true })
+    await page.close()
+    await expect.poll(() => gate.evaluate((g) => g.entered())).toBe(true)
+    await expect(field).toBeFocused()
+    await field.dispatchEvent('keyup', { key: 'Backspace', code: 'Backspace' })
+    await other.keyboard.type('echo earlyx')
+    await other.keyboard.press('Backspace')
+    await other.keyboard.press('Enter')
+  } finally {
+    await gate.evaluate((g) => g.resume())
+    await cdp.detach()
+  }
+  await expect.poll(() => screen(other)).toContain('~ $ echo early\nearly\n~ $')
+  expect(await screen(other)).not.toContain('日')
+})

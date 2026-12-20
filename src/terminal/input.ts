@@ -68,14 +68,10 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
     focus() {
       if (admitted()) terminal.focus()
     },
-    discardEdits() {
-      typing.discardEdits()
-      keys.reset()
-    },
-    setInputEnabled(value: boolean) {
+    setInputEnabled(value: boolean, options?: { keepIdleFocus?: boolean }) {
       enabled = value
       if (enabled) return
-      if (route === Route.Active) typing.retire()
+      if (route === Route.Active) typing.retire(options)
       keys.reset()
     },
     /** Already accepted by the early field. The local encoder emits its data synchronously. */
