@@ -2,6 +2,7 @@ import { detectPlatform, type Platform } from '@shaulavo/hotkeys'
 import type {
   DisplayFormatValue,
   DisplayHostShmFrame,
+  DisplayHostSinkRebindResult,
   DisplayHostSurface,
   WaylandRuntimePort,
 } from '../session/wayland'
@@ -36,6 +37,7 @@ import {
 } from './worker-protocol'
 import { xkbKeymapBytes } from './xkb-keymap'
 
+const CANVAS_TAG = 'canvas'
 const FULL_REFRESH_CODE = 'full-refresh-required'
 /** Of computed styles. */
 const VISIBLE = 'visible'
@@ -53,7 +55,7 @@ export interface MountedSurface {
   readonly connectionGen: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
-  readonly canvas: HTMLCanvasElement
+  canvas: HTMLCanvasElement
   readonly displaySurface: DisplayHostSurface
   /** Set before its display surface is disposed, which cancels its presents in flight. */
   disposed: boolean
@@ -167,6 +169,12 @@ export type SurfaceRoot = Pick<
 
 export function isVisible(element: HTMLElement): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).visibility === VISIBLE
+}
+
+export function createSurfaceCanvas(doc: Document, surfaceId: number): HTMLCanvasElement {
+  const canvas = doc.createElement(CANVAS_TAG)
+  canvas.dataset.surface = String(surfaceId)
+  return canvas
 }
 
 export function adoptElement(doc: Document, element: HTMLElement): void {
@@ -417,6 +425,189 @@ export class HostDesktops {
     if (this.#disposed || this.#lastHidden === isHidden) return
     this.#lastHidden = isHidden
     this.#callbacks.onVisibility(isHidden)
+  }
+}
+
+export interface SurfaceRebinderCallbacks {
+  readonly isDisposed: () => boolean
+  readonly isDocumentLive: (doc: Document) => boolean
+  readonly placementOf: (key: string) => Placement<HTMLElement>
+  readonly requestFullRefresh: (surface: MountedSurface) => void
+  readonly onError?: (message: string) => void
+}
+
+interface PendingRebind {
+  readonly seq: number
+  readonly targetDoc: Document
+  readonly promise: Promise<boolean>
+}
+
+/**
+ * Coordinates cross-document `DisplaySurface.rebindSink(freshCanvas)` replacements so
+ * transferred `<canvas>` sinks are never moved across documents via `adoptNode`.
+ */
+export class SurfaceRebinder {
+  readonly #callbacks: SurfaceRebinderCallbacks
+  readonly #pending = new Map<string, PendingRebind>()
+  #nextSeq = 0
+
+  constructor(callbacks: SurfaceRebinderCallbacks) {
+    this.#callbacks = callbacks
+  }
+
+  hasPending(key: string): boolean {
+    return this.#pending.has(key)
+  }
+
+  forget(key: string): void {
+    this.#pending.delete(key)
+  }
+
+  dispose(): void {
+    this.#pending.clear()
+  }
+
+  /** Detaches `canvas` without disturbing a focused node inside a dying document. */
+  detach(canvas: HTMLCanvasElement): void {
+    const doc = canvas.ownerDocument
+    if (!this.#callbacks.isDocumentLive(doc) && doc.activeElement === canvas) return
+    canvas.remove()
+  }
+
+  /**
+   * Places `mounted` into `placement.root`, replacing its canvas sink via `rebindSink` whenever
+   * `placement.root.ownerDocument` differs from the current or in-flight sink document.
+   */
+  place(mounted: MountedSurface, placement: Placement<HTMLElement>): void {
+    if (mounted.disposed || this.#callbacks.isDisposed()) return
+    const { root } = placement
+    if (!root) {
+      this.detach(mounted.canvas)
+      return
+    }
+    const targetDoc = root.ownerDocument
+    const pending = this.#pending.get(mounted.key)
+    if (pending) {
+      if (mounted.canvas.ownerDocument !== targetDoc) this.detach(mounted.canvas)
+      if (pending.targetDoc !== targetDoc) void this.rebind(mounted, targetDoc)
+      return
+    }
+    if (mounted.canvas.ownerDocument === targetDoc) {
+      placeCanvas(mounted.canvas, placement)
+      return
+    }
+    this.detach(mounted.canvas)
+    void this.rebind(mounted, targetDoc)
+  }
+
+  /**
+   * Rebinds `mounted` to a fresh `targetDoc`-local `<canvas>`, coalescing concurrent requests for
+   * the same target document and pipelining newer targets over the Display Worker's FIFO port.
+   */
+  rebind(mounted: MountedSurface, targetDoc: Document): Promise<boolean> {
+    if (mounted.disposed || this.#callbacks.isDisposed()) return Promise.resolve(false)
+    if (!this.#callbacks.isDocumentLive(targetDoc)) return Promise.resolve(false)
+    const pending = this.#pending.get(mounted.key)
+    if (pending?.targetDoc === targetDoc) return pending.promise
+    if (!pending && mounted.canvas.ownerDocument === targetDoc) {
+      placeCanvas(mounted.canvas, this.#callbacks.placementOf(mounted.key))
+      return Promise.resolve(true)
+    }
+    const seq = ++this.#nextSeq
+    const fresh = createSurfaceCanvas(targetDoc, mounted.surfaceId)
+    const operation = this.#invokeRebind(mounted, fresh)
+    const promise = this.#settleRebind(mounted, fresh, targetDoc, seq, operation)
+    this.#pending.set(mounted.key, { seq, targetDoc, promise })
+    return promise
+  }
+
+  #invokeRebind(
+    mounted: MountedSurface,
+    fresh: HTMLCanvasElement,
+  ): Promise<DisplayHostSinkRebindResult> {
+    try {
+      return mounted.displaySurface.rebindSink(fresh)
+    } catch (error) {
+      return Promise.reject(error)
+    }
+  }
+
+  async #settleRebind(
+    mounted: MountedSurface,
+    fresh: HTMLCanvasElement,
+    targetDoc: Document,
+    seq: number,
+    operation: Promise<DisplayHostSinkRebindResult>,
+  ): Promise<boolean> {
+    let result: DisplayHostSinkRebindResult
+    try {
+      result = await operation
+    } catch (error) {
+      this.#handleFailure(mounted, fresh, targetDoc, seq, error)
+      return false
+    }
+    return this.#handleSuccess(mounted, fresh, targetDoc, seq, result)
+  }
+
+  #handleSuccess(
+    mounted: MountedSurface,
+    fresh: HTMLCanvasElement,
+    targetDoc: Document,
+    seq: number,
+    result: DisplayHostSinkRebindResult,
+  ): boolean {
+    const isLatest = this.#clearIfLatest(mounted.key, seq)
+    if (mounted.disposed || this.#callbacks.isDisposed()) {
+      this.detach(fresh)
+      return false
+    }
+    const previous = mounted.canvas
+    mounted.canvas = fresh
+    if (previous !== fresh) this.detach(previous)
+    if (result.retainedLost) this.#callbacks.requestFullRefresh(mounted)
+    if (!isLatest) return false
+    this.#applyCurrentPlacement(mounted, targetDoc)
+    return true
+  }
+
+  #handleFailure(
+    mounted: MountedSurface,
+    fresh: HTMLCanvasElement,
+    targetDoc: Document,
+    seq: number,
+    error: unknown,
+  ): void {
+    const isLatest = this.#clearIfLatest(mounted.key, seq)
+    this.detach(fresh)
+    if (!isLatest || mounted.disposed || this.#callbacks.isDisposed()) return
+    if (!this.#callbacks.isDocumentLive(targetDoc)) return
+    this.#callbacks.requestFullRefresh(mounted)
+    this.#callbacks.onError?.(error instanceof Error ? error.message : String(error))
+  }
+
+  #applyCurrentPlacement(mounted: MountedSurface, targetDoc: Document): void {
+    const placement = this.#callbacks.placementOf(mounted.key)
+    const { root } = placement
+    if (!root) {
+      this.detach(mounted.canvas)
+      return
+    }
+    const rootDoc = root.ownerDocument
+    if (rootDoc === targetDoc && this.#callbacks.isDocumentLive(rootDoc)) {
+      placeCanvas(mounted.canvas, placement)
+      return
+    }
+    this.detach(mounted.canvas)
+    if (rootDoc !== targetDoc && this.#callbacks.isDocumentLive(rootDoc)) {
+      void this.rebind(mounted, rootDoc)
+    }
+  }
+
+  #clearIfLatest(key: string, seq: number): boolean {
+    const pending = this.#pending.get(key)
+    if (pending?.seq !== seq) return false
+    this.#pending.delete(key)
+    return true
   }
 }
 

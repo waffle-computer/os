@@ -666,6 +666,9 @@ export function fixture(
           return {
             id,
             async presentShm() {},
+            async rebindSink(_canvas: HTMLCanvasElement) {
+              return { republished: false, retainedLost: false }
+            },
             unmap() {},
             dispose() {},
           }

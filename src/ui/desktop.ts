@@ -11,6 +11,7 @@ export {
   desktopSnapshot,
   exportClipboard,
   importClipboard,
+  moveWaylandWindow,
   openNewTerminal,
   setLayoutMode,
   visibleLines,

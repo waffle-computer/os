@@ -26,6 +26,7 @@ export interface ShellController {
   visibleLines(): readonly string[]
   setLayout(mode: LayoutModeValue): void
   openTerminal(): Promise<string | null>
+  moveWaylandWindow(windowId: string, outputId: string): Promise<boolean>
   exportClipboard(write?: (text: string) => Promise<void>): Promise<ClipboardExportResult>
   importClipboard(text: string | null): void
   snapshot(): ShellSnapshot
@@ -43,6 +44,8 @@ export const visibleLines = (): readonly string[] => active?.visibleLines() ?? [
 export const setLayoutMode = (mode: LayoutModeValue): void => active?.setLayout(mode)
 export const openNewTerminal = (): Promise<string | null> =>
   active?.openTerminal() ?? Promise.resolve(null)
+export const moveWaylandWindow = (windowId: string, outputId: string): Promise<boolean> =>
+  active?.moveWaylandWindow(windowId, outputId) ?? Promise.resolve(false)
 export const exportClipboard = (
   write?: (text: string) => Promise<void>,
 ): Promise<ClipboardExportResult> => active?.exportClipboard(write) ?? Promise.resolve(UNAVAILABLE)

@@ -4,6 +4,7 @@ import {
   type DisplayHostGroupUpdate,
   type DisplayHostRevisionCommit,
   type DisplayHostShmFrame,
+  type DisplayHostSinkRebindResult,
   type DisplayHostSurface,
 } from '../../../src/session/wayland'
 
@@ -27,6 +28,13 @@ interface PendingPresent {
   readonly reject: (error: Error) => void
 }
 
+interface PendingRebind {
+  readonly surfaceId: number
+  readonly canvas: HTMLCanvasElement
+  readonly resolve: (result: DisplayHostSinkRebindResult) => void
+  readonly reject: (error: Error) => void
+}
+
 /**
  * Presents like the runtime's display (`owner.ts` and `revision-latch.ts` in
  * `@waffle-os/runtime`). Its worker runs unmaps and disposals in the order they were posted, so
@@ -35,7 +43,13 @@ interface PendingPresent {
 export class FakeDisplay implements DisplayHost {
   /** Keep presents in flight until `settle` or `fail`. */
   hold = false
+  /** Keep `rebindSink` calls in flight until `settleRebinds` or `failRebinds`. */
+  holdRebind = false
+  /** Next `rebindSink` result override (defaults to `{ republished: visible.has(id), retainedLost: false }`). */
+  nextRebindResult: DisplayHostSinkRebindResult | null = null
   presents = 0
+  /** Every `rebindSink` call made, in invocation order. */
+  readonly rebinds: { readonly surfaceId: number; readonly canvas: HTMLCanvasElement }[] = []
   /** Hears of each frame that comes on screen, or of `null` for a surface that has none any more. */
   onScreen: (surface: number, frame: DisplayHostShmFrame | null) => void = () => {}
   /** The frame each display surface shows, by surface id in creation order from 1. */
@@ -43,11 +57,16 @@ export class FakeDisplay implements DisplayHost {
   /** The canvas of each display surface that is not disposed. */
   readonly canvases = new Map<number, HTMLCanvasElement>()
   readonly #pending = new Set<PendingPresent>()
+  readonly #pendingRebinds: PendingRebind[] = []
   readonly #disposed = new Set<number>()
   #nextSurfaceId = 1
 
   get inFlight(): number {
     return this.#pending.size
+  }
+
+  get inFlightRebinds(): number {
+    return this.#pendingRebinds.length
   }
 
   createSurface(canvas: HTMLCanvasElement): DisplayHostSurface {
@@ -60,6 +79,7 @@ export class FakeDisplay implements DisplayHost {
         this.presents++
         return this.#present(new Map([[id, frame]]), PresentStage.Posted, undefined)
       },
+      rebindSink: (nextCanvas) => this.#rebind(id, nextCanvas),
       unmap: () => {
         if (this.#disposed.has(id)) return
         this.#reject(id, 'Surface unmapped', [PresentStage.Staged])
@@ -70,6 +90,7 @@ export class FakeDisplay implements DisplayHost {
         this.#disposed.add(id)
         this.canvases.delete(id)
         this.#reject(id, 'Surface disposed', [PresentStage.Staged, PresentStage.Posted])
+        this.#rejectRebinds(id, 'Surface disposed')
         this.#hide(id)
       },
     }
@@ -109,6 +130,58 @@ export class FakeDisplay implements DisplayHost {
 
   fail(error: Error): void {
     for (const present of this.#take(() => true)) present.reject(error)
+  }
+
+  /** Settles pending `rebindSink` calls in FIFO order (or only the first `count`). */
+  settleRebinds(count = this.#pendingRebinds.length, result?: DisplayHostSinkRebindResult): void {
+    const batch = this.#pendingRebinds.splice(0, count)
+    for (const item of batch) {
+      if (this.#disposed.has(item.surfaceId)) {
+        item.reject(new Error('Surface disposed'))
+        continue
+      }
+      this.canvases.set(item.surfaceId, item.canvas)
+      const outcome = result ?? {
+        republished: this.visible.has(item.surfaceId),
+        retainedLost: false,
+      }
+      if (outcome.retainedLost) this.visible.delete(item.surfaceId)
+      item.resolve(outcome)
+    }
+  }
+
+  /** Fails pending `rebindSink` calls in FIFO order (or only the first `count`). */
+  failRebinds(error: Error, count = this.#pendingRebinds.length): void {
+    const batch = this.#pendingRebinds.splice(0, count)
+    for (const item of batch) item.reject(error)
+  }
+
+  #rebind(surfaceId: number, canvas: HTMLCanvasElement): Promise<DisplayHostSinkRebindResult> {
+    if (this.#disposed.has(surfaceId)) return Promise.reject(new Error('Surface disposed'))
+    this.rebinds.push({ surfaceId, canvas })
+    if (!this.holdRebind) {
+      this.canvases.set(surfaceId, canvas)
+      const outcome = this.nextRebindResult ?? {
+        republished: this.visible.has(surfaceId),
+        retainedLost: false,
+      }
+      this.nextRebindResult = null
+      if (outcome.retainedLost) this.visible.delete(surfaceId)
+      return Promise.resolve(outcome)
+    }
+    const { promise, resolve, reject } = Promise.withResolvers<DisplayHostSinkRebindResult>()
+    this.#pendingRebinds.push({ surfaceId, canvas, resolve, reject })
+    return promise
+  }
+
+  #rejectRebinds(surfaceId: number, reason: string): void {
+    const remaining: PendingRebind[] = []
+    for (const item of this.#pendingRebinds) {
+      if (item.surfaceId === surfaceId) item.reject(new Error(reason))
+      else remaining.push(item)
+    }
+    this.#pendingRebinds.length = 0
+    this.#pendingRebinds.push(...remaining)
   }
 
   #present<T>(

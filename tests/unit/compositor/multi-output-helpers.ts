@@ -49,6 +49,7 @@ export function createClockPage(now: () => number = () => 0): ClockPage {
 }
 
 export function createTestCompositorChannels() {
+  const display = new FakeDisplay()
   const posted: WorkerInMessage[] = []
   const worker: WorkerPort = {
     onmessage: null,
@@ -61,9 +62,9 @@ export function createTestCompositorChannels() {
   const wayland: WaylandRuntimePort = {
     listenerPort: channelA.port1,
     readRectsPort: channelB.port1,
-    createKeymap: async () => 'keymap',
-    openDisplay: async () => new FakeDisplay(),
-    async close() {},
+    createKeymap: () => Promise.resolve('keymap'),
+    openDisplay: () => Promise.resolve(display),
+    close: () => Promise.resolve(),
     onGpuClientOpen: () => () => {},
   }
   const closeChannels = () => {
@@ -72,5 +73,5 @@ export function createTestCompositorChannels() {
     channelB.port1.close()
     channelB.port2.close()
   }
-  return { posted, worker, wayland, closeChannels }
+  return { display, posted, worker, wayland, closeChannels }
 }
