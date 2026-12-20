@@ -1,29 +1,55 @@
 import type { RootedFilesystem } from '@waffle-os/runtime'
 import {
   DIRECTORIES,
-  imagePath,
   dirs,
-  validImagePaths,
+  imagePath,
   Link,
   Mode,
+  PAYLOAD_KEY_PATTERN,
+  ROOT_MOUNT,
   STAMP,
-  PYTHON,
-  type Manifest,
-  type FileRecord,
+  validImagePaths,
   type Alias,
+  type FileRecord,
   type Image,
+  type Manifest,
 } from './catalog'
 import { conflict, decode, digest, Kind, names, owned, stat } from './disk'
 
 export const generationPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
 const HASH = /^[0-9a-f]{64}$/
-const validFile = (file: FileRecord) =>
-  file !== null &&
-  HASH.test(file.sha256) &&
-  Number.isSafeInteger(file.bytes) &&
-  file.bytes >= 0 &&
-  (file.mode === Mode.Data || file.mode === Mode.Executable)
-const validLink = (link: Alias) => link !== null && Object.values(Link).includes(link.kind)
+
+function validPayloadsMap(payloads: unknown): payloads is Readonly<Record<string, string>> {
+  if (typeof payloads !== 'object' || payloads === null || Array.isArray(payloads)) return false
+  for (const [key, sha256] of Object.entries(payloads)) {
+    if (!PAYLOAD_KEY_PATTERN.test(key) || typeof sha256 !== 'string' || !HASH.test(sha256))
+      return false
+  }
+  return true
+}
+
+function validFile(
+  file: FileRecord,
+  payloads: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (
+    file === null ||
+    typeof file !== 'object' ||
+    !HASH.test(file.sha256) ||
+    !Number.isSafeInteger(file.bytes) ||
+    file.bytes < 0
+  )
+    return false
+  if (file.mode === Mode.Executable) return file.payload === undefined
+  if (file.mode === Mode.Data) {
+    if (payloads === undefined) return file.payload === undefined
+    return typeof file.payload === 'string' && Object.hasOwn(payloads, file.payload)
+  }
+  return false
+}
+
+const validLink = (link: Alias) =>
+  link !== null && typeof link === 'object' && Object.values(Link).includes(link.kind)
 
 export async function readManifest(root: RootedFilesystem, id: string) {
   const path = imagePath(id) + '/' + STAMP
@@ -48,10 +74,15 @@ export async function readManifest(root: RootedFilesystem, id: string) {
     !Array.isArray(value.links) ||
     !HASH.test(value.image) ||
     !Array.isArray(value.installed) ||
-    !value.installed.every((name) => typeof name === 'string')
+    !value.installed.every((name) => typeof name === 'string') ||
+    (value.payloads !== undefined && !validPayloadsMap(value.payloads))
   )
     throw conflict(path)
-  if (!value.files.every(validFile) || !value.links.every(validLink)) throw conflict(path)
+  if (
+    !value.files.every((file) => validFile(file, value.payloads)) ||
+    !value.links.every(validLink)
+  )
+    throw conflict(path)
   if (
     !validImagePaths(value.files, value.links) ||
     new Set(value.installed).size !== value.installed.length
@@ -60,18 +91,48 @@ export async function readManifest(root: RootedFilesystem, id: string) {
   return value
 }
 
+function verifyPayloadMembership(
+  record: Manifest,
+  image: Image,
+  allowedKeys: ReadonlySet<string>,
+  dataFiles: readonly FileRecord[],
+) {
+  if (record.payloads === undefined) throw conflict(imagePath(record.generation))
+  const counts = new Map<string, number>()
+  const totals = new Map<string, number>()
+  for (const [key, sha256] of Object.entries(record.payloads)) {
+    const descriptor = image.payloads[key]
+    if (!descriptor || !allowedKeys.has(key) || descriptor.sha256 !== sha256)
+      throw conflict(imagePath(record.generation))
+    counts.set(key, 0)
+    totals.set(key, 0)
+  }
+  for (const file of dataFiles) {
+    const key = file.payload
+    const descriptor = key ? image.payloads[key] : undefined
+    if (!key || !descriptor || !counts.has(key)) throw conflict(imagePath(record.generation))
+    const prefix = descriptor.mountPath === ROOT_MOUNT ? '/' : descriptor.mountPath + '/'
+    if (!file.path.startsWith(prefix)) throw conflict(imagePath(record.generation))
+    counts.set(key, counts.get(key)! + 1)
+    totals.set(key, totals.get(key)! + file.bytes)
+  }
+  for (const [key, count] of counts) {
+    const descriptor = image.payloads[key]!
+    if (count !== descriptor.payloadFiles || totals.get(key) !== descriptor.payloadBytes)
+      throw conflict(imagePath(record.generation))
+  }
+}
+
 export function checkMembership(record: Manifest, image: Image) {
   const units = image.units.filter((u) => record.installed.includes(u.name))
   const files = units.map((u) => u.file)
   const links = units.flatMap((u) => u.links)
-  const library = record.files.filter((f) => f.mode === Mode.Data)
-  const archive =
-    record.archive !== undefined && units.some((u) => u.name === PYTHON) ? image.archive : undefined
+  const dataFiles = record.files.filter((f) => f.mode === Mode.Data)
+  if (units.length !== record.installed.length) throw conflict(imagePath(record.generation))
+  const allowedKeys = new Set(units.flatMap((u) => u.payloads))
+  verifyPayloadMembership(record, image, allowedKeys, dataFiles)
   if (
-    units.length !== record.installed.length ||
-    record.archive !== archive?.sha256 ||
-    library.length !== (archive?.payloadFiles ?? 0) ||
-    JSON.stringify(record.files) !== JSON.stringify(files.concat(library)) ||
+    JSON.stringify(record.files) !== JSON.stringify(files.concat(dataFiles)) ||
     JSON.stringify(record.links) !== JSON.stringify(links)
   )
     throw conflict(imagePath(record.generation))

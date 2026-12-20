@@ -28,6 +28,86 @@ const LinuxButton = {
 const TOUCH_POINTER = 'touch'
 const WHEEL_LINE_PX = 16
 const WHEEL_PAGE_PX = 120
+const MAX_PROTOCOL_TOUCH_ID = 0x7fff_ffff
+
+const PointerEventName = {
+  Over: 'pointerover',
+  Move: 'pointermove',
+  Down: 'pointerdown',
+  Up: 'pointerup',
+  Cancel: 'pointercancel',
+  Leave: 'pointerleave',
+  Wheel: 'wheel',
+  PageHide: 'pagehide',
+} as const
+
+function isLiveDocument(doc: Document, hiding: WeakSet<Document>): boolean {
+  if (hiding.has(doc)) return false
+  const view = doc.defaultView
+  if (!view || view.closed) return false
+  return !('document' in view) || view.document === doc
+}
+
+/**
+ * Owns document liveness and the single `pagehide` watcher per bound desktop document across
+ * IME, touch contacts, pointer roots and document clipboard listeners.
+ */
+export class DocumentLifecycle {
+  readonly #onHide: (doc: Document) => void
+  readonly #hidingDocs = new WeakSet<Document>()
+  readonly #watchers = new Map<Document, AbortController>()
+  #disposed = false
+
+  constructor(onHide: (doc: Document) => void) {
+    this.#onHide = onHide
+  }
+
+  readonly isLive = (doc: Document): boolean => isLiveDocument(doc, this.#hidingDocs)
+
+  watch(doc: Document): boolean {
+    if (this.#disposed || !this.isLive(doc)) return false
+    if (this.#watchers.has(doc)) return true
+    const view = doc.defaultView
+    if (!view) return false
+    const watcher = new AbortController()
+    this.#watchers.set(doc, watcher)
+    view.addEventListener(
+      PointerEventName.PageHide,
+      () => {
+        this.markHiding(doc)
+        this.#onHide(doc)
+      },
+      { signal: watcher.signal, once: true },
+    )
+    return true
+  }
+
+  markHiding(doc: Document): void {
+    this.#hidingDocs.add(doc)
+    this.unwatch(doc)
+  }
+
+  unwatch(doc: Document): void {
+    const watcher = this.#watchers.get(doc)
+    if (!watcher) return
+    this.#watchers.delete(doc)
+    watcher.abort()
+  }
+
+  dispose(): void {
+    this.#disposed = true
+    for (const watcher of this.#watchers.values()) watcher.abort()
+    this.#watchers.clear()
+  }
+}
+
+type SurfacePointerEvent =
+  | typeof PointerEventName.Over
+  | typeof PointerEventName.Move
+  | typeof PointerEventName.Down
+  | typeof PointerEventName.Up
+  | typeof PointerEventName.Cancel
+  | typeof PointerEventName.Leave
 
 function mapPointerButton(button: number): number | null {
   switch (button) {
@@ -56,6 +136,16 @@ function isHeld(event: MouseEvent): boolean {
   return event.buttons !== 0
 }
 
+function releaseCaptures(captures: readonly (readonly [HTMLElement, number])[]): void {
+  for (const [element, pointerId] of captures) {
+    try {
+      element.releasePointerCapture(pointerId)
+    } catch {
+      // The browser may already have retired the pointer.
+    }
+  }
+}
+
 /** A surface under a point, by its name on the page and the one that the worker has for it. */
 export interface InputHit extends SurfaceHit, InputTarget {}
 
@@ -72,18 +162,169 @@ export interface InputSurfaces {
   isLocked(key: string): boolean
 }
 
-const POINTER_DOWN = 'pointerdown'
-const POINTER_UP = 'pointerup'
-
-type PointerEventName =
-  | 'pointerover'
-  | 'pointermove'
-  | typeof POINTER_DOWN
-  | typeof POINTER_UP
-  | 'pointercancel'
-  | 'pointerleave'
+export interface LiveTouchContact {
+  /** Monotonic protocol contact ID, unambiguous across documents and never reused while in flight. */
+  readonly touchId: number
+  /** Local browser pointer ID within `document`. */
+  readonly pointerId: number
+  readonly connectionGen: number
+  readonly rootIncarnation: number
+  readonly document: Document
+  readonly hit: InputHit
+  readonly input: SurfaceInput
+}
 
 const ignore = () => {}
+
+/**
+ * Seat-wide touch contact allocator and worker-reconciled cancel coordinator across all desktop
+ * documents. Allocates monotonic protocol contact IDs, binds each live contact to its connection,
+ * root incarnation, document lifetime and local pointer, invalidates affected captures before
+ * releasing them, and blocks new touch downs on a connection while cancel admission is unresolved.
+ */
+export class TouchContactSeat {
+  readonly #post: (message: WorkerInMessage) => void
+  readonly #isDocumentLive: (doc: Document) => boolean
+  readonly #contacts = new Map<number, LiveTouchContact>()
+  readonly #pendingCancels = new Map<number, Map<number, readonly number[]>>()
+  readonly #inFlightIds = new Set<number>()
+  #nextTouchId = 1
+  #nextCancelToken = 1
+
+  constructor(
+    post: (message: WorkerInMessage) => void,
+    isDocumentLive: (doc: Document) => boolean,
+  ) {
+    this.#post = post
+    this.#isDocumentLive = isDocumentLive
+  }
+
+  isBlocked(connectionGen: number): boolean {
+    return (this.#pendingCancels.get(connectionGen)?.size ?? 0) > 0
+  }
+
+  allocate(
+    input: SurfaceInput,
+    pointerId: number,
+    hit: InputHit,
+    surfaces: InputSurfaces,
+    doc: Document,
+  ): LiveTouchContact | null {
+    if (this.isBlocked(surfaces.connectionGen) || !this.#isDocumentLive(doc)) {
+      return null
+    }
+    const touchId = this.#allocateTouchId()
+    const contact: LiveTouchContact = {
+      touchId,
+      pointerId,
+      connectionGen: surfaces.connectionGen,
+      rootIncarnation: surfaces.rootIncarnation,
+      document: doc,
+      hit,
+      input,
+    }
+    this.#contacts.set(touchId, contact)
+    return contact
+  }
+
+  endContact(contact: LiveTouchContact): boolean {
+    if (this.#contacts.get(contact.touchId) !== contact) return false
+    this.#contacts.delete(contact.touchId)
+    return true
+  }
+
+  loseRoot(input: SurfaceInput): void {
+    const affected = Array.from(this.#contacts.values()).filter((c) => c.input === input)
+    this.loseContacts(affected)
+  }
+
+  loseDocument(doc: Document): void {
+    const affected = Array.from(this.#contacts.values()).filter((c) => c.document === doc)
+    this.loseContacts(affected)
+  }
+
+  loseContacts(contacts: readonly LiveTouchContact[]): void {
+    const active = contacts.filter((c) => this.#contacts.get(c.touchId) === c)
+    if (active.length === 0) return
+    const captures: [HTMLElement, number][] = []
+    const byConnection = new Map<number, number[]>()
+    for (const contact of active) {
+      this.#contacts.delete(contact.touchId)
+      contact.input.dropLocalTouch(contact)
+      captures.push([contact.input.element, contact.pointerId])
+      const list = byConnection.get(contact.connectionGen) ?? []
+      list.push(contact.touchId)
+      byConnection.set(contact.connectionGen, list)
+    }
+    this.#postReconciledCancels(byConnection)
+    releaseCaptures(captures)
+  }
+
+  /** Reconciles a worker touch-cancel reply: clears sibling contacts before unblocking. */
+  settleCancel(connectionGen: number, token: number, cancelled: boolean): void {
+    const pending = this.#pendingCancels.get(connectionGen)
+    const drained = pending?.get(token)
+    if (!pending || !drained) return
+    if (cancelled) this.#invalidateConnectionContacts(connectionGen)
+    pending.delete(token)
+    for (const id of drained) this.#inFlightIds.delete(id)
+    if (pending.size === 0) this.#pendingCancels.delete(connectionGen)
+  }
+
+  cleanupConnection(connectionGen: number): void {
+    this.#invalidateConnectionContacts(connectionGen)
+    const pending = this.#pendingCancels.get(connectionGen)
+    if (!pending) return
+    for (const ids of pending.values()) {
+      for (const id of ids) this.#inFlightIds.delete(id)
+    }
+    this.#pendingCancels.delete(connectionGen)
+  }
+
+  resetForSuspend(): void {
+    this.#contacts.clear()
+    this.#pendingCancels.clear()
+    this.#inFlightIds.clear()
+  }
+
+  dispose(): void {
+    this.resetForSuspend()
+  }
+
+  #postReconciledCancels(byConnection: ReadonlyMap<number, readonly number[]>): void {
+    for (const [connectionGen, touchIds] of byConnection) {
+      const token = this.#nextCancelToken++
+      const pending =
+        this.#pendingCancels.get(connectionGen) ?? new Map<number, readonly number[]>()
+      pending.set(token, touchIds)
+      this.#pendingCancels.set(connectionGen, pending)
+      for (const id of touchIds) this.#inFlightIds.add(id)
+      this.#post({ type: WorkerInType.TouchCancel, connectionGen, touchIds, token })
+    }
+  }
+
+  #invalidateConnectionContacts(connectionGen: number): void {
+    const remaining = Array.from(this.#contacts.values()).filter(
+      (contact) => contact.connectionGen === connectionGen,
+    )
+    if (remaining.length === 0) return
+    const captures: [HTMLElement, number][] = []
+    for (const contact of remaining) {
+      this.#contacts.delete(contact.touchId)
+      contact.input.dropLocalTouch(contact)
+      captures.push([contact.input.element, contact.pointerId])
+    }
+    releaseCaptures(captures)
+  }
+
+  #allocateTouchId(): number {
+    for (;;) {
+      const candidate = this.#nextTouchId
+      this.#nextTouchId = candidate >= MAX_PROTOCOL_TOUCH_ID ? 1 : candidate + 1
+      if (!this.#contacts.has(candidate) && !this.#inFlightIds.has(candidate)) return candidate
+    }
+  }
+}
 
 /**
  * Pointer, touch and wheel input of one window or popup. It listens on the root element, because
@@ -94,8 +335,9 @@ export class SurfaceInput {
   readonly #element: HTMLElement
   readonly #surfaces: InputSurfaces
   readonly #post: (message: WorkerInMessage) => void
-  /** The surface each touch began on. */
-  readonly #touches = new Map<number, InputHit>()
+  readonly #contacts: TouchContactSeat
+  /** Live touches on this root, keyed by local browser pointer ID. */
+  readonly #touches = new Map<number, LiveTouchContact>()
   /** The surface the pointer is in, and the last position reported there. */
   #focus: InputHit | null = null
   /** The focused surface went away. No other surface gets the rest of a drag. */
@@ -108,40 +350,53 @@ export class SurfaceInput {
     surfaces: InputSurfaces,
     post: (message: WorkerInMessage) => void,
     awaitsPress: boolean,
+    contacts: TouchContactSeat,
   ) {
     this.#element = element
     this.#surfaces = surfaces
     this.#post = post
     this.#awaitsPress = awaitsPress
+    this.#contacts = contacts
     // The client scrolls its own content, and the browser cancels every touch that it pans with.
     element.style.touchAction = 'none'
     // `pointerover` also fires for a still pointer when the canvas under it changes.
-    this.#on('pointerover', (event) => void this.#updateFocus(event, isHeld(event)), ignore)
-    this.#on('pointermove', this.#pointerMove, this.#touchMove)
-    this.#on(POINTER_DOWN, this.#pointerDown, this.#touchDown)
-    this.#on(POINTER_UP, this.#pointerUp, this.#touchUp)
-    this.#on('pointercancel', ignore, this.#touchCancel)
-    this.#on('pointerleave', () => void this.#setFocus(null), ignore)
-    element.addEventListener('wheel', this.#wheel, { passive: true })
+    this.#on(PointerEventName.Over, (event) => void this.#updateFocus(event, isHeld(event)), ignore)
+    this.#on(PointerEventName.Move, this.#pointerMove, this.#touchMove)
+    this.#on(PointerEventName.Down, this.#pointerDown, this.#touchDown)
+    this.#on(PointerEventName.Up, this.#pointerUp, this.#touchUp)
+    this.#on(PointerEventName.Cancel, ignore, this.#touchCancel)
+    this.#on(PointerEventName.Leave, () => void this.#setFocus(null), ignore)
+    element.addEventListener(PointerEventName.Wheel, this.#wheel, { passive: true })
+  }
+
+  get element(): HTMLElement {
+    return this.#element
   }
 
   /** Forget every root before releasing a capture can send another DOM event. */
-  static suspend(inputs: Iterable<SurfaceInput>): void {
+  static suspend(inputs: Iterable<SurfaceInput>, contacts?: TouchContactSeat): void {
     const captures: [HTMLElement, number][] = []
     for (const input of inputs) {
-      for (const id of input.#touches.keys()) captures.push([input.#element, id])
+      for (const pointerId of input.#touches.keys()) captures.push([input.#element, pointerId])
       input.#touches.clear()
       input.#awaitsPress = true
       input.#focus = null
       input.#lostFocus = false
     }
-    for (const [element, id] of captures) {
-      try {
-        element.releasePointerCapture(id)
-      } catch {
-        // The browser may already have retired the pointer.
-      }
+    contacts?.resetForSuspend()
+    releaseCaptures(captures)
+  }
+
+  /** Invalidates a single local touch entry before releasing its browser capture. */
+  dropLocalTouch(contact: LiveTouchContact): void {
+    if (this.#touches.get(contact.pointerId) === contact) {
+      this.#touches.delete(contact.pointerId)
     }
+  }
+
+  /** Forced loss for every live touch on this root, reconciled with the worker. */
+  loseTouches(): void {
+    this.#contacts.loseRoot(this)
   }
 
   /** Defer the leave until the next pointer event, even if this surface rejoins first. */
@@ -155,15 +410,15 @@ export class SurfaceInput {
   }
 
   #on(
-    type: PointerEventName,
+    type: SurfacePointerEvent,
     pointer: (event: PointerEvent) => void,
     touch: (event: PointerEvent) => void,
   ): void {
     this.#element.addEventListener(type, (event) => {
       if (!this.#surfaces.acceptsInput()) return
       if (event.pointerType === TOUCH_POINTER) return touch(event)
-      if (type === POINTER_DOWN) this.#awaitsPress = false
-      if (this.#awaitsPress && (isHeld(event) || type === POINTER_UP)) return
+      if (type === PointerEventName.Down) this.#awaitsPress = false
+      if (this.#awaitsPress && (isHeld(event) || type === PointerEventName.Up)) return
       pointer(event)
     })
   }
@@ -277,17 +532,41 @@ export class SurfaceInput {
     })
   }
 
+  #matchesBinding(contact: LiveTouchContact): boolean {
+    return (
+      contact.connectionGen === this.#surfaces.connectionGen &&
+      contact.rootIncarnation === this.#surfaces.rootIncarnation &&
+      contact.document === this.#element.ownerDocument
+    )
+  }
+
   readonly #touchDown = (event: PointerEvent): void => {
+    if (!this.#element.isConnected) return
+    const existing = this.#touches.get(event.pointerId)
+    if (existing) {
+      if (this.#matchesBinding(existing)) return
+      this.#contacts.loseContacts([existing])
+    }
+    const { connectionGen } = this.#surfaces
+    if (this.#contacts.isBlocked(connectionGen)) return
     const { x, y } = this.#pointOf(event)
     const hit = this.#surfaces.hitTest(x, y)
     if (!hit) return
+    const contact = this.#contacts.allocate(
+      this,
+      event.pointerId,
+      hit,
+      this.#surfaces,
+      this.#element.ownerDocument,
+    )
+    if (!contact) return
     this.#capture(event.pointerId)
-    this.#touches.set(event.pointerId, hit)
+    this.#touches.set(event.pointerId, contact)
     this.#post({
       type: WorkerInType.TouchDown,
       ...this.#target(hit),
       timeMs: Math.round(event.timeStamp),
-      touchId: event.pointerId,
+      touchId: contact.touchId,
       x: hit.x,
       y: hit.y,
     })
@@ -305,38 +584,49 @@ export class SurfaceInput {
     }
   }
 
+  #resolveContact(pointerId: number): LiveTouchContact | null {
+    const contact = this.#touches.get(pointerId)
+    if (!contact) return null
+    if (this.#matchesBinding(contact)) return contact
+    this.#contacts.loseContacts([contact])
+    return null
+  }
+
   /** A touch belongs to the surface it began on until it ends, and moves only while that shows. */
   readonly #touchMove = (event: PointerEvent): void => {
-    const hit = this.#touches.get(event.pointerId)
-    if (!hit) return
+    const contact = this.#resolveContact(event.pointerId)
+    if (!contact) return
     const point = this.#pointOf(event)
-    const pos = this.#surfaces.toSurface(hit.key, point.x, point.y)
+    const pos = this.#surfaces.toSurface(contact.hit.key, point.x, point.y)
     if (!pos) return
     this.#post({
       type: WorkerInType.TouchMotion,
-      ...this.#target(hit),
+      ...this.#target(contact.hit),
       timeMs: Math.round(event.timeStamp),
-      touchId: event.pointerId,
+      touchId: contact.touchId,
       x: pos.x,
       y: pos.y,
     })
   }
 
   readonly #touchUp = (event: PointerEvent): void => {
-    if (!this.#touches.delete(event.pointerId)) return
+    const contact = this.#resolveContact(event.pointerId)
+    if (!contact) return
+    this.#touches.delete(event.pointerId)
+    this.#contacts.endContact(contact)
     this.#post({
       type: WorkerInType.TouchUp,
-      connectionGen: this.#surfaces.connectionGen,
+      connectionGen: contact.connectionGen,
       timeMs: Math.round(event.timeStamp),
-      touchId: event.pointerId,
+      touchId: contact.touchId,
     })
   }
 
-  /** The client's other touches go on if it never got this one, so they stay known here. */
+  /** Reconcile cancellation with the worker so rejected downs cannot cancel admitted siblings. */
   readonly #touchCancel = (event: PointerEvent): void => {
-    if (!this.#touches.delete(event.pointerId)) return
-    const { connectionGen } = this.#surfaces
-    this.#post({ type: WorkerInType.TouchCancel, connectionGen, touchId: event.pointerId })
+    const contact = this.#touches.get(event.pointerId)
+    if (!contact) return
+    this.#contacts.loseContacts([contact])
   }
 
   readonly #wheel = (event: WheelEvent): void => {

@@ -1,6 +1,6 @@
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 import { afterEach, expect, test } from 'bun:test'
-import { Mode, PYTHON, type Image, type Unit } from '../../src/session/catalog'
+import { Mode, PYTHON, PYTHON_STDLIB_KEY, type Image, type Unit } from '../../src/session/catalog'
 import { digest, encode } from '../../src/session/disk'
 import { withPageTurns } from '../../src/session/page-turn'
 import { sha256Hex } from '../../scripts/release-pin'
@@ -124,6 +124,7 @@ test('a digest mismatch on a complete body is not retried', async () => {
     base: false,
     file: { path: '/usr/bin/' + name, mode: Mode.Executable, bytes: BODY.length, sha256: '0' },
     links: [],
+    payloads: [],
     receipt: {} as PreparedReceipt,
   } satisfies Unit
   const image = { urls: { [name]: origin.url } } as Partial<Image> as Image
@@ -175,15 +176,26 @@ test('verification keeps every library record and its bytes in archive order acr
   const { compressed, descriptor } = buildTar(entries)
   const origin = serve(() => new Response(compressed.slice()))
   const { platform } = programs(PYTHON)
-  const image = { ...platform.image, archive: descriptor, archiveUrl: origin.url }
-  const result = await fetchUnit(image, image.units[0]!, new AbortController().signal, true)
+  const image = {
+    ...platform.image,
+    payloads: { [PYTHON_STDLIB_KEY]: { ...descriptor, url: origin.url } },
+  }
+  const result = await fetchUnit(image, image.units[0]!, new AbortController().signal, [
+    PYTHON_STDLIB_KEY,
+  ])
   const expected = entries.map(([name, contents]) => {
     const data = encode(contents)
-    return { path: '/' + name, mode: Mode.Data, bytes: data.length, sha256: sha256Hex(data) }
+    return {
+      path: '/' + name,
+      mode: Mode.Data,
+      bytes: data.length,
+      sha256: sha256Hex(data),
+      payload: PYTHON_STDLIB_KEY,
+    }
   })
-  expect(result.library?.files).toEqual(expected)
-  expect(result.library?.members).toEqual(
-    new Map(entries.map(([name, data]) => [name, encode(data)])),
+  expect(result.payloads?.[0]?.files).toEqual(expected)
+  expect(result.payloads?.[0]?.members).toEqual(
+    new Map(entries.map(([name, data]) => ['/' + name, encode(data)])),
   )
   expect(origin.requests()).toBe(1)
 })

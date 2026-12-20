@@ -1,4 +1,12 @@
-import type { ArchiveDescriptor } from './catalog'
+import {
+  isSafeImagePath,
+  mountMemberPath,
+  PAYLOAD_NAME_PATTERN,
+  payloadKey,
+  PYTHON_STDLIB_KEY,
+  validImageMountPath,
+  type PayloadDescriptor,
+} from './catalog'
 import { digest } from './disk'
 import { withPageTurns } from './page-turn'
 
@@ -6,6 +14,10 @@ const BUILD_DIRECTORY = 'build/lib.wasi-wasm32-3.15'
 const BUILD_PREFIX = 'cross-build/wasm32-wasip1'
 const MARKER = `${BUILD_PREFIX}/pybuilddir.txt`
 const GENERATED = `${BUILD_PREFIX}/${BUILD_DIRECTORY}/`
+const MOUNTED_OS_PY = '/Lib/os.py'
+const MOUNTED_MARKER = `/${MARKER}`
+const MOUNTED_GENERATED = `/${GENERATED}`
+const SHA256_PATTERN = /^[a-f0-9]{64}$/
 const BLOCK = 512
 const END_BLOCKS = 2
 const END = BLOCK * END_BLOCKS
@@ -28,19 +40,30 @@ const Header = {
 } as const
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
-function checkDescriptor(descriptor: ArchiveDescriptor) {
-  const { tarBytes, payloadFiles, payloadBytes, compressedBytes, argv0, sha256 } = descriptor
-  if (!argv0.startsWith('/') || !/^[a-f0-9]{64}$/.test(sha256)) {
-    throw new Error('Invalid Python stdlib identity')
+function checkDescriptor(descriptor: PayloadDescriptor) {
+  const { key, family, name, mountPath, sha256 } = descriptor
+  const { tarBytes, payloadFiles, payloadBytes, compressedBytes } = descriptor
+  if (
+    !PAYLOAD_NAME_PATTERN.test(family) ||
+    !PAYLOAD_NAME_PATTERN.test(name) ||
+    key !== payloadKey(family, name) ||
+    !validImageMountPath(mountPath) ||
+    !SHA256_PATTERN.test(sha256)
+  ) {
+    throw new Error('Invalid payload identity: ' + key)
   }
   for (const count of [tarBytes, payloadFiles, payloadBytes, compressedBytes]) {
-    if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid Python stdlib length')
+    if (!Number.isSafeInteger(count) || count <= 0)
+      throw new Error('Invalid payload length: ' + key)
+  }
+  if (tarBytes < END || tarBytes % BLOCK !== 0) {
+    throw new Error('Invalid payload tar length: ' + key)
   }
 }
 
 function safePath(path: string) {
   if (/[\\\0]/.test(path) || path.split('/').some((part) => !part || part === '.' || part === '..'))
-    throw new Error('Unsafe Python tar path: ' + path)
+    throw new Error('Unsafe payload tar path: ' + path)
   return path
 }
 
@@ -96,33 +119,32 @@ function paxPath(bytes: Uint8Array) {
 
 function checkNoFileDirectoryCollision(files: ReadonlyMap<string, Uint8Array>) {
   for (const path of files.keys()) {
-    let slash = path.indexOf('/')
+    let slash = path.indexOf('/', 1)
     while (slash !== -1) {
       if (files.has(path.slice(0, slash)))
-        throw new Error('Python file is also a directory: ' + path)
+        throw new Error('Payload file is also a directory: ' + path)
       slash = path.indexOf('/', slash + 1)
     }
   }
 }
 
-function checkInventory(files: ReadonlyMap<string, Uint8Array>) {
-  const marker = files.get(MARKER)
-  if (!files.has('Lib/os.py') || !marker || decoder.decode(marker).trim() !== BUILD_DIRECTORY) {
+function checkPythonInventory(files: ReadonlyMap<string, Uint8Array>) {
+  const marker = files.get(MOUNTED_MARKER)
+  if (!files.has(MOUNTED_OS_PY) || !marker || decoder.decode(marker).trim() !== BUILD_DIRECTORY) {
     throw new Error('Missing Python os.py or invalid pybuilddir.txt')
   }
   const generated = Array.from(files.keys())
-    .filter((path) => path.startsWith(GENERATED))
-    .map((path) => path.slice(GENERATED.length))
+    .filter((path) => path.startsWith(MOUNTED_GENERATED))
+    .map((path) => path.slice(MOUNTED_GENERATED.length))
   if (!generated.some((name) => /^_sysconfigdata_[^/]*\.py$/.test(name))) {
     throw new Error('Missing generated sysconfig module')
   }
   if (!generated.some((name) => /^_sysconfig_vars_[^/]*\.json$/.test(name))) {
     throw new Error('Missing generated sysconfig JSON')
   }
-  checkNoFileDirectoryCollision(files)
 }
 
-class StdlibTar {
+class PayloadTar {
   private readonly header = new Uint8Array(BLOCK)
   private readonly files = new Map<string, Uint8Array<ArrayBuffer>>()
   private target = this.header
@@ -134,11 +156,11 @@ class StdlibTar {
   private pax: string | undefined
   private readingPax = false
 
-  constructor(private readonly descriptor: ArchiveDescriptor) {}
+  constructor(private readonly descriptor: PayloadDescriptor) {}
 
   push(chunk: Uint8Array) {
     if (chunk.length > this.descriptor.tarBytes - this.offset) {
-      throw new Error('Excess Python tar bytes')
+      throw new Error('Excess payload tar bytes')
     }
     let cursor = 0
     while (cursor < chunk.length) {
@@ -173,37 +195,43 @@ class StdlibTar {
     if (!this.header.some(Boolean)) {
       this.endBlocks++
       if (this.pax || remaining !== END - BLOCK * this.endBlocks) {
-        throw new Error('Invalid Python tar end blocks')
+        throw new Error('Invalid payload tar end blocks')
       }
       return
     }
-    if (this.endBlocks) throw new Error('Trailing Python tar data')
+    if (this.endBlocks) throw new Error('Trailing payload tar data')
     const size = headerSize(this.header)
     const raw = headerName(this.header)
     const type = String.fromCharCode(this.header[Header.Type]!)
-    if (size > remaining - END) throw new Error('Truncated Python tar member')
+    if (size > remaining - END) throw new Error('Truncated payload tar member')
     this.readingPax = type === TarType.Pax
     if (this.readingPax) {
-      if (this.pax || !size || size > PAX_LIMIT) throw new Error('Invalid Python PAX header')
+      if (this.pax || !size || size > PAX_LIMIT) throw new Error('Invalid payload PAX header')
       this.target = new Uint8Array(size)
       return
     }
-    if (type !== TarType.File) throw new Error('Expected a regular Python tar file')
+    if (type !== TarType.File) throw new Error('Expected a regular payload tar file')
     this.file(this.pax ?? raw, size)
     this.pax = undefined
   }
 
-  private file(path: string, size: number) {
-    const allowed = path.startsWith('Lib/') || path === MARKER || path.startsWith(GENERATED)
-    if (!allowed || /\.wasm$/i.test(path) || /-symbols\.[^/]*$/.test(path)) {
-      throw new Error('Unexpected Python tar path: ' + path)
+  private file(rawPath: string, size: number) {
+    if (this.descriptor.key === PYTHON_STDLIB_KEY) {
+      const allowed =
+        rawPath.startsWith('Lib/') || rawPath === MARKER || rawPath.startsWith(GENERATED)
+      if (!allowed) throw new Error('Unexpected payload tar path: ' + rawPath)
     }
-    if (this.files.has(path)) throw new Error('Duplicate Python tar path: ' + path)
+    if (/\.wasm$/i.test(rawPath) || /-symbols\.[^/]*$/.test(rawPath)) {
+      throw new Error('Unexpected payload tar path: ' + rawPath)
+    }
+    const path = mountMemberPath(this.descriptor.mountPath, rawPath)
+    if (!isSafeImagePath(path)) throw new Error('Unsafe payload tar path: ' + path)
+    if (this.files.has(path)) throw new Error('Duplicate payload tar path: ' + path)
     if (
       this.files.size >= this.descriptor.payloadFiles ||
       size > this.descriptor.payloadBytes - this.total
     ) {
-      throw new Error('Excess Python payload')
+      throw new Error('Excess payload')
     }
     this.total += size
     const bytes = new Uint8Array(size)
@@ -213,15 +241,16 @@ class StdlibTar {
 
   finish(): ReadonlyMap<string, Uint8Array> {
     if (this.offset !== this.descriptor.tarBytes || this.endBlocks !== END_BLOCKS) {
-      throw new Error('Truncated Python tar')
+      throw new Error('Truncated payload tar')
     }
     if (
       this.total !== this.descriptor.payloadBytes ||
       this.files.size !== this.descriptor.payloadFiles
     ) {
-      throw new Error('Python payload totals differ')
+      throw new Error('Payload totals differ')
     }
-    checkInventory(this.files)
+    checkNoFileDirectoryCollision(this.files)
+    if (this.descriptor.key === PYTHON_STDLIB_KEY) checkPythonInventory(this.files)
     return this.files
   }
 }
@@ -243,10 +272,10 @@ function writeCompressed(
 
 async function readTar(
   reader: ReadableStreamDefaultReader<Uint8Array>,
-  descriptor: ArchiveDescriptor,
+  descriptor: PayloadDescriptor,
   signal: AbortSignal,
 ) {
-  const tar = new StdlibTar(descriptor)
+  const tar = new PayloadTar(descriptor)
   for (;;) {
     const part = await reader.read()
     signal.throwIfAborted()
@@ -255,19 +284,19 @@ async function readTar(
   }
 }
 
-export async function readPythonStdlib(
+export async function readPayloadArchive(
   archive: Uint8Array,
-  descriptor: ArchiveDescriptor,
+  descriptor: PayloadDescriptor,
   signal: AbortSignal,
 ): Promise<ReadonlyMap<string, Uint8Array>> {
   checkDescriptor(descriptor)
   signal.throwIfAborted()
   if (archive.byteLength !== descriptor.compressedBytes) {
-    throw new Error('Python archive byte count mismatch')
+    throw new Error('Payload archive byte count mismatch')
   }
   const bytes = new Uint8Array(archive)
   if ((await digest(bytes)) !== descriptor.sha256) {
-    throw new Error('Python archive SHA-256 mismatch')
+    throw new Error('Payload archive SHA-256 mismatch')
   }
   signal.throwIfAborted()
   const stream = new DecompressionStream('gzip')

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { createDeterministicTarGz } from '@waffle-os/runtime/tooling'
+import { PYTHON_STDLIB_KEY } from '../../src/session/catalog.ts'
 import { buildImage } from '../../scripts/manifest.ts'
 import {
   GZIP_MEDIA_TYPE,
@@ -131,13 +132,17 @@ test('an unselected family supplies no settings and makes no profile request', a
 
 test('only approved text enters the page and stays outside image identity and downloads', async () => {
   const { build, requests, program } = fixture()
-  const { homeDefault, id, archiveUrl, urls, ...layout } = await build()
+  const { homeDefault, id, urls, payloads, ...rest } = await build()
+  const payloadContent = Object.fromEntries(
+    Object.entries(payloads).map(([key, { url: _url, ...descriptor }]) => [key, descriptor]),
+  )
+  const layout = { ...rest, payloads: payloadContent }
   expect(requests).toEqual([RELEASE_BASE + TARBALL])
   expect(homeDefault).toEqual({ path: PATH, text: TEXT })
   expect(id).toBe(sha256Hex(JSON.stringify(layout)))
   expect(JSON.stringify(layout)).not.toContain(PATH)
   expect(layout.units.find((unit) => unit.name === 'btop')?.receipt).toEqual(program.prepared)
-  expect(archiveUrl).toBe(RELEASE_BASE + stdlib.artifact.filename)
+  expect(payloads[PYTHON_STDLIB_KEY]?.url).toBe(RELEASE_BASE + stdlib.artifact.filename)
   expect(urls).toEqual({
     python: RELEASE_BASE + python.program.wasm,
     btop: RELEASE_BASE + program.wasm,
@@ -271,10 +276,12 @@ test('duplicate selections cannot publish two copies to the same target', async 
   expect(requests).toEqual([])
 })
 
-test('other families cannot opt in by declaring the payload', async () => {
-  const { build, btop, requests } = fixture()
+test('other families cannot opt in to /etc/skel home defaults by declaring the payload', async () => {
+  const { build, btop, payload, artifact, requests } = fixture()
   btop.name = 'other'
-  await expect(build(ARCHIVE, ['python', 'other'])).rejects.toThrow('no support for payloads')
+  payload.filename = 'other-home-defaults.tgz'
+  artifact.filename = 'other-home-defaults.tgz'
+  await expect(build(ARCHIVE, ['python', 'other'])).rejects.toThrow('unsupported /etc/skel payload')
   expect(requests).toEqual([])
 })
 

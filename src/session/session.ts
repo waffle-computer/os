@@ -32,7 +32,7 @@ import {
   type StatusSnapshot,
 } from './host-commands'
 import { HostControlServer, type InitLifecycleEvent } from './host-control'
-import { LIBRARY_SPEC, registerCatalogLazyPaths } from './lazy-paths'
+import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
 import { FailedLoad, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
@@ -846,7 +846,10 @@ export class Session {
         pending,
         (work) => this.exclusive(work),
         (error) => void this.stop(error.message),
-        () => this.lazyRegistration?.markMaterialized(LIBRARY_SPEC),
+        (keys, nextRecord) => {
+          const spec = materializedLazySpec(this.platform.image, nextRecord, keys)
+          if (spec.prefixes.length) this.lazyRegistration?.markMaterialized(spec)
+        },
       )
       this.serving = runtime.filesystem.servePending(this.image.serve.bind(this.image))
       this.lazyRegistration = await registerCatalogLazyPaths(

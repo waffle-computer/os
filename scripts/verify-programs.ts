@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { dependencies } from '../package.json'
+import { payloadKey, SKEL_MOUNT } from '../src/session/catalog.ts'
 import { buildImage } from './manifest.ts'
 import {
   CATALOG_URL,
@@ -100,7 +101,33 @@ await verifyRuntime(catalog.runtime, lock, dependencies[RUNTIME])
 const image = await buildImage(catalog)
 assert.equal(image.host, HOST_INTERFACE)
 assert.equal(image.release, RELEASE_TAG)
-assert.equal(image.archiveUrl, `${RELEASE_BASE}python-stdlib.tgz`)
+
+const expectedPayloads = new Map(
+  families.flatMap((family) =>
+    family.payloads
+      .filter((payload) => payload.mountPath !== SKEL_MOUNT)
+      .map((payload) => [payloadKey(family.name, payload.name), { family, payload }] as const),
+  ),
+)
+assert.equal(
+  Object.keys(image.payloads).length,
+  expectedPayloads.size,
+  'Unexpected image payload count',
+)
+for (const [key, descriptor] of Object.entries(image.payloads)) {
+  const expected = expectedPayloads.get(key)
+  assert(expected, `Unexpected image payload ${key}`)
+  assert.equal(descriptor.key, key)
+  assert.equal(descriptor.family, expected.family.name)
+  assert.equal(descriptor.name, expected.payload.name)
+  assert.equal(descriptor.mountPath, expected.payload.mountPath)
+  assert.equal(descriptor.url, RELEASE_BASE + expected.payload.filename)
+  assert.equal(descriptor.sha256, expected.payload.descriptor.compressedSha256)
+  assert.equal(descriptor.compressedBytes, expected.payload.descriptor.compressedBytes)
+  assert.equal(descriptor.tarBytes, expected.payload.descriptor.tarBytes)
+  assert.equal(descriptor.payloadFiles, expected.payload.descriptor.payloadCount)
+  assert.equal(descriptor.payloadBytes, expected.payload.descriptor.payloadBytes)
+}
 
 const probes = families.flatMap((family) =>
   family.payloads.map(({ filename, descriptor }) =>

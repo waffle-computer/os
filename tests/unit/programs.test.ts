@@ -23,6 +23,7 @@ async function syntheticUnit(
     base: family === 'grep',
     file: { path, mode: Mode.Executable, bytes: bytes.length, sha256 },
     links: aliases.map((alias) => ({ path: alias, target: path, kind: Link.Hard })),
+    payloads: [],
     receipt: {
       version: 1,
       profile: 'ordinary',
@@ -84,15 +85,7 @@ async function bootUnitsFixture() {
       bash: 'https://unit.test/bash.wasm',
       grep: 'https://unit.test/grep.wasm',
     },
-    archiveUrl: 'https://unit.test/python-stdlib.tgz',
-    archive: {
-      argv0: '/cross-build/wasm32-wasip1/python.wasm',
-      sha256: '0'.repeat(64),
-      compressedBytes: 0,
-      tarBytes: 0,
-      payloadFiles: 0,
-      payloadBytes: 0,
-    },
+    payloads: {},
   }
   const app = fixture(image)
   return { ...app, payloads }

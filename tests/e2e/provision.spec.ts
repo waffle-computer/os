@@ -163,7 +163,9 @@ test('the page can process tasks during Python inflation and member verification
   await open(page)
   const owner = await current(page)
   await owner.evaluate((s) => s.installProgram('python'))
-  const members = await owner.evaluate((s) => s.platform.image.archive.payloadFiles)
+  const members = await owner.evaluate(
+    (s) => s.platform.image.payloads['python/stdlib']!.payloadFiles,
+  )
   const [turn, total, verified] = await page.evaluate(() =>
     ['page-turn', 'gzip-close', 'verification-turn'].map((name) => {
       const entries = performance.getEntriesByName(name, 'mark') as PerformanceMark[]

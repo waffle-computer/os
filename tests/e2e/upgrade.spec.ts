@@ -159,7 +159,7 @@ test('clean pre-/sbin workspace upgrades on reboot without falsely holding old g
       installed: string[]
       files: { path: string }[]
       links: { path: string; target: string }[]
-      archive?: string
+      payloads: Record<string, string>
     }
     const legacyManifest = {
       ...manifest,

@@ -30,7 +30,7 @@ describe('the same host across presentations', () => {
     return h.mounts.get(WINDOW_ID) as unknown as FakeElement
   }
 
-  function textField() {
+  function textField(focusGen = 1) {
     h.deliver({
       type: WorkerOutType.TextInputState,
       event: {
@@ -39,6 +39,8 @@ describe('the same host across presentations', () => {
         enabled: true,
         cursorRect: { x: 0, y: 0, width: 1, height: 18 },
       },
+      surfaceIncarnation: 1,
+      focusGen,
     })
   }
 
@@ -91,6 +93,9 @@ describe('the same host across presentations', () => {
       WorkerInType.InputEnabled,
       WorkerInType.KeyboardEnter,
     ])
+    // A pre-enter state reply cannot revive enablement on a fresh keyboard focus generation.
+    expect(h.host.imeActive).toBe(false)
+    textField(1)
     h.host.restoreWindowDomFocus(WINDOW_ID)
     expect(h.host.imeActive).toBe(true)
     const ime = document.activeElement as unknown as FakeElement

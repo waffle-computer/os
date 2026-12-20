@@ -241,6 +241,8 @@ describe('A window geometry that moves within its surface', () => {
           enabled: true,
           cursorRect: { x: 50, y: 40, width: 1, height: 18 },
         },
+        surfaceIncarnation: 1,
+        focusGen: 1,
       })
       const caret = Array.from(h.overlay.children).find(
         ({ className }) => className === 'wos-ime-input',
