@@ -1,8 +1,10 @@
 import { readPythonStdlib } from './archive'
 import { Mode, PYTHON, type Image, type Unit, type FileRecord } from './catalog'
 import { digest } from './disk'
+import { withPageTurns } from './page-turn'
 
 export const SLOTS = 4
+const MEMBERS_PER_TURN = 256
 const HTTP_SERVER_ERROR = 500
 export interface RetryPolicy {
   attempts: number
@@ -101,17 +103,21 @@ export async function download(
 async function library(image: Image, signal: AbortSignal) {
   const archive = await download(image.archiveUrl, image.archive.compressedBytes, signal)
   const members = await readPythonStdlib(archive, image.archive, signal)
-  const library: FileRecord[] = []
-  for (const [name, bytes] of members) {
+  return withPageTurns(signal, async (nextTurn) => {
+    const library: FileRecord[] = []
+    for (const [name, bytes] of members) {
+      if (library.length && library.length % MEMBERS_PER_TURN === 0) await nextTurn()
+      signal.throwIfAborted()
+      library.push({
+        path: '/' + name,
+        mode: Mode.Data,
+        bytes: bytes.length,
+        sha256: await digest(bytes),
+      })
+    }
     signal.throwIfAborted()
-    library.push({
-      path: '/' + name,
-      mode: Mode.Data,
-      bytes: bytes.length,
-      sha256: await digest(bytes),
-    })
-  }
-  return { members, files: library }
+    return { members, files: library }
+  })
 }
 
 export async function fetchUnit(

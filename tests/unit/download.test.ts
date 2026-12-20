@@ -1,7 +1,11 @@
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
 import { afterEach, expect, test } from 'bun:test'
-import { Mode, type Image, type Unit } from '../../src/session/catalog'
-import { digest } from '../../src/session/disk'
+import { Mode, PYTHON, type Image, type Unit } from '../../src/session/catalog'
+import { digest, encode } from '../../src/session/disk'
+import { withPageTurns } from '../../src/session/page-turn'
+import { sha256Hex } from '../../scripts/release-pin'
+import { buildTar, VALID_ENTRIES } from './fixtures/python-archive'
+import { programs } from './fixtures/pending'
 import { download, fetchUnit, type RetryPolicy } from '../../src/session/download'
 
 const HTTP_OK = 200
@@ -160,4 +164,38 @@ test('an already aborted signal never requests', async () => {
   const pending = download(origin.url, BODY.length, AbortSignal.abort(reason), FAST)
   await expect(pending).rejects.toBe(reason)
   expect(origin.requests()).toBe(0)
+})
+
+test('verification keeps every library record and its bytes in archive order across turns', async () => {
+  const extra = Array.from(
+    { length: 600 },
+    (_, i) => [`Lib/item${i}.py`, `value = ${i}\n`] as const,
+  )
+  const entries = VALID_ENTRIES.concat(extra)
+  const { compressed, descriptor } = buildTar(entries)
+  const origin = serve(() => new Response(compressed.slice()))
+  const { platform } = programs(PYTHON)
+  const image = { ...platform.image, archive: descriptor, archiveUrl: origin.url }
+  const result = await fetchUnit(image, image.units[0]!, new AbortController().signal, true)
+  const expected = entries.map(([name, contents]) => {
+    const data = encode(contents)
+    return { path: '/' + name, mode: Mode.Data, bytes: data.length, sha256: sha256Hex(data) }
+  })
+  expect(result.library?.files).toEqual(expected)
+  expect(result.library?.members).toEqual(
+    new Map(entries.map(([name, data]) => [name, encode(data)])),
+  )
+  expect(origin.requests()).toBe(1)
+})
+
+test('cancellation during a pending page turn stops before another member', async () => {
+  const stop = new AbortController()
+  const reason = new Error('shutdown')
+  const work = withPageTurns(stop.signal, async (next) => {
+    const pending = next()
+    stop.abort(reason)
+    await pending
+    throw new Error('resumed cancelled work')
+  })
+  await expect(work).rejects.toBe(reason)
 })
