@@ -225,6 +225,84 @@ describe('preview navigation token helpers', () => {
   })
 })
 
+function clockDeadlineGoto(
+  _url: string,
+  options: Parameters<Page['goto']>[1],
+  attempt: number,
+  harness: FakePageHarness,
+): Promise<Response | null> {
+  if (attempt === 1) {
+    harness.emit('request', fakeRequest('document'))
+    return pendingUntilTimeout(options)
+  }
+  return Promise.reject(timeoutError(options?.timeout ?? 0))
+}
+
+function stalledFirstGoto(ok: Response) {
+  return (
+    _url: string,
+    options: Parameters<Page['goto']>[1],
+    attempt: number,
+    harness: FakePageHarness,
+  ): Promise<Response | null> => {
+    if (attempt !== 1) return Promise.resolve(ok)
+    harness.emit('request', fakeRequest('document'))
+    return pendingUntilTimeout(options)
+  }
+}
+
+function subresourceRouteGoto(ok: Response) {
+  return async (
+    _url: string,
+    options: Parameters<Page['goto']>[1],
+    attempt: number,
+    harness: FakePageHarness,
+  ): Promise<Response | null> => {
+    if (attempt !== 1) return ok
+    harness.emit('request', fakeRequest('document'))
+    await harness.triggerRoute('script')
+    return pendingUntilTimeout(options)
+  }
+}
+
+async function runClockDeadlineCase(steps: {
+  readonly startClock: number
+  readonly callerTimeout: number
+  readonly stallAdvance: number
+  readonly probeAdvance: number
+  readonly logAdvance: number
+}) {
+  let clock = steps.startClock
+  const fake = createFakePage({
+    documentState: async () => {
+      clock += steps.probeAdvance
+      return BLANK_DOCUMENT
+    },
+    onGoto: clockDeadlineGoto,
+  })
+
+  await expect(
+    navigateWith(
+      fake.page,
+      [TARGET_URL, { timeout: steps.callerTimeout }],
+      linuxWebKitRuntime({
+        stallCheckMs: 25,
+        probeTimeoutMs: 50,
+        now: () => clock,
+        readPreview: () => {
+          clock += steps.stallAdvance
+          return serverOkLines()
+        },
+        log: () => {
+          clock += steps.logAdvance
+        },
+      }),
+    ),
+  ).rejects.toThrow(/Timeout/)
+
+  return fake.calls
+}
+
 describe('navigateWith Linux WebKit provisional-load stall recovery', () => {
   test('retries once inside the single deadline when server logged completed 200 for this token', async () => {
     const logs: unknown[][] = []
@@ -306,50 +384,6 @@ describe('navigateWith Linux WebKit provisional-load stall recovery', () => {
     }
   })
 
-  async function runClockDeadlineCase(steps: {
-    readonly startClock: number
-    readonly callerTimeout: number
-    readonly stallAdvance: number
-    readonly probeAdvance: number
-    readonly logAdvance: number
-  }) {
-    let clock = steps.startClock
-    const fake = createFakePage({
-      documentState: async () => {
-        clock += steps.probeAdvance
-        return BLANK_DOCUMENT
-      },
-      onGoto: (_url, options, attempt, harness) => {
-        if (attempt === 1) {
-          harness.emit('request', fakeRequest('document'))
-          return pendingUntilTimeout(options)
-        }
-        return Promise.reject(timeoutError(options?.timeout ?? 0))
-      },
-    })
-
-    await expect(
-      navigateWith(
-        fake.page,
-        [TARGET_URL, { timeout: steps.callerTimeout }],
-        linuxWebKitRuntime({
-          stallCheckMs: 25,
-          probeTimeoutMs: 50,
-          now: () => clock,
-          readPreview: () => {
-            clock += steps.stallAdvance
-            return serverOkLines()
-          },
-          log: () => {
-            clock += steps.logAdvance
-          },
-        }),
-      ),
-    ).rejects.toThrow(/Timeout/)
-
-    return fake.calls
-  }
-
   test('deducts probe and diagnostic logging deterministically from the single caller deadline', async () => {
     const calls = await runClockDeadlineCase({
       startClock: 1_000,
@@ -395,16 +429,7 @@ describe('navigateWith Linux WebKit provisional-load stall recovery', () => {
     expect(fakeDoc.registeredRouteCount()).toBe(0)
 
     const ok = fakeResponse()
-    const fakeSub = createFakePage({
-      onGoto: async (_url, options, attempt, harness) => {
-        if (attempt === 1) {
-          harness.emit('request', fakeRequest('document'))
-          await harness.triggerRoute('script')
-          return pendingUntilTimeout(options)
-        }
-        return ok
-      },
-    })
+    const fakeSub = createFakePage({ onGoto: subresourceRouteGoto(ok) })
     trackDocumentRoutes(fakeSub.page)
     await fakeSub.page.route('**/*.js', () => {})
     const result = await navigateWith(fakeSub.page, [TARGET_URL], linuxWebKitRuntime())
@@ -416,13 +441,7 @@ describe('navigateWith Linux WebKit provisional-load stall recovery', () => {
     const ok = fakeResponse()
     const fake = createFakePage({
       browserName: null,
-      onGoto: async (_url, options, attempt, harness) => {
-        if (attempt === 1) {
-          harness.emit('request', fakeRequest('document'))
-          return pendingUntilTimeout(options)
-        }
-        return ok
-      },
+      onGoto: stalledFirstGoto(ok),
     })
 
     const result = await navigateWith(fake.page, [TARGET_URL], linuxWebKitRuntime())

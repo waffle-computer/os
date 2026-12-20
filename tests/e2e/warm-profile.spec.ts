@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { expect } from '@playwright/test'
+import { expect, type Route } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
 import { navigate, navigateWith } from './navigation'
 import {
@@ -536,6 +536,15 @@ test('SIGINT to an outer runner stops nested Playwright children and cleans all 
   }
 })
 
+function holdFetchedDocument(release: Promise<void>, onHit: () => void) {
+  return async (route: Route) => {
+    onHit()
+    await route.fetch()
+    await release
+    await route.abort().catch(() => {})
+  }
+}
+
 test.describe('warm profile HTTP cache stripping', () => {
   test.use({ workspaceProfile: WorkspaceProfile.Warm })
 
@@ -579,12 +588,9 @@ test.describe('warm profile HTTP cache stripping', () => {
     const release = Promise.withResolvers<void>()
     await page.route(
       '/',
-      async (route) => {
+      holdFetchedDocument(release.promise, () => {
         routeHits++
-        await route.fetch()
-        await release.promise
-        await route.abort().catch(() => {})
-      },
+      }),
       { times: 1 },
     )
     try {
