@@ -83,6 +83,30 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
   expect(network.some((file) => file.includes('/wafflify-'))).toBe(false)
 })
 
+test('index.html preloads only the Latin font and emits zero static modulepreload links', () => {
+  const modeStyle = asset('mode', 'css')
+  const latinFonts = files.filter((file) =>
+    /^jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/.test(file),
+  )
+  expect(latinFonts).toHaveLength(1)
+  const latinFont = '/assets/' + latinFonts[0]
+
+  expect(html).not.toContain('rel="modulepreload"')
+  expect(html).not.toContain(`href="${modeStyle}"`)
+  expect(html).toContain(
+    `<link rel="preload" as="font" type="font/woff2" crossorigin href="${latinFont}">`,
+  )
+})
+
+test('entry index and shared mode chunks stay decoupled from runtime storage and WmEngine', () => {
+  const indexCode = readFileSync('dist' + asset('index'), 'utf8')
+  const modeCode = readFileSync('dist' + asset('mode'), 'utf8')
+  expect(indexCode).not.toContain('CorruptDisk')
+  expect(indexCode).not.toContain('OPFS storage')
+  expect(staticImports(asset('mode'), modeCode)).toEqual([])
+  expect(modeCode).not.toContain('overview')
+})
+
 function staticImports(path: string, code: string) {
   return scan
     .scan(code)

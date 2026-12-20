@@ -14,7 +14,7 @@ import {
 } from './bootloader/contract'
 import { FailedLoad } from './session/load'
 import { reloadPage } from './session/reload'
-import { describe } from './session/storage'
+import { describe } from './session/state'
 import { loadSession } from './ui/session-start'
 import { requiredLoad } from './update/load'
 import { offerReload } from './update/panic'

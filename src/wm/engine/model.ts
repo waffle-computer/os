@@ -9,12 +9,7 @@ import type {
 } from '../contract'
 import type { Size } from './geometry'
 
-export const ShellMode = {
-  Console: 'console',
-  Desktop: 'desktop',
-} as const
-
-export type ShellModeValue = (typeof ShellMode)[keyof typeof ShellMode]
+export { ShellMode, type ShellModeValue } from '../contract'
 
 export const MAIN_OUTPUT = 'main'
 

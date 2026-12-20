@@ -1,15 +1,16 @@
 import { FailedLoad, type ObserveLoad } from '../session/load'
 import {
+  describe,
   Phase,
   Remedy,
   ResetOutcomeKind,
+  sentences,
   Wait,
   type ResetOutcome,
   type State,
 } from '../session/state'
-import { describe, sentences } from '../session/storage'
 import { requiredLoad } from '../update/load'
-import { ShellMode, type ShellModeValue } from '../wm/core'
+import { ShellMode, type ShellModeValue } from '../wm/contract'
 import { cleanBootUrl, errorText, type BootSession } from './contract'
 import { AlertTone, type AlertToneValue } from './wos'
 

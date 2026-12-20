@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_VIEWPORT, MAIN_OUTPUT, WmCommandKind } from '../../../src/wm'
+import { CardLook, DEFAULT_VIEWPORT, MAIN_OUTPUT, ShellMode, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
 import { addTerminal, addWayland, createViews, MOBILE_VIEWPORT, type ViewHarness } from './harness'
 import {
@@ -39,7 +39,7 @@ describe('Phone home handle', () => {
     expect(handle.style.width).toBe(`${app.width}px`)
     const desktop = createViews()
     desktop.mount(addTerminal('t1'))
-    expect(find(desktop, 'wos-home-handle').hidden).toBe(true)
+    expect(find(desktop, 'wos-home-handle')).toBeNull()
   })
 
   test('a slow drag past 28 % of the height opens the overview on the front card', () => {
@@ -554,5 +554,73 @@ describe('Phone motion', () => {
     expect(h.log.closes).toEqual([])
     settle(h)
     expect(h.log.closes).toEqual(['t1'])
+  })
+})
+
+describe('Lazy PhoneView construction', () => {
+  test('never constructs PhoneView on desktop Windows or Console Kiosk and disposes cleanly', () => {
+    for (const shell of [ShellMode.Desktop, ShellMode.Console]) {
+      const h = createViews({ shell })
+      h.mount(addTerminal('t1'))
+      expect(find(h, 'wos-home-handle')).toBeNull()
+      expect(find(h, 'wos-overview')).toBeNull()
+      expect(h.views.toggleOverview()).toBe(false)
+      expect(h.views.cardLook).toBe(CardLook.Stacked)
+      h.presentation.abort()
+      h.abort.abort()
+      expect(h.root.children).toEqual([])
+    }
+  })
+
+  test('desktop frames keep enter/exit animations and arrange announcements without PhoneView', () => {
+    const h = createViews()
+    h.doc.defaultView.prefersReducedMotion = false
+    const { mount } = h.mount(addTerminal('t1'))
+    expect(find(h, 'wos-home-handle')).toBeNull()
+    expect(h.frameOf('t1').animations.length).toBeGreaterThan(0)
+    h.engine.run([{ kind: WmCommandKind.RemoveWindow, id: 't1' }])
+    h.views.unregisterMount('t1', mount as unknown as HTMLElement)
+    h.clock.tick()
+    expect(find(h, 'wos-home-handle')).toBeNull()
+    h.abort.abort()
+  })
+
+  test('lazily constructs PhoneView on resize to Single and preserves prior look and availability', () => {
+    const h = createViews()
+    h.mount(addTerminal('t1'))
+    h.mount(addTerminal('t2'))
+    expect(find(h, 'wos-home-handle')).toBeNull()
+    expect(find(h, 'wos-overview')).toBeNull()
+
+    h.views.setCardLook(CardLook.SideBySide)
+    h.views.setNewTerminalAvailable(false)
+    expect(find(h, 'wos-home-handle')).toBeNull()
+
+    h.engine.run([
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: MOBILE_VIEWPORT },
+    ])
+    h.clock.tick()
+
+    const handle = find(h, 'wos-home-handle')
+    expect(handle).not.toBeNull()
+    expect(handle.hidden).toBe(false)
+    expect(h.views.toggleOverview()).toBe(true)
+    expect(overviewOpen(h)).toBe(true)
+    expect(find(h, 'wos-card-new')).toHaveProperty('disabled', true)
+    expect(h.views.cardLook).toBe(CardLook.SideBySide)
+
+    // Transitioning back to desktop deactivates PhoneView cleanly and preserves window frames.
+    h.engine.run([
+      { kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport: DEFAULT_VIEWPORT },
+    ])
+    h.clock.tick()
+    expect(overviewOpen(h)).toBe(false)
+    expect(handle.hidden).toBe(true)
+    expect(h.frameOf('t1').hidden).toBe(false)
+    expect(h.frameOf('t2').hidden).toBe(false)
+
+    h.presentation.abort()
+    expect(find(h, 'wos-home-handle')).toBeNull()
+    h.abort.abort()
   })
 })

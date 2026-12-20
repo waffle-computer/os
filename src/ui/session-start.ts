@@ -1,7 +1,6 @@
-import { Phase } from '../session/state'
+import { checkContext, describe, Phase, sentences } from '../session/state'
 import { FailedLoad } from '../session/load'
 import type { Session } from '../session/session'
-import { checkContext, describe, sentences } from '../session/storage'
 import { requiredLoad } from '../update/load'
 import { PageLoad } from '../../scripts/update-contract'
 

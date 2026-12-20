@@ -9,8 +9,23 @@ import {
   VfsErrorCode,
 } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
-import { Phase, Remedy, Wait, type State } from '../../src/session/state'
-import { failure, lossFailure, WORKSPACE } from '../../src/session/storage'
+import {
+  checkContext as stateCheckContext,
+  describe as stateDescribe,
+  Phase,
+  Remedy,
+  sentences as stateSentences,
+  Wait,
+  type State,
+} from '../../src/session/state'
+import {
+  checkContext,
+  describe,
+  failure,
+  lossFailure,
+  sentences,
+  WORKSPACE,
+} from '../../src/session/storage'
 import { fixture, busy, RELOAD } from './fixture'
 
 const OPFS_VFS = 'waffle-vfs-opfs'
@@ -416,4 +431,28 @@ test('an unsupported disk tells the user to update without suggesting erasure', 
   expect(session.state.code).toBe(VfsErrorCode.UnsupportedFormat)
   expect(session.state.message).toContain('latest version of Waffle OS')
   expect(session.state.remedy).toBeUndefined()
+})
+
+test('describe, sentences, and checkContext stay identical between session/state and session/storage', () => {
+  expect(describe).toBe(stateDescribe)
+  expect(sentences).toBe(stateSentences)
+  expect(checkContext).toBe(stateCheckContext)
+
+  expect(describe(new Error('disk full'))).toBe('disk full')
+  const emptyError = new Error('')
+  emptyError.name = 'CustomError'
+  expect(describe(emptyError)).toBe('CustomError')
+  const namelessError = new Error('')
+  namelessError.name = ''
+  expect(describe(namelessError)).toBe('Unknown error')
+  expect(describe('plain reason')).toBe('plain reason')
+  expect(describe('')).toBe('Unknown error')
+  expect(describe(null)).toBe('Unknown error')
+  expect(describe(42)).toBe('Unknown error')
+
+  expect(sentences('first', 'second.', undefined, '  ', 'third!')).toBe('first. second. third!')
+  expect(() => checkContext(true, true, true)).not.toThrow()
+  expect(() => checkContext(false, true, true)).toThrow('secure context')
+  expect(() => checkContext(true, true, false)).toThrow('Embedded pages')
+  expect(() => checkContext(true, false, true)).toThrow('Cross-origin isolation')
 })
