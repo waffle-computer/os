@@ -9,7 +9,7 @@ import type { Attempt } from './attempt'
 import type { CheckpointResult } from './host-commands'
 import type { HostControlServer } from './host-control'
 import type { PresenceMembership } from './presence-membership'
-import { HaltReason, Phase, type State } from './state'
+import { HaltReason, Phase, ResetOutcomeKind, type ResetOutcome, type State } from './state'
 import { sentences } from './storage'
 
 export const INIT_EXECUTABLE = '/sbin/init'
@@ -74,6 +74,8 @@ export interface CloseOptions {
   readonly update?: Update
   /** Check page retention even when no live runtime or error remains on this attempt. */
   readonly checkRetained?: boolean
+  /** Invoked synchronously with the state published by this close before microtask listeners run. */
+  readonly onSettled?: (state: State) => void
   readonly flush: boolean
   readonly teardown: () => Promise<BootOutcome | undefined | void>
   readonly haltReason: HaltReason
@@ -193,4 +195,34 @@ export function buildClosedState(
     reloading: update?.confirmed,
     saveError: saved.ok ? priorError : saved.error,
   }
+}
+
+export interface RetainedCheckContext {
+  readonly hadRuntime: boolean
+  readonly retainedError?: string
+  readonly options: CloseOptions
+  readonly wasFailed: boolean
+  readonly attemptOwnsPage: boolean
+  readonly failure?: string
+  readonly loss?: OwnerLoss
+}
+
+export function shouldCheckRetainedOnClose(context: RetainedCheckContext): boolean {
+  return (
+    context.hadRuntime ||
+    Boolean(context.retainedError) ||
+    Boolean(context.options.checkRetained) ||
+    (!context.wasFailed && context.attemptOwnsPage) ||
+    Boolean(context.options.yieldsToLoss) ||
+    Boolean(context.options.update) ||
+    Boolean(context.failure) ||
+    Boolean(context.loss)
+  )
+}
+
+export function offlineFollowerOutcome(settled: State, followingState: State): ResetOutcome {
+  if (settled.phase !== Phase.Closed || Boolean(settled.message) || Boolean(settled.saveError)) {
+    return { kind: ResetOutcomeKind.Failed, state: settled }
+  }
+  return { kind: ResetOutcomeKind.Following, state: followingState }
 }

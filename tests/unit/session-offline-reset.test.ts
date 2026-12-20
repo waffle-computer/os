@@ -1055,3 +1055,33 @@ test('loadSession loads the session chunk via requiredLoad when context is valid
     },
   )
 })
+
+test('a second offline reset started from the follower Closed notification returns Following then Reset without booting /sbin/init', async () => {
+  const harness = fixture()
+  await seedCommittedWorkspace(harness.disk)
+  await seedHomeFiles(harness.disk, { 'stale.txt': 'remove-me' })
+  harness.presenceControl.autoStart = false
+
+  let secondReset: Promise<ResetOutcome> | undefined
+  harness.session.onChange = (state) => {
+    if (state.phase === Phase.Closed && !state.closing && !secondReset) {
+      secondReset = harness.session.resetOfflineHome()
+    }
+  }
+
+  const firstReset = harness.session.resetOfflineHome()
+  await Promise.resolve()
+  expect(harness.presences).toHaveLength(1)
+  harness.presences[0]!.follow()
+
+  const firstOutcome = await withinCap(firstReset)
+  expect(firstOutcome.kind).toBe(ResetOutcomeKind.Following)
+  expect(firstOutcome.state.phase).toBe(Phase.Following)
+  expect(secondReset).toBeDefined()
+  expect(harness.presences).toHaveLength(2)
+
+  harness.presences[1]!.start()
+  const secondOutcome = await withinCap(secondReset!)
+  await expectResetDone(secondOutcome, harness)
+  expect(harness.boots).toHaveLength(0)
+})

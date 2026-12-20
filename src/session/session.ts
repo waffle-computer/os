@@ -7,22 +7,18 @@ import {
   type Runtime,
   RuntimeAvailabilityState,
   type RuntimeStartupStage,
-  type RuntimeSupport,
   type SharedFilesystemState,
   VfsErrorCode,
 } from '@waffle-os/runtime'
 import {
   PresenceRole,
-  type joinWorkspace,
   type LeaderRuntime,
   type PresenceStartup,
   type PresenceState,
-  type WorkspacesApi,
 } from '@waffle-os/runtime/workspaces'
 import { Announcer, notifySafely } from './announcer'
-import { aborted, Attempt, type RuntimeFactory } from './attempt'
+import { aborted, Attempt } from './attempt'
 import { bootImage } from './boot'
-import type { Image, Manifest } from './catalog'
 import { GuestServices } from './guest-services'
 import {
   buildClosedState,
@@ -30,10 +26,12 @@ import {
   haltReasonForOutcome,
   INIT_EXECUTABLE,
   messageForOutcome,
+  offlineFollowerOutcome,
   POWER_FORCE_BUFFER_MS,
   POWER_SHUTDOWN_TIMEOUT_MS,
   RESET_FORCE_CAP_MS,
   RESET_SHUTDOWN_TIMEOUT_MS,
+  shouldCheckRetainedOnClose,
   SKIPPED_SAVE,
   stopBootedSystem,
   type CloseOptions,
@@ -52,7 +50,26 @@ import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
 import type { Provisioner } from './provision'
 import { diagnostic, observeRetirement } from './retirement'
-import type { SiteData } from './site-data'
+import {
+  BOOT_FAILED,
+  BootMode,
+  CLOSE_FAILED,
+  ERASE_FAILED_MESSAGE,
+  ERASED_MESSAGE,
+  ERASING_MESSAGE,
+  offlineSupersededFailure,
+  OWNERSHIP_LOST_MESSAGE,
+  RELOADING_MESSAGE,
+  replaceHomeFailureState,
+  RESET_CLOSED,
+  RESTART_MESSAGE,
+  RETRIED_ONCE,
+  SETTLED,
+  UNOPENED,
+  type BootPlan,
+  type HostConfirmationPort,
+  type Platform,
+} from './session-contract'
 import {
   BUSY_POLICY,
   HaltReason,
@@ -90,62 +107,9 @@ import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
+export type { HostConfirmationPort, Platform } from './session-contract'
 export { ResetOutcomeKind, type ResetOutcome } from './state'
-
-export interface Platform extends RuntimeFactory {
-  image: Image
-  probeRuntimeSupport(): Promise<RuntimeSupport>
-  eraseCorrupt: WorkspacesApi['eraseCorrupt']
-  joinWorkspace: typeof joinWorkspace
-  site: SiteData
-}
-
-export interface HostConfirmationPort {
-  confirmReset(signal: AbortSignal): Promise<boolean>
-  confirmClean(paths: readonly string[], signal: AbortSignal): Promise<boolean>
-}
-
 export type { ManagedTerminalPort } from './local-terminals'
-
-/** Join presence once more for each storage error that can clear on the next start. */
-const RETRIED_ONCE: Partial<Record<VfsErrorCode, string>> = {
-  [VfsErrorCode.StorageHandoffTimeout]:
-    'A closing tab or worker still holds Waffle OS storage. Retrying once.',
-  [VfsErrorCode.StorageRestartRequired]:
-    "The browser's storage for this site did not work. Trying once more.",
-}
-const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
-const ERASING_MESSAGE = 'Erasing the damaged workspace.'
-const ERASED_MESSAGE = 'Erased the damaged workspace.'
-const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
-const RELOADING_MESSAGE = 'Loading the page again.'
-const RESTART_MESSAGE = 'Waffle OS restarted here from the saved disk.'
-const UNOPENED: State = Object.freeze({ phase: Phase.Closed })
-const RESET_CLOSED: State = Object.freeze({ phase: Phase.Closed, synced: true })
-const BOOT_FAILED = 'Waffle OS did not boot.'
-const CLOSE_FAILED = 'Could not close the workspace.'
-const RETRY_RESET_MESSAGE = 'Retry the reset.'
-
-const BootMode = {
-  Boot: 'boot',
-  OfflineReset: 'offline-reset',
-} as const
-type BootMode = (typeof BootMode)[keyof typeof BootMode]
-
-/** What one boot of this page's runtime does. */
-interface BootPlan {
-  readonly mode?: BootMode
-  readonly initial?: boolean
-  readonly pinned?: Manifest
-  readonly message?: string
-  /** The errors of `RETRIED_ONCE` that this start already met. */
-  readonly retried?: readonly VfsErrorCode[]
-  /** Offline reset only: invoked after `replaceOfflineHome` and `letGo` succeed cleanly. */
-  readonly onComplete?: () => void
-}
-
-/** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
-const SETTLED: readonly Phase[] = [Phase.Ready, Phase.Following, Phase.Failed, Phase.Closed]
 
 function ignore(): void {}
 
@@ -421,7 +385,11 @@ export class Session {
     return running
   }
 
-  private clearOfflinePlan(): void {
+  private clearOfflinePlan(token?: symbol): void {
+    if (token !== undefined) {
+      if (this.plan?.token === token) this.plan = undefined
+      return
+    }
     if (this.plan?.mode === BootMode.OfflineReset) this.plan = undefined
   }
 
@@ -448,36 +416,47 @@ export class Session {
       return this.retryOfflineReset()
     if (this.runtime) return { kind: ResetOutcomeKind.Failed, state: this.state }
     let completed = false
+    const token = Symbol('offline-reset')
     await this.start(() =>
       this.join({
         mode: BootMode.OfflineReset,
+        token,
         onComplete: () => {
           completed = true
         },
       }),
     )
-    if (this.state.phase === Phase.Following) return this.finishOfflineFollower(this.state)
-    this.clearOfflinePlan()
-    if (this.closing) await this.closing
+    if (this.state.phase === Phase.Following && this.plan?.token === token) {
+      return this.finishOfflineFollower(this.state, token)
+    }
+    this.clearOfflinePlan(token)
     if (completed) return { kind: ResetOutcomeKind.Reset, state: RESET_CLOSED }
+    if (this.closing) await this.closing
     return { kind: ResetOutcomeKind.Failed, state: this.state }
   }
 
-  private async finishOfflineFollower(followingState: State): Promise<ResetOutcome> {
+  private async finishOfflineFollower(followingState: State, token: symbol): Promise<ResetOutcome> {
     this.retirement?.abort()
     this.retirement = undefined
     this.stopped = true
-    await this.stop(undefined, { checkRetained: true })
-    this.clearOfflinePlan()
-    if (
-      this.retained() ||
-      this.state.phase !== Phase.Closed ||
-      Boolean(this.state.message) ||
-      Boolean(this.state.saveError)
-    ) {
-      return { kind: ResetOutcomeKind.Failed, state: this.state }
+    this.clearOfflinePlan(token)
+    let settled: State | undefined
+    if (this.state.phase === Phase.Closed && !this.closing) {
+      this.retained()
+      settled = this.state
+    } else {
+      await this.stop(undefined, {
+        checkRetained: true,
+        onSettled: (state) => {
+          settled = state
+        },
+      })
+      if (!settled) {
+        if (this.state.phase === Phase.Closed && !this.closing) this.retained()
+        settled = this.state
+      }
     }
-    return { kind: ResetOutcomeKind.Following, state: followingState }
+    return offlineFollowerOutcome(settled, followingState)
   }
 
   private async retryOfflineReset(): Promise<ResetOutcome> {
@@ -1117,13 +1096,7 @@ export class Session {
       return
     }
     if (offlineReset) {
-      this.publish({
-        phase: Phase.Failed,
-        code: VfsErrorCode.OwnerLost,
-        message: sentences(message, RETRY_RESET_MESSAGE, failure),
-        detail: message,
-        remedy: Remedy.Retry,
-      })
+      this.publish(offlineSupersededFailure(message, failure))
       return
     }
     this.restart = RESTART_MESSAGE
@@ -1199,13 +1172,7 @@ export class Session {
     }
     if (loss) {
       if (attempt.offlineReset && loss.reason === OwnerLossReason.Superseded) {
-        this.failed = {
-          phase: Phase.Failed,
-          code: VfsErrorCode.OwnerLost,
-          message: sentences(loss.message, RETRY_RESET_MESSAGE, disposeFailure),
-          detail: loss.message,
-          remedy: Remedy.Retry,
-        }
+        this.failed = offlineSupersededFailure(loss.message, disposeFailure)
         return
       }
       this.afterLoss(attempt, loss, disposeFailure)
@@ -1514,16 +1481,7 @@ export class Session {
       await this.letGo(attempt, diagnostic(error))
       return
     }
-    this.publish({
-      phase: Phase.Failed,
-      resetFailed: true,
-      detail: diagnostic(error),
-      message: sentences(
-        'Home may be partially removed.',
-        describe(error),
-        'Confirm reset to retry.',
-      ),
-    })
+    this.publish(replaceHomeFailureState(error))
   }
 
   private async performOfflineReset(
@@ -1661,10 +1619,14 @@ export class Session {
   /** Close on request, or with `reason` when the session failed. */
   private stop(
     reason?: string,
-    options?: { readonly update?: Update; readonly checkRetained?: boolean },
+    options?: {
+      readonly update?: Update
+      readonly checkRetained?: boolean
+      readonly onSettled?: (state: State) => void
+    },
   ): Promise<void> {
     if (this.state.phase === Phase.Closed) return this.closing ?? Promise.resolve()
-    const { update, checkRetained } = options ?? {}
+    const { update, checkRetained, onSettled } = options ?? {}
     // A parked guest cannot reach its disk to shut down cleanly; the park already saved it.
     const graceful = !reason && !this.attempt.parked
     const flush = graceful && this.state.phase === Phase.Ready
@@ -1672,6 +1634,7 @@ export class Session {
       flush,
       update,
       checkRetained,
+      onSettled,
       haltReason: HaltReason.PowerOff,
       message: reason,
       preserveSaveError: true,
@@ -1727,22 +1690,27 @@ export class Session {
       this.closing = undefined
       const detail = sentences(resetError, retainedError, options.message, loss?.message, failure)
       const saveError = finalSave.saved.ok ? this.state.saveError : finalSave.saved.error
-      const checkRetained =
-        hadRuntime ||
-        Boolean(retainedError) ||
-        Boolean(options.checkRetained) ||
-        (!wasFailed && attempt.owns(this.platform.runtimeAvailability())) ||
-        Boolean(options.yieldsToLoss) ||
-        Boolean(options.update) ||
-        Boolean(failure) ||
-        Boolean(loss)
-      if (checkRetained && this.retainedAfterStop(detail, saveError)) return
+      const checkRetained = shouldCheckRetainedOnClose({
+        hadRuntime,
+        retainedError,
+        options,
+        wasFailed,
+        attemptOwnsPage: attempt.owns(this.platform.runtimeAvailability()),
+        failure,
+        loss,
+      })
+      if (checkRetained && this.retainedAfterStop(detail, saveError)) {
+        options.onSettled?.(this.state)
+        return
+      }
       // Decided once presence left: a user's close meanwhile stays closed.
       if (loss && options.yieldsToLoss && !this.stopped) {
         this.afterLoss(attempt, loss, failure)
+        options.onSettled?.(this.state)
         return
       }
       this.publishClosed(options, finalSave, retired, { loss, failure })
+      options.onSettled?.(this.state)
     })
     this.shareTerminals()
     this.mirrored.follow()
