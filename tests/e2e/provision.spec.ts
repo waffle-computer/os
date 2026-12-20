@@ -99,9 +99,27 @@ test('powering off cancels active archive inflation before the follower takes th
   await other.close()
 })
 
-// Queue a real page task at the first gzip write. Count the input already
-// consumed at delivery, independently of the speed of the browser or CDN.
+// Queue page tasks during both inflation and member verification.
+// Count progress at delivery without relying on a particular machine speed.
 function observeInflation() {
+  // After the last gzip input, give other downloads more calls than there
+  // are programs. Only the library contains hundreds of files.
+  function observeVerification() {
+    const digest = crypto.subtle.digest
+    const channel = new MessageChannel()
+    let calls = 0
+    channel.port1.onmessage = () => {
+      performance.mark('verification-turn', { detail: calls })
+      crypto.subtle.digest = digest
+      channel.port1.close()
+      channel.port2.close()
+    }
+    crypto.subtle.digest = (algorithm, data) => {
+      if (++calls === 128) channel.port2.postMessage(null)
+      return digest.call(crypto.subtle, algorithm, data)
+    }
+  }
+
   const inflate = DecompressionStream
   function observe(writer: WritableStreamDefaultWriter<BufferSource>) {
     const write = writer.write.bind(writer)
@@ -118,6 +136,7 @@ function observeInflation() {
     }
     const close = writer.close.bind(writer)
     writer.close = () => {
+      observeVerification()
       performance.mark('gzip-close', { detail: writes })
       return close()
     }
@@ -134,14 +153,17 @@ function observeInflation() {
   globalThis.DecompressionStream = Observed
 }
 
-test('the page can process tasks while the Python archive is still inflating', async ({ page }) => {
+test('the page can process tasks during Python inflation and member verification', async ({
+  page,
+}) => {
   test.setTimeout(180_000)
   await page.addInitScript(observeInflation)
   await open(page)
   const owner = await current(page)
   await owner.evaluate((s) => s.installProgram('python'))
-  const [turn, total] = await page.evaluate(() =>
-    ['page-turn', 'gzip-close'].map((name) => {
+  const members = await owner.evaluate((s) => s.platform.image.archive.payloadFiles)
+  const [turn, total, verified] = await page.evaluate(() =>
+    ['page-turn', 'gzip-close', 'verification-turn'].map((name) => {
       const entries = performance.getEntriesByName(name, 'mark') as PerformanceMark[]
       if (entries.length !== 1) throw new Error('Missing or repeated ' + name)
       return entries[0]!.detail as number
@@ -149,5 +171,6 @@ test('the page can process tasks while the Python archive is still inflating', a
   )
   expect(turn).toBeGreaterThan(0)
   expect(turn).toBeLessThan(total!)
+  expect(verified).toBeLessThan(members)
   await owner.evaluate((s) => s.close())
 })

@@ -1,5 +1,6 @@
 import type { ArchiveDescriptor } from './catalog'
 import { digest } from './disk'
+import { withPageTurns } from './page-turn'
 
 const BUILD_DIRECTORY = 'build/lib.wasi-wasm32-3.15'
 const BUILD_PREFIX = 'cross-build/wasm32-wasip1'
@@ -225,39 +226,19 @@ class StdlibTar {
   }
 }
 
-// A stream write can settle entirely in microtasks. Give the page a task
-// boundary during inflation so terminal input and Worker replies can run.
-async function nextTurn(channel: MessageChannel, signal: AbortSignal) {
-  signal.throwIfAborted()
-  const turn = Promise.withResolvers<void>()
-  const resume = () => turn.resolve()
-  channel.port1.onmessage = resume
-  signal.addEventListener('abort', resume, { once: true })
-  try {
-    channel.port2.postMessage(null)
-    await turn.promise
-  } finally {
-    signal.removeEventListener('abort', resume)
-  }
-}
-
-async function writeCompressed(
+function writeCompressed(
   writer: WritableStreamDefaultWriter<BufferSource>,
   bytes: Uint8Array<ArrayBuffer>,
   signal: AbortSignal,
 ) {
-  const channel = new MessageChannel()
-  try {
+  return withPageTurns(signal, async (nextTurn) => {
     for (let offset = 0; offset < bytes.length; offset += INPUT_CHUNK) {
-      if (offset && offset % INPUT_PER_TURN === 0) await nextTurn(channel, signal)
+      if (offset && offset % INPUT_PER_TURN === 0) await nextTurn()
       signal.throwIfAborted()
       await writer.write(bytes.subarray(offset, offset + INPUT_CHUNK))
     }
     await writer.close()
-  } finally {
-    channel.port1.close()
-    channel.port2.close()
-  }
+  })
 }
 
 async function readTar(
