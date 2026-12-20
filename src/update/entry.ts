@@ -1,4 +1,4 @@
-import { MAIN_STARTED } from '../../scripts/update-contract'
+import { BOOT_ABORT, MAIN_STARTED } from '../../scripts/update-contract'
 import { offerReload } from './panic'
 import { changed, DEADLINE_MS, documentId } from './verify'
 
@@ -31,6 +31,12 @@ async function checkEntry(entry: HTMLScriptElement): Promise<void> {
   const stop = AbortSignal.any([signal, AbortSignal.timeout(DEADLINE_MS)])
   if (!(await changed(entry.src, id, stop))) return
   const show = () => {
+    window.dispatchEvent(new Event(BOOT_ABORT))
+    const bootloader = document.getElementById('bootloader')
+    if (bootloader) {
+      bootloader.hidden = true
+      bootloader.replaceChildren()
+    }
     control = document.getElementById('panic') ?? undefined
     if (control) offerReload(control, `Could not load ${entry.src}`, signal)
   }

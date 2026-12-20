@@ -20,6 +20,7 @@ const PUBLIC = new Set([
 ])
 const PAGE = 'src/ui/desktop'
 const CHUNK_OWNERS = new Map([
+  ['src/bootloader/bootloader', 'src/main.ts'],
   [PAGE, 'src/main.ts'],
   ['src/session/browser', 'src/ui/session-start.ts'],
   ['src/ui/controller', PAGE + '.ts'],

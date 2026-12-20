@@ -80,6 +80,31 @@
         }
       },
       {
+        "files": ["src/bootloader/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": [
+                    "@waffle-os/**",
+                    "ghostty-webgpu",
+                    "ghostty-webgpu/**",
+                    "@ghostty-webgpu/**",
+                    "../compositor/*",
+                    "../compositor/**",
+                    "../ui/desktop",
+                    "../ui/desktop.*"
+                  ],
+                  "message": "Bootloader stays decoupled from runtime, terminal, compositor, and desktop internals."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
         "files": ["src/terminal/**/*.ts"],
         "rules": {
           "no-restricted-imports": [

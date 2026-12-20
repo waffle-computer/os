@@ -23,37 +23,60 @@ function graph(owner: Owner) {
   return urls
 }
 
+const STYLESHEETS = new Map([
+  [asset('bootloader'), asset('bootloader', 'css')],
+  [asset('desktop'), asset('desktop', 'css')],
+])
+
+function collectGraph(roots: readonly string[], seen: Set<string>) {
+  const pending = roots.map((root) => asset(root))
+  const expected = new Set<string>()
+  while (pending.length) {
+    const path = pending.pop()!
+    if (seen.has(path)) continue
+    seen.add(path)
+    expected.add(path)
+    const css = STYLESHEETS.get(path)
+    if (css) expected.add(css)
+    const code = readFileSync('dist' + path, 'utf8')
+    pending.push(...staticImports(path, code))
+  }
+  return expected
+}
+
 test('the inline recovery runs before the emitted entry and the raw document has no build ID', () => {
   expect(html).toContain('<head>')
   expect(html).not.toContain('<meta name="waffle-build"')
   expect(html).toMatch(/<script>[^]*<\/script>\s*<script type="module"[^>]+src="\/assets\/index-/)
 })
 
-test('each loader lists only its new static graph and stylesheet', () => {
-  const seen = new Set([asset('index')])
-  const loaders = [
+test('each loader lists only its new static graph and stylesheet for its DAG dominators', () => {
+  const indexEntry = asset('index')
+  const independent = [
+    [PageLoad.Bootloader, ['bootloader']],
     [PageLoad.Desktop, ['desktop']],
+  ] as const
+  for (const [owner, roots] of independent) {
+    const urls = graph(owner)
+    const expected = collectGraph(roots, new Set([indexEntry]))
+    expect(urls).toHaveLength(expected.size)
+    expect(new Set(urls)).toEqual(expected)
+  }
+
+  const sessionSeen = new Set([indexEntry])
+  const sessionChain = [
     [PageLoad.Session, ['browser']],
     [SystemLoad.Network, ['runtime']],
     [SystemLoad.Listener, ['dns-forwarder', 'local-listener']],
     [SystemLoad.Boot, ['boot-system']],
   ] as const
-  for (const [owner, roots] of loaders) {
+  for (const [owner, roots] of sessionChain) {
     const urls = graph(owner)
-    const pending = roots.map((root) => asset(root))
-    const expected = new Set<string>()
-    while (pending.length) {
-      const path = pending.pop()!
-      if (seen.has(path)) continue
-      seen.add(path)
-      expected.add(path)
-      const code = readFileSync('dist' + path, 'utf8')
-      pending.push(...staticImports(path, code))
-    }
-    if (owner === PageLoad.Desktop) expected.add(asset('desktop', 'css'))
+    const expected = collectGraph(roots, sessionSeen)
     expect(urls).toHaveLength(expected.size)
     expect(new Set(urls)).toEqual(expected)
   }
+
   const network = graph(SystemLoad.Network)
   expect(network[0]).toMatch(/\/runtime-/)
   expect(network.some((file) => file.includes('/outbound-'))).toBe(true)
