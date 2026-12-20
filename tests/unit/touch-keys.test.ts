@@ -591,3 +591,60 @@ test('deferred touch keys mount on touch pointerdown and clean up if aborted whi
   expect(custom.row.querySelector('button')).not.toBeNull()
   custom.owner.abort()
 })
+
+function countButtons(root: ReturnType<FakeDocument['createElement']>): number {
+  let count = 0
+  root.findFirst((el) => {
+    if (el.tagName === 'BUTTON') count++
+    return false
+  })
+  return count
+}
+
+for (const wake of ['touch pointerdown', 'coarse media change'] as const) {
+  test(`deferred touch wake via ${wake} after reattachment mounts 9 buttons on current row only`, () => {
+    const first = deferredTouchKeys(false)
+    const { doc, main, mediaListeners, setCoarse } = first
+    first.keys.mount(defaultTouchKeys, { defer: true })
+    expect(main.listenerCount('pointerdown')).toBe(1)
+    expect(mediaListeners.size).toBe(1)
+
+    // Retire the first presentation before any coarse wake and attach a replacement row.
+    first.owner.abort()
+    expect(main.listenerCount('pointerdown')).toBe(0)
+    expect(mediaListeners.size).toBe(0)
+
+    const nextRow = doc.createElement('div')
+    main.append(nextRow)
+    const secondOwner = new AbortController()
+    const target = client(false)
+    const secondKeys = new TouchKeys(
+      nextRow as unknown as HTMLElement,
+      main as unknown as HTMLElement,
+      () => target,
+      secondOwner.signal,
+      (error) => {
+        throw error
+      },
+    )
+    secondKeys.mount(defaultTouchKeys, { defer: true })
+    secondKeys.render({ keysVisible: true, layers: [] } as unknown as WmFrame, false)
+    expect(main.listenerCount('pointerdown')).toBe(1)
+    expect(mediaListeners.size).toBe(1)
+
+    if (wake === 'touch pointerdown') {
+      main.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+    } else {
+      setCoarse(true)
+    }
+
+    expect(countButtons(first.row)).toBe(0)
+    expect(countButtons(nextRow)).toBe(9)
+    expect(main.listenerCount('pointerdown')).toBe(0)
+    expect(mediaListeners.size).toBe(0)
+
+    nextRow.querySelector('button')!.click()
+    expect(target.sent).toEqual(['Escape'])
+    secondOwner.abort()
+  })
+}

@@ -67,6 +67,7 @@ export interface LauncherActions {
   powerOff(): void
   /** The top bar follows the launcher. */
   openChanged(open: boolean): void
+  fail(error: unknown): void
 }
 
 /**
@@ -127,7 +128,7 @@ export class Launcher {
   show(): void {
     if (this.#signal.aborted || this.open) return
     const items = this.#ensureMounted()
-    if (this.#signal.aborted) return
+    if (!items || this.#signal.aborted) return
     this.#wm.openLayer(this.layer)
     if (this.#signal.aborted) return
     const element = items.slot
@@ -158,14 +159,34 @@ export class Launcher {
     if (!this.#signal.aborted) this.#actions.openChanged(false)
   }
 
-  #ensureMounted(): Controls<LauncherModel> {
+  #ensureMounted(): Controls<LauncherModel> | undefined {
     if (this.#items) return this.#items
-    const refs = new Controls(this.#parent, this.#signal, this.#model, this.#actions.active)
+    const mount = new AbortController()
+    const stop = () => mount.abort()
+    this.#signal.addEventListener('abort', stop, { once: true })
+    try {
+      const refs = this.#mountControls(mount.signal)
+      if (this.#signal.aborted) {
+        mount.abort()
+        return undefined
+      }
+      this.#items = refs
+      return refs
+    } catch (error) {
+      this.#signal.removeEventListener('abort', stop)
+      mount.abort()
+      if (!this.#signal.aborted) this.#actions.fail(error)
+      return undefined
+    }
+  }
+
+  #mountControls(signal: AbortSignal): Controls<LauncherModel> {
+    const refs = new Controls(this.#parent, signal, this.#model, this.#actions.active)
     const element = refs.slot
     element.hidden = true
     element.tabIndex = -1
-    this.#bindKeys(element, this.#signal)
-    this.#wm.views.registerLayerElement(LAUNCHER_LAYER, element, this.#signal)
+    this.#bindKeys(element, signal)
+    this.#wm.views.registerLayerElement(LAUNCHER_LAYER, element, signal)
     const item = (
       button: HTMLButtonElement,
       run: () => void,
@@ -199,7 +220,6 @@ export class Launcher {
       reboot: (button) => item(button, this.#actions.reboot, localBoot),
       powerOff: (button) => item(button, this.#actions.powerOff, localBoot),
     })
-    this.#items = refs
     return refs
   }
 

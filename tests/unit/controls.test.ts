@@ -42,7 +42,7 @@ test('delegates mousedown and click on the slot without attaching per-button lis
   expect(second.listenerCount('mousedown')).toBe(0)
   expect(second.listenerCount('click')).toBe(0)
   expect(slot.listenerCount('mousedown')).toBe(1)
-  expect(slot.listenerCount('click')).toBe(1)
+  expect(slot.listenerCount('click')).toBe(2)
 
   const nestedDown = new FakeEvent('mousedown')
   nested.dispatchEvent(nestedDown)
@@ -105,6 +105,58 @@ test('ignores disabled, unavailable, released, and detached buttons', () => {
   second.remove()
   second.click()
   expect(clicks).toBe(1)
+
+  owner.abort()
+})
+
+test('a button bound or rebound during its own click does not run the new action until the next click', () => {
+  const { doc, owner, controls, slot } = setup()
+  const power = doc.createElement('button')
+  slot.append(power)
+
+  const ran: string[] = []
+  let boundPower = false
+  power.addEventListener('click', () => {
+    if (boundPower) return
+    boundPower = true
+    controls.add(power as unknown as HTMLButtonElement, () => ran.push('powerOff'))
+  })
+
+  // First click binds powerOff while slot had no prior delegated listeners.
+  power.click()
+  expect(ran).toEqual([])
+  power.click()
+  expect(ran).toEqual(['powerOff'])
+
+  // Unbound button when slot already has delegated listeners.
+  const late = doc.createElement('button')
+  slot.append(late)
+  let boundLate = false
+  late.addEventListener('click', () => {
+    if (boundLate) return
+    boundLate = true
+    controls.add(late as unknown as HTMLButtonElement, () => ran.push('latePowerOff'))
+  })
+  late.click()
+  expect(ran).toEqual(['powerOff'])
+  late.click()
+  expect(ran).toEqual(['powerOff', 'latePowerOff'])
+
+  // Existing bound button released and rebound to a new action during its own click.
+  const swapped = doc.createElement('button')
+  slot.append(swapped)
+  const release = controls.add(swapped as unknown as HTMLButtonElement, () => ran.push('safe'))
+  let rebound = false
+  swapped.addEventListener('click', () => {
+    if (rebound) return
+    rebound = true
+    release()
+    controls.add(swapped as unknown as HTMLButtonElement, () => ran.push('reboundPowerOff'))
+  })
+  swapped.click()
+  expect(ran).toEqual(['powerOff', 'latePowerOff'])
+  swapped.click()
+  expect(ran).toEqual(['powerOff', 'latePowerOff', 'reboundPowerOff'])
 
   owner.abort()
 })

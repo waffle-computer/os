@@ -28,6 +28,7 @@ const NO_ACTIONS: LauncherActions = {
   reboot: () => {},
   powerOff: () => {},
   openChanged: () => {},
+  fail: () => {},
 }
 
 interface LauncherHarness {
@@ -39,15 +40,9 @@ interface LauncherHarness {
   key(init: FakeEventInit): FakeEvent
 }
 
-/** A launcher on the window manager's fake document, with the shell surface it uses. */
-function createLauncher(
-  live: boolean,
-  actions: Partial<LauncherActions> = {},
-  build = defaultLauncher,
-): LauncherHarness {
-  const h = createViews()
+function createLauncherWm(h: ViewHarness): ShellWm {
   const doc = h.doc as unknown as Document
-  const wm = {
+  return {
     engine: h.engine,
     keys: h.views.keys(doc)!,
     views: h.views,
@@ -56,6 +51,17 @@ function createLauncher(
       h.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }]),
     openLayer: (layer: LayerEntry) => h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }]),
   } as unknown as ShellWm
+}
+
+/** A launcher on the window manager's fake document, with the shell surface it uses. */
+function createLauncher(
+  live: boolean,
+  actions: Partial<LauncherActions> = {},
+  build = defaultLauncher,
+): LauncherHarness {
+  const h = createViews()
+  const doc = h.doc as unknown as Document
+  const wm = createLauncherWm(h)
   const abort = new AbortController()
   const launcher = new Launcher(doc.body, wm, { ...NO_ACTIONS, ...actions }, abort.signal, build, {
     live,
@@ -314,5 +320,107 @@ test('defers menu DOM and key scope construction until first open and cleans up 
   abort.abort()
   expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
   expect(h.doc.body.children).toHaveLength(1)
+  h.abort.abort()
+})
+
+for (const stage of ['builder', 'initial update'] as const) {
+  test(`failed lazy launcher ${stage} rolls back cleanly, reports once after teardown, and allows replacement`, () => {
+    const boom = new Error(`Failed during ${stage}`)
+    let disposed = 0
+    const reported: Array<{
+      readonly error: unknown
+      readonly bodyChildren: number
+      readonly keyLabel: string | null
+    }> = []
+    const { h, launcher, abort } = createLauncher(
+      true,
+      {
+        fail(error) {
+          reported.push({
+            error,
+            bodyChildren: h.doc.body.children.length,
+            keyLabel: h.views.keymap.label(LauncherCommand.Next),
+          })
+          abort.abort()
+        },
+      },
+      ({ slot, bind }) => {
+        const button = slot.ownerDocument.createElement('button')
+        slot.append(button)
+        bind.newTerminal(button)
+        if (stage === 'builder') throw boom
+        return {
+          update() {
+            throw boom
+          },
+          dispose() {
+            disposed++
+            button.remove()
+          },
+        }
+      },
+    )
+
+    launcher.show()
+    expect(launcher.open).toBe(false)
+    expect(launcher.element).toBeUndefined()
+    expect(h.doc.body.children).toHaveLength(1)
+    expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
+    expect(disposed).toBe(stage === 'initial update' ? 1 : 0)
+    expect(reported).toEqual([{ error: boom, bodyChildren: 1, keyLabel: null }])
+
+    // Retrying on the retired launcher does nothing.
+    launcher.show()
+    expect(reported).toHaveLength(1)
+    expect(h.doc.body.children).toHaveLength(1)
+
+    // A replacement launcher on the same document mounts and opens cleanly.
+    const nextAbort = new AbortController()
+    const doc = h.doc as unknown as Document
+    const replacement = new Launcher(
+      doc.body,
+      createLauncherWm(h),
+      NO_ACTIONS,
+      nextAbort.signal,
+      defaultLauncher,
+      {
+        live: true,
+        newTerminalAvailable: true,
+        following: false,
+        consoleAvailable: true,
+        phone: false,
+        launcherOpen: false,
+        layout: LayoutMode.Floating,
+        cardLook: CardLook.Stacked,
+      },
+    )
+    replacement.show()
+    expect(replacement.open).toBe(true)
+    expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.NewTerminal)
+    nextAbort.abort()
+    h.abort.abort()
+  })
+}
+
+test('failed lazy launcher mount on an already-retired view rolls back without reporting failure', () => {
+  const failures: unknown[] = []
+  let abortRef!: AbortController
+  const { h, launcher, abort } = createLauncher(
+    true,
+    { fail: (error) => failures.push(error) },
+    ({ slot, bind }) => {
+      const button = slot.ownerDocument.createElement('button')
+      slot.append(button)
+      bind.newTerminal(button)
+      abortRef.abort()
+      throw new Error('Retired during build')
+    },
+  )
+  abortRef = abort
+  launcher.show()
+  expect(failures).toEqual([])
+  expect(launcher.open).toBe(false)
+  expect(h.doc.body.children).toHaveLength(1)
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
   h.abort.abort()
 })

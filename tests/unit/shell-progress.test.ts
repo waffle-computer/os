@@ -672,3 +672,35 @@ test('a custom Console switch follows the group and retires with its presentatio
   expect(h.engine.focusedId).toBe('first')
   h.abort.abort()
 })
+
+test('DesktopUi routes lazy launcher mount failure through ctx.fail and recovers on replacement', () => {
+  const { ctx, main, h } = context(ShellMode.Desktop)
+  const first = new AbortController()
+  const failures: unknown[] = []
+  const broken = new Error('Broken launcher')
+  const failingLauncher: LauncherBuilder = () => {
+    throw broken
+  }
+  new DesktopUi({
+    ...ctx,
+    signal: first.signal,
+    parts: { ...ctx.parts, launcher: failingLauncher },
+    fail(error) {
+      failures.push(error)
+      first.abort()
+    },
+  })
+  byAction(main, TopBarAction.Launcher).click()
+  expect(failures).toEqual([broken])
+  expect(h.engine.layers).toHaveLength(0)
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
+  expect(main.children).toHaveLength(0)
+
+  const second = new AbortController()
+  new DesktopUi({ ...ctx, signal: second.signal, readiness: ShellReadiness.Ready })
+  byAction(main, TopBarAction.Launcher).click()
+  expect(h.engine.layers).toHaveLength(1)
+  expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.NewTerminal)
+  second.abort()
+  h.abort.abort()
+})

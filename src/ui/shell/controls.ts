@@ -40,6 +40,11 @@ interface Control<M> {
   run(model: M, event: MouseEvent): void
 }
 
+interface CapturedClick<M> {
+  readonly button: HTMLButtonElement
+  readonly control: Control<M>
+}
+
 function elementFromTarget(target: EventTarget | null): HTMLElement | null {
   if (!target || typeof target !== 'object') return null
   if ('nodeType' in target && target.nodeType === ELEMENT_NODE) return target as HTMLElement
@@ -67,17 +72,25 @@ function findRegisteredButton<M>(
 export class Controls<M> {
   readonly slot: HTMLElement
   readonly #buttons = new Map<HTMLButtonElement, Control<M>>()
+  readonly #capturedClicks = new WeakMap<Event, CapturedClick<M>>()
   #view?: WmPartView<M>
   #model: M
   #delegated = false
   readonly #onMouseDown = (event: MouseEvent) => {
     if (findRegisteredButton(event.target, this.slot, this.#buttons)) event.preventDefault()
   }
-  readonly #onClick = (event: MouseEvent) => {
+  readonly #onClickCapture = (event: MouseEvent) => {
     const button = findRegisteredButton(event.target, this.slot, this.#buttons)
     if (!button) return
     const control = this.#buttons.get(button)
-    if (!control) return
+    if (control) this.#capturedClicks.set(event, { button, control })
+  }
+  readonly #onClick = (event: MouseEvent) => {
+    const captured = this.#capturedClicks.get(event)
+    if (!captured) return
+    this.#capturedClicks.delete(event)
+    const { button, control } = captured
+    if (this.#buttons.get(button) !== control) return
     if (this.active() && this.#enabled(button, control)) control.run(this.#model, event)
   }
 
@@ -181,6 +194,7 @@ export class Controls<M> {
     if (this.#delegated) return
     this.#delegated = true
     this.slot.addEventListener(SlotEvent.MouseDown, this.#onMouseDown)
+    this.slot.addEventListener(SlotEvent.Click, this.#onClickCapture, true)
     this.slot.addEventListener(SlotEvent.Click, this.#onClick)
   }
 
@@ -188,6 +202,7 @@ export class Controls<M> {
     if (!this.#delegated) return
     this.#delegated = false
     this.slot.removeEventListener(SlotEvent.MouseDown, this.#onMouseDown)
+    this.slot.removeEventListener(SlotEvent.Click, this.#onClickCapture, true)
     this.slot.removeEventListener(SlotEvent.Click, this.#onClick)
   }
 
