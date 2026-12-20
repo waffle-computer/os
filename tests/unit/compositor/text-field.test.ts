@@ -130,7 +130,13 @@ describe('whether a client has a text field, once it has the keyboard', () => {
 describe('the page focus when an app gets the keyboard', () => {
   installHostGlobals()
 
-  const says = (h: HostHarness, enabled: boolean, surfaceId: number | null = 10) =>
+  const says = (
+    h: HostHarness,
+    enabled: boolean,
+    surfaceId: number | null = 10,
+    focusGen = 1,
+    surfaceIncarnation: number | null = surfaceId === null ? null : 1,
+  ) =>
     h.deliver({
       type: WorkerOutType.TextInputState,
       event: {
@@ -139,6 +145,8 @@ describe('the page focus when an app gets the keyboard', () => {
         enabled,
         cursorRect: { x: 0, y: 0, width: 1, height: 18 },
       },
+      surfaceIncarnation,
+      focusGen,
     })
 
   /** An app's window, with the page's focus on an element of the kind `tag`. */
@@ -166,7 +174,7 @@ describe('the page focus when an app gets the keyboard', () => {
     h.host.restoreWindowDomFocus(WINDOW_ID)
     expect(focused()).toBe(FIELD)
     // Left over from before the app had the keyboard.
-    says(h, false, null)
+    says(h, false, null, 0)
     expect(h.host.awaitsTextField(WINDOW_ID)).toBe(true)
     expect(known()).toBe(0)
 

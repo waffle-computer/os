@@ -316,17 +316,7 @@ export class WmViews {
             mount !== undefined && engine.get(id)?.output === outputId && view.mounted(id, mount)
           )
         },
-        frontTerminal: (field) => {
-          if (signal.aborted || this.#views.size < 2) return null
-          const id = view.activeId
-          const frame = engine.frame.get()
-          if (id === null || frame.outputs.get(outputId)?.activeId !== id) return null
-          const win = frame.windows.get(id)
-          if (win?.kind !== WindowKind.Terminal || win.output !== outputId || !win.visible)
-            return null
-          const mount = this.#mounts.get(id)
-          return mount?.contains(field) && view.mounted(id, mount) ? id : null
-        },
+        frontClient: (field) => this.#frontClient(doc, outputId, view, signal, field),
         roots,
         pageKeys,
         layers: this.layerElements,
@@ -339,7 +329,7 @@ export class WmViews {
             cancel: () => view.cancelGestures(),
           },
         ],
-        client: outputId === MAIN_OUTPUT ? this.#options.client : () => null,
+        client: this.#options.client,
         keymap: this.keymap,
         onNewTerminal: () => this.#newTerminal(outputId),
         onToggleConsole: this.#options.onToggleConsole,
@@ -359,6 +349,30 @@ export class WmViews {
       { once: true },
     )
     return router.keys
+  }
+
+  #frontClient(
+    doc: Document,
+    outputId: string,
+    view: FrameView,
+    signal: AbortSignal,
+    field: Element,
+  ): string | null {
+    if (signal.aborted || this.#views.size < 2) return null
+    const id = view.activeId
+    const frame = this.#options.engine.frame.get()
+    if (id === null || frame.outputs.get(outputId)?.activeId !== id) return null
+    const win = frame.windows.get(id)
+    if (!win || win.output !== outputId || !win.visible) return null
+    const mount = this.#mounts.get(id)
+    if (!mount || mount.inert || mount.ownerDocument !== doc || !view.mounted(id, mount))
+      return null
+    if (win.kind === WindowKind.Terminal) return mount.contains(field) ? id : null
+    if (win.kind !== WindowKind.Wayland) return null
+    if (mount.contains(field)) return id
+    if (!field.isConnected || field.ownerDocument !== doc) return null
+    const client = this.#options.client()
+    return client?.ownsImeField(id, field) ? id : null
   }
 
   #closeOverview(): void {

@@ -83,6 +83,7 @@ export const WorkerOutType = {
   PointerLockRequest: 'pointer-lock-request',
   PointerLockCancel: 'pointer-lock-cancel',
   TextInputState: 'text-input-state',
+  TouchCancelSettled: 'touch-cancel-settled',
   SelectionChanged: 'selection-changed',
   SelectionReadResult: 'selection-read-result',
   ClientDisconnected: 'client-disconnected',
@@ -261,11 +262,13 @@ export type WorkerInMessage =
   | {
       readonly type: typeof WorkerInType.TouchCancel
       readonly connectionGen: number
-      readonly touchId: number
+      readonly touchIds: readonly number[]
+      readonly token: number
     }
   | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardEnter
       readonly keys: readonly number[]
+      readonly focusGen: number
     })
   | (InputTarget & {
       readonly type: typeof WorkerInType.KeyboardModifiers
@@ -287,6 +290,7 @@ export type WorkerInMessage =
     }
   | (InputTarget & {
       readonly type: typeof WorkerInType.TextInputCommit
+      readonly focusGen: number
       readonly commit: TextInputCommitPayload
     })
   | {
@@ -408,6 +412,14 @@ export type WorkerOutMessage =
   | {
       readonly type: typeof WorkerOutType.TextInputState
       readonly event: TextInputStateEvent
+      readonly surfaceIncarnation: number | null
+      readonly focusGen: number
+    }
+  | {
+      readonly type: typeof WorkerOutType.TouchCancelSettled
+      readonly connectionGen: number
+      readonly token: number
+      readonly cancelled: boolean
     }
   | {
       readonly type: typeof WorkerOutType.SelectionChanged

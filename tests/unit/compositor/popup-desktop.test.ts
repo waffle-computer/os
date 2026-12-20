@@ -131,6 +131,8 @@ describe('a popup of a window that moves', () => {
         enabled: true,
         cursorRect,
       },
+      surfaceIncarnation: 1,
+      focusGen: 1,
     })
     const ime = document.activeElement as HTMLElement
     expect(ime.className).toBe('wos-ime-input')

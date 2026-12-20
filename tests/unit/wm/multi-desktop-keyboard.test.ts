@@ -1,0 +1,260 @@
+import { describe, expect, test } from 'bun:test'
+import { defaultWindowParts } from '../../../src/wm/defaults'
+import {
+  DEFAULT_VIEWPORT,
+  KeyForwardResult,
+  LayerKind,
+  LayoutMode,
+  MAIN_OUTPUT,
+  WmCommandKind as Cmd,
+  type KeyboardClient,
+  type LayerEntry,
+} from '../../../src/wm'
+import { FakeDocument, FakeEvent, type FakeElement, type FakeEventInit } from './fake-dom'
+import { addTerminal, addWayland, createViews, fakeFooter, type ViewHarness } from './harness'
+
+const SIDE = 'desktop-2'
+const CHORD = { altKey: true, shiftKey: true }
+const SIZE = { width: 320, height: 240 }
+
+interface SecondaryDesktop {
+  readonly doc: FakeDocument
+  readonly root: FakeElement
+  readonly owner: AbortController
+  readonly presentation: AbortController
+}
+
+function attachSecondary(h: ViewHarness, id = SIDE): SecondaryDesktop {
+  const doc = new FakeDocument()
+  const root = doc.createElement('div')
+  doc.body.append(root)
+  const owner = new AbortController()
+  const presentation = new AbortController()
+  h.engine.run([{ kind: Cmd.AttachOutput, id, viewport: DEFAULT_VIEWPORT }])
+  const output = h.views.attachOutput(id, root as unknown as HTMLElement, owner.signal)
+  output.present(
+    { ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) },
+    presentation.signal,
+  )
+  return { doc, root, owner, presentation }
+}
+
+function mountWaylandOn(h: ViewHarness, doc: FakeDocument, id: string, output: string) {
+  const host = doc.createElement('div')
+  host.className = 'wayland-surface-host'
+  h.views.registerMount(id, host as unknown as HTMLElement)
+  h.engine.run([addWayland(id, SIZE, { output })])
+  h.engine.frame.flush()
+  return host
+}
+
+function createImeField(doc: FakeDocument): FakeElement {
+  const ime = doc.createElement('textarea')
+  ime.className = 'wos-ime-input'
+  doc.body.append(ime)
+  return ime
+}
+
+function trustedKey(
+  target: FakeElement,
+  init: FakeEventInit = {},
+  type: 'keydown' | 'keyup' = 'keydown',
+): FakeEvent {
+  const event = new FakeEvent(type, { key: 'a', code: 'KeyA', ...init })
+  target.dispatchEvent(Object.assign(event, { isTrusted: true }))
+  return event
+}
+
+function trackedClient(
+  targets: () => ReadonlySet<unknown>,
+  ownsImeField: (windowId: string, target: EventTarget | null) => boolean = () => false,
+) {
+  const log = { downs: [] as string[], ups: [] as string[], blurs: 0 }
+  const client: KeyboardClient = {
+    acceptsInput: (target) => targets().has(target),
+    ownsImeField,
+    keyDown: (event) => {
+      log.downs.push(event.code)
+      return KeyForwardResult.Consumed
+    },
+    keyUp: (event) => {
+      log.ups.push(event.code)
+      return true
+    },
+    blur: () => {
+      log.blurs++
+    },
+  }
+  return { client, log }
+}
+
+describe('multi-desktop keyboard routing', () => {
+  test('routes Wayland keys, shortcuts and blur on a secondary document when focused there', () => {
+    const h = createViews()
+    const side = attachSecondary(h)
+    const wl = mountWaylandOn(h, side.doc, 'wl-side', SIDE)
+    wl.focus()
+    const { client, log } = trackedClient(() => new Set([wl]))
+    h.client = client
+
+    const down = trustedKey(wl, { key: 'x', code: 'KeyX' }, 'keydown')
+    const up = trustedKey(wl, { key: 'x', code: 'KeyX' }, 'keyup')
+    expect(down.defaultPrevented).toBe(true)
+    expect(up.defaultPrevented).toBe(true)
+    expect(log.downs).toEqual(['KeyX'])
+    expect(log.ups).toEqual(['KeyX'])
+
+    trustedKey(wl, { ...CHORD, key: ' ', code: 'Space' }, 'keydown')
+    expect(h.engine.layoutOf(SIDE)).toBe(LayoutMode.Scrolling)
+    expect(h.engine.layoutOf(MAIN_OUTPUT)).toBe(LayoutMode.Floating)
+
+    side.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+    expect(log.blurs).toBe(1)
+
+    side.presentation.abort()
+    expect(log.blurs).toBe(2)
+    h.abort.abort()
+  })
+
+  test('a late source blur or source presentation abort never releases the destination keys', () => {
+    const h = createViews()
+    const side = attachSecondary(h)
+    const mainWl = mountWaylandOn(h, h.doc, 'wl-main', MAIN_OUTPUT)
+    const sideWl = mountWaylandOn(h, side.doc, 'wl-side', SIDE)
+    const { client, log } = trackedClient(() => new Set([mainWl, sideWl]))
+    h.client = client
+
+    // Focus is now on the secondary Wayland window.
+    expect(h.engine.focusedId).toBe('wl-side')
+    sideWl.focus()
+    trustedKey(sideWl, { key: 'k', code: 'KeyK' }, 'keydown')
+    expect(log.downs).toEqual(['KeyK'])
+
+    // Late blur on the source (Main) document must not release destination's keys.
+    h.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+    expect(log.blurs).toBe(0)
+
+    // Switch focus back to Main; now a late blur or abort on Secondary must not blur Main.
+    h.engine.run([{ kind: Cmd.Focus, id: 'wl-main' }])
+    mainWl.focus()
+    side.doc.defaultView.dispatchEvent(new FakeEvent('blur'))
+    side.presentation.abort()
+    expect(log.blurs).toBe(0)
+
+    h.abort.abort()
+  })
+
+  function setupSideWayland() {
+    const h = createViews()
+    const side = attachSecondary(h)
+    h.mount(addTerminal('term-main'))
+    const sideWl = mountWaylandOn(h, side.doc, 'wl-side', SIDE)
+    const ime = createImeField(side.doc)
+    let imeOwnedBy: string | null = 'wl-side'
+    const { client, log } = trackedClient(
+      () => new Set([sideWl, ime]),
+      (windowId, target) => imeOwnedBy === windowId && target === (ime as unknown as EventTarget),
+    )
+    h.client = client
+    return {
+      h,
+      side,
+      sideWl,
+      ime,
+      log,
+      setImeOwner: (owner: string | null) => {
+        imeOwnedBy = owner
+      },
+    }
+  }
+
+  test('trusted first key reconciles focus for Wayland active host and sole matching IME field before shortcuts', () => {
+    const { h, sideWl, ime, log } = setupSideWayland()
+
+    // Logical focus sits on Main's terminal while Secondary's Wayland host stays activeElement.
+    h.engine.run([{ kind: Cmd.Focus, id: 'term-main' }])
+    sideWl.focus()
+    expect(h.engine.focusedId).toBe('term-main')
+
+    trustedKey(sideWl, { key: 'z', code: 'KeyZ' }, 'keydown')
+    expect(h.engine.focusedId).toBe('wl-side')
+    expect(log.downs).toEqual(['KeyZ'])
+
+    // Return logical focus to Main's terminal while Secondary's sole IME field is activeElement.
+    h.engine.run([{ kind: Cmd.Focus, id: 'term-main' }])
+    ime.focus()
+    expect(h.engine.focusedId).toBe('term-main')
+
+    trustedKey(ime, { ...CHORD, key: 'Q', code: 'KeyQ' }, 'keydown')
+    expect(h.engine.focusedId).toBe('wl-side')
+    expect(h.log.closes).toEqual(['wl-side'])
+    h.abort.abort()
+  })
+
+  test('never reconciles focus for composition, outside editors, unowned/rejected IME fields, covered windows or blocked layers', () => {
+    const { h, side, sideWl, ime, log, setImeOwner } = setupSideWayland()
+
+    const focusMain = () => {
+      h.engine.run([{ kind: Cmd.Focus, id: 'term-main' }])
+      expect(h.engine.focusedId).toBe('term-main')
+    }
+
+    // Composition keys never reconcile focus.
+    focusMain()
+    ime.focus()
+    trustedKey(ime, { isComposing: true })
+    trustedKey(ime, { key: 'Process' })
+    trustedKey(ime, { keyCode: 229 })
+    expect(h.engine.focusedId).toBe('term-main')
+
+    // Outside editor in the secondary document never reconciles focus.
+    const outside = side.doc.createElement('textarea')
+    side.doc.body.append(outside)
+    outside.focus()
+    trustedKey(outside)
+    expect(h.engine.focusedId).toBe('term-main')
+
+    // Client-rejected or unowned IME field never reconciles focus (no fallback DOM scraping).
+    setImeOwner('other-wl')
+    ime.focus()
+    trustedKey(ime)
+    expect(h.engine.focusedId).toBe('term-main')
+
+    setImeOwner(null)
+    ime.focus()
+    trustedKey(ime)
+    expect(h.engine.focusedId).toBe('term-main')
+    setImeOwner('wl-side')
+
+    // Disconnected IME field never reconciles focus.
+    ime.remove()
+    trustedKey(ime)
+    expect(h.engine.focusedId).toBe('term-main')
+    side.doc.body.append(ime)
+
+    // Focus-holding layer blocks reconciliation.
+    const modal: LayerEntry = {
+      id: 'confirm',
+      kind: LayerKind.Confirm,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: true,
+      dismissOnEscape: true,
+      dismissOnOutside: false,
+    }
+    h.engine.run([{ kind: Cmd.OpenLayer, layer: modal }])
+    sideWl.focus()
+    trustedKey(sideWl)
+    expect(h.engine.focusedId).toBeNull()
+    h.engine.run([{ kind: Cmd.LayerEscape }])
+
+    // Covered Wayland window cannot reconcile when another window is in front on that output.
+    mountWaylandOn(h, side.doc, 'wl-front', SIDE)
+    focusMain()
+    sideWl.focus()
+    trustedKey(sideWl)
+    expect(h.engine.focusedId).toBe('term-main')
+    expect(log.downs).toEqual([])
+    h.abort.abort()
+  })
+})
