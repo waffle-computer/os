@@ -57,6 +57,13 @@ export class Configures {
   readonly #last = new Map<string, LastConfigure>()
   #serial = NO_CONFIGURE
 
+  fork(): Configures {
+    const staged = new Configures()
+    staged.#serial = this.#serial
+    for (const [id, last] of this.#last) staged.#last.set(id, last)
+    return staged
+  }
+
   /** The configure that `win` needs to fill `placement`, or `null` when its client has it. */
   next(win: WmWindow, placement: Placement, context: ConfigureContext): WindowConfigure | null {
     if (win.kind !== WindowKind.Wayland) return null

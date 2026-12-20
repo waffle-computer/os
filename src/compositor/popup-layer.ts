@@ -1,5 +1,5 @@
 import { sameRect, type Size } from '../wm'
-import { adoptElement } from './mounted-surface'
+import { adoptElement } from './tree/host-helpers'
 import { placePopup, type PopupRules } from './popup-placement'
 import type { PopupPlacement, PopupPlacementRequest, PopupStateSnapshot, Rect } from './ports'
 import { surfaceKey } from './surface-turns'

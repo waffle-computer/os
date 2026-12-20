@@ -1,10 +1,4 @@
-import {
-  type CardLookValue,
-  WindowKind,
-  type WindowKindValue,
-  WindowStateKey,
-  type WindowStateKeyValue,
-} from '../contract'
+import { type CardLookValue, WindowStateKey, type WindowStateKeyValue } from '../contract'
 import type { ArrangeReport } from '../engine/arrange'
 import type { ArrangeCommand, WmCommand } from '../engine/commands'
 import { draggable } from '../engine/drop'
@@ -28,6 +22,7 @@ import { WindowMotion, WindowMotionConst, type Offset } from './motion'
 import { DOCUMENT_RETIRED, type WmParts } from './attachment'
 import type { DragHint, WmPartView } from './decoration'
 import { Decoration, releaseDecoration, type FrameNodes } from './frame-parts'
+import { buildFrame, concealFrame, detach, retire, writeFrame } from './frame-dom'
 import { PhoneView, type PhoneClock } from './phone'
 import { WindowDrag, type HeldPose } from './window-drag'
 
@@ -64,13 +59,6 @@ export interface WindowPlace {
   readonly atRest: Point
 }
 
-const FrameClass = {
-  Focused: 'is-focused',
-  Borderless: 'is-borderless',
-  Maximized: 'is-maximized',
-  Leaving: 'is-leaving',
-} as const
-
 const FrameDomEvent = {
   Click: PART_CLICK,
   DoubleClick: 'dblclick',
@@ -90,20 +78,6 @@ const SCROLL_JUMP: ScrollBehavior = 'instant'
 const SCROLL_AS_STYLED: ScrollBehavior = 'auto'
 /** `data-wm-dragging` on the layer, while the pointer holds one of its windows. */
 const DRAGGING = 'true'
-
-const TITLE_HEIGHT = '--wos-title-height'
-/**
- * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
- * only re-composites the window's shadow.
- */
-const INTERACTING_WILL_CHANGE = 'translate'
-const NO_WILL_CHANGE = ''
-
-/** Kind classes mark live windows only; a closing frame drops its class. */
-const KIND_CLASSES: Readonly<Record<WindowKindValue, string>> = {
-  [WindowKind.Wayland]: 'wayland-window',
-  [WindowKind.Terminal]: 'wos-terminal-window',
-}
 
 /** The state each title-bar toggle flips. */
 const TOGGLE_PARTS: ReadonlyMap<WmPartValue, WindowStateKeyValue> = new Map([
@@ -153,81 +127,6 @@ function movesStrip(output: OutputView, prev: OutputView | null): boolean {
   if (output.scrollLeft === null) return (prev?.scrollLeft ?? null) !== null
   if (prev === null) return true
   return prev.scrollLeft !== output.scrollLeft || prev.activeId !== output.activeId
-}
-
-function buildFrame(doc: Document, view: WindowView, mount: HTMLElement): FrameNodes {
-  const frame = doc.createElement('section')
-  frame.className = 'wos-win'
-  frame.classList.add(KIND_CLASSES[view.kind])
-  frame.dataset.windowId = view.id
-  frame.dataset.windowKind = view.kind
-  const bar = doc.createElement('div')
-  bar.className = 'wos-win-bar'
-  const body = doc.createElement('div')
-  body.className = 'wos-win-body'
-  const grips = doc.createElement('div')
-  grips.className = 'wos-win-grips'
-  body.append(mount)
-  frame.append(bar, body, grips)
-  return { frame, bar, body, grips, mount, view: null, decoration: null, retired: false }
-}
-
-function writeAppId(frame: HTMLElement, appId: string): void {
-  if (appId) frame.dataset.appId = appId
-  else delete frame.dataset.appId
-}
-
-/**
- * Writes only what changed between two views of one window. Returns whether the window's
- * geometry, visibility or chrome changed (what `layoutApplied` listeners measure).
- */
-function writeFrame(nodes: FrameNodes, view: WindowView, prev: WindowView | null): boolean {
-  const { frame } = nodes
-  if (prev?.appId !== view.appId) writeAppId(frame, view.appId)
-  if (prev?.focused !== view.focused) frame.classList.toggle(FrameClass.Focused, view.focused)
-  if (prev?.maximized !== view.maximized)
-    frame.classList.toggle(FrameClass.Maximized, view.maximized)
-  if (prev?.zIndex !== view.zIndex) frame.style.zIndex = String(view.zIndex)
-  if (prev?.interacting !== view.interacting) {
-    frame.style.willChange = view.interacting ? INTERACTING_WILL_CHANGE : NO_WILL_CHANGE
-  }
-  const { rect } = view
-  const moved = prev?.rect.x !== rect.x || prev.rect.y !== rect.y
-  const resizedX = prev?.rect.width !== rect.width
-  const resizedY = prev?.rect.height !== rect.height
-  const shown = prev?.visible !== view.visible
-  const chrome =
-    prev?.borderless !== view.borderless || prev.titleBarHeightPx !== view.titleBarHeightPx
-  if (moved) frame.style.translate = `${rect.x}px ${rect.y}px`
-  if (resizedX) frame.style.width = `${rect.width}px`
-  if (resizedY) frame.style.height = `${rect.height}px`
-  if (shown) frame.hidden = !view.visible
-  if (chrome) {
-    frame.classList.toggle(FrameClass.Borderless, view.borderless)
-    frame.style.setProperty(TITLE_HEIGHT, `${view.titleBarHeightPx}px`)
-    nodes.bar.hidden = view.titleBarHeightPx === 0
-  }
-  return moved || resizedX || resizedY || shown || chrome
-}
-
-function detach(nodes: FrameNodes): void {
-  releaseDecoration(nodes)
-  if (nodes.mount.parentElement === nodes.body) nodes.mount.remove()
-  nodes.frame.remove()
-}
-
-/**
- * A closing frame stops being a window at once: sensors and tests no longer find it, and a
- * frame closed mid-drag gives up its compositor layer for the exit fade.
- */
-function retire(frame: HTMLElement, kind: WindowKindValue): void {
-  frame.style.willChange = NO_WILL_CHANGE
-  delete frame.dataset.windowId
-  frame.inert = true
-  delete frame.dataset.windowKind
-  frame.classList.remove(KIND_CLASSES[kind])
-  frame.classList.add(FrameClass.Leaving)
-  frame.setAttribute('aria-hidden', 'true')
 }
 
 function movedFrom(prev: WindowView | null, view: WindowView): boolean {
@@ -334,6 +233,59 @@ export class FrameView {
       expected.parentElement === nodes.body &&
       expected.isConnected
     )
+  }
+
+  canPlace(before: WmFrame): boolean {
+    return (
+      this.#frame === before &&
+      !this.#lifetime.aborted &&
+      Boolean(this.#presentation) &&
+      !this.#placing &&
+      !this.#drag &&
+      !this.#landing &&
+      !this.#stripPressed &&
+      !this.gesturing &&
+      !this.#layer.inert
+    )
+  }
+
+  /** Drop the source before a subscriber to either output can observe the new placement. */
+  releaseMove(id: string, mount: HTMLElement): void {
+    const nodes = this.#frames.get(id)
+    if (nodes?.mount !== mount) return
+    this.#frames.delete(id)
+    detach(nodes)
+  }
+
+  /** The prepared frame stays outside the public mount lookup and input targets. */
+  prepareMount(before: WmFrame, view: WindowView, mount: HTMLElement) {
+    const presentation = this.#presentation
+    if (!this.canPlace(before) || this.#frames.has(view.id)) return null
+    const placed = concealFrame(this.#layer, this.#phone?.handle ?? null, view, mount)
+    if (!placed) return null
+    return {
+      attached: () =>
+        this.#presentation === presentation && this.canPlace(before) && placed.attached(),
+      current: placed.current,
+      discard: () => {
+        if (this.#lifetime.reason !== DOCUMENT_RETIRED) placed.discard()
+      },
+      promote: () => {
+        this.#frames.set(view.id, placed.nodes)
+        placed.nodes.frame.inert = false
+        placed.nodes.frame.style.visibility = ''
+      },
+      mounted: () => {
+        const frame = this.#frames.get(view.id)
+        if (this.#lifetime.aborted || this.#presentation !== presentation) return false
+        return (
+          frame === placed.nodes &&
+          !mount.hidden &&
+          this.mounted(view.id, mount) &&
+          placed.current()
+        )
+      },
+    }
   }
 
   present({ footer, picker }: WmParts, look: CardLookValue, signal: AbortSignal): void {
@@ -738,7 +690,10 @@ export class FrameView {
     nodes ??= this.#build(view)
     if (!nodes) return
     if (nodes.view === view && !pass.landing) {
-      if (!nodes.decoration) this.#decorate(nodes)
+      if (!nodes.decoration && this.#presentation) {
+        this.#decorate(nodes)
+        pass.reportLayout = true
+      }
       return
     }
     const prev = nodes.view

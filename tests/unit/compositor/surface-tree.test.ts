@@ -6,7 +6,7 @@ import {
   type CommittedSurface,
   type FrameExtent,
   type Placement,
-} from '../../../src/compositor/surface-tree'
+} from '../../../src/compositor/tree/surface-tree'
 import type { Size } from '../../../src/wm'
 
 const CONNECTION = 1

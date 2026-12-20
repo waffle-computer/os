@@ -19,6 +19,10 @@ export class InputLine {
     this.#post = post
   }
 
+  get pending(): boolean {
+    return this.#line.length > 0
+  }
+
   post(message: WorkerInMessage): void {
     const send = () => this.#post(message)
     if (this.#line.length === 0) send()

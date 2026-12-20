@@ -68,7 +68,28 @@ export interface DisplayHostRevisionCommit {
   readonly applied: boolean
 }
 
+type Software = Awaited<ReturnType<RuntimeDisplay['createShmOutput']>>
+export type SoftwareImage = Software['root']
+export type SoftwareBatch = Awaited<ReturnType<Software['stage']>>
+export type SoftwareTarget = Parameters<Software['present']>[0]
+export interface SoftwareChange {
+  readonly image: SoftwareImage
+  readonly sequence: number
+  readonly frame: DisplayHostShmFrame
+}
+export interface SoftwareOutput extends Omit<Software, 'stage'> {
+  stage(updates: readonly SoftwareChange[]): Promise<SoftwareBatch>
+}
+
+export function stationarySession(): boolean {
+  return (
+    (globalThis as typeof globalThis & { __stationaryEnabled?: boolean }).__stationaryEnabled ===
+    true
+  )
+}
+
 export interface DisplayHost {
+  createSoftwareOutput?(imageId: number, width: number, height: number): Promise<SoftwareOutput>
   createSurface(
     canvas: HTMLCanvasElement,
     options?: { readonly imageId?: number },
@@ -128,6 +149,27 @@ function wrapDisplay(
   rawByWrapped: WeakMap<DisplayHostSurface, DisplaySurface>,
 ): DisplayHost {
   return {
+    async createSoftwareOutput(imageId, width, height) {
+      const output = await display.createShmOutput(imageId, width, height)
+      return {
+        root: output.root,
+        retired: output.retired,
+        createImage: output.createImage,
+        retire: output.retire,
+        present: output.present,
+        attach: output.attach,
+        retain: output.retain,
+        dispose: output.dispose,
+        stage: (updates) =>
+          output.stage(
+            updates.map(({ image, sequence, frame }) => ({
+              image,
+              sequence,
+              frame: toRuntimeFrame(frame),
+            })),
+          ),
+      }
+    },
     createSurface(canvas, options) {
       const surface = display.createSurface(canvas, options)
       const wrapped: DisplayHostSurface = {
@@ -239,7 +281,7 @@ export async function openWaylandRuntime(
       return () => listeners.delete(listener)
     },
     async graphics() {
-      if (closed) return
+      if (stationarySession() || closed) return
       const owner = await display()
       if (closed || signal.aborted) return
       return (policy ??= owner.createGraphicsSession(opened))

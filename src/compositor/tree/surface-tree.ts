@@ -6,10 +6,26 @@ import {
   type Affine2D,
   type HitTestableSurface,
   type Size,
-} from '../wm'
-import { unionRect } from './damage'
-import { NO_LINK, type Rect, type SubsurfaceLink, type SubsurfaceSnapshot } from './ports'
-import { connectionPrefix, surfaceKey } from './surface-turns'
+} from '../../wm'
+import { unionRect } from '../damage'
+import { NO_LINK, type Rect, type SubsurfaceLink, type SubsurfaceSnapshot } from '../ports'
+import {
+  CommitFrame,
+  prepareHost,
+  stageTree,
+  type CommitFrameValue,
+  type StagedTree,
+  type TreeDecision,
+  type TreeUpdate,
+} from './surface-tree-stage'
+import { connectionPrefix, surfaceKey } from '../surface-turns'
+
+export {
+  CommitFrame,
+  type CommitFrameValue,
+  type PreparedTree,
+  type StagedTree,
+} from './surface-tree-stage'
 
 /** Where a surface is on the page. */
 export interface Placement<Root> extends Size {
@@ -43,18 +59,6 @@ export interface CommittedSurface {
   readonly subsurfacesAbove: readonly SubsurfaceSnapshot[]
 }
 
-/** What became of the frame of a commit. */
-export const CommitFrame = {
-  /** The page has it. */
-  Arrived: 'arrived',
-  /** There was none, so the commit is about the frame before. */
-  None: 'none',
-  /** The page does not get it. */
-  Missing: 'missing',
-} as const
-
-export type CommitFrameValue = (typeof CommitFrame)[keyof typeof CommitFrame]
-
 /** What a commit says about its surface's last frame. */
 export interface FrameExtent extends Size {
   /** What the client set as the window, or `null` for all that the tree covers. */
@@ -71,14 +75,18 @@ export interface SurfaceHit {
 type Place<Root> = (key: string, placement: Placement<Root>, previousRoot: Root | null) => void
 
 interface OpenRoot<Root> {
-  readonly value: Root
+  value: Root
   /** The surfaces that show, from the bottom to the top. */
   shown: readonly SurfaceNode<Root>[]
   /** What `fit` last reported. */
   fitted: FittedRoot<Root> | null
 }
 
-interface SurfaceNode<Root> extends HitTestableSurface {
+export interface SurfaceNode<Root> extends HitTestableSurface {
+  /** Last accepted software transaction for this surface. */
+  sequence?: number
+  /** Retained software content stays on a single root even across unlink. */
+  retainedRoot?: string
   width: number
   height: number
   transform: Affine2D
@@ -137,6 +145,19 @@ export class SurfaceTrees<Root> {
   /** Each changed placement includes the old root, even for descendants of a removed link. */
   constructor(place: Place<Root>) {
     this.#place = place
+  }
+
+  /** Snapshot the dependencies now. Fork the affected tree only once the update is selected. */
+  stage(updates: readonly TreeUpdate[]): StagedTree<Root> | null {
+    return stageTree(this.#nodes, updates, () => {
+      const tree = new SurfaceTrees<Root>(() => {})
+      return { tree, nodes: tree.#nodes }
+    })
+  }
+
+  /** Change the host of the installed tree without reopening it or running layout. */
+  prepareHost(key: string, from: Root, to: Root): TreeDecision | null {
+    return prepareHost(this.#nodes, key, from, to)
   }
 
   /** The surface exists until `forget`. */
@@ -246,6 +267,12 @@ export class SurfaceTrees<Root> {
   /** Where a window or popup begins in its surface. */
   windowOf(rootKey: string): Rect | null {
     return this.#nodes.get(rootKey)?.root?.fitted?.window ?? null
+  }
+
+  /** Currently visible layers for an open root, bottom to top. */
+  shownOf(rootKey: string): readonly (Placement<Root> & { readonly key: string })[] {
+    const shown = this.#nodes.get(rootKey)?.root?.shown ?? []
+    return shown.map(({ id, placement }) => ({ key: id, ...placement }))
   }
 
   /** The topmost surface that takes input at a point of the root. */
@@ -390,6 +417,7 @@ export class SurfaceTrees<Root> {
     if (samePlacement(node.placement, placement)) return
     const previousRoot = node.placement.root
     node.placement = placement
+    // A staged update observes this identity across host changes until the next layout change.
     node.transform = { ...IDENTITY_AFFINE, e: placement.x, f: placement.y }
     this.#place(node.id, placement, previousRoot)
   }

@@ -1,3 +1,4 @@
+import { defaultFrame } from '../../wm/defaults'
 import type { WindowView, WmPartView } from '../../wm'
 import { type KeyTarget, TouchKeys } from '../accessory'
 import type { ConfirmBar } from '../confirm-bar'
@@ -93,7 +94,11 @@ export class ShellBinding {
     const { prompts, frame: build, dragHint, picker } = this.parts
     const frame = this.#frameBuilder(build, page)
     const pageKeys = options.pageKeys ?? false
-    wm.present({ dragHint, picker, frame, footer: keys, inputRoots: [main], pageKeys }, signal)
+    wm.present(
+      { dragHint, picker, frame, footer: keys, inputRoots: [main], pageKeys },
+      signal,
+      build === defaultFrame,
+    )
     prompts(
       {
         status,

@@ -30,6 +30,10 @@ export class BatchedOutput<T> implements OutputStore<T> {
     return this.#value
   }
 
+  get pending(): boolean {
+    return this.#value !== this.#delivered
+  }
+
   set(value: T): void {
     this.#value = value
     if (value === this.#delivered || this.#handle !== null) return

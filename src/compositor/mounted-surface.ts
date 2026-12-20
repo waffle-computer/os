@@ -1,6 +1,5 @@
 import { detectPlatform, type Platform } from '@shaulavo/hotkeys'
 import type {
-  DisplayFormatValue,
   DisplayHostShmFrame,
   DisplayHostSurface,
   WaylandRuntimePort,
@@ -8,12 +7,11 @@ import type {
 import {
   KeyForwardResult,
   KeyboardStateTracker,
-  LayerKind,
   MAIN_OUTPUT,
   mapKeyboardCodeToEvdev,
+  type AddWindowCommand,
   type ConfigureSerial,
   type KeyForwardResultValue,
-  type LayerEntry,
   type ResizeEdgeValue,
   type Size,
   type WindowPlace,
@@ -24,8 +22,10 @@ import type { InputLine } from './input-line'
 import type { MountedPopup } from './popup-layer'
 import type { OutputConfig, Rect, ToplevelStateSnapshot } from './ports'
 import { WlKeyboardKeyState } from './protocol/enums'
-import type { CommitFrameValue, FittedRoot, Placement } from './surface-tree'
-import { surfaceKey } from './surface-turns'
+import { FrameTicker } from './tree/frame-ticker'
+import { inputTarget } from './tree/host-helpers'
+import type { MoveRefusalValue, Registration, SurfaceDestination } from './tree/relocate'
+import type { CommitFrameValue, FittedRoot, Placement } from './tree/surface-tree'
 import {
   WorkerInType,
   type InputTarget,
@@ -36,9 +36,8 @@ import {
 } from './worker-protocol'
 import { xkbKeymapBytes } from './xkb-keymap'
 
-const FULL_REFRESH_CODE = 'full-refresh-required'
-/** Of computed styles. */
-const VISIBLE = 'visible'
+export const WAYLAND_CANVAS_CLASS = 'wayland-canvas'
+const SUBSURFACE_CANVAS_CLASS = 'wayland-subsurface-canvas'
 const HIDDEN: DocumentVisibilityState = 'hidden'
 const VISIBILITY_CHANGE_EVENT = 'visibilitychange'
 const ABORT_EVENT = 'abort'
@@ -86,6 +85,17 @@ export interface CompositorDesktop {
 
 /** The window manager as the compositor sees it. */
 export interface CompositorWmPort {
+  output?(secondary: boolean): SurfaceDestination | undefined
+  registered?(id: string, mount: HTMLElement): string | undefined
+  reserveMove?(
+    id: string,
+    source: HTMLElement,
+    output: string,
+    target: HTMLElement,
+    refuse?: MoveRefusalValue,
+  ): Registration | null
+  presentationSignal?(): AbortSignal | undefined
+  reserveCold?(command: AddWindowCommand, mount: HTMLElement): Registration | null
   run(commands: readonly WmCommand[]): void
   registerMount(id: string, element: HTMLElement): void
   unregisterMount(id: string, element: HTMLElement): void
@@ -147,7 +157,7 @@ export interface MountedWindow {
   readonly toplevelIncarnation: number
   readonly surfaceId: number
   readonly surfaceIncarnation: number
-  readonly surfaceHost: HTMLElement
+  surfaceHost: HTMLElement
   snapshot: ToplevelStateSnapshot
   /** The size the window manager last heard, and which of its configures that answers. */
   committed: Size
@@ -165,100 +175,6 @@ export type SurfaceRoot = Pick<
   'connectionGen' | 'surfaceId' | 'surfaceIncarnation' | 'surfaceHost'
 >
 
-export function isVisible(element: HTMLElement): boolean {
-  return element.ownerDocument.defaultView?.getComputedStyle(element).visibility === VISIBLE
-}
-
-export function adoptElement(doc: Document, element: HTMLElement): void {
-  if (element.ownerDocument === doc) return
-  if (typeof doc.adoptNode === 'function') doc.adoptNode(element)
-}
-
-/** Only the identity crosses to the worker, even when it comes from a mounted window. */
-export function inputTarget({
-  connectionGen,
-  surfaceId,
-  surfaceIncarnation,
-}: SurfaceName): InputTarget {
-  return { connectionGen, surfaceId, surfaceIncarnation }
-}
-
-export function keyOf(name: SurfaceName): string {
-  return surfaceKey(name.connectionGen, name.surfaceId, name.surfaceIncarnation)
-}
-
-export function toplevelKey(connectionGen: number, toplevelId: number): string {
-  return `${connectionGen}:${toplevelId}`
-}
-
-export function toShmFrame(payload: SurfaceCommitPayload): DisplayHostShmFrame | null {
-  if (!payload.pixels) return null
-  const format = payload.format as DisplayFormatValue
-  if (payload.fullFrame) {
-    return {
-      width: payload.bufferWidth,
-      height: payload.bufferHeight,
-      format,
-      pixels: payload.pixels,
-      stride: payload.bufferWidth * 4,
-    }
-  }
-  return {
-    width: payload.bufferWidth,
-    height: payload.bufferHeight,
-    format,
-    pixels: payload.pixels,
-    packedRects: payload.packedRects,
-  }
-}
-
-export function isFullRefreshError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === FULL_REFRESH_CODE
-  )
-}
-
-export function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
-  return snapshot.title || snapshot.appId || 'Wayland Window'
-}
-
-export function sameToplevelMetadata(a: ToplevelStateSnapshot, b: ToplevelStateSnapshot): boolean {
-  return (
-    a.title === b.title &&
-    a.appId === b.appId &&
-    a.parentToplevelId === b.parentToplevelId &&
-    a.minWidth === b.minWidth &&
-    a.minHeight === b.minHeight &&
-    a.maxWidth === b.maxWidth &&
-    a.maxHeight === b.maxHeight
-  )
-}
-
-/** One layer per connection's grabbed popup chain. */
-export function popupChainLayer(connectionGen: number): LayerEntry {
-  return {
-    id: `popup-chain:${connectionGen}`,
-    kind: LayerKind.PopupChain,
-    parentId: null,
-    connectionGen,
-    holdsFocus: false,
-    dismissOnEscape: true,
-    dismissOnOutside: true,
-  }
-}
-
-/** `wl:<app id>:<n>` with the smallest `n` no mapped window of that app holds; none without an app id. */
-export function waylandRestoreKey(appId: string, taken: ReadonlySet<string>): string | null {
-  if (!appId) return null
-  for (let ordinal = 1; ; ordinal++) {
-    const key = `wl:${appId}:${ordinal}`
-    if (!taken.has(key)) return key
-  }
-}
-
 /**
  * Puts a surface's canvas where the tree has it. The root's canvas is in the flow of its element,
  * and the others are placed around it.
@@ -270,7 +186,7 @@ export function placeCanvas(canvas: HTMLCanvasElement, placement: Placement<HTML
     return
   }
   const isRoot = z === 0
-  canvas.className = isRoot ? 'wayland-canvas' : 'wayland-subsurface-canvas'
+  canvas.className = isRoot ? WAYLAND_CANVAS_CLASS : SUBSURFACE_CANVAS_CLASS
   canvas.style.visibility = visible ? '' : 'hidden'
   canvas.style.width = `${Math.max(1, width)}px`
   canvas.style.height = `${Math.max(1, height)}px`
@@ -319,12 +235,10 @@ export class HostDesktops {
   readonly #mainDocument: Document
   readonly #clock: CompositorFrameClock | null
   readonly #callbacks: HostDesktopsCallbacks
+  readonly #ticker: FrameTicker
   /** Live secondary desktop documents by output id, removed as soon as their lifetime aborts. */
   readonly #liveDesktops = new Map<string, Document>()
-  #frameNeeded = false
-  #rafId: number | null = null
   #lastHidden: boolean | null = null
-  #lastTickMs = 0
   #disposed = false
 
   constructor(
@@ -335,6 +249,7 @@ export class HostDesktops {
     this.#mainDocument = mainDocument
     this.#clock = clock
     this.#callbacks = callbacks
+    this.#ticker = new FrameTicker(callbacks.onFrameTick, clock, mainDocument)
   }
 
   bindVisibility(doc: Document, signal: AbortSignal): void {
@@ -382,30 +297,16 @@ export class HostDesktops {
   }
 
   scheduleFrameTick(): void {
-    this.#frameNeeded = true
-    if (this.#rafId !== null || this.#disposed) return
-    const deliver = (timestamp?: number) => {
-      this.#rafId = null
-      if (this.#disposed || !this.#frameNeeded) return
-      this.#frameNeeded = false
-      const raw = this.#clock ? this.#clock.now() : (timestamp ?? performance.now())
-      const timestampMs = Math.max(this.#lastTickMs, Math.round(raw))
-      this.#lastTickMs = timestampMs
-      this.#callbacks.onFrameTick(timestampMs)
-    }
-    this.#rafId = this.#clock
-      ? this.#clock.requestFrame(() => deliver())
-      : requestAnimationFrame(deliver)
+    this.#ticker.schedule()
+  }
+
+  flushFrameTickNow(): void {
+    this.#ticker.flushNow()
   }
 
   dispose(): void {
     this.#disposed = true
-    if (this.#rafId !== null) {
-      if (this.#clock) this.#clock.cancelFrame(this.#rafId)
-      else cancelAnimationFrame(this.#rafId)
-      this.#rafId = null
-    }
-    this.#frameNeeded = false
+    this.#ticker.dispose()
     this.#liveDesktops.clear()
   }
 
@@ -465,6 +366,10 @@ export class HostKeyboard {
 
   get heldKeycodes(): number[] {
     return this.#tracker.heldKeycodes
+  }
+
+  get hasPendingPasteKey(): boolean {
+    return this.#pendingPasteKey !== null
   }
 
   handleKeyDown(win: MountedWindow, event: KeyboardEvent): KeyForwardResultValue {

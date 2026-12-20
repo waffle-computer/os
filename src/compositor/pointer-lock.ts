@@ -65,6 +65,10 @@ export class PointerLockController {
     doc.addEventListener(LockEvent.Error, () => this.#onError(), { signal })
   }
 
+  get busy(): boolean {
+    return Boolean(this.#active ?? this.#pending ?? this.#abandoned.size)
+  }
+
   get activeTarget(): PointerLockTarget | null {
     return this.#active?.target ?? null
   }
