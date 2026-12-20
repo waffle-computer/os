@@ -570,8 +570,58 @@ describe('Ending a resize', () => {
     expectEnded(h, 435, 325)
   })
 
+  test('after capture loss, a release arriving after the first frame still finishes at the release position', () => {
+    const { h } = loseCapture()
+    h.clock.tick()
+    expect(h.engine.interacting).toBe(true)
+    up(h, 535, 425)
+    expectEnded(h, 435, 325)
+  })
+
+  test('a buttonless move after silent pending-capture loss still finishes a resize at the release position', () => {
+    const { h, seHandle } = createWmHarness()
+    down(seHandle, 500, 400)
+    clearLog(h.log)
+    move(h, 513, 407)
+    seHandle.releasePointerCapture(1)
+    h.doc.body.dispatchEvent(
+      new FakeEvent('pointermove', {
+        pointerType: 'mouse',
+        button: -1,
+        buttons: 0,
+        clientX: 525,
+        clientY: 416,
+      }),
+    )
+    h.clock.tick()
+    expect(h.engine.interacting).toBe(true)
+    up(h, 535, 425)
+    expectEnded(h, 435, 325)
+  })
+
+  test('a pressed move after capture loss cancels the pending release timeout', () => {
+    const { h } = loseCapture()
+    move(h, 520, 415)
+    h.clock.tick()
+    h.clock.tick()
+    expect(h.engine.interacting).toBe(true)
+    expect(h.log.configures).toEqual([
+      {
+        id: 'wl-1',
+        width: 420,
+        height: 315,
+        states: [WindowStateFlag.Activated, WindowStateFlag.Resizing],
+        force: false,
+      },
+    ])
+    clearLog(h.log)
+    up(h, 535, 425)
+    expectEnded(h, 435, 325)
+  })
+
   test('a missed release ends at the last pressed point and frees the wheel', () => {
     const { h } = loseCapture()
+    h.clock.tick()
     h.clock.tick()
     const wheel = new FakeEvent('wheel')
     h.doc.body.dispatchEvent(wheel)
@@ -600,6 +650,7 @@ describe('Ending a resize', () => {
     clearLog(h.log)
     if (end === 'release') up(h, 535, 425)
     h.clock.tick()
+    h.clock.tick()
     expect(h.engine.interacting).toBe(true)
     expect(h.log.configures).toEqual([])
     h.abort.abort()
@@ -617,6 +668,7 @@ describe('Ending a resize', () => {
       }, h.abort.signal)
       if (end === 'release') up(h, 535, 425)
       if (end === 'press') down(seHandle, 615, 530)
+      h.clock.tick()
       h.clock.tick()
       expect(pressed).toBe(true)
       expect(h.engine.interacting).toBe(true)
@@ -646,6 +698,7 @@ describe('Ending a resize', () => {
       })
       expect(seHandle.pointerCaptures).toEqual([1])
       clearLog(h.log)
+      h.clock.tick()
       h.clock.tick()
       expect(h.engine.interacting).toBe(true)
       up(h, 612, 519)

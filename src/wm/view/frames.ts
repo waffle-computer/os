@@ -1,5 +1,6 @@
 import {
   type CardLookValue,
+  LayoutMode,
   WindowKind,
   type WindowKindValue,
   WindowStateKey,
@@ -501,8 +502,19 @@ export class FrameView {
       },
       move: whileHeld((pointer: DragPoint) => drag.move(pointer)),
       drop: whileHeld(() => this.#drop(drag)),
+      settle: whileHeld(() => this.#settle(drag)),
       putBack: whileHeld(() => this.#land(drag)),
     }
+  }
+
+  /**
+   * A missed release keeps a single-desktop floating move at its last pressed place. Multi-output
+   * drags cannot tell whether a missed release happened locally or outside the viewport, so they
+   * and non-floating drags go back.
+   */
+  #settle(drag: WindowDrag): void {
+    if (this.#output?.layout !== LayoutMode.Floating || drag.crossing) return this.#land(drag)
+    this.#drop(drag)
   }
 
   /** Lets the window go where it is, with one command if that changes anything. */

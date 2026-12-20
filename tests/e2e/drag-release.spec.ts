@@ -44,11 +44,25 @@ test('a final mouse move with no buttons before pointerup still drops the window
   expect(await frame.boundingBox()).toMatchObject({ x: start.x + dx, y: start.y + dy })
 })
 
-for (const lost of [false, true]) {
-  test(`a resize takes the release position ${lost ? 'after losing capture' : 'without another move'}`, async ({
-    page,
-    browserName,
-  }) => {
+const ResizeReleaseMode = {
+  Direct: 'direct',
+  SyntheticCaptureLoss: 'synthetic',
+  RawButtonlessMove: 'raw',
+} as const
+
+type ResizeReleaseModeValue = (typeof ResizeReleaseMode)[keyof typeof ResizeReleaseMode]
+
+const RESIZE_MODES: readonly { readonly mode: ResizeReleaseModeValue; readonly label: string }[] = [
+  { mode: ResizeReleaseMode.Direct, label: 'without another move' },
+  { mode: ResizeReleaseMode.SyntheticCaptureLoss, label: 'after losing capture' },
+  {
+    mode: ResizeReleaseMode.RawButtonlessMove,
+    label: 'after Chromium rAF-aligned buttonless capture loss',
+  },
+]
+
+for (const { mode, label } of RESIZE_MODES) {
+  test(`a resize takes the release position ${label}`, async ({ page, browserName }) => {
     test.skip(browserName !== 'chromium', 'CDP can release at a new point without a preceding move')
     await openDesktop(page)
     const id = await openClient(page)
@@ -60,11 +74,22 @@ for (const lost of [false, true]) {
     const session = await page.context().newCDPSession(page)
     await page.mouse.move(x, y)
     await page.mouse.down()
-    await page.mouse.move(x + 13, y + 7)
+    await page.mouse.move(x + 13, y + 7, {
+      steps: mode === ResizeReleaseMode.RawButtonlessMove ? 3 : 1,
+    })
     await expect
       .poll(() => clientSize(page))
       .toEqual({ width: start.width + 13, height: start.height + 7 })
-    if (lost) await loseCaptureBeforeRelease(edge)
+    if (mode === ResizeReleaseMode.SyntheticCaptureLoss) await loseCaptureBeforeRelease(edge)
+    if (mode === ResizeReleaseMode.RawButtonlessMove) {
+      await session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        button: 'none',
+        buttons: 0,
+        x: x + 28,
+        y: y + 18,
+      })
+    }
     await session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
       button: 'left',

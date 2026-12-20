@@ -4,11 +4,15 @@ import {
   BootKey,
   BootState,
   BootTarget,
+  BootView,
+  errorText,
+  formatFirmwareMeta,
   type BootMenuHandle,
   type BootMenuOptions,
-  type BootTargetValue,
-  type FirmwareInfo,
+  type BootViewValue,
 } from './contract'
+import { runDiagnostics as defaultRunDiagnostics } from './diagnostics'
+import { createDiagnosticsView, type DiagnosticsViewHandle } from './diagnostics-view'
 import {
   AlertTone,
   BadgeTone,
@@ -22,16 +26,28 @@ import {
   type ActionListItemElements,
 } from './wos'
 
-interface TargetEntry {
-  readonly target: BootTargetValue
+interface BootTargetEntry {
+  readonly kind: 'boot'
+  readonly target: typeof BootTarget.Desktop | typeof BootTarget.Console
   readonly mode: ShellModeValue
   readonly shortcut: string
   readonly label: string
   readonly startingText: string
 }
 
+interface DiagnosticsTargetEntry {
+  readonly kind: 'diagnostics'
+  readonly target: typeof BootTarget.Diagnostics
+  readonly shortcut: string
+  readonly label: string
+  readonly metaTag: string
+}
+
+type TargetEntry = BootTargetEntry | DiagnosticsTargetEntry
+
 const TARGETS: readonly TargetEntry[] = [
   {
+    kind: 'boot',
     target: BootTarget.Desktop,
     mode: ShellMode.Desktop,
     shortcut: BootKey.One,
@@ -39,17 +55,25 @@ const TARGETS: readonly TargetEntry[] = [
     startingText: 'Starting Desktop...',
   },
   {
+    kind: 'boot',
     target: BootTarget.Console,
     mode: ShellMode.Console,
     shortcut: BootKey.Two,
     label: 'Boot Console (/dev/console)',
     startingText: 'Starting /dev/console...',
   },
+  {
+    kind: 'diagnostics',
+    target: BootTarget.Diagnostics,
+    shortcut: BootKey.Three,
+    label: 'Diagnostics',
+    metaTag: 'READ-ONLY',
+  },
 ]
 
 const HINTS: readonly (readonly [hotkey: string, label: string])[] = [
   ['↑↓/JK', 'Move'],
-  ['1-2', 'Jump'],
+  ['1-3', 'Jump'],
   ['ENTER', 'Select'],
 ]
 
@@ -87,19 +111,13 @@ export function resolveMenuKey(key: string, selected: number, count: number): Me
   if (key === BootKey.Two && count > 1) {
     return { kind: MenuActionKind.Activate, index: 1 }
   }
+  if (key === BootKey.Three && count > 2) {
+    return { kind: MenuActionKind.Activate, index: 2 }
+  }
   if (key === BootKey.Enter || key === BootKey.Space) {
     return { kind: MenuActionKind.Activate, index: selected }
   }
   return null
-}
-
-function formatFirmwareMeta(firmware: FirmwareInfo): string {
-  return `v${firmware.runtimeVersion} · ABI ${firmware.hostInterface}`
-}
-
-function errorText(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
-  return String(error)
 }
 
 interface TargetRow {
@@ -144,13 +162,18 @@ function buildBottomBar(doc: Document): HTMLElement {
 }
 
 function defaultTargetIndex(mode: ShellModeValue): number {
-  const found = TARGETS.findIndex((entry) => entry.mode === mode)
+  const found = TARGETS.findIndex((entry) => entry.kind === 'boot' && entry.mode === mode)
   return found >= 0 ? found : 0
+}
+
+function diagnosticsTargetIndex(): number {
+  return TARGETS.findIndex((entry) => entry.kind === 'diagnostics')
 }
 
 /** Mount the full-screen WOS character-grid firmware boot menu onto `#bootloader`. */
 export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
-  const { root, defaultMode, firmware, onBoot } = options
+  const { root, defaultMode, firmware, onBoot, clipboard } = options
+  const runDiag = options.runDiagnostics ?? defaultRunDiagnostics
   const doc = root.ownerDocument
   const controller = new AbortController()
   const { signal } = controller
@@ -190,17 +213,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   main.className = 'boot-main'
   main.append(inner)
 
-  const frame = doc.createElement('div')
-  frame.className = 'boot-frame'
-  frame.append(buildTopBar(doc, metaText), main, buildBottomBar(doc))
+  const rootFrame = doc.createElement('div')
+  rootFrame.className = 'boot-frame'
+  rootFrame.append(buildTopBar(doc, metaText), main, buildBottomBar(doc))
 
-  root.hidden = false
-  root.dataset[BootDataset.State] = BootState.Menu
-  root.dataset[BootDataset.Visible] = '1'
-  delete root.dataset[BootDataset.Busy]
-  root.replaceChildren()
-  root.append(frame)
-
+  let view: BootViewValue = BootView.Root
+  let diagnosticsView: DiagnosticsViewHandle | null = null
   let effectiveDefault = defaultMode
   let selected = defaultTargetIndex(defaultMode)
   let booting = false
@@ -214,6 +232,10 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   function syncDefaultBadges(): void {
     for (const row of rows) {
       row.item.metaEl.replaceChildren()
+      if (row.entry.kind === 'diagnostics') {
+        row.item.metaEl.append(createBadge(doc, row.entry.metaTag, BadgeTone.Neutral))
+        continue
+      }
       if (row.entry.mode === effectiveDefault) {
         row.item.metaEl.append(createBadge(doc, 'DEFAULT', BadgeTone.Accent))
       }
@@ -230,6 +252,45 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       else delete row.item.button.dataset[BootDataset.Selected]
     }
     if (focusRow) rows[selected]?.item.button.focus()
+  }
+
+  function showRoot(focusIndex: number): void {
+    diagnosticsView?.dispose()
+    diagnosticsView = null
+    view = BootView.Root
+    selected = focusIndex
+    root.hidden = false
+    root.dataset[BootDataset.State] = BootState.Menu
+    root.dataset[BootDataset.View] = BootView.Root
+    root.dataset[BootDataset.Visible] = '1'
+    delete root.dataset[BootDataset.Busy]
+    root.replaceChildren()
+    root.append(rootFrame)
+    syncSelection(true)
+  }
+
+  function openDiagnostics(): void {
+    if (booting || signal.aborted) return
+    stopLoader()
+    diagnosticsView?.dispose()
+    view = BootView.Diagnostics
+    root.dataset[BootDataset.View] = BootView.Diagnostics
+    const diagIndex = diagnosticsTargetIndex()
+    const subView = createDiagnosticsView({
+      doc,
+      firmware,
+      signal,
+      runDiagnostics: runDiag,
+      clipboard,
+      onBack: () => {
+        if (signal.aborted) return
+        showRoot(diagIndex >= 0 ? diagIndex : selected)
+      },
+    })
+    diagnosticsView = subView
+    root.replaceChildren()
+    root.append(subView.frame)
+    subView.focusInitial()
   }
 
   function setBusy(busy: boolean): void {
@@ -260,11 +321,15 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   }
 
   async function activate(index: number): Promise<void> {
-    if (booting || signal.aborted) return
+    if (booting || signal.aborted || view !== BootView.Root) return
     const target = rows[index]
     if (!target) return
     selected = index
     syncSelection(false)
+    if (target.entry.kind === 'diagnostics') {
+      openDiagnostics()
+      return
+    }
     setBusy(true)
     renderStarting(target.entry.startingText)
     try {
@@ -284,7 +349,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     row.item.button.addEventListener(
       'focus',
       () => {
-        if (booting || selected === index) return
+        if (booting || view !== BootView.Root || selected === index) return
         selected = index
         syncSelection(false)
       },
@@ -303,6 +368,10 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     'keydown',
     (event) => {
       if (booting || isModified(event)) return
+      if (view === BootView.Diagnostics) {
+        if (diagnosticsView?.handleKey(event.key)) event.preventDefault()
+        return
+      }
       const action = resolveMenuKey(event.key, selected, rows.length)
       if (!action) return
       event.preventDefault()
@@ -317,10 +386,12 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   )
 
   syncDefaultBadges()
-  syncSelection(true)
+  showRoot(selected)
 
   return {
     dispose() {
+      diagnosticsView?.dispose()
+      diagnosticsView = null
       stopLoader()
       controller.abort()
     },

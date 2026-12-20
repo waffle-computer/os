@@ -435,6 +435,10 @@ export class FakeElement extends FakeTarget {
     this.pointerCaptures.push(pointerId)
   }
 
+  hasPointerCapture(pointerId: number): boolean {
+    return this.pointerCaptures.includes(pointerId)
+  }
+
   releasePointerCapture(pointerId: number): void {
     const idx = this.pointerCaptures.indexOf(pointerId)
     if (idx >= 0) this.pointerCaptures.splice(idx, 1)
