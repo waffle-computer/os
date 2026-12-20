@@ -1,9 +1,11 @@
 import { expect, spyOn, test } from 'bun:test'
+import { MAIN_OUTPUT } from '../../../src/wm'
 import {
   WorkerInType,
   WorkerOutType,
   type SurfaceCommitPayload,
 } from '../../../src/compositor/worker-protocol'
+import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { makeRegistration, makeShmCommit, WINDOW_ID } from './host-harness'
 import { installStationary } from './stationary-host'
 
@@ -289,4 +291,93 @@ test('refused cold install falls back to rAF FrameTick and disposal suppresses q
   await h.flush()
   frames.tick()
   expect(frameTicks()).toBe(1)
+})
+
+async function openCrossingPair() {
+  const { display, views } = page()
+  display.onOpen = (output) => {
+    output.allowLifecycle = true
+  }
+  const secondary = page().attachSecondary()
+  await open(CONTROL)
+  await open(MARKER)
+  const controlHost = views.mountOf(WINDOW_ID)! as unknown as FakeElement
+  controlHost.focus()
+  return { secondary, controlHost }
+}
+
+function pressAndLeave(host: FakeElement) {
+  host.dispatchEvent(new FakeEvent('pointerdown', { clientX: 4, clientY: 4, buttons: 1 }))
+  host.dispatchEvent(new FakeEvent('pointerleave', { clientX: 80, clientY: 80, buttons: 1 }))
+}
+
+test('hiding Main with B visible allows unlink and repaints on Main without tearing down outputs', async () => {
+  const { h, proof, views } = page()
+  const { secondary } = await openCrossingPair()
+  h.deliver({
+    type: WorkerOutType.SurfaceTreeCommit,
+    commitId: 100,
+    group: 1,
+    updates: [
+      makeShmCommit(64, 64, {
+        surfaceId: CONTROL,
+        commitSeq: 2,
+        subsurfacesAbove: [{ surfaceId: CHILD, link: 1, incarnation: 1, x: 4, y: 4 }],
+      }),
+      makeShmCommit(8, 8, { surfaceId: CHILD }),
+    ],
+  })
+  await h.flush()
+  expect(await proof.move('B')).toBe(true)
+  expect(views.registered(SECOND_WINDOW, views.mountOf(SECOND_WINDOW)!)).toBe(secondary.dest.id)
+
+  const mainDoc = h.overlay.ownerDocument as unknown as { visibilityState: string }
+  mainDoc.visibilityState = 'hidden'
+  expect(secondary.doc.visibilityState).toBe('visible')
+
+  h.deliver({
+    type: WorkerOutType.SubsurfaceRemoved,
+    connectionGen: 1,
+    subsurface: { surfaceId: CHILD, incarnation: 1, link: 1 },
+  })
+  await h.flush()
+  await send(101, makeShmCommit(64, 64, { surfaceId: CONTROL, commitSeq: 3 }))
+  await send(102, makeShmCommit(64, 64, { surfaceId: MARKER, commitSeq: 2 }))
+
+  expect(h.errors).toEqual([])
+  expect(proof.read().roots).toBe(2)
+  expect(views.registered(WINDOW_ID, views.mountOf(WINDOW_ID)!)).toBe(MAIN_OUTPUT)
+  expect(views.registered(SECOND_WINDOW, views.mountOf(SECOND_WINDOW)!)).toBe(secondary.dest.id)
+
+  mainDoc.visibilityState = 'visible'
+  await send(103, makeShmCommit(64, 64, { surfaceId: CONTROL, commitSeq: 4 }))
+  await send(104, makeShmCommit(64, 64, { surfaceId: MARKER, commitSeq: 3 }))
+
+  expect(h.errors).toEqual([])
+  expect(proof.read().roots).toBe(2)
+  expect(page().hit(views.mountOf(WINDOW_ID)!, 4, 4)).toEqual([CONTROL])
+  expect(page().hit(views.mountOf(SECOND_WINDOW)!, 4, 4)).toEqual([MARKER])
+})
+
+test('releasing a pressed mouse button outside the root restores crossing eligibility', async () => {
+  const { proof, views } = page()
+  const { secondary, controlHost } = await openCrossingPair()
+
+  // Case 1: release happens outside the document (no doc pointerup), then move back with buttons === 0.
+  pressAndLeave(controlHost)
+  expect(await proof.move('B')).toBe(false)
+
+  controlHost.dispatchEvent(new FakeEvent('pointermove', { clientX: 5, clientY: 5, buttons: 0 }))
+  expect(await proof.move('B')).toBe(true)
+  expect(views.registered(SECOND_WINDOW, views.mountOf(SECOND_WINDOW)!)).toBe(secondary.dest.id)
+
+  // Case 2: release happens on the desktop body outside the root; crossing is immediately eligible.
+  pressAndLeave(controlHost)
+  expect(await proof.move('A')).toBe(false)
+
+  controlHost.ownerDocument.body.dispatchEvent(
+    new FakeEvent('pointerup', { clientX: 80, clientY: 80, buttons: 0 }),
+  )
+  expect(await proof.move('A')).toBe(true)
+  expect(views.registered(SECOND_WINDOW, views.mountOf(SECOND_WINDOW)!)).toBe(MAIN_OUTPUT)
 })

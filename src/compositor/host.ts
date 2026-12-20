@@ -46,6 +46,7 @@ import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
   type Rect,
+  type SubsurfaceLink,
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from './ports'
@@ -828,21 +829,9 @@ export class CompositorHost {
       case WorkerOutType.SurfaceTreeCommit:
         this.#finishCommit(msg.commitId, this.#applyTreeCommit(msg))
         return
-      case WorkerOutType.SubsurfaceRemoved: {
-        const key = surfaceKey(
-          msg.connectionGen,
-          msg.subsurface.surfaceId,
-          msg.subsurface.incarnation,
-        )
-        const previousRoot = this.#trees.placementOf(key).root
-        this.#trees.unlink(msg.connectionGen, msg.subsurface)
-        if (this.#stationary) {
-          if (previousRoot) this.#stationary.unlinked(previousRoot)
-          return
-        }
-        this.#fitRoots()
+      case WorkerOutType.SubsurfaceRemoved:
+        this.#removeSubsurface(msg.connectionGen, msg.subsurface)
         return
-      }
       case WorkerOutType.SurfaceRetired: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
         const previousRoot = this.#trees.placementOf(key).root
@@ -883,6 +872,17 @@ export class CompositorHost {
         this.#onError?.(msg.message)
         return
     }
+  }
+
+  #removeSubsurface(connectionGen: number, subsurface: SubsurfaceLink): void {
+    const key = surfaceKey(connectionGen, subsurface.surfaceId, subsurface.incarnation)
+    const previousRoot = this.#trees.placementOf(key).root
+    this.#trees.unlink(connectionGen, subsurface)
+    if (!this.#stationary) {
+      this.#fitRoots()
+      return
+    }
+    if (previousRoot) this.#stationary.unlinked(previousRoot)
   }
 
   #applyCursor(payload: CursorImagePayload): void {

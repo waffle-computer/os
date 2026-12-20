@@ -14,10 +14,13 @@ import {
   CLIENT,
   commit,
   createSurface,
+  destroyToplevel,
+  destroyXdgSurface,
   draw,
   getToplevel,
   getXdgSurface,
   Id,
+  leave,
   makeSubsurface,
   place,
   setDesync,
@@ -125,12 +128,29 @@ function hits(host: HTMLElement) {
   return [hit(host, 3, 3), hit(host, 8, 3), hit(host, 10, 10), hit(host, 11, 10)]
 }
 
-test('refused 10+13 keeps the installed crop, hits and newer 15 and forces two full uploads', async () => {
-  const { h, display, views, proof, replies } = page()
+async function withGate(run: (gate: ReadGate) => Promise<void>) {
+  const { h } = page()
   const gate = createReadGate(h.receive, { stationary: true, webGpuCapable: false })
   page().onReply = (message) => queueMicrotask(() => gate.session.handleMessage(message))
   try {
     await open(gate)
+    await run(gate)
+  } finally {
+    gate.dispose()
+  }
+}
+
+async function waitCommitDone(gate: ReadGate, commitId: number, label: string) {
+  const { replies } = page()
+  await gate.waitFor(
+    () => replies.some((m) => m.type === WorkerInType.CommitDone && m.commitId === commitId),
+    label,
+  )
+}
+
+test('refused 10+13 keeps the installed crop, hits and newer 15 and forces two full uploads', async () => {
+  await withGate(async (gate) => {
+    const { h, display, views, proof, replies } = page()
     const host = views.mountOf(WINDOW_ID)!
     const output = display.outputs[0]!
     const canvas = output.canvas!
@@ -167,7 +187,76 @@ test('refused 10+13 keeps the installed crop, hits and newer 15 and forces two f
     expect(output.uploads.at(-1)!.every(({ frame }) => !frame.packedRects)).toBe(true)
     expect(hits(host)).toEqual([[Id.Parent], [CHILD], [SIBLING], [Id.Parent]])
     expect(Array.from(output.sequences.values())).toEqual([3, 3, 2])
-  } finally {
-    gate.dispose()
-  }
+  })
+})
+
+test('destroying a child role during a wide read refreshes surviving owners without onError', async () => {
+  await withGate(async (gate) => {
+    const { h, display, views, replies } = page()
+    const host = views.mountOf(WINDOW_ID)!
+    const output = display.outputs[0]!
+    gate.hold(WIDE)
+    await gate.send(CLIENT, patch(Id.Parent, ROOT_BUFFER))
+    await gate.reading(1)
+
+    await gate.send(CLIENT, [leave(Id.ChildSub)])
+    gate.release(WIDE)
+    await waitCommitDone(gate, 3, 'obsolete commit acknowledged')
+
+    expect(h.errors).toEqual([])
+    expect(replies).toEqual([
+      { type: WorkerInType.SurfaceFullRefresh, ...inputTarget(gate.emitted, Id.Parent) },
+      { type: WorkerInType.CommitDone, commitId: 3 },
+    ])
+    expect(hits(host)).toEqual([[Id.Parent], [Id.Parent], [SIBLING], [SIBLING]])
+
+    await gate.send(CLIENT, patch(Id.Parent, ROOT_BUFFER))
+    await waitCommitDone(gate, 4, 'subsequent parent repaint')
+    expect(h.errors).toEqual([])
+    expect(output.uploads.at(-1)![0]!.frame.pixels.byteLength).toBe(WIDE * WIDE * BYTES_PER_PIXEL)
+  })
+})
+
+test('destroying the toplevel during a wide read acknowledges cleanly without refresh or onError', async () => {
+  await withGate(async (gate) => {
+    const { h, replies } = page()
+    gate.hold(WIDE)
+    await gate.send(CLIENT, patch(Id.Parent, ROOT_BUFFER))
+    await gate.reading(1)
+
+    await gate.send(CLIENT, [destroyToplevel(Id.ParentRole), destroyXdgSurface(XDG)])
+    gate.release(WIDE)
+    await waitCommitDone(gate, 3, 'obsolete toplevel commit acknowledged')
+
+    expect(h.errors).toEqual([])
+    expect(replies).toEqual([{ type: WorkerInType.CommitDone, commitId: 3 }])
+  })
+})
+
+test('a fresh child linked before its first buffer installs on its first independent desync draw', async () => {
+  await withGate(async (gate) => {
+    const { h, display, views } = page()
+    const host = views.mountOf(WINDOW_ID)!
+    const output = display.outputs[0]!
+    const FRESH = 50
+    const FRESH_SUB = 51
+    const FRESH_BUFFER = 52
+
+    await gate.send(CLIENT, [
+      createSurface(FRESH),
+      xrgb(FRESH_BUFFER, TINY),
+      makeSubsurface(FRESH_SUB, FRESH, Id.Parent),
+      place(FRESH_SUB, 8, 4),
+      commit(Id.Parent),
+    ])
+    await waitCommitDone(gate, 3, 'parent commit linking undrawn child')
+    expect(h.errors).toEqual([])
+    expect(page().hit(host, 8, 4)).toEqual([Id.Parent])
+
+    await gate.send(CLIENT, [setDesync(FRESH_SUB)].concat(draw(FRESH, FRESH_BUFFER)))
+    await waitCommitDone(gate, 4, 'desync child first draw')
+    expect(h.errors).toEqual([])
+    expect(output.decisions.at(-1)!.map((layer) => [layer.x, layer.y])).toContainEqual([8, 4])
+    expect(page().hit(host, 8, 4)).toEqual([FRESH])
+  })
 })

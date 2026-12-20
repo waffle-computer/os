@@ -124,14 +124,15 @@ export function concealFrame(
       parking.insertBefore(mount, next?.parentNode === parking ? next : null)
     frame.remove()
   }
-  const attached = () => {
-    if (doc.defaultView?.document !== doc || doc.visibilityState !== VISIBLE) return false
+  const owned = () => {
+    if (doc.defaultView?.document !== doc || doc.defaultView.closed) return false
     if (layer.parentElement !== stage || layer.ownerDocument !== doc || !layer.isConnected)
       return false
     return (
       frame.parentElement === layer && body.parentElement === frame && mount.parentElement === body
     )
   }
+  const attached = () => owned() && doc.visibilityState === VISIBLE
   const current = () => {
     if (!attached() || doc.defaultView?.getComputedStyle(layer).visibility !== VISIBLE) return false
     const origin = layer.getBoundingClientRect()
@@ -151,7 +152,7 @@ export function concealFrame(
     nodes.view = view
     writeFrame(nodes, view, null)
     layer.insertBefore(frame, before)
-    if (current()) return { nodes, attached, current, discard }
+    if (current()) return { nodes, attached, current, owned, discard }
     discard()
     return null
   } catch (error) {

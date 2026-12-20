@@ -279,10 +279,7 @@ export class FrameView {
         const frame = this.#frames.get(view.id)
         if (this.#lifetime.aborted || this.#presentation !== presentation) return false
         return (
-          frame === placed.nodes &&
-          !mount.hidden &&
-          this.mounted(view.id, mount) &&
-          placed.current()
+          frame === placed.nodes && !mount.hidden && this.mounted(view.id, mount) && placed.owned()
         )
       },
     }

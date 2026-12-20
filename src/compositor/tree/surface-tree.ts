@@ -12,9 +12,11 @@ import { NO_LINK, type Rect, type SubsurfaceLink, type SubsurfaceSnapshot } from
 import {
   CommitFrame,
   prepareHost,
+  StageStatus,
   stageTree,
   type CommitFrameValue,
   type StagedTree,
+  type StageResult,
   type TreeDecision,
   type TreeUpdate,
 } from './surface-tree-stage'
@@ -22,9 +24,11 @@ import { connectionPrefix, surfaceKey } from '../surface-turns'
 
 export {
   CommitFrame,
+  StageStatus,
   type CommitFrameValue,
   type PreparedTree,
   type StagedTree,
+  type StageResult,
 } from './surface-tree-stage'
 
 /** Where a surface is on the page. */
@@ -138,6 +142,7 @@ function sameGeometry(a: Rect | null, b: Rect | null): boolean {
  */
 export class SurfaceTrees<Root> {
   readonly #nodes = new Map<string, SurfaceNode<Root>>()
+  readonly #retired = new Set<string>()
   /** The roots of trees that changed since the last `fit`. */
   readonly #unfitted = new Set<SurfaceNode<Root>>()
   readonly #place: Place<Root>
@@ -147,12 +152,18 @@ export class SurfaceTrees<Root> {
     this.#place = place
   }
 
-  /** Snapshot the dependencies now. Fork the affected tree only once the update is selected. */
-  stage(updates: readonly TreeUpdate[]): StagedTree<Root> | null {
-    return stageTree(this.#nodes, updates, () => {
+  /** Snapshot the dependencies now, distinguishing obsolete topology from malformed input. */
+  stageResult(updates: readonly TreeUpdate[]): StageResult<Root> {
+    return stageTree(this.#nodes, this.#retired, updates, () => {
       const tree = new SurfaceTrees<Root>(() => {})
       return { tree, nodes: tree.#nodes }
     })
+  }
+
+  /** Snapshot the dependencies now. Fork the affected tree only once the update is selected. */
+  stage(updates: readonly TreeUpdate[]): StagedTree<Root> | null {
+    const result = this.stageResult(updates)
+    return result.status === StageStatus.Ready ? result.stage : null
   }
 
   /** Change the host of the installed tree without reopening it or running layout. */
@@ -162,7 +173,18 @@ export class SurfaceTrees<Root> {
 
   /** The surface exists until `forget`. */
   announce(key: string): void {
+    this.#retired.delete(key)
     this.#ensure(key).announced = true
+  }
+
+  isRetired(key: string): boolean {
+    return this.#retired.has(key)
+  }
+
+  hasClosedRetainedRoot(key: string): boolean {
+    const retained = this.#nodes.get(key)?.retainedRoot
+    if (!retained) return false
+    return this.#retired.has(retained) || this.#nodes.get(retained)?.closed === true
   }
 
   placementOf(key: string): Placement<Root> {
@@ -239,6 +261,7 @@ export class SurfaceTrees<Root> {
 
   /** The surface is gone: it shows nowhere any more, and no commit that names it is to come. */
   forget(key: string): void {
+    this.#retired.add(key)
     const node = this.#nodes.get(key)
     if (!node) return
     this.#detach(node)
@@ -250,6 +273,9 @@ export class SurfaceTrees<Root> {
     const prefix = connectionPrefix(connectionGen)
     for (const key of Array.from(this.#nodes.keys())) {
       if (key.startsWith(prefix)) this.#nodes.delete(key)
+    }
+    for (const key of Array.from(this.#retired)) {
+      if (key.startsWith(prefix)) this.#retired.delete(key)
     }
   }
 

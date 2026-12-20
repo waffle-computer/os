@@ -39,6 +39,7 @@ const PointerEventName = {
   Leave: 'pointerleave',
   Wheel: 'wheel',
   PageHide: 'pagehide',
+  Blur: 'blur',
 } as const
 
 function isLiveDocument(doc: Document, hiding: WeakSet<Document>): boolean {
@@ -362,7 +363,14 @@ export class SurfaceInput {
     // The client scrolls its own content, and the browser cancels every touch that it pans with.
     element.style.touchAction = 'none'
     // `pointerover` also fires for a still pointer when the canvas under it changes.
-    this.#on(PointerEventName.Over, (event) => void this.#updateFocus(event, isHeld(event)), ignore)
+    this.#on(
+      PointerEventName.Over,
+      (event) => {
+        if (!isHeld(event)) this.#pressed = false
+        void this.#updateFocus(event, isHeld(event))
+      },
+      ignore,
+    )
     this.#on(PointerEventName.Move, this.#pointerMove, this.#touchMove)
     this.#on(PointerEventName.Down, this.#pointerDown, this.#touchDown)
     this.#on(PointerEventName.Up, this.#pointerUp, this.#touchUp)
@@ -374,10 +382,30 @@ export class SurfaceInput {
       this.#touchCancel,
     )
     this.#on(PointerEventName.Leave, () => void this.#setFocus(null), ignore)
-    element.addEventListener(PointerEventName.Wheel, this.#wheel, {
-      passive: true,
-      signal: this.#lifetime.signal,
-    })
+    const signal = this.#lifetime.signal
+    element.addEventListener(PointerEventName.Wheel, this.#wheel, { passive: true, signal })
+    const doc = element.ownerDocument
+    doc.addEventListener(
+      PointerEventName.Up,
+      (event) => {
+        if (event.pointerType !== TOUCH_POINTER && !isHeld(event)) this.#pressed = false
+      },
+      { capture: true, signal },
+    )
+    doc.addEventListener(
+      PointerEventName.Cancel,
+      (event) => {
+        if (event.pointerType !== TOUCH_POINTER) this.#pressed = false
+      },
+      { capture: true, signal },
+    )
+    doc.defaultView?.addEventListener(
+      PointerEventName.Blur,
+      () => {
+        this.#pressed = false
+      },
+      { signal },
+    )
   }
 
   get element(): HTMLElement {
@@ -426,6 +454,7 @@ export class SurfaceInput {
   }
 
   retire(): void {
+    this.#pressed = false
     this.leave()
     this.loseTouches()
     this.#lifetime.abort()
@@ -515,7 +544,9 @@ export class SurfaceInput {
   }
 
   readonly #pointerMove = (event: PointerEvent): void => {
-    this.#track(event, isHeld(event), {
+    const held = isHeld(event)
+    if (!held) this.#pressed = false
+    this.#track(event, held, {
       utimeUs: eventMicroseconds(event.timeStamp),
       dx: event.movementX,
       dy: event.movementY,
@@ -659,8 +690,10 @@ export class SurfaceInput {
   }
 
   readonly #wheel = (event: WheelEvent): void => {
-    if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && isHeld(event))) return
-    if (!this.#track(event, isHeld(event))) return
+    const held = isHeld(event)
+    if (!held) this.#pressed = false
+    if (!this.#surfaces.acceptsInput() || (this.#awaitsPress && held)) return
+    if (!this.#track(event, held)) return
     this.#scroll(event, WlPointerAxis.VerticalScroll, event.deltaY)
     this.#scroll(event, WlPointerAxis.HorizontalScroll, event.deltaX)
   }

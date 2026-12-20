@@ -13,10 +13,15 @@ const LINK = { surfaceId: 13, incarnation: 1, link: 1, x: 1, y: 2 }
 const root = (commitSeq: number, x = 1) =>
   makeShmCommit(8, 8, { commitSeq, subsurfacesAbove: [{ ...LINK, x }] })
 const child = (commitSeq: number) => makeShmCommit(2, 2, { commitSeq, surfaceId: 13 })
+const scope = globalThis as typeof globalThis & {
+  __stationary?: { read(): { events: unknown[] } }
+  __stationaryEnabled?: boolean
+}
 const cleanups: (() => void)[] = []
 afterEach(() => {
   while (cleanups.length) cleanups.pop()!()
-  delete (globalThis as typeof globalThis & { __stationary?: unknown }).__stationary
+  delete scope.__stationary
+  delete scope.__stationaryEnabled
 })
 
 function harness() {
@@ -117,4 +122,33 @@ test('a refused replacement or stale registration keeps the last accepted hit tr
   expect(trees.hitTest(ROOT, 5, 2)?.key).toBe(CHILD)
   expect(trees.hitTest(ROOT, 1, 2)?.key).toBe(ROOT)
   expect(calls.slice(7)).toEqual(['stage', 'applied'])
+})
+
+test('proof global is absent by default, bounded when enabled, and cleaned up without clobbering a newer instance', async () => {
+  const defaultRun = harness()
+  await defaultRun.owner.commit(1, [root(1), child(1)])
+  expect('__stationary' in scope).toBe(false)
+  defaultRun.owner.dispose()
+
+  scope.__stationaryEnabled = true
+  const first = harness()
+  const firstProof = scope.__stationary
+  expect(firstProof).toBeDefined()
+  for (let seq = 1; seq <= 200; seq++) {
+    await first.owner.commit(seq, [root(seq), child(seq)])
+  }
+  const bounded = firstProof!.read().events
+  expect(bounded.length).toBeLessThanOrEqual(512)
+  expect(bounded.length).toBe(512)
+
+  const second = harness()
+  const secondProof = scope.__stationary
+  expect(secondProof).toBeDefined()
+  expect(secondProof).not.toBe(firstProof)
+
+  first.owner.dispose()
+  expect(scope.__stationary).toBe(secondProof)
+
+  second.owner.dispose()
+  expect('__stationary' in scope).toBe(false)
 })

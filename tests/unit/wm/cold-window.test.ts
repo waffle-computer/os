@@ -3,6 +3,7 @@ import {
   DEFAULT_VIEWPORT,
   LayoutMode,
   MAIN_OUTPUT,
+  ShellMode,
   WindowStateFlag,
   WmCommandKind,
   type WmFrame,
@@ -260,5 +261,35 @@ describe('stationary cold Wayland admission', () => {
     engine.frame.flush()
     expect(engine.prepareCold(MARKER)).toBeNull()
     expect(engine.prepareCold({ ...CONTROL, output: 'other' })).toBeNull()
+  })
+
+  test('committing a prepared cold window preserves disabled console availability', () => {
+    const { engine } = createEngine()
+    const prepared = engine.prepareCold(CONTROL)!
+    engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available: false }])
+    expect(prepared.current()).toBe(true)
+    prepared.commit()
+    engine.run([
+      { kind: WmCommandKind.SetShell, shell: ShellMode.Console },
+      { kind: WmCommandKind.FocusAdjacent, delta: 1 },
+    ])
+    engine.frame.flush()
+    expect(engine.frame.get().consoleFocused).toBe(false)
+    expect(engine.focusedId).toBe(CONTROL.id)
+  })
+
+  test('document visibility gates cold admission but not post-promotion ownership', () => {
+    const { h } = desktop()
+    const host = parked(h)
+    h.doc.visibilityState = 'hidden'
+    expect(h.views.reserveCold(CONTROL, host)).toBeNull()
+    h.doc.visibilityState = 'visible'
+    const admitted = h.views.reserveCold(CONTROL, host)!
+    host.hidden = false
+    expect(admitted.commit()).toBe(true)
+    h.doc.visibilityState = 'hidden'
+    expect(admitted.current()).toBe(true)
+    expect(h.views.registered(CONTROL.id, host)).toBe(MAIN_OUTPUT)
+    h.abort.abort()
   })
 })

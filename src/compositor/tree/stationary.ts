@@ -5,15 +5,16 @@ import {
   type MoveRefusalValue,
   type SurfaceDestination,
 } from './relocate'
-import type {
-  DisplayHost,
-  DisplayHostShmFrame,
-  SoftwareBatch,
-  SoftwareImage,
-  SoftwareOutput,
+import {
+  stationarySession,
+  type DisplayHost,
+  type DisplayHostShmFrame,
+  type SoftwareBatch,
+  type SoftwareImage,
+  type SoftwareOutput,
 } from '../../session/wayland'
 import { WAYLAND_CANVAS_CLASS } from '../mounted-surface'
-import { CommitFrame, type FittedRoot, type SurfaceTrees } from './surface-tree'
+import { CommitFrame, StageStatus, type FittedRoot, type SurfaceTrees } from './surface-tree'
 import type { InputTarget, SurfaceCommitPayload } from '../worker-protocol'
 import { surfaceKey } from '../surface-turns'
 
@@ -76,15 +77,33 @@ function arrived(payload: Payload) {
 const MAIN = 'A'
 const CHILD = 'B'
 const MARKER = 10
+const MAX_PROOF_EVENTS = 512
+
+interface StationaryProofHandle {
+  open(): Promise<void>
+  move(side: string, refuse?: MoveRefusalValue): Promise<boolean>
+  arm(): void
+  release(): void
+  read(): Record<string, unknown>
+}
+
+type ProofScope = typeof globalThis & {
+  __stationary?: StationaryProofHandle
+  __openProofDesk?: () => Promise<void>
+}
 
 export class StationaryProof {
-  readonly events: unknown[] = []
+  readonly #enabled: boolean
+  readonly #events: unknown[] = []
+  readonly #handle?: StationaryProofHandle
   #armed = false
   #gate?: ReturnType<typeof Promise.withResolvers<void>>
   active = 0
   draining = 0
   moving = false
   constructor(outputs: ReadonlyMap<string, Output>, route?: Crossing) {
+    this.#enabled = stationarySession()
+    if (!this.#enabled) return
     const move = async (side: string, refuse?: MoveRefusalValue) => {
       if (!route || this.moving || (side !== MAIN && side !== CHILD)) return false
       const target = route.output(side === CHILD)
@@ -94,35 +113,37 @@ export class StationaryProof {
       this.active++
       try {
         const ok = await marker.move(route, target, refuse)
-        this.events.push({ op: ok ? Step.Moved : Step.Transfer, root: MARKER, output: target.id })
+        this.record({ op: ok ? Step.Moved : Step.Transfer, root: MARKER, output: target.id })
         return ok
       } finally {
         this.moving = false
         this.active--
       }
     }
-    Object.assign(globalThis, {
-      __stationary: {
-        open: () =>
-          (
-            globalThis as typeof globalThis & { __openProofDesk: () => Promise<void> }
-          ).__openProofDesk(),
-        move,
-        arm: () => {
-          this.#armed = true
-        },
-        release: () => this.release(),
-        read: () => ({
-          ...route?.snapshot(),
-          moving: this.moving,
-          events: this.events,
-          held: Boolean(this.#gate),
-          active: this.active + this.draining,
-          roots: outputs.size,
-          images: Array.from(outputs.values()).reduce((n, r) => n + r.content.size, 0),
-        }),
+    const handle: StationaryProofHandle = {
+      open: () => (globalThis as ProofScope).__openProofDesk!(),
+      move,
+      arm: () => {
+        this.#armed = true
       },
-    })
+      release: () => this.release(),
+      read: () => ({
+        ...route?.snapshot(),
+        moving: this.moving,
+        events: this.#events.slice(),
+        held: Boolean(this.#gate),
+        active: this.active + this.draining,
+        roots: outputs.size,
+        images: Array.from(outputs.values()).reduce((n, r) => n + r.content.size, 0),
+      }),
+    }
+    this.#handle = handle
+    ;(globalThis as ProofScope).__stationary = handle
+  }
+  record(event: unknown) {
+    if (!this.#enabled) return
+    if (this.#events.length >= MAX_PROOF_EVENTS) this.#events.shift()
+    this.#events.push(event)
   }
   hold(updates: readonly Payload[]) {
     if (!this.#armed || updates.length < 2) return
@@ -133,6 +154,12 @@ export class StationaryProof {
   release() {
     this.#gate?.resolve()
     this.#gate = undefined
+  }
+  dispose() {
+    this.release()
+    if (!this.#handle) return
+    const scope = globalThis as ProofScope
+    if (scope.__stationary === this.#handle) delete scope.__stationary
   }
 }
 
@@ -150,6 +177,7 @@ class Output {
   #tail = Promise.resolve()
   #fit?: Fit
   #registration?: Registration
+  #closed = false
   constructor(ports: Ports, proof: StationaryProof, root: Payload, host: HTMLElement) {
     this.root = root
     this.host = host
@@ -213,6 +241,18 @@ class Output {
     this.content.set(key, content)
     return content
   }
+  #prepareOrThrow(stage: Stage, initialTopology: AbortSignal, fallback: string): Candidate {
+    const prepared = stage.prepare()
+    if (prepared) return prepared
+    if (initialTopology.aborted) throw new TopologyCancelled('Topology superseded')
+    throw Error(fallback)
+  }
+  #commitContext(commitId: number, updates: readonly Payload[]) {
+    const ids = updates.map((u) => u.surfaceId)
+    const log = (op: StepName) =>
+      this.#proof.record({ op, root: this.root.surfaceId, ids, commitId })
+    return { log, initialTopology: this.#topology.signal }
+  }
   async #presentStaged(
     output: SoftwareOutput,
     stage: Stage,
@@ -222,11 +262,7 @@ class Output {
     onInstalled: (cold: boolean) => void,
   ): Promise<boolean> {
     try {
-      const prepared = stage.prepare()
-      if (!prepared) {
-        const message = initialTopology.aborted ? 'Topology superseded' : 'Obsolete proposal'
-        throw initialTopology.aborted ? new TopologyCancelled(message) : Error(message)
-      }
+      const prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete proposal')
       const cold = await this.#present(output, prepared, batch, onInstalled)
       const fit = prepared.fitted
       if (fit) this.#ports.applied(updates, fit)
@@ -235,12 +271,24 @@ class Output {
       if (!output.retired.aborted) await batch?.discard()
     }
   }
+  async #runOpen<T>(fn: (output: SoftwareOutput) => Promise<T>): Promise<T> {
+    try {
+      return await this.#run(fn)
+    } catch (error) {
+      if (this.#closed && !(error instanceof TopologyCancelled))
+        throw new TopologyCancelled('Output closed')
+      throw error
+    }
+  }
+  async #abortIfClosed(batch?: SoftwareBatch): Promise<void> {
+    if (!this.#closed) return
+    await batch?.discard().catch(() => {})
+    throw new TopologyCancelled('Output closed')
+  }
   async submit(commitId: number, updates: readonly Payload[], stage: Stage): Promise<boolean> {
-    const ids = updates.map((u) => u.surfaceId)
-    const log = (op: StepName) =>
-      this.#proof.events.push({ op, root: this.root.surfaceId, ids, commitId })
-    const initialTopology = this.#topology.signal
-    const batch = await this.#run((output) => this.#upload(output, updates))
+    const { log, initialTopology } = this.#commitContext(commitId, updates)
+    const batch = await this.#runOpen((output) => this.#upload(output, updates))
+    await this.#abortIfClosed(batch)
     this.lifetime.signal.throwIfAborted()
     log(Step.Staged)
     const pause = this.#proof.hold(updates)
@@ -248,28 +296,26 @@ class Output {
       log(Step.Held)
       await pause
     }
+    await this.#abortIfClosed(batch)
     const hasFrameCallbacks = updates.some((p) => p.hasFrameCallbacks)
     const onInstalled = (cold: boolean) => {
       log(Step.Installed)
       if (cold && hasFrameCallbacks) this.#ports.coldFramePresented?.(updates)
     }
-    const cold = await this.#run((output) =>
+    const cold = await this.#runOpen((output) =>
       this.#presentStaged(output, stage, initialTopology, updates, batch, onInstalled),
     )
     log(Step.Done)
     return cold && hasFrameCallbacks
   }
   async retainUpdate(commitId: number, updates: readonly Payload[], stage: Stage) {
-    const ids = updates.map((u) => u.surfaceId)
-    const log = (op: StepName) =>
-      this.#proof.events.push({ op, root: this.root.surfaceId, ids, commitId })
-    await this.#run(async (output) => {
+    const { log, initialTopology } = this.#commitContext(commitId, updates)
+    await this.#runOpen(async (output) => {
       const batch = await this.#upload(output, updates)
       this.lifetime.signal.throwIfAborted()
       log(Step.Staged)
       try {
-        const prepared = stage.prepare()
-        if (!prepared) throw Error('Obsolete unplaced proposal')
+        const prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete unplaced proposal')
         if (batch) await output.retain(batch)
         if (!prepared.promote()) throw Error('Stale unplaced geometry')
         log(Step.Retained)
@@ -304,7 +350,7 @@ class Output {
       canvas.dataset.surface = String(this.root.surfaceId)
       canvas.className = WAYLAND_CANVAS_CLASS
       this.#committedImages = new Set(layers.map((layer) => layer.image))
-      this.#proof.events.push({ op: Step.Unlinked, root: this.root.surfaceId })
+      this.#proof.record({ op: Step.Unlinked, root: this.root.surfaceId })
     }
     try {
       await output.present({ host, signal, current, installed }, layers)
@@ -318,7 +364,7 @@ class Output {
     void this.#run(work)
       .catch((error) => {
         if (this.lifetime.signal.aborted || ignore?.aborted) return
-        this.#proof.events.push({ op: Step.Failed, error: String(error) })
+        this.#proof.record({ op: Step.Failed, error: String(error) })
         this.#stop(error)
       })
       .finally(() => {
@@ -349,7 +395,7 @@ class Output {
       }
       this.lifetime.signal.throwIfAborted()
       await output.retire(content.image)
-      this.#proof.events.push({
+      this.#proof.record({
         op: Step.Retired,
         root: this.root.surfaceId,
         id: content.surfaceId,
@@ -423,6 +469,7 @@ class Output {
       return cold
     } catch (error) {
       if (consumed) this.#stop(error)
+      if (!consumed && this.#closed) throw new TopologyCancelled('Output closed')
       if (!consumed && topology.aborted && !this.lifetime.signal.aborted)
         throw new TopologyCancelled('Topology superseded')
       throw error
@@ -475,6 +522,7 @@ class Output {
     }).catch(() => false)
   }
   async close() {
+    this.#closed = true
     this.#destinationWatch?.abort()
     this.#topology.abort()
     this.lifetime.abort()
@@ -506,11 +554,11 @@ export class Stationary {
       return await this.#apply(commitId, updates)
     } catch (error) {
       if (error instanceof TopologyCancelled) {
-        this.#proof.events.push({ op: Step.Cancelled, commitId })
+        this.#proof.record({ op: Step.Cancelled, commitId })
         this.#ports.cancelled?.(updates)
         return false
       }
-      this.#proof.events.push({ op: Step.Failed, commitId, error: String(error) })
+      this.#proof.record({ op: Step.Failed, commitId, error: String(error) })
       this.#ports.failed(updates, error)
       return false
     } finally {
@@ -519,10 +567,15 @@ export class Stationary {
   }
   async #apply(commitId: number, updates: readonly Payload[]): Promise<boolean> {
     const trees = this.#ports.trees
-    for (const p of updates) trees.announce(keyOf(p))
+    for (const p of updates) {
+      const id = keyOf(p)
+      if (!trees.isRetired(id)) trees.announce(id)
+    }
     const arrivals = updates.map(arrived)
-    const stage = trees.stage(arrivals)
-    if (!stage) throw Error('Invalid tree commit')
+    const staged = trees.stageResult(arrivals)
+    if (staged.status === StageStatus.Obsolete) throw new TopologyCancelled('Obsolete topology')
+    if (staged.status !== StageStatus.Ready) throw Error('Invalid tree commit')
+    const { stage } = staged
     const key = stage.rootKey
     let output = key && this.#outputs.get(key)
     if (!output && !updates.some((p) => p.pixels)) {
@@ -537,6 +590,9 @@ export class Stationary {
       if (owner) {
         await owner.retainUpdate(commitId, updates, stage)
         return false
+      }
+      if (update && trees.hasClosedRetainedRoot(keyOf(update))) {
+        throw new TopologyCancelled('Retained root closed')
       }
       throw Error('No owner for software commit')
     }
@@ -578,7 +634,7 @@ export class Stationary {
     void output
       .close()
       .catch((error) => {
-        this.#proof.events.push({ op: Step.Failed, error: String(error) })
+        this.#proof.record({ op: Step.Failed, error: String(error) })
         this.#ports.stop(error)
       })
       .finally(() => {
@@ -587,5 +643,6 @@ export class Stationary {
   }
   dispose() {
     for (const key of this.#outputs.keys()) this.close(key)
+    this.#proof.dispose()
   }
 }

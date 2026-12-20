@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from 'bun:test'
-import { CommitFrame, SurfaceTrees } from '../../../src/compositor/tree/surface-tree'
+import { CommitFrame, StageStatus, SurfaceTrees } from '../../../src/compositor/tree/surface-tree'
 import type { TreeUpdate } from '../../../src/compositor/tree/surface-tree-stage'
 import { surfaceKey } from '../../../src/compositor/surface-turns'
 
@@ -204,7 +204,7 @@ test('invalid membership, geometry, identity and a missing frame cannot change t
   ).toBeNull()
   expect(trees.stage([update(10, 2, { subsurfacesAbove: [{ ...LEFT, x: Infinity }] })])).toBeNull()
   expect(
-    trees.stage([update(10, 2, { subsurfacesAbove: [{ ...LEFT, incarnation: 2 }] })]),
+    trees.stage([update(10, 2, { subsurfacesAbove: [{ ...LEFT, incarnation: 0 }] })]),
   ).toBeNull()
   expect(trees.stage([update(10, 2, { surfaceIncarnation: 2 })])).toBeNull()
   expect(trees.stage([{ ...parent(2), frame: CommitFrame.Missing }])).toBeNull()
@@ -251,4 +251,40 @@ test('duplicate link identities, overflowing coordinates and oversized groups fa
   })
   expect(trees.stage([update(10, 2, { subsurfacesAbove: children })])).toBeNull()
   expect(trees.hitTest(ROOT, 10, 39)?.key).toBe(CHILD)
+})
+
+test('stageResult separates obsolete unlink, retirement and root closure from malformed input', () => {
+  open()
+  trees.unlink(1, LEFT)
+  expect(trees.stageResult([parent(2)]).status).toBe(StageStatus.Obsolete)
+  expect(
+    trees.stageResult([update(10, 2, { subsurfacesAbove: [{ ...LEFT, x: Infinity }] })]).status,
+  ).toBe(StageStatus.Invalid)
+
+  trees.forget(SIBLING)
+  expect(trees.stageResult([update(10, 2, { subsurfacesAbove: [RIGHT] })]).status).toBe(
+    StageStatus.Obsolete,
+  )
+
+  trees.closeRoot(ROOT)
+  expect(trees.stageResult([update(10, 2)]).status).toBe(StageStatus.Obsolete)
+})
+
+test('a fresh undrawn child linked in a parent commit is reversible until promoted and then accepts independent draws', () => {
+  open()
+  const FRESH = key(20)
+  const link = { surfaceId: 20, incarnation: 1, link: 5, x: 20, y: 20 }
+  const rolledBack = prepare(update(10, 2, { subsurfacesAbove: [LEFT, RIGHT, link] }))
+  rolledBack.rollback()
+  expect(trees.isLive(FRESH)).toBe(false)
+
+  const committed = prepare(update(10, 2, { subsurfacesAbove: [LEFT, RIGHT, link] }))
+  expect(committed.promote()).toBe(true)
+  expect(trees.hitTest(ROOT, 21, 21)?.key).toBe(ROOT)
+
+  trees.announce(FRESH)
+  const firstDraw = trees.stage([update(20, 1)])!
+  expect(firstDraw.rootKey).toBe(ROOT)
+  expect(firstDraw.prepare()?.promote()).toBe(true)
+  expect(trees.hitTest(ROOT, 21, 21)).toEqual({ key: FRESH, newestLink: 5, x: 1, y: 1 })
 })

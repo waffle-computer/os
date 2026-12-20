@@ -41,8 +41,15 @@ export class StationaryOutput implements SoftwareOutput {
   beforeInstall?: () => void
   afterStage?: () => void
 
-  async attach() {
-    throw Error('No export expected')
+  async attach(target: SoftwareTarget) {
+    if (!this.allowLifecycle) throw Error('No export expected')
+    this.target = target
+    target.signal.throwIfAborted()
+    if (!target.current()) throw Error('Stale destination')
+    const canvas = target.host.ownerDocument.createElement('canvas')
+    target.host.append(canvas)
+    this.canvas = canvas
+    target.installed(canvas)
   }
   async createImage() {
     return { id: ++this.#next }

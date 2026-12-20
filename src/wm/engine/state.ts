@@ -78,8 +78,7 @@ export class WmState {
     this.windows = next.windows
     this.outputs = next.outputs
     this.activeId = next.activeId
-    this.consoleAvailable = next.consoleAvailable
-    this.consoleActive = next.consoleActive
+    this.consoleActive &&= next.consoleActive
   }
 
   add(command: AddWindowCommand): boolean {
