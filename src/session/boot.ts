@@ -1,23 +1,35 @@
 import type { Runtime, RuntimeFilesystem } from '@waffle-os/runtime'
-import { imagePath, Mode, PYTHON, type Image, type Manifest } from './catalog'
+import { imagePath, type Image, type Manifest } from './catalog'
 import { rooted } from './disk'
-import type { Library } from './download'
 import { writeEtc } from './etc'
 import { checkMembership, inspect, readManifest, reusable } from './inventory'
 import { management, recover, selection } from './ownership'
 import { pendingPrograms } from './pending'
-import { publish, settle, type Scan } from './publisher'
+import { publish, reusablePayloads, settle, type Scan } from './publisher'
 import { prepare, storageInfo } from './storage'
 
-function previousLibrary(previous: Manifest, image: Image, scan: Scan): Library | undefined {
-  if (previous.archive !== image.archive.sha256) return
-  const files = previous.files.filter((file) => file.mode === Mode.Data)
-  if (
-    files.length !== image.archive.payloadFiles ||
-    !files.every((file) => scan.verified.has(file.path))
-  )
-    return
-  return { files }
+async function cachedUnitBytes(
+  fs: RuntimeFilesystem,
+  image: Image,
+  previous: Manifest,
+  scan: Scan,
+  reusedKeys: ReadonlySet<string>,
+): Promise<Map<string, Uint8Array>> {
+  const existingByUnit = new Map<string, Uint8Array>()
+  for (const unit of image.units) {
+    if (!unit.payloads.some((key) => !reusedKeys.has(key))) continue
+    const verified = scan.verified.get(unit.file.path)
+    if (!verified || !reusable(verified, unit.file)) continue
+    // A payload-only update needs a pending executable until the archive is published.
+    // Keep the verified local bytes for that fill instead of downloading the program again.
+    const path = imagePath(previous.generation) + verified.path
+    const bytes = await rooted(
+      fs,
+      async (root) => (await root.readFile(path, { maxBytes: unit.file.bytes })).bytes,
+    )
+    existingByUnit.set(unit.name, bytes)
+  }
+  return existingByUnit
 }
 
 async function upgrade(
@@ -27,25 +39,17 @@ async function upgrade(
   previous?: Manifest,
 ) {
   const scan = previous && (await rooted(fs, (root) => inspect(root, previous, signal)))
-  const unit = image.units.find((unit) => unit.name === PYTHON)
-  const library = unit && previous && scan && previousLibrary(previous, image, scan)
-  // A library-only update needs a pending executable until the archive is published.
-  // Keep the verified local bytes for that fill instead of downloading Python again.
-  let python: Uint8Array | undefined
-  if (unit && previous && !library && reusable(scan?.verified.get(unit.file.path), unit.file)) {
-    const path = imagePath(previous.generation) + unit.file.path
-    python = await rooted(
-      fs,
-      async (root) => (await root.readFile(path, { maxBytes: unit.file.bytes })).bytes,
-    )
-  }
+  const payloads = previous && scan ? reusablePayloads(previous, image, scan) : []
+  const reusedKeys = new Set(payloads.map((payload) => payload.key))
+  const existingByUnit =
+    previous && scan ? await cachedUnitBytes(fs, image, previous, scan, reusedKeys) : undefined
   const { record, pending } = await publish(fs, {
     image,
     previous,
     signal,
     scan,
-    python,
-    library,
+    existingByUnit,
+    payloads,
     live: false,
   })
   await settle(fs, record, signal)

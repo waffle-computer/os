@@ -86,7 +86,9 @@ test('a fresh home gets one private, guest-editable profile without downloading 
   await open(page)
   const owner = await current(page)
   const allowed = await owner.evaluate(({ platform: { image } }) =>
-    Object.values(image.urls).concat(image.archiveUrl),
+    Object.values(image.urls).concat(
+      Object.values(image.payloads).map((descriptor) => descriptor.url),
+    ),
   )
   expect(requests.length).toBeGreaterThan(0)
   expect(requests.filter((url) => !allowed.includes(url))).toEqual([])

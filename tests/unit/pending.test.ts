@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { Errno } from '@waffle-os/runtime'
-import { imagePath, PYTHON } from '../../src/session/catalog'
+import { imagePath, PYTHON, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { Phase } from '../../src/session/state'
@@ -14,6 +14,8 @@ import {
   MOVED,
   PROGRAM,
   programs,
+  PYTHON_ARGV0,
+  setPayloadUrl,
 } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
 
@@ -25,7 +27,7 @@ async function missingPython() {
   await session.open()
   await expect(session.installProgram(PYTHON)).rejects.toThrow('length mismatch')
   const { generation } = await session.status()
-  await rooted(await disk, (root) => root.unlink(imagePath(generation) + descriptor.argv0))
+  await rooted(await disk, (root) => root.unlink(imagePath(generation) + PYTHON_ARGV0))
   return { ...app, generation }
 }
 
@@ -37,16 +39,18 @@ test('reopen repairs a missing pending Python and waits for the library before f
   expect(boots).toHaveLength(2)
   const repaired = await session.status()
   expect(repaired.held).toEqual([generation])
-  const path = imagePath(repaired.generation) + descriptor.argv0
+  const path = imagePath(repaired.generation) + PYTHON_ARGV0
   const before = await rooted(await disk, (root) => root.stat(path))
   expect(before.pending).toBe(true)
   await expect(session.installProgram(PYTHON)).rejects.toThrow('length mismatch')
-  platform.image.archiveUrl = archiveUrl
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, archiveUrl)
   await session.installProgram(PYTHON)
   const ready = await session.status()
   await rooted(await disk, async (root) => {
-    expect((await readManifest(root, ready.generation)).archive).toBe(descriptor.sha256)
-    const file = await root.stat(imagePath(ready.generation) + descriptor.argv0)
+    expect((await readManifest(root, ready.generation)).payloads?.[PYTHON_STDLIB_KEY]).toBe(
+      descriptor.sha256,
+    )
+    const file = await root.stat(imagePath(ready.generation) + PYTHON_ARGV0)
     expect(file.ino).toBe(before.ino)
     expect(file.pending).toBeUndefined()
   })
@@ -114,7 +118,7 @@ test.each(Object.values(Alias))('a moved inode survives the Python switch %s', a
     PYTHON,
   )
   await expect(session.installProgram(PYTHON)).rejects.toThrow('length mismatch')
-  platform.image.archiveUrl = archiveUrl
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, archiveUrl)
   await session.installProgram(PYTHON)
   const after = await session.status()
   expect(after.generation).not.toBe(generation)
@@ -155,7 +159,7 @@ test('publishing the library holds a replacement and schedules the new program i
   })
   platform.image.urls.grep = 'data:,grep'
   await session.installProgram(GREP)
-  platform.image.archiveUrl = archiveUrl
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, archiveUrl)
   await session.installProgram(PYTHON)
   await session.installProgram(GREP)
   const updated = await session.status()
