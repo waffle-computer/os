@@ -65,7 +65,8 @@ export function checkMembership(record: Manifest, image: Image) {
   const files = units.map((u) => u.file)
   const links = units.flatMap((u) => u.links)
   const library = record.files.filter((f) => f.mode === Mode.Data)
-  const archive = units.some((u) => u.name === PYTHON) ? image.archive : undefined
+  const archive =
+    record.archive !== undefined && units.some((u) => u.name === PYTHON) ? image.archive : undefined
   if (
     units.length !== record.installed.length ||
     record.archive !== archive?.sha256 ||
@@ -103,6 +104,7 @@ async function matches(
 ) {
   if (!entry || !owned(entry, Kind.File, file.mode) || entry.size !== BigInt(file.bytes))
     return false
+  if (entry.pending) return file.mode === Mode.Executable
   const { bytes } = await root.readFile(base + file.path, { maxBytes: file.bytes || 1 })
   return (await digest(bytes)) === file.sha256
 }
@@ -126,6 +128,7 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   const expected = new Set(['/' + STAMP])
   const changes = new Set<string>()
   const verified = new Map<string, FileRecord>()
+  const pending = new Map<string, FileRecord>()
   for (const directory of dirs(record.files, record.links)) {
     expected.add(directory)
     if (!owned(entries.get(directory), Kind.Directory, Mode.Executable)) changes.add(directory)
@@ -140,13 +143,30 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   for (const file of record.files) {
     signal.throwIfAborted()
     expected.add(file.path)
-    if (await matches(root, base, file, entries.get(file.path))) verified.set(file.path, file)
-    else changes.add(file.path)
+    const entry = entries.get(file.path)
+    if (!(await matches(root, base, file, entry))) {
+      changes.add(file.path)
+      continue
+    }
+    const files = entry?.pending ? pending : verified
+    files.set(file.path, file)
   }
   for (const alias of record.links) {
     signal.throwIfAborted()
     expected.add(alias.path)
-    if (!(await aliasMatches(root, base, alias, entries))) changes.add(alias.path)
+    if (await aliasMatches(root, base, alias, entries)) continue
+    changes.add(alias.path)
+    // A surviving hard link can still supply the original inode. Keep the change
+    // in the hold fingerprint and only use a source inside the recorded image.
+    if (alias.kind !== Link.Hard || pending.has(alias.target) || verified.has(alias.target))
+      continue
+    const file = record.files.find((file) => file.path === alias.target)
+    if (!file) continue
+    const source = { ...file, path: alias.path }
+    const entry = entries.get(alias.path)
+    if (!(await matches(root, base, source, entry))) continue
+    const files = entry?.pending ? pending : verified
+    files.set(alias.target, source)
   }
   for (const [key, entry] of entries) {
     if (!expected.has(key)) changes.add(key)
@@ -155,7 +175,7 @@ export async function inspect(root: RootedFilesystem, record: Manifest, signal: 
   const paths = Array.from(changes)
   paths.sort()
   const fingerprint = JSON.stringify(paths.map((path) => [path, entries.get(path)?.version]))
-  return { paths, verified, fingerprint, directories }
+  return { paths, verified, pending, fingerprint, directories }
 }
 
 // A guest can replace a name after we linked its inode into the draft.
@@ -171,4 +191,8 @@ export async function directoriesChanged(
     if (after?.file !== before.file || after.metadata !== before.metadata) return true
   }
   return false
+}
+
+export function reusable(source: FileRecord | undefined, file: FileRecord) {
+  return source?.sha256 === file.sha256 && source.mode === file.mode && source.bytes === file.bytes
 }

@@ -1,37 +1,23 @@
-import type { RuntimeFilesystem } from '@waffle-os/runtime'
-import { BASE, BootFamily, PYTHON, member, type Image, type Manifest, type Unit } from './catalog'
-import { fetchUnit, SLOTS, type Payload } from './download'
+import type { PendingFile, RuntimeFilesystem } from '@waffle-os/runtime'
+import { BASE, PYTHON, member, type Image, type Manifest, type Unit } from './catalog'
+import { fetchUnit, SLOTS, type Library, type Payload } from './download'
 import { publish, settle, Uncertain } from './publisher'
+import { fill, requestedProgram, sameIdentity, type PendingPrograms, type Target } from './pending'
 import { rooted } from './disk'
 import { management, retire, type Confirmation } from './ownership'
 import { describe } from './storage'
 
-const PRIORITY: readonly string[] = [
-  BootFamily.Init,
-  BootFamily.Hostctl,
-  BootFamily.Bash,
-  BootFamily.Dash,
-  'ls',
-  'cat',
-  'echo',
-  'clear',
-]
+const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
 const FIRST = PRIORITY.concat(PYTHON)
-// Coalesce nearby responses, but don't tie publication to a stalled peer.
-const BATCH_WINDOW_MS = 16
 const State = { Installed: 'installed', Pending: 'pending', Failed: 'failed' } as const
 const rank = (unit: Unit) => (FIRST.includes(unit.name) ? FIRST.indexOf(unit.name) : FIRST.length)
 export type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 
-/**
- * The downloaded units the next commit publishes. Publishing the Python standard library takes
- * seconds, and a command waiting on a unit in the same commit would wait for all of it. So
- * Python publishes alone, after every other unit has been downloaded and published.
- */
-export function nextBatch(complete: readonly Payload[], drained: boolean): readonly Payload[] {
-  const rest = complete.filter((payload) => payload.unit.name !== PYTHON)
-  if (rest.length || !drained) return rest
-  return complete
+// Only Python can need another generation. Drain the independent fills before that switch.
+export function nextFill(complete: readonly Payload[], drained: boolean) {
+  const ready = complete.find((payload) => !payload.library)
+  if (ready || !drained) return ready
+  return complete[0]
 }
 
 export class Provisioner {
@@ -40,32 +26,34 @@ export class Provisioner {
   private active = 0
   private complete: Payload[] = []
   private publishing = false
-  private failures = new Map<string, unknown>()
+  // A download can supply the current program and moved copies. Each fill has
+  // its own identity and outcome. Only the current inventory counts for pkg.
+  private jobs = new Map<Unit, Set<Target>>()
   private tasks = new Set<Promise<void>>()
   private changed = Promise.withResolvers<void>()
   private stopped = false
   private automatic = false
-  private batch?: ReturnType<typeof setTimeout>
   private priority = false
-  uncertain = false
 
   constructor(
     private fs: RuntimeFilesystem,
     readonly image: Image,
     public record: Manifest,
     public held: string[],
+    private pending: PendingPrograms,
     private exclusive: Exclusive,
     private fatal: (error: Error) => void,
-    private onCommit?: (units: readonly Unit[]) => void,
+    private onLibrary: () => void,
   ) {}
 
-  installed(unit: Unit) {
-    return this.record.installed.includes(unit.name)
+  private installed(unit: Unit) {
+    return !this.pending.has(unit)
   }
   private state(unit: Unit) {
     if (this.installed(unit)) return { kind: State.Installed }
-    if (!this.failures.has(unit.name)) return { kind: State.Pending }
-    return { kind: State.Failed, reason: describe(this.failures.get(unit.name)) }
+    const failure = this.pending.get(unit)?.failure
+    if (!failure) return { kind: State.Pending }
+    return { kind: State.Failed, reason: describe(failure.error) }
   }
   list() {
     return this.image.units.map((unit) => ({
@@ -78,8 +66,9 @@ export class Provisioner {
   }
   status() {
     const total = this.image.units.length
-    const installed = this.record.installed.length
-    const failed = this.failures.size
+    const installed = total - this.pending.size
+    let failed = 0
+    for (const target of this.pending.values()) if (target.failure) failed++
     return {
       total,
       installed,
@@ -90,47 +79,10 @@ export class Provisioner {
       held: this.held,
     }
   }
-  /**
-   * Synchronously install boot-critical units in one atomic commit before PID 1 starts.
-   * Instant no-op on warm boot when all required units are already present in `record`.
-   */
-  async installBootUnits(units: readonly Unit[], signal: AbortSignal): Promise<void> {
-    const missing = units.filter((unit) => !this.installed(unit))
-    if (!missing.length) return
-    const additions: Payload[] = []
-    const pending = missing.slice()
-    const stop = new AbortController()
-    const joined = AbortSignal.any([signal, stop.signal])
-    const worker = async () => {
-      while (pending.length && !joined.aborted) {
-        const unit = pending.shift()!
-        additions.push(await fetchUnit(this.image, unit, joined))
-      }
-    }
-    await Promise.allSettled(
-      Array.from({ length: Math.min(SLOTS, missing.length) }, () =>
-        worker().catch((error) => stop.abort(error)),
-      ),
-    )
-    joined.throwIfAborted()
-    await this.exclusive(() => this.publishBatch(additions, signal, false))
-  }
-  private async publishBatch(additions: readonly Payload[], signal: AbortSignal, live: boolean) {
+  async serve(file: PendingFile, signal: AbortSignal) {
     signal.throwIfAborted()
-    const { record, recheck } = await publish(this.fs, {
-      image: this.image,
-      previous: this.record,
-      additions,
-      signal,
-      live,
-    })
-    this.record = record
-    this.priority = false
-    this.onCommit?.(additions.map((item) => item.unit))
-    this.notify()
-    if (signal.aborted) return
-    await settle(this.fs, this.record, signal, recheck)
-    this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
+    const { unit, target } = requestedProgram(this.image, this.pending, this.jobs, file)
+    return this.wait([unit], signal, target)
   }
   resume() {
     if (!this.stopped) return
@@ -138,12 +90,10 @@ export class Provisioner {
     if (!this.automatic) return
     this.controller = new AbortController()
     const { signal } = this.controller
-    // A wait during recovery can retry a failure and take it out of the failure map.
-    const missing = this.missing()
     const recovery = this.exclusive(async () => {
       signal.throwIfAborted()
       await settle(this.fs, this.record, signal)
-      if (!signal.aborted) this.scheduleMissing(missing)
+      if (!signal.aborted) this.scheduleMissing()
     })
     this.track(
       recovery.catch((error) => {
@@ -157,26 +107,31 @@ export class Provisioner {
   start() {
     if (this.stopped || this.automatic) return
     this.automatic = true
-    this.scheduleMissing(this.missing())
+    this.scheduleMissing()
   }
-  private missing() {
-    return this.image.units.filter((unit) => !this.installed(unit) && !this.failures.has(unit.name))
+  private enqueue(unit: Unit, target: Target) {
+    const job = this.jobs.get(unit)
+    if (job) {
+      job.add(target)
+      return
+    }
+    this.jobs.set(unit, new Set([target]))
+    this.queue.push(unit)
   }
-  private scheduleMissing(missing: Unit[]) {
-    this.queue = this.queue.concat(missing)
+  private scheduleMissing() {
+    for (const [unit, target] of this.pending) if (!target.failure) this.enqueue(unit, target)
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
     this.schedule()
   }
   async stop() {
     this.stopped = true
-    clearTimeout(this.batch)
-    this.batch = undefined
     this.controller.abort()
     this.notify()
     await Promise.allSettled(this.tasks)
     this.complete = []
     this.queue = []
+    this.jobs.clear()
   }
   private notify() {
     this.changed.resolve()
@@ -193,60 +148,108 @@ export class Provisioner {
       this.active++
       this.track(this.download(this.queue.shift()!))
     }
-    if (this.publishing || this.batch !== undefined) return
+    if (this.publishing) return
     if (this.priority && !this.active && !this.complete.length) {
       this.priority = false
       this.schedule()
       return
     }
-    if (!this.ready().length) return
-    this.batch = setTimeout(() => {
-      this.batch = undefined
-      this.publishing = true
-      this.track(this.commit())
-    }, BATCH_WINDOW_MS)
-  }
-  private ready() {
-    return nextBatch(this.complete, !this.queue.length && !this.active)
+    const next = nextFill(this.complete, !this.queue.length && !this.active)
+    if (!next) return
+    this.complete.splice(this.complete.indexOf(next), 1)
+    this.publishing = true
+    this.track(this.commit(next))
   }
   private async download(unit: Unit) {
     const { signal } = this.controller
     try {
-      const result = await fetchUnit(this.image, unit, signal)
+      const result = await fetchUnit(
+        this.image,
+        unit,
+        signal,
+        !this.record.archive,
+        this.pending.get(unit)?.existing,
+      )
       if (!signal.aborted) this.complete.push(result)
     } catch (error) {
-      if (!signal.aborted) this.failures.set(unit.name, error)
+      if (!signal.aborted) this.failJob(unit, error)
     } finally {
       this.active--
       this.notify()
       this.schedule()
     }
   }
-  private async commit() {
+  private async commit(payload: Payload) {
     const { signal } = this.controller
+    const { unit, library } = payload
     try {
       await this.exclusive(async () => {
         signal.throwIfAborted()
-        const additions = this.ready()
-        this.complete = this.complete.filter((p) => !additions.includes(p))
-        if (!additions.length) return
-        await this.publishBatch(additions, signal, true)
+        if (library) await this.publishLibrary(library, signal)
+        await this.fillTargets(payload, signal)
+        this.priority = false
       })
     } catch (error) {
-      if (error instanceof Uncertain) {
-        this.uncertain = true
-        this.fatal(error)
-      }
-      if (!signal.aborted) this.failPass(error)
+      if (error instanceof Uncertain) this.fatal(error)
+      if (!signal.aborted) this.failJob(unit, error)
     } finally {
       this.publishing = false
       this.notify()
       this.schedule()
     }
   }
+  private async fillTargets({ unit, bytes }: Payload, signal: AbortSignal) {
+    const targets = this.jobs.get(unit)!
+    // A second inode may join during a fill. Finish and retire each target in
+    // the same turn so a retry cannot disappear into a finished job.
+    for (const target of targets) {
+      try {
+        await rooted(this.fs, (root) => fill(root, target.identity, bytes, signal))
+        target.filled = true
+        if (this.pending.get(unit) === target) this.pending.delete(unit)
+      } catch (error) {
+        signal.throwIfAborted()
+        target.failure = { error }
+      }
+      targets.delete(target)
+      if (targets.size) this.notify()
+    }
+    this.jobs.delete(unit)
+  }
+  private async publishLibrary(library: Library, signal: AbortSignal) {
+    const { record, pending, recheck } = await publish(this.fs, {
+      image: this.image,
+      previous: this.record,
+      library,
+      signal,
+      live: true,
+    })
+    for (const [unit, next] of pending) {
+      const prior = this.pending.get(unit)
+      if (prior && sameIdentity(prior.identity, next.identity)) {
+        pending.set(unit, prior)
+        continue
+      }
+      // A guest may already have requested this inode while the switch was in progress.
+      for (const target of this.jobs.get(unit) ?? []) {
+        if (sameIdentity(target.identity, next.identity)) pending.set(unit, target)
+      }
+    }
+    this.record = record
+    this.pending = pending
+    this.scheduleMissing()
+    this.onLibrary()
+    signal.throwIfAborted()
+    await settle(this.fs, this.record, signal, recheck)
+    this.held = await rooted(this.fs, (root) => management(root, this.record.generation))
+  }
+  private failJob(unit: Unit, error: unknown) {
+    for (const target of this.jobs.get(unit)!) target.failure = { error }
+    this.jobs.delete(unit)
+  }
   private failPass(error: unknown) {
-    for (const unit of this.image.units)
-      if (!this.installed(unit)) this.failures.set(unit.name, error)
+    for (const target of this.pending.values()) target.failure = { error }
+    for (const unit of this.jobs.keys()) this.failJob(unit, error)
     this.queue = []
     this.complete = []
     this.controller.abort(error)
@@ -254,39 +257,51 @@ export class Provisioner {
   private promote(units: readonly Unit[]) {
     const front: Unit[] = []
     for (const unit of units) {
-      if (this.installed(unit)) continue
       const index = this.queue.indexOf(unit)
-      if (index >= 0) this.queue.splice(index, 1)
-      if (this.failures.delete(unit.name) || index >= 0) front.push(unit)
+      if (index < 0) continue
+      this.queue.splice(index, 1)
+      front.push(unit)
     }
     if (!front.length) return
     front.sort((a, b) => rank(a) - rank(b))
     this.queue = front.concat(this.queue)
     if (this.priority && front.some((unit) => !PRIORITY.includes(unit.name))) this.priority = false
   }
-  private checkPending(units: readonly Unit[], signal: AbortSignal) {
-    signal.throwIfAborted()
-    if (this.stopped) throw new Error('Installation stopped.')
-    const failed = units.find((unit) => this.failures.has(unit.name))
-    if (failed) throw this.failures.get(failed.name)
+  // Package installs follow the selected image. A guest always waits for its own inode.
+  private waiting(units: readonly Unit[], requested?: Target) {
+    let missing = false
+    for (const unit of units) {
+      const target = requested ?? this.pending.get(unit)
+      if (!target || target.filled) continue
+      if (target.failure) throw target.failure.error
+      missing = true
+    }
+    return missing
   }
-  async wait(units: readonly Unit[], signal: AbortSignal) {
+  async wait(units: readonly Unit[], signal: AbortSignal, requested?: Target) {
     signal.throwIfAborted()
-    if (units.every((unit) => this.installed(unit))) return
+    if (!requested && units.every((unit) => this.installed(unit))) return
     if (this.stopped) throw new Error('Installation paused.')
     if (this.controller.signal.aborted) {
       this.controller = new AbortController()
       this.priority = false
     }
     if (!this.automatic) this.start()
+    for (const unit of units) {
+      const target = requested ?? this.pending.get(unit)
+      if (!target) continue
+      target.failure = undefined
+      this.enqueue(unit, target)
+    }
     this.promote(units)
     this.schedule()
     const cancelled = Promise.withResolvers<void>()
     const stop = () => cancelled.resolve()
     signal.addEventListener('abort', stop, { once: true })
     try {
-      while (!units.every((unit) => this.installed(unit))) {
-        this.checkPending(units, signal)
+      while (this.waiting(units, requested)) {
+        signal.throwIfAborted()
+        if (this.stopped) throw new Error('Installation stopped.')
         await Promise.race([this.changed.promise, cancelled.promise])
       }
     } finally {

@@ -1,5 +1,6 @@
 import type { RootedFilesystem, RuntimeFilesystem } from '@waffle-os/runtime'
 import {
+  BOOT_CRITICAL_FAMILIES,
   CURRENT,
   imagePath,
   materializeDirs,
@@ -11,56 +12,85 @@ import {
   type Manifest,
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
-import { inspect, type DirectoryVersions } from './inventory'
+import { inspect, reusable, type DirectoryVersions } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
-import type { Payload } from './download'
+import { pendingPrograms } from './pending'
+import { fetchUnit, SLOTS, type Library } from './download'
 
 // Bound both metadata churn (stdlib) and dirty executable bytes before an idle handoff.
 const CHECKPOINT_FILES = 64
 const CHECKPOINT_BYTES = 4 * 1024 * 1024
 export class Uncertain extends Error {}
 export type Scan = Awaited<ReturnType<typeof inspect>>
-export interface Plan {
+type Plan = {
   image: Image
   previous?: Manifest
-  additions: readonly Payload[]
   signal: AbortSignal
+  live: boolean
   scan?: Scan
-  live?: boolean
+  library?: Library
+  python?: Uint8Array
 }
 
-function contents(plan: Plan, id: string) {
-  const { image, previous, additions } = plan
-  const fresh = previous?.image !== image.id
-  const names = new Set(fresh ? [] : previous.installed)
-  const sources = new Map<string, Uint8Array>()
-  let library = fresh ? undefined : previous.files.filter((file) => file.mode === Mode.Data)
-  for (const payload of additions) {
-    names.add(payload.unit.name)
-    if (payload.bytes) sources.set(payload.unit.file.path, payload.bytes)
-    if (payload.library) library = payload.library
-    for (const [path, bytes] of payload.members ?? []) sources.set('/' + path, bytes)
+async function bootFiles(image: Image, signal: AbortSignal, scan?: Scan) {
+  const boot = new Map<string, Uint8Array>()
+  const queue = image.units.filter(
+    (unit) =>
+      BOOT_CRITICAL_FAMILIES.includes(unit.family) &&
+      !reusable(scan?.verified.get(unit.file.path), unit.file),
+  )
+  const stop = new AbortController()
+  const joined = AbortSignal.any([signal, stop.signal])
+  async function worker() {
+    while (queue.length && !joined.aborted) {
+      const unit = queue.shift()!
+      const payload = await fetchUnit(image, unit, joined)
+      boot.set(unit.file.path, payload.bytes)
+    }
   }
-  const units = image.units.filter((unit) => names.has(unit.name))
-  const record: Manifest = {
-    generation: id,
+  await Promise.allSettled(
+    Array.from({ length: Math.min(SLOTS, queue.length) }, () =>
+      worker().catch((error) => stop.abort(error)),
+    ),
+  )
+  joined.throwIfAborted()
+  return boot
+}
+
+function contents({ image, library }: Plan, generation: string): Manifest {
+  return {
+    generation,
     image: image.id,
-    installed: units.map((u) => u.name),
-    files: units.map((u) => u.file).concat(library ?? []),
-    links: units.flatMap((u) => u.links),
-    archive: library?.length ? image.archive.sha256 : undefined,
+    installed: image.units.map((u) => u.name),
+    files: image.units.map((u) => u.file).concat(library?.files ?? []),
+    links: image.units.flatMap((u) => u.links),
+    archive: library ? image.archive.sha256 : undefined,
   }
-  return { record, sources }
+}
+
+function linkSource(
+  plan: Plan,
+  scan: Scan,
+  file: FileRecord,
+  boot: ReadonlyMap<string, Uint8Array>,
+) {
+  const pending = scan.pending.get(file.path)
+  if (pending && reusable(pending, file) && !boot.has(file.path)) return pending.path
+  // A new or damaged library must be in place before even an unchanged Python can run.
+  if (!plan.library && file.path === plan.image.archive.argv0) return
+  const verified = scan.verified.get(file.path)
+  if (verified && reusable(verified, file)) return verified.path
 }
 
 async function materialize(
   root: RootedFilesystem,
   plan: Plan,
   id: string,
-  verified: Map<string, FileRecord>,
+  boot: ReadonlyMap<string, Uint8Array>,
+  scan?: Scan,
 ) {
   const { signal, previous } = plan
-  const { record, sources } = contents(plan, id)
+  const record = contents(plan, id)
   const draft = draftPath(id)
   for (const path of materializeDirs(record.files, record.links)) {
     signal.throwIfAborted()
@@ -70,13 +100,19 @@ async function materialize(
   let dirty = 0
   for (const file of record.files) {
     signal.throwIfAborted()
-    const source = verified.get(file.path)
-    const data = sources.get(file.path)
-    if (previous && source?.sha256 === file.sha256 && source.mode === file.mode)
-      await root.link(imagePath(previous.generation) + file.path, draft + file.path)
+    const data = boot.get(file.path) ?? plan.library?.members?.get(file.path.slice(1))
+    const source = scan && linkSource(plan, scan, file, boot)
+    if (previous && source)
+      await root.link(imagePath(previous.generation) + source, draft + file.path)
     else if (data) {
       await write(root, draft + file.path, data, file.mode, signal)
       dirty += file.bytes
+    } else if (file.mode === Mode.Executable) {
+      await root.createPending(draft + file.path, {
+        mode: file.mode,
+        size: BigInt(file.bytes),
+        sha256: file.sha256,
+      })
     } else throw conflict(file.path.slice(1))
     if (++count < CHECKPOINT_FILES && dirty < CHECKPOINT_BYTES) continue
     signal.throwIfAborted()
@@ -141,22 +177,25 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
     // A previous cleanup may have removed its intent but failed the final sync.
     await sync(root)
     const scan = plan.scan ?? (previous ? await inspect(root, previous, signal) : undefined)
+    const boot = await bootFiles(plan.image, signal, scan)
     signal.throwIfAborted()
     try {
       await reserve(root, id, signal, prior)
-      const record = await materialize(root, plan, id, scan?.verified ?? new Map())
+      const record = await materialize(root, plan, id, boot, scan)
       signal.throwIfAborted()
       await root.rename(draftPath(id), imagePath(id), { noReplace: true })
       signal.throwIfAborted()
       await sync(root)
       signal.throwIfAborted()
+      const pending = await pendingPrograms(root, plan.image, record, signal, plan.python)
+      if (!pending) throw conflict(imagePath(id))
       // A guest can still replace a name until CURRENT switches. Recovery must
       // keep the old image even if we never hear back from replaceSymlink.
       if (prior && (plan.live || scan?.paths.length)) await hold(root, prior)
       const recheck = plan.live && !scan?.paths.length ? scan?.directories : undefined
       await switchImage(fs, root, record, plan)
       mayHaveSwitched = true
-      return { record, recheck }
+      return { record, pending, recheck }
     } catch (error) {
       mayHaveSwitched ||= error instanceof Uncertain
       if (signal.aborted || fs.ownershipLost || mayHaveSwitched) throw error

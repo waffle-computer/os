@@ -81,6 +81,7 @@ export interface Fixture extends Pick<
   | 'eraseWorkspace'
 > {
   runtime: Runtime
+  image: Pick<Provisioner, 'wait'>
   platform: ConstructorParameters<typeof Session>[0]
 }
 
@@ -159,29 +160,51 @@ export async function follower(leader: Page, url = '/') {
   return page
 }
 
-/**
- * Counts the lookups that wait for `program` to download. Bash looks a program up before it starts a
- * process, so nothing in /proc tells a waiting shell from an idle one. A Ctrl-C that comes before
- * the lookup can be lost, as bash on Linux loses one sent before its program runs.
- */
-export async function watchLookups(page: Page, program: string) {
-  const session = await current(page)
-  const lookups = await session.evaluateHandle((s, name) => {
-    const provisioner = Reflect.get(s, 'image') as Provisioner
-    const wait = provisioner.wait.bind(provisioner)
-    const lookups = { waiting: 0 }
-    provisioner.wait = async (units, signal) => {
-      const watched = units.some((unit) => unit.name === name)
-      if (watched) lookups.waiting++
-      try {
-        await wait(units, signal)
-      } finally {
-        if (watched) lookups.waiting--
-      }
+const INTERRUPT_TIMEOUT_MS = 10_000
+
+function countWaits({ image }: Fixture, name: string) {
+  const wait = image.wait.bind(image)
+  const requests = { waiting: 0 }
+  image.wait = async (units, ...args) => {
+    const watched = units.some((unit) => unit.name === name)
+    if (watched) requests.waiting++
+    try {
+      await wait(units, ...args)
+    } finally {
+      if (watched) requests.waiting--
     }
-    return lookups
-  }, program)
-  return () => lookups.evaluate(({ waiting }) => waiting)
+  }
+  return requests
+}
+
+/** Confirm a live wait and the shell's foreground handoff before sending the one interrupt. */
+export async function watchDownload(page: Page, program: string, shell: string) {
+  const session = await current(page)
+  const requests = await session.evaluateHandle(countWaits, program)
+  const waiting = () => requests.evaluate(({ waiting }) => waiting)
+  const foreground = () =>
+    session.evaluate(async ({ runtime }, pid) => {
+      const stat = async (id: string) => {
+        const text = await runtime.filesystem.readText('/proc/' + id + '/stat')
+        return text?.split(' ')
+      }
+      const [, , , , shellGroup, , , foregroundGroup] = (await stat(pid)) ?? []
+      if (!foregroundGroup || foregroundGroup === shellGroup) return false
+      const [, , , parent, group, , , terminalGroup] = (await stat(foregroundGroup)) ?? []
+      return parent === pid && group === foregroundGroup && terminalGroup === group
+    }, shell)
+  return {
+    waiting,
+    async interrupt(prompt = /~ \$$/) {
+      await expect.poll(async () => (await foreground()) && (await waiting()) === 1).toBe(true)
+      await page.keyboard.press('Control+c')
+      await expect
+        .poll(async () => (await waiting()) === 0 && prompt.test(await screen(page)), {
+          timeout: INTERRUPT_TIMEOUT_MS,
+        })
+        .toBe(true)
+    },
+  }
 }
 
 export function confirmBar(page: Page, id?: string) {
