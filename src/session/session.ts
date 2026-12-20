@@ -444,7 +444,8 @@ export class Session {
       if (this.closing) await this.closing
       return { kind: ResetOutcomeKind.Failed, state: this.state }
     }
-    if (this.runtime && this.state.resetFailed) return this.retryOfflineReset()
+    if (this.runtime && this.state.resetFailed && this.attempt.offlineReset)
+      return this.retryOfflineReset()
     if (this.runtime) return { kind: ResetOutcomeKind.Failed, state: this.state }
     let completed = false
     await this.start(() =>
@@ -455,21 +456,37 @@ export class Session {
         },
       }),
     )
-    if (this.state.phase === Phase.Following) {
-      const followingState = this.state
-      await this.close()
-      this.clearOfflinePlan()
-      return { kind: ResetOutcomeKind.Following, state: followingState }
-    }
+    if (this.state.phase === Phase.Following) return this.finishOfflineFollower(this.state)
     this.clearOfflinePlan()
     if (this.closing) await this.closing
     if (completed) return { kind: ResetOutcomeKind.Reset, state: RESET_CLOSED }
     return { kind: ResetOutcomeKind.Failed, state: this.state }
   }
 
+  private async finishOfflineFollower(followingState: State): Promise<ResetOutcome> {
+    this.retirement?.abort()
+    this.retirement = undefined
+    this.stopped = true
+    await this.stop(undefined, { checkRetained: true })
+    this.clearOfflinePlan()
+    if (
+      this.retained() ||
+      this.state.phase !== Phase.Closed ||
+      Boolean(this.state.message) ||
+      Boolean(this.state.saveError)
+    ) {
+      return { kind: ResetOutcomeKind.Failed, state: this.state }
+    }
+    return { kind: ResetOutcomeKind.Following, state: followingState }
+  }
+
   private async retryOfflineReset(): Promise<ResetOutcome> {
     const { attempt, runtime } = this
-    if (!runtime || !attempt.current(this.platform.runtimeAvailability())) {
+    if (
+      !attempt.offlineReset ||
+      !runtime ||
+      !attempt.current(this.platform.runtimeAvailability())
+    ) {
       return { kind: ResetOutcomeKind.Failed, state: this.state }
     }
     let completed = false
@@ -643,10 +660,13 @@ export class Session {
     }
     // Presence went on after a failed start: the page hid mid-start, or another tab leads.
     this.retry = undefined
-    if (fields.phase === Phase.Following || this.failed?.remedy !== Remedy.Unavailable)
+    const offline = this.plan?.mode === BootMode.OfflineReset
+    if (
+      (fields.phase === Phase.Following && !offline) ||
+      this.failed?.remedy !== Remedy.Unavailable
+    )
       this.failed = undefined
     if (fields.phase === Phase.Following) {
-      const offline = this.plan?.mode === BootMode.OfflineReset
       if (!offline) {
         // If this tab takes over, it boots from disk regardless of why the leader stopped.
         this.plan = undefined
@@ -1426,7 +1446,11 @@ export class Session {
     if (this.resetting) return this.resetting
     if (this.transition) return this.transition
     const { phase, resetFailed } = this.state
-    if (!this.runtime || !this.attempt.current(this.platform.runtimeAvailability()))
+    if (
+      this.attempt.offlineReset ||
+      !this.runtime ||
+      !this.attempt.current(this.platform.runtimeAvailability())
+    )
       return Promise.resolve()
     if (phase !== Phase.Ready && !resetFailed) return Promise.resolve()
     const { attempt, runtime } = this
@@ -1623,7 +1647,7 @@ export class Session {
     const saved = await this.checkpoint()
     if (!saved.ok || !current()) return
     this.stopped = true
-    await this.stop(undefined, update)
+    await this.stop(undefined, { update })
     if (!update.confirmed || update.cancelled || this.attempt !== update.attempt || this.retained())
       return
     try {
@@ -1635,14 +1659,19 @@ export class Session {
   }
 
   /** Close on request, or with `reason` when the session failed. */
-  private stop(reason?: string, update?: Update): Promise<void> {
+  private stop(
+    reason?: string,
+    options?: { readonly update?: Update; readonly checkRetained?: boolean },
+  ): Promise<void> {
     if (this.state.phase === Phase.Closed) return this.closing ?? Promise.resolve()
+    const { update, checkRetained } = options ?? {}
     // A parked guest cannot reach its disk to shut down cleanly; the park already saved it.
     const graceful = !reason && !this.attempt.parked
     const flush = graceful && this.state.phase === Phase.Ready
     return this.runClose({
       flush,
       update,
+      checkRetained,
       haltReason: HaltReason.PowerOff,
       message: reason,
       preserveSaveError: true,
@@ -1673,7 +1702,11 @@ export class Session {
     if (this.closing) return this.closing
     this.ownerTeardown = true
     const hadRuntime = Boolean(this.runtime)
+    const wasFailed = this.state.phase === Phase.Failed
     const resetError = this.state.resetFailed ? this.state.detail : undefined
+    const retainedError =
+      this.failed?.remedy === Remedy.Unavailable ? this.failed.detail : undefined
+    this.failed = undefined
     this.closing = Promise.resolve().then(async () => {
       await this.attempt.step(() => this.transition)
       await this.leading?.catch(ignore)
@@ -1692,13 +1725,18 @@ export class Session {
       if (!goesOn) await attempt.step(() => this.leaveMembership(Boolean(options.update)))
       const { loss, failure } = this.outcome(attempt)
       this.closing = undefined
-      const detail = sentences(resetError, options.message, loss?.message, failure)
+      const detail = sentences(resetError, retainedError, options.message, loss?.message, failure)
       const saveError = finalSave.saved.ok ? this.state.saveError : finalSave.saved.error
-      if (
-        (hadRuntime || options.yieldsToLoss || options.update || failure || loss) &&
-        this.retainedAfterStop(detail, saveError)
-      )
-        return
+      const checkRetained =
+        hadRuntime ||
+        Boolean(retainedError) ||
+        Boolean(options.checkRetained) ||
+        (!wasFailed && attempt.owns(this.platform.runtimeAvailability())) ||
+        Boolean(options.yieldsToLoss) ||
+        Boolean(options.update) ||
+        Boolean(failure) ||
+        Boolean(loss)
+      if (checkRetained && this.retainedAfterStop(detail, saveError)) return
       // Decided once presence left: a user's close meanwhile stays closed.
       if (loss && options.yieldsToLoss && !this.stopped) {
         this.afterLoss(attempt, loss, failure)

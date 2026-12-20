@@ -104,6 +104,11 @@ export class Attempt {
     return aborted(AbortSignal.any([this.releaseNotice.signal, signal]))
   }
 
+  /** Whether this attempt still owns the page claim currently reported by the kernel. */
+  owns(owner: RuntimeAvailability): boolean {
+    return owner.state !== RuntimeAvailabilityState.Free && owner.released === this.claim?.released
+  }
+
   /** Only this boot's live runtime can admit guest work. */
   current(owner: RuntimeAvailability): boolean {
     if (this.ending || this.disposal || this.signal.aborted || !this.held) return false

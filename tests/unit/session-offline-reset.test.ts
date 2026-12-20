@@ -31,6 +31,8 @@ import { loadSession } from '../../src/ui/session-start'
 import { BUILD_META } from '../../scripts/preview-contract'
 import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
 import { fixture, RELOAD, type FakePresence } from './fixture'
+import { retirement, type Retirement } from './fixtures/retirement'
+import { ControlledOwner } from './fixtures/runtime-owner'
 import { homeDisk, mounts } from './home-disk'
 import { View } from './fixtures/terminal-view'
 
@@ -38,6 +40,9 @@ type Harness = ReturnType<typeof fixture>
 
 const OPFS_VFS = 'waffle-vfs-opfs'
 const GEN_ID = '22222222-2222-4222-8222-222222222222'
+const DEADLINE = 'Runtime disposal did not finish before the deadline'
+const STOP_ERROR = 'The I/O Worker could not be stopped'
+const HIDDEN_START = 'Hidden while opening'
 const SUPERSEDED_LOSS = {
   reason: OwnerLossReason.Superseded,
   message: 'Another owner wrote the workspace',
@@ -49,6 +54,7 @@ const STORAGE_LOST = {
 const BTOP_DEFAULT = { path: '.config/btop/btop.conf', text: 'theme_background = False\n' }
 const HANG_CAP_MS = 10_000
 const SettleState = { Settled: 'settled', Pending: 'pending' } as const
+const delivered = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 const extraDisposals: (() => Promise<void>)[] = []
 afterEach(async () => {
@@ -512,6 +518,141 @@ test('when another tab leads, offline reset skips mirroring, blocks promotion, l
   expect(harness.session.state.phase).toBe(Phase.Closed)
 })
 
+async function boundedOfflineRetirement() {
+  const h = retirement()
+  await seedCommittedWorkspace(h.disk)
+  await seedHomeFiles(h.disk, { 'keep.txt': 'until retry' })
+  h.first.stop = () => {
+    throw new Error(DEADLINE)
+  }
+  return h
+}
+
+async function followDuringReady(h: Retirement) {
+  const origReady = h.fs.ready.bind(h.fs)
+  const { reached, gate } = holdReady(h)
+  const running = h.session.resetOfflineHome()
+  await reached
+  h.presences[0]!.follow(PresenceWait.Leader)
+  gate.reject(new Error('Cancelled by leader'))
+  const outcome = await withinCap(running)
+  h.fs.ready = origReady
+  return outcome
+}
+
+async function expectGrantReleased(h: Retirement) {
+  expect(h.releases).toHaveLength(1)
+  expect(h.releases[0]).toBe(h.grants[0])
+  expect(await h.site.available()).toBe(true)
+}
+
+async function expectRetryUnlocked(h: Retirement, messages: readonly string[]) {
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Retry })
+  for (const text of messages) expect(h.session.state.detail).toContain(text)
+  expect(h.seen.filter((state) => state.remedy === Remedy.Retry)).toHaveLength(1)
+  h.presenceControl.autoStart = true
+  const retried = await withinCap(h.session.resetOfflineHome())
+  await expectResetDone(retried, h)
+  expect(h.factory.calls).toBe(2)
+}
+
+async function expectOfflineFollowerRetained(
+  h: Retirement,
+  outcome: ResetOutcome,
+  messages: readonly string[],
+) {
+  expect(outcome.kind).toBe(ResetOutcomeKind.Failed)
+  expect(outcome.state).toBe(h.session.state)
+  expect(outcome.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Unavailable })
+  for (const text of messages) expect(outcome.state.detail).toContain(text)
+  expect(h.presences[0]!.left).toBe(true)
+  expect(h.grants).toHaveLength(1)
+  expect(h.releases).toHaveLength(0)
+  expect(await h.site.available()).toBe(false)
+  expect(h.first.stops).toBe(1)
+  expect(h.factory.calls).toBe(1)
+  expect(h.first.releaseSubscriptions).toBe(1)
+  expect(h.seen.some((state) => state.phase === Phase.Closed && !state.closing)).toBe(false)
+  assertCleanNoBoot(h)
+
+  // Neither unavailable snapshots nor follow-up requests enable Retry while the original owner holds the page.
+  h.first.unavailable(new Error(STOP_ERROR))
+  await delivered()
+  const unavailableState = h.session.state
+  expect(unavailableState).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Unavailable })
+  expect(unavailableState.detail).toContain(STOP_ERROR)
+  expect(await h.site.available()).toBe(false)
+  const blockedReset = await withinCap(h.session.resetOfflineHome())
+  expect(blockedReset).toEqual({ kind: ResetOutcomeKind.Failed, state: unavailableState })
+  await withinCap(h.session.open())
+  expect(h.session.state).toBe(unavailableState)
+  expect(h.factory.calls).toBe(1)
+  expect(h.first.stops).toBe(1)
+  expect(h.presences).toHaveLength(1)
+  expect(h.seen.some((state) => state.remedy === Remedy.Retry)).toBe(false)
+}
+
+test('offline follower with a retained disposal during fs.ready() fails as Unavailable until the original owner releases', async () => {
+  const h = await boundedOfflineRetirement()
+  const outcome = await followDuringReady(h)
+  await expectOfflineFollowerRetained(h, outcome, [DEADLINE])
+
+  // Only the original owner's release frees the grant and transitions to Remedy.Retry.
+  h.first.release()
+  await delivered()
+  await expectGrantReleased(h)
+  await expectRetryUnlocked(h, [DEADLINE, STOP_ERROR])
+})
+
+test('offline follower after a clean release during fs.ready() preserves the Following state', async () => {
+  const h = retirement()
+  const outcome = await followDuringReady(h)
+  expect(outcome.kind).toBe(ResetOutcomeKind.Following)
+  expect(outcome.state).toMatchObject({ phase: Phase.Following, wait: Wait.Leader })
+  expect(h.presences[0]!.left).toBe(true)
+  await expectGrantReleased(h)
+  expect(h.session.state.phase).toBe(Phase.Closed)
+  assertCleanNoBoot(h)
+})
+
+test('hidden-page abandoned offline start followed by another leader stays Unavailable until actual release', async () => {
+  const h = await boundedOfflineRetirement()
+  const { running, presence } = await joiningReset(h)
+  h.presenceControl.abandonStarts = 1
+  const origReady = h.fs.ready.bind(h.fs)
+  h.fs.ready = async () => {
+    h.fs.ready = origReady
+    throw new Error(HIDDEN_START)
+  }
+
+  presence.start()
+  await h.first.stopping.promise
+  await delivered()
+  expect(presence.state.role).toBe(PresenceRole.Joining)
+  expect(await h.site.available()).toBe(false)
+  presence.set({ role: PresenceRole.Starting, wait: PresenceWait.Retirement })
+  expect(h.session.state).toMatchObject({ phase: Phase.Booting, wait: Wait.Retirement })
+
+  // Another tab leads after the attempt already retired (hadRuntime is false when close() runs).
+  presence.follow(PresenceWait.Leader)
+  const outcome = await withinCap(running)
+  await expectOfflineFollowerRetained(h, outcome, [HIDDEN_START, DEADLINE])
+
+  // Releasing the original owner while another owner holds the page frees only the original grant.
+  const replacement = new ControlledOwner()
+  h.first.release()
+  h.claim(replacement)
+  await delivered()
+  await expectGrantReleased(h)
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Unavailable })
+  expect(h.seen.some((state) => state.remedy === Remedy.Retry)).toBe(false)
+
+  // Only once the page is actually free does the session transition to Remedy.Retry.
+  replacement.release()
+  await delivered()
+  await expectRetryUnlocked(h, [HIDDEN_START, DEADLINE, STOP_ERROR])
+})
+
 test('Superseded during lead() (while fs.ready() is pending) leaves presence and fails with Retry without booting', async () => {
   const harness = fixture()
   const { reached, gate } = holdReady(harness)
@@ -629,6 +770,55 @@ test('partial replaceOfflineHome() failure holds runtime and retrying takes the 
   expect(harness.options).toHaveLength(1)
   expect(harness.presences[0]!.left).toBe(true)
   expect(harness.events).toContain('dispose')
+})
+
+test('cross-mode resetFailed calls ignore the other mode and preserve the held recovery state', async () => {
+  // Offline resetFailed must reject resetHome() cleanly without entering Resetting or crashing.
+  const offline = fixture()
+  await seedCommittedWorkspace(offline.disk)
+  await seedHomeFiles(offline.disk, { 'file.txt': 'data' })
+  const origOfflineUnlink = offline.root.unlink
+  offline.root.unlink = async () => {
+    throw new Error('offline unlink failed')
+  }
+
+  const offlineFail = await withinCap(offline.session.resetOfflineHome())
+  expect(offlineFail.kind).toBe(ResetOutcomeKind.Failed)
+  expect(offlineFail.state).toMatchObject({ phase: Phase.Failed, resetFailed: true })
+  const offlineState = offline.session.state
+
+  await withinCap(offline.session.resetHome())
+  expect(offline.session.state).toBe(offlineState)
+  expect(offline.presences[0]!.left).toBe(false)
+  expect(offline.events).not.toContain('dispose')
+
+  offline.root.unlink = origOfflineUnlink
+  const offlineRetry = await withinCap(offline.session.resetOfflineHome())
+  await expectResetDone(offlineRetry, offline)
+
+  // Online resetFailed must reject resetOfflineHome() cleanly and keep the held runtime for resetHome().
+  const online = fixture()
+  await withinCap(online.session.open())
+  expect(online.session.state.phase).toBe(Phase.Ready)
+  const origOnlineUnlink = online.root.unlink
+  online.root.unlink = async () => {
+    throw new Error('online unlink failed')
+  }
+
+  await withinCap(online.session.resetHome())
+  expect(online.session.state).toMatchObject({ phase: Phase.Failed, resetFailed: true })
+  const onlineState = online.session.state
+
+  const crossRetry = await withinCap(online.session.resetOfflineHome())
+  expect(crossRetry).toEqual({ kind: ResetOutcomeKind.Failed, state: onlineState })
+  expect(online.session.state).toBe(onlineState)
+  expect(online.presences[0]!.left).toBe(false)
+  expect(online.events).not.toContain('dispose')
+
+  online.root.unlink = origOnlineUnlink
+  await withinCap(online.session.resetHome())
+  expect(online.session.state.phase).toBe(Phase.Ready)
+  await online.session.close()
 })
 
 test('calling close() mid-retry on a held runtime waits for disposal and returns Failed', async () => {

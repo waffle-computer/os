@@ -72,6 +72,8 @@ export interface Update {
 
 export interface CloseOptions {
   readonly update?: Update
+  /** Check page retention even when no live runtime or error remains on this attempt. */
+  readonly checkRetained?: boolean
   readonly flush: boolean
   readonly teardown: () => Promise<BootOutcome | undefined | void>
   readonly haltReason: HaltReason
