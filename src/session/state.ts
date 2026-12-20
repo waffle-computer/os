@@ -79,3 +79,15 @@ export interface State {
 
 // Under presence a refused lock is a wait: the page that holds it leads, and this one follows.
 export const BUSY_POLICY = 'wait'
+
+export const ResetOutcomeKind = {
+  Reset: 'reset',
+  Following: 'following',
+  Failed: 'failed',
+} as const
+export type ResetOutcomeKind = (typeof ResetOutcomeKind)[keyof typeof ResetOutcomeKind]
+
+export interface ResetOutcome {
+  readonly kind: ResetOutcomeKind
+  readonly state: State
+}
