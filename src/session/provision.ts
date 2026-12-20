@@ -13,6 +13,12 @@ const State = { Installed: 'installed', Pending: 'pending', Failed: 'failed' } a
 const rank = (unit: Unit) => (FIRST.includes(unit.name) ? FIRST.indexOf(unit.name) : FIRST.length)
 export type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 
+interface Demand {
+  units: readonly Unit[]
+  signal: AbortSignal
+  requested?: Target
+}
+
 // Only Python can need another generation. Drain the independent fills before that switch.
 export function nextFill(complete: readonly Payload[], drained: boolean) {
   const ready = complete.find((payload) => !payload.library)
@@ -25,6 +31,8 @@ export class Provisioner {
   private queue: Unit[] = []
   private active = 0
   private complete: Payload[] = []
+  private readonly demand = new Set<Demand>()
+  private oldestNext = false
   private publishing = false
   // A download can supply the current program and moved copies. Each fill has
   // its own identity and outcome. Only the current inventory counts for pkg.
@@ -130,6 +138,8 @@ export class Provisioner {
     this.notify()
     await Promise.allSettled(this.tasks)
     this.complete = []
+    this.demand.clear()
+    this.oldestNext = false
     this.queue = []
     this.jobs.clear()
   }
@@ -154,11 +164,28 @@ export class Provisioner {
       this.schedule()
       return
     }
-    const next = nextFill(this.complete, !this.queue.length && !this.active)
-    if (!next) return
+    const oldest = nextFill(this.complete, !this.queue.length && !this.active)
+    if (!oldest) return
+    // After one bypass, pay back the oldest eligible fill, even under constant demand.
+    const next = this.oldestNext ? oldest : (this.demandedFill() ?? oldest)
+    this.oldestNext = next !== oldest
     this.complete.splice(this.complete.indexOf(next), 1)
     this.publishing = true
     this.track(this.commit(next))
+  }
+  private demandedFill() {
+    // Notification and scheduling share a turn. A failed or cancelled caller
+    // may not have run its finally block yet.
+    for (const { units, signal, requested } of this.demand) {
+      if (signal.aborted || units.some((unit) => (requested ?? this.pending.get(unit))?.failure))
+        continue
+      const ready = this.complete.find(({ unit, library }) => {
+        if (library || !units.includes(unit)) return false
+        const target = requested ?? this.pending.get(unit)
+        return target && !target.filled && this.jobs.get(unit)?.has(target)
+      })
+      if (ready) return ready
+    }
   }
   private async download(unit: Unit) {
     const { signal } = this.controller
@@ -252,6 +279,8 @@ export class Provisioner {
     for (const unit of this.jobs.keys()) this.failJob(unit, error)
     this.queue = []
     this.complete = []
+    this.demand.clear()
+    this.oldestNext = false
     this.controller.abort(error)
   }
   private promote(units: readonly Unit[]) {
@@ -294,17 +323,20 @@ export class Provisioner {
       this.enqueue(unit, target)
     }
     this.promote(units)
-    this.schedule()
     const cancelled = Promise.withResolvers<void>()
     const stop = () => cancelled.resolve()
     signal.addEventListener('abort', stop, { once: true })
+    const demand = { units, signal, requested }
+    this.demand.add(demand)
     try {
+      this.schedule()
       while (this.waiting(units, requested)) {
         signal.throwIfAborted()
         if (this.stopped) throw new Error('Installation stopped.')
         await Promise.race([this.changed.promise, cancelled.promise])
       }
     } finally {
+      this.demand.delete(demand)
       signal.removeEventListener('abort', stop)
     }
   }
