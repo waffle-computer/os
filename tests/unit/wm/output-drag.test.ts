@@ -249,6 +249,7 @@ const cancel: Record<string, (d: ReturnType<typeof desktop>) => void> = {
   missed: ({ send, h }) => {
     send('lostpointercapture', -500, 300, 0)
     h.clock.tick()
+    h.clock.tick()
   },
   retired: ({ side }) => side.owner.abort(),
   replaced: ({ h, mount }) => {
@@ -287,6 +288,8 @@ test('the matching up during lost-capture grace can still decide a foreign drop'
   start()
   send('lostpointercapture', -500, 300, 0)
   send('pointermove', -510, 300, 0)
+  // A first frame tick (same BeginMainFrame as rAF-aligned input) must not cancel the drop.
+  h.clock.tick()
   up()
   h.clock.tick()
   expect(drops).toHaveLength(1)

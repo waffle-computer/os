@@ -1,5 +1,6 @@
 import {
   type CardLookValue,
+  LayoutMode,
   WindowKind,
   type WindowKindValue,
   WindowStateKey,
@@ -501,8 +502,16 @@ export class FrameView {
       },
       move: whileHeld((pointer: DragPoint) => drag.move(pointer)),
       drop: whileHeld(() => this.#drop(drag)),
+      settle: whileHeld(() => this.#settle(drag)),
       putBack: whileHeld(() => this.#land(drag)),
     }
+  }
+
+  /** A missed release keeps a local floating move at its last pressed place; other drags go back. */
+  #settle(drag: WindowDrag): void {
+    if (this.#output?.layout !== LayoutMode.Floating) return this.#land(drag)
+    if (drag.crossing && !drag.crossing.local) return this.#land(drag)
+    this.#drop(drag)
   }
 
   /** Lets the window go where it is, with one command if that changes anything. */

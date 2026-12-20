@@ -74,6 +74,8 @@ export interface HeldWindow {
   /** The pointer is at `pointer` on the page. */
   move(pointer: DragPoint): void
   drop(): void
+  /** The release was missed: keeps a local floating move where it was last held, and puts the rest back. */
+  settle(): void
   /** Gives up: the window goes back to its place. */
   putBack(): void
 }
@@ -107,7 +109,13 @@ export interface PointerSensorOptions {
 
 interface CaptureTarget {
   setPointerCapture?(pointerId: number): void
+  hasPointerCapture?(pointerId: number): boolean
   releasePointerCapture?(pointerId: number): void
+}
+
+/** A pending wait across the current rendering step for a mouse release after capture loss. */
+interface ReleaseWait {
+  frame: number | null
 }
 
 const GesturePhase = {
@@ -142,7 +150,7 @@ interface HeldGesture {
   readonly pointerId: number
   readonly windowId: string
   readonly window: HeldWindow
-  releaseFrame: number | null
+  releaseWait: ReleaseWait | null
 }
 
 interface ResizeGesture {
@@ -150,7 +158,7 @@ interface ResizeGesture {
   readonly pointerId: number
   readonly windowId: string
   readonly begin: BeginResizeCommand
-  releaseFrame: number | null
+  releaseWait: ReleaseWait | null
   lastX: number
   lastY: number
   dx: number
@@ -332,7 +340,7 @@ export class PointerSensor implements EventListenerObject {
       this.#clearHold(gesture)
       return false
     }
-    const lost = gesture.releaseFrame !== null ? this.#grab : null
+    const lost = gesture.releaseWait !== null ? this.#grab : null
     if (gesture.phase === GesturePhase.Held) {
       this.#cancelReleaseCheck(gesture)
       this.#suppressClickIn = gesture.windowId
@@ -529,7 +537,7 @@ export class PointerSensor implements EventListenerObject {
       pointerId,
       windowId: hit.windowId,
       window,
-      releaseFrame: null,
+      releaseWait: null,
     }
     if (!touch) this.#capture(window.element, pointerId)
   }
@@ -563,7 +571,7 @@ export class PointerSensor implements EventListenerObject {
       pointerId,
       windowId: begin.id,
       begin,
-      releaseFrame: null,
+      releaseWait: null,
       lastX: x,
       lastY: y,
       dx: 0,
@@ -595,38 +603,79 @@ export class PointerSensor implements EventListenerObject {
   }
 
   /**
-   * Chromium can lose mouse capture on the final move, with no buttons reported, just before
-   * pointerup. Give that release the final position. Otherwise, on the next frame, put a
-   * dragged window back or end a resize at its last pressed point.
+   * Chromium can lose mouse capture on a rAF-aligned final move, with no buttons reported, just
+   * before `pointerup`. Wait past the current rendering step so the release can arrive after the
+   * frame commits; otherwise settle a floating move or resize where it was last pressed and put
+   * other drags back.
    */
   #lostCapture(event: PointerEvent): void {
     if (event.pointerType !== DomPointer.Mouse || event.buttons !== 0) return
     const gesture = this.#gestureOf(event.pointerId)
-    if (!gesture || gesture.phase === GesturePhase.Pending || gesture.releaseFrame !== null) return
+    if (!gesture || gesture.phase === GesturePhase.Pending || gesture.releaseWait !== null) return
     if (this.#grab?.pointerId !== event.pointerId || !this.#grab.capture) return
     if (this.#grab.capture !== event.target) return
     if (gesture.phase === GesturePhase.Held && event.target !== gesture.window.element) return
+    this.#armReleaseCheck(gesture, event)
+  }
+
+  /**
+   * If capture was still pending when a buttonless mouse move arrived, Blink discards it without
+   * firing `lostpointercapture`. Wait for the trailing release just as after capture loss.
+   */
+  #droppedPendingCapture(event: PointerEvent): boolean {
+    if (event.pointerType !== DomPointer.Mouse || event.buttons !== 0) return false
+    const gesture = this.#gestureOf(event.pointerId)
+    if (!gesture || gesture.phase === GesturePhase.Pending || gesture.releaseWait !== null) {
+      return false
+    }
+    const capture = this.#grab?.pointerId === event.pointerId ? this.#grab.capture : null
+    if (!capture || typeof capture.hasPointerCapture !== 'function') return false
+    if (capture.hasPointerCapture(event.pointerId)) return false
+    this.#armReleaseCheck(gesture, event)
+    return true
+  }
+
+  #armReleaseCheck(gesture: HeldGesture | ResizeGesture, event: PointerEvent): void {
     if (gesture.phase === GesturePhase.Resize) this.#cancelDeltaFrame(gesture)
     this.#track(event, false)
-    gesture.releaseFrame = this.#clock.requestFrame(() => {
-      if (this.#gesture === gesture) this.#lose(gesture.pointerId)
-    })
+    const wait: ReleaseWait = { frame: null }
+    gesture.releaseWait = wait
+    wait.frame = this.#clock.requestFrame(() => this.#stepReleaseCheck(gesture, wait))
+  }
+
+  /** First frame finishes the rendering step that dispatched rAF-aligned input. */
+  #stepReleaseCheck(gesture: HeldGesture | ResizeGesture, wait: ReleaseWait): void {
+    wait.frame = null
+    if (this.#gesture !== gesture || gesture.releaseWait !== wait || this.#disposed) return
+    wait.frame = this.#clock.requestFrame(() => this.#expireReleaseCheck(gesture, wait))
+  }
+
+  #expireReleaseCheck(gesture: HeldGesture | ResizeGesture, wait: ReleaseWait): void {
+    wait.frame = null
+    if (this.#gesture !== gesture || gesture.releaseWait !== wait || this.#disposed) return
+    this.#lose(gesture.pointerId)
   }
 
   #awaitingRelease(pointerId: number): boolean {
     const gesture = this.#gestureOf(pointerId)
     return (
-      gesture !== null && gesture.phase !== GesturePhase.Pending && gesture.releaseFrame !== null
+      gesture !== null && gesture.phase !== GesturePhase.Pending && gesture.releaseWait !== null
     )
   }
 
   #cancelReleaseCheck(gesture: HeldGesture | ResizeGesture): void {
-    if (gesture.releaseFrame !== null) this.#clock.cancelFrame(gesture.releaseFrame)
-    gesture.releaseFrame = null
+    const wait = gesture.releaseWait
+    if (!wait) return
+    gesture.releaseWait = null
+    if (wait.frame !== null) this.#clock.cancelFrame(wait.frame)
   }
 
   #onMove(event: PointerEvent): void {
     if (this.#awaitingRelease(event.pointerId) && primaryIn(event) === Primary.Up) {
+      event.stopPropagation()
+      return
+    }
+    if (this.#droppedPendingCapture(event)) {
       event.stopPropagation()
       return
     }
@@ -678,6 +727,9 @@ export class PointerSensor implements EventListenerObject {
   #advance(event: PointerEvent): void {
     const gesture = this.#gestureOf(event.pointerId)
     if (!gesture) return
+    if (gesture.phase !== GesturePhase.Pending && gesture.releaseWait !== null) {
+      this.#cancelReleaseCheck(gesture)
+    }
     switch (gesture.phase) {
       case GesturePhase.Pending:
         this.#checkActivation(gesture, dragPoint(event))
@@ -705,17 +757,36 @@ export class PointerSensor implements EventListenerObject {
     if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, event)
   }
 
-  /** The button came up somewhere else. A resize ends where it got to; the rest is given up. */
+  /**
+   * The button came up without a release event. A floating move or resize ends where it was last
+   * pressed; the rest is given up.
+   */
   #lose(pointerId: number): void {
     const gesture = this.#gestureOf(pointerId)
     if (!gesture) return
-    if (gesture.phase !== GesturePhase.Resize) {
+    if (gesture.phase === GesturePhase.Pending) {
       this.cancel()
       return
     }
-    const lost = gesture.releaseFrame !== null ? this.#grab : null
+    const lost = gesture.releaseWait !== null ? this.#grab : null
+    if (gesture.phase === GesturePhase.Held) {
+      this.#settleHeld(gesture)
+      this.#freeLostGrab(lost)
+      return
+    }
     this.#run(this.#finishResize(gesture))
     this.#freeLostGrab(lost)
+  }
+
+  #settleHeld(gesture: HeldGesture): void {
+    this.#endOver(gesture.pointerId)
+    if (this.#gesture !== gesture) return
+    this.#cancelReleaseCheck(gesture)
+    const { window, windowId } = gesture
+    this.#gesture = null
+    this.#suppressClickIn = windowId
+    this.#releaseCapture()
+    window.settle()
   }
 
   #checkActivation(gesture: PendingGesture, at: Point): void {
