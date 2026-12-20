@@ -21,7 +21,7 @@ import { navigate } from './navigation'
 /** Host prompts live only in the confirm bar; a terminal never shows them. */
 const HOST_PROMPT = /Press Enter to/
 /** The programs the image installs, Python with its library counted as one. */
-export const TOTAL_PROGRAMS = 47
+export const TOTAL_PROGRAMS = 48
 export const SESSION_MODULE = /\/assets\/browser-(?!workspace-disk-)/
 
 export async function screen(page: Page) {
