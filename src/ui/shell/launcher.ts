@@ -1,13 +1,7 @@
+import { Controls } from './controls'
+import type { LauncherBuilder, LauncherModel } from './parts'
 import type { CommandHandler, KeymapEntry } from '@shaulavo/hotkeys'
-import {
-  CardLook,
-  LAYOUT_CYCLE,
-  LayerKind,
-  LayoutMode,
-  type CardLookValue,
-  type LayerEntry,
-  type LayoutModeValue,
-} from '../../wm'
+import { LayerKind, type CardLookValue, type LayerEntry, type LayoutModeValue } from '../../wm'
 import { bindModeLayer } from './ui'
 import type { ShellWm } from './wm'
 
@@ -32,20 +26,6 @@ export const LauncherItem = {
   PowerOff: 'power-off',
 } as const
 
-const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
-  [LayoutMode.Floating]: 'Floating windows',
-  [LayoutMode.Scrolling]: 'Scrolling columns',
-  [LayoutMode.Tiling]: 'Tiled windows',
-}
-
-const CARD_LOOK_LABELS: Readonly<Record<CardLookValue, string>> = {
-  [CardLook.Stacked]: 'Stacked',
-  [CardLook.SideBySide]: 'Side by side',
-  [CardLook.Overlap]: 'Overlapping',
-}
-
-const CARD_LOOKS_TITLE = 'Window picker'
-
 /** Moves between the launcher's enabled items. */
 export const LauncherCommand = {
   Next: 'launcher.next',
@@ -65,16 +45,25 @@ const LAUNCHER_KEYMAP: readonly KeymapEntry[] = [
   { keys: 'End', command: LauncherCommand.Last, context: LAUNCHER_CONTEXT },
 ]
 
+function menuItem(button: HTMLButtonElement) {
+  const { tabIndex } = button
+  button.tabIndex = -1
+  return () => {
+    button.tabIndex = tabIndex
+  }
+}
+
 const OPEN_ATTRIBUTE = 'data-open'
 
 export interface LauncherActions {
+  active(): boolean
   newTerminal(): void
   toggleConsole(): void
   setLayout(layout: LayoutModeValue): void
   setCardLook(look: CardLookValue): void
   reboot(): void
   powerOff(): void
-  /** The launcher closed; the top bar's button follows it. */
+  /** The top bar follows the launcher. */
   openChanged(open: boolean): void
 }
 
@@ -88,118 +77,68 @@ export class Launcher {
   readonly #wm: ShellWm
   readonly layer: LayerEntry
   readonly #actions: LauncherActions
-  readonly #items: HTMLButtonElement[] = []
-  readonly #live: HTMLButtonElement[] = []
-  /** Window layouts are for a desktop, and the window picker's looks for a phone. */
-  readonly #layouts: HTMLElement
-  readonly #cardLooks: HTMLElement
+  readonly #items: Controls<LauncherModel>
   readonly #signal: AbortSignal
 
-  constructor(doc: Document, wm: ShellWm, actions: LauncherActions, signal: AbortSignal) {
+  constructor(
+    parent: HTMLElement,
+    wm: ShellWm,
+    actions: LauncherActions,
+    signal: AbortSignal,
+    build: LauncherBuilder,
+    model: LauncherModel,
+  ) {
     this.#wm = wm
     this.#actions = actions
     this.#signal = signal
-    const menu = doc.createElement('div')
-    menu.className = 'wos-launcher'
-    menu.setAttribute('role', 'menu')
-    menu.setAttribute('aria-label', 'Waffle OS')
-    menu.hidden = true
-
-    const item = (id: string, label: string, run: () => void, live: boolean) => {
-      const el = doc.createElement('button')
-      el.type = 'button'
-      el.className = 'wos-launcher-item'
-      el.setAttribute('role', 'menuitem')
-      el.tabIndex = -1
-      el.dataset.item = id
-      el.textContent = label
-      el.addEventListener('click', () => this.#run(run), { signal })
-      this.#items.push(el)
-      if (live) this.#live.push(el)
-      return el
-    }
-    const separator = () => {
-      const el = doc.createElement('div')
-      el.className = 'wos-launcher-sep'
-      el.setAttribute('role', 'separator')
-      return el
-    }
-
-    const group = (label: string) => {
-      const el = doc.createElement('div')
-      el.className = 'wos-launcher-group'
-      el.setAttribute('role', 'group')
-      el.setAttribute('aria-label', label)
-      return el
-    }
-
-    menu.append(
-      item(LauncherItem.NewTerminal, 'New terminal', () => actions.newTerminal(), true),
-      item(LauncherItem.Console, 'Console', () => actions.toggleConsole(), false),
-      separator(),
-    )
-    const layouts = group('Window layout')
-    for (const layout of LAYOUT_CYCLE) {
-      const el = item(
-        LauncherItem.Layout,
-        LAYOUT_LABELS[layout],
-        () => actions.setLayout(layout),
-        false,
-      )
-      el.dataset.layout = layout
-      el.setAttribute('role', 'menuitemradio')
-      layouts.append(el)
-    }
-    const cardLooks = group(CARD_LOOKS_TITLE)
-    const title = doc.createElement('div')
-    title.className = 'wos-launcher-title'
-    title.setAttribute('aria-hidden', 'true')
-    title.textContent = CARD_LOOKS_TITLE
-    cardLooks.append(title)
-    for (const look of Object.values(CardLook)) {
-      const label = CARD_LOOK_LABELS[look]
-      const el = item(LauncherItem.CardLook, label, () => actions.setCardLook(look), false)
-      el.dataset.cardLook = look
-      el.setAttribute('role', 'menuitemradio')
-      cardLooks.append(el)
-    }
-    menu.append(
-      layouts,
-      cardLooks,
-      separator(),
-      item(LauncherItem.Reboot, 'Reboot', () => actions.reboot(), true),
-      item(LauncherItem.PowerOff, 'Power off', () => actions.powerOff(), true),
-    )
-    this.#bindKeys(menu, signal)
-    wm.views.registerLayerElement(LAUNCHER_LAYER, menu, signal)
-
-    signal.addEventListener('abort', () => menu.remove(), { once: true })
     this.layer = bindModeLayer(wm, LAUNCHER, signal)
-    this.element = menu
-    this.#layouts = layouts
-    this.#cardLooks = cardLooks
-    this.setPhone(false)
-    this.setLive(false)
+    const refs = new Controls(parent, signal, model, actions.active)
+    this.#items = refs
+    this.element = refs.slot
+    this.element.hidden = true
+    this.element.tabIndex = -1
+    this.#bindKeys(this.element, signal)
+    wm.views.registerLayerElement(LAUNCHER_LAYER, this.element, signal)
+    const live = (state: LauncherModel) => state.live
+    const item = (
+      button: HTMLButtonElement,
+      run: () => void,
+      available?: (state: LauncherModel) => boolean,
+    ) =>
+      refs.add(
+        button,
+        () => this.#run(run),
+        available,
+        () => menuItem(button),
+      )
+    refs.mount(build, {
+      newTerminal: (button) => item(button, actions.newTerminal, live),
+      toggleConsole: (button) => item(button, actions.toggleConsole),
+      setLayout: (button, layout) =>
+        item(
+          button,
+          () => actions.setLayout(layout),
+          (state) => !state.phone,
+        ),
+      setCardLook: (button, look) =>
+        item(
+          button,
+          () => actions.setCardLook(look),
+          (state) => state.phone,
+        ),
+      reboot: (button) => item(button, actions.reboot, live),
+      powerOff: (button) => item(button, actions.powerOff, live),
+    })
+  }
+
+  update(model: LauncherModel): void {
+    // The focus effect flushes the closed model before it decides where typing goes.
+    if (!model.launcherOpen && !this.element.hidden) this.#releaseFocus()
+    this.#items.update(model)
   }
 
   get open(): boolean {
     return !this.#signal.aborted && this.#wm.isOpen(LAUNCHER_LAYER)
-  }
-
-  /** Presses on `el` (the top bar's button) count as inside the launcher. */
-  registerToggle(el: HTMLElement): void {
-    this.#wm.views.registerLayerElement(LAUNCHER_LAYER, el, this.#signal)
-  }
-
-  /** Items that need a live shell are disabled while none runs. */
-  setLive(live: boolean): void {
-    for (const el of this.#live) el.disabled = !live
-  }
-
-  /** A phone shows one window at a time: how they are laid out is how its picker looks. */
-  setPhone(phone: boolean): void {
-    this.#layouts.hidden = phone
-    this.#cardLooks.hidden = !phone
   }
 
   toggle(): void {
@@ -216,7 +155,7 @@ export class Launcher {
     this.element.getBoundingClientRect()
     this.element.setAttribute(OPEN_ATTRIBUTE, '')
     this.#actions.openChanged(true)
-    if (!this.#signal.aborted) this.#enabled()[0]?.focus()
+    if (this.open) (this.#items.enabled()[0] ?? this.element).focus()
   }
 
   hide(): void {
@@ -234,35 +173,22 @@ export class Launcher {
     this.element.removeAttribute(OPEN_ATTRIBUTE)
     this.element.hidden = true
     this.#actions.openChanged(false)
+    this.#releaseFocus()
+  }
+
+  #releaseFocus(): void {
     const active = this.element.ownerDocument.activeElement
-    this.#items.find((item) => item === active)?.blur()
-  }
-
-  setLayout(layout: LayoutModeValue): void {
-    for (const el of this.#items) {
-      if (el.dataset.item !== LauncherItem.Layout) continue
-      el.setAttribute('aria-checked', String(el.dataset.layout === layout))
-    }
-  }
-
-  setCardLook(look: CardLookValue): void {
-    for (const el of this.#items) {
-      if (el.dataset.item !== LauncherItem.CardLook) continue
-      el.setAttribute('aria-checked', String(el.dataset.cardLook === look))
-    }
+    if (active && this.element.contains(active) && 'blur' in active) (active as HTMLElement).blur()
   }
 
   #run(action: () => void): void {
-    // Close first, so the action's own focus (a new window, the console) wins.
+    if (!this.open) return
+    // The click already passed ref validation. Closing may unmount every menu item.
     this.hide()
     if (!this.#signal.aborted) action()
   }
 
-  #enabled(): readonly HTMLButtonElement[] {
-    return this.#items.filter((el) => !el.disabled && !el.parentElement?.hidden)
-  }
-
-  /** Arrow keys, Home and End move between items while focus is in the menu. */
+  /** Arrow keys, Home and End move between items while a bound button has focus. */
   #bindKeys(menu: HTMLElement, signal: AbortSignal): void {
     const { keys } = this.#wm
     const move =
@@ -284,9 +210,9 @@ export class Launcher {
 
   #move(command: LauncherCommandValue, target: EventTarget | null): boolean {
     if (!this.open) return false
-    const items = this.#enabled()
-    if (items.length === 0) return false
+    const items = this.#items.enabled()
     const index = items.indexOf(target as HTMLButtonElement)
+    if (index < 0) return false
     items[this.#target(command, index, items.length)]?.focus()
     return true
   }

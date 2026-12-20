@@ -4,11 +4,15 @@ import { parseSync, Visitor, type Expression } from 'oxc-parser'
 const CORE = /^src\/wm\/(?:core|contract|engine\/[\w-]+)$/
 const WM = 'src/wm'
 const CONSUMERS = 'tests/consumers/'
+const SOLID = CONSUMERS + 'solid.ts'
+const SOLID_PACKAGES = new Set(['solid-js', '@solidjs/web'])
 const PUBLIC = new Set([
   WM,
   'src/ui',
   'src/ui/host',
   'src/ui/defaults',
+  'src/ui/shell.css',
+  'src/ui/defaults.css',
   'src/wm/core',
   'src/wm/wm.css',
   'src/wm/defaults',
@@ -82,6 +86,8 @@ function allowed(file: string, spec: string): boolean {
   // Unit tests load staged server files from disk. Only browser code loads live page chunks by URL.
   const unit = file.startsWith('tests/unit/')
   if (spec.startsWith(DYNAMIC)) return unit
+  if (SOLID_PACKAGES.has(spec)) return file === SOLID
+  if (/^(?:solid-js|@solidjs)(?:[/?#]|$)/.test(spec)) return false
   const target = pathOf(file, spec)
   if (file.startsWith(CONSUMERS)) {
     return spec.startsWith('.') && (target.startsWith(CONSUMERS) || PUBLIC.has(target))

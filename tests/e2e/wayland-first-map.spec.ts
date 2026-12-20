@@ -50,6 +50,34 @@ function holdFirstMap(types: typeof WorkerOutType) {
 test('a Wayland window first mapped after shell replacement leaves typing in the outside editor', async ({
   page,
 }) => {
+  await mapWhileEditing(page, false)
+})
+
+test('a Wayland window first mapped during a toolbar edit keeps typing in the mode editor', async ({
+  page,
+}) => {
+  await mapWhileEditing(page, true)
+})
+
+async function editorAfterSwap(page: Page, inside: boolean) {
+  if (inside) {
+    await page.getByRole('button', { name: 'Mixed shell' }).click()
+    const editor = page.getByLabel('Window note')
+    await editor.click()
+    return editor
+  }
+  await page.evaluate(() => {
+    const editor = document.createElement('textarea')
+    editor.setAttribute('aria-label', 'Host editor')
+    document.body.append(editor)
+    editor.focus()
+  })
+  const editor = page.getByLabel('Host editor')
+  await page.getByRole('button', { name: 'Stock shell' }).click()
+  return editor
+}
+
+async function mapWhileEditing(page: Page, inside: boolean) {
   await shellConsumer(page)
   const emulator = await openWithoutTerminal(page)
   const map = await page.evaluateHandle(holdFirstMap, WorkerOutType).finally(emulator.release)
@@ -65,17 +93,11 @@ test('a Wayland window first mapped after shell replacement leaves typing in the
 
   await page.getByRole('button', { name: 'Detach shell' }).click()
   await expect(page.getByRole('status')).toBeEmpty()
-  await page.evaluate(() => {
-    const editor = document.createElement('textarea')
-    editor.setAttribute('aria-label', 'Host editor')
-    document.body.append(editor)
-    editor.focus()
-  })
-  const editor = page.getByLabel('Host editor')
-  await page.getByRole('button', { name: 'Stock shell' }).click()
+  const editor = await editorAfterSwap(page, inside)
   await expect(page.getByRole('status')).toContainText('Ready')
   await expect(editor).toBeFocused()
 
+  await page.keyboard.type('before')
   const frame = page.locator('.wayland-window')
   await expect(frame).toHaveCount(0)
   await map.evaluate((m) => m.release())
@@ -84,9 +106,9 @@ test('a Wayland window first mapped after shell replacement leaves typing in the
   expect(await desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(
     await frame.getAttribute('data-window-id'),
   )
-  await expect(editor).toBeFocused()
   await page.keyboard.type(KEY)
-  await expect(editor).toHaveValue(KEY)
+  await expect(editor).toBeFocused()
+  await expect(editor).toHaveValue('before' + KEY)
 
   const title = frame.locator('.wos-win-title')
   const ime = page.getByLabel('Wayland text input')
@@ -96,7 +118,7 @@ test('a Wayland window first mapped after shell replacement leaves typing in the
   await page.keyboard.press(KEY)
   await expect.poll(() => screen(page)).toContain(`IME_COMMIT:guest\n${PRINTED}`)
   expect((await screen(page)).split('\n').filter((line) => line === PRINTED)).toEqual([PRINTED])
-  await expect(editor).toHaveValue(KEY)
+  await expect(editor).toHaveValue('before' + KEY)
 
   const terminal = windowFrame(page, FIRST_TERMINAL)
   await terminal.locator('.wos-win-title').click()
@@ -104,7 +126,7 @@ test('a Wayland window first mapped after shell replacement leaves typing in the
   await editor.focus()
   await title.click()
   await expect(ime).toBeFocused()
-})
+}
 
 for (const graphical of [false, true]) {
   test(`automatic fallback keeps typing outside the surviving ${graphical ? 'Wayland client' : 'terminal'}`, async ({

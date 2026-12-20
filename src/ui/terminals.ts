@@ -4,6 +4,7 @@ import { ShellReadiness } from '../session/shell-startup'
 import { Phase } from '../session/state'
 import { describe, sentences } from '../session/storage'
 import { WasiErrno } from '../session/terminal-io'
+import type { TerminalStyles } from '../terminal/appearance'
 import { openTerminal, type View } from '../terminal/terminal'
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
@@ -39,6 +40,7 @@ interface TerminalWindow {
 }
 
 export interface ConsoleOptions {
+  readonly styles?: TerminalStyles
   /** Presentation admits new input. Parser replies and already accepted typing are independent. */
   readonly inputEnabled?: () => boolean
   readonly session: () => Session | undefined
@@ -89,6 +91,7 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
       { signal },
     )
     const console = await openTerminal(mount, {
+      styles: options.styles,
       inputEnabled,
       resize: (cols, rows) => live()?.resize(cols, rows),
       attached: () => !signal.aborted && (Boolean(options.standIn()) || attached()),
@@ -390,6 +393,7 @@ export class Terminals {
     if (!current()) return this.#remove(term)
     if (session.terminalOpenError) return this.#refused(term, session.terminalOpenError)
     const view = await openTerminal(term.mount, {
+      styles: this.#options.styles,
       inputEnabled: () => current() && this.#admitted(),
       resize: (cols, rows) => {
         if (current()) term.port?.io.resize(cols, rows)

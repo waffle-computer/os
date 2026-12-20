@@ -53,7 +53,8 @@ function createField(doc: Document): HTMLTextAreaElement {
 export class EarlyField {
   /** The touch-key row's keys, while there is no view. */
   readonly keys = {
-    press: (code: string, control = false) => this.#press(code, control),
+    press: (code: string, control?: boolean, text?: string) => this.#press(code, control, text),
+    controlArmed: false,
     toggleControl: () => {},
   }
   readonly #field: HTMLTextAreaElement
@@ -65,7 +66,11 @@ export class EarlyField {
   #removed = false
   #composing = false
 
-  constructor(mount: HTMLElement, input: EarlyInput, inputEnabled?: () => boolean) {
+  constructor(
+    readonly mount: HTMLElement,
+    input: EarlyInput,
+    inputEnabled?: () => boolean,
+  ) {
     const field = createField(mount.ownerDocument)
     this.#enabled = () => !this.#removed && (inputEnabled?.() ?? true)
     this.#typing = bindTyping(field, this.#enabled)
@@ -127,9 +132,9 @@ export class EarlyField {
     this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
   }
 
-  #press(code: string, control = false): void {
+  #press(code: string, control = false, text?: string): void {
     if (!this.#enabled()) return
-    const input = stroke(code, control)
+    const input = stroke(code, control, text)
     this.#add({ type: InputKind.Key, input }, KEY_SIZE, isInterruptKey(input))
   }
 

@@ -6,6 +6,7 @@ import type { Session } from '../session/session'
 import type { ShellReadiness } from '../session/shell-startup'
 import { Phase, type State } from '../session/state'
 import { describe } from '../session/storage'
+import { TerminalStyles, type TerminalAppearance } from '../terminal/appearance'
 import type { View } from '../terminal/terminal'
 import {
   LayerKind,
@@ -82,6 +83,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #binding?: ShellBinding
   #reveal?: () => void
   #field?: EarlyField
+  readonly #terminalStyles: TerminalStyles
   #terminals!: Terminals
   #starting?: Promise<void>
   #opening?: Promise<void>
@@ -90,7 +92,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   readonly #startup = new SessionStart(
     (session) => this.#open(session),
     (detail, reload) => {
-      this.#terminals.forgetFirst()
+      this.#discardInput()
       if (!reload) return this.#recovery.unavailable(detail)
       this.#recovery.updated(detail, reload)
     },
@@ -116,7 +118,10 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       !roots.console.contains(roots.terminal)
     )
       throw new Error('Missing shell resource area')
+    this.#terminalStyles = new TerminalStyles(options.terminalAppearance)
     this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
+    if (options.cardLook) this.#wm.views.setCardLook(options.cardLook)
+    this.#terminalStyles.bindBackdrop(roots.stage, this.signal)
     bindConsolePlacement(roots.console, this.signal)
     this.#reveal = conceal(roots.stage)
     const previous = roots.main.dataset.shell
@@ -174,30 +179,28 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       status.childElementCount
     )
       throw new Error('Shell controls need separate leaves outside the stage')
-    const view = new ShellBinding(slots)
+    const view = new ShellBinding(slots, parts)
     const dispose = () => this.#detach(view)
     this.#binding = view
     signal?.addEventListener('abort', dispose, { once: true, signal: view.signal })
     try {
       this.#reveal?.()
       this.#reveal = undefined
-      view.mount(this.options, parts, {
+      view.mount(this.options, {
         wm: this.#wm,
         bar: this.#bar,
         status: this.#status,
         target: () => this.#keyTarget(),
         renderKeys: () => this.#renderKeys(),
         restoreFocus: () => this.#restoreIfFree(),
-        fail: (error) => {
-          dispose()
-          this.#report(describe(error))
-        },
+        fail: (error) => this.#failed(view, error),
       })
       view.signal.throwIfAborted()
       if (this.#terminals) this.#buildMode(view)
       view.signal.throwIfAborted()
       view.activate(this.options.roots, () => this.#fit())
       this.#terminals?.setInputEnabled(true)
+      view.keys?.syncControl()
       this.#compositor?.setInputEnabled(true)
       this.#restoreIfFree()
       view.signal.throwIfAborted()
@@ -222,6 +225,11 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     } finally {
       this.#binding = undefined
     }
+  }
+
+  setTerminalAppearance(appearance?: TerminalAppearance): void {
+    if (this.#closing) throw new Error('The page host is closing')
+    this.#terminalStyles.set(appearance)
   }
 
   start(): Promise<void> {
@@ -250,10 +258,11 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#restoreIfFree()
     if (this.#closing) return
     const console = await openConsole(terminal, {
+      styles: this.#terminalStyles,
       session: () => this.#session,
       standIn: () =>
         this.#terminals ? this.#terminals.consoleTyping : (bytes) => first.write(bytes),
-      controlChanged: (armed) => this.#binding?.keys?.controlChanged(armed),
+      controlChanged: () => this.#binding?.keys?.syncControl(),
       inputEnabled: this.#enabled,
     })
     if (this.#closing) {
@@ -261,13 +270,14 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       return
     }
     this.#terminals = new Terminals(console, {
+      styles: this.#terminalStyles,
       first,
       inputEnabled: this.#enabled,
       document: terminal.ownerDocument,
       wm: this.#wm,
       session: () => this.#session,
       consoleInFront: () => this.#consoleInFront(),
-      controlChanged: (armed) => this.#binding?.keys?.controlChanged(armed),
+      controlChanged: () => this.#binding?.keys?.syncControl(),
       shellChanged: (readiness) => this.#shellChanged(readiness),
       refused: (message) => {
         console.notice(message)
@@ -277,19 +287,41 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       report: (message) => this.#report(message),
     })
 
-    if (this.#binding) {
-      this.#buildMode(this.#binding)
-      this.#fit()
+    const view = this.#binding
+    if (view) {
+      try {
+        this.#buildMode(view)
+      } catch (error) {
+        this.#failed(view, error)
+      }
+      if (!view.signal.aborted) this.#fit()
     }
     this.#terminals.setInputEnabled(this.#enabled())
     field.handTo(console)
     this.#field = undefined
   }
 
+  #failed(view: ShellBinding, error: unknown): void {
+    if (view.signal.aborted) return
+    if (!view.enabled) throw error
+    this.#detach(view)
+    const report = this.options.onPresentationError
+    if (!report) return this.#report(describe(error))
+    // A frame update can fail during WM dispatch. Let it unwind before the host reattaches.
+    queueMicrotask(() => report(error))
+  }
+
   #buildMode(view: ShellBinding): void {
     const { roots: elements, mode } = this.options
     const { signal } = view
     const context: ShellUiContext = {
+      parts: view.parts,
+      active: () => view.enabled && view.ui !== undefined,
+      readiness: this.#activeBootId === undefined ? undefined : this.#terminals.shell,
+      status: this.#status.get().text,
+      pendingClipboard: this.#compositor?.hasPendingClipboardExport,
+      onCardLookChange: this.options.onCardLookChange,
+      fail: (error) => this.#failed(view, error),
       main: elements.main,
       stage: elements.stage,
       console: elements.console,
@@ -310,9 +342,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     const ui = mode === ShellMode.Console ? new ConsoleUi(context) : new DesktopUi(context)
     signal.throwIfAborted()
     view.ui = ui
-    if (this.#activeBootId !== undefined) ui.resume(this.#terminals.shell)
     this.#status.subscribe(({ text }) => ui.status(text), signal)
-    if (this.#compositor?.hasPendingClipboardExport) ui.setPendingClipboard(true)
   }
 
   #consoleInFront(): boolean {
@@ -402,7 +432,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     const takeFocus = explicit || mayTakeFocus(this.options.roots)
     this.#compositor?.handleWindowFocusChanged(focusedId, takeFocus)
     if (!this.#terminals) return
-    if (focusedId === null) this.#ui?.focusCleared()
+    if (focusedId === null) this.#ui?.focusCleared(takeFocus)
     else this.#terminals.focus(focusedId, takeFocus)
     this.#terminals.checkShell()
   }
@@ -477,9 +507,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       }
       return
     }
-    if (state.phase !== Phase.Ready) this.#terminals.forgetFirst()
+    if (state.phase !== Phase.Ready) this.#discardInput()
     if (state.phase === Phase.Resetting) {
-      this.#activeBootId = undefined
       this.#bar.cancelAll()
       this.#ui?.stopped()
       this.#terminals.console.clear()
@@ -487,7 +516,6 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       return
     }
     if (state.phase !== Phase.Ready) {
-      this.#activeBootId = undefined
       this.#stopCompositor()
       this.#ui?.stopped()
       if (current) this.#recovery.render(state)
@@ -526,9 +554,15 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#recovery.live(session.state, readiness)
   }
 
-  #stopping(): void {
+  /** A startup can lose its input queue before a live session exists to call onStopping. */
+  #discardInput(): void {
+    this.#binding?.keys?.endBoot()
     this.#activeBootId = undefined
     this.#terminals.forgetFirst()
+  }
+
+  #stopping(): void {
+    this.#discardInput()
     this.#recovery.cancel()
     this.#bar.cancelAll()
     this.#stopCompositor()
@@ -634,6 +668,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   /** What the touch keys type into. */
   #keyTarget(): KeyTarget | undefined {
     if (!this.#terminals) return this.#field
+    // Between boots there is neither a live shell nor an early input queue.
+    if (this.#activeBootId === undefined && !this.#terminals.first) return
     if (this.#ui?.consoleInFront()) return this.#terminals.console
     return this.#terminals.keyTarget(this.#wm.engine.focusedId)
   }

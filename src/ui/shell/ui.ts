@@ -1,6 +1,8 @@
+import { modeEditor } from './controls'
+import type { ModeParts } from './parts'
 import type { Session } from '../../session/session'
 import type { ShellReadiness } from '../../session/shell-startup'
-import type { LayerEntry } from '../../wm'
+import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
 import type { Terminals } from '../terminals'
 import type { ShellWm } from './wm'
@@ -17,6 +19,13 @@ export type PowerModeValue = (typeof PowerMode)[keyof typeof PowerMode]
 
 /** What a shell mode gets from the shared wiring in `page-host.ts`. */
 export interface ShellUiContext {
+  readonly parts: ModeParts
+  readonly readiness?: ShellReadiness
+  readonly status?: string
+  readonly pendingClipboard?: boolean
+  onCardLookChange?(look: CardLookValue): void
+  active(): boolean
+  fail(error: unknown): void
   readonly main: HTMLElement
   readonly stage: HTMLElement
   /** Holds `/dev/console` in every placement. */
@@ -38,8 +47,6 @@ export interface ShellUiContext {
 export interface ShellUi {
   /** A new boot is live, and its first terminal's shell is `Starting`. */
   booted(admit: () => void): void
-  /** Present an existing boot without starting or feeding its first shell again. */
-  resume(readiness: ShellReadiness): void
   /** Whether the terminal in view takes typing changed. */
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
@@ -56,7 +63,7 @@ export interface ShellUi {
   /** A layer this mode owns closed; `false` when it is not one of its own. */
   layerDismissed(layer: LayerEntry): boolean
   /** No window has focus any more. */
-  focusCleared(): void
+  focusCleared(takeFocus: boolean): void
   /** Whether `/dev/console` is what the user is looking at. */
   consoleInFront(): boolean
   setPendingClipboard(pending: boolean): void
@@ -73,8 +80,9 @@ export function bindModeLayer(wm: ShellWm, template: LayerEntry, signal: AbortSi
   return layer
 }
 
-/** Automatic focus handoffs leave controls outside the shell alone. */
+/** Automatic focus handoffs leave host editors and controls outside the shell alone. */
 export function mayTakeFocus({ main, console }: Pick<ShellUiContext, 'main' | 'console'>): boolean {
+  if (modeEditor(main.ownerDocument)) return false
   const { activeElement, body } = main.ownerDocument
   return (
     !activeElement ||

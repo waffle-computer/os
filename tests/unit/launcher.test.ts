@@ -5,6 +5,7 @@ import {
   LauncherItem,
   type LauncherActions,
 } from '../../src/ui/shell/launcher'
+import { defaultLauncher } from '../../src/ui/defaults'
 import type { ShellWm } from '../../src/ui/shell/wm'
 import {
   CardLook,
@@ -18,6 +19,7 @@ import { type FakeElement, FakeEvent, type FakeEventInit } from './wm/fake-dom'
 import { createViews, type ViewHarness } from './wm/harness'
 
 const NO_ACTIONS: LauncherActions = {
+  active: () => true,
   newTerminal: () => {},
   toggleConsole: () => {},
   setLayout: () => {},
@@ -50,9 +52,20 @@ function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): La
     openLayer: (layer: LayerEntry) => h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }]),
   } as unknown as ShellWm
   const abort = new AbortController()
-  const launcher = new Launcher(doc, wm, { ...NO_ACTIONS, ...actions }, abort.signal)
-  h.doc.body.append(launcher.element as unknown as FakeElement)
-  launcher.setLive(live)
+  const launcher = new Launcher(
+    doc.body,
+    wm,
+    { ...NO_ACTIONS, ...actions },
+    abort.signal,
+    defaultLauncher,
+    {
+      live,
+      phone: false,
+      launcherOpen: false,
+      layout: LayoutMode.Floating,
+      cardLook: CardLook.Stacked,
+    },
+  )
   launcher.show()
   return {
     h,
@@ -119,6 +132,13 @@ describe('Launcher keys', () => {
 })
 
 describe('Window picker looks', () => {
+  const phone = {
+    live: true,
+    phone: true,
+    launcherOpen: true,
+    layout: LayoutMode.Floating,
+    cardLook: CardLook.Stacked,
+  }
   const items = (launcher: Launcher) => {
     const found: FakeElement[] = []
     ;(launcher.element as unknown as FakeElement).findFirst((el) => {
@@ -130,7 +150,7 @@ describe('Window picker looks', () => {
 
   test('a phone has them in place of the window layouts', () => {
     const { launcher, key, focused } = openLauncher(true)
-    launcher.setPhone(true)
+    launcher.update(phone)
     key({ key: 'ArrowDown', code: 'ArrowDown' })
     key({ key: 'ArrowDown', code: 'ArrowDown' })
     expect(focused()).toBe(LauncherItem.CardLook)
@@ -145,8 +165,7 @@ describe('Window picker looks', () => {
   test('picking one closes the menu and asks for it, and the one in use is checked', () => {
     const asked: CardLookValue[] = []
     const { launcher } = openLauncher(true, { setCardLook: (look) => asked.push(look) })
-    launcher.setPhone(true)
-    launcher.setCardLook(CardLook.Overlap)
+    launcher.update({ ...phone, cardLook: CardLook.Overlap })
     const checked = items(launcher).filter((el) => el.attributes.get('aria-checked') === 'true')
     expect(checked.map((el) => el.textContent)).toEqual(['Overlapping'])
     items(launcher)[1]!.click()

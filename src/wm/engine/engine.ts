@@ -110,7 +110,8 @@ const RunPhase = {
 type RunPhaseValue = (typeof RunPhase)[keyof typeof RunPhase]
 
 interface PassEffects {
-  requestedFocus: string | null
+  /** A window ID, null for a deliberate step to the console, undefined for no request. */
+  requestedFocus?: string | null
   refreshAfterLayer: boolean
   readonly closes: string[]
   readonly dismissed: { readonly layer: LayerEntry; readonly reason: DismissReasonValue }[]
@@ -255,7 +256,6 @@ export class WmEngine {
   #pass(commands: readonly WmCommand[], effectsPhase: RunPhaseValue): void {
     this.#phase = RunPhase.Applying
     const fx: PassEffects = {
-      requestedFocus: null,
       refreshAfterLayer: false,
       closes: [],
       dismissed: [],
@@ -286,7 +286,9 @@ export class WmEngine {
   #emit(configures: readonly WindowConfigure[], prevFocus: string | null, fx: PassEffects): void {
     for (const configure of configures) this.#port.configure(configure)
     const focus = this.#focusedId
-    const explicit = focus !== null && fx.requestedFocus === focus
+    const explicit =
+      fx.requestedFocus === focus &&
+      (focus !== null || (this.#state.kioskConsole && !this.#layers.holdsFocus))
     if (focus !== prevFocus) {
       this.#port.focusChanged(focus, explicit)
     } else if (focus !== null && (explicit || fx.refreshAfterLayer)) {
@@ -414,7 +416,7 @@ export class WmEngine {
         return this.#setRequested(command.id, command.state, !win.requested[command.state], false)
       }
       case WmCommandKind.RemoveWindow:
-        if (fx.requestedFocus === command.id) fx.requestedFocus = null
+        if (fx.requestedFocus === command.id) fx.requestedFocus = undefined
         return this.#removeWindow(command.id)
       case WmCommandKind.Focus:
         return this.#focus(command.id, fx)
@@ -501,6 +503,7 @@ export class WmEngine {
     joinOutput(output, win.id, focus)
     // A client that opens focused presents at once: over the console, or out of the overview.
     if (focus) {
+      if (fx.requestedFocus === null) fx.requestedFocus = undefined
       state.activeId = output.id
       state.consoleActive = false
       this.#dismissLayer(OVERVIEW_LAYER.id, DismissReason.Owner, fx)
@@ -678,6 +681,7 @@ export class WmEngine {
     const current = this.#state.kioskConsole ? null : this.#focusedId
     const next = kioskCycle(ids, current, delta)
     if (next !== null) return this.#focus(next, fx)
+    fx.requestedFocus = null
     this.#state.consoleActive = true
     return true
   }

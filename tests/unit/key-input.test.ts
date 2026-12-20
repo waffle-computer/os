@@ -230,7 +230,7 @@ test('touch Ctrl preserves Alt on remapped keys and leaves AltGr text and compos
   keys.dispose()
 })
 
-test('Ctrl+C is the letter typed, or the key in its place where no Latin letter is', () => {
+test('Ctrl+C takes ASCII text first and falls back to physical C for non-ASCII input', () => {
   const ctrlC = { key: 'c', code: 'KeyC', ctrlKey: true }
   expect(interrupts(ctrlC)).toBe(true)
   expect(interrupts({ ...ctrlC, key: 'C' })).toBe(true)
@@ -238,6 +238,10 @@ test('Ctrl+C is the letter typed, or the key in its place where no Latin letter 
   // On Dvorak, C is where I is on QWERTY, and J is where C is.
   expect(interrupts({ ...ctrlC, code: 'KeyI' })).toBe(true)
   expect(interrupts({ ...ctrlC, key: 'j' })).toBe(false)
+  expect(interrupts({ ...ctrlC, key: '.' })).toBe(false)
+  expect(interrupts({ ...ctrlC, key: '3' })).toBe(false)
+  expect(interrupts({ ...ctrlC, key: ' ' })).toBe(false)
+  expect(interrupts({ ...ctrlC, key: 'é' })).toBe(true)
   expect(interrupts({ ...ctrlC, altKey: true })).toBe(false)
   expect(interrupts({ ...ctrlC, shiftKey: true })).toBe(false)
   expect(interrupts({ key: 'c', code: 'KeyC', altKey: true })).toBe(false)
