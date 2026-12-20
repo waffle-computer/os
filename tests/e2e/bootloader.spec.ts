@@ -2,7 +2,17 @@ import { expect, type Page } from '@playwright/test'
 import { SHELL_STORAGE_KEY } from '../../src/ui/shell/mode'
 import { holdAsset } from './held-asset'
 import { navigate } from './navigation'
-import { confirmBar, halted, open, ready, SESSION_MODULE, test } from './workspace'
+import {
+  confirmBar,
+  halted,
+  open,
+  ready,
+  SESSION_MODULE,
+  test,
+  WorkspaceProfile,
+} from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HANG_CAP = 180_000
 const DESKTOP_MODULE = /\/assets\/desktop-.*\.js$/
