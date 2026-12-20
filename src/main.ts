@@ -9,10 +9,13 @@ import {
   cleanBootUrl,
   POST_REVEAL_MS,
   type BootMenuHandle,
+  type BootSessionContext,
   type BootTriggerValue,
 } from './bootloader/contract'
 import { FailedLoad } from './session/load'
+import { reloadPage } from './session/reload'
 import { describe } from './session/storage'
+import { loadSession } from './ui/session-start'
 import { requiredLoad } from './update/load'
 import { offerReload } from './update/panic'
 import type { ShellModeValue } from './wm/core'
@@ -203,11 +206,25 @@ function prepareMenuLoadingFrame(bootloader: HTMLElement): void {
 
 async function bootSelectedTarget(
   mode: ShellModeValue,
+  context: BootSessionContext,
   mod: BootloaderModule,
   bootloader: HTMLElement,
   panic: HTMLElement | null,
   getHandle: () => BootMenuHandle | undefined,
 ): Promise<void> {
+  if (context.sessionTouched) {
+    await mod.navigatePostResetBoot({
+      mode,
+      session: context.session,
+      rememberMode: (selected) => mod.rememberShellMode(selected, () => localStorage),
+      shellParam: mod.SHELL_QUERY_PARAM,
+      href: location.href,
+      assign: (url) => location.assign(url),
+      reload: () => location.reload(),
+      navigate: (action) => reloadPage(action),
+    })
+    return
+  }
   const saved = mod.rememberShellMode(mode, () => localStorage)
   replaceBootUrl(mode, saved, mod.SHELL_QUERY_PARAM)
   let ui: DesktopModule
@@ -249,7 +266,13 @@ async function openMenu(
     root: bootloader,
     defaultMode,
     trigger,
-    onBoot: (mode) => bootSelectedTarget(mode, mod, bootloader, panic, () => handle),
+    loadSession,
+    onBoot: (mode, context) =>
+      bootSelectedTarget(mode, context, mod, bootloader, panic, () => handle),
+    onStaleLoad: (detail) => {
+      handle.dispose()
+      abortToReload(bootloader, panic, detail)
+    },
   })
 }
 

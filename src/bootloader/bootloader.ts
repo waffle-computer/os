@@ -4,8 +4,9 @@ import firmware from 'virtual:waffle-firmware'
 import { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM } from '../ui/shell/mode'
 import type { BootMenuHandle, BootMenuOptions } from './contract'
 import { mountBootMenu } from './menu'
+import { navigatePostResetBoot } from './reset'
 
-export { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM }
+export { navigatePostResetBoot, peekShellMode, rememberShellMode, SHELL_QUERY_PARAM }
 export type BootloaderMountOptions = Omit<BootMenuOptions, 'firmware'>
 
 /** Lazy entry point for the interactive firmware menu. */

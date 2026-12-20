@@ -1,3 +1,5 @@
+import type { ObserveLoad } from '../session/load'
+import type { ResetOutcome, State } from '../session/state'
 import type { ShellModeValue } from '../wm/core'
 
 export const BOOT_QUERY_PARAM = 'boot'
@@ -21,6 +23,7 @@ export type BootStateValue = (typeof BootState)[keyof typeof BootState]
 export const BootView = {
   Root: 'root',
   Diagnostics: 'diagnostics',
+  Reset: 'reset',
 } as const
 export type BootViewValue = (typeof BootView)[keyof typeof BootView]
 
@@ -28,6 +31,7 @@ export const BootTarget = {
   Desktop: 'desktop',
   Console: 'console',
   Diagnostics: 'diagnostics',
+  Reset: 'reset',
 } as const
 export type BootTargetValue = (typeof BootTarget)[keyof typeof BootTarget]
 
@@ -45,6 +49,7 @@ export const BootKey = {
   One: '1',
   Two: '2',
   Three: '3',
+  Four: '4',
   Copy: 'c',
   Rerun: 'r',
 } as const
@@ -87,6 +92,36 @@ export const DiagnosticsAction = {
 } as const
 export type DiagnosticsActionValue = (typeof DiagnosticsAction)[keyof typeof DiagnosticsAction]
 
+export const ResetAction = {
+  Cancel: 'cancel',
+  Confirm: 'confirm',
+  Erase: 'erase',
+  Retry: 'retry',
+  CloseSession: 'close-session',
+  StartFresh: 'start-fresh',
+  Reload: 'reload',
+  BootDesktop: 'boot-desktop',
+  BootConsole: 'boot-console',
+  Back: 'back',
+} as const
+export type ResetActionValue = (typeof ResetAction)[keyof typeof ResetAction]
+
+export interface BootSession {
+  readonly state: State
+  onChange?: (state: State) => void
+  observeLoad?: ObserveLoad
+  resetOfflineHome(): Promise<ResetOutcome>
+  eraseWorkspace(options?: { readonly boot?: boolean }): Promise<void>
+  close(): Promise<void>
+  startFresh(): Promise<void>
+  reloadUpdate(state: State): Promise<void>
+}
+
+export interface BootSessionContext {
+  readonly sessionTouched: boolean
+  readonly session: BootSession | null
+}
+
 export interface FirmwareInfo {
   readonly runtimeVersion: string
   readonly ghosttyVersion: string
@@ -120,7 +155,10 @@ export interface BootMenuOptions {
   readonly defaultMode: ShellModeValue
   readonly firmware: FirmwareInfo
   readonly trigger: BootTriggerValue
-  readonly onBoot: (mode: ShellModeValue) => Promise<void>
+  readonly onBoot: (mode: ShellModeValue, context: BootSessionContext) => Promise<void>
+  readonly onStaleLoad?: (detail: string) => void
+  readonly loadSession?: (signal?: AbortSignal) => Promise<BootSession>
+  readonly observeLoad?: ObserveLoad
   readonly runDiagnostics?: (
     firmware: FirmwareInfo,
     signal?: AbortSignal,
