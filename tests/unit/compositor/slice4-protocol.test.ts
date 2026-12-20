@@ -514,6 +514,7 @@ describe('Slice 4 Wayland protocol extensions & host pipe bridging', () => {
       type: WorkerInType.KeyboardEnter,
       ...FIRST_SURFACE,
       keys: [],
+      focusGen: 1,
     })
     h.session.handleMessage({ type: WorkerInType.SetHostSelection, text: 'hello-from-host' })
     await waitMicrotasks(8)

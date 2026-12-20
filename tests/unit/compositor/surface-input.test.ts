@@ -459,13 +459,23 @@ describe('input of a window with subsurfaces', () => {
 
   describe('from the keyboard', () => {
     const keys = (type: 'KeyboardEnter' | 'KeyboardLeave', surfaceId: number) =>
-      clientGets(page(), () =>
+      clientGets(page(), () => {
+        const target = inputTarget(page().gate.emitted, surfaceId)
+        if (type === 'KeyboardEnter') {
+          page().gate.session.handleMessage({
+            type: WorkerInType.KeyboardEnter,
+            ...target,
+            keys: [],
+            focusGen: 1,
+          })
+          return
+        }
         page().gate.session.handleMessage({
-          type: WorkerInType[type],
-          ...inputTarget(page().gate.emitted, surfaceId),
-          keys: [],
-        }),
-      )
+          type: WorkerInType.KeyboardLeave,
+          connectionGen: target.connectionGen,
+          surfaceId: target.surfaceId,
+        })
+      })
 
     beforeEach(async () => {
       await page().send([getKeyboard])

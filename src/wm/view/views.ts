@@ -59,6 +59,14 @@ export interface WmViewsOptions extends OutputDragOptions {
   readonly now?: () => number
 }
 
+const IME_FIELD_TAG = 'TEXTAREA'
+const IME_FIELD_CLASS = 'wos-ime-input'
+
+function isSoleImeField(doc: Document, field: Element): boolean {
+  const fields = doc.getElementsByClassName(IME_FIELD_CLASS)
+  return fields.length === 1 && fields[0] === field
+}
+
 interface DocumentSensors {
   readonly signal: AbortSignal
   readonly pointer: PointerSensor
@@ -316,17 +324,7 @@ export class WmViews {
             mount !== undefined && engine.get(id)?.output === outputId && view.mounted(id, mount)
           )
         },
-        frontTerminal: (field) => {
-          if (signal.aborted || this.#views.size < 2) return null
-          const id = view.activeId
-          const frame = engine.frame.get()
-          if (id === null || frame.outputs.get(outputId)?.activeId !== id) return null
-          const win = frame.windows.get(id)
-          if (win?.kind !== WindowKind.Terminal || win.output !== outputId || !win.visible)
-            return null
-          const mount = this.#mounts.get(id)
-          return mount?.contains(field) && view.mounted(id, mount) ? id : null
-        },
+        frontClient: (field) => this.#frontClient(doc, outputId, view, signal, field),
         roots,
         pageKeys,
         layers: this.layerElements,
@@ -339,7 +337,7 @@ export class WmViews {
             cancel: () => view.cancelGestures(),
           },
         ],
-        client: outputId === MAIN_OUTPUT ? this.#options.client : () => null,
+        client: this.#options.client,
         keymap: this.keymap,
         onNewTerminal: () => this.#newTerminal(outputId),
         onToggleConsole: this.#options.onToggleConsole,
@@ -359,6 +357,40 @@ export class WmViews {
       { once: true },
     )
     return router.keys
+  }
+
+  #frontClient(
+    doc: Document,
+    outputId: string,
+    view: FrameView,
+    signal: AbortSignal,
+    field: Element,
+  ): string | null {
+    if (signal.aborted || this.#views.size < 2) return null
+    const id = view.activeId
+    const frame = this.#options.engine.frame.get()
+    if (id === null || frame.outputs.get(outputId)?.activeId !== id) return null
+    const win = frame.windows.get(id)
+    if (!win || win.output !== outputId || !win.visible) return null
+    const mount = this.#mounts.get(id)
+    if (!mount || mount.inert || mount.ownerDocument !== doc || !view.mounted(id, mount))
+      return null
+    if (win.kind === WindowKind.Terminal) return mount.contains(field) ? id : null
+    if (win.kind !== WindowKind.Wayland) return null
+    if (mount.contains(field)) return id
+    return this.#matchesImeField(doc, id, field) ? id : null
+  }
+
+  #matchesImeField(doc: Document, windowId: string, field: Element): boolean {
+    if (field.tagName !== IME_FIELD_TAG || !field.classList.contains(IME_FIELD_CLASS)) return false
+    if (!field.isConnected || field.ownerDocument !== doc) return false
+    const input = field as HTMLTextAreaElement
+    if (input.disabled || input.inert) return false
+    const owner = input.dataset.windowId
+    if (owner !== undefined && owner !== '' && owner !== windowId) return false
+    const client = this.#options.client()
+    if (!client || !isSoleImeField(doc, field)) return false
+    return client.ownsImeField ? client.ownsImeField(windowId, field) : true
   }
 
   #closeOverview(): void {

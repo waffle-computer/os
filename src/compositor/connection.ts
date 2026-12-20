@@ -147,6 +147,8 @@ export class WaylandConnection {
   #lastFrameMs = 0
   /** The ping that the client has yet to answer since the last keyboard enter. */
   #enterPing: EnterPing | null = null
+  #keyboardFocusGen = 0
+  #keyboardSurfaceIncarnation: number | null = null
   #dead = false
 
   constructor(transport: ClientTransport, ctx: ConnectionContext) {
@@ -220,6 +222,14 @@ export class WaylandConnection {
 
   get dead(): boolean {
     return this.#dead
+  }
+
+  get keyboardFocusGen(): number {
+    return this.#keyboardFocusGen
+  }
+
+  get keyboardSurfaceIncarnation(): number | null {
+    return this.#keyboardSurfaceIncarnation
   }
 
   get pendingInboundBytes(): number {
@@ -715,8 +725,11 @@ export class WaylandConnection {
     if (this.focus.keyboardSurfaceId !== surfaceId) return
     this.focus.keyboardSurfaceId = null
     this.focus.keyboardEnterSerial = null
+    this.#enterPing = null
     this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) sendTextInputLeave(this, ti, surfaceId)
+    this.#keyboardFocusGen = 0
+    this.#keyboardSurfaceIncarnation = null
   }
 
   sendPointerEnter(surfaceId: number, x: number, y: number): number {
@@ -796,7 +809,7 @@ export class WaylandConnection {
       this.sendPointerButton(timeMs, button, WlPointerButtonState.Released)
     }
     // One cancel covers the connection, even when a popup owns some of the touches.
-    for (const id of this.focus.touchIds) this.sendTouchCancel(id)
+    if (this.focus.touchIds.size > 0) this.cancelTouches(Array.from(this.focus.touchIds))
     this.pointerConstraints.escapePressed()
     const { pointerSurfaceId } = this.focus
     if (pointerSurfaceId !== null) this.sendPointerLeave(pointerSurfaceId)
@@ -931,21 +944,28 @@ export class WaylandConnection {
     return serial
   }
 
-  /** Wayland only cancels every touch at once, so one that the client never got must not count. */
-  sendTouchCancel(touchId: number): void {
-    if (!this.focus.touchIds.has(touchId)) return
+  /** Wayland only cancels every touch at once, so rejected presses must not cancel siblings. */
+  cancelTouches(touchIds: readonly number[]): boolean {
+    if (!touchIds.some((id) => this.focus.touchIds.has(id))) return false
     this.focus.touchIds.clear()
     for (const seat of this.seats.values()) {
       for (const id of seat.touches) {
         this.sendEvent(id, InterfaceName.WlTouch, WlTouchEvent.Cancel, [])
       }
     }
+    return true
   }
 
-  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = []): number {
+  sendTouchCancel(touchId: number): boolean {
+    return this.cancelTouches([touchId])
+  }
+
+  sendKeyboardEnter(surfaceId: number, keys: readonly number[] = [], focusGen = 0): number {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = surfaceId
     this.focus.keyboardEnterSerial = serial
+    this.#keyboardFocusGen = focusGen
+    this.#keyboardSurfaceIncarnation = this.surfaces.get(surfaceId)?.incarnation ?? null
     recordInputSerial(this.focus, serial)
     const keysBytes = new Uint8Array(keys.length * 4)
     const view = new DataView(keysBytes.buffer)
@@ -1012,10 +1032,13 @@ export class WaylandConnection {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = null
     this.focus.keyboardEnterSerial = null
+    this.#enterPing = null
     this.pointerConstraints.keyboardLeft()
     for (const ti of this.textInputs.values()) {
       sendTextInputLeave(this, ti, surfaceId)
     }
+    this.#keyboardFocusGen = 0
+    this.#keyboardSurfaceIncarnation = null
     for (const seat of this.seats.values()) {
       for (const kbdId of seat.keyboards) {
         this.sendEvent(kbdId, InterfaceName.WlKeyboard, WlKeyboardEvent.Leave, [serial, surfaceId])
@@ -1024,7 +1047,8 @@ export class WaylandConnection {
     return serial
   }
 
-  sendTextInputCommit(commit: TextInputCommitPayload): boolean {
+  sendTextInputCommit(commit: TextInputCommitPayload, focusGen?: number): boolean {
+    if (focusGen !== undefined && focusGen !== this.#keyboardFocusGen) return false
     let delivered = false
     for (const ti of this.textInputs.values()) {
       if (sendTextInputCommit(this, ti, commit)) delivered = true
