@@ -1,4 +1,3 @@
-import { isLiveDocument } from './ime-bridge'
 import type { RelativeMotion } from './pointer-constraints'
 import { eventMicroseconds } from './pointer-lock'
 import { WlPointerAxis, WlPointerAxisSource, WlPointerButtonState } from './protocol/enums'
@@ -41,6 +40,66 @@ const PointerEventName = {
   Wheel: 'wheel',
   PageHide: 'pagehide',
 } as const
+
+function isLiveDocument(doc: Document, hiding: WeakSet<Document>): boolean {
+  if (hiding.has(doc)) return false
+  const view = doc.defaultView
+  if (!view || view.closed) return false
+  return !('document' in view) || view.document === doc
+}
+
+/**
+ * Owns document liveness and the single `pagehide` watcher per bound desktop document across
+ * IME, touch contacts, pointer roots and document clipboard listeners.
+ */
+export class DocumentLifecycle {
+  readonly #onHide: (doc: Document) => void
+  readonly #hidingDocs = new WeakSet<Document>()
+  readonly #watchers = new Map<Document, AbortController>()
+  #disposed = false
+
+  constructor(onHide: (doc: Document) => void) {
+    this.#onHide = onHide
+  }
+
+  readonly isLive = (doc: Document): boolean => isLiveDocument(doc, this.#hidingDocs)
+
+  watch(doc: Document): boolean {
+    if (this.#disposed || !this.isLive(doc)) return false
+    if (this.#watchers.has(doc)) return true
+    const view = doc.defaultView
+    if (!view) return false
+    const watcher = new AbortController()
+    this.#watchers.set(doc, watcher)
+    view.addEventListener(
+      PointerEventName.PageHide,
+      () => {
+        this.markHiding(doc)
+        this.#onHide(doc)
+      },
+      { signal: watcher.signal, once: true },
+    )
+    return true
+  }
+
+  markHiding(doc: Document): void {
+    this.#hidingDocs.add(doc)
+    this.unwatch(doc)
+  }
+
+  unwatch(doc: Document): void {
+    const watcher = this.#watchers.get(doc)
+    if (!watcher) return
+    this.#watchers.delete(doc)
+    watcher.abort()
+  }
+
+  dispose(): void {
+    this.#disposed = true
+    for (const watcher of this.#watchers.values()) watcher.abort()
+    this.#watchers.clear()
+  }
+}
 
 type SurfacePointerEvent =
   | typeof PointerEventName.Over
@@ -125,16 +184,19 @@ const ignore = () => {}
  */
 export class TouchContactSeat {
   readonly #post: (message: WorkerInMessage) => void
+  readonly #isDocumentLive: (doc: Document) => boolean
   readonly #contacts = new Map<number, LiveTouchContact>()
   readonly #pendingCancels = new Map<number, Map<number, readonly number[]>>()
   readonly #inFlightIds = new Set<number>()
-  readonly #docWatchers = new Map<Document, AbortController>()
-  readonly #hidingDocs = new WeakSet<Document>()
   #nextTouchId = 1
   #nextCancelToken = 1
 
-  constructor(post: (message: WorkerInMessage) => void) {
+  constructor(
+    post: (message: WorkerInMessage) => void,
+    isDocumentLive: (doc: Document) => boolean,
+  ) {
     this.#post = post
+    this.#isDocumentLive = isDocumentLive
   }
 
   isBlocked(connectionGen: number): boolean {
@@ -148,7 +210,7 @@ export class TouchContactSeat {
     surfaces: InputSurfaces,
     doc: Document,
   ): LiveTouchContact | null {
-    if (this.isBlocked(surfaces.connectionGen) || !isLiveDocument(doc, this.#hidingDocs)) {
+    if (this.isBlocked(surfaces.connectionGen) || !this.#isDocumentLive(doc)) {
       return null
     }
     const touchId = this.#allocateTouchId()
@@ -162,14 +224,12 @@ export class TouchContactSeat {
       input,
     }
     this.#contacts.set(touchId, contact)
-    this.#watchDocument(doc)
     return contact
   }
 
   endContact(contact: LiveTouchContact): boolean {
     if (this.#contacts.get(contact.touchId) !== contact) return false
     this.#contacts.delete(contact.touchId)
-    this.#unwatchDocumentIfIdle(contact.document)
     return true
   }
 
@@ -178,11 +238,9 @@ export class TouchContactSeat {
     this.loseContacts(affected)
   }
 
-  loseDocument(doc: Document, hiding = false): void {
-    if (hiding) this.#hidingDocs.add(doc)
+  loseDocument(doc: Document): void {
     const affected = Array.from(this.#contacts.values()).filter((c) => c.document === doc)
     this.loseContacts(affected)
-    this.#dropWatcher(doc)
   }
 
   loseContacts(contacts: readonly LiveTouchContact[]): void {
@@ -190,30 +248,27 @@ export class TouchContactSeat {
     if (active.length === 0) return
     const captures: [HTMLElement, number][] = []
     const byConnection = new Map<number, number[]>()
-    const docs = new Set<Document>()
     for (const contact of active) {
       this.#contacts.delete(contact.touchId)
       contact.input.dropLocalTouch(contact)
       captures.push([contact.input.element, contact.pointerId])
-      docs.add(contact.document)
       const list = byConnection.get(contact.connectionGen) ?? []
       list.push(contact.touchId)
       byConnection.set(contact.connectionGen, list)
     }
-    for (const doc of docs) this.#unwatchDocumentIfIdle(doc)
-    releaseCaptures(captures)
     this.#postReconciledCancels(byConnection)
+    releaseCaptures(captures)
   }
 
-  /** Reconciles a worker touch-cancel reply: clears sibling contacts only on admitted cancel. */
+  /** Reconciles a worker touch-cancel reply: clears sibling contacts before unblocking. */
   settleCancel(connectionGen: number, token: number, cancelled: boolean): void {
     const pending = this.#pendingCancels.get(connectionGen)
     const drained = pending?.get(token)
     if (!pending || !drained) return
+    if (cancelled) this.#invalidateConnectionContacts(connectionGen)
     pending.delete(token)
     for (const id of drained) this.#inFlightIds.delete(id)
     if (pending.size === 0) this.#pendingCancels.delete(connectionGen)
-    if (cancelled) this.#invalidateConnectionContacts(connectionGen)
   }
 
   cleanupConnection(connectionGen: number): void {
@@ -230,8 +285,6 @@ export class TouchContactSeat {
     this.#contacts.clear()
     this.#pendingCancels.clear()
     this.#inFlightIds.clear()
-    for (const watcher of this.#docWatchers.values()) watcher.abort()
-    this.#docWatchers.clear()
   }
 
   dispose(): void {
@@ -256,14 +309,11 @@ export class TouchContactSeat {
     )
     if (remaining.length === 0) return
     const captures: [HTMLElement, number][] = []
-    const docs = new Set<Document>()
     for (const contact of remaining) {
       this.#contacts.delete(contact.touchId)
       contact.input.dropLocalTouch(contact)
       captures.push([contact.input.element, contact.pointerId])
-      docs.add(contact.document)
     }
-    for (const doc of docs) this.#unwatchDocumentIfIdle(doc)
     releaseCaptures(captures)
   }
 
@@ -273,31 +323,6 @@ export class TouchContactSeat {
       this.#nextTouchId = candidate >= MAX_PROTOCOL_TOUCH_ID ? 1 : candidate + 1
       if (!this.#contacts.has(candidate) && !this.#inFlightIds.has(candidate)) return candidate
     }
-  }
-
-  #watchDocument(doc: Document): void {
-    if (this.#docWatchers.has(doc) || !doc.defaultView) return
-    const watcher = new AbortController()
-    this.#docWatchers.set(doc, watcher)
-    doc.defaultView.addEventListener(
-      PointerEventName.PageHide,
-      () => this.loseDocument(doc, true),
-      { signal: watcher.signal, once: true },
-    )
-  }
-
-  #unwatchDocumentIfIdle(doc: Document): void {
-    for (const contact of this.#contacts.values()) {
-      if (contact.document === doc) return
-    }
-    this.#dropWatcher(doc)
-  }
-
-  #dropWatcher(doc: Document): void {
-    const watcher = this.#docWatchers.get(doc)
-    if (!watcher) return
-    this.#docWatchers.delete(doc)
-    watcher.abort()
   }
 }
 
@@ -325,7 +350,7 @@ export class SurfaceInput {
     surfaces: InputSurfaces,
     post: (message: WorkerInMessage) => void,
     awaitsPress: boolean,
-    contacts: TouchContactSeat = new TouchContactSeat(post),
+    contacts: TouchContactSeat,
   ) {
     this.#element = element
     this.#surfaces = surfaces
@@ -516,7 +541,12 @@ export class SurfaceInput {
   }
 
   readonly #touchDown = (event: PointerEvent): void => {
-    if (this.#touches.has(event.pointerId) || !this.#element.isConnected) return
+    if (!this.#element.isConnected) return
+    const existing = this.#touches.get(event.pointerId)
+    if (existing) {
+      if (this.#matchesBinding(existing)) return
+      this.#contacts.loseContacts([existing])
+    }
     const { connectionGen } = this.#surfaces
     if (this.#contacts.isBlocked(connectionGen)) return
     const { x, y } = this.#pointOf(event)

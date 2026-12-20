@@ -956,10 +956,6 @@ export class WaylandConnection {
     return true
   }
 
-  sendTouchCancel(touchId: number): boolean {
-    return this.cancelTouches([touchId])
-  }
-
   sendKeyboardEnter(surfaceId: number, keys: readonly number[] = [], focusGen = 0): number {
     const serial = this.nextSerial()
     this.focus.keyboardSurfaceId = surfaceId

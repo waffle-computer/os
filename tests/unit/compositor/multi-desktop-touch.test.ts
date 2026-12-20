@@ -195,4 +195,59 @@ describe('cross-document protocol contact IDs and reconciled touch cancellation'
 
     expect(cancelCount(page(), beforeCancel)).toBe(1)
   })
+
+  test('posts TouchCancel and blocks connection before releasing captures during loseContacts and settleCancel', async () => {
+    const { secondary, first, second } = await openTwoWindowsAcrossDocs()
+    await admitBothTouches(first.hostEl, second.hostEl)
+
+    // Re-entrant pointerdown during loseContacts' releasePointerCapture must see TouchCancel already posted and blocked.
+    let cancelPostedBeforeRelease = false
+    const origSecondRelease = second.hostEl.releasePointerCapture.bind(second.hostEl)
+    second.hostEl.releasePointerCapture = (id: number) => {
+      cancelPostedBeforeRelease = page().host.posted.some(
+        (m) => m.type === WorkerInType.TouchCancel,
+      )
+      origSecondRelease(id)
+      sendTouch(first.hostEl, 'pointerdown', 10, 3, 3)
+    }
+
+    // Re-entrant pointerdown during settleCancel's sibling releasePointerCapture must still be blocked.
+    let siblingReleased = false
+    const origFirstRelease = first.hostEl.releasePointerCapture.bind(first.hostEl)
+    first.hostEl.releasePointerCapture = (id: number) => {
+      siblingReleased = true
+      origFirstRelease(id)
+      sendTouch(first.hostEl, 'pointerdown', 11, 3, 3)
+    }
+
+    page().host.posted.length = 0
+    secondary.defaultView.dispatchEvent(new FakeEvent('pagehide'))
+    expect(cancelPostedBeforeRelease).toBe(true)
+    expect(page().host.posted.map((m) => m.type)).toEqual([WorkerInType.TouchCancel])
+
+    page().step()
+    await page().send()
+    expect(siblingReleased).toBe(true)
+    expect(page().host.posted.some((m) => m.type === WorkerInType.TouchDown)).toBe(false)
+
+    // Once settleCancel completes, a fresh touch down succeeds.
+    page().host.posted.length = 0
+    sendTouch(first.hostEl, 'pointerdown', 12, 3, 3)
+    expect(page().host.posted.map((m) => m.type)).toEqual([WorkerInType.TouchDown])
+  })
+
+  test('retires a stale cross-document contact on pointerdown when a pointerId is reused after adoption', async () => {
+    const { secondary, first } = await openTwoWindowsAcrossDocs()
+    sendTouch(first.hostEl, 'pointerdown', 1, 2, 2)
+    page().step()
+    await page().send()
+
+    // Adopt first.hostEl into secondary without retiring its prior touch seat first.
+    secondary.adoptNode(first.hostEl)
+    secondary.body.append(first.hostEl)
+
+    page().host.posted.length = 0
+    sendTouch(first.hostEl, 'pointerdown', 1, 4, 4)
+    expect(page().host.posted.map((m) => m.type)).toEqual([WorkerInType.TouchCancel])
+  })
 })

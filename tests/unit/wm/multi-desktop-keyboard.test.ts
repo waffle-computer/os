@@ -48,10 +48,9 @@ function mountWaylandOn(h: ViewHarness, doc: FakeDocument, id: string, output: s
   return host
 }
 
-function createImeField(doc: FakeDocument, windowId?: string): FakeElement {
+function createImeField(doc: FakeDocument): FakeElement {
   const ime = doc.createElement('textarea')
   ime.className = 'wos-ime-input'
-  if (windowId !== undefined) ime.dataset.windowId = windowId
   doc.body.append(ime)
   return ime
 }
@@ -66,10 +65,14 @@ function trustedKey(
   return event
 }
 
-function trackedClient(targets: () => ReadonlySet<unknown>) {
+function trackedClient(
+  targets: () => ReadonlySet<unknown>,
+  ownsImeField: (windowId: string, target: EventTarget | null) => boolean = () => false,
+) {
   const log = { downs: [] as string[], ups: [] as string[], blurs: 0 }
   const client: KeyboardClient = {
     acceptsInput: (target) => targets().has(target),
+    ownsImeField,
     keyDown: (event) => {
       log.downs.push(event.code)
       return KeyForwardResult.Consumed
@@ -146,10 +149,23 @@ describe('multi-desktop keyboard routing', () => {
     const side = attachSecondary(h)
     h.mount(addTerminal('term-main'))
     const sideWl = mountWaylandOn(h, side.doc, 'wl-side', SIDE)
-    const ime = createImeField(side.doc, 'wl-side')
-    const { client, log } = trackedClient(() => new Set([sideWl, ime]))
+    const ime = createImeField(side.doc)
+    let imeOwnedBy: string | null = 'wl-side'
+    const { client, log } = trackedClient(
+      () => new Set([sideWl, ime]),
+      (windowId, target) => imeOwnedBy === windowId && target === (ime as unknown as EventTarget),
+    )
     h.client = client
-    return { h, side, sideWl, ime, log }
+    return {
+      h,
+      side,
+      sideWl,
+      ime,
+      log,
+      setImeOwner: (owner: string | null) => {
+        imeOwnedBy = owner
+      },
+    }
   }
 
   test('trusted first key reconciles focus for Wayland active host and sole matching IME field before shortcuts', () => {
@@ -175,8 +191,8 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
-  test('never reconciles focus for composition, outside editors, ambiguous IME fields, covered windows or blocked layers', () => {
-    const { h, side, sideWl, ime, log } = setupSideWayland()
+  test('never reconciles focus for composition, outside editors, unowned/rejected IME fields, covered windows or blocked layers', () => {
+    const { h, side, sideWl, ime, log, setImeOwner } = setupSideWayland()
 
     const focusMain = () => {
       h.engine.run([{ kind: Cmd.Focus, id: 'term-main' }])
@@ -198,25 +214,23 @@ describe('multi-desktop keyboard routing', () => {
     trustedKey(outside)
     expect(h.engine.focusedId).toBe('term-main')
 
-    // Mismatched windowId tag on the IME field never reconciles focus.
-    ime.dataset.windowId = 'other-wl'
+    // Client-rejected or unowned IME field never reconciles focus (no fallback DOM scraping).
+    setImeOwner('other-wl')
     ime.focus()
     trustedKey(ime)
     expect(h.engine.focusedId).toBe('term-main')
-    ime.dataset.windowId = 'wl-side'
 
-    // Disabled IME field never reconciles focus.
-    ime.disabled = true
-    trustedKey(ime)
-    expect(h.engine.focusedId).toBe('term-main')
-    ime.disabled = false
-
-    // A second `.wos-ime-input` makes the IME field non-sole and ambiguous.
-    const duplicate = createImeField(side.doc, 'wl-side')
+    setImeOwner(null)
     ime.focus()
     trustedKey(ime)
     expect(h.engine.focusedId).toBe('term-main')
-    duplicate.remove()
+    setImeOwner('wl-side')
+
+    // Disconnected IME field never reconciles focus.
+    ime.remove()
+    trustedKey(ime)
+    expect(h.engine.focusedId).toBe('term-main')
+    side.doc.body.append(ime)
 
     // Focus-holding layer blocks reconciliation.
     const modal: LayerEntry = {

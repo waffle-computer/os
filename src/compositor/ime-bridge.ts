@@ -11,7 +11,6 @@ const ImeDomEvent = {
   CompositionUpdate: 'compositionupdate',
   CompositionEnd: 'compositionend',
   Input: 'input',
-  PageHide: 'pagehide',
 } as const
 
 const ImeInputType = {
@@ -38,7 +37,7 @@ export interface TaggedTextInputState {
 
 export interface ImeBridgeCallbacks {
   readonly onCommit: (route: ImeRoute, commit: TextInputCommitPayload) => void
-  readonly onDocumentHidden?: (doc: Document) => void
+  readonly isDocumentLive: (doc: Document) => boolean
 }
 
 function sameRouteSurface(a: ImeSurfaceIdentity, b: ImeSurfaceIdentity): boolean {
@@ -53,70 +52,7 @@ function routeKey(route: ImeRoute): string {
   return `${route.connectionGen}:${route.surfaceId}:${route.surfaceIncarnation}:${route.focusGen}`
 }
 
-export function isLiveDocument(doc: Document, hiding: WeakSet<Document>): boolean {
-  if (hiding.has(doc)) return false
-  const view = doc.defaultView
-  if (!view || view.closed) return false
-  return !('document' in view) || view.document === doc
-}
-
-export interface DocumentClipboardCallbacks {
-  readonly acceptsInput: (target: EventTarget | null) => boolean
-  readonly onPasteText: (text: string) => void
-  readonly onPasteDone: () => void
-  readonly onCopy: () => void
-}
-
-/** Binds document-local `paste` and `copy` listeners for each live desktop document. */
-export class DocumentClipboard {
-  readonly #callbacks: DocumentClipboardCallbacks
-  readonly #docs = new Map<Document, AbortController>()
-  #disposed = false
-
-  constructor(callbacks: DocumentClipboardCallbacks) {
-    this.#callbacks = callbacks
-  }
-
-  bind(doc: Document): void {
-    if (this.#disposed || this.#docs.has(doc)) return
-    const controller = new AbortController()
-    const { signal } = controller
-    this.#docs.set(doc, controller)
-    doc.addEventListener(
-      'paste',
-      (event) => {
-        if (!this.#callbacks.acceptsInput(event.target)) return
-        const text = event.clipboardData?.getData('text/plain')
-        if (typeof text === 'string') this.#callbacks.onPasteText(text)
-        this.#callbacks.onPasteDone()
-      },
-      { signal },
-    )
-    doc.addEventListener(
-      'copy',
-      (event) => {
-        if (!this.#callbacks.acceptsInput(event.target)) return
-        this.#callbacks.onCopy()
-      },
-      { signal },
-    )
-  }
-
-  unbind(doc: Document): void {
-    const controller = this.#docs.get(doc)
-    if (!controller) return
-    this.#docs.delete(doc)
-    controller.abort()
-  }
-
-  dispose(): void {
-    this.#disposed = true
-    for (const controller of this.#docs.values()) controller.abort()
-    this.#docs.clear()
-  }
-}
-
-function createImeTextarea(doc: Document, windowId: string | null): HTMLTextAreaElement {
+function createImeTextarea(doc: Document): HTMLTextAreaElement {
   const textarea = doc.createElement('textarea')
   textarea.className = IME_INPUT_CLASS
   textarea.setAttribute('aria-label', 'Wayland text input')
@@ -125,7 +61,6 @@ function createImeTextarea(doc: Document, windowId: string | null): HTMLTextArea
   textarea.setAttribute('autocapitalize', 'off')
   textarea.setAttribute('spellcheck', 'false')
   textarea.tabIndex = -1
-  if (windowId !== null) textarea.dataset.windowId = windowId
   return textarea
 }
 
@@ -137,10 +72,10 @@ function createImeTextarea(doc: Document, windowId: string | null): HTMLTextArea
 export class ImeBridge {
   readonly #callbacks: ImeBridgeCallbacks
   readonly #session = new TextInputSession()
-  readonly #hidingDocs = new WeakSet<Document>()
   #textarea: HTMLTextAreaElement | null = null
   #fieldAbort: AbortController | null = null
   #fieldDead = false
+  #ownerWindowId: string | null = null
   #suspended = false
   #route: ImeRoute | null = null
   #sessionGen = 0
@@ -169,15 +104,22 @@ export class ImeBridge {
 
   get isDead(): boolean {
     if (this.#fieldDead || !this.#textarea || !this.#textarea.isConnected) return true
-    return !isLiveDocument(this.#textarea.ownerDocument, this.#hidingDocs)
-  }
-
-  isDocumentHiding(doc: Document): boolean {
-    return !isLiveDocument(doc, this.#hidingDocs)
+    return !this.#callbacks.isDocumentLive(this.#textarea.ownerDocument)
   }
 
   isLiveElement(target: EventTarget | null): boolean {
     return target !== null && !this.isDead && target === this.#textarea
+  }
+
+  /** Whether `target` is the sole live, interactive IME field owned by `windowId` in `doc`. */
+  ownsField(windowId: string, target: EventTarget | null, doc: Document): boolean {
+    if (this.#ownerWindowId !== windowId || !this.isLiveElement(target)) return false
+    const textarea = this.#textarea
+    if (!textarea || textarea.ownerDocument !== doc || textarea.disabled || textarea.inert) {
+      return false
+    }
+    const fields = doc.getElementsByClassName(IME_INPUT_CLASS)
+    return fields.length === 1 && fields[0] === textarea
   }
 
   get enabled(): boolean {
@@ -205,10 +147,6 @@ export class ImeBridge {
     return this.#route?.connectionGen ?? null
   }
 
-  get activeFocusGen(): number {
-    return this.#route?.focusGen ?? 0
-  }
-
   /** The browser makes text of this key itself: in an IME, or as an accent and its letter. */
   takesKey({ key, ctrlKey, metaKey }: KeyboardEvent): boolean {
     if (this.composing) return true
@@ -226,11 +164,15 @@ export class ImeBridge {
   beginFocus(route: ImeRoute, hostRoot: HTMLElement): boolean {
     this.#clearActiveState()
     const doc = hostRoot.ownerDocument
-    if (!isLiveDocument(doc, this.#hidingDocs)) {
+    if (!this.#callbacks.isDocumentLive(doc)) {
       this.#route = null
       return false
     }
     this.#ensureField(hostRoot, route.windowId)
+    if (this.isDead) {
+      this.#route = null
+      return false
+    }
     this.#route = route
     return true
   }
@@ -242,10 +184,9 @@ export class ImeBridge {
     this.#route = null
   }
 
-  /** Clears a window's ownership tag when that window unmaps or disconnects. */
-  clearWindowOwner(windowId: string): void {
-    if (!this.#textarea || this.#fieldDead) return
-    if (this.#textarea.dataset.windowId === windowId) delete this.#textarea.dataset.windowId
+  /** Clears private window ownership when that window retires, unmaps or disconnects. */
+  clearOwner(windowId: string): void {
+    if (this.#ownerWindowId === windowId) this.#ownerWindowId = null
   }
 
   /**
@@ -253,7 +194,6 @@ export class ImeBridge {
    * inside a dying document during `pagehide`.
    */
   retireDocument(doc: Document, hiding = false): void {
-    if (hiding) this.#hidingDocs.add(doc)
     if (this.#textarea?.ownerDocument !== doc) return
     this.#retirePreedit()
     this.#clearActiveState()
@@ -263,32 +203,34 @@ export class ImeBridge {
 
   /**
    * Validates connection, target incarnation and focus generation before applying or clearing
-   * text-input enablement. Returns whether the reply matched the active keyboard route.
+   * text-input enablement. Reads the receiving surface origin before positioning and focusing.
    */
-  applyState(tagged: TaggedTextInputState, isWindowFocused: boolean, takeFocus = true): boolean {
+  applyState(
+    tagged: TaggedTextInputState,
+    isWindowFocused: boolean,
+    takeFocus = true,
+    surfaceHost: HTMLElement | null = null,
+  ): boolean {
     const route = this.#route
     if (!route || !isWindowFocused || this.isDead) return false
     const { event, surfaceIncarnation, focusGen } = tagged
     if (event.connectionGen !== route.connectionGen || focusGen !== route.focusGen) return false
+    const matchesSurface =
+      event.surfaceId === route.surfaceId && surfaceIncarnation === route.surfaceIncarnation
     if (!event.enabled || event.surfaceId === null) {
-      if (event.surfaceId !== null) {
-        const sameTarget =
-          event.surfaceId === route.surfaceId && surfaceIncarnation === route.surfaceIncarnation
-        if (!sameTarget) return false
-      }
+      if (event.surfaceId !== null && !matchesSurface) return false
       this.#retirePreedit()
       this.#clearActiveState()
       return true
     }
-    if (event.surfaceId !== route.surfaceId || surfaceIncarnation !== route.surfaceIncarnation) {
-      return false
-    }
+    if (!matchesSurface) return false
     this.#cursorRect = event.cursorRect
     const key = routeKey(route)
     if (this.#session.activeWindowId !== key) {
       this.#sessionGen = this.#session.enter(key)
     }
     this.#enabled = true
+    if (surfaceHost) this.#readOrigin(surfaceHost)
     this.#positionTextarea()
     if (takeFocus) this.focus()
     return true
@@ -299,18 +241,10 @@ export class ImeBridge {
     if (!this.focused) this.#textarea.focus({ preventScroll: true })
   }
 
-  updateSurfaceOrigin(target: ImeSurfaceIdentity, x: number, y: number): void {
-    if (!this.#route || !sameRouteSurface(this.#route, target)) return
-    this.#originX = x
-    this.#originY = y
-    if (this.#enabled) this.#positionTextarea()
-  }
-
   syncOrigin(element: HTMLElement, target: ImeSurfaceIdentity): void {
     if (!this.#route || !sameRouteSurface(this.#route, target)) return
-    if (this.isDead || this.#textarea?.ownerDocument !== element.ownerDocument) return
-    const rect = element.getBoundingClientRect()
-    this.updateSurfaceOrigin(target, rect.left, rect.top)
+    if (!this.#readOrigin(element)) return
+    if (this.#enabled) this.#positionTextarea()
   }
 
   noteKeyForwarded(): void {
@@ -338,19 +272,23 @@ export class ImeBridge {
     this.#textarea.disabled = false
   }
 
-  deactivate(): void {
-    this.leaveFocus()
-  }
-
   dispose(): void {
     this.leaveFocus()
     this.#retireField(false)
   }
 
+  #readOrigin(element: HTMLElement): boolean {
+    if (this.isDead || this.#textarea?.ownerDocument !== element.ownerDocument) return false
+    const rect = element.getBoundingClientRect()
+    this.#originX = rect.left
+    this.#originY = rect.top
+    return true
+  }
+
   #ensureField(hostRoot: HTMLElement, windowId: string): void {
     const doc = hostRoot.ownerDocument
     if (!this.isDead && this.#textarea && this.#textarea.ownerDocument === doc) {
-      this.#textarea.dataset.windowId = windowId
+      this.#ownerWindowId = windowId
       this.#textarea.disabled = this.#suspended
       return
     }
@@ -360,18 +298,20 @@ export class ImeBridge {
 
   #mountField(hostRoot: HTMLElement, windowId: string | null): void {
     const doc = hostRoot.ownerDocument
-    if (!isLiveDocument(doc, this.#hidingDocs)) {
+    if (!this.#callbacks.isDocumentLive(doc)) {
       this.#fieldDead = true
       this.#textarea = null
+      this.#ownerWindowId = null
       return
     }
-    const textarea = createImeTextarea(doc, windowId)
+    const textarea = createImeTextarea(doc)
     textarea.disabled = this.#suspended
     hostRoot.append(textarea)
     const abort = new AbortController()
     this.#textarea = textarea
     this.#fieldAbort = abort
     this.#fieldDead = false
+    this.#ownerWindowId = windowId
     this.#bindListeners(textarea, abort.signal)
   }
 
@@ -381,9 +321,10 @@ export class ImeBridge {
     this.#fieldAbort = null
     this.#fieldDead = true
     this.#textarea = null
+    this.#ownerWindowId = null
     abort?.abort()
     if (!textarea) return
-    const preserve = hiding || this.#hidingDocs.has(textarea.ownerDocument)
+    const preserve = hiding || !this.#callbacks.isDocumentLive(textarea.ownerDocument)
     if (!preserve) textarea.remove()
   }
 
@@ -423,15 +364,6 @@ export class ImeBridge {
   }
 
   #bindListeners(textarea: HTMLTextAreaElement, signal: AbortSignal): void {
-    const doc = textarea.ownerDocument
-    doc.defaultView?.addEventListener(
-      ImeDomEvent.PageHide,
-      () => {
-        this.retireDocument(doc, true)
-        this.#callbacks.onDocumentHidden?.(doc)
-      },
-      { signal, once: true },
-    )
     textarea.addEventListener(
       ImeDomEvent.Blur,
       () => {

@@ -322,6 +322,7 @@ test('a secondary routes local layouts without dispatching to the main layer, se
   const guest: string[] = []
   h.client = {
     acceptsInput: () => true,
+    ownsImeField: () => false,
     keyDown: () => {
       guest.push('down')
       return KeyForwardResult.Consumed

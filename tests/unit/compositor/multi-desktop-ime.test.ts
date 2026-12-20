@@ -67,6 +67,24 @@ function adoptHostInto(doc: FakeDocument, hostEl: FakeElement, left: number, top
   doc.body.append(hostEl)
 }
 
+async function openSecondToplevel(h: HostHarness): Promise<FakeElement> {
+  h.deliver({
+    type: WorkerOutType.ToplevelRegistered,
+    registration: makeRegistration({
+      connectionGen: 1,
+      surfaceId: 11,
+      surfaceIncarnation: 2,
+      toplevelId: 21,
+      toplevelIncarnation: 2,
+    }),
+  })
+  h.deliver(
+    commitOf(makeShmCommit(320, 240, { connectionGen: 1, surfaceId: 11, surfaceIncarnation: 2 })),
+  )
+  await h.flush()
+  return h.mounts.get('wl-2') as unknown as FakeElement
+}
+
 describe('per-document IME bridge and focus generation validation', () => {
   let h: HostHarness
   afterEach(() => h.dispose())
@@ -104,7 +122,8 @@ describe('per-document IME bridge and focus generation validation', () => {
     const sideFields = imeFieldsIn(secondary)
     expect(sideFields).toHaveLength(1)
     const sideIme = sideFields[0]!
-    expect(sideIme.dataset.windowId).toBe(WINDOW_ID)
+    expect(sideIme.dataset.windowId).toBeUndefined()
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(true)
     expect(secondary.activeElement).toBe(surfaceHost)
     expect(h.host.imeActive).toBe(false)
 
@@ -140,21 +159,7 @@ describe('per-document IME bridge and focus generation validation', () => {
   test('rejects stale disabled/enabled replies and never revives enablement from a connection-only cache', async () => {
     h = createHostHarness({}, { platform: System.Linux })
     await mapToplevel(h)
-    // Open a second sibling toplevel on the same connection.
-    h.deliver({
-      type: WorkerOutType.ToplevelRegistered,
-      registration: makeRegistration({
-        connectionGen: 1,
-        surfaceId: 11,
-        surfaceIncarnation: 2,
-        toplevelId: 21,
-        toplevelIncarnation: 2,
-      }),
-    })
-    h.deliver(
-      commitOf(makeShmCommit(320, 240, { connectionGen: 1, surfaceId: 11, surfaceIncarnation: 2 })),
-    )
-    await h.flush()
+    await openSecondToplevel(h)
 
     // Focus wl-1 (gen 1) and enable text input.
     h.host.handleWindowFocusChanged('wl-1')
@@ -276,6 +281,206 @@ describe('per-document IME bridge and focus generation validation', () => {
     expect(freshIme.className).toBe(FIELD_CLASS)
     expect(freshIme.ownerDocument).toBe(mainDoc)
     expect(h.host.imeActive).toBe(true)
+  })
+
+  test('retired and hiding seats never accept keyboard, pointer, wheel, focus restore, or setInputEnabled re-entry', async () => {
+    const { secondary, surfaceHost } = await openWithSecondary()
+
+    // Case 1: explicit retireWindowSeat before adoption.
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    surfaceHost.dispatchEvent(new FakeEvent('pointerover', { clientX: 10, clientY: 10 }))
+    expect(h.host.acceptsInput(surfaceHost as unknown as EventTarget)).toBe(true)
+    expect(h.host.handleKeyDown(keyEvent(System.Linux, 'KeyA', 'a', {}) as KeyboardEvent)).toBe(
+      KeyForwardResult.Consumed,
+    )
+
+    h.posted.length = 0
+    h.host.retireWindowSeat(WINDOW_ID)
+    expect(h.posted.some((m) => m.type === WorkerInType.KeyboardLeave)).toBe(true)
+    expect(h.posted.some((m) => m.type === WorkerInType.PointerLeave)).toBe(true)
+
+    h.posted.length = 0
+    expect(h.host.acceptsInput(surfaceHost as unknown as EventTarget)).toBe(false)
+    expect(h.host.handleKeyDown(keyEvent(System.Linux, 'KeyB', 'b', {}) as KeyboardEvent)).toBe(
+      KeyForwardResult.Ignored,
+    )
+    expect(h.host.handleKeyUp(keyEvent(System.Linux, 'KeyA', 'a', {}) as KeyboardEvent)).toBe(false)
+    const other = document.createElement('button')
+    other.focus()
+    h.host.restoreWindowDomFocus(WINDOW_ID)
+    expect(document.activeElement).toBe(other)
+    h.host.setInputEnabled(false)
+    h.host.setInputEnabled(true)
+    surfaceHost.dispatchEvent(new FakeEvent('pointerover', { clientX: 12, clientY: 12 }))
+    surfaceHost.dispatchEvent(new FakeEvent('pointermove', { clientX: 14, clientY: 14 }))
+    surfaceHost.dispatchEvent(
+      new FakeEvent('pointerdown', { clientX: 14, clientY: 14, buttons: 1 }),
+    )
+    surfaceHost.dispatchEvent(new FakeEvent('wheel', { clientX: 14, clientY: 14, deltaY: 10 }))
+    expect(h.posted.filter((m) => m.type !== WorkerInType.InputEnabled)).toEqual([])
+
+    // Case 2: hiding document via pagehide while surfaceHost stays connected and focused.
+    adoptHostInto(secondary, surfaceHost, 20, 30)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    surfaceHost.dispatchEvent(new FakeEvent('pointerover', { clientX: 25, clientY: 35 }))
+    expect(secondary.activeElement).toBe(surfaceHost)
+    expect(h.host.acceptsInput(surfaceHost as unknown as EventTarget)).toBe(true)
+
+    secondary.defaultView.dispatchEvent(new FakeEvent('pagehide'))
+    expect(secondary.activeElement).toBe(surfaceHost)
+    h.posted.length = 0
+    expect(h.host.acceptsInput(surfaceHost as unknown as EventTarget)).toBe(false)
+    expect(h.host.handleKeyDown(keyEvent(System.Linux, 'KeyC', 'c', {}) as KeyboardEvent)).toBe(
+      KeyForwardResult.Ignored,
+    )
+    expect(h.host.handleKeyUp(keyEvent(System.Linux, 'KeyC', 'c', {}) as KeyboardEvent)).toBe(false)
+    h.host.setInputEnabled(false)
+    h.host.setInputEnabled(true)
+    surfaceHost.dispatchEvent(new FakeEvent('pointerover', { clientX: 26, clientY: 36 }))
+    surfaceHost.dispatchEvent(new FakeEvent('pointermove', { clientX: 28, clientY: 38 }))
+    surfaceHost.dispatchEvent(
+      new FakeEvent('pointerdown', { clientX: 28, clientY: 38, buttons: 1 }),
+    )
+    surfaceHost.dispatchEvent(new FakeEvent('wheel', { clientX: 28, clientY: 38, deltaY: 10 }))
+    expect(h.posted.filter((m) => m.type !== WorkerInType.InputEnabled)).toEqual([])
+  })
+
+  test('ownsImeField enforces private window ownership, sole live field, and rejects dead or unowned fields', async () => {
+    const { mainDoc, secondary, surfaceHost } = await openWithSecondary()
+
+    // Initial unowned Main textarea never matches any Wayland window.
+    const initialIme = imeFieldsIn(mainDoc)[0]!
+    expect(h.host.ownsImeField(WINDOW_ID, initialIme as unknown as EventTarget)).toBe(false)
+
+    // Focusing WINDOW_ID on secondary binds private ownership.
+    adoptHostInto(secondary, surfaceHost, 40, 20)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    const sideIme = imeFieldsIn(secondary)[0]!
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(true)
+    expect(h.host.ownsImeField('wl-other', sideIme as unknown as EventTarget)).toBe(false)
+
+    // Outside textarea never matches.
+    const outside = secondary.createElement('textarea')
+    secondary.body.append(outside)
+    expect(h.host.ownsImeField(WINDOW_ID, outside as unknown as EventTarget)).toBe(false)
+
+    // Ownership survives focus temporarily moving to a non-Wayland window for first-key reconciliation.
+    h.host.handleWindowFocusChanged(null)
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(true)
+
+    // Duplicate .wos-ime-input makes the field ambiguous.
+    const duplicate = secondary.createElement('textarea')
+    duplicate.className = FIELD_CLASS
+    secondary.body.append(duplicate)
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(false)
+    duplicate.remove()
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(true)
+
+    // Inert or disabled field is rejected.
+    sideIme.inert = true
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(false)
+    sideIme.inert = false
+    h.host.setInputEnabled(false)
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(false)
+    h.host.setInputEnabled(true)
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(true)
+
+    // Retiring the seat clears ownership.
+    h.host.retireWindowSeat(WINDOW_ID)
+    expect(h.host.ownsImeField(WINDOW_ID, sideIme as unknown as EventTarget)).toBe(false)
+
+    // Re-focusing then hiding via pagehide leaves dying textarea connected & focused, but ownsImeField is false.
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    deliverState(h, { focusGen: 2, enabled: true })
+    const dyingIme = secondary.activeElement!
+    expect(h.host.ownsImeField(WINDOW_ID, dyingIme as unknown as EventTarget)).toBe(true)
+    secondary.defaultView.dispatchEvent(new FakeEvent('pagehide'))
+    expect(dyingIme.isConnected).toBe(true)
+    expect(secondary.activeElement).toBe(dyingIme)
+    expect(h.host.ownsImeField(WINDOW_ID, dyingIme as unknown as EventTarget)).toBe(false)
+  })
+
+  test('unifies pagehide watching across IME/touch/clipboard, unbinds DocumentClipboard on close, and preserves closed docs without pagehide', async () => {
+    const { mainDoc, secondary, surfaceHost } = await openWithSecondary()
+
+    // Focus on secondary binds clipboard + one shared pagehide watcher.
+    adoptHostInto(secondary, surfaceHost, 40, 20)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    expect(secondary.body.listenerCount('paste')).toBe(1)
+    expect(secondary.body.listenerCount('copy')).toBe(1)
+    expect(secondary.defaultView.listenerCount('pagehide')).toBe(1)
+
+    // Moving focus back to Main must keep secondary watched so pagehide unbinds DocumentClipboard.
+    h.host.retireWindowSeat(WINDOW_ID)
+    adoptHostInto(mainDoc, surfaceHost, 10, 10)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    expect(secondary.defaultView.listenerCount('pagehide')).toBe(1)
+    secondary.defaultView.dispatchEvent(new FakeEvent('pagehide'))
+    expect(secondary.body.listenerCount('paste')).toBe(0)
+    expect(secondary.body.listenerCount('copy')).toBe(0)
+    expect(secondary.defaultView.listenerCount('pagehide')).toBe(0)
+
+    // Touch-only document pagehide also marks doc hiding for IME/pointer (even while view.closed is false).
+    const touchDoc = new FakeDocument()
+    const secondHost = await openSecondToplevel(h)
+    adoptHostInto(touchDoc, secondHost, 50, 50)
+    // Hover and touch wl-2 on touchDoc while keyboard focus stays on Main (wl-1).
+    secondHost.dispatchEvent(new FakeEvent('pointerover', { clientX: 55, clientY: 55 }))
+    secondHost.dispatchEvent(
+      new FakeEvent('pointerdown', {
+        pointerType: 'touch',
+        pointerId: 1,
+        clientX: 55,
+        clientY: 55,
+      }),
+    )
+    expect(touchDoc.defaultView.listenerCount('pagehide')).toBe(1)
+
+    h.posted.length = 0
+    touchDoc.defaultView.dispatchEvent(new FakeEvent('pagehide'))
+    expect(h.posted.some((m) => m.type === WorkerInType.TouchCancel)).toBe(true)
+    expect(h.posted.some((m) => m.type === WorkerInType.PointerLeave)).toBe(true)
+    expect(touchDoc.defaultView.listenerCount('pagehide')).toBe(0)
+
+    // Attempting to enter keyboard on wl-2 while touchDoc is hiding must not mount or focus an IME field.
+    h.host.handleWindowFocusChanged('wl-2')
+    expect(imeFieldsIn(touchDoc)).toHaveLength(0)
+    expect(touchDoc.body.listenerCount('paste')).toBe(0)
+
+    // Closed document discovered without pagehide preserves its textarea instead of calling remove().
+    const closedDoc = new FakeDocument()
+    adoptHostInto(closedDoc, surfaceHost, 30, 30)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    const closedIme = imeFieldsIn(closedDoc)[0]!
+    Object.assign(closedDoc.defaultView, { closed: true })
+    adoptHostInto(mainDoc, surfaceHost, 10, 10)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    expect(closedIme.isConnected).toBe(true)
+    expect(imeFieldsIn(mainDoc)).toHaveLength(1)
+  })
+
+  test('applyState reads and applies surfaceHost origin strictly before positioning and focusing the IME field', async () => {
+    const { secondary, surfaceHost } = await openWithSecondary()
+
+    adoptHostInto(secondary, surfaceHost, 100, 80)
+    h.host.handleWindowFocusChanged(WINDOW_ID)
+    const sideIme = imeFieldsIn(secondary)[0]!
+    const positionsAtFocus: { left: string; top: string }[] = []
+    const origFocus = sideIme.focus.bind(sideIme)
+    sideIme.focus = () => {
+      positionsAtFocus.push({ left: sideIme.style.left ?? '', top: sideIme.style.top ?? '' })
+      origFocus()
+    }
+
+    // Deliver fresh enable WITHOUT any prior handleLayoutReported().
+    deliverState(h, {
+      focusGen: 1,
+      enabled: true,
+      cursorRect: { x: 25, y: 15, width: 1, height: 18 },
+    })
+
+    expect(positionsAtFocus).toEqual([{ left: '125px', top: '95px' }])
+    expect(secondary.activeElement).toBe(sideIme)
   })
 })
 

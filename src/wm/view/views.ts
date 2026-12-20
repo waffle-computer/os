@@ -59,14 +59,6 @@ export interface WmViewsOptions extends OutputDragOptions {
   readonly now?: () => number
 }
 
-const IME_FIELD_TAG = 'TEXTAREA'
-const IME_FIELD_CLASS = 'wos-ime-input'
-
-function isSoleImeField(doc: Document, field: Element): boolean {
-  const fields = doc.getElementsByClassName(IME_FIELD_CLASS)
-  return fields.length === 1 && fields[0] === field
-}
-
 interface DocumentSensors {
   readonly signal: AbortSignal
   readonly pointer: PointerSensor
@@ -378,19 +370,9 @@ export class WmViews {
     if (win.kind === WindowKind.Terminal) return mount.contains(field) ? id : null
     if (win.kind !== WindowKind.Wayland) return null
     if (mount.contains(field)) return id
-    return this.#matchesImeField(doc, id, field) ? id : null
-  }
-
-  #matchesImeField(doc: Document, windowId: string, field: Element): boolean {
-    if (field.tagName !== IME_FIELD_TAG || !field.classList.contains(IME_FIELD_CLASS)) return false
-    if (!field.isConnected || field.ownerDocument !== doc) return false
-    const input = field as HTMLTextAreaElement
-    if (input.disabled || input.inert) return false
-    const owner = input.dataset.windowId
-    if (owner !== undefined && owner !== '' && owner !== windowId) return false
+    if (!field.isConnected || field.ownerDocument !== doc) return null
     const client = this.#options.client()
-    if (!client || !isSoleImeField(doc, field)) return false
-    return client.ownsImeField ? client.ownsImeField(windowId, field) : true
+    return client?.ownsImeField(id, field) ? id : null
   }
 
   #closeOverview(): void {

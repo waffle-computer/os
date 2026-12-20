@@ -49,8 +49,8 @@ export interface RouterEngine extends SensorEngine {
 export interface KeyboardClient {
   /** The selected client's registered surface or composition field has DOM focus. */
   acceptsInput(target: EventTarget | null): boolean
-  /** Whether `target` is the sole matching IME field for Wayland window `windowId`. */
-  ownsImeField?(windowId: string, target: EventTarget | null): boolean
+  /** Whether `target` is the sole live IME field owned by Wayland window `windowId`. */
+  ownsImeField(windowId: string, target: EventTarget | null): boolean
   keyDown(event: KeyboardEvent): KeyForwardResultValue
   /** Match held keys even over another control. Return false for an unowned release. */
   keyUp(event: KeyboardEvent): boolean
