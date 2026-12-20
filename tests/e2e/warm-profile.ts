@@ -1,15 +1,17 @@
-import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import type { BrowserType, Page } from '@playwright/test'
+import { isReadyMarkerPresent, RM_OPTIONS, runOnceAcrossWorkers } from './warm-coordinator'
 
 const runFile = promisify(execFile)
+
+export const RUN_DIR_ENV = 'WAFFLE_E2E_RUN_DIR'
+export const SEED_DIR_ENV = 'WAFFLE_E2E_SEED_DIR'
 
 export const WorkspaceProfile = {
   Warm: 'warm',
@@ -30,9 +32,9 @@ const Platform = {
 } as const
 
 export const SEED_TIMEOUT_MS = 180_000
-const SEED_POLL_MS = 100
 const ORIGIN_HASH_LEN = 8
-const RM_MAX_RETRIES = 10
+const PROFILE_PREFIX = 'p-'
+const HOME_PREFIX = 'h-'
 
 /** Pure HTTP response caches safe to drop from the copied seed; keep Firefox startupCache and WebKitCache. */
 const HTTP_CACHE_DIRS: Readonly<Record<string, readonly string[]>> = {
@@ -49,13 +51,10 @@ function needsStorageHome(browser: BrowserType): boolean {
   return process.platform === Platform.Darwin && browser.name() === BrowserEngine.WebKit
 }
 
-function tryAcquireLock(lockDir: string): boolean {
-  try {
-    mkdirSync(lockDir)
-    return true
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
-    throw error
+function profileDirsFor(root: string, withHome: boolean): ProfileDirs {
+  return {
+    profileDir: join(root, 'p'),
+    homeDir: withHome ? join(root, 'h') : undefined,
   }
 }
 
@@ -75,19 +74,9 @@ async function copyDirectory(source: string, target: string): Promise<void> {
   await cp(source, target, { recursive: true })
 }
 
-async function waitForFile(path: string, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!existsSync(path)) {
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out after ${timeoutMs} ms waiting for ${path}`)
-    }
-    await sleep(SEED_POLL_MS)
-  }
-}
-
 async function stripHttpCaches(browserName: string, profileDir: string): Promise<void> {
   const dirs = HTTP_CACHE_DIRS[browserName] ?? []
-  await Promise.all(dirs.map((rel) => rm(join(profileDir, rel), { recursive: true, force: true })))
+  await Promise.all(dirs.map((rel) => rm(join(profileDir, rel), RM_OPTIONS)))
 }
 
 async function buildSeed(
@@ -115,7 +104,7 @@ function seedKey(browserName: string, baseURL: string): string {
 }
 
 function seedBaseDir(browserName: string, baseURL: string): string | undefined {
-  const root = process.env.WAFFLE_E2E_SEED_DIR
+  const root = process.env[SEED_DIR_ENV]
   if (!root) return undefined
   return join(root, seedKey(browserName, baseURL))
 }
@@ -123,27 +112,7 @@ function seedBaseDir(browserName: string, baseURL: string): string | undefined {
 export function isWarmSeedReady(browserName: string, baseURL: string): boolean {
   const baseDir = seedBaseDir(browserName, baseURL)
   if (!baseDir) return true
-  return existsSync(`${baseDir}.ready`)
-}
-
-export async function runOnceAcrossWorkers(
-  baseDir: string,
-  timeoutMs: number,
-  work: () => Promise<void>,
-): Promise<void> {
-  const lockDir = `${baseDir}.building`
-  const donePath = `${baseDir}.ready`
-  if (tryAcquireLock(lockDir)) {
-    try {
-      await work()
-      writeFileSync(donePath, '')
-    } catch (error) {
-      writeFileSync(donePath, String(error))
-      throw error
-    }
-  }
-  await waitForFile(donePath, timeoutMs)
-  assert.equal(readFileSync(donePath, 'utf8'), '')
+  return isReadyMarkerPresent(baseDir)
 }
 
 async function prepareSeed(
@@ -153,19 +122,16 @@ async function prepareSeed(
 ): Promise<ProfileDirs | undefined> {
   const baseDir = seedBaseDir(browser.name(), baseURL)
   if (!baseDir) return undefined
-  const dirs: ProfileDirs = {
-    profileDir: join(baseDir, 'p'),
-    homeDir: needsStorageHome(browser) ? join(baseDir, 'h') : undefined,
-  }
-  await runOnceAcrossWorkers(baseDir, SEED_TIMEOUT_MS, () =>
-    buildSeed(browser, baseURL, dirs, seedPage),
+  const withHome = needsStorageHome(browser)
+  await runOnceAcrossWorkers(baseDir, SEED_TIMEOUT_MS, (stageDir) =>
+    buildSeed(browser, baseURL, profileDirsFor(stageDir, withHome), seedPage),
   )
-  return dirs
+  return profileDirsFor(baseDir, withHome)
 }
 
 /**
- * Provides an isolated per-test copy of a fully-provisioned persistent browser profile.
- * Directories use short prefixes to stay well within Linux's 107-byte Unix socket limit.
+ * Provides an isolated per-test copy of a fully-provisioned persistent browser profile under the
+ * short run root owned by global teardown, while still removing each clone promptly after the test.
  */
 export async function withWarmProfile(
   browser: BrowserType,
@@ -178,18 +144,17 @@ export async function withWarmProfile(
     await use({ profileDir: '' })
     return
   }
-  const profileDir = await mkdtemp(join(tmpdir(), 'wos-'))
-  const homeDir = seed.homeDir ? await mkdtemp(join(tmpdir(), 'wos-h-')) : undefined
+  const cloneRoot = process.env[RUN_DIR_ENV] ?? tmpdir()
+  const profileDir = await mkdtemp(join(cloneRoot, PROFILE_PREFIX))
+  const homeDir = seed.homeDir ? await mkdtemp(join(cloneRoot, HOME_PREFIX)) : undefined
   try {
     const copies = [copyDirectory(seed.profileDir, profileDir)]
     if (seed.homeDir && homeDir) copies.push(copyDirectory(seed.homeDir, homeDir))
     await Promise.all(copies)
     await use({ profileDir, homeDir })
   } finally {
-    const removals = [rm(profileDir, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES })]
-    if (homeDir) {
-      removals.push(rm(homeDir, { recursive: true, force: true, maxRetries: RM_MAX_RETRIES }))
-    }
+    const removals = [rm(profileDir, RM_OPTIONS)]
+    if (homeDir) removals.push(rm(homeDir, RM_OPTIONS))
     await Promise.all(removals)
   }
 }

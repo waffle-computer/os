@@ -66,7 +66,7 @@ export default defineConfig({
   use: { baseURL },
   projects,
   webServer: {
-    command: `bun run preview --host ${host} --port ${port} --strictPort --config tests/e2e/preview.config.ts`,
+    command: `bun run preview --host ${host} --port ${port} --strictPort --bypass-lock --config tests/e2e/preview.config.ts`,
     url: baseURL,
     reuseExistingServer: false,
   },

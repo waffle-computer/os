@@ -7,7 +7,8 @@ import { LayoutMode } from '../../src/wm/core'
 import { rendered } from './console'
 import { navigate } from './navigation'
 import { pickerCases } from './composition-picker'
-import { runOnceAcrossWorkers } from './warm-profile'
+import { runOnceAcrossWorkers } from './warm-coordinator'
+import { SEED_DIR_ENV } from './warm-profile'
 
 const SWITCH = 'tests/consumers/switch.html'
 const TABS = 'tests/consumers/tabs.html'
@@ -49,14 +50,14 @@ async function buildConsumers(outDir: string): Promise<void> {
 }
 
 async function prepareConsumers(): Promise<string> {
-  const seedRoot = process.env.WAFFLE_E2E_SEED_DIR
+  const seedRoot = process.env[SEED_DIR_ENV]
   if (!seedRoot) {
     ownedOutDir = await mkdtemp(join(tmpdir(), 'wm-consumer-'))
     await buildConsumers(ownedOutDir)
     return ownedOutDir
   }
   const outDir = join(seedRoot, 'wm-consumer')
-  await runOnceAcrossWorkers(outDir, BUILD_TIMEOUT_MS, () => buildConsumers(outDir))
+  await runOnceAcrossWorkers(outDir, BUILD_TIMEOUT_MS, (stageDir) => buildConsumers(stageDir))
   return outDir
 }
 

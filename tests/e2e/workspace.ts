@@ -19,6 +19,7 @@ import { US_OPTION_SHIFT } from '../mac-keyboard'
 import { navigate } from './navigation'
 import {
   isWarmSeedReady,
+  RUN_DIR_ENV,
   SEED_TIMEOUT_MS,
   withWarmProfile,
   WorkspaceProfile,
@@ -271,7 +272,7 @@ type PersistentOptions = NonNullable<Parameters<BrowserType['launchPersistentCon
  */
 async function storageHome(browser: BrowserType): Promise<string | undefined> {
   if (process.platform !== 'darwin' || browser.name() !== 'webkit') return undefined
-  return mkdtemp(join(tmpdir(), 'waffle-os-webkit-home-'))
+  return mkdtemp(join(process.env[RUN_DIR_ENV] ?? tmpdir(), 'h-'))
 }
 
 /**
