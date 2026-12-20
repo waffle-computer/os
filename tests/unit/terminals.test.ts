@@ -16,7 +16,7 @@ import {
   WmCommandKind,
 } from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
-import { follower, reply } from './fixtures/terminal-view'
+import { changed, follower, reply } from './fixtures/terminal-view'
 import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
 import { addTerminal, createViews, fakeFooter } from './wm/harness'
 
@@ -27,6 +27,7 @@ const view = (inputEnabled = () => true) => ({
   focus: mock(() => {}),
   keys: { reset: mock(() => {}) },
   setInputEnabled: mock((_enabled: boolean) => {}),
+  discardEdits: mock(() => {}),
   inputEnabled,
   type: mock(() => {}),
   notice: mock(() => {}),
@@ -712,6 +713,7 @@ function display(mount: HTMLElement, port: TerminalPort) {
   const active = () => enabled && terminal.inputEnabled()
   const typing = bindTyping(field, () => active() && (port.acceptsEdit?.() ?? true))
   terminal.focus.mockImplementation(() => field.focus())
+  terminal.discardEdits.mockImplementation(typing.discardEdits)
   terminal.setInputEnabled.mockImplementation((value: boolean) => {
     enabled = value
     if (enabled) return
@@ -795,6 +797,7 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     terminals,
     screens,
     grant,
+    presence,
     remote,
     engine,
     doc,
@@ -886,6 +889,34 @@ for (const primary of [true, false]) {
     await session.close()
   })
 }
+
+test('a promoted console keeps its caret when it drops the old grant', async () => {
+  const { session, terminals, screens, grant, presence, doc } = await mirrorHost(true)
+  const { field, shown, release } = screens[0]!
+  try {
+    grant.push()
+    await shown.promise
+    release.resolve()
+    await settled()
+    expect(doc.activeElement).toBe(field)
+    field.dispatchEvent(new FakeEvent('compositionstart'))
+    field.dispatchEvent(new FakeEvent('keydown', { ctrlKey: true, keyCode: 86, code: 'KeyV' }))
+    const opening = changed(session, () => session.state.phase === Phase.Booting)
+    presence.rejoin()
+    await opening
+    terminals.leaveFollowing()
+    expect(doc.activeElement).toBe(field)
+    expect(field.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
+    expect(field.dispatchEvent(new FakeEvent('paste'))).toBe(false)
+    expect(field.dispatchEvent(new FakeEvent('keydown', { code: 'KeyV', repeat: true }))).toBe(
+      false,
+    )
+    expect(field.dispatchEvent(new FakeEvent('keydown', { code: 'KeyC' }))).toBe(true)
+    expect(grant.writes).toBeEmpty()
+  } finally {
+    await session.close()
+  }
+})
 
 /** Firefox can leave focus on the body after the replay removes inert from the mount. */
 async function missedConsoleFocus(rebind = false) {

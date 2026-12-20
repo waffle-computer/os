@@ -120,6 +120,7 @@ test('one of two followers restarts from the saved disk and the other rejoins it
     message: RESTARTED,
   })
   await expect(confirmBar(other, NOTICE).getByText(RESTARTED, { exact: true })).toBeVisible()
+  await expect(other.locator('#console textarea')).toBeFocused()
   await command(other, 'cat ~/leader-note', 'from-leader')
   await mirrorReady(copy)
   await expect.poll(() => screen(copy)).toContain('from-leader\n~ $')

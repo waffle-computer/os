@@ -68,6 +68,10 @@ export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
     focus() {
       if (admitted()) terminal.focus()
     },
+    discardEdits() {
+      typing.discardEdits()
+      keys.reset()
+    },
     setInputEnabled(value: boolean) {
       enabled = value
       if (enabled) return

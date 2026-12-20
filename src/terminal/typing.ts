@@ -77,12 +77,17 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   field.addEventListener(FieldEvent.BeforeInput, edit, options)
   field.addEventListener(FieldEvent.Input, (event) => edit(event as InputEvent), options)
 
+  function discardEdits() {
+    pressed.clear()
+    cancelledPaste ||= pastePending
+    cancelledComposition = true
+  }
+
   return {
     signal: listeners.signal,
+    discardEdits,
     retire() {
-      pressed.clear()
-      cancelledPaste ||= pastePending
-      cancelledComposition = true
+      discardEdits()
       field.blur()
     },
     dispose: () => listeners.abort(),

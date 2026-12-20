@@ -406,8 +406,10 @@ export class Terminals {
   #releaseConsole(): void {
     this.#replayFocus?.abort()
     this.#consoleTarget = undefined
-    // Retire the field's pending paste, repeats, composition and Ctrl with this grant.
-    this.#retireEdits(this.console)
+    // Promotion reuses the same field. Firefox can defer a blur until after
+    // the new boot focuses it, leaving the first command addressed to the body.
+    if (this.#options.session()?.state.phase === Phase.Booting) this.console.discardEdits()
+    else this.#retireEdits(this.console)
   }
 
   #retireEdits(view: View): void {
