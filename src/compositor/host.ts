@@ -927,9 +927,8 @@ export class CompositorHost {
   #applyCursor(payload: CursorImagePayload): void {
     void this.#cursors.apply(payload, (connectionGen, applied) => {
       for (const win of this.#windows.values()) {
-        if (win.connectionGen === connectionGen) {
-          win.surfaceHost.style.cursor = applied.css
-        }
+        if (win.connectionGen !== connectionGen) continue
+        win.surfaceHost.style.cursor = applied.css
       }
       this.#popups.applyCursor(connectionGen, applied.css)
     })

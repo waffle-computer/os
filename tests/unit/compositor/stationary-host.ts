@@ -17,6 +17,7 @@ interface Proof {
     held: boolean
     images: number
     roots: number
+    retiredCount: number
     events: { op: string; commitId: number }[]
   }
 }

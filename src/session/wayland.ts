@@ -15,6 +15,14 @@ import type {
 } from '@waffle-os/runtime'
 import { DIRECTORY } from './storage'
 
+function closePortQuietly(port: MessagePort): void {
+  try {
+    port.close()
+  } catch {
+    // Port may already be transferred to the compositor worker.
+  }
+}
+
 export const WAYLAND_RUNTIME_DIR = '/run/user/1000'
 export const WAYLAND_SOCKET_NAME = 'wayland-0'
 export const WAYLAND_KEYMAP_NAME = 'xkb-keymap'
@@ -306,11 +314,7 @@ export async function openWaylandRuntime(
       policy?.revoke()
       closing = Promise.resolve()
         .then(async () => {
-          try {
-            activeReadRectsPort.close()
-          } catch {
-            // Port may already be transferred to the compositor worker.
-          }
+          closePortQuietly(activeReadRectsPort)
           await activeListener.close().catch(() => {})
         })
         .finally(() => {

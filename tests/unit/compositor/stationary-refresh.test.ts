@@ -14,6 +14,7 @@ import {
   CLIENT,
   commit,
   createSurface,
+  destroySurface,
   destroyToplevel,
   destroyXdgSurface,
   draw,
@@ -26,6 +27,7 @@ import {
   setDesync,
   setGeometry,
   setInputRegion,
+  setSync,
   setup,
   surface,
   TINY,
@@ -341,5 +343,121 @@ test('unlinking a fresh pending child while its parent group is held cancels cle
     ])
     expect(p.display.outputs[0]!.pending.size).toBe(0)
     expect(p.hit(p.views.mountOf(WINDOW_ID)!, 8, 4)).toEqual([Id.Parent])
+  })
+})
+
+test('a first desync draw after layer selection preserves the parent link and publishes its pixels', async () => {
+  await withGate(async (gate) => {
+    const { h, display, replies } = page()
+    const output = display.outputs[0]!
+    const presentStarted = Promise.withResolvers<void>()
+    const resumePresent = Promise.withResolvers<void>()
+    output.beforeCurrent = () => {
+      output.beforeCurrent = undefined
+      presentStarted.resolve()
+      return resumePresent.promise
+    }
+
+    try {
+      await gate.send(CLIENT, linkFresh(true).concat(patch(Id.Parent, ROOT_BUFFER)))
+      await presentStarted.promise
+
+      await drawFreshDesync(gate, 4, 'desync child draw during output.present')
+      expect(h.errors).toEqual([])
+      expect(replies).toEqual([{ type: WorkerInType.CommitDone, commitId: 4 }])
+
+      resumePresent.resolve()
+      await waitCommitDone(gate, 3, 'parent link commit resumed')
+    } finally {
+      resumePresent.resolve()
+    }
+
+    expect(h.errors).toEqual([])
+    expect(replies).toEqual([
+      { type: WorkerInType.CommitDone, commitId: 4 },
+      { type: WorkerInType.CommitDone, commitId: 3 },
+    ])
+    expectFreshVisible()
+  })
+})
+
+test('switching a drawn desync child back to sync uploads a complete merged initial image', async () => {
+  await withGate(async (gate) => {
+    const { h, display, replies } = page()
+    const output = display.outputs[0]!
+    const INITIAL_COLOR = 0xff112233
+    const PATCH_COLOR = 0xffaabbcc
+    const memory = new Uint32Array(WIDE * WIDE)
+    memory.fill(INITIAL_COLOR)
+    gate.useMemory(memory)
+
+    await gate.send(CLIENT, linkFresh(true).concat(setDesync(FRESH_SUB), draw(FRESH, FRESH_BUFFER)))
+    await waitCommitDone(gate, 3, 'desync child initial full draw before parent commit')
+    expect(h.errors).toEqual([])
+
+    memory[0] = PATCH_COLOR
+    await gate.send(
+      CLIENT,
+      [setSync(FRESH_SUB)].concat(patch(FRESH, FRESH_BUFFER), patch(Id.Parent, ROOT_BUFFER)),
+    )
+    await waitCommitDone(gate, 4, 'sync child patch committed with parent')
+
+    expect(h.errors).toEqual([])
+    expect(replies).toEqual([
+      { type: WorkerInType.CommitDone, commitId: 3 },
+      { type: WorkerInType.CommitDone, commitId: 4 },
+    ])
+    expectFreshVisible()
+
+    const freshLayer = output.decisions.at(-1)!.find((layer) => layer.x === 8 && layer.y === 4)!
+    const freshBytes = output.pixels.get(freshLayer.image)!
+    const freshPixels = new Uint32Array(
+      freshBytes.buffer,
+      freshBytes.byteOffset,
+      freshBytes.byteLength / BYTES_PER_PIXEL,
+    )
+    expect(freshPixels).toHaveLength(TINY * TINY)
+    expect(freshPixels[0]).toBe(PATCH_COLOR)
+    for (let i = 1; i < freshPixels.length; i++) {
+      expect(freshPixels[i]).toBe(INITIAL_COLOR)
+    }
+  })
+})
+
+test('rejected placement releases its retirement scope so later surface churn prunes to zero', async () => {
+  await withGate(async (gate) => {
+    const { h, proof, replies } = page()
+    const TEMP = 99
+    const CHURN_CYCLES = 1000
+    const CHUNK = 100
+
+    await gate.send(
+      CLIENT,
+      [setGeometry(XDG, { ...CROP, x: 3 })].concat(patch(Id.Parent, ROOT_BUFFER)),
+    )
+    await waitCommitDone(gate, 3, 'rejected placement commit acknowledged')
+    expect(h.errors.join()).toContain('Unsupported stationary placement')
+    expect(replies).toEqual([
+      { type: WorkerInType.SurfaceFullRefresh, ...inputTarget(gate.emitted, Id.Parent) },
+      { type: WorkerInType.CommitDone, commitId: 3 },
+    ])
+    h.errors.length = 0
+
+    await gate.send(CLIENT, [setGeometry(XDG, CROP)].concat(patch(Id.Parent, ROOT_BUFFER)))
+    await waitCommitDone(gate, 4, 'restored crop repaint acknowledged')
+    expect(h.errors).toEqual([])
+
+    for (let done = 0; done < CHURN_CYCLES; done += CHUNK) {
+      const batch: Uint8Array[] = []
+      for (let i = 0; i < CHUNK; i++) {
+        batch.push(createSurface(TEMP), destroySurface(TEMP))
+      }
+      await gate.send(CLIENT, batch)
+    }
+
+    await gate.send(CLIENT, patch(Id.Parent, ROOT_BUFFER))
+    await waitCommitDone(gate, 5, 'post-churn repaint acknowledged')
+    expect(h.errors).toEqual([])
+    expect(proof.read().retiredCount).toBe(0)
   })
 })

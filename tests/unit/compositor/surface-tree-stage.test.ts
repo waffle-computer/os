@@ -326,6 +326,25 @@ test('a fresh undrawn child linked in a parent commit is reversible until promot
   expect(trees.hitTest(ROOT, 21, 21)).toEqual({ key: FRESH, newestLink: 5, x: 1, y: 1 })
 })
 
+test('a selected parent link stays valid and adopts a fresh child drawn unplaced before promotion', () => {
+  open()
+  const FRESH = key(23)
+  const link = { surfaceId: 23, incarnation: 1, link: 8, x: 20, y: 20 }
+  const selected = prepare(update(10, 2, { subsurfacesAbove: [LEFT, RIGHT, link] }))
+  expect(selected.shown.map(({ key: id }) => id)).not.toContain(FRESH)
+
+  trees.announce(FRESH)
+  const childDraw = trees.stage([update(23, 1)])!
+  expect(childDraw.rootKey).toBeNull()
+  expect(childDraw.prepare()?.promote()).toBe(true)
+
+  expect(selected.valid()).toBe(true)
+  expect(selected.promote()).toBe(true)
+  expect(trees.shownOf(ROOT).map(({ key: id }) => id)).toContain(FRESH)
+  expect(trees.hitTest(ROOT, 21, 21)).toEqual({ key: FRESH, newestLink: 8, x: 1, y: 1 })
+  expect(trees.retiredCount).toBe(0)
+})
+
 test('stationary announce, commit and forget churn releases retired bookkeeping once idle', () => {
   open()
   for (let i = 1; i <= 1000; i++) {

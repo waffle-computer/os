@@ -63,6 +63,12 @@ interface Ports {
 interface Content extends InputTarget {
   image: SoftwareImage
   sequence: number
+  hasBase: boolean
+}
+interface UploadResult {
+  readonly batch: SoftwareBatch
+  readonly contents: readonly Content[]
+  readonly unplacedKeys: readonly string[]
 }
 interface UnplacedSurface {
   payload: Payload
@@ -72,7 +78,7 @@ interface UnplacedSurface {
 
 const BYTES_PER_PIXEL = 4
 
-function copyPackedRect(
+export function copyPackedRect(
   src: Uint8Array,
   dst: Uint8Array,
   dstStride: number,
@@ -121,6 +127,15 @@ function mergeUnplacedFrame(
   return existing
 }
 
+function cloneUnplaced(entry: UnplacedSurface): UnplacedSurface {
+  const buffer = new Uint8Array(entry.buffer.slice())
+  return {
+    payload: entry.payload,
+    buffer,
+    frame: { ...entry.frame, pixels: buffer.buffer },
+  }
+}
+
 function cloneFrame(frame: DisplayHostShmFrame): DisplayHostShmFrame {
   return { ...frame, pixels: frame.pixels.slice(0) }
 }
@@ -167,7 +182,7 @@ export class StationaryProof {
   active = 0
   draining = 0
   moving = false
-  constructor(outputs: ReadonlyMap<string, Output>, route?: Crossing) {
+  constructor(outputs: ReadonlyMap<string, Output>, trees: Trees, route?: Crossing) {
     this.#enabled = stationarySession()
     if (!this.#enabled) return
     const move = async (side: string, refuse?: MoveRefusalValue) => {
@@ -201,6 +216,7 @@ export class StationaryProof {
         active: this.active + this.draining,
         roots: outputs.size,
         images: Array.from(outputs.values()).reduce((n, r) => n + r.content.size, 0),
+        retiredCount: trees.retiredCount,
       }),
     }
     this.#handle = handle
@@ -295,25 +311,50 @@ class Output {
     )
     return result
   }
-  async #upload(output: SoftwareOutput, updates: readonly Payload[]) {
+  async #upload(
+    output: SoftwareOutput,
+    updates: readonly Payload[],
+  ): Promise<UploadResult | undefined> {
     const changes = []
+    const contents: Content[] = []
+    const unplacedKeys: string[] = []
     for (const payload of updates) {
       const frame = this.#ports.frame(payload)
       if (!frame) continue
       const key = keyOf(payload)
       const stored = this.content.get(key) ?? (await this.#allocate(output, payload))
-      changes.push({ image: stored.image, frame, sequence: ++stored.sequence })
+      const saved = !stored.hasBase ? this.#unplaced.get(key) : undefined
+      const uploadFrame = saved
+        ? mergeUnplacedFrame(cloneUnplaced(saved), payload, frame).frame
+        : frame
+      if (saved) unplacedKeys.push(key)
+      contents.push(stored)
+      changes.push({ image: stored.image, frame: uploadFrame, sequence: ++stored.sequence })
     }
-    if (changes.length) return output.stage(changes)
+    if (!changes.length) return undefined
+    const batch = await output.stage(changes)
+    return { batch, contents, unplacedKeys }
   }
   async #allocate(output: SoftwareOutput, payload: Payload) {
     const { connectionGen, surfaceId, surfaceIncarnation } = payload
     const key = keyOf(payload)
     const image = key === keyOf(this.root) ? output.root : await output.createImage()
     this.lifetime.signal.throwIfAborted()
-    const content = { connectionGen, surfaceId, surfaceIncarnation, image, sequence: 0 }
+    const content: Content = {
+      connectionGen,
+      surfaceId,
+      surfaceIncarnation,
+      image,
+      sequence: 0,
+      hasBase: false,
+    }
     this.content.set(key, content)
     return content
+  }
+  #commitUpload(upload: UploadResult | undefined): void {
+    if (!upload) return
+    for (const content of upload.contents) content.hasBase = true
+    for (const key of upload.unplacedKeys) this.#unplaced.delete(key)
   }
   #prepareOrThrow(stage: Stage, initialTopology: AbortSignal, fallback: string): Candidate {
     const result = stage.prepareResult()
@@ -328,17 +369,23 @@ class Output {
       this.#proof.record({ op, root: this.root.surfaceId, ids, commitId })
     return { log, initialTopology: this.#topology.signal }
   }
-  async #adoptUnplaced(output: SoftwareOutput, candidate: Candidate): Promise<void> {
+  async #adoptUnplaced(
+    output: SoftwareOutput,
+    shown: readonly { readonly key: string }[],
+    skip?: ReadonlySet<string>,
+  ): Promise<boolean> {
     const pending: { key: string; entry: UnplacedSurface }[] = []
-    for (const { key } of candidate.shown) {
-      if (this.content.has(key)) continue
+    for (const { key } of shown) {
+      if (skip?.has(key) || this.content.get(key)?.hasBase) continue
       const entry = this.#unplaced.get(key)
       if (entry) pending.push({ key, entry })
     }
-    if (!pending.length) return
+    if (!pending.length) return false
     const changes = []
+    const adopted: Content[] = []
     for (const { key, entry } of pending) {
       const stored = this.content.get(key) ?? (await this.#allocate(output, entry.payload))
+      adopted.push(stored)
       changes.push({
         image: stored.image,
         frame: cloneFrame(entry.frame),
@@ -348,32 +395,40 @@ class Output {
     const batch = await output.stage(changes)
     try {
       await output.retain(batch)
+      for (const stored of adopted) stored.hasBase = true
       for (const { key } of pending) this.#unplaced.delete(key)
+      return true
     } finally {
       if (!output.retired.aborted) await batch.discard()
     }
+  }
+  async #publishLateUnplaced(output: SoftwareOutput): Promise<void> {
+    const adopted = await this.#adoptUnplaced(output, this.#ports.trees.shownOf(keyOf(this.root)))
+    if (!adopted) return
+    const signal = AbortSignal.any([this.lifetime.signal, this.#topology.signal])
+    await this.#presentSurviving(output, signal, Step.Retained)
   }
   async #presentStaged(
     output: SoftwareOutput,
     stage: Stage,
     initialTopology: AbortSignal,
     updates: readonly Payload[],
-    batch: SoftwareBatch | undefined,
+    upload: UploadResult | undefined,
     onInstalled: (cold: boolean) => void,
   ): Promise<boolean> {
     let prepared: Candidate | undefined
-    let handedOff = false
     try {
       prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete proposal')
-      await this.#adoptUnplaced(output, prepared)
-      handedOff = true
-      const cold = await this.#present(output, prepared, batch, onInstalled)
+      const inBatch = upload?.unplacedKeys.length ? new Set(upload.unplacedKeys) : undefined
+      await this.#adoptUnplaced(output, prepared.shown, inBatch)
+      const cold = await this.#present(output, prepared, upload, onInstalled)
       const fit = prepared.fitted
       if (fit) this.#ports.applied(updates, fit)
+      await this.#publishLateUnplaced(output)
       return cold
     } finally {
-      if (prepared && !handedOff) prepared.rollback()
-      if (!output.retired.aborted) await batch?.discard()
+      prepared?.rollback()
+      if (!output.retired.aborted) await upload?.batch.discard()
     }
   }
   async #runOpen<T>(fn: (output: SoftwareOutput) => Promise<T>): Promise<T> {
@@ -392,8 +447,8 @@ class Output {
   }
   async submit(commitId: number, updates: readonly Payload[], stage: Stage): Promise<boolean> {
     const { log, initialTopology } = this.#commitContext(commitId, updates)
-    const batch = await this.#runOpen((output) => this.#upload(output, updates))
-    await this.#abortIfClosed(batch)
+    const upload = await this.#runOpen((output) => this.#upload(output, updates))
+    await this.#abortIfClosed(upload?.batch)
     this.lifetime.signal.throwIfAborted()
     log(Step.Staged)
     const pause = this.#proof.hold(updates)
@@ -401,14 +456,14 @@ class Output {
       log(Step.Held)
       await pause
     }
-    await this.#abortIfClosed(batch)
+    await this.#abortIfClosed(upload?.batch)
     const hasFrameCallbacks = updates.some((p) => p.hasFrameCallbacks)
     const onInstalled = (cold: boolean) => {
       log(Step.Installed)
       if (cold && hasFrameCallbacks) this.#ports.coldFramePresented?.(updates)
     }
     const cold = await this.#runOpen((output) =>
-      this.#presentStaged(output, stage, initialTopology, updates, batch, onInstalled),
+      this.#presentStaged(output, stage, initialTopology, updates, upload, onInstalled),
     )
     log(Step.Done)
     return cold && hasFrameCallbacks
@@ -416,20 +471,21 @@ class Output {
   async retainUpdate(commitId: number, updates: readonly Payload[], stage: Stage) {
     const { log, initialTopology } = this.#commitContext(commitId, updates)
     await this.#runOpen(async (output) => {
-      const batch = await this.#upload(output, updates)
+      const upload = await this.#upload(output, updates)
       this.lifetime.signal.throwIfAborted()
       log(Step.Staged)
       let prepared: Candidate | undefined
-      let promoted = false
       try {
         prepared = this.#prepareOrThrow(stage, initialTopology, 'Obsolete unplaced proposal')
-        if (batch) await output.retain(batch)
+        if (upload) {
+          await output.retain(upload.batch)
+          this.#commitUpload(upload)
+        }
         if (!prepared.promote()) throw Error('Stale unplaced geometry')
-        promoted = true
         log(Step.Retained)
       } finally {
-        if (prepared && !promoted) prepared.rollback()
-        if (!output.retired.aborted) await batch?.discard()
+        prepared?.rollback()
+        if (!output.retired.aborted) await upload?.batch.discard()
       }
     })
     log(Step.Done)
@@ -441,7 +497,11 @@ class Output {
       return { image: content.image, x, y }
     })
   }
-  async #presentSurviving(output: SoftwareOutput, signal: AbortSignal) {
+  async #presentSurviving(
+    output: SoftwareOutput,
+    signal: AbortSignal,
+    step: StepName = Step.Unlinked,
+  ) {
     if (signal.aborted || !this.#fit) return
     const host = this.host
     const fit = this.#fit
@@ -459,7 +519,7 @@ class Output {
       canvas.dataset.surface = String(this.root.surfaceId)
       canvas.className = WAYLAND_CANVAS_CLASS
       this.#committedImages = new Set(layers.map((layer) => layer.image))
-      this.#proof.record({ op: Step.Unlinked, root: this.root.surfaceId })
+      this.#proof.record({ op: step, root: this.root.surfaceId })
     }
     try {
       await output.present({ host, signal, current, installed }, layers)
@@ -534,7 +594,7 @@ class Output {
   async #present(
     output: SoftwareOutput,
     candidate: Candidate,
-    batch: SoftwareBatch | undefined,
+    upload: UploadResult | undefined,
     installed: (cold: boolean) => void,
   ): Promise<boolean> {
     const fit = candidate.fitted
@@ -561,6 +621,7 @@ class Output {
     const onInstall = (canvas: HTMLCanvasElement) => {
       consumed = true
       if (signal.aborted || !candidate.promote()) throw Error('Stale geometry at install')
+      this.#commitUpload(upload)
       canvas.dataset.surface = String(this.root.surfaceId)
       canvas.className = WAYLAND_CANVAS_CLASS
       this.#fit = fit
@@ -572,7 +633,7 @@ class Output {
       installed(cold)
     }
     try {
-      await output.present({ host, signal, current, installed: onInstall }, layers, batch)
+      await output.present({ host, signal, current, installed: onInstall }, layers, upload?.batch)
       this.lifetime.signal.throwIfAborted()
       if (!accepted) throw Error('Missing installation')
       return cold
@@ -650,7 +711,7 @@ export class Stationary {
   readonly #proof: StationaryProof
   readonly #ports: Ports
   constructor(ports: Ports) {
-    this.#proof = new StationaryProof(this.#outputs, ports.crossing)
+    this.#proof = new StationaryProof(this.#outputs, ports.trees, ports.crossing)
     this.#ports = ports
   }
   probe(msg: StationaryProbe) {
@@ -729,15 +790,13 @@ export class Stationary {
     const result = stage.prepareResult()
     if (result.status === StageStatus.Obsolete) throw new TopologyCancelled('Topology superseded')
     if (result.status !== StageStatus.Ready) throw Error('Invalid unplaced geometry')
-    let merged: UnplacedSurface
     try {
-      merged = mergeUnplacedFrame(this.#unplaced.get(id), update, frame)
-    } catch (error) {
+      const merged = mergeUnplacedFrame(this.#unplaced.get(id), update, frame)
+      if (!result.prepared.promote()) throw Error('Invalid unplaced geometry')
+      this.#unplaced.set(id, merged)
+    } finally {
       result.prepared.rollback()
-      throw error
     }
-    if (!result.prepared.promote()) throw Error('Invalid unplaced geometry')
-    this.#unplaced.set(id, merged)
   }
   async #executeStaged(
     commitId: number,

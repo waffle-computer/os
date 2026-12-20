@@ -356,18 +356,45 @@ function checkFresh<Root>(
   return LinkCheck.Valid
 }
 
-function observeAbsent<Root>(
+function insideWindow(rect: Rect, window: Rect): boolean {
+  return (
+    rect.x >= window.x &&
+    rect.y >= window.y &&
+    rect.x + rect.width <= window.x + window.width &&
+    rect.y + rect.height <= window.y + window.height
+  )
+}
+
+function observeDeferredFresh<Root>(
   nodes: Nodes<Root>,
   retired: KeySet,
+  rootKey: string | null,
   key: string,
   link: number,
+  placed: SurfaceNode<Root> | undefined,
+  rootNode: SurfaceNode<Root> | undefined,
+  fitted: FittedRoot<Root> | null,
 ): () => LinkCheckValue {
   return () => {
-    if (retired.has(key)) return LinkCheck.Obsolete
+    const base = checkFresh(nodes, retired, rootKey, key, link)
+    if (base !== LinkCheck.Valid) return base
     const current = nodes.get(key)
-    if (!current) return LinkCheck.Valid
-    if (current.closed || link < current.link) return LinkCheck.Obsolete
-    return LinkCheck.Invalid
+    if (!current || !current.drawn || !placed) return LinkCheck.Valid
+    const rect: Rect = {
+      x: placed.x,
+      y: placed.y,
+      width: current.width,
+      height: current.height,
+    }
+    if (!rectangle(rect)) return LinkCheck.Invalid
+    if (
+      fitted &&
+      rootNode &&
+      rootNode.windowGeometry === null &&
+      !insideWindow(rect, fitted.window)
+    )
+      return LinkCheck.Invalid
+    return LinkCheck.Valid
   }
 }
 
@@ -414,7 +441,55 @@ function publish<Root>(current: SurfaceNode<Root>, next: SurfaceNode<Root>): voi
   Object.assign(current, next)
 }
 
-function publishAll<Root>(live: Nodes<Root>, nodes: Nodes<Root>): void {
+function collectShown<Root>(root: SurfaceNode<Root>): SurfaceNode<Root>[] {
+  if (!root.drawn) return []
+  const below = root.below.filter((child) => child.drawn)
+  const above = root.above.filter((child) => child.drawn)
+  return below.concat([root], above)
+}
+
+function adoptDeferredFresh<Root>(
+  live: Nodes<Root>,
+  nodes: Nodes<Root>,
+  deferredFresh: ReadonlyMap<string, number>,
+  rootKey: string | null,
+): void {
+  if (!deferredFresh.size) return
+  const forkedRoot = rootKey === null ? undefined : nodes.get(rootKey)
+  const parentVisible = Boolean(forkedRoot?.root && forkedRoot.drawn)
+  let adoptedDrawn = false
+  for (const key of deferredFresh.keys()) {
+    const current = live.get(key)
+    const next = nodes.get(key)
+    if (!current || !next) continue
+    next.announced = current.announced
+    next.drawn = current.drawn
+    next.outdated = current.outdated
+    next.width = current.width
+    next.height = current.height
+    next.sequence = current.sequence
+    next.inputRegion = current.inputRegion
+    next.windowGeometry = current.windowGeometry
+    next.placement = {
+      ...next.placement,
+      width: current.width,
+      height: current.height,
+      visible: parentVisible && current.drawn,
+    }
+    if (next.placement.visible) adoptedDrawn = true
+  }
+  if (adoptedDrawn && forkedRoot?.root) {
+    forkedRoot.root.shown = collectShown(forkedRoot)
+  }
+}
+
+function publishAll<Root>(
+  live: Nodes<Root>,
+  nodes: Nodes<Root>,
+  deferredFresh: ReadonlyMap<string, number>,
+  rootKey: string | null,
+): void {
+  adoptDeferredFresh(live, nodes, deferredFresh, rootKey)
   for (const next of nodes.values()) {
     if (!live.has(next.id)) live.set(next.id, next)
   }
@@ -433,6 +508,7 @@ function prepare<Root>(
   live: Nodes<Root>,
   retired: KeySet,
   affected: ReadonlySet<SurfaceNode<Root>>,
+  touched: ReadonlySet<string>,
   fresh: ReadonlyMap<string, number>,
   updates: readonly TreeUpdate[],
   rootKey: string | null,
@@ -440,18 +516,24 @@ function prepare<Root>(
   release: () => void,
 ): PreparedTree<Root> | null {
   const { tree, nodes } = fork()
-  const checks: (() => LinkCheckValue)[] = Array.from(affected, (node) =>
-    observe(live, node, Read.Selected),
-  )
+  const checks: (() => LinkCheckValue)[] = []
+  const deferredFresh = new Map<string, number>()
   const toCopy = new Set(affected)
+  for (const node of affected) {
+    if (!node.parent && !node.root && !node.drawn && !touched.has(node.id)) {
+      deferredFresh.set(node.id, node.link)
+      continue
+    }
+    checks.push(observe(live, node, Read.Selected))
+  }
   for (const [key, link] of fresh) {
     const existing = live.get(key)
-    if (existing) {
-      toCopy.add(existing)
+    if (existing) toCopy.add(existing)
+    if (existing?.drawn) {
       checks.push(observe(live, existing, Read.Selected))
-    } else {
-      checks.push(observeAbsent(live, retired, key, link))
+      continue
     }
+    deferredFresh.set(key, link)
   }
   for (const node of toCopy) nodes.set(node.id, { ...node, root: node.root && { ...node.root } })
   for (const node of nodes.values()) wire(node, nodes)
@@ -463,12 +545,18 @@ function prepare<Root>(
     nodes.get(key)!.sequence = commitSeq
   }
   tree.fit()
-  const root = rootKey === null ? null : nodes.get(rootKey)?.root
+  const rootNode = rootKey === null ? undefined : nodes.get(rootKey)
+  const root = rootNode?.root
   const fitted = root && root.shown.length ? root.fitted : null
   if (fitted && !fitsBacking(fitted)) return null
   const shown = root ? root.shown.map(({ id, placement }) => ({ key: id, ...placement })) : []
   if (!shown.every(rectangle)) return null
-  const decision = reserve(checks, () => publishAll(live, nodes), release)
+  for (const [key, fallbackLink] of deferredFresh) {
+    const placed = nodes.get(key)
+    const link = placed?.parent ? placed.link : fallbackLink
+    checks.push(observeDeferredFresh(live, retired, rootKey, key, link, placed, rootNode, fitted))
+  }
+  const decision = reserve(checks, () => publishAll(live, nodes, deferredFresh, rootKey), release)
   return { fitted, shown, ...decision }
 }
 
@@ -594,7 +682,17 @@ export function stageTree<Root>(
       release()
       return { status: StageStatus.Invalid }
     }
-    const prepared = prepare(nodes, retired, affected, fresh, geometry, rootKey, fork, release)
+    const prepared = prepare(
+      nodes,
+      retired,
+      affected,
+      touched,
+      fresh,
+      geometry,
+      rootKey,
+      fork,
+      release,
+    )
     if (!prepared) {
       release()
       return { status: StageStatus.Invalid }
