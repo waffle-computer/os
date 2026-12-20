@@ -13,15 +13,12 @@ import {
   AlertTone,
   BadgeTone,
   CardMode,
-  createActionBar,
   createActionButton,
   createActionListItem,
   createAlertBanner,
   createBadge,
   createBlockLoader,
   createCard,
-  createCardDouble,
-  createDivider,
   type ActionListItemElements,
 } from './wos'
 
@@ -110,30 +107,40 @@ interface TargetRow {
   readonly item: ActionListItemElements
 }
 
-function buildTargetRow(doc: Document, entry: TargetEntry, isDefault: boolean): TargetRow {
+function buildTargetRow(doc: Document, entry: TargetEntry): TargetRow {
   const item = createActionListItem(doc, {
     icon: entry.shortcut,
     label: entry.label,
   })
   item.button.dataset[BootDataset.Target] = entry.target
-  if (isDefault) {
-    item.metaEl.append(createBadge(doc, 'DEFAULT', BadgeTone.Accent))
-  }
   return { entry, item }
 }
 
-function buildActionBar(doc: Document): HTMLElement {
-  const items: Node[] = []
+function buildTopBar(doc: Document, metaText: string): HTMLElement {
+  const bar = doc.createElement('div')
+  bar.className = 'boot-topbar'
+  const title = doc.createElement('span')
+  title.className = 'boot-title'
+  title.textContent = 'WAFFLE OS FIRMWARE'
+  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
+  badge.classList.add('boot-meta-desktop')
+  bar.append(title, badge)
+  return bar
+}
+
+function buildBottomBar(doc: Document): HTMLElement {
+  const bar = doc.createElement('div')
+  bar.className = 'boot-bottombar'
   for (const [hotkey, label] of HINTS) {
     const button = createActionButton(doc, { hotkey, label, interactive: false })
     button.classList.add('boot-hints')
-    items.push(button)
+    bar.append(button)
   }
   const touchHint = doc.createElement('p')
   touchHint.className = 'boot-touch-hint'
   touchHint.textContent = 'Tap a target above to boot.'
-  items.push(touchHint)
-  return createActionBar(doc, items)
+  bar.append(touchHint)
+  return bar
 }
 
 function defaultTargetIndex(mode: ShellModeValue): number {
@@ -141,7 +148,7 @@ function defaultTargetIndex(mode: ShellModeValue): number {
   return found >= 0 ? found : 0
 }
 
-/** Mount the WOS character-grid firmware boot menu onto `#bootloader`. */
+/** Mount the full-screen WOS character-grid firmware boot menu onto `#bootloader`. */
 export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   const { root, defaultMode, firmware, onBoot } = options
   const doc = root.ownerDocument
@@ -158,7 +165,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   list.setAttribute('role', 'group')
   list.setAttribute('aria-label', 'Boot targets')
 
-  const rows = TARGETS.map((entry) => buildTargetRow(doc, entry, entry.mode === defaultMode))
+  const rows = TARGETS.map((entry) => buildTargetRow(doc, entry))
   for (const row of rows) list.append(row.item.button)
 
   const targetCard = createCard(doc, {
@@ -175,24 +182,17 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   status.className = 'boot-status'
   status.setAttribute('aria-live', 'polite')
 
-  const shellCard = createCardDouble(doc, {
-    title: 'WAFFLE OS FIRMWARE',
-    mode: CardMode.Left,
-    meta: createBadge(doc, metaText, BadgeTone.Neutral),
-    metaClass: 'boot-meta-desktop',
-    children: [
-      mobileMeta,
-      targetCard.root,
-      caption,
-      status,
-      createDivider(doc, true),
-      buildActionBar(doc),
-    ],
-  })
+  const inner = doc.createElement('div')
+  inner.className = 'boot-main-inner'
+  inner.append(mobileMeta, targetCard.root, caption, status)
+
+  const main = doc.createElement('div')
+  main.className = 'boot-main'
+  main.append(inner)
 
   const frame = doc.createElement('div')
   frame.className = 'boot-frame'
-  frame.append(shellCard.root)
+  frame.append(buildTopBar(doc, metaText), main, buildBottomBar(doc))
 
   root.hidden = false
   root.dataset[BootDataset.State] = BootState.Menu
@@ -201,6 +201,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   root.replaceChildren()
   root.append(frame)
 
+  let effectiveDefault = defaultMode
   let selected = defaultTargetIndex(defaultMode)
   let booting = false
   let loaderAbort: AbortController | null = null
@@ -208,6 +209,15 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
   function stopLoader(): void {
     loaderAbort?.abort()
     loaderAbort = null
+  }
+
+  function syncDefaultBadges(): void {
+    for (const row of rows) {
+      row.item.metaEl.replaceChildren()
+      if (row.entry.mode === effectiveDefault) {
+        row.item.metaEl.append(createBadge(doc, 'DEFAULT', BadgeTone.Accent))
+      }
+    }
   }
 
   function syncSelection(focusRow: boolean): void {
@@ -261,6 +271,8 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
       await onBoot(target.entry.mode)
     } catch (error) {
       if (signal.aborted) return
+      effectiveDefault = target.entry.mode
+      syncDefaultBadges()
       setBusy(false)
       renderError(errorText(error))
       rows[selected]?.item.button.focus()
@@ -304,6 +316,7 @@ export function mountBootMenu(options: BootMenuOptions): BootMenuHandle {
     { signal },
   )
 
+  syncDefaultBadges()
   syncSelection(true)
 
   return {
