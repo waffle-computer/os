@@ -6,6 +6,13 @@ type Available<M> = (model: M) => boolean
 /** A builder for hosts that want no slot or model updates for an optional control. */
 export const noControls = () => ({ update() {}, dispose() {} })
 
+const ELEMENT_NODE = 1
+const BUTTON_TAG = 'BUTTON'
+const SlotEvent = {
+  Click: 'click',
+  MouseDown: 'mousedown',
+} as const
+
 const assigned = new WeakSet<HTMLButtonElement>()
 const slots = new WeakSet<Element>()
 
@@ -26,22 +33,53 @@ export function modeEditor(doc: Document): HTMLElement | undefined {
   return
 }
 
-interface Control {
+interface Control<M> {
   bound(): boolean
   release(): void
   available(): boolean
+  run(model: M, event: MouseEvent): void
 }
 
-function keepFocus(event: MouseEvent) {
-  event.preventDefault()
+function elementFromTarget(target: EventTarget | null): HTMLElement | null {
+  if (!target || typeof target !== 'object') return null
+  if ('nodeType' in target && target.nodeType === ELEMENT_NODE) return target as HTMLElement
+  if ('parentElement' in target)
+    return (target as { parentElement: HTMLElement | null }).parentElement
+  return null
+}
+
+function findRegisteredButton<M>(
+  target: EventTarget | null,
+  slot: HTMLElement,
+  buttons: ReadonlyMap<HTMLButtonElement, Control<M>>,
+): HTMLButtonElement | undefined {
+  for (let node = elementFromTarget(target); node; node = node.parentElement) {
+    if (node.tagName === BUTTON_TAG) {
+      const button = node as HTMLButtonElement
+      return buttons.has(button) ? button : undefined
+    }
+    if (node === slot) return undefined
+  }
+  return undefined
 }
 
 /** A single assigned leaf and its native button registrations. */
 export class Controls<M> {
   readonly slot: HTMLElement
-  readonly #buttons = new Map<HTMLButtonElement, Control>()
+  readonly #buttons = new Map<HTMLButtonElement, Control<M>>()
   #view?: WmPartView<M>
   #model: M
+  #delegated = false
+  readonly #onMouseDown = (event: MouseEvent) => {
+    if (findRegisteredButton(event.target, this.slot, this.#buttons)) event.preventDefault()
+  }
+  readonly #onClick = (event: MouseEvent) => {
+    const button = findRegisteredButton(event.target, this.slot, this.#buttons)
+    if (!button) return
+    const control = this.#buttons.get(button)
+    if (!control) return
+    if (this.active() && this.#enabled(button, control)) control.run(this.#model, event)
+  }
 
   constructor(
     parent: HTMLElement,
@@ -56,6 +94,7 @@ export class Controls<M> {
     signal.addEventListener(
       'abort',
       () => {
+        this.#dropDelegated()
         slots.delete(this.slot)
         this.slot.remove()
         for (const control of this.#buttons.values()) control.release()
@@ -104,24 +143,23 @@ export class Controls<M> {
       throw new Error('Expected a fresh button in the assigned slot')
     const disabled = button.disabled
     const bound = () => !this.signal.aborted && this.#buttons.get(button) === control
-    const click = (event: MouseEvent) => {
-      if (this.active() && this.#enabled(button, control)) run(this.#model, bound, event)
-    }
     let unregister: (() => void) | undefined
     const release = () => {
       if (this.#buttons.get(button) !== control) return
       this.#buttons.delete(button)
-      button.removeEventListener('mousedown', keepFocus)
-      button.removeEventListener('click', click)
       unregister?.()
       if (button.disabled !== disabled) button.disabled = disabled
       assigned.delete(button)
     }
-    const control: Control = { bound, release, available: () => available(this.#model) }
+    const control: Control<M> = {
+      bound,
+      release,
+      available: () => available(this.#model),
+      run: (model, event) => run(model, bound, event),
+    }
     assigned.add(button)
     this.#buttons.set(button, control)
-    button.addEventListener('mousedown', keepFocus)
-    button.addEventListener('click', click)
+    this.#ensureDelegated()
     unregister = register?.()
     if (!bound()) {
       unregister?.()
@@ -139,7 +177,21 @@ export class Controls<M> {
     )
   }
 
-  #enabled(button: HTMLButtonElement, control: Control): boolean {
+  #ensureDelegated(): void {
+    if (this.#delegated) return
+    this.#delegated = true
+    this.slot.addEventListener(SlotEvent.MouseDown, this.#onMouseDown)
+    this.slot.addEventListener(SlotEvent.Click, this.#onClick)
+  }
+
+  #dropDelegated(): void {
+    if (!this.#delegated) return
+    this.#delegated = false
+    this.slot.removeEventListener(SlotEvent.MouseDown, this.#onMouseDown)
+    this.slot.removeEventListener(SlotEvent.Click, this.#onClick)
+  }
+
+  #enabled(button: HTMLButtonElement, control: Control<M>): boolean {
     if (!control.bound() || button.disabled || !control.available()) return false
     if (!this.slot.isConnected || !this.slot.contains(button)) return false
     for (let node: HTMLElement | null = button; node; node = node.parentElement) {

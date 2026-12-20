@@ -319,3 +319,97 @@ test.each([true, false])(
   'FailedLoad with console rejection during verification settles cleanly (verified=%s)',
   (verifiedResult) => withUnhandledGuard(() => runFailedLoadWithConsoleRejection(verifiedResult)),
 )
+
+test('immediate attach skips conceal -> reveal churn while preserving detach/reattach concealment', async () => {
+  const page = desktopPage()
+  const stage = page.roots.stage as unknown as {
+    inert: boolean
+    style: { visibility?: string; width?: string; height?: string }
+    getBoundingClientRect: () => { left: number; top: number; width: number; height: number }
+  }
+  const inertHistory: boolean[] = []
+  let inertValue = false
+  Object.defineProperty(stage, 'inert', {
+    get: () => inertValue,
+    set: (next: boolean) => {
+      inertValue = next
+      inertHistory.push(next)
+    },
+  })
+  let rectReads = 0
+  stage.getBoundingClientRect = () => {
+    rectReads++
+    return { left: 0, top: 0, width: 1200, height: 800 }
+  }
+
+  const host = createShellHost({ roots: page.roots, mode: ShellMode.Console }, { conceal: false })
+  expect(inertHistory).toEqual([])
+  expect(stage.style.visibility).toBeUndefined()
+  expect(rectReads).toBe(1)
+
+  const attached = host.attach(page.slots, defaultParts)
+  expect(inertHistory).toEqual([])
+  expect(stage.inert).toBe(false)
+
+  attached.dispose()
+  expect(inertHistory).toEqual([true])
+  expect(stage.style.visibility).toBe('hidden')
+
+  const reattached = host.attach(page.slots, defaultParts)
+  expect(inertHistory).toEqual([true, false])
+  expect(stage.inert).toBe(false)
+  reattached.dispose()
+  await host.shutdown()
+})
+
+test('detached PageHost still conceals stage immediately and ShellWm dedupes unchanged ResizeObserver entries', async () => {
+  const page = desktopPage()
+  const stage = page.roots.stage as unknown as {
+    inert: boolean
+    getBoundingClientRect: () => { left: number; top: number; width: number; height: number }
+  }
+  let rect = { left: 0, top: 0, width: 1200, height: 800 }
+  let rectReads = 0
+  stage.getBoundingClientRect = () => {
+    rectReads++
+    return rect
+  }
+  let resizeCallback: ((entries: ResizeObserverEntry[]) => void) | undefined
+  class SpyResizeObserver {
+    constructor(callback: (entries: ResizeObserverEntry[]) => void) {
+      resizeCallback = callback
+    }
+    observe() {}
+    disconnect() {}
+  }
+  Object.assign(globalThis, { ResizeObserver: SpyResizeObserver })
+
+  const host = createShellHost({ roots: page.roots, mode: ShellMode.Console })
+  expect(stage.inert).toBe(true)
+
+  const attached = host.attach(page.slots, defaultParts)
+  expect(stage.inert).toBe(false)
+  const readsAfterAttach = rectReads
+
+  // Unchanged initial ResizeObserver delivery must be skipped without re-measuring stage.
+  resizeCallback?.([
+    {
+      borderBoxSize: [{ inlineSize: 1200, blockSize: 800 }],
+      contentRect: { width: 1200, height: 800 },
+    } as unknown as ResizeObserverEntry,
+  ])
+  expect(rectReads).toBe(readsAfterAttach)
+
+  // Changed stage size must trigger a re-measurement.
+  rect = { left: 0, top: 0, width: 1200, height: 760 }
+  resizeCallback?.([
+    {
+      borderBoxSize: [{ inlineSize: 1200, blockSize: 760 }],
+      contentRect: { width: 1200, height: 760 },
+    } as unknown as ResizeObserverEntry,
+  ])
+  expect(rectReads).toBe(readsAfterAttach + 1)
+
+  attached.dispose()
+  await host.shutdown()
+})

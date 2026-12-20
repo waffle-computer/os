@@ -40,7 +40,11 @@ interface LauncherHarness {
 }
 
 /** A launcher on the window manager's fake document, with the shell surface it uses. */
-function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): LauncherHarness {
+function createLauncher(
+  live: boolean,
+  actions: Partial<LauncherActions> = {},
+  build = defaultLauncher,
+): LauncherHarness {
   const h = createViews()
   const doc = h.doc as unknown as Document
   const wm = {
@@ -53,24 +57,16 @@ function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): La
     openLayer: (layer: LayerEntry) => h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }]),
   } as unknown as ShellWm
   const abort = new AbortController()
-  const launcher = new Launcher(
-    doc.body,
-    wm,
-    { ...NO_ACTIONS, ...actions },
-    abort.signal,
-    defaultLauncher,
-    {
-      live,
-      newTerminalAvailable: live,
-      following: false,
-      consoleAvailable: true,
-      phone: false,
-      launcherOpen: false,
-      layout: LayoutMode.Floating,
-      cardLook: CardLook.Stacked,
-    },
-  )
-  launcher.show()
+  const launcher = new Launcher(doc.body, wm, { ...NO_ACTIONS, ...actions }, abort.signal, build, {
+    live,
+    newTerminalAvailable: live,
+    following: false,
+    consoleAvailable: true,
+    phone: false,
+    launcherOpen: false,
+    layout: LayoutMode.Floating,
+    cardLook: CardLook.Stacked,
+  })
   return {
     h,
     launcher,
@@ -86,6 +82,12 @@ function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): La
       return event
     },
   }
+}
+
+function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): LauncherHarness {
+  const harness = createLauncher(live, actions)
+  harness.launcher.show()
+  return harness
 }
 
 describe('Launcher keys', () => {
@@ -265,5 +267,52 @@ test('a power action loses its authority if the tab starts following during dism
   launcher.show()
   expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.Layout)
   abort.abort()
+  h.abort.abort()
+})
+
+test('defers menu DOM and key scope construction until first open and cleans up on abort', () => {
+  let built = 0
+  const { h, launcher, abort } = createLauncher(false, {}, (context) => {
+    built++
+    return defaultLauncher(context)
+  })
+  expect(built).toBe(0)
+  expect(launcher.element).toBeUndefined()
+  expect(h.doc.body.children).toHaveLength(1)
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
+
+  launcher.update({
+    live: true,
+    newTerminalAvailable: true,
+    following: false,
+    consoleAvailable: true,
+    phone: false,
+    launcherOpen: false,
+    layout: LayoutMode.Tiling,
+    cardLook: CardLook.Stacked,
+  })
+  expect(built).toBe(0)
+  expect(h.doc.body.children).toHaveLength(1)
+
+  launcher.show()
+  expect(built).toBe(1)
+  expect(launcher.element).toBeDefined()
+  expect(h.doc.body.children).toHaveLength(2)
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBe('ArrowDown')
+  expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.NewTerminal)
+
+  const escape = new FakeEvent('keydown', { key: 'Escape', code: 'Escape' })
+  h.doc.activeElement!.dispatchEvent(escape)
+  launcher.dismissed()
+  expect(launcher.open).toBe(false)
+  expect(h.doc.activeElement).toBeNull()
+
+  launcher.show()
+  expect(built).toBe(1)
+  expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.NewTerminal)
+
+  abort.abort()
+  expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
+  expect(h.doc.body.children).toHaveLength(1)
   h.abort.abort()
 })

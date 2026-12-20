@@ -79,17 +79,20 @@ export async function desktop(
       reportBootMenuFailure(error)
     })
   }
-  const host = createShellHost({
-    roots,
-    mode,
-    titleBarHeightPx,
-    terminalAppearance,
-    pageKeys: true,
-    onPresentationError,
-    onBootMenu: openBootMenu,
-    cardLook: look.read(),
-    onCardLookChange: (value) => look.remember(value),
-  })
+  const host = createShellHost(
+    {
+      roots,
+      mode,
+      titleBarHeightPx,
+      terminalAppearance,
+      pageKeys: true,
+      onPresentationError,
+      onBootMenu: openBootMenu,
+      cardLook: look.read(),
+      onCardLookChange: (value) => look.remember(value),
+    },
+    { conceal: Boolean(present) },
+  )
   const previous = document.title
   try {
     host.subscribeTitle((suffix) => {

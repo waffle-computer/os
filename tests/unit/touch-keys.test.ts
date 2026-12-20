@@ -4,7 +4,7 @@ import { defaultTouchKeys } from '../../src/ui/defaults'
 import { LayerKind, type LayerKindValue, type WmFrame } from '../../src/wm'
 import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
-function touchKeys(build: TouchKeysBuilder = defaultTouchKeys) {
+function createTouchKeysFixture() {
   const doc = new FakeDocument()
   const row = doc.createElement('div')
   const main = doc.createElement('main')
@@ -21,6 +21,11 @@ function touchKeys(build: TouchKeysBuilder = defaultTouchKeys) {
       throw error
     },
   )
+  return { doc, row, main, owner, state, keys }
+}
+
+function touchKeys(build: TouchKeysBuilder = defaultTouchKeys) {
+  const { keys, row, owner, state } = createTouchKeysFixture()
   keys.mount(build)
   const render = (...kinds: LayerKindValue[]) => {
     const layers = kinds.map((kind) => ({ kind }))
@@ -505,4 +510,84 @@ test('a replacement console grant rejects delayed keys and Ctrl on the same moun
   key.click()
   expect(target.sent).toEqual(['Escape'])
   owner.abort()
+})
+
+function deferredTouchKeys(coarseInitial = false) {
+  const fixture = createTouchKeysFixture()
+  let coarse = coarseInitial
+  const mediaListeners = new Set<() => void>()
+  Object.assign(fixture.doc.defaultView, {
+    matchMedia: (query: string) => ({
+      get matches() {
+        return query.includes('coarse') && coarse
+      },
+      addEventListener: (_type: string, fn: () => void, options?: { signal?: AbortSignal }) => {
+        if (options?.signal?.aborted) return
+        mediaListeners.add(fn)
+        options?.signal?.addEventListener('abort', () => mediaListeners.delete(fn), { once: true })
+      },
+    }),
+  })
+  return {
+    ...fixture,
+    mediaListeners,
+    setCoarse(next: boolean) {
+      coarse = next
+      for (const listener of Array.from(mediaListeners)) listener()
+    },
+  }
+}
+
+test('deferred touch keys stay unmounted on fine pointer and mount on coarse media change', () => {
+  const { keys, row, main, owner, state, mediaListeners, setCoarse } = deferredTouchKeys(false)
+  keys.mount(defaultTouchKeys, { defer: true })
+  expect(row.children).toHaveLength(0)
+  expect(mediaListeners.size).toBe(1)
+  expect(main.listenerCount('pointerdown')).toBe(1)
+
+  const target = client(true)
+  state.target = target
+  keys.render({ keysVisible: true, layers: [] } as unknown as WmFrame, false)
+  expect(row.children).toHaveLength(0)
+
+  setCoarse(true)
+  expect(row.children).toHaveLength(1)
+  expect(mediaListeners.size).toBe(0)
+  expect(main.listenerCount('pointerdown')).toBe(0)
+  const ctrl = row.findFirst((el) => el.textContent === 'Ctrl') as unknown as HTMLButtonElement
+  expect(ctrl.ariaPressed).toBe('true')
+  row.querySelector('button')!.click()
+  expect(target.sent).toEqual(['Escape'])
+  owner.abort()
+})
+
+test('deferred touch keys mount on touch pointerdown and clean up if aborted while deferred', () => {
+  const first = deferredTouchKeys(false)
+  first.keys.mount(defaultTouchKeys, { defer: true })
+  first.main.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse' }))
+  expect(first.row.children).toHaveLength(0)
+  first.main.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+  expect(first.row.children).toHaveLength(1)
+  expect(first.main.listenerCount('pointerdown')).toBe(0)
+  expect(first.mediaListeners.size).toBe(0)
+  first.owner.abort()
+
+  const second = deferredTouchKeys(false)
+  second.keys.mount(defaultTouchKeys, { defer: true })
+  second.owner.abort()
+  expect(second.main.listenerCount('pointerdown')).toBe(0)
+  expect(second.mediaListeners.size).toBe(0)
+  expect(second.row.children).toHaveLength(0)
+
+  const custom = deferredTouchKeys(false)
+  let built = 0
+  custom.keys.mount(({ slot }) => {
+    built++
+    const button = slot.ownerDocument.createElement('button')
+    slot.append(button)
+    return { dispose: () => button.remove() }
+  })
+  expect(built).toBe(1)
+  expect(custom.row.querySelector('button')).not.toBeNull()
+  custom.owner.abort()
 })

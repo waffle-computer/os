@@ -30,6 +30,7 @@ function phone() {
   touchKeys.style.setProperty(TRAVEL, '3px')
   Object.assign(doc.documentElement, { clientHeight: 800 })
   Object.defineProperty(main, 'clientHeight', {
+    configurable: true,
     get: () => Number.parseInt(main.style.maxHeight!, 10),
   })
   Object.assign(input, { matches: () => true })
@@ -104,4 +105,32 @@ test('the resize fallback follows only the bound window until abort', () => {
   view.dispatchEvent(new FakeEvent('resize'))
   expect(fits).toBe(1)
   expect(view.listenerCount('resize')).toBe(0)
+})
+
+test('skips main.clientHeight reads when no keyboard is open and keeps delta when open', () => {
+  const { elements, main, input, stage, viewport } = phone()
+  let heightReads = 0
+  Object.defineProperty(main, 'clientHeight', {
+    get: () => {
+      heightReads++
+      return Number.parseInt(main.style.maxHeight!, 10)
+    },
+  })
+  input.blur()
+  const binding = new AbortController()
+  let fits = 0
+  fitViewport(elements, () => fits++, binding.signal)
+  expect(fits).toBe(1)
+  expect(heightReads).toBe(0)
+
+  viewport.dispatchEvent(new FakeEvent('resize'))
+  expect(fits).toBe(2)
+  expect(heightReads).toBe(0)
+
+  input.focus()
+  viewport.dispatchEvent(new FakeEvent('resize'))
+  expect(fits).toBe(3)
+  expect(heightReads).toBe(2)
+  expect(stage.style.getPropertyValue(TRAVEL)).toBe('320px')
+  binding.abort()
 })

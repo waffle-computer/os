@@ -142,6 +142,13 @@ const KeysState = {
 
 /** On the row: cards draw it where they are, so it is not drawn here. */
 const COVERED = 'data-covered'
+const COARSE_POINTER_QUERY = '(any-pointer: coarse)'
+const TOUCH_POINTER_TYPE = 'touch'
+
+export interface TouchKeysMountOptions {
+  /** Defer mounting until a coarse pointer is available or used. */
+  readonly defer?: boolean
+}
 
 /**
  * The touch-key row under the stage (coarse pointers only, by the stylesheet). It shows while the
@@ -176,7 +183,52 @@ export class TouchKeys implements CardFooter {
     this.#main = main
   }
 
-  mount(build: TouchKeysBuilder): void {
+  mount(build: TouchKeysBuilder, options?: TouchKeysMountOptions): void {
+    this.signal.throwIfAborted()
+    if (!options?.defer) {
+      this.#mountNow(build)
+      return
+    }
+    const media = this.#row.ownerDocument.defaultView?.matchMedia?.(COARSE_POINTER_QUERY)
+    if (media?.matches) {
+      this.#mountNow(build)
+      return
+    }
+    this.#deferMount(build, media)
+  }
+
+  #deferMount(build: TouchKeysBuilder, media: MediaQueryList | undefined): void {
+    const { signal } = this
+    const wake = new AbortController()
+    const stop = () => wake.abort()
+    signal.addEventListener('abort', stop, { once: true })
+    const activate = () => {
+      if (signal.aborted || this.#part) return
+      stop()
+      signal.removeEventListener('abort', stop)
+      try {
+        this.#mountNow(build)
+      } catch (error) {
+        if (!signal.aborted) this.fail(error)
+      }
+    }
+    media?.addEventListener?.(
+      'change',
+      () => {
+        if (media.matches) activate()
+      },
+      { signal: wake.signal },
+    )
+    this.#main.addEventListener(
+      'pointerdown',
+      (event: PointerEvent) => {
+        if (event.pointerType === TOUCH_POINTER_TYPE) activate()
+      },
+      { capture: true, passive: true, signal: wake.signal },
+    )
+  }
+
+  #mountNow(build: TouchKeysBuilder): void {
     const { signal } = this
     const controls = new Controls(this.#row, signal, undefined, () => Boolean(this.#current()))
     const part = build({
@@ -269,6 +321,7 @@ export class TouchKeys implements CardFooter {
   }
 
   height(): number {
+    if (this.#row.hidden) return 0
     return this.#row.getBoundingClientRect().height
   }
 
