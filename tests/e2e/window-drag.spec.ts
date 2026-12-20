@@ -14,6 +14,7 @@ import {
 } from './desktop'
 import { expectNoDrag, GRIP, held, hint, outline, take } from './drag'
 import { openTerminals, snapshot } from './phone'
+import { touchConsumer } from './prompt-consumer'
 import { openClient } from './resizable-window'
 import { RESIZABLE_CLIENT_SIZE } from './wayland-resizable'
 import { test } from './workspace'
@@ -391,37 +392,64 @@ for (const first of ['left', 'right'] as const) {
   })
 }
 
+async function switchDuringDrag(page: Page) {
+  const client = await openClient(page)
+  const keys = page.locator('[data-wos-touch]')
+  await expect(keys).toBeHidden()
+  const start = await rectOf(page, client)
+  const terminal = await rectOf(page, FIRST_TERMINAL)
+  const from = await take(page, client)
+
+  // Switch while held so even a fast compositor delivers the row change during the drag.
+  await page.keyboard.press('Alt+Shift+KeyL')
+  await expect(keys).toBeVisible()
+  await rendered(page)
+  expect(await held(page).count()).toBe(1)
+  const row = (await keys.boundingBox())!
+  await page.mouse.move(from.x - 120, page.viewportSize()!.height - 1)
+  await page.mouse.up()
+  await expectNoDrag(page)
+  const top = Math.round(row.y) - LayoutConst.TitleBarHeightPx
+  await expectRect(page, client, { ...start, x: start.x - 120, y: top })
+  expect((await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
+
+  const next = await take(page, FIRST_TERMINAL)
+  await page.keyboard.press('Alt+Shift+KeyL')
+  await expect(keys).toBeHidden()
+  await rendered(page)
+  await page.mouse.move(next.x + 80, next.y + 40)
+  await page.mouse.up()
+  await expectNoDrag(page)
+  await expectRect(page, FIRST_TERMINAL, {
+    ...terminal,
+    x: terminal.x + 80,
+    y: terminal.y + 40,
+  })
+  expect((await snapshot(page)).focusedId).toBe(client)
+}
+
+test.describe('with custom mouse keys', () => {
+  test.use({ hasTouch: false })
+
+  test('a mouse drop survives a fractional shortcut row appearing and disappearing', async ({
+    page,
+  }) => {
+    await touchConsumer(page)
+    await openDesktop(page)
+    // Half a pixel makes rounding the stage and the row independently add a pixel.
+    await page.addStyleTag({ content: '[data-wos-touch] { padding-top: 0.5px }' })
+    const row = page.getByRole('group', { name: 'Shortcuts' })
+    expect((await row.boundingBox())!.height).toBe(52.5)
+    await switchDuringDrag(page)
+  })
+})
+
 test.describe('on a tablet', () => {
   test.use({ hasTouch: true })
 
   test('a mouse drop survives the shortcut row appearing and disappearing', async ({ page }) => {
     await openDesktop(page)
-    const client = await openClient(page)
-    const keys = page.locator('#keys')
-    await expect(keys).toBeHidden()
-    const start = await rectOf(page, client)
-    const terminal = await rectOf(page, FIRST_TERMINAL)
-    const from = await take(page, client)
-
-    // Switch while held so even a fast compositor delivers the row change during the drag.
-    await page.keyboard.press('Alt+Shift+KeyL')
-    await expect(keys).toBeVisible()
-    await rendered(page)
-    await page.mouse.move(from.x - 120, from.y + 48)
-    await page.mouse.up()
-    await expectNoDrag(page)
-    await expectRect(page, client, { ...start, x: start.x - 120, y: start.y + 48 })
-    expect((await snapshot(page)).focusedId).toBe(FIRST_TERMINAL)
-
-    const next = await take(page, FIRST_TERMINAL)
-    await page.keyboard.press('Alt+Shift+KeyL')
-    await expect(keys).toBeHidden()
-    await rendered(page)
-    await page.mouse.move(next.x + 80, next.y + 40)
-    await page.mouse.up()
-    await expectNoDrag(page)
-    await expectRect(page, FIRST_TERMINAL, { ...terminal, x: terminal.x + 80, y: terminal.y + 40 })
-    expect((await snapshot(page)).focusedId).toBe(client)
+    await switchDuringDrag(page)
   })
 
   test('a hold on a title bar picks its window up', async ({ page }) => {

@@ -136,6 +136,21 @@ test('Escape returns typing from a launcher search and leaves a surviving editor
   await apps.click()
   await search.click()
   await page.keyboard.type('term')
+  for (const [key, caret] of [
+    ['ArrowLeft', 3],
+    ['End', 4],
+    ['Home', 0],
+    ['ArrowRight', 1],
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(search).toBeFocused()
+    await expect(search).toHaveJSProperty('selectionStart', caret)
+    await expect(search).toHaveJSProperty('selectionEnd', caret)
+  }
+  for (const key of ['ArrowUp', 'ArrowDown']) {
+    await page.keyboard.press(key)
+    await expect(search).toBeFocused()
+  }
   await page.keyboard.press('Escape')
   await expect(search).toBeHidden()
   await submit(page, 'echo resumed')
@@ -161,6 +176,10 @@ test('custom menu navigates enabled refs, runs once and returns to the empty des
   const apps = button(page, 'Apps')
   const menu = page.getByRole('menu')
   await apps.click()
+  await expect(item(page, 'Open shell')).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(item(page, 'Show log')).toBeFocused()
+  await page.keyboard.press('Home')
   await expect(item(page, 'Open shell')).toBeFocused()
   await page.keyboard.press('ArrowUp')
   await expect(item(page, 'Show log')).toBeFocused()

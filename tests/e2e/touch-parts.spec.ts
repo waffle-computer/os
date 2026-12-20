@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellMode } from '../../src/wm'
-import { command } from './console'
+import { command, submit } from './console'
 import { openDesktop } from './desktop'
 import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
@@ -9,7 +9,16 @@ import { card, expectFront, openOn, openTerminals, PHONE } from './phone'
 import { touchConsumer } from './prompt-consumer'
 import { raw } from './raw'
 import { SLOW_TAPS } from './touch'
-import { current, ready, screen, shellUrl, test } from './workspace'
+import {
+  current,
+  open,
+  ready,
+  screen,
+  sessionState,
+  shellUrl,
+  test,
+  waitForReboot,
+} from './workspace'
 
 test.use(PHONE)
 test.use(SLOW_TAPS)
@@ -110,13 +119,9 @@ test('a Return pressed while loading still belongs to the same console on releas
   await expect.poll(() => screen(page)).toMatch(/echo held\nheld\n~ \$$/)
 })
 
-test('overlapping pointers cannot transfer a held end-of-file to the next terminal', async ({
-  page,
-}) => {
-  await touchConsumer(page)
-  await openDesktop(page)
+function endPointer(page: Page) {
   const end = button(page, 'End')
-  const send = (type: string, pointerId: number, button = 0) =>
+  return (type: string, pointerId: number, button = 0) =>
     end.evaluate(
       (node, args) => {
         const { type, pointerId, button } = args
@@ -133,6 +138,43 @@ test('overlapping pointers cannot transfer a held end-of-file to the next termin
       },
       { type, pointerId, button },
     )
+}
+
+for (const press of ['held', 'released'] as const) {
+  test(`a ${press} Ctrl-D cannot cross a console reboot`, async ({ page }) => {
+    await touchConsumer(page, ShellMode.Console)
+    await open(page)
+    const { bootId } = await sessionState(page)
+    const end = button(page, 'End')
+    const send = endPointer(page)
+    if (press === 'held') {
+      await end.hover()
+      await page.mouse.down()
+    } else {
+      await send('pointerdown', 8)
+      await send('pointerup', 8)
+    }
+    await submit(page, 'reboot')
+    await waitForReboot(page, bootId)
+    await ready(page)
+    await raw(page)
+    if (press === 'held') await page.mouse.up()
+    else await send('click', 8)
+    await page.keyboard.type('x')
+    await end.tap()
+    await page.keyboard.type('y')
+    await expect.poll(() => screen(page)).toMatch(/121$/)
+    expect(await screen(page)).toMatch(/size \d+x\d+\s+120\s+004\s+121$/)
+  })
+}
+
+test('overlapping pointers cannot transfer a held end-of-file to the next terminal', async ({
+  page,
+}) => {
+  await touchConsumer(page)
+  await openDesktop(page)
+  const end = button(page, 'End')
+  const send = endPointer(page)
   await send('pointerdown', 8)
   await send('pointerdown', 1)
   await openTerminals(page, 2)
