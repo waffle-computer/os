@@ -100,6 +100,7 @@ export interface DesktopModuleApi {
   visibleLines(): readonly string[]
   setLayoutMode(mode: LayoutModeValue): void
   openNewTerminal(): Promise<string | null>
+  moveWaylandWindow(windowId: string, outputId: string): Promise<boolean>
   exportClipboard(
     write?: (text: string) => Promise<void>,
   ): Promise<{ ok: boolean; denied?: boolean; text?: string; error?: string }>

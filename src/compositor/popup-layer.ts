@@ -66,6 +66,8 @@ export interface PopupLayerPort {
   outsidePress?(press: PopupOutsidePress): void
   /** A secondary document retired while grabbed popup chains had popups mounted in it. */
   documentRetired?(doc: Document, grabbedConnections: readonly number[]): void
+  /** Adopts a popup root into `targetDoc` without adopting transferred `<canvas>` descendants. */
+  adoptPopup?(popup: MountedPopup, targetDoc: Document): void
 }
 
 interface DocumentOverlay {
@@ -326,7 +328,8 @@ export class PopupLayer {
       return
     }
     if (popup.root.parentElement !== target.overlay) {
-      adoptElement(target.document, popup.root)
+      if (this.#port.adoptPopup) this.#port.adoptPopup(popup, target.document)
+      else adoptElement(target.document, popup.root)
       target.overlay.append(popup.root)
     }
     const parent = this.#parentPlace(popup)

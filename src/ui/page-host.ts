@@ -39,6 +39,7 @@ import {
 } from './shell/ui'
 import { ShellWm, type ShellWmCallbacks } from './shell/wm'
 import { openConsole, Terminals } from './terminals'
+import { WaylandTransfers } from './wayland-transfer'
 
 const COMPOSITOR_UNAVAILABLE = 'Compositor unavailable'
 
@@ -78,6 +79,7 @@ function isLive(state: State): boolean {
 class PageHost implements ShellWmCallbacks, ShellHost {
   readonly #page = new AbortController()
   readonly #wm: ShellWm
+  readonly #waylandTransfers: WaylandTransfers
   readonly #bar: ConfirmBar
   readonly #status = new StatusLine()
   readonly #recovery: Recovery
@@ -123,6 +125,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       throw new Error('Missing shell resource area')
     this.#terminalStyles = new TerminalStyles(options.terminalAppearance)
     this.#wm = new ShellWm(roots.stage, mode, this, this.#page.signal, titleBarHeightPx)
+    this.#waylandTransfers = new WaylandTransfers(this.#wm, () => this.#compositor)
     this.#wm.setNewTerminalAvailable(false)
     if (options.cardLook) this.#wm.views.setCardLook(options.cardLook)
     this.#terminalStyles.bindBackdrop(roots.stage, this.signal)
@@ -807,6 +810,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       visibleLines: () => this.#visible().visibleLines(),
       setLayout: (layout: LayoutModeValue) => this.#wm.setLayout(layout),
       openTerminal: () => this.#terminals.open(),
+      moveWaylandWindow: (windowId: string, outputId: string) =>
+        this.#waylandTransfers.move(windowId, outputId),
       exportClipboard: (write?: (text: string) => Promise<void>) =>
         this.#compositor?.exportSelectionToHostClipboard(write) ??
         Promise.resolve({ ok: false as const, error: COMPOSITOR_UNAVAILABLE }),

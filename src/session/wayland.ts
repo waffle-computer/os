@@ -7,6 +7,7 @@ import type {
   DisplayRect,
   DisplayRevisionCommit,
   DisplayShmFrame,
+  DisplaySinkRebindResult,
   DisplaySurface,
   Runtime,
   RuntimeDisplay,
@@ -49,9 +50,15 @@ export interface DisplayHostShmFrame {
   readonly packedRects?: readonly DisplayHostPackedRect[]
 }
 
+export interface DisplayHostSinkRebindResult {
+  readonly republished: boolean
+  readonly retainedLost: boolean
+}
+
 export interface DisplayHostSurface {
   readonly id: number
   presentShm(frame: DisplayHostShmFrame): Promise<void>
+  rebindSink(canvas: HTMLCanvasElement): Promise<DisplayHostSinkRebindResult>
   unmap(): void
   dispose(): void
 }
@@ -175,6 +182,7 @@ function wrapDisplay(
       const wrapped: DisplayHostSurface = {
         id: surface.id,
         presentShm: (frame) => surface.presentShm(toRuntimeFrame(frame)),
+        rebindSink: (canvas): Promise<DisplaySinkRebindResult> => surface.rebindSink(canvas),
         unmap: () => surface.unmap(),
         dispose: () => surface.dispose(),
       }
