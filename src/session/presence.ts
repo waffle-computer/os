@@ -1,5 +1,6 @@
 import { PresenceRole, PresenceWait, type PresenceState } from '@waffle-os/runtime/workspaces'
 import { Phase, Wait, type State } from './state'
+import { WAITING_FOR_CLOSE } from './storage'
 
 const FOLLOWING_MESSAGE = 'Waffle OS is running in another tab.'
 
@@ -9,6 +10,7 @@ const FOLLOWER_WAIT: Partial<Record<PresenceWait, Wait>> = {
 }
 
 const WAIT_MESSAGE: Partial<Record<Wait, string>> = {
+  [Wait.Retirement]: WAITING_FOR_CLOSE,
   [Wait.Leader]: 'Waffle OS is starting in another tab.',
   [Wait.OtherVersion]:
     'Another tab runs a different version of Waffle OS. Close that tab to run Waffle OS here.',
@@ -20,6 +22,7 @@ const WAIT_MESSAGE: Partial<Record<Wait, string>> = {
 
 /** The waits of a page that has not found its leader yet, or is about to lead itself. */
 const BOOTING_WAIT: Partial<Record<PresenceWait, Wait>> = {
+  [PresenceWait.Retirement]: Wait.Retirement,
   [PresenceWait.SuspendedLeader]: Wait.SuspendedLeader,
   [PresenceWait.OldPage]: Wait.OldPage,
 }

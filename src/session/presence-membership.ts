@@ -37,6 +37,7 @@ export class PresenceMembership {
   constructor(join: typeof joinWorkspace, host: MembershipHost) {
     this.presence = join(WORKSPACE, { start: (startup) => host.lead(this, startup) })
     const report = (state: PresenceState) => {
+      if (this.ended) return
       if (state.role !== PresenceRole.Ended) {
         host.changed(this, state)
         return
@@ -49,6 +50,14 @@ export class PresenceMembership {
     // In a page from before the site's data was cleared it ends before anything can listen.
     const { state } = this.presence
     if (state.role === PresenceRole.Ended) queueMicrotask(() => report(state))
+  }
+
+  get lease(): WorkspacePresence['lease'] {
+    return this.presence.lease
+  }
+
+  get view(): WorkspacePresence['view'] {
+    return this.presence.view
   }
 
   get signal(): AbortSignal {

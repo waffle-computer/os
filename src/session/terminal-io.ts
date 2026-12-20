@@ -1,4 +1,4 @@
-import type { BootedTerminal } from '@waffle-os/runtime'
+import type { RemoteTerminal, SharedTerminal } from '@waffle-os/runtime/workspaces'
 import {
   ShellReadiness,
   ShellStartup,
@@ -28,8 +28,29 @@ export type OutputSink = (bytes: Uint8Array) => void | Promise<void>
 const validDimension = (value: number) =>
   Number.isInteger(value) && value > 0 && value <= MAX_DIMENSION
 
+type Local = SharedTerminal['local']
+type Endpoint = Local | RemoteTerminal
+
+/** A running shell needs no prompt detection. Its reset and replay set the encoder modes. */
+class Replay implements ShellSignal {
+  private readonly first = Promise.withResolvers<ShellReadiness>()
+  readonly ready = this.first.promise
+  readiness: ShellReadiness = ShellReadiness.Starting
+
+  observe(): void {
+    if (this.readiness !== ShellReadiness.Starting) return
+    this.readiness = ShellReadiness.Ready
+    this.first.resolve(this.readiness)
+  }
+
+  end(): void {
+    this.readiness = ShellReadiness.Ended
+    this.first.resolve(this.readiness)
+  }
+}
+
 async function readOutput(
-  tty: BootedTerminal,
+  tty: Endpoint,
   getSink: () => OutputSink | undefined,
   shown: (bytes: Uint8Array) => void,
 ) {
@@ -52,7 +73,10 @@ interface HeldChunk {
 class Room {
   private used = 0
 
-  constructor(private readonly refusal: string) {}
+  constructor(
+    private readonly refusal: string,
+    readonly write: Endpoint['write'],
+  ) {}
 
   take(count: number): void {
     if (this.used + count > INPUT_CAPACITY) throw new Error(this.refusal)
@@ -69,16 +93,22 @@ class Room {
  * have as much room of their own, so typing never keeps the display from answering.
  */
 class BoundedInput {
-  private held?: HeldChunk[] = []
-  private readonly typed = new Room(INPUT_QUEUE_FULL)
-  private readonly replies = new Room('Reply queue full.')
+  private held?: HeldChunk[]
+  private readonly typed: Room
+  private readonly replies?: Room
   private writes = Promise.resolve()
   private closed = false
 
   constructor(
-    readonly tty: BootedTerminal,
+    readonly tty: Endpoint,
     readonly signal: AbortSignal,
-  ) {}
+    answer?: Local['reply'],
+  ) {
+    this.typed = new Room(INPUT_QUEUE_FULL, (bytes) => tty.write(bytes))
+    if (!answer) return
+    this.held = []
+    this.replies = new Room('Reply queue full.', answer)
+  }
 
   async send(bytes: Uint8Array): Promise<void> {
     if (this.closed || this.signal.aborted || !bytes.length) return
@@ -88,7 +118,7 @@ class BoundedInput {
   /** Write an answer the program waits for: ahead of held input, else in its turn. */
   async reply(bytes: Uint8Array): Promise<void> {
     if (this.closed || this.signal.aborted || !bytes.length) return
-    return this.write(bytes, this.replies)
+    if (this.replies) return this.write(bytes, this.replies)
   }
 
   /**
@@ -131,7 +161,7 @@ class BoundedInput {
   private write(bytes: Uint8Array, room: Room): Promise<void> {
     room.take(bytes.length)
     const sent = this.writes
-      .then(() => this.writeChunk(bytes))
+      .then(() => this.writeChunk(bytes, room))
       .finally(() => room.free(bytes.length))
     this.writes = sent.catch(() => {})
     return sent
@@ -145,10 +175,10 @@ class BoundedInput {
     }
   }
 
-  private async writeChunk(bytes: Uint8Array): Promise<void> {
+  private async writeChunk(bytes: Uint8Array, room: Room): Promise<void> {
     let offset = 0
     while (!this.closed && !this.signal.aborted && offset < bytes.length) {
-      const count = this.tty.write(bytes.subarray(offset))
+      const count = room.write(bytes.subarray(offset))
       if (count) offset += count
       else await this.waitWritable()
     }
@@ -162,23 +192,23 @@ class BoundedInput {
 }
 
 interface AttachedTerminal {
-  readonly tty: BootedTerminal
+  readonly tty: Endpoint
   readonly abort: AbortController
   readonly input: BoundedInput
-  readonly startup: ShellStartup
+  readonly startup: ShellStartup | Replay
   readonly reader: Promise<void>
   closing?: Promise<void>
 }
 
 /**
- * Owns one `BootedTerminal` PTY bridge: bounded 1 MiB paste queue, partial-write retries,
- * backpressure via `writable()`, resize propagation, and finite `closeAndDrain()`. It holds input
- * until the program in the terminal is ready for it, and says when that is.
+ * The one reader and bounded writer for an attached terminal. A local shell holds early
+ * typing until its prompt. A mirror declines typing until the display has taken the replay.
  */
 export class TerminalIo implements ShellSignal {
   private grid: TerminalGeometry
   private active?: AttachedTerminal
   output?: OutputSink
+  onEnd?: () => void
   onError?: (error: unknown) => void
 
   constructor(
@@ -196,7 +226,7 @@ export class TerminalIo implements ShellSignal {
   }
 
   get attached(): boolean {
-    return this.active !== undefined && !this.active.abort.signal.aborted
+    return this.active !== undefined && this.readiness !== ShellReadiness.Ended
   }
 
   /** Of the terminal attached now; a later boot's console attaches a new one. */
@@ -212,12 +242,15 @@ export class TerminalIo implements ShellSignal {
   resize(cols: number, rows: number): void {
     if (!validDimension(cols) || !validDimension(rows)) return
     this.grid = { cols, rows }
-    this.active?.tty.resize(cols, rows)
+    if (this.attached) this.active?.tty.resize(cols, rows)
   }
 
-  /** Typing: held until the shell is ready. */
+  /** Only local shells can take early typing. */
   send(bytes: Uint8Array): Promise<void> {
-    return this.active?.input.send(bytes) ?? Promise.resolve()
+    const active = this.active
+    if (!active || (active.startup instanceof Replay && this.readiness !== ShellReadiness.Ready))
+      return Promise.resolve()
+    return active.input.send(bytes)
   }
 
   /** The display's answer to a query from the program, which may wait for it before it is ready. */
@@ -227,47 +260,57 @@ export class TerminalIo implements ShellSignal {
 
   /** The storage `startupOptions.parked` reads was parked or came back. */
   parkedChanged(): void {
-    this.active?.startup.parkedChanged()
+    const startup = this.active?.startup
+    if (startup instanceof ShellStartup) startup.parkedChanged()
   }
 
-  attach(tty: BootedTerminal): void {
-    if (this.active) {
-      throw new Error('TerminalIo is already attached.')
-    }
+  attach(tty: Local): void {
+    this.connect(tty, (bytes) => tty.reply(bytes))
+  }
+
+  attachMirror(tty: RemoteTerminal): ShellSignal {
+    if (!this.output) throw new Error('A mirror needs a live output sink.')
+    return this.connect(tty)
+  }
+
+  private connect(tty: Endpoint, answer?: Local['reply']): ShellSignal {
+    if (this.active) throw new Error('TerminalIo is already attached.')
     tty.resize(this.grid.cols, this.grid.rows)
     const abort = new AbortController()
-    const input = new BoundedInput(tty, abort.signal)
-    const startup = new ShellStartup(this.startupOptions, (end) => {
+    const input = new BoundedInput(tty, abort.signal, answer)
+    const settle = (end: StartupEnd) => {
       if (end === StartupEnd.Gone) void input.stop()
       else input.release(end === StartupEnd.LineEditor)
-    })
-    let readerFailed = false
-    let readerError: unknown
+    }
+    const startup = answer ? new ShellStartup(this.startupOptions, settle) : new Replay()
     const reader = readOutput(
       tty,
-      () => this.output,
+      () => (answer || !abort.signal.aborted ? this.output : undefined),
       (bytes) => startup.observe(bytes),
-    ).catch((error) => {
-      readerFailed = true
-      readerError = error
-    })
+    ).then(
+      () => this.readerEnded(abort),
+      (error) => this.readerEnded(abort, { error }),
+    )
     this.active = { tty, abort, input, startup, reader }
-    void reader.then(() => {
-      startup.end()
-      if (!readerFailed || abort.signal.aborted) return
-      abort.abort()
-      void this.closeImmediate()
-      try {
-        this.onError?.(readerError)
-      } catch {
-        // Isolate callback failures so terminal cleanup never produces an unhandled rejection.
-      }
-    })
+    return startup
+  }
+
+  private readerEnded(abort: AbortController, failure?: { error: unknown }): void {
+    if (abort.signal.aborted) return
+    this.stopInput()
+    if (failure) void this.closeImmediate()
+    try {
+      if (failure) this.onError?.(failure.error)
+      else this.onEnd?.()
+    } catch {
+      // A reporter must never turn retirement into an unhandled rejection.
+    }
   }
 
   /** Take no more input for a terminal whose close has to wait for its program to start. */
   stopInput(): void {
     this.active?.startup.end()
+    void this.active?.input.stop()
   }
 
   closeAndDrain(): Promise<void> {
@@ -278,12 +321,12 @@ export class TerminalIo implements ShellSignal {
     return this.closeWith((tty) => tty.close())
   }
 
-  private closeWith(closeTty: (tty: BootedTerminal) => Promise<void> | void): Promise<void> {
+  private closeWith(closeTty: (tty: Endpoint) => Promise<void> | void): Promise<void> {
     const active = this.active
     if (!active) return Promise.resolve()
     if (active.closing) return active.closing
     active.abort.abort()
-    active.startup.end()
+    this.stopInput()
     active.closing = Promise.resolve()
       .then(async () => {
         await Promise.resolve(closeTty(active.tty)).catch(() => {})

@@ -14,6 +14,8 @@ import {
   type PendingHandler,
   type RootedFilesystem,
   type Runtime,
+  type RuntimeAvailability,
+  RuntimeAvailabilityState,
   type RuntimeOptions,
   RuntimeStartupStage,
   type RuntimeSupport,
@@ -27,13 +29,14 @@ import {
   type JoinWorkspaceOptions,
   type LeaderRuntime,
   type PresenceState,
-  type PresenceWait,
+  PresenceWait,
   type WorkspacePresence,
 } from '@waffle-os/runtime/workspaces'
 import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
+import { runtimePage } from './fixtures/runtime-owner'
 
 export const support = { worker: true, sharedArrayBuffer: true, webgpu: false }
 export const busy = new VfsError(
@@ -329,11 +332,12 @@ const FOLLOWED = 'another page leads'
  */
 export class FakePresence implements WorkspacePresence {
   onChange: ((state: PresenceState) => void) | undefined
-  readonly lease = undefined
-  // The session does not attach to a leader's terminals, so no test needs a view.
-  readonly view = undefined
+  lease: WorkspacePresence['lease']
+  view: WorkspacePresence['view']
   state: PresenceState = { role: PresenceRole.Joining }
   starts = 0
+  leaves = 0
+  private starting?: Promise<void>
   private attempt?: AbortController
   runtime?: LeaderRuntime
 
@@ -365,13 +369,29 @@ export class FakePresence implements WorkspacePresence {
     return () => gate.resolve()
   }
 
+  /** A kernel wait before launch. Leaving cancels it and joins the start chain. */
+  waitForRetirement(read: () => RuntimeAvailability): AbortSignal {
+    const owner = read()
+    if (owner.state !== RuntimeAvailabilityState.Held) throw new Error('Expected a held page')
+    const attempt = new AbortController()
+    this.attempt = attempt
+    this.set({ role: PresenceRole.Starting, wait: PresenceWait.Retirement })
+    this.starting = owner.changed(attempt.signal).then(
+      () => {
+        if (!attempt.signal.aborted && read().state === RuntimeAvailabilityState.Free) this.start()
+      },
+      () => {},
+    )
+    return attempt.signal
+  }
+
   start(): void {
     if (this.state.role === PresenceRole.Ended) return
     const attempt = new AbortController()
     this.attempt = attempt
     this.starts++
     this.set({ role: PresenceRole.Starting })
-    this.options.start({ signal: attempt.signal, onStartupStage: () => {} }).then(
+    this.starting = this.options.start({ signal: attempt.signal, onStartupStage: () => {} }).then(
       (runtime) => {
         if (attempt.signal.aborted) return
         this.runtime = runtime
@@ -382,7 +402,7 @@ export class FakePresence implements WorkspacePresence {
         // The page hid mid-start: presence joins again instead of ending.
         if (this.control.abandonStarts > 0) {
           this.control.abandonStarts--
-          this.rejoin()
+          this.rejoin(this.control.autoStart)
           return
         }
         this.end(error as Error)
@@ -415,8 +435,10 @@ export class FakePresence implements WorkspacePresence {
   }
 
   async leave(): Promise<void> {
+    this.leaves++
     this.end()
     this.leaving.resolve()
+    await this.starting
     await this.leaveGate
     this.left = true
   }
@@ -665,16 +687,19 @@ export function fixture(
       events.push('dispose')
     },
   }
+  const page = runtimePage(runtime as unknown as Runtime)
   const platform: ConstructorParameters<typeof Session>[0] = {
     image,
+    runtimeAvailability: page.read,
     createRuntime(config) {
+      const claimed = page.create()
       options.push(config)
       // Each runtime has a filesystem of its own: a loss or a park does not outlive it.
       fs.ownershipLost = false
       fs.state = { status: 'ready', parked: false }
       // The real runtime reports `opening` before createRuntime returns.
       config.onStartupStage?.(RuntimeStartupStage.Opening)
-      return runtime as unknown as Runtime
+      return claimed
     },
     async probeRuntimeSupport(): Promise<RuntimeSupport> {
       return support
@@ -703,6 +728,9 @@ export function fixture(
     disk,
     session,
     platform,
+    factory: page.factory,
+    first: page.first,
+    claim: page.claim,
     runtime,
     options,
     fs,

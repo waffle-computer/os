@@ -1,3 +1,4 @@
+import { shareTerminal } from '@waffle-os/runtime/workspaces'
 import { expect, test } from 'bun:test'
 import type { BootedTerminal } from '@waffle-os/runtime'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
@@ -48,7 +49,7 @@ test('TerminalIo handles partial writes, backpressure, bounded 1 MiB paste limit
   io.output = (bytes) => {
     out.push(new TextDecoder().decode(bytes))
   }
-  io.attach(tty)
+  io.attach(shareTerminal(tty).local)
   expect(io.attached).toBe(true)
   expect(resizes).toEqual([{ cols: 100, rows: 32 }])
 
@@ -115,7 +116,7 @@ test('TerminalIo closes itself and drops future input when the output sink rejec
   io.output = async (bytes) => {
     if (new TextDecoder().decode(bytes) === 'trigger') throw new Error('sink exploded')
   }
-  io.attach(tty)
+  io.attach(shareTerminal(tty).local)
   await writer.write(new TextEncoder().encode(LINE_EDITOR_READS))
   expect(await io.ready).toBe(ShellReadiness.Ready)
   const inFlightSend = io.send(new Uint8Array([65, 66]))

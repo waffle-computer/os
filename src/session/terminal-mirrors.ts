@@ -1,0 +1,251 @@
+import {
+  PresenceRole,
+  type JsonValue,
+  type RemoteTerminal,
+  type RuntimeView,
+} from '@waffle-os/runtime/workspaces'
+import type { PresenceMembership } from './presence-membership'
+import type { ManagedTerminalPort } from './local-terminals'
+import type { ShellSignal } from './shell-startup'
+import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+
+export interface MirrorSet {
+  readonly console?: ShellSignal
+  readonly extras: readonly MirroredTerminalOffer[]
+}
+
+/** One attachment, even when the leader reuses a title or a share ID. */
+export interface MirroredTerminalOffer {
+  readonly id: string
+  readonly title: string
+  /** Consumed once. A withdrawn offer cannot open a later copy. */
+  open(
+    geometry: TerminalGeometry,
+    output: OutputSink,
+  ): Pick<ManagedTerminalPort, 'io' | 'close'> | null
+  close(): void
+}
+
+interface Source {
+  readonly membership: PresenceMembership
+  readonly view: RuntimeView
+  readonly leader?: string
+  readonly changed: () => void
+  readonly dismissed: Set<string>
+}
+
+interface Binding {
+  readonly remote: RemoteTerminal
+  offer?: MirroredTerminalOffer
+  signal?: ShellSignal
+  io?: TerminalIo
+  closing?: Promise<void>
+}
+
+function shareId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0
+}
+
+function metadata(value: JsonValue | undefined) {
+  if (!value || typeof value !== 'object' || !('console' in value) || !('extras' in value)) return
+  const { console, extras } = value
+  if (console !== null && !shareId(console)) return
+  if (!Array.isArray(extras)) return
+  const ids = new Set<string>()
+  if (console !== null) ids.add(console)
+  for (const id of extras) {
+    if (!shareId(id) || ids.has(id)) return
+    ids.add(id)
+  }
+  return { console, ids }
+}
+
+/** Only simultaneous metadata and a writable grant can identify a terminal. */
+function targets({ membership, view, leader, dismissed }: Source) {
+  const { role, wait, leaderId } = membership.state
+  if (membership.ended || membership.signal.aborted || membership.view !== view) return
+  if (role !== PresenceRole.Follower || wait || leaderId !== leader) return
+  const published = metadata(view.state)
+  if (!published) return
+  for (const id of dismissed) {
+    if (!published.ids.has(id)) dismissed.delete(id)
+  }
+  const grants = new Map<string, RemoteTerminal>()
+  for (const remote of view.terminals) {
+    if (grants.has(remote.id)) return
+    grants.set(remote.id, remote)
+  }
+  const wanted = new Map<RemoteTerminal, boolean>()
+  for (const id of published.ids) {
+    const remote = grants.get(id)
+    if (remote && !remote.readOnly) wanted.set(remote, id === published.console)
+  }
+  return wanted
+}
+
+/** Owns only the local ends of a follower's grants. Presence owns the view itself. */
+export class TerminalMirrors {
+  private source?: Source
+  private readonly live = new Map<RemoteTerminal, Binding>()
+  private readonly retired = new WeakSet<RemoteTerminal>()
+  private readonly drains = new Set<Promise<void>>()
+  snapshot?: MirrorSet
+  /** A reused console must reset its parser after the final mirror write. */
+  private mirrored = false
+
+  get needsReset(): boolean {
+    return this.mirrored
+  }
+
+  consoleReset(): void {
+    this.mirrored = false
+  }
+
+  constructor(
+    private readonly primary: TerminalIo,
+    private readonly changed: () => void,
+    private readonly failed: (error: unknown) => void,
+  ) {}
+
+  follow(membership?: PresenceMembership): void {
+    const prior = this.source
+    const view = membership?.view
+    const leader = membership?.state.leaderId
+    if (
+      prior &&
+      prior.membership === membership &&
+      prior.view === view &&
+      prior.leader === leader
+    ) {
+      this.refresh()
+      return
+    }
+    if (prior) {
+      this.source = undefined
+      if (prior.view.onStateChange === prior.changed) prior.view.onStateChange = undefined
+      if (prior.view.onTerminalsChange === prior.changed) prior.view.onTerminalsChange = undefined
+      for (const binding of this.live.values()) void this.retire(binding)
+    }
+    if (membership && view) {
+      const changed = () => {
+        if (this.source?.changed === changed) this.refresh()
+      }
+      this.source = { membership, view, leader, changed, dismissed: new Set() }
+      view.onStateChange = changed
+      view.onTerminalsChange = changed
+    }
+    this.refresh()
+  }
+
+  refresh(): void {
+    const source = this.source
+    const wanted = source && targets(source)
+    for (const binding of this.live.values()) {
+      const primary = wanted?.get(binding.remote)
+      if (primary !== Boolean(binding.signal) || (primary && !this.primary.output))
+        void this.retire(binding)
+    }
+    let console: ShellSignal | undefined
+    const extras: MirroredTerminalOffer[] = []
+    for (const [remote, primary] of wanted ?? []) {
+      if (this.retired.has(remote)) continue
+      const binding = this.live.get(remote) ?? { remote }
+      if (source?.dismissed.has(remote.id)) {
+        void this.retire(binding)
+        continue
+      }
+      if (primary) console = this.attachConsole(binding)
+      else extras.push(this.offer(binding))
+    }
+    const prior = this.snapshot
+    if (
+      prior?.console === console &&
+      (prior?.extras.length ?? 0) === extras.length &&
+      extras.every((item, i) => prior?.extras[i] === item)
+    )
+      return
+    this.snapshot = console || extras.length ? { console, extras } : undefined
+    this.changed()
+  }
+
+  private attachConsole(binding: Binding): ShellSignal | undefined {
+    if (binding.signal) return binding.signal
+    if (this.drains.size || !this.primary.output) return
+    this.mirrored = true
+    binding.signal = this.attach(binding, this.primary)
+    return binding.signal
+  }
+
+  private offer(binding: Binding): MirroredTerminalOffer {
+    if (binding.offer) return binding.offer
+    const { remote } = binding
+    this.live.set(remote, binding)
+    const close = () => this.dismiss(binding)
+    binding.offer = {
+      id: remote.id,
+      title: remote.title,
+      open: (geometry, output) => {
+        if (this.live.get(remote) !== binding || binding.io) return null
+        const io = new TerminalIo(geometry)
+        io.output = output
+        this.attach(binding, io)
+        return { io, close }
+      },
+      close: () => void close(),
+    }
+    return binding.offer
+  }
+
+  private attach(binding: Binding, io: TerminalIo): ShellSignal {
+    this.live.set(binding.remote, binding)
+    binding.io = io
+    io.onEnd = () => this.ended(binding)
+    io.onError = (error) => this.ended(binding, { error })
+    return io.attachMirror(binding.remote)
+  }
+
+  private ended(binding: Binding, failure?: { error: unknown }): void {
+    if (this.live.get(binding.remote) !== binding) return
+    void this.retire(binding)
+    this.refresh()
+    if (failure) this.failed(failure.error)
+  }
+
+  private dismiss(binding: Binding): Promise<void> {
+    const { remote } = binding
+    if (this.live.get(remote) !== binding) return binding.closing ?? Promise.resolve()
+    this.source?.dismissed.add(remote.id)
+    const closing = this.retire(binding)
+    this.refresh()
+    return closing
+  }
+
+  /** Invalidate every handle synchronously. close() may in turn report a new list. */
+  private retire(binding: Binding): Promise<void> {
+    const { remote, io } = binding
+    this.live.delete(remote)
+    this.retired.add(remote)
+    if (io) {
+      io.onEnd = undefined
+      io.onError = undefined
+      if (io !== this.primary) io.output = undefined
+    }
+    const closing = io ? io.closeImmediate() : Promise.resolve().then(() => remote.close())
+    const drain = closing.catch(this.failed).finally(() => {
+      this.drains.delete(drain)
+      if (!this.drains.size && this.source) this.refresh()
+    })
+    binding.closing = drain
+    this.drains.add(drain)
+    return drain
+  }
+
+  get draining(): boolean {
+    return this.drains.size > 0
+  }
+
+  /** Following has ended. A local boot or reload joins every last display write. */
+  async drain(): Promise<void> {
+    while (this.drains.size) await Promise.all(this.drains)
+  }
+}

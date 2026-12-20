@@ -1,10 +1,36 @@
-import { OwnerLossReason, type OwnerLoss, type PowerAction, type Runtime } from '@waffle-os/runtime'
+import {
+  OwnerLossReason,
+  RuntimeAvailabilityState,
+  type OwnerLoss,
+  type PowerAction,
+  type Runtime,
+  type RuntimeAvailability,
+  type RuntimeOptions,
+} from '@waffle-os/runtime'
+
+export function aborted(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }))
+}
+
+export type PageClaim = Exclude<
+  RuntimeAvailability,
+  { state: typeof RuntimeAvailabilityState.Free }
+>
+
+export interface RuntimeFactory {
+  /** Forward kernel snapshots unchanged. One owner's Held and Unavailable snapshots share
+   * the same released function. Each new claim has a different one. */
+  runtimeAvailability(): RuntimeAvailability
+  createRuntime(options: RuntimeOptions): Runtime
+}
+
+const PAGE_BUSY = 'An earlier runtime still owns this page.'
 
 /**
  * One boot, retry or reset of the session. Its object identity is the generation token: callbacks
- * bound to an attempt act only while it is the session's current one. A close aborts its signal,
- * and everything the attempt owns ends with it — its runtime, that runtime's park, and any storage
- * loss the runtime reports, so nothing it leaves behind reaches a later attempt.
+ * bound to an attempt act only while it is the session's current one. A close aborts its signal.
+ * The running lock outlives that cancellation until the kernel releases this attempt's claim.
  */
 export class Attempt {
   private readonly controller = new AbortController()
@@ -12,6 +38,9 @@ export class Attempt {
   private ending = false
   private parkEnded = false
   private disposal?: Promise<void>
+  private releaseTask?: Promise<void>
+  private claim?: PageClaim
+  private releaseNotice?: AbortController
   private loss?: OwnerLoss
   private failures: unknown[] = []
   private power?: PowerAction
@@ -37,8 +66,46 @@ export class Attempt {
     this.controller.abort()
   }
 
-  adopt(runtime: Runtime): void {
-    this.held = runtime
+  /** Capture the claim in the same turn, even if construction started cleanup and threw.
+   * The running grant then belongs to that owner's release, independent of this attempt's signal.
+   */
+  create(factory: RuntimeFactory, options: RuntimeOptions): Runtime {
+    if (factory.runtimeAvailability().state !== RuntimeAvailabilityState.Free)
+      throw new Error(PAGE_BUSY)
+    this.signal.throwIfAborted()
+    try {
+      this.held = factory.createRuntime(options)
+    } finally {
+      const owner = factory.runtimeAvailability()
+      if (owner.state !== RuntimeAvailabilityState.Free) this.bindClaim(owner)
+    }
+    if (this.claim?.state !== RuntimeAvailabilityState.Held)
+      throw new Error('The new runtime did not claim this page.')
+    return this.held
+  }
+
+  private bindClaim(owner: PageClaim): void {
+    const { unlock } = this
+    this.claim = owner
+    this.unlock = undefined
+    void owner.released().then(() => {
+      if (unlock) void this.step(unlock)
+      this.releaseNotice?.abort()
+    })
+  }
+
+  /** Share the grant's single release notification. A different owner has its own wait. */
+  released(owner: PageClaim, signal: AbortSignal): Promise<void> {
+    if (owner.released !== this.claim?.released) return owner.released(signal)
+    this.releaseNotice ??= new AbortController()
+    return aborted(AbortSignal.any([this.releaseNotice.signal, signal]))
+  }
+
+  /** Only this boot's live runtime can admit guest work. */
+  current(owner: RuntimeAvailability): boolean {
+    if (this.ending || this.disposal || this.signal.aborted || !this.held) return false
+    if (!this.claim || owner.state !== RuntimeAvailabilityState.Held) return false
+    return owner.released === this.claim.released
   }
 
   /** The runtime new work may use; none once the attempt began to let it go. */
@@ -57,7 +124,7 @@ export class Attempt {
    */
   get canSave(): boolean {
     const { runtime } = this
-    if (!runtime || this.loss) return false
+    if (!runtime || this.disposal || this.loss) return false
     const { ownershipLost, state } = runtime.filesystem
     return !ownershipLost && !(state.parked ?? false)
   }
@@ -110,13 +177,19 @@ export class Attempt {
     }
   }
 
-  /** Dispose the runtime, once, as a step; every caller waits for the same disposal. */
+  /** Presence and Session can both retire a leader. Neither retries a failed physical stop. */
+  dispose(): Promise<void> {
+    this.disposal ??= Promise.resolve().then(() => this.held?.dispose())
+    return this.disposal
+  }
+
+  /** A grant without a claim (including a cancelled start) is ours to release directly. */
   release(): Promise<void> {
     this.ending = true
-    this.disposal ??= this.step(() => this.held?.dispose()).then(() =>
+    this.releaseTask ??= this.step(() => this.dispose()).then(() =>
       this.step(() => this.unlock?.()),
     )
-    return this.disposal
+    return this.releaseTask
   }
 
   /**
