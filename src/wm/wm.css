@@ -53,7 +53,10 @@
   border: 0 solid #343948;
   border-radius: 8px;
   background: #181b24;
-  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 35%),
+    0 1px 3px rgb(0 0 0 / 32%),
+    0 4px 10px -2px rgb(0 0 0 / 36%);
   overflow: hidden;
   pointer-events: auto;
   /* A window's layout never reaches past its frame, so a move or resize stays inside it. */
@@ -66,7 +69,10 @@
 
 .wos-win.is-focused {
   border-color: #ffc53d;
-  box-shadow: 0 16px 40px rgb(0 0 0 / 55%);
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 45%),
+    0 2px 5px rgb(0 0 0 / 38%),
+    0 6px 14px -3px rgb(0 0 0 / 42%);
 }
 
 /* The client's rectangular buffer fills the frame below the separator, right up to its corners. */
@@ -93,8 +99,9 @@
 
 .wos-win.is-held {
   box-shadow:
-    0 0 0 1px rgb(255 255 255 / 14%),
-    0 28px 70px rgb(0 0 0 / 65%);
+    0 0 0 1px rgb(0 0 0 / 50%),
+    0 3px 8px rgb(0 0 0 / 40%),
+    0 10px 20px -4px rgb(0 0 0 / 48%);
 }
 
 .wos-wm[data-wm-dragging],
