@@ -1,4 +1,4 @@
-import type { LauncherBuilder, LauncherModel, ModeParts } from '../../src/ui'
+import type { DesktopDestination, LauncherBuilder, LauncherModel, ModeParts } from '../../src/ui'
 import { CardLook, LayoutMode } from '../../src/wm'
 
 function button(slot: HTMLElement, text: string) {
@@ -18,12 +18,36 @@ function editor(slot: HTMLElement, label: string) {
   return field
 }
 
+function moveButton(slot: HTMLElement, target: DesktopDestination, updates: () => number) {
+  const control = button(slot, 'Send to ' + target.name)
+  control.onmousedown = (event) => event.preventDefault()
+  control.onclick = () => {
+    const before = updates()
+    target.move()
+    slot.dataset.transferUpdates = String(updates() - before)
+  }
+}
+
+function moveButtons(
+  slot: HTMLElement,
+  items: readonly DesktopDestination[] | undefined,
+  updates: () => number,
+) {
+  slot.replaceChildren()
+  if (!items) return
+  for (const target of items) moveButton(slot, target, updates)
+}
+
 export const modes: ModeParts = {
   topBar({ slot, bind }) {
     slot.setAttribute('role', 'toolbar')
     slot.setAttribute('aria-label', 'Workspace')
     Object.assign(slot.style, { display: 'flex', height: '32px', flexShrink: '0' })
     const menu = button(slot, 'Apps')
+    const moves = slot.ownerDocument.createElement('span')
+    slot.append(moves)
+    let updates = 0
+    let destinations: readonly DesktopDestination[] | undefined
     const note = editor(slot, 'Window note')
     const title = slot.ownerDocument.createElement('strong')
     title.style.margin = 'auto'
@@ -37,7 +61,13 @@ export const modes: ModeParts = {
     bind.confirmClipboard(copy)
     return {
       update(model) {
+        updates++
         title.textContent = model.title
+        menu.hidden = Boolean(model.secondaryName)
+        if (model.destinations !== destinations) {
+          destinations = model.destinations
+          moveButtons(moves, destinations, () => updates)
+        }
         menu.setAttribute('aria-expanded', String(model.launcherOpen))
         consoleButton.setAttribute('aria-pressed', String(model.panelOpen))
         note.hidden = model.phone
@@ -112,9 +142,12 @@ function mountItems(slot: HTMLElement, bind: Parameters<LauncherBuilder>[0]['bin
   const releaseLayout = bind.setLayout(tile, LayoutMode.Tiling)
   const look = item('Spread cards')
   const releaseLook = bind.setCardLook(look, CardLook.SideBySide)
+  const desktop = item('Add desktop')
+  const releaseDesktop = bind.openDesktop(desktop)
   const releaseLog = bind.toggleConsole(item('Show log'))
   return {
     update(model: LauncherModel) {
+      desktop.hidden = model.phone
       tile.hidden = model.phone
       tile.setAttribute('aria-pressed', String(model.layout === LayoutMode.Tiling))
       look.hidden = !model.phone
@@ -124,6 +157,7 @@ function mountItems(slot: HTMLElement, bind: Parameters<LauncherBuilder>[0]['bin
       releaseTerminal()
       releaseLayout()
       releaseLook()
+      releaseDesktop()
       releaseLog()
       slot.replaceChildren()
     },

@@ -17,8 +17,15 @@ export interface WmParts {
 
 /** An output keeps its mounts between presentations. Its own signal ends both lifetimes. */
 export interface WmOutput {
+  /** End this attachment before discarding the entire document. The browser owns DOM removal.
+   * Call before aborting the presentation or output. For reusable documents abort normally. */
+  retireDocument(): void
   present(parts: WmParts, signal: AbortSignal): HostedKeys
 }
+
+export const DOCUMENT_RETIRED = Symbol('document-retired')
+
+type Presenter = Pick<WmOutput, 'present'>
 
 // Independent WmViews can share an engine or reach the same document.
 const documents = new WeakMap<Document, AbortController>()
@@ -36,7 +43,7 @@ export function attach(
   id: string,
   doc: Document,
   signal: AbortSignal,
-  mount: (signal: AbortSignal) => WmOutput,
+  mount: (signal: AbortSignal) => Presenter,
 ): WmOutput {
   const ids = outputs.get(engine) ?? new Map<string, AbortController>()
   if (ids.has(id) || documents.has(doc)) throw new Error('Output or document already attached')
@@ -52,7 +59,7 @@ export function attach(
     const output = mount(owner.signal)
     owner.signal.throwIfAborted()
     owner.signal.addEventListener('abort', release, { once: true })
-    return output
+    return { present: output.present, retireDocument: () => owner.abort(DOCUMENT_RETIRED) }
   } catch (error) {
     owner.abort()
     release()
@@ -64,7 +71,7 @@ export function attach(
 export function presentations(
   output: AbortSignal,
   bind: (parts: WmParts, signal: AbortSignal) => HostedKeys,
-): WmOutput {
+): Presenter {
   let active: (() => void) | null = null
   output.addEventListener('abort', () => active?.(), { once: true })
   return {

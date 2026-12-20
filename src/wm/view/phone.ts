@@ -217,6 +217,12 @@ export class PhoneView {
     glass.addEventListener('focusin', (event) => this.#onDeckFocus(event), { signal })
   }
 
+  retireDocument(): void {
+    this.#active = false
+    this.#stopTicking()
+    this.#surface.deck.detach()()
+  }
+
   dispose(frame: WmFrame | null): void {
     if (frame) this.#deactivate(frame)
     // The strip may already have given its windows back to the desktop.

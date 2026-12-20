@@ -9,17 +9,18 @@ import {
   WmViews,
   type WmOutput,
   type WmParts,
-  type FrameClock,
+  type OutputDrop,
   type HostedKeys,
   type KeyboardClient,
   type LayerEntry,
   type LayoutModeValue,
   type ShellModeValue,
-  type ViewportMetrics,
   type WindowKindValue,
   type WindowStateKeyValue,
   type WmEffectsPort,
 } from '../../wm'
+import { DesktopOutputs, measureViewport, type DesktopOutput } from './outputs'
+import type { SecondaryDesktopDocument } from '../desktop-document'
 
 const TERMINAL_RESTORE_PREFIX = 'term:'
 const TERMINAL_ID_PREFIX = 'terminal-'
@@ -29,7 +30,9 @@ export interface ShellWmCallbacks extends Omit<WmEffectsPort, 'arranged'> {
   layoutApplied(): void
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   windowHeld(id: string | null): void
-  newTerminal(): void
+  newTerminal(output: string): void
+  canTransfer(id: string, mount: HTMLElement): boolean
+  outputDrop(drop: OutputDrop): void
   toggleConsole(): void
   /** The overview chord; `false` leaves the key to the page. */
   toggleOverview(): boolean
@@ -40,24 +43,15 @@ export interface TerminalWindowOptions {
   readonly id: string
   readonly title: string
   readonly mount: HTMLElement
+  readonly output: string
 }
 
 const COARSE_POINTER_QUERY = '(any-pointer: coarse)'
 
-function cssPx(value: string): number {
-  const px = Number.parseFloat(value)
-  return Number.isFinite(px) ? Math.max(0, px) : 0
-}
-
-function frameClock(view: Window): FrameClock {
-  return {
-    requestFrame: (callback) => view.requestAnimationFrame(callback),
-    cancelFrame: (handle) => view.cancelAnimationFrame(handle),
-  }
-}
-
 /** The window manager as the shell uses it: one engine, its views and the compositor port. */
 export class ShellWm {
+  readonly outputs: DesktopOutputs
+  #parts?: WmParts
   readonly engine: WmEngine
   readonly views: WmViews
   /** What the compositor host drives the window manager through. */
@@ -83,7 +77,8 @@ export class ShellWm {
     this.#stage = stage
     const view = stage.ownerDocument.defaultView!
     this.#coarse = view.matchMedia(COARSE_POINTER_QUERY)
-    const clock = frameClock(view)
+    this.outputs = new DesktopOutputs(stage, signal)
+    const { clock } = this.outputs
     this.engine = new WmEngine(
       {
         configure: (configure) => callbacks.configure(configure),
@@ -99,13 +94,16 @@ export class ShellWm {
         layerDismissed: (layer, reason) => callbacks.layerDismissed(layer, reason),
         arranged: (report) => this.views.arranged(report),
       },
-      { clock, viewport: this.#measureViewport(), shell, titleBarHeightPx },
+      { clock, viewport: measureViewport(stage, this.#coarse.matches), shell, titleBarHeightPx },
     )
     this.views = new WmViews({
       engine: this.engine,
       clock,
       client: () => callbacks.keyboard(),
-      onNewTerminal: () => callbacks.newTerminal(),
+      onNewTerminal: (output) => callbacks.newTerminal(output),
+      readViewport: (output) => this.outputs.read(output),
+      canTransfer: (id, mount) => callbacks.canTransfer(id, mount),
+      onOutputDrop: (drop) => callbacks.outputDrop(drop),
       onToggleConsole: () => callbacks.toggleConsole(),
       onToggleOverview: () => callbacks.toggleOverview(),
       onLayoutApplied: () => callbacks.layoutApplied(),
@@ -125,6 +123,14 @@ export class ShellWm {
 
   present(parts: WmParts, signal: AbortSignal): void {
     this.#output.present(parts, signal)
+    this.#parts = parts
+    signal.addEventListener(
+      'abort',
+      () => {
+        this.#parts = undefined
+      },
+      { once: true },
+    )
     signal.throwIfAborted()
     const stage = this.#stage
     // The top bar and the confirm bar share `<main>` with the stage, so the stage resizes
@@ -138,6 +144,11 @@ export class ShellWm {
     this.#coarse.addEventListener('change', fit, { signal })
   }
 
+  attachDesktop(child: SecondaryDesktopDocument, retire: (output: DesktopOutput) => void) {
+    if (!this.#parts) throw new Error('No shell presentation')
+    return this.outputs.attach(child, this.engine, this.views, this.#parts, retire)
+  }
+
   get layout(): LayoutModeValue {
     return this.engine.layoutOf(MAIN_OUTPUT) ?? LayoutMode.Floating
   }
@@ -147,12 +158,12 @@ export class ShellWm {
     return this.views.toggleOverview()
   }
 
-  setLayout(layout: LayoutModeValue): void {
-    this.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
+  setLayout(layout: LayoutModeValue, output = MAIN_OUTPUT): void {
+    this.engine.run([{ kind: WmCommandKind.SetLayout, output, layout }])
   }
 
   updateViewport(footer: WmParts['footer'] | undefined): void {
-    const viewport = this.#measureViewport(footer)
+    const viewport = measureViewport(this.#stage, this.#coarse.matches, footer)
     this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
   }
 
@@ -167,6 +178,7 @@ export class ShellWm {
         kind: WmCommandKind.AddWindow,
         id: options.id,
         windowKind: WindowKind.Terminal,
+        output: options.output,
         restoreKey: `${TERMINAL_RESTORE_PREFIX}${ordinal}`,
         title: options.title,
         focus: true,
@@ -202,27 +214,5 @@ export class ShellWm {
   /** Closes a layer its owner closed; the owner is not told again. */
   closeLayer(id: string): void {
     this.engine.run([{ kind: WmCommandKind.DismissLayer, id, reason: DismissReason.Owner }])
-  }
-
-  /** The stage's padding is the part of it the screen keeps (the home indicator, notches). */
-  #measureViewport(footer?: WmParts['footer']): ViewportMetrics {
-    const view = this.#stage.ownerDocument.defaultView!
-    const rect = this.#stage.getBoundingClientRect()
-    const style = view.getComputedStyle(this.#stage)
-    // Focusing a terminal trades stage space for the shortcut row without resizing the desktop.
-    const stageHeight = Math.max(1, rect.height || view.innerHeight)
-    const keys = footer?.height() ?? 0
-    const height = Math.round(stageHeight + keys)
-    return {
-      width: Math.max(1, Math.round(rect.width || view.innerWidth)),
-      height,
-      safeTop: cssPx(style.paddingTop),
-      safeRight: cssPx(style.paddingRight),
-      safeBottom: cssPx(style.paddingBottom),
-      safeLeft: cssPx(style.paddingLeft),
-      keyboardInsetBottom: height - Math.round(stageHeight),
-      scale: Math.max(1, view.devicePixelRatio || 1),
-      coarsePointer: this.#coarse.matches,
-    }
   }
 }

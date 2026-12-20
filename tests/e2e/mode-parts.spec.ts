@@ -375,3 +375,128 @@ test.describe('phone controls', () => {
     )
   })
 })
+
+test('custom desktop controls move the same shell and a retired choice cannot move it again', async ({
+  page,
+}) => {
+  // Retire the route with the entry request. Chromium can stall unroute once workers start.
+  await shellConsumer(page, ShellMode.Desktop, 1)
+  await openDesktop(page)
+  await custom(page)
+  await command(page, 'saved=$$')
+  await button(page, 'Apps').click()
+  const popup = page.waitForEvent('popup')
+  await item(page, 'Add desktop').click()
+  const other = await popup
+  try {
+    const send = button(page, 'Send to Desktop 2')
+    await expect(send).toBeVisible()
+    const old = await send.elementHandle()
+    await send.click()
+    expect(
+      await toolbar(page).locator('[data-transfer-updates]').getAttribute('data-transfer-updates'),
+    ).toBe('1')
+    const back = button(other, 'Send to Main desktop')
+    await expect(back).toBeVisible()
+    await other.bringToFront()
+    await submit(other, 'echo moved-$saved-$$')
+    await expect.poll(() => screen(page)).toMatch(/moved-(\d+)-\1\n~ \$$/)
+    await back.click()
+    expect(
+      await toolbar(other).locator('[data-transfer-updates]').getAttribute('data-transfer-updates'),
+    ).toBe('1')
+    await expect(send).toBeVisible()
+    await old!.evaluate((node) => (node as HTMLButtonElement).click())
+    await page.bringToFront()
+    await submit(page, 'echo returned-$saved-$$')
+    await expect.poll(() => screen(page)).toMatch(/returned-(\d+)-\1\n~ \$$/)
+    await expect(send).toBeVisible()
+    await expect(back).toHaveCount(0)
+  } finally {
+    await other.close()
+  }
+  await expect(button(page, 'Send to Desktop 2')).toHaveCount(0)
+})
+
+async function openExtraDesktop(page: Page) {
+  await shellConsumer(page, ShellMode.Desktop, 1)
+  await openDesktop(page)
+  await custom(page)
+  await button(page, 'Apps').click()
+  const popup = page.waitForEvent('popup')
+  await item(page, 'Add desktop').click()
+  const child = await popup
+  await expect(button(page, 'Send to Desktop 2')).toBeVisible()
+  return child
+}
+
+test('a secondary note keeps typing through terminal fallback', async ({ page }) => {
+  const child = await openExtraDesktop(page)
+  try {
+    await child.bringToFront()
+    await button(child, 'Start a shell').click()
+    await expect(toolbar(child)).toContainText('Terminal 2')
+    await submit(child, 'owner=$$')
+    await expect.poll(() => screen(page)).toContain('~ $ owner=$$\n~ $')
+    await child.keyboard.press('Alt+Shift+Enter')
+    await expect(toolbar(child)).toContainText('Terminal 3')
+    const note = child.getByLabel('Window note')
+    await note.fill('first ')
+    await child.keyboard.press('Alt+Shift+Q')
+    await expect(toolbar(child)).toContainText('Terminal 2')
+    await child.keyboard.type('second')
+    await expect(note).toHaveValue('first second')
+    await expect(note).toBeFocused()
+    expect(await screen(page)).not.toContain('second')
+    await child.keyboard.press('Alt+Shift+Enter')
+    await expect(child.locator('strong[data-client="terminal-4"]')).toBeVisible()
+    await submit(child, 'echo fresh-$owner')
+    await expect.poll(() => screen(page)).toContain('~ $ echo fresh-$owner\nfresh-\n~ $')
+  } finally {
+    await child.close()
+  }
+})
+
+test('a note retained in Main cannot veto a secondary shell request', async ({ page }) => {
+  const child = await openExtraDesktop(page)
+  try {
+    const note = page.getByLabel('Window note')
+    await page.bringToFront()
+    await note.fill('retain')
+    await child.bringToFront()
+    await button(child, 'Start a shell').click()
+    await expect(button(child, 'Send to Main desktop')).toBeVisible()
+    await submit(child, 'echo direct')
+    await expect.poll(() => screen(page)).toContain('~ $ echo direct\ndirect\n~ $')
+    await expect(toolbar(child)).toContainText('Terminal 2')
+    await expect(note).toHaveValue('retain')
+  } finally {
+    await child.close()
+  }
+})
+
+test.describe('desktop to phone', () => {
+  test.use({ hasTouch: true })
+  test('closing secondary outputs removes stale destinations from custom controls', async ({
+    page,
+  }) => {
+    const child = await openExtraDesktop(page)
+    const closed = child.waitForEvent('close')
+    await page.setViewportSize(PHONE.viewport)
+    await closed
+    await expect(button(page, 'Windows')).toBeVisible()
+    await expect(button(page, 'Send to Desktop 2')).toHaveCount(0)
+  })
+  test('the stock launcher only offers Open desktop on a wide desktop', async ({ page }) => {
+    await openDesktop(page)
+    await button(page, 'Waffle OS').click()
+    const action = item(page, 'Open desktop')
+    await expect(action).toBeVisible()
+    await expect(action).toBeEnabled()
+    await page.keyboard.press('Escape')
+    await page.setViewportSize(PHONE.viewport)
+    await button(page, 'Waffle OS').tap()
+    await expect(page.getByRole('menuitemradio', { name: 'Side by side' })).toBeVisible()
+    await expect(action).toBeHidden()
+  })
+})

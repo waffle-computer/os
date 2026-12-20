@@ -23,6 +23,7 @@ import {
   type WindowStateFlagValue,
   type WmCommand,
   type WmOutput,
+  type WmViewsOptions,
 } from '../../../src/wm'
 import type { Platform } from '@shaulavo/hotkeys'
 import { FakeDocument, type FakeElement } from './fake-dom'
@@ -242,7 +243,8 @@ export interface ViewHarness extends EngineHarness {
   part(id: string, className: string): FakeElement
 }
 
-export interface ViewHarnessInit extends EngineHarnessInit {
+export interface ViewHarnessInit
+  extends EngineHarnessInit, Pick<WmViewsOptions, 'readViewport' | 'canTransfer' | 'onOutputDrop'> {
   readonly onWindowHeld?: (id: string | null) => void
   /** Shortcut matching and labels; Linux unless a test asks for another. */
   readonly platform?: Platform
@@ -290,6 +292,9 @@ export function createViews(init: ViewHarnessInit = {}): ViewHarness {
   }
   const views = new WmViews({
     engine: base.engine,
+    readViewport: init.readViewport,
+    onOutputDrop: init.onOutputDrop,
+    canTransfer: init.canTransfer,
     clock: base.clock,
     client: () => harness.client,
     onNewTerminal: () => {

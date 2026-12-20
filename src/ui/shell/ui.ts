@@ -37,7 +37,7 @@ export interface ShellUiContext {
   readonly bar: ConfirmBar
   readonly signal: AbortSignal
   /** Opens a terminal window on the live boot; its id, or `null` when none opened. */
-  newTerminal(): Promise<string | null>
+  newTerminal(output?: string): Promise<string | null>
   confirmClipboard(): void
   /** With `confirm`, asks first when GUI clients would be closed. */
   power(mode: PowerModeValue, confirm: boolean): void
@@ -57,7 +57,7 @@ export interface ShellUi {
   errorShown(takeFocus?: boolean): void
   toggleConsole(): void
   /** The window manager asked for a new terminal (its chord or the phone overview). */
-  newTerminal(): void
+  newTerminal(output?: string): void
   /** The overview chord: opens or closes the phone overview; `false` leaves the key alone. */
   toggleOverview(): boolean
   /** A layer this mode owns closed; `false` when it is not one of its own. */
@@ -81,9 +81,14 @@ export function bindModeLayer(wm: ShellWm, template: LayerEntry, signal: AbortSi
 }
 
 /** Automatic focus handoffs leave host editors and controls outside the shell alone. */
-export function mayTakeFocus({ main, console }: Pick<ShellUiContext, 'main' | 'console'>): boolean {
-  if (modeEditor(main.ownerDocument)) return false
-  const { activeElement, body } = main.ownerDocument
+export function mayTakeFocus(
+  { main, console }: Pick<ShellUiContext, 'main' | 'console'>,
+  doc = main.ownerDocument,
+): boolean {
+  if (modeEditor(doc)) return false
+  // Only the opener shares its document with controls outside the desktop.
+  if (doc !== main.ownerDocument) return true
+  const { activeElement, body } = doc
   return (
     !activeElement ||
     activeElement === body ||

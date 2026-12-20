@@ -172,3 +172,31 @@ test('pending and subsequent terminals share the current appearance across remou
     subsequent: await grid(page),
   })
 })
+
+test('a secondary desktop follows the same live terminal palette through return', async ({
+  page,
+}) => {
+  await shellOptions(page, '', options, ShellMode.Desktop, 1)
+  await open(page, '/', ShellMode.Desktop)
+  await marker(page)
+  const pop = page.waitForEvent('popup')
+  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Open desktop' }).click()
+  const child = await pop
+  try {
+    await page.getByRole('combobox', { name: 'Move to…' }).selectOption({ label: 'Desktop 2' })
+    const remote = windowFrame(child, FIRST_TERMINAL)
+    await expect(remote.locator('.wos-terminal-mount canvas')).toBeVisible()
+    await expect.poll(() => colors(remote)).toEqual(expect.arrayContaining(['123456', 'ff8585']))
+    await choose(page, 'Large text')
+    await expect.poll(() => colors(remote)).toEqual(expect.arrayContaining(['203040', 'ff7700']))
+  } finally {
+    await child.close()
+  }
+  const home = windowFrame(page, FIRST_TERMINAL)
+  // The recovery frame can arrive first. Capture the one containing the returned surface.
+  await expect(home.locator('.wos-terminal-mount canvas')).toBeVisible()
+  await expect.poll(() => colors(home)).toEqual(expect.arrayContaining(['203040', 'ff7700']))
+  await choose(page, 'Stock text')
+  await expect.poll(() => colors(home)).toEqual(expect.arrayContaining(['11131a', 'ff8585']))
+})

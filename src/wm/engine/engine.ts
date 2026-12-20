@@ -7,6 +7,7 @@ import {
   type ConfigureSerial,
   type LayoutModeValue,
   type ViewportMetrics,
+  type WindowRect,
   type WindowStateKeyValue,
 } from '../contract'
 import {
@@ -41,6 +42,7 @@ import {
   sameConstraints,
   sameSize,
   sameViewport,
+  type Point,
   type Size,
 } from './geometry'
 import {
@@ -215,6 +217,14 @@ export class WmEngine {
 
   get(id: string): Readonly<WmWindow> | undefined {
     return this.#state.windows.get(id)
+  }
+
+  previewFloating(id: string, destination: string, corner: Point): WindowRect | null {
+    const win = this.#state.windows.get(id)
+    const output = this.#state.outputs.get(destination)
+    if (!win || output?.layout !== LayoutMode.Floating || this.#state.single(output)) return null
+    const previous = this.#state.outputOf(win).floating.getRect(id)
+    return output.floating.preview(win, previous, computeWorkArea(output.viewport), corner)
   }
 
   layoutOf(output: string): LayoutModeValue | undefined {

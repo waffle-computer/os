@@ -1,0 +1,209 @@
+import { expect, type CDPSession, type Page } from '@playwright/test'
+import { LayoutMode, ShellMode, type LayoutModeValue } from '../../src/wm'
+import { rendered, submit } from './console'
+import { FIRST_TERMINAL, rectOf, windowFrame } from './desktop'
+import { expectNoDrag, take } from './drag'
+import { cross, preview } from './desktop-crossing'
+import { current, open, screen, SESSION_MODULE, test } from './workspace'
+
+const Desktop = { Main: 'Main desktop', Second: 'Desktop 2' } as const
+const chooser = (page: Page) => page.getByRole('combobox', { name: 'Move to…' })
+const mounts = (page: Page) => page.locator('.wos-terminal-mount[data-terminal-id]')
+const layout = (page: Page, mode: LayoutModeValue) =>
+  page.locator(`.wos-top-layout[data-layout="${mode}"]`)
+
+async function requestDesktop(main: Page) {
+  await main.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  await main.getByRole('menuitem', { name: 'Open desktop' }).click()
+}
+
+async function secondDesktop(main: Page, request = () => requestDesktop(main)) {
+  // Observe requests passively. Routing the opener can stall the popup's CSS in Chromium.
+  const [second] = await Promise.all([main.waitForEvent('popup'), request()])
+  await expect(second.getByRole('toolbar', { name: 'Desktop' })).toBeVisible()
+  await expect(chooser(main)).toBeEnabled()
+  await expect(mounts(second)).toHaveCount(0)
+  return second
+}
+
+// Inspect the composed picture before sending a key that could repair a blank first frame.
+async function hasMagenta(png: string) {
+  const img = new Image()
+  img.src = 'data:image/png;base64,' + png
+  await img.decode()
+  const ctx = new OffscreenCanvas(img.width, img.height).getContext('2d')!
+  ctx.drawImage(img, 0, 0)
+  const { data } = ctx.getImageData(0, 0, img.width, img.height)
+  let pixels = 0
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i]! > 220 && data[i + 1]! < 40 && data[i + 2]! > 220) pixels++
+  }
+  return pixels > 100
+}
+
+async function expectTerminal(owner: Page, empty?: Page, capture?: CDPSession) {
+  if (empty) await expect(mounts(empty)).toHaveCount(0)
+  await expect(mounts(owner)).toHaveCount(1)
+  await expect(mounts(owner)).toHaveAttribute('data-terminal-id', FIRST_TERMINAL)
+  await expect(mounts(owner)).toHaveCSS('visibility', 'visible')
+  await owner.bringToFront()
+  await expect(mounts(owner)).toHaveCSS('opacity', '1')
+  await expect
+    .poll(() => mounts(owner).evaluate((el) => el.contains(document.activeElement)))
+    .toBe(true)
+  await expect
+    .poll(async () => {
+      // A locator screenshot scrolls a clipped floating window and changes the next pickup.
+      const clip = await mounts(owner).boundingBox()
+      if (!clip) return false
+      // Playwright's screenshot viewport restore would revert an emulated secondary DPR.
+      const png = capture
+        ? (await capture.send('Page.captureScreenshot', { format: 'png' })).data
+        : (await owner.screenshot({ clip })).toString('base64')
+      return owner.evaluate(hasMagenta, png)
+    })
+    .toBe(true)
+}
+
+async function startShell(main: Page) {
+  await open(main, '/', ShellMode.Desktop)
+  await submit(main, String.raw`mark=live; n=0; printf '\033[48;2;255;0;255m PID%s \033[0m\n' $$`)
+  const prompt = /\n PID(\d+)\n~ \$$/
+  await expect.poll(() => screen(main)).toMatch(prompt)
+  const pid = prompt.exec(await screen(main))![1]!
+  await expectTerminal(main)
+  return pid
+}
+
+// The opener exposes the selected terminal's readable lines. Only the owning page types.
+async function checkInput(main: Page, owner: Page, pid: string, count: number) {
+  const line = 'echo $mark-$$-$((++n))'
+  await submit(owner, line)
+  const output = `live-${pid}-${count}`
+  const ending = `~ $ ${line}\n${output}\n~ $`
+  await expect.poll(() => screen(main)).toContain(ending)
+  expect((await screen(main)).split('\n').filter((row) => row.startsWith('live-'))).toEqual(
+    Array.from({ length: count }, (_, i) => `live-${pid}-${i + 1}`),
+  )
+}
+
+test('Move to… keeps one running Bash before either desktop has pointer coordinates', async ({
+  page,
+}) => {
+  const pid = await startShell(page)
+  const session = await current(page)
+  const boots: string[] = []
+  page.context().on('request', (request) => {
+    if (SESSION_MODULE.test(request.url())) boots.push(request.url())
+  })
+  const second = await secondDesktop(page)
+  await chooser(page).selectOption({ label: Desktop.Second })
+  await expectTerminal(second, page)
+  // A key delivered to the empty source must not prefix the next Bash command.
+  await page.bringToFront()
+  await page.keyboard.type('stray')
+  await second.bringToFront()
+  await checkInput(page, second, pid, 1)
+
+  await layout(second, LayoutMode.Tiling).click()
+  await expect(layout(second, LayoutMode.Tiling)).toHaveAttribute('aria-pressed', 'true')
+  await expect(layout(page, LayoutMode.Floating)).toHaveAttribute('aria-pressed', 'true')
+  await layout(page, LayoutMode.Scrolling).click()
+  await expect(layout(page, LayoutMode.Scrolling)).toHaveAttribute('aria-pressed', 'true')
+  await expect(layout(second, LayoutMode.Tiling)).toHaveAttribute('aria-pressed', 'true')
+
+  await chooser(second).selectOption({ label: Desktop.Main })
+  await expectTerminal(page, second)
+  await checkInput(page, page, pid, 2)
+  await chooser(page).selectOption({ label: Desktop.Second })
+  await expectTerminal(second, page)
+  await checkInput(page, second, pid, 3)
+  expect(boots).toEqual([])
+  expect(second.workers()).toHaveLength(0)
+  await expect(second.locator('script')).toHaveCount(0)
+  await second.close()
+  await expectTerminal(page)
+  await expect(chooser(page)).toBeHidden()
+  await checkInput(page, page, pid, 4)
+  expect(await session.evaluate((original, live) => original === live, await current(page))).toBe(
+    true,
+  )
+})
+
+test('a blocked popup can retry and an uncalibrated outside release leaves Bash in place', async ({
+  page,
+}) => {
+  const pid = await startShell(page)
+  await page.evaluate(() => {
+    const open = window.open
+    window.open = () => {
+      window.open = open
+      return null
+    }
+  })
+  await requestDesktop(page)
+  const retry = page.getByRole('button', { name: 'Retry' })
+  await expect(retry).toBeVisible()
+  await expect(chooser(page)).toBeHidden()
+  const second = await secondDesktop(page, () => retry.click())
+  await expect(retry).toBeHidden()
+  await page.bringToFront()
+  const before = await rectOf(page, FIRST_TERMINAL)
+  const from = await take(page, FIRST_TERMINAL)
+  const width = page.viewportSize()!.width
+  await page.mouse.move(width - 2, from.y)
+  await page.mouse.move(width + 75, from.y)
+  await page.mouse.up()
+  // Firefox may report a buttonless move on re-entry instead of an outside up.
+  await page.mouse.move(from.x, from.y)
+  await expectNoDrag(page)
+  await expect(preview(second)).toHaveCount(0)
+  expect(await rectOf(page, FIRST_TERMINAL)).toEqual(before)
+  await expectTerminal(page, second)
+  await checkInput(page, page, pid, 1)
+})
+
+for (const density of [1, 1.5]) {
+  test(`a captured title drag previews, cancels and carries Bash both ways at the grip at ${density}x`, async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(
+      browserName !== 'chromium',
+      'Firefox can miss the outside release. WebKit reports flat screen coordinates.',
+    )
+    await roundTrip(page, density)
+  })
+}
+
+async function roundTrip(page: Page, density: number) {
+  // Each emulated viewport has an exposed strip. Never reposition a browser window.
+  await page.setViewportSize({ width: 960, height: 1160 })
+  const pid = await startShell(page)
+  const second = await secondDesktop(page)
+  const viewport = { width: 1760, height: 720 }
+  await second.setViewportSize(viewport)
+  const capture = density === 1 ? undefined : await second.context().newCDPSession(second)
+  await capture?.send('Emulation.setDeviceMetricsOverride', {
+    ...viewport,
+    deviceScaleFactor: density,
+    mobile: false,
+  })
+  await rendered(second)
+
+  const outward = { x: 1080, y: 150 }
+  await cross(page, second, outward, true)
+  await expectTerminal(page, second)
+  await cross(page, second, outward)
+  await expectTerminal(second, page, capture)
+  await checkInput(page, second, pid, 1)
+  expect(await page.evaluate(() => devicePixelRatio)).toBe(1)
+  expect(await second.evaluate(() => devicePixelRatio)).toBe(density)
+  await cross(second, page, { x: 210, y: 850 })
+  await expectTerminal(page, second)
+  await checkInput(page, page, pid, 2)
+  await submit(page, 'exit')
+  await expect(windowFrame(page, FIRST_TERMINAL)).toHaveCount(0)
+  await expect(mounts(second)).toHaveCount(0)
+  await capture?.detach()
+}

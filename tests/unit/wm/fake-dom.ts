@@ -544,6 +544,11 @@ export class FakeDocument {
   // Engines without Pointer Lock (iOS WebKit) leave this undefined.
   pointerLockElement: FakeElement | null | undefined = null
   visibilityState = 'visible'
+  focused = true
+
+  hasFocus(): boolean {
+    return this.focused
+  }
 
   constructor() {
     this.documentElement = new FakeElement('html', this)

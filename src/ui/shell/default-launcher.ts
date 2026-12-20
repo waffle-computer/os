@@ -61,6 +61,7 @@ export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
   const consoleButton = item(LauncherItem.Console, 'Console')
   const reboot = item(LauncherItem.Reboot, 'Reboot')
   const powerOff = item(LauncherItem.PowerOff, 'Power off')
+  const desktop = item(LauncherItem.OpenDesktop, 'Open desktop')
   const layouts = group('Window layout')
   const cardLooks = group(CARD_LOOKS_TITLE)
   menu.append(
@@ -68,6 +69,7 @@ export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
     consoleButton,
     separator(),
     layouts,
+    desktop,
     cardLooks,
     separator(),
     reboot,
@@ -84,6 +86,7 @@ export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
     bind.setLayout(el, layout)
     layoutButtons.set(layout, el)
   }
+  bind.openDesktop(desktop)
   const lookButtons = new Map<CardLookValue, HTMLButtonElement>()
   const title = doc.createElement('div')
   title.className = 'wos-launcher-title'
@@ -109,6 +112,7 @@ export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
       previous = model
       if (old?.phone !== model.phone) {
         layouts.hidden = model.phone
+        desktop.hidden = model.phone
         cardLooks.hidden = !model.phone
       }
       if (old?.layout !== model.layout) markChoice(layoutButtons, model.layout)

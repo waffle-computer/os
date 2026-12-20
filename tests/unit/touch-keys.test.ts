@@ -472,3 +472,14 @@ test('rebinding a key during focus cancels only the retired activation', () => {
   for (const type of ['pointerup', 'pointercancel'])
     expect(row.ownerDocument.body.listenerCount(type)).toBe(0)
 })
+
+test('a terminal in another document cannot enable the opener touch row', () => {
+  const { row, keys } = touchKeys()
+  const windows = new Map([['one', { output: 'child' }]])
+  const frame = { keysVisible: true, layers: [], focusedId: 'one', windows }
+  keys.render(frame as unknown as WmFrame, false)
+  expect(row.hidden).toBe(true)
+  windows.set('one', { output: 'main' })
+  keys.render(frame as unknown as WmFrame, false)
+  expect(row.hidden).toBe(false)
+})

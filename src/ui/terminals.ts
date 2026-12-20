@@ -6,6 +6,8 @@ import { describe, sentences } from '../session/storage'
 import { WasiErrno } from '../session/terminal-io'
 import type { TerminalStyles } from '../terminal/appearance'
 import { openTerminal, type View } from '../terminal/terminal'
+import { MAIN_OUTPUT } from '../wm'
+import { terminalMount, TerminalTransfers, type TerminalClient } from './terminal-transfer'
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
 import { EarlyInput, type InputSink } from './early-input'
@@ -13,7 +15,6 @@ import type { ShellWm } from './shell/wm'
 
 const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
-const MOUNT_CLASS = 'wos-terminal-mount'
 
 function refusal(number: number, reason?: string, code?: unknown): string {
   if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
@@ -27,14 +28,9 @@ function refusal(number: number, reason?: string, code?: unknown): string {
  * A terminal window, from the moment it is asked for. Its view and then its port come later; until
  * the port does, what is typed into it waits in `early`, and goes with the window if it closes.
  */
-interface TerminalWindow {
-  readonly id: string
+interface TerminalWindow extends TerminalClient {
   readonly number: number
-  readonly mount: HTMLElement
   readonly early: EarlyInput
-  /** Takes the keyboard until the view opens. */
-  field: EarlyField | undefined
-  view: View | undefined
   port: ManagedTerminalPort | undefined
   readonly bootId: number | undefined
 }
@@ -50,7 +46,7 @@ export interface ConsoleOptions {
 }
 
 export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn'> {
-  readonly document?: Document
+  readonly document: Document
   readonly wm: ShellWm
   /** What the console took before this boot's first shell had a terminal. */
   readonly first: EarlyInput
@@ -132,6 +128,7 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
  */
 export class Terminals {
   readonly console: View
+  readonly transfers: TerminalTransfers
   readonly #options: TerminalsOptions
   readonly #windows = new Map<string, TerminalWindow>()
   /** Terminal windows, most recently focused first. */
@@ -157,6 +154,7 @@ export class Terminals {
 
   constructor(console: View, options: TerminalsOptions) {
     this.console = console
+    this.transfers = new TerminalTransfers(options.wm, this.#windows, () => this.#admitted())
     this.#options = options
     this.#first = options.first
   }
@@ -184,9 +182,13 @@ export class Terminals {
     const term = this.#windows.get(id)
     if (!term) return false
     const input = term.view ?? term.field
-    if (takeFocus && this.#admitted()) input?.focus()
+    if (takeFocus && !term.placeholder && this.#admitted()) input?.focus()
     this.#recent = [id].concat(this.#recent.filter((other) => other !== id))
     return true
+  }
+
+  bindBackdrop(stage: HTMLElement, signal: AbortSignal): void {
+    this.#options.styles?.bindBackdrop(stage, signal)
   }
 
   /** The focused terminal window's view, else the most recently focused one's, else the console. */
@@ -195,8 +197,13 @@ export class Terminals {
   }
 
   /** Where the touch keys go: like `visible`, but a window still opening takes them itself. */
-  keyTarget(focusedId: string | null): KeyTarget {
+  keyTarget(focusedId: string | null): KeyTarget | undefined {
     const term = this.#windowInView(focusedId)
+    if (
+      term &&
+      (term.move || term.placeholder || term.mount.ownerDocument !== this.#options.document)
+    )
+      return
     return term?.view ?? term?.field ?? this.console
   }
 
@@ -318,11 +325,11 @@ export class Terminals {
    * Opens a terminal window on the live boot and focuses it; `null` when it closed before its
    * terminal opened. The window is there at once and takes typing while its terminal opens.
    */
-  open(): Promise<string | null> {
-    return this.#open(new EarlyInput())
+  open(output = MAIN_OUTPUT): Promise<string | null> {
+    return this.#open(new EarlyInput(), false, output)
   }
 
-  async #open(early: EarlyInput, first = false): Promise<string | null> {
+  async #open(early: EarlyInput, first = false, output = MAIN_OUTPUT): Promise<string | null> {
     const session = this.#options.session()
     if (!session?.canRequestTerminal || !isLive(session, this.#bootId)) {
       if (first) this.#first = undefined
@@ -330,7 +337,9 @@ export class Terminals {
       return null
     }
     // The console keeps writing to `early` while the window takes the keyboard from it.
-    const term = this.#add(early)
+    const doc = this.#document(output)
+    if (!doc) return null
+    const term = this.#add(early, output, doc)
     if (first) this.#standFor(term)
     try {
       await this.#start(session, term)
@@ -362,14 +371,31 @@ export class Terminals {
     if (this.#owns(term)) this.#standIn = term
   }
 
-  #add(early: EarlyInput): TerminalWindow {
+  #document(output: string): Document | undefined {
+    if (output === MAIN_OUTPUT) return this.#options.document
+    const desktop = this.#options.wm.outputs.get(output)
+    return desktop?.current() ? desktop.stage.ownerDocument : undefined
+  }
+
+  #acceptsEdit(term: TerminalWindow): boolean {
+    // A returning window can be selected while the opener still has another shell's caret.
+    const { engine, views } = this.#options.wm
+    if (engine.focusedId !== term.id || views.mountOf(term.id) !== term.mount) return false
+    const doc = term.mount.ownerDocument
+    return doc.hasFocus() && term.mount.contains(doc.activeElement)
+  }
+
+  #add(early: EarlyInput, output: string, doc: Document): TerminalWindow {
     const number = this.#returnedNumbers.pop() ?? this.#nextNumber++
     const id = `${TERMINAL_ID_PREFIX}${this.#nextId++}`
     const title = `${TERMINAL_TITLE_PREFIX}${number}`
-    const mount = (this.#options.document ?? document).createElement('div')
-    mount.className = MOUNT_CLASS
-    mount.dataset.terminalId = id
-    const field = new EarlyField(mount, early, () => this.#admitted())
+    const mount = terminalMount(doc, id)
+    const field = new EarlyField(
+      mount,
+      early,
+      () => this.#admitted() && !term.placeholder,
+      () => this.#acceptsEdit(term),
+    )
     const term: TerminalWindow = {
       id,
       number,
@@ -382,7 +408,7 @@ export class Terminals {
     }
     this.#windows.set(id, term)
     this.#recent = this.#recent.concat(id)
-    this.#options.wm.addTerminal({ id, title, mount })
+    this.#options.wm.addTerminal({ id, title, mount, output })
     this.checkShell()
     return term
   }
@@ -395,6 +421,7 @@ export class Terminals {
     const view = await openTerminal(term.mount, {
       styles: this.#options.styles,
       inputEnabled: () => current() && this.#admitted(),
+      acceptsEdit: () => this.#acceptsEdit(term),
       resize: (cols, rows) => {
         if (current()) term.port?.io.resize(cols, rows)
       },
@@ -402,7 +429,8 @@ export class Terminals {
       writeInput: (bytes) => this.#write(term, bytes),
       writeReply: (bytes) => term.port?.io.reply(bytes) ?? Promise.resolve(),
       controlChanged: (armed) => {
-        if (current() && this.#admitted()) this.#options.controlChanged(armed)
+        if (current() && this.#admitted() && term.mount.ownerDocument === this.#options.document)
+          this.#options.controlChanged(armed)
       },
       report: (error) => {
         if (current()) term.view?.notice(describe(error))
@@ -413,8 +441,11 @@ export class Terminals {
       return this.#remove(term)
     }
     term.view = view
+    if (term.placeholder) view.retireRoute()
     term.field?.handTo(view)
     term.field = undefined
+    this.transfers.recover(term)
+    this.transfers.changed()
     if (!current()) return this.#remove(term)
     const port = await session.openExtraTerminal(geometryOf(view), {
       output: (bytes) => (this.#owns(term) ? view.write(bytes) : undefined),
@@ -483,6 +514,7 @@ export class Terminals {
     term.view?.keys.reset()
     if (this.#windows.get(term.id) !== term) return false
     this.#windows.delete(term.id)
+    term.move?.owner.abort()
     term.field?.remove()
     if (this.#standIn === term) this.#standIn = undefined
     term.early.discard()

@@ -9,6 +9,9 @@ import {
   type LayerEntry,
   type WindowView,
 } from '../../wm'
+import type { SecondaryDesktopDocument } from '../desktop-document'
+import { DesktopWindows, type DesktopChoices } from './desktop-windows'
+import type { DesktopOutput } from './outputs'
 import { ConsolePanel } from './console-panel'
 import { Controls, modeEditor, noControls } from './controls'
 import { Launcher, LAUNCHER_LAYER } from './launcher'
@@ -32,6 +35,8 @@ function layerControl(register: (signal: AbortSignal) => void) {
 export class DesktopUi implements ShellUi {
   readonly #topBar: Controls<DesktopModel>
   readonly #launcher: Launcher
+  readonly #windows: DesktopWindows
+  readonly #otherBars = new Set<() => void>()
   readonly #panel: ConsolePanel
   readonly #panelControls?: Controls<DesktopModel>
   readonly #hint: Controls<DesktopModel>
@@ -69,6 +74,11 @@ export class DesktopUi implements ShellUi {
     this.#panel.registerControl(ctx.touchKeys)
     if (this.#live) this.#panel.toPanel()
     signal.throwIfAborted()
+    this.#windows = new DesktopWindows(
+      ctx,
+      () => this.#render(),
+      (child, output, choices) => this.#secondary(child, output, choices),
+    )
     const model = this.#model()
     this.#launcher = new Launcher(
       main,
@@ -76,6 +86,7 @@ export class DesktopUi implements ShellUi {
       {
         active: ctx.active,
         newTerminal: () => this.newTerminal(),
+        openDesktop: () => void this.#windows.open(),
         toggleConsole: () => this.toggleConsole(),
         setLayout: (layout) => wm.setLayout(layout),
         setCardLook: (look) => {
@@ -91,24 +102,50 @@ export class DesktopUi implements ShellUi {
       parts.launcher,
       model,
     )
-    this.#topBar = new Controls(main, signal, model, ctx.active)
-    this.#mountBar()
-    const hint = new Controls(stage, signal, model, ctx.active)
-    this.#hint = hint
+    this.#topBar = this.#mountBar(main, signal, model, MAIN_OUTPUT)
+    this.#hint = this.#mountHint(stage, signal, model, MAIN_OUTPUT)
+    if (parts.consolePanel !== noControls) this.#panelControls = this.#mountPanel(model)
+    wm.engine.frame.subscribe(() => this.#render(), signal)
+  }
+
+  #secondary(child: SecondaryDesktopDocument, output: DesktopOutput, choices: DesktopChoices) {
+    const { lifetime, controls, stage } = child
+    const model = () => this.#model(output, choices)
+    const initial = model()
+    const bar = this.#mountBar(controls, lifetime, initial, output.id)
+    const hint = this.#mountHint(stage, lifetime, initial, output.id)
+    const render = () => {
+      if (lifetime.aborted || !this.ctx.wm.engine.frame.get().outputs.has(output.id)) return
+      try {
+        const next = model()
+        bar.update(next)
+        if (hint.slot.hidden === next.empty) hint.slot.hidden = !next.empty
+        hint.update(next)
+      } catch (error) {
+        if (!lifetime.aborted) this.ctx.fail(error)
+      }
+    }
+    this.#otherBars.add(render)
+    lifetime.addEventListener('abort', () => this.#otherBars.delete(render), { once: true })
+    choices.observe(render)
+    render()
+  }
+
+  #mountHint(stage: HTMLElement, signal: AbortSignal, model: DesktopModel, id: string) {
+    const hint = new Controls(stage, signal, model, this.ctx.active)
     hint.slot.hidden = !model.empty
-    hint.mount(parts.emptyHint, {
+    hint.mount(this.ctx.parts.emptyHint, {
       newTerminal: (button) =>
         hint.add(
           button,
           (_, bound) => {
             button.blur()
-            if (bound()) this.newTerminal()
+            if (bound()) this.newTerminal(id)
           },
           (state) => state.empty,
         ),
     })
-    if (parts.consolePanel !== noControls) this.#panelControls = this.#mountPanel(model)
-    wm.engine.frame.subscribe(() => this.#render(), signal)
+    return hint
   }
 
   #mountPanel(model: DesktopModel): Controls<DesktopModel> {
@@ -132,41 +169,46 @@ export class DesktopUi implements ShellUi {
     return panel
   }
 
-  #mountBar(): void {
+  #mountBar(parent: HTMLElement, signal: AbortSignal, model: DesktopModel, id: string) {
     const { wm, parts } = this.ctx
-    const bar = this.#topBar
+    const bar = new Controls(parent, signal, model, this.ctx.active)
+    const main = id === MAIN_OUTPUT
     bar.mount(parts.topBar, {
       toggleLauncher: (button) =>
         bar.add(
           button,
           () => this.#launcher.toggle(),
-          undefined,
-          layerControl((signal) => wm.views.registerLayerElement(LAUNCHER_LAYER, button, signal)),
+          () => main,
+          main
+            ? layerControl((signal) =>
+                wm.views.registerLayerElement(LAUNCHER_LAYER, button, signal),
+              )
+            : undefined,
         ),
       toggleConsole: (button) =>
         bar.add(
           button,
           () => this.toggleConsole(),
-          (state) => state.live,
-          layerControl((signal) => this.#panel.registerControl(button, signal)),
+          (state) => main && state.live,
+          main ? layerControl((signal) => this.#panel.registerControl(button, signal)) : undefined,
         ),
       newTerminal: (button) =>
         bar.add(
           button,
-          () => this.newTerminal(),
+          () => this.newTerminal(id),
           (state) => state.live,
         ),
       setLayout: (button, layout) =>
         bar.add(
           button,
-          () => wm.setLayout(layout),
+          () => wm.setLayout(layout, id),
           (state) => !state.phone,
         ),
       toggleOverview: (button) =>
         bar.add(
           button,
           () => this.toggleOverview(),
-          (state) => state.live && state.phone && Boolean(state.front),
+          (state) => main && state.live && state.phone && Boolean(state.front),
         ),
       confirmClipboard: (button) =>
         bar.add(
@@ -183,6 +225,7 @@ export class DesktopUi implements ShellUi {
           (state) => Boolean(state.focused?.fullscreen),
         ),
     })
+    return bar
   }
 
   /** Terminal 1 takes queued typing even if painting that change retires the presentation. */
@@ -203,6 +246,7 @@ export class DesktopUi implements ShellUi {
     if (this.ctx.signal.aborted) return
     this.#readiness = ShellReadiness.Starting
     this.#live = false
+    this.#windows.close()
     this.#launcher.hide()
     if (!this.ctx.signal.aborted) this.ctx.wm.closeLayer(OVERVIEW_LAYER.id)
     this.#panel.toStage()
@@ -227,12 +271,16 @@ export class DesktopUi implements ShellUi {
     this.#panel.toggle()
   }
 
-  newTerminal(): void {
+  newTerminal(output = MAIN_OUTPUT): void {
     this.#launcher.hide()
     if (this.ctx.signal.aborted || !this.#live) return
-    // This is a deliberate switch, distinct from the automatic admission of Terminal 1.
-    modeEditor(this.ctx.main.ownerDocument)?.blur()
-    if (!this.ctx.signal.aborted) void this.ctx.newTerminal()
+    const doc =
+      output === MAIN_OUTPUT
+        ? this.ctx.main.ownerDocument
+        : this.ctx.wm.outputs.get(output)?.stage.ownerDocument
+    if (!doc) return
+    modeEditor(doc)?.blur()
+    if (!this.ctx.signal.aborted) void this.ctx.newTerminal(output)
   }
 
   toggleOverview(): boolean {
@@ -272,29 +320,35 @@ export class DesktopUi implements ShellUi {
       terminals.console.focus()
   }
 
-  #model(): DesktopModel {
+  #model(secondary?: DesktopOutput, choices = this.#windows.main): DesktopModel {
     const { wm, main } = this.ctx
     const frame = wm.engine.frame.get()
-    const output = frame.outputs.get(MAIN_OUTPUT)!
-    if (main.dataset.formFactor !== output.formFactor) main.dataset.formFactor = output.formFactor
-    const focused = frame.focusedId === null ? undefined : frame.windows.get(frame.focusedId)
+    const output = frame.outputs.get(secondary?.id ?? MAIN_OUTPUT)!
+    if (!secondary && main.dataset.formFactor !== output.formFactor)
+      main.dataset.formFactor = output.formFactor
+    const selected = frame.focusedId === null ? undefined : frame.windows.get(frame.focusedId)
     const id = output.recentIds[0]
     const front = id === undefined ? undefined : frame.windows.get(id)
-    const progress = this.#readiness === ShellReadiness.Starting ? this.#status : ''
+    const focused = choices ? front : selected
+    const starting = this.#readiness === ShellReadiness.Starting && (!choices || selected === front)
+    const progress = starting ? this.#status : ''
     return {
+      secondaryName: secondary?.name,
+      destinations: choices?.current(id),
+      dragHint: choices?.hint,
       live: this.#live,
       readiness: this.#readiness,
       status: this.#status,
-      pendingClipboard: this.#pending,
+      pendingClipboard: !secondary && this.#pending,
       title: title(focused, progress),
       focused,
       front,
       frontTitle: title(front, progress),
       windowCount: output.windowIds.length,
-      empty: this.#live && !frame.windows.size,
+      empty: this.#live && !output.windowIds.length,
       consoleInFront: this.consoleInFront(),
-      panelOpen: this.#panel.open,
-      launcherOpen: wm.isOpen(LAUNCHER_LAYER),
+      panelOpen: !secondary && this.#panel.open,
+      launcherOpen: !secondary && wm.isOpen(LAUNCHER_LAYER),
       overviewOpen: wm.isOpen(OVERVIEW_LAYER.id),
       phone: output.presentation === Presentation.Single,
       layout: output.layout,
@@ -305,6 +359,9 @@ export class DesktopUi implements ShellUi {
 
   #render(): void {
     if (this.ctx.signal.aborted) return
+    const main = this.ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
+    if (main?.presentation === Presentation.Single) this.#windows.close()
+    if (this.ctx.signal.aborted) return
     const model = this.#model()
     if (this.#hint.slot.hidden === model.empty) this.#hint.slot.hidden = !model.empty
     const panel = this.#panelControls
@@ -314,6 +371,7 @@ export class DesktopUi implements ShellUi {
       this.#launcher.update(model)
       this.#hint.update(model)
       panel?.update(model)
+      for (const render of this.#otherBars) render()
     } catch (error) {
       this.ctx.fail(error)
     }

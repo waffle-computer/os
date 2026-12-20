@@ -227,3 +227,56 @@ test('custom chords preserve startup typing unless the guest gets a genuine inte
     session.dispose()
   }
 })
+
+test('losing a document rejects new edits but keeps the outgoing claim until the switch', async () => {
+  const { port, calls } = setup(true)
+  const session = await TerminalSession.create()
+  const terminal = host(session, new FakeDocument())
+  const view = connectInput(terminal as unknown as Terminal, { ...port, controlChanged() {} })
+  const old = terminal.textarea
+  try {
+    view.focus()
+    view.retireRoute()
+    view.setInputEnabled(false)
+    expect(old.ownerDocument.activeElement).toBe(old)
+    view.setInputEnabled(true)
+    const press = new FakeEvent('keydown', { code: 'KeyA', key: 'a' })
+    expect(old.dispatchEvent(press)).toBe(false)
+    session.sendInput('settled')
+    view.covered()
+    expect(old.listenerCount('keydown')).toBe(0)
+    const next = new FakeDocument().createElement('textarea')
+    terminal.textarea = next
+    session.sendInput('hidden')
+    session.write('output\x1b[6n')
+    expect(view.inputEnabled()).toBe(false)
+    expect(calls).toEqual(['input settled', 'reply \x1b[1;7R'])
+    view.reveal()
+    expect(next.listenerCount('keydown')).toBe(1)
+    expect(next.dispatchEvent(new FakeEvent('keydown', { code: 'KeyA', repeat: true }))).toBe(false)
+    session.sendInput('fresh')
+    expect(calls).toEqual(['input settled', 'reply \x1b[1;7R', 'input fresh'])
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
+  expect(terminal.textarea.listenerCount('keydown')).toBe(0)
+})
+
+test('retiring the document leaves the focused early field in place and hands over accepted input', () => {
+  const doc = new FakeDocument()
+  const field = new EarlyField(doc.body as unknown as HTMLElement, new EarlyInput())
+  field.focus()
+  const target = doc.activeElement!
+  const enter = { code: 'Enter', key: 'Enter' }
+  target.dispatchEvent(new FakeEvent('keydown', enter))
+  field.retireDocument()
+  field.retireInput()
+  target.dispatchEvent(new FakeEvent('keydown', enter))
+  const typed: TypedInput[] = []
+  field.handTo({ focus: () => doc.body.focus(), type: (input) => typed.push(input) })
+  expect(typed).toMatchObject([{ type: 'key', input: { code: 'Enter' } }])
+  expect(doc.activeElement).toBe(target)
+  expect(target.isConnected).toBe(true)
+  expect(target.listenerCount('keydown')).toBe(0)
+})

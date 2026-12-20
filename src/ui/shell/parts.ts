@@ -21,7 +21,16 @@ export interface LauncherModel {
   readonly launcherOpen: boolean
 }
 
+export interface DesktopDestination {
+  readonly id: string
+  readonly name: string
+  move(): void
+}
+
 export interface DesktopModel extends ConsoleModel, LauncherModel {
+  readonly secondaryName?: string
+  readonly dragHint?: string
+  readonly destinations?: readonly DesktopDestination[]
   readonly title: string
   readonly front: WindowView | undefined
   readonly frontTitle: string
@@ -64,6 +73,7 @@ export type LauncherBuilder = Builder<
     newTerminal: Button
     toggleConsole: Button
     setLayout: LayoutButton
+    openDesktop: Button
     setCardLook(button: HTMLButtonElement, look: CardLookValue): () => void
     reboot: Button
     powerOff: Button

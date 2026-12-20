@@ -22,6 +22,7 @@ const NO_ACTIONS: LauncherActions = {
   active: () => true,
   newTerminal: () => {},
   toggleConsole: () => {},
+  openDesktop: () => {},
   setLayout: () => {},
   setCardLook: () => {},
   reboot: () => {},
@@ -177,3 +178,26 @@ describe('Window picker looks', () => {
 function documentOf(launcher: Launcher) {
   return (launcher.element as unknown as FakeElement).ownerDocument
 }
+
+test('Open desktop is a live desktop action and runs after dismissing the launcher', () => {
+  const calls: boolean[] = []
+  const { launcher } = openLauncher(true, { openDesktop: () => calls.push(launcher.open) })
+  const button = (launcher.element as unknown as FakeElement).findFirst(
+    (item) => item.dataset.item === LauncherItem.OpenDesktop,
+  )!
+  const model = {
+    live: true,
+    phone: true,
+    launcherOpen: true,
+    layout: LayoutMode.Floating,
+    cardLook: CardLook.Stacked,
+  }
+  launcher.update(model)
+  expect(button.isInvisible).toBe(true)
+  launcher.update({ ...model, phone: false })
+  expect(button.isInvisible).toBe(false)
+  button.click()
+  expect(calls).toEqual([false])
+  launcher.update({ ...model, phone: false, live: false, launcherOpen: false })
+  expect(button).toMatchObject({ disabled: true })
+})

@@ -5,6 +5,8 @@ import { bindTyping } from './typing'
 
 /** The terminal's own answers to a program: cursor position, device attributes, focus reports. */
 const REPLY: TerminalDataEvent['origin'] = 'reply'
+const Route = { Active: 'active', Retiring: 'retiring', Covered: 'covered' } as const
+type RouteValue = (typeof Route)[keyof typeof Route]
 
 export interface InputPort {
   attached(): boolean
@@ -27,26 +29,45 @@ export function routeInput(port: InputPort, inputEnabled?: () => boolean) {
 
 export interface TerminalPort extends InputPort {
   readonly inputEnabled?: () => boolean
+  readonly acceptsEdit?: () => boolean
   controlChanged(armed: boolean): void
 }
 
 export function connectInput(terminal: Terminal, callbacks: TerminalPort) {
   let enabled = true
   let handingOver = false
-  const admitted = () => enabled && (callbacks.inputEnabled?.() ?? true)
-  const typing = bindTyping(terminal.textarea!, admitted)
-  const data = terminal.onData(routeInput(callbacks, () => handingOver || admitted()))
-  const keys = connectKeys(terminal, callbacks.controlChanged, admitted)
+  let route: RouteValue = Route.Active
+  // On document loss, decline fresh DOM edits immediately. Ghostty still owns settlement
+  // of the old keyboard claim until moveTo switches the binding.
+  const eligible = () => enabled && route !== Route.Covered && (callbacks.inputEnabled?.() ?? true)
+  const admitted = () => route === Route.Active && eligible()
+  const edit = () => admitted() && (callbacks.acceptsEdit?.() ?? true)
+  let typing = bindTyping(terminal.textarea!, edit)
+  const data = terminal.onData(routeInput(callbacks, () => handingOver || eligible()))
+  const keys = connectKeys(terminal, callbacks.controlChanged, eligible)
   return {
     keys,
     inputEnabled: admitted,
+    retireRoute() {
+      route = Route.Retiring
+      keys.reset()
+    },
+    covered() {
+      route = Route.Covered
+      typing.dispose()
+      keys.reset()
+    },
+    reveal() {
+      typing = bindTyping(terminal.textarea!, edit)
+      route = Route.Active
+    },
     focus() {
       if (admitted()) terminal.focus()
     },
     setInputEnabled(value: boolean) {
       enabled = value
       if (enabled) return
-      typing.retire()
+      if (route === Route.Active) typing.retire()
       keys.reset()
     },
     /** Already accepted by the early field. The local encoder emits its data synchronously. */

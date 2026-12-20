@@ -449,3 +449,23 @@
 .wos-card-title[data-wm-raised] {
   z-index: 1;
 }
+
+.wos-wm-transfer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  overflow: hidden;
+  pointer-events: none;
+  border: 2px solid #ffc53d;
+  border-radius: 8px;
+  padding-inline: 10px;
+  background: linear-gradient(#181b24 32px, rgb(255 197 61 / 10%) 32px);
+  color: #dcdfea;
+  font:
+    600 13px/32px system-ui,
+    sans-serif;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

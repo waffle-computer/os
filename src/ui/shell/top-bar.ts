@@ -1,5 +1,5 @@
 import { LAYOUT_CYCLE, LayoutMode, withShortcut, type LayoutModeValue } from '../../wm'
-import type { DesktopModel, TopBarBuilder } from './parts'
+import type { DesktopDestination, DesktopModel, TopBarBuilder } from './parts'
 
 const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Floating]: 'Float',
@@ -62,6 +62,31 @@ function appPill(doc: Document, label: string | null): AppPill {
   return { pill, title, count }
 }
 
+function moveMenu(doc: Document, destinations: readonly DesktopDestination[]) {
+  const select = doc.createElement('select')
+  select.className = 'wos-top-btn wos-move-terminal'
+  const prompt = doc.createElement('option')
+  prompt.textContent = 'Move to…'
+  select.setAttribute('aria-label', prompt.textContent)
+  prompt.disabled = true
+  prompt.selected = true
+  select.append(prompt)
+  for (const target of destinations) {
+    const option = doc.createElement('option')
+    option.textContent = target.name
+    option.value = target.id
+    select.append(option)
+  }
+  select.onchange = () => {
+    if (!select.isConnected) return
+    const target = destinations.find((item) => item.id === select.value)
+    select.selectedIndex = 0
+    select.blur()
+    if (select.isConnected) target?.move()
+  }
+  return select
+}
+
 /**
  * Desktop mode's 32 px top bar: the launcher, the focused window's title (or the session status
  * until a shell is ready), and quiet controls for terminals, the console and the layout. On a
@@ -74,8 +99,14 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
   bar.className = 'wos-top-bar'
   bar.setAttribute('role', 'toolbar')
   bar.setAttribute('aria-label', 'Desktop')
-  // This bar has no editable fields. Its title and gaps also leave typing with the client.
-  bar.addEventListener('mousedown', (event) => event.preventDefault(), { signal })
+  let chooser: HTMLSelectElement | undefined
+  bar.addEventListener(
+    'mousedown',
+    (event) => {
+      if (event.target !== chooser) event.preventDefault()
+    },
+    { signal },
+  )
   const launcher = button(doc, TopBarAction.Launcher, 'Waffle OS', 'wos-top-launcher')
   launcher.setAttribute('aria-haspopup', 'menu')
   launcher.setAttribute(ARIA_EXPANDED, 'false')
@@ -115,15 +146,22 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
 
   const end = doc.createElement('div')
   end.className = 'wos-top-end'
-  end.append(exitFullscreen, copy, newTerminal, consoleButton, layouts)
-  bar.append(launcher, title, app.pill, end)
-
-  bind.toggleLauncher(launcher)
+  if (model.secondaryName) {
+    bar.classList.add('wos-secondary-bar')
+    const name = span(doc, 'wos-desktop-name')
+    name.textContent = model.secondaryName
+    end.append(exitFullscreen, newTerminal, layouts)
+    bar.append(name, title, end)
+  } else {
+    end.append(exitFullscreen, copy, newTerminal, consoleButton, layouts)
+    bar.append(launcher, title, app.pill, end)
+    bind.toggleLauncher(launcher)
+    bind.toggleConsole(consoleButton)
+    bind.toggleOverview(app.pill)
+    bind.confirmClipboard(copy)
+  }
   bind.newTerminal(newTerminal)
-  bind.toggleConsole(consoleButton)
-  bind.toggleOverview(app.pill)
   bind.exitFullscreen(exitFullscreen)
-  bind.confirmClipboard(copy)
   for (const [layout, btn] of buttons) bind.setLayout(btn, layout)
 
   let previous: DesktopModel | undefined
@@ -139,7 +177,17 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
       if (copy.hidden === current.pendingClipboard) copy.hidden = !current.pendingClipboard
       if (exitFullscreen.hidden === Boolean(focused?.fullscreen))
         exitFullscreen.hidden = !focused?.fullscreen
-      if (title.textContent !== current.title) title.textContent = current.title
+      if (old?.destinations !== current.destinations) {
+        if (chooser) chooser.onchange = null
+        chooser?.remove()
+        chooser = current.destinations?.length ? moveMenu(doc, current.destinations) : undefined
+        if (chooser) end.insertBefore(chooser, newTerminal)
+      }
+      if (old?.dragHint !== current.dragHint) title.title = current.dragHint ?? ''
+      const text = current.dragHint
+        ? [current.title, current.dragHint].filter(Boolean).join(' · ')
+        : current.title
+      if (title.textContent !== text) title.textContent = text
       const showApp = current.live && Boolean(front)
       if (app.pill.hidden === showApp) app.pill.hidden = !showApp
       if (!front) return
@@ -152,6 +200,7 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
         app.pill.setAttribute('aria-label', `${front.label}, ${count} open: show open windows`)
     },
     dispose() {
+      if (chooser) chooser.onchange = null
       bar.replaceChildren()
     },
   }

@@ -4,6 +4,8 @@ import { dropAt } from '../engine/drop'
 import type { OutputView, WindowView, WmFrame } from '../engine/frame'
 import { sameRect, sameSize, type Point, type Size } from '../engine/geometry'
 import type { FrameClock } from '../engine/output'
+import type { DragPoint } from '../sensors/pointer'
+import type { OutputDrag } from './output-drag'
 import { EdgeScroll, type EdgeZones } from './edge-scroll'
 import type { DragHint, WmPartView } from './decoration'
 import { Spring, SpringPreset } from './spring'
@@ -51,7 +53,8 @@ export interface PickUp {
   readonly corner: Point
   /** Where the pointer pressed it, and where that is now, on the page. */
   readonly press: Point
-  readonly pointer: Point
+  readonly pointer: DragPoint
+  readonly crossing: OutputDrag | null
   readonly frame: WmFrame
   readonly clock: DragClock
   readonly hint: WmPartView<DragHint | null>
@@ -136,7 +139,12 @@ export class WindowDrag {
     }
   }
 
+  get crossing(): OutputDrag | null {
+    return this.#pickUp.crossing
+  }
+
   start(): void {
+    this.crossing?.move(this.#pickUp.pointer, this.#grip)
     this.#schedule()
     this.#follow()
   }
@@ -147,7 +155,8 @@ export class WindowDrag {
   }
 
   /** The pointer is at `pointer` on the page. */
-  move(pointer: Point): void {
+  move(pointer: DragPoint): void {
+    this.crossing?.move(pointer, this.#grip)
     this.#pointer = away(pointer, this.#pickUp.origin)
     this.#edges?.move(this.#pointer.x - this.#output.viewport.width / 2)
     this.#schedule()
@@ -166,11 +175,17 @@ export class WindowDrag {
 
   /** Stops following the pointer, once drawn where that is now. The window stays as it was held. */
   end(): HeldPose {
-    this.#abort.abort()
+    this.stop()
     this.#follow()
+    return { ...this.#drawn, width: this.#view.rect.width * this.#scale.value }
+  }
+
+  /** Stop scheduling without a final paint in a departing document. */
+  stop(): void {
+    this.#abort.abort()
+    this.crossing?.end()
     if (this.#tick !== null) this.#pickUp.clock.cancelFrame(this.#tick)
     this.#tick = null
-    return { ...this.#drawn, width: this.#view.rect.width * this.#scale.value }
   }
 
   clearHint(): void {
@@ -231,7 +246,7 @@ export class WindowDrag {
   /** Scrolls the strip for a pointer near a side; returns whether it goes on. */
   #scrollAtEdge(dtMs: number): boolean {
     const edges = this.#edges
-    if (!edges) return false
+    if (!edges || (this.crossing && !this.crossing.local)) return false
     const asked = edges.step(dtMs)
     const { side } = edges
     if (side === 0) return false
@@ -257,6 +272,11 @@ export class WindowDrag {
 
   /** Draws the window under the pointer, and the hint for what a drop there does. */
   #follow(): void {
+    if (this.crossing && !this.crossing.local) {
+      this.#target = null
+      if (this.#hint?.target && !this.#abort.signal.aborted) this.#showHint(null)
+      return
+    }
     const { id } = this
     const pointer = { x: this.#pointer.x + this.#offset, y: this.#pointer.y }
     const scale = this.#scale.value

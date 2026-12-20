@@ -101,7 +101,7 @@ type Target = Pick<Terminal, 'appearance' | 'setAppearance'>
 export class TerminalStyles {
   #current: ReturnType<typeof resolve>
   readonly #targets = new Set<Target>()
-  #stage?: HTMLElement
+  readonly #stages = new Set<HTMLElement>()
 
   constructor(options: TerminalAppearance = {}) {
     this.#current = resolve(options)
@@ -116,12 +116,12 @@ export class TerminalStyles {
     const { style } = stage
     const previous = style.getPropertyValue(BACKDROP)
     const priority = style.getPropertyPriority(BACKDROP)
-    this.#stage = stage
+    this.#stages.add(stage)
     style.setProperty(BACKDROP, this.#current.background)
     signal.addEventListener(
       'abort',
       () => {
-        this.#stage = undefined
+        this.#stages.delete(stage)
         style.setProperty(BACKDROP, previous, priority)
       },
       { once: true },
@@ -130,7 +130,7 @@ export class TerminalStyles {
 
   set(options: TerminalAppearance = {}): void {
     this.#current = resolve(options)
-    this.#stage?.style.setProperty(BACKDROP, this.#current.background)
+    for (const stage of this.#stages) stage.style.setProperty(BACKDROP, this.#current.background)
     for (const target of this.#targets) this.#apply(target)
   }
 
