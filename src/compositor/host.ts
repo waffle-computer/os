@@ -25,7 +25,6 @@ import { GpuHost } from './gpu-host'
 import { ImeBridge, type TaggedTextInputState } from './ime-bridge'
 import { InputLine } from './input-line'
 import {
-  adoptElement,
   createSurfaceCanvas,
   HostDesktops,
   HostKeyboard,
@@ -162,6 +161,7 @@ export class CompositorHost {
       isDocumentLive: this.#docs.isLive,
       placementOf: (key) => this.#trees.placementOf(key),
       requestFullRefresh: (surface) => this.#requestSurfaceFullRefresh(surface),
+      onCanvasDetached: (canvas) => this.#pointerLock.releaseElement(canvas),
       onError: this.#onError,
     })
     this.#desktops = new HostDesktops(this.#mainDocument, options.wm.clock ?? null, {
@@ -277,7 +277,7 @@ export class CompositorHost {
         ]),
       documentRetired: (_doc, grabbedConnections) => this.#dismissRetiredGrabs(grabbedConnections),
       adoptPopup: (popup, targetDoc) =>
-        void this.#adoptRootElement(popup.root, popup.surfaceHost, targetDoc),
+        void this.#adoptRootElement(popup.root, popup.surfaceHost, targetDoc, keyOf(popup)),
     })
     try {
       this.#worker.postMessage(
@@ -462,10 +462,14 @@ export class CompositorHost {
     if (this.#disposed || !this.#docs.isLive(targetDoc)) return false
     const win = this.#windowById.get(windowId)
     if (!win) return false
-    const rebound = await this.#adoptRootElement(win.surfaceHost, win.surfaceHost, targetDoc)
-    if (!this.#disposed && this.#windowById.get(windowId) === win) {
-      this.#popups.repositionAll()
-    }
+    const rebound = await this.#adoptRootElement(
+      win.surfaceHost,
+      win.surfaceHost,
+      targetDoc,
+      keyOf(win),
+    )
+    if (this.#disposed || this.#windowById.get(windowId) !== win) return false
+    this.#popups.repositionAll()
     return rebound
   }
 
@@ -474,6 +478,9 @@ export class CompositorHost {
     const win = this.#windowById.get(windowId)
     if (!win || this.#disposed) return
     this.#retiredHosts.set(win.surfaceHost, win.surfaceHost.ownerDocument)
+    for (const surface of this.#mountedInRoot(win.surfaceHost)) {
+      this.#pointerLock.releaseElement(surface.canvas)
+    }
     const input = this.#inputs.get(win.surfaceHost)
     input?.leave()
     input?.loseTouches()
@@ -484,12 +491,22 @@ export class CompositorHost {
     this.#ime.clearOwner(win.windowId)
   }
 
+  /** Reactivates a window's input seat after a move or rollback, restoring focus if selected. */
+  restoreWindowSeat(windowId: string, focused: boolean): void {
+    if (this.#disposed) return
+    const win = this.#windowById.get(windowId)
+    if (!win || !this.#docs.isLive(win.surfaceHost.ownerDocument)) return
+    this.#retiredHosts.delete(win.surfaceHost)
+    if (focused) this.handleWindowFocusChanged(windowId, true)
+  }
+
   /** Retires all routes bound to a closing or hiding desktop document. */
   retireDocument(doc: Document, hiding = false): void {
     if (this.#disposed) return
     this.#desktops.forgetDocument(doc)
     if (hiding) this.#docs.markHiding(doc)
     else this.#docs.unwatch(doc)
+    this.#pointerLock.retireDocument(doc)
     this.#contacts.loseDocument(doc)
     for (const [host, input] of this.#inputs) {
       if (host.ownerDocument !== doc) continue
@@ -758,6 +775,7 @@ export class CompositorHost {
     if (!this.#docs.watch(doc)) return
     const signal = this.#desktops.attach(desktop, this.#abort.signal)
     if (!signal) return
+    this.#pointerLock.observeDocument(doc)
     this.#popups.attachDocument(desktop.overlayRoot, desktop.area, desktop.lifetime)
     desktop.onResize?.((area) => this.#popups.setDocumentArea(doc, area), signal)
   }
@@ -847,8 +865,11 @@ export class CompositorHost {
         return
       case WorkerOutType.PointerLockRequest: {
         const key = surfaceKey(msg.connectionGen, msg.surfaceId, msg.surfaceIncarnation)
-        const allowed = this.#inputEnabled && !this.#pendingResumes
-        this.#pointerLock.request(msg, allowed ? this.#surfaces.get(key)?.canvas : undefined)
+        const allowed =
+          this.#inputEnabled && !this.#pendingResumes && !this.#rebinder.hasPending(key)
+        const canvas = allowed ? this.#surfaces.get(key)?.canvas : undefined
+        const target = canvas && this.#docs.isLive(canvas.ownerDocument) ? canvas : undefined
+        this.#pointerLock.request(msg, target)
         return
       }
       case WorkerOutType.PointerLockCancel:
@@ -1072,7 +1093,7 @@ export class CompositorHost {
     win.restoreKey = waylandRestoreKey(snap.appId, this.#mappedRestoreKeys())
     const parentId = this.#parentWindowId(snap)
     const target = this.#resolveTransientTarget(snap)
-    void this.#adoptRootElement(win.surfaceHost, win.surfaceHost, target.document)
+    void this.#adoptRootElement(win.surfaceHost, win.surfaceHost, target.document, keyOf(win))
     this.#wm.registerMount(win.windowId, win.surfaceHost)
     this.#wm.run([
       {
@@ -1224,11 +1245,21 @@ export class CompositorHost {
     const presented = arrivals.flatMap((arrival) => this.#takeCommit(arrival) ?? [])
     this.#fitRoots(arrivals)
     for (const arrival of arrivals) this.#arriveInRoot(arrival)
-    if (presented.length === 0) return false
+    const recovering = this.#rebinder.recoverCommits(
+      arrivals.map(({ key }) => key),
+      (key) => this.#surfaces.get(key),
+      (root) => this.#trees.keysInRoot(root),
+    )
+    if (recovering) {
+      await recovering
+      if (this.#disposed) return false
+    }
+    const ready = presented.filter(({ surface }) => this.#rebinder.canPresent(surface))
+    if (ready.length === 0) return false
     try {
-      await present(presented)
+      await present(ready)
     } catch (error) {
-      this.#handlePresentError(error, presented)
+      this.#handlePresentError(error, ready)
       return false
     }
     for (const { key } of arrivals) this.#mapRoot(key)
@@ -1358,15 +1389,15 @@ export class CompositorHost {
     container: HTMLElement,
     surfaceHost: HTMLElement,
     targetDoc: Document,
+    rootKey: string,
   ): Promise<boolean> {
-    const mounted = this.#mountedInRoot(surfaceHost)
-    if (container.ownerDocument !== targetDoc) {
-      for (const surface of mounted) this.#rebinder.detach(surface.canvas)
-      adoptElement(targetDoc, container)
-    }
-    if (mounted.length === 0) return Promise.resolve(true)
-    return Promise.all(mounted.map((surface) => this.#rebinder.rebind(surface, targetDoc))).then(
-      (results) => results.every(Boolean),
+    return this.#rebinder.adoptRoot(
+      container,
+      surfaceHost,
+      targetDoc,
+      rootKey,
+      (root) => this.#mountedInRoot(root),
+      (key) => this.#surfaces.has(key),
     )
   }
 
@@ -1434,6 +1465,7 @@ export class CompositorHost {
     if (!mounted) return
     this.#surfaces.delete(key)
     mounted.disposed = true
+    this.#pointerLock.releaseElement(mounted.canvas)
     mounted.displaySurface.unmap()
     mounted.displaySurface.dispose()
     this.#rebinder.detach(mounted.canvas)

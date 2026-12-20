@@ -1,9 +1,11 @@
 import { expect, type Page } from '@playwright/test'
+import { LayoutMode } from '../../src/wm'
 import { closeWaylandWindow, installBinary, sampleCanvasPixel, screen, submit } from './console'
 import {
   expectNoWaylandLeaks,
   hasWorkerWebGpuAdapter,
   openDesktop,
+  setLayout,
   windowFrame,
   type DesktopModuleApi,
 } from './desktop'
@@ -15,11 +17,17 @@ import { test, withPersistentContext, WorkspaceProfile } from './workspace'
 const CANVAS_SELECTOR = '.wayland-window .wayland-canvas'
 const MAIN_OUTPUT = 'main'
 const SECOND_OUTPUT = 'desktop-2'
+const THIRD_OUTPUT = 'desktop-3'
+const FOURTH_OUTPUT = 'desktop-4'
 const SHM_RED: readonly [number, number, number] = [255, 32, 16]
 const GPU_GREEN: readonly [number, number, number] = [0, 255, 0]
 const CHANNEL_TOLERANCE = 6
 
 type DesktopHandle = Awaited<ReturnType<typeof openDesktop>>
+
+function windowCanvasSelector(windowId: string): string {
+  return `.wayland-window[data-window-id="${windowId}"] .wayland-canvas`
+}
 
 async function openSecondDesktop(main: Page): Promise<Page> {
   await main.getByRole('button', { name: 'Waffle OS', exact: true }).click()
@@ -70,19 +78,32 @@ async function expectWaylandColor(
   expectedRgb: readonly [number, number, number],
   other?: Page,
 ): Promise<void> {
-  if (other) await expect(other.locator(CANVAS_SELECTOR)).toHaveCount(0)
+  if (other) await expect(windowFrame(other, windowId)).toHaveCount(0)
   await owner.bringToFront()
   const frame = windowFrame(owner, windowId)
   await expect(frame).toBeVisible()
   const canvas = frame.locator('.wayland-canvas')
   await expect(canvas).toHaveCount(1)
   await expect(canvas).toHaveAttribute('data-surface', expectedSurface)
+  const selector = windowCanvasSelector(windowId)
   await expect
-    .poll(() => sampleCanvasPixel(owner, CANVAS_SELECTOR, 32, 32))
+    .poll(() => sampleCanvasPixel(owner, selector, 32, 32))
     .toEqual([expectedRgb[0], expectedRgb[1], expectedRgb[2], 255])
   await expect
-    .poll(async () => matchesRgb(await sampleScreenshotCenter(owner, CANVAS_SELECTOR), expectedRgb))
+    .poll(async () => matchesRgb(await sampleScreenshotCenter(owner, selector), expectedRgb))
     .toBe(true)
+}
+
+async function tryMoveWindow(
+  desktop: DesktopHandle,
+  windowId: string,
+  outputId: string,
+): Promise<boolean> {
+  return desktop.evaluate(
+    (api: DesktopModuleApi, args: { readonly id: string; readonly output: string }) =>
+      api.moveWaylandWindow(args.id, args.output),
+    { id: windowId, output: outputId },
+  )
 }
 
 async function moveWindow(
@@ -90,12 +111,7 @@ async function moveWindow(
   windowId: string,
   outputId: string,
 ): Promise<void> {
-  const moved = await desktop.evaluate(
-    (api: DesktopModuleApi, args: { readonly id: string; readonly output: string }) =>
-      api.moveWaylandWindow(args.id, args.output),
-    { id: windowId, output: outputId },
-  )
-  expect(moved).toBe(true)
+  expect(await tryMoveWindow(desktop, windowId, outputId)).toBe(true)
 }
 
 async function verifyCrossDesktopRoundTrip(
@@ -142,13 +158,79 @@ async function verifyCrossDesktopRoundTrip(
   expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(expectedGpuBindings)
 }
 
+async function openTrackedDesktop(page: Page) {
+  const pageErrors: string[] = []
+  page.on('pageerror', (error) => pageErrors.push(error.message))
+  const desktop = await openDesktop(page)
+  return { desktop, pageErrors }
+}
+
+async function launchShmWindow(page: Page, binPath: string) {
+  await installBinary(page, binPath, await buildWaylandShmGuestWasm())
+  await submit(page, binPath)
+  await expect(page.locator(CANVAS_SELECTOR)).toHaveCount(1)
+  const windowId = (await page.locator('.wayland-window').first().getAttribute('data-window-id'))!
+  const surfaceId = (await page.locator(CANVAS_SELECTOR).first().getAttribute('data-surface'))!
+  return { windowId, surfaceId }
+}
+
+async function verifyMixedSameDesktopRecovery(
+  page: Page,
+  shmBin: string,
+  gpuBin: string,
+): Promise<void> {
+  const { desktop, pageErrors } = await openTrackedDesktop(page)
+  expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
+  await setLayout(page, desktop, LayoutMode.Tiling)
+
+  await installBinary(page, shmBin, await buildWaylandShmGuestWasm())
+  await installBinary(page, gpuBin, await gpuGuest())
+
+  // Launch a live SHM window in the background and a live GPU window alongside it.
+  await submit(page, `${shmBin} & ${gpuBin}`)
+  await expect.poll(() => screen(page)).toContain('published')
+  await expect(page.locator('.wayland-window')).toHaveCount(2)
+  const shmWindow = page.locator('.wayland-window', { hasText: 'waffle-wat-shm' })
+  const gpuWindow = page.locator('.wayland-window', { hasText: 'GPU test' })
+  const shmWindowId = (await shmWindow.getAttribute('data-window-id'))!
+  const gpuWindowId = (await gpuWindow.getAttribute('data-window-id'))!
+  expect(shmWindowId).not.toBe(gpuWindowId)
+  const shmSurfaceId = (await shmWindow.locator('.wayland-canvas').getAttribute('data-surface'))!
+  const gpuSurfaceId = (await gpuWindow.locator('.wayland-canvas').getAttribute('data-surface'))!
+  await expectWaylandColor(page, shmWindowId, shmSurfaceId, SHM_RED)
+  await expectWaylandColor(page, gpuWindowId, gpuSurfaceId, GPU_GREEN)
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(1)
+
+  // Move BOTH live SHM and GPU windows onto the SAME secondary desktop, then close B abruptly.
+  const second = await openSecondDesktop(page)
+  const secondTiling = second.locator(`.wos-top-layout[data-layout="${LayoutMode.Tiling}"]`)
+  await secondTiling.click()
+  await expect(secondTiling).toHaveAttribute('aria-pressed', 'true')
+  await moveWindow(desktop, shmWindowId, SECOND_OUTPUT)
+  await moveWindow(desktop, gpuWindowId, SECOND_OUTPUT)
+  await expect(page.locator(CANVAS_SELECTOR)).toHaveCount(0)
+  await expectWaylandColor(second, shmWindowId, shmSurfaceId, SHM_RED, page)
+  await expectWaylandColor(second, gpuWindowId, gpuSurfaceId, GPU_GREEN, page)
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(1)
+
+  // Both windows must recover together onto Main with retained pixels and intact GPU binding.
+  await second.close()
+  await expectWaylandColor(page, shmWindowId, shmSurfaceId, SHM_RED)
+  await expectWaylandColor(page, gpuWindowId, gpuSurfaceId, GPU_GREEN)
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().gpuBindings)).toBe(1)
+
+  await windowFrame(page, gpuWindowId).locator('.wayland-close').click()
+  await expect.poll(() => screen(page)).toContain('gpu-ended')
+  await windowFrame(page, shmWindowId).locator('.wayland-close').click()
+  await expectNoWaylandLeaks(page, desktop)
+  expect(pageErrors).toEqual([])
+}
+
 test('Wayland SHM window survives A -> B -> A and abrupt B.close() via DisplaySurface.rebindSink', async ({
   page,
 }) => {
   test.setTimeout(180_000)
-  const pageErrors: string[] = []
-  page.on('pageerror', (error) => pageErrors.push(error.message))
-  const desktop = await openDesktop(page)
+  const { desktop, pageErrors } = await openTrackedDesktop(page)
 
   await installBinary(page, '/home/user/shm-rebind', await buildWaylandShmGuestWasm())
   await submit(page, './shm-rebind')
@@ -159,10 +241,42 @@ test('Wayland SHM window survives A -> B -> A and abrupt B.close() via DisplaySu
   expect(pageErrors).toEqual([])
 })
 
+test('Wayland window recovers cleanly when target or source desktop closes mid-move', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const { desktop, pageErrors } = await openTrackedDesktop(page)
+  const { windowId, surfaceId } = await launchShmWindow(page, '/home/user/shm-inflight')
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
+
+  // 1. Close target B while A -> B move is in flight -> window stays/recovers live on Main with focus.
+  const second = await openSecondDesktop(page)
+  const moveToB = tryMoveWindow(desktop, windowId, SECOND_OUTPUT)
+  await second.close()
+  await moveToB
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(windowId)
+
+  // 2. Subsequent move to a fresh desktop C works, and closing source C during C -> D still recovers to Main.
+  const third = await openSecondDesktop(page)
+  await moveWindow(desktop, windowId, THIRD_OUTPUT)
+  await expectWaylandColor(third, windowId, surfaceId, SHM_RED, page)
+
+  const fourth = await openSecondDesktop(page)
+  const moveToD = tryMoveWindow(desktop, windowId, FOURTH_OUTPUT)
+  await third.close()
+  await moveToD
+  await fourth.close()
+  await expectWaylandColor(page, windowId, surfaceId, SHM_RED)
+  expect(await desktop.evaluate((d) => d.desktopSnapshot().focusedId)).toBe(windowId)
+
+  await closeWaylandWindow(page)
+  await expectNoWaylandLeaks(page, desktop)
+  expect(pageErrors).toEqual([])
+})
+
 async function runGpuRoundTrip(page: Page, binPath: string): Promise<void> {
-  const pageErrors: string[] = []
-  page.on('pageerror', (error) => pageErrors.push(error.message))
-  const desktop = await openDesktop(page)
+  const { desktop, pageErrors } = await openTrackedDesktop(page)
   expect(await hasWorkerWebGpuAdapter(page)).toBe(true)
 
   await installBinary(page, binPath, await gpuGuest())
@@ -193,6 +307,25 @@ test.describe('Chromium software WebGPU rebindSink', () => {
       WorkspaceProfile.Warm,
     )
   })
+
+  test('mixed live SHM and WebGPU windows on the same desktop recover together when B closes', async ({
+    playwright,
+    baseURL,
+  }) => {
+    test.setTimeout(180_000)
+    await withPersistentContext(
+      playwright.chromium,
+      { baseURL, args: SOFTWARE_WEBGPU_ARGS },
+      async (context) => {
+        await verifyMixedSameDesktopRecovery(
+          await context.newPage(),
+          '/home/user/sw-mixed-shm',
+          '/home/user/sw-mixed-gpu',
+        )
+      },
+      WorkspaceProfile.Warm,
+    )
+  })
 })
 
 test(
@@ -208,5 +341,14 @@ test(
     await verifyCrossDesktopRoundTrip(page, desktop, SHM_RED, 0)
     await closeWaylandWindow(page)
     await expectNoWaylandLeaks(page, desktop)
+  },
+)
+
+test(
+  'mixed live SHM and hardware WebGPU windows on the same desktop recover together when B closes',
+  { tag: HARDWARE_GPU_TAG },
+  async ({ page }) => {
+    test.setTimeout(180_000)
+    await verifyMixedSameDesktopRecovery(page, '/home/user/hw-mixed-shm', '/home/user/hw-mixed-gpu')
   },
 )

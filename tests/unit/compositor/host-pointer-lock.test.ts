@@ -14,6 +14,7 @@ import {
   WINDOW_ID,
   type HostHarness,
 } from './host-harness'
+import { setupMultiDesktopHostEnv } from './multi-output-helpers'
 
 const LOCK = { connectionGen: 1, token: 1, surfaceId: 10, surfaceIncarnation: 1 }
 const INSIDE = { clientX: 32, clientY: 32 }
@@ -161,5 +162,87 @@ describe('A window with a locked pointer', () => {
     canvas.dispatchEvent(new FakeEvent('pointermove', INSIDE))
     expect(h.posted).toEqual([expect.objectContaining({ type: WorkerInType.PointerMotion })])
     h.dispose()
+  })
+
+  test('grants lock on desktop B, releases on Escape on B, and releases + cleans up when B retires while locked', async () => {
+    const env = setupMultiDesktopHostEnv({ platform: System.Linux })
+    try {
+      await env.mapShmWindow(320, 240)
+
+      expect(await env.host.moveWindowToDocument(WINDOW_ID, env.asSideDoc)).toBe(true)
+      const root = env.mounts.get(WINDOW_ID) as unknown as FakeElement
+      env.sideDoc.body.append(root)
+      const canvasB = root.children[0]!
+      expect(canvasB.ownerDocument).toBe(env.sideDoc)
+      let sideExits = 0
+      const exitSideLock = () => {
+        sideExits++
+        env.sideDoc.pointerLockElement = null
+        env.sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+      }
+      Object.assign(env.sideDoc, { exitPointerLock: exitSideLock })
+      Object.assign(canvasB, {
+        requestPointerLock: async () => {
+          env.sideDoc.pointerLockElement = canvasB
+          env.sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+        },
+      })
+
+      // 1. Grant pointer lock on desktop B's canvas (Main remains unlocked).
+      env.host.handleWindowFocusChanged(WINDOW_ID, true)
+      env.posted.length = 0
+      env.receive({ type: WorkerOutType.PointerLockRequest, ...LOCK })
+      await env.flush()
+      expect(env.mainDoc.pointerLockElement).toBeNull()
+      expect(env.sideDoc.pointerLockElement).toBe(canvasB)
+      expect(env.posted).toContainEqual(
+        expect.objectContaining({
+          type: WorkerInType.PointerLockOutcome,
+          token: LOCK.token,
+          outcome: PointerLockOutcome.Locked,
+        }),
+      )
+
+      // 2. Escape on desktop B releases the lock and reports PointerLockEscape + Released.
+      env.posted.length = 0
+      env.host.handleKeyDown(keyEvent(System.Linux, 'Escape', 'Escape', {}) as KeyboardEvent)
+      env.sideDoc.pointerLockElement = null
+      env.sideDoc.body.dispatchEvent(new FakeEvent('pointerlockchange'))
+      expect(env.posted).toContainEqual({
+        type: WorkerInType.PointerLockEscape,
+        connectionGen: LOCK.connectionGen,
+      })
+      expect(env.posted).toContainEqual(
+        expect.objectContaining({
+          type: WorkerInType.PointerLockOutcome,
+          token: LOCK.token,
+          outcome: PointerLockOutcome.Released,
+        }),
+      )
+
+      const sideLocked = () => env.sideDoc.pointerLockElement
+      // 3. Re-lock on desktop B, then retire B -> exits lock, reports Released, cleans up listeners.
+      const lock2 = { ...LOCK, token: 2 }
+      env.posted.length = 0
+      env.receive({ type: WorkerOutType.PointerLockRequest, ...lock2 })
+      await env.flush()
+      expect(sideLocked()).toBe(canvasB)
+      expect(env.sideDoc.body.listenerCount('pointerlockchange')).toBe(1)
+
+      env.posted.length = 0
+      env.sideAbort.abort()
+      expect(sideExits).toBe(1)
+      expect(env.sideDoc.body.listenerCount('pointerlockchange')).toBe(0)
+      expect(env.sideDoc.body.listenerCount('pointerlockerror')).toBe(0)
+      expect(env.posted).toContainEqual(
+        expect.objectContaining({
+          type: WorkerInType.PointerLockOutcome,
+          token: lock2.token,
+          outcome: PointerLockOutcome.Released,
+        }),
+      )
+    } finally {
+      env.dispose()
+    }
   })
 })

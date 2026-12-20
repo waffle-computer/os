@@ -1,135 +1,110 @@
 import { describe, expect, test } from 'bun:test'
-import {
-  CompositorHost,
-  type CompositorDesktop,
-  type CompositorWmPort,
-} from '../../../src/compositor/host'
-import {
-  WorkerInType,
-  WorkerOutType,
-  type WorkerOutMessage,
-} from '../../../src/compositor/worker-protocol'
-import { DEFAULT_VIEWPORT, WmCommandKind, WmEngine, type WmCommand } from '../../../src/wm'
-import { FakeDocument, FakeEvent, type FakeElement } from '../wm/fake-dom'
-import { ManualClock } from '../wm/harness'
+import { WorkerOutType } from '../../../src/compositor/worker-protocol'
+import { WmCommandKind } from '../../../src/wm'
+import { FakeEvent, type FakeElement } from '../wm/fake-dom'
 import { commitOf, installHostGlobals, makeRegistration, makeShmCommit } from './host-harness'
-import { createTestCompositorChannels } from './multi-output-helpers'
+import { SIDE_OUTPUT, setupMultiDesktopHostEnv } from './multi-output-helpers'
 
-const SIDE_OUTPUT = 'desktop-2'
-
-function setupRebindEnv() {
-  const mainDoc = Reflect.get(globalThis, 'document') as unknown as FakeDocument
-  const [container, mainOverlay] = [mainDoc.createElement('div'), mainDoc.createElement('main')]
-  mainDoc.body.append(container, mainOverlay)
-  const sideDoc = new FakeDocument()
-  const sideOverlay = sideDoc.createElement('main')
-  sideDoc.body.append(sideOverlay)
-  const sideAbort = new AbortController()
-  const desktopB: CompositorDesktop = {
-    id: SIDE_OUTPUT,
-    area: { width: 800, height: 600 },
-    lifetime: sideAbort.signal,
-    overlayRoot: sideOverlay as unknown as HTMLElement,
-  }
-
-  const { display, posted, worker, wayland, closeChannels } = createTestCompositorChannels()
-  const errors: string[] = []
-  const mounts = new Map<string, HTMLElement>()
-  const engine = new WmEngine(
-    {
-      configure() {},
-      focusChanged() {},
-      focusRefreshed() {},
-      closeRequested() {},
-      layerDismissed() {},
-      arranged() {},
-    },
-    { clock: new ManualClock(), viewport: DEFAULT_VIEWPORT },
-  )
-  engine.run([{ kind: WmCommandKind.AttachOutput, id: SIDE_OUTPUT, viewport: DEFAULT_VIEWPORT }])
-
-  const wm: CompositorWmPort = {
-    run: (commands: readonly WmCommand[]) => engine.run(commands),
-    registerMount: (id, el) => mounts.set(id, el),
-    unregisterMount: (id, el) => {
-      if (mounts.get(id) === el) mounts.delete(id)
-    },
-    registerLayerElement() {},
-    adopt: () => false,
-    placeOf: (id) => (mounts.has(id) ? { now: { x: 40, y: 40 }, atRest: { x: 40, y: 40 } } : null),
-    observeDesktops: (listener) => listener(desktopB),
-    outputOf: (id) => engine.get(id)?.output,
-  }
-
-  const host = new CompositorHost({
-    container: container as unknown as HTMLElement,
-    overlayRoot: mainOverlay as unknown as HTMLElement,
-    wm,
-    wayland,
-    output: { width: 1280, height: 720 },
-    onError: (msg) => errors.push(msg),
-    createWorker: () => worker,
-  })
-
-  const receive = (data: WorkerOutMessage) =>
-    worker.onmessage?.({ data } as MessageEvent<WorkerOutMessage>)
-  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
-  const mapShmWindow = async (width = 200, height = 150, surfaceId = 10, toplevelId = 20) => {
-    receive({
-      type: WorkerOutType.ToplevelRegistered,
-      registration: makeRegistration({ surfaceId, toplevelId }),
-    })
-    receive(commitOf(makeShmCommit(width, height, { surfaceId })))
-    await flush()
-  }
-  const fullRefreshes = () =>
-    posted.filter((msg) => msg.type === WorkerInType.SurfaceFullRefresh).map((m) => m.surfaceId)
-  const dispose = () => {
-    sideAbort.abort()
-    host.dispose()
-    closeChannels()
-  }
-
-  return {
-    mainDoc,
-    asMainDoc: mainDoc as unknown as Document,
-    sideDoc,
-    asSideDoc: sideDoc as unknown as Document,
-    sideAbort,
-    display,
-    errors,
-    mounts,
-    engine,
-    host,
-    receive,
-    flush,
-    mapShmWindow,
-    fullRefreshes,
-    dispose,
-  }
-}
+type RebindEnv = ReturnType<typeof setupMultiDesktopHostEnv>
 
 function canvasesOf(hostEl: HTMLElement): FakeElement[] {
   return (hostEl as unknown as FakeElement).children.filter((el) => el.tagName === 'CANVAS')
+}
+
+async function mapWindowWithSubsurface(env: RebindEnv, x = 12, y = 18): Promise<void> {
+  env.receive({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
+  env.receive(commitOf(makeShmCommit(80, 60, { surfaceId: 11 })))
+  env.receive(
+    commitOf(
+      makeShmCommit(200, 150, {
+        surfaceId: 10,
+        subsurfacesAbove: [{ surfaceId: 11, incarnation: 1, link: 1, x, y }],
+      }),
+    ),
+  )
+  await env.flush()
+}
+
+async function openPopupOnWindow(env: RebindEnv): Promise<FakeElement> {
+  await env.mapShmWindow()
+  env.receive({
+    type: WorkerOutType.PopupRegistered,
+    snapshot: {
+      connectionGen: 1,
+      popupId: 50,
+      popupIncarnation: 1,
+      surfaceId: 51,
+      surfaceIncarnation: 1,
+      parentSurfaceId: 10,
+      parentSurfaceIncarnation: 1,
+      grabbed: false,
+    },
+  })
+  env.receive(commitOf(makeShmCommit(100, 60, { surfaceId: 51 })))
+  await env.flush()
+  return env.display.canvases.get(2)! as unknown as FakeElement
+}
+
+async function attachSubsurfaceToSideWindow(env: RebindEnv, x: number, y: number) {
+  await env.mapShmWindow(240, 180)
+  expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
+  env.receive(commitOf(makeShmCommit(80, 60, { surfaceId: 11 })))
+  await env.flush()
+  const initialSubCanvas = env.display.canvases.get(2)! as unknown as FakeElement
+  expect(initialSubCanvas.ownerDocument).toBe(env.mainDoc)
+  env.display.holdRebind = true
+  const attachAt = (nextX: number, nextY: number) =>
+    env.receive(
+      commitOf(
+        makeShmCommit(240, 180, {
+          surfaceId: 10,
+          subsurfacesAbove: [{ surfaceId: 11, incarnation: 1, link: 1, x: nextX, y: nextY }],
+        }),
+      ),
+    )
+  attachAt(x, y)
+  await env.flush()
+  return { initialSubCanvas, attachAt }
+}
+
+async function moveAndMountOnSideDoc(env: RebindEnv) {
+  await env.mapShmWindow()
+  expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
+  const surfaceHost = env.mounts.get('wl-1')! as unknown as FakeElement
+  const [canvasB] = canvasesOf(surfaceHost as unknown as HTMLElement)
+  env.sideDoc.body.append(surfaceHost)
+  return { surfaceHost, canvasB: canvasB! }
+}
+
+function trackBlur(target: FakeElement): { readonly blurred: () => boolean } {
+  let didBlur = false
+  target.blur = () => {
+    didBlur = true
+  }
+  return { blurred: () => didBlur }
+}
+
+function assertRecoveredMainCanvas(
+  env: RebindEnv,
+  surfaceHost: FakeElement,
+  oldCanvas: FakeElement,
+): void {
+  const [canvasA2] = canvasesOf(surfaceHost as unknown as HTMLElement)
+  expect(canvasA2).toBeDefined()
+  expect(canvasA2).not.toBe(oldCanvas)
+  expect(canvasA2!.ownerDocument).toBe(env.mainDoc)
+  expect(canvasA2!.dataset.surface).toBe('10')
+  expect(oldCanvas.ownerDocument).toBe(env.sideDoc)
+  expect(env.errors).toEqual([])
 }
 
 describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   installHostGlobals()
 
   test('moves a window tree A -> B -> A using fresh canvases and rebindSink without adopting old canvases', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
-      env.receive({ type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() })
-      env.receive(commitOf(makeShmCommit(80, 60, { surfaceId: 11 })))
-      env.receive(
-        commitOf(
-          makeShmCommit(200, 150, {
-            surfaceId: 10,
-            subsurfacesAbove: [{ surfaceId: 11, incarnation: 1, link: 1, x: 12, y: 18 }],
-          }),
-        ),
-      )
-      await env.flush()
+      await mapWindowWithSubsurface(env)
 
       const surfaceHost = env.mounts.get('wl-1')!
       const [rootA, subA] = canvasesOf(surfaceHost)
@@ -184,23 +159,15 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   })
 
   test('recovers back to Main after abrupt secondary document retirement without blurring focused DOM', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
-      await env.mapShmWindow()
-
-      expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
-      const surfaceHost = env.mounts.get('wl-1')! as unknown as FakeElement
-      const [canvasB] = canvasesOf(surfaceHost as unknown as HTMLElement)
-      env.sideDoc.body.append(surfaceHost)
+      const { surfaceHost, canvasB } = await moveAndMountOnSideDoc(env)
       surfaceHost.focus()
-      let blurred = false
-      surfaceHost.blur = () => {
-        blurred = true
-      }
+      const blur = trackBlur(surfaceHost)
 
       // Abrupt secondary retirement (pagehide / abort) must not blur or remove focused DOM.
       env.sideAbort.abort()
-      expect(blurred).toBe(false)
+      expect(blur.blurred()).toBe(false)
       expect(surfaceHost.isConnected).toBe(true)
 
       // Refuses further moves into the retired secondary document.
@@ -209,44 +176,17 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
       // Phase 2 recovery back to Main rebinds from dead B to a fresh Main canvas.
       expect(await env.host.moveWindowToDocument('wl-1', env.asMainDoc)).toBe(true)
       expect(surfaceHost.ownerDocument).toBe(env.mainDoc)
-      const [canvasA2] = canvasesOf(surfaceHost as unknown as HTMLElement)
-      expect(canvasA2).toBeDefined()
-      expect(canvasA2).not.toBe(canvasB)
-      expect(canvasA2!.ownerDocument).toBe(env.mainDoc)
-      expect(canvasA2!.dataset.surface).toBe('10')
-      expect(canvasB!.ownerDocument).toBe(env.sideDoc)
-      expect(env.errors).toEqual([])
+      assertRecoveredMainCanvas(env, surfaceHost, canvasB)
     } finally {
       env.dispose()
     }
   })
 
   test('coalesces repeated subsurface placement callbacks while rebindSink is pending and applies latest geometry', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
-      await env.mapShmWindow(240, 180)
-      expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
-
-      // Subsurface 11 commits while unattached -> initial canvas is allocated in Main.
-      env.receive(commitOf(makeShmCommit(50, 40, { surfaceId: 11 })))
-      await env.flush()
-      const initialSubCanvas = env.display.canvases.get(2)! as unknown as FakeElement
-      expect(initialSubCanvas.ownerDocument).toBe(env.mainDoc)
-
-      // Hold rebindSink while attaching subsurface 11 to Desktop B's window, then move/resize 3x.
-      env.display.holdRebind = true
-      const rebindsBefore = env.display.rebinds.length
-      const attachAt = (x: number, y: number) =>
-        env.receive(
-          commitOf(
-            makeShmCommit(240, 180, {
-              surfaceId: 10,
-              subsurfacesAbove: [{ surfaceId: 11, incarnation: 1, link: 1, x, y }],
-            }),
-          ),
-        )
-      attachAt(10, 20)
-      await env.flush()
+      const rebindsBefore = 1
+      const { initialSubCanvas, attachAt } = await attachSubsurfaceToSideWindow(env, 10, 20)
       expect(env.display.rebinds.length).toBe(rebindsBefore + 1)
       expect(env.display.inFlightRebinds).toBe(1)
 
@@ -285,7 +225,7 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   })
 
   test('pipelines reparenting back to Main when A -> B rebind is still in flight (even if B fails)', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
       await env.mapShmWindow(200, 150, 10, 20)
       await env.mapShmWindow(200, 150, 12, 21)
@@ -335,7 +275,7 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   })
 
   test('handles concurrent surface disposal while rebindSink is in flight without errors or leaked canvases', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
       await env.mapShmWindow()
 
@@ -361,7 +301,7 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   })
 
   test('triggers SurfaceFullRefresh on retainedLost and failed live rebind, but stays quiet when target doc dies', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
       await env.mapShmWindow()
 
@@ -401,26 +341,9 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   })
 
   test('rebinds open popup canvases across document moves instead of adopting them', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
-      await env.mapShmWindow()
-      env.receive({
-        type: WorkerOutType.PopupRegistered,
-        snapshot: {
-          connectionGen: 1,
-          popupId: 50,
-          popupIncarnation: 1,
-          surfaceId: 51,
-          surfaceIncarnation: 1,
-          parentSurfaceId: 10,
-          parentSurfaceIncarnation: 1,
-          grabbed: false,
-        },
-      })
-      env.receive(commitOf(makeShmCommit(100, 60, { surfaceId: 51 })))
-      await env.flush()
-
-      const oldPopupCanvas = env.display.canvases.get(2)! as unknown as FakeElement
+      const oldPopupCanvas = await openPopupOnWindow(env)
       expect(oldPopupCanvas.ownerDocument).toBe(env.mainDoc)
 
       expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
@@ -438,7 +361,7 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
   })
 
   test('mounts transients directly in parent desktop document without rebind', async () => {
-    const env = setupRebindEnv()
+    const env = setupMultiDesktopHostEnv()
     try {
       await env.mapShmWindow()
       env.engine.run([{ kind: WmCommandKind.MoveToOutput, windowId: 'wl-1', output: SIDE_OUTPUT }])
@@ -457,6 +380,145 @@ describe('CompositorHost cross-document DisplaySurface.rebindSink', () => {
       expect(transientCanvas.dataset.surface).toBe('12')
       expect(env.display.rebinds.length).toBe(rebindsBefore)
       expect(env.errors).toEqual([])
+    } finally {
+      env.dispose()
+    }
+  })
+
+  test('succeeds when a child subsurface retires mid-retirement while the root survives', async () => {
+    const env = setupMultiDesktopHostEnv()
+    try {
+      await mapWindowWithSubsurface(env, 10, 12)
+      expect(await env.host.moveWindowToDocument('wl-1', env.asSideDoc)).toBe(true)
+
+      env.sideAbort.abort()
+      env.display.holdRebind = true
+      const recoverPromise = env.host.moveWindowToDocument('wl-1', env.asMainDoc)
+      expect(env.display.inFlightRebinds).toBe(2)
+
+      // Child subsurface 11 retires mid-retirement; root surface 10 settles cleanly on Main.
+      env.receive({
+        type: WorkerOutType.SurfaceRetired,
+        connectionGen: 1,
+        surfaceId: 11,
+        surfaceIncarnation: 1,
+      })
+      env.display.settleRebinds()
+
+      expect(await recoverPromise).toBe(true)
+      const surfaceHost = env.mounts.get('wl-1')!
+      expect(surfaceHost.ownerDocument).toBe(env.asMainDoc)
+      const remaining = canvasesOf(surfaceHost)
+      expect(remaining).toHaveLength(1)
+      expect(remaining[0]!.dataset.surface).toBe('10')
+      expect(remaining[0]!.ownerDocument).toBe(env.mainDoc)
+      expect(env.errors).toEqual([])
+    } finally {
+      env.dispose()
+    }
+  })
+
+  test('separates a directly focused transferred canvas in Phase 2 before adopting its host to Main', async () => {
+    const env = setupMultiDesktopHostEnv()
+    try {
+      const { surfaceHost, canvasB } = await moveAndMountOnSideDoc(env)
+      expect(canvasB).toBeDefined()
+      canvasB.tabIndex = 0
+      canvasB.focus()
+      const blur = trackBlur(canvasB)
+
+      // Phase 1 must leave focused DOM inside the dying document undisturbed.
+      env.sideAbort.abort()
+      expect(blur.blurred()).toBe(false)
+      expect(canvasB.isConnected).toBe(true)
+      expect(env.sideDoc.activeElement).toBe(canvasB)
+
+      // Phase 2 must detach canvasB BEFORE adopting surfaceHost so canvasB never becomes Main-owned.
+      const rebindsBefore = env.display.rebinds.length
+      expect(await env.host.moveWindowToDocument('wl-1', env.asMainDoc)).toBe(true)
+      expect(env.display.rebinds.length).toBe(rebindsBefore + 1)
+      expect(surfaceHost.ownerDocument).toBe(env.mainDoc)
+      expect(canvasB.parentElement).toBeNull()
+      assertRecoveredMainCanvas(env, surfaceHost, canvasB)
+    } finally {
+      env.dispose()
+    }
+  })
+
+  test('recovers a popup after a failed rebind on the next same-size frame', async () => {
+    const env = setupMultiDesktopHostEnv()
+    try {
+      const oldPopupCanvas = await openPopupOnWindow(env)
+      expect(oldPopupCanvas.ownerDocument).toBe(env.mainDoc)
+
+      // Move root to Desktop B; let root succeed, then fail the popup's rebindSink.
+      env.display.holdRebind = true
+      const moving = env.host.moveWindowToDocument('wl-1', env.asSideDoc)
+      expect(env.display.inFlightRebinds).toBe(1)
+      env.display.settleRebinds(1)
+      expect(await moving).toBe(true)
+      expect(env.display.inFlightRebinds).toBe(1)
+      env.display.failRebinds(new Error('Popup context lost'), 1)
+      await env.flush()
+
+      const popupRoot = env.sideDoc.body.findFirst((el) => el.dataset.popup === '50')!
+      const popupHost = popupRoot.children[0]!
+      expect(popupHost.ownerDocument).toBe(env.sideDoc)
+      expect(canvasesOf(popupHost as unknown as HTMLElement)).toHaveLength(0)
+      expect(env.fullRefreshes()).toEqual([51])
+      expect(env.errors).toEqual(['Popup context lost'])
+
+      // A subsequent same-size popup frame must retry rebindSink and populate the popup canvas.
+      env.display.holdRebind = false
+      const presentsBefore = env.display.presents
+      env.receive(commitOf(makeShmCommit(100, 60, { surfaceId: 51 })))
+      await env.flush()
+
+      const recovered = canvasesOf(popupHost as unknown as HTMLElement)
+      expect(recovered).toHaveLength(1)
+      expect(recovered[0]!).not.toBe(oldPopupCanvas)
+      expect(recovered[0]!.ownerDocument).toBe(env.sideDoc)
+      expect(recovered[0]!.dataset.surface).toBe('51')
+      expect(env.display.canvases.get(2)).toBe(recovered[0]! as unknown as HTMLCanvasElement)
+      expect(env.display.presents).toBe(presentsBefore + 1)
+      expect(oldPopupCanvas.ownerDocument).toBe(env.mainDoc)
+    } finally {
+      env.dispose()
+    }
+  })
+
+  test('recovers a subsurface after a failed rebind on the next same-size frame', async () => {
+    const env = setupMultiDesktopHostEnv()
+    try {
+      const { initialSubCanvas: oldSubCanvas } = await attachSubsurfaceToSideWindow(env, 14, 22)
+      expect(env.display.inFlightRebinds).toBe(1)
+      env.display.failRebinds(new Error('Subsurface context lost'), 1)
+      await env.flush()
+
+      const surfaceHost = env.mounts.get('wl-1')!
+      expect(canvasesOf(surfaceHost).map((c) => c.dataset.surface)).toEqual(['10'])
+      expect(env.fullRefreshes()).toEqual([11])
+      expect(env.errors).toEqual(['Subsurface context lost'])
+
+      // A subsequent same-size subsurface frame must retry rebindSink and mount at the same geometry.
+      env.display.holdRebind = false
+      const presentsBefore = env.display.presents
+      env.receive(commitOf(makeShmCommit(80, 60, { surfaceId: 11 })))
+      await env.flush()
+
+      const subCanvas = canvasesOf(surfaceHost).find((c) => c.dataset.surface === '11')!
+      expect(subCanvas).toBeDefined()
+      expect(subCanvas).not.toBe(oldSubCanvas)
+      expect(subCanvas.ownerDocument).toBe(env.sideDoc)
+      expect(subCanvas.className).toBe('wayland-subsurface-canvas')
+      expect(subCanvas.style).toMatchObject({
+        left: '14px',
+        top: '22px',
+        width: '80px',
+        height: '60px',
+      })
+      expect(env.display.presents).toBe(presentsBefore + 1)
+      expect(oldSubCanvas.ownerDocument).toBe(env.mainDoc)
     } finally {
       env.dispose()
     }

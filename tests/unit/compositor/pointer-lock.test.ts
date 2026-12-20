@@ -22,10 +22,22 @@ const unsupported = () => new DOMException('raw input unavailable', 'NotSupporte
 class FakeDocument implements PointerLockDocument {
   pointerLockElement: Element | null = null
   exits = 0
-  readonly #listeners = new Map<string, () => void>()
+  readonly #listeners = new Map<string, Set<() => void>>()
 
-  addEventListener(type: string, listener: () => void): void {
-    this.#listeners.set(type, listener)
+  addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void {
+    const signal = options?.signal
+    if (signal?.aborted) return
+    let set = this.#listeners.get(type)
+    if (!set) {
+      set = new Set()
+      this.#listeners.set(type, set)
+    }
+    set.add(listener)
+    signal?.addEventListener('abort', () => set.delete(listener), { once: true })
+  }
+
+  listenerCount(type: string): number {
+    return this.#listeners.get(type)?.size ?? 0
   }
 
   exitPointerLock(): void {
@@ -35,11 +47,11 @@ class FakeDocument implements PointerLockDocument {
 
   setLock(element: FakeElement | null): void {
     this.pointerLockElement = element as unknown as Element | null
-    this.#listeners.get('pointerlockchange')?.()
+    for (const listener of Array.from(this.#listeners.get('pointerlockchange') ?? [])) listener()
   }
 
   fireError(): void {
-    this.#listeners.get('pointerlockerror')?.()
+    for (const listener of Array.from(this.#listeners.get('pointerlockerror') ?? [])) listener()
   }
 }
 
@@ -52,6 +64,10 @@ class FakeElement implements PointerLockElement {
     readonly doc: FakeDocument,
     readonly behavior: LockBehavior,
   ) {}
+
+  get ownerDocument(): PointerLockDocument {
+    return this.doc
+  }
 
   requestPointerLock(options?: { readonly unadjustedMovement?: boolean }): Promise<void> | void {
     this.calls.push(options?.unadjustedMovement)
@@ -355,5 +371,43 @@ describe('PointerLockController', () => {
 
   test('converts event timestamps to whole microseconds', () => {
     expect(eventMicroseconds(1234.5678)).toBe(1_234_568)
+  })
+
+  test('observes and releases pointer locks on secondary documents and cleans up on retirement', async () => {
+    const h = harness()
+    const docB = new FakeDocument()
+    const elB = new FakeElement(docB, 'grant')
+
+    h.controller.request(target(10, 1), elB)
+    await settle()
+    expect(h.reports).toEqual([[10, 1, PointerLockOutcome.Locked]])
+    expect(h.controller.isLockedTo(elB)).toBe(true)
+    expect(h.doc.pointerLockElement).toBeNull()
+    expect(docB.pointerLockElement).toBe(elB as unknown as Element)
+    expect(docB.listenerCount('pointerlockchange')).toBe(1)
+
+    // Unlock on doc B reports Released back to the worker.
+    docB.setLock(null)
+    expect(h.reports).toEqual([
+      [10, 1, PointerLockOutcome.Locked],
+      [10, 1, PointerLockOutcome.Released],
+    ])
+    expect(h.controller.isLockedTo(elB)).toBe(false)
+
+    // Lock again on doc B, then retire doc B -> exits lock, reports Released, detaches listeners.
+    h.controller.request(target(10, 2), elB)
+    await settle()
+    expect(h.controller.isLockedTo(elB)).toBe(true)
+    h.controller.retireDocument(docB)
+    expect(docB.exits).toBe(1)
+    expect(docB.listenerCount('pointerlockchange')).toBe(0)
+    expect(docB.listenerCount('pointerlockerror')).toBe(0)
+    expect(h.controller.activeTarget).toBeNull()
+    expect(h.reports).toEqual([
+      [10, 1, PointerLockOutcome.Locked],
+      [10, 1, PointerLockOutcome.Released],
+      [10, 2, PointerLockOutcome.Locked],
+      [10, 2, PointerLockOutcome.Released],
+    ])
   })
 })
