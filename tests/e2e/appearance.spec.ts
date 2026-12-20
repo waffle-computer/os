@@ -186,7 +186,7 @@ test('a secondary desktop follows the same live terminal palette through return'
   try {
     await page.getByRole('combobox', { name: 'Move to…' }).selectOption({ label: 'Desktop 2' })
     const remote = windowFrame(child, FIRST_TERMINAL)
-    await expect(remote).toBeVisible()
+    await expect(remote.locator('.wos-terminal-mount canvas')).toBeVisible()
     await expect.poll(() => colors(remote)).toEqual(expect.arrayContaining(['123456', 'ff8585']))
     await choose(page, 'Large text')
     await expect.poll(() => colors(remote)).toEqual(expect.arrayContaining(['203040', 'ff7700']))
@@ -194,6 +194,8 @@ test('a secondary desktop follows the same live terminal palette through return'
     await child.close()
   }
   const home = windowFrame(page, FIRST_TERMINAL)
+  // The recovery frame can arrive first. Capture the one containing the returned surface.
+  await expect(home.locator('.wos-terminal-mount canvas')).toBeVisible()
   await expect.poll(() => colors(home)).toEqual(expect.arrayContaining(['203040', 'ff7700']))
   await choose(page, 'Stock text')
   await expect.poll(() => colors(home)).toEqual(expect.arrayContaining(['11131a', 'ff8585']))
