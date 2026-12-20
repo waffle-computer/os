@@ -6,7 +6,7 @@ import {
   type LayoutModeValue,
 } from '../../wm'
 import { LauncherItem } from './launcher'
-import type { LauncherBuilder } from './parts'
+import type { LauncherBuilder, LauncherModel } from './parts'
 
 const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Floating]: 'Floating windows',
@@ -21,6 +21,11 @@ const CARD_LOOK_LABELS: Readonly<Record<CardLookValue, string>> = {
 }
 
 const CARD_LOOKS_TITLE = 'Window picker'
+
+function markChoice<T>(buttons: Map<T, HTMLButtonElement>, selected: T) {
+  for (const [value, button] of buttons)
+    button.setAttribute('aria-checked', String(value === selected))
+}
 
 export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
   const doc = menu.ownerDocument
@@ -97,14 +102,17 @@ export const defaultLauncher: LauncherBuilder = ({ slot: menu, bind }) => {
 
   bind.reboot(reboot)
   bind.powerOff(powerOff)
+  let previous: LauncherModel | undefined
   return {
     update(model) {
-      layouts.hidden = model.phone
-      cardLooks.hidden = !model.phone
-      for (const [layout, button] of layoutButtons)
-        button.setAttribute('aria-checked', String(layout === model.layout))
-      for (const [look, button] of lookButtons)
-        button.setAttribute('aria-checked', String(look === model.cardLook))
+      const old = previous
+      previous = model
+      if (old?.phone !== model.phone) {
+        layouts.hidden = model.phone
+        cardLooks.hidden = !model.phone
+      }
+      if (old?.layout !== model.layout) markChoice(layoutButtons, model.layout)
+      if (old?.cardLook !== model.cardLook) markChoice(lookButtons, model.cardLook)
     },
     dispose() {
       menu.replaceChildren()

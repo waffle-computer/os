@@ -1,4 +1,4 @@
-import { Controls } from './controls'
+import { Controls, noControls } from './controls'
 import type { ConsoleModel } from './parts'
 import { ShellReadiness } from '../../session/shell-startup'
 import { LiveConfirm } from '../recovery'
@@ -11,7 +11,7 @@ import { mayTakeFocus, type ShellUi, type ShellUiContext } from './ui'
  */
 export class ConsoleUi implements ShellUi {
   readonly #ctx: ShellUiContext
-  readonly #controls: Controls<ConsoleModel>
+  readonly #controls?: Controls<ConsoleModel>
   #readiness: ShellReadiness
   #live: boolean
   #status: string
@@ -28,8 +28,12 @@ export class ConsoleUi implements ShellUi {
     ctx.signal.addEventListener('abort', () => ctx.bar.dismissBanner(LiveConfirm.Clipboard), {
       once: true,
     })
+    if (ctx.parts.consoleMode !== noControls) this.#controls = this.#mountControls(ctx)
+    if (this.#pending) this.#offerCopy()
+  }
+
+  #mountControls(ctx: ShellUiContext): Controls<ConsoleModel> {
     const controls = new Controls(ctx.main, ctx.signal, this.#model(), ctx.active)
-    this.#controls = controls
     controls.mount(ctx.parts.consoleMode, {
       focusConsole: (button) =>
         controls.add(
@@ -39,7 +43,7 @@ export class ConsoleUi implements ShellUi {
         ),
     })
     ctx.wm.engine.frame.subscribe(() => this.#render(), ctx.signal)
-    if (this.#pending) this.#offerCopy()
+    return controls
   }
 
   #model(): ConsoleModel {
@@ -57,7 +61,7 @@ export class ConsoleUi implements ShellUi {
   #render(): void {
     if (this.#ctx.signal.aborted) return
     try {
-      this.#controls.update(this.#model())
+      this.#controls?.update(this.#model())
     } catch (error) {
       this.#ctx.fail(error)
     }

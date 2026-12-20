@@ -1,5 +1,5 @@
 import { LAYOUT_CYCLE, LayoutMode, withShortcut, type LayoutModeValue } from '../../wm'
-import type { TopBarBuilder } from './parts'
+import type { DesktopModel, TopBarBuilder } from './parts'
 
 const LAYOUT_LABELS: Readonly<Record<LayoutModeValue, string>> = {
   [LayoutMode.Floating]: 'Float',
@@ -21,6 +21,11 @@ export const TopBarAction = {
 const ACTIVE_CLASS = 'is-active'
 const ARIA_PRESSED = 'aria-pressed'
 const ARIA_EXPANDED = 'aria-expanded'
+
+function toggle(button: HTMLButtonElement, attribute: string, active: boolean) {
+  button.classList.toggle(ACTIVE_CLASS, active)
+  button.setAttribute(attribute, String(active))
+}
 
 function button(doc: Document, action: string, label: string, className: string) {
   const el = doc.createElement('button')
@@ -121,28 +126,30 @@ export const defaultTopBar: TopBarBuilder = ({ slot: bar, bind, model, signal })
   bind.confirmClipboard(copy)
   for (const [layout, btn] of buttons) bind.setLayout(btn, layout)
 
+  let previous: DesktopModel | undefined
   return {
     update(current) {
+      const old = previous
+      previous = current
       const { launcherOpen, panelOpen, focused, front, windowCount } = current
-      launcher.setAttribute(ARIA_EXPANDED, String(launcherOpen))
-      launcher.classList.toggle(ACTIVE_CLASS, launcherOpen)
-      consoleButton.setAttribute(ARIA_PRESSED, String(panelOpen))
-      consoleButton.classList.toggle(ACTIVE_CLASS, panelOpen)
-      for (const [mode, btn] of buttons) {
-        const active = mode === current.layout
-        btn.classList.toggle(ACTIVE_CLASS, active)
-        btn.setAttribute(ARIA_PRESSED, String(active))
-      }
-      copy.hidden = !current.pendingClipboard
-      exitFullscreen.hidden = !focused?.fullscreen
+      if (old?.launcherOpen !== launcherOpen) toggle(launcher, ARIA_EXPANDED, launcherOpen)
+      if (old?.panelOpen !== panelOpen) toggle(consoleButton, ARIA_PRESSED, panelOpen)
+      if (old?.layout !== current.layout)
+        for (const [mode, btn] of buttons) toggle(btn, ARIA_PRESSED, mode === current.layout)
+      if (copy.hidden === current.pendingClipboard) copy.hidden = !current.pendingClipboard
+      if (exitFullscreen.hidden === Boolean(focused?.fullscreen))
+        exitFullscreen.hidden = !focused?.fullscreen
       if (title.textContent !== current.title) title.textContent = current.title
-      app.pill.hidden = !current.live || !front
+      const showApp = current.live && Boolean(front)
+      if (app.pill.hidden === showApp) app.pill.hidden = !showApp
       if (!front) return
       if (app.title.textContent !== current.frontTitle) app.title.textContent = current.frontTitle
       const count = String(windowCount)
       if (app.count.textContent !== count) app.count.textContent = count
-      app.pill.setAttribute(ARIA_EXPANDED, String(current.overviewOpen))
-      app.pill.setAttribute('aria-label', `${front.label}, ${count} open: show open windows`)
+      if (!old?.front || old.overviewOpen !== current.overviewOpen)
+        app.pill.setAttribute(ARIA_EXPANDED, String(current.overviewOpen))
+      if (old?.front?.label !== front.label || old.windowCount !== windowCount)
+        app.pill.setAttribute('aria-label', `${front.label}, ${count} open: show open windows`)
     },
     dispose() {
       bar.replaceChildren()

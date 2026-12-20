@@ -253,7 +253,7 @@ The [browser tests](../../tests/e2e/live-replacement.spec.ts) exercise both mode
 
 ### Replace mode controls
 
-Import the builders you want from `src/ui/defaults` or override fields of `defaultParts`. Desktop mounts `topBar`, `launcher`, `emptyHint` and `consolePanel`. Console mounts only `consoleMode`. The [example controls](../../tests/consumers/modes.ts) implement all five.
+Import the builders you want from `src/ui/defaults` or override fields of `defaultParts`. Desktop mounts `topBar`, `launcher` and `emptyHint`. Supply `consolePanel` for controls in the Desktop console panel or `consoleMode` for controls in Console mode. Both defaults leave the console without an extra slot. The [example controls](../../tests/consumers/modes.ts) implement all five.
 
 ```ts
 import type { TopBarBuilder } from './src/ui'
@@ -292,7 +292,7 @@ A native field or editable region in a mode slot keeps focus when the first term
 | `defaultTopBar`       | `toggleLauncher`, `toggleConsole`, `newTerminal`, `toggleOverview`, `exitFullscreen`, `setLayout(button, layout)` and `confirmClipboard`. Toggles count as inside their layers. Use `title` for the focused window and `frontTitle` for the app behind the overview.               |
 | `defaultLauncher`     | `newTerminal`, `toggleConsole`, `setLayout(button, layout)`, `setCardLook(button, look)`, `reboot` and `powerOff`. The hosted shortcuts move focus with arrows, Home and End. The launcher closes before running a choice. Use `phone` to choose between picker looks and layouts. |
 | `defaultEmptyHint`    | `newTerminal` hands typing to the opening window. The hint appears only on a live desktop with no windows.                                                                                                                                                                         |
-| `defaultConsolePanel` | `close` and `focusConsole` work while the panel is open. The stock toggle lives in the bar, leaving this slot empty. Keep added controls clear of terminal text.                                                                                                                   |
+| `defaultConsolePanel` | `close` and `focusConsole` work while the panel is open. The stock toggle lives in the bar, so the default needs no slot. Keep added controls clear of terminal text.                                                                                                                   |
 | `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Kiosk cycling stays with the window manager.                                                   |
 
 The host keeps the chosen picker look across view changes. Pass `cardLook` and `onCardLookChange` at creation to supply a preference and remember later choices. Only the bundled page reads the query and browser storage.

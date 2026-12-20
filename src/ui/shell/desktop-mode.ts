@@ -10,7 +10,7 @@ import {
   type WindowView,
 } from '../../wm'
 import { ConsolePanel } from './console-panel'
-import { Controls, modeEditor } from './controls'
+import { Controls, modeEditor, noControls } from './controls'
 import { Launcher, LAUNCHER_LAYER } from './launcher'
 import type { DesktopModel } from './parts'
 import { mayTakeFocus, PowerMode, type ShellUi, type ShellUiContext } from './ui'
@@ -25,7 +25,7 @@ export class DesktopUi implements ShellUi {
   readonly #topBar: Controls<DesktopModel>
   readonly #launcher: Launcher
   readonly #panel: ConsolePanel
-  readonly #panelControls: Controls<DesktopModel>
+  readonly #panelControls?: Controls<DesktopModel>
   readonly #hint: Controls<DesktopModel>
   readonly #shortcuts: DesktopModel['shortcuts']
   #live: boolean
@@ -99,8 +99,13 @@ export class DesktopUi implements ShellUi {
           (state) => state.empty,
         ),
     })
-    const panel = new Controls(ctx.console, signal, model, ctx.active)
-    this.#panelControls = panel
+    if (parts.consolePanel !== noControls) this.#panelControls = this.#mountPanel(model)
+    wm.engine.frame.subscribe(() => this.#render(), signal)
+  }
+
+  #mountPanel(model: DesktopModel): Controls<DesktopModel> {
+    const { parts, signal, terminals } = this.ctx
+    const panel = new Controls(this.ctx.console, signal, model, this.ctx.active)
     panel.slot.hidden = !model.panelOpen
     panel.mount(parts.consolePanel, {
       close: (button) =>
@@ -116,7 +121,7 @@ export class DesktopUi implements ShellUi {
           (state) => state.panelOpen,
         ),
     })
-    wm.engine.frame.subscribe(() => this.#render(), signal)
+    return panel
   }
 
   #mountBar(): void {
@@ -293,13 +298,14 @@ export class DesktopUi implements ShellUi {
   #render(): void {
     if (this.ctx.signal.aborted) return
     const model = this.#model()
-    this.#hint.slot.hidden = !model.empty
-    this.#panelControls.slot.hidden = !model.panelOpen
+    if (this.#hint.slot.hidden === model.empty) this.#hint.slot.hidden = !model.empty
+    const panel = this.#panelControls
+    if (panel && panel.slot.hidden === model.panelOpen) panel.slot.hidden = !model.panelOpen
     try {
       this.#topBar.update(model)
       this.#launcher.update(model)
       this.#hint.update(model)
-      this.#panelControls.update(model)
+      panel?.update(model)
     } catch (error) {
       this.ctx.fail(error)
     }

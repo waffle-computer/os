@@ -471,3 +471,41 @@ test('retiring during the first live update still admits Terminal 1 once and sto
   expect(h.views.keymap.label(LauncherCommand.Next)).toBeNull()
   h.abort.abort()
 })
+
+test('the stock Console needs no control slot beside the stage', () => {
+  const { h, ctx, main } = context(ShellMode.Console)
+  const ui = new ConsoleUi(ctx)
+  ui.booted(() => {})
+  ui.status(STARTING)
+  expect(main.children).toHaveLength(0)
+  h.abort.abort()
+})
+
+test('the stock console panel leaves its terminal as the sole child', () => {
+  const { h, ctx, console, consoleInput } = context(ShellMode.Desktop)
+  const ui = new DesktopUi(ctx)
+  ui.booted(() => {})
+  ui.toggleConsole()
+  expect(console.children).toHaveLength(1)
+  expect(console.children[0]).toBe(consoleInput)
+  h.abort.abort()
+})
+
+test('startup progress updates the title without rewriting unchanged layout choices', () => {
+  const { h, main, ctx } = context(ShellMode.Desktop)
+  const ui = new DesktopUi(ctx)
+  const layout = byAction(main, TopBarAction.Layout)
+  const item = main.findFirst((el) => el.dataset.item === LauncherItem.Layout)!
+  const writes: string[] = []
+  for (const button of [layout, item]) {
+    const set = button.setAttribute.bind(button)
+    button.setAttribute = (name, value) => {
+      writes.push(name)
+      set(name, value)
+    }
+  }
+  ui.status(STARTING)
+  expect(byClass(main, 'wos-top-title').textContent).toBe(STARTING)
+  expect(writes).toEqual([])
+  h.abort.abort()
+})

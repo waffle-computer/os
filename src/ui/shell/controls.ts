@@ -3,6 +3,9 @@ import type { ModeContext } from './parts'
 
 type Available<M> = (model: M) => boolean
 
+/** A builder for hosts that want no slot or model updates for an optional control. */
+export const noControls = () => ({ update() {}, dispose() {} })
+
 const assigned = new WeakSet<HTMLButtonElement>()
 const slots = new WeakSet<Element>()
 

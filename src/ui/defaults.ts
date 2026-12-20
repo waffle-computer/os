@@ -1,4 +1,5 @@
 import type { TouchKeysBuilder } from './accessory'
+import { noControls } from './shell/controls'
 import { defaultLauncher } from './shell/default-launcher'
 import { defaultTopBar } from './shell/top-bar'
 import type { ConsoleBuilder, ConsolePanelBuilder, EmptyHintBuilder } from './shell/parts'
@@ -89,9 +90,8 @@ export const defaultEmptyHint: EmptyHintBuilder = ({ slot, bind }) => {
 }
 
 // The stock desktop puts its toggle in the bar. Both console placements leave the grid clear.
-const bareConsole = () => ({ update() {}, dispose() {} })
-export const defaultConsolePanel: ConsolePanelBuilder = bareConsole
-export const defaultConsoleMode: ConsoleBuilder = bareConsole
+export const defaultConsolePanel: ConsolePanelBuilder = noControls
+export const defaultConsoleMode: ConsoleBuilder = noControls
 
 const keys = [
   ['Esc', 'Escape'],
