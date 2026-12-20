@@ -243,6 +243,27 @@ test('unverified boot errors release the lock, show inline status, and allow ret
   handle.dispose()
 })
 
+test('transient boot failure moves DEFAULT badge to the attempted target and preserves Diagnostics READ-ONLY badge', async () => {
+  const { doc, rows, handle } = mountFixture({
+    defaultMode: ShellMode.Desktop,
+    onBoot: async () => {
+      throw new Error('Transient load error')
+    },
+  })
+
+  expect(allText(rows[0]!)).toContain('DEFAULT')
+  expect(allText(rows[1]!)).not.toContain('DEFAULT')
+  expect(allText(rows[2]!)).toContain('READ-ONLY')
+
+  pressKey(doc, BootKey.Two)
+  await flushMicrotasks()
+
+  expect(allText(rows[0]!)).not.toContain('DEFAULT')
+  expect(allText(rows[1]!)).toContain('DEFAULT')
+  expect(allText(rows[2]!)).toContain('READ-ONLY')
+  handle.dispose()
+})
+
 test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, handles c/r/Esc, and aborts stale runs', async () => {
   const booted: ShellModeValue[] = []
   const copied: string[] = []

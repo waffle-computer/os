@@ -17,10 +17,7 @@
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
-        overflow-y: auto;
-        padding: max(var(--theme-row), env(safe-area-inset-top))
-          max(2ch, env(safe-area-inset-right)) max(var(--theme-row), env(safe-area-inset-bottom))
-          max(2ch, env(safe-area-inset-left));
+        overflow: hidden;
         background: var(--theme-background);
         color: var(--theme-text);
         font-family: var(--font-family-mono);
@@ -45,66 +42,43 @@
         visibility: visible;
       }
       #bootloader .boot-frame {
-        --card-double-border-width: 6px;
-        --card-double-top-gutter: 6px;
-        position: relative;
-        display: block;
-        width: 100%;
-        max-width: min(76ch, 100%);
-        max-width: calc(min(76ch, round(down, 100%, 1ch)));
-        margin: auto;
-      }
-      #bootloader .boot-head {
         display: flex;
-        align-items: flex-end;
-        justify-content: space-between;
-      }
-      #bootloader .boot-corner-l,
-      #bootloader .boot-corner-r,
-      #bootloader .boot-rule {
-        box-sizing: border-box;
-        border-top: var(--card-double-border-width) double var(--theme-text);
-        padding-top: calc(var(--card-double-top-gutter) * var(--theme-line-height-base));
-      }
-      #bootloader .boot-corner-l {
-        flex-shrink: 0;
-        border-left: var(--card-double-border-width) double var(--theme-text);
-        padding-left: 1ch;
-        padding-right: calc(1ch - var(--card-double-border-width));
-      }
-      #bootloader .boot-corner-r {
-        flex-shrink: 0;
-        border-right: var(--card-double-border-width) double var(--theme-text);
-        padding-left: calc(1ch - var(--card-double-border-width));
-        padding-right: 1ch;
-      }
-      #bootloader .boot-rule {
         flex: 1;
-        min-width: 1ch;
+        flex-direction: column;
+        width: 100%;
+        min-height: 0;
+      }
+      #bootloader .boot-topbar {
+        flex: 0 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1ch;
+        padding: max(calc(var(--theme-row) * 0.5), env(safe-area-inset-top))
+          max(2ch, env(safe-area-inset-right)) calc(var(--theme-row) * 0.5)
+          max(2ch, env(safe-area-inset-left));
+        background: var(--theme-background-modal);
+        box-shadow: inset 0 -2px 0 0 var(--theme-border);
       }
       #bootloader .boot-title {
         flex-shrink: 0;
-        padding: 0 1ch;
         color: var(--theme-text);
         font-size: var(--font-size);
-        font-weight: 400;
+        font-weight: 600;
+        letter-spacing: 0.06em;
         white-space: nowrap;
       }
       #bootloader .boot-meta {
         flex-shrink: 0;
-        padding: 0 1ch;
         color: var(--theme-text-muted);
         white-space: nowrap;
       }
-      #bootloader .boot-body {
-        border-left: var(--card-double-border-width) double var(--theme-text);
-        border-right: var(--card-double-border-width) double var(--theme-text);
-        padding: calc(var(--theme-row) * 0.5) calc(2ch - var(--card-double-border-width))
-          calc(var(--theme-row) * 0.75);
-      }
-      #bootloader .boot-body:last-child {
-        border-bottom: var(--card-double-border-width) double var(--theme-text);
-        padding-bottom: calc(var(--theme-row) - var(--card-double-border-width));
+      #bootloader .boot-main {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        padding: var(--theme-row) max(2ch, env(safe-area-inset-right)) var(--theme-row)
+          max(2ch, env(safe-area-inset-left));
       }
       #bootloader .boot-kicker {
         margin: 0 0 calc(var(--theme-row) * 0.5);
@@ -115,16 +89,19 @@
         margin: 0;
         color: var(--theme-text);
       }
-      #bootloader .boot-foot {
-        border-top: 1px solid var(--theme-border);
-        border-left: var(--card-double-border-width) double var(--theme-text);
-        border-right: var(--card-double-border-width) double var(--theme-text);
-        border-bottom: var(--card-double-border-width) double var(--theme-text);
+      #bootloader .boot-bottombar {
+        flex: 0 0 auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5ch 1ch;
+        padding: calc(var(--theme-row) * 0.5) max(2ch, env(safe-area-inset-right))
+          max(calc(var(--theme-row) * 0.5), env(safe-area-inset-bottom))
+          max(2ch, env(safe-area-inset-left));
         background: var(--theme-background-modal);
-        padding: calc(var(--theme-row) * 0.5) calc(2ch - var(--card-double-border-width))
-          calc(var(--theme-row) - var(--card-double-border-width));
+        box-shadow: inset 0 2px 0 0 var(--theme-border);
       }
-      #bootloader .wos-tui-ab {
+      #bootloader button.wos-tui-ab {
         display: inline-flex;
         align-items: stretch;
         justify-content: space-between;
@@ -141,7 +118,7 @@
         cursor: pointer;
         appearance: none;
       }
-      #bootloader .wos-tui-ab-hotkey {
+      #bootloader button.wos-tui-ab .wos-tui-ab-hotkey {
         display: inline-flex;
         align-items: center;
         flex-shrink: 0;
@@ -152,7 +129,7 @@
         text-indent: 0;
         user-select: none;
       }
-      #bootloader .wos-tui-ab-content {
+      #bootloader button.wos-tui-ab .wos-tui-ab-content {
         display: inline-flex;
         align-items: center;
         flex-shrink: 0;
@@ -165,50 +142,48 @@
         text-transform: uppercase;
         user-select: none;
       }
-      #bootloader .wos-tui-ab:focus-visible {
+      #bootloader button.wos-tui-ab:focus-visible {
         outline: 1px solid var(--theme-focused-foreground);
         outline-offset: 2px;
       }
-      #bootloader .wos-tui-ab:focus-visible .wos-tui-ab-hotkey,
-      #bootloader .wos-tui-ab:active .wos-tui-ab-hotkey {
+      #bootloader button.wos-tui-ab:focus-visible .wos-tui-ab-hotkey,
+      #bootloader button.wos-tui-ab:active .wos-tui-ab-hotkey {
         background: var(--theme-focused-foreground);
         color: var(--theme-focused-text);
       }
-      #bootloader .wos-tui-ab:focus-visible .wos-tui-ab-content,
-      #bootloader .wos-tui-ab:active .wos-tui-ab-content {
+      #bootloader button.wos-tui-ab:focus-visible .wos-tui-ab-content,
+      #bootloader button.wos-tui-ab:active .wos-tui-ab-content {
         box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
       }
-      #bootloader .wos-tui-ab[data-selected='true'] .wos-tui-ab-content {
-        background: var(--theme-focused-foreground);
-        color: var(--theme-focused-text);
-      }
-      #bootloader .wos-tui-ab:disabled {
+      #bootloader button.wos-tui-ab:disabled {
         cursor: wait;
         opacity: 0.6;
       }
       @media (hover: hover) and (pointer: fine) {
-        #bootloader .wos-tui-ab:not(:disabled):hover .wos-tui-ab-hotkey {
+        #bootloader button.wos-tui-ab:not(:disabled):hover .wos-tui-ab-hotkey {
           background: var(--theme-focused-foreground);
           color: var(--theme-focused-text);
         }
-        #bootloader .wos-tui-ab:not(:disabled):hover .wos-tui-ab-content {
+        #bootloader button.wos-tui-ab:not(:disabled):hover .wos-tui-ab-content {
           box-shadow: inset 0 0 0 2px var(--theme-focused-foreground);
         }
       }
       @media (max-width: 480px) {
-        #bootloader {
+        #bootloader .boot-topbar,
+        #bootloader .boot-main,
+        #bootloader .boot-bottombar {
           padding-left: max(1ch, env(safe-area-inset-left));
           padding-right: max(1ch, env(safe-area-inset-right));
         }
       }
       @media (any-pointer: coarse), (max-width: 520px) {
-        #bootloader .wos-tui-ab {
+        #bootloader button.wos-tui-ab {
           min-height: 44px;
           touch-action: manipulation;
           -webkit-tap-highlight-color: transparent;
         }
-        #bootloader .wos-tui-ab-hotkey,
-        #bootloader .wos-tui-ab-content {
+        #bootloader button.wos-tui-ab .wos-tui-ab-hotkey,
+        #bootloader button.wos-tui-ab .wos-tui-ab-content {
           padding: 0 1.25ch;
         }
       }
@@ -233,17 +208,15 @@
     </main>
     <section id="bootloader" data-boot-state="post" aria-label="Waffle OS firmware">
       <div class="boot-frame">
-        <div class="boot-head">
-          <span class="boot-corner-l" aria-hidden="true"></span>
+        <div class="boot-topbar">
           <span class="boot-title">WAFFLE OS FIRMWARE</span>
-          <span class="boot-rule" aria-hidden="true"></span>
-          <span class="boot-corner-r" aria-hidden="true"></span>
+          <span class="boot-meta">WASM32-WASI</span>
         </div>
-        <div class="boot-body">
-          <p class="boot-kicker">WASM32-WASI</p>
+        <div class="boot-main">
+          <p class="boot-kicker">FIRMWARE POST</p>
           <p class="boot-note">Booting default target...</p>
         </div>
-        <div class="boot-foot">
+        <div class="boot-bottombar">
           <button type="button" class="wos-tui-ab" data-boot-trigger>
             <span class="wos-tui-ab-hotkey">F2</span>
             <span class="wos-tui-ab-content">BOOT MENU</span>

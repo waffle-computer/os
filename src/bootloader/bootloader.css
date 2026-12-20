@@ -1,7 +1,11 @@
 @import './wos/wos.css';
 
-#bootloader .wos-tui-cd-body > .wos-tui-card {
-  margin-top: calc(var(--theme-row) * 0.5);
+#bootloader .boot-main-inner {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--theme-row) * 0.75);
+  width: 100%;
+  max-width: 100%;
 }
 
 #bootloader .boot-list {
@@ -11,17 +15,17 @@
 }
 
 #bootloader .boot-meta-mobile {
-  margin: 0 0 calc(var(--theme-row) * 0.5);
+  margin: 0;
 }
 
 #bootloader .boot-caption {
-  margin: calc(var(--theme-row) * 0.5) 0 0;
+  margin: 0;
   color: var(--theme-text-muted);
 }
 
 #bootloader .boot-status {
   min-height: var(--theme-row);
-  margin: calc(var(--theme-row) * 0.5) 0 0;
+  margin: 0;
   color: var(--theme-text);
   overflow-wrap: anywhere;
 }
@@ -42,7 +46,7 @@
 }
 
 #bootloader .boot-diag-content {
-  margin: calc(var(--theme-row) * 0.25) 0 0;
+  margin: 0;
 }
 
 #bootloader .boot-diag-loading {
@@ -50,14 +54,21 @@
 }
 
 #bootloader .boot-diag-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--theme-row) 2ch;
+}
+
+#bootloader .boot-diag-groups .wos-tui-card {
   display: flex;
   flex-direction: column;
-  gap: calc(var(--theme-row) * 0.25);
+  min-width: 0;
 }
 
 #bootloader .boot-diag-groups .wos-tui-card-body {
-  padding-top: calc(var(--theme-row) * 0.25);
-  padding-bottom: calc(var(--theme-row) * 0.5);
+  flex: 1;
+  padding-top: calc(var(--theme-row) * 0.5);
+  padding-bottom: calc(var(--theme-row) * 0.75);
 }
 
 #bootloader .boot-diag-table {
@@ -70,17 +81,23 @@
 }
 
 #bootloader .boot-diag-table .wos-tui-td:nth-child(1) {
-  width: 23ch;
+  width: 22ch;
   color: var(--theme-text);
 }
 
 #bootloader .boot-diag-table .wos-tui-td:nth-child(2) {
-  width: 12ch;
+  width: 11ch;
   white-space: nowrap;
 }
 
 #bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
   color: var(--theme-text-muted);
+}
+
+@media (min-width: 960px) {
+  #bootloader .boot-diag-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 #bootloader .wos-tui-ali[data-selected='true'] .wos-tui-badge {

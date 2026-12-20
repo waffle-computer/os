@@ -18,14 +18,11 @@ import {
   AlertTone,
   BadgeTone,
   CardMode,
-  createActionBar,
   createActionButton,
   createAlertBanner,
   createBadge,
   createBlockLoader,
   createCard,
-  createCardDouble,
-  createDivider,
   createTable,
   type AlertToneValue,
   type BadgeToneValue,
@@ -83,6 +80,18 @@ function buildProbeBadge(doc: Document, probe: DiagnosticProbe): HTMLSpanElement
   const badge = createBadge(doc, probe.status, PROBE_BADGE_TONE[probe.status])
   badge.dataset[BootDataset.ProbeStatus] = probe.status
   return badge
+}
+
+function buildTopBar(doc: Document, metaText: string): HTMLElement {
+  const bar = doc.createElement('div')
+  bar.className = 'boot-topbar'
+  const title = doc.createElement('span')
+  title.className = 'boot-title'
+  title.textContent = 'WAFFLE OS FIRMWARE // DIAGNOSTICS'
+  const badge = createBadge(doc, metaText, BadgeTone.Neutral)
+  badge.classList.add('boot-meta-desktop')
+  bar.append(title, badge)
+  return bar
 }
 
 function buildSectionCard(doc: Document, section: DiagnosticSection): HTMLElement {
@@ -169,18 +178,21 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
   const backButton = buildActionControl(doc, DiagnosticsAction.Back, 'ESC', 'BACK')
   copyButton.disabled = true
 
-  const actionBar = createActionBar(doc, [copyButton, rerunButton, backButton])
-  const shellCard = createCardDouble(doc, {
-    title: 'WAFFLE OS FIRMWARE // DIAGNOSTICS',
-    mode: CardMode.Left,
-    meta: createBadge(doc, metaText, BadgeTone.Neutral),
-    metaClass: 'boot-meta-desktop',
-    children: [mobileMeta, content, status, createDivider(doc, true), actionBar],
-  })
+  const inner = doc.createElement('div')
+  inner.className = 'boot-main-inner'
+  inner.append(mobileMeta, content, status)
+
+  const main = doc.createElement('div')
+  main.className = 'boot-main'
+  main.append(inner)
+
+  const bottomBar = doc.createElement('div')
+  bottomBar.className = 'boot-bottombar'
+  bottomBar.append(copyButton, rerunButton, backButton)
 
   const frame = doc.createElement('div')
   frame.className = 'boot-frame'
-  frame.append(shellCard.root)
+  frame.append(buildTopBar(doc, metaText), main, bottomBar)
 
   function setStatus(text: string, tone: AlertToneValue = AlertTone.Ok): void {
     if (!text) {
