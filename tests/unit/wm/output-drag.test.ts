@@ -696,7 +696,7 @@ test('a viewport read that starts a new press keeps its strip still until releas
       return undefined
     },
   })
-  attach(h, SIDE)
+  const secondary = attach(h, SIDE)
   observe(h.doc)
   stage(h.doc, 10, 30)
   for (const id of [ID, 'next', 'third', 'fourth']) h.mount(addTerminal(id))
@@ -711,6 +711,10 @@ test('a viewport read that starts a new press keeps its strip still until releas
   h.doc.body.dispatchEvent(Object.assign(move, { screenX: 520, screenY: 100 }))
   expect(changed).toBe(true)
   expect(h.engine.focusedId).toBe('next')
+  h.clock.tick()
+  secondary.clock.tick()
+  expect(secondary.preview()).toBeNull()
+  expect(h.frameOf(ID).pointerCaptures).toEqual([])
   expect(h.held).toBeNull()
   const requested = h.engine.frame.get().outputs.get(MAIN_OUTPUT)!.scrollLeft!
   expect(requested).toBeGreaterThan(0)

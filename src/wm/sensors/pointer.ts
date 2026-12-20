@@ -85,7 +85,12 @@ export interface PointerWindows {
    * Picks up the window under the original registration at `press`, now at `pointer`; `null`
    * when it can't move where it is.
    */
-  lift(hit: PartHit, press: Point, pointer: DragPoint): HeldWindow | null
+  lift(
+    hit: PartHit,
+    press: Point,
+    pointer: DragPoint,
+    stillPressed: () => boolean,
+  ): HeldWindow | null
   /** The pointer is down in window `id`: what is under it stays there until `released`. */
   pressed(id: string): void
   /** The pointer is up, or the browser took it to pan with (`panned`). */
@@ -509,16 +514,12 @@ export class PointerSensor implements EventListenerObject {
     if (this.#windows.hit(hit.element) !== hit) return
     const tracked = this.#tracked
     const pressed = this.#pressed
-    const window = this.#windows.lift(hit, press, at)
+    // Both sampling the desktops and reporting pickup can replace this press.
+    const stillPressed = () =>
+      !this.#disposed && this.#tracked === tracked && this.#pressed === pressed && !this.#gesture
+    const window = this.#windows.lift(hit, press, at, stillPressed)
     if (!window?.held || this.#disposed) return
-    // A host callback can retire the role, end this press or start a new one.
-    if (
-      this.#tracked !== tracked ||
-      this.#pressed !== pressed ||
-      this.#gesture ||
-      this.#windows.hit(hit.element) !== hit
-    )
-      return window.putBack()
+    if (!stillPressed() || this.#windows.hit(hit.element) !== hit) return window.putBack()
     this.#gesture = {
       phase: GesturePhase.Held,
       pointerId,
@@ -568,12 +569,15 @@ export class PointerSensor implements EventListenerObject {
     this.#gesture = gesture
     commands.push(begin)
     this.#run(commands)
-    if (this.#gesture !== gesture) return false
-    if (!this.#engine.ownsResize(begin)) {
-      this.#gesture = null
-      return false
-    }
-    if (capture) this.#capture(capture, pointerId)
+    // A focus callback can queue the begin command for the engine's follow-up pass.
+    this.#engine.afterRun(() => {
+      if (!this.#engine.ownsResize(begin)) {
+        if (this.#gesture === gesture) this.#gesture = null
+        return
+      }
+      if (this.#gesture !== gesture) return this.#cancelResize(gesture)
+      if (capture) this.#capture(capture, pointerId)
+    })
     return this.#gesture === gesture
   }
 
@@ -692,6 +696,7 @@ export class PointerSensor implements EventListenerObject {
     const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture, event) : []
     const commands = ended.concat(this.#touchTitleFocus(event))
     if (commands.length > 0) this.#run(commands)
+    if (this.#gesture !== gesture) return
     if (gesture?.phase === GesturePhase.Pending) this.cancel()
     if (gesture?.phase === GesturePhase.Held) this.#drop(gesture, event)
   }
