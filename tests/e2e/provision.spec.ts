@@ -98,3 +98,56 @@ test('powering off cancels active archive inflation before the follower takes th
   await owner.evaluate((s) => s.installProgram('python'))
   await other.close()
 })
+
+// Queue a real page task at the first gzip write. Count the input already
+// consumed at delivery, independently of the speed of the browser or CDN.
+function observeInflation() {
+  const inflate = DecompressionStream
+  function observe(writer: WritableStreamDefaultWriter<BufferSource>) {
+    const write = writer.write.bind(writer)
+    let writes = 0
+    const channel = new MessageChannel()
+    channel.port1.onmessage = () => {
+      performance.mark('page-turn', { detail: writes })
+      channel.port1.close()
+      channel.port2.close()
+    }
+    writer.write = (bytes) => {
+      if (++writes === 1) channel.port2.postMessage(null)
+      return write(bytes)
+    }
+    const close = writer.close.bind(writer)
+    writer.close = () => {
+      performance.mark('gzip-close', { detail: writes })
+      return close()
+    }
+    return writer
+  }
+  class Observed extends inflate {
+    override get writable() {
+      const stream = super.writable
+      const getWriter = stream.getWriter.bind(stream)
+      stream.getWriter = () => observe(getWriter())
+      return stream
+    }
+  }
+  globalThis.DecompressionStream = Observed
+}
+
+test('the page can process tasks while the Python archive is still inflating', async ({ page }) => {
+  test.setTimeout(180_000)
+  await page.addInitScript(observeInflation)
+  await open(page)
+  const owner = await current(page)
+  await owner.evaluate((s) => s.installProgram('python'))
+  const [turn, total] = await page.evaluate(() =>
+    ['page-turn', 'gzip-close'].map((name) => {
+      const entries = performance.getEntriesByName(name, 'mark') as PerformanceMark[]
+      if (entries.length !== 1) throw new Error('Missing or repeated ' + name)
+      return entries[0]!.detail as number
+    }),
+  )
+  expect(turn).toBeGreaterThan(0)
+  expect(turn).toBeLessThan(total!)
+  await owner.evaluate((s) => s.close())
+})
