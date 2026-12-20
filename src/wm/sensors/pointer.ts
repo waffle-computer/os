@@ -411,7 +411,7 @@ export class PointerSensor implements EventListenerObject {
     if (isPrimaryPress(event) && this.#gestureOf(event.pointerId)) {
       const tracked = this.#tracked
       this.#releaseCapture()
-      this.cancel()
+      this.#lose(event.pointerId)
       if (this.#disposed || this.#tracked !== tracked || this.#gesture) return
       this.#release(event.pointerId, false)
       if (this.#disposed || this.#tracked !== tracked || this.#gesture) return

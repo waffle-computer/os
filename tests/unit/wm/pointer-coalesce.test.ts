@@ -529,15 +529,17 @@ test('detach keeps the height a client chose during a horizontal resize', () => 
 })
 
 describe('Ending a resize', () => {
-  function loseCapture() {
+  function loseCapture(buttons = 0) {
     const { h, seHandle } = createWmHarness()
     down(seHandle, 500, 400)
     clearLog(h.log)
     move(h, 513, 407)
-    const mouse = { pointerType: 'mouse', button: -1, buttons: 0 }
+    const mouse = { pointerType: 'mouse', button: -1, buttons }
     seHandle.dispatchEvent(
       new FakeEvent('lostpointercapture', { ...mouse, clientX: 520, clientY: 416 }),
     )
+    // Losing capture while pressed can leave the next down as the first evidence of release.
+    if (buttons) return { h, seHandle }
     const hover = new FakeEvent('pointermove', { ...mouse, clientX: 530, clientY: 422 })
     h.doc.body.dispatchEvent(hover)
     expect(hover.propagationStopped).toBe(true)
@@ -632,19 +634,22 @@ describe('Ending a resize', () => {
     },
   )
 
-  test('a new press settles the missed release and keeps its own capture', () => {
-    const { h, seHandle } = loseCapture()
-    down(seHandle, 600, 500)
-    expect(h.log.configures[0]).toMatchObject({
-      width: 413,
-      height: 307,
-      states: [WindowStateFlag.Activated],
-    })
-    expect(seHandle.pointerCaptures).toEqual([1])
-    clearLog(h.log)
-    h.clock.tick()
-    expect(h.engine.interacting).toBe(true)
-    up(h, 612, 519)
-    expectEnded(h, 412, 319)
-  })
+  test.each([0, 1])(
+    'a new press settles a missed release after capture loss with buttons=%i and keeps capture',
+    (buttons) => {
+      const { h, seHandle } = loseCapture(buttons)
+      down(seHandle, 600, 500)
+      expect(h.log.configures[0]).toMatchObject({
+        width: 413,
+        height: 307,
+        states: [WindowStateFlag.Activated],
+      })
+      expect(seHandle.pointerCaptures).toEqual([1])
+      clearLog(h.log)
+      h.clock.tick()
+      expect(h.engine.interacting).toBe(true)
+      up(h, 612, 519)
+      expectEnded(h, 412, 319)
+    },
+  )
 })
