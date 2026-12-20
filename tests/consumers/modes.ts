@@ -28,6 +28,16 @@ function moveButton(slot: HTMLElement, target: DesktopDestination, updates: () =
   }
 }
 
+function moveButtons(
+  slot: HTMLElement,
+  items: readonly DesktopDestination[] | undefined,
+  updates: () => number,
+) {
+  slot.replaceChildren()
+  if (!items) return
+  for (const target of items) moveButton(slot, target, updates)
+}
+
 export const modes: ModeParts = {
   topBar({ slot, bind }) {
     slot.setAttribute('role', 'toolbar')
@@ -55,11 +65,8 @@ export const modes: ModeParts = {
         title.textContent = model.title
         menu.hidden = Boolean(model.secondaryName)
         if (model.destinations !== destinations) {
-          moves.replaceChildren()
           destinations = model.destinations
-          for (const target of destinations ?? []) {
-            moveButton(moves, target, () => updates)
-          }
+          moveButtons(moves, destinations, () => updates)
         }
         menu.setAttribute('aria-expanded', String(model.launcherOpen))
         consoleButton.setAttribute('aria-pressed', String(model.panelOpen))
