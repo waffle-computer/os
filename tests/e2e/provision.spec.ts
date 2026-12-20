@@ -45,15 +45,14 @@ test('a follower finishes the install the leader powered off during library writ
   await halted(page)
   await ready(other)
   const successor = await current(other)
-  const result = await successor.evaluate(async (s) => {
+  const sentinel = await successor.evaluate(async (s) => {
     await s.installProgram('python')
-    return {
-      state: await s.status(),
-      sentinel: await s.runtime.filesystem.readText('/home/user/note'),
-    }
+    return s.runtime.filesystem.readText('/home/user/note')
   })
-  expect(result.state.pending).toBe(0)
-  expect(result.sentinel).toBe('handoff')
+  await expect
+    .poll(() => successor.evaluate((s) => s.status()), { timeout: 120_000 })
+    .toMatchObject({ pending: 0, failed: 0 })
+  expect(sentinel).toBe('handoff')
   await other.close()
 })
 

@@ -1,19 +1,40 @@
-import type { GraphicsSession, LazyPathRegistration, Runtime } from '@waffle-os/runtime'
+import type {
+  GraphicsSession,
+  LazyPathRegistration,
+  Runtime,
+  RuntimeNetwork,
+} from '@waffle-os/runtime'
 import type { Attempt } from './attempt'
 import type { Image, Manifest } from './catalog'
 import { PreviewDemos } from './demos'
 import type { HostCommandDelegate, StatusSnapshot } from './host-commands'
 import { HostControlServer, type InitLifecycleEvent } from './host-control'
 import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
-import type { ObserveLoad } from './load'
+import { SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import type { PendingPrograms } from './pending'
 import { Provisioner } from './provision'
+import { ShellReadiness } from './shell-startup'
 import { storageInfo } from './storage'
 import type { TerminalGeometry } from './terminal-io'
-import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
+import { openWaylandRuntime, type WaylandRuntimePort, type WaylandRuntimePrefetch } from './wayland'
 
 function ignore(): void {}
+
+function startRuntimeService<T>(open: () => Promise<T>): Promise<T> {
+  let pending: Promise<T>
+  try {
+    pending = open()
+  } catch (error) {
+    pending = Promise.reject(error)
+  }
+  void pending.catch(ignore)
+  return pending
+}
+
+export interface ServiceWarmup extends WaylandRuntimePrefetch {
+  cancel(): void
+}
 
 const SESSION_UNAVAILABLE = 'Session unavailable.'
 
@@ -80,12 +101,27 @@ export class GuestServices {
     )
   }
 
+  prepareServices(runtime: Runtime, signal: AbortSignal, observeLoad?: ObserveLoad): ServiceWarmup {
+    const control = new AbortController()
+    const warmupSignal = AbortSignal.any([signal, control.signal])
+    const network = startRuntimeService(() =>
+      observeLoad
+        ? observeLoad(SystemLoad.Network, () => runtime.network(), warmupSignal)
+        : runtime.network(),
+    )
+    return {
+      network,
+      cancel: () => control.abort(),
+    }
+  }
+
   async bootWayland(
     runtime: Runtime,
     signal: AbortSignal,
     observeLoad?: ObserveLoad,
+    prefetched?: WaylandRuntimePrefetch,
   ): Promise<GraphicsSession | undefined> {
-    const wayland = await openWaylandRuntime(runtime, signal, observeLoad)
+    const wayland = await openWaylandRuntime(runtime, signal, observeLoad, prefetched)
     this.waylandPort = wayland
     this.waylandOpening = Promise.resolve(wayland)
     return wayland.graphics().catch(() => undefined)
@@ -121,18 +157,25 @@ export class GuestServices {
     onLifecycleEvent: (event: InitLifecycleEvent) => void,
     onLifecycleDisconnected: () => void,
     signal: AbortSignal,
+    networkPromise?: Promise<RuntimeNetwork>,
   ): Promise<HostControlServer> {
     const hostControl = await HostControlServer.bind(
       runtime,
       { commands, onLifecycleEvent, onLifecycleDisconnected },
       signal,
+      networkPromise,
     )
     this.hostControlServer = hostControl
     return hostControl
   }
 
-  startBackgroundDownloads(): void {
-    this.image?.start()
+  scheduleBackgroundDownloads(ready: Promise<ShellReadiness>, eligible: () => boolean): void {
+    const provisioner = this.image
+    if (!provisioner || !eligible()) return
+    void ready.then((readiness) => {
+      if (readiness !== ShellReadiness.Ready || this.image !== provisioner || !eligible()) return
+      provisioner.start()
+    })
   }
 
   resume(): void {

@@ -38,6 +38,7 @@ export class Provisioner {
   private controller = new AbortController()
   private queue: Unit[] = []
   private active = 0
+  private activePriority = 0
   private complete: Payload[] = []
   private readonly demand = new Set<Demand>()
   private readonly payloadFetches = new Map<string, Promise<HydratedPayload>>()
@@ -111,7 +112,7 @@ export class Provisioner {
     const recovery = this.exclusive(async () => {
       signal.throwIfAborted()
       await settle(this.fs, this.record, signal)
-      if (!signal.aborted) this.scheduleMissing()
+      if (!signal.aborted && this.automatic) this.scheduleMissing()
     })
     this.track(
       recovery.catch((error) => {
@@ -137,10 +138,40 @@ export class Provisioner {
     this.queue.push(unit)
   }
   private scheduleMissing() {
+    if (!this.automatic) return
     for (const [unit, target] of this.pending) if (!target.failure) this.enqueue(unit, target)
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
+    this.promoteDemanded()
     this.schedule()
+  }
+  private promoteDemanded() {
+    if (!this.demand.size) return
+    const demanded: Unit[] = []
+    for (const { units, signal } of this.demand) {
+      if (signal.aborted) continue
+      demanded.push(...units)
+    }
+    if (demanded.length) this.promote(demanded)
+  }
+  private scheduleDemanded() {
+    let added = false
+    for (const { units, signal, requested } of this.demand) {
+      if (signal.aborted) continue
+      if (this.enqueueDemanded(units, requested)) added = true
+    }
+    if (added) this.schedule()
+  }
+  private enqueueDemanded(units: readonly Unit[], requested?: Target): boolean {
+    let added = false
+    for (const unit of units) {
+      const target = requested ?? this.pending.get(unit)
+      if (!target || target.filled || target.failure) continue
+      if (this.jobs.get(unit)?.has(target)) continue
+      this.enqueue(unit, target)
+      added = true
+    }
+    return added
   }
   async stop() {
     this.stopped = true
@@ -167,37 +198,57 @@ export class Provisioner {
     if (this.stopped || this.controller.signal.aborted) return
     while (this.queue.length && this.active < SLOTS) {
       if (this.priority && !PRIORITY.includes(this.queue[0]!.name)) break
+      const unit = this.queue.shift()!
       this.active++
-      this.track(this.download(this.queue.shift()!))
+      if (PRIORITY.includes(unit.name)) this.activePriority++
+      this.track(this.download(unit))
     }
     if (this.publishing) return
-    if (this.priority && !this.active && !this.complete.length) {
+    const priorityQueued = this.queue.length > 0 && PRIORITY.includes(this.queue[0]!.name)
+    if (
+      this.priority &&
+      !priorityQueued &&
+      !this.activePriority &&
+      !nextFill(this.complete, false)
+    ) {
       this.priority = false
       this.schedule()
       return
     }
     const oldest = nextFill(this.complete, !this.queue.length && !this.active)
-    if (!oldest) return
-    // After one bypass, pay back the oldest eligible fill, even under constant demand.
-    const next = this.oldestNext ? oldest : (this.demandedFill() ?? oldest)
-    this.oldestNext = next !== oldest
+    const demanded = this.demandedFill()
+    if (!oldest && !demanded) return
+    // After one bypass, pay back the oldest eligible fill when one exists, even under constant demand.
+    const next = oldest && (this.oldestNext || !demanded) ? oldest : (demanded ?? oldest)!
+    this.oldestNext = Boolean(oldest && next !== oldest)
     this.complete.splice(this.complete.indexOf(next), 1)
     this.publishing = true
     this.track(this.commit(next))
   }
-  private demandedFill() {
+  private demandedFill(): Payload | undefined {
     // Notification and scheduling share a turn. A failed or cancelled caller
     // may not have run its finally block yet.
+    let payloadMatch: Payload | undefined
     for (const { units, signal, requested } of this.demand) {
       if (signal.aborted || units.some((unit) => (requested ?? this.pending.get(unit))?.failure))
         continue
-      const ready = this.complete.find(({ unit, payloads }) => {
-        if (payloads?.length || !units.includes(unit)) return false
-        const target = requested ?? this.pending.get(unit)
-        return target && !target.filled && this.jobs.get(unit)?.has(target)
-      })
-      if (ready) return ready
+      const match = this.findDemandedComplete(units, requested)
+      if (!match) continue
+      if (!match.payloads?.length) return match
+      payloadMatch ??= match
     }
+    return payloadMatch
+  }
+  private findDemandedComplete(units: readonly Unit[], requested?: Target): Payload | undefined {
+    let payloadMatch: Payload | undefined
+    for (const item of this.complete) {
+      if (!units.includes(item.unit)) continue
+      const target = requested ?? this.pending.get(item.unit)
+      if (!target || target.filled || !this.jobs.get(item.unit)?.has(target)) continue
+      if (!item.payloads?.length) return item
+      payloadMatch ??= item
+    }
+    return payloadMatch
   }
   private missingPayloads(unit: Unit): readonly string[] {
     return unit.payloads.filter(
@@ -243,6 +294,7 @@ export class Provisioner {
       if (!signal.aborted) this.failJob(unit, error)
     } finally {
       this.active--
+      if (PRIORITY.includes(unit.name)) this.activePriority--
       this.notify()
       this.schedule()
     }
@@ -324,7 +376,8 @@ export class Provisioner {
       this.readyPayloads.delete(item.key)
       materialized.push(item.key)
     }
-    this.scheduleMissing()
+    if (this.automatic) this.scheduleMissing()
+    else this.scheduleDemanded()
     if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
     await settle(this.fs, this.record, signal, recheck)
@@ -377,7 +430,6 @@ export class Provisioner {
       this.controller = new AbortController()
       this.priority = false
     }
-    if (!this.automatic) this.start()
     for (const unit of units) {
       const target = requested ?? this.pending.get(unit)
       if (!target) continue

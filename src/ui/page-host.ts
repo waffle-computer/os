@@ -90,19 +90,26 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #terminals!: Terminals
   #starting?: Promise<void>
   #opening?: Promise<void>
+  #consoleReady?: Promise<void>
+  #consolePrepared = false
+  #updateOffered = false
+  #loading?: Promise<void>
   #closing?: Promise<void>
   #session: Session | undefined
   readonly #startup = new SessionStart(
     (session) => this.#open(session),
     (detail, reload) => {
+      if (this.#closing) return
       this.#discardInput()
       if (!reload) return this.#recovery.unavailable(detail)
+      this.#updateOffered = true
       this.#recovery.updated(detail, reload)
     },
     () => {
       this.#bar.cancelAll()
       return reloadPage()
     },
+    () => this.#awaitConsoleReady(),
   )
   #compositor: CompositorHost | undefined
   #compositorGeneration = 0
@@ -247,15 +254,44 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#starting = start.promise
     const opening = Promise.withResolvers<void>()
     this.#opening = opening.promise
+    void this.#opening.catch(() => {})
+    const consoleReady = this.#opening.then(
+      () => this.#prepareShell(),
+      async (error: unknown) => {
+        if (this.#updateOffered) return
+        const verifying = this.#startup.verifying
+        if (verifying && (await verifying)) return
+        this.#startup.dispose()
+        throw error
+      },
+    )
+    void consoleReady.catch(() => {})
+    this.#consoleReady = consoleReady
     void this.#openConsole().then(opening.resolve, opening.reject)
-    void this.#opening
-      .then(() => this.#load())
-      .then(start.resolve, async (error) => {
+    const loading = this.#startup.open()
+    void loading.catch(() => {})
+    this.#loading = loading
+    void Promise.all([consoleReady, loading]).then(
+      () => start.resolve(),
+      async (error: unknown) => {
         if (this.#closing) return start.resolve()
         await this.shutdown().catch(start.reject)
         start.reject(error)
-      })
+      },
+    )
     return start.promise
+  }
+
+  #prepareShell(): void {
+    if (this.#closing || this.#session || this.#updateOffered) return
+    this.#consolePrepared = true
+    this.#bar.cancelAll()
+    this.#awaitShell()
+  }
+
+  #awaitConsoleReady(): Promise<void> | void {
+    if (this.#consolePrepared) return
+    return this.#consoleReady
   }
 
   async #openConsole(): Promise<void> {
@@ -402,6 +438,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       }
     } finally {
       await this.#opening?.catch(() => {})
+      await this.#loading?.catch(() => {})
       this.#stopCompositor()
       if (this.#following) this.#terminals.leaveFollowing()
       this.#terminals?.disposeWindows()
@@ -417,7 +454,9 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     if (this.#closing || this.#session) return
     this.#bar.cancelAll()
     this.#awaitShell()
-    await this.#startup.open()
+    const loading = this.#startup.open()
+    this.#loading = loading
+    await loading
   }
 
   #open(session: Session): void {
@@ -639,7 +678,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #discardInput(): void {
     this.#binding?.keys?.endBoot()
     this.#activeBootId = undefined
-    this.#terminals.forgetFirst()
+    this.#terminals?.forgetFirst()
   }
 
   #stopping(): void {

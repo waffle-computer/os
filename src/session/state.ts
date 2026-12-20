@@ -1,5 +1,4 @@
 import type { VfsErrorCode } from '@waffle-os/runtime'
-import type { storageInfo } from './storage'
 
 export const Phase = {
   Booting: 'booting',
@@ -57,7 +56,6 @@ export interface State {
   readonly bootId?: number
   readonly message?: string
   readonly backend?: string
-  readonly storage?: Awaited<ReturnType<typeof storageInfo>>
   readonly saveError?: string
   readonly haltReason?: HaltReason
   readonly synced?: boolean

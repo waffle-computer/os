@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from 'bun:test'
 import type { PendingFile } from '@waffle-os/runtime'
 import { imagePath } from '../../src/session/catalog'
-import { rooted } from '../../src/session/disk'
+import { encode, rooted } from '../../src/session/disk'
+import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { programs } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
 
@@ -82,6 +83,8 @@ async function setup(failFirst = false) {
   }
   try {
     await session.open()
+    app.boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
+    await session.console.ready
     const files = await inventory(app, identities)
     await network.verify('grep', 'tail')
     await entered.promise

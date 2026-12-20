@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { open, current, test, closeSession, WorkspaceProfile } from './workspace'
+import { open, current, test, closeSession, TOTAL_PROGRAMS, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 import { command, runShellCapture, screen, submit } from './console'
@@ -25,11 +25,14 @@ test('warm OPFS remount needs no guest requests, even after clearing caches', as
   })
   await open(page)
   const owner = await current(page)
-  const initial = await owner.evaluate(async (s) => {
+  await owner.evaluate(async (s) => {
     await s.installProgram('python3')
     await s.runtime.filesystem.writeFile('/home/user/sentinel', 'kept')
-    return s.status()
   })
+  await expect
+    .poll(async () => (await owner.evaluate((s) => s.status())).installed, { timeout: 120_000 })
+    .toBe(TOTAL_PROGRAMS)
+  const initial = await owner.evaluate((s) => s.status())
   expect(initial.installed).toBe(initial.total)
   expect(repeated).toEqual([])
   const python = Array.from(requested).filter((url) => /\/python(?:\.wasm|-stdlib\.tgz)$/.test(url))

@@ -2,7 +2,15 @@ import { expect } from '@playwright/test'
 import { navigate } from './navigation'
 import { runLiveReplacement } from './live-replacement'
 import { promptConsumer, shellConsumer, switchPrompts } from './prompt-consumer'
-import { current, mirrorReady, open, ready, screen, test } from './workspace'
+import {
+  current,
+  mirrorReady,
+  open,
+  ready,
+  screen,
+  test,
+  workspaceAcquisitionState,
+} from './workspace'
 import { ShellMode } from '../../src/wm'
 import { Phase } from '../../src/ui'
 import { command, submit } from './console'
@@ -216,10 +224,12 @@ test('shutdown while loading the console releases its late view without acquirin
   await expect(page.getByText('Host stopped')).toBeVisible()
   await expect(page.locator('#terminal > *, .wos-wm')).toHaveCount(0)
   await expect(page.locator('#panic')).toBeHidden()
-  const acquired = await page.evaluate(() =>
-    performance
-      .getEntriesByType('resource')
-      .some((entry) => entry.name.includes('/assets/browser-')),
-  )
-  expect(acquired).toBe(false)
+  const workspaceState = await workspaceAcquisitionState(page)
+  expect(workspaceState).toEqual({
+    heldLocks: 0,
+    pendingLocks: 0,
+    attached: false,
+    phase: workspaceState.phase === null ? null : Phase.Closed,
+    bootId: 0,
+  })
 })

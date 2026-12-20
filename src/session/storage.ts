@@ -227,11 +227,13 @@ export async function prepare(
   runtime: Runtime,
   signal: AbortSignal,
   initial: () => HomeDefault | undefined,
+  onReady?: () => void,
 ) {
   const { filesystem } = runtime
   await filesystem.ready()
   signal.throwIfAborted()
   assertOpfs(filesystem)
+  onReady?.()
   const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()
   if (exists) return

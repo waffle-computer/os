@@ -1,0 +1,321 @@
+import { expect, mock, spyOn, test } from 'bun:test'
+import { FailedLoad } from '../../src/session/load'
+import type { Session } from '../../src/session/session'
+import { Phase } from '../../src/session/state'
+import { defaultParts } from '../../src/ui/defaults'
+import { createShellHost } from '../../src/ui/page-host'
+import { SessionStart } from '../../src/ui/session-start'
+import { Terminals } from '../../src/ui/terminals'
+import { ShellMode } from '../../src/wm'
+import {
+  createStubSession,
+  desktopPage,
+  openControlledFakeTerminal,
+  openFakeTerminal,
+  setFakeTerminalOpener,
+} from './fixtures/desktop'
+
+await mock.module('../../src/terminal/terminal', () => ({
+  openTerminal: openControlledFakeTerminal,
+}))
+
+const ConsoleScenario = {
+  PendingImport: 'while session import is still pending',
+  ResolvedImport: 'after fast session import already resolved',
+  RejectedImport: 'when fast session import also rejected',
+} as const
+
+const ShutdownScenario = {
+  FastResolved: 'during delayed console with fast resolved session import',
+  PendingLateReject: 'during delayed console with pending import that rejects late',
+  RejectedConsole: 'during delayed console that rejects alongside a rejecting import',
+} as const
+
+async function withUnhandledGuard<T>(run: () => Promise<T>): Promise<T> {
+  const unhandled: unknown[] = []
+  const listener = (reason: unknown) => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', listener)
+  try {
+    const result = await run()
+    await Promise.resolve()
+    await Bun.sleep(0)
+    expect(unhandled).toEqual([])
+    return result
+  } finally {
+    process.off('unhandledRejection', listener)
+  }
+}
+
+function createTrackedSession(events: string[]): Session {
+  return createStubSession(
+    { phase: Phase.Closed },
+    {
+      onResize: () => events.push('resize'),
+      onClose: () => events.push('close'),
+      onOpen: () => events.push('open'),
+    },
+  )
+}
+
+function delayedConsole(events: string[]) {
+  const gate = Promise.withResolvers<void>()
+  let disposed = 0
+  setFakeTerminalOpener(async (mount, port) => {
+    events.push('console-start')
+    await gate.promise
+    const view = await openFakeTerminal(mount, port)
+    events.push('console-ready')
+    const dispose = view.dispose.bind(view)
+    return {
+      ...view,
+      dispose() {
+        disposed++
+        events.push('console-dispose')
+        dispose()
+      },
+    }
+  })
+  return {
+    resolve: () => gate.resolve(),
+    reject: (error: unknown) => gate.reject(error),
+    get disposed() {
+      return disposed
+    },
+  }
+}
+
+function spySessionLoad(load: (signal: AbortSignal) => Promise<Session>) {
+  const open = SessionStart.prototype.open
+  const spy = spyOn(SessionStart.prototype, 'open')
+  spy.mockImplementation(function (this: SessionStart) {
+    return open.call(this, load)
+  })
+  return spy
+}
+
+function startDelayedHost(
+  load: (ctx: {
+    readonly events: string[]
+    readonly session: Session
+    readonly pendingImport: PromiseWithResolvers<Session>
+  }) => Promise<Session>,
+) {
+  const events: string[] = []
+  const page = desktopPage()
+  const session = createTrackedSession(events)
+  const consoleGate = delayedConsole(events)
+  const pendingImport = Promise.withResolvers<Session>()
+  const loadSpy = spySessionLoad(() => load({ events, session, pendingImport }))
+  const host = createShellHost({ roots: page.roots, mode: ShellMode.Console })
+  host.attach(page.slots, defaultParts)
+  const starting = host.start()
+  return {
+    events,
+    page,
+    session,
+    consoleGate,
+    pendingImport,
+    host,
+    starting,
+    async cleanup() {
+      consoleGate.resolve()
+      pendingImport.resolve(session)
+      await host.shutdown()
+      loadSpy.mockRestore()
+      setFakeTerminalOpener()
+    },
+  }
+}
+
+test('delayed console overlaps session import and waits before awaitShell and connectSession', async () => {
+  await withUnhandledGuard(async () => {
+    let loadCalls = 0
+    const originalAwaitFirst = Terminals.prototype.awaitFirst
+    let eventsRef: string[] = []
+    const awaitFirstSpy = spyOn(Terminals.prototype, 'awaitFirst').mockImplementation(function (
+      this: Terminals,
+    ) {
+      eventsRef.push('awaitFirst')
+      return originalAwaitFirst.call(this)
+    })
+    const ctx = startDelayedHost(async ({ events, session }) => {
+      eventsRef = events
+      loadCalls++
+      events.push('import-resolved')
+      return session
+    })
+    try {
+      // Import starts concurrently before console initialization finishes.
+      expect(loadCalls).toBe(1)
+      await Promise.resolve()
+      await Bun.sleep(0)
+      expect(ctx.events).toEqual(['console-start', 'import-resolved'])
+      expect(ctx.session.onChange).toBeUndefined()
+
+      ctx.consoleGate.resolve()
+      await ctx.starting
+      expect(ctx.events).toEqual([
+        'console-start',
+        'import-resolved',
+        'console-ready',
+        'awaitFirst',
+        'resize',
+        'open',
+      ])
+      expect(ctx.session.onChange).toBeDefined()
+    } finally {
+      await ctx.cleanup()
+      awaitFirstSpy.mockRestore()
+    }
+  })
+})
+
+test('delayed console observes fast session import failure immediately and defers banner until console opens', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(async ({ events }) => {
+      events.push('import-rejected')
+      throw new Error('Cross-origin isolation missing')
+    })
+    try {
+      await Promise.resolve()
+      await Bun.sleep(0)
+      expect(ctx.events).toEqual(['console-start', 'import-rejected'])
+
+      ctx.consoleGate.resolve()
+      await ctx.starting
+      expect(ctx.events).toEqual(['console-start', 'import-rejected', 'console-ready'])
+      expect(ctx.page.button()?.textContent).toBe('Retry')
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test.each(Object.values(ConsoleScenario))(
+  'rejected console initialization settles immediately with no terminals dereference %s',
+  async (scenario) => {
+    await withUnhandledGuard(async () => {
+      const ctx = startDelayedHost(async ({ events, session, pendingImport }) => {
+        events.push('import-start')
+        if (scenario === ConsoleScenario.ResolvedImport) return session
+        if (scenario === ConsoleScenario.RejectedImport) throw new Error('Import failed early')
+        return pendingImport.promise
+      })
+      try {
+        await Promise.resolve()
+        await Bun.sleep(0)
+        ctx.consoleGate.reject(new Error('Ghostty init failed'))
+        await expect(ctx.starting).rejects.toThrow('Ghostty init failed')
+        expect(ctx.session.onChange).toBeUndefined()
+        expect(ctx.events).not.toContain('resize')
+        expect(ctx.events).not.toContain('open')
+        expect(ctx.host.signal.aborted).toBe(true)
+        expect(ctx.page.roots.terminal.querySelector('textarea')).toBeNull()
+        // Late rejection on an abandoned pending import must still be observed cleanly.
+        if (scenario === ConsoleScenario.PendingImport) {
+          ctx.pendingImport.reject(new Error('Late import rejection'))
+        }
+      } finally {
+        await ctx.cleanup()
+      }
+    })
+  },
+)
+
+test.each(Object.values(ShutdownScenario))(
+  'shutdown() mid-flight settles cleanly without connecting session %s',
+  async (scenario) => {
+    await withUnhandledGuard(async () => {
+      const ctx = startDelayedHost(async ({ events, session, pendingImport }) => {
+        events.push('import-start')
+        if (scenario === ShutdownScenario.FastResolved) return session
+        return pendingImport.promise
+      })
+      try {
+        await Promise.resolve()
+        await Bun.sleep(0)
+        const closing = ctx.host.shutdown()
+        if (scenario === ShutdownScenario.RejectedConsole) {
+          ctx.consoleGate.reject(new Error('Console failed after shutdown'))
+          ctx.pendingImport.reject(new Error('Import failed after shutdown'))
+        } else {
+          ctx.consoleGate.resolve()
+        }
+        await Promise.all([closing, ctx.starting])
+        if (scenario === ShutdownScenario.PendingLateReject) {
+          ctx.pendingImport.reject(new Error('Import rejected after shutdown settled'))
+        }
+        if (scenario !== ShutdownScenario.RejectedConsole) {
+          expect(ctx.consoleGate.disposed).toBe(1)
+        }
+        expect(ctx.session.onChange).toBeUndefined()
+        expect(ctx.events).not.toContain('resize')
+        expect(ctx.events).not.toContain('open')
+        expect(ctx.host.signal.aborted).toBe(true)
+      } finally {
+        await ctx.cleanup()
+      }
+    })
+  },
+)
+
+test('verified FailedLoad shows Reload immediately and survives late console completion', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(async ({ events }) => {
+      events.push('import-failed-load')
+      throw new FailedLoad(
+        new Error('Failed to fetch dynamically imported module'),
+        Promise.resolve(true),
+      )
+    })
+    try {
+      await Promise.resolve()
+      await Bun.sleep(0)
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+
+      ctx.consoleGate.resolve()
+      await ctx.starting
+      expect(ctx.events).toEqual(['console-start', 'import-failed-load', 'console-ready'])
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+      expect(ctx.host.signal.aborted).toBe(false)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+async function runFailedLoadWithConsoleRejection(verifiedResult: boolean): Promise<void> {
+  const verified = Promise.withResolvers<boolean>()
+  const ctx = startDelayedHost(async ({ events }) => {
+    events.push('import-failed-load')
+    throw new FailedLoad(new Error('Stale bundle chunk'), verified.promise)
+  })
+  try {
+    await Promise.resolve()
+    await Bun.sleep(0)
+    ctx.consoleGate.reject(new Error('Ghostty init failed'))
+    await Promise.resolve()
+    await Bun.sleep(0)
+    expect(ctx.host.signal.aborted).toBe(false)
+
+    verified.resolve(verifiedResult)
+    if (verifiedResult) {
+      await ctx.starting
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+      expect(ctx.host.signal.aborted).toBe(false)
+      return
+    }
+    await expect(ctx.starting).rejects.toThrow('Ghostty init failed')
+    expect(ctx.host.signal.aborted).toBe(true)
+  } finally {
+    verified.resolve(false)
+    await ctx.cleanup()
+  }
+}
+
+test.each([true, false])(
+  'FailedLoad with console rejection during verification settles cleanly (verified=%s)',
+  (verifiedResult) => withUnhandledGuard(() => runFailedLoadWithConsoleRejection(verifiedResult)),
+)

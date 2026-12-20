@@ -3,6 +3,7 @@ import { Errno } from '@waffle-os/runtime'
 import { imagePath, PYTHON, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
+import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import type { fixture } from './fixture'
 import {
@@ -191,13 +192,22 @@ function holdStage(fs: ReturnType<typeof fixture>['fs']) {
   return { reached: reached.promise, release: release.resolve }
 }
 
+const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
+
+async function reopenHoldingStage() {
+  const moved = await moveGrep(false)
+  await moved.session.close()
+  const hold = holdStage(moved.fs)
+  await moved.session.open()
+  moved.boots.at(-1)!.consoleHandle.pushOutput(PROMPT)
+  await moved.session.console.ready
+  await hold.reached
+  return { ...moved, hold }
+}
+
 test('a moved request shares the active download, with independent identity checks and cancellation', async () => {
-  const { session, platform, fs, disk, file, pendingCalls } = await moveGrep(false)
-  await session.close()
-  const hold = holdStage(fs)
+  const { session, platform, disk, file, pendingCalls, hold } = await reopenHoldingStage()
   try {
-    await session.open()
-    await hold.reached
     // A second download would now fail.
     platform.image.urls.grep = FAILED
     const { handler } = pendingCalls.at(-1)!
@@ -223,12 +233,8 @@ test('a moved request shares the active download, with independent identity chec
 })
 
 test('replacing a moved inode mid-fill cannot redirect its bytes or fail the selected install', async () => {
-  const { session, fs, disk, file, pendingCalls } = await moveGrep(false)
-  await session.close()
-  const hold = holdStage(fs)
+  const { session, disk, file, pendingCalls, hold } = await reopenHoldingStage()
   try {
-    await session.open()
-    await hold.reached
     const request = pendingCalls
       .at(-1)!
       .handler(file, signal)

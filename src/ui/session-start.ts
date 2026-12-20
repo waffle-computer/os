@@ -16,33 +16,103 @@ export async function loadSession(
   return module.session
 }
 
+function waitGate(gate: Promise<void>, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) {
+    void gate.catch(() => {})
+    return Promise.resolve(false)
+  }
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => resolve(false)
+    signal.addEventListener('abort', onAbort, { once: true })
+    gate.then(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(!signal.aborted)
+      },
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(false)
+      },
+    )
+  })
+}
+
 /** The page owns one pending import or navigation, even as its buttons are replaced. */
 export class SessionStart {
   #opening?: AbortController
+  #verifying?: Promise<boolean>
+
+  get verifying(): Promise<boolean> | undefined {
+    return this.#verifying
+  }
 
   constructor(
     private readonly ready: (session: Session) => void,
     private readonly failed: (message: string, reload?: () => void) => void,
     private readonly navigate: () => Promise<never>,
+    private readonly beforeDeliver?: () => Promise<void> | void,
   ) {}
 
-  async open(load: (signal: AbortSignal) => Promise<Session> = loadSession): Promise<void> {
+  open(load: (signal: AbortSignal) => Promise<Session> = loadSession): Promise<void> {
     const signal = this.#replace()
+    const done = Promise.withResolvers<void>()
+    const onAbort = () => done.resolve()
+    signal.addEventListener('abort', onAbort, { once: true })
+    this.#run(load, signal).then(
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        done.resolve()
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        if (signal.aborted) {
+          done.resolve()
+          return
+        }
+        done.reject(error)
+      },
+    )
+    return done.promise
+  }
+
+  async #run(load: (signal: AbortSignal) => Promise<Session>, signal: AbortSignal): Promise<void> {
     let session: Session
     try {
       session = await load(signal)
     } catch (cause) {
-      if (signal.aborted) return
-      const error = cause instanceof FailedLoad ? cause.error : cause
-      const verified = cause instanceof FailedLoad && (await cause.verified)
-      if (signal.aborted) return
-      if (verified) this.#offer(signal, describe(error))
-      else this.failed(sentences(describe(error), LOAD_HINT))
+      await this.#handleFailure(cause, signal)
       return
     }
     if (signal.aborted) return
-    this.#opening = undefined
+    const gate = this.beforeDeliver?.()
+    if (gate && !(await waitGate(gate, signal))) return
+    if (signal.aborted) return
+    if (this.#opening?.signal === signal) this.#opening = undefined
     this.ready(session)
+  }
+
+  async #handleFailure(cause: unknown, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return
+    const error = cause instanceof FailedLoad ? cause.error : cause
+    let verified = false
+    if (cause instanceof FailedLoad) {
+      const check = cause.verified.catch(() => false)
+      this.#verifying = check
+      try {
+        verified = await check
+      } finally {
+        if (this.#verifying === check) this.#verifying = undefined
+      }
+    }
+    if (signal.aborted) return
+    if (verified) {
+      this.#offer(signal, describe(error))
+      return
+    }
+    const gate = this.beforeDeliver?.()
+    if (gate && !(await waitGate(gate, signal))) return
+    if (signal.aborted) return
+    this.failed(sentences(describe(error), LOAD_HINT))
   }
 
   dispose(): void {
