@@ -603,23 +603,34 @@ describe('Ending a resize', () => {
     h.abort.abort()
   })
 
-  test.each(['frame', 'release'])('a press inside the final %s keeps its capture', (end) => {
-    const { h, seHandle } = loseCapture()
-    let pressed = false
-    h.engine.frame.subscribe((frame) => {
-      if (pressed || frame.windows.get('wl-1')!.interacting) return
-      pressed = true
-      down(seHandle, 600, 500)
-    }, h.abort.signal)
-    if (end === 'release') up(h, 535, 425)
-    h.clock.tick()
-    expect(pressed).toBe(true)
-    expect(h.engine.interacting).toBe(true)
-    expect(seHandle.pointerCaptures).toEqual([1])
-    clearLog(h.log)
-    up(h, 612, 519)
-    expectEnded(h, 412, 319)
-  })
+  test.each(['frame', 'release', 'press'])(
+    'a resize started during cleanup by %s keeps its capture',
+    (end) => {
+      const { h, seHandle } = loseCapture()
+      let pressed = false
+      h.engine.frame.subscribe((frame) => {
+        if (pressed || frame.windows.get('wl-1')!.interacting) return
+        pressed = true
+        down(seHandle, 600, 500)
+      }, h.abort.signal)
+      if (end === 'release') up(h, 535, 425)
+      if (end === 'press') down(seHandle, 615, 530)
+      h.clock.tick()
+      expect(pressed).toBe(true)
+      expect(h.engine.interacting).toBe(true)
+      expect(seHandle.pointerCaptures).toEqual([1])
+      clearLog(h.log)
+      const release = new FakeEvent('pointerup', {
+        pointerType: 'mouse',
+        clientX: 612,
+        clientY: 519,
+      })
+      seHandle.dispatchEvent(release)
+      expect(release.propagationStopped).toBe(true)
+      expect(seHandle.pointerCaptures).toEqual([])
+      expectEnded(h, 412, 319)
+    },
+  )
 
   test('a new press settles the missed release and keeps its own capture', () => {
     const { h, seHandle } = loseCapture()

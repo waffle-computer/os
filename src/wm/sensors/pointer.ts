@@ -391,8 +391,9 @@ export class PointerSensor implements EventListenerObject {
 
   #onDown(event: PointerEvent): void {
     if (this.#awaitingRelease(event.pointerId)) {
+      const previous = this.#tracked
       this.#lose(event.pointerId)
-      if (this.#disposed) return
+      if (this.#disposed || this.#tracked !== previous || this.#gesture) return
     }
     if (isSecondButton(event)) {
       if (this.#grab?.pointerId === event.pointerId) event.stopPropagation()
