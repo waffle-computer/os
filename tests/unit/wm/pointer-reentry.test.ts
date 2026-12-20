@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { LayoutMode, MAIN_OUTPUT, WmCommandKind } from '../../../src/wm'
 import { FakeEvent } from './fake-dom'
-import { addWayland, createViews, type ViewHarness } from './harness'
+import { addTerminal, addWayland, clearLog, createViews, type ViewHarness } from './harness'
 
 const ID = 'client'
 const OTHER = 'other'
@@ -83,3 +83,35 @@ test('putting back an interrupted pickup leaves the strip under the new press', 
   expect(layer.scrollLeft).toBe(requested)
   h.abort.abort()
 })
+
+test.each(['tap', 'hold'])(
+  'a title %s cannot retire the resize started by its focus callback',
+  (kind) => {
+    const h = createViews({ layout: LayoutMode.Floating })
+    h.mount(addTerminal(ID))
+    h.mount(addWayland(OTHER, { width: 400, height: 300 }))
+    h.engine.run([{ kind: WmCommandKind.Focus, id: OTHER }])
+    h.engine.frame.flush()
+    const title = h.part(ID, 'wos-win-bar')
+    const edge = h.part(OTHER, 'wos-resize-se')
+    title.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+    if (kind === 'hold') h.doc.defaultView.runTimers()
+    expect(h.held).toBe(kind === 'hold' ? ID : null)
+    let replaced = false
+    h.engine.frame.subscribe(() => {
+      if (replaced || h.engine.focusedId !== ID) return
+      replaced = true
+      edge.dispatchEvent(mouse('pointerdown', 500))
+    }, h.abort.signal)
+    title.dispatchEvent(new FakeEvent('pointerup', { pointerType: 'touch' }))
+    expect(replaced).toBe(true)
+    expect(edge.pointerCaptures).toEqual([1])
+    expect(h.engine.interacting).toBe(true)
+    clearLog(h.log)
+    edge.dispatchEvent(mouse('pointerup', 535))
+    expect(h.engine.interacting).toBe(false)
+    expect(edge.pointerCaptures).toEqual([])
+    expect(h.log.configures).toMatchObject([{ id: OTHER, width: 435, height: 300 }])
+    h.abort.abort()
+  },
+)
