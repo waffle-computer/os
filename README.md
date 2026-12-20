@@ -15,6 +15,8 @@ If the browser cannot open storage, your files may still be there. Close the sit
 
 The first boot installs commands in the background. Try `ls` or `python3 -c 'print(42)'`. A command waits for its files. Ctrl+C cancels the wait. Later boots reuse installed files from OPFS.
 
+Run `btop` to see CPU activity and running processes. Press `q` to return to the shell. New workspaces start with settings in `~/.config/btop/btop.conf`. Upgrades leave existing homes alone, including settings you edited or deleted.
+
 Use `pkg list` to see what is installed and `pkg install NAME` to retry a download. After an upgrade, `status` shows where to find any saved system edits. Copy what you want into home before running `pkg clean`.
 
 Waffle OS runs in one tab at a time. When another tab takes over, it restarts Waffle OS from the saved disk. The previous tab can stay open. Use `save` to checkpoint files and `exit` to close the workspace. The `reset` command removes everything in `/home/user` after confirmation. It keeps the installed programs.

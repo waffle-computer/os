@@ -11,6 +11,7 @@ import {
   current,
   type Fixture,
   loaded,
+  open,
   ready,
   reset,
   sessionState,
@@ -23,7 +24,7 @@ const CONFIG = '.config'
 const DIRECTORY = `${CONFIG}/btop`
 const PROFILE: HomeDefault = {
   path: `${DIRECTORY}/btop.conf`,
-  text: '# test profile\nupdate_ms = 2500\n',
+  text: 'shown_boxes = "cpu proc"\nproc_mem_bytes = True\nshow_disks = False\nshow_cpu_freq = False\n',
 }
 const GUEST = { uid: 1000, gid: 1000 }
 const SELECTED = 'test:profile-selected'
@@ -31,8 +32,8 @@ const SELECTED = 'test:profile-selected'
 test.describe.configure({ timeout: 180_000 })
 
 // The session takes a shared site lock before it creates a runtime. Hold it exclusively until
-// the built page has loaded its own session and we have supplied the optional image field.
-async function openWithProfile(page: Page, profile: HomeDefault | undefined) {
+// the built page has loaded its own session, then simulate a previous image without defaults.
+async function openWithoutProfile(page: Page) {
   const gate = await page.addInitScript((event) => {
     const selected = Promise.withResolvers<void>()
     window.addEventListener(event, () => selected.resolve(), { once: true })
@@ -42,10 +43,10 @@ async function openWithProfile(page: Page, profile: HomeDefault | undefined) {
     await navigate(page, shellUrl('/', ShellMode.Console))
     await loaded(page)
     const owner = await current(page)
-    await owner.evaluate(({ platform, runtime }, homeDefault) => {
+    await owner.evaluate(({ platform, runtime }) => {
       if (runtime) throw new Error('Runtime started before image selection')
-      platform.image = { ...platform.image, homeDefault }
-    }, profile)
+      platform.image = { ...platform.image, homeDefault: undefined }
+    })
   } finally {
     await gate.dispose()
     await page.evaluate((event) => window.dispatchEvent(new Event(event)), SELECTED)
@@ -82,7 +83,7 @@ test('a fresh home gets one private, guest-editable profile without downloading 
     if (url.origin === RELEASE_ORIGIN || /home-defaults|btop\.conf/.test(url.pathname))
       requests.push(url.href)
   })
-  await openWithProfile(page, PROFILE)
+  await open(page)
   const owner = await current(page)
   const allowed = await owner.evaluate(({ platform: { image } }) =>
     Object.values(image.urls).concat(image.archiveUrl),
@@ -95,8 +96,12 @@ test('a fresh home gets one private, guest-editable profile without downloading 
     directory,
     { ...GUEST, kind: Kind.File, mode: 0o600 },
   ])
-  const edit = `cat ${PROFILE.path} && echo edited > ${PROFILE.path}`
-  expect(await runShellCapture(page, edit)).toEqual({ code: 0, stdout: PROFILE.text, stderr: '' })
+  const edit = `command -v btop && cat ${PROFILE.path} && echo edited > ${PROFILE.path}`
+  expect(await runShellCapture(page, edit)).toEqual({
+    code: 0,
+    stdout: `/usr/bin/btop\n${PROFILE.text}`,
+    stderr: '',
+  })
   const { bootId } = await sessionState(page)
   await submit(page, 'reboot')
   await waitForReboot(page, bootId)
@@ -109,7 +114,7 @@ test('a fresh home gets one private, guest-editable profile without downloading 
 
   // Start a new document so even an ordinary, unpinned startup sees the deletion.
   await closeSession(page)
-  await openWithProfile(page, PROFILE)
+  await open(page)
   const reopened = await current(page)
   expect(
     await reopened.evaluate(
@@ -122,7 +127,7 @@ test('a fresh home gets one private, guest-editable profile without downloading 
 test('selecting a profile later leaves an existing home and its XDG choice alone', async ({
   page,
 }) => {
-  await openWithProfile(page, undefined)
+  await openWithoutProfile(page)
   const setup = [
     `echo 'export XDG_CONFIG_HOME="$HOME/custom"' > .bashrc`,
     'mkdir -p custom/btop',
@@ -130,7 +135,7 @@ test('selecting a profile later leaves an existing home and its XDG choice alone
   ]
   expect((await runShellCapture(page, setup.join(' && '))).code).toBe(0)
   await closeSession(page)
-  await openWithProfile(page, PROFILE)
+  await open(page)
   const read = `echo "$XDG_CONFIG_HOME" && cat "$XDG_CONFIG_HOME/btop/btop.conf" && test ! -e ${CONFIG}`
   expect(await runShellCapture(page, read)).toEqual({
     code: 0,
@@ -142,7 +147,7 @@ test('selecting a profile later leaves an existing home and its XDG choice alone
 test('confirmed reset leaves the replacement home empty even with a profile selected', async ({
   page,
 }) => {
-  await openWithProfile(page, PROFILE)
+  await open(page)
   const owner = await current(page)
   const files = () => owner.evaluate((s, path) => s.runtime.filesystem.listFiles(path), HOME)
   expect(await files()).toEqual([`${HOME}/${PROFILE.path}`])
