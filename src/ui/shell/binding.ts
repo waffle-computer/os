@@ -54,9 +54,12 @@ export class ShellBinding {
     this.#enabled = true
   }
 
-  constructor(readonly slots: ShellSlots) {}
+  constructor(
+    readonly slots: ShellSlots,
+    readonly parts: ShellParts,
+  ) {}
 
-  mount(options: ShellOptions, parts: ShellParts, page: Presentation): void {
+  mount(options: ShellOptions, page: Presentation): void {
     const { signal, slots } = this
     const { main, stage } = options.roots
     const { wm, status, bar } = page
@@ -66,10 +69,17 @@ export class ShellBinding {
     const covered = row.hasAttribute('data-covered')
     const state = main.dataset.keys
     const previous = slots.status.textContent
-    const keys = new TouchKeys(row, main, () => (this.enabled ? page.target() : undefined))
+    const styled = row.hasAttribute('data-wos-touch')
+    const keys = new TouchKeys(
+      row,
+      main,
+      () => (this.enabled ? page.target() : undefined),
+      signal,
+      page.fail,
+    )
     this.keys = keys
     this.#releaseRow = () => {
-      keys.dispose()
+      row.toggleAttribute('data-wos-touch', styled)
       row.hidden = hidden
       row.inert = inert
       row.toggleAttribute('data-covered', covered)
@@ -77,10 +87,13 @@ export class ShellBinding {
       else main.dataset.keys = state
       slots.status.textContent = previous
     }
-    const { prompts, frame: build, ...windows } = parts
+    row.toggleAttribute('data-wos-touch', true)
+    keys.mount(this.parts.touchKeys)
+    signal.throwIfAborted()
+    const { prompts, frame: build, dragHint, picker } = this.parts
     const frame = this.#frameBuilder(build, page)
     const pageKeys = options.pageKeys ?? false
-    wm.present({ ...windows, frame, footer: keys, inputRoots: [main], pageKeys }, signal)
+    wm.present({ dragHint, picker, frame, footer: keys, inputRoots: [main], pageKeys }, signal)
     prompts(
       {
         status,

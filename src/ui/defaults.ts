@@ -1,3 +1,8 @@
+import type { TouchKeysBuilder } from './accessory'
+import { noControls } from './shell/controls'
+import { defaultLauncher } from './shell/default-launcher'
+import { defaultTopBar } from './shell/top-bar'
+import type { ConsoleBuilder, ConsolePanelBuilder, EmptyHintBuilder } from './shell/parts'
 import { defaultWindowParts } from '../wm/defaults'
 import type { ShellParts } from './host'
 import type { BannerAction } from './confirm-bar'
@@ -68,4 +73,68 @@ export const defaultPrompts: PromptPresentation = (context, signal) => {
   }, signal)
 }
 
-export const defaultParts: ShellParts = { ...defaultWindowParts, prompts: defaultPrompts }
+export { defaultLauncher, defaultTopBar }
+
+export const defaultEmptyHint: EmptyHintBuilder = ({ slot, bind }) => {
+  slot.className = 'wos-desktop-hint'
+  const doc = slot.ownerDocument
+  const text = doc.createElement('p')
+  text.textContent = 'No windows open'
+  const open = doc.createElement('button')
+  open.type = 'button'
+  open.className = 'wos-btn'
+  open.textContent = 'New terminal'
+  slot.append(text, open)
+  bind.newTerminal(open)
+  return { update() {}, dispose: () => slot.replaceChildren() }
+}
+
+// The stock desktop puts its toggle in the bar. Both console placements leave the grid clear.
+export const defaultConsolePanel: ConsolePanelBuilder = noControls
+export const defaultConsoleMode: ConsoleBuilder = noControls
+
+const keys = [
+  ['Esc', 'Escape'],
+  ['Tab', 'Tab'],
+  ['Ctrl'],
+  ['Ctrl-C', 'KeyC', true],
+  ['Ctrl-D', 'KeyD', true],
+  ['↑', 'ArrowUp'],
+  ['↓', 'ArrowDown'],
+  ['←', 'ArrowLeft'],
+  ['→', 'ArrowRight'],
+] as const
+
+export const defaultTouchKeys: TouchKeysBuilder = ({ slot, bind }) => {
+  const doc = slot.ownerDocument
+  slot.style.display = 'contents'
+  for (const [label, code, control] of keys) {
+    const button = doc.createElement('button')
+    button.type = 'button'
+    button.textContent = label
+    slot.append(button)
+    if (code) bind.key(button, code, { control })
+    else bind.control(button)
+  }
+  return {
+    picture() {
+      const picture = doc.createElement('div')
+      picture.className = 'touch-keys'
+      picture.append(slot.cloneNode(true))
+      picture.style.translate = `${-slot.parentElement!.scrollLeft}px`
+      return picture
+    },
+    dispose: () => slot.replaceChildren(),
+  }
+}
+
+export const defaultParts: ShellParts = {
+  touchKeys: defaultTouchKeys,
+  ...defaultWindowParts,
+  prompts: defaultPrompts,
+  topBar: defaultTopBar,
+  launcher: defaultLauncher,
+  emptyHint: defaultEmptyHint,
+  consolePanel: defaultConsolePanel,
+  consoleMode: defaultConsoleMode,
+}

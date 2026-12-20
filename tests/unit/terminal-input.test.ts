@@ -5,6 +5,8 @@ import { connectInput, routeInput } from '../../src/terminal/input'
 import type { TypedInput } from '../../src/terminal/key-input'
 import { EarlyField } from '../../src/ui/early-field'
 import { EarlyInput } from '../../src/ui/early-input'
+import { TouchKeys, type KeyTarget, type TouchKeysBuilder } from '../../src/ui/accessory'
+import type { WmFrame } from '../../src/wm'
 import { FakeDocument, FakeEvent } from './wm/fake-dom'
 
 const bytes = (text: string) => new TextEncoder().encode(text)
@@ -129,4 +131,99 @@ test('retire a pre-console press, paste and composition without losing accepted 
     { type: 'key', input: { code: 'Enter' } },
     { type: 'text', data: 'new' },
   ])
+})
+
+test('printable touch keys carry the layout character to Ghostty before and after opening', async () => {
+  const { port, calls } = setup(true)
+  const doc = new FakeDocument()
+  const mount = doc.createElement('div') as unknown as HTMLElement
+  const field = new EarlyField(mount, new EarlyInput())
+  const session = await TerminalSession.create()
+  const terminal = host(session, doc)
+  const view = connectInput(terminal as unknown as Terminal, { ...port, controlChanged() {} })
+  try {
+    field.keys.press('Slash', false, '/')
+    field.keys.press('KeyQ', false, 'a')
+    field.handTo(view)
+    view.keys.press('Slash', false, '/')
+    view.keys.press('KeyQ', false, 'a')
+    expect(calls).toEqual(['input /', 'input a', 'input /', 'input a'])
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
+})
+
+function chordButtons(buttons: HTMLButtonElement[]): TouchKeysBuilder {
+  return ({ slot, bind }) => {
+    const add = (code: string, control = false, text?: string) => {
+      const button = slot.ownerDocument.createElement('button')
+      slot.append(button)
+      bind.key(button, code, { control, text })
+      buttons.push(button)
+    }
+    add('KeyX', false, 'x')
+    add('KeyC', true, '.')
+    add('KeyI', true)
+    add('KeyM', true)
+    add('NumpadEnter')
+    add('F25')
+    return { dispose() {} }
+  }
+}
+
+test('custom chords preserve startup typing unless the guest gets a genuine interrupt', async () => {
+  const { port, calls } = setup(true)
+  const doc = new FakeDocument()
+  const main = doc.createElement('main')
+  const row = doc.createElement('div')
+  doc.body.append(main)
+  main.append(row)
+  const mount = doc.createElement('div') as unknown as HTMLElement
+  const field = new EarlyField(mount, new EarlyInput())
+  const owner = new AbortController()
+  let target: KeyTarget = field
+  const keys = new TouchKeys(
+    row as unknown as HTMLElement,
+    main as unknown as HTMLElement,
+    () => target,
+    owner.signal,
+    (error) => {
+      throw error
+    },
+  )
+  const session = await TerminalSession.create()
+  const view = connectInput(host(session, doc) as unknown as Terminal, {
+    ...port,
+    controlChanged() {},
+  })
+  const buttons: HTMLButtonElement[] = []
+  try {
+    keys.mount(chordButtons(buttons))
+    keys.render({ keysVisible: true, layers: [] } as unknown as WmFrame, false)
+    field.keys.press('KeyB', false, 'b')
+    field.keys.press('KeyC', true, 'с')
+    field.keys.press('KeyY', false, 'y')
+    field.keys.press('KeyI', true, 'c')
+    for (const button of buttons) button.click()
+    field.handTo(view)
+    const sent = [
+      'input x',
+      'input \x1b[46;5u',
+      'input \x1b[105;5u',
+      'input \x1b[109;5u',
+      'input \r',
+      'input \x1b[46~',
+    ]
+    expect(calls.splice(0)).toEqual(['input \x03'].concat(sent))
+    target = { ...view, mount }
+    for (const button of buttons) button.click()
+    view.keys.press('KeyC', true, 'с')
+    view.keys.press('KeyI', true, 'c')
+    expect(calls).toEqual(sent.concat('input \x03', 'input \x03'))
+  } finally {
+    owner.abort()
+    view.dispose()
+    session.dispose()
+  }
 })

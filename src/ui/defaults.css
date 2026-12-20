@@ -1,20 +1,6 @@
-/* `/dev/console`: one element in every placement, so Ghostty's grid is never re-parented. */
-.wos-console {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  background: #11131a;
-}
-main[data-shell='desktop'] .wos-console[data-placement='stage'] {
-  z-index: 2;
-}
 .wos-console[data-placement='panel'] {
-  z-index: 3;
-  inset: 0 0 auto;
-  height: 45%;
   border-bottom: 1px solid #343948;
   box-shadow: 0 16px 40px rgb(0 0 0 / 50%);
-  visibility: hidden;
   opacity: 0;
   translate: 0 -8px;
   transition:
@@ -23,7 +9,6 @@ main[data-shell='desktop'] .wos-console[data-placement='stage'] {
     visibility 0s linear 140ms;
 }
 .wos-console[data-placement='panel'][data-open] {
-  visibility: visible;
   opacity: 1;
   translate: none;
   transition:
@@ -135,25 +120,25 @@ main[data-shell='desktop'] .wos-console[data-placement='stage'] {
 }
 
 /* A phone's status bar: the launcher, the app pill and the console, 44 px targets. */
-main[data-form-factor='mobile'] .wos-top-bar {
+[data-form-factor='mobile'] .wos-top-bar {
   height: calc(44px + env(safe-area-inset-top));
   gap: 4px;
   border-bottom-color: transparent;
   background: #11131a;
   -webkit-touch-callout: none;
 }
-main[data-form-factor='mobile'] .wos-top-btn {
+[data-form-factor='mobile'] .wos-top-btn {
   height: 44px;
   min-width: 44px;
   padding: 0 10px;
   font-size: 14px;
 }
-main[data-form-factor='mobile'] .wos-top-title,
-main[data-form-factor='mobile'] .wos-top-new-term,
-main[data-form-factor='mobile'] .wos-top-layouts {
+[data-form-factor='mobile'] .wos-top-title,
+[data-form-factor='mobile'] .wos-top-new-term,
+[data-form-factor='mobile'] .wos-top-layouts {
   display: none;
 }
-main[data-form-factor='mobile'] .wos-top-app:not([hidden]) {
+[data-form-factor='mobile'] .wos-top-app:not([hidden]) {
   display: flex;
   flex: 1;
   align-items: center;
@@ -162,10 +147,10 @@ main[data-form-factor='mobile'] .wos-top-app:not([hidden]) {
   padding: 0;
 }
 /* The console button keeps the right edge while the pill is hidden (no app open). */
-main[data-form-factor='mobile'] .wos-top-end {
+[data-form-factor='mobile'] .wos-top-end {
   margin-left: auto;
 }
-main[data-form-factor='mobile'] .wos-launcher {
+[data-form-factor='mobile'] .wos-launcher {
   top: calc(48px + env(safe-area-inset-top));
 }
 .wos-top-app-face {
@@ -320,5 +305,65 @@ main[data-form-factor='mobile'] .wos-launcher {
   .wos-console[data-placement='panel'][data-open],
   .wos-launcher {
     transition: none;
+  }
+}
+
+.touch-keys {
+  display: none;
+  background: #11131a;
+  gap: 6px;
+  padding: 6px var(--right) max(6px, env(safe-area-inset-bottom)) var(--left);
+  border-top: 1px solid #343948;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-x;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.touch-keys button {
+  flex: 1 0 auto;
+  min-width: 44px;
+  min-height: 44px;
+  white-space: nowrap;
+  font:
+    500 14px system-ui,
+    sans-serif;
+  color: inherit;
+  border: 1px solid #343948;
+  border-radius: 7px;
+  background: #1c202b;
+  padding: 6px 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.touch-keys button:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
+.touch-keys button[aria-pressed='true'] {
+  background: var(--gold);
+  color: #11131a;
+}
+@media (any-pointer: coarse) {
+  .touch-keys {
+    display: flex;
+  }
+}
+.wos-card-under .touch-keys {
+  overflow: visible;
+}
+@media (hover: hover) and (pointer: fine) {
+  [data-wos-touch].touch-keys button:hover {
+    background: #303746;
+    color: white;
+  }
+}
+[data-wos-touch].touch-keys button:active {
+  background: #383d4a;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-wos-touch].touch-keys button:active:not(:focus-visible) {
+    transform: scale(0.97);
   }
 }

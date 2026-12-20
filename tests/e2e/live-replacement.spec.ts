@@ -51,6 +51,9 @@ test('Bash and Wayland keep their owners through two complete shell replacements
       name === 'Custom' ? /^Custom · Ready/ : /^Ready/,
     )
     await expect(page.locator('strong[data-client]')).toHaveCount(name === 'Custom' ? 3 : 0)
+    const bar = page.getByRole('toolbar', { name: name === 'Custom' ? 'Workspace' : 'Desktop' })
+    const title = bar.getByText('Terminal 2', { exact: true }).filter({ visible: true })
+    await expect(title).toBeVisible()
     expect(await row!.evaluate((old) => !old.isConnected && !old.childElementCount)).toBe(true)
     expect(await status!.evaluate((old) => !old.isConnected && !old.textContent)).toBe(true)
     await expect(page.locator('#keys button')).toHaveCount(9)

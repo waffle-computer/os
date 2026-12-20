@@ -138,6 +138,10 @@ export class WmViews {
     this.#views.get(at)?.arranged(report, frame)
   }
 
+  get cardLook(): CardLookValue {
+    return this.#cardLook
+  }
+
   /** How phones lay out the overview's cards, from now on. */
   setCardLook(look: CardLookValue): void {
     this.#cardLook = look

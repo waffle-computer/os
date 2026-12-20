@@ -9,7 +9,6 @@ import {
   WmViews,
   type WmOutput,
   type WmParts,
-  type CardLookValue,
   type FrameClock,
   type HostedKeys,
   type KeyboardClient,
@@ -152,11 +151,6 @@ export class ShellWm {
     this.engine.run([{ kind: WmCommandKind.SetLayout, output: MAIN_OUTPUT, layout }])
   }
 
-  /** How a phone's window picker lays out its cards. */
-  setCardLook(look: CardLookValue): void {
-    this.views.setCardLook(look)
-  }
-
   updateViewport(footer: WmParts['footer'] | undefined): void {
     const viewport = this.#measureViewport(footer)
     this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
@@ -217,7 +211,7 @@ export class ShellWm {
     const style = view.getComputedStyle(this.#stage)
     // Focusing a terminal trades stage space for the shortcut row without resizing the desktop.
     const stageHeight = Math.max(1, rect.height || view.innerHeight)
-    const keys = footer && this.#coarse.matches ? footer.height() : 0
+    const keys = footer?.height() ?? 0
     const height = Math.round(stageHeight + keys)
     return {
       width: Math.max(1, Math.round(rect.width || view.innerWidth)),

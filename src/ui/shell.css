@@ -1,0 +1,34 @@
+/* A single console mount fills the stage or stays measured behind its panel controls. */
+.wos-console {
+  background: var(--wos-terminal-background, #11131a);
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+[data-shell='desktop'] .wos-console[data-placement='stage'] {
+  z-index: 2;
+}
+.wos-console[data-placement='panel'] {
+  z-index: 3;
+  inset: 0 0 auto;
+  height: 45%;
+  visibility: hidden;
+}
+.wos-console[data-placement='panel'][data-open] {
+  visibility: visible;
+}
+
+/* No terminal to type into, or none in reach under the overview. */
+[data-wos-touch][hidden] {
+  display: none;
+}
+/* Over a phone's cards, which reach down here, when the console is open over them. */
+[data-wos-touch] {
+  position: relative;
+  translate: 0 var(--wos-keyboard-travel, 0px);
+  z-index: 3;
+}
+[data-wos-touch][inert],
+[data-wos-touch][data-covered] {
+  visibility: hidden;
+}

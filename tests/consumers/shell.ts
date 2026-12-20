@@ -1,5 +1,6 @@
 import type { ShellHost, ShellSlots, ShellParts } from '../../src/ui/host'
 import type { FrameBuilder } from '../../src/wm'
+import { modes } from './modes'
 import { customPrompts } from './prompts'
 
 const labelled: FrameBuilder = ({ bar, window }) => {
@@ -14,20 +15,49 @@ const labelled: FrameBuilder = ({ bar, window }) => {
   }
 }
 
-/** Controls outside the borrowed area survive both presentations. */
-export function present(
+const panelFailure = new Error('Failed panel')
+
+function interrupt(
   host: ShellHost,
-  initial: ShellSlots,
-  parts: ShellParts,
-  signal: AbortSignal,
+  slots: ShellSlots,
+  custom: ShellParts,
+  feedback: HTMLElement,
+  retire: boolean,
 ) {
+  const owner = new AbortController()
+  let disposed = 0
+  const interrupted: ShellParts = {
+    ...custom,
+    consolePanel(context) {
+      const panel = modes.consolePanel(context)
+      if (retire) owner.abort()
+      return {
+        update() {
+          throw panelFailure
+        },
+        dispose() {
+          disposed++
+          panel.dispose()
+        },
+      }
+    },
+  }
+  try {
+    host.attach(slots, interrupted, owner.signal)
+  } catch (error) {
+    feedback.textContent = String(error) + ' / disposed ' + disposed
+  }
+}
+
+/** Controls outside the borrowed area survive both presentations. */
+function present(host: ShellHost, initial: ShellSlots, parts: ShellParts, signal: AbortSignal) {
   let slots = initial
   const doc = slots.status.ownerDocument
   const controls = doc.createElement('aside')
   const feedback = doc.createElement('span')
   feedback.setAttribute('aria-label', 'Host outcome')
-  Object.assign(controls.style, { position: 'fixed', bottom: '0', right: '0', zIndex: '9999' })
-  const custom = { ...parts, frame: labelled, prompts: customPrompts }
+  Object.assign(controls.style, { position: 'fixed', bottom: '64px', right: '0', zIndex: '9999' })
+  const custom = { ...parts, ...modes, frame: labelled, prompts: customPrompts }
   let active = new AbortController()
   let view = host.attach(slots, parts, active.signal)
 
@@ -55,6 +85,12 @@ export function present(
   add('Dispose shell', () => view.dispose())
   add('Stock shell', () => attach(parts))
   add('Custom shell', () => attach(custom))
+  add('Mixed shell', () =>
+    attach({ ...parts, topBar: modes.topBar, consolePanel: modes.consolePanel }),
+  )
+  const editor = doc.createElement('input')
+  editor.setAttribute('aria-label', 'Notebook')
+  controls.append(editor)
   add('Duplicate shell', () => {
     try {
       host.attach(slots, custom)
@@ -76,6 +112,8 @@ export function present(
       feedback.textContent = String(error)
     }
   })
+  add('Fail panel', () => interrupt(host, slots, custom, feedback, false))
+  add('Retire panel', () => interrupt(host, slots, custom, feedback, true))
   add('Start twice', () => {
     feedback.textContent = host.start() === host.start() ? 'Joined startup' : 'Started twice'
   })
@@ -93,4 +131,23 @@ export function present(
   })
   controls.append(feedback)
   doc.body.append(controls)
+  let failures = 0
+  return (cause: unknown) => {
+    failures++
+    feedback.textContent =
+      cause === panelFailure ? 'Panel failure ' + failures : 'Unexpected failure'
+    attach(custom)
+  }
+}
+
+export function shell() {
+  let recover: ReturnType<typeof present>
+  return {
+    present(...args: Parameters<typeof present>) {
+      recover = present(...args)
+    },
+    onPresentationError(cause: unknown) {
+      recover(cause)
+    },
+  }
 }

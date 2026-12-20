@@ -87,8 +87,8 @@ export class ConsolePanel {
    * Presses on `el` count as inside the panel, so they never dismiss it: its toggle, which would
    * open it again, and the touch keys, which type into it.
    */
-  registerControl(el: HTMLElement): void {
-    this.#wm.views.registerLayerElement(CONSOLE_PANEL_LAYER, el, this.#signal)
+  registerControl(el: HTMLElement, signal = this.#signal): void {
+    this.#wm.views.registerLayerElement(CONSOLE_PANEL_LAYER, el, signal)
   }
 
   toStage(): void {

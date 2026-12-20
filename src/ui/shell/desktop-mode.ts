@@ -3,188 +3,245 @@ import {
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   Presentation,
+  WindowKind,
   WindowStateKey,
-  type CardLookValue,
+  WmShortcut,
   type LayerEntry,
-  type OutputView,
-  type WmFrame,
+  type WindowView,
 } from '../../wm'
-import { storedCardLook } from './card-look'
 import { ConsolePanel } from './console-panel'
-import { Launcher } from './launcher'
-import { TopBar } from './top-bar'
-import type { StoredChoice } from './stored-choice'
+import { Controls, modeEditor, noControls } from './controls'
+import { Launcher, LAUNCHER_LAYER } from './launcher'
+import type { DesktopModel } from './parts'
 import { mayTakeFocus, PowerMode, type ShellUi, type ShellUiContext } from './ui'
 
-function emptyHint(doc: Document, newTerminal: () => void, signal: AbortSignal): HTMLElement {
-  const hint = doc.createElement('div')
-  hint.className = 'wos-desktop-hint'
-  hint.hidden = true
-  const text = doc.createElement('p')
-  text.textContent = 'No windows open'
-  const open = doc.createElement('button')
-  open.type = 'button'
-  open.className = 'wos-btn'
-  open.textContent = 'New terminal'
-  open.addEventListener(
-    'click',
-    () => {
-      // The button is done: keys pressed from here on are for the terminal that is opening.
-      open.blur()
-      newTerminal()
-    },
-    { signal },
-  )
-  hint.append(text, open)
-  return hint
+/** A Wayland app keeps its own name while the shell is starting. */
+function title(view: WindowView | undefined, status: string): string {
+  if (view?.kind === WindowKind.Wayland) return view.label
+  return status || (view?.label ?? '')
 }
 
-/**
- * Desktop mode: a top bar and launcher above real terminal windows. `/dev/console` fills the
- * stage until Terminal 1 opens, then moves into a drop-down panel; closing the last window leaves
- * the desktop up.
- */
+function layerControl(register: (signal: AbortSignal) => void) {
+  return () => {
+    const owner = new AbortController()
+    register(owner.signal)
+    return () => owner.abort()
+  }
+}
+
 export class DesktopUi implements ShellUi {
-  readonly #ctx: ShellUiContext
-  readonly #topBar: TopBar
+  readonly #topBar: Controls<DesktopModel>
   readonly #launcher: Launcher
   readonly #panel: ConsolePanel
-  readonly #hint: HTMLElement
-  readonly #cardLook: StoredChoice<CardLookValue>
-  /** The boot is live, so the windows have the stage. */
-  #live = false
-  /** Until the terminal in view takes typing, the top bar shows the status in place of its name. */
-  #showsStatus = true
+  readonly #panelControls?: Controls<DesktopModel>
+  readonly #hint: Controls<DesktopModel>
+  readonly #shortcuts: DesktopModel['shortcuts']
+  #live: boolean
+  #readiness: ShellReadiness
+  #status: string
+  #pending: boolean
 
-  constructor(ctx: ShellUiContext) {
-    const { wm, signal } = ctx
+  constructor(private readonly ctx: ShellUiContext) {
+    const { wm, signal, parts, main, stage, terminals } = ctx
     signal.throwIfAborted()
-    const doc = ctx.main.ownerDocument
-    this.#ctx = ctx
-    this.#topBar = new TopBar(
-      doc,
+    this.#live = ctx.readiness !== undefined
+    this.#readiness = ctx.readiness ?? ShellReadiness.Starting
+    this.#status = ctx.status ?? ''
+    this.#pending = ctx.pendingClipboard ?? false
+    this.#shortcuts = {
+      newTerminal: wm.keys.label(WmShortcut.NewTerminal),
+      toggleOverview: wm.keys.label(WmShortcut.ToggleOverview),
+      toggleConsole: wm.keys.label(WmShortcut.ToggleConsole),
+    }
+    const { formFactor } = main.dataset
+    signal.addEventListener(
+      'abort',
+      () => {
+        if (formFactor === undefined) delete main.dataset.formFactor
+        else main.dataset.formFactor = formFactor
+      },
+      { once: true },
+    )
+    this.#panel = new ConsolePanel(ctx.console, wm, terminals.console, signal, () => {
+      terminals.consoleMoved()
+      this.#render()
+    })
+    this.#panel.registerControl(ctx.touchKeys)
+    if (this.#live) this.#panel.toPanel()
+    signal.throwIfAborted()
+    const model = this.#model()
+    this.#launcher = new Launcher(
+      main,
+      wm,
       {
-        toggleLauncher: () => this.#launcher.toggle(),
+        active: ctx.active,
         newTerminal: () => this.newTerminal(),
         toggleConsole: () => this.toggleConsole(),
         setLayout: (layout) => wm.setLayout(layout),
-        confirmClipboard: () => ctx.confirmClipboard(),
-        exitFullscreen: (id) => wm.toggleState(id, WindowStateKey.Fullscreen),
-        toggleOverview: () => this.toggleOverview(),
-      },
-      wm.keys,
-      signal,
-    )
-    this.#launcher = new Launcher(
-      doc,
-      wm,
-      {
-        newTerminal: () => void ctx.newTerminal(),
-        toggleConsole: () => this.toggleConsole(),
-        setLayout: (layout) => wm.setLayout(layout),
-        setCardLook: (look) => this.#setCardLook(look),
+        setCardLook: (look) => {
+          wm.views.setCardLook(look)
+          ctx.onCardLookChange?.(look)
+          this.#render()
+        },
         reboot: () => ctx.power(PowerMode.Reboot, true),
         powerOff: () => ctx.power(PowerMode.PowerOff, true),
         openChanged: (open) => this.#launcherChanged(open),
       },
       signal,
+      parts.launcher,
+      model,
     )
-    this.#cardLook = storedCardLook(() => doc.defaultView!.localStorage)
-    this.#showCardLook(this.#cardLook.read())
-    this.#launcher.registerToggle(this.#topBar.launcherButton)
-    this.#panel = new ConsolePanel(ctx.console, wm, ctx.terminals.console, signal, () =>
-      ctx.terminals.consoleMoved(),
-    )
-    this.#panel.registerControl(this.#topBar.consoleButton)
-    this.#panel.registerControl(ctx.touchKeys)
-    this.#hint = emptyHint(doc, () => this.newTerminal(), signal)
-    const { formFactor } = ctx.main.dataset
-    signal.addEventListener(
-      'abort',
-      () => {
-        this.#hint.remove()
-        if (formFactor === undefined) delete ctx.main.dataset.formFactor
-        else ctx.main.dataset.formFactor = formFactor
-      },
-      { once: true },
-    )
-    ctx.main.prepend(this.#topBar.element)
-    ctx.main.append(this.#launcher.element)
-    ctx.stage.prepend(this.#hint)
-    wm.engine.frame.subscribe((frame) => this.#render(frame), signal)
-    this.#render(wm.engine.frame.get())
+    this.#topBar = new Controls(main, signal, model, ctx.active)
+    this.#mountBar()
+    const hint = new Controls(stage, signal, model, ctx.active)
+    this.#hint = hint
+    hint.slot.hidden = !model.empty
+    hint.mount(parts.emptyHint, {
+      newTerminal: (button) =>
+        hint.add(
+          button,
+          (_, bound) => {
+            button.blur()
+            if (bound()) this.newTerminal()
+          },
+          (state) => state.empty,
+        ),
+    })
+    if (parts.consolePanel !== noControls) this.#panelControls = this.#mountPanel(model)
+    wm.engine.frame.subscribe(() => this.#render(), signal)
   }
 
-  /**
-   * Terminal 1's window opens at once and takes the keyboard, and what was typed on the console
-   * for it, while its terminal starts; the console moves into its panel.
-   */
+  #mountPanel(model: DesktopModel): Controls<DesktopModel> {
+    const { parts, signal, terminals } = this.ctx
+    const panel = new Controls(this.ctx.console, signal, model, this.ctx.active)
+    panel.slot.hidden = !model.panelOpen
+    panel.mount(parts.consolePanel, {
+      close: (button) =>
+        panel.add(
+          button,
+          () => this.#panel.hide(),
+          (state) => state.panelOpen,
+        ),
+      focusConsole: (button) =>
+        panel.add(
+          button,
+          () => terminals.console.focus(),
+          (state) => state.panelOpen,
+        ),
+    })
+    return panel
+  }
+
+  #mountBar(): void {
+    const { wm, parts } = this.ctx
+    const bar = this.#topBar
+    bar.mount(parts.topBar, {
+      toggleLauncher: (button) =>
+        bar.add(
+          button,
+          () => this.#launcher.toggle(),
+          undefined,
+          layerControl((signal) => wm.views.registerLayerElement(LAUNCHER_LAYER, button, signal)),
+        ),
+      toggleConsole: (button) =>
+        bar.add(
+          button,
+          () => this.toggleConsole(),
+          (state) => state.live,
+          layerControl((signal) => this.#panel.registerControl(button, signal)),
+        ),
+      newTerminal: (button) =>
+        bar.add(
+          button,
+          () => this.newTerminal(),
+          (state) => state.live,
+        ),
+      setLayout: (button, layout) =>
+        bar.add(
+          button,
+          () => wm.setLayout(layout),
+          (state) => !state.phone,
+        ),
+      toggleOverview: (button) =>
+        bar.add(
+          button,
+          () => this.toggleOverview(),
+          (state) => state.live && state.phone && Boolean(state.front),
+        ),
+      confirmClipboard: (button) =>
+        bar.add(
+          button,
+          () => this.ctx.confirmClipboard(),
+          (state) => state.pendingClipboard,
+        ),
+      exitFullscreen: (button) =>
+        bar.add(
+          button,
+          ({ focused }) => {
+            if (focused?.fullscreen) wm.toggleState(focused.id, WindowStateKey.Fullscreen)
+          },
+          (state) => Boolean(state.focused?.fullscreen),
+        ),
+    })
+  }
+
+  /** Terminal 1 takes queued typing even if painting that change retires the presentation. */
   booted(admit: () => void): void {
-    if (this.#ctx.signal.aborted) return
-    // Live first, so the status is Terminal 1's from the start; the console lets go of the
-    // keyboard last, so an open phone keyboard stays up.
-    this.#setLive(true)
+    if (this.ctx.signal.aborted) return
+    this.#live = true
+    this.#render()
     admit()
     this.#panel.toPanel()
   }
 
-  resume(readiness: ShellReadiness): void {
-    if (this.#ctx.signal.aborted) return
-    this.#setLive(true)
-    this.shellChanged(readiness)
-    this.#panel.toPanel()
-  }
-
   shellChanged(readiness: ShellReadiness): void {
-    if (this.#ctx.signal.aborted) return
-    this.#showsStatus = readiness === ShellReadiness.Starting
-    if (!this.#showsStatus) this.#topBar.setStatus('')
+    this.#readiness = readiness
+    this.#render()
   }
 
-  /** The console takes the stage back, so boot output and recovery stay in view. */
   stopped(): void {
-    if (this.#ctx.signal.aborted) return
-    this.#showsStatus = true
-    this.#setLive(false)
+    if (this.ctx.signal.aborted) return
+    this.#readiness = ShellReadiness.Starting
+    this.#live = false
     this.#launcher.hide()
-    if (!this.#ctx.signal.aborted) this.#ctx.wm.closeLayer(OVERVIEW_LAYER.id)
+    if (!this.ctx.signal.aborted) this.ctx.wm.closeLayer(OVERVIEW_LAYER.id)
     this.#panel.toStage()
+    this.#render()
   }
 
   status(text: string): void {
-    if (!this.#ctx.signal.aborted && this.#showsStatus) this.#topBar.setStatus(text)
+    if (this.#status === text) return
+    this.#status = text
+    this.#render()
   }
 
-  /** The console comes forward over the launcher, which closes first. */
   errorShown(takeFocus = true): void {
-    if (this.#ctx.signal.aborted || !this.#live) return
+    if (this.ctx.signal.aborted || !this.#live) return
     this.#launcher.hide()
     this.#panel.show(takeFocus)
   }
 
   toggleConsole(): void {
-    if (this.#ctx.signal.aborted || !this.#live) return
+    if (this.ctx.signal.aborted || !this.#live) return
     this.#launcher.hide()
     this.#panel.toggle()
   }
 
-  /** The launcher closes first, so the new terminal takes focus. */
   newTerminal(): void {
     this.#launcher.hide()
-    if (!this.#ctx.signal.aborted) void this.#ctx.newTerminal()
+    if (this.ctx.signal.aborted || !this.#live) return
+    // This is a deliberate switch, distinct from the automatic admission of Terminal 1.
+    modeEditor(this.ctx.main.ownerDocument)?.blur()
+    if (!this.ctx.signal.aborted) void this.ctx.newTerminal()
   }
 
-  /**
-   * The overview comes forward over the launcher and the console panel, which close first. It
-   * belongs to a live shell's windows, like the console panel.
-   */
   toggleOverview(): boolean {
-    if (this.#ctx.signal.aborted || !this.#live) return false
-    const output = this.#ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
+    if (this.ctx.signal.aborted || !this.#live) return false
+    const output = this.ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
     if (output?.presentation !== Presentation.Single) return false
     this.#launcher.hide()
     this.#panel.hide()
-    return !this.#ctx.signal.aborted && this.#ctx.wm.toggleOverview()
+    return !this.ctx.signal.aborted && this.ctx.wm.toggleOverview()
   }
 
   layerDismissed(layer: LayerEntry): boolean {
@@ -204,44 +261,61 @@ export class DesktopUi implements ShellUi {
   }
 
   setPendingClipboard(pending: boolean): void {
-    if (!this.#ctx.signal.aborted) this.#topBar.setPendingClipboard(pending)
+    this.#pending = pending
+    this.#render()
   }
 
-  #setCardLook(look: CardLookValue): void {
-    this.#cardLook.remember(look)
-    this.#showCardLook(look)
-  }
-
-  #showCardLook(look: CardLookValue): void {
-    this.#launcher.setCardLook(look)
-    this.#ctx.wm.setCardLook(look)
-  }
-
-  /** Closed over a console that is holding typing, the launcher gives the keyboard back to it. */
   #launcherChanged(open: boolean): void {
-    const { terminals } = this.#ctx
-    this.#topBar.setLauncherOpen(open)
-    if (!open && terminals.first && mayTakeFocus(this.#ctx)) terminals.console.focus()
+    this.#render()
+    const { terminals, signal } = this.ctx
+    if (!signal.aborted && !open && terminals.first && mayTakeFocus(this.ctx))
+      terminals.console.focus()
   }
 
-  #setLive(live: boolean): void {
-    this.#live = live
-    this.#topBar.setLive(live)
-    this.#launcher.setLive(live)
-    this.#render(this.#ctx.wm.engine.frame.get())
+  #model(): DesktopModel {
+    const { wm, main } = this.ctx
+    const frame = wm.engine.frame.get()
+    const output = frame.outputs.get(MAIN_OUTPUT)!
+    if (main.dataset.formFactor !== output.formFactor) main.dataset.formFactor = output.formFactor
+    const focused = frame.focusedId === null ? undefined : frame.windows.get(frame.focusedId)
+    const id = output.recentIds[0]
+    const front = id === undefined ? undefined : frame.windows.get(id)
+    const progress = this.#readiness === ShellReadiness.Starting ? this.#status : ''
+    return {
+      live: this.#live,
+      readiness: this.#readiness,
+      status: this.#status,
+      pendingClipboard: this.#pending,
+      title: title(focused, progress),
+      focused,
+      front,
+      frontTitle: title(front, progress),
+      windowCount: output.windowIds.length,
+      empty: this.#live && !frame.windows.size,
+      consoleInFront: this.consoleInFront(),
+      panelOpen: this.#panel.open,
+      launcherOpen: wm.isOpen(LAUNCHER_LAYER),
+      overviewOpen: wm.isOpen(OVERVIEW_LAYER.id),
+      phone: output.presentation === Presentation.Single,
+      layout: output.layout,
+      cardLook: wm.views.cardLook,
+      shortcuts: this.#shortcuts,
+    }
   }
 
-  #render(frame: WmFrame): void {
-    this.#topBar.render(frame)
-    const output = frame.outputs.get(MAIN_OUTPUT)
-    if (output) this.#renderOutput(output)
-    this.#hint.hidden = !this.#live || frame.windows.size > 0
-  }
-
-  #renderOutput({ layout, presentation, formFactor }: OutputView): void {
-    this.#launcher.setLayout(layout)
-    this.#launcher.setPhone(presentation === Presentation.Single)
-    const { dataset } = this.#ctx.main
-    if (dataset.formFactor !== formFactor) dataset.formFactor = formFactor
+  #render(): void {
+    if (this.ctx.signal.aborted) return
+    const model = this.#model()
+    if (this.#hint.slot.hidden === model.empty) this.#hint.slot.hidden = !model.empty
+    const panel = this.#panelControls
+    if (panel && panel.slot.hidden === model.panelOpen) panel.slot.hidden = !model.panelOpen
+    try {
+      this.#topBar.update(model)
+      this.#launcher.update(model)
+      this.#hint.update(model)
+      panel?.update(model)
+    } catch (error) {
+      this.ctx.fail(error)
+    }
   }
 }

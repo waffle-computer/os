@@ -4,7 +4,7 @@ import type { ShellModeValue } from '../../src/wm'
 import { shellOptions } from './shell-options'
 
 /** The alternate consumer stays in memory, outside the production graph. */
-async function bundle(entry = 'tests/consumers/prompts.ts') {
+async function bundle(entry = 'tests/consumers/prompts.ts', structuralPage?: Page) {
   const output = await build({
     configFile: false,
     logLevel: 'error',
@@ -15,6 +15,15 @@ async function bundle(entry = 'tests/consumers/prompts.ts') {
   })
   const result = Array.isArray(output) ? output[0] : output
   if (!result || !('output' in result)) throw new Error('Missing prompt consumer')
+  if (structuralPage) {
+    const css = result.output.find((file) => file.fileName.endsWith('.css'))
+    if (css?.type !== 'asset' || typeof css.source !== 'string')
+      throw new Error('Missing shell styles')
+    const body = css.source
+    await structuralPage.route('**/assets/index-*.css', (route) =>
+      route.fulfill({ contentType: 'text/css', body }),
+    )
+  }
   return result.output[0].code
 }
 
@@ -24,7 +33,7 @@ let shell: Promise<string> | undefined
 
 export async function shellConsumer(page: Page, mode?: ShellModeValue) {
   const code = await (shell ??= bundle('tests/consumers/shell.ts'))
-  await shellOptions(page, code, '{ present: presenters.present }', mode)
+  await shellOptions(page, code, 'presenters.shell()', mode)
 }
 
 export async function promptConsumer(page: Page, mode?: ShellModeValue) {
@@ -50,4 +59,16 @@ export async function failFirstPresenter(page: Page) {
     }
   }`,
   )
+}
+
+export async function structuralConsumer(page: Page) {
+  const code = await bundle('tests/consumers/structural.ts', page)
+  await shellOptions(page, code, '{ present: presenters.present }')
+}
+
+let touch: Promise<string> | undefined
+
+export async function touchConsumer(page: Page, mode?: ShellModeValue) {
+  const code = await (touch ??= bundle('tests/consumers/touch.ts'))
+  await shellOptions(page, code, '{ present: presenters.present }', mode)
 }

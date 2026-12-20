@@ -1,6 +1,7 @@
 @import './wm/wm.css';
 @import './wm/defaults.css';
-@import './ui/shell/shell.css';
+@import './ui/shell.css';
+@import './ui/defaults.css';
 
 :root {
   color-scheme: dark;
@@ -45,10 +46,12 @@ main {
   padding: max(8px, env(safe-area-inset-top)) var(--right) max(8px, env(safe-area-inset-bottom))
     var(--left);
 }
+#terminal {
+  background: var(--wos-terminal-background, #11131a);
+}
 #terminal,
 .wos-terminal-mount {
   flex: 1;
-  background: #11131a;
   width: 100%;
   height: 100%;
   min-width: 0;
@@ -70,90 +73,19 @@ main {
   overflow: hidden;
   clip-path: inset(50%);
 }
-.touch-keys {
-  display: none;
-  gap: 6px;
-  padding: 6px var(--right) max(6px, env(safe-area-inset-bottom)) var(--left);
-  border-top: 1px solid #343948;
-  overflow-x: auto;
-  overscroll-behavior: contain;
-  touch-action: pan-x;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-}
-.touch-keys button {
-  flex: 1 0 auto;
-  min-width: 44px;
-  min-height: 44px;
-  white-space: nowrap;
-  font:
-    500 14px system-ui,
-    sans-serif;
-  color: inherit;
-  border: 1px solid #343948;
-  border-radius: 7px;
-  background: #1c202b;
-  padding: 6px 10px;
-  cursor: pointer;
-  touch-action: manipulation;
-}
-.touch-keys button:focus-visible {
-  outline: 2px solid var(--gold);
-  outline-offset: 2px;
-}
-.touch-keys button[aria-pressed='true'] {
-  background: var(--gold);
-  color: #11131a;
-}
 @media (any-pointer: coarse) {
   #terminal,
   .wos-terminal-mount {
     padding-bottom: 0;
-  }
-  .touch-keys {
-    display: flex;
   }
   /* Without the key row, the stage keeps clear of the home indicator. */
   main[data-keys='hidden'] #desktop-stage {
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
-/* No terminal to type into, or none in reach under the overview. */
-#keys[hidden] {
-  display: none;
-}
-/* Over a phone's cards, which reach down here, when the console is open over them. */
-#keys {
-  position: relative;
-  translate: 0 var(--wos-keyboard-travel, 0px);
-  z-index: 3;
-  background: #11131a;
-}
-#keys[inert],
-#keys[data-covered] {
-  visibility: hidden;
-}
 /* A phone's cards reach over the keys, which move with them. */
 main[data-form-factor='mobile'] #desktop-stage {
   overflow: visible;
-}
-.wos-card-under .touch-keys {
-  overflow: visible;
-}
-@media (hover: hover) and (pointer: fine) {
-  #keys button:hover {
-    background: #303746;
-    color: white;
-  }
-}
-#keys button:active {
-  background: #383d4a;
-}
-@media (prefers-reduced-motion: no-preference) {
-  #keys button:active:not(:focus-visible) {
-    transform: scale(0.97);
-  }
 }
 .wayland-surface-host {
   position: relative;
