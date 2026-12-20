@@ -88,7 +88,7 @@ export interface RuntimeHostActivation {
   readonly gpuClients?: readonly DisplayHostGpuClient[]
   readonly heldWindowId?: string | null
   readonly pendingSelection?: { readonly text: string | null }
-  readonly retiredDocuments?: ReadonlyMap<Document, boolean>
+  readonly hidingDocuments?: WeakSet<Document>
   readonly createStationary?: CreateStationaryHost
 }
 
@@ -157,7 +157,10 @@ export class RuntimeCompositorHost {
 
     const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
     this.#overlayRoot = overlayRoot
-    this.#docs = new DocumentLifecycle((doc) => this.retireDocument(doc, true))
+    this.#docs = new DocumentLifecycle(
+      (doc) => this.retireDocument(doc, true),
+      activation?.hidingDocuments,
+    )
     this.#docs.watch(overlayRoot.ownerDocument)
     this.#desktops = new HostDesktops(this.#mainDocument, options.wm.clock ?? null, {
       isDocumentLive: this.#docs.isLive,
@@ -216,7 +219,9 @@ export class RuntimeCompositorHost {
       this.#abortPageSetup()
       throw error
     }
-    this.#userInput = new InputLine((message) => this.#worker.postMessage(message))
+    this.#userInput = new InputLine((message) => {
+      if (!this.#disposed) this.#worker.postMessage(message)
+    })
     this.#contacts = new TouchContactSeat((message) => {
       this.#pointerLock.reportEnded()
       this.#userInput.post(message)
@@ -315,6 +320,7 @@ export class RuntimeCompositorHost {
       )
     } catch (error) {
       this.#abortPageSetup()
+      this.#stationary?.dispose()
       this.#gpu.dispose()
       this.#popups.dispose()
       this.#worker.onmessage = null
@@ -338,18 +344,20 @@ export class RuntimeCompositorHost {
       isDisposed: () => this.#disposed,
       onError: this.#onError,
     })
-    this.#heldWindowId = activation?.heldWindowId ?? null
-    if (activation?.pendingSelection) {
-      this.#userInput.post({
-        type: WorkerInType.SetHostSelection,
-        text: activation.pendingSelection.text,
-      })
-    }
-    if (options.inputEnabled === false) this.setInputEnabled(false)
-    this.#keyboard.sendKeymap()
-    this.#bindGlobalListeners(options.container.ownerDocument)
-    if (activation?.retiredDocuments) {
-      for (const [doc, hiding] of activation.retiredDocuments) this.retireDocument(doc, hiding)
+    try {
+      this.#heldWindowId = activation?.heldWindowId ?? null
+      if (activation?.pendingSelection) {
+        this.#userInput.post({
+          type: WorkerInType.SetHostSelection,
+          text: activation.pendingSelection.text,
+        })
+      }
+      if (options.inputEnabled === false) this.setInputEnabled(false)
+      this.#keyboard.sendKeymap()
+      this.#bindGlobalListeners(options.container.ownerDocument)
+    } catch (error) {
+      this.dispose()
+      throw error
     }
   }
 
@@ -753,7 +761,11 @@ export class RuntimeCompositorHost {
     }
     this.#worker.onmessage = null
     this.#worker.onerror = null
-    this.#worker.terminate()
+    try {
+      this.#worker.terminate()
+    } catch {
+      // Worker may already be terminated.
+    }
     this.#surfaces.disposeAll()
     for (const input of this.#inputs.values()) input.retire()
     this.#inputs.clear()
@@ -764,7 +776,7 @@ export class RuntimeCompositorHost {
     for (const layer of this.#openPopupChains()) {
       removals.push({ kind: WmCommandKind.DismissLayer, id: layer, reason: DismissReason.Owner })
     }
-    this.#wm.run(removals)
+    if (removals.length > 0) this.#wm.run(removals)
     for (const win of this.#windows.values()) {
       this.#wm.unregisterMount(win.windowId, win.surfaceHost)
       win.surfaceHost.remove()

@@ -3,6 +3,7 @@ import {
   CompositorHost,
   overrideCompositorLoadersForTest,
   type CompositorHostOptions,
+  type CompositorWmPort,
   type WorkerPort,
 } from '../../../src/compositor/host'
 import { LocalOp, type AcceptedSocket } from '../../../src/compositor/local-port'
@@ -26,7 +27,7 @@ import type {
 import { KeyForwardResult } from '../../../src/wm'
 import { FakeDocument } from '../wm/fake-dom'
 import { FakeDisplay } from './fake-display'
-import { installHostGlobals } from './host-harness'
+import { commitOf, installHostGlobals, makeRegistration, makeShmCommit } from './host-harness'
 
 const PAGE_EVENTS = [
   'pointerlockchange',
@@ -81,9 +82,13 @@ function createInProcessWorkerPort(posted: WorkerInMessage[]): {
   port = {
     onmessage: null,
     onerror: null,
-    postMessage(message) {
-      posted.push(message)
-      session.handleMessage(message)
+    postMessage(message, transfer) {
+      const cloned =
+        transfer && transfer.length > 0
+          ? structuredClone(message, { transfer })
+          : structuredClone(message)
+      posted.push(cloned)
+      session.handleMessage(cloned)
     },
     terminate() {
       terminated++
@@ -115,7 +120,13 @@ function createRuntimeClassWithWorker(makeWorker: () => WorkerPort) {
   }
 }
 
-function createLazyEnv(options?: { readonly inputEnabled?: boolean }) {
+interface LazyEnvOptions {
+  readonly inputEnabled?: boolean
+  readonly wm?: Partial<CompositorWmPort>
+  readonly onWaylandClose?: () => Promise<void>
+}
+
+function createLazyEnv(options?: LazyEnvOptions) {
   const doc = new FakeDocument()
   const listener = new MessageChannel()
   const rects = new MessageChannel()
@@ -123,6 +134,7 @@ function createLazyEnv(options?: { readonly inputEnabled?: boolean }) {
   const errors: string[] = []
   let keymapCalls = 0
   let gpuSubscriptions = 0
+  let closeCalls = 0
   let gpuListener: ((client: DisplayHostGpuClient) => void) | null = null
 
   const wayland: WaylandRuntimePort = {
@@ -133,7 +145,10 @@ function createLazyEnv(options?: { readonly inputEnabled?: boolean }) {
       return `keymap-${keymapCalls}`
     },
     openDisplay: async () => display,
-    async close() {},
+    async close() {
+      closeCalls++
+      await options?.onWaylandClose?.()
+    },
     onGpuClientOpen(cb) {
       gpuSubscriptions++
       gpuListener = cb
@@ -155,6 +170,7 @@ function createLazyEnv(options?: { readonly inputEnabled?: boolean }) {
       registerLayerElement() {},
       adopt: () => false,
       placeOf: () => null,
+      ...options?.wm,
     },
     wayland,
     onError: (msg) => errors.push(msg),
@@ -169,6 +185,7 @@ function createLazyEnv(options?: { readonly inputEnabled?: boolean }) {
     hostOptions,
     keymapCalls: () => keymapCalls,
     gpuSubscriptions: () => gpuSubscriptions,
+    closeCalls: () => closeCalls,
     emitGpuClient: (client: DisplayHostGpuClient) => gpuListener?.(client),
     domNodes: () => doc.body.children.map((node) => node.className),
     pageListeners: () =>
@@ -256,7 +273,7 @@ describe('CompositorHost lazy activation', () => {
     }
   })
 
-  test('buffers Accepted sockets during dynamic import and replays them in FIFO order to the worker', async () => {
+  test('buffers Accepted sockets during dynamic import and transfers ports without losing or reordering messages', async () => {
     const env = createLazyEnv()
     const posted: WorkerInMessage[] = []
     const worker = createInProcessWorkerPort(posted)
@@ -304,6 +321,8 @@ describe('CompositorHost lazy activation', () => {
       expect(env.keymapCalls()).toBe(0)
       expect(env.domNodes()).toEqual([])
 
+      // Queue a fourth client right as the import resolves so it travels inside the transferred port.
+      env.listener.port2.postMessage(acceptedMessage(104))
       gate.resolve({ RuntimeCompositorHost: runtimeMod.RuntimeCompositorHost })
       await flushTasks()
 
@@ -318,11 +337,11 @@ describe('CompositorHost lazy activation', () => {
         101, 102, 103,
       ])
 
-      // A fourth client connects directly over the transferred listenerPort after activation.
-      env.listener.port2.postMessage(acceptedMessage(104))
+      // A fifth client connects after the port has been transferred to the worker via structuredClone.
+      env.listener.port2.postMessage(acceptedMessage(105))
       await flushTasks()
 
-      expect(receivedClients).toEqual([101, 102, 103, 104])
+      expect(receivedClients).toEqual([101, 102, 103, 104, 105])
       expect(stationaryLoads).toBe(0)
 
       host.dispose()
@@ -411,8 +430,26 @@ describe('CompositorHost lazy activation', () => {
     }
   })
 
-  test('reports dynamic import failure cleanly via onError and allows a later instance to recover', async () => {
-    const firstEnv = createLazyEnv()
+  test('failed first import closes the Wayland listener so waiting clients disconnect and later connects fail', async () => {
+    const waitingClients = new Set<number>()
+    const disconnectedClients: number[] = []
+    let listenerOpen = true
+
+    const connectClient = (clientId: number, port: MessagePort): boolean => {
+      if (!listenerOpen) return false
+      waitingClients.add(clientId)
+      port.postMessage(acceptedMessage(clientId))
+      return true
+    }
+
+    const firstEnv = createLazyEnv({
+      onWaylandClose: async () => {
+        listenerOpen = false
+        for (const id of waitingClients) disconnectedClients.push(id)
+        waitingClients.clear()
+        throw new Error('Close error should not surface unhandled')
+      },
+    })
     const posted: WorkerInMessage[] = []
     const worker = createFakeWorkerPort(posted)
     const runtimeMod = createRuntimeClassWithWorker(() => worker.port)
@@ -430,10 +467,13 @@ describe('CompositorHost lazy activation', () => {
 
     const firstHost = new CompositorHost(firstEnv.hostOptions)
     try {
-      firstEnv.listener.port2.postMessage(acceptedMessage(401))
+      expect(connectClient(401, firstEnv.listener.port2)).toBe(true)
       await flushTasks()
 
       expect(attempts).toBe(1)
+      expect(firstEnv.closeCalls()).toBe(1)
+      expect(disconnectedClients).toEqual([401])
+      expect(connectClient(402, firstEnv.listener.port2)).toBe(false)
       expect(firstEnv.errors).toEqual(['Network chunk failure'])
       expect(firstEnv.gpuSubscriptions()).toBe(0)
       expect(firstEnv.domNodes()).toEqual([])
@@ -446,7 +486,7 @@ describe('CompositorHost lazy activation', () => {
     const secondEnv = createLazyEnv()
     const secondHost = new CompositorHost(secondEnv.hostOptions)
     try {
-      secondEnv.listener.port2.postMessage(acceptedMessage(402))
+      secondEnv.listener.port2.postMessage(acceptedMessage(403))
       await flushTasks()
 
       expect(attempts).toBe(2)
@@ -459,7 +499,115 @@ describe('CompositorHost lazy activation', () => {
     }
   })
 
-  test('onGpuClientOpen triggers lazy activation and forwards queued output, clipboard, and document retirement state', async () => {
+  test('re-entrant dispose() during cold activation tears down the newly constructed runtime without leaks', async () => {
+    const posted: WorkerInMessage[] = []
+    const worker = createFakeWorkerPort(posted)
+    const runtimeMod = createRuntimeClassWithWorker(() => worker.port)
+    let host: CompositorHost | null = null
+    let observeCalls = 0
+
+    const env = createLazyEnv({
+      wm: {
+        observeDesktops() {
+          observeCalls++
+          host?.dispose()
+        },
+      },
+    })
+    restores.push(
+      overrideCompositorLoadersForTest({
+        loadRuntime: async () => ({ RuntimeCompositorHost: runtimeMod.RuntimeCompositorHost }),
+      }),
+    )
+
+    host = new CompositorHost(env.hostOptions)
+    try {
+      env.listener.port2.postMessage(acceptedMessage(450))
+      await flushTasks()
+
+      expect(observeCalls).toBe(1)
+      expect(runtimeMod.workerCreations()).toBe(1)
+      expect(worker.terminations()).toBe(1)
+      expect(posted.at(-1)).toEqual({ type: WorkerInType.Dispose })
+      expect(env.gpuSubscriptions()).toBe(0)
+      expect(env.domNodes()).toEqual([])
+      expect(env.pageListeners()).toEqual(Object.fromEntries(PAGE_EVENTS.map((e) => [e, 0])))
+      expect(env.errors).toEqual([])
+
+      // A follow-up dispose() remains an idempotent no-op.
+      host.dispose()
+      expect(worker.terminations()).toBe(1)
+    } finally {
+      host.dispose()
+      env.close()
+    }
+  })
+
+  test('throwing from wm.observeDesktops during activation rolls back all resources and closes Wayland', async () => {
+    const posted: WorkerInMessage[] = []
+    const worker = createFakeWorkerPort(posted)
+    const runtimeMod = createRuntimeClassWithWorker(() => worker.port)
+
+    const env = createLazyEnv({
+      wm: {
+        observeDesktops() {
+          throw new Error('Desktop observer failed')
+        },
+      },
+    })
+    restores.push(
+      overrideCompositorLoadersForTest({
+        loadRuntime: async () => ({ RuntimeCompositorHost: runtimeMod.RuntimeCompositorHost }),
+      }),
+    )
+
+    const host = new CompositorHost(env.hostOptions)
+    try {
+      env.listener.port2.postMessage(acceptedMessage(460))
+      await flushTasks()
+
+      expect(runtimeMod.workerCreations()).toBe(1)
+      expect(worker.terminations()).toBe(1)
+      expect(env.closeCalls()).toBe(1)
+      expect(env.gpuSubscriptions()).toBe(0)
+      expect(env.domNodes()).toEqual([])
+      expect(env.pageListeners()).toEqual(Object.fromEntries(PAGE_EVENTS.map((e) => [e, 0])))
+      expect(env.errors).toEqual(['Desktop observer failed'])
+    } finally {
+      host.dispose()
+      env.close()
+    }
+  })
+
+  test('retireDocument before activation does not strongly retain closed documents', async () => {
+    const env = createLazyEnv()
+    const host = new CompositorHost(env.hostOptions)
+    try {
+      const refs: WeakRef<FakeDocument>[] = []
+      const createAndRetire = () => {
+        for (let i = 0; i < 4; i++) {
+          const closedDoc = new FakeDocument()
+          refs.push(new WeakRef(closedDoc))
+          host.retireDocument(closedDoc as unknown as Document, true)
+          host.retireDocument(closedDoc as unknown as Document, false)
+        }
+      }
+      createAndRetire()
+
+      let surviving = refs.length
+      for (let attempt = 0; attempt < 10 && surviving > 0; attempt++) {
+        Bun.gc(true)
+        await flushTasks()
+        surviving = refs.filter((ref) => ref.deref() !== undefined).length
+      }
+      expect(surviving).toBe(0)
+    } finally {
+      host.dispose()
+      env.close()
+    }
+  })
+
+  test('onGpuClientOpen triggers lazy activation and forwards queued output, clipboard, and hiding document state', async () => {
     const env = createLazyEnv()
     const posted: WorkerInMessage[] = []
     const worker = createFakeWorkerPort(posted)
@@ -490,6 +638,7 @@ describe('CompositorHost lazy activation', () => {
     }
 
     const retiredDoc = new FakeDocument() as unknown as Document
+    const liveDoc = new FakeDocument() as unknown as Document
     try {
       host.updateOutput({ width: 1920, height: 1080, scale: 2 })
       host.importHostClipboardText('pre-activation-text')
@@ -530,8 +679,17 @@ describe('CompositorHost lazy activation', () => {
         expect.objectContaining({ type: WorkerInType.GpuBound, bindingId: 9 }),
       )
 
-      // Retired document recorded before activation stays retired after activation.
+      // Map a real Wayland window so moveWindowToDocument exercises document liveness directly.
+      worker.port.onmessage?.({
+        data: { type: WorkerOutType.ToplevelRegistered, registration: makeRegistration() },
+      } as MessageEvent<WorkerOutMessage>)
+      worker.port.onmessage?.({
+        data: commitOf(makeShmCommit(200, 150)),
+      } as MessageEvent<WorkerOutMessage>)
+      await flushTasks()
+
       expect(await host.moveWindowToDocument('wl-1', retiredDoc)).toBe(false)
+      expect(await host.moveWindowToDocument('wl-1', liveDoc)).toBe(true)
     } finally {
       gpuAbort.abort()
       host.dispose()

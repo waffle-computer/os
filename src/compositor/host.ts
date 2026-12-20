@@ -138,6 +138,14 @@ function closeWaylandPorts(wayland: WaylandRuntimePort): void {
   closePortQuietly(wayland.readRectsPort)
 }
 
+function closeWaylandQuietly(wayland: WaylandRuntimePort): void {
+  try {
+    void Promise.resolve(wayland.close()).catch(() => {})
+  } catch {
+    // Best-effort teardown when lazy activation fails.
+  }
+}
+
 export type { ClipboardExportResult } from './clipboard/host'
 export type {
   CompositorDesktop,
@@ -151,7 +159,7 @@ export class CompositorHost {
   readonly #options: CompositorHostOptions
   readonly #pendingAccepted: AcceptedSocket[] = []
   readonly #pendingGpuClients: DisplayHostGpuClient[] = []
-  readonly #retiredDocuments = new Map<Document, boolean>()
+  readonly #hidingDocuments = new WeakSet<Document>()
   #outputPatch: Partial<OutputConfig> | undefined
   #pendingSelection: { readonly text: string | null } | null = null
   #heldWindowId: string | null = null
@@ -272,7 +280,7 @@ export class CompositorHost {
       this.#runtime.retireDocument(doc, hiding)
       return
     }
-    this.#retiredDocuments.set(doc, hiding || (this.#retiredDocuments.get(doc) ?? false))
+    if (hiding) this.#hidingDocuments.add(doc)
   }
 
   handleWindowFocusChanged(focusedId: string | null, takeFocus = true): void {
@@ -354,7 +362,12 @@ export class CompositorHost {
     const needsStationary = stationarySession()
     if (needsStationary && !cachedStationary) return false
     const createStationary = needsStationary ? (cachedStationary ?? undefined) : undefined
-    this.#runtime = new Ctor(this.#mergedOptions(), this.#drainActivation(createStationary))
+    const runtime = new Ctor(this.#mergedOptions(), this.#drainActivation(createStationary))
+    if (this.#disposed) {
+      runtime.dispose()
+      return true
+    }
+    this.#runtime = runtime
     return true
   }
 
@@ -382,7 +395,6 @@ export class CompositorHost {
   #clearBufferedState(): void {
     this.#pendingAccepted.length = 0
     this.#pendingGpuClients.length = 0
-    this.#retiredDocuments.clear()
     this.#pendingSelection = null
     this.#heldWindowId = null
   }
@@ -415,7 +427,12 @@ export class CompositorHost {
       if (this.#disposed) return
       this.#detachTriggers()
       const activation = this.#drainActivation(createStationary)
-      this.#runtime = new Ctor(this.#mergedOptions(), activation)
+      const runtime = new Ctor(this.#mergedOptions(), activation)
+      if (this.#disposed) {
+        runtime.dispose()
+        return
+      }
+      this.#runtime = runtime
     } catch (error) {
       if (this.#disposed) return
       this.#failActivation(error)
@@ -430,6 +447,7 @@ export class CompositorHost {
     this.#detachTriggers()
     this.#clearBufferedState()
     closeWaylandPorts(this.#options.wayland)
+    closeWaylandQuietly(this.#options.wayland)
     this.#options.onError?.(error instanceof Error ? error.message : String(error))
   }
 
@@ -444,8 +462,6 @@ export class CompositorHost {
   #drainActivation(createStationary?: CreateStationaryHost): RuntimeHostActivation {
     const accepted = this.#pendingAccepted.splice(0)
     const gpuClients = this.#pendingGpuClients.splice(0)
-    const retiredDocuments =
-      this.#retiredDocuments.size > 0 ? new Map(this.#retiredDocuments) : undefined
     const pendingSelection = this.#pendingSelection ?? undefined
     const heldWindowId = this.#heldWindowId
     this.#clearBufferedState()
@@ -454,7 +470,7 @@ export class CompositorHost {
       gpuClients: gpuClients.length > 0 ? gpuClients : undefined,
       heldWindowId,
       pendingSelection,
-      retiredDocuments,
+      hidingDocuments: this.#hidingDocuments,
       createStationary,
     }
   }

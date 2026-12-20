@@ -55,12 +55,13 @@ function isLiveDocument(doc: Document, hiding: WeakSet<Document>): boolean {
  */
 export class DocumentLifecycle {
   readonly #onHide: (doc: Document) => void
-  readonly #hidingDocs = new WeakSet<Document>()
+  readonly #hidingDocs: WeakSet<Document>
   readonly #watchers = new Map<Document, AbortController>()
   #disposed = false
 
-  constructor(onHide: (doc: Document) => void) {
+  constructor(onHide: (doc: Document) => void, hidingDocs = new WeakSet<Document>()) {
     this.#onHide = onHide
+    this.#hidingDocs = hidingDocs
   }
 
   readonly isLive = (doc: Document): boolean => isLiveDocument(doc, this.#hidingDocs)
