@@ -38,8 +38,25 @@ function downloads() {
   }
 }
 
+async function inventory(
+  { session, disk, platform }: ReturnType<typeof programs>,
+  identities: Map<bigint, string>,
+) {
+  const base = imagePath((await session.status()).generation)
+  return rooted(await disk, async (root) => {
+    const result = new Map<string, PendingFile>()
+    for (const unit of platform.image.units) {
+      const file = await root.stat(base + unit.file.path)
+      identities.set(file.ino, unit.name)
+      result.set(unit.name, { ...file, sha256: unit.file.sha256 })
+    }
+    return result
+  })
+}
+
 async function setup(failFirst = false) {
-  const { session, fs, disk, platform, pendingCalls } = programs(...names)
+  const app = programs(...names)
+  const { session, fs, platform, pendingCalls } = app
   if (failFirst) {
     for (const unit of platform.image.units.slice(0, 2)) unit.family = 'pair'
   }
@@ -65,16 +82,7 @@ async function setup(failFirst = false) {
   }
   try {
     await session.open()
-    const base = imagePath((await session.status()).generation)
-    const files = await rooted(await disk, async (root) => {
-      const result = new Map<string, PendingFile>()
-      for (const unit of platform.image.units) {
-        const file = await root.stat(base + unit.file.path)
-        identities.set(file.ino, unit.name)
-        result.set(unit.name, { ...file, sha256: unit.file.sha256 })
-      }
-      return result
-    })
+    const files = await inventory(app, identities)
     await network.verify('grep', 'tail')
     await entered.promise
     await network.verify('head', 'cut')
@@ -172,7 +180,6 @@ test('a still-downloading request cannot block another ready waiter', async () =
     const ready = app.request('jq')
     app.release()
     await ready
-    expect(app.order.slice(0, 2)).toEqual(['grep', 'jq'])
     await app.verify('sort', 'env')
     await slow
     expect(app.order).toEqual(['grep', 'jq', 'head', 'sort'])
