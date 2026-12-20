@@ -4,7 +4,14 @@ import {
   type LazyPathSpec,
   type RuntimeFilesystem,
 } from '@waffle-os/runtime'
-import { CURRENT, PYTHON } from './catalog'
+import {
+  CURRENT,
+  PYTHON_STDLIB_KEY,
+  ROOT_MOUNT,
+  type Image,
+  type PayloadDescriptor,
+  type Unit,
+} from './catalog'
 import { isValidDemoName } from './demo-contract'
 import type { PreviewDemos } from './demos'
 import { errno, ROOT_OPTIONS } from './disk'
@@ -17,13 +24,60 @@ const CURRENT_LIB_PREFIX = `/${CURRENT}${LIB_PREFIX}`
 const DEMO_PREFIX = `${DEMO_BIN_DIR}/`
 const DEMO_DIR_CHAIN = ['/run', DEMO_BIN_DIR] as const
 
-export const LIBRARY_SPEC = { prefixes: [LIB_PREFIX, CURRENT_LIB_PREFIX] } as const
+export function payloadLazyPrefixes(descriptor: PayloadDescriptor): readonly string[] {
+  if (descriptor.mountPath === ROOT_MOUNT) {
+    if (descriptor.key === PYTHON_STDLIB_KEY) return [LIB_PREFIX, CURRENT_LIB_PREFIX]
+    return []
+  }
+  const prefix = descriptor.mountPath + '/'
+  return [prefix, `/${CURRENT}${prefix}`]
+}
+
+export function payloadLazySpec(image: Image, keys: readonly string[]): LazyPathSpec {
+  const prefixes: string[] = []
+  for (const key of keys) {
+    const descriptor = image.payloads[key]
+    if (!descriptor) continue
+    for (const prefix of payloadLazyPrefixes(descriptor)) {
+      if (!prefixes.includes(prefix)) prefixes.push(prefix)
+    }
+  }
+  return { prefixes }
+}
 
 export function buildLazySpec(provisioner: Provisioner): LazyPathSpec {
-  const python = provisioner.image.units.some((unit) => unit.name === PYTHON)
-  const prefixes = [DEMO_PREFIX]
-  if (python && !provisioner.record.archive) prefixes.push(...LIBRARY_SPEC.prefixes)
-  return { prefixes }
+  const required = new Set(provisioner.image.units.flatMap((unit) => unit.payloads))
+  const pendingKeys = Object.values(provisioner.image.payloads)
+    .filter(
+      (descriptor) =>
+        required.has(descriptor.key) &&
+        provisioner.record.payloads[descriptor.key] !== descriptor.sha256,
+    )
+    .map((descriptor) => descriptor.key)
+  return {
+    prefixes: [DEMO_PREFIX].concat(payloadLazySpec(provisioner.image, pendingKeys).prefixes),
+  }
+}
+
+function findPayloadForPath(image: Image, path: string): PayloadDescriptor | undefined {
+  let best: PayloadDescriptor | undefined
+  let bestLength = 0
+  for (const descriptor of Object.values(image.payloads)) {
+    for (const prefix of payloadLazyPrefixes(descriptor)) {
+      if (!path.startsWith(prefix) || prefix.length <= bestLength) continue
+      best = descriptor
+      bestLength = prefix.length
+    }
+  }
+  return best
+}
+
+function findHydratingUnit(image: Image, descriptor: PayloadDescriptor): Unit | undefined {
+  return (
+    image.units.find(
+      (unit) => unit.family === descriptor.family && unit.payloads.includes(descriptor.key),
+    ) ?? image.units.find((unit) => unit.payloads.includes(descriptor.key))
+  )
 }
 
 async function ensureDemoBinDirectory(fs: RuntimeFilesystem, signal: AbortSignal): Promise<void> {
@@ -79,9 +133,11 @@ export async function materializeLazyPath(
     await linkDemoCommand(fs, name, cachedPath, signal)
     return
   }
-  if (!LIBRARY_SPEC.prefixes.some((prefix) => path.startsWith(prefix))) return
-  const python = provisioner.image.units.find((unit) => unit.name === PYTHON)
-  if (python) await provisioner.wait([python], signal)
+  const descriptor = findPayloadForPath(provisioner.image, path)
+  if (!descriptor) return
+  if (provisioner.record.payloads[descriptor.key] === descriptor.sha256) return
+  const unit = findHydratingUnit(provisioner.image, descriptor)
+  if (unit) await provisioner.wait([unit], signal)
 }
 
 export async function registerCatalogLazyPaths(

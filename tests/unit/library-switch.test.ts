@@ -1,10 +1,27 @@
 import { expect, test } from 'bun:test'
-import { CONTROL, CURRENT, imagePath, Mode, PYTHON } from '../../src/session/catalog'
+import {
+  CONTROL,
+  CURRENT,
+  imagePath,
+  Mode,
+  PYTHON,
+  PYTHON_STDLIB_KEY,
+} from '../../src/session/catalog'
 import { decode, DURABLE, encode, link, rooted, stat, sync, write } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { management, selection, target } from '../../src/session/ownership'
 import { HaltReason, Phase } from '../../src/session/state'
-import { archiveUrl, descriptor, FAILED, GREP, MOVED, PROGRAM, programs } from './fixtures/pending'
+import {
+  archiveUrl,
+  descriptor,
+  FAILED,
+  GREP,
+  MOVED,
+  PROGRAM,
+  programs,
+  PYTHON_ARGV0,
+  setPayloadUrl,
+} from './fixtures/pending'
 import { intercept, nextSettlement } from './fixtures/publication'
 
 const JOURNAL = CONTROL + '/pending'
@@ -21,7 +38,7 @@ async function beforeLibrary() {
   expect(error).toBeInstanceOf(Error)
   expect(String(error)).toContain('length mismatch')
   const { generation } = await session.status()
-  platform.image.archiveUrl = archiveUrl
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, archiveUrl)
   return { ...app, generation, path: imagePath(generation) + PROGRAM }
 }
 
@@ -127,8 +144,8 @@ async function switchWithEdit(app: App, outcome: Switch) {
     expect(id).not.toBe(generation)
     expect(Boolean(await stat(root, JOURNAL))).toBe(!settled)
     expect(decode((await root.readFile(app.path)).bytes)).toBe(EDIT)
-    expect((await readManifest(root, id!)).archive).toBe(descriptor.sha256)
-    expect(Boolean((await root.stat(imagePath(id!) + descriptor.argv0)).pending)).toBe(!settled)
+    expect((await readManifest(root, id!)).payloads[PYTHON_STDLIB_KEY]).toBe(descriptor.sha256)
+    expect(Boolean((await root.stat(imagePath(id!) + PYTHON_ARGV0)).pending)).toBe(!settled)
     return id!
   })
 }
@@ -140,7 +157,7 @@ test.each(Object.values(Switch))(
     const { session, disk, path, generation, platform } = app
     try {
       const current = await switchWithEdit(app, outcome)
-      platform.image.archiveUrl = FAILED
+      setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, FAILED)
       await session.open()
       await session.installProgram(PYTHON)
       expect(await session.status()).toMatchObject({
@@ -189,8 +206,10 @@ test('a refused switch rolls back the hold and a clean retry retires the prior i
       expect(selected).not.toBe(generation)
       expect(await management(root, selected)).toEqual([])
       expect(await stat(root, imagePath(generation))).toBeUndefined()
-      expect((await readManifest(root, selected)).archive).toBe(descriptor.sha256)
-      expect((await root.stat(imagePath(selected) + descriptor.argv0)).ino).toBe(args[0].ino)
+      expect((await readManifest(root, selected)).payloads[PYTHON_STDLIB_KEY]).toBe(
+        descriptor.sha256,
+      )
+      expect((await root.stat(imagePath(selected) + PYTHON_ARGV0)).ino).toBe(args[0].ino)
       return fill(...args)
     }
   })
@@ -234,7 +253,7 @@ test.each(Object.values(Fault))('the new selection and prior hold survive %s', a
     expect(Boolean(await stat(root, JOURNAL))).toBe(fault === Fault.Stat)
     expect(await stat(root, imagePath(generation))).toBeDefined()
   })
-  platform.image.archiveUrl = FAILED
+  setPayloadUrl(platform.image, PYTHON_STDLIB_KEY, FAILED)
   await session.installProgram(PYTHON)
   await session.close()
   await session.open()

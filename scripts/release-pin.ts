@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import type { PreparedReceipt } from '@waffle-os/runtime/programs'
+import { isCanonicalMountPath, PAYLOAD_NAME_PATTERN, payloadKey } from '../src/session/catalog.ts'
 
 export const RELEASE_SCHEMA = 'waffle-program-release/5'
 export const RELEASE_TAG = 'programs-v0.0.42'
@@ -163,9 +164,67 @@ export async function fetchVerifiedCatalog(
   return catalog
 }
 
+const TAR_BLOCK_BYTES = 512
+const TAR_MIN_BYTES = TAR_BLOCK_BYTES * 2
+const SHA256_PATTERN = /^[0-9a-f]{64}$/
+
 function unique(seen: Set<string>, name: string, label: string) {
   assert(!seen.has(name), `Duplicate ${label} ${name}`)
   seen.add(name)
+}
+
+function validateFamilyCatalog(
+  family: CatalogFamily,
+  byName: Map<string, CatalogFamily>,
+  artifacts: Set<string>,
+  payloadFiles: Set<string>,
+) {
+  assert(!byName.has(family.name), `Duplicate family ${family.name}`)
+  byName.set(family.name, family)
+  const payloads = new Set<string>()
+  for (const payload of family.payloads) {
+    assert(
+      PAYLOAD_NAME_PATTERN.test(payload.name),
+      `${family.name}: invalid payload name ${payload.name}`,
+    )
+    assert(
+      isCanonicalMountPath(payload.mountPath),
+      `${family.name}/${payload.name}: invalid mountPath ${payload.mountPath}`,
+    )
+    assert.equal(
+      payload.filename,
+      `${family.name}-${payload.name}.tgz`,
+      `${family.name}/${payload.name}: unexpected filename ${payload.filename}`,
+    )
+    unique(payloads, payload.name, `${family.name} payload`)
+    unique(payloadFiles, payload.filename, 'payload filename')
+  }
+  for (const artifact of family.artifacts) unique(artifacts, artifact.filename, 'artifact')
+}
+
+function validateSelectedRequirements(selected: readonly CatalogFamily[]) {
+  const byName = new Map(selected.map((family) => [family.name, family]))
+  for (const family of selected) {
+    const seen = new Set<string>()
+    for (const requirement of family.requires) {
+      assert(
+        PAYLOAD_NAME_PATTERN.test(requirement.payload),
+        `${family.name}: invalid required payload name ${requirement.payload}`,
+      )
+      assert(
+        requirement.family !== family.name,
+        `${family.name}: cannot require its own payload ${requirement.payload}`,
+      )
+      const key = payloadKey(requirement.family, requirement.payload)
+      unique(seen, key, `${family.name} requirement`)
+      const provider = byName.get(requirement.family)
+      assert(provider, `${family.name}: requires unselected family ${requirement.family}`)
+      assert(
+        provider.payloads.some((payload) => payload.name === requirement.payload),
+        `${family.name}: requires undeclared payload ${key}`,
+      )
+    }
+  }
 }
 
 export function selectFamilies(
@@ -176,21 +235,16 @@ export function selectFamilies(
   const artifacts = new Set<string>()
   const payloadFiles = new Set<string>()
   for (const family of catalog.families) {
-    assert(!byName.has(family.name), `Duplicate family ${family.name}`)
-    byName.set(family.name, family)
-    const payloads = new Set<string>()
-    for (const payload of family.payloads) {
-      unique(payloads, payload.name, `${family.name} payload`)
-      unique(payloadFiles, payload.filename, 'payload filename')
-    }
-    for (const artifact of family.artifacts) unique(artifacts, artifact.filename, 'artifact')
+    validateFamilyCatalog(family, byName, artifacts, payloadFiles)
   }
   assert.equal(new Set(selection).size, selection.length, 'Duplicate selected family')
-  return selection.map((name) => {
+  const selected = selection.map((name) => {
     const family = byName.get(name)
     assert(family, `Catalog missing required family ${name}`)
     return family
   })
+  validateSelectedRequirements(selected)
+  return selected
 }
 
 export function requireArtifact(family: CatalogFamily, filename: string): CatalogArtifact {
@@ -201,9 +255,25 @@ export function requireArtifact(family: CatalogFamily, filename: string): Catalo
 
 export function checkPayloadArtifact(family: CatalogFamily, payload: CatalogPayload) {
   const { filename, descriptor } = payload
+  assert.equal(filename, `${family.name}-${payload.name}.tgz`, `${filename} naming`)
   const artifact = requireArtifact(family, filename)
   assert.equal(artifact.mediaType, GZIP_MEDIA_TYPE, `${filename} media type`)
   assert(Number.isSafeInteger(artifact.bytes) && artifact.bytes > 0, `${filename} invalid size`)
+  assert(SHA256_PATTERN.test(descriptor.compressedSha256), `${filename} invalid sha256`)
   assert.equal(artifact.bytes, descriptor.compressedBytes, `${filename} byte mismatch`)
   assert.equal(artifact.sha256, descriptor.compressedSha256, `${filename} sha256 mismatch`)
+  assert(
+    Number.isSafeInteger(descriptor.tarBytes) &&
+      descriptor.tarBytes >= TAR_MIN_BYTES &&
+      descriptor.tarBytes % TAR_BLOCK_BYTES === 0,
+    `${filename} invalid tarBytes`,
+  )
+  assert(
+    Number.isSafeInteger(descriptor.payloadCount) && descriptor.payloadCount > 0,
+    `${filename} invalid payloadCount`,
+  )
+  assert(
+    Number.isSafeInteger(descriptor.payloadBytes) && descriptor.payloadBytes > 0,
+    `${filename} invalid payloadBytes`,
+  )
 }

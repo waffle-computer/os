@@ -33,6 +33,7 @@ async function seedLegacyWorkspace(
       { path: '/usr/bin/echo', mode: Mode.Executable, bytes: echoBytes.length, sha256: echoHash },
     ],
     links: [{ path: '/bin/echo', target: '/usr/bin/echo', kind: Link.Hard }],
+    payloads: {},
   }
   await rooted(await disk, async (root) => {
     await root.mkdir(CONTROL, { mode: Mode.Executable })
@@ -82,6 +83,7 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
           sha256: echoHash,
         },
         links: [{ path: '/bin/echo', target: '/usr/bin/echo', kind: Link.Hard }],
+        payloads: [],
         receipt: {} as Image['units'][number]['receipt'],
       },
       {
@@ -95,6 +97,7 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
           sha256: initHash,
         },
         links: [{ path: '/sbin/reboot', target: '/sbin/init', kind: Link.Hard }],
+        payloads: [],
         receipt: {} as Image['units'][number]['receipt'],
       },
     ],
@@ -102,15 +105,7 @@ async function newSbinImage(echoBytes: Uint8Array, echoHash: string): Promise<Im
       echo: 'data:application/wasm;base64,' + Buffer.from(echoBytes).toString('base64'),
       init: 'data:application/wasm;base64,' + Buffer.from(initBytes).toString('base64'),
     },
-    archiveUrl: 'data:application/gzip;base64,',
-    archive: {
-      argv0: '/cross-build/wasm32-wasip1/python.wasm',
-      sha256: '0'.repeat(64),
-      compressedBytes: 0,
-      tarBytes: 0,
-      payloadFiles: 0,
-      payloadBytes: 0,
-    },
+    payloads: {},
   }
 }
 

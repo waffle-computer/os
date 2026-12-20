@@ -13,8 +13,8 @@ import {
 } from './release-pin.ts'
 
 export const BTOP = 'btop'
-const PAYLOAD = 'home-defaults'
-const FILENAME = `${BTOP}-${PAYLOAD}.tgz`
+export const HOME_DEFAULTS_PAYLOAD = 'home-defaults'
+const FILENAME = `${BTOP}-${HOME_DEFAULTS_PAYLOAD}.tgz`
 const PATH = '.config/btop/btop.conf'
 const MEMBER_SHA256 = 'f7d0cb94999eeda3b9dda0775b1740d1462ec3d472948dfcb9ccaf1fa65a06eb'
 const MEMBER_BYTES = 88
@@ -48,7 +48,10 @@ export async function buildHomeDefault(
   assert.equal(program?.id, BTOP, 'Unexpected btop program')
   assert.equal(program.wasm, `${BTOP}.wasm`, 'Unexpected btop executable')
   const [payload, ...others] = family.payloads
-  assert(payload?.name === PAYLOAD && !others.length, `Expected only ${PAYLOAD}`)
+  assert(
+    payload?.name === HOME_DEFAULTS_PAYLOAD && !others.length,
+    `Expected only ${HOME_DEFAULTS_PAYLOAD}`,
+  )
   assert.equal(payload.filename, FILENAME, 'Unexpected profile filename')
   assert.equal(payload.mountPath, '/etc/skel', 'Unexpected profile base')
   checkPayloadArtifact(family, payload)

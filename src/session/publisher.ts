@@ -3,19 +3,21 @@ import {
   BOOT_CRITICAL_FAMILIES,
   CURRENT,
   imagePath,
-  materializeDirs,
   Link,
+  materializeDirs,
   Mode,
   STAMP,
+  validImagePaths,
   type FileRecord,
   type Image,
   type Manifest,
+  type Unit,
 } from './catalog'
 import { COMMITTED, conflict, DURABLE, encode, rooted, sync, write } from './disk'
 import { inspect, reusable, type DirectoryVersions } from './inventory'
 import { draftPath, hold, pin, recover, reserve, selection, target } from './ownership'
 import { pendingPrograms } from './pending'
-import { fetchUnit, SLOTS, type Library } from './download'
+import { fetchUnit, SLOTS, type HydratedPayload } from './download'
 
 // Bound both metadata churn (stdlib) and dirty executable bytes before an idle handoff.
 const CHECKPOINT_FILES = 64
@@ -28,8 +30,26 @@ type Plan = {
   signal: AbortSignal
   live: boolean
   scan?: Scan
-  library?: Library
-  python?: Uint8Array
+  payloads?: readonly HydratedPayload[]
+  existingByUnit?: ReadonlyMap<string, Uint8Array>
+}
+
+export function reusablePayloads(previous: Manifest, image: Image, scan: Scan): HydratedPayload[] {
+  const reused: HydratedPayload[] = []
+  for (const [key, descriptor] of Object.entries(image.payloads)) {
+    if (previous.payloads[key] !== descriptor.sha256) continue
+    const files = previous.files.filter((file) => file.payload === key)
+    const totalBytes = files.reduce((sum, file) => sum + file.bytes, 0)
+    if (
+      files.length !== descriptor.payloadFiles ||
+      totalBytes !== descriptor.payloadBytes ||
+      !files.every((file) => scan.verified.has(file.path))
+    ) {
+      continue
+    }
+    reused.push({ key, sha256: descriptor.sha256, files })
+  }
+  return reused
 }
 
 async function bootFiles(image: Image, signal: AbortSignal, scan?: Scan) {
@@ -57,27 +77,75 @@ async function bootFiles(image: Image, signal: AbortSignal, scan?: Scan) {
   return boot
 }
 
-function contents({ image, library }: Plan, generation: string): Manifest {
-  return {
-    generation,
-    image: image.id,
-    installed: image.units.map((u) => u.name),
-    files: image.units.map((u) => u.file).concat(library?.files ?? []),
-    links: image.units.flatMap((u) => u.links),
-    archive: library ? image.archive.sha256 : undefined,
+interface ResolvedGeneration {
+  readonly record: Manifest
+  readonly members: ReadonlyMap<string, Uint8Array>
+  readonly hydratedKeys: ReadonlySet<string>
+}
+
+function collectPayloadFiles(
+  image: Image,
+  byKey: ReadonlyMap<string, HydratedPayload>,
+): {
+  readonly payloadMap: Record<string, string>
+  readonly payloadFiles: FileRecord[]
+  readonly members: Map<string, Uint8Array>
+} {
+  const payloadMap: Record<string, string> = {}
+  const payloadFiles: FileRecord[] = []
+  const members = new Map<string, Uint8Array>()
+  for (const key of Object.keys(image.payloads)) {
+    const hydrated = byKey.get(key)
+    if (!hydrated) continue
+    payloadMap[key] = hydrated.sha256
+    for (const file of hydrated.files) {
+      payloadFiles.push(file)
+      const bytes = hydrated.members?.get(file.path)
+      if (bytes) members.set(file.path, bytes)
+    }
   }
+  return { payloadMap, payloadFiles, members }
+}
+
+function resolveGeneration(plan: Plan, generation: string, scan?: Scan): ResolvedGeneration {
+  const byKey = new Map<string, HydratedPayload>()
+  if (plan.live && plan.previous && scan) {
+    for (const reused of reusablePayloads(plan.previous, plan.image, scan)) {
+      byKey.set(reused.key, reused)
+    }
+  }
+  for (const hydrated of plan.payloads ?? []) {
+    const descriptor = plan.image.payloads[hydrated.key]
+    if (!descriptor || descriptor.sha256 !== hydrated.sha256) throw conflict(hydrated.key)
+    byKey.set(hydrated.key, hydrated)
+  }
+  const { payloadMap, payloadFiles, members } = collectPayloadFiles(plan.image, byKey)
+  const files = plan.image.units.map((u) => u.file).concat(payloadFiles)
+  const links = plan.image.units.flatMap((u) => u.links)
+  if (!validImagePaths(files, links)) throw conflict(imagePath(generation))
+  const record: Manifest = {
+    generation,
+    image: plan.image.id,
+    installed: plan.image.units.map((u) => u.name),
+    files,
+    links,
+    payloads: payloadMap,
+  }
+  return { record, members, hydratedKeys: new Set(Object.keys(payloadMap)) }
 }
 
 function linkSource(
-  plan: Plan,
+  unitByFilePath: ReadonlyMap<string, Unit>,
+  hydratedKeys: ReadonlySet<string>,
   scan: Scan,
   file: FileRecord,
   boot: ReadonlyMap<string, Uint8Array>,
 ) {
   const pending = scan.pending.get(file.path)
   if (pending && reusable(pending, file) && !boot.has(file.path)) return pending.path
-  // A new or damaged library must be in place before even an unchanged Python can run.
-  if (!plan.library && file.path === plan.image.archive.argv0) return
+  // Required payloads must be in place before even an unchanged executable can run.
+  const unit = unitByFilePath.get(file.path)
+  if (unit && unit.payloads.some((key) => !hydratedKeys.has(key))) return
   const verified = scan.verified.get(file.path)
   if (verified && reusable(verified, file)) return verified.path
 }
@@ -85,13 +153,14 @@ function linkSource(
 async function materialize(
   root: RootedFilesystem,
   plan: Plan,
-  id: string,
+  resolved: ResolvedGeneration,
   boot: ReadonlyMap<string, Uint8Array>,
   scan?: Scan,
 ) {
-  const { signal, previous } = plan
-  const record = contents(plan, id)
-  const draft = draftPath(id)
+  const { signal, previous, image } = plan
+  const { record, members, hydratedKeys } = resolved
+  const draft = draftPath(record.generation)
+  const unitByFilePath = new Map(image.units.map((unit) => [unit.file.path, unit]))
   for (const path of materializeDirs(record.files, record.links)) {
     signal.throwIfAborted()
     await root.mkdir(draft + path, { mode: Mode.Executable })
@@ -100,8 +169,8 @@ async function materialize(
   let dirty = 0
   for (const file of record.files) {
     signal.throwIfAborted()
-    const data = boot.get(file.path) ?? plan.library?.members?.get(file.path.slice(1))
-    const source = scan && linkSource(plan, scan, file, boot)
+    const data = boot.get(file.path) ?? members.get(file.path)
+    const source = scan && linkSource(unitByFilePath, hydratedKeys, scan, file, boot)
     if (previous && source)
       await root.link(imagePath(previous.generation) + source, draft + file.path)
     else if (data) {
@@ -177,17 +246,18 @@ export async function publish(fs: RuntimeFilesystem, plan: Plan) {
     // A previous cleanup may have removed its intent but failed the final sync.
     await sync(root)
     const scan = plan.scan ?? (previous ? await inspect(root, previous, signal) : undefined)
+    const resolved = resolveGeneration(plan, id, scan)
     const boot = await bootFiles(plan.image, signal, scan)
     signal.throwIfAborted()
     try {
       await reserve(root, id, signal, prior)
-      const record = await materialize(root, plan, id, boot, scan)
+      const record = await materialize(root, plan, resolved, boot, scan)
       signal.throwIfAborted()
       await root.rename(draftPath(id), imagePath(id), { noReplace: true })
       signal.throwIfAborted()
       await sync(root)
       signal.throwIfAborted()
-      const pending = await pendingPrograms(root, plan.image, record, signal, plan.python)
+      const pending = await pendingPrograms(root, plan.image, record, signal, plan.existingByUnit)
       if (!pending) throw conflict(imagePath(id))
       // A guest can still replace a name until CURRENT switches. Recovery must
       // keep the old image even if we never hear back from replaceSymlink.

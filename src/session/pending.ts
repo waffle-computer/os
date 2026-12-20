@@ -2,7 +2,7 @@ import type { PendingFile, PendingIdentity, RootedFilesystem } from '@waffle-os/
 import {
   BOOT_CRITICAL_FAMILIES,
   imagePath,
-  PYTHON,
+  Link,
   type Image,
   type Manifest,
   type Unit,
@@ -55,6 +55,13 @@ export function requestedProgram(
   return { unit, target: { identity: file } }
 }
 
+function hasUnhydratedPayload(unit: Unit, image: Image, record: Manifest): boolean {
+  return unit.payloads.some((key) => {
+    const expected = image.payloads[key]?.sha256
+    return !expected || record.payloads[key] !== expected
+  })
+}
+
 // A complete manifest can outlive a missing or replaced program. Return no inventory
 // in that case so boot runs the same inspection and upgrade as for a partial manifest.
 export async function pendingPrograms(
@@ -62,7 +69,7 @@ export async function pendingPrograms(
   image: Image,
   record: Manifest,
   signal: AbortSignal,
-  python?: Uint8Array,
+  existingByUnit?: ReadonlyMap<string, Uint8Array>,
 ): Promise<PendingPrograms | undefined> {
   const programs: PendingPrograms = new Map()
   signal.throwIfAborted()
@@ -77,13 +84,14 @@ export async function pendingPrograms(
     if (result.status === 'rejected') throw result.reason
     const unit = image.units[index]!
     const entry = result.value
+    const hardLinks = unit.links.filter((link) => link.kind === Link.Hard).length
     if (
       !entry ||
       !owned(entry, Kind.File, unit.file.mode) ||
       entry.size !== BigInt(unit.file.bytes) ||
-      (unit.name !== PYTHON && entry.nlink < BigInt(1 + unit.links.length)) ||
+      entry.nlink < BigInt(1 + hardLinks) ||
       (entry.pending && BOOT_CRITICAL_FAMILIES.includes(unit.family)) ||
-      (!entry.pending && unit.name === PYTHON && !record.archive)
+      (!entry.pending && hasUnhydratedPayload(unit, image, record))
     ) {
       consistent = false
       continue
@@ -92,7 +100,7 @@ export async function pendingPrograms(
     const { ino, version } = entry
     programs.set(unit, {
       identity: { ino, version },
-      existing: unit.name === PYTHON ? python : undefined,
+      existing: existingByUnit?.get(unit.name),
     })
   }
   return consistent ? programs : undefined

@@ -284,6 +284,7 @@ function stubProvisioner(knownNames: readonly string[] = []): Provisioner {
     base: false,
     file: { path: '/usr/bin/' + name, mode: Mode.Executable, bytes: 8, sha256: '0'.repeat(64) },
     links: [],
+    payloads: [],
     receipt: {} as Unit['receipt'],
   }))
   const baseImage = fixture().platform.image
@@ -300,6 +301,7 @@ function stubProvisioner(knownNames: readonly string[] = []): Provisioner {
       installed: knownNames,
       files: [],
       links: [],
+      payloads: {},
     },
     installed: () => true,
     wait: async () => {},
