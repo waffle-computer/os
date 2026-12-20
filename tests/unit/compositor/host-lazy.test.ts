@@ -543,23 +543,27 @@ describe('CompositorHost lazy activation', () => {
     }
   })
 
-  test('throwing from wm.observeDesktops during activation rolls back all resources and closes Wayland', async () => {
+  function setupFakeWorkerHost(options?: LazyEnvOptions) {
     const posted: WorkerInMessage[] = []
     const worker = createFakeWorkerPort(posted)
     const runtimeMod = createRuntimeClassWithWorker(() => worker.port)
+    const env = createLazyEnv(options)
+    restores.push(
+      overrideCompositorLoadersForTest({
+        loadRuntime: async () => ({ RuntimeCompositorHost: runtimeMod.RuntimeCompositorHost }),
+      }),
+    )
+    return { posted, worker, runtimeMod, env }
+  }
 
-    const env = createLazyEnv({
+  test('throwing from wm.observeDesktops during activation rolls back all resources and closes Wayland', async () => {
+    const { worker, runtimeMod, env } = setupFakeWorkerHost({
       wm: {
         observeDesktops() {
           throw new Error('Desktop observer failed')
         },
       },
     })
-    restores.push(
-      overrideCompositorLoadersForTest({
-        loadRuntime: async () => ({ RuntimeCompositorHost: runtimeMod.RuntimeCompositorHost }),
-      }),
-    )
 
     const host = new CompositorHost(env.hostOptions)
     try {
@@ -573,6 +577,76 @@ describe('CompositorHost lazy activation', () => {
       expect(env.domNodes()).toEqual([])
       expect(env.pageListeners()).toEqual(Object.fromEntries(PAGE_EVENTS.map((e) => [e, 0])))
       expect(env.errors).toEqual(['Desktop observer failed'])
+    } finally {
+      host.dispose()
+      env.close()
+    }
+  })
+
+  test('pre-ready worker error disposes the runtime, closes Wayland, removes DOM nodes, and reports once', async () => {
+    const { worker, runtimeMod, env } = setupFakeWorkerHost({
+      onWaylandClose: async () => {
+        throw new Error('Close rejection must stay handled')
+      },
+    })
+
+    const host = new CompositorHost(env.hostOptions)
+    try {
+      env.listener.port2.postMessage(acceptedMessage(470))
+      await flushTasks()
+
+      expect(runtimeMod.workerCreations()).toBe(1)
+      expect(env.domNodes()).toEqual(['wos-ime-input', 'wos-popup-layer'])
+      expect(env.gpuSubscriptions()).toBe(1)
+
+      let prevented = false
+      const startupError = worker.port.onerror
+      expect(startupError).toBeDefined()
+      startupError?.({
+        message: 'Failed to load worker script',
+        preventDefault() {
+          prevented = true
+        },
+      } as unknown as ErrorEvent)
+      // Repeating the same handler must be a no-op once teardown ran.
+      startupError?.({ message: 'Duplicate error' } as unknown as ErrorEvent)
+      await flushTasks()
+
+      expect(prevented).toBe(true)
+      expect(worker.terminations()).toBe(1)
+      expect(env.closeCalls()).toBe(1)
+      expect(env.domNodes()).toEqual([])
+      expect(env.gpuSubscriptions()).toBe(0)
+      expect(env.pageListeners()).toEqual(Object.fromEntries(PAGE_EVENTS.map((e) => [e, 0])))
+      expect(env.errors).toEqual(['Failed to load worker script'])
+
+      host.dispose()
+      expect(worker.terminations()).toBe(1)
+    } finally {
+      host.dispose()
+      env.close()
+    }
+  })
+
+  test('post-ready worker error reports via onError without disposing the compositor or closing Wayland', async () => {
+    const { worker, env } = setupFakeWorkerHost()
+
+    const host = new CompositorHost(env.hostOptions)
+    try {
+      env.listener.port2.postMessage(acceptedMessage(471))
+      await flushTasks()
+
+      worker.port.onmessage?.({
+        data: { type: WorkerOutType.Ready },
+      } as MessageEvent<WorkerOutMessage>)
+      worker.port.onerror?.({ message: 'Transient worker runtime error' } as ErrorEvent)
+      await flushTasks()
+
+      expect(env.errors).toEqual(['Transient worker runtime error'])
+      expect(worker.terminations()).toBe(0)
+      expect(env.closeCalls()).toBe(0)
+      expect(env.domNodes()).toEqual(['wos-ime-input', 'wos-popup-layer'])
+      expect(env.gpuSubscriptions()).toBe(1)
     } finally {
       host.dispose()
       env.close()

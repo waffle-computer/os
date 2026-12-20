@@ -77,6 +77,42 @@ test('Wayland SHM guest maps real pixels with retained damage, handles close, an
   await command(page, 'pwd', '/home/user')
 })
 
+async function expectNoCompositorDom(page: Page): Promise<void> {
+  await expect(page.locator('.wos-ime-input')).toHaveCount(0)
+  await expect(page.locator('.wos-popup-layer')).toHaveCount(0)
+  await expect(page.locator('.wayland-window')).toHaveCount(0)
+}
+
+test('failed compositor worker download disconnects waiting and subsequent Wayland guests and removes compositor DOM', async ({
+  page,
+  context,
+}) => {
+  await context.route(COMPOSITOR_WORKER_CHUNK, (route) => route.abort('failed'))
+  const requests = trackRequests(page)
+  const desktop = await openDesktop(page)
+
+  const guestWasm = await buildWaylandShmGuestWasm()
+  await installBinary(page, '/home/user/wl-shm', guestWasm)
+
+  // First guest triggers lazy activation, worker fetch aborts before Ready, and guest exits cleanly.
+  await submit(page, './wl-shm; echo FIRST_DONE')
+  await expect.poll(() => screen(page)).toContain('Compositor worker error')
+  expect(requests.fetched(RUNTIME_HOST_CHUNK)).toBe(true)
+  expect(requests.fetched(COMPOSITOR_WORKER_CHUNK)).toBe(true)
+  await expectNoCompositorDom(page)
+
+  if (await desktop.evaluate((d) => d.desktopSnapshot().consoleOpen)) {
+    await page.getByRole('button', { name: 'Console', exact: true }).click()
+  }
+  await expect.poll(() => desktop.evaluate((d) => d.desktopSnapshot().consoleInFront)).toBe(false)
+  await expect.poll(() => screen(page)).toContain('FIRST_DONE\n~ $')
+
+  // Subsequent guest connects after Wayland teardown and exits immediately instead of hanging.
+  await command(page, './wl-shm; echo SECOND_DONE', 'SECOND_DONE')
+  await expectNoCompositorDom(page)
+  await command(page, 'pwd', '/home/user')
+})
+
 const westonWasmPath = process.env.WESTON_SIMPLE_SHM_WASM
 
 test('unmodified weston-simple-shm animates live frames beside Ghostty and cleans up on close and SIGINT', async ({

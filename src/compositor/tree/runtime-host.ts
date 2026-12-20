@@ -90,6 +90,7 @@ export interface RuntimeHostActivation {
   readonly pendingSelection?: { readonly text: string | null }
   readonly hidingDocuments?: WeakSet<Document>
   readonly createStationary?: CreateStationaryHost
+  readonly onStartupError?: (message: string) => void
 }
 
 export class RuntimeCompositorHost {
@@ -101,6 +102,7 @@ export class RuntimeCompositorHost {
   readonly #wm: CompositorWmPort
   readonly #clipboard: HostClipboard
   readonly #onError?: (message: string) => void
+  readonly #onStartupError?: (message: string) => void
   readonly #onTextFieldKnown?: () => void
   readonly #windows = new Map<string, MountedWindow>()
   readonly #windowById = new Map<string, MountedWindow>()
@@ -146,6 +148,7 @@ export class RuntimeCompositorHost {
   #hasSuspended = false
   /** A lock or move sent before the worker saw the swap belongs to the old view. */
   #pendingResumes = 0
+  #workerReady = false
   #disposed = false
 
   constructor(options: CompositorHostOptions, activation?: RuntimeHostActivation) {
@@ -153,6 +156,7 @@ export class RuntimeCompositorHost {
     this.#wm = options.wm
     this.#mainDocument = options.container.ownerDocument
     this.#onError = options.onError
+    this.#onStartupError = activation?.onStartupError
     this.#onTextFieldKnown = options.onTextFieldKnown
 
     const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
@@ -272,7 +276,14 @@ export class RuntimeCompositorHost {
       this.#handleWorkerMessage(event.data)
     }
     this.#worker.onerror = (event) => {
-      this.#onError?.(event.message || 'Compositor worker error')
+      if (this.#disposed) return
+      const message = event.message || 'Compositor worker error'
+      if (!this.#workerReady && this.#onStartupError) {
+        event.preventDefault?.()
+        this.#onStartupError(message)
+        return
+      }
+      this.#onError?.(message)
     }
     if (stationarySession() && activation?.createStationary) {
       this.#stationary = this.#createStationary(activation.createStationary)
@@ -859,6 +870,7 @@ export class RuntimeCompositorHost {
         this.#pendingResumes--
         return
       case WorkerOutType.Ready:
+        this.#workerReady = true
         return
       case WorkerOutType.ToplevelRegistered:
         this.#registerToplevel(msg.registration)

@@ -442,11 +442,18 @@ export class CompositorHost {
   }
 
   #failActivation(error: unknown): void {
+    if (this.#disposed) return
     this.#disposed = true
     this.#inputEnabled = false
     this.#detachTriggers()
     this.#clearBufferedState()
-    closeWaylandPorts(this.#options.wayland)
+    const runtime = this.#runtime
+    this.#runtime = null
+    if (runtime) {
+      runtime.dispose()
+    } else {
+      closeWaylandPorts(this.#options.wayland)
+    }
     closeWaylandQuietly(this.#options.wayland)
     this.#options.onError?.(error instanceof Error ? error.message : String(error))
   }
@@ -472,6 +479,7 @@ export class CompositorHost {
       pendingSelection,
       hidingDocuments: this.#hidingDocuments,
       createStationary,
+      onStartupError: (message) => this.#failActivation(message),
     }
   }
 }
