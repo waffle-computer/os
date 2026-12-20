@@ -1,47 +1,87 @@
 import {
-  BootOutcomeKind,
   PowerAction,
   type BootedSystem,
   type BootOutcome,
-  type LazyPathRegistration,
   type OwnerLoss,
   OwnerLossReason,
   type Runtime,
   RuntimeAvailabilityState,
   type RuntimeStartupStage,
-  type RuntimeSupport,
   type SharedFilesystemState,
   VfsErrorCode,
 } from '@waffle-os/runtime'
 import {
   PresenceRole,
-  type joinWorkspace,
   type LeaderRuntime,
   type PresenceStartup,
   type PresenceState,
-  type WorkspacesApi,
 } from '@waffle-os/runtime/workspaces'
 import { Announcer, notifySafely } from './announcer'
-import { aborted, Attempt, type RuntimeFactory } from './attempt'
+import { aborted, Attempt } from './attempt'
 import { bootImage } from './boot'
-import type { Image, Manifest } from './catalog'
-import { PreviewDemos } from './demos'
+import { GuestServices } from './guest-services'
+import {
+  buildClosedState,
+  deliverPowerAction,
+  haltReasonForOutcome,
+  INIT_EXECUTABLE,
+  messageForOutcome,
+  offlineFollowerOutcome,
+  POWER_FORCE_BUFFER_MS,
+  POWER_SHUTDOWN_TIMEOUT_MS,
+  RESET_FORCE_CAP_MS,
+  RESET_SHUTDOWN_TIMEOUT_MS,
+  shouldCheckRetainedOnClose,
+  SKIPPED_SAVE,
+  stopBootedSystem,
+  type CloseOptions,
+  type ClosingSave,
+  type Update,
+} from './guest-shutdown'
 import {
   type CheckpointResult,
   type HostCommandDelegate,
   type StatusSnapshot,
 } from './host-commands'
-import { HostControlServer, type InitLifecycleEvent } from './host-control'
-import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
+import type { HostControlServer } from './host-control'
 import { FailedLoad, SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
-import { Provisioner } from './provision'
+import type { Provisioner } from './provision'
 import { diagnostic, observeRetirement } from './retirement'
-import type { SiteData } from './site-data'
-import { BUSY_POLICY, HaltReason, Phase, Remedy, Wait, type State } from './state'
 import {
+  BOOT_FAILED,
+  BootMode,
+  CLOSE_FAILED,
+  ERASE_FAILED_MESSAGE,
+  ERASED_MESSAGE,
+  ERASING_MESSAGE,
+  offlineSupersededFailure,
+  OWNERSHIP_LOST_MESSAGE,
+  RELOADING_MESSAGE,
+  replaceHomeFailureState,
+  RESET_CLOSED,
+  RESTART_MESSAGE,
+  RETRIED_ONCE,
+  SETTLED,
+  UNOPENED,
+  type BootPlan,
+  type HostConfirmationPort,
+  type Platform,
+} from './session-contract'
+import {
+  BUSY_POLICY,
+  HaltReason,
+  Phase,
+  Remedy,
+  ResetOutcomeKind,
+  Wait,
+  type ResetOutcome,
+  type State,
+} from './state'
+import {
+  assertOpfs,
   checkSupport,
   describe,
   endsWait,
@@ -51,9 +91,9 @@ import {
   lossFailure,
   OPFS,
   replaceHome,
+  replaceOfflineHome,
   sentences,
   startupWait,
-  storageInfo,
   WORKSPACE,
 } from './storage'
 import type { ShellSignal, StartupOptions } from './shell-startup'
@@ -64,132 +104,14 @@ import {
 } from './local-terminals'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
-import { openWaylandRuntime, type WaylandRuntimePort } from './wayland'
+import type { WaylandRuntimePort } from './wayland'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
-
-export interface Platform extends RuntimeFactory {
-  image: Image
-  probeRuntimeSupport(): Promise<RuntimeSupport>
-  eraseCorrupt: WorkspacesApi['eraseCorrupt']
-  joinWorkspace: typeof joinWorkspace
-  site: SiteData
-}
-
-export interface HostConfirmationPort {
-  confirmReset(signal: AbortSignal): Promise<boolean>
-  confirmClean(paths: readonly string[], signal: AbortSignal): Promise<boolean>
-}
-
+export type { HostConfirmationPort, Platform } from './session-contract'
+export { ResetOutcomeKind, type ResetOutcome } from './state'
 export type { ManagedTerminalPort } from './local-terminals'
 
-const INIT_EXECUTABLE = '/sbin/init'
-const RESET_SHUTDOWN_TIMEOUT_MS = 1_000
-const RESET_FORCE_CAP_MS = 1_500
-const POWER_SHUTDOWN_TIMEOUT_MS = 2_000
-/**
- * How long past the shutdown timeout the host waits before forcing PID 1 down. It must exceed what
- * init spends after its own SIGTERM grace, which is the `timeout_ms` the request carries: the
- * SIGKILL drain (`SIGKILL_DRAIN_MS`, 250 ms) and `sync(2)` before `reboot(2)` in `execute_shutdown`
- * (build-recipes `packages/init/src/pid1.rs`). Shorter, and the forced stop races a clean shutdown.
- */
-const POWER_FORCE_BUFFER_MS = 800
-/** Join presence once more for each storage error that can clear on the next start. */
-const RETRIED_ONCE: Partial<Record<VfsErrorCode, string>> = {
-  [VfsErrorCode.StorageHandoffTimeout]:
-    'A closing tab or worker still holds Waffle OS storage. Retrying once.',
-  [VfsErrorCode.StorageRestartRequired]:
-    "The browser's storage for this site did not work. Trying once more.",
-}
-const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
-const ERASING_MESSAGE = 'Erasing the damaged workspace.'
-const ERASED_MESSAGE = 'Erased the damaged workspace.'
-const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'
-const RELOADING_MESSAGE = 'Loading the page again.'
-const RESTART_MESSAGE = 'Waffle OS restarted here from the saved disk.'
-const UNOPENED: State = Object.freeze({ phase: Phase.Closed })
-const BOOT_FAILED = 'Waffle OS did not boot.'
-const CLOSE_FAILED = 'Could not close the workspace.'
-const SAVE_UNCONFIRMED = 'Could not confirm the final save. Waffle did not reload.'
-const HALT_UNCONFIRMED = 'The system did not power off cleanly. Waffle did not reload.'
-
-/** What one boot of this page's runtime does. */
-interface BootPlan {
-  readonly initial?: boolean
-  readonly pinned?: Manifest
-  readonly message?: string
-  /** The errors of `RETRIED_ONCE` that this start already met. */
-  readonly retried?: readonly VfsErrorCode[]
-}
-
-/** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
-const SETTLED: readonly Phase[] = [Phase.Ready, Phase.Following, Phase.Failed, Phase.Closed]
-
 function ignore(): void {}
-
-const ProcessExitKind = {
-  Exited: 'exited',
-  Signaled: 'signaled',
-} as const
-
-function formatInitExit(
-  outcome: Extract<BootOutcome, { readonly kind: typeof BootOutcomeKind.INIT_EXITED }>,
-): string {
-  const { exit } = outcome
-  if (exit.kind === ProcessExitKind.Exited) return `exit code ${exit.code}`
-  if (exit.kind === ProcessExitKind.Signaled) return `signal ${exit.code}`
-  return `status ${exit.status}`
-}
-
-function haltReasonForAction(action: PowerAction): HaltReason {
-  if (action === PowerAction.Reboot) return HaltReason.Reboot
-  if (action === PowerAction.Halt) return HaltReason.Halt
-  return HaltReason.PowerOff
-}
-
-/** A forced stop that ends a power action the user requested completes that action. */
-function haltReasonForOutcome(outcome: BootOutcome, requested?: PowerAction): HaltReason {
-  if (outcome.kind === BootOutcomeKind.INIT_EXITED) return HaltReason.InitExited
-  if (outcome.kind !== BootOutcomeKind.STOPPED) return haltReasonForAction(outcome.action)
-  return requested ? haltReasonForAction(requested) : HaltReason.Stopped
-}
-
-function messageForOutcome(outcome: BootOutcome): string | undefined {
-  if (outcome.kind === BootOutcomeKind.INIT_EXITED) {
-    return `Kernel panic: init exited (${formatInitExit(outcome)})`
-  }
-  return undefined
-}
-
-interface Update {
-  readonly bootId: number
-  readonly attempt: Attempt
-  readonly membership: PresenceMembership
-  readonly done: Promise<void>
-  cancelled: boolean
-  confirmed: boolean
-}
-
-interface CloseOptions {
-  readonly update?: Update
-  readonly flush: boolean
-  readonly teardown: () => Promise<BootOutcome | undefined | void>
-  readonly haltReason: HaltReason
-  readonly message?: string
-  readonly preserveSaveError?: boolean
-  /**
-   * The session did not choose this close: a storage loss reported before it settles decides the
-   * end state instead. A close the user asked for stays closed and shows the loss.
-   */
-  readonly yieldsToLoss?: boolean
-}
-
-interface ClosingSave {
-  readonly flushed: boolean
-  readonly saved: CheckpointResult
-}
-
-const SKIPPED_SAVE: ClosingSave = { flushed: false, saved: { ok: true } }
 
 /**
  * One page's session. Its public operations are single-flight:
@@ -215,15 +137,8 @@ export class Session {
   /** The boot under way or last run; it owns the runtime and any loss that runtime reports. */
   private attempt = new Attempt()
   private booted?: BootedSystem
-  private image?: Provisioner
-  private lazyRegistration?: LazyPathRegistration
-  private serving?: ReturnType<Runtime['filesystem']['servePending']>
-  private hostControl?: HostControlServer
-  private demos = new PreviewDemos()
-  private waylandPort?: Awaited<ReturnType<typeof openWaylandRuntime>>
-  private waylandPending?: Promise<WaylandRuntimePort>
+  private readonly services = new GuestServices()
   private waiting = new AbortController()
-  private slot = Promise.resolve()
   private transition?: Promise<void>
   private closing?: Promise<void>
   private updating?: Update
@@ -255,6 +170,7 @@ export class Session {
   private leading?: Promise<unknown>
   private settling?: PromiseWithResolvers<void>
   private resetting?: Promise<void>
+  private offlineResetting?: Promise<ResetOutcome>
 
   onSaveError?: (message: string) => void
   onOutputError?: (error: unknown) => void
@@ -278,6 +194,14 @@ export class Session {
 
   private get runtime(): Runtime | undefined {
     return this.attempt.runtime
+  }
+
+  private get image(): Provisioner | undefined {
+    return this.services.provisioner
+  }
+
+  private get hostControl(): HostControlServer | undefined {
+    return this.services.hostControl
   }
 
   get mirrors(): MirrorSet | undefined {
@@ -341,6 +265,7 @@ export class Session {
     const { membership } = this
     const following =
       this.state.phase === Phase.Following &&
+      this.plan?.mode !== BootMode.OfflineReset &&
       !this.leading &&
       !this.closing &&
       membership &&
@@ -363,6 +288,7 @@ export class Session {
     if (settles) {
       this.transition = undefined
       this.resetting = undefined
+      if (state.phase !== Phase.Following) this.offlineResetting = undefined
     }
     this.announcer.announce(state)
     if (!settles) return
@@ -436,8 +362,8 @@ export class Session {
     return this.startInNewPage(RELOADING_MESSAGE, { message, code, remedy })
   }
 
-  /** Erase a workspace that failed with CORRUPT_DISK, then boot a fresh one. */
-  eraseWorkspace(): Promise<void> {
+  /** Erase a workspace that failed with CORRUPT_DISK, optionally booting a fresh one. */
+  eraseWorkspace(options?: { readonly boot?: boolean }): Promise<void> {
     const { phase, code } = this.state
     if (
       phase !== Phase.Failed ||
@@ -445,7 +371,113 @@ export class Session {
       this.state.remedy !== Remedy.EraseWorkspace
     )
       return Promise.resolve()
-    return this.start(() => this.eraseAndBoot())
+    const boot = options?.boot ?? true
+    return this.start(() => this.erase(boot))
+  }
+
+  /** Acquire exclusive storage ownership and reset `/home/user` without booting `/sbin/init`. */
+  resetOfflineHome(): Promise<ResetOutcome> {
+    if (this.offlineResetting) return this.offlineResetting
+    const running = this.runOfflineReset().finally(() => {
+      if (this.offlineResetting === running) this.offlineResetting = undefined
+    })
+    this.offlineResetting = running
+    return running
+  }
+
+  private clearOfflinePlan(token?: symbol): void {
+    if (token !== undefined) {
+      if (this.plan?.token === token) this.plan = undefined
+      return
+    }
+    if (this.plan?.mode === BootMode.OfflineReset) this.plan = undefined
+  }
+
+  private async runOfflineReset(): Promise<ResetOutcome> {
+    if (this.outdated) {
+      const { message, code, remedy = Remedy.Retry } = this.state
+      await this.startInNewPage(RELOADING_MESSAGE, { message, code, remedy })
+      if (this.closing) await this.closing
+      return { kind: ResetOutcomeKind.Failed, state: this.state }
+    }
+    if (this.closing) {
+      await this.closing
+      return { kind: ResetOutcomeKind.Failed, state: this.state }
+    }
+    if (this.updating?.confirmed || this.resetting || this.transition) {
+      const pending = this.updating?.confirmed
+        ? this.updating.done
+        : (this.resetting ?? this.transition)
+      await pending
+      if (this.closing) await this.closing
+      return { kind: ResetOutcomeKind.Failed, state: this.state }
+    }
+    if (this.runtime && this.state.resetFailed && this.attempt.offlineReset)
+      return this.retryOfflineReset()
+    if (this.runtime) return { kind: ResetOutcomeKind.Failed, state: this.state }
+    let completed = false
+    const token = Symbol('offline-reset')
+    await this.start(() =>
+      this.join({
+        mode: BootMode.OfflineReset,
+        token,
+        onComplete: () => {
+          completed = true
+        },
+      }),
+    )
+    if (this.state.phase === Phase.Following && this.plan?.token === token) {
+      return this.finishOfflineFollower(this.state, token)
+    }
+    this.clearOfflinePlan(token)
+    if (completed) return { kind: ResetOutcomeKind.Reset, state: RESET_CLOSED }
+    if (this.closing) await this.closing
+    return { kind: ResetOutcomeKind.Failed, state: this.state }
+  }
+
+  private async finishOfflineFollower(followingState: State, token: symbol): Promise<ResetOutcome> {
+    this.retirement?.abort()
+    this.retirement = undefined
+    this.stopped = true
+    this.clearOfflinePlan(token)
+    let settled: State | undefined
+    if (this.state.phase === Phase.Closed && !this.closing) {
+      this.retained()
+      settled = this.state
+    } else {
+      await this.stop(undefined, {
+        checkRetained: true,
+        onSettled: (state) => {
+          settled = state
+        },
+      })
+      if (!settled) {
+        if (this.state.phase === Phase.Closed && !this.closing) this.retained()
+        settled = this.state
+      }
+    }
+    return offlineFollowerOutcome(settled, followingState)
+  }
+
+  private async retryOfflineReset(): Promise<ResetOutcome> {
+    const { attempt, runtime } = this
+    if (
+      !attempt.offlineReset ||
+      !runtime ||
+      !attempt.current(this.platform.runtimeAvailability())
+    ) {
+      return { kind: ResetOutcomeKind.Failed, state: this.state }
+    }
+    let completed = false
+    this.ownerTeardown = true
+    await this.begin(Phase.Resetting, () =>
+      this.performOfflineReset(attempt, runtime, this.membership, () => {
+        completed = true
+      }),
+    )
+    if (this.closing) await this.closing
+    if (completed) return { kind: ResetOutcomeKind.Reset, state: RESET_CLOSED }
+    return { kind: ResetOutcomeKind.Failed, state: this.state }
   }
 
   /**
@@ -484,9 +516,9 @@ export class Session {
    * publishing the state it starts in, so a close that state prompts ends it. One begun while a
    * close is under way starts aborted.
    */
-  private renew(initial = false): Attempt {
+  private renew(initial = false, offlineReset = false): Attempt {
     this.attempt.abort()
-    this.attempt = new Attempt(initial)
+    this.attempt = new Attempt(initial, offlineReset)
     if (this.closing) this.attempt.abort()
     return this.attempt
   }
@@ -573,19 +605,21 @@ export class Session {
     // A repeated start keeps reset pins and messages, but never a first start's eligibility.
     const { initial, ...plan } = this.plan ?? { message: this.restart }
     if (initial) this.plan = plan
-    const attempt = this.renew(initial)
+    const offlineReset = plan.mode === BootMode.OfflineReset
+    const attempt = this.renew(offlineReset ? false : initial, offlineReset)
     this.ownerTeardown = false
     // Until it leads, the attempt ends when presence stops its start because another tab leads.
     const follow = () => attempt.abort()
+    const stopFollowing = () => startup.signal.removeEventListener('abort', follow)
     startup.signal.addEventListener('abort', follow, { once: true })
-    const booting = this.boot(attempt, plan, startup.onStartupStage, membership)
+    const booting = this.boot(attempt, plan, startup.onStartupStage, membership, stopFollowing)
     this.leading = booting
     try {
       const runtime = await booting
       if (!runtime) throw new Error(BOOT_FAILED)
       return { dispose: () => attempt.dispose() }
     } finally {
-      startup.signal.removeEventListener('abort', follow)
+      stopFollowing()
       if (this.leading === booting) {
         this.leading = undefined
         this.followTerminals()
@@ -605,15 +639,22 @@ export class Session {
     }
     // Presence went on after a failed start: the page hid mid-start, or another tab leads.
     this.retry = undefined
-    if (fields.phase === Phase.Following || this.failed?.remedy !== Remedy.Unavailable)
+    const offline = this.plan?.mode === BootMode.OfflineReset
+    if (
+      (fields.phase === Phase.Following && !offline) ||
+      this.failed?.remedy !== Remedy.Unavailable
+    )
       this.failed = undefined
     if (fields.phase === Phase.Following) {
-      // If this tab takes over, it boots from disk regardless of why the leader stopped.
-      this.plan = undefined
-      this.restart = RESTART_MESSAGE
+      if (!offline) {
+        // If this tab takes over, it boots from disk regardless of why the leader stopped.
+        this.plan = undefined
+        this.restart = RESTART_MESSAGE
+      }
       // Following is where a superseded loss's recovery ends; presence failing later is a failure.
       this.recovering = false
       this.publish(fields)
+      if (offline) this.stopped = true
       return
     }
     if (fields.wait === Wait.Retirement) {
@@ -721,7 +762,7 @@ export class Session {
     if (superseded || phase === Phase.Booting) this.publish({ phase: Phase.Failed, ...failed })
   }
 
-  private async eraseAndBoot(): Promise<void> {
+  private async erase(boot: boolean): Promise<void> {
     const { signal } = this.attempt
     // A close in the same turn as the request erases nothing.
     if (signal.aborted) return
@@ -740,6 +781,11 @@ export class Session {
       return
     }
     if (signal.aborted) return
+    if (!boot) {
+      this.stopped = true
+      this.publish({ phase: Phase.Closed, synced: true })
+      return
+    }
     this.join({ message: ERASED_MESSAGE, initial: true })
   }
 
@@ -794,6 +840,7 @@ export class Session {
     plan: BootPlan,
     observe: PresenceStartup['onStartupStage'],
     membership: PresenceMembership,
+    stopFollowing: () => void,
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
     const { signal } = attempt
@@ -823,6 +870,16 @@ export class Session {
         return undefined
       }
       const runtime = this.create(attempt, observe)
+      if (plan.mode === BootMode.OfflineReset) {
+        return await this.prepareOfflineReset(
+          attempt,
+          runtime,
+          plan,
+          membership,
+          eligible,
+          stopFollowing,
+        )
+      }
       const { record, held, storage, pending } = await this.prepareImage(
         runtime,
         this.platform.image,
@@ -837,37 +894,28 @@ export class Session {
       this.waiting.signal.addEventListener('abort', () => this.terminals?.cancelWaits(), {
         once: true,
       })
-      this.demos = new PreviewDemos()
-      this.image = new Provisioner(
-        runtime.filesystem,
+      await this.services.mountImage(
+        runtime,
         this.platform.image,
         record,
         held,
         pending,
-        (work) => this.exclusive(work),
-        (error) => void this.stop(error.message),
-        (keys, nextRecord) => {
-          const spec = materializedLazySpec(this.platform.image, nextRecord, keys)
-          if (spec.prefixes.length) this.lazyRegistration?.markMaterialized(spec)
-        },
-      )
-      this.serving = runtime.filesystem.servePending(this.image.serve.bind(this.image))
-      this.lazyRegistration = await registerCatalogLazyPaths(
-        runtime.filesystem,
-        this.image,
-        this.demos,
         signal,
+        (error) => void this.stop(error.message),
       )
       signal.throwIfAborted()
 
-      const wayland = await openWaylandRuntime(runtime, signal, this.observeLoad)
-      this.waylandPort = wayland
-      this.waylandPending = Promise.resolve(wayland)
-      const graphics = await wayland.graphics().catch(() => undefined)
+      const graphics = await this.services.bootWayland(runtime, signal, this.observeLoad)
       signal.throwIfAborted()
 
       const bound: { terminals?: LocalTerminals } = {}
-      const hostControl = await this.bindHostControl(runtime, bound, signal)
+      const hostControl = await this.services.bindHostControl(
+        runtime,
+        this.createCommandDelegate(),
+        (event) => bound.terminals?.lifecycle(event),
+        () => bound.terminals?.disconnected(),
+        signal,
+      )
       signal.throwIfAborted()
 
       if (this.mirrored.needsReset) {
@@ -918,7 +966,7 @@ export class Session {
       this.plan = undefined
       this.restart = undefined
       this.recovering = false
-      if (!pinned && !signal.aborted) this.image.start()
+      if (!pinned && !signal.aborted) this.services.startBackgroundDownloads()
       return runtime
     } catch (error) {
       // A grant or refusal can arrive after presence has already started its successor.
@@ -931,20 +979,25 @@ export class Session {
     }
   }
 
-  private async bindHostControl(
+  private async prepareOfflineReset(
+    attempt: Attempt,
     runtime: Runtime,
-    bound: { terminals?: LocalTerminals },
-    signal: AbortSignal,
-  ): Promise<HostControlServer> {
-    const onLifecycleEvent = (event: InitLifecycleEvent) => bound.terminals?.lifecycle(event)
-    const onLifecycleDisconnected = () => bound.terminals?.disconnected()
-    const hostControl = await HostControlServer.bind(
-      runtime,
-      { commands: this.createCommandDelegate(), onLifecycleEvent, onLifecycleDisconnected },
-      signal,
+    plan: BootPlan,
+    membership: PresenceMembership,
+    eligible: () => boolean,
+    stopFollowing: () => void,
+  ): Promise<Runtime> {
+    await runtime.filesystem.ready()
+    attempt.signal.throwIfAborted()
+    assertOpfs(runtime.filesystem)
+    if (this.stopped || !eligible() || !attempt.current(this.platform.runtimeAvailability()))
+      throw new Error(BOOT_FAILED)
+    stopFollowing()
+    this.ownerTeardown = true
+    void this.begin(Phase.Resetting, () =>
+      this.performOfflineReset(attempt, runtime, membership, plan.onComplete),
     )
-    this.hostControl = hostControl
-    return hostControl
+    return runtime
   }
 
   private create(attempt: Attempt, observe: PresenceStartup['onStartupStage']): Runtime {
@@ -1027,7 +1080,11 @@ export class Session {
     return { loss, failure: sentences(CLOSE_FAILED, ...failures) }
   }
 
-  private afterLoss({ ran }: Attempt, { reason, message }: OwnerLoss, failure?: string): void {
+  private afterLoss(
+    { ran, offlineReset }: Attempt,
+    { reason, message }: OwnerLoss,
+    failure?: string,
+  ): void {
     if (reason !== OwnerLossReason.Superseded) {
       const fields = lossFailure({ reason, message }, ran)
       const failed = { ...fields, message: sentences(fields.message, failure) }
@@ -1036,6 +1093,10 @@ export class Session {
       // if its own start fails the same way, it says so instead of loading again and again.
       if (reason === OwnerLossReason.Fault && !ran && this.lived && !failure)
         void this.startInNewPage(RELOADING_MESSAGE, failed)
+      return
+    }
+    if (offlineReset) {
+      this.publish(offlineSupersededFailure(message, failure))
       return
     }
     this.restart = RESTART_MESSAGE
@@ -1073,7 +1134,7 @@ export class Session {
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
     const load = cause instanceof FailedLoad ? cause : undefined
     const error = load ? load.error : cause
-    this.hostControl?.failBootContext(error)
+    this.services.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
     await this.dispose()
@@ -1110,6 +1171,10 @@ export class Session {
       return
     }
     if (loss) {
+      if (attempt.offlineReset && loss.reason === OwnerLossReason.Superseded) {
+        this.failed = offlineSupersededFailure(loss.message, disposeFailure)
+        return
+      }
       this.afterLoss(attempt, loss, disposeFailure)
       return
     }
@@ -1184,7 +1249,7 @@ export class Session {
   }
 
   get terminalOpenError(): string | undefined {
-    if (!this.canRequestTerminal || this.hostControl?.lifecycleAvailable) return undefined
+    if (!this.canRequestTerminal || this.services.lifecycleAvailable) return undefined
     return 'Init lifecycle channel disconnected.'
   }
 
@@ -1213,19 +1278,7 @@ export class Session {
     }
     this.shareTerminals()
     this.terminals?.cancelWaits()
-    const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
-    if (!sent) {
-      await boot.forceStop().catch(() => {})
-      return
-    }
-    const timer = setTimeout(() => {
-      if (this.booted === boot) void boot.forceStop().catch(() => {})
-    }, timeoutMs + POWER_FORCE_BUFFER_MS)
-    try {
-      await boot.result.catch(() => {})
-    } finally {
-      clearTimeout(timer)
-    }
+    await deliverPowerAction(boot, this.hostControl, mode, timeoutMs, () => this.booted === boot)
   }
 
   async checkpoint(): Promise<CheckpointResult> {
@@ -1234,7 +1287,7 @@ export class Session {
     }
     const result = await this.save()
     if (result.ok && !this.closing && this.state.phase === Phase.Ready) {
-      this.image?.resume()
+      this.services.resume()
     }
     return result
   }
@@ -1265,117 +1318,48 @@ export class Session {
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
-    if (this.waylandPending) return this.waylandPending
+    if (this.services.waylandPending) return this.services.waylandPending
     const runtime = this.runtime
     if (!runtime || this.closing || this.state.phase !== Phase.Ready) {
       return Promise.reject(new Error('Session unavailable.'))
     }
     const { signal } = this.attempt
-    const opening = openWaylandRuntime(runtime, signal, this.observeLoad).then(
-      async (port) => {
-        if (this.runtime !== runtime || signal.aborted || this.closing) {
-          await port.close()
-          throw new Error('Session closed while opening Wayland runtime.')
-        }
-        this.waylandPort = port
-        return port
-      },
-      (error) => {
-        if (this.waylandPending === opening) this.waylandPending = undefined
-        throw error
-      },
+    return this.services.openWayland(
+      runtime,
+      signal,
+      this.observeLoad,
+      () => this.runtime !== runtime || signal.aborted || Boolean(this.closing),
     )
-    this.waylandPending = opening
-    return opening
-  }
-
-  private exclusive<T>(work: () => Promise<T>): Promise<T> {
-    const result = this.slot.then(work)
-    this.slot = result.then(
-      () => {},
-      () => {},
-    )
-    return result
   }
 
   listPrograms() {
-    return this.image?.list() ?? []
+    return this.services.listPrograms()
   }
 
-  async status(geometry = this.primaryIo.geometry): Promise<StatusSnapshot> {
-    const storage = await storageInfo(globalThis.navigator?.storage)
-    return {
-      ...geometry,
-      backend: this.state.backend!,
-      ...this.requireOpen().status(),
-      storage,
-    }
+  status(geometry = this.primaryIo.geometry): Promise<StatusSnapshot> {
+    return this.services.status(
+      geometry,
+      () => this.state.backend!,
+      () => !this.closing && this.state.phase === Phase.Ready,
+    )
   }
 
-  async installProgram(name: string, callerSignal?: AbortSignal): Promise<void> {
-    const image = this.requireOpen()
-    const signal = callerSignal
-      ? AbortSignal.any([this.waiting.signal, callerSignal])
-      : this.waiting.signal
-    await image.install(name, signal)
+  installProgram(name: string, callerSignal?: AbortSignal): Promise<void> {
+    return this.services.installProgram(
+      name,
+      this.waiting.signal,
+      callerSignal,
+      () => !this.closing && this.state.phase === Phase.Ready,
+    )
   }
 
-  async cleanImages(confirm: Confirmation, callerSignal?: AbortSignal): Promise<boolean> {
-    const image = this.requireOpen()
-    const before = image.held.length
-    if (before === 0) return true
-    const signal = callerSignal
-      ? AbortSignal.any([this.waiting.signal, callerSignal])
-      : this.waiting.signal
-    let declined = false
-    await image.cleanup(signal, async (paths) => {
-      const ok = await confirm(paths)
-      if (!ok) declined = true
-      return ok
-    })
-    return !declined
-  }
-
-  private requireOpen(): Provisioner {
-    if (!this.image || this.closing || this.state.phase !== Phase.Ready) {
-      throw new Error('Session unavailable.')
-    }
-    return this.image
-  }
-
-  private async stopBootedSystem(
-    boot: BootedSystem,
-    mode: PowerAction,
-    timeoutMs: number,
-    forceCapMs: number,
-    strict: boolean,
-  ): Promise<BootOutcome | undefined> {
-    const sent = await this.hostControl?.sendShutdown(mode, timeoutMs)
-    if (!sent) {
-      if (!strict) {
-        await boot.forceStop().catch(() => {})
-        return
-      }
-      await boot.forceStop()
-      const outcome = await boot.result
-      // Without a delivered request even a coincident power-off cannot confirm it.
-      return outcome.kind === BootOutcomeKind.INIT_EXITED ? outcome : undefined
-    }
-    const forceFailed = Promise.withResolvers<never>()
-    void forceFailed.promise.catch(() => {})
-    const timer = setTimeout(() => {
-      void boot.forceStop().catch((error) => {
-        forceFailed.reject(error)
-      })
-    }, forceCapMs)
-    try {
-      const retirement = strict
-        ? Promise.race([boot.result, forceFailed.promise])
-        : Promise.race([boot.result.catch(() => {}), forceFailed.promise.catch(() => {})])
-      return (await retirement) ?? undefined
-    } finally {
-      clearTimeout(timer)
-    }
+  cleanImages(confirm: Confirmation, callerSignal?: AbortSignal): Promise<boolean> {
+    return this.services.cleanImages(
+      confirm,
+      this.waiting.signal,
+      callerSignal,
+      () => !this.closing && this.state.phase === Phase.Ready,
+    )
   }
 
   private async shutdownGuest(
@@ -1386,7 +1370,9 @@ export class Session {
   ): Promise<BootOutcome | undefined> {
     const boot = this.booted
     const outcome = await this.joinHostResources(
-      boot ? () => this.stopBootedSystem(boot, mode, timeoutMs, forceCapMs, strict) : undefined,
+      boot
+        ? () => stopBootedSystem(boot, this.hostControl, mode, timeoutMs, forceCapMs, strict)
+        : undefined,
       strict,
     )
     if (this.booted === boot) this.booted = undefined
@@ -1402,12 +1388,12 @@ export class Session {
     strict = false,
   ): Promise<BootOutcome | undefined> {
     this.waiting.abort()
-    const provision = this.image?.stop()
+    const provision = this.services.stopProvision()
     const [hook] = await Promise.allSettled([this.stopping()])
     const [stop] = await Promise.allSettled([stopBoot?.()])
     await this.drainAllTerminals()
     await provision
-    await this.slot
+    await this.services.waitSlot()
     await this.saving
     const failures = (strict ? [hook, stop] : [hook])
       .filter((step) => step.status === 'rejected')
@@ -1427,7 +1413,11 @@ export class Session {
     if (this.resetting) return this.resetting
     if (this.transition) return this.transition
     const { phase, resetFailed } = this.state
-    if (!this.runtime || !this.attempt.current(this.platform.runtimeAvailability()))
+    if (
+      this.attempt.offlineReset ||
+      !this.runtime ||
+      !this.attempt.current(this.platform.runtimeAvailability())
+    )
       return Promise.resolve()
     if (phase !== Phase.Ready && !resetFailed) return Promise.resolve()
     const { attempt, runtime } = this
@@ -1472,21 +1462,7 @@ export class Session {
     try {
       await replaceHome(runtime.filesystem, signal, record)
     } catch (error) {
-      if (signal.aborted) return
-      if (!attempt.current(this.platform.runtimeAvailability())) {
-        await this.letGo(attempt, diagnostic(error))
-        return
-      }
-      this.publish({
-        phase: Phase.Failed,
-        resetFailed: true,
-        detail: diagnostic(error),
-        message: sentences(
-          'Home may be partially removed.',
-          describe(error),
-          'Confirm reset to retry.',
-        ),
-      })
+      await this.handleReplaceHomeError(attempt, error)
       return
     }
     if (!(await this.letGo(attempt)) || signal.aborted || this.attempt !== attempt) return
@@ -1499,6 +1475,46 @@ export class Session {
     this.join({ pinned: record, message: 'Home reset.' })
   }
 
+  private async handleReplaceHomeError(attempt: Attempt, error: unknown): Promise<void> {
+    if (attempt.signal.aborted) return
+    if (!attempt.current(this.platform.runtimeAvailability())) {
+      await this.letGo(attempt, diagnostic(error))
+      return
+    }
+    this.publish(replaceHomeFailureState(error))
+  }
+
+  private async performOfflineReset(
+    attempt: Attempt,
+    runtime: Runtime,
+    membership: PresenceMembership | undefined,
+    onComplete?: () => void,
+  ): Promise<void> {
+    const { signal } = attempt
+    if (signal.aborted) return
+    if (
+      !membership ||
+      !this.belongs(membership) ||
+      membership.ended ||
+      !attempt.current(this.platform.runtimeAvailability())
+    ) {
+      await this.letGo(attempt, CLOSE_FAILED)
+      return
+    }
+    try {
+      await replaceOfflineHome(runtime.filesystem, signal)
+    } catch (error) {
+      await this.handleReplaceHomeError(attempt, error)
+      return
+    }
+    if (!(await this.letGo(attempt)) || signal.aborted || this.attempt !== attempt) return
+    onComplete?.()
+    this.clearOfflinePlan()
+    this.ownerTeardown = false
+    this.stopped = true
+    this.publish(RESET_CLOSED)
+  }
+
   /**
    * Let a reset's runtime and presence go. A loss met meanwhile decides what follows, and a
    * superseded one keeps presence only after release. Otherwise any `failure` or disposal
@@ -1507,7 +1523,7 @@ export class Session {
   private async letGo(attempt: Attempt, failure?: string): Promise<boolean> {
     await this.dispose()
     if (attempt.signal.aborted) return false
-    if (!attempt.superseded) await this.leaveMembership()
+    if (!attempt.superseded || attempt.offlineReset) await this.leaveMembership()
     // A close that came meanwhile settles what the disposal left.
     if (attempt.signal.aborted) return false
     const { loss, failure: disposeFailure } = this.outcome(attempt)
@@ -1589,7 +1605,7 @@ export class Session {
     const saved = await this.checkpoint()
     if (!saved.ok || !current()) return
     this.stopped = true
-    await this.stop(undefined, update)
+    await this.stop(undefined, { update })
     if (!update.confirmed || update.cancelled || this.attempt !== update.attempt || this.retained())
       return
     try {
@@ -1601,14 +1617,24 @@ export class Session {
   }
 
   /** Close on request, or with `reason` when the session failed. */
-  private stop(reason?: string, update?: Update): Promise<void> {
+  private stop(
+    reason?: string,
+    options?: {
+      readonly update?: Update
+      readonly checkRetained?: boolean
+      readonly onSettled?: (state: State) => void
+    },
+  ): Promise<void> {
     if (this.state.phase === Phase.Closed) return this.closing ?? Promise.resolve()
+    const { update, checkRetained, onSettled } = options ?? {}
     // A parked guest cannot reach its disk to shut down cleanly; the park already saved it.
     const graceful = !reason && !this.attempt.parked
     const flush = graceful && this.state.phase === Phase.Ready
     return this.runClose({
       flush,
       update,
+      checkRetained,
+      onSettled,
       haltReason: HaltReason.PowerOff,
       message: reason,
       preserveSaveError: true,
@@ -1639,7 +1665,11 @@ export class Session {
     if (this.closing) return this.closing
     this.ownerTeardown = true
     const hadRuntime = Boolean(this.runtime)
+    const wasFailed = this.state.phase === Phase.Failed
     const resetError = this.state.resetFailed ? this.state.detail : undefined
+    const retainedError =
+      this.failed?.remedy === Remedy.Unavailable ? this.failed.detail : undefined
+    this.failed = undefined
     this.closing = Promise.resolve().then(async () => {
       await this.attempt.step(() => this.transition)
       await this.leading?.catch(ignore)
@@ -1653,23 +1683,34 @@ export class Session {
       await this.dispose(Boolean(options.update))
       // The user's close, even one that came during this close, stays closed and shows the loss.
       // A superseded runtime's presence may go on if the page is free after disposal.
-      const goesOn = attempt.superseded && options.yieldsToLoss && !this.stopped
+      const goesOn =
+        attempt.superseded && options.yieldsToLoss && !this.stopped && !attempt.offlineReset
       if (!goesOn) await attempt.step(() => this.leaveMembership(Boolean(options.update)))
       const { loss, failure } = this.outcome(attempt)
       this.closing = undefined
-      const detail = sentences(resetError, options.message, loss?.message, failure)
+      const detail = sentences(resetError, retainedError, options.message, loss?.message, failure)
       const saveError = finalSave.saved.ok ? this.state.saveError : finalSave.saved.error
-      if (
-        (hadRuntime || options.yieldsToLoss || options.update || failure || loss) &&
-        this.retainedAfterStop(detail, saveError)
-      )
+      const checkRetained = shouldCheckRetainedOnClose({
+        hadRuntime,
+        retainedError,
+        options,
+        wasFailed,
+        attemptOwnsPage: attempt.owns(this.platform.runtimeAvailability()),
+        failure,
+        loss,
+      })
+      if (checkRetained && this.retainedAfterStop(detail, saveError)) {
+        options.onSettled?.(this.state)
         return
+      }
       // Decided once presence left: a user's close meanwhile stays closed.
       if (loss && options.yieldsToLoss && !this.stopped) {
         this.afterLoss(attempt, loss, failure)
+        options.onSettled?.(this.state)
         return
       }
       this.publishClosed(options, finalSave, retired, { loss, failure })
+      options.onSettled?.(this.state)
     })
     this.shareTerminals()
     this.mirrored.follow()
@@ -1681,72 +1722,24 @@ export class Session {
     return this.closing
   }
 
-  /**
-   * `failure` is what the close's steps threw or the loss a requested close met; either means the
-   * disk may not hold the session's last writes.
-   */
   private publishClosed(
     options: CloseOptions,
-    { flushed, saved }: ClosingSave,
+    save: ClosingSave,
     retired: BootOutcome | undefined | void,
     outcome: { readonly loss?: OwnerLoss; readonly failure?: string },
   ): void {
-    let failure = outcome.failure
-    if (outcome.loss)
-      failure = failure ? sentences(outcome.loss.message, failure) : outcome.loss.message
-    const { update } = options
-    if (update) {
-      const poweredOff =
-        retired?.kind === BootOutcomeKind.POWER_ACTION && retired.action === PowerAction.PowerOff
-      update.confirmed =
-        poweredOff &&
-        flushed &&
-        saved.ok &&
-        !update.cancelled &&
-        !outcome.loss &&
-        outcome.failure === undefined
-      const panic = retired && messageForOutcome(retired)
-      if (panic) failure = sentences(panic, failure)
-      if (!poweredOff && !failure) failure = HALT_UNCONFIRMED
-      if ((!flushed || update.cancelled || outcome.loss) && !failure) failure = SAVE_UNCONFIRMED
-    }
-    const priorError = !flushed && options.preserveSaveError ? this.state.saveError : undefined
-    this.publish({
-      phase: Phase.Closed,
-      haltReason: options.haltReason,
-      message: failure ?? options.message,
-      synced: flushed && saved.ok && !failure,
-      reloading: update?.confirmed,
-      saveError: saved.ok ? priorError : saved.error,
-    })
+    this.publish(buildClosedState(options, save, retired, outcome, this.state.saveError))
   }
 
   /** Let the attempt's runtime go. It never rejects; `outcome` reports what its steps left. */
   private async dispose(strict = false): Promise<void> {
-    const { attempt, hostControl, lazyRegistration, serving, waylandPort, waylandPending } = this
+    const { attempt } = this
     attempt.retire()
     this.booted = undefined
-    this.image = undefined
-    this.lazyRegistration = undefined
-    this.serving = undefined
-    this.hostControl = undefined
-    this.demos = new PreviewDemos()
-    this.waylandPort = undefined
-    this.waylandPending = undefined
     this.primaryIo.onError = undefined
     this.primaryIo.onEnd = undefined
     this.terminals = undefined
-    await attempt.step(() => serving?.dispose())
-    await attempt.step(() => lazyRegistration?.dispose())
-    await attempt.step(() => {
-      const closing = hostControl?.close()
-      return strict ? closing : closing?.catch(ignore)
-    })
-    await attempt.step(async () => {
-      const wayland = waylandPort ?? (await waylandPending?.catch(() => undefined))
-      const closing = wayland?.close()
-      await (strict ? closing : closing?.catch(ignore))
-    })
+    await this.services.dispose(attempt, strict)
     await attempt.release()
   }
 }

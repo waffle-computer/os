@@ -47,7 +47,10 @@ export class Attempt {
   private reachedReady = false
   private unlock?: () => void
 
-  constructor(private initial = false) {}
+  constructor(
+    private initial = false,
+    readonly offlineReset = false,
+  ) {}
 
   get mayInitializeHome(): boolean {
     return this.initial && !this.signal.aborted && !this.ending && !this.loss
@@ -99,6 +102,11 @@ export class Attempt {
     if (owner.released !== this.claim?.released) return owner.released(signal)
     this.releaseNotice ??= new AbortController()
     return aborted(AbortSignal.any([this.releaseNotice.signal, signal]))
+  }
+
+  /** Whether this attempt still owns the page claim currently reported by the kernel. */
+  owns(owner: RuntimeAvailability): boolean {
+    return owner.state !== RuntimeAvailabilityState.Free && owner.released === this.claim?.released
   }
 
   /** Only this boot's live runtime can admit guest work. */

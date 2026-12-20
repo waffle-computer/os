@@ -1,5 +1,5 @@
 import { Kind, rooted, stat, sync } from './disk'
-import { pin } from './ownership'
+import { pin, validateOfflineWorkspace } from './ownership'
 import type { HomeDefault, Manifest } from './catalog'
 import { HOME_ENTRY, HOME_PARENT, initializeHome } from './home'
 import {
@@ -215,6 +215,14 @@ export async function storageInfo(storage?: StorageManager) {
   }
 }
 
+export function assertOpfs(filesystem: RuntimeFilesystem): void {
+  if (filesystem.vfs.storage !== OPFS) {
+    throw new Error(
+      `Waffle OS needs OPFS storage, but the runtime opened ${filesystem.vfs.storage}. ${OPFS_HINT}`,
+    )
+  }
+}
+
 export async function prepare(
   runtime: Runtime,
   signal: AbortSignal,
@@ -223,10 +231,7 @@ export async function prepare(
   const { filesystem } = runtime
   await filesystem.ready()
   signal.throwIfAborted()
-  if (filesystem.vfs.storage !== OPFS)
-    throw new Error(
-      `Waffle OS needs OPFS storage, but the runtime opened ${filesystem.vfs.storage}. ${OPFS_HINT}`,
-    )
+  assertOpfs(filesystem)
   const exists = await rooted(filesystem, checkHome)
   signal.throwIfAborted()
   if (exists) return
@@ -245,6 +250,21 @@ async function checkHome(root: RootedFilesystem) {
   return true
 }
 
+async function replaceHomeInRoot(
+  filesystem: RuntimeFilesystem,
+  root: RootedFilesystem,
+  signal: AbortSignal,
+  createWhenMissing = true,
+) {
+  const exists = await checkHome(root)
+  signal.throwIfAborted()
+  if (!exists && !createWhenMissing) return
+  if (exists) await root.unlink(HOME_ENTRY, { recursive: true })
+  signal.throwIfAborted()
+  await filesystem.mkdirp(HOME)
+  await sync(root)
+}
+
 export async function replaceHome(
   filesystem: RuntimeFilesystem,
   signal: AbortSignal,
@@ -252,11 +272,13 @@ export async function replaceHome(
 ) {
   await rooted(filesystem, async (root) => {
     await pin(root, record)
-    await checkHome(root)
-    signal.throwIfAborted()
-    if (await stat(root, HOME_ENTRY)) await root.unlink(HOME_ENTRY, { recursive: true })
-    signal.throwIfAborted()
-    await filesystem.mkdirp(HOME)
-    await sync(root)
+    await replaceHomeInRoot(filesystem, root, signal)
+  })
+}
+
+export async function replaceOfflineHome(filesystem: RuntimeFilesystem, signal: AbortSignal) {
+  await rooted(filesystem, async (root) => {
+    const { initialized } = await validateOfflineWorkspace(root)
+    await replaceHomeInRoot(filesystem, root, signal, initialized)
   })
 }

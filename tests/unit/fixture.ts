@@ -32,7 +32,6 @@ import {
   PresenceWait,
   type WorkspacePresence,
 } from '@waffle-os/runtime/workspaces'
-import { afterEach } from 'bun:test'
 import type { Image } from '../../src/session/catalog'
 import { HOST_SOCKET_NAME } from '../../src/session/host-control'
 import { Session } from '../../src/session/session'
@@ -49,10 +48,18 @@ export const busy = new VfsError(
 export const RELOAD = 'reload page'
 
 const disks = new Set<ReturnType<typeof createTestFilesystem>>()
-afterEach(async () => {
-  for (const disk of disks) await (await disk).dispose()
-  disks.clear()
-})
+
+export async function disposeFixtureDisks(): Promise<void> {
+  let failure: { readonly error: unknown } | undefined
+  while (disks.size > 0) {
+    const pending = Array.from(disks)
+    disks.clear()
+    const results = await Promise.allSettled(pending.map(async (disk) => (await disk).dispose()))
+    const rejected = results.find((result) => result.status === 'rejected')
+    if (rejected && !failure) failure = { error: rejected.reason }
+  }
+  if (failure) throw failure.error
+}
 
 export interface MockBootedTerminalHandle {
   readonly terminal: BootedTerminal
