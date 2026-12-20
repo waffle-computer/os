@@ -41,6 +41,7 @@ const EVERY_TYPE = 'all'
 const ONLY_FILES = 'file_systems'
 /** Generous: broken storage answers only after 12 seconds, and a start may have to ask twice. */
 const SETTLE_TIMEOUT_MS = 150_000
+const SETTLE_POLL_INTERVALS = [200, 300, 500]
 const FOCUS_INTERVAL_MS = 250
 /** How long a clear goes on under a leader that nobody gives the focus. */
 const UNNOTICED_MS = 2_000
@@ -151,7 +152,7 @@ async function settleByButton(pages: readonly Page[]): Promise<Page> {
     const phases = states.map((state) => state?.phase)
     expect(phases.toSorted(), JSON.stringify(states)).toEqual(expected.toSorted())
     leader = pages[phases.indexOf(Phase.Ready)]
-  }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: [1_000] })
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: SETTLE_POLL_INTERVALS })
   if (!leader) throw new Error('No tab is ready after clearing site data')
   await ready(leader)
   return leader
@@ -173,7 +174,7 @@ async function runAgain(page: Page): Promise<readonly string[]> {
     if (await button.isVisible()) await press().catch(() => {})
     const state = await settled(page).catch(() => undefined)
     expect(state?.phase, JSON.stringify({ state, pressed })).toBe(Phase.Ready)
-  }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: [1_000] })
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS, intervals: SETTLE_POLL_INTERVALS })
   await ready(page)
   return pressed
 }

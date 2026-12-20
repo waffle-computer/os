@@ -19,7 +19,7 @@ import {
   type WindowStateKeyValue,
   type WmEffectsPort,
 } from '../../wm'
-import { DesktopOutputs, measureViewport, type DesktopOutput } from './outputs'
+import { DesktopOutputs, measureViewport } from './outputs'
 import type { SecondaryDesktopDocument } from '../desktop-document'
 
 const TERMINAL_RESTORE_PREFIX = 'term:'
@@ -119,6 +119,12 @@ export class ShellWm {
         this.views.registerLayerElement(layerId, element, signal),
       adopt: (windowId, edge) => this.views.adopt(windowId, edge),
       placeOf: (windowId) => this.views.placeOf(windowId),
+      clock,
+      observeDesktops: (listener, stop) => this.outputs.observeDesktops(listener, stop),
+      outputOf: (windowId) => {
+        const output = this.engine.get(windowId)?.output
+        return output && this.outputs.get(output)?.current() ? output : undefined
+      },
     }
     this.#output = this.views.attachOutput(MAIN_OUTPUT, stage, signal)
   }
@@ -146,9 +152,9 @@ export class ShellWm {
     this.#coarse.addEventListener('change', fit, { signal })
   }
 
-  attachDesktop(child: SecondaryDesktopDocument, retire: (output: DesktopOutput) => void) {
+  attachDesktop(child: SecondaryDesktopDocument) {
     if (!this.#parts) throw new Error('No shell presentation')
-    return this.outputs.attach(child, this.engine, this.views, this.#parts, retire)
+    return this.outputs.attach(child, this.engine, this.views, this.#parts)
   }
 
   get layout(): LayoutModeValue {

@@ -1,5 +1,7 @@
 import { expect } from '@playwright/test'
-import { current, open, ready, reset, test, TOTAL_PROGRAMS } from './workspace'
+import { current, open, ready, reset, test, TOTAL_PROGRAMS, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const archive = '**/python-stdlib.tgz'
 

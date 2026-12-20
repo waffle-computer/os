@@ -18,7 +18,10 @@ import {
   shellUrl,
   test,
   waitForReboot,
+  WorkspaceProfile,
 } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const CONFIG = '.config'
 const DIRECTORY = `${CONFIG}/btop`
@@ -146,18 +149,22 @@ test('selecting a profile later leaves an existing home and its XDG choice alone
   })
 })
 
-test('confirmed reset leaves the replacement home empty even with a profile selected', async ({
-  page,
-}) => {
-  await open(page)
-  const owner = await current(page)
-  const files = () => owner.evaluate((s, path) => s.runtime.filesystem.listFiles(path), HOME)
-  expect(await files()).toEqual([`${HOME}/${PROFILE.path}`])
-  await reset(page)
-  await expect(page.getByRole('status')).toContainText('Home reset.')
-  await ready(page)
-  expect(await files()).toEqual([])
-  expect(
-    await owner.evaluate((s, path) => s.runtime.filesystem.stat(path), `${HOME}/${CONFIG}`),
-  ).toBeUndefined()
+test.describe('warm home reset', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Warm })
+
+  test('confirmed reset leaves the replacement home empty even with a profile selected', async ({
+    page,
+  }) => {
+    await open(page)
+    const owner = await current(page)
+    const files = () => owner.evaluate((s, path) => s.runtime.filesystem.listFiles(path), HOME)
+    expect(await files()).toEqual([`${HOME}/${PROFILE.path}`])
+    await reset(page)
+    await expect(page.getByRole('status')).toContainText('Home reset.')
+    await ready(page)
+    expect(await files()).toEqual([])
+    expect(
+      await owner.evaluate((s, path) => s.runtime.filesystem.stat(path), `${HOME}/${CONFIG}`),
+    ).toBeUndefined()
+  })
 })

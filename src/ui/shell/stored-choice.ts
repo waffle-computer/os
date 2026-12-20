@@ -25,11 +25,13 @@ export class StoredChoice<T extends string> {
     }
   }
 
-  remember(choice: T): void {
+  remember(choice: T): boolean {
     try {
       this.#storage().setItem(this.#key, choice)
+      return true
     } catch {
       // The choice still applies to this load.
+      return false
     }
   }
 }

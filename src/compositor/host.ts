@@ -1,17 +1,9 @@
-import { detectPlatform, type Platform } from '@shaulavo/hotkeys'
-import type {
-  DisplayFormatValue,
-  DisplayHost,
-  DisplayHostShmFrame,
-  WaylandRuntimePort,
-} from '../session/wayland'
+import type { DisplayHost, WaylandRuntimePort } from '../session/wayland'
 import {
   DEFAULT_WINDOW_STATE,
   DismissReason,
   KeyForwardResult,
-  KeyboardStateTracker,
   LayerKind,
-  mapKeyboardCodeToEvdev,
   NO_CONFIGURE,
   sameSize,
   WindowKind,
@@ -23,236 +15,75 @@ import {
   type ResizeEdgeValue,
   type Size,
   type WindowConfigure,
-  type WindowPlace,
   type WindowStateKeyValue,
-  type WindowStateSet,
   type WmCommand,
 } from '../wm'
+import { DocumentClipboard } from './clipboard/document'
+import { HostClipboard, type ClipboardExportResult } from './clipboard/host'
 import { CursorDomController, type AppliedCursor } from './cursor-dom'
 import { GpuHost } from './gpu-host'
-import { HostClipboard, type ClipboardExportResult } from './clipboard/host'
-import { ImeBridge } from './ime-bridge'
+import { ImeBridge, type TaggedTextInputState } from './ime-bridge'
 import { InputLine } from './input-line'
-import { placeCanvas, placeRoot, type MountedSurface } from './mounted-surface'
+import {
+  adoptElement,
+  HostDesktops,
+  HostKeyboard,
+  inputTarget,
+  isFullRefreshError,
+  isVisible,
+  keyOf,
+  placeCanvas,
+  placeRoot,
+  popupChainLayer,
+  sameToplevelMetadata,
+  toplevelKey,
+  toplevelTitle,
+  toShmFrame,
+  waylandRestoreKey,
+  type ArrivedCommit,
+  type CompositorDesktop,
+  type CompositorHostOptions,
+  type CompositorWmPort,
+  type MountedSurface,
+  type MountedWindow,
+  type PresentedSurface,
+  type SurfaceName,
+  type SurfaceRoot,
+  type TreeCommit,
+  type WorkerPort,
+} from './mounted-surface'
 import { PointerLockController } from './pointer-lock'
 import { PopupLayer, type MountedPopup, type ParentPlace, type Point } from './popup-layer'
 import {
   DEFAULT_OUTPUT_CONFIG,
   type OutputConfig,
   type Rect,
-  type TextInputStateEvent,
   type ToplevelRegistration,
   type ToplevelStateSnapshot,
 } from './ports'
-import { WlKeyboardKeyState } from './protocol/enums'
-import { SurfaceInput, type InputHit } from './surface-input'
-import { CommitFrame, SurfaceTrees, type CommitFrameValue } from './surface-tree'
+import { DocumentLifecycle, SurfaceInput, TouchContactSeat, type InputHit } from './surface-input'
+import { CommitFrame, SurfaceTrees } from './surface-tree'
 import { surfaceKey } from './surface-turns'
 import {
   WorkerInType,
   WorkerOutType,
   type CursorImagePayload,
-  type InputTarget,
   type SurfaceCommitPayload,
-  type WorkerInMessage,
   type WorkerOutMessage,
 } from './worker-protocol'
-import { xkbKeymapBytes } from './xkb-keymap'
 
-const FULL_REFRESH_CODE = 'full-refresh-required'
 const TEXT_FIELD_TAG = 'TEXTAREA'
-const ESCAPE_KEY = 'Escape'
-const HIDDEN: DocumentVisibilityState = 'hidden'
-/** Of computed styles. */
-const VISIBLE = 'visible'
 const INPUT_DISABLED = { ok: false, error: 'Compositor input disabled' } as const
-const PASTE_LETTER = 'v'
-const BROWSER_SHORTCUT_LETTERS = new Set(['c', PASTE_LETTER, 'x', 't', 'w', 'r', 'l', 'n'])
-
-interface PendingPasteKey {
-  readonly window: MountedWindow
-  readonly timeMs: number
-  readonly evdev: number
-  readonly depressed: number
-  readonly latched: number
-  readonly locked: number
-  readonly group: number
-  readonly timer: ReturnType<typeof setTimeout>
-}
-
-export interface WorkerPort {
-  onmessage: ((event: MessageEvent<WorkerOutMessage>) => void) | null
-  onerror: ((event: ErrorEvent) => void) | null
-  postMessage(message: WorkerInMessage, transfer?: Transferable[]): void
-  terminate(): void
-}
-
 const CORNER = { x: 0, y: 0 } as const
 
-/** The window manager as the compositor sees it. */
-export interface CompositorWmPort {
-  run(commands: readonly WmCommand[]): void
-  registerMount(id: string, element: HTMLElement): void
-  unregisterMount(id: string, element: HTMLElement): void
-  registerLayerElement(layerId: string, element: HTMLElement, signal: AbortSignal): void
-  /** Starts a client-requested move (`edge === null`) or resize on a still-pressed pointer. */
-  adopt(windowId: string, edge: ResizeEdgeValue | null): boolean
-  /** Where the corner of a window's element is on the page, or `null` while the window is not open. */
-  placeOf(windowId: string): WindowPlace | null
-}
-
-export interface CompositorHostOptions {
-  /** Defaults to true. A host may begin serving clients before its first presentation. */
-  readonly inputEnabled?: boolean
-  readonly container: HTMLElement
-  readonly overlayRoot?: HTMLElement
-  readonly wm: CompositorWmPort
-  readonly wayland: WaylandRuntimePort
-  readonly output?: Partial<OutputConfig>
-  readonly webGpuCapable?: boolean
-  /** The user's system, which says what the Alt key does. */
-  readonly platform?: Platform
-  readonly createWorker?: () => WorkerPort
-  readonly onClipboardStatus?: (message: string) => void
-  readonly onClipboardPending?: (hasPending: boolean) => void
-  readonly onError?: (message: string) => void
-  /** The app that `awaitsTextField` was true for has said whether it has one. */
-  readonly onTextFieldKnown?: () => void
-}
-
-/** What tells one surface from all others. */
-type SurfaceName = InputTarget
-
-/** One surface's part in a present. */
-interface PresentedSurface {
-  readonly payload: SurfaceCommitPayload
-  readonly surface: MountedSurface
-  readonly frame: DisplayHostShmFrame
-}
-
-type TreeCommit = Extract<
-  WorkerOutMessage,
-  { readonly type: typeof WorkerOutType.SurfaceTreeCommit }
->
-
-interface ArrivedCommit {
-  readonly key: string
-  readonly payload: SurfaceCommitPayload
-  readonly frame: CommitFrameValue
-}
-
-interface MountedWindow {
-  readonly key: string
-  readonly windowId: string
-  readonly connectionGen: number
-  readonly toplevelId: number
-  readonly toplevelIncarnation: number
-  readonly surfaceId: number
-  readonly surfaceIncarnation: number
-  readonly surfaceHost: HTMLElement
-  snapshot: ToplevelStateSnapshot
-  /** The size the window manager last heard, and which of its configures that answers. */
-  committed: Size
-  answers: ConfigureSerial
-  mapped: boolean
-  /** State requests accumulated until the window maps. */
-  requested: WindowStateSet
-  stateReply: boolean
-  restoreKey: string | null
-}
-
-function isVisible(element: HTMLElement): boolean {
-  return element.ownerDocument.defaultView?.getComputedStyle(element).visibility === VISIBLE
-}
-
-/** A window or popup: its surface, and the element that holds the canvases of the surface's tree. */
-type SurfaceRoot = Pick<
-  MountedWindow | MountedPopup,
-  'connectionGen' | 'surfaceId' | 'surfaceIncarnation' | 'surfaceHost'
->
-
 export type { ClipboardExportResult } from './clipboard/host'
-
-/** Only the identity crosses to the worker, even when it comes from a mounted window. */
-function inputTarget({ connectionGen, surfaceId, surfaceIncarnation }: SurfaceName): InputTarget {
-  return { connectionGen, surfaceId, surfaceIncarnation }
-}
-
-function keyOf(name: SurfaceName): string {
-  return surfaceKey(name.connectionGen, name.surfaceId, name.surfaceIncarnation)
-}
-
-function toplevelKey(connectionGen: number, toplevelId: number): string {
-  return `${connectionGen}:${toplevelId}`
-}
-
-function toShmFrame(payload: SurfaceCommitPayload): DisplayHostShmFrame | null {
-  if (!payload.pixels) return null
-  const format = payload.format as DisplayFormatValue
-  if (payload.fullFrame) {
-    return {
-      width: payload.bufferWidth,
-      height: payload.bufferHeight,
-      format,
-      pixels: payload.pixels,
-      stride: payload.bufferWidth * 4,
-    }
-  }
-  return {
-    width: payload.bufferWidth,
-    height: payload.bufferHeight,
-    format,
-    pixels: payload.pixels,
-    packedRects: payload.packedRects,
-  }
-}
-
-function isFullRefreshError(error: unknown): boolean {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    (error as { code?: unknown }).code === FULL_REFRESH_CODE
-  )
-}
-
-function toplevelTitle(snapshot: ToplevelStateSnapshot): string {
-  return snapshot.title || snapshot.appId || 'Wayland Window'
-}
-
-function sameToplevelMetadata(a: ToplevelStateSnapshot, b: ToplevelStateSnapshot): boolean {
-  return (
-    a.title === b.title &&
-    a.appId === b.appId &&
-    a.parentToplevelId === b.parentToplevelId &&
-    a.minWidth === b.minWidth &&
-    a.minHeight === b.minHeight &&
-    a.maxWidth === b.maxWidth &&
-    a.maxHeight === b.maxHeight
-  )
-}
-
-/** One layer per connection's grabbed popup chain. */
-function popupChainLayer(connectionGen: number): LayerEntry {
-  return {
-    id: `popup-chain:${connectionGen}`,
-    kind: LayerKind.PopupChain,
-    parentId: null,
-    connectionGen,
-    holdsFocus: false,
-    dismissOnEscape: true,
-    dismissOnOutside: true,
-  }
-}
-
-/** `wl:<app id>:<n>` with the smallest `n` no mapped window of that app holds; none without an app id. */
-function waylandRestoreKey(appId: string, taken: ReadonlySet<string>): string | null {
-  if (!appId) return null
-  for (let ordinal = 1; ; ordinal++) {
-    const key = `wl:${appId}:${ordinal}`
-    if (!taken.has(key)) return key
-  }
-}
+export type {
+  CompositorDesktop,
+  CompositorFrameClock,
+  CompositorHostOptions,
+  CompositorWmPort,
+  WorkerPort,
+} from './mounted-surface'
 
 export class CompositorHost {
   readonly #wayland: WaylandRuntimePort
@@ -282,15 +113,20 @@ export class CompositorHost {
   })
   /** The input of each open window and popup, by the element holding its canvases. */
   readonly #inputs = new Map<HTMLElement, SurfaceInput>()
-  readonly #textInputStates = new Map<number, TextInputStateEvent>()
-  readonly #keyboard: KeyboardStateTracker
-  /** The version of the layout that apps have, or get once its file is made. */
-  #sentLayout: number | null = null
+  /** Surface roots retired on their current document until adopted elsewhere or re-entered. */
+  readonly #retiredHosts = new WeakMap<HTMLElement, Document>()
+  readonly #docs: DocumentLifecycle
+  readonly #contacts: TouchContactSeat
+  readonly #overlayRoot: HTMLElement
+  readonly #clipboardDocs: DocumentClipboard
+  readonly #keyboard: HostKeyboard
   readonly #cursors = new CursorDomController()
   readonly #ime: ImeBridge
   readonly #popups: PopupLayer
   /** Per popup root: unregisters it from its connection's chain layer. */
   readonly #popupLayerElements = new Map<string, AbortController>()
+  readonly #mainDocument: Document
+  readonly #desktops: HostDesktops
   readonly #pointerLock: PointerLockController
   readonly #abort = new AbortController()
   #displayPromise: Promise<DisplayHost> | null = null
@@ -302,27 +138,55 @@ export class CompositorHost {
   #undecided: MountedWindow | null = null
   #inputEnabled = true
   #keyboardEntered = false
+  #keyboardFocusGen = 0
   #hasSuspended = false
   /** A lock or move sent before the worker saw the swap belongs to the old view. */
   #pendingResumes = 0
-  #pendingPasteKey: PendingPasteKey | null = null
-  #frameNeeded = false
-  #rafId: number | null = null
   #disposed = false
 
   constructor(options: CompositorHostOptions) {
     this.#wayland = options.wayland
     this.#wm = options.wm
+    this.#mainDocument = options.container.ownerDocument
     this.#onError = options.onError
     this.#onTextFieldKnown = options.onTextFieldKnown
 
     const overlayRoot = options.overlayRoot ?? options.container.ownerDocument.body
-    this.#ime = new ImeBridge(overlayRoot, {
-      onCommit: (connectionGen, commit) => {
-        const win = this.#focusedWayland
-        if (this.#disposed || win?.connectionGen !== connectionGen) return
-        this.#userInput.post({ type: WorkerInType.TextInputCommit, ...inputTarget(win), commit })
+    this.#overlayRoot = overlayRoot
+    this.#docs = new DocumentLifecycle((doc) => this.retireDocument(doc, true))
+    this.#docs.watch(overlayRoot.ownerDocument)
+    this.#desktops = new HostDesktops(this.#mainDocument, options.wm.clock ?? null, {
+      isDocumentLive: this.#docs.isLive,
+      onFrameTick: (timestampMs) => {
+        if (!this.#disposed) this.#worker.postMessage({ type: WorkerInType.FrameTick, timestampMs })
       },
+      onVisibility: (isHidden) => {
+        if (!this.#disposed)
+          this.#worker.postMessage({ type: WorkerInType.PageVisibility, isHidden })
+      },
+      onDesktopRetire: (doc) => this.retireDocument(doc, true),
+    })
+    this.#ime = new ImeBridge(overlayRoot, {
+      onCommit: (route, commit) => {
+        const win = this.#focusedWayland
+        if (
+          this.#disposed ||
+          !this.#keyboardEntered ||
+          !win ||
+          win.connectionGen !== route.connectionGen ||
+          win.surfaceId !== route.surfaceId ||
+          win.surfaceIncarnation !== route.surfaceIncarnation ||
+          this.#keyboardFocusGen !== route.focusGen
+        )
+          return
+        this.#userInput.post({
+          type: WorkerInType.TextInputCommit,
+          ...inputTarget(win),
+          focusGen: route.focusGen,
+          commit,
+        })
+      },
+      isDocumentLive: this.#docs.isLive,
     })
 
     this.#pointerLock = new PointerLockController(
@@ -349,11 +213,21 @@ export class CompositorHost {
       throw error
     }
     this.#userInput = new InputLine((message) => this.#worker.postMessage(message))
+    this.#contacts = new TouchContactSeat((message) => {
+      this.#pointerLock.reportEnded()
+      this.#userInput.post(message)
+    }, this.#docs.isLive)
     this.#clipboard = new HostClipboard(
       this.#userInput,
       options.onClipboardStatus,
       options.onClipboardPending,
     )
+    this.#clipboardDocs = new DocumentClipboard({
+      acceptsInput: (target) => this.acceptsInput(target),
+      onPasteText: (text) => this.importHostClipboardText(text),
+      onPasteDone: () => this.#keyboard.flushPendingPasteKey(),
+      onCopy: () => void this.exportSelectionToHostClipboard(),
+    })
     this.#gpu = new GpuHost(
       (message) => this.#worker.postMessage(message),
       async (target) => {
@@ -381,7 +255,18 @@ export class CompositorHost {
     }
     this.#popups = new PopupLayer(overlayRoot, output, {
       windowPlace: (windowKey) => this.#windowPlace(windowKey),
+      windowDocument: (windowKey) =>
+        this.#windowBySurface.get(windowKey)?.surfaceHost.ownerDocument ?? null,
       tell: (placement) => this.#worker.postMessage({ type: WorkerInType.PopupPlaced, placement }),
+      outsidePress: ({ grabbed, inside }) =>
+        this.#wm.run([
+          {
+            kind: WmCommandKind.LayerOutsidePress,
+            insideLayerIds: inside.map((connectionGen) => popupChainLayer(connectionGen).id),
+            scopeLayerIds: grabbed.map((connectionGen) => popupChainLayer(connectionGen).id),
+          },
+        ]),
+      documentRetired: (_doc, grabbedConnections) => this.#dismissRetiredGrabs(grabbedConnections),
     })
     try {
       this.#worker.postMessage(
@@ -408,12 +293,20 @@ export class CompositorHost {
       }
       throw error
     }
-    this.#keyboard = new KeyboardStateTracker({
-      isMac: (options.platform ?? detectPlatform()) === 'mac',
+    this.#keyboard = new HostKeyboard({
+      platform: options.platform,
+      wayland: this.#wayland,
+      userInput: this.#userInput,
       takesText: () => this.imeActive,
+      imeTakesKey: (event) => this.#ime.takesKey(event),
+      noteKeyForwarded: () => this.#ime.noteKeyForwarded(),
+      onEscape: (connectionGen) => this.#endPointerLock(connectionGen),
+      liveFocusedWindow: () => this.#liveFocusedWindow(),
+      isDisposed: () => this.#disposed,
+      onError: this.#onError,
     })
     if (options.inputEnabled === false) this.setInputEnabled(false)
-    this.#sendKeymap()
+    this.#keyboard.sendKeymap()
     this.#bindGlobalListeners(options.container.ownerDocument)
   }
 
@@ -422,7 +315,9 @@ export class CompositorHost {
     this.#disposed = true
     this.#pointerLock.dispose()
     this.#abort.abort()
+    this.#desktops.dispose()
     this.#ime.dispose()
+    this.#docs.dispose()
   }
 
   get surfaceCount(): number {
@@ -439,15 +334,27 @@ export class CompositorHost {
 
   /** A text field of the focused app takes typing, and the page's focus is where that goes. */
   get imeActive(): boolean {
-    return this.#inputEnabled && this.#ime.enabled && this.#ime.focused
+    return this.#liveFocusedWindow() !== null && this.#ime.enabled && this.#ime.focused
   }
 
   /** WM selection survives a visit to a host control. Fresh input follows actual DOM focus. */
   acceptsInput(target: EventTarget | null): boolean {
-    const win = this.#focusedWayland
-    if (!this.#inputEnabled || !win || target !== win.surfaceHost.ownerDocument.activeElement)
-      return false
-    return target === win.surfaceHost || target === this.#ime.element
+    const win = this.#liveFocusedWindow()
+    if (!win || target !== win.surfaceHost.ownerDocument.activeElement) return false
+    return (
+      target === win.surfaceHost ||
+      (this.#ime.isLiveElement(target) && this.#ime.document === win.surfaceHost.ownerDocument)
+    )
+  }
+
+  /** Whether `target` is the sole live IME field owned by `windowId` in its current live document. */
+  ownsImeField(windowId: string, target: EventTarget | null): boolean {
+    if (this.#disposed || !this.#inputEnabled) return false
+    const win = this.#windowById.get(windowId)
+    if (!win || !win.mapped) return false
+    const doc = win.surfaceHost.ownerDocument
+    if (!this.#docs.isLive(doc) || this.#retiredHosts.get(win.surfaceHost) === doc) return false
+    return this.#ime.ownsField(windowId, target, doc)
   }
 
   get focusedWindowId(): string | null {
@@ -519,7 +426,7 @@ export class CompositorHost {
       return
     }
     this.#hasSuspended = true
-    SurfaceInput.suspend(this.#inputs.values())
+    SurfaceInput.suspend(this.#inputs.values(), this.#contacts)
     this.#pointerLock.releaseAll()
     this.#undecided = null
     this.#releaseKeyboard()
@@ -536,55 +443,132 @@ export class CompositorHost {
   }
 
   #releaseKeyboard(): void {
-    const pending = this.#pendingPasteKey?.evdev
-    this.#clearPendingPasteKey()
-    if (this.#focusedWayland) this.#releaseHeldKeysOn(this.#focusedWayland, pending)
+    this.#keyboard.releaseAll(this.#focusedWayland)
+  }
+
+  /** Retires one window's active pointer, touch and keyboard routes before adoption or teardown. */
+  retireWindowSeat(windowId: string): void {
+    const win = this.#windowById.get(windowId)
+    if (!win || this.#disposed) return
+    this.#retiredHosts.set(win.surfaceHost, win.surfaceHost.ownerDocument)
+    const input = this.#inputs.get(win.surfaceHost)
+    input?.leave()
+    input?.loseTouches()
+    if (this.#focusedWayland === win) {
+      this.#leaveFocusedKeyboard()
+      this.#focusedWayland = null
+    }
+    this.#ime.clearOwner(win.windowId)
+  }
+
+  /** Retires all routes bound to a closing or hiding desktop document. */
+  retireDocument(doc: Document, hiding = false): void {
+    if (this.#disposed) return
+    this.#desktops.forgetDocument(doc)
+    if (hiding) this.#docs.markHiding(doc)
+    else this.#docs.unwatch(doc)
+    this.#contacts.loseDocument(doc)
+    for (const [host, input] of this.#inputs) {
+      if (host.ownerDocument !== doc) continue
+      this.#retiredHosts.set(host, doc)
+      input.leave()
+    }
+    if (this.#focusedWayland?.surfaceHost.ownerDocument === doc) {
+      this.#leaveFocusedKeyboard()
+      this.#focusedWayland = null
+    }
+    this.#ime.retireDocument(doc, hiding)
+    this.#clipboardDocs.unbind(doc)
+    this.#popups.retireDocument(doc)
   }
 
   handleWindowFocusChanged(focusedId: string | null, takeFocus = true): void {
     if (this.#disposed) return
-    const next = focusedId ? (this.#windowById.get(focusedId) ?? null) : null
-    if (this.#focusedWayland === next) return
+    const candidate = focusedId ? (this.#windowById.get(focusedId) ?? null) : null
+    const next =
+      candidate && this.#docs.isLive(candidate.surfaceHost.ownerDocument) ? candidate : null
+    if (this.#focusedWayland === next) {
+      if (
+        !next ||
+        (this.#keyboardEntered &&
+          !this.#ime.isDead &&
+          this.#ime.document === next.surfaceHost.ownerDocument)
+      )
+        return
+    }
+    this.#leaveFocusedKeyboard()
+    this.#focusedWayland = next
+    if (!next) return
+    this.#retiredHosts.delete(next.surfaceHost)
+    if (this.#inputEnabled) this.#enterKeyboard(next, takeFocus)
+  }
+
+  #leaveFocusedKeyboard(): void {
     if (this.#inputEnabled) {
       this.#userInput.post({ type: WorkerInType.CancelSelectionTransfers })
       this.#releaseKeyboard()
     }
     if (this.#focusedWayland && this.#keyboardEntered) {
+      this.#ime.leaveFocus()
       this.#userInput.post({
         type: WorkerInType.KeyboardLeave,
         connectionGen: this.#focusedWayland.connectionGen,
         surfaceId: this.#focusedWayland.surfaceId,
       })
-      this.#ime.deactivate()
     }
     this.#keyboardEntered = false
     this.#undecided = null
-    this.#focusedWayland = next
-    if (next && this.#inputEnabled) this.#enterKeyboard(next, takeFocus)
   }
 
   #enterKeyboard(next: MountedWindow, takeFocus: boolean): void {
-    this.#keyboardEntered = true
+    const doc = next.surfaceHost.ownerDocument
+    if (!this.#docs.watch(doc)) return
+    const focusGen = ++this.#keyboardFocusGen
     const keepsTextField = takeFocus && this.#keepsTextField(next)
+    const hostRoot =
+      doc === this.#overlayRoot.ownerDocument && this.#overlayRoot.isConnected
+        ? this.#overlayRoot
+        : doc.body
+    this.#clipboardDocs.bind(doc)
+    if (
+      !this.#ime.beginFocus({ ...inputTarget(next), focusGen, windowId: next.windowId }, hostRoot)
+    )
+      return
+    this.#keyboardEntered = true
     this.#undecided = keepsTextField ? next : null
     this.#userInput.post({
       type: WorkerInType.KeyboardEnter,
       ...inputTarget(next),
       keys: this.#keyboard.heldKeycodes,
+      focusGen,
     })
     if (keepsTextField) {
       this.#ime.focus()
       return
     }
-    const tiState = this.#textInputStates.get(next.connectionGen)
-    if (tiState && tiState.enabled) {
-      this.#ime.updateState(tiState, true, takeFocus)
-      this.#syncImeOrigin(next)
-      return
-    }
-    if (takeFocus && next.surfaceHost.ownerDocument.activeElement !== next.surfaceHost) {
+    if (takeFocus && doc.activeElement !== next.surfaceHost) {
       next.surfaceHost.focus({ preventScroll: true })
     }
+  }
+
+  #liveFocusedWindow(): MountedWindow | null {
+    if (this.#disposed || !this.#inputEnabled || !this.#keyboardEntered) return null
+    const win = this.#focusedWayland
+    if (!win) return null
+    const doc = win.surfaceHost.ownerDocument
+    if (!this.#docs.isLive(doc) || this.#retiredHosts.get(win.surfaceHost) === doc) return null
+    return win
+  }
+
+  #acceptsRootInput(host: HTMLElement): boolean {
+    if (this.#disposed || !this.#inputEnabled) return false
+    const doc = host.ownerDocument
+    const retiredDoc = this.#retiredHosts.get(host)
+    if (retiredDoc !== undefined) {
+      if (retiredDoc === doc) return false
+      this.#retiredHosts.delete(host)
+    }
+    return this.#docs.watch(doc)
   }
 
   /**
@@ -595,30 +579,31 @@ export class CompositorHost {
   awaitsTextField(windowId: string): boolean {
     if (!this.#inputEnabled) return false
     const win = this.#windowById.get(windowId)
-    if (!win) return false
+    if (!win || !this.#docs.isLive(win.surfaceHost.ownerDocument)) return false
     return win === this.#focusedWayland ? win === this.#undecided : this.#keepsTextField(win)
   }
 
   /** Focus moves from a text field to an app that is not known to have one. */
   #keepsTextField(win: MountedWindow): boolean {
-    if (this.#textInputStates.get(win.connectionGen)?.enabled) return false
-    return win.surfaceHost.ownerDocument.activeElement?.tagName === TEXT_FIELD_TAG
+    const doc = win.surfaceHost.ownerDocument
+    return this.#docs.isLive(doc) && doc.activeElement?.tagName === TEXT_FIELD_TAG
   }
 
   /** The app has handled the focus: without a text field, the page's focus goes to its surface. */
   #settleTextField(win: MountedWindow, enabled: boolean): void {
     if (this.#undecided !== win) return
     this.#undecided = null
-    if (!enabled && this.#ime.focused) win.surfaceHost.focus({ preventScroll: true })
+    if (!enabled && this.#ime.focused && this.#docs.isLive(win.surfaceHost.ownerDocument))
+      win.surfaceHost.focus({ preventScroll: true })
     this.#onTextFieldKnown?.()
   }
 
   restoreWindowDomFocus(windowId: string): void {
-    if (!this.#inputEnabled) return
-    const win = this.#windowById.get(windowId)
-    if (!win || this.#focusedWayland !== win) return
-    const takesText = this.#ime.enabled && this.#ime.activeConnectionGen === win.connectionGen
-    const target = takesText || this.#undecided === win ? this.#ime.element : win.surfaceHost
+    const win = this.#liveFocusedWindow()
+    if (!win || win.windowId !== windowId) return
+    const target =
+      this.#ime.enabledFor(win) || this.#undecided === win ? this.#ime.element : win.surfaceHost
+    if (!target || !this.#docs.isLive(target.ownerDocument)) return
     if (target.ownerDocument.activeElement !== target) {
       target.focus({ preventScroll: true })
     }
@@ -639,97 +624,20 @@ export class CompositorHost {
 
   handleLayoutReported(): void {
     this.#popups.repositionAll()
-    if (this.#focusedWayland) this.#syncImeOrigin(this.#focusedWayland)
+    const focused = this.#liveFocusedWindow()
+    if (focused) this.#ime.syncOrigin(focused.surfaceHost, focused)
   }
 
   handleKeyDown(event: KeyboardEvent): KeyForwardResultValue {
-    if (!this.#inputEnabled || !this.#focusedWayland) return KeyForwardResult.Ignored
-    if (event.isComposing || event.key === 'Process' || this.#ime.takesKey(event)) {
-      return KeyForwardResult.Ignored
-    }
-    if (event.key === ESCAPE_KEY) this.#endPointerLock(this.#focusedWayland.connectionGen)
-    const result = this.#keyboard.onKeyDown(event)
-    if (!result) {
-      if (mapKeyboardCodeToEvdev(event.code) === null) return KeyForwardResult.Ignored
-      this.#ime.noteKeyForwarded()
-      return this.#isBrowserShortcut(event)
-        ? KeyForwardResult.KeepDefault
-        : KeyForwardResult.Consumed
-    }
-    this.#ime.noteKeyForwarded()
-    this.#flushPendingPasteKey()
-    if (this.#keyboard.layout.version !== this.#sentLayout) this.#sendKeymap()
-    const timeMs = Math.round(event.timeStamp)
-    if (this.#isPaste(event)) {
-      this.#pendingPasteKey = {
-        window: this.#focusedWayland,
-        timeMs,
-        evdev: result.evdev,
-        depressed: result.masks.depressed,
-        latched: result.masks.latched,
-        locked: result.masks.locked,
-        group: result.masks.group,
-        timer: setTimeout(() => this.#flushPendingPasteKey(), 0),
-      }
-      return KeyForwardResult.KeepDefault
-    }
-    this.#postKeyPress(this.#focusedWayland, timeMs, result.evdev, result.masks)
-    return this.#isBrowserShortcut(event) ? KeyForwardResult.KeepDefault : KeyForwardResult.Consumed
-  }
-
-  /** Control or Meta with a letter that the browser acts on itself. */
-  #isBrowserShortcut(event: KeyboardEvent): boolean {
-    if (!event.ctrlKey && !event.metaKey) return false
-    const letter = this.#keyboard.shortcutCharacter(event)
-    return letter !== null && BROWSER_SHORTCUT_LETTERS.has(letter)
-  }
-
-  #isPaste(event: KeyboardEvent): boolean {
-    if (event.altKey || !this.#isBrowserShortcut(event)) return false
-    return this.#keyboard.shortcutCharacter(event) === PASTE_LETTER
-  }
-
-  /** Tells apps what the keyboard types, ahead of everything that is posted after this. */
-  #sendKeymap(): void {
-    const { layout } = this.#keyboard
-    const { version } = layout
-    this.#sentLayout = version
-    const bytes = xkbKeymapBytes(layout)
-    const { byteLength: size } = bytes
-    const making = this.#wayland.createKeymap(bytes).then(
-      (handle) => ({ type: WorkerInType.Keymap, handle, size }),
-      (error: unknown) => {
-        // The next press tries again, unless a later keymap is already on its way.
-        if (this.#sentLayout === version) this.#sentLayout = null
-        if (!this.#disposed) this.#onError?.(`Apps got no keyboard layout: ${String(error)}`)
-        return null
-      },
-    )
-    this.#userInput.postWhenMade(making)
+    const win = this.#liveFocusedWindow()
+    if (!win) return KeyForwardResult.Ignored
+    return this.#keyboard.handleKeyDown(win, event)
   }
 
   handleKeyUp(event: KeyboardEvent): boolean {
-    if (!this.#inputEnabled || !this.#focusedWayland) return false
-    const result = this.#keyboard.onKeyUp(event)
-    if (!result) return false
-    this.#flushPendingPasteKey()
-    const target = inputTarget(this.#focusedWayland)
-    this.#userInput.post({
-      type: WorkerInType.KeyboardKey,
-      ...target,
-      timeMs: Math.round(event.timeStamp),
-      key: result.evdev,
-      state: WlKeyboardKeyState.Released,
-    })
-    this.#userInput.post({
-      type: WorkerInType.KeyboardModifiers,
-      ...target,
-      depressed: result.masks.depressed,
-      latched: result.masks.latched,
-      locked: result.masks.locked,
-      group: result.masks.group,
-    })
-    return true
+    const win = this.#liveFocusedWindow()
+    if (!win) return false
+    return this.#keyboard.handleKeyUp(win, event)
   }
 
   importHostClipboardText(text: string | null): void {
@@ -763,11 +671,7 @@ export class CompositorHost {
     this.#pointerLock.dispose()
     this.#abort.abort()
     this.#gpu.dispose()
-    if (this.#rafId !== null) {
-      cancelAnimationFrame(this.#rafId)
-      this.#rafId = null
-    }
-    this.#frameNeeded = false
+    this.#desktops.dispose()
     this.#clipboard.cancel()
     try {
       this.#worker.postMessage({ type: WorkerInType.Dispose })
@@ -799,12 +703,14 @@ export class CompositorHost {
     this.#windows.clear()
     this.#windowById.clear()
     this.#windowBySurface.clear()
-    this.#textInputStates.clear()
+    this.#contacts.dispose()
+    this.#clipboardDocs.dispose()
     this.#focusedWayland = null
     this.#undecided = null
-    this.#clearPendingPasteKey()
+    this.#keyboard.clearPendingPasteKey()
     this.#cursors.dispose()
     this.#ime.dispose()
+    this.#docs.dispose()
     for (const registration of this.#popupLayerElements.values()) registration.abort()
     this.#popupLayerElements.clear()
     this.#popups.dispose()
@@ -812,28 +718,9 @@ export class CompositorHost {
 
   #bindGlobalListeners(doc: Document): void {
     const signal = this.#abort.signal
-    doc.addEventListener('visibilitychange', () => this.#reportVisibility(doc), { signal })
-    this.#reportVisibility(doc)
-    doc.addEventListener(
-      'paste',
-      (event) => {
-        if (!this.acceptsInput(event.target)) return
-        const text = event.clipboardData?.getData('text/plain')
-        if (typeof text === 'string') {
-          this.importHostClipboardText(text)
-        }
-        this.#flushPendingPasteKey()
-      },
-      { signal },
-    )
-    doc.addEventListener(
-      'copy',
-      (event) => {
-        if (!this.acceptsInput(event.target)) return
-        void this.exportSelectionToHostClipboard()
-      },
-      { signal },
-    )
+    this.#desktops.bindVisibility(doc, signal)
+    this.#wm.observeDesktops?.((desktop) => this.#attachDesktop(desktop), signal)
+    if (this.#docs.watch(doc)) this.#clipboardDocs.bind(doc)
   }
 
   /** Follow the click that may start a lock in the worker, even if its request has yet to arrive. */
@@ -841,76 +728,21 @@ export class CompositorHost {
     this.#userInput.post({ type: WorkerInType.PointerLockEscape, connectionGen })
   }
 
-  #reportVisibility({ visibilityState }: Document): void {
-    this.#worker.postMessage({
-      type: WorkerInType.PageVisibility,
-      isHidden: visibilityState === HIDDEN,
-    })
+  #attachDesktop(desktop: CompositorDesktop): void {
+    if (this.#disposed || desktop.lifetime.aborted) return
+    const doc = desktop.overlayRoot.ownerDocument
+    if (!this.#docs.watch(doc)) return
+    const signal = this.#desktops.attach(desktop, this.#abort.signal)
+    if (!signal) return
+    this.#popups.attachDocument(desktop.overlayRoot, desktop.area, desktop.lifetime)
+    desktop.onResize?.((area) => this.#popups.setDocumentArea(doc, area), signal)
   }
 
-  #postKeyPress(
-    win: MountedWindow,
-    timeMs: number,
-    evdev: number,
-    masks: { depressed: number; latched: number; locked: number; group: number },
-  ): void {
-    const target = inputTarget(win)
-    this.#userInput.post({
-      type: WorkerInType.KeyboardModifiers,
-      ...target,
-      depressed: masks.depressed,
-      latched: masks.latched,
-      locked: masks.locked,
-      group: masks.group,
-    })
-    this.#userInput.post({
-      type: WorkerInType.KeyboardKey,
-      ...target,
-      timeMs,
-      key: evdev,
-      state: WlKeyboardKeyState.Pressed,
-    })
-  }
-
-  #flushPendingPasteKey(): void {
-    const pending = this.#pendingPasteKey
-    if (!pending) return
-    clearTimeout(pending.timer)
-    this.#pendingPasteKey = null
-    if (this.#disposed || this.#focusedWayland !== pending.window) return
-    this.#postKeyPress(pending.window, pending.timeMs, pending.evdev, pending)
-  }
-
-  #clearPendingPasteKey(): void {
-    if (!this.#pendingPasteKey) return
-    clearTimeout(this.#pendingPasteKey.timer)
-    this.#pendingPasteKey = null
-  }
-
-  #releaseHeldKeysOn(win: MountedWindow, unsent?: number): void {
-    const target = inputTarget(win)
-    const { releasedKeycodes } = this.#keyboard.releaseAll()
-    let sent = false
-    for (const key of releasedKeycodes) {
-      if (key === unsent) continue
-      sent = true
-      this.#userInput.post({
-        type: WorkerInType.KeyboardKey,
-        ...target,
-        timeMs: Math.round(performance.now()),
-        key,
-        state: WlKeyboardKeyState.Released,
-      })
-    }
-    if (sent) {
-      this.#userInput.post({
-        type: WorkerInType.KeyboardModifiers,
-        ...target,
-        depressed: 0,
-        latched: 0,
-        locked: 0,
-        group: 0,
-      })
+  #dismissRetiredGrabs(grabbedConnections: readonly number[]): void {
+    if (this.#disposed) return
+    for (const connectionGen of grabbedConnections) {
+      const first = this.#popups.firstGrabbed(connectionGen)
+      if (first) this.#userInput.post({ type: WorkerInType.DismissPopups, ...inputTarget(first) })
     }
   }
 
@@ -999,7 +831,10 @@ export class CompositorHost {
         this.#pointerLock.cancel(msg.connectionGen, msg.token)
         return
       case WorkerOutType.TextInputState:
-        this.#handleTextInputState(msg.event)
+        this.#handleTextInputState(msg)
+        return
+      case WorkerOutType.TouchCancelSettled:
+        this.#contacts.settleCancel(msg.connectionGen, msg.token, msg.cancelled)
         return
       case WorkerOutType.SelectionChanged:
         return
@@ -1026,21 +861,20 @@ export class CompositorHost {
     })
   }
 
-  #handleTextInputState(event: TextInputStateEvent): void {
-    this.#textInputStates.set(event.connectionGen, event)
-    const focused = this.#focusedWayland
-    const isFocused = this.#keyboardEntered && focused?.connectionGen === event.connectionGen
+  #handleTextInputState(tagged: TaggedTextInputState): void {
+    const focused = this.#liveFocusedWindow()
+    const isFocused = focused?.connectionGen === tagged.event.connectionGen
     const target = focused?.surfaceHost.ownerDocument.activeElement ?? null
-    const ownsFocus = this.acceptsInput(target)
-    this.#ime.updateState(event, isFocused, ownsFocus)
-    if (!isFocused || !focused) return
-    this.#syncImeOrigin(focused)
-    if (event.surfaceId === focused.surfaceId) this.#settleTextField(focused, event.enabled)
-  }
-
-  #syncImeOrigin(win: MountedWindow): void {
-    const rect = win.surfaceHost.getBoundingClientRect()
-    this.#ime.updateSurfaceOrigin(win.connectionGen, win.surfaceId, rect.left, rect.top)
+    const applied = this.#ime.applyState(
+      tagged,
+      isFocused,
+      this.acceptsInput(target),
+      focused?.surfaceHost ?? null,
+    )
+    if (!applied || !focused) return
+    if (tagged.event.surfaceId === focused.surfaceId) {
+      this.#settleTextField(focused, tagged.event.enabled)
+    }
   }
 
   /** Where the window geometry of a window is: its popups are placed from there. */
@@ -1054,6 +888,7 @@ export class CompositorHost {
       now: inWindow(place.now),
       atRest: inWindow(place.atRest),
       isShown: isVisible(win.surfaceHost) && win.windowId !== this.#heldWindowId,
+      document: win.surfaceHost.ownerDocument,
     }
   }
 
@@ -1061,7 +896,7 @@ export class CompositorHost {
     const key = toplevelKey(snapshot.connectionGen, snapshot.toplevelId)
     if (this.#windows.has(key)) return
     const windowId = `wl-${++this.#opened}`
-    const surfaceHost = document.createElement('div')
+    const surfaceHost = this.#mainDocument.createElement('div')
     surfaceHost.className = 'wayland-surface-host'
     surfaceHost.tabIndex = -1
     surfaceHost.dataset.connection = String(snapshot.connectionGen)
@@ -1105,7 +940,7 @@ export class CompositorHost {
       {
         connectionGen,
         rootIncarnation: root.surfaceIncarnation,
-        acceptsInput: () => this.#inputEnabled,
+        acceptsInput: () => this.#acceptsRootInput(surfaceHost),
         hitTest: (x, y) => this.#hitTest(key, x, y),
         toSurface: (surface, x, y) => this.#trees.toSurface(key, surface, x, y),
         isLocked: (hit) => {
@@ -1118,6 +953,7 @@ export class CompositorHost {
         this.#userInput.post(message)
       },
       this.#hasSuspended,
+      this.#contacts,
     )
     this.#inputs.set(surfaceHost, input)
   }
@@ -1137,8 +973,11 @@ export class CompositorHost {
   #closeRoot(root: SurfaceRoot): void {
     const key = surfaceKey(root.connectionGen, root.surfaceId, root.surfaceIncarnation)
     this.#gpu.removeSurface(key)
-    this.#inputs.get(root.surfaceHost)?.leave()
+    const input = this.#inputs.get(root.surfaceHost)
+    input?.leave()
+    input?.loseTouches()
     this.#inputs.delete(root.surfaceHost)
+    this.#retiredHosts.delete(root.surfaceHost)
     this.#trees.closeRoot(key)
   }
 
@@ -1197,14 +1036,22 @@ export class CompositorHost {
     const cursor = this.#cursors.getApplied(win.connectionGen)
     if (cursor) win.surfaceHost.style.cursor = cursor.css
     win.restoreKey = waylandRestoreKey(snap.appId, this.#mappedRestoreKeys())
+    const parentId = this.#parentWindowId(snap)
+    const parent = parentId ? (this.#windowById.get(parentId) ?? null) : null
+    const target = this.#desktops.resolveTransientTarget(
+      parent?.surfaceHost ?? null,
+      parentId ? this.#wm.outputOf?.(parentId) : undefined,
+    )
+    adoptElement(target.document, win.surfaceHost)
     this.#wm.registerMount(win.windowId, win.surfaceHost)
     this.#wm.run([
       {
         kind: WmCommandKind.AddWindow,
         id: win.windowId,
         windowKind: WindowKind.Wayland,
+        output: target.output,
         restoreKey: win.restoreKey,
-        parentId: this.#parentWindowId(snap),
+        parentId,
         title: toplevelTitle(snap),
         appId: snap.appId,
         contentConstraints: snap,
@@ -1268,6 +1115,7 @@ export class CompositorHost {
     if (!win) return
     const surfKey = surfaceKey(win.connectionGen, win.surfaceId, win.surfaceIncarnation)
     this.#closeRoot(win)
+    this.#ime.clearOwner(win.windowId)
     this.#windows.delete(key)
     this.#windowById.delete(win.windowId)
     this.#windowBySurface.delete(surfKey)
@@ -1277,11 +1125,11 @@ export class CompositorHost {
 
   #cleanupClient(connectionGen: number): void {
     this.#pointerLock.releaseConnection(connectionGen)
+    this.#contacts.cleanupConnection(connectionGen)
     this.#gpu.disconnect(connectionGen)
     this.#cursors.cleanupConnection(connectionGen)
-    this.#textInputStates.delete(connectionGen)
     if (this.#ime.activeConnectionGen === connectionGen) {
-      this.#ime.deactivate()
+      this.#ime.leaveFocus()
     }
     for (const popup of this.#popups.cleanupConnection(connectionGen)) {
       this.#untrackPopupLayer(popup)
@@ -1407,7 +1255,9 @@ export class CompositorHost {
       const win = this.#windowBySurface.get(fitted.key)
       if (!win) continue
       // The text caret goes with the surface, also when the window manager hears nothing below.
-      if (fitted.moved && win === this.#focusedWayland) this.#syncImeOrigin(win)
+      if (fitted.moved && win === this.#liveFocusedWindow()) {
+        this.#ime.syncOrigin(win.surfaceHost, win)
+      }
       const commit = commits.find(({ key }) => key === fitted.key)
       const isAnswer = commit && this.#isAnswer(commit, win, fitted.window)
       const answers = isAnswer ? commit.payload.answers : win.answers
@@ -1529,13 +1379,6 @@ export class CompositorHost {
   }
 
   #scheduleFrameTick(): void {
-    this.#frameNeeded = true
-    if (this.#rafId !== null || this.#disposed) return
-    this.#rafId = requestAnimationFrame((timestamp) => {
-      this.#rafId = null
-      if (this.#disposed || !this.#frameNeeded) return
-      this.#frameNeeded = false
-      this.#worker.postMessage({ type: WorkerInType.FrameTick, timestampMs: Math.round(timestamp) })
-    })
+    this.#desktops.scheduleFrameTick()
   }
 }

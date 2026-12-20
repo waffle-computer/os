@@ -6,15 +6,11 @@ import { routeInput, type TerminalPort } from '../../src/terminal/input'
 import type { View } from '../../src/terminal/terminal'
 import { bindTyping } from '../../src/terminal/typing'
 import { EarlyInput } from '../../src/ui/early-input'
+import { DesktopOutputs } from '../../src/ui/shell/outputs'
 import type { ShellWm, TerminalWindowOptions } from '../../src/ui/shell/wm'
+import { createSecondaryDesktop, stubDesktopWindowApis } from './ui/desktop-test-helpers'
 import type { Terminals as TerminalsType } from '../../src/ui/terminals'
-import {
-  DEFAULT_VIEWPORT,
-  DismissReason,
-  LayerKind,
-  MAIN_OUTPUT,
-  WmCommandKind,
-} from '../../src/wm'
+import { DismissReason, LayerKind, MAIN_OUTPUT, WmCommandKind } from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
 import { changed, follower, reply } from './fixtures/terminal-view'
 import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
@@ -82,7 +78,7 @@ interface Request {
 const settled = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /** The terminals of a live boot, and each change of the shell in view they reported. */
-function boot(inputEnabled = () => true, doc = new FakeDocument()) {
+function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: DesktopOutputs) {
   const requests: Request[] = []
   const changes: ShellReadiness[] = []
   const state = { phase: Phase.Ready, bootId: BOOT_ID, closing: false }
@@ -141,6 +137,9 @@ function boot(inputEnabled = () => true, doc = new FakeDocument()) {
   const wm = {
     engine,
     views: { mountOf: (id: string) => mounts.get(id) },
+    outputs:
+      outputs ??
+      new DesktopOutputs(doc.body as unknown as HTMLElement, new AbortController().signal),
     addTerminal: ({ id, title, mount }: TerminalWindowOptions) => {
       mounts.set(id, mount)
       titles.set(id, title)
@@ -596,29 +595,18 @@ function typingField(mount: HTMLElement, port: TerminalPort) {
 function occupiedDesktop() {
   const h = createViews()
   const { engine, views, doc } = h
-  const { terminals, requests, wm } = boot(() => true, doc)
-  const child = new FakeDocument()
-  const childLife = new AbortController()
-  const side = {
-    id: 'desktop-2',
-    stage: child.body as unknown as HTMLElement,
-    current: () => !childLife.signal.aborted,
-    lifetime: childLife.signal,
-    name: 'Desktop 2',
-  }
-  const main = {
-    id: MAIN_OUTPUT,
-    stage: h.root as unknown as HTMLElement,
-    current: () => true,
-    lifetime: h.abort.signal,
-  }
-  engine.run([{ kind: WmCommandKind.AttachOutput, id: side.id, viewport: DEFAULT_VIEWPORT }])
-  const output = views.attachOutput(side.id, side.stage, side.lifetime)
-  output.present({ ...defaultWindowParts, footer: fakeFooter(h) }, side.lifetime)
+  stubDesktopWindowApis(doc)
+  const outputs = new DesktopOutputs(h.root as unknown as HTMLElement, h.abort.signal)
+  const { terminals, requests, wm } = boot(() => true, doc, outputs)
+  const sec = createSecondaryDesktop(doc)
+  const { output: side } = outputs.attach(sec.child, engine, views, {
+    ...defaultWindowParts,
+    footer: fakeFooter(h),
+  })
   Object.assign(wm, {
     engine,
     views,
-    outputs: { main, get: (id: string) => (id === MAIN_OUTPUT ? main : side) },
+    outputs,
     addTerminal({ id, mount, output }: TerminalWindowOptions) {
       views.registerMount(id, mount)
       engine.run([addTerminal(id, { output })])
@@ -629,12 +617,7 @@ function occupiedDesktop() {
     flush?.(name)
     if (name === 'focusChanged' && engine.focusedId) terminals.focus(engine.focusedId)
   }
-  const close = () => {
-    output.retireDocument()
-    childLife.abort()
-    terminals.transfers.lost(side)
-  }
-  return { terminals, requests, doc, engine, side, close }
+  return { terminals, requests, doc, engine, side, close: sec.close }
 }
 
 test('the last child returns to an occupied desktop without typing in the shell behind it', async () => {
@@ -678,6 +661,7 @@ test('the last child returns to an occupied desktop without typing in the shell 
     expect(sent()).toEqual([[], []])
   }
   close()
+  await settled()
   expect(doc.activeElement).toBeNull()
   // Simulate the browser retaining the previous field without a new focusin.
   active.focus()
@@ -738,10 +722,11 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     if (screens.length > 1) await creating
     return screen.terminal
   })
-  const { engine, doc, views } = createViews()
+  const { engine, doc, views, abort } = createViews()
   const wm = {
     engine,
     views,
+    outputs: new DesktopOutputs(doc.body as unknown as HTMLElement, abort.signal),
     setConsoleAvailable: (available: boolean) =>
       engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available }]),
     addTerminal: ({ id, title, focus, mount, output }: TerminalWindowOptions) => {

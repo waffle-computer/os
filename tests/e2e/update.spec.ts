@@ -4,8 +4,20 @@ import { RELOAD, UPDATED } from '../../src/update/panic'
 import { navigate } from './navigation'
 import { command, screen } from './console'
 import { Phase } from '../../src/session/state'
-import { follower, loaded, mirrorReady, open, phase, ready, sessionState, test } from './workspace'
+import {
+  follower,
+  loaded,
+  mirrorReady,
+  open,
+  phase,
+  ready,
+  sessionState,
+  test,
+  WorkspaceProfile,
+} from './workspace'
 import { Scenario, startServers, switchSite } from './update-proxy'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const HANG_CAP = 180_000
 let stages: Awaited<ReturnType<typeof startServers>>
@@ -19,7 +31,7 @@ test.afterAll(async () => {
 
 type Site = Awaited<ReturnType<typeof switchSite>>
 
-async function cross(page: Page, site: Site) {
+async function cross(page: Page, site: Site, path = '/?shell=console#home') {
   test.setTimeout(HANG_CAP)
   const events: string[] = []
   page.on('console', (message) => {
@@ -39,7 +51,7 @@ async function cross(page: Page, site: Site) {
       true,
     )
   })
-  const target = site.origin + '/?shell=console#home'
+  const target = site.origin + path
   await Promise.all([navigate(page, target), site.switch()])
   return events
 }
@@ -81,6 +93,7 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     await using site = await switchSite(stages, name, scenario)
     const events = await cross(page, site)
     await expect(button(page)).toBeVisible()
+    await expect(page.locator('#bootloader')).toBeHidden()
     await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
     expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
     await expect(button(page, 'Retry')).toHaveCount(0)
@@ -108,6 +121,52 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     expect(site.requests.some((r) => r.method === 'POST')).toBe(false)
   })
 }
+
+test('an expired bootloader offers one explicit reload and hides the firmware overlay', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'bootloader', Scenario.Expire)
+  const events = await cross(page, site, '/?boot=menu#home')
+  await expect(page.locator('#bootloader')).toBeHidden()
+  await expect(button(page)).toBeVisible()
+  await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
+  const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path === site.target)
+  expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
+  expect(events.some((event) => event.includes(site.target))).toBe(true)
+  expect(site.documents).toBe(1)
+
+  const original = page.url()
+  const meta = page.locator(`meta[name="${BUILD_META}"]`)
+  const id = await meta.getAttribute('content')
+  const action = button(page)
+  await action.focus()
+  await Promise.all([
+    page.waitForEvent('framenavigated', (frame) => frame === page.mainFrame()),
+    action.press('Enter'),
+  ])
+  await expect(page.getByRole('button', { name: /Boot Desktop \(GUI\)/ })).toBeVisible()
+  expect(page.url()).toBe(original)
+  await expect(meta).not.toHaveAttribute('content', id!)
+  expect(site.documents).toBe(2)
+})
+
+test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await using site = await switchSite(stages, 'desktop', Scenario.Gateway)
+  await navigate(page, site.origin + '/?boot=menu')
+  const consoleBtn = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+  await expect(consoleBtn).toBeVisible()
+  await Promise.all([consoleBtn.click(), site.switch()])
+  const status = page.locator('#bootloader [aria-live="polite"]')
+  await expect(status).toContainText('Boot failed:')
+  await expect(status).not.toContainText('[object Object]')
+  await expect(button(page)).toHaveCount(0)
+  await expect(consoleBtn).toBeEnabled()
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
+})
 
 test('a speculative Wafflify miss during evaluation cannot explain a network exception', async ({
   page,

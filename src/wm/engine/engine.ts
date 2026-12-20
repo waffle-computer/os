@@ -478,7 +478,8 @@ export class WmEngine {
         return target ? this.#dismissLayer(target.id, DismissReason.Escape, fx) : false
       }
       case WmCommandKind.LayerOutsidePress: {
-        const target = this.#layers.outsidePressTarget(new Set(command.insideLayerIds))
+        const scope = command.scopeLayerIds ? new Set(command.scopeLayerIds) : undefined
+        const target = this.#layers.outsidePressTarget(new Set(command.insideLayerIds), scope)
         return target ? this.#dismissLayer(target.id, DismissReason.OutsidePress, fx) : false
       }
       case WmCommandKind.AttachOutput:

@@ -1,5 +1,7 @@
 import { expect } from '@playwright/test'
-import { open, current, test, closeSession } from './workspace'
+import { open, current, test, closeSession, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 import { command, runShellCapture, screen, submit } from './console'
 
 const payload = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/.+\.(wasm|tgz)$/

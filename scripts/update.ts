@@ -3,6 +3,7 @@ import { SystemLoad } from '../src/session/load.ts'
 import { PageLoad, META_PREFIX, type Owner } from './update-contract.ts'
 
 const SOURCES: Record<Owner, readonly string[]> = {
+  [PageLoad.Bootloader]: ['/src/bootloader/bootloader.ts'],
   [PageLoad.Desktop]: ['/src/ui/desktop.ts'],
   [PageLoad.Session]: ['/src/session/browser.ts'],
   [SystemLoad.Network]: ['/@waffle-os/runtime/browser/net/runtime.ts'],
@@ -12,6 +13,14 @@ const SOURCES: Record<Owner, readonly string[]> = {
   ],
   [SystemLoad.Boot]: ['/@waffle-os/runtime/runtime/boot-system.ts'],
 }
+
+const INDEPENDENT_LOADS: readonly Owner[] = [PageLoad.Bootloader, PageLoad.Desktop]
+const SESSION_CHAIN: readonly Owner[] = [
+  PageLoad.Session,
+  SystemLoad.Network,
+  SystemLoad.Listener,
+  SystemLoad.Boot,
+]
 
 /** Follow static edges only. Optional accelerators and other dynamic imports prove nothing. */
 function requiredFiles(
@@ -59,12 +68,24 @@ export function updateRecovery(): Plugin {
     apply: 'build',
     async transformIndexHtml(html, { bundle, chunk }) {
       if (!bundle || !chunk) throw new Error('No entry chunk')
-      // Boot executes these loaders in order. An already running parent is never a candidate.
-      const loaded = new Set([chunk.fileName])
-      const tags = Object.entries(SOURCES).map(([owner, sources]) => ({
+      // Bootloader, Desktop, and Session each dominate their own static graphs independently;
+      // Network -> Listener -> Boot execute sequentially after Session.
+      const independentTags = INDEPENDENT_LOADS.map((owner) => ({
         tag: 'meta',
-        attrs: { name: META_PREFIX + owner, content: requiredFiles(bundle, sources, loaded) },
+        attrs: {
+          name: META_PREFIX + owner,
+          content: requiredFiles(bundle, SOURCES[owner], new Set([chunk.fileName])),
+        },
       }))
+      const sessionLoaded = new Set([chunk.fileName])
+      const sessionTags = SESSION_CHAIN.map((owner) => ({
+        tag: 'meta',
+        attrs: {
+          name: META_PREFIX + owner,
+          content: requiredFiles(bundle, SOURCES[owner], sessionLoaded),
+        },
+      }))
+      const tags = independentTags.concat(sessionTags)
       const entry = '<script type="module"'
       if (!html.includes(entry)) throw new Error('Missing module script')
       const inline = await fallback()

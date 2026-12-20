@@ -526,6 +526,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     if (!host || !this.#enabled()) return null
     return {
       acceptsInput: (target) => host.acceptsInput(target),
+      ownsImeField: (windowId, target) => host.ownsImeField(windowId, target),
       keyDown: (event) => host.handleKeyDown(event),
       keyUp: (event) => host.handleKeyUp(event),
       blur: () => host.handleBlur(),

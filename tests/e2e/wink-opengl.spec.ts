@@ -23,7 +23,9 @@ import {
 } from './desktop'
 import { SOFTWARE_WEBGPU_ARGS } from './gpu-guest'
 import { buildWaylandShmGuestWasm } from './wayland-client'
-import { test, typeLikeAMac } from './workspace'
+import { test, typeLikeAMac, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const ENV_SDL3_STUDIO = 'SDL3_GL_STUDIO_WASM'
 const ENV_WINK_GEARS = 'WINK_GEARS_WASM'

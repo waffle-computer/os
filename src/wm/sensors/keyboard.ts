@@ -49,6 +49,8 @@ export interface RouterEngine extends SensorEngine {
 export interface KeyboardClient {
   /** The selected client's registered surface or composition field has DOM focus. */
   acceptsInput(target: EventTarget | null): boolean
+  /** Whether `target` is the sole live IME field owned by Wayland window `windowId`. */
+  ownsImeField(windowId: string, target: EventTarget | null): boolean
   keyDown(event: KeyboardEvent): KeyForwardResultValue
   /** Match held keys even over another control. Return false for an unowned release. */
   keyUp(event: KeyboardEvent): boolean
@@ -68,8 +70,8 @@ export interface KeyboardRouterOptions {
   readonly engine: RouterEngine
   readonly output: string
   readonly local: (id: string) => boolean
-  /** The presented front terminal containing this field, when outputs share focus. */
-  readonly frontTerminal: (field: Element) => string | null
+  /** The front, visible, registered local client owning `field`, when outputs share focus. */
+  readonly frontClient: (field: Element) => string | null
   readonly roots: readonly HTMLElement[]
   readonly pageKeys: boolean
   readonly layers: LayerElements
@@ -144,7 +146,7 @@ export class KeyboardRouter implements EventListenerObject {
     doc.addEventListener(KeyboardDomEvent.KeyDown, this, { capture: true, signal })
     doc.addEventListener(KeyboardDomEvent.KeyUp, this, { capture: true, signal })
     doc.defaultView?.addEventListener(KeyboardDomEvent.Blur, this, { signal })
-    signal.addEventListener('abort', () => options.client()?.blur(), { once: true })
+    signal.addEventListener('abort', () => this.#focusedClient()?.blur(), { once: true })
   }
 
   handleEvent(event: Event): void {
@@ -158,7 +160,7 @@ export class KeyboardRouter implements EventListenerObject {
     }
     if (event.type !== KeyboardDomEvent.Blur) return
     this.#consumedCodes.clear()
-    this.#options.client()?.blur()
+    this.#focusedClient()?.blur()
     for (const drag of this.#options.drags) drag.cancel()
   }
 
@@ -169,7 +171,7 @@ export class KeyboardRouter implements EventListenerObject {
       if (this.#owns(this.#doc.pointerLockElement)) this.#toClient(event, this.#focusedClient())
       return
     }
-    if (!this.#restoreTerminalFocus(event)) return
+    if (!this.#restoreLocalFocus(event)) return
     const client = this.#focusedClient()
     const guest = client?.acceptsInput(event.target) ?? false
     const owned = guest || this.#owns(event.target)
@@ -182,24 +184,25 @@ export class KeyboardRouter implements EventListenerObject {
     if (guest) this.#toClient(event, client)
   }
 
-  /** Returning to a document can leave its field active without another focusin.
-   * Select it before matching shortcuts or passing this very key to the terminal. */
-  #restoreTerminalFocus(event: KeyboardEvent): boolean {
+  /** Returning to a document can leave its host or IME field active without another focusin.
+   * Select it before matching shortcuts or passing this very key to the client. */
+  #restoreLocalFocus(event: KeyboardEvent): boolean {
     if (!event.isTrusted || event.repeat || this.#doc.pointerLockElement) return true
     const field = this.#doc.activeElement
     if (!field || field !== event.target) return true
-    const { engine, frontTerminal } = this.#options
-    const id = frontTerminal(field)
-    if (id === null || id === engine.focusedId) return true
+    const { engine, frontClient, layers } = this.#options
     if (engine.shell !== ShellMode.Desktop || engine.layers.some((layer) => layer.holdsFocus))
       return true
+    if (engine.layers.some(({ id }) => layers.contains(id, field))) return true
+    const id = frontClient(field)
+    if (id === null || id === engine.focusedId) return true
     engine.run([{ kind: WmCommandKind.Focus, id }])
     // Focus effects can synchronously replace this presentation or the field.
     return (
       engine.focusedId === id &&
       this.#doc.hasFocus() &&
       this.#doc.activeElement === field &&
-      frontTerminal(field) === id
+      frontClient(field) === id
     )
   }
 

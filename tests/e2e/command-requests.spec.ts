@@ -2,7 +2,9 @@ import { createServer, request as forward, type OutgoingHttpHeaders } from 'node
 import type { AddressInfo } from 'node:net'
 import { expect, type Page } from '@playwright/test'
 import { screen, submit } from './console'
-import { current, open, test } from './workspace'
+import { current, open, test, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const BAD_GATEWAY = 502
 const COMMAND_WORKER = /^\/assets\/preview1-worker-[^/]+\.js$/
