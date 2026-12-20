@@ -59,7 +59,8 @@ test('console applies the initial palette, changes the live grid and resets on t
   await shellOptions(page, '', options, ShellMode.Console)
   await open(page)
   const terminal = page.locator('#terminal')
-  const canvas = await terminal.locator('canvas').elementHandle()
+  const view = terminal.locator('.ghostty-webgpu')
+  const original = await view.elementHandle()
   const clipboard = await page.evaluateHandle(() => {
     const writes: unknown[] = []
     const record = async (data: unknown) => {
@@ -85,7 +86,9 @@ test('console applies the initial palette, changes the live grid and resets on t
   const stock = await grid(page)
   expect(stock.rows).toBeGreaterThan(initial.rows)
   await expect.poll(() => colors(terminal)).toEqual(expect.arrayContaining(['11131a', 'ff8585']))
-  expect(await canvas!.evaluate((node) => node.isConnected)).toBe(true)
+  expect(await view.evaluate((node, saved) => node === saved && node.isConnected, original)).toBe(
+    true,
+  )
   await choose(page, 'Large text')
   await expect.poll(() => grid(page)).toEqual(large)
   await choose(page, 'Stock text')

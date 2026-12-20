@@ -4,7 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { expect } from '@playwright/test'
+import { expect, type Route } from '@playwright/test'
+import { ShellMode } from '../../src/wm'
+import { navigate, navigateWith } from './navigation'
 import {
   findPidsMatchingText,
   LOCK_PORT_ENV,
@@ -13,8 +15,8 @@ import {
   startCoordinator,
   unregisterManagedChild,
 } from './warm-coordinator'
-import { RUN_DIR_ENV, SEED_DIR_ENV } from './warm-profile'
-import { test, WorkspaceProfile } from './workspace'
+import { HTTP_CACHE_DIRS, RUN_DIR_ENV, SEED_DIR_ENV, seedProfileDir } from './warm-profile'
+import { current, ready, shellUrl, test, TOTAL_PROGRAMS, WorkspaceProfile } from './workspace'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -39,6 +41,15 @@ const WORKER_TIMEOUT_MS = 30_000
 const PLAYWRIGHT_TEST_TIMEOUT_MS = 180_000
 const POLL_INTERVAL_MS = 50
 const POLL_TIMEOUT_MS = 90_000
+const HTTP_OK = 200
+const HELD_DOC_TIMEOUT_MS = 1_500
+const HELD_DOC_STALL_CHECK_MS = 400
+const HELD_DOC_PROBE_TIMEOUT_MS = 300
+
+const ConditionalHeader = {
+  IfNoneMatch: 'if-none-match',
+  IfModifiedSince: 'if-modified-since',
+} as const
 
 const WorkerAction = {
   Hold: 'hold',
@@ -523,4 +534,75 @@ test('SIGINT to an outer runner stops nested Playwright children and cleans all 
   } finally {
     await outer.cleanup()
   }
+})
+
+function holdFetchedDocument(release: Promise<void>, onHit: () => void) {
+  return async (route: Route) => {
+    onHit()
+    await route.fetch()
+    await release
+    await route.abort().catch(() => {})
+  }
+}
+
+test.describe('warm profile HTTP cache stripping', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Warm })
+
+  test('cloned warm profiles drop HTTP disk caches and serve 200 on initial navigation with OPFS intact', async ({
+    browserName,
+    baseURL,
+    page,
+  }) => {
+    const cacheDirs = HTTP_CACHE_DIRS[browserName] ?? []
+    expect(cacheDirs.length).toBeGreaterThan(0)
+    const seedProfile = baseURL ? seedProfileDir(browserName, baseURL) : undefined
+    expect(seedProfile).toBeDefined()
+    for (const rel of cacheDirs) {
+      expect(existsSync(join(seedProfile!, rel))).toBe(false)
+    }
+
+    const response = await navigate(page, shellUrl('/', ShellMode.Console))
+    expect(response?.status()).toBe(HTTP_OK)
+    const requestHeaders = await response!.request().allHeaders()
+    expect(requestHeaders[ConditionalHeader.IfNoneMatch]).toBeUndefined()
+    expect(requestHeaders[ConditionalHeader.IfModifiedSince]).toBeUndefined()
+
+    await ready(page)
+    const session = await current(page)
+    expect(await session.evaluate((s) => s.status())).toMatchObject({
+      pending: 0,
+      installed: TOTAL_PROGRAMS,
+      failed: 0,
+    })
+  })
+
+  test('held document route calling route.fetch() fails closed without retrying on Linux WebKit', async ({
+    browserName,
+    page,
+  }) => {
+    test.skip(
+      browserName !== 'webkit' || process.platform !== 'linux',
+      'Provisional-load stall recovery applies only to Linux WebKit.',
+    )
+    let routeHits = 0
+    const release = Promise.withResolvers<void>()
+    await page.route(
+      '/',
+      holdFetchedDocument(release.promise, () => {
+        routeHits++
+      }),
+      { times: 1 },
+    )
+    try {
+      await expect(
+        navigateWith(page, ['/', { timeout: HELD_DOC_TIMEOUT_MS }], {
+          stallCheckMs: HELD_DOC_STALL_CHECK_MS,
+          probeTimeoutMs: HELD_DOC_PROBE_TIMEOUT_MS,
+        }),
+      ).rejects.toThrow(/Timeout/)
+      expect(routeHits).toBe(1)
+    } finally {
+      release.resolve()
+    }
+  })
 })

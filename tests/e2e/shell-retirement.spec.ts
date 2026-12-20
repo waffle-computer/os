@@ -156,12 +156,14 @@ function overlappingSlots(host: ShellHost, slots: ShellSlots, parts: ShellParts)
 test('overlapping leaves are rejected before they can remove any live mount', async ({ page }) => {
   await shellOptions(page, '', `{present: ${overlappingSlots.toString()}}`)
   await openDesktop(page)
-  const terminal = windowFrame(page, FIRST_TERMINAL).locator('canvas')
+  const terminal = windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')
   const retained = await terminal.elementHandle()
   const button = page.getByRole('button', { name: 'Check leaves' })
   await button.click()
   expect(await page.getByText(/^Rejected /).textContent()).toBe('Rejected 4')
-  expect(await terminal.evaluate((node, old) => node === old, retained)).toBe(true)
+  expect(await terminal.evaluate((node, old) => node === old && node.isConnected, retained)).toBe(
+    true,
+  )
   await ready(page)
   await windowFrame(page, FIRST_TERMINAL).locator('.wos-win-title').click()
   await command(page, 'echo alive', 'alive')
@@ -179,7 +181,8 @@ test('a retained Close from blur cannot retire a live shell', async ({ page }) =
   const desktop = await openDesktop(page)
   const first = windowFrame(page, FIRST_TERMINAL)
   await command(page, 'before=$$')
-  const old = await first.locator('canvas').elementHandle()
+  const view = first.locator('.ghostty-webgpu')
+  const old = await view.elementHandle()
   const button = first.getByRole('button', { name: 'Close window' })
   const calls = await button.evaluateHandle((control) => {
     const observed = { count: 0 }
@@ -197,7 +200,7 @@ test('a retained Close from blur cannot retire a live shell', async ({ page }) =
   expect(await calls.evaluate((o) => o.count)).toBe(1)
   await attach(page)
   expect(await desktop.evaluate((d) => d.desktopSnapshot().windowIds)).toEqual([FIRST_TERMINAL])
-  expect(await first.locator('canvas').evaluate((node, original) => node === original, old)).toBe(
+  expect(await view.evaluate((node, original) => node === original && node.isConnected, old)).toBe(
     true,
   )
   await command(page, '[ "$$" = "$before" ] && echo same', 'same')

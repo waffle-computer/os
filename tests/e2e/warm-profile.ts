@@ -36,10 +36,15 @@ const ORIGIN_HASH_LEN = 8
 const PROFILE_PREFIX = 'p-'
 const HOME_PREFIX = 'h-'
 
-/** Pure HTTP response caches safe to drop from the copied seed; keep Firefox startupCache and WebKitCache. */
-const HTTP_CACHE_DIRS: Readonly<Record<string, readonly string[]>> = {
+/**
+ * Pure HTTP disk caches safe to drop from the copied seed; keep Firefox startupCache.
+ * Playwright WebKit stores its network disk cache at WebKitCache (Linux WPE/GTK3),
+ * cache/WebKitCache (Linux GTK4), NetworkCache (macOS), or Cache (Windows).
+ */
+export const HTTP_CACHE_DIRS: Readonly<Record<string, readonly string[]>> = {
   [BrowserEngine.Chromium]: ['Default/Cache'],
   [BrowserEngine.Firefox]: ['cache2'],
+  [BrowserEngine.WebKit]: ['WebKitCache', 'cache/WebKitCache', 'NetworkCache', 'Cache'],
 }
 
 export interface ProfileDirs {
@@ -107,6 +112,12 @@ function seedBaseDir(browserName: string, baseURL: string): string | undefined {
   const root = process.env[SEED_DIR_ENV]
   if (!root) return undefined
   return join(root, seedKey(browserName, baseURL))
+}
+
+export function seedProfileDir(browserName: string, baseURL: string): string | undefined {
+  const baseDir = seedBaseDir(browserName, baseURL)
+  if (!baseDir) return undefined
+  return profileDirsFor(baseDir, false).profileDir
 }
 
 export function isWarmSeedReady(browserName: string, baseURL: string): boolean {
