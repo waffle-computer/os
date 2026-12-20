@@ -507,10 +507,18 @@ export class PointerSensor implements EventListenerObject {
   #lift({ pointerId, hit, press, touch }: PendingGesture, at: Point): void {
     this.#gesture = null
     if (this.#windows.hit(hit.element) !== hit) return
+    const tracked = this.#tracked
+    const pressed = this.#pressed
     const window = this.#windows.lift(hit, press, at)
     if (!window?.held || this.#disposed) return
-    // The host can retire the pressed role while handling pickup.
-    if (this.#windows.hit(hit.element) !== hit) return window.putBack()
+    // A host callback can retire the role, end this press or start a new one.
+    if (
+      this.#tracked !== tracked ||
+      this.#pressed !== pressed ||
+      this.#gesture ||
+      this.#windows.hit(hit.element) !== hit
+    )
+      return window.putBack()
     this.#gesture = {
       phase: GesturePhase.Held,
       pointerId,
@@ -678,8 +686,9 @@ export class PointerSensor implements EventListenerObject {
 
   /** The button came up here: a held window drops, and a press that never became a drag is over. */
   #finish(event: PointerEvent): void {
-    this.#endOver(event.pointerId)
     const gesture = this.#gestureOf(event.pointerId)
+    this.#endOver(event.pointerId)
+    if (gesture !== this.#gestureOf(event.pointerId)) return
     const ended = gesture?.phase === GesturePhase.Resize ? this.#finishResize(gesture, event) : []
     const commands = ended.concat(this.#touchTitleFocus(event))
     if (commands.length > 0) this.#run(commands)
