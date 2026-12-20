@@ -131,10 +131,10 @@ test('renders Desktop, Console, and Diagnostics targets with injected firmware m
   expect(rows[1]!.dataset[BootDataset.Target]).toBe(BootTarget.Console)
   expect(rows[2]!.dataset[BootDataset.Target]).toBe(BootTarget.Diagnostics)
   expect(allText(root)).toContain('v0.0.207 · ABI 8')
-  expect(allText(root)).toContain('[1-3]')
+  expect(allText(root)).toContain('1-3')
   expect(allText(root)).not.toContain('Reset workspace')
-  expect(allText(rows[0]!)).not.toContain('[DEFAULT]')
-  expect(allText(rows[1]!)).toContain('[DEFAULT]')
+  expect(allText(rows[0]!)).not.toContain('DEFAULT')
+  expect(allText(rows[1]!)).toContain('DEFAULT')
   expect(allText(rows[2]!)).toContain('READ-ONLY')
   expect(rows[0]!.tabIndex).toBe(-1)
   expect(rows[1]!.tabIndex).toBe(0)
@@ -196,7 +196,7 @@ test('digit shortcuts activate immediately and single-flight lock blocks concurr
   pressKey(doc, BootKey.Two)
   expect(started).toEqual([ShellMode.Console])
   expect(root.dataset[BootDataset.Busy]).toBe('true')
-  expect(status().textContent).toBe('Starting /dev/console...')
+  expect(allText(status())).toContain('Starting /dev/console...')
   expect(Reflect.get(rows[0]!, 'disabled')).toBe(true)
   expect(Reflect.get(rows[1]!, 'disabled')).toBe(true)
   expect(Reflect.get(rows[2]!, 'disabled')).toBe(true)
@@ -234,7 +234,7 @@ test('unverified boot errors release the lock, show inline status, and allow ret
   expect(root.dataset[BootDataset.Busy]).toBeUndefined()
   expect(Reflect.get(rows[0]!, 'disabled')).toBe(false)
   expect(status().dataset[BootDataset.Error]).toBe('true')
-  expect(status().textContent).toContain('Chunk fetch failed')
+  expect(allText(status())).toContain('Chunk fetch failed')
   expect(doc.activeElement).toBe(rows[0]!)
 
   pressKey(doc, BootKey.Two)
@@ -272,7 +272,9 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   pressKey(doc, BootKey.Three)
   expect(root.dataset[BootDataset.View]).toBe(BootView.Diagnostics)
   expect(allText(root)).toContain('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  expect(allText(root)).toContain('v0.0.207 · ABI 8')
   expect(allText(root)).toContain('Running read-only probes...')
+  expect(root.findFirst((el) => el.classList.contains('wos-tui-loader'))).not.toBeNull()
   expect(runs).toHaveLength(1)
 
   const copyBtn = root.findFirst((el) => el.dataset[BootDataset.Action] === DiagnosticsAction.Copy)!
@@ -298,18 +300,21 @@ test('Diagnostics sub-view renders loading state, disables 1-3 digit jumps, hand
   expect(allText(root)).not.toContain('stale-result')
   expect(Reflect.get(copyBtn, 'disabled')).toBe(true)
 
-  // Fresh second run resolves — renders probes and enables copy.
+  // Fresh second run resolves — renders WOS table + semantic badges and enables copy.
   const fresh = sampleReport('fresh-result')
   runs[1]!.deferred.resolve(fresh)
   await flushMicrotasks()
   expect(allText(root)).toContain('fresh-result')
+  expect(root.findFirst((el) => el.classList.contains('wos-tui-table'))).not.toBeNull()
+  expect(root.findFirst((el) => el.classList.contains('wos-tui-badge-ok'))).not.toBeNull()
+  expect(root.findFirst((el) => el.classList.contains('wos-tui-badge-warn'))).not.toBeNull()
   expect(Reflect.get(copyBtn, 'disabled')).toBe(false)
 
   // Press 'c' copies formatted ASCII report and announces success.
   expect(pressKey(doc, BootKey.Copy).defaultPrevented).toBe(true)
   await flushMicrotasks()
   expect(copied).toEqual([formatDiagnosticsReport(fresh)])
-  expect(status().textContent).toBe('Report copied')
+  expect(allText(status())).toBe('Report copied')
   expect(status().dataset[BootDataset.Error]).toBeUndefined()
 
   // Press 'r' then 'Esc' while in flight: aborts run and returns focus to [3] Diagnostics.
@@ -337,7 +342,7 @@ test('Diagnostics copy reports crisp non-throwing fallback when clipboard is blo
   await flushMicrotasks()
   pressKey(blocked.doc, BootKey.Copy)
   await flushMicrotasks()
-  expect(blocked.status().textContent).toBe('Clipboard blocked by browser')
+  expect(allText(blocked.status())).toBe('Clipboard blocked by browser')
   expect(blocked.status().dataset[BootDataset.Error]).toBe('true')
   blocked.handle.dispose()
 
@@ -346,7 +351,7 @@ test('Diagnostics copy reports crisp non-throwing fallback when clipboard is blo
   await flushMicrotasks()
   pressKey(missing.doc, BootKey.Copy)
   await flushMicrotasks()
-  expect(missing.status().textContent).toBe('Clipboard blocked by browser')
+  expect(allText(missing.status())).toBe('Clipboard blocked by browser')
   expect(missing.status().dataset[BootDataset.Error]).toBe('true')
   missing.handle.dispose()
 })

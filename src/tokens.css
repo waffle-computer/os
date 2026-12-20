@@ -1,0 +1,42 @@
+:root {
+  color-scheme: dark;
+
+  --font-family-mono:
+    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'SFMono-Regular', Menlo, Consolas,
+    monospace;
+  --font-size: 16px;
+  --theme-line-height-base: 1.25;
+  --theme-row: calc(var(--font-size) * var(--theme-line-height-base));
+
+  --theme-background: #11131a;
+  --theme-background-modal: #181b24;
+  --theme-background-input: #1c202b;
+  --theme-border: #343948;
+  --theme-border-subdued: rgb(52 57 72 / 55%);
+  --theme-text: #dcdfea;
+  --theme-text-strong: #ffffff;
+  --theme-text-muted: #8991a6;
+  --theme-button: #dcdfea;
+  --theme-button-text: #11131a;
+  --theme-button-foreground: #2b3140;
+  --theme-button-background: #181b24;
+  --theme-focused-foreground: #ffc53d;
+  --theme-focused-text: #11131a;
+  --theme-focused-hover: #ffdc83;
+  --theme-status-ok: #95d99d;
+  --theme-status-warn: #ffc53d;
+  --theme-status-error: #ff8585;
+  --theme-status-error-hover: #ffa9a2;
+  --theme-status-info: #88baff;
+
+  --gold: var(--theme-focused-foreground);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --left: max(10px, env(safe-area-inset-left));
+  --right: max(10px, env(safe-area-inset-right));
+}
+
+@media (max-width: 480px) {
+  :root {
+    --font-size: 14px;
+  }
+}

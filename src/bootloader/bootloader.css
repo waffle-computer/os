@@ -1,221 +1,97 @@
-#bootloader .boot-section {
-  margin: 0 0 calc(var(--boot-row) * 0.5);
-  color: #8991a6;
-  font-size: 1em;
-  font-weight: 400;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+@import './wos/wos.css';
+
+#bootloader .wos-tui-cd-body > .wos-tui-card {
+  margin-top: calc(var(--theme-row) * 0.5);
 }
 
 #bootloader .boot-list {
   display: flex;
   flex-direction: column;
-  margin: 0 0 var(--boot-row);
+  gap: 2px;
 }
 
-#bootloader .boot-row {
-  display: grid;
-  grid-template-columns: 3ch auto minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 1ch;
-  width: 100%;
-  min-height: calc(var(--boot-row) * 1.5);
-  padding: calc(var(--boot-row) * 0.25) 1ch;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: #dcdfea;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  appearance: none;
-}
-
-#bootloader .boot-row:focus-visible {
-  outline: 1px solid #ffc53d;
-  outline-offset: -1px;
-}
-
-#bootloader .boot-row[data-selected='true'] {
-  background: #ffc53d;
-  color: #11131a;
-  font-weight: 600;
-}
-
-#bootloader .boot-row[data-selected='true'] .boot-cap,
-#bootloader .boot-row[data-selected='true'] .boot-tag,
-#bootloader .boot-row[data-selected='true'] .boot-gutter {
-  color: #11131a;
-}
-
-#bootloader .boot-row:disabled {
-  cursor: wait;
-  opacity: 0.55;
-}
-
-#bootloader .boot-row[data-selected='true']:disabled {
-  opacity: 1;
-}
-
-#bootloader .boot-gutter {
-  display: inline-block;
-  width: 3ch;
-  text-align: center;
-  color: #ffc53d;
-  user-select: none;
-}
-
-#bootloader .boot-label {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-#bootloader .boot-tag {
-  color: #8991a6;
-  white-space: nowrap;
+#bootloader .boot-meta-mobile {
+  margin: 0 0 calc(var(--theme-row) * 0.5);
 }
 
 #bootloader .boot-caption {
-  margin: 0 0 calc(var(--boot-row) * 0.5);
-  color: #8991a6;
+  margin: calc(var(--theme-row) * 0.5) 0 0;
+  color: var(--theme-text-muted);
 }
 
 #bootloader .boot-status {
-  min-height: var(--boot-row);
-  margin: 0;
-  color: #dcdfea;
+  min-height: var(--theme-row);
+  margin: calc(var(--theme-row) * 0.5) 0 0;
+  color: var(--theme-text);
   overflow-wrap: anywhere;
 }
 
-#bootloader .boot-status[data-boot-error='true'] {
-  color: #ff8585;
+#bootloader .boot-status:empty {
+  min-height: 0;
+  margin-top: 0;
 }
 
-#bootloader .boot-hints {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 2.5ch;
-  margin: 0;
-  color: #8991a6;
+#bootloader .boot-status .wos-tui-alert {
+  margin: 0 1ch 1ch 0;
 }
 
-#bootloader .boot-hint {
+#bootloader .boot-status-row {
   display: inline-flex;
-  gap: 0.75ch;
-  white-space: nowrap;
-}
-
-#bootloader .boot-touch-hint {
-  display: none;
-  margin: 0;
-  color: #8991a6;
-}
-
-#bootloader .boot-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: calc(var(--boot-row) * 0.35) 1.5ch;
   align-items: center;
-}
-
-#bootloader .boot-keybtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+  gap: 1ch;
 }
 
 #bootloader .boot-diag-content {
-  margin: 0 0 calc(var(--boot-row) * 0.5);
+  margin: calc(var(--theme-row) * 0.25) 0 0;
 }
 
 #bootloader .boot-diag-loading {
-  margin: 0 0 var(--boot-row);
-  color: #8991a6;
+  color: var(--theme-text-muted);
 }
 
 #bootloader .boot-diag-groups {
   display: flex;
   flex-direction: column;
-  gap: calc(var(--boot-row) * 0.75);
+  gap: calc(var(--theme-row) * 0.25);
 }
 
-#bootloader .boot-diag-group .boot-section {
-  margin-bottom: calc(var(--boot-row) * 0.25);
+#bootloader .boot-diag-groups .wos-tui-card-body {
+  padding-top: calc(var(--theme-row) * 0.25);
+  padding-bottom: calc(var(--theme-row) * 0.5);
 }
 
-#bootloader .boot-diag-list {
-  display: flex;
-  flex-direction: column;
+#bootloader .boot-diag-table {
+  border-collapse: separate;
+  border-spacing: 0 2px;
 }
 
-#bootloader .boot-diag-row {
-  display: grid;
-  grid-template-columns: 23ch 9ch minmax(0, 1fr);
-  column-gap: 1.5ch;
-  align-items: baseline;
-  padding: calc(var(--boot-row) * 0.08) 0;
+#bootloader .boot-diag-table .wos-tui-td {
+  vertical-align: top;
 }
 
-#bootloader .boot-diag-label {
-  color: #dcdfea;
-  min-width: 0;
+#bootloader .boot-diag-table .wos-tui-td:nth-child(1) {
+  width: 23ch;
+  color: var(--theme-text);
 }
 
-#bootloader .boot-diag-badge {
-  font-weight: 600;
-  letter-spacing: 0.04em;
+#bootloader .boot-diag-table .wos-tui-td:nth-child(2) {
+  width: 12ch;
   white-space: nowrap;
 }
 
-#bootloader .boot-diag-badge[data-probe-status='PASS'] {
-  color: #95d99d;
+#bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
+  color: var(--theme-text-muted);
 }
 
-#bootloader .boot-diag-badge[data-probe-status='WARN'] {
-  color: #ffc53d;
+#bootloader .wos-tui-ali[data-selected='true'] .wos-tui-badge {
+  background: var(--theme-focused-text);
+  color: var(--theme-focused-foreground);
 }
 
-#bootloader .boot-diag-badge[data-probe-status='FAIL'] {
-  color: #ff8585;
-}
-
-#bootloader .boot-diag-badge[data-probe-status='FALLBACK'] {
-  color: #ffc53d;
-}
-
-#bootloader .boot-diag-badge[data-probe-status='INFO'] {
-  color: #88baff;
-}
-
-#bootloader .boot-diag-detail {
-  color: #8991a6;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-@media (hover: hover) and (pointer: fine) {
-  #bootloader .boot-row:not([data-selected='true']):not(:disabled):hover {
-    background: #181b24;
-    color: #ffffff;
-  }
-
-  #bootloader .boot-keybtn:disabled:hover {
-    border-color: #343948;
-    background: #11131a;
-    color: #dcdfea;
-  }
-
-  #bootloader .boot-keybtn:disabled:hover .boot-cap {
-    color: #ffc53d;
-  }
-}
-
-@media (any-pointer: coarse), (max-width: 520px) {
-  #bootloader .boot-row {
-    min-height: 44px;
-    padding: 8px 1ch;
-    touch-action: manipulation;
-    -webkit-tap-highlight-color: transparent;
-  }
+#bootloader .boot-touch-hint {
+  display: none;
+  margin: 0;
+  color: var(--theme-text-muted);
 }
 
 @media (any-pointer: coarse) {
@@ -228,53 +104,62 @@
   }
 }
 
+@media (any-pointer: coarse), (max-width: 520px) {
+  #bootloader button.wos-tui-ali,
+  #bootloader button.wos-tui-ab,
+  #bootloader button.wos-tui-ab .wos-tui-ab-hotkey,
+  #bootloader button.wos-tui-ab .wos-tui-ab-content {
+    min-height: 45px;
+  }
+}
+
 @media (max-width: 520px) {
-  #bootloader .boot-title {
+  #bootloader .boot-meta-desktop {
+    display: none;
+  }
+
+  #bootloader .boot-meta-mobile {
+    display: flex;
+    gap: 1ch;
+  }
+
+  #bootloader .wos-tui-cd-rule,
+  #bootloader .wos-tui-cd-right,
+  #bootloader .wos-tui-card-right {
+    flex: 1 1 1ch;
+    width: auto;
+    min-width: 1ch;
+  }
+
+  #bootloader .wos-tui-cd-title,
+  #bootloader .wos-tui-card-title {
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  #bootloader .boot-row {
-    grid-template-columns: 2.5ch auto minmax(0, 1fr);
-    row-gap: 2px;
-  }
-
-  #bootloader .boot-gutter {
-    width: 2.5ch;
-  }
-
-  #bootloader .boot-tag {
-    grid-column: 2 / -1;
-    font-size: 0.9em;
-  }
-
-  #bootloader .boot-diag-row {
+  #bootloader .boot-diag-table .wos-tui-tr {
+    display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    row-gap: 2px;
-    padding: calc(var(--boot-row) * 0.2) 0;
-    border-bottom: 1px solid #1e222e;
+    column-gap: 1ch;
+    row-gap: calc(var(--theme-row) * 0.15);
+    align-items: center;
   }
 
-  #bootloader .boot-diag-row:last-child {
-    border-bottom: 0;
+  #bootloader .boot-diag-table .wos-tui-td:nth-child(1),
+  #bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
+    width: auto;
   }
 
-  #bootloader .boot-diag-badge {
+  #bootloader .boot-diag-table .wos-tui-td:nth-child(2) {
+    width: auto;
     justify-self: end;
   }
 
-  #bootloader .boot-diag-detail {
+  #bootloader .boot-diag-table .wos-tui-td:nth-child(3) {
     grid-column: 1 / -1;
     font-size: 0.92em;
-  }
-
-  #bootloader .boot-head .boot-meta {
-    display: none;
-  }
-
-  #bootloader .boot-meta-mobile {
-    display: block;
   }
 }
 

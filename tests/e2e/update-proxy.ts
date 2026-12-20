@@ -62,7 +62,7 @@ const REQUEST_CAP_MS = 90_000
 
 function asset(root: string, name: string) {
   const ext = name === 'style' ? 'css' : 'js'
-  const stem = name === 'style' ? 'desktop' : name
+  const stem = name === 'style' ? 'mode' : name
   const files = readdirSync(join(root, 'a/dist/assets'))
   const matches = files.filter((file) =>
     new RegExp('^' + stem + '-[\\w-]{8}\\.' + ext + '$').test(file),

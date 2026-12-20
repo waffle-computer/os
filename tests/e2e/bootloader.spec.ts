@@ -21,15 +21,15 @@ function diagnosticsButton(page: Page) {
 }
 
 function copyReportButton(page: Page) {
-  return page.getByRole('button', { name: /Copy report/ })
+  return page.getByRole('button', { name: /copy report/i })
 }
 
 function rerunButton(page: Page) {
-  return page.getByRole('button', { name: /Re-run/ })
+  return page.getByRole('button', { name: /re-run/i })
 }
 
 function backButton(page: Page) {
-  return page.getByRole('button', { name: /Back/ })
+  return page.getByRole('button', { name: /back/i })
 }
 
 function trackLazyRequests(page: Page): string[] {
@@ -63,7 +63,7 @@ test('?boot=menu renders immediately without fetching desktop, ghostty, or sessi
   await expect(diagnosticsButton(page)).toBeVisible()
   await expect(diagnosticsButton(page)).toContainText('READ-ONLY')
   await expect(bootloader).not.toContainText('Reset workspace')
-  await expect(consoleButton(page)).toContainText('[DEFAULT]')
+  await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await expect(desktopButton(page)).not.toHaveAttribute('data-selected', 'true')
 
@@ -108,18 +108,19 @@ test('Diagnostics runs read-only probes without creating OPFS files or acquiring
   const bootloader = page.locator('#bootloader')
   await expect(bootloader).toHaveAttribute('data-boot-view', 'diagnostics')
   await expect(bootloader).toContainText('WAFFLE OS FIRMWARE // DIAGNOSTICS')
+  await expect(bootloader).toContainText('ABI ')
   await expect(copyReportButton(page)).toBeEnabled()
 
-  // Verify live probe rows and verdicts.
+  // Verify live probe rows and verdicts inside WOS table cards.
   const probeRow = (name: string) =>
-    bootloader.locator('.boot-diag-row', {
-      has: page.locator('.boot-diag-label', { hasText: name }),
+    bootloader.locator('.boot-diag-table tr', {
+      has: page.locator('td:first-child', { hasText: name }),
     })
   await expect(probeRow('Secure context')).toContainText('PASS')
   await expect(probeRow('Cross-origin isolated')).toContainText('PASS')
   await expect(probeRow('SharedArrayBuffer')).toContainText('PASS')
   await expect(probeRow('WebAssembly & Workers')).toContainText('PASS')
-  await expect(probeRow('WebGPU').locator('.boot-diag-badge')).toHaveText(/^(PASS|FALLBACK)$/)
+  await expect(probeRow('WebGPU').locator('[data-probe-status]')).toHaveText(/^(PASS|FALLBACK)$/)
   await expect(probeRow('OPFS root')).toContainText('PASS')
   await expect(probeRow('Web Locks API')).toContainText('PASS')
   await expect(probeRow('Web Locks API')).toContainText('available (not acquired)')
@@ -193,9 +194,9 @@ test('selecting Console and Desktop from the menu persists mode and cleans the U
   await ready(page)
   await expect(page.locator('main')).toHaveAttribute('data-shell', 'console')
 
-  // Returning via ?boot=menu marks Console as [DEFAULT]; selecting Desktop switches and persists.
+  // Returning via ?boot=menu marks Console as DEFAULT; selecting Desktop switches and persists.
   await navigate(page, '/?boot=menu')
-  await expect(consoleButton(page)).toContainText('[DEFAULT]')
+  await expect(consoleButton(page)).toContainText('DEFAULT')
   await expect(consoleButton(page)).toHaveAttribute('data-selected', 'true')
   await desktopButton(page).click()
 

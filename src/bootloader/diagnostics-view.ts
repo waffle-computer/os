@@ -2,18 +2,47 @@ import {
   BootDataset,
   BootKey,
   DiagnosticsAction,
+  ProbeStatus,
+  errorText,
+  formatFirmwareMeta,
   type ClipboardLike,
   type DiagnosticProbe,
   type DiagnosticSection,
+  type DiagnosticsActionValue,
   type DiagnosticsReport,
   type FirmwareInfo,
+  type ProbeStatusValue,
 } from './contract'
 import { formatDiagnosticsReport } from './diagnostics'
-import { buildFrameHeader, element, errorText } from './dom'
+import {
+  AlertTone,
+  BadgeTone,
+  CardMode,
+  createActionBar,
+  createActionButton,
+  createAlertBanner,
+  createBadge,
+  createBlockLoader,
+  createCard,
+  createCardDouble,
+  createDivider,
+  createTable,
+  type AlertToneValue,
+  type BadgeToneValue,
+  type TableCellContent,
+} from './wos'
 
 const COPY_SUCCESS_TEXT = 'Report copied'
 const COPY_BLOCKED_TEXT = 'Clipboard blocked by browser'
 const LOADING_TEXT = 'Running read-only probes...'
+
+const PROBE_BADGE_TONE: Readonly<Record<ProbeStatusValue, BadgeToneValue>> = {
+  [ProbeStatus.Pass]: BadgeTone.Ok,
+  [ProbeStatus.Warn]: BadgeTone.Warn,
+  [ProbeStatus.Fail]: BadgeTone.Error,
+  [ProbeStatus.Fallback]: BadgeTone.Warn,
+  [ProbeStatus.Info]: BadgeTone.Info,
+}
 
 export const DiagnosticsKeyAction = {
   Copy: 'copy',
@@ -32,36 +61,44 @@ export function resolveDiagnosticsKey(key: string): DiagnosticsKeyActionValue | 
   return null
 }
 
-function buildActionButton(
+function isButtonElement(node: HTMLElement): node is HTMLButtonElement {
+  return node.tagName === 'BUTTON'
+}
+
+function buildActionControl(
   doc: Document,
-  action: string,
-  keycap: string,
+  action: DiagnosticsActionValue,
+  hotkey: string,
   label: string,
 ): HTMLButtonElement {
-  const button = element(doc, 'button', 'boot-keybtn')
-  button.type = 'button'
+  const button = createActionButton(doc, { hotkey, label })
   button.dataset[BootDataset.Action] = action
-  button.append(element(doc, 'span', 'boot-cap', keycap), element(doc, 'span', undefined, label))
+  if (!isButtonElement(button)) {
+    throw new Error(`Expected interactive button for diagnostics action ${action}`)
+  }
   return button
 }
 
-function buildProbeRow(doc: Document, probe: DiagnosticProbe): HTMLElement {
-  const row = element(doc, 'div', 'boot-diag-row')
-  const label = element(doc, 'span', 'boot-diag-label', probe.label)
-  const badge = element(doc, 'span', 'boot-diag-badge', probe.status)
+function buildProbeBadge(doc: Document, probe: DiagnosticProbe): HTMLSpanElement {
+  const badge = createBadge(doc, probe.status, PROBE_BADGE_TONE[probe.status])
   badge.dataset[BootDataset.ProbeStatus] = probe.status
-  const detail = element(doc, 'span', 'boot-diag-detail', probe.detail)
-  row.append(label, badge, detail)
-  return row
+  return badge
 }
 
-function buildSection(doc: Document, section: DiagnosticSection): HTMLElement {
-  const group = element(doc, 'div', 'boot-diag-group')
-  group.append(element(doc, 'p', 'boot-section', section.title))
-  const list = element(doc, 'div', 'boot-diag-list')
-  for (const probe of section.probes) list.append(buildProbeRow(doc, probe))
-  group.append(list)
-  return group
+function buildSectionCard(doc: Document, section: DiagnosticSection): HTMLElement {
+  const rows: readonly (readonly TableCellContent[])[] = section.probes.map((probe) => [
+    probe.label,
+    buildProbeBadge(doc, probe),
+    probe.detail,
+  ])
+  const table = createTable(doc, rows)
+  table.classList.add('boot-diag-table')
+  const card = createCard(doc, {
+    title: section.title,
+    mode: CardMode.Left,
+    children: table,
+  })
+  return card.root
 }
 
 function resolveClipboard(override: ClipboardLike | null | undefined): ClipboardLike | null {
@@ -93,51 +130,89 @@ export interface DiagnosticsViewHandle {
 export function createDiagnosticsView(options: DiagnosticsViewOptions): DiagnosticsViewHandle {
   const { doc, firmware, signal, runDiagnostics, clipboard, onBack } = options
   const viewController = new AbortController()
-  const onParentAbort = () => viewController.abort()
-  signal.addEventListener('abort', onParentAbort, { once: true })
-
-  const frame = element(doc, 'div', 'boot-frame')
-  const body = element(doc, 'div', 'boot-body')
-  const content = element(doc, 'div', 'boot-diag-content')
-  const status = element(doc, 'p', 'boot-status', '')
-  status.setAttribute('aria-live', 'polite')
-  body.append(content, status)
-
-  const foot = element(doc, 'div', 'boot-foot')
-  const actions = element(doc, 'div', 'boot-actions')
-  const copyButton = buildActionButton(doc, DiagnosticsAction.Copy, '[C]', 'Copy report')
-  const rerunButton = buildActionButton(doc, DiagnosticsAction.Rerun, '[R]', 'Re-run')
-  const backButton = buildActionButton(doc, DiagnosticsAction.Back, '[Esc]', 'Back')
-  copyButton.disabled = true
-  actions.append(copyButton, rerunButton, backButton)
-  foot.append(actions)
-  frame.append(buildFrameHeader(doc, 'WAFFLE OS FIRMWARE // DIAGNOSTICS'), body, foot)
-
   let latestReport: DiagnosticsReport | null = null
   let runController: AbortController | null = null
+  let loadingController: AbortController | null = null
   let activeRun = 0
 
-  function setStatus(text: string, isError = false): void {
-    if (isError) status.dataset[BootDataset.Error] = 'true'
-    else delete status.dataset[BootDataset.Error]
-    status.textContent = text
-  }
-
-  function renderLoading(): void {
-    content.replaceChildren()
-    content.append(element(doc, 'p', 'boot-diag-loading', LOADING_TEXT))
-  }
-
-  function renderReport(report: DiagnosticsReport): void {
-    const groups = element(doc, 'div', 'boot-diag-groups')
-    for (const section of report.sections) groups.append(buildSection(doc, section))
-    content.replaceChildren()
-    content.append(groups)
+  function stopLoading(): void {
+    loadingController?.abort()
+    loadingController = null
   }
 
   function abortRun(): void {
     runController?.abort()
     runController = null
+  }
+
+  const onParentAbort = () => {
+    stopLoading()
+    abortRun()
+    viewController.abort()
+  }
+  signal.addEventListener('abort', onParentAbort, { once: true })
+
+  const metaText = formatFirmwareMeta(firmware)
+  const mobileMeta = doc.createElement('div')
+  mobileMeta.className = 'boot-meta-mobile'
+  mobileMeta.append(createBadge(doc, metaText, BadgeTone.Neutral))
+
+  const content = doc.createElement('div')
+  content.className = 'boot-diag-content'
+
+  const status = doc.createElement('div')
+  status.className = 'boot-status'
+  status.setAttribute('aria-live', 'polite')
+
+  const copyButton = buildActionControl(doc, DiagnosticsAction.Copy, 'C', 'COPY REPORT')
+  const rerunButton = buildActionControl(doc, DiagnosticsAction.Rerun, 'R', 'RE-RUN')
+  const backButton = buildActionControl(doc, DiagnosticsAction.Back, 'ESC', 'BACK')
+  copyButton.disabled = true
+
+  const actionBar = createActionBar(doc, [copyButton, rerunButton, backButton])
+  const shellCard = createCardDouble(doc, {
+    title: 'WAFFLE OS FIRMWARE // DIAGNOSTICS',
+    mode: CardMode.Left,
+    meta: createBadge(doc, metaText, BadgeTone.Neutral),
+    metaClass: 'boot-meta-desktop',
+    children: [mobileMeta, content, status, createDivider(doc, true), actionBar],
+  })
+
+  const frame = doc.createElement('div')
+  frame.className = 'boot-frame'
+  frame.append(shellCard.root)
+
+  function setStatus(text: string, tone: AlertToneValue = AlertTone.Ok): void {
+    if (!text) {
+      delete status.dataset[BootDataset.Error]
+      status.replaceChildren()
+      return
+    }
+    if (tone === AlertTone.Error) status.dataset[BootDataset.Error] = 'true'
+    else delete status.dataset[BootDataset.Error]
+    status.replaceChildren()
+    status.append(createAlertBanner(doc, text, tone))
+  }
+
+  function renderLoading(): void {
+    stopLoading()
+    loadingController = new AbortController()
+    const row = doc.createElement('span')
+    row.className = 'boot-status-row boot-diag-loading'
+    const label = doc.createElement('span')
+    label.textContent = LOADING_TEXT
+    row.append(createBlockLoader(doc, loadingController.signal), label)
+    content.replaceChildren()
+    content.append(row)
+  }
+
+  function renderReport(report: DiagnosticsReport): void {
+    stopLoading()
+    const groups = doc.createElement('div')
+    groups.className = 'boot-diag-groups'
+    for (const section of report.sections) groups.append(buildSectionCard(doc, section))
+    content.replaceChildren()
+    content.append(groups)
   }
 
   async function executeProbes(): Promise<void> {
@@ -158,8 +233,9 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
       renderReport(report)
     } catch (error) {
       if (runId !== activeRun || current.signal.aborted || viewController.signal.aborted) return
+      stopLoading()
       content.replaceChildren()
-      setStatus(`Diagnostics failed: ${errorText(error)}`, true)
+      setStatus(`Diagnostics failed: ${errorText(error)}`, AlertTone.Error)
     }
   }
 
@@ -168,20 +244,21 @@ export function createDiagnosticsView(options: DiagnosticsViewOptions): Diagnost
     const report = latestReport
     const target = resolveClipboard(clipboard)
     if (!target || typeof target.writeText !== 'function') {
-      setStatus(COPY_BLOCKED_TEXT, true)
+      setStatus(COPY_BLOCKED_TEXT, AlertTone.Error)
       return
     }
     try {
       await target.writeText(formatDiagnosticsReport(report))
       if (viewController.signal.aborted || latestReport !== report) return
-      setStatus(COPY_SUCCESS_TEXT)
+      setStatus(COPY_SUCCESS_TEXT, AlertTone.Ok)
     } catch {
       if (viewController.signal.aborted) return
-      setStatus(COPY_BLOCKED_TEXT, true)
+      setStatus(COPY_BLOCKED_TEXT, AlertTone.Error)
     }
   }
 
   function dispose(): void {
+    stopLoading()
     abortRun()
     signal.removeEventListener('abort', onParentAbort)
     viewController.abort()

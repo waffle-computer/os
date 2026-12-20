@@ -12,6 +12,8 @@ const CACHE_CONTROL = 'Cache-Control'
 const FIRMWARE_MODULE = 'virtual:waffle-firmware'
 const RUNTIME_PACKAGE = '@waffle-os/runtime'
 const GHOSTTY_PACKAGE = 'ghostty-webgpu'
+const TOKENS_FILE = 'src/tokens.css'
+const TOKENS_MARKER = '<!--wos-tokens-->'
 
 function readJsonVersion(path: string): string | undefined {
   try {
@@ -55,6 +57,20 @@ function firmwareInfo(): Plugin {
   }
 }
 
+function inlineTokens(): Plugin {
+  return {
+    name: 'waffle-inline-tokens',
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html) {
+        if (!html.includes(TOKENS_MARKER)) return html
+        const css = readFileSync(TOKENS_FILE, 'utf8').trim()
+        return html.replace(TOKENS_MARKER, () => `<style id="wos-tokens">\n${css}\n    </style>`)
+      },
+    },
+  }
+}
+
 const previewCache: Connect.NextHandleFunction = (request, response, next) => {
   // Vite's static server copies the existing cache policy into its success headers.
   response.setHeader(CACHE_CONTROL, cacheControl(request.url ?? '/'))
@@ -70,6 +86,7 @@ export default defineConfig({
   build: { assetsInlineLimit: (path) => (path.endsWith('.wasm') ? false : undefined) },
   plugins: [
     waffle({ excludeOptimizeDeps: ['ghostty-webgpu'] }),
+    inlineTokens(),
     firmwareInfo(),
     programImage(),
     updateRecovery(),

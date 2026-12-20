@@ -132,6 +132,17 @@ export interface BootMenuHandle {
   readonly dispose: () => void
 }
 
+/** Format the runtime version and host ABI metadata badge text. */
+export function formatFirmwareMeta(firmware: FirmwareInfo): string {
+  return `v${firmware.runtimeVersion} · ABI ${firmware.hostInterface}`
+}
+
+/** Format an unknown thrown value into a concise single-line message. */
+export function errorText(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message
+  return String(error)
+}
+
 /** Strip `boot` and either clear `shell` (when persisted) or pin `shell=<mode>` when blocked. */
 export function cleanBootUrl(
   href: string,

@@ -1,3 +1,4 @@
+import '@fontsource-variable/jetbrains-mono'
 import './bootloader.css'
 import firmware from 'virtual:waffle-firmware'
 import { peekShellMode, rememberShellMode, SHELL_QUERY_PARAM } from '../ui/shell/mode'
