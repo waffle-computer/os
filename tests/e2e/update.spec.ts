@@ -139,6 +139,23 @@ test('an expired bootloader offers one explicit reload and hides the firmware ov
   expect(site.documents).toBe(2)
 })
 
+test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cleanly', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await using site = await switchSite(stages, 'desktop', Scenario.Gateway)
+  await navigate(page, site.origin + '/?boot=menu')
+  const consoleBtn = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+  await expect(consoleBtn).toBeVisible()
+  await Promise.all([consoleBtn.click(), site.switch()])
+  const status = page.locator('#bootloader [aria-live="polite"]')
+  await expect(status).toContainText('Boot failed:')
+  await expect(status).not.toContainText('[object Object]')
+  await expect(button(page)).toHaveCount(0)
+  await expect(consoleBtn).toBeEnabled()
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
+})
+
 test('a speculative Wafflify miss during evaluation cannot explain a network exception', async ({
   page,
 }) => {

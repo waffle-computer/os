@@ -187,6 +187,8 @@ function prepareMenuLoadingFrame(bootloader: HTMLElement): void {
   bootloader.hidden = false
   bootloader.dataset[BootDataset.State] = BootState.Menu
   bootloader.dataset[BootDataset.Visible] = '1'
+  const trigger = bootloader.querySelector<HTMLButtonElement>(BOOT_TRIGGER_SELECTOR)
+  if (trigger) trigger.disabled = true
   const note = bootloader.querySelector('.boot-note')
   if (note) {
     note.textContent = 'Loading firmware menu...'
@@ -217,7 +219,7 @@ async function bootSelectedTarget(
       abortToReload(bootloader, panic, describe(cause.error))
       return
     }
-    throw cause
+    throw cause instanceof FailedLoad ? cause.error : cause
   }
   getHandle()?.dispose()
   hideBootloader(bootloader)

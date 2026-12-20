@@ -228,7 +228,8 @@
           cleanup()
         }
         const onKey = (e) => {
-          if (e.key !== 'F2' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+          if (e.key !== 'F2' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing)
+            return
           e.preventDefault()
           interrupt()
         }
