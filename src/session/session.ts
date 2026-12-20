@@ -19,7 +19,7 @@ import {
 import { Announcer, notifySafely } from './announcer'
 import { aborted, Attempt } from './attempt'
 import { bootImage } from './boot'
-import { GuestServices } from './guest-services'
+import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
   deliverPowerAction,
@@ -844,6 +844,7 @@ export class Session {
   ): Promise<Runtime | undefined> {
     const { pinned, message } = plan
     const { signal } = attempt
+    let warmup: ServiceWarmup | undefined
     try {
       if (this.mirrored.draining) await this.mirrored.drain()
       signal.throwIfAborted()
@@ -880,7 +881,8 @@ export class Session {
           stopFollowing,
         )
       }
-      const { record, held, storage, pending } = await this.prepareImage(
+      warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
+      const { record, held, pending } = await this.prepareImage(
         runtime,
         this.platform.image,
         signal,
@@ -905,7 +907,7 @@ export class Session {
       )
       signal.throwIfAborted()
 
-      const graphics = await this.services.bootWayland(runtime, signal, this.observeLoad)
+      const graphics = await this.services.bootWayland(runtime, signal, this.observeLoad, warmup)
       signal.throwIfAborted()
 
       const bound: { terminals?: LocalTerminals } = {}
@@ -915,6 +917,7 @@ export class Session {
         (event) => bound.terminals?.lifecycle(event),
         () => bound.terminals?.disconnected(),
         signal,
+        warmup.network,
       )
       signal.throwIfAborted()
 
@@ -959,16 +962,21 @@ export class Session {
         phase: Phase.Ready,
         bootId,
         backend: runtime.filesystem.vfs.storage,
-        storage,
         message,
         parked: runtime.filesystem.state.parked ?? false,
       })
       this.plan = undefined
       this.restart = undefined
       this.recovering = false
-      if (!pinned && !signal.aborted) this.services.startBackgroundDownloads()
+      if (!pinned && !signal.aborted) {
+        this.services.scheduleBackgroundDownloads(
+          this.primaryIo.ready,
+          () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
+        )
+      }
       return runtime
     } catch (error) {
+      if (!(error instanceof FailedLoad)) warmup?.cancel()
       // A grant or refusal can arrive after presence has already started its successor.
       if (attempt !== this.attempt) {
         await attempt.release()

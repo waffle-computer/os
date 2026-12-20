@@ -4,6 +4,7 @@ import type {
   PowerAction,
   Runtime,
   RuntimeLocalListener,
+  RuntimeNetwork,
 } from '@waffle-os/runtime'
 import { encode } from './disk'
 import {
@@ -285,6 +286,7 @@ export class HostControlServer {
     runtime: Runtime,
     callbacks: HostControlCallbacks,
     signal: AbortSignal,
+    networkPromise?: Promise<RuntimeNetwork>,
   ): Promise<HostControlServer> {
     signal.throwIfAborted()
     await ensureRunDirectory(runtime)
@@ -292,7 +294,7 @@ export class HostControlServer {
     const lease = await runtime.filesystem.directoryHandle(HOST_SOCKET_DIR)
     let listener: RuntimeLocalListener | undefined
     try {
-      const network = await runtime.network()
+      const network = await (networkPromise ?? runtime.network())
       signal.throwIfAborted()
       listener = await network.listenLocal({
         directory: lease.handle,

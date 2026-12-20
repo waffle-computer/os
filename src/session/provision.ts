@@ -111,7 +111,7 @@ export class Provisioner {
     const recovery = this.exclusive(async () => {
       signal.throwIfAborted()
       await settle(this.fs, this.record, signal)
-      if (!signal.aborted) this.scheduleMissing()
+      if (!signal.aborted && this.automatic) this.scheduleMissing()
     })
     this.track(
       recovery.catch((error) => {
@@ -137,10 +137,40 @@ export class Provisioner {
     this.queue.push(unit)
   }
   private scheduleMissing() {
+    if (!this.automatic) return
     for (const [unit, target] of this.pending) if (!target.failure) this.enqueue(unit, target)
     this.queue.sort((a, b) => rank(a) - rank(b))
     this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
+    this.promoteDemanded()
     this.schedule()
+  }
+  private promoteDemanded() {
+    if (!this.demand.size) return
+    const demanded: Unit[] = []
+    for (const { units, signal } of this.demand) {
+      if (signal.aborted) continue
+      demanded.push(...units)
+    }
+    if (demanded.length) this.promote(demanded)
+  }
+  private scheduleDemanded() {
+    let added = false
+    for (const { units, signal, requested } of this.demand) {
+      if (signal.aborted) continue
+      if (this.enqueueDemanded(units, requested)) added = true
+    }
+    if (added) this.schedule()
+  }
+  private enqueueDemanded(units: readonly Unit[], requested?: Target): boolean {
+    let added = false
+    for (const unit of units) {
+      const target = requested ?? this.pending.get(unit)
+      if (!target || target.filled || target.failure) continue
+      if (this.jobs.get(unit)?.has(target)) continue
+      this.enqueue(unit, target)
+      added = true
+    }
+    return added
   }
   async stop() {
     this.stopped = true
@@ -324,7 +354,8 @@ export class Provisioner {
       this.readyPayloads.delete(item.key)
       materialized.push(item.key)
     }
-    this.scheduleMissing()
+    if (this.automatic) this.scheduleMissing()
+    else this.scheduleDemanded()
     if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
     await settle(this.fs, this.record, signal, recheck)
@@ -377,7 +408,6 @@ export class Provisioner {
       this.controller = new AbortController()
       this.priority = false
     }
-    if (!this.automatic) this.start()
     for (const unit of units) {
       const target = requested ?? this.pending.get(unit)
       if (!target) continue

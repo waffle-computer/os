@@ -6,7 +6,7 @@ import { checkMembership, inspect, readManifest, reusable } from './inventory'
 import { management, recover, selection } from './ownership'
 import { pendingPrograms } from './pending'
 import { publish, reusablePayloads, settle, type Scan } from './publisher'
-import { prepare, storageInfo } from './storage'
+import { prepare } from './storage'
 
 async function cachedUnitBytes(
   fs: RuntimeFilesystem,
@@ -65,7 +65,6 @@ export async function bootImage(
   mayInitializeHome: () => boolean,
 ) {
   await prepare(runtime, signal, () => (mayInitializeHome() ? image.homeDefault : undefined))
-  const storage = await storageInfo(globalThis.navigator?.storage)
   signal.throwIfAborted()
   const fs = runtime.filesystem
   let { record, held } = await rooted(fs, async (root) => {
@@ -93,5 +92,5 @@ export async function bootImage(
   }
   await writeEtc(fs, image.release, signal)
   signal.throwIfAborted()
-  return { record, held, storage, pending }
+  return { record, held, pending }
 }

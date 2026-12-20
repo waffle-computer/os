@@ -3,9 +3,10 @@ import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { manifest } from '../../scripts/manifest'
 import { fetchVerifiedBytes } from '../../scripts/release-pin'
 import { CURRENT, imagePath, PYTHON, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
-import { decode, rooted, stat } from '../../src/session/disk'
+import { decode, encode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
+import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 import { setPayloadUrl } from './fixtures/pending'
@@ -233,7 +234,7 @@ function pythonImage(entries = VALID_ENTRIES) {
 }
 
 test('an uncertain library install closes admission and reopens the selected image', async () => {
-  const { session, fs, platform } = fixture(pythonImage())
+  const { session, fs, platform, boots } = fixture(pythonImage())
   const closed = Promise.withResolvers<void>()
   session.onChange = (state) => {
     if (state.phase === Phase.Closed && !state.closing) closed.resolve()
@@ -253,6 +254,8 @@ test('an uncertain library install closes admission and reopens the selected ima
       }
   })
   await session.open()
+  boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
+  await session.console.ready
   await closed.promise
   expect(session.state.haltReason).toBe(HaltReason.PowerOff)
   expect(session.state.message).toContain('Reopen')
@@ -433,7 +436,7 @@ test('both library prefixes wait for the new archive while the unchanged Python 
 })
 
 test('stopping with a finished stage aborts it before the fill and a new boot can retry', async () => {
-  const { session, fs, disk } = fixture(release('a', ['cat']))
+  const { session, fs, disk, boots } = fixture(release('a', ['cat']))
   const finished = Promise.withResolvers<void>()
   const stopped = Promise.withResolvers<void>()
   let aborted = false
@@ -460,6 +463,8 @@ test('stopping with a finished stage aborts it before the fill and a new boot ca
     return stage
   }
   await session.open()
+  boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
+  await session.console.ready
   await finished.promise
   const before = await session.status()
   await session.close()

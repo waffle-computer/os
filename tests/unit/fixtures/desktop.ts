@@ -1,10 +1,11 @@
 import { expect, spyOn } from 'bun:test'
-import type { Terminal, TerminalDataEvent } from 'ghostty-webgpu'
+import type { Terminal, TerminalDataEvent, TerminalGeneratedInput } from 'ghostty-webgpu'
 import type { Session } from '../../../src/session/session'
+import type { State } from '../../../src/session/state'
 import { connectInput } from '../../../src/terminal/input'
 import type { openTerminal } from '../../../src/terminal/terminal'
 import { FieldEvent } from '../../../src/terminal/typing'
-import type { ShellRoots } from '../../../src/ui/host'
+import type { ShellRoots, ShellSlots } from '../../../src/ui/host'
 import { SessionStart } from '../../../src/ui/session-start'
 import { SHELL_QUERY_PARAM } from '../../../src/ui/shell/mode'
 import { ShellMode } from '../../../src/wm'
@@ -18,17 +19,30 @@ export async function openFakeTerminal(
 ) {
   const textarea = mount.ownerDocument.createElement('textarea')
   mount.append(textarea)
+  let emit: ((data: TerminalDataEvent) => void) | undefined
   const terminal = {
     textarea,
     focus: () => textarea.focus(),
     connectInput: () => ({ dispose() {} }),
+    sendGeneratedInput(generated: TerminalGeneratedInput) {
+      if (generated.type === 'text' || generated.type === 'paste') {
+        const bytes = typeof generated.data === 'string' ? encode(generated.data) : generated.data
+        emit?.({ origin: 'input', bytes })
+      }
+    },
     onData(listener: (data: TerminalDataEvent) => void) {
+      emit = listener
       const send = () => {
         listener({ origin: 'input', bytes: encode(textarea.value) })
         textarea.value = ''
       }
       textarea.addEventListener(FieldEvent.Input, send)
-      return { dispose: () => textarea.removeEventListener(FieldEvent.Input, send) }
+      return {
+        dispose: () => {
+          if (emit === listener) emit = undefined
+          textarea.removeEventListener(FieldEvent.Input, send)
+        },
+      }
     },
   }
   const input = connectInput(terminal as unknown as Terminal, port)
@@ -44,6 +58,20 @@ export async function openFakeTerminal(
       textarea.remove()
     },
   }
+}
+
+type TerminalOpener = typeof openFakeTerminal
+let fakeTerminalOpener: TerminalOpener = openFakeTerminal
+
+export function openControlledFakeTerminal(
+  mount: HTMLElement,
+  port: Parameters<typeof openTerminal>[1],
+) {
+  return fakeTerminalOpener(mount, port)
+}
+
+export function setFakeTerminalOpener(opener: TerminalOpener = openFakeTerminal): void {
+  fakeTerminalOpener = opener
 }
 
 export const Scenario = {
@@ -103,6 +131,10 @@ export function desktopPage() {
       console: console as unknown as HTMLElement,
       terminal: terminal as unknown as HTMLElement,
     } satisfies ShellRoots,
+    slots: {
+      status: status as unknown as HTMLElement,
+      touchKeys: keys as unknown as HTMLElement,
+    } satisfies ShellSlots,
     status,
     type(text: string) {
       const field = terminal.querySelector('textarea')!
@@ -112,6 +144,50 @@ export function desktopPage() {
     button: () =>
       main.findFirst((el) => el.dataset.confirmId !== undefined)?.querySelector('button'),
   }
+}
+
+/** Minimal Session stub for PageHost lifecycle unit tests. */
+export function createStubSession(
+  initialState: State,
+  hooks: {
+    readonly onOpen?: () => void
+    readonly onClose?: () => void
+    readonly onResize?: () => void
+  } = {},
+): Session {
+  const session = {
+    state: initialState,
+    canRequestTerminal: false,
+    mirrors: undefined,
+    confirmations: undefined,
+    onChange: undefined as ((state: State) => void) | undefined,
+    resize() {
+      hooks.onResize?.()
+    },
+    async close() {
+      hooks.onClose?.()
+    },
+    async open() {
+      hooks.onOpen?.()
+    },
+    async openWayland() {
+      throw new Error('unused')
+    },
+    async checkpoint() {},
+    async requestPowerAction() {},
+    async resetHome() {},
+    async eraseWorkspace() {},
+    async startFresh() {},
+    async reloadUpdate() {},
+    set output(_sink: unknown) {},
+    onPrimaryExited: undefined,
+    onOutputError: undefined,
+    onSaveError: undefined,
+    onStopping: undefined,
+    onBeforeLocalConsole: undefined,
+    console: { ready: Promise.resolve('ended'), readiness: 'ended' },
+  }
+  return session as unknown as Session
 }
 
 /** Keep the browser module pending while the console takes typing. */

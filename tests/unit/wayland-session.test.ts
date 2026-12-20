@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Runtime } from '@waffle-os/runtime'
+import { rooted } from '../../src/session/disk'
 import {
   openWaylandRuntime,
   WAYLAND_KEYMAP_NAME,
@@ -93,13 +94,72 @@ test('openWayland prepares /run/user/1000 (0700), binds wayland-0, keeps display
   expect(leaseReleased).toBe(true)
 })
 
-test('openWaylandRuntime refuses symlink or non-directory on any ancestor of /run/user/1000', async () => {
-  const { fs, runtime } = fixture()
-  fs.stat = async (path) => (path === '/run/user' ? { kind: 'symlink' } : { kind: 'dir' })
-  await expect(
-    openWaylandRuntime(runtime as unknown as Runtime, new AbortController().signal),
-  ).rejects.toThrow('/run/user is not a directory')
-})
+const SYMLINK_COMPONENTS = ['/run', '/run/user', WAYLAND_RUNTIME_DIR] as const
+const TARGET_DIR = 'home/user/target'
+const TARGET_MODE = 0o755
+
+for (const component of SYMLINK_COMPONENTS) {
+  test(`openWaylandRuntime refuses symlink at ${component} and leaves its target untouched`, async () => {
+    const { disk, fs, runtime } = fixture()
+    const statFollows: { readonly path: string; readonly follow?: boolean }[] = []
+    let chmodCalls = 0
+    let dirHandleCalls = 0
+    let listenCalls = 0
+
+    await rooted(await disk, async (root) => {
+      await root.mkdir('home', { mode: TARGET_MODE })
+      await root.mkdir('home/user', { mode: TARGET_MODE })
+      await root.mkdir(TARGET_DIR, { mode: TARGET_MODE })
+      if (component === '/run/user' || component === WAYLAND_RUNTIME_DIR) {
+        await root.mkdir('run', { mode: TARGET_MODE })
+      }
+      if (component === WAYLAND_RUNTIME_DIR) {
+        await root.mkdir('run/user', { mode: TARGET_MODE })
+      }
+      await root.symlink(`/${TARGET_DIR}`, component.slice(1))
+    })
+
+    const originalStat = fs.stat
+    fs.stat = async (path: string, options?: { readonly follow?: boolean }) => {
+      statFollows.push({ path, follow: options?.follow })
+      return originalStat(path)
+    }
+    fs.chmod = async () => {
+      chmodCalls++
+    }
+    fs.directoryHandle = async () => {
+      dirHandleCalls++
+      return { handle: 1, release() {} }
+    }
+    runtime.network = async () => ({
+      async listenLocal() {
+        listenCalls++
+        throw new Error('listenLocal must not run')
+      },
+    })
+
+    const error = await openWaylandRuntime(
+      runtime as unknown as Runtime,
+      new AbortController().signal,
+    ).catch((cause: unknown) => cause)
+    expect(error).toEqual(new Error(`${component} is not a directory`))
+
+    expect(statFollows).toContainEqual({ path: component, follow: false })
+    expect(chmodCalls).toBe(0)
+    expect(dirHandleCalls).toBe(0)
+    expect(listenCalls).toBe(0)
+
+    await rooted(await disk, async (root) => {
+      const targetInfo = await root.stat(TARGET_DIR, { follow: false })
+      expect(targetInfo.mode & 0o777).toBe(TARGET_MODE)
+      const entries: string[] = []
+      for await (const page of root.readdir(TARGET_DIR)) {
+        for (const entry of page) entries.push(new TextDecoder().decode(entry.name))
+      }
+      expect(entries).toEqual([])
+    })
+  })
+}
 
 test('session.openWayland returns the shared Wayland port bound for PID 1 and tears it down on close', async () => {
   const { session } = fixture()

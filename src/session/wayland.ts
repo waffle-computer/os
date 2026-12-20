@@ -11,6 +11,7 @@ import type {
   Runtime,
   RuntimeDisplay,
   RuntimeLocalListener,
+  RuntimeNetwork,
 } from '@waffle-os/runtime'
 import { DIRECTORY } from './storage'
 
@@ -165,10 +166,27 @@ async function ensureRuntimeDirectory(runtime: Runtime): Promise<void> {
   await runtime.filesystem.chmod(WAYLAND_RUNTIME_DIR, RUNTIME_DIR_MODE)
 }
 
+export interface WaylandRuntimePrefetch {
+  readonly network?: Promise<RuntimeNetwork>
+  readonly display?: Promise<RuntimeDisplay>
+}
+
+function openNetwork(
+  runtime: Runtime,
+  signal: AbortSignal,
+  observeLoad?: ObserveLoad,
+  prefetched?: Promise<RuntimeNetwork>,
+): Promise<RuntimeNetwork> {
+  if (prefetched) return prefetched
+  if (observeLoad) return observeLoad(SystemLoad.Network, () => runtime.network(), signal)
+  return runtime.network()
+}
+
 export async function openWaylandRuntime(
   runtime: Runtime,
   signal: AbortSignal,
   observeLoad?: ObserveLoad,
+  prefetched?: WaylandRuntimePrefetch,
 ): Promise<WaylandOwner> {
   signal.throwIfAborted()
   await ensureRuntimeDirectory(runtime)
@@ -180,9 +198,7 @@ export async function openWaylandRuntime(
 
   try {
     signal.throwIfAborted()
-    const network = observeLoad
-      ? await observeLoad(SystemLoad.Network, () => runtime.network(), signal)
-      : await runtime.network()
+    const network = await openNetwork(runtime, signal, observeLoad, prefetched?.network)
     signal.throwIfAborted()
     const bind = () =>
       network.listenLocal({
@@ -203,7 +219,7 @@ export async function openWaylandRuntime(
 
   let closed = false
   let closing: Promise<void> | undefined
-  let raw: Promise<RuntimeDisplay> | undefined
+  let raw: Promise<RuntimeDisplay> | undefined = prefetched?.display
   let displayPromise: Promise<DisplayHost> | undefined
   let policy: GraphicsSession | undefined
   const surfaces = new WeakMap<DisplayHostSurface, DisplaySurface>()

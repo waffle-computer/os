@@ -139,3 +139,130 @@ test('malformed system inventories report the conflicting manifest path', async 
     expect(read).toEqual(new Error('Unexpected workspace entry at /' + path))
   }
 })
+
+test('storageInfo stays off the critical boot path and runs on demand in session.status()', async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let estimateCalls = 0
+  let persistedCalls = 0
+  const fakeStorage = {
+    async estimate() {
+      estimateCalls++
+      return { usage: 1024, quota: 8192 }
+    },
+    async persisted() {
+      persistedCalls++
+      return true
+    },
+  }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { storage: fakeStorage },
+  })
+  const { session } = fixture()
+  try {
+    await session.open()
+    expect(session.state.phase).toBe(Phase.Ready)
+    expect(estimateCalls).toBe(0)
+    expect(persistedCalls).toBe(0)
+
+    const status = await session.status()
+    expect(estimateCalls).toBe(1)
+    expect(persistedCalls).toBe(1)
+    expect(status.storage).toEqual({
+      estimate: { usage: 1024, quota: 8192 },
+      persisted: true,
+    })
+  } finally {
+    await session.close()
+    if (descriptor) Object.defineProperty(globalThis, 'navigator', descriptor)
+    else delete (globalThis as { navigator?: unknown }).navigator
+  }
+})
+
+const RejectionTiming = {
+  BeforePrepare: 'before prepareImage rejects',
+  AfterPrepare: 'after prepareImage rejects',
+} as const
+
+test.each(Object.values(RejectionTiming))(
+  'prepareImage failure while overlapped network() and display() also reject %s causes zero unhandled rejections',
+  async (timing) => {
+    const unhandled: unknown[] = []
+    const listener = (reason: unknown) => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', listener)
+
+    const prepareGate = Promise.withResolvers<never>()
+    const networkGate = Promise.withResolvers<never>()
+    const displayGate = Promise.withResolvers<never>()
+    let networkStarted = false
+    let displayStarted = false
+    let networkStartedBeforePrepareSettled = false
+    let displayStartedBeforePrepareSettled = false
+
+    const { session, runtime, events } = fixture(undefined, async () => {
+      networkStartedBeforePrepareSettled = networkStarted
+      displayStartedBeforePrepareSettled = displayStarted
+      return prepareGate.promise
+    })
+    runtime.network = () => {
+      networkStarted = true
+      return networkGate.promise
+    }
+    runtime.display = () => {
+      displayStarted = true
+      return displayGate.promise
+    }
+
+    try {
+      const opening = session.open()
+      await Promise.resolve()
+      await Bun.sleep(0)
+      expect(networkStarted).toBe(true)
+      expect(displayStarted).toBe(true)
+      expect(networkStartedBeforePrepareSettled).toBe(true)
+      expect(displayStartedBeforePrepareSettled).toBe(true)
+
+      if (timing === RejectionTiming.BeforePrepare) {
+        networkGate.reject(new Error('network init failed'))
+        displayGate.reject(new Error('display init failed'))
+        await Promise.resolve()
+        await Bun.sleep(0)
+        prepareGate.reject(new Error('image preparation failed'))
+      } else {
+        prepareGate.reject(new Error('image preparation failed'))
+        await Promise.resolve()
+        networkGate.reject(new Error('late network init failed'))
+        displayGate.reject(new Error('late display init failed'))
+      }
+
+      await opening
+      await Promise.resolve()
+      await Bun.sleep(0)
+
+      expect(unhandled).toEqual([])
+      expect(session.state.phase).toBe(Phase.Failed)
+      expect(session.state.message).toContain('image preparation failed')
+      expect(events).toContain('dispose')
+    } finally {
+      process.off('unhandledRejection', listener)
+      await session.close()
+    }
+  },
+)
+
+test('prepareImage failure aborts overlapped observeLoad warmup signal cleanly', async () => {
+  let warmupSignal: AbortSignal | undefined
+  const { session } = fixture(undefined, async () => {
+    throw new Error('prepare failed first')
+  })
+  session.observeLoad = async (_owner, run, signal) => {
+    warmupSignal = signal
+    return run()
+  }
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Failed)
+  expect(warmupSignal?.aborted).toBe(true)
+  await session.close()
+})
