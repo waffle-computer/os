@@ -96,7 +96,9 @@ export async function runLiveReplacement(page: Page, step: Step) {
   const client = await launchClient(page, probe)
   const second = await openTerminalWindow(page, desktop)
   expect(second).toBe('terminal-2')
-  const terminal = windowFrame(page, second).locator('canvas')
+  // Track the terminal root rather than <canvas>: ghostty-webgpu swaps the canvas in place during
+  // its async startup GPU handoff and WebGL fallback while keeping the mounted terminal view.
+  const terminal = windowFrame(page, second).locator('.ghostty-webgpu')
   const original = await terminal.elementHandle()
   const stream = await startStream(page)
   for (const first of [true, false]) {
@@ -107,8 +109,8 @@ export async function runLiveReplacement(page: Page, step: Step) {
     })
     await client.sameClient()
     expect(
-      await terminal.evaluate((node, saved) => node === saved, original),
-      'same Terminal 2 canvas',
+      await terminal.evaluate((node, saved) => node === saved && node.isConnected, original),
+      'same Terminal 2 view',
     ).toBe(true)
     const live = await current(page)
     expect(
