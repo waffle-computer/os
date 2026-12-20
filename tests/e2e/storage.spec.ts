@@ -10,27 +10,34 @@ import {
   reset,
   test,
   type Fixture,
+  WorkspaceProfile,
 } from './workspace'
 
-test('checkpoints home across reload and keeps the installed image', async ({ page }) => {
-  await open(page)
-  const owner = await current(page)
-  await owner.evaluate(async (session) => {
-    const fs = session.runtime.filesystem
-    await fs.writeFile('/home/user/note', 'keep me')
-    await session.installProgram('ls')
-    const saved = await session.checkpoint()
-    if (!saved.ok) throw new Error(saved.error)
+test.describe('cold image checkpoint', () => {
+  test.use({ workspaceProfile: WorkspaceProfile.Cold })
+
+  test('checkpoints home across reload and keeps the installed image', async ({ page }) => {
+    await open(page)
+    const owner = await current(page)
+    await owner.evaluate(async (session) => {
+      const fs = session.runtime.filesystem
+      await fs.writeFile('/home/user/note', 'keep me')
+      await session.installProgram('ls')
+      const saved = await session.checkpoint()
+      if (!saved.ok) throw new Error(saved.error)
+    })
+    await page.reload()
+    await ready(page)
+    const fresh = await current(page)
+    expect(
+      await fresh.evaluate((session) => session.runtime.filesystem.readText('/home/user/note')),
+    ).toBe('keep me')
+    expect(
+      await fresh.evaluate((session) =>
+        session.runtime.filesystem.stat('/bin/ls', { follow: true }),
+      ),
+    ).toBeTruthy()
   })
-  await page.reload()
-  await ready(page)
-  const fresh = await current(page)
-  expect(
-    await fresh.evaluate((session) => session.runtime.filesystem.readText('/home/user/note')),
-  ).toBe('keep me')
-  expect(
-    await fresh.evaluate((session) => session.runtime.filesystem.stat('/bin/ls', { follow: true })),
-  ).toBeTruthy()
 })
 
 test('cancel keeps files, confirmed reset removes only home and reopens', async ({ page }) => {

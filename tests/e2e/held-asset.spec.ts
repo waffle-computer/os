@@ -3,7 +3,9 @@ import { Phase } from '../../src/session/state'
 import { BOOT_PACKAGE, TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { navigate } from './navigation'
-import { test } from './workspace'
+import { test, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 test.describe.configure({ timeout: 120_000 })
 

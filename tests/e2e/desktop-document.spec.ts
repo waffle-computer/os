@@ -14,7 +14,9 @@ declare global {
   }
 }
 
-test.beforeEach(async ({ page }) => {
+let built: Promise<string> | undefined
+
+async function bundleDocument(): Promise<string> {
   const result = await build({
     configFile: false,
     logLevel: 'error',
@@ -25,6 +27,11 @@ test.beforeEach(async ({ page }) => {
   })
   const first = Array.isArray(result) ? result[0] : result
   if (!first || !('output' in first)) throw Error('Missing document fixture')
+  return first.output[0].code
+}
+
+test.beforeEach(async ({ page }) => {
+  const code = await (built ??= bundleDocument())
   const links = readdirSync('dist/assets')
     .filter((p) => p.endsWith('.css'))
     .map((p) => `<link rel="stylesheet" href="/assets/${p}">`)
@@ -42,7 +49,7 @@ test.beforeEach(async ({ page }) => {
   await navigate(page, '/document-fixture')
   // A page route still active on the opener can strand its about:blank child's stylesheets.
   await page.unroute('**/document-fixture')
-  await page.addScriptTag({ content: first.output[0].code })
+  await page.addScriptTag({ content: code })
   await page.evaluate(setup)
 })
 

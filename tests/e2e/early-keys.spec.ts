@@ -5,7 +5,9 @@ import { paste } from './console'
 import { FIRST_TERMINAL, windowFrame } from './desktop'
 import { BOOT_PACKAGE, openWithoutTerminal, softEdit, softType } from './early'
 import { holdAsset } from './held-asset'
-import { current, loaded, test } from './workspace'
+import { current, loaded, test, WorkspaceProfile } from './workspace'
+
+test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
 const INTERRUPT = '\x03'
 /** Typed after each input, to tell one input's bytes from the next one's. */
