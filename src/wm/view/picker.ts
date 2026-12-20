@@ -24,7 +24,14 @@ export interface PickerActions {
   newTerminal(): void
 }
 
+/** Capabilities supplied by the current presentation. */
+export interface PickerAvailability {
+  readonly newTerminal: boolean
+}
+
 export interface PickerAction {
+  /** A pure predicate. An independent action stays enabled when omitted. */
+  available?(capabilities: PickerAvailability): boolean
   readonly label: string
   mount(target: PickerTarget): WmPartView<string>
   /** Invoked for an accepted activation, before the overview is dismissed. */

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { DesktopModel, LauncherBuilder, TopBarBuilder } from '../../src/ui'
+import type { MirrorSet } from '../../src/session/session'
+import type { ConsoleBuilder, DesktopModel, LauncherBuilder, TopBarBuilder } from '../../src/ui'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import type { View } from '../../src/terminal/terminal'
 import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
@@ -40,6 +41,8 @@ function context(shell: ShellModeValue, phone = false) {
   const terminals = {
     console: { focus: () => consoleInput.focus() } as unknown as View,
     first: {},
+    canFocus: () => !h.doc.activeElement || console.contains(h.doc.activeElement),
+    restoreMirrorFocus: () => {},
     useConsole: () => calls.push('console'),
     openFirst: () => {
       calls.push('open')
@@ -507,5 +510,157 @@ test('startup progress updates the title without rewriting unchanged layout choi
   ui.status(STARTING)
   expect(byClass(main, 'wos-top-title').textContent).toBe(STARTING)
   expect(writes).toEqual([])
+  h.abort.abort()
+})
+
+const consoleOnly: MirrorSet = {
+  console: { readiness: ShellReadiness.Ready, ready: Promise.resolve(ShellReadiness.Ready) },
+  extras: [],
+}
+
+test('Desktop keeps host actions disabled while following and leaves an outside field alone', () => {
+  const { h, main, ctx, calls } = context(ShellMode.Desktop)
+  const ui = new DesktopUi(ctx)
+  const outside = h.doc.createElement('textarea')
+  h.doc.body.append(outside)
+  outside.focus()
+  ui.following(consoleOnly)
+  expect(ui.consoleInFront()).toBe(true)
+  expect(h.doc.activeElement).toBe(outside)
+  expect(byClass(h.root, 'wos-desktop-hint').hidden).toBe(true)
+  const newTerminal = byAction(main, TopBarAction.NewTerminal)
+  expect(newTerminal).toMatchObject({ disabled: true })
+  newTerminal.click()
+  ui.newTerminal()
+  byClass(h.root, 'wos-btn').click()
+  byAction(main, TopBarAction.Launcher).click()
+  for (const id of [LauncherItem.NewTerminal, LauncherItem.PowerOff, LauncherItem.Reboot]) {
+    const item = main.findFirst((el) => el.dataset.item === id)!
+    expect(item).toMatchObject({ disabled: true })
+    item.click()
+  }
+  expect(calls).toEqual([])
+  ui.following(undefined)
+  expect(byAction(main, TopBarAction.Console)).toMatchObject({ disabled: true })
+  ui.stopped()
+  ui.booted(() => {})
+  expect(newTerminal).toMatchObject({ disabled: false })
+  h.abort.abort()
+})
+
+test('Next terminal uses the kiosk cycle and disappears when only one copy remains', () => {
+  const { ctx, touchKeys, h, calls } = context(ShellMode.Console)
+  const ui = new ConsoleUi(ctx)
+  const offer = { id: 'one', title: 'Terminal 1', open: () => null, close: () => {} }
+  h.mount(addTerminal('first', { focus: false }))
+  ui.following({ ...consoleOnly, extras: [offer] })
+  const next = touchKeys.findFirst((item) => item.textContent === 'Next terminal')!
+  expect(next.hidden).toBe(false)
+  expect(h.engine.frame.get().consoleFocused).toBe(true)
+  next.click()
+  expect(h.engine.focusedId).toBe('first')
+  next.click()
+  expect(h.engine.frame.get().consoleFocused).toBe(true)
+  ui.following(consoleOnly)
+  expect(next.hidden).toBe(true)
+  ui.newTerminal()
+  expect(calls).toEqual([])
+  h.abort.abort()
+  expect(next.isConnected).toBe(false)
+})
+
+test('a custom desktop receives the current grant on mount and cannot create local shells', () => {
+  const { ctx, h, calls } = context(ShellMode.Desktop)
+  const models: DesktopModel[] = []
+  const button = ctx.main.ownerDocument.createElement('button')
+  const copy = ctx.main.ownerDocument.createElement('button')
+  const topBar: TopBarBuilder = ({ slot, bind, model }) => {
+    models.push(model)
+    slot.append(button, copy)
+    bind.newTerminal(button)
+    bind.confirmClipboard(copy)
+    return { update: (next) => models.push(next), dispose: () => slot.replaceChildren() }
+  }
+  const ui = new DesktopUi({
+    ...ctx,
+    following: { mirrors: consoleOnly },
+    pendingClipboard: true,
+    readiness: ShellReadiness.Ready,
+    parts: { ...ctx.parts, topBar },
+  })
+  expect(models[0]).toMatchObject({
+    live: true,
+    following: true,
+    consoleAvailable: true,
+    empty: false,
+    pendingClipboard: false,
+  })
+  ui.following(consoleOnly)
+  ui.setPendingClipboard(true)
+  expect(button.disabled).toBe(true)
+  expect(copy.disabled).toBe(true)
+  button.disabled = false
+  copy.disabled = false
+  button.click()
+  copy.click()
+  ui.following(undefined)
+  expect(models.at(-1)).toMatchObject({ following: true, consoleAvailable: false })
+  expect(calls).toEqual([])
+  h.abort.abort()
+})
+
+test('withdrawing terminal admission updates the desktop before the next window change', () => {
+  const { ctx, main, h, calls } = context(ShellMode.Desktop)
+  const ui = new DesktopUi({ ...ctx, readiness: ShellReadiness.Ready })
+  const button = byAction(main, TopBarAction.NewTerminal)
+  const item = main.findFirst((el) => el.dataset.item === LauncherItem.NewTerminal)!
+  const hint = byClass(h.root, 'wos-desktop-hint')
+  byAction(main, TopBarAction.Launcher).click()
+  h.views.setNewTerminalAvailable(false)
+  expect(button).toMatchObject({ disabled: true })
+  expect(item).toMatchObject({ disabled: true })
+  expect(hint.hidden).toBe(true)
+  button.click()
+  item.click()
+  ui.newTerminal()
+  expect(calls).toEqual([])
+  h.views.setNewTerminalAvailable(true)
+  item.click()
+  expect(calls).toEqual(['new'])
+  h.abort.abort()
+})
+
+test('a custom Console switch follows the group and retires with its presentation', () => {
+  const { ctx, touchKeys, h } = context(ShellMode.Console)
+  const view = new AbortController()
+  const next = ctx.main.ownerDocument.createElement('button')
+  const offer = { id: 'one', title: 'Terminal 1', open: () => null, close: () => {} }
+  const mirrors = { ...consoleOnly, extras: [offer] }
+  h.mount(addTerminal('first', { focus: false }))
+  const consoleMode: ConsoleBuilder = ({ slot, bind, model }) => {
+    expect(model.canCycle).toBe(true)
+    slot.append(next)
+    bind.nextTerminal(next)
+    return { update() {}, dispose: () => next.remove() }
+  }
+  const ui = new ConsoleUi({
+    ...ctx,
+    signal: view.signal,
+    following: { mirrors },
+    parts: { ...ctx.parts, consoleMode },
+  })
+  ui.following(mirrors)
+  expect(touchKeys.children).toHaveLength(0)
+  next.click()
+  expect(h.engine.focusedId).toBe('first')
+  ui.following(consoleOnly)
+  expect(next.disabled).toBe(true)
+  next.disabled = false
+  next.click()
+  expect(h.engine.focusedId).toBe('first')
+  ui.following(mirrors)
+  view.abort()
+  next.click()
+  expect(h.engine.focusedId).toBe('first')
   h.abort.abort()
 })

@@ -4,6 +4,8 @@ import { PresenceRole, PresenceWait } from '@waffle-os/runtime/workspaces'
 import { bootImage } from '../../src/session/boot'
 import { Phase } from '../../src/session/state'
 import { fixture, joining } from './fixture'
+import { ControlledOwner } from './fixtures/runtime-owner'
+import { changed, View } from './fixtures/terminal-view'
 
 // Observe the per-attempt decision after storage opens, even on a disk with no selected profile.
 function startup() {
@@ -120,4 +122,46 @@ test('an abandoned or explicitly retried start no longer qualifies', async () =>
   expect(retry.session.state.phase).toBe(Phase.Ready)
   expect(retry.eligible).toEqual([true, false])
   await retry.session.close()
+})
+
+test('waiting for a previous runtime to retire rules out first-home settings', async () => {
+  const app = startup()
+  const { session, platform, claim, factory, eligible } = app
+  const { presence, opened } = await joining(app)
+  const owner = new ControlledOwner()
+  claim(owner)
+  presence.waitForRetirement(platform.runtimeAvailability)
+  expect(factory.calls).toBe(0)
+  owner.release()
+  await opened
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(eligible).toEqual([false])
+  await session.close()
+})
+
+test('a mirrored console becomes a leader without inheriting first-home settings or download handlers', async () => {
+  const app = startup()
+  const { session, pendingCalls, lazyCalls, eligible } = app
+  const { presence, opened } = await joining(app)
+  const view = new View()
+  const remote = view.terminal('console')
+  view.publish({ console: remote.id, extras: [] })
+  view.grant(remote)
+  presence.view = view
+  session.output = () => {}
+  presence.follow()
+  await opened
+  expect(session.mirrors?.console).toBeDefined()
+  expect(pendingCalls).toBeEmpty()
+  expect(lazyCalls).toBeEmpty()
+  const promoted = changed(session, () => session.state.phase === Phase.Ready)
+  presence.rejoin()
+  await promoted
+  expect(remote.closes).toBe(1)
+  expect(eligible).toEqual([false])
+  expect(pendingCalls.map((call) => call.disposed)).toEqual([false])
+  expect(lazyCalls.map((call) => call.disposed)).toEqual([false])
+  await session.close()
+  expect(pendingCalls.map((call) => call.disposed)).toEqual([true])
+  expect(lazyCalls.map((call) => call.disposed)).toEqual([true])
 })

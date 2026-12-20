@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from '@playwright/test'
 import { LayoutMode, ShellMode, WindowKind, type LayoutModeValue } from '../../src/wm'
 import { LauncherItem } from '../../src/ui/shell/launcher'
-import { command, installBinary, start, submit } from './console'
+import { command, installBinary, shellPid, start, submit } from './console'
 import {
   FIRST_TERMINAL,
   focusWindow,
@@ -16,6 +16,7 @@ import {
   expectNoHostPrompt,
   follower,
   halted,
+  mirrorReady,
   ready,
   screen,
   shellUrl,
@@ -403,10 +404,52 @@ test('reboot from the launcher shows the console on the stage, then reopens Term
   await command(page, 'echo rebooted', 'rebooted')
 })
 
-test('a second tab follows the first and opens no windows of its own', async ({ page }) => {
-  await openDesktop(page)
+test('dismissing a Desktop copy keeps its shell alive and later windows follow the leader', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const leader = await openDesktop(page)
+  const shell = await shellPid(page)
   const other = await follower(page, shellUrl('/', ShellMode.Desktop))
-  await expect(other.locator('.wos-win')).toHaveCount(0)
+  const frames = other.locator('.wos-win')
+  await expect(frames).toHaveCount(1)
+  const desktop = await loadDesktopModule(other)
+  // A console granted before the first window may still hold focus.
+  if ((await snapshot(desktop)).consoleOpen)
+    await other.getByRole('button', { name: 'Console', exact: true }).click()
+  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: false })
+  await mirrorReady(other)
+  await expect.poll(() => screen(other)).toContain(`shell=${shell}\n~ $`)
+  await command(other, 'echo copy=$$', `copy=${shell}`)
+  await expect.poll(() => screen(page)).toContain(`copy=${shell}\n~ $`)
+
+  const toolbar = other.getByRole('toolbar', { name: 'Desktop' })
+  await expect(toolbar.getByRole('button', { name: '+ Term' })).toBeDisabled()
+  await toolbar.getByRole('button', { name: 'Waffle OS' }).click()
+  for (const name of ['New terminal', 'Reboot', 'Power off'])
+    await expect(other.getByRole('menuitem', { name, exact: true })).toBeDisabled()
+  await other.keyboard.press('Escape')
+  await other.keyboard.press('Alt+Shift+Enter')
+  expect(await desktop.evaluate((d) => d.openNewTerminal())).toBeNull()
+  await frames.getByRole('button', { name: 'Close window' }).click()
+  await expect(frames).toHaveCount(0)
+  await command(page, 'echo survivor=$$', `survivor=${shell}`)
+  await expect.poll(() => snapshot(desktop)).toMatchObject({ consoleInFront: true })
+  await mirrorReady(other)
+  await command(other, 'target=panel; echo $target', 'panel')
+  const next = await openTerminalWindow(page, leader)
+  await expect(frames).toHaveCount(1)
+  await expect(frames.locator('.wos-win-title')).toHaveText(
+    await windowFrame(page, next).locator('.wos-win-title').innerText(),
+  )
+  expect((await snapshot(desktop)).consoleInFront).toBe(true)
+  await command(other, 'echo still-$target', 'still-panel')
+  await windowFrame(page, next).getByRole('button', { name: 'Close window' }).click()
+  await expect(frames).toHaveCount(0)
+  await mirrorReady(other)
+  await other.close()
+  await page.bringToFront()
+  await command(page, 'echo original=$$', `original=${shell}`)
 })
 
 test('Console mode presents a GUI app full screen and returns to the console', async ({ page }) => {
@@ -422,6 +465,20 @@ test('Console mode presents a GUI app full screen and returns to the console', a
     .poll(async () => Math.abs((await box(win)).width - stage.width))
     .toBeLessThanOrEqual(FILL_TOLERANCE_PX)
   await expect(page.locator('.wos-top-bar')).toHaveCount(0)
+
+  const other = await follower(page, shellUrl('/', ShellMode.Console))
+  await mirrorReady(other)
+  await expect.poll(() => screen(other)).toContain('./wl-shm')
+  await expect(other.locator('.wayland-window')).toHaveCount(0)
+  expect(await snapshot(await loadDesktopModule(other))).toMatchObject({
+    consoleInFront: true,
+    windowIds: [],
+    waylandSurfaces: 0,
+    gpuBindings: 0,
+  })
+  await other.close()
+  await page.bringToFront()
+  await expect(win).toBeVisible()
 
   // Alt+Shift+H steps back to the console and Alt+Shift+L to the app, in open order.
   await page.keyboard.press('Alt+Shift+H')

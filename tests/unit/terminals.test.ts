@@ -1,16 +1,23 @@
-import { expect, mock, test } from 'bun:test'
+import { afterEach, expect, mock, test } from 'bun:test'
 import type { Session } from '../../src/session/session'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
-import type { TerminalPort } from '../../src/terminal/input'
+import { routeInput, type TerminalPort } from '../../src/terminal/input'
 import type { View } from '../../src/terminal/terminal'
 import { bindTyping } from '../../src/terminal/typing'
 import { EarlyInput } from '../../src/ui/early-input'
 import type { ShellWm, TerminalWindowOptions } from '../../src/ui/shell/wm'
 import type { Terminals as TerminalsType } from '../../src/ui/terminals'
-import { DEFAULT_VIEWPORT, MAIN_OUTPUT, WmCommandKind } from '../../src/wm'
+import {
+  DEFAULT_VIEWPORT,
+  DismissReason,
+  LayerKind,
+  MAIN_OUTPUT,
+  WmCommandKind,
+} from '../../src/wm'
 import { defaultWindowParts } from '../../src/wm/defaults'
-import { FakeDocument, FakeEvent } from './wm/fake-dom'
+import { changed, follower, reply } from './fixtures/terminal-view'
+import { FakeDocument, FakeEvent, type FakeElement } from './wm/fake-dom'
 import { addTerminal, createViews, fakeFooter } from './wm/harness'
 
 const { Starting, Ready, Ended } = ShellReadiness
@@ -19,19 +26,22 @@ const BOOT_ID = 3
 const view = (inputEnabled = () => true) => ({
   focus: mock(() => {}),
   keys: { reset: mock(() => {}) },
-  setInputEnabled: mock(() => {}),
+  setInputEnabled: mock((_enabled: boolean, _options?: { keepIdleFocus?: boolean }) => {}),
   inputEnabled,
   type: mock(() => {}),
   notice: mock(() => {}),
-  write: mock(() => {}),
+  write: mock(async () => {}),
   dispose: mock(() => {}),
   geometry: () => ({ columns: 80, rows: 24 }),
 })
 
 // A real view needs a canvas and a font. Only `terminals.ts` opens one.
-const openTerminal = mock((_mount: HTMLElement, port: TerminalPort) =>
-  Promise.resolve(view(port.inputEnabled)),
-)
+const openView = (_mount: HTMLElement, port: TerminalPort) =>
+  Promise.resolve(view(port.inputEnabled))
+const openTerminal = mock(openView)
+afterEach(() => {
+  openTerminal.mockImplementation(openView)
+})
 await mock.module('../../src/terminal/terminal', () => ({ openTerminal }))
 const { Terminals, openConsole } = await import('../../src/ui/terminals')
 
@@ -146,6 +156,9 @@ function boot(inputEnabled = () => true, doc = new FakeDocument()) {
   }
   const first = new EarlyInput()
   const terminals: TerminalsType = new Terminals(view() as unknown as View, {
+    consoleMount: doc.createElement('div') as unknown as HTMLElement,
+    binding: () => undefined,
+    hasPrompt: () => false,
     document: doc as unknown as Document,
     inputEnabled,
     session: () => session as unknown as Session,
@@ -548,6 +561,7 @@ test('console padding belongs to a single open, including failed setup and dispo
     inputEnabled: () => enabled,
     session: () => undefined,
     standIn: () => undefined,
+    mirror: () => undefined,
     controlChanged: () => {},
   }
   const start = () => openConsole(mount as unknown as HTMLElement, options)
@@ -689,3 +703,501 @@ test('the last child returns to an occupied desktop without typing in the shell 
   edit()
   expect(sent()).toEqual([['x', 'paste'], ['b']])
 })
+
+function display(mount: HTMLElement, port: TerminalPort) {
+  const field = mount.ownerDocument.createElement('textarea')
+  mount.append(field)
+  const terminal = view(port.inputEnabled)
+  let enabled = true
+  const active = () => enabled && terminal.inputEnabled()
+  const typing = bindTyping(field, () => active() && (port.acceptsEdit?.() ?? true))
+  terminal.focus.mockImplementation(() => field.focus())
+  terminal.setInputEnabled.mockImplementation((value, options) => {
+    enabled = value
+    if (enabled) return
+    typing.retire(options)
+    terminal.keys.reset()
+  })
+  const route = routeInput(port, active)
+  const shown = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  terminal.write.mockImplementation(async () => {
+    route({ bytes: reply, origin: 'reply' })
+    shown.resolve()
+    await release.promise
+  })
+  return { terminal, field: field as unknown as FakeElement, port, route, shown, release, mount }
+}
+
+async function mirrorHost(console: boolean, creating?: Promise<void>) {
+  const { session, presence, view: remote, opened } = await follower()
+  const screens: ReturnType<typeof display>[] = []
+  openTerminal.mockImplementation(async (mount, callbacks) => {
+    const screen = display(mount, callbacks)
+    screens.push(screen)
+    if (screens.length > 1) await creating
+    return screen.terminal
+  })
+  const { engine, doc, views } = createViews()
+  const wm = {
+    engine,
+    views,
+    setConsoleAvailable: (available: boolean) =>
+      engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available }]),
+    addTerminal: ({ id, title, focus, mount, output }: TerminalWindowOptions) => {
+      views.registerMount(id, mount)
+      engine.run([addTerminal(id, { title, focus, output })])
+    },
+    removeWindow: (id: string, mount: HTMLElement) => {
+      engine.run([{ kind: WmCommandKind.RemoveWindow, id }])
+      views.unregisterMount(id, mount)
+    },
+  }
+  const mount = doc.createElement('div') as unknown as HTMLElement
+  const first = new EarlyInput()
+  let binding = new AbortController()
+  const prompt = { visible: false }
+  let selected = console
+  const primary = await openConsole(mount, {
+    session: () => session,
+    mirror: () => terminals.mirrorConsole,
+    standIn: () => terminals.consoleTyping,
+    controlChanged: () => {},
+  })
+  const terminals: TerminalsType = new Terminals(primary, {
+    document: mount.ownerDocument,
+    binding: () => binding.signal,
+    hasPrompt: () => prompt.visible,
+    session: () => session,
+    first,
+    wm: wm as unknown as ShellWm,
+    consoleMount: mount,
+    consoleInFront: () => selected,
+    controlChanged: () => {},
+    shellChanged: () => {},
+    refused: () => {},
+    noneOpened: () => {},
+    report: () => {},
+  })
+  await first.write(encode('discard'))
+  session.output = primary.write
+  session.onChange = () => {
+    if (session.state.phase === Phase.Following) terminals.follow(session.mirrors, console)
+  }
+  const grant = remote.terminal('old')
+  remote.publish(console ? { console: 'old', extras: [] } : { console: null, extras: ['old'] })
+  remote.grant(grant)
+  presence.follow()
+  await opened
+  await settled()
+  return {
+    session,
+    terminals,
+    screens,
+    grant,
+    presence,
+    remote,
+    engine,
+    doc,
+    prompt,
+    selectConsole(value: boolean) {
+      selected = value
+      terminals.checkShell()
+    },
+    detach() {
+      binding.abort()
+      terminals.setInputEnabled(false)
+    },
+    attach() {
+      binding = new AbortController()
+      terminals.setInputEnabled(true)
+      terminals.restoreMirrorFocus()
+    },
+  }
+}
+
+for (const primary of [true, false]) {
+  test(`a ${primary ? 'console' : 'window'} mirror gates edits before encoding and drops stale input`, async () => {
+    const { session, terminals, screens, grant, remote, engine, doc } = await mirrorHost(primary)
+    const screen = screens.at(-1)!
+    const edit = (type: string) => screen.field.dispatchEvent(new FakeEvent(type))
+    expect(terminals.first).toBeUndefined()
+    grant.push()
+    await screen.shown.promise
+    expect(terminals.shell).toBe(Starting)
+    expect(screen.mount.inert).toBe(true)
+    expect(doc.activeElement).not.toBe(screen.field)
+    expect(terminals.keyTarget(engine.focusedId)).toBeUndefined()
+    if (!primary) expect(terminals.transfers.available(engine.focusedId!, screen.mount)).toBe(false)
+    for (const type of ['keydown', 'paste', 'compositionstart', 'compositionend'])
+      expect(edit(type)).toBe(false)
+    const user = { bytes: encode('\x03'), origin: 'input' } as const
+    screen.route(user)
+    screen.release.resolve()
+    await settled()
+    expect(terminals.shell).toBe(Ready)
+    expect(screen.mount.inert).toBe(false)
+    expect(doc.activeElement).toBe(screen.field)
+    const original = terminals.keyTarget(engine.focusedId)
+    expect(original).toBeDefined()
+    if (!primary) expect(terminals.transfers.available(engine.focusedId!, screen.mount)).toBe(true)
+    screen.route(user)
+    screen.route({ bytes: reply, origin: 'reply' })
+    edit('compositionstart')
+    screen.field.dispatchEvent(
+      new FakeEvent('keydown', { ctrlKey: true, keyCode: 86, code: 'KeyV' }),
+    )
+    await settled()
+    expect(grant.writes).toEqual([user.bytes])
+
+    const next = remote.terminal('old')
+    remote.grant(next)
+    screen.route(user)
+    await settled()
+    const fresh = screens.at(-1)!
+    expect(fresh.mount.inert).toBe(true)
+    const prompt = doc.createElement('button')
+    prompt.focus()
+    fresh.release.resolve()
+    next.push()
+    await settled()
+    expect(terminals.shell).toBe(Ready)
+    expect(terminals.keyTarget(engine.focusedId)).not.toBe(original)
+    terminals.restoreMirrorFocus()
+    expect(doc.activeElement).toBe(prompt)
+    prompt.blur()
+    terminals.restoreMirrorFocus()
+    expect(doc.activeElement).toBe(fresh.field)
+    const commit = new FakeEvent('input', { isComposing: true })
+    expect(fresh.field.dispatchEvent(commit)).toBe(false)
+    expect(fresh.field.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
+    if (primary) {
+      expect(edit('paste')).toBe(false)
+    }
+    if (!primary) {
+      expect(screen.terminal.dispose).toHaveBeenCalledTimes(1)
+      screen.route(user)
+      expect(next.resizes).toEqual([{ cols: 80, rows: 24 }])
+    }
+    fresh.route(user)
+    await settled()
+    expect(next.writes).toEqual([user.bytes])
+    terminals.leaveFollowing()
+    expect(screens[0]!.mount.inert).toBe(false)
+    await session.close()
+  })
+}
+
+test.each(['idle', 'ime', 'held', 'ending', 'retained', 'refocused'])(
+  'promoted console retires %s input with its old grant',
+  async (state) => {
+    const { session, terminals, screens, grant, presence, doc } = await mirrorHost(true)
+    const { field, shown, release } = screens[0]!
+    try {
+      grant.push()
+      await shown.promise
+      release.resolve()
+      await settled()
+      expect(doc.activeElement).toBe(field)
+      if (state === 'ime' || state === 'ending' || state === 'refocused')
+        field.dispatchEvent(new FakeEvent('compositionstart'))
+      if (state === 'ending') field.dispatchEvent(new FakeEvent('compositionend'))
+      if (state === 'retained') field.value = 'old'
+      if (state === 'refocused') {
+        field.dispatchEvent(new FakeEvent('keydown', { code: 'AltLeft' }))
+        field.blur()
+        field.dispatchEvent(new FakeEvent('blur'))
+        field.focus()
+      }
+      if (state === 'held')
+        field.dispatchEvent(new FakeEvent('keydown', { ctrlKey: true, keyCode: 86, code: 'KeyV' }))
+      const opening = changed(session, () => session.state.phase === Phase.Booting)
+      presence.rejoin()
+      await opening
+      terminals.leaveFollowing()
+      expect(doc.activeElement).toBe(state === 'idle' || state === 'refocused' ? field : null)
+      expect(field.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
+      if (state === 'held') expect(field.dispatchEvent(new FakeEvent('paste'))).toBe(false)
+      expect(field.dispatchEvent(new FakeEvent('keyup', { code: 'KeyV' }))).toBe(false)
+      expect(field.dispatchEvent(new FakeEvent('keydown', { code: 'KeyV', repeat: true }))).toBe(
+        false,
+      )
+      expect(field.dispatchEvent(new FakeEvent('keydown', { code: 'KeyC' }))).toBe(true)
+      expect(grant.writes).toBeEmpty()
+    } finally {
+      await session.close()
+    }
+  },
+)
+
+/** Firefox can leave focus on the body after the replay removes inert from the mount. */
+async function missedConsoleFocus(rebind = false) {
+  const h = await mirrorHost(true)
+  const screen = h.screens[0]!
+  const { doc } = h
+  const win = doc.defaultView
+  const frames = new Map<number, FrameRequestCallback>()
+  let next = 0
+  let attempts = 0
+  const present = () => {
+    for (const [id, paint] of Array.from(frames)) {
+      frames.delete(id)
+      paint(0)
+    }
+  }
+  Object.assign(win, {
+    requestAnimationFrame: (callback: FrameRequestCallback) => {
+      frames.set(++next, callback)
+      return next
+    },
+    cancelAnimationFrame: (id: number) => frames.delete(id),
+  })
+  doc.body.append(screen.mount as unknown as FakeElement)
+  doc.body.focus()
+  const focus = screen.field.focus.bind(screen.field)
+  screen.field.focus = () => {
+    if (++attempts > 1) focus()
+  }
+  h.grant.push()
+  await screen.shown.promise
+  if (rebind) {
+    h.detach()
+    h.attach()
+  }
+  screen.release.resolve()
+  await settled()
+  expect(screen.mount.inert).toBe(false)
+  expect(doc.activeElement).toBe(doc.body)
+  expect(attempts).toBe(1)
+  return { ...h, screen, frames, present, attempts: () => attempts }
+}
+
+test('a new presentation attached during replay gets the missed focus check', async () => {
+  const h = await missedConsoleFocus(true)
+  try {
+    h.present()
+    expect(h.doc.activeElement).toBe(h.screen.field)
+    expect(h.attempts()).toBe(2)
+    expect(h.frames.size).toBe(0)
+    expect(h.grant.writes).toBeEmpty()
+  } finally {
+    await h.session.close()
+  }
+})
+
+test('a second focus miss never schedules another frame', async () => {
+  const h = await missedConsoleFocus()
+  try {
+    h.screen.field.focus = () => {}
+    h.present()
+    expect(h.frames.size).toBe(0)
+    expect(h.doc.activeElement).toBe(h.doc.body)
+  } finally {
+    await h.session.close()
+  }
+})
+
+test('a new grant with the same name cancels the old focus callback', async () => {
+  const h = await missedConsoleFocus()
+  try {
+    const [stale] = h.frames.values()
+    h.remote.grant(h.remote.terminal('old'))
+    await settled()
+    expect(h.frames.size).toBe(0)
+    expect(h.screen.mount.inert).toBe(true)
+    stale!(0)
+    expect(h.attempts()).toBe(1)
+  } finally {
+    await h.session.close()
+  }
+})
+
+type MissedFocus = Awaited<ReturnType<typeof missedConsoleFocus>>
+
+const interrupts: [string, (h: MissedFocus) => void][] = [
+  ['a binding abort', (h) => h.detach()],
+  ['leaving the follower', (h) => h.terminals.leaveFollowing()],
+  ['terminal teardown', (h) => h.terminals.disposeWindows()],
+  [
+    'a lost window focus',
+    (h) => h.screen.field.ownerDocument.defaultView.dispatchEvent(new FakeEvent('blur')),
+  ],
+  [
+    'a key aimed at the page',
+    (h) => h.screen.field.ownerDocument.body.dispatchEvent(new FakeEvent('keydown')),
+  ],
+  [
+    'a pointer press',
+    (h) => h.screen.field.ownerDocument.body.dispatchEvent(new FakeEvent('pointerdown')),
+  ],
+  [
+    'hiding the page',
+    (h) => h.screen.field.ownerDocument.body.dispatchEvent(new FakeEvent('visibilitychange')),
+  ],
+  [
+    'a field taking and releasing focus',
+    (h) => {
+      const doc = h.screen.field.ownerDocument
+      const field = doc.createElement('input')
+      doc.body.append(field)
+      field.focus()
+      field.dispatchEvent(new FakeEvent('focusin'))
+      doc.body.focus()
+    },
+  ],
+]
+
+test.each(interrupts)('%s cancels pending replay focus', async (_, interrupt) => {
+  const h = await missedConsoleFocus()
+  try {
+    const [stale] = h.frames.values()
+    interrupt(h)
+    expect(h.frames.size).toBe(0)
+    expect(h.screen.field.ownerDocument.body.listenerCount('focusin')).toBe(0)
+    stale!(0)
+    expect(h.attempts()).toBe(1)
+    expect(h.grant.writes).toBeEmpty()
+  } finally {
+    await h.session.close()
+  }
+})
+
+const invalidations: [string, (h: MissedFocus) => void][] = [
+  [
+    'a pending prompt',
+    (h) => {
+      h.prompt.visible = true
+    },
+  ],
+  [
+    'an outside field',
+    ({ doc }) => {
+      const field = doc.createElement('input')
+      doc.body.append(field)
+      field.focus()
+    },
+  ],
+  [
+    'an inert console',
+    (h) => {
+      h.screen.mount.inert = true
+    },
+  ],
+  ['a disconnected mount', (h) => h.screen.mount.remove()],
+  ['a hidden document', (h) => Object.assign(h.doc, { visibilityState: 'hidden' })],
+  ['an inactive document', (h) => Object.assign(h.doc, { focused: false })],
+  ['a different selection', (h) => h.selectConsole(false)],
+  [
+    'a layer opened and closed',
+    (h) => {
+      const layer = {
+        id: 'confirmation',
+        kind: LayerKind.Confirm,
+        parentId: null,
+        connectionGen: null,
+        holdsFocus: false,
+        dismissOnEscape: true,
+        dismissOnOutside: false,
+      }
+      h.engine.run([{ kind: WmCommandKind.OpenLayer, layer }])
+      expect(h.engine.layers).toContain(layer)
+      h.engine.run([
+        { kind: WmCommandKind.DismissLayer, id: layer.id, reason: DismissReason.Owner },
+      ])
+      expect(h.engine.layers).toBeEmpty()
+    },
+  ],
+]
+
+test.each(invalidations)('%s prevents focus at the next paint', async (_, invalidate) => {
+  const h = await missedConsoleFocus()
+  try {
+    invalidate(h)
+    h.present()
+    expect(h.attempts()).toBe(1)
+    expect(h.frames.size).toBe(0)
+  } finally {
+    await h.session.close()
+  }
+})
+
+test('a removed offer cannot consume a late display or the same ID on its successor', async () => {
+  const creating = Promise.withResolvers<void>()
+  const { session, terminals, screens, grant, remote, doc } = await mirrorHost(
+    false,
+    creating.promise,
+  )
+  const late = screens.at(-1)!
+  const outside = doc.createElement('input')
+  outside.focus()
+  const next = remote.terminal('old')
+  remote.grant(next)
+  await settled()
+  creating.resolve()
+  await settled()
+  expect(late.terminal.dispose).toHaveBeenCalledTimes(1)
+  expect(grant.output.locked).toBe(false)
+  expect(next.output.locked).toBe(true)
+  expect(doc.activeElement).toBe(outside)
+  terminals.leaveFollowing()
+  await session.close()
+  outside.blur()
+})
+
+test('the local display answers through its early binding and late exits cannot close a reused ID', async () => {
+  const { terminals, requests, open } = boot()
+  const screens: ReturnType<typeof display>[] = []
+  openTerminal.mockImplementation(async (mount, callbacks) => {
+    const screen = display(mount, callbacks)
+    screens.push(screen)
+    return screen.terminal
+  })
+  const opening = terminals.open()
+  await settled()
+  const request = requests[0]!
+  const screen = screens[0]!
+  const answers: Uint8Array[] = []
+  expect(request.callbacks.title).toBe('Terminal 1')
+  request.callbacks.bindReply!(async (bytes) => {
+    answers.push(bytes)
+  })
+  screen.route({ bytes: encode('held'), origin: 'input' })
+  screen.route({ bytes: reply, origin: 'reply' })
+  expect(request.io.sent).toEqual([])
+  expect(answers).toEqual([reply])
+  await request.open()
+  await opening
+  expect(request.io.sent).toEqual(['held'])
+  terminals.disposeWindows()
+  terminals.newBoot(BOOT_ID)
+  const next = terminals.open()
+  await settled()
+  expect(open).toEqual(['terminal-1'])
+  request.callbacks.onExited()
+  screen.route({ bytes: reply, origin: 'reply' })
+  expect(answers).toEqual([reply])
+  expect(open).toEqual(['terminal-1'])
+  await requests[1]!.open()
+  expect(await next).toBe('terminal-1')
+  terminals.disposeWindows()
+})
+
+test.each([true, false])(
+  'a detached replay waits for a new presentation (console %s)',
+  async (console) => {
+    const h = await mirrorHost(console)
+    const screen = h.screens.at(-1)!
+    h.grant.push()
+    await screen.shown.promise
+    h.detach()
+    screen.release.resolve()
+    await settled()
+    expect(h.terminals.shell).toBe(Ready)
+    expect(screen.mount.inert).toBe(false)
+    expect(screen.terminal.focus).not.toHaveBeenCalled()
+    h.attach()
+    expect(h.doc.activeElement).toBe(screen.field)
+    expect(h.grant.writes).toBeEmpty()
+    await h.session.close()
+  },
+)

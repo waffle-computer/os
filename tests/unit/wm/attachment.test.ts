@@ -26,7 +26,7 @@ function present(h: ViewHarness, output: WmOutput = h.output) {
   return { keys, abort }
 }
 
-function newTerminal(h: ViewHarness) {
+function newTerminal(h: Pick<ViewHarness, 'doc'>) {
   const press = { code: 'Enter', key: 'Enter', altKey: true, shiftKey: true }
   h.doc.body.dispatchEvent(new FakeEvent('keydown', press))
   h.doc.body.dispatchEvent(new FakeEvent('keyup', press))
@@ -388,5 +388,25 @@ test('the old exit can finish after the same client node has joined a new frame'
   exit.finish()
   expect(old.parentElement).toBeNull()
   expect(frame.contains(mount)).toBe(true)
+  h.abort.abort()
+})
+
+test('the shortcut uses its document’s output and respects availability across attachments', () => {
+  const h = createViews()
+  const requests: string[] = []
+  h.openTerminal = (id) => requests.push(id)
+  h.views.setNewTerminalAvailable(false)
+  const doc = new FakeDocument()
+  const id = 'secondary'
+  h.engine.run([{ kind: Cmd.AttachOutput, id, viewport: DEFAULT_VIEWPORT }])
+  const output = h.views.attachOutput(id, element(doc.body), h.abort.signal)
+  output.present({ ...defaultWindowParts, pageKeys: true, footer: fakeFooter(h) }, h.abort.signal)
+  newTerminal({ doc })
+  newTerminal(h)
+  expect(requests).toEqual([])
+  h.views.setNewTerminalAvailable(true)
+  newTerminal({ doc })
+  newTerminal(h)
+  expect(requests).toEqual([id, MAIN_OUTPUT])
   h.abort.abort()
 })

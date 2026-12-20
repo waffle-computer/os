@@ -2,7 +2,7 @@ import { Controls } from './controls'
 import type { LauncherBuilder, LauncherModel } from './parts'
 import type { CommandHandler, KeymapEntry } from '@shaulavo/hotkeys'
 import { LayerKind, type CardLookValue, type LayerEntry, type LayoutModeValue } from '../../wm'
-import { bindModeLayer } from './ui'
+import { bindModeLayer, localBoot } from './ui'
 import type { ShellWm } from './wm'
 
 export const LAUNCHER_LAYER = 'launcher'
@@ -101,7 +101,6 @@ export class Launcher {
     this.element.tabIndex = -1
     this.#bindKeys(this.element, signal)
     wm.views.registerLayerElement(LAUNCHER_LAYER, this.element, signal)
-    const live = (state: LauncherModel) => state.live
     const item = (
       button: HTMLButtonElement,
       run: () => void,
@@ -109,15 +108,17 @@ export class Launcher {
     ) =>
       refs.add(
         button,
-        () => this.#run(run),
+        () => this.#run(run, available),
         available,
         () => menuItem(button),
       )
     refs.mount(build, {
-      newTerminal: (button) => item(button, actions.newTerminal, live),
+      newTerminal: (button) =>
+        item(button, actions.newTerminal, (state) => state.newTerminalAvailable),
       openDesktop: (button) =>
         item(button, actions.openDesktop, (state) => state.live && !state.phone),
-      toggleConsole: (button) => item(button, actions.toggleConsole),
+      toggleConsole: (button) =>
+        item(button, actions.toggleConsole, (state) => state.consoleAvailable),
       setLayout: (button, layout) =>
         item(
           button,
@@ -130,8 +131,8 @@ export class Launcher {
           () => actions.setCardLook(look),
           (state) => state.phone,
         ),
-      reboot: (button) => item(button, actions.reboot, live),
-      powerOff: (button) => item(button, actions.powerOff, live),
+      reboot: (button) => item(button, actions.reboot, localBoot),
+      powerOff: (button) => item(button, actions.powerOff, localBoot),
     })
   }
 
@@ -173,11 +174,11 @@ export class Launcher {
    * already focused the window that was focused when it opened; with none, focus leaves the menu.
    */
   dismissed(): void {
-    if (this.#signal.aborted) return
+    if (this.#signal.aborted || this.element.hidden) return
     this.element.removeAttribute(OPEN_ATTRIBUTE)
     this.element.hidden = true
-    this.#actions.openChanged(false)
     this.#releaseFocus()
+    if (!this.#signal.aborted) this.#actions.openChanged(false)
   }
 
   #releaseFocus(): void {
@@ -185,11 +186,12 @@ export class Launcher {
     if (active && this.element.contains(active) && 'blur' in active) (active as HTMLElement).blur()
   }
 
-  #run(action: () => void): void {
+  #run(action: () => void, available?: (state: LauncherModel) => boolean): void {
     if (!this.open) return
     // The click already passed ref validation. Closing may unmount every menu item.
     this.hide()
-    if (!this.#signal.aborted) action()
+    if (this.#signal.aborted || !this.#actions.active()) return
+    if (!available || available(this.#items.model)) action()
   }
 
   /** Arrow keys, Home and End move between items while a bound button has focus. */

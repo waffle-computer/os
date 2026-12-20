@@ -2,7 +2,7 @@ import { expect } from '@playwright/test'
 import { navigate } from './navigation'
 import { runLiveReplacement } from './live-replacement'
 import { promptConsumer, shellConsumer, switchPrompts } from './prompt-consumer'
-import { current, open, ready, screen, test } from './workspace'
+import { current, mirrorReady, open, ready, screen, test } from './workspace'
 import { ShellMode } from '../../src/wm'
 import { Phase } from '../../src/ui'
 import { command, submit } from './console'
@@ -136,11 +136,15 @@ test('a detached follower takes over once and resumes the shell it already start
   const other = await page.context().newPage()
   await shellConsumer(other)
   await navigate(other, '/')
-  await expect(other.getByRole('status')).toContainText('another tab', { timeout: 60_000 })
+  await mirrorReady(other)
   const session = await current(other)
   expect(await session.evaluate((s) => s.state.phase)).toBe(Phase.Following)
   await other.getByRole('button', { name: 'Detach shell' }).click()
   await page.close()
+  // The previous leader's prompt is visible until the detached follower starts its own boot.
+  await expect
+    .poll(() => session.evaluate((s) => s.state.phase), { timeout: 60_000 })
+    .toBe(Phase.Ready)
   await expect.poll(() => screen(other), { timeout: 60_000 }).toMatch(/~ \$$/)
   const first = await session.evaluate((s) => s.state.bootId)
   expect(first).toBeDefined()

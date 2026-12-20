@@ -59,12 +59,7 @@ export class TerminalClosures {
     this.#next = undefined
   }
 
-  async open(
-    boot: BootedSystem,
-    geometry: TerminalGeometry,
-    canOpen: () => boolean,
-    cancelled?: () => boolean,
-  ) {
+  async open(boot: BootedSystem, geometry: TerminalGeometry, canOpen: () => boolean) {
     while (canOpen()) {
       // An exit can arrive between the kernel refusing the request and ready rejecting.
       const closing = this.#next?.promise
@@ -73,11 +68,10 @@ export class TerminalClosures {
         return { tty, ready: await tty.ready }
       } catch (error) {
         tty.close()
-        if (!canOpen() || cancelled?.()) return null
+        if (!canOpen()) return null
         const next = closing ?? this.#next?.promise
         if (errno(error) !== WasiErrno.ENOSPC || !next) throw error
         await next
-        if (cancelled?.()) return null
       }
     }
     return null

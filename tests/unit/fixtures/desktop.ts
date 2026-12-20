@@ -1,0 +1,83 @@
+import { expect, spyOn } from 'bun:test'
+import type { Session } from '../../../src/session/session'
+import { FieldEvent } from '../../../src/terminal/typing'
+import { SessionStart } from '../../../src/ui/session-start'
+import { SHELL_QUERY_PARAM } from '../../../src/ui/shell/mode'
+import { ShellMode } from '../../../src/wm'
+import { FakeDocument, FakeEvent } from '../wm/fake-dom'
+
+export const Scenario = {
+  Reboot: 'connecting before the shutdown announcement keeps Boot until a fresh reboot',
+  Fresh: 'connecting to a new session boots once with its initial typing',
+  Boot: 'connecting after shutdown discards typing before Boot',
+  Retry: 'connecting after shutdown discards typing before Retry',
+} as const
+
+/** The elements in index.html, with layout and painting held still. */
+export function desktopPage() {
+  const doc = new FakeDocument()
+  const main = doc.createElement('main')
+  const stage = doc.createElement('div')
+  Object.assign(stage.style, { getPropertyPriority: () => '' })
+  const console = doc.createElement('div')
+  const terminal = doc.createElement('div')
+  const keys = doc.createElement('div')
+  const status = doc.createElement('div')
+  doc.body.append(main)
+  main.append(stage, keys, status)
+  stage.append(console)
+  console.append(terminal)
+  const elements = new Map(
+    Object.entries({
+      main,
+      '#desktop-stage': stage,
+      '#console': console,
+      '#terminal': terminal,
+      '#keys': keys,
+      '[role="status"]': status,
+    }),
+  )
+  Object.assign(doc, {
+    querySelectorAll: () => [],
+    querySelector: (selector: string) => elements.get(selector),
+  })
+  const window = Object.assign(doc.defaultView, {
+    dispatchEvent: () => true,
+    innerWidth: 960,
+    innerHeight: 640,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+  })
+  class ResizeObserver {
+    observe() {}
+    disconnect() {}
+  }
+  const location = new URL('https://example.test/')
+  location.searchParams.set(SHELL_QUERY_PARAM, ShellMode.Console)
+  Object.assign(globalThis, { document: doc, window, ResizeObserver, location })
+  return {
+    status,
+    type(text: string) {
+      const field = terminal.querySelector('textarea')!
+      field.value = text
+      expect(field.dispatchEvent(new FakeEvent(FieldEvent.Input))).toBe(true)
+    },
+    button: () =>
+      main.findFirst((el) => el.dataset.confirmId !== undefined)?.querySelector('button'),
+  }
+}
+
+/** Keep the browser module pending while the console takes typing. */
+export async function startConsole(loaded: Promise<Session>) {
+  const open = SessionStart.prototype.open
+  const opening = Promise.withResolvers<{ connected: Promise<void> }>()
+  using startup = spyOn(SessionStart.prototype, 'open')
+  startup.mockImplementation(function (this: SessionStart) {
+    const connected = open.call(this, () => loaded)
+    opening.resolve({ connected })
+    return connected
+  })
+  await import('../../../src/main')
+  return await opening.promise
+}

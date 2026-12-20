@@ -1,3 +1,4 @@
+import { Phase } from '../session/state'
 import { FailedLoad } from '../session/load'
 import type { Session } from '../session/session'
 import { checkContext, describe, sentences } from '../session/storage'
@@ -69,7 +70,15 @@ export class SessionStart {
 }
 
 type PageHooks = Required<
-  Pick<Session, 'onPrimaryExited' | 'onOutputError' | 'onSaveError' | 'onStopping' | 'onChange'>
+  Pick<
+    Session,
+    | 'onBeforeLocalConsole'
+    | 'onPrimaryExited'
+    | 'onOutputError'
+    | 'onSaveError'
+    | 'onStopping'
+    | 'onChange'
+  >
 >
 
 /** Connect once per page. Keep the output sink and stopping callback through the final drain. */
@@ -100,7 +109,8 @@ export function connectSession(
   doc.addEventListener(
     'visibilitychange',
     () => {
-      if (doc.hidden && !session.state.closing) void session.checkpoint()
+      if (doc.hidden && session.state.phase === Phase.Ready && !session.state.closing)
+        void session.checkpoint()
     },
     { signal },
   )

@@ -1,12 +1,22 @@
 import { expect, type CDPSession, type Page } from '@playwright/test'
 import { LayoutMode, ShellMode, type LayoutModeValue } from '../../src/wm'
-import { rendered, submit } from './console'
+import { command, rendered, submit } from './console'
 import { FIRST_TERMINAL, rectOf, windowFrame } from './desktop'
 import { expectNoDrag, take } from './drag'
 import { cross, preview } from './desktop-crossing'
-import { current, open, screen, SESSION_MODULE, test } from './workspace'
+import {
+  current,
+  follower,
+  mirrorReady,
+  open,
+  screen,
+  SESSION_MODULE,
+  shellUrl,
+  test,
+} from './workspace'
 
 const Desktop = { Main: 'Main desktop', Second: 'Desktop 2' } as const
+const emptyAction = (page: Page) => page.locator('.wos-desktop-hint button')
 const chooser = (page: Page) => page.getByRole('combobox', { name: 'Move to…' })
 const mounts = (page: Page) => page.locator('.wos-terminal-mount[data-terminal-id]')
 const layout = (page: Page, mode: LayoutModeValue) =>
@@ -128,6 +138,75 @@ test('Move to… keeps one running Bash before either desktop has pointer coordi
   expect(await session.evaluate((original, live) => original === live, await current(page))).toBe(
     true,
   )
+})
+
+async function followShell(page: Page) {
+  const pid = await startShell(page)
+  const main = await follower(page, shellUrl('/', ShellMode.Desktop))
+  await expect(windowFrame(main, FIRST_TERMINAL)).toBeVisible()
+  const toggle = main.getByRole('button', { name: 'Console', exact: true })
+  if ((await toggle.getAttribute('aria-pressed')) === 'true') await toggle.click()
+  await mirrorReady(main)
+  await expect.poll(() => screen(main)).toContain(`PID${pid}\n~ $`)
+  const session = await current(main)
+  const grant = await session.evaluateHandle((s) => {
+    const offer = s.mirrors!.extras[0]!
+    return () => s.mirrors?.extras.includes(offer) ?? false
+  })
+  await main.setViewportSize({ width: 960, height: 1160 })
+  const second = await secondDesktop(main)
+  await second.setViewportSize({ width: 1760, height: 720 })
+  await rendered(second)
+  await expect(second.getByRole('button', { name: '+ Term' })).toBeDisabled()
+  await expect(emptyAction(second)).toBeDisabled()
+  return { pid, main, second, currentGrant: () => grant.evaluate((live) => live()) }
+}
+
+test('a follower moves the same grant to a second desktop and recovers it on close', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const { pid, main, second, currentGrant } = await followShell(page)
+  await chooser(main).selectOption({ label: Desktop.Second })
+  await expectTerminal(second, main)
+  await expect(emptyAction(main)).toBeDisabled()
+  await main.bringToFront()
+  await submit(main, 'echo stale >>~/stray')
+  await second.bringToFront()
+  await second.keyboard.press('Alt+Shift+Enter')
+  await checkInput(main, second, pid, 1)
+  await expect(mounts(second)).toHaveCount(1)
+  expect(await currentGrant()).toBe(true)
+  await second.close()
+  await expectTerminal(main)
+  await mirrorReady(main)
+  expect(await currentGrant()).toBe(true)
+  await checkInput(main, main, pid, 2)
+  await command(page, 'test ! -e ~/stray && echo $mark-$$-$n', `live-${pid}-2`)
+})
+
+test('dragging then dismissing a follower window retires only its grant', async ({
+  page,
+  browserName,
+}) => {
+  test.skip(browserName !== 'chromium', 'Requires trusted outside release and screen coordinates.')
+  test.setTimeout(180_000)
+  const { pid, main, second, currentGrant } = await followShell(page)
+  await cross(main, second, { x: 1080, y: 150 })
+  await expectTerminal(second, main)
+  await checkInput(main, second, pid, 1)
+  expect(await currentGrant()).toBe(true)
+  await windowFrame(second, FIRST_TERMINAL).getByRole('button', { name: 'Close window' }).click()
+  await expect(mounts(second)).toHaveCount(0)
+  await expect(main.locator('#console')).toBeVisible()
+  await mirrorReady(main)
+  expect(await currentGrant()).toBe(false)
+  await second.bringToFront()
+  await submit(second, 'echo stale >>~/stray')
+  await second.close()
+  await expect(mounts(main)).toHaveCount(0)
+  await command(main, 'test ! -e ~/stray && echo panel', 'panel')
+  await checkInput(page, page, pid, 2)
 })
 
 test('a blocked popup can retry and an uncalibrated outside release leaves Bash in place', async ({

@@ -1,6 +1,7 @@
 import { isPasteShortcut } from './key-input'
 
 export const FieldEvent = {
+  Blur: 'blur',
   KeyDown: 'keydown',
   KeyUp: 'keyup',
   Paste: 'paste',
@@ -23,6 +24,15 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   let pastePending = false
   let cancelledPaste = false
   let cancelledComposition = false
+  // A compositionend can leave Ghostty waiting for a final input event
+  // even when the textarea is empty. Only blur proves that edit retired.
+  let composedSinceBlur = false
+
+  function onBlur() {
+    pressed.clear()
+    composedSinceBlur = false
+  }
+  field.addEventListener(FieldEvent.Blur, onBlur, options)
 
   field.addEventListener(
     FieldEvent.KeyDown,
@@ -37,8 +47,7 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
   field.addEventListener(
     FieldEvent.KeyUp,
     (event) => {
-      pressed.delete(event.code)
-      if (!enabled()) decline(event)
+      if (!pressed.delete(event.code) || !enabled()) decline(event)
     },
     options,
   )
@@ -55,7 +64,8 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     FieldEvent.CompositionStart,
     (event) => {
       cancelledComposition = !enabled()
-      if (cancelledComposition) decline(event)
+      if (cancelledComposition) return decline(event)
+      composedSinceBlur = true
     },
     options,
   )
@@ -69,8 +79,8 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
     options,
   )
   const edit = (event: InputEvent) => {
-    const composing = event.isComposing || event.inputType?.includes('Composition')
-    if (enabled() && !(composing && cancelledComposition)) return
+    const compositionEdit = event.isComposing || event.inputType?.includes('Composition')
+    if (enabled() && !(compositionEdit && cancelledComposition)) return
     decline(event)
     if (event.type === FieldEvent.Input) field.value = ''
   }
@@ -79,11 +89,14 @@ export function bindTyping(field: HTMLTextAreaElement, enabled: () => boolean) {
 
   return {
     signal: listeners.signal,
-    retire() {
+    retire({ keepIdleFocus = false } = {}) {
+      // Blur also interrupts Ghostty's composition and releases held keys.
+      // Finish that work while the outgoing input route is still disabled.
+      const blur = !keepIdleFocus || composedSinceBlur || pressed.size > 0 || field.value !== ''
       pressed.clear()
       cancelledPaste ||= pastePending
       cancelledComposition = true
-      field.blur()
+      if (blur) field.blur()
     },
     dispose: () => listeners.abort(),
   }

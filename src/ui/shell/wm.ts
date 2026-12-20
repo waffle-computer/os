@@ -44,6 +44,8 @@ export interface TerminalWindowOptions {
   readonly title: string
   readonly mount: HTMLElement
   readonly output: string
+  /** Defaults to true. */
+  readonly focus?: boolean
 }
 
 const COARSE_POINTER_QUERY = '(any-pointer: coarse)'
@@ -167,7 +169,15 @@ export class ShellWm {
     this.engine.run([{ kind: WmCommandKind.SetViewport, output: MAIN_OUTPUT, viewport }])
   }
 
-  /** Registers the terminal's mount, then adds and focuses its window. */
+  setNewTerminalAvailable(available: boolean): void {
+    this.views.setNewTerminalAvailable(available)
+  }
+
+  setConsoleAvailable(available: boolean): void {
+    this.engine.run([{ kind: WmCommandKind.SetConsoleAvailable, available }])
+  }
+
+  /** Registers the terminal's mount before adding its window. */
   addTerminal(options: TerminalWindowOptions): void {
     this.views.registerMount(options.id, options.mount)
     const ordinal = options.id.startsWith(TERMINAL_ID_PREFIX)
@@ -181,7 +191,7 @@ export class ShellWm {
         output: options.output,
         restoreKey: `${TERMINAL_RESTORE_PREFIX}${ordinal}`,
         title: options.title,
-        focus: true,
+        focus: options.focus,
       },
     ])
     this.engine.frame.flush()

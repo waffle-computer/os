@@ -1,6 +1,11 @@
 import { errno } from '../session/disk'
-import type { ManagedTerminalPort, Session } from '../session/session'
-import { ShellReadiness } from '../session/shell-startup'
+import type {
+  ManagedTerminalPort,
+  MirroredTerminalOffer,
+  MirrorSet,
+  Session,
+} from '../session/session'
+import { ShellReadiness, type ShellSignal } from '../session/shell-startup'
 import { Phase } from '../session/state'
 import { describe, sentences } from '../session/storage'
 import { WasiErrno } from '../session/terminal-io'
@@ -11,6 +16,7 @@ import { terminalMount, TerminalTransfers, type TerminalClient } from './termina
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
 import { EarlyInput, type InputSink } from './early-input'
+import { focusReplayedConsole } from './replay-focus'
 import type { ShellWm } from './shell/wm'
 
 const TERMINAL_ID_PREFIX = 'terminal-'
@@ -25,13 +31,15 @@ function refusal(number: number, reason?: string, code?: unknown): string {
 }
 
 /**
- * A terminal window, from the moment it is asked for. Its view and then its port come later; until
- * the port does, what is typed into it waits in `early`, and goes with the window if it closes.
+ * Only local windows have an early queue. A mirror takes input once its own replay completes.
  */
 interface TerminalWindow extends TerminalClient {
-  readonly number: number
-  readonly early: EarlyInput
-  port: ManagedTerminalPort | undefined
+  readonly title: string
+  readonly number?: number
+  readonly early?: EarlyInput
+  readonly offer?: MirroredTerminalOffer
+  port?: Pick<ManagedTerminalPort, 'io' | 'close'>
+  reply?: InputSink
   readonly bootId: number | undefined
 }
 
@@ -42,10 +50,14 @@ export interface ConsoleOptions {
   readonly session: () => Session | undefined
   /** Where typing on the console goes while it stands in for a shell with no terminal yet. */
   readonly standIn: () => InputSink | undefined
+  readonly mirror: () => ShellSignal | undefined
   readonly controlChanged: (armed: boolean) => void
 }
 
-export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn'> {
+export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn' | 'mirror'> {
+  readonly consoleMount: HTMLElement
+  readonly binding: () => AbortSignal | undefined
+  readonly hasPrompt: () => boolean
   readonly document: Document
   readonly wm: ShellWm
   /** What the console took before this boot's first shell had a terminal. */
@@ -71,10 +83,33 @@ function isLive(session: Session, bootId: number | undefined): boolean {
 export async function openConsole(mount: HTMLElement, options: ConsoleOptions): Promise<View> {
   const listeners = new AbortController()
   const { signal } = listeners
-  const inputEnabled = () => !signal.aborted && (options.inputEnabled?.() ?? true)
   const live = () => (signal.aborted ? undefined : options.session())
-  const attached = () => live()?.state.phase === Phase.Ready && Boolean(live()?.attached)
+  const target = () => {
+    if (signal.aborted) return
+    const session = live()
+    if (session?.state.phase !== Phase.Following) return options
+    const mirror = options.mirror()
+    if (mirror?.readiness === ShellReadiness.Ready && session.mirrors?.console === mirror)
+      return mirror
+  }
+  const inputEnabled = () => Boolean(target()) && (options.inputEnabled?.() ?? true)
+  const attached = () => {
+    const session = live()
+    if (session?.state.phase === Phase.Following) return Boolean(target())
+    return (
+      !signal.aborted &&
+      (Boolean(options.standIn()) || (session?.state.phase === Phase.Ready && session.attached))
+    )
+  }
   const own: InputSink = (bytes) => live()?.writeInput(bytes) ?? Promise.resolve()
+  const writeInput: InputSink = (bytes) => {
+    const source = target()
+    if (!source) return Promise.resolve()
+    const sink = source === options ? (options.standIn() ?? own) : own
+    return sink(bytes).catch((error: unknown) => {
+      if (source === target()) throw error
+    })
+  }
   let view: View | undefined
   try {
     // Padding presses must not blur the input while the console is opening.
@@ -90,11 +125,12 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
       styles: options.styles,
       inputEnabled,
       resize: (cols, rows) => live()?.resize(cols, rows),
-      attached: () => !signal.aborted && (Boolean(options.standIn()) || attached()),
-      writeInput: (bytes) => (options.standIn() ?? own)(bytes),
+      attached,
+      canReply: () => live()?.state.phase !== Phase.Following && Boolean(live()?.attached),
+      writeInput,
       writeReply: (bytes) => live()?.writeReply(bytes) ?? Promise.resolve(),
       controlChanged: (armed) => {
-        if (inputEnabled()) options.controlChanged(armed)
+        if (!signal.aborted && (!armed || inputEnabled())) options.controlChanged(armed)
       },
       report: (error) => view?.notice(describe(error)),
     })
@@ -139,6 +175,10 @@ export class Terminals {
   readonly #returnedNumbers: number[] = []
   /** The boot whose terminals these are, until it stops. */
   #bootId: number | undefined
+  #mirrors?: MirrorSet
+  #selected?: View
+  #consoleTarget?: KeyTarget
+  #replayFocus?: AbortController
   #first: EarlyInput | undefined
   /**
    * The boot's first terminal window, from when it takes the keyboard until the console comes in
@@ -154,13 +194,17 @@ export class Terminals {
 
   constructor(console: View, options: TerminalsOptions) {
     this.console = console
-    this.transfers = new TerminalTransfers(options.wm, this.#windows, () => this.#admitted())
+    this.transfers = new TerminalTransfers(options.wm, this.#windows, (id) => {
+      const term = this.#windows.get(id)
+      return this.#admitted() && Boolean(term && (!term.offer || this.#readyMirror(term)))
+    })
     this.#options = options
     this.#first = options.first
   }
 
   /** Retain the opened terminals and their output sinks while no presentation owns input. */
   setInputEnabled(enabled: boolean): void {
+    if (!enabled) this.#replayFocus?.abort()
     this.#inputEnabled = enabled
     this.console.setInputEnabled(enabled)
     for (const term of this.#windows.values()) {
@@ -182,9 +226,29 @@ export class Terminals {
     const term = this.#windows.get(id)
     if (!term) return false
     const input = term.view ?? term.field
-    if (takeFocus && !term.placeholder && this.#admitted()) input?.focus()
+    const eligible = !term.offer || this.#mirrorInput(term)
+    if (takeFocus && !term.placeholder && this.#admitted() && eligible) input?.focus()
     this.#recent = [id].concat(this.#recent.filter((other) => other !== id))
     return true
+  }
+
+  /** An automatic selection change must leave prompts and outside editors alone. */
+  canFocus(doc = this.#options.document, explicit = false): boolean {
+    if (!this.#admitted() || this.#options.hasPrompt()) return false
+    if (explicit) return true
+    const active = doc.activeElement
+    if (!active || active === doc.body || this.#options.consoleMount.contains(active)) return true
+    for (const term of this.#windows.values()) {
+      if (term.mount.contains(active)) return true
+    }
+    return false
+  }
+
+  restoreMirrorFocus(): void {
+    this.#replayFocus?.abort()
+    if (this.#options.session()?.state.phase !== Phase.Following || !this.canFocus()) return
+    this.checkShell()
+    this.keyTarget(this.#options.wm.engine.focusedId)?.focus()
   }
 
   bindBackdrop(stage: HTMLElement, signal: AbortSignal): void {
@@ -198,7 +262,19 @@ export class Terminals {
 
   /** Where the touch keys go: like `visible`, but a window still opening takes them itself. */
   keyTarget(focusedId: string | null): KeyTarget | undefined {
-    const term = this.#windowInView(focusedId)
+    const following = this.#options.session()?.state.phase === Phase.Following
+    if (following && !this.#admitted()) return
+    if (this.#options.consoleInFront()) {
+      if (!following) return this.console
+      if (
+        this.mirrorConsole?.readiness === ShellReadiness.Ready &&
+        !this.#options.consoleMount.inert
+      )
+        return this.#consoleTarget
+      return
+    }
+    const term = following ? this.#focused(focusedId) : this.#windowInView(focusedId)
+    if (following && (!term || !this.#mirrorInput(term))) return
     if (
       term &&
       (term.move || term.placeholder || term.mount.ownerDocument !== this.#options.document)
@@ -228,8 +304,10 @@ export class Terminals {
   /** Looks again at the terminal in view: another one is, or its shell got further. */
   checkShell(): void {
     const session = this.#options.session()
-    if (!session || !isLive(session, this.#bootId)) return
-    const shell = this.#shellInView(session)
+    if (!session) return
+    const following = session.state.phase === Phase.Following
+    if (!following && !isLive(session, this.#bootId)) return
+    const shell = following ? this.#mirrorReadiness() : this.#shellInView(session)
     if (shell === this.#shell) return
     this.#shell = shell
     this.#options.shellChanged(shell)
@@ -246,6 +324,153 @@ export class Terminals {
     const term = focused ?? this.#latest()
     if (!term) return ShellReadiness.Ended
     return term.port?.io.readiness ?? ShellReadiness.Starting
+  }
+
+  get mirrorConsole(): ShellSignal | undefined {
+    const signal = this.#mirrors?.console
+    if (
+      signal &&
+      signal === this.#options.session()?.mirrors?.console &&
+      this.#options.consoleInFront()
+    )
+      return signal
+  }
+
+  #mirrorReadiness(): ShellReadiness {
+    const signal = this.mirrorConsole
+    const focus = this.#options.consoleInFront()
+      ? undefined
+      : this.#focused(this.#options.wm.engine.focusedId)
+    const view = signal ? this.console : focus?.view
+    if (this.#selected !== view) {
+      this.#replayFocus?.abort()
+      this.#selected?.keys.reset()
+      this.#selected = view
+    }
+    if (signal) return signal.readiness
+    if (!focus || !this.#currentMirror(focus)) return ShellReadiness.Ended
+    return focus.port?.io.readiness ?? ShellReadiness.Starting
+  }
+
+  #currentMirror(term: TerminalWindow): boolean {
+    const session = this.#options.session()
+    if (!term.offer || session?.state.phase !== Phase.Following) return false
+    return this.#owns(term) && Boolean(session.mirrors?.extras.includes(term.offer))
+  }
+
+  #readyMirror(term: TerminalWindow): boolean {
+    return this.#currentMirror(term) && term.port?.io.readiness === ShellReadiness.Ready
+  }
+
+  #mirrorInput(term: TerminalWindow): boolean {
+    return (
+      this.#readyMirror(term) &&
+      this.#options.wm.engine.focusedId === term.id &&
+      !this.#options.consoleInFront()
+    )
+  }
+
+  /** The snapshot is authoritative, even when the phase and share IDs have not changed. */
+  follow(mirrors: MirrorSet | undefined, preferConsole: boolean): void {
+    this.forgetFirst()
+    const { wm } = this.#options
+    const prior = this.#mirrors
+    this.#mirrors = mirrors
+    if (!prior || prior.console !== mirrors?.console) this.#bindConsole(mirrors?.console)
+    wm.setConsoleAvailable(Boolean(mirrors?.console))
+    const pending = new Set(mirrors?.extras)
+    for (const term of this.#windows.values()) {
+      if (!term.offer || !pending.delete(term.offer)) this.#remove(term)
+    }
+    const keptConsole = mirrors?.console && prior?.console === mirrors.console
+    let focus = !this.#windows.size && !keptConsole && !(preferConsole && mirrors?.console)
+    for (const offer of pending) {
+      const term = this.#add(
+        { offer, title: offer.title },
+        MAIN_OUTPUT,
+        this.#options.document,
+        focus,
+      )
+      focus = false
+      void this.#start(this.#options.session()!, term).catch((error: unknown) => {
+        if (!this.#currentMirror(term)) return
+        offer.close()
+        this.#remove(term)
+        this.#options.report(describe(error))
+      })
+    }
+    wm.engine.frame.flush()
+    this.checkShell()
+  }
+
+  #releaseConsole(): void {
+    this.#replayFocus?.abort()
+    this.#consoleTarget = undefined
+    // Promotion reuses the same field. Firefox can defer a blur until after
+    // the new boot focuses it, leaving the first command addressed to the body.
+    this.#retireEdits(this.console, this.#options.session()?.state.phase === Phase.Booting)
+  }
+
+  #retireEdits(view: View, keepIdleFocus = false): void {
+    view.setInputEnabled(false, { keepIdleFocus })
+    if (this.#inputEnabled) view.setInputEnabled(true)
+  }
+
+  #bindConsole(signal?: ShellSignal): void {
+    this.#releaseConsole()
+    const { consoleMount } = this.#options
+    consoleMount.inert = true
+    if (!signal) return
+    const target = {
+      mount: consoleMount,
+      grant: signal,
+      focus: this.console.focus,
+      keys: this.console.keys,
+    }
+    this.#consoleTarget = target
+    void signal.ready.then(() => {
+      const current = () =>
+        this.#consoleTarget === target &&
+        this.#options.session()?.state.phase === Phase.Following &&
+        this.#options.session()?.mirrors?.console === signal
+      if (!current()) return
+      consoleMount.inert = signal.readiness !== ShellReadiness.Ready
+      this.checkShell()
+      // The page owns replay even without a presentation. Only an active binding may focus.
+      const { binding, wm } = this.#options
+      const active = binding()
+      if (
+        !active ||
+        active.aborted ||
+        !current() ||
+        !this.canFocus() ||
+        this.mirrorConsole !== signal ||
+        consoleMount.inert
+      )
+        return
+      const { layers } = wm.engine
+      const eligible = () =>
+        active === binding() &&
+        !active.aborted &&
+        current() &&
+        this.canFocus() &&
+        this.mirrorConsole === signal &&
+        signal.readiness === ShellReadiness.Ready &&
+        !layers.length &&
+        wm.engine.layers === layers
+      this.#replayFocus?.abort()
+      this.#replayFocus = new AbortController()
+      focusReplayedConsole(consoleMount, active, eligible, this.console.focus, this.#replayFocus)
+    })
+  }
+
+  leaveFollowing(): void {
+    this.#mirrors = undefined
+    this.#selected = undefined
+    this.#releaseConsole()
+    this.#options.consoleMount.inert = false
+    this.disposeWindows()
+    this.#options.wm.setConsoleAvailable(true)
   }
 
   /** A new boot: window numbers restart, so every boot opens Terminal 1 first. */
@@ -339,7 +564,9 @@ export class Terminals {
     // The console keeps writing to `early` while the window takes the keyboard from it.
     const doc = this.#document(output)
     if (!doc) return null
-    const term = this.#add(early, output, doc)
+    const number = this.#returnedNumbers.pop() ?? this.#nextNumber++
+    const title = `${TERMINAL_TITLE_PREFIX}${number}`
+    const term = this.#add({ early, number, title }, output, doc, true)
     if (first) this.#standFor(term)
     try {
       await this.#start(session, term)
@@ -356,7 +583,7 @@ export class Terminals {
 
   /** The window's terminal could not open. A window already closed has nothing more to say. */
   #refused(term: TerminalWindow, reason?: string, code?: unknown): void {
-    if (!this.#owns(term)) return
+    if (!this.#owns(term) || term.number === undefined) return
     this.#remove(term)
     // The next request takes the lowest unused number. Other windows keep their titles.
     this.#returnedNumbers.push(term.number)
@@ -385,49 +612,58 @@ export class Terminals {
     return doc.hasFocus() && term.mount.contains(doc.activeElement)
   }
 
-  #add(early: EarlyInput, output: string, doc: Document): TerminalWindow {
-    const number = this.#returnedNumbers.pop() ?? this.#nextNumber++
+  #add(
+    source: Pick<TerminalWindow, 'title' | 'early' | 'number' | 'offer'>,
+    output: string,
+    doc: Document,
+    focus: boolean,
+  ): TerminalWindow {
     const id = `${TERMINAL_ID_PREFIX}${this.#nextId++}`
-    const title = `${TERMINAL_TITLE_PREFIX}${number}`
     const mount = terminalMount(doc, id)
-    const field = new EarlyField(
-      mount,
-      early,
-      () => this.#admitted() && !term.placeholder,
-      () => this.#acceptsEdit(term),
-    )
     const term: TerminalWindow = {
+      ...source,
       id,
-      number,
       mount,
-      early,
-      field,
+      field: undefined,
       view: undefined,
-      port: undefined,
       bootId: this.#bootId,
+    }
+    if (source.offer) mount.inert = true
+    if (source.early) {
+      term.field = new EarlyField(
+        mount,
+        source.early,
+        () => this.#admitted() && !term.placeholder,
+        () => this.#acceptsEdit(term),
+      )
     }
     this.#windows.set(id, term)
     this.#recent = this.#recent.concat(id)
-    this.#options.wm.addTerminal({ id, title, mount, output })
+    this.#options.wm.addTerminal({ id, title: term.title, mount, output, focus })
     this.checkShell()
     return term
   }
 
   /** Opens the window's view, then its terminal. A window closed meanwhile takes neither. */
   async #start(session: Session, term: TerminalWindow): Promise<void> {
-    const current = () => this.#owns(term) && isLive(session, term.bootId)
+    const current = () =>
+      term.offer ? this.#currentMirror(term) : this.#owns(term) && isLive(session, term.bootId)
+    const attached = () =>
+      term.offer ? this.#mirrorInput(term) : current() && (term.port?.io.attached ?? true)
     if (!current()) return this.#remove(term)
-    if (session.terminalOpenError) return this.#refused(term, session.terminalOpenError)
+    if (!term.offer && session.terminalOpenError)
+      return this.#refused(term, session.terminalOpenError)
     const view = await openTerminal(term.mount, {
       styles: this.#options.styles,
-      inputEnabled: () => current() && this.#admitted(),
+      inputEnabled: () => this.#admitted() && (term.offer ? this.#mirrorInput(term) : current()),
       acceptsEdit: () => this.#acceptsEdit(term),
       resize: (cols, rows) => {
         if (current()) term.port?.io.resize(cols, rows)
       },
-      attached: () => current() && (term.port?.io.attached ?? true),
+      attached,
+      canReply: () => this.#owns(term) && Boolean(term.reply),
       writeInput: (bytes) => this.#write(term, bytes),
-      writeReply: (bytes) => term.port?.io.reply(bytes) ?? Promise.resolve(),
+      writeReply: (bytes) => term.reply?.(bytes) ?? Promise.resolve(),
       controlChanged: (armed) => {
         if (current() && this.#admitted() && term.mount.ownerDocument === this.#options.document)
           this.#options.controlChanged(armed)
@@ -447,7 +683,35 @@ export class Terminals {
     this.transfers.recover(term)
     this.transfers.changed()
     if (!current()) return this.#remove(term)
+    if (term.offer) {
+      // A late composition commit can land in a replacement field without a new start.
+      this.#retireEdits(view)
+      const port = term.offer.open(geometryOf(view), view.write)
+      if (!port) return this.#remove(term)
+      term.port = port
+      void port.io.ready.then(() => {
+        if (!current()) return
+        term.mount.inert = port.io.readiness !== ShellReadiness.Ready
+        this.transfers.changed()
+        this.checkShell()
+        if (this.#selected === view && current()) this.restoreMirrorFocus()
+      })
+      return this.checkShell()
+    }
+    await this.#openLocal(session, term, view, current)
+  }
+
+  async #openLocal(
+    session: Session,
+    term: TerminalWindow,
+    view: View,
+    current: () => boolean,
+  ): Promise<void> {
     const port = await session.openExtraTerminal(geometryOf(view), {
+      title: term.title,
+      bindReply: (reply) => {
+        if (this.#owns(term)) term.reply = reply
+      },
       output: (bytes) => (this.#owns(term) ? view.write(bytes) : undefined),
       cancelled: () => !current(),
       onExited: () => this.#remove(term),
@@ -472,7 +736,7 @@ export class Terminals {
     const { cols, rows } = geometryOf(view)
     port.io.resize(cols, rows)
     void term.early
-      .deliver((bytes) => port.io.send(bytes))
+      ?.deliver((bytes) => port.io.send(bytes))
       .catch((error: unknown) => {
         if (current()) view.notice(describe(error))
       })
@@ -484,7 +748,8 @@ export class Terminals {
 
   #write(term: TerminalWindow, bytes: Uint8Array): Promise<void> {
     if (!this.#owns(term)) return Promise.resolve()
-    return term.port?.io.send(bytes) ?? term.early.write(bytes)
+    if (term.offer && (!this.#admitted() || !this.#mirrorInput(term))) return Promise.resolve()
+    return term.port?.io.send(bytes) ?? term.early?.write(bytes) ?? Promise.resolve()
   }
 
   /** The user closed the window: hang up its terminal, then remove it. */
@@ -492,6 +757,7 @@ export class Terminals {
     const term = this.#windows.get(id)
     if (!term || !this.#retire(term)) return
     try {
+      if (!term.port) term.offer?.close()
       await term.port?.close()
     } finally {
       this.#dispose(term)
@@ -500,12 +766,18 @@ export class Terminals {
 
   /** The session is stopping: every terminal window goes with it, and what was typed for them. */
   disposeWindows(): void {
+    this.#replayFocus?.abort()
     this.#bootId = undefined
     for (const term of Array.from(this.#windows.values())) this.#remove(term)
   }
 
   #remove(term: TerminalWindow): void {
-    if (this.#retire(term)) this.#dispose(term)
+    if (!this.#retire(term)) return
+    if (term.offer && term.port) {
+      void term.port.close().then(() => this.#dispose(term))
+      return
+    }
+    this.#dispose(term)
   }
 
   #retire(term: TerminalWindow): boolean {
@@ -517,7 +789,12 @@ export class Terminals {
     term.move?.owner.abort()
     term.field?.remove()
     if (this.#standIn === term) this.#standIn = undefined
-    term.early.discard()
+    term.reply = undefined
+    term.early?.discard()
+    if (term.offer) {
+      term.view?.setInputEnabled(false)
+      term.mount.inert = true
+    }
     if (term.port) term.port.io.output = undefined
     this.#recent = this.#recent.filter((other) => other !== term.id)
     this.#options.wm.removeWindow(term.id, term.mount)

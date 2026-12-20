@@ -1,0 +1,329 @@
+import type { BootedSystem } from '@waffle-os/runtime'
+import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
+import { notifySafely } from './announcer'
+import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from './host-control'
+import type { StartupOptions } from './shell-startup'
+import { describe } from './storage'
+import { TerminalClosures } from './terminal-closures'
+import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+import { TerminalShares, type LocalTerminal } from './terminal-shares'
+
+const CONSOLE_TTY = '/dev/console'
+
+export interface ManagedTerminalPort {
+  readonly tty: string
+  readonly generation: number
+  /** Takes input at once; `io.ready` says when the shell takes it. */
+  readonly io: TerminalIo
+  close(): Promise<void>
+}
+
+/** Only failures to start the shell carry a second argument. */
+type TerminalFailureHandler = (message: string, startup?: { readonly errno?: number }) => void
+
+type BindReply = (reply: TerminalIo['reply'] | undefined) => void
+
+interface TrackedTerminal extends LocalTerminal {
+  readonly key: string
+  readonly tty: string
+  readonly generation: number
+  readonly io: TerminalIo
+  bindReply?: BindReply
+  closed: boolean
+  drainPromise?: Promise<void>
+  onExited?: () => void
+  onFailed?: TerminalFailureHandler
+}
+
+function terminalKey(tty: string, generation: number): string {
+  return `${tty}#${generation}`
+}
+
+export interface ExtraTerminalCallbacks {
+  readonly output: OutputSink
+  readonly title?: string
+  /** Register only the display's answer path before the first read. Cleared on retirement. */
+  readonly bindReply?: BindReply
+  readonly onExited: () => void
+  readonly onFailed?: TerminalFailureHandler
+  readonly cancelled?: () => boolean
+}
+
+interface TerminalHost {
+  readonly canRequestTerminal: boolean
+  readonly terminalOpenError?: string
+  onPrimaryExited?: () => void
+  onOutputError?: (error: unknown) => void
+}
+
+/** All local masters for one boot, from allocation through the last init report and drain. */
+export class LocalTerminals {
+  private readonly shares = new TerminalShares()
+  private readonly terminals = new Map<string, TrackedTerminal>()
+  private readonly terminalClosures = new TerminalClosures()
+  private readonly terminalDrains = new Set<Promise<void>>()
+  private retired = false
+
+  constructor(
+    private readonly boot: BootedSystem,
+    private readonly hostControl: HostControlServer,
+    private readonly host: TerminalHost,
+    private readonly startup: StartupOptions,
+    private readonly shareTerminals: () => void,
+  ) {}
+
+  serve(lease: LeaderLease | undefined, serving: boolean): void {
+    this.shares.reconcile(lease, serving ? this.terminals.values() : undefined)
+  }
+
+  parkedChanged(): void {
+    for (const { io } of this.terminals.values()) io.parkedChanged()
+  }
+
+  cancelWaits(): void {
+    this.terminalClosures.clear()
+  }
+
+  async attachConsole(io: TerminalIo, current: () => boolean): Promise<void> {
+    const { boot, hostControl } = this
+    const shared = shareTerminal(boot.console)
+    const consoleReady = await shared.local.ready.catch((error: unknown) => {
+      shared.local.close()
+      throw error
+    })
+    if (!current()) {
+      shared.local.close()
+      throw new Error('Session ended before console attachment.')
+    }
+    const primaryEntry: TrackedTerminal = {
+      key: terminalKey(CONSOLE_TTY, consoleReady.generation),
+      tty: CONSOLE_TTY,
+      generation: consoleReady.generation,
+      primary: true,
+      shared,
+      opened: true,
+      io,
+      handshakeDone: true,
+      callerClosed: false,
+      closed: false,
+      onExited: () => this.host.onPrimaryExited?.(),
+    }
+    this.attachTerminal(primaryEntry)
+    hostControl.setBootContext({
+      initImageGeneration: boot.initImageGeneration,
+      consoleTty: CONSOLE_TTY,
+      consoleGeneration: consoleReady.generation,
+    })
+  }
+
+  private attachTerminal(entry: TrackedTerminal): void {
+    const { io, shared } = entry
+    this.terminals.set(entry.key, entry)
+    io.onError = (error) => this.handleTerminalOutputError(entry, error)
+    io.onEnd = () => {
+      this.shareTerminals()
+      this.unbindReply(entry)
+    }
+    io.attach(shared.local)
+    void io.ready.then(() => {
+      if (this.terminals.get(entry.key) === entry) this.shareTerminals()
+    })
+  }
+
+  private unbindReply(entry: TrackedTerminal): void {
+    const { bindReply } = entry
+    entry.bindReply = undefined
+    if (bindReply) notifySafely(() => bindReply(undefined))
+  }
+
+  private retireTerminal(entry: TrackedTerminal): void {
+    entry.closed = true
+    this.terminals.delete(entry.key)
+    this.shareTerminals()
+    this.unbindReply(entry)
+  }
+
+  private trackDrain(task: Promise<void>): Promise<void> {
+    const tracked = task.catch(() => {})
+    this.terminalDrains.add(tracked)
+    void tracked.finally(() => {
+      this.terminalDrains.delete(tracked)
+    })
+    return tracked
+  }
+
+  async drain(): Promise<void> {
+    for (const entry of Array.from(this.terminals.values())) {
+      this.retireTerminal(entry)
+      entry.drainPromise = this.trackDrain(entry.io.closeAndDrain())
+    }
+    while (this.terminalDrains.size > 0) {
+      await Promise.all(Array.from(this.terminalDrains))
+    }
+    this.retired = true
+  }
+
+  private watchTerminalClose(entry: TrackedTerminal): void {
+    if (entry.primary || entry.closed || entry.callerClosed) return
+    if (!this.canOpen) return
+    this.terminalClosures.start(entry.key)
+  }
+
+  private async masterClosed(entry: TrackedTerminal): Promise<void> {
+    if (this.retired) return
+    this.terminalClosures.drained(entry.key)
+    if (!this.hostControl.lifecycleAvailable) return
+    await this.hostControl.sendCloseTty(entry.tty, entry.generation)
+  }
+
+  private finishTerminalDrain(
+    entry: TrackedTerminal,
+    failure?: { readonly error: string; readonly errno?: number },
+  ): void {
+    entry.drainPromise = this.trackDrain(
+      entry.io.closeAndDrain().finally(() => {
+        if (this.retired) return
+        this.terminalClosures.drained(entry.key)
+        if (entry.callerClosed) return
+        if (failure) notifySafely(() => entry.onFailed?.(failure.error, failure))
+        notifySafely(entry.onExited)
+      }),
+    )
+  }
+
+  lifecycle(event: InitLifecycleEvent): void {
+    if (this.retired) return
+    const key = terminalKey(event.tty, event.generation)
+    const entry = this.terminals.get(key)
+    if (event.event === LifecycleEvent.TtyStarted) {
+      if (!entry) return
+      entry.handshakeDone = true
+      if (entry.callerClosed) void this.closeTrackedTerminal(entry)
+      else this.shareTerminals()
+      return
+    }
+    if (entry) this.watchTerminalClose(entry)
+    this.terminalClosures.exited(key)
+    if (!entry) return
+    entry.handshakeDone = true
+    this.retireTerminal(entry)
+    const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
+    this.finishTerminalDrain(entry, failure)
+  }
+
+  disconnected(): void {
+    if (this.retired) return
+    this.cancelWaits()
+    const reason = this.host.terminalOpenError
+    for (const entry of Array.from(this.terminals.values())) {
+      if (entry.handshakeDone || entry.closed) continue
+      entry.handshakeDone = true
+      this.retireTerminal(entry)
+      this.finishTerminalDrain(entry, reason ? { error: reason } : undefined)
+    }
+  }
+
+  private handleTerminalOutputError(entry: TrackedTerminal, error: unknown): void {
+    if (entry.closed) return
+    this.watchTerminalClose(entry)
+    this.retireTerminal(entry)
+    if (entry.primary) {
+      notifySafely(() => this.host.onOutputError?.(error))
+    } else if (!entry.callerClosed) {
+      notifySafely(() => entry.onFailed?.(describe(error)))
+    }
+    entry.drainPromise = this.trackDrain(
+      entry.io
+        .closeImmediate()
+        .then(() => this.masterClosed(entry))
+        .finally(() => {
+          if (!this.retired && !entry.callerClosed) {
+            notifySafely(entry.onExited)
+          }
+        }),
+    )
+  }
+
+  private closeTrackedTerminal(entry: TrackedTerminal): Promise<void> {
+    this.watchTerminalClose(entry)
+    entry.callerClosed = true
+    if (entry.closed) return entry.drainPromise ?? Promise.resolve()
+    if (!entry.handshakeDone && this.hostControl.lifecycleAvailable) {
+      entry.io.stopInput()
+      this.unbindReply(entry)
+      return Promise.resolve()
+    }
+    this.retireTerminal(entry)
+    entry.drainPromise = this.trackDrain(
+      entry.io.closeAndDrain().then(() => this.masterClosed(entry)),
+    )
+    return entry.drainPromise
+  }
+
+  private get canOpen(): boolean {
+    return !this.retired && this.hostControl.lifecycleAvailable && this.host.canRequestTerminal
+  }
+
+  async open(
+    geometry: TerminalGeometry,
+    callbacks: ExtraTerminalCallbacks,
+  ): Promise<ManagedTerminalPort | null> {
+    const { boot, hostControl } = this
+    const canOpen = () => this.canOpen && !callbacks.cancelled?.()
+    const opened = await this.terminalClosures.open(boot, geometry, canOpen)
+    if (!opened) return null
+    const { tty, ready } = opened
+    if (!canOpen()) {
+      tty.close()
+      return null
+    }
+    const io = new TerminalIo(geometry, this.startup)
+    io.output = callbacks.output
+    const key = terminalKey(ready.slavePath, ready.generation)
+    const entry: TrackedTerminal = {
+      key,
+      tty: ready.slavePath,
+      generation: ready.generation,
+      primary: false,
+      shared: shareTerminal(tty, { title: callbacks.title }),
+      bindReply: callbacks.bindReply,
+      opened: false,
+      io,
+      handshakeDone: false,
+      callerClosed: false,
+      closed: false,
+      onExited: callbacks.onExited,
+      onFailed: callbacks.onFailed,
+    }
+    let sent = false
+    try {
+      entry.bindReply?.((bytes) => io.reply(bytes))
+      if (canOpen()) {
+        this.attachTerminal(entry)
+        sent = await hostControl.sendOpenTty(entry.tty, entry.generation)
+      }
+    } finally {
+      if (!sent && !entry.closed) {
+        this.retireTerminal(entry)
+        if (io.attached) entry.drainPromise = this.trackDrain(io.closeAndDrain())
+        else entry.shared.local.close()
+      }
+    }
+    if (entry.closed) {
+      await entry.drainPromise
+      return null
+    }
+    if (!canOpen()) {
+      await this.closeTrackedTerminal(entry)
+      return null
+    }
+    entry.opened = true
+    this.shareTerminals()
+    return {
+      tty: ready.slavePath,
+      generation: ready.generation,
+      io,
+      close: () => this.closeTrackedTerminal(entry),
+    }
+  }
+}

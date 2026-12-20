@@ -61,6 +61,9 @@ function openLauncher(live: boolean, actions: Partial<LauncherActions> = {}): La
     defaultLauncher,
     {
       live,
+      newTerminalAvailable: live,
+      following: false,
+      consoleAvailable: true,
       phone: false,
       launcherOpen: false,
       layout: LayoutMode.Floating,
@@ -135,6 +138,9 @@ describe('Launcher keys', () => {
 describe('Window picker looks', () => {
   const phone = {
     live: true,
+    newTerminalAvailable: true,
+    following: false,
+    consoleAvailable: true,
     phone: true,
     launcherOpen: true,
     layout: LayoutMode.Floating,
@@ -187,6 +193,9 @@ test('Open desktop is a live desktop action and runs after dismissing the launch
   )!
   const model = {
     live: true,
+    newTerminalAvailable: true,
+    following: false,
+    consoleAvailable: true,
     phone: true,
     launcherOpen: true,
     layout: LayoutMode.Floating,
@@ -198,6 +207,63 @@ test('Open desktop is a live desktop action and runs after dismissing the launch
   expect(button.isInvisible).toBe(false)
   button.click()
   expect(calls).toEqual([false])
-  launcher.update({ ...model, phone: false, live: false, launcherOpen: false })
+  launcher.update({
+    ...model,
+    phone: false,
+    live: false,
+    newTerminalAvailable: false,
+    launcherOpen: false,
+  })
   expect(button).toMatchObject({ disabled: true })
+})
+
+test('the launcher releases its own keyboard focus before notifying the shell', () => {
+  const focus: (FakeElement | null)[] = []
+  let toggles = 0
+  const { launcher, h, abort } = openLauncher(false, {
+    toggleConsole: () => toggles++,
+    openChanged: (open) => {
+      if (!open) focus.push(h.doc.activeElement)
+    },
+  })
+  const item = h.doc.activeElement!
+  launcher.hide()
+  launcher.dismissed()
+  item.click()
+  expect(toggles).toBe(0)
+  expect(focus).toEqual([null])
+  launcher.show()
+  const prompt = h.doc.createElement('button')
+  prompt.focus()
+  launcher.hide()
+  expect(focus.at(-1)).toBe(prompt)
+  abort.abort()
+  h.abort.abort()
+})
+
+test('a power action loses its authority if the tab starts following during dismissal', () => {
+  let calls = 0
+  const { launcher, h, abort } = openLauncher(true, {
+    reboot: () => calls++,
+    openChanged: (open) => {
+      if (open) return
+      launcher.update({
+        live: true,
+        following: true,
+        newTerminalAvailable: false,
+        consoleAvailable: false,
+        phone: false,
+        launcherOpen: false,
+        layout: LayoutMode.Floating,
+        cardLook: CardLook.Stacked,
+      })
+    },
+  })
+  h.doc.body.findFirst((el) => el.dataset.item === LauncherItem.Reboot)!.click()
+  expect(launcher.open).toBe(false)
+  expect(calls).toBe(0)
+  launcher.show()
+  expect(h.doc.activeElement?.dataset.item).toBe(LauncherItem.Layout)
+  abort.abort()
+  h.abort.abort()
 })

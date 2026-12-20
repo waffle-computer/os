@@ -37,9 +37,11 @@ test('live reset and clean requests decline with no responder and on detach', as
   expect(await confirmReset(signal)).toBe(false)
   const first = attach()
   const clean = confirmClean(['/old', '/other'], signal)
+  expect(bar.visible).toBe(true)
   expect(shown()?.detail).toBe('/old, /other')
   const stale = shown()!.actions[1]!
   first.dispose()
+  expect(bar.visible).toBe(false)
   expect(await clean).toBe(false)
   const second = attach()
   const reset = confirmReset(signal)
@@ -48,6 +50,22 @@ test('live reset and clean requests decline with no responder and on detach', as
   second.dispose()
   expect(await reset).toBe(false)
   expect(layers.size).toBe(0)
+})
+
+test('visibility follows the current delivery across detachment and replacement', () => {
+  const { bar, attach } = presenter()
+  let current = true
+  bar.showBanner({ id: 'waiting', title: 'Waiting', actions: [], current: () => current })
+  expect(bar.visible).toBe(false)
+  const first = attach()
+  expect(bar.visible).toBe(true)
+  first.dispose()
+  expect(bar.visible).toBe(false)
+  const replacement = attach()
+  expect(bar.visible).toBe(true)
+  current = false
+  expect(bar.visible).toBe(false)
+  replacement.dispose()
 })
 
 test('a status listener sees the current announcement and no delivery after abort', () => {

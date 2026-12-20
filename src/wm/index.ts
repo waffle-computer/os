@@ -78,6 +78,7 @@ export {
   type PickerCardSlots,
   type PickerActions,
   type PickerAction,
+  type PickerAvailability,
 } from './view/picker'
 export type { CardFooter } from './view/card-frames'
 export type { WindowPlace } from './view/frames'

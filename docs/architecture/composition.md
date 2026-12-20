@@ -306,6 +306,8 @@ The builder returns `update` and `dispose`. The first update runs immediately. L
 
 Append a native button before calling a binding. Each call returns a function that releases just that registration. Release before reusing a button. The binding owns disabled state, pointer focus and click handling. It rejects duplicate and out-of-slot refs. A hidden, removed or retired button cannot activate an intent. Keep the controls in registration order for keyboard navigation and use `hidden` on omitted groups.
 
+When another tab leads the workspace, `model.following` is true. A live group of shared shells sets `model.live`. Use `model.consoleAvailable` for the console toggle and `model.newTerminalAvailable` for the desktop and launcher buttons that open a new shell. The bindings keep New terminal, Reboot and Power off disabled on followers. Users can type in a shared terminal after its output catches up. Closing its window leaves the original shell running.
+
 A launcher can mount items only while `launcherOpen` is true. Release each binding when removing its button. The launcher accepts a click while the button is bound, closes the menu and runs the choice once. Retiring the whole view during dismissal cancels that choice.
 
 A native field or editable region in a mode slot keeps focus when the first terminal opens or a Wayland window appears. The bar can show the newly selected window while the field still takes typing. Selecting a window or asking for a new terminal transfers typing to it. Escape from a launcher search field returns typing to the selected client. An editor outside the closing menu keeps its focus.
@@ -316,7 +318,7 @@ A native field or editable region in a mode slot keeps focus when the first term
 | `defaultLauncher`     | `openDesktop`, `newTerminal`, `toggleConsole`, `setLayout(button, layout)`, `setCardLook(button, look)`, `reboot` and `powerOff`. The hosted shortcuts move focus with arrows, Home and End. The launcher closes before running a choice. Use `phone` to choose between picker looks and layouts. |
 | `defaultEmptyHint`    | `newTerminal` hands typing to the opening window. The hint appears only on a live desktop with no windows.                                                                                                                                                                                        |
 | `defaultConsolePanel` | `close` and `focusConsole` work while the panel is open. The stock toggle lives in the bar, so the default needs no slot. Keep added controls clear of terminal text.                                                                                                                             |
-| `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Kiosk cycling stays with the window manager.                                                                  |
+| `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Bind `nextTerminal` when `canCycle` is true to switch among shared terminals.                                 |
 
 The host keeps the chosen picker look across view changes. Pass `cardLook` and `onCardLookChange` at creation to supply a preference and remember later choices. Only the bundled page reads the query and browser storage.
 

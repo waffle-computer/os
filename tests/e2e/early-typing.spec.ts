@@ -1,9 +1,10 @@
 import { expect, type Page } from '@playwright/test'
-import { Phase } from '../../src/session/state'
+import { Phase, Wait } from '../../src/session/state'
 import { INPUT_QUEUE_FULL } from '../../src/session/terminal-io'
+import { RecoveryBanner } from '../../src/ui/recovery'
 import { LauncherItem } from '../../src/ui/shell/launcher'
 import { ShellMode, type ShellModeValue } from '../../src/wm'
-import { command, paste, submit } from './console'
+import { command, paste, shellPid, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
 import {
   BOOT_PACKAGE,
@@ -21,6 +22,7 @@ import {
   follower,
   halted,
   loaded,
+  mirrorReady,
   phase,
   ready,
   screen,
@@ -465,7 +467,7 @@ test("a window opened while Terminal 1 starts takes none of Terminal 1's typing"
 /** Boots Desktop and closes Terminal 1 while its port is held, with the holds for the next ones. */
 async function closeWhileStarting(page: Page) {
   const boot = await openBooting(page, ShellMode.Desktop)
-  const terminals = await queueTerminals(page)
+  const terminals = await queueTerminals(page, { holdFirstPort: true })
   boot.release()
   await expect.poll(terminals.asked, { timeout: 60_000 }).toBe(1)
   await closeWindow(page, FIRST_TERMINAL)
@@ -675,16 +677,32 @@ test('before there is a terminal, Tab and Shift+Tab move on', async ({ page }) =
   wasm.release()
 })
 
-test('typing in a following tab is not run when that tab boots later', async ({ page }) => {
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
+test('a follower drops waiting input and runs live input once across takeover', async ({
+  page,
+}) => {
+  const boot = await openBooting(page, ShellMode.Console)
+  let other: Page
+  try {
+    other = await follower(page, shellUrl('/', ShellMode.Console))
+    await expect.poll(async () => (await sessionState(other)).wait).toBe(Wait.Leader)
+    await expect(confirmBar(other, RecoveryBanner.Following)).toBeVisible()
+    await enter(other, `echo stale >>${LOG}`)
+  } finally {
+    boot.release()
+  }
   await ready(page)
-  const other = await follower(page)
-  await expect(confirmBar(other, 'following')).toBeVisible()
-  await enter(other, `echo stale >>${LOG}`)
+  await mirrorReady(other)
+  await expect(confirmBar(other, RecoveryBanner.Following)).toBeHidden()
+  const pid = await shellPid(page)
+  await expect.poll(() => screen(other)).toContain(`shell=${pid}\n~ $`)
+  await command(other, `echo live-$$ >>${LOG}`)
+  expect(await logged(page)).toEqual([`live-${pid}`])
+  const leader = await current(page)
+  expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
   await page.close()
   await ready(other)
-  await enter(other, `echo fresh >>${LOG}`)
-  await expect.poll(() => logged(other)).toEqual(['fresh'])
+  await command(other, `echo fresh >>${LOG}`)
+  expect(await logged(other)).toEqual([`live-${pid}`, 'fresh'])
 })
 
 test('a word still being composed goes to Terminal 1 with the rest', async ({

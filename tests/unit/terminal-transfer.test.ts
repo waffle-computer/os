@@ -19,14 +19,14 @@ function desktop(id: string, stage: FakeElement, lifetime: AbortSignal): Desktop
 }
 
 /** The real engine and both views. Only the terminal decides when its two promises settle. */
-function setup() {
+function setup(enabled = (_id: string) => true) {
   const h = createViews()
   const clients = new Map<string, TerminalClient>()
   const { engine, views } = h
   const main = desktop(MAIN_OUTPUT, h.root, h.abort.signal)
   const desktops = new Map([[MAIN_OUTPUT, main]])
   const outputs = { main, get: (id: string) => desktops.get(id) }
-  const transfers = new TerminalTransfers({ engine, views, outputs }, clients, () => true)
+  const transfers = new TerminalTransfers({ engine, views, outputs }, clients, enabled)
   const attach = (id: string) => {
     const child = new FakeDocument()
     const root = child.createElement('div')
@@ -156,19 +156,29 @@ test('a committed winner lost before the caller wakes returns through a single m
   expect(term.mount.isConnected).toBe(true)
 })
 
-test('closing the source on an already committed return finishes main without moving twice', async () => {
-  const { h, main, side, close, moves, choose, finish, term } = setup()
-  choose(side)
-  await finish()
-  choose(main)
-  moves[1]!.done.resolve()
-  close()
-  expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
-  await finish()
-  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
-  expect(term.mount.inert).toBe(false)
-  expect(moves).toHaveLength(2)
-})
+test.each([true, false])(
+  'closing the source on a committed return moves once (discovered on final read %s)',
+  async (onRead) => {
+    const { h, main, side, close, moves, choose, finish, term } = setup()
+    choose(side)
+    await finish()
+    choose(main)
+    if (onRead) {
+      side.current = () => {
+        close()
+        return false
+      }
+    } else {
+      moves[1]!.done.resolve()
+      close()
+      expect(h.engine.get(ID)?.output).toBe(MAIN_OUTPUT)
+    }
+    await finish()
+    expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
+    expect(term.mount.inert).toBe(false)
+    expect(moves).toHaveLength(2)
+  },
+)
 
 test('loss during final painting does not wait for the departed clock or expose its late frame', async () => {
   const { h, side, close, moves, drawings, choose, finish, events } = setup()
@@ -350,17 +360,22 @@ test('a hidden opener retains the terminal and resumes preparation once it can d
   expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
 })
 
-test('the final source read can itself discover closure after a committed return', async () => {
-  const { h, main, side, close, moves, choose, finish, term } = setup()
+test('a withdrawn grant cannot raise the destination when the final drawing settles', async () => {
+  const admitted = new Set<string>()
+  const { moves, choose, side, events, drawings, transfers, term } = setup((id) => admitted.has(id))
+  const raises: string[] = []
+  Object.assign(side.stage.ownerDocument.defaultView!, { focus: () => raises.push(side.id) })
   choose(side)
-  await finish()
-  choose(main)
-  side.current = () => {
-    close()
-    return false
-  }
-  await finish()
-  expect(h.views.mountOf(ID)).toBe(moves[1]!.next)
-  expect(term.mount.inert).toBe(false)
-  expect(moves).toHaveLength(2)
+  expect(moves).toHaveLength(0)
+  admitted.add(ID)
+  choose(side)
+  moves[0]!.done.resolve()
+  await settle()
+  expect(events).toEqual(['covered'])
+  admitted.clear()
+  drawings[0]!.resolve()
+  await settle()
+  expect(events).not.toContain('focus')
+  expect(raises).toBeEmpty()
+  expect(transfers.available(ID, term.mount)).toBe(false)
 })

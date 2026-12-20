@@ -24,6 +24,8 @@ export const HaltReason = {
 export type HaltReason = (typeof HaltReason)[keyof typeof HaltReason]
 
 export const Remedy = {
+  /** No action is safe until the page's runtime releases it. */
+  Unavailable: 'unavailable',
   Retry: 'retry',
   Reload: 'reload',
   EraseWorkspace: 'erase-workspace',
@@ -33,6 +35,8 @@ export const Remedy = {
 export type Remedy = (typeof Remedy)[keyof typeof Remedy]
 
 export const Wait = {
+  /** Presence is waiting for an earlier runtime to stop before starting this one. */
+  Retirement: 'retirement',
   /** A previous owner's OPFS handles are still closing. */
   StorageHandoff: 'storage-handoff',
   /** Another owner still holds the workspace lock. */

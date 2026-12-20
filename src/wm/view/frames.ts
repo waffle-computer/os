@@ -419,6 +419,10 @@ export class FrameView {
     this.#phone.arranged(report.command.id)
   }
 
+  setNewTerminalAvailable(available: boolean): void {
+    this.#phone?.setNewTerminalAvailable(available)
+  }
+
   /** Lays the phone overview's cards out in another look. */
   setCardLook(look: CardLookValue): void {
     this.#phone?.setLook(look)

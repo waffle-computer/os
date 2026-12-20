@@ -183,8 +183,10 @@ function heldFile(detail: unknown): string {
   return typeof detail.file === 'string' && detail.file !== '' ? detail.file : UNNAMED_FILE
 }
 
+export const WAITING_FOR_CLOSE = 'Waiting for the previous Waffle OS session to close.'
+
 const WAIT_MESSAGE: Record<StageWait, (detail: unknown) => string> = {
-  [Wait.PreviousOwner]: () => 'Waiting for the previous Waffle OS session to close.',
+  [Wait.PreviousOwner]: () => WAITING_FOR_CLOSE,
   [Wait.StorageHandoff]: (detail) =>
     `Waiting for a closing tab or worker to release ${heldFile(detail)}.`,
 }

@@ -25,3 +25,12 @@ export class Announcer {
     for (const state of this.queued.splice(0)) this.deliver(state)
   }
 }
+
+export function notifySafely(fn: (() => void) | undefined): void {
+  if (!fn) return
+  try {
+    fn()
+  } catch {
+    // Isolate UI reporter failures so terminal retirement and later saves always complete.
+  }
+}

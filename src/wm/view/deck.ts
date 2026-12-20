@@ -26,6 +26,7 @@ export type DeckTarget =
   | { readonly kind: typeof DeckTargetKind.Card; readonly id: string }
   | { readonly kind: typeof DeckTargetKind.Action | typeof DeckTargetKind.Glass }
 
+const PROGRAMMATIC_FOCUS = -1
 const GLASS_TARGET: DeckTarget = { kind: DeckTargetKind.Glass }
 const ACTION_TARGET: DeckTarget = { kind: DeckTargetKind.Action }
 
@@ -101,6 +102,7 @@ export class OverviewDeck {
   readonly #signal: AbortSignal
   #action: { button: HTMLButtonElement; binding: WmPartView<string> } | null = null
   #layout: CardLayout | null = null
+  #actionAvailable = true
   #rearranging = false
   #raised: string | null = null
 
@@ -112,6 +114,7 @@ export class OverviewDeck {
     glass.className = 'wos-overview'
     glass.setAttribute('role', 'group')
     glass.setAttribute('aria-label', 'Open windows')
+    glass.tabIndex = PROGRAMMATIC_FOCUS
     glass.hidden = true
     this.element = glass
   }
@@ -151,9 +154,26 @@ export class OverviewDeck {
     card.title.remove()
   }
 
+  get actionAvailable(): boolean {
+    return this.#actionAvailable
+  }
+
+  /** The terminal may be unavailable before the first phone frame or between mounts. */
+  setActionAvailable(available: boolean, fallback: string | null): void {
+    this.#actionAvailable = available
+    const button = this.#action?.button
+    if (!button) return
+    const focused = this.#doc.activeElement === button
+    button.disabled = !available
+    if (!available && focused) this.focus(fallback)
+  }
+
   set visible(visible: boolean) {
     if (this.element.hidden === !visible) return
     this.element.hidden = !visible
+    // The shell restores focus in this turn, before hiding a card necessarily blurs it.
+    const active = this.#doc.activeElement as HTMLElement | null
+    if (!visible && active && this.element.contains(active)) active.blur()
   }
 
   set rearranging(rearranging: boolean) {
@@ -285,7 +305,8 @@ export class OverviewDeck {
   /** Moves keyboard focus to the card for `id` (the action for `null`). */
   focus(id: string | null): void {
     const button = id === null ? this.#action?.button : this.#cards.get(id)?.button
-    button?.focus({ preventScroll: true })
+    const target = button?.disabled ? this.element : button
+    target?.focus({ preventScroll: true })
   }
 
   /** A chooser may keep the launch action only while its own binding is current. */
@@ -307,12 +328,15 @@ export class OverviewDeck {
     button.type = 'button'
     button.className = 'wos-card wos-card-action'
     button.setAttribute('aria-label', action.label)
+    button.disabled = !this.#actionAvailable
     const binding = mount<string>((signal) => action.mount({ button, signal }))
     // The host can synchronously leave phone layout or mount a new action before returning.
     if (this.#signal.aborted || !this.#layout || this.#action) {
       binding.dispose()
       return false
     }
+    // A custom mount can change terminal admission before returning.
+    button.disabled = !this.#actionAvailable
     this.#action = { button, binding }
     this.#targets.set(button, ACTION_TARGET)
     layOut(button, this.#layout.box)

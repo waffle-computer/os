@@ -1,10 +1,11 @@
 import { expect, type Page } from '@playwright/test'
 import { ShellReadiness } from '../../src/session/shell-startup'
+import type { TerminalIo } from '../../src/session/terminal-io'
 import { Phase } from '../../src/session/state'
 import { ShellMode } from '../../src/wm'
 import { screen } from './console'
 import { navigate } from './navigation'
-import { current, loaded, open, shellUrl, test } from './workspace'
+import { current, type Fixture, loaded, open, shellUrl, test } from './workspace'
 
 const RAN = '/tmp/ran'
 /** Writes one line per run, and prints text the typed line does not contain. */
@@ -26,37 +27,56 @@ echo "cursor ${'$'}{answer#*[}"
 /** Dash edits no lines, so it never announces that it reads. */
 const DASH_BASHRC = 'exec /bin/sh\n'
 
-/** Opens a terminal as a window does and sends `input` the moment its port exists. */
+interface TypeAhead {
+  readonly input: readonly string[]
+  readonly until: string
+  readonly query: string
+  readonly answer: string
+}
+
+/** Opens a terminal as a window does and sends the input the moment its port exists. */
+async function driveTerminal(s: Fixture, args: TypeAhead) {
+  let output = ''
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  const finished = Promise.withResolvers<void>()
+  let reply: TerminalIo['reply'] | undefined
+  let answered = false
+  const callbacks = {
+    title: 'Typeahead',
+    bindReply: (send: TerminalIo['reply'] | undefined) => {
+      reply = send
+    },
+    output: (bytes: Uint8Array) => {
+      output += decoder.decode(bytes, { stream: true })
+      if (!answered && output.includes(args.query)) {
+        if (!reply) throw new Error('Cursor query before the reply binding')
+        answered = true
+        void reply(encoder.encode(args.answer)).catch(finished.reject)
+      }
+      if (output.includes(args.until)) finished.resolve()
+    },
+    onExited: () => finished.reject(new Error(`The shell exited after ${output}`)),
+  }
+  const port = await s.openExtraTerminal({ cols: 80, rows: 24 }, callbacks)
+  if (!port) throw new Error('The terminal did not open')
+  const before = port.io.readiness
+  const sent = args.input.map((text) => port.io.send(encoder.encode(text)))
+  const readiness = await port.io.ready
+  await Promise.all(sent.concat(finished.promise))
+  await port.close()
+  if (reply) throw new Error('The closed terminal kept its reply binding')
+  return { before, readiness, output }
+}
+
 async function typeAhead(page: Page, input: readonly string[]) {
   const session = await current(page)
-  return session.evaluate(
-    async (s, args) => {
-      let output = ''
-      const decoder = new TextDecoder()
-      const encoder = new TextEncoder()
-      const finished = Promise.withResolvers<void>()
-      const port = await s.openExtraTerminal(
-        { cols: 80, rows: 24 },
-        {
-          output: (bytes) => {
-            const text = decoder.decode(bytes, { stream: true })
-            output += text
-            if (text.includes(args.query)) void port?.io.reply(encoder.encode(args.answer))
-            if (output.includes(args.until)) finished.resolve()
-          },
-          onExited: () => finished.reject(new Error(`The shell exited after ${output}`)),
-        },
-      )
-      if (!port) throw new Error('The terminal did not open')
-      const before = port.io.readiness
-      const sent = args.input.map((text) => port.io.send(encoder.encode(text)))
-      const readiness = await port.io.ready
-      await Promise.all(sent.concat(finished.promise))
-      await port.close()
-      return { before, readiness, output }
-    },
-    { input, until: PRINTED, query: CURSOR_QUERY, answer: CURSOR_ANSWER },
-  )
+  return session.evaluate(driveTerminal, {
+    input,
+    until: PRINTED,
+    query: CURSOR_QUERY,
+    answer: CURSOR_ANSWER,
+  })
 }
 
 async function ran(page: Page) {

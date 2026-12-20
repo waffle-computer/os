@@ -11,9 +11,18 @@ import {
 import { StatusLine } from '../../src/ui'
 import { NOTICE, LiveConfirm, Recovery, RecoveryBanner } from '../../src/ui/recovery'
 
-function setup(isCurrent: (state: State | undefined) => boolean = () => true) {
+function setup(
+  isCurrent: (state: State | undefined) => boolean = () => true,
+  onClose?: () => void,
+) {
   const layers = new Set<string>()
-  const owner = new ConfirmBar({ open: (id) => layers.add(id), close: (id) => layers.delete(id) })
+  const owner = new ConfirmBar({
+    open: (id) => layers.add(id),
+    close(id) {
+      layers.delete(id)
+      onClose?.()
+    },
+  })
   const bar = { banners: [] as BannerOptions[], activeId: undefined as string | undefined }
   const attach = () =>
     owner.attach(() => ({
@@ -75,6 +84,88 @@ describe('Recovery', () => {
     recovery.booting({})
     expect(bar.activeId).toBeUndefined()
     expect(status.get().text).toBe('Booting')
+  })
+
+  test('retention takes precedence over a failed reset, reload progress and a closed reboot', () => {
+    const retained: State = {
+      phase: Phase.Failed,
+      remedy: Remedy.Unavailable,
+      detail: 'Still held',
+    }
+    const { bar, layers, status, recovery, calls } = setup()
+    for (const state of [
+      { ...retained, resetFailed: true, message: 'Reset failed' },
+      { ...retained, reloading: true, message: 'Update failed' },
+      { ...retained, phase: Phase.Closed, haltReason: HaltReason.Reboot },
+    ]) {
+      recovery.render(state)
+      const title = state.message ?? 'Boot failed.'
+      const banner = bar.banners.at(-1)
+      expect(banner).toMatchObject({
+        id: RecoveryBanner.Error,
+        title,
+        detail: 'Still held',
+        actions: [],
+      })
+      expect(banner?.takeFocus).toBeUndefined()
+      expect(status.get().text).toBe(title)
+      expect(status.get().titleSuffix).toBe('Error')
+      expect(layers.size).toBe(0)
+      expect(calls).toEqual([])
+    }
+  })
+
+  test('the final save error remains visible through retention and release', () => {
+    const { bar, recovery } = setup()
+    const failure = {
+      phase: Phase.Failed,
+      detail: 'Stop refused.',
+      saveError: 'Save failed.',
+    } as const
+    for (const remedy of [Remedy.Unavailable, Remedy.Retry]) {
+      recovery.render({ ...failure, remedy })
+      expect(bar.banners.at(-1)?.detail).toBe('Stop refused. Save failed.')
+    }
+    recovery.render({ ...failure, remedy: Remedy.Retry, detail: 'Save failed.' })
+    expect(bar.banners.at(-1)?.detail).toBe('Save failed.')
+    recovery.render({ ...failure, remedy: Remedy.Unavailable, message: 'Save failed.' })
+    expect(bar.banners.at(-1)?.detail).toBe('Stop refused.')
+  })
+
+  test('reconnecting paints a settled shutdown without replaying a reboot', () => {
+    const { bar, calls, recovery, status } = setup()
+    const reboot = closed({ haltReason: HaltReason.Reboot })
+    recovery.render(reboot, { replay: true })
+    expect(calls).toEqual([])
+    expect(only(bar).id).toBe(RecoveryBanner.Halted)
+    expect(status.get().text).toBe('System halted.')
+    recovery.render({ ...reboot, saveError: 'Save failed.' }, { replay: true })
+    expect(status.get().text).toBe('Save failed.')
+    expect(bar.banners.at(-1)?.actions.map((action) => action.label)).toEqual(['Retry'])
+    expect(calls).toEqual([])
+  })
+
+  test('retirement withdraws a failed reset without accepting either answer', () => {
+    const { bar, layers, recovery, calls } = setup()
+    recovery.render({ phase: Phase.Failed, resetFailed: true })
+    const question = only(bar)
+    expect(layers.size).toBe(1)
+    recovery.render({ phase: Phase.Failed, remedy: Remedy.Unavailable })
+    expect(layers.size).toBe(0)
+    for (const action of question.actions) run(action)
+    expect(calls).toEqual([])
+    expect(bar.activeId).toBe(RecoveryBanner.Error)
+  })
+
+  test('a failure published while retirement closes a question supersedes the wait', async () => {
+    const released: State = { phase: Phase.Failed, remedy: Remedy.Retry, message: 'Released' }
+    const { bar, owner, recovery, status } = setup(undefined, () => recovery.render(released))
+    const question = owner.request({ id: 'clean', title: 'Clean?', confirmLabel: 'Discard' })
+    recovery.booting({ wait: Wait.Retirement, message: 'Waiting' })
+    expect(await question).toBe(false)
+    expect(released.message).toBe(status.get().text)
+    expect(bar.activeId).toBe(RecoveryBanner.Error)
+    expect(bar.banners.at(-1)?.actions.map((action) => action.label)).toEqual(['Retry'])
   })
 
   test('only a corrupt workspace offers an erase button beside Retry', () => {
@@ -213,6 +304,21 @@ describe('Recovery', () => {
     recovery.render(following({ wait: Wait.OtherVersion, message: other }))
     expect(bar.banners.at(-1)).toMatchObject({ title: other, detail: undefined, actions: [] })
     expect(calls).toEqual([])
+  })
+
+  test('only an admitted mirror replaces the wait with a writable follower status', () => {
+    const { bar, status, recovery } = setup()
+    recovery.render(following())
+    recovery.following(ShellReadiness.Starting)
+    expect(bar.activeId).toBeUndefined()
+    expect(status.get().text).toBe('Following another tab · Connecting…')
+    recovery.notice('Terminal unavailable')
+    recovery.following(ShellReadiness.Ready)
+    expect(bar.activeId).toBe(NOTICE)
+    expect(status.get().text).toBe('Following another tab · Terminal ready')
+    recovery.render(following())
+    expect(bar.activeId).toBe(RecoveryBanner.Following)
+    expect(status.get().text).toBe(FOLLOWING)
   })
 
   test('taking over clears the following notice as this tab boots', () => {
@@ -404,7 +510,7 @@ test('a replaced Failed object invalidates its actions even before the new state
 })
 
 function offerFixture() {
-  const { bar, recovery, view, attach } = setup()
+  const { bar, recovery, view, attach, calls } = setup()
   const attempts: number[] = []
   const saving = Promise.withResolvers<void>()
   const session = {
@@ -415,8 +521,28 @@ function offerFixture() {
     },
   }
   const shown = () => bar.banners.at(-1)!
-  return { bar, recovery, shown, attempts, saving, session, view, attach }
+  return { bar, recovery, shown, attempts, saving, session, view, attach, calls }
 }
+
+test('retired update and Retry callbacks stay inert after release with identical text', () => {
+  const { recovery, shown, session, attempts, calls } = offerFixture()
+  recovery.offer(session, 'New image')
+  const save = shown().actions[1]
+  const retry: State = { phase: Phase.Failed, remedy: Remedy.Retry, message: 'Stop failed' }
+  recovery.render(retry)
+  const previous = shown().actions[0]
+  recovery.render({ ...retry, remedy: Remedy.Unavailable })
+  run(save)
+  run(previous)
+  expect(shown().actions).toEqual([])
+  recovery.render({ ...retry })
+  run(save)
+  run(previous)
+  expect(attempts).toEqual([])
+  expect(calls).toEqual([])
+  run(shown().actions[0])
+  expect(calls).toEqual(['reopen'])
+})
 
 for (const first of [true, false]) {
   test(`a refusal arriving ${first ? 'before' : 'after'} an update stays visible until dismissed`, () => {

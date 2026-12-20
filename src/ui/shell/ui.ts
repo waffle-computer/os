@@ -1,6 +1,6 @@
 import { modeEditor } from './controls'
-import type { ModeParts } from './parts'
-import type { Session } from '../../session/session'
+import type { ModeParts, ShellAvailability } from './parts'
+import type { MirrorSet, Session } from '../../session/session'
 import type { ShellReadiness } from '../../session/shell-startup'
 import type { CardLookValue, LayerEntry } from '../../wm'
 import type { ConfirmBar } from '../confirm-bar'
@@ -21,6 +21,7 @@ export type PowerModeValue = (typeof PowerMode)[keyof typeof PowerMode]
 export interface ShellUiContext {
   readonly parts: ModeParts
   readonly readiness?: ShellReadiness
+  readonly following?: { readonly mirrors: MirrorSet | undefined }
   readonly status?: string
   readonly pendingClipboard?: boolean
   onCardLookChange?(look: CardLookValue): void
@@ -47,6 +48,8 @@ export interface ShellUiContext {
 export interface ShellUi {
   /** A new boot is live, and its first terminal's shell is `Starting`. */
   booted(admit: () => void): void
+  /** Reconcile presentation without requesting a boot or a local terminal. */
+  following(mirrors: MirrorSet | undefined): void
   /** Whether the terminal in view takes typing changed. */
   shellChanged(readiness: ShellReadiness): void
   /** No shell is live: booting, stopping or recovering. */
@@ -67,6 +70,26 @@ export interface ShellUi {
   /** Whether `/dev/console` is what the user is looking at. */
   consoleInFront(): boolean
   setPendingClipboard(pending: boolean): void
+}
+
+export const LOCAL_BOOT: ShellAvailability = {
+  live: true,
+  following: false,
+  consoleAvailable: true,
+}
+export const STOPPED: ShellAvailability = { ...LOCAL_BOOT, live: false }
+
+export function sharedTerminals(mirrors: MirrorSet | undefined): ShellAvailability {
+  return { live: Boolean(mirrors), following: true, consoleAvailable: Boolean(mirrors?.console) }
+}
+
+export function initialAvailability(ctx: ShellUiContext): ShellAvailability {
+  if (ctx.following) return sharedTerminals(ctx.following.mirrors)
+  return ctx.readiness === undefined ? STOPPED : LOCAL_BOOT
+}
+
+export function localBoot(state: ShellAvailability): boolean {
+  return state.live && !state.following
 }
 
 /** Only the layer opened by this binding may be dismissed by its deferred cleanup. */

@@ -19,6 +19,7 @@ function setup(attached: boolean) {
   }
   const port = {
     attached: () => attached,
+    canReply: () => attached,
     writeInput: record('input'),
     writeReply: record('reply'),
     report: () => calls.push('error'),
@@ -57,18 +58,23 @@ function host(session: TerminalSession, doc: FakeDocument) {
   }
 }
 
-test('detach keeps queued typing and parser replies, retires Ctrl and admits one fresh key', async () => {
+async function consoleInput(inputEnabled = () => true) {
   const { port, calls } = setup(true)
   const doc = new FakeDocument()
   const session = await TerminalSession.create()
   const terminal = host(session, doc)
   const control: boolean[] = []
-  let enabled = true
   const view = connectInput(terminal as unknown as Terminal, {
     ...port,
     controlChanged: (value) => control.push(value),
-    inputEnabled: () => enabled,
+    inputEnabled,
   })
+  return { view, session, terminal, doc, calls, control }
+}
+
+test('detach keeps queued typing and parser replies, retires Ctrl and admits one fresh key', async () => {
+  let enabled = true
+  const { view, session, terminal, doc, calls, control } = await consoleInput(() => enabled)
   try {
     view.focus()
     expect(doc.activeElement).toBe(terminal.textarea)
@@ -254,6 +260,9 @@ test('losing a document rejects new edits but keeps the outgoing claim until the
     view.reveal()
     expect(next.listenerCount('keydown')).toBe(1)
     expect(next.dispatchEvent(new FakeEvent('keydown', { code: 'KeyA', repeat: true }))).toBe(false)
+    expect(next.dispatchEvent(new FakeEvent('compositionend'))).toBe(false)
+    expect(next.dispatchEvent(new FakeEvent('compositionstart'))).toBe(true)
+    expect(next.dispatchEvent(new FakeEvent('compositionend'))).toBe(true)
     session.sendInput('fresh')
     expect(calls).toEqual(['input settled', 'reply \x1b[1;7R', 'input fresh'])
   } finally {
@@ -279,4 +288,45 @@ test('retiring the document leaves the focused early field in place and hands ov
   expect(doc.activeElement).toBe(target)
   expect(target.isConnected).toBe(true)
   expect(target.listenerCount('keydown')).toBe(0)
+})
+
+test('a mirror accepts fresh typing and never answers the parser', async () => {
+  const { port, calls } = setup(true)
+  const session = await TerminalSession.create()
+  const terminal = host(session, new FakeDocument())
+  const view = connectInput(terminal as unknown as Terminal, {
+    ...port,
+    canReply: () => false,
+    controlChanged() {},
+  })
+  try {
+    session.write('prompt\x1b[6n')
+    view.keys.press('Enter')
+    view.setInputEnabled(false)
+    session.write('\x1b[6n')
+    expect(calls).toEqual(['input \r'])
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
+})
+
+test('promotion disarms Ctrl while keeping an idle console focused', async () => {
+  const { view, session, terminal, doc, calls, control } = await consoleInput()
+  try {
+    view.focus()
+    view.keys.toggleControl()
+    expect(view.keys.controlArmed).toBe(true)
+    view.setInputEnabled(false, { keepIdleFocus: true })
+    view.setInputEnabled(true)
+    expect(doc.activeElement).toBe(terminal.textarea)
+    expect(view.keys.controlArmed).toBe(false)
+    expect(control).toEqual([true, false])
+    expect(calls).toBeEmpty()
+    view.keys.press('KeyC', false, 'c')
+    expect(calls).toEqual(['input c'])
+  } finally {
+    view.dispose()
+    session.dispose()
+  }
 })

@@ -34,17 +34,24 @@ interface Requests {
  * Holds each terminal window's port until the test opens or refuses it, by the order the windows
  * asked for them. The hold outlives a reboot.
  */
-export async function queueTerminals(page: Page) {
+export async function queueTerminals(page: Page, { holdFirstPort = false } = {}) {
   const session = await current(page)
-  const requests = await session.evaluateHandle((s) => {
+  const requests = await session.evaluateHandle((s, holdFirst) => {
     const requests: Requests = { answers: [], closed: 0 }
     const open = s.openExtraTerminal.bind(s)
     s.openExtraTerminal = async (...args) => {
+      // To exercise a late success, hold a real, already granted port. A request delayed
+      // before allocation now observes the window's cancellation and returns no port.
+      const held = holdFirst && !requests.answers.length ? await open(...args) : undefined
       const answered = Promise.withResolvers<Answer>()
       requests.answers.push(answered.resolve)
       const answer = await answered.promise
-      if (answer.error) throw new Error(answer.error)
-      const port = answer.open ? await open(...args) : null
+      if (!answer.open) {
+        await held?.close()
+        if (answer.error) throw new Error(answer.error)
+        return null
+      }
+      const port = held === undefined ? await open(...args) : held
       if (!port) return null
       const close = async () => {
         await port.close()
@@ -53,7 +60,7 @@ export async function queueTerminals(page: Page) {
       return { ...port, close }
     }
     return requests
-  })
+  }, holdFirstPort)
   const asked = () => requests.evaluate(({ answers }) => answers.length)
   const send = async (index: number, answer: Answer) => {
     await expect.poll(asked).toBeGreaterThan(index)

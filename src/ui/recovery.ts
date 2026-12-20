@@ -13,8 +13,7 @@ import {
 import type { StatusLine } from './status'
 
 /**
- * Banners shown while no shell is live. `Halted` and `Error` take focus and answer their keys;
- * `Waiting` and `Following` are notices with nothing to act on and take neither.
+ * Banners shown while no shell is live. Only a halt or error with actions takes focus and keys.
  */
 export const RecoveryBanner = {
   /** Booting waits on a previous owner of the workspace; it has nothing to act on. */
@@ -70,6 +69,8 @@ const Text = {
   ShellEnded: 'Shell ended',
   Resetting: 'Resetting home',
   Following: 'Waffle OS is running in another tab.',
+  Connecting: 'Following another tab · Connecting…',
+  Mirrored: 'Following another tab · Terminal ready',
   FollowingDetail: 'It starts here when the workspace is available.',
   BootFailed: 'Boot failed.',
   Panic: 'Kernel panic: init exited',
@@ -107,10 +108,12 @@ function liveStatus({ backend = 'opfs' }: State, shell: ShellReadiness): string 
   return `Ready · /home/user · ${backend.toUpperCase()}`
 }
 
-/** `detail` is shown under the title unless the title already says it. */
-function detailFor(title: string, detail: string | undefined): string | undefined {
-  if (!detail || title.includes(detail)) return undefined
-  return detail
+/** Keep a separate final save failure visible, including after the owner releases the page. */
+function detailFor(title: string, { detail, saveError }: State): string | undefined {
+  const reason = detail && !title.includes(detail) ? detail : undefined
+  if (!saveError || title.includes(saveError) || reason?.includes(saveError)) return reason
+  if (!reason || saveError.includes(reason)) return saveError
+  return sentences(reason, saveError)
 }
 
 /**
@@ -125,6 +128,7 @@ export class Recovery {
   #failure?: State
   #offer?: Offer
   #notice = false
+  #retained = false
 
   constructor(bar: ConfirmBar, status: StatusLine, actions: RecoveryActions) {
     this.#bar = bar
@@ -138,7 +142,7 @@ export class Recovery {
    * every shell mode. A boot the session started by itself leaves no older banner behind.
    */
   booting(state?: Pick<State, 'message' | 'wait'>): void {
-    this.#retire()
+    if (!this.#retire(state?.wait === Wait.Retirement)) return
     const message = state?.message ?? Text.Booting
     if (state?.wait === undefined) {
       this.#progress(message)
@@ -149,13 +153,19 @@ export class Recovery {
   }
 
   resetting(): void {
-    this.#retire()
-    this.#progress(Text.Resetting)
+    if (this.#retire()) this.#progress(Text.Resetting)
+  }
+
+  /** The guest is running elsewhere. Input starts once the display takes its replay. */
+  following(shell: ShellReadiness): void {
+    if ((this.#failure || this.#offer || this.#retained) && !this.#retire()) return
+    this.#progress(shell === ShellReadiness.Ready ? Text.Mirrored : Text.Connecting)
   }
 
   /** The system is up. "Ready" says more: the terminal in view has a `shell` that takes typing. */
   live(state: State, shell: ShellReadiness): void {
-    if (this.#failure || (this.#offer && this.#offer.bootId !== state.bootId)) this.#retire()
+    const staleOffer = this.#offer && this.#offer.bootId !== state.bootId
+    if ((this.#failure || this.#retained || staleOffer) && !this.#retire()) return
     this.#progress(withMessage(state, liveStatus(state, shell)))
     if (this.#offer && !this.#notice && !this.#offer.saving) this.#showOffer(this.#offer)
   }
@@ -171,7 +181,7 @@ export class Recovery {
 
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
   notice(message: string): void {
-    if (this.#failure) return
+    if (this.#failure || this.#retained) return
     this.#notice = true
     this.#bar.showBanner({
       id: NOTICE,
@@ -195,6 +205,7 @@ export class Recovery {
     const { bootId, phase, parked } = session.state
     if (
       this.#failure ||
+      this.#retained ||
       phase !== Phase.Ready ||
       bootId === undefined ||
       parked ||
@@ -251,17 +262,24 @@ export class Recovery {
     })
   }
 
-  #retire(): void {
+  /** A prompt layer can synchronously publish a replacement while closing. */
+  #retire(retained = false, failure?: State): boolean {
+    this.#retained = retained
     this.#offer = undefined
-    this.#failure = undefined
+    this.#failure = failure
     this.#notice = false
-    this.#bar.dismissBanner(NOTICE)
-    this.#bar.dismissBanner(UPDATE)
-    this.#bar.dismissBanner(LiveConfirm.RetryReset)
+    // Discard the old banner before declining a question so it cannot reclaim focus.
+    if (retained) this.#bar.cancelAll()
+    else {
+      this.#bar.dismissBanner(NOTICE)
+      this.#bar.dismissBanner(UPDATE)
+      this.#bar.dismissBanner(LiveConfirm.RetryReset)
+    }
+    return this.#failure === failure && this.#retained === retained
   }
 
   updated(detail: string, reload: () => void): void {
-    if (!this.#announce(UPDATED)) return
+    if (this.#retained || !this.#announce(UPDATED)) return
     this.#banner(UPDATE, UPDATED, detail, [
       { id: RecoveryAction.Reload, label: RELOAD, primary: true, onClick: reload },
     ])
@@ -269,14 +287,24 @@ export class Recovery {
 
   /** The session module could not load (no isolation, no secure context, ...). */
   unavailable(detail: string): void {
-    if (!this.#announce(detail)) return
+    if (this.#retained || !this.#announce(detail)) return
     this.#banner(RecoveryBanner.Error, detail, undefined, [this.#retryAction()])
   }
 
   /** Renders a state other than Booting, Resetting and Ready. */
-  render(state: State): void {
-    this.#retire()
-    this.#failure = state
+  render(state: State, { replay = false } = {}): void {
+    if (!this.#retire(state.remedy === Remedy.Unavailable, state)) return
+    if (this.#retained) {
+      const title = state.message ?? Text.BootFailed
+      if (!this.#announce(title, TitleSuffix.Error)) return
+      this.#bar.showBanner({
+        id: RecoveryBanner.Error,
+        title,
+        detail: detailFor(title, state),
+        actions: [],
+      })
+      return
+    }
     if (state.reloading) {
       this.#progress('Loading the page again.')
       return
@@ -286,7 +314,7 @@ export class Recovery {
       return
     }
     if (state.phase === Phase.Closed) {
-      this.#closed(state)
+      this.#closed(state, replay)
       return
     }
     if (state.phase === Phase.Following) {
@@ -299,12 +327,7 @@ export class Recovery {
       this.#failedReset(message)
       return
     }
-    this.#banner(
-      RecoveryBanner.Error,
-      message,
-      detailFor(message, state.detail),
-      this.#remedies(state),
-    )
+    this.#banner(RecoveryBanner.Error, message, detailFor(message, state), this.#remedies(state))
   }
 
   /** Only a damaged workspace offers erase. Its button never takes a banner shortcut. */
@@ -325,7 +348,7 @@ export class Recovery {
 
   /** Aborts a pending failed-reset question (the session is stopping). */
   cancel(): void {
-    this.#retire()
+    if (!this.#retire()) return
     for (const id of RECOVERY_IDS) this.#bar.dismissBanner(id)
   }
 
@@ -353,8 +376,8 @@ export class Recovery {
     this.#bar.showBanner({ id: RecoveryBanner.Following, title: message, detail, actions: [] })
   }
 
-  #closed(state: State): void {
-    if (state.haltReason === HaltReason.Reboot && !state.saveError && !state.message) {
+  #closed(state: State, replay: boolean): void {
+    if (!replay && state.haltReason === HaltReason.Reboot && !state.saveError && !state.message) {
       if (this.#actions.isCurrent(state)) this.#actions.reopen()
       return
     }

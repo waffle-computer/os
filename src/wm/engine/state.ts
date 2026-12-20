@@ -20,6 +20,8 @@ export class WmState {
   readonly outputs = new Map<string, OutputState>()
   /** The output whose window was focused last, which keyboard focus stays on while it has one. */
   activeId = MAIN_OUTPUT
+  /** Whether the console can participate in the kiosk focus cycle. */
+  consoleAvailable = true
   /** Kiosk policy (Console mode): `/dev/console` is in front instead of a client. */
   consoleActive = true
 
@@ -71,7 +73,7 @@ export class WmState {
 
   /** `/dev/console` is in front in Console mode: no client has focus or is presented. */
   get kioskConsole(): boolean {
-    return this.shell === ShellMode.Console && (this.consoleActive || this.windows.size === 0)
+    return this.shell === ShellMode.Console && this.consoleActive
   }
 
   windowsOf(ids: readonly string[]): WmWindow[] {

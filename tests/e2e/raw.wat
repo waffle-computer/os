@@ -21,6 +21,12 @@
   (data (i32.const 160) "000 ")
   (data (i32.const 168) "intact\0d\0a")
 
+  (data (i32.const 176) "\0d\0aCPR\0d\0a")
+  ;; After the 4096-byte read buffer at 256, clear of both saved termios records.
+  (data (i32.const 4352) "\1b[?2004h\1b[6n")
+  (global $QUERY i32 (i32.const 118)) ;; v
+  (global $REPORT_END i32 (i32.const 82)) ;; R
+
   ;; One iovec at 0, count at 8, winsize at 16, termios at 32.
   ;; Finish the record before reporting SIGWINCH. A size report shares both
   ;; the iovec and, when interrupted itself, the formatted size bytes.
@@ -103,6 +109,18 @@
       (if (i32.eq (local.get $key) (i32.const 107))
         (then (drop (call $kill (call $pid) (global.get $SIGKILL)))))
       (if (i32.eq (local.get $key) (i32.const 112)) (then (call $paste) (br $next)))
+      ;; Enable bracketed paste for replay. Print the grid before the cursor
+      ;; query and as soon as the answer ends.
+      (if (i32.eq (local.get $key) (global.get $QUERY))
+        (then
+          (drop (call $writeAll (i32.const 176) (i32.const 7)))
+          (call $size)
+          (call $print (i32.const 4352) (i32.const 12))
+          (br $next)))
       (call $decimal (i32.const 160) (local.get $key))
       (call $print (i32.const 160) (i32.const 4))
+      (if (i32.eq (local.get $key) (global.get $REPORT_END))
+        (then
+          (drop (call $writeAll (i32.const 176) (i32.const 2)))
+          (call $size)))
       (br $next))))

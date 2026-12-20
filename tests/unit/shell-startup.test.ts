@@ -1,3 +1,4 @@
+import { shareTerminal } from '@waffle-os/runtime/workspaces'
 import { afterEach, expect, jest, test } from 'bun:test'
 import {
   LINE_EDITOR_READS,
@@ -36,7 +37,7 @@ function attached(options: StartupOptions = { waits: UNTIL_PROMPT }) {
   io.output = (bytes) => {
     events.push(`out:${new TextDecoder().decode(bytes)}`)
   }
-  io.attach(tty.terminal)
+  io.attach(shareTerminal(tty.terminal).local)
   return { io, tty, events, show: (text: string) => tty.pushOutput(encode(text)) }
 }
 
@@ -267,7 +268,7 @@ test('a terminal that is not attached is ended, and a new attachment starts over
   expect(await io.ready).toBe(ShellReadiness.Ended)
 
   const next = createMockBootedTerminal('/dev/pts/1', 2)
-  io.attach(next.terminal)
+  io.attach(shareTerminal(next.terminal).local)
   expect(io.readiness).toBe(ShellReadiness.Starting)
   const sent = io.send(encode('ls\r'))
   await settled()

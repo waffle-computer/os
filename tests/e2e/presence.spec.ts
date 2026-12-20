@@ -1,7 +1,9 @@
 import { expect, type Page } from '@playwright/test'
-import { command, runShellCapture, submit } from './console'
+import { cat, command, runShellCapture, screen, submit } from './console'
 import { Phase, Wait } from '../../src/session/state'
-import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
+import { LiveConfirm, NOTICE, RecoveryBanner } from '../../src/ui/recovery'
+import { ShellMode } from '../../src/wm'
+import { FIRST_TERMINAL, openDesktop, windowFrame } from './desktop'
 import { navigate } from './navigation'
 import {
   confirmBar,
@@ -9,10 +11,12 @@ import {
   follower,
   halted,
   loaded,
+  mirrorReady,
   open,
   phase,
   ready,
   sessionState,
+  shellUrl,
   test,
 } from './workspace'
 
@@ -61,17 +65,29 @@ test('a second page follows, and reloading it leaves the leader running', async 
   const pid = await backgroundProcess(page)
   const { bootId } = await sessionState(page)
 
-  const other = await follower(page)
-  expect(await sessionState(other)).toMatchObject({ phase: Phase.Following })
+  const other = await follower(page, shellUrl('/', ShellMode.Desktop))
+  await mirrorReady(other)
+  await expect(other.locator('#console')).toBeVisible()
+  await expect(other.locator('.wos-win')).toHaveCount(0)
+  await submit(other, 'reset')
+  const prompt = confirmBar(page, LiveConfirm.Reset)
+  await expect(prompt).toBeVisible()
+  await expect(confirmBar(other, LiveConfirm.Reset)).toBeHidden()
+  await other.keyboard.press('Enter')
+  await expect(prompt).toBeVisible()
+  await prompt.getByRole('button', { name: 'Cancel' }).click()
+  await expect.poll(() => screen(other)).toMatch(/~ \$$/)
 
   await other.reload()
   await loaded(other)
-  await expect.poll(() => phase(other), { timeout: 60_000 }).toBe(Phase.Following)
+  await mirrorReady(other)
+  await command(other, `kill -0 ${pid} && echo survived`, 'survived')
+  await other.close()
   expect(await sessionState(page)).toMatchObject({ phase: Phase.Ready, bootId })
   expect(await running(page, pid)).toBe(true)
 })
 
-test('closing the leader makes the follower boot from the saved disk and say so', async ({
+test('one of two followers restarts from the saved disk and the other rejoins it', async ({
   page,
 }) => {
   await open(page)
@@ -79,9 +95,22 @@ test('closing the leader makes the follower boot from the saved disk and say so'
   // Closing a tab does not wait for storage; the follower boots from the last checkpoint.
   const leader = await current(page)
   expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
-  const other = await follower(page)
+  const first = await follower(page, shellUrl('/', ShellMode.Console))
+  const second = await follower(page, shellUrl('/', ShellMode.Console))
+  await mirrorReady(first)
+  await mirrorReady(second)
+  await cat(page)
+  await submit(first, 'from-first')
+  await expect.poll(() => screen(second)).toMatch(/from-first\nfrom-first$/)
+  await second.keyboard.press('Control+c')
+  await expect.poll(() => screen(first)).toMatch(/from-first\nfrom-first[\s\S]*~ \$$/)
 
   await page.close()
+  const phases = () => Promise.all([phase(first), phase(second)])
+  await expect
+    .poll(async () => (await phases()).toSorted(), { timeout: 60_000 })
+    .toEqual([Phase.Ready, Phase.Following].toSorted())
+  const [other, copy] = (await phase(first)) === Phase.Ready ? [first, second] : [second, first]
   await expect(other.getByRole('status')).toContainText(RESTARTED, {
     timeout: 60_000,
   })
@@ -90,14 +119,32 @@ test('closing the leader makes the follower boot from the saved disk and say so'
     phase: Phase.Ready,
     message: RESTARTED,
   })
+  await expect(confirmBar(other, NOTICE).getByText(RESTARTED, { exact: true })).toBeVisible()
+  await expect(other.locator('#console textarea')).toBeFocused()
   await command(other, 'cat ~/leader-note', 'from-leader')
+  await mirrorReady(copy)
+  await expect.poll(() => screen(copy)).toContain('from-leader\n~ $')
+  await expect(confirmBar(copy, NOTICE)).toBeHidden()
+  await expect(copy.locator('#console textarea')).toBeFocused()
+  await command(copy, 'echo rejoined', 'rejoined')
+  await expect.poll(() => screen(other)).toContain('rejoined\n~ $')
 })
 
 test('a following tab shows a notice with nothing to act on, then boots once the leader closes', async ({
   page,
 }) => {
-  await open(page)
-  const other = await follower(page)
+  // Desktop stays up after its console and last terminal both exit.
+  await openDesktop(page)
+  const toggle = page.getByRole('button', { name: 'Console', exact: true })
+  await toggle.click()
+  await submit(page, 'exit')
+  await expect(page.getByRole('status')).toHaveText('Shell ended')
+  await toggle.click()
+  await windowFrame(page, FIRST_TERMINAL).getByRole('button', { name: 'Close window' }).click()
+  await expect(page.getByText('No windows open')).toBeVisible()
+  const leader = await current(page)
+  expect(await leader.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
+  const other = await follower(page, shellUrl('/', ShellMode.Console))
   const notice = confirmBar(other, RecoveryBanner.Following)
   await expect(notice).toBeVisible()
   await expect(notice).toContainText(FOLLOWING)
@@ -120,6 +167,7 @@ test('powering off the leader hands Waffle OS to the follower', async ({ page })
   await open(page)
   await command(page, 'echo saved > ~/handoff')
   const other = await follower(page)
+  await mirrorReady(other)
 
   await submit(page, 'poweroff')
   await halted(page)
@@ -185,6 +233,8 @@ test('a new page follows a frozen leader instead of starting over its storage', 
 
   await cdp.send('Page.setWebLifecycleState', { state: LifecycleState.Active })
   expect(await sessionState(page)).toMatchObject({ phase: Phase.Ready, bootId })
-  expect(await phase(other)).toBe(Phase.Following)
+  await mirrorReady(other)
+  await command(other, 'echo resumed', 'resumed')
+  await expect.poll(() => screen(page)).toContain('resumed\n~ $')
   await cdp.detach()
 })

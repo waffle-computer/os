@@ -15,8 +15,8 @@ const banner = '\x1b[?1hRAW\r\nsize 080x024\r\n'
 
 const afterStartup = (...writes: number[]) => [undefined, undefined, ...writes]
 
-function terminal(writeResults: readonly (number | undefined)[], paste?: string) {
-  const input = new TextEncoder().encode(paste ? `p${paste}q` : '\x04dq')
+function terminal(writeResults: readonly (number | undefined)[], paste?: string, keys = '\x04dq') {
+  const input = new TextEncoder().encode(paste ? `p${paste}q` : keys)
   let offset = 0
   let memory: DataView
   let signal = 0
@@ -116,3 +116,20 @@ for (const failure of [-EIO, 0]) {
     expect(tty.output()).toBe(banner)
   })
 }
+
+test('an interruption before a cursor query produces a single initial grid', () => {
+  const tty = terminal(afterStartup(-EINTR), undefined, 'vRq')
+  tty.start()
+  expect(tty.output()).toBe(
+    banner + '\r\nCPR\r\nsize 079x024\r\n\x1b[?2004h\x1b[6n082 \r\nsize 079x024\r\n',
+  )
+})
+
+test('an interruption after the cursor reply produces a single final grid', () => {
+  const writes = [undefined, undefined, undefined, undefined, undefined, undefined, -EINTR]
+  const tty = terminal(writes, undefined, 'vRq')
+  tty.start()
+  expect(tty.output()).toBe(
+    banner + '\r\nCPR\r\nsize 080x024\r\n\x1b[?2004h\x1b[6n082 \r\nsize 079x024\r\n',
+  )
+})

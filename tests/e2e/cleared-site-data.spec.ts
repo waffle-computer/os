@@ -9,6 +9,7 @@ import {
   confirmBar,
   current,
   follower,
+  mirrorReady,
   open,
   ready,
   shellUrl,
@@ -292,6 +293,7 @@ test('of two open tabs one starts fresh and the other follows it', async ({ cont
   await save(page, OLD_FILE, 'old')
   const previous = await volumePath(page)
   const other = await follower(page)
+  await mirrorReady(other)
   await clearSite(context, page, [page])
   await focus(page)
   // Ready and Following also describe the tabs before the leader notices the clear.
@@ -299,10 +301,9 @@ test('of two open tabs one starts fresh and the other follows it', async ({ cont
   // The follower has nothing to lose, so it loads again by itself and may start first.
   const leader = await settleByButton([page, other])
   expect(await volumePath(leader)).not.toEqual(previous)
-  await expectUsable(
-    leader,
-    [page, other].filter((tab) => tab !== leader),
-  )
+  const copy = leader === page ? other : page
+  await mirrorReady(copy)
+  await expectUsable(leader, [copy])
 })
 
 test('a follower whose leader closed before it noticed the clear gets a working shell', async ({

@@ -1,9 +1,42 @@
 import { Controls, noControls } from './controls'
-import type { ConsoleModel } from './parts'
+import type { ConsoleBuilder, ConsoleModeModel, ShellAvailability } from './parts'
+import type { MirrorSet } from '../../session/session'
+import { WmCommandKind } from '../../wm'
 import { ShellReadiness } from '../../session/shell-startup'
 import { LiveConfirm } from '../recovery'
 import { ConsolePlacement } from './console-panel'
-import { mayTakeFocus, type ShellUi, type ShellUiContext } from './ui'
+import {
+  initialAvailability,
+  LOCAL_BOOT,
+  localBoot,
+  mayTakeFocus,
+  sharedTerminals,
+  STOPPED,
+  type ShellUi,
+  type ShellUiContext,
+} from './ui'
+
+function canCycle(mirrors: MirrorSet | undefined): boolean {
+  if (!mirrors) return false
+  return mirrors.extras.length + Number(Boolean(mirrors.console)) > 1
+}
+
+/** The stock console leaves the stage clear and puts the switch beside the touch keys. */
+const cycleButton: ConsoleBuilder = ({ slot, signal, bind }) => {
+  const next = slot.ownerDocument.createElement('button')
+  next.type = 'button'
+  next.textContent = 'Next terminal'
+  next.addEventListener('pointerdown', (event) => event.preventDefault(), { signal })
+  slot.style.display = 'contents'
+  slot.append(next)
+  bind.nextTerminal(next)
+  return {
+    update(model) {
+      next.hidden = !model.canCycle
+    },
+    dispose: () => next.remove(),
+  }
+}
 
 /**
  * Console mode: `/dev/console` fills the stage with no chrome, and GUI clients are presented
@@ -11,45 +44,61 @@ import { mayTakeFocus, type ShellUi, type ShellUiContext } from './ui'
  */
 export class ConsoleUi implements ShellUi {
   readonly #ctx: ShellUiContext
-  readonly #controls?: Controls<ConsoleModel>
+  #controls?: Controls<ConsoleModeModel>
   #readiness: ShellReadiness
-  #live: boolean
+  #availability: ShellAvailability
+  #canCycle: boolean
   #status: string
   #pending = false
 
   constructor(ctx: ShellUiContext) {
     ctx.signal.throwIfAborted()
     this.#ctx = ctx
-    this.#live = ctx.readiness !== undefined
+    this.#availability = initialAvailability(ctx)
+    this.#canCycle = canCycle(ctx.following?.mirrors)
     this.#readiness = ctx.readiness ?? ShellReadiness.Starting
     this.#status = ctx.status ?? ''
-    this.#pending = ctx.pendingClipboard ?? false
+    this.#pending = !ctx.following && Boolean(ctx.pendingClipboard)
     ctx.console.dataset.placement = ConsolePlacement.Stage
     ctx.signal.addEventListener('abort', () => ctx.bar.dismissBanner(LiveConfirm.Clipboard), {
       once: true,
     })
-    if (ctx.parts.consoleMode !== noControls) this.#controls = this.#mountControls(ctx)
+    if (ctx.parts.consoleMode !== noControls) {
+      this.#controls = this.#mountControls(ctx.main, ctx.parts.consoleMode)
+      ctx.wm.engine.frame.subscribe(() => this.#render(), ctx.signal)
+    }
     if (this.#pending) this.#offerCopy()
   }
 
-  #mountControls(ctx: ShellUiContext): Controls<ConsoleModel> {
-    const controls = new Controls(ctx.main, ctx.signal, this.#model(), ctx.active)
-    controls.mount(ctx.parts.consoleMode, {
+  #mountControls(parent: HTMLElement, build: ConsoleBuilder): Controls<ConsoleModeModel> {
+    const ctx = this.#ctx
+    const controls = new Controls(parent, ctx.signal, this.#model(), ctx.active)
+    controls.mount(build, {
       focusConsole: (button) =>
         controls.add(
           button,
           () => ctx.terminals.console.focus(),
-          (state) => state.consoleInFront,
+          (state) => state.consoleAvailable && state.consoleInFront,
+        ),
+      nextTerminal: (button) =>
+        controls.add(
+          button,
+          (_, bound) => {
+            button.blur()
+            if (bound() && this.#canCycle)
+              ctx.wm.engine.run([{ kind: WmCommandKind.FocusAdjacent, delta: 1 }])
+          },
+          (state) => state.canCycle,
         ),
     })
-    ctx.wm.engine.frame.subscribe(() => this.#render(), ctx.signal)
     return controls
   }
 
-  #model(): ConsoleModel {
+  #model(): ConsoleModeModel {
     const frame = this.#ctx.wm.engine.frame.get()
     return {
-      live: this.#live,
+      ...this.#availability,
+      canCycle: this.#canCycle,
       readiness: this.#readiness,
       status: this.#status,
       pendingClipboard: this.#pending,
@@ -70,10 +119,22 @@ export class ConsoleUi implements ShellUi {
   /** The console is the first shell. */
   booted(admit: () => void): void {
     if (this.#ctx.signal.aborted) return
-    this.#live = true
+    this.#availability = LOCAL_BOOT
+    this.#canCycle = false
     this.#render()
     this.focusCleared()
     admit()
+  }
+
+  following(mirrors: MirrorSet | undefined): void {
+    const { signal, terminals, touchKeys } = this.#ctx
+    if (signal.aborted) return
+    this.#availability = sharedTerminals(mirrors)
+    this.#canCycle = canCycle(mirrors)
+    if (!this.#controls && this.#canCycle)
+      this.#controls = this.#mountControls(touchKeys, cycleButton)
+    this.setPendingClipboard(false)
+    if (!signal.aborted && mirrors?.console && this.consoleInFront()) terminals.restoreMirrorFocus()
   }
 
   shellChanged(readiness: ShellReadiness): void {
@@ -82,7 +143,8 @@ export class ConsoleUi implements ShellUi {
   }
 
   stopped(): void {
-    this.#live = false
+    this.#availability = STOPPED
+    this.#canCycle = false
     this.shellChanged(ShellReadiness.Starting)
   }
 
@@ -96,8 +158,10 @@ export class ConsoleUi implements ShellUi {
 
   toggleConsole(): void {}
 
-  newTerminal(): void {
-    if (!this.#ctx.signal.aborted) void this.#ctx.newTerminal()
+  newTerminal(output?: string): void {
+    const { signal, wm } = this.#ctx
+    if (signal.aborted || !localBoot(this.#availability) || !wm.views.newTerminalAvailable) return
+    void this.#ctx.newTerminal(output)
   }
 
   /** Console mode presents one client at a time already: it has no overview. */
@@ -122,7 +186,7 @@ export class ConsoleUi implements ShellUi {
 
   /** With no chrome, a clipboard export waiting for a click is offered in the confirm bar. */
   setPendingClipboard(pending: boolean): void {
-    this.#pending = pending
+    this.#pending = pending && !this.#availability.following
     this.#render()
     this.#offerCopy()
   }
@@ -137,7 +201,7 @@ export class ConsoleUi implements ShellUi {
     bar.showBanner({
       id: LiveConfirm.Clipboard,
       title: 'A program copied text.',
-      current: () => !signal.aborted,
+      current: () => !signal.aborted && this.#pending,
       actions: [
         {
           id: LiveConfirm.Clipboard,
