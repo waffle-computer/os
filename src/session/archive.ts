@@ -297,8 +297,9 @@ async function readTar(
   }
 }
 
+/** The caller must leave `archive` alone until this settles. It is checked first, then read. */
 export async function readPayloadArchive(
-  archive: Uint8Array,
+  archive: Uint8Array<ArrayBuffer>,
   descriptor: PayloadDescriptor,
   signal: AbortSignal,
 ): Promise<ReadonlyMap<string, Uint8Array>> {
@@ -307,8 +308,7 @@ export async function readPayloadArchive(
   if (archive.byteLength !== descriptor.compressedBytes) {
     throw new Error('Payload archive byte count mismatch')
   }
-  const bytes = new Uint8Array(archive)
-  if ((await digest(bytes)) !== descriptor.sha256) {
+  if ((await digest(archive)) !== descriptor.sha256) {
     throw new Error('Payload archive SHA-256 mismatch')
   }
   signal.throwIfAborted()
@@ -323,7 +323,7 @@ export async function readPayloadArchive(
   }
   stop.addEventListener('abort', cancel, { once: true })
   try {
-    const input = writeCompressed(writer, bytes, stop).catch((error) => {
+    const input = writeCompressed(writer, archive, stop).catch((error) => {
       controller.abort(error)
       throw error
     })
