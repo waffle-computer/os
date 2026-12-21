@@ -67,10 +67,23 @@ function safePath(path: string) {
   return path
 }
 
+function isZero(bytes: Uint8Array, start = 0, end = bytes.length) {
+  for (let index = start; index < end; index++) {
+    if (bytes[index] !== 0) return false
+  }
+  return true
+}
+
+function sumOf(bytes: Uint8Array) {
+  let sum = 0
+  for (let index = 0; index < bytes.length; index++) sum += bytes[index]!
+  return sum
+}
+
 function field(bytes: Uint8Array) {
   const end = bytes.indexOf(0)
   if (end < 0) return decoder.decode(bytes)
-  if (bytes.subarray(end).some(Boolean)) throw new Error('Nonzero tar name padding')
+  if (!isZero(bytes, end)) throw new Error('Nonzero tar name padding')
   return decoder.decode(bytes.subarray(0, end))
 }
 
@@ -88,15 +101,15 @@ function headerSize(header: Uint8Array) {
     throw new Error('Invalid ustar magic or version')
   }
   if (
-    header.subarray(Header.Type + 1, Header.Magic).some(Boolean) ||
-    header.subarray(Header.VersionEnd, Header.Prefix).some(Boolean) ||
-    header.subarray(Header.PrefixEnd).some(Boolean)
+    !isZero(header, Header.Type + 1, Header.Magic) ||
+    !isZero(header, Header.VersionEnd, Header.Prefix) ||
+    !isZero(header, Header.PrefixEnd)
   ) {
     throw new Error('Unexpected tar link or metadata')
   }
   const sum = decoder.decode(header.subarray(Header.Checksum, Header.Type))
   header.fill(SPACE, Header.Checksum, Header.Type)
-  if (!/^[0-7]{6}\0 $/.test(sum) || parseInt(sum, 8) !== header.reduce((a, b) => a + b, 0)) {
+  if (!/^[0-7]{6}\0 $/.test(sum) || parseInt(sum, 8) !== sumOf(header)) {
     throw new Error('Invalid tar checksum')
   }
   const size = decoder.decode(header.subarray(Header.Size, Header.SizeEnd))
@@ -172,7 +185,7 @@ class PayloadTar {
       cursor += count
       this.offset += count
       if (this.padding) {
-        if (part.some(Boolean)) throw new Error('Nonzero tar padding')
+        if (!isZero(part)) throw new Error('Nonzero tar padding')
         this.padding -= count
         continue
       }
@@ -192,7 +205,7 @@ class PayloadTar {
 
   private nextHeader() {
     const remaining = this.descriptor.tarBytes - this.offset
-    if (!this.header.some(Boolean)) {
+    if (isZero(this.header)) {
       this.endBlocks++
       if (this.pax || remaining !== END - BLOCK * this.endBlocks) {
         throw new Error('Invalid payload tar end blocks')
@@ -284,8 +297,9 @@ async function readTar(
   }
 }
 
+/** The caller must leave `archive` alone until this settles. It is checked first, then read. */
 export async function readPayloadArchive(
-  archive: Uint8Array,
+  archive: Uint8Array<ArrayBuffer>,
   descriptor: PayloadDescriptor,
   signal: AbortSignal,
 ): Promise<ReadonlyMap<string, Uint8Array>> {
@@ -294,8 +308,7 @@ export async function readPayloadArchive(
   if (archive.byteLength !== descriptor.compressedBytes) {
     throw new Error('Payload archive byte count mismatch')
   }
-  const bytes = new Uint8Array(archive)
-  if ((await digest(bytes)) !== descriptor.sha256) {
+  if ((await digest(archive)) !== descriptor.sha256) {
     throw new Error('Payload archive SHA-256 mismatch')
   }
   signal.throwIfAborted()
@@ -310,7 +323,7 @@ export async function readPayloadArchive(
   }
   stop.addEventListener('abort', cancel, { once: true })
   try {
-    const input = writeCompressed(writer, bytes, stop).catch((error) => {
+    const input = writeCompressed(writer, archive, stop).catch((error) => {
       controller.abort(error)
       throw error
     })

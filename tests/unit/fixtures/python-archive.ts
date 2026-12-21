@@ -38,7 +38,7 @@ function finalizeTar(
   options: TarOptions,
   defaults: { readonly family: string; readonly name: string; readonly mountPath: string },
 ): {
-  readonly compressed: Uint8Array
+  readonly compressed: Uint8Array<ArrayBuffer>
   readonly descriptor: PayloadDescriptor
   readonly dataUrl: string
 } {
@@ -78,7 +78,7 @@ export function buildTar(
   entries: readonly (readonly [string, string])[],
   options: TarOptions = {},
 ): {
-  readonly compressed: Uint8Array
+  readonly compressed: Uint8Array<ArrayBuffer>
   readonly descriptor: PayloadDescriptor
   readonly dataUrl: string
 } {
@@ -103,7 +103,7 @@ export function buildRawTarEntry(
   content: string,
   type: string,
   options: TarOptions & { readonly linkname?: string } = {},
-): { readonly compressed: Uint8Array; readonly descriptor: PayloadDescriptor } {
+): { readonly compressed: Uint8Array<ArrayBuffer>; readonly descriptor: PayloadDescriptor } {
   const data = new TextEncoder().encode(content)
   const chunks: Uint8Array[] = [encodeHeader(entryName, data.byteLength, type, options.linkname)]
   if (data.byteLength) {
