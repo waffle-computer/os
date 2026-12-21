@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import { BTOP } from '../../scripts/home-defaults.ts'
 import { buildImage } from '../../scripts/manifest.ts'
 import {
@@ -35,6 +37,77 @@ test('readPayloadArchive unpacks a valid archive and rejects tampered digest or 
   await expect(readPayloadArchive(compressed, descriptor, aborted.signal)).rejects.toThrow(
     'cancelled',
   )
+})
+
+const BLOCK = 512
+const HEADER_CHECKSUM = 148
+const HEADER_TYPE = 156
+const SPACE = 0x20
+/** `Lib/os.py` is the first member. Its 15 bytes leave the rest of the second block as padding. */
+const FIRST_PADDING = BLOCK + 15
+
+function sealHeader(header: Uint8Array) {
+  header.fill(SPACE, HEADER_CHECKSUM, HEADER_TYPE)
+  let sum = 0
+  for (const byte of header) sum += byte
+  header.set(new TextEncoder().encode(sum.toString(8).padStart(6, '0') + '\0 '), HEADER_CHECKSUM)
+}
+
+/** Unpacks the valid archive after `edit` changed its tar. The digest matches the changed bytes. */
+function unpackEdited(edit: (tar: Uint8Array) => Uint8Array | void) {
+  const { compressed, descriptor } = buildTar(VALID_ENTRIES)
+  const original = new Uint8Array(gunzipSync(compressed))
+  const tar = edit(original) ?? original
+  const bytes = new Uint8Array(gzipSync(tar))
+  const edited = {
+    ...descriptor,
+    compressedBytes: bytes.length,
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  }
+  return readPayloadArchive(bytes, edited, new AbortController().signal)
+}
+
+// The first and last byte of every range that must be zero, in the header of the first member.
+const RESERVED_BYTES = [157, 256, 265, 344, 500, 511]
+const NAME_PADDING_BYTES = [10, 99]
+const PREFIX_PADDING_BYTES = [346, 499]
+
+test('readPayloadArchive rejects one nonzero byte anywhere the tar must be zero', async () => {
+  for (const at of RESERVED_BYTES) {
+    const edited = unpackEdited((tar) => {
+      tar[at] = 1
+      sealHeader(tar.subarray(0, BLOCK))
+    })
+    await expect(edited, `header byte ${at}`).rejects.toThrow('Unexpected tar link or metadata')
+  }
+  for (const at of NAME_PADDING_BYTES.concat(PREFIX_PADDING_BYTES)) {
+    const edited = unpackEdited((tar) => {
+      tar[at] = 1
+      sealHeader(tar.subarray(0, BLOCK))
+    })
+    await expect(edited, `header byte ${at}`).rejects.toThrow('Nonzero tar name padding')
+  }
+  for (const at of [FIRST_PADDING, 2 * BLOCK - 1]) {
+    const edited = unpackEdited((tar) => {
+      tar[at] = 1
+    })
+    await expect(edited, `member padding byte ${at}`).rejects.toThrow('Nonzero tar padding')
+  }
+})
+
+test('readPayloadArchive rejects a wrong checksum and a damaged or cut end', async () => {
+  const damaged = unpackEdited((tar) => {
+    tar[0] = tar[0]! + 1
+  })
+  await expect(damaged).rejects.toThrow('Invalid tar checksum')
+
+  const lastByte = unpackEdited((tar) => {
+    tar[tar.length - 1] = 1
+  })
+  await expect(lastByte).rejects.toThrow('Trailing payload tar data')
+
+  const cut = unpackEdited((tar) => tar.subarray(0, tar.length - 1))
+  await expect(cut).rejects.toThrow('Truncated payload tar')
 })
 
 test('fetchVerifiedCatalog rejects an altered catalog pin or altered payload', async () => {
