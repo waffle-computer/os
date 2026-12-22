@@ -146,6 +146,7 @@ type PageHooks = Required<
     Session,
     | 'onBeforeLocalConsole'
     | 'onPrimaryExited'
+    | 'onShellStarted'
     | 'onOutputError'
     | 'onSaveError'
     | 'onStopping'

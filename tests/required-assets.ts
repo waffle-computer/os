@@ -15,6 +15,22 @@ export function requiredAssets(dist: string, owner: Owner): readonly string[] {
   return urls
 }
 
+/** The order in which a boot runs its loads. Only the boot menu needs the bootloader. */
+const LOAD_ORDER: readonly Owner[] = [
+  PageLoad.Desktop,
+  PageLoad.Session,
+  SystemLoad.Network,
+  SystemLoad.Listener,
+  SystemLoad.Boot,
+  PageLoad.Bootloader,
+]
+
+/** What the first load that needs `path` lists. The page's entry is in no list: only itself. */
+export function loaderAssets(dist: string, path: string): readonly string[] {
+  const loads = LOAD_ORDER.map((owner) => requiredAssets(dist, owner))
+  return loads.find((load) => load.includes(path)) ?? [path]
+}
+
 /** The files of one load that load Wafflify, found by content: the bundler picks their names. */
 export function wafflifyLoaders(dist: string, owner: Owner): readonly string[] {
   return requiredAssets(dist, owner).filter(

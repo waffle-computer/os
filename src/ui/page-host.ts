@@ -38,7 +38,7 @@ import {
   type ShellUiContext,
 } from './shell/ui'
 import { ShellWm, type ShellWmCallbacks } from './shell/wm'
-import { consoleFailed, openConsole, Terminals } from './terminals'
+import { consoleEnded, consoleFailed, openConsole, Terminals } from './terminals'
 import { WaylandTransfers } from './wayland-transfer'
 
 const COMPOSITOR_UNAVAILABLE = 'Compositor unavailable'
@@ -342,6 +342,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         console.notice(message)
         this.#recovery.notice(message)
       },
+      downloadFailed: (advice) => this.#recovery.notice(advice, { untilShell: true }),
       noneOpened: () => this.#ui?.errorShown(mayTakeFocus(this.options.roots)),
       report: (message) => this.#report(message),
     })
@@ -490,11 +491,14 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         onPrimaryExited: (failure) => {
           this.#terminals.consoleExited()
           if (this.#closing) return
-          const reason = failure && consoleFailed(failure)
-          if (this.options.mode === ShellMode.Console)
-            void this.#power(PowerMode.PowerOff, false, reason)
-          else this.#terminals.console.notice(reason ?? 'Console session ended')
+          if (this.options.mode === ShellMode.Console) {
+            void this.#power(PowerMode.PowerOff, false, failure && consoleFailed(failure))
+            return
+          }
+          this.#terminals.console.notice(consoleEnded(failure))
+          if (failure?.file) this.#recovery.notice(consoleFailed(failure), { untilShell: true })
         },
+        onShellStarted: () => this.#recovery.shellStarted(),
         onOutputError: (error) => this.#report(describe(error)),
         onSaveError: (message) => this.#report(message),
         onStopping: async () => this.#stopping(),

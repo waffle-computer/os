@@ -131,6 +131,8 @@ export class Recovery {
   #failure?: State
   #offer?: Offer
   #notice = false
+  /** The notice is about shells that cannot start. */
+  #untilShell = false
   #retained = false
 
   constructor(bar: ConfirmBar, status: StatusLine, actions: RecoveryActions) {
@@ -183,9 +185,10 @@ export class Recovery {
   }
 
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
-  notice(message: string): void {
+  notice(message: string, { untilShell = false } = {}): void {
     if (this.#failure || this.#retained) return
     this.#notice = true
+    this.#untilShell = untilShell
     this.#bar.showBanner({
       id: NOTICE,
       title: message,
@@ -193,14 +196,20 @@ export class Recovery {
         {
           id: RecoveryAction.Dismiss,
           label: 'Dismiss',
-          onClick: () => {
-            this.#notice = false
-            this.#bar.dismissBanner(NOTICE)
-            if (this.#offer) this.#showOffer(this.#offer)
-          },
+          onClick: () => this.#endNotice(),
         },
       ],
     })
+  }
+
+  shellStarted(): void {
+    if (this.#notice && this.#untilShell) this.#endNotice()
+  }
+
+  #endNotice(): void {
+    this.#notice = false
+    this.#bar.dismissBanner(NOTICE)
+    if (this.#offer) this.#showOffer(this.#offer)
   }
 
   /** The page keeps a verified offer behind a terminal refusal or a pending confirmation. */

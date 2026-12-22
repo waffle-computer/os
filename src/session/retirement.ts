@@ -20,6 +20,29 @@ export function diagnostic(error: unknown, seen = new Set<unknown>()): string {
   return details.length ? sentences(message, ...details) : message
 }
 
+const USER_INFO = /\/\/[^/?#]*@/g
+
+/**
+ * Drops what can carry a password or token from a URL: the user info, query and fragment. A relative
+ * URL looks much like text, so `Reload?`, `#12`, `this.#field` and `a?.b` stay as they are.
+ */
+function withoutSecrets(word: string): string {
+  const named = word.replace(USER_INFO, '//')
+  const end = named.search(/[?#]/)
+  if (end < 0) return named
+  const path = named.slice(0, end)
+  const rest = named.slice(end + 1)
+  if (!/[\p{L}\p{N}]/u.test(rest)) return named
+  const file = path.includes('/') || /\.\w+$/.test(path)
+  const joined = /\w$/.test(path) && /^[\w%]/.test(rest)
+  return file || rest.includes('=') || joined ? path : named
+}
+
+/** An error and its causes for the browser's console. */
+export function loggable(error: unknown): string {
+  return diagnostic(error).replace(/\S+/g, withoutSecrets)
+}
+
 interface Observation {
   readonly attempt: Attempt
   readonly read: () => RuntimeAvailability

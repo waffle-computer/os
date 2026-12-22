@@ -5,6 +5,7 @@ import {
   type PowerAction,
   type Runtime,
   type RuntimeAvailability,
+  type RuntimeFileError,
   type RuntimeOptions,
 } from '@waffle-os/runtime'
 
@@ -47,6 +48,13 @@ export class Attempt {
   private powerCause?: string
   private reachedReady = false
   private unlock?: () => void
+  /**
+   * The last file of its own that the runtime could not load. The next shell that fails with `EIO`
+   * takes it. A Worker that stops waiting first leaves it behind, so it can, very rarely, be wrong.
+   */
+  fileError?: RuntimeFileError
+  /** A shell started, so the runtime has every file that shells need. */
+  shellStarted = false
 
   constructor(
     private initial = false,
