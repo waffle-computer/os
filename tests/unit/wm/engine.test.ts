@@ -534,7 +534,7 @@ describe('Layers', () => {
     const h = withWayland('wl-1')
     h.engine.run([
       layer('confirm', { dismissOnOutside: false }),
-      layer('overview', { holdsFocus: true, dismissOnOutside: false }),
+      layer('held', { holdsFocus: true, dismissOnOutside: false }),
       layer('panel', { holdsFocus: true }),
       layer('launcher', { holdsFocus: true }),
     ])
@@ -543,11 +543,11 @@ describe('Layers', () => {
     h.engine.run([addWayland('wl-2', { width: 300, height: 200 }, { focus: true })])
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1', keepLayers: true }])
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'missing' }])
-    expect(open()).toEqual(['confirm', 'overview', 'panel', 'launcher'])
+    expect(open()).toEqual(['confirm', 'held', 'panel', 'launcher'])
     expect(h.engine.focusedId).toBeNull()
 
     h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
-    expect(open()).toEqual(['confirm', 'overview'])
+    expect(open()).toEqual(['confirm', 'held'])
     expect(h.log.dismissed.map((d) => [d.layer.id, d.reason])).toEqual([
       ['launcher', DismissReason.OutsidePress],
       ['panel', DismissReason.OutsidePress],
