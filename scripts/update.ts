@@ -11,7 +11,12 @@ const SOURCES: Record<Owner, readonly string[]> = {
     '/@waffle-os/runtime/browser/net/dns-forwarder.ts',
     '/@waffle-os/runtime/browser/net/local-listener.ts',
   ],
-  [SystemLoad.Boot]: ['/@waffle-os/runtime/runtime/boot-system.ts'],
+  // The boot also starts the process service, which the runtime imports beside `boot-system`.
+  [SystemLoad.Boot]: [
+    '/@waffle-os/runtime/runtime/boot-system.ts',
+    '/@waffle-os/runtime/browser/process-broker.ts',
+    '/@waffle-os/runtime/proc/supervisor.ts',
+  ],
 }
 
 const INDEPENDENT_LOADS: readonly Owner[] = [PageLoad.Bootloader, PageLoad.Desktop]

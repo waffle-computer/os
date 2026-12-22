@@ -68,7 +68,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
     [PageLoad.Session, ['browser']],
     [SystemLoad.Network, ['runtime']],
     [SystemLoad.Listener, ['dns-forwarder', 'local-listener']],
-    [SystemLoad.Boot, ['boot-system']],
+    [SystemLoad.Boot, ['boot-system', 'process-broker', 'supervisor']],
   ] as const
   for (const [owner, roots] of sessionChain) {
     const urls = graph(owner)
@@ -81,6 +81,7 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
   expect(network[0]).toMatch(/\/runtime-/)
   expect(network.some((file) => file.includes('/outbound-'))).toBe(true)
   expect(network.some((file) => file.includes('/wafflify-'))).toBe(false)
+  expect(graph(SystemLoad.Boot)).toContain(asset('wafflify'))
 })
 
 test('index.html preloads only the Latin font and emits zero static modulepreload links', () => {

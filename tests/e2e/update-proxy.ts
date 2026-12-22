@@ -53,7 +53,7 @@ export const Scenario = {
   Ignore: 'ignore',
   Isolated: 'isolated',
 } as const
-type Scenario = (typeof Scenario)[keyof typeof Scenario]
+export type Scenario = (typeof Scenario)[keyof typeof Scenario]
 type Stages = Awaited<ReturnType<typeof startServers>>
 const STATUS = { ok: 200, gateway: 502 }
 const PREFIX = '/assets/'
