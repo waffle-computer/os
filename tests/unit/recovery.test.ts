@@ -465,14 +465,28 @@ describe('Recovery', () => {
     expect(bar.activeId).toBeUndefined()
   })
 
-  test('only the notice that still shows can be withdrawn', () => {
+  test('advice about a shell that cannot start stays until one starts', () => {
     const { bar, recovery } = setup()
-    recovery.notice('Check your connection.')
-    recovery.notice('Terminal 3 could not open.')
-    recovery.withdraw('Check your connection.')
+    const state: State = { phase: Phase.Ready, bootId: 1 }
+    const advise = (message: string) => recovery.notice(message, { untilShell: true })
+    advise('Check your connection.')
+    advise('Reload the page.')
+    expect(bar.banners.at(-1)!.title).toBe('Reload the page.')
+    // Input opens after a while even if no shell started.
+    recovery.live(state, ShellReadiness.Ready)
     expect(bar.activeId).toBe(NOTICE)
-    recovery.withdraw('Terminal 3 could not open.')
+    recovery.shellStarted()
     expect(bar.activeId).toBeUndefined()
+
+    advise('Reload the page.')
+    run(bar.banners.at(-1)!.actions[0])
+    expect(bar.activeId).toBeUndefined()
+    advise('Reload the page.')
+    expect(bar.activeId).toBe(NOTICE)
+
+    recovery.notice(RESTARTED)
+    recovery.shellStarted()
+    expect(bar.activeId).toBe(NOTICE)
   })
 
   test('an unavailable session offers a retry', () => {

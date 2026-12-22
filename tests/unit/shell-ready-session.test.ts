@@ -4,7 +4,7 @@ import {
   RuntimeFileError,
   RuntimeFileFailure,
 } from '@waffle-os/runtime'
-import { expect, jest, spyOn, test } from 'bun:test'
+import { expect, jest, mock, spyOn, test } from 'bun:test'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { HaltReason, Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
@@ -115,81 +115,122 @@ test('tty-failed carries the reason and the errno through the drain', async () =
   await halt(harness)
 })
 
+const FORK_FAILED = 'fork failed: errno=29'
 const missing = (reason: RuntimeFileFailure) =>
   new RuntimeFileError(new URL('https://waffle.test/wafflify.wasm'), reason)
 
-/** Runs `check` on a booted session with a way to fail a shell, and returns what was logged. */
-async function failingShells(
-  check: (context: {
-    readonly harness: Harness
-    readonly peer: MockLocalClient
-    readonly report: (error: unknown) => void
-    /** Fails one more shell and returns the file it names. */
-    readonly fail: (errno: number) => Promise<unknown>
-  }) => Promise<void>,
-): Promise<readonly unknown[]> {
+/** A booted session whose runtime and init say what the test wants. */
+async function failingShells() {
+  const harness = await booted()
+  const peer = await init(harness)
   const logged = spyOn(console, 'error').mockImplementation(() => {})
-  try {
-    const harness = await booted()
-    const peer = await init(harness)
-    const fail = async (errno: number) => {
-      let file: unknown
-      const { tty, exited } = await opened(harness, peer, (_message, startup) => {
-        file = startup?.file
-      })
-      report(peer, 'tty-failed', tty, { error: `fork failed: errno=${errno}`, errno })
-      await exited
-      return file
-    }
-    await check({ harness, peer, report: harness.options[0]!.onError!, fail })
-    await halt(harness)
-    return logged.mock.calls.map(([line]) => line)
-  } finally {
-    logged.mockRestore()
+  const started = mock(() => {})
+  harness.session.onShellStarted = started
+  /** Opens one more terminal. `file` settles with the file its failure names. */
+  const open = async () => {
+    const file = Promise.withResolvers<unknown>()
+    const shell = await opened(harness, peer, (_message, startup) => file.resolve(startup?.file))
+    return { ...shell, file: file.promise }
+  }
+  type Shell = Awaited<ReturnType<typeof open>>
+  const fail = ({ tty }: Shell, errno: number = WasiErrno.EIO) =>
+    report(peer, 'tty-failed', tty, { error: FORK_FAILED, errno })
+  return {
+    logged,
+    started,
+    open,
+    fail,
+    runtimeError: harness.options[0]!.onError!,
+    start: ({ tty }: Shell) => report(peer, 'tty-started', tty, { pid: 7 }),
+    async failNext(errno?: number) {
+      const shell = await open()
+      fail(shell, errno)
+      return shell.file
+    },
+    async [Symbol.asyncDispose]() {
+      await halt(harness).finally(() => logged.mockRestore())
+    },
   }
 }
 
-test('one report of a missing file explains one failed shell, and a later EIO keeps its own error', async () => {
-  await failingShells(async ({ report: runtimeError, fail }) => {
-    const file = missing(RuntimeFileFailure.REFUSED)
-    runtimeError(new Error('A Worker could not start'))
-    expect(await fail(WasiErrno.EIO)).toBeUndefined()
-    runtimeError(file)
-    expect(await fail(WasiErrno.ENOMEM)).toBeUndefined()
-    expect(await fail(WasiErrno.EIO)).toBe(file)
-    expect(await fail(WasiErrno.EIO)).toBeUndefined()
-  })
+test('the last missing file explains one shell that fails with EIO', async () => {
+  await using shells = await failingShells()
+  const { runtimeError, failNext } = shells
+  const dropped = missing(RuntimeFileFailure.UNREACHABLE)
+  const refused = missing(RuntimeFileFailure.REFUSED)
+  runtimeError(new Error('A Worker could not start'))
+  expect(await failNext()).toBeUndefined()
+  runtimeError(dropped)
+  expect(await failNext()).toBe(dropped)
+  expect(await failNext()).toBeUndefined()
+
+  runtimeError(dropped)
+  expect(await failNext(WasiErrno.ENOMEM)).toBeUndefined()
+  runtimeError(refused)
+  expect(await failNext()).toBe(refused)
+
+  // The shell of a window the user closed takes its file along.
+  const closed = await shells.open()
+  await closed.port.close()
+  runtimeError(dropped)
+  shells.fail(closed)
+  expect(await failNext()).toBeUndefined()
 })
 
-test('reports that arrive before init answers go to the failed shells in order', async () => {
-  await failingShells(async ({ harness, peer, report: runtimeError, fail }) => {
-    const dropped = missing(RuntimeFileFailure.UNREACHABLE)
-    const refused = missing(RuntimeFileFailure.REFUSED)
-    runtimeError(dropped)
-    runtimeError(refused)
-    expect(await fail(WasiErrno.EIO)).toBe(dropped)
-    expect(await fail(WasiErrno.EIO)).toBe(refused)
+test('the first shell that starts, even for a closed window, ends the search for a missing file', async () => {
+  await using shells = await failingShells()
+  const { runtimeError, started, failNext } = shells
+  const closed = await shells.open()
+  await closed.port.close()
+  runtimeError(missing(RuntimeFileFailure.REFUSED))
+  expect(started).not.toHaveBeenCalled()
+  shells.start(closed)
+  expect(await failNext()).toBeUndefined()
+  runtimeError(missing(RuntimeFileFailure.REFUSED))
+  expect(await failNext()).toBeUndefined()
+  shells.start(await shells.open())
+  expect(await failNext()).toBeUndefined()
+  expect(started).toHaveBeenCalledTimes(1)
+})
 
-    // The shell of a window the user closed takes its report along.
-    const closed = await opened(harness, peer)
-    await closed.port.close()
-    runtimeError(dropped)
-    report(peer, 'tty-failed', closed.tty, { error: 'fork failed: errno=29', errno: WasiErrno.EIO })
-    expect(await fail(WasiErrno.EIO)).toBeUndefined()
+test('a failure that arrives after another shell started names no missing file', async () => {
+  await using shells = await failingShells()
+  const shown = Promise.withResolvers<void>()
+  const late = await shells.open()
+  late.port.io.output = () => shown.promise
+  late.tty.pushOutput(encode('still drawing'))
+  shells.runtimeError(missing(RuntimeFileFailure.REFUSED))
+  shells.fail(late)
+  shells.start(await shells.open())
+  await shells.failNext()
+  expect(shells.started).toHaveBeenCalledTimes(1)
+  shown.resolve()
+  expect(await late.file).toBeUndefined()
+})
 
-    runtimeError(refused)
-    const started = await opened(harness, peer)
-    report(peer, 'tty-started', started.tty, { pid: 7 })
-    expect(await fail(WasiErrno.EIO)).toBeUndefined()
-  })
+test('input that opens at its deadline is no sign of a started shell', async () => {
+  await using shells = await failingShells()
+  jest.useFakeTimers()
+  try {
+    const { port } = await shells.open()
+    jest.advanceTimersByTime(LONG)
+    expect(port.io.readiness).toBe(ShellReadiness.Ready)
+    expect(shells.started).not.toHaveBeenCalled()
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test('a runtime error reaches the browser console with its causes and without URL secrets', async () => {
+  await using shells = await failingShells()
   const url = 'https://user.test/wafflify.wasm'
   const cause = new Error(`Fetch of ${url}?token=secret#part failed`)
-  const error = new AggregateError([new Error('Cleanup failed', { cause })], 'The start failed')
-  const lines = await failingShells(async ({ report: runtimeError }) => runtimeError(error))
-  expect(lines).toEqual([`The start failed. Cleanup failed. Fetch of ${url} failed.`])
+  shells.runtimeError(
+    new AggregateError([new Error('Cleanup failed', { cause })], 'The start failed'),
+  )
+  expect(shells.logged.mock.calls).toEqual([
+    [`The start failed. Cleanup failed. Fetch of ${url} failed.`],
+  ])
 })
 
 test('a console whose shell cannot start reports why, and the halt keeps the reason', async () => {

@@ -364,35 +364,16 @@ async function routeForkDownload(context: BrowserContext) {
   return download
 }
 
-/** Counts how often the bar goes from anything else to a notice. */
-async function countNotices(page: Page): Promise<() => Promise<number>> {
-  await page.addInitScript((id) => {
-    let shown = false
-    const count = () => {
-      const now = document.querySelector(`[data-confirm-id="${id}"]`) !== null
-      if (now && !shown) performance.mark(`shown-${id}`)
-      shown = now
-    }
-    new MutationObserver(count).observe(document, {
-      subtree: true,
-      childList: true,
-      attributeFilter: ['data-confirm-id'],
-    })
-  }, NOTICE)
-  return () => page.evaluate((id) => performance.getEntriesByName(`shown-${id}`).length, NOTICE)
-}
-
 /** Desktop with Terminal 1 on its way, while the download waits for `refuse`. */
 async function holdForkDownload(context: BrowserContext, page: Page) {
   const download = await routeForkDownload(context)
-  const notices = await countNotices(page)
   const hold = Promise.withResolvers<void>()
   download.held = hold.promise
   download.answer = DownloadAnswer.Missing
   await navigate(page, shellUrl('/', ShellMode.Desktop))
   const windows = page.locator('.wos-win')
   await expect(windows).toHaveCount(1, { timeout: BOOT_TIMEOUT_MS })
-  return { download, notices, windows, refuse: hold.resolve }
+  return { download, windows, refuse: hold.resolve }
 }
 
 const CONNECTION_ADVICE = 'The shell could not start. Check your connection and try again.'
@@ -436,12 +417,9 @@ test('one dropped runtime download delays the shell and nothing else', async ({
   await command(page, 'echo healed', 'healed')
 })
 
-test('a runtime download the site refuses asks for a reload once per try', async ({
-  context,
-  page,
-}) => {
+test('a runtime download the site refuses asks for a reload', async ({ context, page }) => {
   test.setTimeout(180_000)
-  const { download, notices, windows, refuse } = await holdForkDownload(context, page)
+  const { download, windows, refuse } = await holdForkDownload(context, page)
   await page.keyboard.press(NEW_TERMINAL)
   await expect(windows).toHaveCount(2)
   refuse()
@@ -453,10 +431,10 @@ test('a runtime download the site refuses asks for a reload once per try', async
   // The console shows that its shell is missing. Only the bar says what to do.
   await expect.poll(() => screen(page)).toContain('The shell could not start.')
   expect(await screen(page)).not.toContain('Reload the page')
-  expect(await notices()).toBe(1)
 
+  await confirmBar(page, NOTICE).getByRole('button', { name: 'Dismiss' }).click()
+  await expect(title).toHaveCount(0)
   await page.keyboard.press(NEW_TERMINAL)
-  await expect.poll(notices).toBe(2)
   await expect(title).toHaveText(RELOAD_ADVICE)
   await expect(windows).toHaveCount(0)
 
@@ -468,22 +446,20 @@ test('a runtime download the site refuses asks for a reload once per try', async
 
 test('the advice about a refused download needs no terminal window', async ({ context, page }) => {
   test.setTimeout(180_000)
-  const { notices, windows, refuse } = await holdForkDownload(context, page)
+  const { windows, refuse } = await holdForkDownload(context, page)
   await windows.locator('.wos-win-close').click()
   await expect(windows).toHaveCount(0)
   refuse()
   await expect(confirmBar(page, NOTICE).locator('.wos-confirm-title')).toHaveText(RELOAD_ADVICE)
-  expect(await notices()).toBe(1)
 })
 
 test('the advice goes away when the next shell gets its download', async ({ context, page }) => {
   test.setTimeout(180_000)
   const download = await routeForkDownload(context)
-  const notices = await countNotices(page)
   download.next = [DownloadAnswer.Missing]
   await open(page, '/', ShellMode.Desktop)
   expect(download.failed).toBe(1)
-  await expect.poll(notices).toBe(1)
+  // The console failed first. Its advice left with Terminal 1's start.
   await expect(page.getByRole('alertdialog')).toHaveCount(0)
   await command(page, 'echo healed', 'healed')
 })

@@ -130,7 +130,9 @@ export class Recovery {
   readonly #actions: RecoveryActions
   #failure?: State
   #offer?: Offer
-  #notice?: string
+  #notice = false
+  /** The notice is about shells that cannot start. */
+  #untilShell = false
   #retained = false
 
   constructor(bar: ConfirmBar, status: StatusLine, actions: RecoveryActions) {
@@ -183,9 +185,10 @@ export class Recovery {
   }
 
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
-  notice(message: string): void {
+  notice(message: string, { untilShell = false } = {}): void {
     if (this.#failure || this.#retained) return
-    this.#notice = message
+    this.#notice = true
+    this.#untilShell = untilShell
     this.#bar.showBanner({
       id: NOTICE,
       title: message,
@@ -193,16 +196,18 @@ export class Recovery {
         {
           id: RecoveryAction.Dismiss,
           label: 'Dismiss',
-          onClick: () => this.withdraw(message),
+          onClick: () => this.#endNotice(),
         },
       ],
     })
   }
 
-  /** Closes the notice if it still says `message`. */
-  withdraw(message: string): void {
-    if (this.#notice !== message) return
-    this.#notice = undefined
+  shellStarted(): void {
+    if (this.#notice && this.#untilShell) this.#endNotice()
+  }
+
+  #endNotice(): void {
+    this.#notice = false
     this.#bar.dismissBanner(NOTICE)
     if (this.#offer) this.#showOffer(this.#offer)
   }
@@ -274,7 +279,7 @@ export class Recovery {
     this.#retained = retained
     this.#offer = undefined
     this.#failure = failure
-    this.#notice = undefined
+    this.#notice = false
     // Discard the old banner before declining a question so it cannot reclaim focus.
     if (retained) this.#bar.cancelAll()
     else {

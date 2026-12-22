@@ -62,6 +62,7 @@ interface TerminalHost {
   readonly canRequestTerminal: boolean
   readonly terminalOpenError?: string
   onPrimaryExited?: (failure?: ShellFailure) => void
+  onShellStarted?: () => void
   onOutputError?: (error: unknown) => void
 }
 
@@ -77,7 +78,7 @@ export class LocalTerminals {
     private readonly boot: BootedSystem,
     private readonly hostControl: HostControlServer,
     private readonly host: TerminalHost,
-    private readonly loads: Pick<Attempt, 'fileErrors'>,
+    private readonly loads: Pick<Attempt, 'fileError' | 'shellStarted'>,
     private readonly startup: StartupOptions,
     private readonly shareTerminals: () => void,
   ) {}
@@ -196,7 +197,9 @@ export class LocalTerminals {
         if (this.retired) return
         this.terminalClosures.drained(entry.key)
         if (entry.callerClosed) return
-        if (failure) notifySafely(() => entry.onFailed?.(failure.error, failure))
+        // If another shell started during the drain, the runtime has the file by now.
+        const file = this.loads.shellStarted ? undefined : failure?.file
+        if (failure) notifySafely(() => entry.onFailed?.(failure.error, { ...failure, file }))
         notifySafely(entry.onExited)
       }),
     )
@@ -207,15 +210,14 @@ export class LocalTerminals {
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
     if (event.event === LifecycleEvent.TtyStarted) {
-      // Its fork had every file it needed, and the runtime keeps them.
-      this.loads.fileErrors.length = 0
+      this.firstStarted()
       if (!entry) return
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       else this.shareTerminals()
       return
     }
-    // A closed window's shell has a report too, which must not stay for the next shell.
+    // The shell of a closed window takes its file error too.
     const failure = event.event === LifecycleEvent.TtyFailed ? this.startFailure(event) : undefined
     if (entry) this.watchTerminalClose(entry)
     this.terminalClosures.exited(key)
@@ -225,13 +227,19 @@ export class LocalTerminals {
     this.finishTerminalDrain(entry, failure)
   }
 
-  /**
-   * Init starts one shell at a time, and the runtime reports a file it could not load before that
-   * `fork` fails with `EIO`. So the oldest report is this shell's. With none, `EIO` has another cause.
-   */
+  private firstStarted(): void {
+    const { loads } = this
+    if (loads.shellStarted) return
+    loads.shellStarted = true
+    loads.fileError = undefined
+    notifySafely(() => this.host.onShellStarted?.())
+  }
+
   private startFailure({ tty, error, errno }: ShellFailure & { readonly tty: string }) {
     console.error(`The shell of ${tty} could not start: ${error}`)
-    const file = errno === WasiErrno.EIO ? this.loads.fileErrors.shift() : undefined
+    if (errno !== WasiErrno.EIO) return { error, errno }
+    const file = this.loads.fileError
+    this.loads.fileError = undefined
     return { error, errno, file }
   }
 

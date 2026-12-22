@@ -179,6 +179,8 @@ export class Session {
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
   onPrimaryExited?: (failure?: ShellFailure) => void
+  /** The first shell of a boot started, in the console or any window. */
+  onShellStarted?: () => void
   /** Promotion only. Reset the former mirror after its display drains, before any local reads. */
   onBeforeLocalConsole?: () => void | Promise<void>
   confirmations?: HostConfirmationPort
@@ -1022,7 +1024,7 @@ export class Session {
       },
       onError: (error) => {
         console.error(loggable(error))
-        if (error instanceof RuntimeFileError) attempt.fileErrors.push(error)
+        if (error instanceof RuntimeFileError && !attempt.shellStarted) attempt.fileError = error
       },
       filesystem: {
         name: WORKSPACE,
