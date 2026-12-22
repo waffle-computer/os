@@ -699,7 +699,7 @@ export class WmEngine {
 
   /**
    * A picked window gets the keyboard, whichever output it is on. So whatever a press outside
-   * closes and keeps the keyboard from windows goes, such as the launcher and the console panel.
+   * closes and keeps the keyboard from windows goes, such as the launcher.
    */
   #uncoverWindows(fx: PassEffects): boolean {
     let changed = false

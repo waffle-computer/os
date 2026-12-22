@@ -752,7 +752,7 @@ export class PhoneView {
     const id = this.#going
     if (id !== null) {
       this.#going = null
-      // A console opened while the strip was still moving stays over the app.
+      // A launcher opened while the strip was still moving stays over the app.
       const focus: WmCommand = { kind: WmCommandKind.Focus, id, keepLayers: true }
       this.#actions.run(this.#overview ? [focus, CLOSE_OVERVIEW] : [focus])
     }

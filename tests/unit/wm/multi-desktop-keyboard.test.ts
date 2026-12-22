@@ -191,18 +191,18 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
-  test('a press on a window here closes the console panel of the main document', () => {
+  test('a press on a window here closes the launcher of the main document', () => {
     const { h, sideWl } = setupSideWayland()
-    const panel: LayerEntry = {
-      id: 'console-panel',
-      kind: LayerKind.ConsolePanel,
+    const launcher: LayerEntry = {
+      id: 'launcher',
+      kind: LayerKind.Launcher,
       parentId: null,
       connectionGen: null,
       holdsFocus: true,
       dismissOnEscape: true,
       dismissOnOutside: true,
     }
-    h.engine.run([{ kind: Cmd.OpenLayer, layer: panel }])
+    h.engine.run([{ kind: Cmd.OpenLayer, layer: launcher }])
     expect(h.engine.focusedId).toBeNull()
     sideWl.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 0 }))
     expect(h.engine.layers).toEqual([])

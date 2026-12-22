@@ -140,7 +140,7 @@ test('Move to… keeps one running Bash before either desktop has pointer coordi
   )
 })
 
-test('a click on a terminal of the second desktop closes the console panel of the main one', async ({
+test('a click on a terminal of the second desktop closes the launcher of the main one', async ({
   page,
 }) => {
   const pid = await startShell(page)
@@ -148,15 +148,14 @@ test('a click on a terminal of the second desktop closes the console panel of th
   await chooser(page).selectOption({ label: Desktop.Second })
   await expectTerminal(second, page)
   await page.bringToFront()
-  await page.keyboard.press('Alt+Shift+C')
-  const panel = page.locator('#console')
-  await expect(panel).toBeVisible()
-  await expect.poll(() => screen(page)).toContain('Waffle OS (wasm32-wasi)')
+  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  const launcher = page.locator('.wos-launcher')
+  await expect(launcher).toBeVisible()
 
   await second.bringToFront()
-  await expect(panel).toBeVisible()
+  await expect(launcher).toBeVisible()
   await mounts(second).click()
-  await expect(panel).toBeHidden()
+  await expect(launcher).toBeHidden()
   await checkInput(page, second, pid, 1)
 })
 

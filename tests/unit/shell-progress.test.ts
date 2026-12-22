@@ -196,24 +196,6 @@ for (const [way, request] of Object.entries(requests)) {
   })
 }
 
-test('a click on a window closes the launcher and the console panel under it', () => {
-  const { h, main, console, ctx } = context(ShellMode.Desktop)
-  const ui = new DesktopUi(ctx)
-  ui.booted(() => void ctx.terminals.openFirst())
-  h.mount(addTerminal('terminal-1', { focus: true }))
-  ui.toggleConsole()
-  byAction(main, TopBarAction.Launcher).click()
-  expect(h.engine.layers).toHaveLength(2)
-  const bar = h.part('terminal-1', 'wos-win-bar')
-  bar.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 0 }))
-  expect(h.engine.layers).toHaveLength(0)
-  expect(ui.consoleInFront()).toBe(false)
-  // The page host passes these on.
-  for (const { layer } of h.log.dismissed) ui.layerDismissed(layer)
-  expect(console.hasAttribute('data-open')).toBe(false)
-  expect(h.engine.focusedId).toBe('terminal-1')
-})
-
 test('the console panel stays when nobody asked for a terminal or none can open', () => {
   const { h, ctx, calls } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)
