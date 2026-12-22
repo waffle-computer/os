@@ -168,6 +168,48 @@ test('the touch keys type into an open console, and a press beside it closes it'
   expect(h.engine.layers).toHaveLength(1)
 })
 
+const requests: Record<string, (ui: DesktopUi, main: FakeElement) => void> = {
+  'the shortcut': (ui) => ui.newTerminal(),
+  'the top bar': (_, main) => byAction(main, TopBarAction.NewTerminal).click(),
+  'the launcher': (_, main) => {
+    byAction(main, TopBarAction.Launcher).click()
+    main.findFirst((el) => el.dataset.item === LauncherItem.NewTerminal)!.click()
+  },
+}
+for (const [way, request] of Object.entries(requests)) {
+  test(`a terminal asked for with ${way} opens in front of the console panel`, () => {
+    const { h, main, console, ctx } = context(ShellMode.Desktop)
+    const newTerminal = () => {
+      h.mount(addTerminal('terminal-2', { focus: true }))
+      return Promise.resolve('terminal-2')
+    }
+    const ui = new DesktopUi({ ...ctx, newTerminal })
+    ui.booted(() => void ctx.terminals.openFirst())
+    h.mount(addTerminal('terminal-1', { focus: true }))
+    ui.toggleConsole()
+    expect(h.engine.focusedId).toBeNull()
+    request(ui, main)
+    expect(ui.consoleInFront()).toBe(false)
+    expect(console.hasAttribute('data-open')).toBe(false)
+    expect(h.engine.layers).toHaveLength(0)
+    expect(h.engine.focusedId).toBe('terminal-2')
+  })
+}
+
+test('the console panel stays when nobody asked for a terminal or none can open', () => {
+  const { h, ctx, calls } = context(ShellMode.Desktop)
+  const ui = new DesktopUi(ctx)
+  ui.booted(() => void ctx.terminals.openFirst())
+  ui.toggleConsole()
+  h.mount(addTerminal('terminal-1', { focus: true }))
+  expect(ui.consoleInFront()).toBe(true)
+  expect(h.engine.focusedId).toBeNull()
+  h.views.setNewTerminalAvailable(false)
+  ui.newTerminal()
+  expect(ui.consoleInFront()).toBe(true)
+  expect(calls).toEqual(['open'])
+})
+
 test('when no terminal opens, the console comes in front and a later one shows progress', () => {
   const { h, main, ctx } = context(ShellMode.Desktop)
   const ui = new DesktopUi(ctx)

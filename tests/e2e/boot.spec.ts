@@ -439,6 +439,8 @@ test('a runtime download the site refuses asks for a reload', async ({ context, 
   await page.keyboard.press(NEW_TERMINAL)
   await expect(title).toHaveText(RELOAD_ADVICE)
   await expect(windows).toHaveCount(0)
+  // With no terminal to go to, the console comes back.
+  await expect(page.locator('#console')).toBeVisible()
 
   download.answer = DownloadAnswer.Real
   await page.reload()
@@ -475,9 +477,6 @@ test('the advice goes away when the next shell gets its download', async ({ cont
   await expect(title).toBeVisible()
   second.resolve()
   await expect(notice).toHaveCount(0)
-  // The console, whose shell ended, is still in front.
-  await page.keyboard.press('Alt+Shift+C')
-  await expect(page.locator('#console')).toBeHidden()
   await ready(page)
   await command(page, 'echo healed', 'healed')
 })
