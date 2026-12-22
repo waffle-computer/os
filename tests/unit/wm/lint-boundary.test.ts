@@ -16,6 +16,9 @@ import { violations } from './imports'
 const REPO = resolve(import.meta.dir, '../../..')
 const COPIED = ['standards.json', 'package.json', 'tsconfig.json', '.gitignore']
 
+/** Only catches a hang. Starting the linter takes seconds on a busy machine. */
+const LINT_HANG_CAP_MS = 60_000
+
 /** One fixture per `src/wm` depth: `[specifier, banned]` imports and globals it uses. */
 const FIXTURES: Record<string, { imports: [string, boolean][]; globals: [string, boolean][] }> = {
   'src/wm/core.ts': {
@@ -110,7 +113,7 @@ describe('src/wm lint boundary', () => {
       names.add(name!)
       flagged.set(file!, names)
     }
-  })
+  }, LINT_HANG_CAP_MS)
 
   afterAll(() => {
     if (dir) rmSync(dir, { recursive: true, force: true })
