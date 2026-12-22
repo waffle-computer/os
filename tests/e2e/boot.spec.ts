@@ -473,6 +473,9 @@ test('the advice goes away when the next shell gets its download', async ({ cont
   await expect(title).toHaveText(RELOAD_ADVICE)
   second.resolve()
   await expect(title).toHaveCount(0)
+  // The console, whose shell ended, is still in front.
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(page.locator('#console')).toBeHidden()
   await ready(page)
   await command(page, 'echo healed', 'healed')
 })
