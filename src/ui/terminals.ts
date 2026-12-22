@@ -23,25 +23,41 @@ import type { ShellWm } from './shell/wm'
 const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
 
-/**
- * The first program to fork makes the runtime download more code, and init hears of a failed
- * download only as `EAGAIN`. With nothing else running, that is the likely cause: `EAGAIN` usually
- * means too many programs.
- */
-const FIRST_SHELL_FAILED =
-  'The shell could not start. Check your connection and try again. If it still fails, reload the page.'
+const SHELL_FAILED = 'The shell could not start.'
+const RELOAD_ADVICE = `${SHELL_FAILED} The site did not send a file it needs. Reload the page.`
 
-/** Init could not start the console's shell. */
-export function consoleFailed({ error, errno: code }: ShellFailure): string {
-  if (code === WasiErrno.EAGAIN) return FIRST_SHELL_FAILED
-  return sentences('The shell could not start', error)
+type MissingFile = NonNullable<ShellFailure['file']>
+
+/** The first program to fork makes the runtime download more code. */
+const DOWNLOAD_ADVICE: Readonly<Record<MissingFile['reason'], string>> = {
+  unreachable: `${SHELL_FAILED} Check your connection and try again.`,
+  refused: RELOAD_ADVICE,
+  invalid: RELOAD_ADVICE,
 }
 
-function refusal(number: number, alone: boolean, reason?: string, code?: unknown): string {
+const MEMORY_ADVICE = `${SHELL_FAILED} There is not enough memory. Close other tabs and try again.`
+const BUSY = `${SHELL_FAILED} Too many programs are running.`
+
+/** Why Console mode has no shell: init could not start it. Its Retry starts the system again. */
+export function consoleFailed({ error, errno: code, file }: ShellFailure): string {
+  if (file) return DOWNLOAD_ADVICE[file.reason]
+  if (code === WasiErrno.ENOMEM) return MEMORY_ADVICE
+  if (code === WasiErrno.EAGAIN) return `${BUSY} Try again.`
+  return sentences(SHELL_FAILED, error)
+}
+
+/** What Desktop's console says once its shell is gone. The bar has the advice about a download. */
+export function consoleEnded(failure?: ShellFailure): string {
+  if (!failure) return 'Console session ended'
+  if (failure.file) return SHELL_FAILED
+  if (failure.errno === WasiErrno.EAGAIN) return `${BUSY} Stop one and try again.`
+  return consoleFailed(failure)
+}
+
+function refusal(number: number, reason?: string, code?: unknown): string {
   if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
-  if (code === WasiErrno.EAGAIN && alone) return FIRST_SHELL_FAILED
   if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
-    return "There's no room for another terminal. Close a terminal or app and try again."
+    return "There's no room for another terminal. Close a terminal, app or running program and try again."
   }
   return sentences(`${TERMINAL_TITLE_PREFIX}${number} could not open.`, reason)
 }
@@ -84,6 +100,8 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn' | 'mirr
   readonly shellChanged: (readiness: ShellReadiness) => void
   /** A terminal window could not open and is gone. */
   readonly refused: (message: string) => void
+  /** A shell could not start because a download failed: tells the user what to do about it. */
+  readonly downloadFailed: (advice: string) => void
   /** The one refused was the last one: nothing else has the keyboard. */
   readonly noneOpened: () => void
   /** Reports an error on the console. */
@@ -598,7 +616,7 @@ export class Terminals {
   }
 
   /** The window's terminal could not open. A window already closed has nothing more to say. */
-  #refused(term: TerminalWindow, reason?: string, code?: unknown): void {
+  #refused(term: TerminalWindow, reason?: string, code?: unknown, file?: MissingFile): void {
     if (!this.#owns(term) || term.number === undefined) return
     this.#remove(term)
     // The next request takes the lowest unused number. Other windows keep their titles.
@@ -606,7 +624,8 @@ export class Terminals {
     this.#returnedNumbers.sort((a, b) => b - a)
     const { focusedId } = this.#options.wm.engine
     const alone = this.#windows.size === 0 && focusedId === null
-    this.#options.refused(refusal(term.number, alone, reason, code))
+    if (file) this.#options.downloadFailed(DOWNLOAD_ADVICE[file.reason])
+    else this.#options.refused(refusal(term.number, reason, code))
     if (alone) this.#options.noneOpened()
   }
 
@@ -734,7 +753,7 @@ export class Terminals {
       onExited: () => this.#remove(term),
       onFailed: (message, startup) => {
         if (!current()) return
-        if (startup) this.#refused(term, message, startup.errno)
+        if (startup) this.#refused(term, message, startup.errno, startup.file)
         else view.notice(message)
       },
     })

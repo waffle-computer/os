@@ -465,6 +465,30 @@ describe('Recovery', () => {
     expect(bar.activeId).toBeUndefined()
   })
 
+  test('advice about a shell that cannot start stays until one starts', () => {
+    const { bar, recovery } = setup()
+    const state: State = { phase: Phase.Ready, bootId: 1 }
+    const advise = (message: string) => recovery.notice(message, { untilShell: true })
+    advise('Check your connection.')
+    advise('Reload the page.')
+    expect(bar.banners.at(-1)!.title).toBe('Reload the page.')
+    // Input opens after a while even if no shell started.
+    recovery.live(state, ShellReadiness.Ready)
+    expect(bar.activeId).toBe(NOTICE)
+    recovery.shellStarted()
+    expect(bar.activeId).toBeUndefined()
+
+    advise('Reload the page.')
+    run(bar.banners.at(-1)!.actions[0])
+    expect(bar.activeId).toBeUndefined()
+    advise('Reload the page.')
+    expect(bar.activeId).toBe(NOTICE)
+
+    recovery.notice(RESTARTED)
+    recovery.shellStarted()
+    expect(bar.activeId).toBe(NOTICE)
+  })
+
   test('an unavailable session offers a retry', () => {
     const { bar, calls, recovery } = setup()
     recovery.unavailable('Cross-origin isolation is off.')

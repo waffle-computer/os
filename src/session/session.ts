@@ -6,6 +6,7 @@ import {
   OwnerLossReason,
   type Runtime,
   RuntimeAvailabilityState,
+  RuntimeFileError,
   type RuntimeStartupStage,
   type SharedFilesystemState,
   VfsErrorCode,
@@ -49,7 +50,7 @@ import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
 import type { Provisioner } from './provision'
-import { diagnostic, observeRetirement } from './retirement'
+import { diagnostic, loggable, observeRetirement } from './retirement'
 import {
   BOOT_FAILED,
   BootMode,
@@ -178,6 +179,8 @@ export class Session {
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
   onPrimaryExited?: (failure?: ShellFailure) => void
+  /** The first shell of a boot started, in the console or any window. */
+  onShellStarted?: () => void
   /** Promotion only. Reset the former mirror after its display drains, before any local reads. */
   onBeforeLocalConsole?: () => void | Promise<void>
   confirmations?: HostConfirmationPort
@@ -942,7 +945,7 @@ export class Session {
         ? await this.observeLoad(SystemLoad.Boot, start, signal)
         : await start()
       this.booted = boot
-      const terminals = new LocalTerminals(boot, hostControl, this, this.startup, () =>
+      const terminals = new LocalTerminals(boot, hostControl, this, attempt, this.startup, () =>
         this.shareTerminals(),
       )
       this.terminals = terminals
@@ -1018,6 +1021,10 @@ export class Session {
       onStartupStage: (stage, detail) => {
         this.startupStage(attempt, stage, detail)
         observe(stage, detail)
+      },
+      onError: (error) => {
+        console.error(loggable(error))
+        if (error instanceof RuntimeFileError && !attempt.shellStarted) attempt.fileError = error
       },
       filesystem: {
         name: WORKSPACE,

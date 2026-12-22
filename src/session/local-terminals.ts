@@ -1,11 +1,12 @@
-import type { BootedSystem } from '@waffle-os/runtime'
+import type { BootedSystem, RuntimeFileError } from '@waffle-os/runtime'
 import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
 import { notifySafely } from './announcer'
+import type { Attempt } from './attempt'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from './host-control'
 import type { StartupOptions } from './shell-startup'
 import { describe } from './storage'
 import { TerminalClosures } from './terminal-closures'
-import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
+import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalShares, type LocalTerminal } from './terminal-shares'
 
 const CONSOLE_TTY = '/dev/console'
@@ -22,10 +23,12 @@ export interface ManagedTerminalPort {
 export interface ShellFailure {
   readonly error: string
   readonly errno?: number
+  /** The file of the runtime that the shell needed and that did not load. */
+  readonly file?: RuntimeFileError
 }
 
 /** Only failures to start the shell carry a second argument. */
-type TerminalFailureHandler = (message: string, startup?: { readonly errno?: number }) => void
+type TerminalFailureHandler = (message: string, startup?: Omit<ShellFailure, 'error'>) => void
 
 type BindReply = (reply: TerminalIo['reply'] | undefined) => void
 
@@ -59,6 +62,7 @@ interface TerminalHost {
   readonly canRequestTerminal: boolean
   readonly terminalOpenError?: string
   onPrimaryExited?: (failure?: ShellFailure) => void
+  onShellStarted?: () => void
   onOutputError?: (error: unknown) => void
 }
 
@@ -74,6 +78,7 @@ export class LocalTerminals {
     private readonly boot: BootedSystem,
     private readonly hostControl: HostControlServer,
     private readonly host: TerminalHost,
+    private readonly loads: Pick<Attempt, 'fileError' | 'shellStarted'>,
     private readonly startup: StartupOptions,
     private readonly shareTerminals: () => void,
   ) {}
@@ -114,7 +119,7 @@ export class LocalTerminals {
       callerClosed: false,
       closed: false,
       onFailed: (error, startup) => {
-        failure = { error, errno: startup?.errno }
+        failure = { error, errno: startup?.errno, file: startup?.file }
       },
       onExited: () => this.host.onPrimaryExited?.(failure),
     }
@@ -192,7 +197,9 @@ export class LocalTerminals {
         if (this.retired) return
         this.terminalClosures.drained(entry.key)
         if (entry.callerClosed) return
-        if (failure) notifySafely(() => entry.onFailed?.(failure.error, failure))
+        // If another shell started during the drain, the runtime has the file by now.
+        const file = this.loads.shellStarted ? undefined : failure?.file
+        if (failure) notifySafely(() => entry.onFailed?.(failure.error, { ...failure, file }))
         notifySafely(entry.onExited)
       }),
     )
@@ -203,19 +210,37 @@ export class LocalTerminals {
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
     if (event.event === LifecycleEvent.TtyStarted) {
+      this.firstStarted()
       if (!entry) return
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       else this.shareTerminals()
       return
     }
+    // The shell of a closed window takes its file error too.
+    const failure = event.event === LifecycleEvent.TtyFailed ? this.startFailure(event) : undefined
     if (entry) this.watchTerminalClose(entry)
     this.terminalClosures.exited(key)
     if (!entry) return
     entry.handshakeDone = true
     this.retireTerminal(entry)
-    const failure = event.event === LifecycleEvent.TtyFailed ? event : undefined
     this.finishTerminalDrain(entry, failure)
+  }
+
+  private firstStarted(): void {
+    const { loads } = this
+    if (loads.shellStarted) return
+    loads.shellStarted = true
+    loads.fileError = undefined
+    notifySafely(() => this.host.onShellStarted?.())
+  }
+
+  private startFailure({ tty, error, errno }: ShellFailure & { readonly tty: string }) {
+    console.error(`The shell of ${tty} could not start: ${error}`)
+    if (errno !== WasiErrno.EIO) return { error, errno }
+    const file = this.loads.fileError
+    this.loads.fileError = undefined
+    return { error, errno, file }
   }
 
   disconnected(): void {

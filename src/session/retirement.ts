@@ -20,6 +20,14 @@ export function diagnostic(error: unknown, seen = new Set<unknown>()): string {
   return details.length ? sentences(message, ...details) : message
 }
 
+/** The query and fragment of a URL, which can carry a signed token. */
+const URL_SECRETS = /([a-z][a-z\d+.-]*:\/\/[^\s?#]*)[?#]\S*/gi
+
+/** An error and its causes for the browser's console. */
+export function loggable(error: unknown): string {
+  return diagnostic(error).replace(URL_SECRETS, '$1')
+}
+
 interface Observation {
   readonly attempt: Attempt
   readonly read: () => RuntimeAvailability

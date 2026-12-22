@@ -81,6 +81,15 @@ test('retiring the page rejects late module delivery and an outstanding reload o
   expect(navigations).toBeEmpty()
 })
 
+const NO_HOOKS = {
+  onChange: () => {},
+  onSaveError: () => {},
+  onOutputError: () => {},
+  onBeforeLocalConsole: () => {},
+  onPrimaryExited: () => {},
+  onShellStarted: () => {},
+}
+
 test('checkpointing, terminal drain and teardown belong to one page', async () => {
   const { session } = fixture()
   const doc = Object.assign(new EventTarget(), { hidden: true })
@@ -95,11 +104,7 @@ test('checkpointing, terminal drain and teardown belong to one page', async () =
     events.push('output')
   }
   const hooks = {
-    onChange: () => {},
-    onSaveError: () => {},
-    onOutputError: () => {},
-    onBeforeLocalConsole: () => {},
-    onPrimaryExited: () => {},
+    ...NO_HOOKS,
     onStopping: async () => {
       events.push('stop')
       await session.output!(new Uint8Array())
@@ -134,14 +139,7 @@ test('hiding a follower does not request a checkpoint on the other tab’s boot'
       session,
       doc as unknown as Document,
       async () => {},
-      {
-        onChange: () => {},
-        onSaveError: () => {},
-        onOutputError: () => {},
-        onBeforeLocalConsole: () => {},
-        onPrimaryExited: () => {},
-        onStopping: async () => {},
-      },
+      { ...NO_HOOKS, onStopping: async () => {} },
       page.signal,
     )
     doc.dispatchEvent(new Event('visibilitychange'))

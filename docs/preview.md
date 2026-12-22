@@ -8,7 +8,7 @@ Run `bun run build` first. For a new preview, run `bun run preview:stage "$next"
 
 If startup fails, the page checks the failed file only when it can identify a required script or stylesheet. A 404 from a different build offers **Reload**. Reload keeps the page URL and shell choice. It never erases the workspace. A missing speculative preload, an offline request or a Worker error without an attributable URL keeps the usual diagnostic.
 
-The first program that forks makes the runtime download `wafflify.wasm`. Init forks to start the first shell, so this happens during startup. If the download fails, init reports only that the fork failed. Console mode then halts with **Retry**, and Desktop shows the same message with no window open. The page cannot tell a dropped request from an expired file here, so the message asks the user to check the connection, try again and reload if it still fails.
+The first program that forks makes the runtime download `wafflify.wasm`. Init forks to start the first shell, so this happens during startup. The runtime asks again once after a dropped connection or a 5xx answer. If the file still does not load, it tells the page why. The page then asks the user to check the connection and try again, or to reload if the site refused the file or sent something else. Console mode halts with **Retry**. Desktop shows the message in the bar until a shell starts.
 
 The stock shell loads its Wayland listener before the workspace is ready. It reuses that listener while programs run. The browser tests add two cold imports to a separate test build to exercise the live **Save and reload** action. This covers the save contract without treating an opaque Worker error as evidence of an update.
 

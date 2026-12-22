@@ -1,7 +1,9 @@
 import { afterEach, expect, mock, test } from 'bun:test'
-import type { Session } from '../../src/session/session'
+import { RuntimeFileError, RuntimeFileFailure } from '@waffle-os/runtime'
+import type { Session, ShellFailure } from '../../src/session/session'
 import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
+import { WasiErrno } from '../../src/session/terminal-io'
 import { routeInput, type TerminalPort } from '../../src/terminal/input'
 import type { View } from '../../src/terminal/terminal'
 import { bindTyping } from '../../src/terminal/typing'
@@ -39,7 +41,8 @@ afterEach(() => {
   openTerminal.mockImplementation(openView)
 })
 await mock.module('../../src/terminal/terminal', () => ({ openTerminal }))
-const { Terminals, openConsole } = await import('../../src/ui/terminals')
+const { consoleEnded, consoleFailed, Terminals, openConsole } =
+  await import('../../src/ui/terminals')
 
 /** One terminal's `TerminalIo`, as far as its shell's signal and its typing go. */
 class FakeIo {
@@ -71,7 +74,7 @@ interface Request {
   open(): Promise<void>
   /** Throws `error`, or gives no reason. */
   refuse(error?: string): Promise<void>
-  failShell(message: string, errno?: number): void
+  failShell(message: string, errno?: number, file?: RuntimeFileError): void
 }
 
 /** Lets the code under test take its next steps. */
@@ -108,8 +111,8 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
           })
           await settled()
         },
-        failShell: (message, errno) => {
-          callbacks.onFailed?.(message, { errno })
+        failShell: (message, errno, file) => {
+          callbacks.onFailed?.(message, { errno, file })
           callbacks.onExited()
         },
         refuse: async (error) => {
@@ -129,6 +132,7 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
   let consoleInFront = false
   let timesNoneOpened = 0
   const refusals: string[] = []
+  const downloads: string[] = []
   const focus = (id: string | null) => {
     engine.focusedId = id
     if (id !== null) terminals.focus(id)
@@ -167,6 +171,7 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
     controlChanged: () => {},
     shellChanged: (readiness) => changes.push(readiness),
     refused: (message) => refusals.push(message),
+    downloadFailed: (advice) => downloads.push(advice),
     noneOpened: () => timesNoneOpened++,
     report: () => {},
   })
@@ -190,6 +195,7 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
     focus,
     showConsole,
     refusals,
+    downloads,
     timesNoneOpened: () => timesNoneOpened,
   }
 }
@@ -316,7 +322,8 @@ test('shutdown cancels new windows quietly but keeps the reason for a real start
 
 test('shell startup failures use the WASI code even if the text says otherwise', async () => {
   const { terminals, requests, refusals, open } = boot()
-  const full = "There's no room for another terminal. Close a terminal or app and try again."
+  const full =
+    "There's no room for another terminal. Close a terminal, app or running program and try again."
   for (const code of [6, 48, undefined]) {
     const opening = terminals.open()
     await settled()
@@ -326,10 +333,7 @@ test('shell startup failures use the WASI code even if the text says otherwise',
     request.failShell('fork failed: errno=6', code)
     expect(open).toEqual([])
   }
-  // With nothing open to close, the first fork's download is the likely cause of EAGAIN.
-  const offline =
-    'The shell could not start. Check your connection and try again. If it still fails, reload the page.'
-  expect(refusals).toEqual([offline, full, 'Terminal 1 could not open. fork failed: errno=6.'])
+  expect(refusals).toEqual([full, full, 'Terminal 1 could not open. fork failed: errno=6.'])
 
   const first = terminals.open()
   await settled()
@@ -341,6 +345,50 @@ test('shell startup failures use the WASI code even if the text says otherwise',
   await second
   requests.at(-1)!.failShell('fork failed: errno=6', 6)
   expect(refusals.at(-1)).toBe(full)
+})
+
+const RETRY = 'The shell could not start. Check your connection and try again.'
+const RELOAD = 'The shell could not start. The site did not send a file it needs. Reload the page.'
+
+for (const { reason, advice } of [
+  { reason: RuntimeFileFailure.UNREACHABLE, advice: RETRY },
+  { reason: RuntimeFileFailure.REFUSED, advice: RELOAD },
+  { reason: RuntimeFileFailure.INVALID, advice: RELOAD },
+]) {
+  test(`a shell without its download (${reason}) gives the advice for it`, async () => {
+    const { terminals, requests, refusals, downloads, timesNoneOpened } = boot()
+    const file = new RuntimeFileError(new URL('https://waffle.test/wafflify.wasm'), reason)
+    const failure: ShellFailure = { error: 'fork failed: errno=29', errno: WasiErrno.EIO, file }
+    const opening = terminals.open()
+    await settled()
+    await requests[0]!.open()
+    await opening
+    requests[0]!.failShell(failure.error, failure.errno, file)
+    expect(downloads).toEqual([advice])
+    expect(refusals).toEqual([])
+    expect(timesNoneOpened()).toBe(1)
+    expect(consoleFailed(failure)).toBe(advice)
+    // On Desktop the bar gives the advice.
+    expect(consoleEnded(failure)).toBe('The shell could not start.')
+  })
+}
+
+test('a console shell with too little memory or too many programs says what helps', () => {
+  const memory = { error: 'fork failed: errno=48', errno: WasiErrno.ENOMEM }
+  const closeTabs =
+    'The shell could not start. There is not enough memory. Close other tabs and try again.'
+  expect(consoleFailed(memory)).toBe(closeTabs)
+  expect(consoleEnded(memory)).toBe(closeTabs)
+  const busy = { error: 'fork failed: errno=6', errno: WasiErrno.EAGAIN }
+  expect(consoleFailed(busy)).toBe(
+    'The shell could not start. Too many programs are running. Try again.',
+  )
+  expect(consoleEnded(busy)).toBe(
+    'The shell could not start. Too many programs are running. Stop one and try again.',
+  )
+  const unknown = { error: 'fork failed: errno=29', errno: WasiErrno.EIO }
+  expect(consoleFailed(unknown)).toBe('The shell could not start. fork failed: errno=29.')
+  expect(consoleEnded()).toBe('Console session ended')
 })
 
 test('what the console sends once Terminal 1 has the keyboard is for Terminal 1', async () => {
@@ -775,6 +823,7 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     controlChanged: () => {},
     shellChanged: () => {},
     refused: () => {},
+    downloadFailed: () => {},
     noneOpened: () => {},
     report: () => {},
   })
