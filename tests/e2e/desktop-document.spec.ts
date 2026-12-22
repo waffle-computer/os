@@ -242,34 +242,50 @@ test('main observation stops on abort without closing the main document', async 
 test('a subscriber can bind another view and retire its stage during delivery', async ({
   page,
 }) => {
-  const counts = await page.evaluateHandle(() => {
+  // The number of deliveries varies. In Firefox, the window or screen values can change once more
+  // shortly after the page opens. So compare which deliveries each subscriber got.
+  const run = await page.evaluateHandle(() => {
     const stage = document.createElement('div')
     document.body.append(stage)
     const view = window.documents.observeDesktop(stage, window.owning.signal)
-    const events = { shared: 0, nested: 0, after: 0 }
-    const shared = () => {
-      events.shared++
+    type Viewport = NonNullable<ReturnType<typeof view.read>>
+    const seen = { shared: [] as number[][], nested: [] as number[][], after: [] as number[][] }
+    const record = (list: number[][]) => (next: Viewport) => {
+      list.push([next.revision, next.layoutWidth])
     }
-    const nested = () => {
-      events.nested++
-    }
+    const shared = record(seen.shared)
     const cancelled = new AbortController()
     view.subscribe(shared, cancelled.signal)
     view.subscribe(shared, window.owning.signal)
     cancelled.abort()
+    let bound = false
     view.subscribe((next) => {
-      if (next.layoutWidth === 702) view.subscribe(nested, window.owning.signal)
       if (next.layoutWidth === 803) stage.remove()
+      if (next.layoutWidth !== 702 || bound) return
+      bound = true
+      view.subscribe(record(seen.nested), window.owning.signal)
     }, window.owning.signal)
-    view.subscribe(() => events.after++, window.owning.signal)
-    return { view, events }
+    view.subscribe(record(seen.after), window.owning.signal)
+    return { view, seen }
   })
+  const seen = () => run.evaluate((s) => s.seen)
+  const at = (width: number, list: number[][]) => list.filter((entry) => entry[1] === width)
+
   await page.setViewportSize({ width: 702, height: 591 })
-  await expect.poll(() => counts.evaluate((s) => s.events.after)).toBe(2)
-  expect(await counts.evaluate((s) => s.events)).toEqual({ shared: 3, nested: 1, after: 2 })
+  await expect.poll(async () => at(702, (await seen()).after).length).toBeGreaterThan(0)
+  const resized = await seen()
+  // The cancelled subscription got the first value only. The nested one starts with the delivery
+  // that made it, and gets that one once.
+  expect(resized.shared.slice(1)).toEqual(resized.after)
+  expect(resized.nested).toEqual(at(702, resized.after))
+
   await page.setViewportSize({ width: 803, height: 604 })
-  await expect.poll(() => counts.evaluate((s) => s.view.lifetime.aborted)).toBe(true)
-  expect(await counts.evaluate((s) => s.events)).toEqual({ shared: 4, nested: 1, after: 2 })
+  await expect.poll(() => run.evaluate((s) => s.view.lifetime.aborted)).toBe(true)
+  const retired = await seen()
+  // Removing the stage ends that delivery, so later subscribers never hear of it.
+  expect(at(803, retired.shared)).toHaveLength(1)
+  expect(retired.shared.slice(1, -1)).toEqual(retired.after)
+  expect(at(803, retired.nested)).toEqual([])
 })
 
 test('failed child styles retire the popup without publishing an output', async ({ page }) => {
