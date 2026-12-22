@@ -27,6 +27,14 @@ const SOURCES: Record<Owner, readonly string[]> = {
   ],
 }
 
+const RENDER_CODE = '/ghostty-webgpu/dist/render/'
+/** The terminal opens without these: faster drawing, and ligatures, which the page leaves off. */
+const OPTIONAL_RENDER_CODE: readonly string[] = [
+  RENDER_CODE + 'pixels/kernel.js',
+  RENDER_CODE + 'pixels/stamp-target.js',
+  RENDER_CODE + 'shared/ligatures/finder.js',
+]
+
 /** Files a load fetches by URL, by the names their package gives them. */
 const FETCHED: Partial<Record<Owner, readonly string[]>> = {
   [PageLoad.Console]: ['ghostty-vt.wasm', 'bridge.wasm'],
@@ -54,6 +62,17 @@ function findEntryChunk(bundle: Rolldown.OutputBundle, source: string): Rolldown
   )
   if (!root) throw new Error(`No lazy entry for ${source}`)
   return root
+}
+
+/** A new version of the terminal can add a renderer, and its file has to be listed too. */
+function checkRenderers(bundle: Rolldown.OutputBundle): void {
+  const known = SOURCES[PageLoad.Console].concat(OPTIONAL_RENDER_CODE)
+  for (const item of Object.values(bundle)) {
+    if (item.type !== 'chunk' || !item.isDynamicEntry) continue
+    const source = item.facadeModuleId
+    if (!source?.includes(RENDER_CODE) || known.some((file) => source.endsWith(file))) continue
+    throw new Error(`Unlisted renderer file: ${source}`)
+  }
 }
 
 /** Follow static edges only. Optional accelerators and other dynamic imports prove nothing. */
@@ -147,6 +166,7 @@ export function updateRecovery(): Plugin {
     apply: 'build',
     async transformIndexHtml(html, { bundle, chunk }) {
       if (!bundle || !chunk) throw new Error('No entry chunk')
+      checkRenderers(bundle)
       const required = LOAD_CHAINS.flatMap((owners) => {
         const loaded = new Set([chunk.fileName])
         return owners.map((owner) => requiredTag(bundle, owner, loaded))

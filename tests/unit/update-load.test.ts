@@ -80,11 +80,12 @@ test('replacement cancels a stalled HEAD and no later observation can revive it'
 })
 
 for (const updated of [true, false]) {
-  test(`a failure that names its file is settled by that file alone (updated=${updated})`, async () => {
+  test(`a failed download is settled by its own file alone (updated=${updated})`, async () => {
     const { evidence, checks, answer } = setup()
     evidence.link(target, false)
-    const result = evidence.verify(new Error('HTTP 404'), emulator)
+    const result = evidence.verify(new Error('HTTP 404'), [Promise.resolve(emulator)])
     evidence.link(dependency, false)
+    await Promise.resolve()
     expect(checks).toEqual([emulator])
     answer.resolve(updated)
     expect(await result).toBe(updated)
@@ -92,9 +93,25 @@ for (const updated of [true, false]) {
   })
 }
 
-test('a failure that names a file outside its own load proves nothing', () => {
+test('either of two failed downloads can prove the update', async () => {
+  const bridge = Promise.withResolvers<string>()
+  const checks: string[] = []
+  const evidence = new LoadEvidence(new Set([emulator, target]), async (path) => {
+    checks.push(path)
+    return path === target
+  })
+  const result = evidence.verify(new Error('HTTP 404'), [Promise.resolve(emulator), bridge.promise])
+  await Bun.sleep(0)
+  expect(checks).toEqual([emulator])
+  bridge.resolve(target)
+  expect(await result).toBe(true)
+  expect(checks).toEqual([emulator, target])
+})
+
+test('files that arrived or belong to another load prove nothing', async () => {
   const { evidence, checks } = setup()
-  expect(evidence.verify(new Error('HTTP 404'), unrelated)).toBeUndefined()
+  const downloads = [Promise.resolve(undefined), Promise.resolve(unrelated)]
+  expect(await evidence.verify(new Error('Bad magic number'), downloads)).toBe(false)
   expect(checks).toEqual([])
 })
 

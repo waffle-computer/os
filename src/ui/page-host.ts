@@ -113,7 +113,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #consoleReady?: Promise<void>
   #consolePrepared = false
   #updateOffered = false
-  #lateUpdate?: Promise<boolean>
+  readonly #consoleLoad = new AbortController()
+  #failedStart?: FailedLoad
   #loading?: Promise<void>
   #closing?: Promise<void>
   #session: Session | undefined
@@ -296,7 +297,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       () => start.resolve(),
       async (error: unknown) => {
         if (this.#closing) return start.resolve()
-        await this.shutdown().catch(start.reject)
+        await this.#close().catch(start.reject)
         start.reject(error)
       },
     )
@@ -304,41 +305,52 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   /**
-   * Settles later than `start` rejects: whether an update removed the console's files after all.
-   * The bundled page shows the failure by then, and replaces it.
-   */
-  get lateUpdate(): Promise<boolean> | undefined {
-    return this.#lateUpdate
-  }
-
-  /**
    * After an update the files of the console, the session or both are gone. Either one proves it, and
    * the console can fail while the session is still loading.
    */
   async #consoleFailed(cause: unknown): Promise<void> {
-    if (this.#updateOffered) return
-    const load = cause instanceof FailedLoad ? cause : undefined
-    const error = load ? load.error : cause
+    const load = cause instanceof FailedLoad ? cause : new FailedLoad(cause, Promise.resolve(false))
+    if (this.#updateOffered) return load.stop()
     if (!this.#closing) this.#recovery.checkingUpdate()
-    // Giving up the import settles `expired` and makes any later answer obsolete.
-    const limit = setTimeout(() => this.#startup.dispose(), UPDATE_PROOF_LIMIT_MS)
-    const expired = this.#startup.expired
-    const missing = load ? this.#untilShutdown(load.verified) : Promise.resolve(false)
-    const updated = await firstTrue(expired, missing)
+    const limit = setTimeout(() => this.#endStalledImport(), UPDATE_PROOF_LIMIT_MS)
+    const updated = await firstTrue(this.#startup.expired, load.verified)
     clearTimeout(limit)
-    if (this.#updateOffered) return
-    if (updated && !this.#closing) return this.#startup.offerReload(error)
-    this.#startup.dispose()
-    this.#lateUpdate = load?.late
-    throw error
+    if (this.#updateOffered) return load.stop()
+    if (updated && !this.#closing) return this.#startup.offerReload(load.error)
+    if (!this.#closing) this.#keepChecks(load)
+    throw load.error
   }
 
-  #untilShutdown(answer: Promise<boolean>): Promise<boolean> {
-    const { promise, resolve } = Promise.withResolvers<boolean>()
-    const stop = () => resolve(false)
-    this.signal.addEventListener('abort', stop, { once: true })
-    void answer.then(resolve)
-    return promise.finally(() => this.signal.removeEventListener('abort', stop))
+  /** An import that has failed is being checked, and that check has its own limit. */
+  #endStalledImport(): void {
+    if (!this.#startup.check) this.#startup.dispose()
+  }
+
+  /** The checks that are still running belong to the failure from here, not to this host. */
+  #keepChecks({ error, late }: FailedLoad): void {
+    const { check } = this.#startup
+    if (!check) this.#startup.dispose()
+    this.#failedStart = new FailedLoad(
+      error,
+      Promise.resolve(false),
+      check ? firstTrue(check, late) : late,
+      () => this.#stopChecks(),
+    )
+  }
+
+  #stopChecks(): void {
+    this.#startup.dispose()
+    this.#consoleLoad.abort()
+  }
+
+  /**
+   * The failed start with its running checks, once. The caller shows the failure and stops them.
+   * Without a caller, `shutdown` stops them.
+   */
+  takeFailedStart(): FailedLoad | undefined {
+    const failed = this.#failedStart
+    this.#failedStart = undefined
+    return failed
   }
 
   #prepareShell(): void {
@@ -360,7 +372,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#field = field
     this.#restoreIfFree()
     if (this.#closing) return
-    const console = await requiredLoad(PageLoad.Console, () =>
+    const open = () =>
       openConsole(terminal, {
         styles: this.#terminalStyles,
         session: () => this.#session,
@@ -369,8 +381,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
           this.#terminals ? this.#terminals.consoleTyping : (bytes) => first.write(bytes),
         controlChanged: () => this.#binding?.keys?.syncControl(),
         inputEnabled: this.#enabled,
-      }),
-    )
+      })
+    const console = await requiredLoad(PageLoad.Console, open, this.#consoleLoad.signal)
     if (this.#closing) {
       console.dispose()
       return
@@ -476,6 +488,11 @@ class PageHost implements ShellWmCallbacks, ShellHost {
 
   /** Request close before joining pending setup. Session still owns the drain and final save. */
   shutdown(): Promise<void> {
+    this.takeFailedStart()?.stop()
+    return this.#close()
+  }
+
+  #close(): Promise<void> {
     if (this.#closing) return this.#closing
     const stop = Promise.withResolvers<void>()
     this.#closing = stop.promise
@@ -484,7 +501,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   async #shutdown(): Promise<void> {
-    this.#startup.dispose()
+    if (!this.#failedStart) this.#stopChecks()
     if (this.#binding) this.#detach(this.#binding)
     this.#field?.remove()
     const session = this.#session

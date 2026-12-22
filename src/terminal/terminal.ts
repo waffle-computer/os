@@ -2,7 +2,7 @@ import { Terminal } from 'ghostty-webgpu'
 import bridgeFile from 'ghostty-webgpu/bridge.wasm?url'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
 import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
-import { loadWasm } from './asset'
+import { loadWasmFiles } from './asset'
 import { TerminalStyles } from './appearance'
 import { connectInput, type TerminalPort } from './input'
 
@@ -65,9 +65,9 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
 
 let emulator: Promise<GhosttyRuntime> | undefined
 
-/** The page fetches the emulator itself, so that a failed download says which file it was. */
+/** The page fetches the emulator itself, so that a failure says which files did not arrive. */
 async function loadEmulator(): Promise<GhosttyRuntime> {
-  const [wasm, bridge] = await Promise.all([loadWasm(emulatorFile), loadWasm(bridgeFile)])
+  const [wasm, bridge] = await loadWasmFiles(emulatorFile, bridgeFile)
   return GhosttyRuntime.create({ wasm, bridge })
 }
 

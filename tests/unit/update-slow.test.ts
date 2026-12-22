@@ -1,38 +1,22 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test'
-import { BUILD_HEADER, BUILD_META } from '../../scripts/preview-contract'
-import { META_PREFIX, PageLoad } from '../../scripts/update-contract'
+import { PageLoad } from '../../scripts/update-contract'
 import { FailedLoad } from '../../src/session/load'
 import { AssetLoadError } from '../../src/terminal/asset'
 import { requiredLoad } from '../../src/update/load'
 import { CHECK_LIMIT_MS, DEADLINE_MS } from '../../src/update/verify'
+import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
 
 const origin = 'https://os.example'
 const file = '/assets/ghostty-vt-ejKoQTsH.wasm'
-const page = {
-  [BUILD_META]: 'a'.repeat(64),
-  [META_PREFIX + PageLoad.Console]: file,
-}
 const original = {
   document: globalThis.document,
   window: globalThis.window,
   location: globalThis.location,
 }
 
-/** The two tags that a built page carries, and nothing else of a document. */
-function markers(selector: string) {
-  const entry = Object.entries(page).find(([name]) => selector === `meta[name="${name}"]`)
-  return entry ? [{ content: entry[1] }] : []
-}
-
 beforeEach(() => {
-  Object.assign(globalThis, {
-    document: {
-      querySelectorAll: markers,
-      querySelector: (selector: string) => markers(selector)[0] ?? null,
-    },
-    window: new EventTarget(),
-    location: { origin },
-  })
+  Object.assign(globalThis, { document: {}, window: new EventTarget(), location: { origin } })
+  markBuiltPage(PageLoad.Console, [file])
   jest.useFakeTimers()
 })
 
@@ -47,31 +31,35 @@ async function settle() {
 
 /** The console fails on its missing file, and the server takes its time over the check. */
 async function slowCheck() {
+  const owner = new AbortController()
   const reply = Promise.withResolvers<Response>()
-  const request = spyOn(globalThis, 'fetch').mockImplementation(
-    Object.assign(() => reply.promise, { preconnect: () => {} }),
+  const checks: (AbortSignal | null | undefined)[] = []
+  using request = spyOn(globalThis, 'fetch')
+  request.mockImplementation(
+    fakeFetch((_url, init) => {
+      checks.push(init.signal)
+      return reply.promise
+    }),
   )
-  const error = new AssetLoadError(origin + file, new Error('HTTP 404'))
-  const failure = await requiredLoad(PageLoad.Console, () => Promise.reject(error)).catch(
-    (cause: unknown) => cause,
-  )
+  const error = new AssetLoadError(new Error('HTTP 404'), [Promise.resolve(origin + file)])
+  const failure = await requiredLoad(
+    PageLoad.Console,
+    () => Promise.reject(error),
+    owner.signal,
+  ).catch((cause: unknown) => cause)
   if (!(failure instanceof FailedLoad)) throw new Error('The load was not checked')
   expect(failure.error).toBe(error)
-  expect(request).toHaveBeenCalledTimes(1)
-  request.mockRestore()
+  await settle()
+  expect(checks).toHaveLength(1)
   const answers: { verified?: boolean; late?: boolean } = {}
   void failure.verified.then((answer) => (answers.verified = answer))
   void failure.late.then((answer) => (answers.late = answer))
   return {
     answers,
-    answer() {
-      const response = new Response(null, {
-        status: 404,
-        headers: { [BUILD_HEADER]: 'b'.repeat(64) },
-      })
-      Object.defineProperty(response, 'url', { value: origin + file })
-      reply.resolve(response)
-    },
+    owner,
+    failure,
+    check: checks[0],
+    answer: () => reply.resolve(missingFrom(origin + file)),
   }
 }
 
@@ -90,11 +78,23 @@ test('a slow check stops holding the failure back and can still prove the update
 })
 
 test('a check that never ends is given up', async () => {
-  const { answers, answer } = await slowCheck()
+  const { answers, answer, check } = await slowCheck()
   jest.advanceTimersByTime(CHECK_LIMIT_MS)
   await settle()
   expect(answers).toEqual({ verified: false, late: false })
+  expect(check?.aborted).toBe(true)
   answer()
   await settle()
   expect(answers).toEqual({ verified: false, late: false })
+})
+
+test.each(['owner', 'failure'] as const)('the %s cancels a running check', async (who) => {
+  const { answers, owner, failure, check } = await slowCheck()
+  expect(check?.aborted).toBe(false)
+  if (who === 'owner') owner.abort()
+  else failure.stop()
+  await settle()
+  expect(check?.aborted).toBe(true)
+  expect(answers).toEqual({ verified: false, late: false })
+  expect(jest.getTimerCount()).toBe(0)
 })

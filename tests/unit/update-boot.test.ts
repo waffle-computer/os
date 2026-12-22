@@ -6,6 +6,7 @@ import { fixture, joining, RELOAD } from './fixture'
 
 function missing(late?: Promise<boolean>) {
   const h = fixture()
+  const signals: AbortSignal[] = []
   const original = new TypeError('Network import failed')
   const check = Promise.withResolvers<boolean>()
   const disposed = Promise.withResolvers<void>()
@@ -17,10 +18,11 @@ function missing(late?: Promise<boolean>) {
   }
   h.session.observeLoad = async (owner, run, signal) => {
     if (owner !== SystemLoad.Network) return run()
+    signals.push(signal)
     signal.addEventListener('abort', () => check.resolve(false), { once: true })
     throw new FailedLoad(original, check.promise, late)
   }
-  return { ...h, check, disposed: disposed.promise }
+  return { ...h, signals, check, disposed: disposed.promise }
 }
 
 test('cleanup starts before a late link and a repeated rejection is reported once', async () => {
@@ -151,10 +153,12 @@ test('a late proof adds the reload to a failure already shown', async () => {
   await h.session.close()
 })
 
-test('a late proof cannot reach the next boot or a closed session', async () => {
+test('the next boot and a close cancel the check, and its answer changes nothing', async () => {
   const retried = await failedWhileChecking()
+  expect(retried.signals[0]?.aborted).toBe(false)
   retried.session.observeLoad = undefined
   await retried.session.open()
+  expect(retried.signals[0]?.aborted).toBe(true)
   const next = retried.session.state
   await retried.prove()
   expect(retried.session.state).toBe(next)
@@ -162,6 +166,7 @@ test('a late proof cannot reach the next boot or a closed session', async () => 
 
   const closed = await failedWhileChecking()
   await closed.session.close()
+  expect(closed.signals[0]?.aborted).toBe(true)
   await closed.prove()
   expect(closed.session.state.phase).toBe(Phase.Closed)
 })

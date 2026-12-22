@@ -58,6 +58,12 @@ export const Scenario = {
   ConsoleFirst: 'console-first',
   /** Only the target expires, and the answer to the page's check of it waits. */
   SlowCheck: 'slow-check',
+  /** As above, and the console fails on an emulator that is still there. */
+  SlowSession: 'slow-session',
+  /** The target answers 502 before it turns out to be gone. */
+  GatewayExpired: 'gateway-expired',
+  /** The target arrives broken, and is gone after that. */
+  Corrupt: 'corrupt',
 } as const
 export type Scenario = (typeof Scenario)[keyof typeof Scenario]
 type Stages = Awaited<ReturnType<typeof startServers>>
@@ -71,11 +77,14 @@ export const Target = {
   NetworkDependency: 'network dependency',
   Emulator: 'emulator',
   Bridge: 'bridge',
+  /** The emulator and its bridge. */
+  Wasm: 'wasm',
   /** Every renderer. Which one opens depends on the browser. */
   Renderers: 'renderers',
 } as const
 
 function assets(root: string, name: string): readonly string[] {
+  if (name === Target.Wasm) return [asset(root, Target.Emulator), asset(root, Target.Bridge)]
   if (name !== Target.Renderers) return [asset(root, name)]
   const files = requiredAssets(join(root, 'a/dist'), PageLoad.Console)
   return files.filter((path) => path.endsWith('.js'))
@@ -169,7 +178,9 @@ export async function switchSite(
   const network = asset(root, 'runtime')
   const emulator = consoleWasm(root, 'ghostty-vt')
   const consoleFirst = scenario === Scenario.ConsoleFirst
-  const slowCheck = scenario === Scenario.SlowCheck
+  const slowSession = scenario === Scenario.SlowSession
+  const slowCheck = slowSession || scenario === Scenario.SlowCheck
+  const refused = scenario === Scenario.Gateway || scenario === Scenario.GatewayExpired
   const live = scenario === Scenario.Live
   const old = live ? origins.b : origins.a
   const retained = [Scenario.Retain, Scenario.Gateway, Scenario.Interrupted].some(
@@ -199,8 +210,9 @@ export async function switchSite(
     const replace = scenario === Scenario.Evaluate && path === network && before
     const ignore = scenario === Scenario.Ignore && document && before
     const cut = hit && scenario === Scenario.Interrupted && method !== HEAD
-    const emulatorFails = consoleFirst && path === emulator
-    const gateway = (emulatorFails || (hit && scenario === Scenario.Gateway)) && method !== HEAD
+    const emulatorFails = (consoleFirst || slowSession) && path === emulator
+    const gateway = (emulatorFails || (hit && refused)) && method !== HEAD
+    const corrupt = hit && scenario === Scenario.Corrupt && method !== HEAD
     if (hit && !cut && !switched) await wait()
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
@@ -214,12 +226,18 @@ export async function switchSite(
     const source = useOld ? old : destination
     const headers = { ...request.headers, 'accept-encoding': 'identity' }
     const upstream = forward(source + path, { method, headers }, (reply) => {
-      const status = gateway ? STATUS.gateway : (reply.statusCode ?? STATUS.gateway)
+      const upstreamStatus = corrupt ? STATUS.ok : reply.statusCode
+      const status = gateway ? STATUS.gateway : (upstreamStatus ?? STATUS.gateway)
       requests.push({ method, path, status })
       reply.on('error', () => response.destroy())
       if (gateway) {
         reply.resume()
         response.writeHead(status).end()
+        return
+      }
+      if (corrupt) {
+        reply.resume()
+        response.writeHead(status, { 'content-type': 'application/wasm' }).end('Not Wasm')
         return
       }
       if (cut) return void interrupt(response, reply, wait).catch(() => response.destroy())

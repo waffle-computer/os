@@ -1,5 +1,6 @@
-/** The download of one file failed. It says which file, so nothing has to read an error's text. */
-export class AssetLoadError extends Error {
+const WASM_TYPE = 'application/wasm'
+
+class DownloadError extends Error {
   constructor(
     readonly url: string,
     cause: unknown,
@@ -7,18 +8,58 @@ export class AssetLoadError extends Error {
     super(`Could not load ${url}: ${cause instanceof Error ? cause.message : String(cause)}`, {
       cause,
     })
+  }
+}
+
+/**
+ * Files that belong together could not all be used. The message is that of the first failure. Each
+ * entry of `failedDownloads` settles with one file's URL if that file did not arrive.
+ */
+export class AssetLoadError extends Error {
+  constructor(
+    cause: unknown,
+    readonly failedDownloads: readonly Promise<string | undefined>[],
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause })
     this.name = 'AssetLoadError'
   }
 }
 
-/** Compiles a Wasm file while it downloads. */
-export async function loadWasm(file: string): Promise<WebAssembly.Module> {
+/** The browser compiles during the download only with the right MIME type. */
+async function compile(response: Response): Promise<WebAssembly.Module> {
+  const type = response.headers.get('Content-Type')?.toLowerCase()
+  if (type === WASM_TYPE && typeof WebAssembly.compileStreaming === 'function')
+    return WebAssembly.compileStreaming(response)
+  return WebAssembly.compile(await response.arrayBuffer())
+}
+
+async function loadWasm(file: string): Promise<WebAssembly.Module> {
   const { href } = new URL(file, location.href)
   try {
     const response = await fetch(href)
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    return await WebAssembly.compileStreaming(response)
+    return await compile(response)
   } catch (cause) {
-    throw new AssetLoadError(href, cause)
+    // The file arrived, so its contents are the problem.
+    if (cause instanceof WebAssembly.CompileError) throw cause
+    throw new DownloadError(href, cause)
+  }
+}
+
+function failedDownload(load: Promise<unknown>): Promise<string | undefined> {
+  return load.then(
+    () => undefined,
+    (error: unknown) => (error instanceof DownloadError ? error.url : undefined),
+  )
+}
+
+export async function loadWasmFiles(
+  ...files: readonly string[]
+): Promise<readonly WebAssembly.Module[]> {
+  const loads = files.map(loadWasm)
+  try {
+    return await Promise.all(loads)
+  } catch (cause) {
+    throw new AssetLoadError(cause, loads.map(failedDownload))
   }
 }

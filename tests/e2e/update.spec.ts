@@ -263,19 +263,91 @@ for (const [name, failure] of [
   })
 }
 
-test('a slow check says nothing once the user has left the panic', async ({ page }) => {
-  await using site = await switchSite(stages, Target.Emulator, Scenario.SlowCheck)
+test('a slow check of the session outlives a console that fails for another reason', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'browser', Scenario.SlowSession)
   await cross(page, site)
-  await expectConsolePanic(page, site)
-  await page.keyboard.press('F2')
-  const menu = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
-  await expect(menu).toBeVisible()
-  const checked = page.waitForResponse((response) => response.request().method() === 'HEAD')
-  site.answer()
-  expect((await checked).status()).toBe(404)
-  await expect(menu).toBeVisible()
-  await expect(page.locator('#panic')).toBeHidden()
+  const panic = page.locator('#panic')
+  await expect(panic).toContainText('Kernel panic')
+  await expect(panic).toContainText(site.emulator)
   await expect(button(page)).toHaveCount(0)
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.emulator, status: 502 })
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.emulator, status: 200 })
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
+  site.answer()
+  await expect(button(page)).toBeVisible()
+  await expect(button(page)).toHaveCount(1)
+  await expect(panic).not.toContainText('Kernel panic')
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
+  expect(site.documents).toBe(1)
+  await accept(page)
+})
+
+for (const key of ['F2', 'Enter']) {
+  test(`${key} on the panic cancels a slow check`, async ({ page }) => {
+    await using site = await switchSite(stages, Target.Emulator, Scenario.SlowCheck)
+    await cross(page, site)
+    await expectConsolePanic(page, site)
+    const cancelled = page.waitForEvent('requestfailed', (request) => request.method() === 'HEAD')
+    await page.keyboard.press(key)
+    expect(new URL((await cancelled).url()).pathname).toBe(site.target)
+    if (key !== 'F2') return
+    const menu = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+    await expect(menu).toBeVisible()
+    site.answer()
+    await expect(page.locator('#panic')).toBeHidden()
+    await expect(button(page)).toHaveCount(0)
+  })
+}
+
+test('an emulator that answers 502 and is then gone offers one explicit reload', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.GatewayExpired)
+  await cross(page, site)
+  await expect(button(page)).toBeVisible()
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 502 })
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
+  await expect(page.locator('#panic')).toBeHidden()
+})
+
+test('an emulator that arrived broken keeps its compile error', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.Corrupt)
+  await cross(page, site)
+  const panic = page.locator('#panic')
+  await expect(panic).toContainText('Kernel panic')
+  await expect(panic).not.toContainText('Could not load')
+  await expect(button(page)).toHaveCount(0)
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 200 })
+  expect(site.requests.some((r) => r.method === 'HEAD' && r.path === site.target)).toBe(false)
+})
+
+test('the bridge proves the update when the check of the emulator fails', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Wasm, Scenario.Isolated)
+  await page.route('**' + site.emulator, (route) =>
+    route.request().method() === 'HEAD' ? route.fulfill({ status: 502 }) : route.continue(),
+  )
+  await cross(page, site)
+  await expect(button(page)).toBeVisible()
+  const bridge = site.targets.find((path) => path !== site.emulator)
+  const heads = site.requests.filter((r) => r.method === 'HEAD')
+  expect(heads).toEqual([{ method: 'HEAD', path: bridge!, status: 404 }])
+})
+
+test('the console opens from Wasm files that the server gives no Wasm type', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.Retain)
+  const served: string[] = []
+  await page.route(/\/(?:ghostty-vt|bridge)-[\w-]+\.wasm$/, async (route) => {
+    const response = await route.fetch()
+    served.push(new URL(route.request().url()).pathname)
+    const headers = { ...response.headers(), 'content-type': 'application/octet-stream' }
+    await route.fulfill({ response, headers })
+  })
+  await cross(page, site)
+  await ready(page)
+  expect(served).toHaveLength(2)
+  expect(new Set(served).size).toBe(2)
 })
 
 test('a stalled session import cannot hide a console failure', async ({ page }) => {

@@ -10,6 +10,8 @@ export class FailedLoad {
     readonly verified: Promise<boolean>,
     /** The same check without that limit, for a failure that is already on the screen. */
     readonly late: Promise<boolean> = verified,
+    /** Ends the check. Whoever shows the failure calls this when the user moves on. */
+    readonly stop: () => void = () => {},
   ) {}
 }
 

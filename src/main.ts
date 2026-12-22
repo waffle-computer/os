@@ -144,7 +144,7 @@ function showPanic(
   bootloader: HTMLElement | null,
   panic: HTMLElement | null,
   error: unknown,
-  late?: Promise<boolean>,
+  load?: FailedLoad,
 ): void {
   hideBootloader(bootloader)
   if (!panic) return
@@ -156,8 +156,9 @@ function showPanic(
     hidePanic(panic)
     void autoBoot(bootloader, panic)
   }
-  // A retry or the boot menu takes the panic down, and its late answer goes with it.
-  void late?.then((updated) => {
+  // A retry or the boot menu takes the panic down, and the check of its file goes with it.
+  signal.addEventListener('abort', () => load?.stop(), { once: true })
+  void load?.late.then((updated) => {
     if (!updated || signal.aborted) return
     controller.abort()
     abortToReload(bootloader, panic, describe(error))
@@ -194,7 +195,7 @@ async function handleStartupFailure(
     abortToReload(bootloader, panic, describe(cause.error))
     return
   }
-  showPanic(bootloader, panic, cause.error, cause.late)
+  showPanic(bootloader, panic, cause.error, cause)
 }
 
 function prepareMenuLoadingFrame(bootloader: HTMLElement): void {
@@ -242,12 +243,14 @@ async function bootSelectedTarget(
   try {
     ui = await requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'))
   } catch (cause) {
-    if (cause instanceof FailedLoad && (await cause.verified)) {
+    if (!(cause instanceof FailedLoad)) throw cause
+    if (await cause.verified) {
       getHandle()?.dispose()
       abortToReload(bootloader, panic, describe(cause.error))
       return
     }
-    throw cause instanceof FailedLoad ? cause.error : cause
+    cause.stop()
+    throw cause.error
   }
   getHandle()?.dispose()
   hideBootloader(bootloader)
