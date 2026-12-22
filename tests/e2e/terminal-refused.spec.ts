@@ -1,4 +1,6 @@
 import { expect, type Page } from '@playwright/test'
+import type { BootedSystem } from '@waffle-os/runtime'
+import { WasiErrno } from '../../src/session/terminal-io'
 import { LiveConfirm, NOTICE } from '../../src/ui/recovery'
 import { command, submit } from './console'
 import {
@@ -10,6 +12,8 @@ import {
 } from './desktop'
 import { queueTerminals } from './early'
 import { confirmBar, current, screen, test } from './workspace'
+
+const FULL = 'Too many terminals are open. Close one to open another.'
 
 /** Terminal 1 in use, and more terminals that open or are refused when the test says so. */
 async function setup(page: Page) {
@@ -96,17 +100,40 @@ test('losing init after the port opens leaves one refusal after the window close
   await expect(bar).toBeHidden()
 })
 
-test('the kernel refuses a full set of terminals and closing one makes room', async ({
-  page,
-  browserName,
-}) => {
-  test.skip(browserName !== 'chromium', 'Opening every shell is expensive.')
+/** A booted system has at least the fewest terminals. No kernel has more than the most. */
+const TerminalCount = { Fewest: 64, Most: 1024 } as const
+
+/**
+ * Takes every terminal the kernel has left. The page asks for a window's terminal in the same way,
+ * but these have no window and no shell, so hundreds of them cost little.
+ */
+async function takeTerminals(page: Page) {
+  const session = await current(page)
+  return session.evaluate(async (s, most) => {
+    const boot = Reflect.get(s, 'booted') as BootedSystem
+    for (let taken = 0; taken <= most; taken++) {
+      const terminal = boot.openTerminal()
+      try {
+        await terminal.ready
+      } catch (error) {
+        terminal.close()
+        return { taken, errno: (error as { errno?: number }).errno }
+      }
+    }
+    throw new Error('The kernel never refused a terminal')
+  }, TerminalCount.Most)
+}
+
+test('the kernel refuses a full set of terminals and closing one makes room', async ({ page }) => {
   test.setTimeout(300_000)
   const desktop = await openDesktop(page)
-  // The console holds one of the kernel's 64 terminals. Desktop has opened the first window.
-  const windows = 63
-  let last = FIRST_TERMINAL
-  for (let count = 1; count < windows; count++) last = await openTerminalWindow(page, desktop)
+  await openTerminalWindow(page, desktop)
+  const last = await openTerminalWindow(page, desktop)
+  const windows = 3
+  const { taken, errno } = await takeTerminals(page)
+  expect(errno).toBe(WasiErrno.ENOSPC)
+  // The console holds one too.
+  expect(1 + windows + taken).toBeGreaterThanOrEqual(TerminalCount.Fewest)
   await command(page, 'echo full', 'full')
 
   const refused = await desktop.evaluate((d) =>
@@ -114,16 +141,18 @@ test('the kernel refuses a full set of terminals and closing one makes room', as
   )
   expect(refused).toEqual([null, null, null])
   const bar = confirmBar(page, NOTICE)
-  await expect(bar.locator('.wos-confirm-title')).toHaveText(
-    'Too many terminals are open. Close one to open another.',
-  )
+  const title = bar.locator('.wos-confirm-title')
+  await expect(title).toHaveText(FULL)
   await bar.getByRole('button', { name: 'Dismiss' }).click()
   await expect(bar).toBeHidden()
   await expect(page.locator('.wos-win')).toHaveCount(windows)
 
+  // The next window takes the only free terminal and the first number the refused ones gave back.
   await windowFrame(page, last).locator('.wos-win-close').click()
   const next = await openTerminalWindow(page, desktop)
   await expect(windowFrame(page, last)).toHaveCount(0)
-  await expect(windowFrame(page, next).locator('.wos-win-title')).toHaveText('Terminal 64')
+  await expect(windowFrame(page, next).locator('.wos-win-title')).toHaveText('Terminal 4')
   await command(page, 'echo back', 'back')
+  expect(await desktop.evaluate((d) => d.openNewTerminal())).toBeNull()
+  await expect(title).toHaveText(FULL)
 })

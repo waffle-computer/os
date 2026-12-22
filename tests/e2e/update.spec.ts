@@ -15,7 +15,7 @@ import {
   test,
   WorkspaceProfile,
 } from './workspace'
-import { Scenario, startServers, switchSite } from './update-proxy'
+import { Scenario, startServers, switchSite, WAFFLIFY } from './update-proxy'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -102,8 +102,8 @@ test('an old network import survives the cutover with retained files', async ({ 
 })
 
 const networkIsolated = ['dns-forwarder', 'local-listener', 'outbound']
-// Boot needs all three. Wafflify is a static import of the process broker.
-const bootIsolated = ['process-broker', 'supervisor', 'wafflify']
+// Boot needs all three. Wafflify's loader is a static import of the process broker.
+const bootIsolated = ['process-broker', 'supervisor', WAFFLIFY]
 const isolated = ['terminal-io'].concat(networkIsolated, bootIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
   isolated,
@@ -198,7 +198,7 @@ test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cl
 test('a speculative Wafflify miss during evaluation cannot explain a network exception', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, 'wafflify', Scenario.Evaluate)
+  await using site = await switchSite(stages, WAFFLIFY, Scenario.Evaluate)
   const events = await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Evaluation failed')
