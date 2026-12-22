@@ -287,15 +287,22 @@ test('a slow check of the session outlives a console that fails for another reas
 for (const key of ['F2', 'Enter']) {
   test(`${key} on the panic cancels a slow check`, async ({ page }) => {
     await using site = await switchSite(stages, Target.Emulator, Scenario.SlowCheck)
+    const checking = page.waitForRequest((request) => request.method() === 'HEAD')
     await cross(page, site)
+    const check = await checking
+    expect(new URL(check.url()).pathname).toBe(site.target)
     await expectConsolePanic(page, site)
-    const cancelled = page.waitForEvent('requestfailed', (request) => request.method() === 'HEAD')
-    await page.keyboard.press(key)
-    expect(new URL((await cancelled).url()).pathname).toBe(site.target)
-    if (key !== 'F2') return
     const menu = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
-    await expect(menu).toBeVisible()
+    const moved =
+      key === 'F2'
+        ? expect(menu).toBeVisible()
+        : page.waitForRequest('**' + site.target, { timeout: HANG_CAP })
+    await page.keyboard.press(key)
+    await moved
+    // An answer reaches the page only if the request is still open.
     site.answer()
+    expect(await check.response()).toBeNull()
+    if (key !== 'F2') return
     await expect(page.locator('#panic')).toBeHidden()
     await expect(button(page)).toHaveCount(0)
   })
@@ -325,12 +332,18 @@ test('an emulator that arrived broken keeps its compile error', async ({ page })
 
 test('the bridge proves the update when the check of the emulator fails', async ({ page }) => {
   await using site = await switchSite(stages, Target.Wasm, Scenario.Isolated)
+  const bridge = site.targets.find((path) => path !== site.emulator)
   await page.route('**' + site.emulator, (route) =>
     route.request().method() === 'HEAD' ? route.fulfill({ status: 502 }) : route.continue(),
   )
+  // The emulator fails first, and its check finds no update.
+  const checked = page.waitForResponse((response) => response.request().method() === 'HEAD')
+  await page.route('**' + bridge, async (route) => {
+    if (route.request().method() !== 'HEAD') await checked
+    await route.continue()
+  })
   await cross(page, site)
   await expect(button(page)).toBeVisible()
-  const bridge = site.targets.find((path) => path !== site.emulator)
   const heads = site.requests.filter((r) => r.method === 'HEAD')
   expect(heads).toEqual([{ method: 'HEAD', path: bridge!, status: 404 }])
 })
