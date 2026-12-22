@@ -362,6 +362,24 @@ test('a new terminal opens in front of the console panel, however it is asked fo
   }
 })
 
+test('a click on a window gives it the keyboard with the launcher open over the console panel', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  const panel = page.locator('#console')
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(panel).toBeVisible()
+  await page.locator('.wos-top-launcher').press('Enter')
+  await expect(page.locator('.wos-launcher')).toBeVisible()
+  await expect(panel).toBeVisible()
+
+  await focusWindow(page, desktop, FIRST_TERMINAL)
+  await expect(page.locator('.wos-launcher')).toBeHidden()
+  await expect(panel).toBeHidden()
+  await ready(page)
+  await command(page, 'echo picked', 'picked')
+})
+
 test('the launcher steps through items by key; chords close it first', async ({ page }) => {
   const desktop = await openDesktop(page)
   const launcher = page.locator('.wos-launcher')

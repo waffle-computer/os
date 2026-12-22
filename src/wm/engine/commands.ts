@@ -191,7 +191,13 @@ export type WmCommand =
       readonly value: boolean
     }
   | { readonly kind: typeof WmCommandKind.RemoveWindow; readonly id: string }
-  | { readonly kind: typeof WmCommandKind.Focus; readonly id: string }
+  | {
+      /** The user picked a window. One that opens by itself asks with `AddWindow.focus`. */
+      readonly kind: typeof WmCommandKind.Focus
+      readonly id: string
+      /** The pick is older than what may have opened above the windows since. */
+      readonly keepLayers?: boolean
+    }
   | { readonly kind: typeof WmCommandKind.FocusAdjacent; readonly delta: -1 | 1 }
   | ArrangeCommand
   | { readonly kind: typeof WmCommandKind.Close; readonly id: string }

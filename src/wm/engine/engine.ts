@@ -509,7 +509,7 @@ export class WmEngine {
         if (fx.requestedFocus === command.id) fx.requestedFocus = undefined
         return this.#removeWindow(command.id)
       case WmCommandKind.Focus:
-        return this.#focus(command.id, fx)
+        return this.#focus(command.id, fx, command.keepLayers)
       case WmCommandKind.FocusAdjacent:
         return this.#focusAdjacent(command.delta, fx)
       case WmCommandKind.Step:
@@ -675,12 +675,12 @@ export class WmEngine {
     return true
   }
 
-  #focus(id: string, fx: PassEffects): boolean {
+  #focus(id: string, fx: PassEffects, keepLayers = false): boolean {
     const state = this.#state
     const win = state.windows.get(id)
     if (!win) return false
     fx.requestedFocus = id
-    let changed = false
+    let changed = !keepLayers && this.#uncoverWindows(fx)
     const presents = state.shell === ShellMode.Console && state.consoleActive
     if (presents) state.consoleActive = false
     if (win.requested.minimized) {
@@ -695,6 +695,19 @@ export class WmEngine {
     if (presents) return true
     if (this.#focusedId !== id) return changed
     return true
+  }
+
+  /**
+   * A picked window gets the keyboard, whichever output it is on. So whatever a press outside
+   * closes and keeps the keyboard from windows goes, such as the launcher and the console panel.
+   */
+  #uncoverWindows(fx: PassEffects): boolean {
+    let changed = false
+    for (const { id, holdsFocus, dismissOnOutside } of this.#layers.entries.toReversed()) {
+      if (!holdsFocus || !dismissOnOutside) continue
+      if (this.#dismissLayer(id, DismissReason.OutsidePress, fx)) changed = true
+    }
+    return changed
   }
 
   /** Steps through the windows of the output that has keyboard focus. */

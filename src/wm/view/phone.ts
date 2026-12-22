@@ -752,7 +752,8 @@ export class PhoneView {
     const id = this.#going
     if (id !== null) {
       this.#going = null
-      const focus: WmCommand = { kind: WmCommandKind.Focus, id }
+      // A console opened while the strip was still moving stays over the app.
+      const focus: WmCommand = { kind: WmCommandKind.Focus, id, keepLayers: true }
       this.#actions.run(this.#overview ? [focus, CLOSE_OVERVIEW] : [focus])
     }
     // Whoever measured a window while it was drawn as a card measures it again in its place.

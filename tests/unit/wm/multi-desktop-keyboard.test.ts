@@ -191,6 +191,25 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
+  test('a press on a window here closes the console panel of the main document', () => {
+    const { h, sideWl } = setupSideWayland()
+    const panel: LayerEntry = {
+      id: 'console-panel',
+      kind: LayerKind.ConsolePanel,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: true,
+      dismissOnEscape: true,
+      dismissOnOutside: true,
+    }
+    h.engine.run([{ kind: Cmd.OpenLayer, layer: panel }])
+    expect(h.engine.focusedId).toBeNull()
+    sideWl.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 0 }))
+    expect(h.engine.layers).toEqual([])
+    expect(h.engine.focusedId).toBe('wl-side')
+    h.abort.abort()
+  })
+
   test('never reconciles focus for composition, outside editors, unowned/rejected IME fields, covered windows or blocked layers', () => {
     const { h, side, sideWl, ime, log, setImeOwner } = setupSideWayland()
 

@@ -530,6 +530,32 @@ describe('Layers', () => {
     ])
   })
 
+  test('a window the user picks comes out from under what holds the keyboard', () => {
+    const h = withWayland('wl-1')
+    h.engine.run([
+      layer('confirm', { dismissOnOutside: false }),
+      layer('overview', { holdsFocus: true, dismissOnOutside: false }),
+      layer('panel', { holdsFocus: true }),
+      layer('launcher', { holdsFocus: true }),
+    ])
+    const open = () => h.engine.layers.map((l) => l.id)
+    // One that opens by itself leaves them, and so does a pick from before they opened.
+    h.engine.run([addWayland('wl-2', { width: 300, height: 200 }, { focus: true })])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1', keepLayers: true }])
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'missing' }])
+    expect(open()).toEqual(['confirm', 'overview', 'panel', 'launcher'])
+    expect(h.engine.focusedId).toBeNull()
+
+    h.engine.run([{ kind: WmCommandKind.Focus, id: 'wl-1' }])
+    expect(open()).toEqual(['confirm', 'overview'])
+    expect(h.log.dismissed.map((d) => [d.layer.id, d.reason])).toEqual([
+      ['launcher', DismissReason.OutsidePress],
+      ['panel', DismissReason.OutsidePress],
+    ])
+    h.engine.run([{ kind: WmCommandKind.LayerEscape }])
+    expect(h.engine.focusedId).toBe('wl-1')
+  })
+
   test('closing a parent closes its children; the owner is not told about its own close', () => {
     const h = withWayland('wl-1')
     h.engine.run([layer('popup'), layer('child', { parentId: 'popup' })])
