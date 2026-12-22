@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_VIEWPORT, WmCommandKind, type WmCommand } from '../../../src/wm'
+import { DEFAULT_VIEWPORT, LayerKind, WmCommandKind, type WmCommand } from '../../../src/wm'
 import { addTerminal, type ViewHarness } from './harness'
 import {
   APP_PITCH,
@@ -279,6 +279,25 @@ describe('A window that opens under a held handle', () => {
 })
 
 describe('The strip at rest', () => {
+  test('leaves a launcher open that came up while it was still moving', () => {
+    const h = animated('t1', 't1', 't2')
+    throwLeft(h)
+    const launcher = {
+      id: 'launcher',
+      kind: LayerKind.Launcher,
+      parentId: null,
+      connectionGen: null,
+      holdsFocus: true,
+      dismissOnEscape: true,
+      dismissOnOutside: true,
+    }
+    h.engine.run([{ kind: WmCommandKind.OpenLayer, layer: launcher }])
+    settle(h)
+    expect(h.engine.layers).toEqual([launcher])
+    h.engine.run([{ kind: WmCommandKind.LayerEscape }])
+    expect(h.engine.focusedId).toBe('t2')
+  })
+
   test('tells whoever measured a window drawn as a card that it is in its place', () => {
     const h = animated('t1', 't1', 't2')
     const posed = () => Boolean(h.frameOf('t1').style.transform)

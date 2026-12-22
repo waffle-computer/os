@@ -1,7 +1,8 @@
 import { expect } from '@playwright/test'
 import { RELEASE_BASE } from '../../scripts/release-pin'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
-import { loadDesktopModule, openTerminalWindow } from './desktop'
+import { ShellMode } from '../../src/wm'
+import { windowFrame } from './desktop'
 import { command, runShellCapture, screen, submit } from './console'
 import {
   confirmBar,
@@ -207,7 +208,7 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
   page,
 }) => {
   test.setTimeout(180_000)
-  await open(page)
+  await open(page, '/', ShellMode.Desktop)
   const readLang = `sh -c 'echo "$LANG"'`
   expect((await runShellCapture(page, readLang)).stdout).toBe('C.UTF-8\n')
   await command(page, 'echo kept > sentinel; sync')
@@ -231,7 +232,9 @@ test('a workspace with an old default /etc/init.toml gets the new one after a re
     stderr: '',
   })
   await command(page, `export LANG=C; ${readLang}`, 'C')
-  await openTerminalWindow(page, await loadDesktopModule(page))
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect(windowFrame(page, 'terminal-2')).toBeVisible()
+  await ready(page)
   await command(page, readLang, 'C.UTF-8')
 })
 
