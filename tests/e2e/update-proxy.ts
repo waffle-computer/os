@@ -53,12 +53,15 @@ export const Scenario = {
   Live: 'live',
   Ignore: 'ignore',
   Isolated: 'isolated',
+  /** The console's emulator is gone too, and the page learns that before it hears about the target. */
+  ConsoleFirst: 'console-first',
 } as const
 export type Scenario = (typeof Scenario)[keyof typeof Scenario]
 type Stages = Awaited<ReturnType<typeof startServers>>
 const STATUS = { ok: 200, gateway: 502 }
 const PREFIX = '/assets/'
 const HEAD = 'HEAD'
+const EMULATOR = /^ghostty-vt-[\w-]{8}\.wasm$/
 const REQUEST_CAP_MS = 90_000
 /** Files whose names the bundler picks. Every other target is found by the name of its file. */
 export const Target = { Wafflify: 'wafflify', NetworkDependency: 'network dependency' } as const
@@ -73,6 +76,13 @@ function asset(root: string, name: string) {
     new RegExp('^' + stem + '-[\\w-]{8}\\.' + ext + '$').test(file),
   )
   assert.equal(matches.length, 1, name)
+  return PREFIX + matches[0]
+}
+
+/** The console's emulator, which the page downloads while it imports the session. */
+function emulatorAsset(root: string) {
+  const matches = readdirSync(join(root, 'a/dist/assets')).filter((file) => EMULATOR.test(file))
+  assert.equal(matches.length, 1, 'emulator')
   return PREFIX + matches[0]
 }
 
@@ -136,6 +146,8 @@ export async function switchSite(
     assert(!next.includes(target.slice(PREFIX.length)), `Unchanged test target: ${target}`)
   }
   const network = asset(root, 'runtime')
+  const emulator = emulatorAsset(root)
+  const consoleFirst = scenario === Scenario.ConsoleFirst
   const live = scenario === Scenario.Live
   const old = live ? origins.b : origins.a
   const retained = [Scenario.Retain, Scenario.Gateway, Scenario.Interrupted].some(
@@ -148,6 +160,8 @@ export async function switchSite(
   let documents = 0
   const arrived = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  if (!consoleFirst) answered.resolve()
   const wait = () => {
     arrived.resolve()
     return released.promise
@@ -165,6 +179,8 @@ export async function switchSite(
     const cut = hit && scenario === Scenario.Interrupted && method !== HEAD
     const gateway = hit && scenario === Scenario.Gateway && method !== HEAD
     if (hit && !cut && !switched) await wait()
+    if (consoleFirst && path === emulator) await released.promise
+    if (hit) await answered.promise
     // In the isolated cases only the required target expires. Other cold edges still work.
     const isolate = scenario === Scenario.Isolated && documents === 1
     const useOld = cut || !switched || (!hit && (stale || isolate || scenario === Scenario.Ignore))
@@ -204,6 +220,9 @@ export async function switchSite(
     requests,
     required,
     network,
+    emulator,
+    /** In the console-first case, answer the requests for the target. */
+    answer: () => answered.resolve(),
     get documents() {
       return documents
     },
@@ -219,6 +238,7 @@ export async function switchSite(
     },
     async [Symbol.asyncDispose]() {
       released.resolve()
+      answered.resolve()
       const closed = new Promise((resolve) => server.close(resolve))
       server.closeAllConnections()
       await closed

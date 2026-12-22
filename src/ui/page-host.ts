@@ -269,9 +269,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     const consoleReady = this.#opening.then(
       () => this.#prepareShell(),
       async (error: unknown) => {
-        if (this.#updateOffered) return
-        const verifying = this.#startup.verifying
-        if (verifying && (await verifying)) return
+        // After an update the console's files are gone too, and their failure can come first.
+        if (await this.#startup.expired) return
         this.#startup.dispose()
         throw error
       },

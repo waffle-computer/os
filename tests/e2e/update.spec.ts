@@ -148,6 +148,27 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
   })
 }
 
+test('an expired session offers one explicit reload when the console fails first', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
+  const emulator = page.waitForResponse((response) => response.url().endsWith(site.emulator))
+  await cross(page, site)
+  expect((await emulator).status()).toBe(404)
+  // Let the console's failure reach the page before the session's.
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  )
+  site.answer()
+  await expect(button(page)).toBeVisible()
+  await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+  await expect(page.locator('#panic')).toBeHidden()
+  expectProof(site, Scenario.ConsoleFirst)
+  expect(site.documents).toBe(1)
+  await accept(page)
+  expect(site.documents).toBe(2)
+})
+
 for (const [name, scenario] of [
   ['bootloader', Scenario.Expire],
   ['mode', Scenario.Isolated],

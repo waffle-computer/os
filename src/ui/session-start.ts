@@ -39,10 +39,14 @@ function waitGate(gate: Promise<void>, signal: AbortSignal): Promise<boolean> {
 /** The page owns one pending import or navigation, even as its buttons are replaced. */
 export class SessionStart {
   #opening?: AbortController
-  #verifying?: Promise<boolean>
+  #expired = Promise.resolve(false)
 
-  get verifying(): Promise<boolean> | undefined {
-    return this.#verifying
+  /**
+   * Whether an update removed the session's files. Settles once the import has loaded, has failed
+   * and been checked, or was given up.
+   */
+  get expired(): Promise<boolean> {
+    return this.#expired
   }
 
   constructor(
@@ -55,9 +59,14 @@ export class SessionStart {
   open(load: (signal: AbortSignal) => Promise<Session> = loadSession): Promise<void> {
     const signal = this.#replace()
     const done = Promise.withResolvers<void>()
-    const onAbort = () => done.resolve()
+    const expired = Promise.withResolvers<boolean>()
+    this.#expired = expired.promise
+    const onAbort = () => {
+      expired.resolve(false)
+      done.resolve()
+    }
     signal.addEventListener('abort', onAbort, { once: true })
-    this.#run(load, signal).then(
+    this.#run(load, signal, expired.resolve).then(
       () => {
         signal.removeEventListener('abort', onAbort)
         done.resolve()
@@ -74,14 +83,20 @@ export class SessionStart {
     return done.promise
   }
 
-  async #run(load: (signal: AbortSignal) => Promise<Session>, signal: AbortSignal): Promise<void> {
+  async #run(
+    load: (signal: AbortSignal) => Promise<Session>,
+    signal: AbortSignal,
+    settleExpired: (expired: boolean) => void,
+  ): Promise<void> {
     let session: Session
     try {
       session = await load(signal)
     } catch (cause) {
-      await this.#handleFailure(cause, signal)
+      await this.#handleFailure(cause, signal, settleExpired)
       return
     }
+    // The console's gate can wait for this answer, so it comes first.
+    settleExpired(false)
     if (signal.aborted) return
     const gate = this.beforeDeliver?.()
     if (gate && !(await waitGate(gate, signal))) return
@@ -90,20 +105,16 @@ export class SessionStart {
     this.ready(session)
   }
 
-  async #handleFailure(cause: unknown, signal: AbortSignal): Promise<void> {
+  async #handleFailure(
+    cause: unknown,
+    signal: AbortSignal,
+    settleExpired: (expired: boolean) => void,
+  ): Promise<void> {
     if (signal.aborted) return
     const error = cause instanceof FailedLoad ? cause.error : cause
-    let verified = false
-    if (cause instanceof FailedLoad) {
-      const check = cause.verified.catch(() => false)
-      this.#verifying = check
-      try {
-        verified = await check
-      } finally {
-        if (this.#verifying === check) this.#verifying = undefined
-      }
-    }
+    const verified = cause instanceof FailedLoad && (await cause.verified.catch(() => false))
     if (signal.aborted) return
+    settleExpired(verified)
     if (verified) {
       this.#offer(signal, describe(error))
       return
