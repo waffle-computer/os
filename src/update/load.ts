@@ -18,7 +18,8 @@ function within(answer: Promise<boolean>, ms: number): Promise<boolean> {
  */
 export class LoadEvidence {
   readonly #payloads = new Set<unknown>()
-  readonly #failed = new Set<string>()
+  /** The current failure of each file. Another failure makes the check of this one stale. */
+  readonly #failed = new Map<string, symbol>()
   readonly #end = new AbortController()
   readonly #result = Promise.withResolvers<boolean>()
   #checking = false
@@ -45,13 +46,14 @@ export class LoadEvidence {
       return
     }
     if (this.#failed.has(path)) return
-    this.#failed.add(path)
-    if (this.#checking) this.#check(path)
+    const failure = Symbol(path)
+    this.#failed.set(path, failure)
+    if (this.#checking) this.#check(path, failure)
   }
 
-  #check(path: string): void {
+  #check(path: string, failure: symbol): void {
     void this.probe(path, this.signal).then((verified) => {
-      if (verified && this.#failed.has(path)) this.#result.resolve(true)
+      if (verified && this.#failed.get(path) === failure) this.#result.resolve(true)
     })
   }
 
@@ -87,7 +89,7 @@ export class LoadEvidence {
   #checkLinks(): void {
     this.#checking = true
     this.#payloads.clear()
-    for (const path of this.#failed) this.#check(path)
+    for (const [path, failure] of this.#failed) this.#check(path, failure)
   }
 }
 
