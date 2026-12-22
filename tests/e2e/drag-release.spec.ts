@@ -1,6 +1,6 @@
 import { expect, type Locator } from '@playwright/test'
 import { FIRST_TERMINAL, openDesktop, rectOf, windowFrame } from './desktop'
-import { expectNoDrag, take } from './drag'
+import { expectNoDrag, releaseAfterCaptureLoss, take } from './drag'
 import { clientSize, expectClientFills, openClient } from './resizable-window'
 import { test } from './workspace'
 
@@ -81,23 +81,18 @@ for (const { mode, label } of RESIZE_MODES) {
       .poll(() => clientSize(page))
       .toEqual({ width: start.width + 13, height: start.height + 7 })
     if (mode === ResizeReleaseMode.SyntheticCaptureLoss) await loseCaptureBeforeRelease(edge)
+    const release = { x: x + 35, y: y + 25 }
     if (mode === ResizeReleaseMode.RawButtonlessMove) {
+      await releaseAfterCaptureLoss(page, session, { move: { x: x + 28, y: y + 18 }, release })
+    } else {
       await session.send('Input.dispatchMouseEvent', {
-        type: 'mouseMoved',
-        button: 'none',
+        type: 'mouseReleased',
+        button: 'left',
         buttons: 0,
-        x: x + 28,
-        y: y + 18,
+        ...release,
+        clickCount: 1,
       })
     }
-    await session.send('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      button: 'left',
-      buttons: 0,
-      x: x + 35,
-      y: y + 25,
-      clickCount: 1,
-    })
     await expect
       .poll(() => clientSize(page))
       .toEqual({ width: start.width + 35, height: start.height + 25 })

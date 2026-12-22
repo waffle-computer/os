@@ -12,7 +12,7 @@ import {
   setLayout,
   windowFrame,
 } from './desktop'
-import { expectNoDrag, GRIP, held, hint, outline, take } from './drag'
+import { expectNoDrag, GRIP, held, hint, outline, releaseAfterCaptureLoss, take } from './drag'
 import { openTerminals, snapshot } from './phone'
 import { touchConsumer } from './prompt-consumer'
 import { openClient } from './resizable-window'
@@ -208,25 +208,13 @@ test('Floating: a Chromium buttonless move ahead of mouse release does not snap 
   const start = await rectOf(page, id)
   const session = await page.context().newCDPSession(page)
 
-  // Active pointer capture: rAF-aligned mouseMoved(buttons: 0) triggers lostpointercapture
-  // immediately before rAF in the same BeginMainFrame, while mouseReleased arrives right after.
+  // The buttonless move ends the capture, and the release comes a frame later.
   const from = await take(page, id)
   const target = { x: from.x + 120, y: from.y + 40 }
   await page.mouse.move(target.x - 10, target.y, { steps: 4 })
-  await session.send('Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    button: 'none',
-    buttons: 0,
-    x: target.x - 4,
-    y: target.y,
-  })
-  await session.send('Input.dispatchMouseEvent', {
-    type: 'mouseReleased',
-    button: 'left',
-    buttons: 0,
-    x: target.x,
-    y: target.y,
-    clickCount: 1,
+  await releaseAfterCaptureLoss(page, session, {
+    move: { x: target.x - 4, y: target.y },
+    release: target,
   })
   await expectNoDrag(page)
   const landed = { ...start, x: start.x + 120, y: start.y + 40 }

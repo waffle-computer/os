@@ -1,6 +1,11 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type CDPSession, type Page } from '@playwright/test'
 import { LayoutConst } from '../../src/wm'
 import { rectOf } from './desktop'
+
+interface Point {
+  readonly x: number
+  readonly y: number
+}
 
 /** Where a test takes a title bar, from the window's top left corner. */
 export const GRIP = { x: 60, y: LayoutConst.TitleBarHeightPx / 2 }
@@ -26,4 +31,64 @@ export async function expectNoDrag(page: Page): Promise<void> {
   await expect(outline(page)).toHaveCount(0)
   await expect(page.locator('.wos-wm-hint')).toHaveCount(0)
   await expect(page.locator('.wos-win.is-landing')).toHaveCount(0)
+}
+
+/**
+ * Lets the page run one animation frame after it loses pointer capture, and holds the later ones
+ * until the release. How long the test takes to send the release then makes no difference.
+ */
+function holdFramesUntilRelease(page: Page) {
+  return page.evaluateHandle(() => {
+    const request = window.requestAnimationFrame
+    const cancel = window.cancelAnimationFrame
+    const firstFrame = Promise.withResolvers<void>()
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextId = -1
+    const hold = () => {
+      window.requestAnimationFrame = (callback) => {
+        const id = nextId--
+        frames.set(id, callback)
+        return id
+      }
+      window.cancelAnimationFrame = (id) => {
+        if (!frames.delete(id)) cancel.call(window, id)
+      }
+      firstFrame.resolve()
+    }
+    const resume = () => {
+      window.requestAnimationFrame = request
+      window.cancelAnimationFrame = cancel
+      for (const callback of frames.values()) request.call(window, callback)
+    }
+    const once = { capture: true, once: true }
+    window.addEventListener('lostpointercapture', () => request.call(window, hold), once)
+    window.addEventListener('pointerup', resume, once)
+    return { firstFrame: firstFrame.promise }
+  })
+}
+
+/**
+ * Releases the mouse the way Chromium can: a move with no buttons takes the capture away, and the
+ * release comes one frame later.
+ */
+export async function releaseAfterCaptureLoss(
+  page: Page,
+  session: CDPSession,
+  { move, release }: { readonly move: Point; readonly release: Point },
+): Promise<void> {
+  const frames = await holdFramesUntilRelease(page)
+  await session.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    button: 'none',
+    buttons: 0,
+    ...move,
+  })
+  await frames.evaluate(({ firstFrame }) => firstFrame)
+  await session.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    button: 'left',
+    buttons: 0,
+    ...release,
+    clickCount: 1,
+  })
 }
