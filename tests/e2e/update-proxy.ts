@@ -50,6 +50,10 @@ export const Scenario = {
   Gateway: 'gateway',
   Interrupted: 'interrupted',
   Evaluate: 'evaluate',
+  /** The desktop's code throws, after a link to the target failed and another one loaded it. */
+  Recovered: 'recovered',
+  /** The same without the last link: the target loaded once and then failed. */
+  LostAgain: 'lost-again',
   Stale: 'stale',
   Live: 'live',
   Ignore: 'ignore',
@@ -113,8 +117,29 @@ function consoleWasm(root: string, stem: string) {
   return file
 }
 
+/** The browser refuses the wrong checksum, so this link fails whatever its cache holds. */
+const WRONG_CHECKSUM = 'sha384-' + Buffer.alloc(48).toString('base64')
+
+/**
+ * Vite has loaded the stylesheet by the time this runs. A link to it then fails, another one may
+ * load it again, and the code throws.
+ */
+function relink(path: string, recovers: boolean) {
+  const link = (checksum: string) => `await new Promise(resolve=>{
+    const link=document.createElement('link')
+    link.rel='stylesheet'
+    link.integrity='${checksum}'
+    link.href='${path}'
+    link.onload=link.onerror=resolve
+    document.head.append(link)
+  })
+  `
+  const links = link(WRONG_CHECKSUM) + (recovers ? link('') : '')
+  return (text: string) => links + "throw new TypeError('Evaluation failed')\n" + text
+}
+
 function evaluate(path: string) {
-  return `await new Promise(resolve=>{
+  const prefix = `await new Promise(resolve=>{
     const link=document.createElement('link')
     link.rel='modulepreload'
     link.href='${path}'
@@ -123,21 +148,23 @@ function evaluate(path: string) {
   })
   throw new TypeError('Evaluation failed')
   `
+  return (text: string) => prefix + text
+}
+
+function preload(path: string) {
+  const link = `<link rel="modulepreload" href="${path}">`
+  return (text: string) => text.replace('<title>', link + '<title>')
 }
 
 function intercept(
   reply: IncomingMessage,
   response: ServerResponse,
-  script: string,
-  preload: boolean,
+  edit: (text: string) => string,
 ) {
   const chunks: Buffer[] = []
   reply.on('data', (chunk: Buffer) => chunks.push(chunk))
   reply.on('end', () => {
-    const text = Buffer.concat(chunks).toString()
-    const body = preload
-      ? text.replace('<title>', `<link rel="modulepreload" href="${script}"><title>`)
-      : evaluate(script) + text
+    const body = edit(Buffer.concat(chunks).toString())
     response.writeHead(STATUS.ok, { ...reply.headers, 'content-length': Buffer.byteLength(body) })
     response.end(body)
   })
@@ -180,7 +207,10 @@ export async function switchSite(
   const consoleFirst = scenario === Scenario.ConsoleFirst
   const slowSession = scenario === Scenario.SlowSession
   const slowCheck = slowSession || scenario === Scenario.SlowCheck
+  const relinked = scenario === Scenario.Recovered || scenario === Scenario.LostAgain
+  const desktop = asset(root, 'desktop')
   const isolated =
+    relinked ||
     slowCheck ||
     scenario === Scenario.Isolated ||
     scenario === Scenario.GatewayExpired ||
@@ -204,6 +234,12 @@ export async function switchSite(
     arrived.resolve()
     return released.promise
   }
+  function editFor(path: string, document: boolean, before: boolean) {
+    if (scenario === Scenario.Evaluate && path === network && before) return evaluate(target)
+    if (scenario === Scenario.Ignore && document && before) return preload(target)
+    if (!relinked || path !== desktop || documents !== 1) return
+    return relink(target, scenario === Scenario.Recovered)
+  }
   async function serve(request: IncomingMessage, response: ServerResponse) {
     const path = request.url ?? '/'
     const method = request.method
@@ -212,8 +248,7 @@ export async function switchSite(
     const hit = live ? /(?:first|second)-live-/.test(path) : targets.includes(path)
     const stale = scenario === Scenario.Stale && documents === 2
     const before = !switched || (stale && !hit)
-    const replace = scenario === Scenario.Evaluate && path === network && before
-    const ignore = scenario === Scenario.Ignore && document && before
+    const edit = editFor(path, document, before)
     const cut = hit && scenario === Scenario.Interrupted && method !== HEAD
     const emulatorFails = (consoleFirst || slowSession) && path === emulator
     const gateway = (emulatorFails || (hit && refused)) && method !== HEAD
@@ -227,6 +262,7 @@ export async function switchSite(
       cut ||
       emulatorFails ||
       !switched ||
+      (hit && relinked && method !== HEAD) ||
       (!hit && (stale || isolate || scenario === Scenario.Ignore))
     const source = useOld ? old : destination
     const headers = { ...request.headers, 'accept-encoding': 'identity' }
@@ -246,7 +282,7 @@ export async function switchSite(
         return
       }
       if (cut) return void interrupt(response, reply, wait).catch(() => response.destroy())
-      if (replace || ignore) return intercept(reply, response, target, ignore)
+      if (edit) return intercept(reply, response, edit)
       response.writeHead(status, reply.headers)
       reply.pipe(response)
     })

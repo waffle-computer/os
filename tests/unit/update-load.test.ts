@@ -45,6 +45,50 @@ for (const late of [true, false]) {
   })
 }
 
+test('a file that loads after it failed explains nothing', async () => {
+  const { evidence, checks, answer } = setup()
+  evidence.link(target, false)
+  evidence.link(target, true)
+  evidence.link(dependency, false)
+  const result = evidence.verify(original)
+  expect(checks).toEqual([dependency])
+  evidence.link(dependency, true)
+  answer.resolve(true)
+  await Bun.sleep(0)
+  evidence.close()
+  expect(await result).toBe(false)
+})
+
+test('a file that loaded once can still be missing later', async () => {
+  const { evidence, checks, answer } = setup()
+  evidence.link(target, true)
+  evidence.link(target, false)
+  const result = evidence.verify(original)
+  expect(checks).toEqual([target])
+  answer.resolve(true)
+  expect(await result).toBe(true)
+})
+
+test('the check of an earlier failure says nothing about a later one', async () => {
+  const answers: PromiseWithResolvers<boolean>[] = []
+  const evidence = new LoadEvidence(new Set([target]), () => {
+    const answer = Promise.withResolvers<boolean>()
+    answers.push(answer)
+    return answer.promise
+  })
+  evidence.preload(original)
+  evidence.link(target, false)
+  const result = evidence.verify(original)
+  evidence.link(target, true)
+  evidence.link(target, false)
+  expect(answers).toHaveLength(2)
+  answers[1]!.resolve(false)
+  answers[0]!.resolve(true)
+  await Bun.sleep(0)
+  evidence.close()
+  expect(await result).toBe(false)
+})
+
 test('neither a caught wrapper nor a successful fallback proposes an update', () => {
   const { evidence, checks } = setup()
   evidence.link(dependency, false)
