@@ -3,7 +3,6 @@ import { Errno } from '@waffle-os/runtime'
 import { imagePath, PYTHON, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
 import { decode, encode, rooted } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import type { fixture } from './fixture'
 import {
@@ -19,6 +18,7 @@ import {
   setPayloadUrl,
 } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
+import { startOver } from './fixtures/start'
 
 const signal = new AbortController().signal
 
@@ -192,15 +192,12 @@ function holdStage(fs: ReturnType<typeof fixture>['fs']) {
   return { reached: reached.promise, release: release.resolve }
 }
 
-const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
-
 async function reopenHoldingStage() {
   const moved = await moveGrep(false)
   await moved.session.close()
   const hold = holdStage(moved.fs)
   await moved.session.open()
-  moved.boots.at(-1)!.consoleHandle.pushOutput(PROMPT)
-  await moved.session.console.ready
+  await startOver(moved)
   await hold.reached
   return { ...moved, hold }
 }

@@ -44,6 +44,12 @@ export interface StartupWaits {
 const DEFAULT_WAITS: StartupWaits = { limitMs: 30_000, promptMs: 1_000 }
 
 /**
+ * How long no shell may be starting before the boot's start is over. The first window opens its
+ * shell a moment after the console's prompt, and the first command should have the page to itself.
+ */
+const QUIET_MS = 2_000
+
+/**
  * Bracketed paste on. Readline, like other line editors, writes it once it has put the terminal in
  * raw mode to read a line and before it draws the prompt, so the kernel echoes nothing sent after it.
  */
@@ -176,5 +182,42 @@ export class ShellStartup implements ShellSignal {
     this.prompt?.pause()
     this.onSettled(end)
     this.settled.resolve(this.state)
+  }
+}
+
+/** Follows the shells of one boot, whichever terminal shows them, to say how far its start is. */
+export class ShellStarts {
+  private starting = 0
+  private anyReady = false
+  private timer?: ReturnType<typeof setTimeout>
+  private readonly first = Promise.withResolvers<void>()
+  private readonly quiet = Promise.withResolvers<void>()
+  /** The first shell takes input. Stays open while none ever does. */
+  readonly firstReady: Promise<void> = this.first.promise
+  /**
+   * A shell takes input and none has been starting for a while. A shell without a prompt counts as
+   * ready after its own limit, so it cannot put this off for ever.
+   */
+  readonly over: Promise<void> = this.quiet.promise
+
+  add(shell: Pick<ShellSignal, 'ready'>): void {
+    this.starting++
+    clearTimeout(this.timer)
+    void shell.ready.then((readiness) => this.settled(readiness))
+  }
+
+  /** The boot ended. */
+  stop(): void {
+    clearTimeout(this.timer)
+  }
+
+  private settled(readiness: ShellReadiness): void {
+    this.starting--
+    if (readiness === ShellReadiness.Ready) {
+      this.anyReady = true
+      this.first.resolve()
+    }
+    if (this.starting || !this.anyReady) return
+    this.timer = setTimeout(() => this.quiet.resolve(), QUIET_MS)
   }
 }

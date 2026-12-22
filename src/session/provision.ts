@@ -15,10 +15,13 @@ import { rooted } from './disk'
 import { management, retire, type Confirmation } from './ownership'
 import { describe } from './storage'
 
-const PRIORITY: readonly string[] = ['ls', 'cat', 'echo', 'clear']
-const FIRST = PRIORITY.concat(PYTHON)
+const FIRST_COMMANDS: readonly string[] = ['ls', 'cat', 'echo', 'clear']
+const ORDER = FIRST_COMMANDS.concat(PYTHON)
+/** What downloads without a request. A program that somebody waits for downloads in every scope. */
+export const Background = { None: 'none', FirstCommands: 'first-commands', All: 'all' } as const
+export type Background = (typeof Background)[keyof typeof Background]
 const State = { Installed: 'installed', Pending: 'pending', Failed: 'failed' } as const
-const rank = (unit: Unit) => (FIRST.includes(unit.name) ? FIRST.indexOf(unit.name) : FIRST.length)
+const rank = (unit: Unit) => (ORDER.includes(unit.name) ? ORDER.indexOf(unit.name) : ORDER.length)
 export type Exclusive = <T>(work: () => Promise<T>) => Promise<T>
 
 interface Demand {
@@ -37,8 +40,7 @@ export function nextFill(complete: readonly Payload[], drained: boolean) {
 export class Provisioner {
   private controller = new AbortController()
   private queue: Unit[] = []
-  private active = 0
-  private activePriority = 0
+  private readonly active = new Set<Unit>()
   private complete: Payload[] = []
   private readonly demand = new Set<Demand>()
   private readonly payloadFetches = new Map<string, Promise<HydratedPayload>>()
@@ -51,8 +53,7 @@ export class Provisioner {
   private tasks = new Set<Promise<void>>()
   private changed = Promise.withResolvers<void>()
   private stopped = false
-  private automatic = false
-  private priority = false
+  private background: Background = Background.None
 
   constructor(
     private fs: RuntimeFilesystem,
@@ -106,13 +107,13 @@ export class Provisioner {
   resume() {
     if (!this.stopped) return
     this.stopped = false
-    if (!this.automatic) return
+    if (this.background === Background.None) return
     this.controller = new AbortController()
     const { signal } = this.controller
     const recovery = this.exclusive(async () => {
       signal.throwIfAborted()
       await settle(this.fs, this.record, signal)
-      if (!signal.aborted && this.automatic) this.scheduleMissing()
+      if (!signal.aborted) this.scheduleMissing()
     })
     this.track(
       recovery.catch((error) => {
@@ -123,10 +124,14 @@ export class Provisioner {
       }),
     )
   }
-  start() {
-    if (this.stopped || this.automatic) return
-    this.automatic = true
+  start(scope: Background) {
+    this.background = scope
+    if (this.stopped) return
+    this.renew()
     this.scheduleMissing()
+  }
+  private renew() {
+    if (this.controller.signal.aborted) this.controller = new AbortController()
   }
   private enqueue(unit: Unit, target: Target) {
     const job = this.jobs.get(unit)
@@ -138,40 +143,45 @@ export class Provisioner {
     this.queue.push(unit)
   }
   private scheduleMissing() {
-    if (!this.automatic) return
-    for (const [unit, target] of this.pending) if (!target.failure) this.enqueue(unit, target)
+    for (const [unit, target] of this.pending)
+      if (!target.failure && this.inBackground(unit)) this.enqueue(unit, target)
     this.queue.sort((a, b) => rank(a) - rank(b))
-    this.priority = this.queue.some((unit) => PRIORITY.includes(unit.name))
-    this.promoteDemanded()
+    this.enqueueDemanded()
     this.schedule()
   }
-  private promoteDemanded() {
-    if (!this.demand.size) return
-    const demanded: Unit[] = []
-    for (const { units, signal } of this.demand) {
-      if (signal.aborted) continue
-      demanded.push(...units)
-    }
-    if (demanded.length) this.promote(demanded)
+  private inBackground(unit: Unit) {
+    if (this.background === Background.FirstCommands) return FIRST_COMMANDS.includes(unit.name)
+    return this.background === Background.All
   }
-  private scheduleDemanded() {
-    let added = false
+  /** A library switch can give a program that somebody waits for a new inode. */
+  private enqueueDemanded() {
+    const demanded: Unit[] = []
     for (const { units, signal, requested } of this.demand) {
       if (signal.aborted) continue
-      if (this.enqueueDemanded(units, requested)) added = true
+      for (const unit of units) {
+        const target = requested ?? this.pending.get(unit)
+        if (!target || target.filled || target.failure) continue
+        this.enqueue(unit, target)
+        demanded.push(unit)
+      }
     }
-    if (added) this.schedule()
+    this.promote(demanded)
   }
-  private enqueueDemanded(units: readonly Unit[], requested?: Target): boolean {
-    let added = false
-    for (const unit of units) {
-      const target = requested ?? this.pending.get(unit)
-      if (!target || target.filled || target.failure) continue
-      if (this.jobs.get(unit)?.has(target)) continue
-      this.enqueue(unit, target)
-      added = true
-    }
-    return added
+  private demanded(unit: Unit) {
+    for (const { units, signal } of this.demand)
+      if (!signal.aborted && units.includes(unit)) return true
+    return false
+  }
+  private takeNext() {
+    const index = this.queue.findIndex((unit) => this.hasSlot(unit))
+    return index < 0 ? undefined : this.queue.splice(index, 1)[0]
+  }
+  /** Background downloads never take the place of a program that somebody waits for. */
+  private hasSlot(unit: Unit) {
+    if (!this.demanded(unit)) return this.active.size < SLOTS
+    let taken = 0
+    for (const other of this.active) if (this.demanded(other)) taken++
+    return taken < SLOTS
   }
   async stop() {
     this.stopped = true
@@ -196,26 +206,12 @@ export class Provisioner {
   }
   private schedule() {
     if (this.stopped || this.controller.signal.aborted) return
-    while (this.queue.length && this.active < SLOTS) {
-      if (this.priority && !PRIORITY.includes(this.queue[0]!.name)) break
-      const unit = this.queue.shift()!
-      this.active++
-      if (PRIORITY.includes(unit.name)) this.activePriority++
+    for (let unit = this.takeNext(); unit; unit = this.takeNext()) {
+      this.active.add(unit)
       this.track(this.download(unit))
     }
     if (this.publishing) return
-    const priorityQueued = this.queue.length > 0 && PRIORITY.includes(this.queue[0]!.name)
-    if (
-      this.priority &&
-      !priorityQueued &&
-      !this.activePriority &&
-      !nextFill(this.complete, false)
-    ) {
-      this.priority = false
-      this.schedule()
-      return
-    }
-    const oldest = nextFill(this.complete, !this.queue.length && !this.active)
+    const oldest = nextFill(this.complete, !this.queue.length && !this.active.size)
     const demanded = this.demandedFill()
     if (!oldest && !demanded) return
     // After one bypass, pay back the oldest eligible fill when one exists, even under constant demand.
@@ -293,8 +289,7 @@ export class Provisioner {
     } catch (error) {
       if (!signal.aborted) this.failJob(unit, error)
     } finally {
-      this.active--
-      if (PRIORITY.includes(unit.name)) this.activePriority--
+      this.active.delete(unit)
       this.notify()
       this.schedule()
     }
@@ -313,7 +308,6 @@ export class Provisioner {
           throw new Error('Required payloads are missing for ' + unit.name)
         }
         await this.fillTargets(payload, signal)
-        this.priority = false
       })
     } catch (error) {
       if (error instanceof Uncertain) this.fatal(error)
@@ -376,8 +370,7 @@ export class Provisioner {
       this.readyPayloads.delete(item.key)
       materialized.push(item.key)
     }
-    if (this.automatic) this.scheduleMissing()
-    else this.scheduleDemanded()
+    this.scheduleMissing()
     if (materialized.length) this.onPayloads(materialized, record)
     signal.throwIfAborted()
     await settle(this.fs, this.record, signal, recheck)
@@ -409,7 +402,6 @@ export class Provisioner {
     if (!front.length) return
     front.sort((a, b) => rank(a) - rank(b))
     this.queue = front.concat(this.queue)
-    if (this.priority && front.some((unit) => !PRIORITY.includes(unit.name))) this.priority = false
   }
   // Package installs follow the selected image. A guest always waits for its own inode.
   private waiting(units: readonly Unit[], requested?: Target) {
@@ -426,10 +418,7 @@ export class Provisioner {
     signal.throwIfAborted()
     if (!requested && units.every((unit) => this.installed(unit))) return
     if (this.stopped) throw new Error('Installation paused.')
-    if (this.controller.signal.aborted) {
-      this.controller = new AbortController()
-      this.priority = false
-    }
+    this.renew()
     for (const unit of units) {
       const target = requested ?? this.pending.get(unit)
       if (!target) continue

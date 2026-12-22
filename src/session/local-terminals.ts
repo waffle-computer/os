@@ -3,7 +3,7 @@ import { shareTerminal, type LeaderLease } from '@waffle-os/runtime/workspaces'
 import { notifySafely } from './announcer'
 import type { Attempt } from './attempt'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from './host-control'
-import type { StartupOptions } from './shell-startup'
+import { ShellStarts, type StartupOptions } from './shell-startup'
 import { describe } from './storage'
 import { TerminalClosures } from './terminal-closures'
 import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from './terminal-io'
@@ -68,6 +68,7 @@ interface TerminalHost {
 
 /** All local masters for one boot, from allocation through the last init report and drain. */
 export class LocalTerminals {
+  readonly starts = new ShellStarts()
   private readonly shares = new TerminalShares()
   private readonly terminals = new Map<string, TrackedTerminal>()
   private readonly terminalClosures = new TerminalClosures()
@@ -140,6 +141,7 @@ export class LocalTerminals {
       this.unbindReply(entry)
     }
     io.attach(shared.local)
+    this.starts.add(io)
     void io.ready.then(() => {
       if (this.terminals.get(entry.key) === entry) this.shareTerminals()
     })
@@ -175,6 +177,7 @@ export class LocalTerminals {
     while (this.terminalDrains.size > 0) {
       await Promise.all(Array.from(this.terminalDrains))
     }
+    this.starts.stop()
     this.retired = true
   }
 

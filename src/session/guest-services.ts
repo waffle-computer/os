@@ -13,8 +13,8 @@ import { materializedLazySpec, registerCatalogLazyPaths } from './lazy-paths'
 import { SystemLoad, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import type { PendingPrograms } from './pending'
-import { Provisioner } from './provision'
-import { ShellReadiness } from './shell-startup'
+import { Background, Provisioner } from './provision'
+import type { ShellStarts } from './shell-startup'
 import { storageInfo } from './storage'
 import type { TerminalGeometry } from './terminal-io'
 import { openWaylandRuntime, type WaylandRuntimePort, type WaylandRuntimePrefetch } from './wayland'
@@ -169,13 +169,15 @@ export class GuestServices {
     return hostControl
   }
 
-  scheduleBackgroundDownloads(ready: Promise<ShellReadiness>, eligible: () => boolean): void {
+  /** The first commands download at the first prompt, and the rest once the start is over. */
+  scheduleBackgroundDownloads(starts: ShellStarts, eligible: () => boolean): void {
     const provisioner = this.image
-    if (!provisioner || !eligible()) return
-    void ready.then((readiness) => {
-      if (readiness !== ShellReadiness.Ready || this.image !== provisioner || !eligible()) return
-      provisioner.start()
-    })
+    if (!provisioner) return
+    const start = (scope: Background) => {
+      if (this.image === provisioner && eligible()) provisioner.start(scope)
+    }
+    void starts.firstReady.then(() => start(Background.FirstCommands))
+    void starts.over.then(() => start(Background.All))
   }
 
   resume(): void {

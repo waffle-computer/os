@@ -4,10 +4,10 @@ import { decode, digest, encode, Kind, rooted, stat, sync, write } from '../../s
 import { DEMO_BIN_DIR } from '../../src/session/etc'
 import { readManifest } from '../../src/session/inventory'
 import { management, selection } from '../../src/session/ownership'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 import { intercept } from './fixtures/publication'
+import { startOver } from './fixtures/start'
 
 async function syntheticUnit(
   name: string,
@@ -162,8 +162,7 @@ test('cold boot pre-stages boot-critical units before PID 1 and lazily materiali
     })
     expect(pendingCalls).toHaveLength(1)
     const { handler } = pendingCalls[0]!
-    boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
-    await session.console.ready
+    await startOver({ session, boots })
     await grepRequested.promise
     const cancel = new AbortController()
     await expect(handler({ ...info, ino: info.ino + 1n }, cancel.signal)).rejects.toThrow('Unknown')

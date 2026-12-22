@@ -1,5 +1,6 @@
 import { expect } from '@playwright/test'
-import { runShellCapture } from './console'
+import { RELEASE_BASE } from '../../scripts/release-pin'
+import { command, runShellCapture } from './console'
 import { holdAsset } from './held-asset'
 import { closeSession, current, open, test, type Fixture, WorkspaceProfile } from './workspace'
 
@@ -93,5 +94,31 @@ test('a library switch holds a user replacement and installs a fresh grep', asyn
   } finally {
     grep.release()
     archive.release()
+  }
+})
+
+test('a command downloads its program while four held downloads take every background place', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const needed = /\/(?:init|hostctl|dash|bash|ls|cat|echo|clear|grep)\.wasm$/
+  const release = Promise.withResolvers<void>()
+  const held = new Set<string>()
+  await page.route(
+    (url) => url.href.startsWith(RELEASE_BASE) && !needed.test(url.pathname),
+    async (route) => {
+      held.add(route.request().url())
+      await release.promise
+      await route.continue()
+    },
+  )
+  try {
+    await open(page)
+    await expect.poll(() => held.size).toBe(4)
+    await command(page, 'echo match | grep match', 'match')
+    // Another one is asked for only once a held download has given up and left its place.
+    expect(held.size).toBe(4)
+  } finally {
+    release.resolve()
   }
 })

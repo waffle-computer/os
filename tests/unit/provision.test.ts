@@ -1,15 +1,15 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { BootOutcomeKind, type PendingFile } from '@waffle-os/runtime'
 import { imagePath, PYTHON, PYTHON_STDLIB_KEY, type Unit } from '../../src/session/catalog'
-import { decode, encode, rooted } from '../../src/session/disk'
+import { decode, rooted } from '../../src/session/disk'
 import type { Payload } from '../../src/session/download'
 import { nextFill } from '../../src/session/provision'
-import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
+import { ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { archiveUrl, programs, setPayloadUrl } from './fixtures/pending'
+import { consolePrompt, endQuiet, startOver } from './fixtures/start'
 
 const payload = (name: string): Payload => ({ unit: { name } as Unit, bytes: new Uint8Array() })
-const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
 const UNRELATED = ['cat', 'jq', 'sort'] as const
 const activeSpies = new Set<ReturnType<typeof spyOn>>()
 
@@ -93,18 +93,22 @@ async function pendingFiles(app: ReturnType<typeof programs>): Promise<Map<strin
   })
 }
 
+/** A turn of the event loop, which also comes while the timers stand still. */
+async function nextTurn(): Promise<void> {
+  await new Promise<void>((resolve) => setImmediate(resolve))
+}
+
 async function flushTurns(): Promise<void> {
-  await Promise.resolve()
-  await Bun.sleep(0)
+  for (let turn = 0; turn < 5; turn++) await nextTurn()
 }
 
 async function waitForInstalled(
   session: ReturnType<typeof programs>['session'],
   expected: number,
 ): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt++) {
+  for (let turn = 0; turn < 20_000; turn++) {
     if ((await session.status()).installed === expected) return
-    await Bun.sleep(5)
+    await nextTurn()
   }
   expect((await session.status()).installed).toBe(expected)
 }
@@ -185,13 +189,85 @@ test('pre-prompt payload-bearing serve() downloads only the unit and its payload
   }
 })
 
-test('console ShellReadiness.Ready activates automatic background provisioning without blocking session.open()', async () => {
+test('the first prompt downloads the small first commands, and the rest follow once the start is over', async () => {
   const ctx = await openDeferredProvision(['grep', 'cat', 'jq'])
   try {
-    ctx.app.boots[0]!.consoleHandle.pushOutput(PROMPT)
-    expect(await ctx.app.session.console.ready).toBe(ShellReadiness.Ready)
+    expect(await consolePrompt(ctx.app)).toBe(ShellReadiness.Ready)
+    await waitForInstalled(ctx.app.session, 1)
+    expect(ctx.fetches.started).toEqual(['cat'])
+
+    endQuiet()
     await waitForInstalled(ctx.app.session, ctx.app.platform.image.units.length)
     expect(ctx.fetches.started.toSorted()).toEqual(['cat', 'grep', 'jq'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('a program asked for at the first prompt downloads at once and alone', async () => {
+  const ctx = await openDeferredProvision(['grep', 'jq', 'sort'], { held: ['jq', 'sort'] })
+  try {
+    await consolePrompt(ctx.app)
+    await ctx.app.session.installProgram('grep')
+    expect(ctx.fetches.started).toEqual(['grep'])
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('a program asked for later downloads at once beside four that hold every background place', async () => {
+  const held = ['cut', 'head', 'sort', 'tail', 'tar']
+  const ctx = await openDeferredProvision(held.concat('grep', 'jq'), { held })
+  try {
+    await startOver(ctx.app)
+    await flushTurns()
+    expect(ctx.fetches.started).toEqual(held.slice(0, 4))
+
+    await ctx.app.session.installProgram('jq')
+    expect(ctx.fetches.started).toEqual(held.slice(0, 4).concat('jq'))
+    ctx.fetches.release()
+    await waitForInstalled(ctx.app.session, held.length + 2)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('a cancelled request does not hold up the next one behind the background downloads', async () => {
+  const waiting = ['cut', 'head', 'sort', 'tail']
+  const asked = ['cat', 'date', 'dd', 'env', 'jq']
+  const ctx = await openDeferredProvision(waiting.concat(asked, 'grep'), {
+    held: waiting.concat(asked),
+  })
+  const { session } = ctx.app
+  const cancel = new AbortController()
+  const cancelled: Promise<unknown>[] = []
+  try {
+    const requests = asked.slice(0, 4).map((name) => session.installProgram(name))
+    await flushTurns()
+    cancelled.push(session.installProgram('jq', cancel.signal).catch((error: unknown) => error))
+    await startOver(ctx.app)
+    cancel.abort(new Error('interrupted'))
+    await Promise.all(cancelled)
+    const grep = session.installProgram('grep')
+    ctx.fetches.release('cat')
+    await grep
+    ctx.fetches.release()
+    await Promise.all(requests)
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('closing after the prompt and before the start is over leaves the rest alone', async () => {
+  const ctx = await openDeferredProvision(['grep', 'cat'])
+  try {
+    await consolePrompt(ctx.app)
+    await waitForInstalled(ctx.app.session, 1)
+    const closed = ctx.app.session.close()
+    endQuiet()
+    await closed
+    await flushTurns()
+    expect(ctx.fetches.started).toEqual(['cat'])
   } finally {
     await ctx.close()
   }
@@ -227,8 +303,7 @@ test('closing, halting, or resetting before readiness never starts automatic bac
   try {
     await resetCtx.app.session.resetHome()
     expect(resetCtx.app.session.state.phase).toBe(Phase.Ready)
-    resetCtx.app.boots.at(-1)!.consoleHandle.pushOutput(PROMPT)
-    expect(await resetCtx.app.session.console.ready).toBe(ShellReadiness.Ready)
+    await startOver(resetCtx.app)
     await flushTurns()
     expect(resetCtx.fetches.started).toEqual([])
   } finally {
@@ -265,8 +340,7 @@ test('reopening creates a fresh attempt whose background provisioning stays gate
     await flushTurns()
     expect(ctx.fetches.started).toEqual([])
 
-    ctx.app.boots.at(-1)!.consoleHandle.pushOutput(PROMPT)
-    expect(await ctx.app.session.console.ready).toBe(ShellReadiness.Ready)
+    await startOver(ctx.app)
     await waitForInstalled(ctx.app.session, 2)
     expect(ctx.fetches.started.toSorted()).toEqual(['cat', 'grep'])
   } finally {
@@ -279,8 +353,7 @@ async function startPythonDemandAcrossReadiness(
 ): Promise<{ readonly read: Promise<void> }> {
   const read = ctx.app.lazyCalls[0]!.materialize('/Lib/os.py', new AbortController().signal)
   await ctx.fetches.waitStarted(PYTHON_STDLIB_KEY)
-  ctx.app.boots[0]!.consoleHandle.pushOutput(PROMPT)
-  expect(await ctx.app.session.console.ready).toBe(ShellReadiness.Ready)
+  expect(await consolePrompt(ctx.app)).toBe(ShellReadiness.Ready)
   await ctx.fetches.waitStarted('cat')
   return { read }
 }
@@ -303,6 +376,7 @@ test('in-flight payload demand completes across readiness while priority fetch s
     )
 
     ctx.fetches.release('cat')
+    endQuiet()
     await waitForInstalled(ctx.app.session, 3)
   } finally {
     await ctx.close()
@@ -321,6 +395,7 @@ test('failed priority fetch after readiness never deadlocks in-flight payload de
 
     ctx.fetches.release(PYTHON_STDLIB_KEY)
     await read
+    endQuiet()
     await waitForInstalled(ctx.app.session, 2)
     expect(await ctx.app.session.status()).toMatchObject({ installed: 2, failed: 1, pending: 0 })
     expect(ctx.app.session.listPrograms().find((item) => item.name === 'cat')?.state.kind).toBe(

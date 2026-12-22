@@ -976,7 +976,7 @@ export class Session {
       this.recovering = false
       if (!pinned && !signal.aborted) {
         this.services.scheduleBackgroundDownloads(
-          this.primaryIo.ready,
+          terminals.starts,
           () => !signal.aborted && attempt === this.attempt && !this.closing && !this.ownerTeardown,
         )
       }

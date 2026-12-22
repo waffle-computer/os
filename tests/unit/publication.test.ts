@@ -3,15 +3,15 @@ import { Errno, VfsErrnoError, type RootedFilesystem } from '@waffle-os/runtime'
 import { manifest } from '../../scripts/manifest'
 import { fetchVerifiedBytes } from '../../scripts/release-pin'
 import { CURRENT, imagePath, PYTHON, PYTHON_STDLIB_KEY } from '../../src/session/catalog'
-import { decode, encode, rooted, stat } from '../../src/session/disk'
+import { decode, rooted, stat } from '../../src/session/disk'
 import { readManifest } from '../../src/session/inventory'
 import { selection } from '../../src/session/ownership'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
 import { HaltReason, Phase } from '../../src/session/state'
 import { fixture } from './fixture'
 import { setPayloadUrl } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
 import { buildTar, PYTHON_ARGV0, VALID_ENTRIES } from './fixtures/python-archive'
+import { startOver } from './fixtures/start'
 
 const catalog = await manifest()
 const RELEASE_UNITS = ['echo', 'clear', 'cat'] as const
@@ -254,8 +254,7 @@ test('an uncertain library install closes admission and reopens the selected ima
       }
   })
   await session.open()
-  boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
-  await session.console.ready
+  await startOver({ session, boots })
   await closed.promise
   expect(session.state.haltReason).toBe(HaltReason.PowerOff)
   expect(session.state.message).toContain('Reopen')
@@ -463,8 +462,7 @@ test('stopping with a finished stage aborts it before the fill and a new boot ca
     return stage
   }
   await session.open()
-  boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
-  await session.console.ready
+  await startOver({ session, boots })
   await finished.promise
   const before = await session.status()
   await session.close()

@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from 'bun:test'
 import type { PendingFile } from '@waffle-os/runtime'
 import { imagePath } from '../../src/session/catalog'
-import { encode, rooted } from '../../src/session/disk'
-import { LINE_EDITOR_READS } from '../../src/session/shell-startup'
+import { rooted } from '../../src/session/disk'
 import { programs } from './fixtures/pending'
 import { intercept } from './fixtures/publication'
+import { startOver } from './fixtures/start'
 
 const names = ['grep', 'head', 'jq', 'sort', 'tail', 'cut', 'dd', 'env', 'date']
 
@@ -83,8 +83,7 @@ async function setup(failFirst = false) {
   }
   try {
     await session.open()
-    app.boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
-    await session.console.ready
+    await startOver(app)
     const files = await inventory(app, identities)
     await network.verify('grep', 'tail')
     await entered.promise

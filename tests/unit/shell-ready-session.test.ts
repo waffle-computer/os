@@ -9,6 +9,8 @@ import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-start
 import { HaltReason, Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+import { programs } from './fixtures/pending'
+import { consolePrompt } from './fixtures/start'
 
 const encode = (text: string) => new TextEncoder().encode(text)
 const PROMPT = encode(`${LINE_EDITOR_READS}~ $ `)
@@ -414,4 +416,29 @@ test('a parked session keeps held input for the prompt, and closing it ends the 
   expect(await ready).toBe(ShellReadiness.Ended)
   await dropped
   expect(boots[1]!.consoleHandle.writes).toEqual([])
+})
+
+test('the other programs wait for a window whose shell is starting, but not past its own limit', async () => {
+  const harness = await booted(programs('grep', 'cat'))
+  const peer = await init(harness)
+  const installed = async () => {
+    // Enough turns for a download without a network to reach the disk.
+    for (let turn = 0; turn < 200; turn++)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    const programs = harness.session.listPrograms()
+    return programs.filter(({ state }) => state.kind === 'installed').map(({ name }) => name)
+  }
+  await consolePrompt(harness)
+  const { port } = await opened(harness, peer)
+  expect(await installed()).toEqual(['cat'])
+  jest.advanceTimersByTime(20_000)
+  expect(port.io.readiness).toBe(ShellReadiness.Starting)
+  expect(await installed()).toEqual(['cat'])
+
+  jest.advanceTimersByTime(10_000)
+  expect(await port.io.ready).toBe(ShellReadiness.Ready)
+  jest.advanceTimersByTime(3_000)
+  expect(await installed()).toEqual(['grep', 'cat'])
+  jest.useRealTimers()
+  await halt(harness)
 })

@@ -1,8 +1,9 @@
 import { shareTerminal } from '@waffle-os/runtime/workspaces'
-import { afterEach, expect, jest, test } from 'bun:test'
+import { afterEach, describe, expect, jest, test } from 'bun:test'
 import {
   LINE_EDITOR_READS,
   ShellReadiness,
+  ShellStarts,
   ShellStartup,
   type StartupOptions,
   type StartupWaits,
@@ -401,4 +402,77 @@ test('a prompt mark does not count as a prompt wherever output chunks split it',
     jest.advanceTimersByTime(WAITS.promptMs)
     expect(startup.readiness).toBe(ShellReadiness.Starting)
   }
+})
+
+describe('ShellStarts', () => {
+  const QUIET_MS = 2_000
+  const turn = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+  function shells() {
+    jest.useFakeTimers()
+    const starts = new ShellStarts()
+    const seen: string[] = []
+    void starts.firstReady.then(() => seen.push('first ready'))
+    void starts.over.then(() => seen.push('over'))
+    return {
+      seen,
+      stop: () => starts.stop(),
+      /** Adds a shell that is starting. The result settles it. */
+      add() {
+        const shell = Promise.withResolvers<ShellReadiness>()
+        starts.add({ ready: shell.promise })
+        return async (readiness: ShellReadiness) => {
+          shell.resolve(readiness)
+          await turn()
+        }
+      },
+      async pass(ms: number) {
+        jest.advanceTimersByTime(ms)
+        await turn()
+      },
+    }
+  }
+
+  test('a start is over once a shell is ready and no other has been starting for a while', async () => {
+    const boot = shells()
+    const console = boot.add()
+    await boot.pass(QUIET_MS)
+    expect(boot.seen).toEqual([])
+    await console(ShellReadiness.Ready)
+    await boot.pass(QUIET_MS - 1)
+    expect(boot.seen).toEqual(['first ready'])
+    await boot.pass(1)
+    expect(boot.seen).toEqual(['first ready', 'over'])
+  })
+
+  test('a window that opens after the first prompt puts the end off until its own', async () => {
+    const boot = shells()
+    await boot.add()(ShellReadiness.Ready)
+    await boot.pass(QUIET_MS - 1)
+    const window = boot.add()
+    await boot.pass(10 * QUIET_MS)
+    expect(boot.seen).toEqual(['first ready'])
+    await window(ShellReadiness.Ready)
+    await boot.pass(QUIET_MS)
+    expect(boot.seen).toEqual(['first ready', 'over'])
+  })
+
+  test('a shell that fails or closes neither counts as a prompt nor holds up the others', async () => {
+    const boot = shells()
+    await boot.add()(ShellReadiness.Ended)
+    await boot.pass(10 * QUIET_MS)
+    expect(boot.seen).toEqual([])
+    await boot.add()(ShellReadiness.Ready)
+    await boot.add()(ShellReadiness.Ended)
+    await boot.pass(QUIET_MS)
+    expect(boot.seen).toEqual(['first ready', 'over'])
+  })
+
+  test('nothing follows once the boot ended', async () => {
+    const boot = shells()
+    await boot.add()(ShellReadiness.Ready)
+    boot.stop()
+    await boot.pass(10 * QUIET_MS)
+    expect(boot.seen).toEqual(['first ready'])
+  })
 })
