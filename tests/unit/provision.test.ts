@@ -232,24 +232,27 @@ test('a program asked for later downloads at once beside four that hold every ba
   }
 })
 
-test('a cancelled request does not hold up the next one behind the background downloads', async () => {
-  const waiting = ['cut', 'head', 'sort', 'tail']
-  const asked = ['cat', 'date', 'dd', 'env', 'jq']
-  const ctx = await openDeferredProvision(waiting.concat(asked, 'grep'), {
-    held: waiting.concat(asked),
-  })
+test('a cancelled request does not hold up another one that waits for a place', async () => {
+  const background = ['cut', 'head', 'sort', 'tail']
+  const asked = ['cat', 'date', 'dd', 'env']
+  const held = background.concat(asked)
+  const ctx = await openDeferredProvision(held.concat('grep', 'jq'), { held })
   const { session } = ctx.app
-  const cancel = new AbortController()
-  const cancelled: Promise<unknown>[] = []
   try {
-    const requests = asked.slice(0, 4).map((name) => session.installProgram(name))
-    await flushTurns()
-    cancelled.push(session.installProgram('jq', cancel.signal).catch((error: unknown) => error))
     await startOver(ctx.app)
-    cancel.abort(new Error('interrupted'))
-    await Promise.all(cancelled)
+    // `cat` is a first command, so it takes one of the background places until it is asked for.
+    const requests = asked.concat('sort').map((name) => session.installProgram(name))
+    await flushTurns()
+    const cancel = new AbortController()
     const grep = session.installProgram('grep')
-    ctx.fetches.release('cat')
+    const jq = session.installProgram('jq', cancel.signal).catch((error: unknown) => error)
+    await flushTurns()
+    expect(ctx.fetches.started).not.toContain('grep')
+    cancel.abort(new Error('interrupted'))
+    expect(String(await jq)).toContain('interrupted')
+
+    ctx.fetches.release('date')
+    ctx.fetches.release('dd')
     await grep
     ctx.fetches.release()
     await Promise.all(requests)
