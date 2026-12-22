@@ -323,6 +323,45 @@ test('the console drops down from the top bar and Alt+Shift+C', async ({ page })
   await expect(toggle).toHaveAttribute('aria-pressed', 'false')
 })
 
+test('a new terminal opens in front of the console panel, however it is asked for', async ({
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const desktop = await openDesktop(page)
+  const panel = page.locator('#console')
+  const status = page.getByRole('status')
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(panel).toBeVisible()
+  await expect(status).toContainText('Ready')
+  await submit(page, 'exit')
+  await expect(status).toHaveText('Shell ended')
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(panel).toBeHidden()
+
+  const requests = [
+    () => page.keyboard.press('Alt+Shift+Enter'),
+    // A press outside the panel closes it by itself. The keyboard does not.
+    () => page.locator('.wos-top-new-term').press('Enter'),
+    async () => {
+      await page.locator('.wos-top-launcher').press('Enter')
+      await expect.poll(() => focusedItem(page)).toBe(LauncherItem.NewTerminal)
+      await page.keyboard.press('Enter')
+    },
+  ]
+  for (const [index, request] of requests.entries()) {
+    const id = `terminal-${index + 2}`
+    await page.keyboard.press('Alt+Shift+C')
+    await expect(panel).toBeVisible()
+    await expect(status).toHaveText('Shell ended')
+    await request()
+    await expect(windowFrame(page, id)).toBeVisible()
+    await expect(panel).toBeHidden()
+    expect(await snapshot(desktop)).toMatchObject({ focusedId: id, consoleInFront: false })
+    await ready(page)
+    await command(page, `echo from-${id}`, `from-${id}`)
+  }
+})
+
 test('the launcher steps through items by key; chords close it first', async ({ page }) => {
   const desktop = await openDesktop(page)
   const launcher = page.locator('.wos-launcher')

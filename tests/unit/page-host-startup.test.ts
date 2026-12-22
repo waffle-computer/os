@@ -108,9 +108,11 @@ function startDelayedHost(
     readonly pendingImport: PromiseWithResolvers<Session>
     readonly signal: AbortSignal
   }) => Promise<Session>,
+  consoleFiles: readonly string[] = [],
 ) {
   const events: string[] = []
   const page = desktopPage()
+  if (consoleFiles.length) markBuiltPage(PageLoad.Console, consoleFiles)
   const session = createTrackedSession(events)
   const consoleGate = delayedConsole(events)
   const pendingImport = Promise.withResolvers<Session>()
@@ -396,9 +398,8 @@ const EMULATOR = '/assets/ghostty-vt-ejKoQTsH.wasm'
 
 /** The console's emulator did not arrive. Its check is held until `answer`. */
 function startWithMissingEmulator(load: Parameters<typeof startDelayedHost>[0]) {
-  const ctx = startDelayedHost(load)
+  const ctx = startDelayedHost(load, [EMULATOR])
   const url = location.origin + EMULATOR
-  markBuiltPage(PageLoad.Console, [EMULATOR])
   const reply = Promise.withResolvers<Response>()
   const checks: (AbortSignal | null | undefined)[] = []
   const request = spyOn(globalThis, 'fetch').mockImplementation(
@@ -416,7 +417,7 @@ function startWithMissingEmulator(load: Parameters<typeof startDelayedHost>[0]) 
       ),
     answer: () => reply.resolve(missingFrom(url)),
     async cleanup() {
-      reply.reject(new Error('The test is over'))
+      reply.resolve(new Response(null, { status: 503 }))
       await ctx.cleanup()
       request.mockRestore()
     },

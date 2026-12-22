@@ -180,6 +180,11 @@ export async function switchSite(
   const consoleFirst = scenario === Scenario.ConsoleFirst
   const slowSession = scenario === Scenario.SlowSession
   const slowCheck = slowSession || scenario === Scenario.SlowCheck
+  const isolated =
+    slowCheck ||
+    scenario === Scenario.Isolated ||
+    scenario === Scenario.GatewayExpired ||
+    scenario === Scenario.Corrupt
   const refused = scenario === Scenario.Gateway || scenario === Scenario.GatewayExpired
   const live = scenario === Scenario.Live
   const old = live ? origins.b : origins.a
@@ -217,7 +222,7 @@ export async function switchSite(
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
     // In the isolated cases only the required target expires. Other cold edges still work.
-    const isolate = (scenario === Scenario.Isolated || slowCheck) && documents === 1
+    const isolate = isolated && documents === 1
     const useOld =
       cut ||
       emulatorFails ||

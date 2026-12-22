@@ -317,9 +317,15 @@ export class DesktopUi implements ShellUi {
     this.#panel.toggle()
   }
 
+  /** The user asked for a window, so nothing of this mode stays above it or keeps the keyboard. */
+  #windowsInFront(): void {
+    this.#launcher.hide()
+    this.#panel.hide()
+  }
+
   newTerminal(output = MAIN_OUTPUT): void {
     if (!this.#canOpenTerminal()) return
-    this.#launcher.hide()
+    this.#windowsInFront()
     if (!this.#canOpenTerminal()) return
     const doc =
       output === MAIN_OUTPUT
@@ -342,8 +348,7 @@ export class DesktopUi implements ShellUi {
     if (this.ctx.signal.aborted || !this.#availability.live) return false
     const output = this.ctx.wm.engine.frame.get().outputs.get(MAIN_OUTPUT)
     if (output?.presentation !== Presentation.Single) return false
-    this.#launcher.hide()
-    this.#panel.hide()
+    this.#windowsInFront()
     return !this.ctx.signal.aborted && this.ctx.wm.toggleOverview()
   }
 
