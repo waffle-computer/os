@@ -382,6 +382,19 @@ async function countNotices(page: Page): Promise<() => Promise<number>> {
   return () => page.evaluate((id) => performance.getEntriesByName(`shown-${id}`).length, NOTICE)
 }
 
+/** Desktop with Terminal 1 on its way, while the download waits for `refuse`. */
+async function holdForkDownload(context: BrowserContext, page: Page) {
+  const download = await routeForkDownload(context)
+  const notices = await countNotices(page)
+  const hold = Promise.withResolvers<void>()
+  download.held = hold.promise
+  download.answer = DownloadAnswer.Missing
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
+  const windows = page.locator('.wos-win')
+  await expect(windows).toHaveCount(1, { timeout: BOOT_TIMEOUT_MS })
+  return { download, notices, windows, refuse: hold.resolve }
+}
+
 const CONNECTION_ADVICE = 'The shell could not start. Check your connection and try again.'
 const RELOAD_ADVICE =
   'The shell could not start. The site did not send a file it needs. Reload the page.'
@@ -428,17 +441,10 @@ test('a runtime download the site refuses asks for a reload once per try', async
   page,
 }) => {
   test.setTimeout(180_000)
-  const download = await routeForkDownload(context)
-  const notices = await countNotices(page)
-  const hold = Promise.withResolvers<void>()
-  download.held = hold.promise
-  download.answer = DownloadAnswer.Missing
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
-  const windows = page.locator('.wos-win')
-  await expect(windows).toHaveCount(1, { timeout: BOOT_TIMEOUT_MS })
+  const { download, notices, windows, refuse } = await holdForkDownload(context, page)
   await page.keyboard.press(NEW_TERMINAL)
   await expect(windows).toHaveCount(2)
-  hold.resolve()
+  refuse()
 
   const title = confirmBar(page, NOTICE).locator('.wos-confirm-title')
   await expect(title).toHaveText(RELOAD_ADVICE)
@@ -462,17 +468,10 @@ test('a runtime download the site refuses asks for a reload once per try', async
 
 test('the advice about a refused download needs no terminal window', async ({ context, page }) => {
   test.setTimeout(180_000)
-  const download = await routeForkDownload(context)
-  const notices = await countNotices(page)
-  const hold = Promise.withResolvers<void>()
-  download.held = hold.promise
-  download.answer = DownloadAnswer.Missing
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
-  const windows = page.locator('.wos-win')
-  await expect(windows).toHaveCount(1, { timeout: BOOT_TIMEOUT_MS })
+  const { notices, windows, refuse } = await holdForkDownload(context, page)
   await windows.locator('.wos-win-close').click()
   await expect(windows).toHaveCount(0)
-  hold.resolve()
+  refuse()
   await expect(confirmBar(page, NOTICE).locator('.wos-confirm-title')).toHaveText(RELOAD_ADVICE)
   expect(await notices()).toBe(1)
 })
