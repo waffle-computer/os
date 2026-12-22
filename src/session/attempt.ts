@@ -48,8 +48,8 @@ export class Attempt {
   private powerCause?: string
   private reachedReady = false
   private unlock?: () => void
-  /** The runtime could not load this file of its own, and no shell has started since. */
-  fileError?: RuntimeFileError
+  /** Files the runtime could not load for a program it started, oldest first. */
+  readonly fileErrors: RuntimeFileError[] = []
 
   constructor(
     private initial = false,

@@ -342,7 +342,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         console.notice(message)
         this.#recovery.notice(message)
       },
-      downloadFailed: (message) => this.#recovery.notice(message),
+      downloadFailed: (advice) => this.#recovery.notice(advice),
+      adviceEnded: (advice) => this.#recovery.withdraw(advice),
       noneOpened: () => this.#ui?.errorShown(mayTakeFocus(this.options.roots)),
       report: (message) => this.#report(message),
     })
@@ -491,9 +492,12 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         onPrimaryExited: (failure) => {
           this.#terminals.consoleExited()
           if (this.#closing) return
-          if (this.options.mode === ShellMode.Console)
+          if (this.options.mode === ShellMode.Console) {
             void this.#power(PowerMode.PowerOff, false, failure && consoleFailed(failure))
-          else this.#terminals.console.notice(consoleEnded(failure))
+            return
+          }
+          this.#terminals.console.notice(consoleEnded(failure))
+          if (failure?.file) this.#terminals.downloadFailed(failure.file)
         },
         onOutputError: (error) => this.#report(describe(error)),
         onSaveError: (message) => this.#report(message),

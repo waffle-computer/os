@@ -465,6 +465,16 @@ describe('Recovery', () => {
     expect(bar.activeId).toBeUndefined()
   })
 
+  test('only the notice that still shows can be withdrawn', () => {
+    const { bar, recovery } = setup()
+    recovery.notice('Check your connection.')
+    recovery.notice('Terminal 3 could not open.')
+    recovery.withdraw('Check your connection.')
+    expect(bar.activeId).toBe(NOTICE)
+    recovery.withdraw('Terminal 3 could not open.')
+    expect(bar.activeId).toBeUndefined()
+  })
+
   test('an unavailable session offers a retry', () => {
     const { bar, calls, recovery } = setup()
     recovery.unavailable('Cross-origin isolation is off.')

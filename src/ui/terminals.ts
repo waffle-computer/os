@@ -35,27 +35,28 @@ const DOWNLOAD_ADVICE: Readonly<Record<MissingFile['reason'], string>> = {
   invalid: RELOAD_ADVICE,
 }
 
-function isFull(code: unknown): boolean {
-  return code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN
-}
+const MEMORY_ADVICE = `${SHELL_FAILED} There is not enough memory. Close other tabs and try again.`
+const BUSY = `${SHELL_FAILED} Too many programs are running.`
 
-/** Why Console mode has no shell: init could not start it. */
+/** Why Console mode has no shell: init could not start it. Its Retry starts the system again. */
 export function consoleFailed({ error, errno: code, file }: ShellFailure): string {
   if (file) return DOWNLOAD_ADVICE[file.reason]
-  if (isFull(code))
-    return `${SHELL_FAILED} There is no room for it. Close other tabs and try again.`
+  if (code === WasiErrno.ENOMEM) return MEMORY_ADVICE
+  if (code === WasiErrno.EAGAIN) return `${BUSY} Try again.`
   return sentences(SHELL_FAILED, error)
 }
 
-/** The same on Desktop's console, where the terminal window gives the advice about a download. */
+/** What Desktop's console says once its shell is gone. The bar has the advice about a download. */
 export function consoleEnded(failure?: ShellFailure): string {
   if (!failure) return 'Console session ended'
-  return failure.file ? SHELL_FAILED : consoleFailed(failure)
+  if (failure.file) return SHELL_FAILED
+  if (failure.errno === WasiErrno.EAGAIN) return `${BUSY} Stop one and try again.`
+  return consoleFailed(failure)
 }
 
 function refusal(number: number, reason?: string, code?: unknown): string {
   if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
-  if (isFull(code)) {
+  if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
     return "There's no room for another terminal. Close a terminal, app or running program and try again."
   }
   return sentences(`${TERMINAL_TITLE_PREFIX}${number} could not open.`, reason)
@@ -99,8 +100,10 @@ export interface TerminalsOptions extends Omit<ConsoleOptions, 'standIn' | 'mirr
   readonly shellChanged: (readiness: ShellReadiness) => void
   /** A terminal window could not open and is gone. */
   readonly refused: (message: string) => void
-  /** The same because a download failed. `message` tells the user what to do about it. */
-  readonly downloadFailed: (message: string) => void
+  /** A shell could not start because a download failed: tells the user what to do about it. */
+  readonly downloadFailed: (advice: string) => void
+  /** The user tries again or a shell started, so `advice` no longer applies. */
+  readonly adviceEnded: (advice: string) => void
   /** The one refused was the last one: nothing else has the keyboard. */
   readonly noneOpened: () => void
   /** Reports an error on the console. */
@@ -224,6 +227,8 @@ export class Terminals {
   /** The console's shell exited this boot. */
   #consoleEnded = false
   #shell: ShellReadiness = ShellReadiness.Starting
+  /** What the user was told about a failed download, until they try again. */
+  #advice?: string
 
   constructor(console: View, options: TerminalsOptions) {
     this.console = console
@@ -343,6 +348,7 @@ export class Terminals {
     const shell = following ? this.#mirrorReadiness() : this.#shellInView(session)
     if (shell === this.#shell) return
     this.#shell = shell
+    if (shell === ShellReadiness.Ready) this.#endAdvice()
     this.#options.shellChanged(shell)
   }
 
@@ -513,11 +519,27 @@ export class Terminals {
     this.#nextNumber = 1
     this.#returnedNumbers.length = 0
     this.#consoleEnded = false
+    this.#advice = undefined
     this.#shell = ShellReadiness.Starting
     const session = this.#options.session()
     void session?.console.ready.then(() => {
       if (this.#bootId === bootId) this.checkShell()
     })
+  }
+
+  /** Several shells can fail for the same download. The user hears of it once per try. */
+  downloadFailed({ reason }: MissingFile): void {
+    const advice = DOWNLOAD_ADVICE[reason]
+    if (advice === this.#advice) return
+    this.#advice = advice
+    this.#options.downloadFailed(advice)
+  }
+
+  #endAdvice(): void {
+    const advice = this.#advice
+    if (advice === undefined) return
+    this.#advice = undefined
+    this.#options.adviceEnded(advice)
   }
 
   /** The console's own shell exited. */
@@ -584,6 +606,7 @@ export class Terminals {
    * terminal opened. The window is there at once and takes typing while its terminal opens.
    */
   open(output = MAIN_OUTPUT): Promise<string | null> {
+    this.#endAdvice()
     return this.#open(new EarlyInput(), false, output)
   }
 
@@ -623,7 +646,7 @@ export class Terminals {
     this.#returnedNumbers.sort((a, b) => b - a)
     const { focusedId } = this.#options.wm.engine
     const alone = this.#windows.size === 0 && focusedId === null
-    if (file) this.#options.downloadFailed(DOWNLOAD_ADVICE[file.reason])
+    if (file) this.downloadFailed(file)
     else this.#options.refused(refusal(term.number, reason, code))
     if (alone) this.#options.noneOpened()
   }

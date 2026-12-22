@@ -77,7 +77,7 @@ export class LocalTerminals {
     private readonly boot: BootedSystem,
     private readonly hostControl: HostControlServer,
     private readonly host: TerminalHost,
-    private readonly loads: Pick<Attempt, 'fileError'>,
+    private readonly loads: Pick<Attempt, 'fileErrors'>,
     private readonly startup: StartupOptions,
     private readonly shareTerminals: () => void,
   ) {}
@@ -207,26 +207,31 @@ export class LocalTerminals {
     const key = terminalKey(event.tty, event.generation)
     const entry = this.terminals.get(key)
     if (event.event === LifecycleEvent.TtyStarted) {
-      this.loads.fileError = undefined
+      // Its fork had every file it needed, and the runtime keeps them.
+      this.loads.fileErrors.length = 0
       if (!entry) return
       entry.handshakeDone = true
       if (entry.callerClosed) void this.closeTrackedTerminal(entry)
       else this.shareTerminals()
       return
     }
+    // A closed window's shell has a report too, which must not stay for the next shell.
+    const failure = event.event === LifecycleEvent.TtyFailed ? this.startFailure(event) : undefined
     if (entry) this.watchTerminalClose(entry)
     this.terminalClosures.exited(key)
     if (!entry) return
     entry.handshakeDone = true
     this.retireTerminal(entry)
-    const failure = event.event === LifecycleEvent.TtyFailed ? this.startFailure(event) : undefined
     this.finishTerminalDrain(entry, failure)
   }
 
-  /** The runtime reports a file it could not load before init's `fork` fails with `EIO`. */
+  /**
+   * Init starts one shell at a time, and the runtime reports a file it could not load before that
+   * `fork` fails with `EIO`. So the oldest report is this shell's. With none, `EIO` has another cause.
+   */
   private startFailure({ tty, error, errno }: ShellFailure & { readonly tty: string }) {
     console.error(`The shell of ${tty} could not start: ${error}`)
-    const file = errno === WasiErrno.EIO ? this.loads.fileError : undefined
+    const file = errno === WasiErrno.EIO ? this.loads.fileErrors.shift() : undefined
     return { error, errno, file }
   }
 

@@ -130,7 +130,7 @@ export class Recovery {
   readonly #actions: RecoveryActions
   #failure?: State
   #offer?: Offer
-  #notice = false
+  #notice?: string
   #retained = false
 
   constructor(bar: ConfirmBar, status: StatusLine, actions: RecoveryActions) {
@@ -185,7 +185,7 @@ export class Recovery {
   /** Shows `message` until it is dismissed, another one takes its place or the next boot starts. */
   notice(message: string): void {
     if (this.#failure || this.#retained) return
-    this.#notice = true
+    this.#notice = message
     this.#bar.showBanner({
       id: NOTICE,
       title: message,
@@ -193,14 +193,18 @@ export class Recovery {
         {
           id: RecoveryAction.Dismiss,
           label: 'Dismiss',
-          onClick: () => {
-            this.#notice = false
-            this.#bar.dismissBanner(NOTICE)
-            if (this.#offer) this.#showOffer(this.#offer)
-          },
+          onClick: () => this.withdraw(message),
         },
       ],
     })
+  }
+
+  /** Closes the notice if it still says `message`. */
+  withdraw(message: string): void {
+    if (this.#notice !== message) return
+    this.#notice = undefined
+    this.#bar.dismissBanner(NOTICE)
+    if (this.#offer) this.#showOffer(this.#offer)
   }
 
   /** The page keeps a verified offer behind a terminal refusal or a pending confirmation. */
@@ -270,7 +274,7 @@ export class Recovery {
     this.#retained = retained
     this.#offer = undefined
     this.#failure = failure
-    this.#notice = false
+    this.#notice = undefined
     // Discard the old banner before declining a question so it cannot reclaim focus.
     if (retained) this.#bar.cancelAll()
     else {

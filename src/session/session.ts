@@ -50,7 +50,7 @@ import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
 import type { Provisioner } from './provision'
-import { diagnostic, observeRetirement } from './retirement'
+import { diagnostic, loggable, observeRetirement } from './retirement'
 import {
   BOOT_FAILED,
   BootMode,
@@ -1021,8 +1021,8 @@ export class Session {
         observe(stage, detail)
       },
       onError: (error) => {
-        console.error(error)
-        if (error instanceof RuntimeFileError) attempt.fileError = error
+        console.error(loggable(error))
+        if (error instanceof RuntimeFileError) attempt.fileErrors.push(error)
       },
       filesystem: {
         name: WORKSPACE,

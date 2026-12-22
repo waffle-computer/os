@@ -133,6 +133,7 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
   let timesNoneOpened = 0
   const refusals: string[] = []
   const downloads: string[] = []
+  const ended: string[] = []
   const focus = (id: string | null) => {
     engine.focusedId = id
     if (id !== null) terminals.focus(id)
@@ -171,7 +172,8 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
     controlChanged: () => {},
     shellChanged: (readiness) => changes.push(readiness),
     refused: (message) => refusals.push(message),
-    downloadFailed: (message) => downloads.push(message),
+    downloadFailed: (advice) => downloads.push(advice),
+    adviceEnded: (advice) => ended.push(advice),
     noneOpened: () => timesNoneOpened++,
     report: () => {},
   })
@@ -196,6 +198,7 @@ function boot(inputEnabled = () => true, doc = new FakeDocument(), outputs?: Des
     showConsole,
     refusals,
     downloads,
+    ended,
     timesNoneOpened: () => timesNoneOpened,
   }
 }
@@ -368,18 +371,75 @@ for (const { reason, advice } of [
     expect(refusals).toEqual([])
     expect(timesNoneOpened()).toBe(1)
     expect(consoleFailed(failure)).toBe(advice)
-    // On Desktop the terminal window's failure gives the advice.
+    // On Desktop the bar gives the advice.
     expect(consoleEnded(failure)).toBe('The shell could not start.')
   })
 }
 
-test('a console shell with no room gives plain advice and other errors keep their reason', () => {
-  const full = 'The shell could not start. There is no room for it. Close other tabs and try again.'
-  for (const code of [WasiErrno.ENOMEM, WasiErrno.EAGAIN]) {
-    const failure = { error: `fork failed: errno=${code}`, errno: code }
-    expect(consoleFailed(failure)).toBe(full)
-    expect(consoleEnded(failure)).toBe(full)
-  }
+const refusedFile = new RuntimeFileError(
+  new URL('https://waffle.test/wafflify.wasm'),
+  RuntimeFileFailure.REFUSED,
+)
+
+test('the console and several windows that lose one download give the advice once per try', async () => {
+  const { terminals, requests, downloads, ended } = boot()
+  const opening = [terminals.openFirst(), terminals.open(), terminals.open()]
+  await settled()
+  await Promise.all(requests.map((request) => request.open()))
+  await Promise.all(opening)
+  const fail = (index: number) =>
+    requests[index]!.failShell('fork failed: errno=29', WasiErrno.EIO, refusedFile)
+  terminals.downloadFailed(refusedFile)
+  for (const index of [0, 1, 2]) fail(index)
+  expect(downloads).toEqual([RELOAD])
+  expect(ended).toEqual([])
+
+  const retry = terminals.open()
+  expect(ended).toEqual([RELOAD])
+  await settled()
+  await requests[3]!.open()
+  await retry
+  fail(3)
+  expect(downloads).toEqual([RELOAD, RELOAD])
+})
+
+test('the advice about a download needs no window and ends when a shell starts', async () => {
+  const { terminals, requests, downloads, ended, refusals } = boot()
+  const opening = terminals.openFirst()
+  await settled()
+  await terminals.close('terminal-1')
+  terminals.downloadFailed(refusedFile)
+  await requests[0]!.open()
+  await opening
+  expect(downloads).toEqual([RELOAD])
+  expect(refusals).toEqual([])
+
+  terminals.newBoot(BOOT_ID)
+  const next = terminals.openFirst()
+  await settled()
+  terminals.downloadFailed(refusedFile)
+  expect(downloads).toEqual([RELOAD, RELOAD])
+  await requests[1]!.open()
+  await next
+  expect(ended).toEqual([])
+  await requests[1]!.io.settle(Ready)
+  await settled()
+  expect(ended).toEqual([RELOAD])
+})
+
+test('a console shell with too little memory or too many programs says what helps', () => {
+  const memory = { error: 'fork failed: errno=48', errno: WasiErrno.ENOMEM }
+  const closeTabs =
+    'The shell could not start. There is not enough memory. Close other tabs and try again.'
+  expect(consoleFailed(memory)).toBe(closeTabs)
+  expect(consoleEnded(memory)).toBe(closeTabs)
+  const busy = { error: 'fork failed: errno=6', errno: WasiErrno.EAGAIN }
+  expect(consoleFailed(busy)).toBe(
+    'The shell could not start. Too many programs are running. Try again.',
+  )
+  expect(consoleEnded(busy)).toBe(
+    'The shell could not start. Too many programs are running. Stop one and try again.',
+  )
   const unknown = { error: 'fork failed: errno=29', errno: WasiErrno.EIO }
   expect(consoleFailed(unknown)).toBe('The shell could not start. fork failed: errno=29.')
   expect(consoleEnded()).toBe('Console session ended')
@@ -818,6 +878,7 @@ async function mirrorHost(console: boolean, creating?: Promise<void>) {
     shellChanged: () => {},
     refused: () => {},
     downloadFailed: () => {},
+    adviceEnded: () => {},
     noneOpened: () => {},
     report: () => {},
   })
