@@ -453,6 +453,33 @@ test('a speculative Wafflify miss during evaluation cannot explain a network exc
   await expect(button(page)).toHaveCount(0)
 })
 
+test('a required file that failed and then loaded cannot explain an exception', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'style', Scenario.Recovered)
+  const events = await cross(page, site)
+  await expect(page.locator('#panic')).toContainText('Evaluation failed')
+  // A check would start in the same step as this event, before the panic is there.
+  expect(events.some((event) => event.includes('Evaluation failed'))).toBe(true)
+  expect(events).toContain(`update-test link ${site.origin}${site.target}`)
+  await expect(page.locator('#panic')).not.toContainText(CHECKING_UPDATE)
+  expect(site.requests.some((r) => r.method === 'HEAD')).toBe(false)
+  await expect(button(page)).toHaveCount(0)
+  expect(site.documents).toBe(1)
+})
+
+test('a required file that loaded and is missing later offers one explicit reload', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'style', Scenario.LostAgain)
+  await cross(page, site)
+  await expect(button(page)).toBeVisible()
+  expectProof(site, Scenario.Isolated)
+  expect(site.documents).toBe(1)
+  await accept(page)
+  expect(site.documents).toBe(2)
+})
+
 for (const scenario of [Scenario.Gateway, Scenario.Interrupted]) {
   test(`a retained import after a ${scenario} response keeps Retry`, async ({ page }) => {
     await using site = await switchSite(stages, 'browser', scenario)

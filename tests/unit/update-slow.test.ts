@@ -15,7 +15,11 @@ const original = {
 }
 
 beforeEach(() => {
-  Object.assign(globalThis, { document: {}, window: new EventTarget(), location: { origin } })
+  Object.assign(globalThis, {
+    document: new EventTarget(),
+    window: new EventTarget(),
+    location: { origin },
+  })
   markBuiltPage(PageLoad.Console, [file])
   jest.useFakeTimers()
 })
