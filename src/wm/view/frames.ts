@@ -43,6 +43,7 @@ export interface FrameViewActions {
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   held(id: string | null): void
   takeActivation(event: MouseEvent, hit: PartHit): boolean
+  /** Window `id` took the focus of its document. */
   focus(id: string): void
   close(id: string): void
   toggle(id: string, state: WindowStateKeyValue): void

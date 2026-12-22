@@ -192,10 +192,10 @@ export type WmCommand =
     }
   | { readonly kind: typeof WmCommandKind.RemoveWindow; readonly id: string }
   | {
-      /** The user picked a window. One that opens by itself asks with `AddWindow.focus`. */
+      /** A window comes to the front. One that opens by itself asks with `AddWindow.focus`. */
       readonly kind: typeof WmCommandKind.Focus
       readonly id: string
-      /** The pick is older than what may have opened above the windows since. */
+      /** The user did not pick it just now, so what is open above the windows stays. */
       readonly keepLayers?: boolean
     }
   | { readonly kind: typeof WmCommandKind.FocusAdjacent; readonly delta: -1 | 1 }

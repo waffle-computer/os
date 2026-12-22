@@ -48,6 +48,14 @@ function mountWaylandOn(h: ViewHarness, doc: FakeDocument, id: string, output: s
   return host
 }
 
+function mountTerminalOn(h: ViewHarness, doc: FakeDocument, id: string, output: string) {
+  const mount = doc.createElement('div')
+  h.views.registerMount(id, mount as unknown as HTMLElement)
+  h.engine.run([addTerminal(id, { output })])
+  h.engine.frame.flush()
+  return mount
+}
+
 function createImeField(doc: FakeDocument): FakeElement {
   const ime = doc.createElement('textarea')
   ime.className = 'wos-ime-input'
@@ -191,17 +199,46 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
+  const launcher: LayerEntry = {
+    id: 'launcher',
+    kind: LayerKind.Launcher,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: true,
+    dismissOnEscape: true,
+    dismissOnOutside: true,
+  }
+
+  test('a terminal here that focuses itself closes the launcher only after a tap', () => {
+    const { h, side } = setupSideWayland()
+    const body = mountTerminalOn(h, side.doc, 'term-side', SIDE)
+    const open = () => {
+      h.engine.run([{ kind: Cmd.OpenLayer, layer: launcher }])
+      expect(h.engine.focusedId).toBeNull()
+    }
+    const tap = () => body.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'touch' }))
+    const takeFocus = () => body.dispatchEvent(new FakeEvent('focusin', { bubbles: true }))
+    // Its view opened, and takes over from the field that stood in for it.
+    open()
+    takeFocus()
+    expect(h.engine.layers).toEqual([launcher])
+    h.engine.run([{ kind: Cmd.LayerEscape }])
+    expect(h.engine.focusedId).toBe('term-side')
+    // The launcher opened after the tap.
+    tap()
+    open()
+    takeFocus()
+    expect(h.engine.layers).toEqual([launcher])
+
+    tap()
+    takeFocus()
+    expect(h.engine.layers).toEqual([])
+    expect(h.engine.focusedId).toBe('term-side')
+    h.abort.abort()
+  })
+
   test('a press on a window here closes the launcher of the main document', () => {
     const { h, sideWl } = setupSideWayland()
-    const launcher: LayerEntry = {
-      id: 'launcher',
-      kind: LayerKind.Launcher,
-      parentId: null,
-      connectionGen: null,
-      holdsFocus: true,
-      dismissOnEscape: true,
-      dismissOnOutside: true,
-    }
     h.engine.run([{ kind: Cmd.OpenLayer, layer: launcher }])
     expect(h.engine.focusedId).toBeNull()
     sideWl.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 0 }))

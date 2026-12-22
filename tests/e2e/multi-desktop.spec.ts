@@ -159,6 +159,35 @@ test('a click on a terminal of the second desktop closes the launcher of the mai
   await checkInput(page, second, pid, 1)
 })
 
+test('a terminal of the second desktop that opens under the launcher leaves it open', async ({
+  page,
+}) => {
+  await startShell(page)
+  const second = await secondDesktop(page)
+  await second.bringToFront()
+  // The launcher opens while the terminal's early field still has the focus.
+  const held = await second.evaluate(async () => {
+    document.querySelector<HTMLElement>('.wos-top-new-term')!.click()
+    const early = () => document.activeElement?.matches('[data-terminal-id] > textarea.sr-only')
+    while (!early()) await new Promise(requestAnimationFrame)
+    const main = window.opener as Window
+    main.document.querySelector<HTMLElement>('.wos-top-launcher')!.click()
+    return early()
+  })
+  expect(held).toBe(true)
+  const launcher = page.locator('.wos-launcher')
+  await expect(launcher).toBeVisible()
+  await expect(mounts(second).locator('canvas').first()).toBeVisible()
+  await expect(mounts(second).locator('> textarea.sr-only')).toHaveCount(0)
+  await rendered(second)
+  await expect(launcher).toBeVisible()
+
+  await mounts(second).click()
+  await expect(launcher).toBeHidden()
+  await submit(second, 'echo under-$((40 + 2))')
+  await expect.poll(() => screen(page)).toContain('\nunder-42\n~ $')
+})
+
 async function followShell(page: Page) {
   const pid = await startShell(page)
   const main = await follower(page, shellUrl('/', ShellMode.Desktop))
