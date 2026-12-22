@@ -348,12 +348,14 @@ async function routeForkDownload(context: BrowserContext) {
     next: [] as DownloadAnswer[],
     /** For every request after those. */
     answer: DownloadAnswer.Real as DownloadAnswer,
+    asked: 0,
     failed: 0,
     /** Requests wait for this before they get their answer. */
     held: Promise.resolve(),
   }
   // Chromium cannot start intercepting while the guest's Workers run, so route before the boot.
   await context.route('**/wafflify-*.wasm', async (route) => {
+    download.asked++
     await download.held
     const answer = download.next.shift() ?? download.answer
     if (answer === DownloadAnswer.Real) return route.continue()
@@ -455,11 +457,27 @@ test('the advice about a refused download needs no terminal window', async ({ co
 
 test('the advice goes away when the next shell gets its download', async ({ context, page }) => {
   test.setTimeout(180_000)
-  const download = await routeForkDownload(context)
-  download.next = [DownloadAnswer.Missing]
-  await open(page, '/', ShellMode.Desktop)
-  expect(download.failed).toBe(1)
-  // The console failed first. Its advice left with Terminal 1's start.
-  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  const { download, windows, refuse } = await holdForkDownload(context, page)
+  refuse()
+  const notice = confirmBar(page, NOTICE)
+  const title = notice.locator('.wos-confirm-title')
+  await expect(title).toHaveText(RELOAD_ADVICE)
+  await expect(windows).toHaveCount(0)
+
+  const second = Promise.withResolvers<void>()
+  download.held = second.promise
+  download.answer = DownloadAnswer.Real
+  const { asked } = download
+  await page.keyboard.press(NEW_TERMINAL)
+  await expect.poll(() => download.asked).toBe(asked + 1)
+  // A shell on its way has not shown yet that it can start.
+  await expect(title).toHaveText(RELOAD_ADVICE)
+  await expect(title).toBeVisible()
+  second.resolve()
+  await expect(notice).toHaveCount(0)
+  // The console, whose shell ended, is still in front.
+  await page.keyboard.press('Alt+Shift+C')
+  await expect(page.locator('#console')).toBeHidden()
+  await ready(page)
   await command(page, 'echo healed', 'healed')
 })

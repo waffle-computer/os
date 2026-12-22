@@ -10,7 +10,7 @@ import {
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { networkDependency, wafflifyLoader } from '../required-assets'
+import { loaderAssets, networkDependency, wafflifyLoader } from '../required-assets'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
 
@@ -201,6 +201,7 @@ export async function switchSite(
   return {
     origin,
     target,
+    loader: loaderAssets(join(root, 'a/dist'), target),
     requests,
     required,
     network,
