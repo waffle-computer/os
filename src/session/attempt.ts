@@ -44,6 +44,7 @@ export class Attempt {
   private loss?: OwnerLoss
   private failures: unknown[] = []
   private power?: PowerAction
+  private powerCause?: string
   private reachedReady = false
   private unlock?: () => void
 
@@ -140,12 +141,17 @@ export class Attempt {
   /**
    * Claim this boot's one power action. Init acts on the first request it gets, so the first claim
    * stands: false means another request already owns how the boot ends. A forced stop that ends the
-   * boot completes the claimed action.
+   * boot completes the claimed action. `reason` says what went wrong, if that is why it ends.
    */
-  claimPower(action: PowerAction): boolean {
+  claimPower(action: PowerAction, reason?: string): boolean {
     if (this.power) return false
     this.power = action
+    this.powerCause = reason
     return true
+  }
+
+  get powerReason(): string | undefined {
+    return this.powerCause
   }
 
   get requestedPower(): PowerAction | undefined {

@@ -1,7 +1,8 @@
-import { BootOutcomeKind } from '@waffle-os/runtime'
+import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
 import { expect, jest, test } from 'bun:test'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
-import { Phase } from '../../src/session/state'
+import { HaltReason, Phase } from '../../src/session/state'
+import { WasiErrno } from '../../src/session/terminal-io'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
 
 const encode = (text: string) => new TextEncoder().encode(text)
@@ -42,7 +43,7 @@ async function opened(
 function report(
   peer: MockLocalClient,
   event: string,
-  { slavePath, generation }: MockBootedTerminalHandle,
+  { slavePath, generation }: Pick<MockBootedTerminalHandle, 'slavePath' | 'generation'>,
   fields: object,
 ) {
   peer.send(`${JSON.stringify({ event, tty: slavePath, generation, ...fields })}\n`)
@@ -107,6 +108,37 @@ test('tty-failed carries the reason and the errno through the drain', async () =
   await exited
   expect(failures).toEqual([['spawn failed', 48]])
   await halt(harness)
+})
+
+test('a console whose shell cannot start reports why, and the halt keeps the reason', async () => {
+  const harness = await booted()
+  const { session, boots } = harness
+  const peer = await init(harness)
+  const exited = Promise.withResolvers<unknown>()
+  session.onPrimaryExited = exited.resolve
+  const console = { slavePath: '/dev/console', generation: boots[0]!.consoleHandle.generation }
+  report(peer, 'tty-failed', console, { error: 'fork failed: errno=6', errno: WasiErrno.EAGAIN })
+  expect(await exited.promise).toEqual({
+    error: 'fork failed: errno=6',
+    errno: WasiErrno.EAGAIN,
+  })
+
+  const closed = Promise.withResolvers<void>()
+  session.onChange = ({ phase, closing }) => {
+    if (phase === Phase.Closed && !closing) closed.resolve()
+  }
+  const poweringDown = session.requestPowerAction(PowerAction.PowerOff, undefined, 'No shell.')
+  await peer.readLine()
+  boots[0]!.resolveOutcome({
+    kind: BootOutcomeKind.POWER_ACTION,
+    action: PowerAction.PowerOff,
+  })
+  await Promise.all([poweringDown, closed.promise])
+  expect(session.state).toMatchObject({ haltReason: HaltReason.PowerOff, message: 'No shell.' })
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Ready)
+  expect(session.state.message).toBeUndefined()
+  await session.close()
 })
 
 for (const { name, lose } of [

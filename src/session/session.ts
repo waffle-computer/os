@@ -101,6 +101,7 @@ import {
   LocalTerminals,
   type ExtraTerminalCallbacks,
   type ManagedTerminalPort,
+  type ShellFailure,
 } from './local-terminals'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
@@ -109,7 +110,7 @@ import type { WaylandRuntimePort } from './wayland'
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
 export { ResetOutcomeKind, type ResetOutcome } from './state'
-export type { ManagedTerminalPort } from './local-terminals'
+export type { ManagedTerminalPort, ShellFailure } from './local-terminals'
 
 function ignore(): void {}
 
@@ -176,7 +177,7 @@ export class Session {
   onOutputError?: (error: unknown) => void
   onChange?: (state: State) => void
   onStopping?: () => Promise<void>
-  onPrimaryExited?: () => void
+  onPrimaryExited?: (failure?: ShellFailure) => void
   /** Promotion only. Reset the former mirror after its display drains, before any local reads. */
   onBeforeLocalConsole?: () => void | Promise<void>
   confirmations?: HostConfirmationPort
@@ -1221,7 +1222,7 @@ export class Session {
       return
     }
     const reason = haltReasonForOutcome(outcome, this.attempt.requestedPower)
-    const message = messageForOutcome(outcome)
+    const message = messageForOutcome(outcome) ?? this.attempt.powerReason
     void this.finishGuestExit(reason, message)
   }
 
@@ -1274,15 +1275,17 @@ export class Session {
    * Ask init to power off, halt or reboot, and stop it by force if it hangs. The boot's first
    * request decides; a later one waits for that boot to end. It never sends or stops anything: init
    * closes its channel before its last `sync(2)`, which a forced stop then would cut short.
+   * `reason` is what went wrong, for the closed state to show, when nobody asked for the halt.
    */
   async requestPowerAction(
     mode: PowerAction,
     timeoutMs = POWER_SHUTDOWN_TIMEOUT_MS,
+    reason?: string,
   ): Promise<void> {
     const boot = this.booted
     if (!boot || this.closing) return
     // Claimed first: the guest may stop by force, on either path below, before init completes it.
-    if (!this.attempt.claimPower(mode)) {
+    if (!this.attempt.claimPower(mode, reason)) {
       await boot.result.catch(ignore)
       return
     }
