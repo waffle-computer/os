@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { posix } from 'node:path'
 import { SystemLoad } from '../../src/session/load'
 import { PageLoad, type Owner } from '../../scripts/update-contract'
-import { requiredAssets, wafflifyLoaders } from '../wafflify-asset'
+import { networkDependency, requiredAssets, wafflifyLoaders } from '../required-assets'
 
 const html = readFileSync('dist/index.html', 'utf8')
 const scan = new Bun.Transpiler({ loader: 'js' })
@@ -73,9 +73,11 @@ test('each loader lists only its new static graph and stylesheet for its DAG dom
     expect(new Set(urls)).toEqual(expected)
   }
 
-  const network = graph(SystemLoad.Network)
-  expect(network[0]).toMatch(/\/runtime-/)
-  expect(network.some((file) => file.includes('/outbound-'))).toBe(true)
+  const [network] = graph(SystemLoad.Network)
+  expect(network).toBe(asset('runtime'))
+  expect(staticImports(network!, readFileSync('dist' + network, 'utf8'))).toContain(
+    networkDependency('dist'),
+  )
 })
 
 test('only the boot loads Wafflify, from one file', () => {

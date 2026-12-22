@@ -10,7 +10,7 @@ import {
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { wafflifyLoader } from '../wafflify-asset'
+import { networkDependency, wafflifyLoader } from '../required-assets'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
 
@@ -60,11 +60,12 @@ const STATUS = { ok: 200, gateway: 502 }
 const PREFIX = '/assets/'
 const HEAD = 'HEAD'
 const REQUEST_CAP_MS = 90_000
-/** Found by content. Every other target is found by the name of its file. */
-export const WAFFLIFY = 'wafflify'
+/** Files whose names the bundler picks. Every other target is found by the name of its file. */
+export const Target = { Wafflify: 'wafflify', NetworkDependency: 'network dependency' } as const
 
 function asset(root: string, name: string) {
-  if (name === WAFFLIFY) return wafflifyLoader(join(root, 'a/dist'))
+  if (name === Target.Wafflify) return wafflifyLoader(join(root, 'a/dist'))
+  if (name === Target.NetworkDependency) return networkDependency(join(root, 'a/dist'))
   const ext = name === 'style' ? 'css' : 'js'
   const stem = name === 'style' ? 'mode' : name
   const files = readdirSync(join(root, 'a/dist/assets'))

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { META_PREFIX, type Owner } from '../scripts/update-contract'
+import { META_PREFIX, PageLoad, type Owner } from '../scripts/update-contract'
 import { SystemLoad } from '../src/session/load'
 
 /** The code that loads Wafflify is the only code that names its Wasm file. */
@@ -32,4 +32,18 @@ export function wafflifyLoader(dist: string): string {
     )
   }
   return loader
+}
+
+/**
+ * A file that the network's entry imports and nothing before it loads. The bundler decides which
+ * modules share a file, so this is found by its place in the graph.
+ */
+export function networkDependency(dist: string): string {
+  const [entry, ...dependencies] = requiredAssets(dist, SystemLoad.Network)
+  const page = [PageLoad.Bootloader, PageLoad.Desktop].flatMap((owner) =>
+    requiredAssets(dist, owner),
+  )
+  const dependency = dependencies.find((path) => path.endsWith('.js') && !page.includes(path))
+  if (!dependency) throw new Error(`The network's entry ${entry} imports no file of its own`)
+  return dependency
 }

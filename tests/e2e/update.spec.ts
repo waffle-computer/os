@@ -15,7 +15,7 @@ import {
   test,
   WorkspaceProfile,
 } from './workspace'
-import { Scenario, startServers, switchSite, WAFFLIFY } from './update-proxy'
+import { Scenario, startServers, switchSite, Target } from './update-proxy'
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
@@ -101,10 +101,14 @@ test('an old network import survives the cutover with retained files', async ({ 
   expect(site.documents).toBe(1)
 })
 
-const networkIsolated = ['dns-forwarder', 'local-listener', 'outbound']
+const networkIsolated: readonly string[] = [
+  'dns-forwarder',
+  'local-listener',
+  Target.NetworkDependency,
+]
 // Boot needs all three. Wafflify's loader is a static import of the process broker.
-const bootIsolated = ['process-broker', 'supervisor', WAFFLIFY]
-const isolated = ['terminal-io'].concat(networkIsolated, bootIsolated)
+const bootIsolated: readonly string[] = ['process-broker', 'supervisor', Target.Wafflify]
+const isolated: readonly string[] = ['terminal-io'].concat(networkIsolated, bootIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
   isolated,
 )) {
@@ -130,7 +134,7 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
       ).toBe(true)
       console.log('Isolated load', test.info().project.name, site.target, events, heads)
     }
-    if (name === 'outbound') expect(site.required).toContain(site.target)
+    if (name === Target.NetworkDependency) expect(site.required).toContain(site.target)
     expect(events.some((event) => event.includes(site.target))).toBe(true)
     if (name !== 'index') expect(events.some((event) => event.includes('vite'))).toBe(true)
     await test.info().attach('load evidence', {
@@ -198,7 +202,7 @@ test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cl
 test('a speculative Wafflify miss during evaluation cannot explain a network exception', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, WAFFLIFY, Scenario.Evaluate)
+  await using site = await switchSite(stages, Target.Wafflify, Scenario.Evaluate)
   const events = await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Evaluation failed')
