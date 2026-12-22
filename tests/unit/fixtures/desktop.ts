@@ -141,6 +141,7 @@ export function desktopPage() {
       field.value = text
       expect(field.dispatchEvent(new FakeEvent(FieldEvent.Input))).toBe(true)
     },
+    banner: () => main.findFirst((el) => el.dataset.confirmId !== undefined)?.dataset.confirmId,
     button: () =>
       main.findFirst((el) => el.dataset.confirmId !== undefined)?.querySelector('button'),
   }

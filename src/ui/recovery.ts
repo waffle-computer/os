@@ -1,4 +1,4 @@
-import { RELOAD, UPDATED } from '../update/panic'
+import { CHECKING_UPDATE, RELOAD, UPDATED } from '../update/panic'
 import type { Session } from '../session/session'
 import { ShellReadiness } from '../session/shell-startup'
 import { HaltReason, Phase, Remedy, Wait, type State } from '../session/state'
@@ -153,6 +153,15 @@ export class Recovery {
       this.#progress(message)
       return
     }
+    this.#wait(message)
+  }
+
+  /** Before a terminal exists only the bar can show this. The answer or the panic replaces it. */
+  checkingUpdate(): void {
+    this.#wait(CHECKING_UPDATE)
+  }
+
+  #wait(message: string): void {
     if (!this.#announce(message)) return
     this.#bar.showBanner({ id: RecoveryBanner.Waiting, title: message, actions: [] })
   }

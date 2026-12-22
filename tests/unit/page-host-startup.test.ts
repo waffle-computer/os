@@ -1,9 +1,10 @@
-import { expect, mock, spyOn, test } from 'bun:test'
+import { expect, jest, mock, spyOn, test } from 'bun:test'
 import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
 import { defaultParts } from '../../src/ui/defaults'
-import { createShellHost } from '../../src/ui/page-host'
+import { createShellHost, UPDATE_PROOF_LIMIT_MS } from '../../src/ui/page-host'
+import { Recovery, RecoveryBanner } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import { Terminals } from '../../src/ui/terminals'
 import { ShellMode } from '../../src/wm'
@@ -129,6 +130,10 @@ function startDelayedHost(
       setFakeTerminalOpener()
     },
   }
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let turn = 0; turn < 20; turn++) await Promise.resolve()
 }
 
 function expectNeverConnected({ session, events, host }: ReturnType<typeof startDelayedHost>) {
@@ -340,13 +345,55 @@ test('a console that fails before an expired import still leads to Reload', asyn
       ctx.consoleGate.reject(new Error('Ghostty init failed'))
       await Bun.sleep(0)
       expect(ctx.host.signal.aborted).toBe(false)
+      expect(ctx.page.banner()).toBe(RecoveryBanner.Waiting)
 
       const stale = new Error('Stale bundle chunk')
       ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(true)))
       await ctx.starting
       expect(ctx.page.button()?.textContent).toBe('Reload')
       expect(ctx.host.signal.aborted).toBe(false)
+      const controller = ctx.host.controller()
+      expect(controller.visibleLines()).toEqual([])
+      expect(await controller.openTerminal()).toBeNull()
     } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('a stalled import cannot hide a console failure or replace its recovery', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)
+    const offered = spyOn(Recovery.prototype, 'updated')
+    let failure: unknown
+    const failed = ctx.starting.catch((error: unknown) => {
+      failure = error
+    })
+    try {
+      jest.useFakeTimers()
+      ctx.consoleGate.reject(new Error('Ghostty init failed'))
+      await flushMicrotasks()
+      expect(ctx.page.banner()).toBe(RecoveryBanner.Waiting)
+
+      jest.advanceTimersByTime(UPDATE_PROOF_LIMIT_MS - 1)
+      await flushMicrotasks()
+      expect(failure).toBeUndefined()
+      expect(ctx.host.signal.aborted).toBe(false)
+
+      jest.advanceTimersByTime(1)
+      await failed
+      expect(String(failure)).toContain('Ghostty init failed')
+      expect(ctx.page.banner()).toBeUndefined()
+      expectNeverConnected(ctx)
+
+      const stale = new Error('Stale bundle chunk')
+      ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(true)))
+      await flushMicrotasks()
+      expect(offered).not.toHaveBeenCalled()
+      expect(ctx.page.banner()).toBeUndefined()
+    } finally {
+      jest.useRealTimers()
+      offered.mockRestore()
       await ctx.cleanup()
     }
   })
