@@ -198,13 +198,17 @@ test('a failure that arrives after another shell started names no missing file',
   const shown = Promise.withResolvers<void>()
   const late = await shells.open()
   late.port.io.output = () => shown.promise
-  late.tty.pushOutput(encode('still drawing'))
-  shells.runtimeError(missing(RuntimeFileFailure.REFUSED))
-  shells.fail(late)
-  shells.start(await shells.open())
-  await shells.failNext()
-  expect(shells.started).toHaveBeenCalledTimes(1)
-  shown.resolve()
+  try {
+    late.tty.pushOutput(encode('still drawing'))
+    shells.runtimeError(missing(RuntimeFileFailure.REFUSED))
+    shells.fail(late)
+    shells.start(await shells.open())
+    await shells.failNext()
+    expect(shells.started).toHaveBeenCalledTimes(1)
+  } finally {
+    // The shutdown waits for this output too.
+    shown.resolve()
+  }
   expect(await late.file).toBeUndefined()
 })
 
@@ -223,13 +227,25 @@ test('input that opens at its deadline is no sign of a started shell', async () 
 
 test('a runtime error reaches the browser console with its causes and without URL secrets', async () => {
   await using shells = await failingShells()
-  const url = 'https://user.test/wafflify.wasm'
-  const cause = new Error(`Fetch of ${url}?token=secret#part failed`)
+  const urls = [
+    ['https://user.test/a.wasm?token=secret#part', 'https://user.test/a.wasm'],
+    ['https://name:secret@user.test/a.wasm', 'https://user.test/a.wasm'],
+    ['//name@user.test/a.wasm?secret', '//user.test/a.wasm'],
+    ['/asset?token=secret#part', '/asset'],
+    ['./asset#secret', './asset'],
+    ['a.wasm?secret', 'a.wasm'],
+  ]
+  const texts = ['Reload?', 'See issue #12 (or #13).', "No 'this.#field' or 'a?.b' in C#?"]
+  const deepest = new Error(texts.join(' '))
+  const cause = new Error(`Lost ${urls.map(([url]) => url).join(' and ')} here`, {
+    cause: deepest,
+  })
   shells.runtimeError(
     new AggregateError([new Error('Cleanup failed', { cause })], 'The start failed'),
   )
+  const lost = `Lost ${urls.map(([, kept]) => kept).join(' and ')} here.`
   expect(shells.logged.mock.calls).toEqual([
-    [`The start failed. Cleanup failed. Fetch of ${url} failed.`],
+    [['The start failed. Cleanup failed.', lost].concat(texts).join(' ')],
   ])
 })
 

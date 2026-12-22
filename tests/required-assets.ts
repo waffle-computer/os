@@ -15,6 +15,13 @@ export function requiredAssets(dist: string, owner: Owner): readonly string[] {
   return urls
 }
 
+/** What the loads that need `path` list. The page's entry is in no list and stands for itself. */
+export function loaderAssets(dist: string, path: string): readonly string[] {
+  const owners = Object.values<Owner>(PageLoad).concat(Object.values(SystemLoad))
+  const loads = owners.map((owner) => requiredAssets(dist, owner))
+  return [path].concat(...loads.filter((load) => load.includes(path)))
+}
+
 /** The files of one load that load Wafflify, found by content: the bundler picks their names. */
 export function wafflifyLoaders(dist: string, owner: Owner): readonly string[] {
   return requiredAssets(dist, owner).filter(
