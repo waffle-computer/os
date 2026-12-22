@@ -1,4 +1,5 @@
 import { CompositorHost } from '../compositor/host'
+import { PageLoad } from '../../scripts/update-contract'
 import { FailedLoad } from '../session/load'
 import { reloadPage } from '../session/reload'
 import { connectSession, SessionStart } from './session-start'
@@ -25,6 +26,7 @@ import type { ShellHost, ShellOptions, ShellParts, ShellSlots } from './host'
 import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
 import { bindLiveConfirmations, LiveConfirm, Recovery } from './recovery'
 import { StatusLine } from './status'
+import { requiredLoad } from '../update/load'
 import { EarlyField } from './early-field'
 import { EarlyInput } from './early-input'
 import { bindConsolePlacement } from './shell/console-panel'
@@ -85,6 +87,14 @@ export interface PageHostInit {
   readonly conceal?: boolean
 }
 
+/** Whether either answer is true, as soon as that is known. */
+function firstTrue(...answers: readonly Promise<boolean>[]): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  for (const answer of answers) void answer.then((yes) => yes && resolve(true))
+  void Promise.all(answers).then((all) => resolve(all.includes(true)))
+  return promise
+}
+
 /** One page owns the session hooks and the client resources. Only the presentation changes. */
 class PageHost implements ShellWmCallbacks, ShellHost {
   readonly #page = new AbortController()
@@ -103,6 +113,8 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   #consoleReady?: Promise<void>
   #consolePrepared = false
   #updateOffered = false
+  readonly #consoleLoad = new AbortController()
+  #failedStart?: FailedLoad
   #loading?: Promise<void>
   #closing?: Promise<void>
   #session: Session | undefined
@@ -273,7 +285,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     void this.#opening.catch(() => {})
     const consoleReady = this.#opening.then(
       () => this.#prepareShell(),
-      (error: unknown) => this.#consoleFailed(error),
+      (cause: unknown) => this.#consoleFailed(cause),
     )
     void consoleReady.catch(() => {})
     this.#consoleReady = consoleReady
@@ -285,24 +297,60 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       () => start.resolve(),
       async (error: unknown) => {
         if (this.#closing) return start.resolve()
-        await this.shutdown().catch(start.reject)
+        await this.#close().catch(start.reject)
         start.reject(error)
       },
     )
     return start.promise
   }
 
-  /** After an update the console's files are gone too, and their failure can come first. */
-  async #consoleFailed(error: unknown): Promise<void> {
-    if (this.#updateOffered) return
+  /**
+   * After an update the files of the console, the session or both are gone. Either one proves it, and
+   * the console can fail while the session is still loading.
+   */
+  async #consoleFailed(cause: unknown): Promise<void> {
+    const load = cause instanceof FailedLoad ? cause : new FailedLoad(cause, Promise.resolve(false))
+    if (this.#updateOffered) return load.stop()
     if (!this.#closing) this.#recovery.checkingUpdate()
-    // Giving up the import settles `expired` and makes any later answer obsolete.
-    const limit = setTimeout(() => this.#startup.dispose(), UPDATE_PROOF_LIMIT_MS)
-    const expired = await this.#startup.expired
+    const limit = setTimeout(() => this.#endStalledImport(), UPDATE_PROOF_LIMIT_MS)
+    const updated = await firstTrue(this.#startup.expired, load.verified)
     clearTimeout(limit)
-    if (expired) return
+    if (this.#updateOffered) return load.stop()
+    if (updated && !this.#closing) return this.#startup.offerReload(load.error)
+    if (!this.#closing) this.#keepChecks(load)
+    throw load.error
+  }
+
+  /** An import that has failed is being checked, and that check has its own limit. */
+  #endStalledImport(): void {
+    if (!this.#startup.check) this.#startup.dispose()
+  }
+
+  /** The checks that are still running belong to the failure from here, not to this host. */
+  #keepChecks({ error, late }: FailedLoad): void {
+    const { check } = this.#startup
+    if (!check) this.#startup.dispose()
+    this.#failedStart = new FailedLoad(
+      error,
+      Promise.resolve(false),
+      check ? firstTrue(check, late) : late,
+      () => this.#stopChecks(),
+    )
+  }
+
+  #stopChecks(): void {
     this.#startup.dispose()
-    throw error
+    this.#consoleLoad.abort()
+  }
+
+  /**
+   * The failed start with its running checks, once. The caller shows the failure and stops them.
+   * Without a caller, `shutdown` stops them.
+   */
+  takeFailedStart(): FailedLoad | undefined {
+    const failed = this.#failedStart
+    this.#failedStart = undefined
+    return failed
   }
 
   #prepareShell(): void {
@@ -324,15 +372,17 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     this.#field = field
     this.#restoreIfFree()
     if (this.#closing) return
-    const console = await openConsole(terminal, {
-      styles: this.#terminalStyles,
-      session: () => this.#session,
-      mirror: () => this.#terminals?.mirrorConsole,
-      standIn: () =>
-        this.#terminals ? this.#terminals.consoleTyping : (bytes) => first.write(bytes),
-      controlChanged: () => this.#binding?.keys?.syncControl(),
-      inputEnabled: this.#enabled,
-    })
+    const open = () =>
+      openConsole(terminal, {
+        styles: this.#terminalStyles,
+        session: () => this.#session,
+        mirror: () => this.#terminals?.mirrorConsole,
+        standIn: () =>
+          this.#terminals ? this.#terminals.consoleTyping : (bytes) => first.write(bytes),
+        controlChanged: () => this.#binding?.keys?.syncControl(),
+        inputEnabled: this.#enabled,
+      })
+    const console = await requiredLoad(PageLoad.Console, open, this.#consoleLoad.signal)
     if (this.#closing) {
       console.dispose()
       return
@@ -438,6 +488,11 @@ class PageHost implements ShellWmCallbacks, ShellHost {
 
   /** Request close before joining pending setup. Session still owns the drain and final save. */
   shutdown(): Promise<void> {
+    this.takeFailedStart()?.stop()
+    return this.#close()
+  }
+
+  #close(): Promise<void> {
     if (this.#closing) return this.#closing
     const stop = Promise.withResolvers<void>()
     this.#closing = stop.promise
@@ -446,7 +501,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
   }
 
   async #shutdown(): Promise<void> {
-    this.#startup.dispose()
+    if (!this.#failedStart) this.#stopChecks()
     if (this.#binding) this.#detach(this.#binding)
     this.#field?.remove()
     const session = this.#session
@@ -751,7 +806,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
 
   async #liveFailure(session: Session, generation: number, error: unknown): Promise<void> {
     // Worker errors and closed listeners have no attributable module failure.
-    if (!(error instanceof FailedLoad) || !(await error.verified)) return
+    if (!(error instanceof FailedLoad) || !(await error.late)) return
     if (session !== this.#session || generation !== this.#compositorGeneration) return
     if (!isLive(session.state) || session.state.bootId !== this.#activeBootId) return
     this.#recovery.offer(session, describe(error.error))

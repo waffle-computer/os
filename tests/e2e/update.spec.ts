@@ -58,18 +58,22 @@ async function cross(page: Page, site: Site, path = '/?shell=console#home') {
 
 /**
  * One missing file proves the update, and the page stops checking there. Only an isolated target is
- * sure to be that file: when everything expired at once, another file of its loader can answer first.
+ * sure to be that file: when everything expired at once, another file of its loader or of the console
+ * can answer first.
  */
 function expectProof(site: Site, scenario: Scenario) {
-  const heads = site.requests.filter((r) => r.method === 'HEAD')
+  // In the console-first case the emulator is still there, which its own check says.
+  const spared = scenario === Scenario.ConsoleFirst ? site.emulator : undefined
+  const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path !== spared)
   if (scenario === Scenario.Isolated) {
     expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
     return heads
   }
   expect(heads).not.toEqual([])
+  const required = scenario === Scenario.Expire ? site.loader.concat(site.console) : site.loader
   for (const { path, status } of heads) {
     expect(status).toBe(404)
-    expect(site.loader).toContain(path)
+    expect(required).toContain(path)
   }
   const paths = heads.map((r) => r.path)
   expect(new Set(paths).size).toBe(paths.length)
@@ -123,7 +127,10 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     await expect(page.locator('#bootloader')).toBeHidden()
     await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
     await expect(page.locator('#panic')).not.toContainText('Kernel panic')
-    expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
+    // The console can prove the update before the target's own failure arrives.
+    await expect
+      .poll(() => site.requests)
+      .toContainEqual({ method: 'GET', path: site.target, status: 404 })
     await expect(button(page, 'Retry')).toHaveCount(0)
     const heads = expectProof(site, scenario)
     if (scenario === Scenario.Isolated) {
@@ -138,8 +145,9 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
       console.log('Isolated load', test.info().project.name, site.target, events, heads)
     }
     if (name === Target.NetworkDependency) expect(site.required).toContain(site.target)
-    expect(events.some((event) => event.includes(site.target))).toBe(true)
-    if (name !== 'index') expect(events.some((event) => event.includes('vite'))).toBe(true)
+    await expect.poll(() => events.some((event) => event.includes(site.target))).toBe(true)
+    if (name !== 'index')
+      await expect.poll(() => events.some((event) => event.includes('vite'))).toBe(true)
     await test.info().attach('load evidence', {
       body: JSON.stringify({ events, heads, requests: site.requests }),
       contentType: 'application/json',
@@ -157,7 +165,7 @@ test('an expired session offers one explicit reload when the console fails first
   await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
   await cross(page, site)
   await expect(page.getByText(CHECKING_UPDATE).first()).toBeVisible()
-  expect(site.requests).toContainEqual({ method: 'GET', path: site.emulator, status: 404 })
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.emulator, status: 502 })
   site.answer()
   await expect(button(page)).toBeVisible()
   await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
@@ -167,6 +175,192 @@ test('an expired session offers one explicit reload when the console fails first
   expect(site.documents).toBe(1)
   await accept(page)
   expect(site.documents).toBe(2)
+})
+
+for (const [name, scenario] of [
+  [Target.Emulator, Scenario.Isolated],
+  [Target.Bridge, Scenario.Isolated],
+  [Target.Renderers, Scenario.Isolated],
+  [Target.Emulator, Scenario.Expire],
+] as const) {
+  test(`a console whose ${name} expired offers one explicit reload (${scenario})`, async ({
+    page,
+  }) => {
+    await using site = await switchSite(stages, name, scenario)
+    await cross(page, site)
+    await expect(button(page)).toBeVisible()
+    await expect(button(page)).toHaveCount(1)
+    await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+    await expect(page.getByText(CHECKING_UPDATE)).toHaveCount(0)
+    await expect(page.locator('#panic')).toBeHidden()
+    const heads = site.requests.filter((r) => r.method === 'HEAD')
+    expect(heads).not.toEqual([])
+    for (const { path, status } of heads) {
+      expect(status).toBe(404)
+      if (scenario === Scenario.Isolated) expect(site.targets).toContain(path)
+    }
+    expect(site.documents).toBe(1)
+    await accept(page)
+    expect(site.documents).toBe(2)
+  })
+}
+
+async function expectConsolePanic(page: Page, site: Site) {
+  const panic = page.locator('#panic')
+  await expect(panic).toContainText('Kernel panic')
+  await expect(panic).toContainText(site.target)
+  await expect(button(page)).toHaveCount(0)
+}
+
+for (const scenario of [Scenario.Gateway, Scenario.Interrupted]) {
+  test(`a retained emulator after a ${scenario} response keeps the panic`, async ({ page }) => {
+    await using site = await switchSite(stages, Target.Emulator, scenario)
+    await cross(page, site)
+    await expectConsolePanic(page, site)
+    expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
+    expect(site.documents).toBe(1)
+  })
+}
+
+test('an offline console keeps the panic and opens once the network is back', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.Retain)
+  const emulator = '**' + site.target
+  let refused = 0
+  await page.route(emulator, (route) => {
+    refused++
+    return route.abort('internetdisconnected')
+  })
+  test.setTimeout(HANG_CAP)
+  await navigate(page, site.origin + '/?shell=console')
+  await expectConsolePanic(page, site)
+  // The file, then the check of it.
+  expect(refused).toBe(2)
+  await page.unroute(emulator)
+  await Promise.all([page.keyboard.press('Enter'), site.switch()])
+  await ready(page)
+  await expect(button(page)).toHaveCount(0)
+  expect(site.documents).toBe(1)
+})
+
+for (const [name, failure] of [
+  [Target.Emulator, 'Kernel panic'],
+  ['browser', 'Retry'],
+  ['runtime', 'Retry'],
+] as const) {
+  test(`a slow check of ${name} replaces the failure with one reload`, async ({ page }) => {
+    await using site = await switchSite(stages, name, Scenario.SlowCheck)
+    await cross(page, site)
+    await expect(page.getByText(failure).first()).toBeVisible()
+    await expect(button(page)).toHaveCount(0)
+    site.answer()
+    await expect(button(page)).toBeVisible()
+    await expect(button(page)).toHaveCount(1)
+    await expect(page.getByText(failure)).toHaveCount(0)
+    expectProof(site, Scenario.Isolated)
+    expect(site.documents).toBe(1)
+    await accept(page)
+    expect(site.documents).toBe(2)
+  })
+}
+
+test('a slow check of the session outlives a console that fails for another reason', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'browser', Scenario.SlowSession)
+  await cross(page, site)
+  const panic = page.locator('#panic')
+  await expect(panic).toContainText('Kernel panic')
+  await expect(panic).toContainText(site.emulator)
+  await expect(button(page)).toHaveCount(0)
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.emulator, status: 502 })
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.emulator, status: 200 })
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
+  site.answer()
+  await expect(button(page)).toBeVisible()
+  await expect(button(page)).toHaveCount(1)
+  await expect(panic).not.toContainText('Kernel panic')
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
+  expect(site.documents).toBe(1)
+  await accept(page)
+})
+
+for (const key of ['F2', 'Enter']) {
+  test(`${key} on the panic cancels a slow check`, async ({ page }) => {
+    await using site = await switchSite(stages, Target.Emulator, Scenario.SlowCheck)
+    const checking = page.waitForRequest((request) => request.method() === 'HEAD')
+    await cross(page, site)
+    const check = await checking
+    expect(new URL(check.url()).pathname).toBe(site.target)
+    await expectConsolePanic(page, site)
+    const menu = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+    const moved =
+      key === 'F2'
+        ? expect(menu).toBeVisible()
+        : page.waitForRequest('**' + site.target, { timeout: HANG_CAP })
+    await page.keyboard.press(key)
+    await moved
+    // An answer reaches the page only if the request is still open.
+    site.answer()
+    expect(await check.response()).toBeNull()
+    if (key !== 'F2') return
+    await expect(page.locator('#panic')).toBeHidden()
+    await expect(button(page)).toHaveCount(0)
+  })
+}
+
+test('an emulator that answers 502 and is then gone offers one explicit reload', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.GatewayExpired)
+  await cross(page, site)
+  await expect(button(page)).toBeVisible()
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 502 })
+  expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
+  await expect(page.locator('#panic')).toBeHidden()
+})
+
+test('an emulator that arrived broken keeps its compile error', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.Corrupt)
+  await cross(page, site)
+  const panic = page.locator('#panic')
+  await expect(panic).toContainText('Kernel panic')
+  await expect(panic).not.toContainText('Could not load')
+  await expect(button(page)).toHaveCount(0)
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 200 })
+  expect(site.requests.some((r) => r.method === 'HEAD' && r.path === site.target)).toBe(false)
+})
+
+test('the bridge proves the update when the check of the emulator fails', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Wasm, Scenario.Isolated)
+  const bridge = site.targets.find((path) => path !== site.emulator)
+  await page.route('**' + site.emulator, (route) =>
+    route.request().method() === 'HEAD' ? route.fulfill({ status: 502 }) : route.continue(),
+  )
+  // The emulator fails first, and its check finds no update.
+  const checked = page.waitForResponse((response) => response.request().method() === 'HEAD')
+  await page.route('**' + bridge, async (route) => {
+    if (route.request().method() !== 'HEAD') await checked
+    await route.continue()
+  })
+  await cross(page, site)
+  await expect(button(page)).toBeVisible()
+  const heads = site.requests.filter((r) => r.method === 'HEAD')
+  expect(heads).toEqual([{ method: 'HEAD', path: bridge!, status: 404 }])
+})
+
+test('the console opens from Wasm files that the server gives no Wasm type', async ({ page }) => {
+  await using site = await switchSite(stages, Target.Emulator, Scenario.Retain)
+  const served: string[] = []
+  await page.route(/\/(?:ghostty-vt|bridge)-[\w-]+\.wasm$/, async (route) => {
+    const response = await route.fetch()
+    served.push(new URL(route.request().url()).pathname)
+    const headers = { ...response.headers(), 'content-type': 'application/octet-stream' }
+    await route.fulfill({ response, headers })
+  })
+  await cross(page, site)
+  await ready(page)
+  expect(served).toHaveLength(2)
+  expect(new Set(served).size).toBe(2)
 })
 
 test('a stalled session import cannot hide a console failure', async ({ page }) => {

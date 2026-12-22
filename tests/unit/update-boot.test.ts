@@ -4,8 +4,9 @@ import { FailedLoad, SystemLoad } from '../../src/session/load'
 import { Phase, Remedy } from '../../src/session/state'
 import { fixture, joining, RELOAD } from './fixture'
 
-function missing() {
+function missing(late?: Promise<boolean>) {
   const h = fixture()
+  const signals: AbortSignal[] = []
   const original = new TypeError('Network import failed')
   const check = Promise.withResolvers<boolean>()
   const disposed = Promise.withResolvers<void>()
@@ -17,10 +18,11 @@ function missing() {
   }
   h.session.observeLoad = async (owner, run, signal) => {
     if (owner !== SystemLoad.Network) return run()
+    signals.push(signal)
     signal.addEventListener('abort', () => check.resolve(false), { once: true })
-    throw new FailedLoad(original, check.promise)
+    throw new FailedLoad(original, check.promise, late)
   }
-  return { ...h, check, disposed: disposed.promise }
+  return { ...h, signals, check, disposed: disposed.promise }
 }
 
 test('cleanup starts before a late link and a repeated rejection is reported once', async () => {
@@ -126,4 +128,45 @@ test('another leader superseding a stalled probe cannot inherit the failed boot'
   expect(h.session.state.remedy).toBeUndefined()
   await h.session.close()
   expect(h.events).not.toContain(RELOAD)
+})
+
+/** The boot has failed and says so, while the check of its file goes on. */
+async function failedWhileChecking() {
+  const late = Promise.withResolvers<boolean>()
+  const h = missing(late.promise)
+  h.check.resolve(false)
+  await h.session.open()
+  expect(h.session.state.phase).toBe(Phase.Failed)
+  expect(h.session.state.remedy).not.toBe(Remedy.Reload)
+  const prove = async () => {
+    late.resolve(true)
+    await Bun.sleep(0)
+  }
+  return { ...h, prove }
+}
+
+test('a late proof adds the reload to a failure already shown', async () => {
+  const h = await failedWhileChecking()
+  const { message } = h.session.state
+  await h.prove()
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Reload, message })
+  await h.session.close()
+})
+
+test('the next boot and a close cancel the check, and its answer changes nothing', async () => {
+  const retried = await failedWhileChecking()
+  expect(retried.signals[0]?.aborted).toBe(false)
+  retried.session.observeLoad = undefined
+  await retried.session.open()
+  expect(retried.signals[0]?.aborted).toBe(true)
+  const next = retried.session.state
+  await retried.prove()
+  expect(retried.session.state).toBe(next)
+  await retried.session.close()
+
+  const closed = await failedWhileChecking()
+  await closed.session.close()
+  expect(closed.signals[0]?.aborted).toBe(true)
+  await closed.prove()
+  expect(closed.session.state.phase).toBe(Phase.Closed)
 })

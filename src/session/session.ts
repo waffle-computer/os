@@ -52,19 +52,21 @@ import { PresenceMembership } from './presence-membership'
 import type { Provisioner } from './provision'
 import { diagnostic, loggable, observeRetirement } from './retirement'
 import {
+  abandonedFailure,
   BOOT_FAILED,
   BootMode,
   CLOSE_FAILED,
   ERASE_FAILED_MESSAGE,
   ERASED_MESSAGE,
   ERASING_MESSAGE,
+  lateReload,
   offlineSupersededFailure,
   OWNERSHIP_LOST_MESSAGE,
   RELOADING_MESSAGE,
   replaceHomeFailureState,
   RESET_CLOSED,
   RESTART_MESSAGE,
-  RETRIED_ONCE,
+  secondTry,
   SETTLED,
   UNOPENED,
   type BootPlan,
@@ -1170,22 +1172,7 @@ export class Session {
     const retained =
       !free || this.platform.runtimeAvailability().state !== RuntimeAvailabilityState.Free
     if (retained || attempt.signal.aborted) {
-      // Presence distinguishes an abandoned opening from an ended one. Keep the diagnostics
-      // until then, without scheduling an automatic recovery or offering an update.
-      const cause = diagnostic(error)
-      const browser = failedFields(error).detail
-      const detail = sentences(
-        cause,
-        browser === cause ? undefined : browser,
-        loss?.message,
-        disposeFailure,
-      )
-      const remedy = retained ? Remedy.Unavailable : Remedy.Retry
-      const fields =
-        !retained && loss?.reason === OwnerLossReason.StorageLost
-          ? lossFailure({ reason: loss.reason, message: loss.message }, false)
-          : { remedy }
-      this.failed = { phase: Phase.Failed, ...fields, detail }
+      this.failed = abandonedFailure(error, { loss, failure: disposeFailure }, retained)
       return
     }
     if (loss) {
@@ -1197,20 +1184,34 @@ export class Session {
       return
     }
     const fields = failedFields(error)
-    const { retried = [] } = plan
-    const { code } = fields
-    const again = code && !retried.includes(code) ? RETRIED_ONCE[code] : undefined
-    if (code && again && !disposeFailure) {
+    const again = disposeFailure ? undefined : secondTry(plan, fields.code)
+    if (again) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
-      this.retry = { ...plan, retried: retried.concat(code) }
-      this.publish({ phase: Phase.Booting, message: again })
+      this.retry = again.plan
+      this.publish({ phase: Phase.Booting, message: again.message })
       return
     }
     // Presence decides when this shows: once it ends, unless it goes on because the page hid
     // mid-start or another tab leads.
     const message = sentences(fields.message, disposeFailure)
-    const remedy = verified && !code && !plan.pinned ? Remedy.Reload : fields.remedy
+    const updatable = !fields.code && !plan.pinned
+    const remedy = verified && updatable ? Remedy.Reload : fields.remedy
     this.failed = { phase: Phase.Failed, ...fields, message, remedy }
+    if (load && updatable && !verified) void this.offerLateReload(load.late, this.failed, current)
+  }
+
+  /** The check can prove an update after the failure is shown, until something replaces it. */
+  private async offerLateReload(
+    late: Promise<boolean>,
+    failed: State,
+    current: () => boolean | undefined,
+  ): Promise<void> {
+    if (!(await late) || !current()) return
+    const waiting = this.failed === failed
+    const state = lateReload(waiting ? failed : this.state, failed)
+    if (!state) return
+    if (waiting) this.failed = state
+    else this.publish(state)
   }
 
   /**

@@ -1,6 +1,6 @@
 import { BOOT_ABORT, MAIN_STARTED } from '../../scripts/update-contract'
 import { offerReload } from './panic'
-import { changed, DEADLINE_MS, documentId } from './verify'
+import { changed, CHECK_LIMIT_MS, documentId } from './verify'
 
 const controller = new AbortController()
 const { signal } = controller
@@ -28,7 +28,8 @@ function failed(event: Event): void {
 async function checkEntry(entry: HTMLScriptElement): Promise<void> {
   const id = documentId()
   if (!id) return
-  const stop = AbortSignal.any([signal, AbortSignal.timeout(DEADLINE_MS)])
+  // Nothing else is shown for a missing entry, so there is no failure to hold back.
+  const stop = AbortSignal.any([signal, AbortSignal.timeout(CHECK_LIMIT_MS)])
   if (!(await changed(entry.src, id, stop))) return
   const show = () => {
     window.dispatchEvent(new Event(BOOT_ABORT))

@@ -1,11 +1,16 @@
-import { VfsErrorCode, type RuntimeSupport } from '@waffle-os/runtime'
+import {
+  type OwnerLoss,
+  OwnerLossReason,
+  type RuntimeSupport,
+  VfsErrorCode,
+} from '@waffle-os/runtime'
 import type { joinWorkspace, WorkspacesApi } from '@waffle-os/runtime/workspaces'
 import type { RuntimeFactory } from './attempt'
 import type { Image, Manifest } from './catalog'
 import { diagnostic } from './retirement'
 import type { SiteData } from './site-data'
 import { Phase, Remedy, type State } from './state'
-import { describe, sentences } from './storage'
+import { describe, failure as failureFields, lossFailure, sentences } from './storage'
 
 export interface Platform extends RuntimeFactory {
   image: Image
@@ -21,7 +26,7 @@ export interface HostConfirmationPort {
 }
 
 /** Join presence once more for each storage error that can clear on the next start. */
-export const RETRIED_ONCE: Partial<Record<VfsErrorCode, string>> = {
+const RETRIED_ONCE: Partial<Record<VfsErrorCode, string>> = {
   [VfsErrorCode.StorageHandoffTimeout]:
     'A closing tab or worker still holds Waffle OS storage. Retrying once.',
   [VfsErrorCode.StorageRestartRequired]:
@@ -63,6 +68,16 @@ export interface BootPlan {
 /** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
 export const SETTLED: readonly Phase[] = [Phase.Ready, Phase.Following, Phase.Failed, Phase.Closed]
 
+/** The plan and message of one more try, when `plan` failed with an error that can clear. */
+export function secondTry(
+  plan: BootPlan,
+  code: VfsErrorCode | undefined,
+): { readonly plan: BootPlan; readonly message: string } | undefined {
+  const { retried = [] } = plan
+  const message = code && !retried.includes(code) ? RETRIED_ONCE[code] : undefined
+  if (code && message) return { plan: { ...plan, retried: retried.concat(code) }, message }
+}
+
 export function offlineSupersededFailure(message: string, failure?: string): State {
   return {
     phase: Phase.Failed,
@@ -84,4 +99,38 @@ export function replaceHomeFailureState(error: unknown): State {
       'Confirm reset to retry.',
     ),
   }
+}
+
+/** What an ended attempt left: a loss its runtime reported, and what its teardown said. */
+interface Outcome {
+  readonly loss?: OwnerLoss
+  readonly failure?: string
+}
+
+/**
+ * The end of a start that was given up, or whose runtime is still `retained`. Presence
+ * distinguishes an abandoned opening from an ended one. Keep the diagnostics until then, without
+ * scheduling an automatic recovery or offering an update.
+ */
+export function abandonedFailure(error: unknown, outcome: Outcome, retained: boolean): State {
+  const { loss } = outcome
+  const cause = diagnostic(error)
+  const browser = failureFields(error).detail
+  const detail = sentences(
+    cause,
+    browser === cause ? undefined : browser,
+    loss?.message,
+    outcome.failure,
+  )
+  if (retained) return { phase: Phase.Failed, remedy: Remedy.Unavailable, detail }
+  if (loss?.reason !== OwnerLossReason.StorageLost)
+    return { phase: Phase.Failed, remedy: Remedy.Retry, detail }
+  const fields = lossFailure({ reason: loss.reason, message: loss.message }, false)
+  return { phase: Phase.Failed, ...fields, detail }
+}
+
+/** `shown` with a reload to offer, if it is still the failure that `failed` led to. */
+export function lateReload(shown: State, failed: State): State | undefined {
+  if (shown.phase !== Phase.Failed || shown.closing || shown.remedy !== failed.remedy) return
+  return { ...shown, remedy: Remedy.Reload }
 }

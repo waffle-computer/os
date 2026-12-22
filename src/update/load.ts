@@ -1,10 +1,20 @@
 import { FailedLoad } from '../session/load'
 import { META_PREFIX, type Owner } from '../../scripts/update-contract'
-import { assetPath, changed, DEADLINE_MS, documentId } from './verify'
+import { AssetLoadError } from '../terminal/asset'
+import { assetPath, changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId } from './verify'
+
+/** `answer`, or false when it takes longer than `ms`. */
+function within(answer: Promise<boolean>, ms: number): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const timer = setTimeout(() => resolve(false), ms)
+  void answer.then(resolve)
+  return promise.finally(() => clearTimeout(timer))
+}
 
 /**
  * One Vite loader. The original rejection identifies the operation. Only a failed required
- * LINK identifies a URL. Either may arrive first, including while Session is disposing.
+ * LINK, or a failed download that the rejection carries, identifies a file. A link may fail before or after
+ * the rejection, including while Session is disposing.
  */
 export class LoadEvidence {
   readonly #payloads = new Set<unknown>()
@@ -51,19 +61,35 @@ export class LoadEvidence {
     this.#end.abort()
   }
 
-  verify(error: unknown): Promise<boolean> | undefined {
-    if (this.signal.aborted || !this.#payloads.has(error)) {
+  /** `downloads` settle with the paths of the files that `error` itself says did not arrive. */
+  verify(
+    error: unknown,
+    downloads: readonly Promise<string | undefined>[] = [],
+  ): Promise<boolean> | undefined {
+    if (this.signal.aborted || (!downloads.length && !this.#payloads.has(error))) {
       this.close()
       return
     }
+    if (downloads.length) void this.#checkDownloads(downloads)
+    else this.#checkLinks()
+    return within(this.#result.promise, CHECK_LIMIT_MS).finally(() => this.close())
+  }
+
+  /** One missing file proves the update. Nothing does once all of them are accounted for. */
+  async #checkDownloads(downloads: readonly Promise<string | undefined>[]): Promise<void> {
+    const checks = downloads.map(async (download) => {
+      const path = await download
+      if (this.signal.aborted || !path || !this.required.has(path)) return
+      if (await this.probe(path, this.signal)) this.#result.resolve(true)
+    })
+    await Promise.all(checks)
+    this.#result.resolve(false)
+  }
+
+  #checkLinks(): void {
     this.#checking = true
     this.#payloads.clear()
-    const timer = setTimeout(() => this.close(), DEADLINE_MS)
     for (const path of this.#failed) this.#check(path)
-    return this.#result.promise.finally(() => {
-      clearTimeout(timer)
-      this.close()
-    })
   }
 }
 
@@ -92,6 +118,15 @@ function observe(owner: Owner, signal?: AbortSignal) {
   return evidence
 }
 
+/** The files that `error` says did not arrive, as paths of this build. */
+function failedDownloads(error: unknown): readonly Promise<string | undefined>[] {
+  if (!(error instanceof AssetLoadError)) return []
+  const { origin } = location
+  return error.failedDownloads.map((download) =>
+    download.then((url) => (url === undefined ? undefined : assetPath(url, origin))),
+  )
+}
+
 export async function requiredLoad<T>(
   owner: Owner,
   load: () => Promise<T>,
@@ -103,8 +138,8 @@ export async function requiredLoad<T>(
     evidence?.close()
     return value
   } catch (error) {
-    const verified = evidence?.verify(error)
-    if (verified) throw new FailedLoad(error, verified)
-    throw error
+    const checked = evidence?.verify(error, failedDownloads(error))
+    if (!evidence || !checked) throw error
+    throw new FailedLoad(error, within(checked, DEADLINE_MS), checked, () => evidence.close())
   }
 }

@@ -49,6 +49,37 @@ test('a pending probe cannot replace a newer context failure', async () => {
   expect(offers[0]?.reload).toBeUndefined()
 })
 
+function slowCheck(late: Promise<boolean>) {
+  return async () => {
+    throw new FailedLoad(new Error('Expired'), Promise.resolve(false), late)
+  }
+}
+
+test('a late proof turns Retry into one reload', async () => {
+  const { start, offers, navigations } = setup()
+  const late = Promise.withResolvers<boolean>()
+  await start.open(slowCheck(late.promise))
+  expect(offers.map(({ reload }) => Boolean(reload))).toEqual([false])
+  late.resolve(true)
+  await Bun.sleep(0)
+  expect(offers.map(({ reload }) => Boolean(reload))).toEqual([false, true])
+  expect(offers[1]?.message).toBe('Expired.')
+  offers[1]!.reload!()
+  expect(navigations).toEqual(['reload'])
+})
+
+test('a retry gives up the late proof of the import before it', async () => {
+  const { start, opens, offers } = setup()
+  const late = Promise.withResolvers<boolean>()
+  await start.open(slowCheck(late.promise))
+  const { session } = fixture()
+  await start.open(async () => session)
+  late.resolve(true)
+  await Bun.sleep(0)
+  expect(opens).toEqual([session])
+  expect(offers).toHaveLength(1)
+})
+
 test('a refused pre-session reload supplies a fresh explicit action and invalidates the old one', async () => {
   const { start, offers, navigations } = setup()
   await start.open(async () => {

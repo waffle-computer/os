@@ -18,6 +18,7 @@ export function requiredAssets(dist: string, owner: Owner): readonly string[] {
 /** The order in which a boot runs its loads. Only the boot menu needs the bootloader. */
 const LOAD_ORDER: readonly Owner[] = [
   PageLoad.Desktop,
+  PageLoad.Console,
   PageLoad.Session,
   SystemLoad.Network,
   SystemLoad.Listener,
