@@ -1,13 +1,16 @@
 import { expect, jest, mock, spyOn, test } from 'bun:test'
+import { PageLoad } from '../../scripts/update-contract'
 import { FailedLoad } from '../../src/session/load'
 import type { Session } from '../../src/session/session'
 import { Phase } from '../../src/session/state'
+import { AssetLoadError } from '../../src/terminal/asset'
 import { defaultParts } from '../../src/ui/defaults'
 import { createShellHost, UPDATE_PROOF_LIMIT_MS } from '../../src/ui/page-host'
 import { Recovery, RecoveryBanner } from '../../src/ui/recovery'
 import { SessionStart } from '../../src/ui/session-start'
 import { Terminals } from '../../src/ui/terminals'
 import { ShellMode } from '../../src/wm'
+import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
 import {
   createStubSession,
   desktopPage,
@@ -103,14 +106,17 @@ function startDelayedHost(
     readonly events: string[]
     readonly session: Session
     readonly pendingImport: PromiseWithResolvers<Session>
+    readonly signal: AbortSignal
   }) => Promise<Session>,
+  consoleFiles: readonly string[] = [],
 ) {
   const events: string[] = []
   const page = desktopPage()
+  if (consoleFiles.length) markBuiltPage(PageLoad.Console, consoleFiles)
   const session = createTrackedSession(events)
   const consoleGate = delayedConsole(events)
   const pendingImport = Promise.withResolvers<Session>()
-  const loadSpy = spySessionLoad(() => load({ events, session, pendingImport }))
+  const loadSpy = spySessionLoad((signal) => load({ events, session, pendingImport, signal }))
   const host = createShellHost({ roots: page.roots, mode: ShellMode.Console })
   host.attach(page.slots, defaultParts)
   const starting = host.start()
@@ -360,6 +366,203 @@ test('a console that fails before an expired import still leads to Reload', asyn
     }
   })
 })
+
+function missingConsoleFile(verified: Promise<boolean>, late?: Promise<boolean>) {
+  return new FailedLoad(new Error('Ghostty download failed'), verified, late)
+}
+
+test("the console's own missing file leads to one Reload without the session", async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)
+    const offered = spyOn(Recovery.prototype, 'updated')
+    try {
+      ctx.consoleGate.reject(missingConsoleFile(Promise.resolve(true)))
+      await ctx.starting
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+      expect(offered).toHaveBeenCalledTimes(1)
+      expect(offered.mock.calls[0]?.[0]).toContain('Ghostty download failed')
+
+      const stale = new Error('Stale bundle chunk')
+      ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(true)))
+      await Bun.sleep(0)
+      expect(offered).toHaveBeenCalledTimes(1)
+      expect(ctx.host.signal.aborted).toBe(false)
+    } finally {
+      offered.mockRestore()
+      await ctx.cleanup()
+    }
+  })
+})
+
+const EMULATOR = '/assets/ghostty-vt-ejKoQTsH.wasm'
+
+/** The console's emulator did not arrive. Its check is held until `answer`. */
+function startWithMissingEmulator(load: Parameters<typeof startDelayedHost>[0]) {
+  const ctx = startDelayedHost(load, [EMULATOR])
+  const url = location.origin + EMULATOR
+  const reply = Promise.withResolvers<Response>()
+  const checks: (AbortSignal | null | undefined)[] = []
+  const request = spyOn(globalThis, 'fetch').mockImplementation(
+    fakeFetch((_url, init) => {
+      checks.push(init.signal)
+      return reply.promise
+    }),
+  )
+  return {
+    ...ctx,
+    checks,
+    fail: () =>
+      ctx.consoleGate.reject(
+        new AssetLoadError(new Error('Emulator download failed'), [Promise.resolve(url)]),
+      ),
+    answer: () => reply.resolve(missingFrom(url)),
+    async cleanup() {
+      reply.resolve(new Response(null, { status: 503 }))
+      await ctx.cleanup()
+      request.mockRestore()
+    },
+  }
+}
+
+/** The host gives up on the check for now, and hands the failure over with it. */
+async function takeFailedStart({
+  host,
+  starting,
+}: Pick<ReturnType<typeof startDelayedHost>, 'host' | 'starting'>) {
+  const failure = await starting.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  const failed = host.takeFailedStart()
+  if (!failed) throw new Error('The host kept no failure')
+  expect(failed.error).toBe(failure)
+  expect(host.takeFailedStart()).toBeUndefined()
+  return failed
+}
+
+function missingSession(late: Promise<boolean>) {
+  return new FailedLoad(new Error('Stale bundle chunk'), Promise.resolve(false), late)
+}
+
+test.each(['session', 'console'] as const)(
+  'the check of the %s outlives a failed start until the failure is taken down',
+  async (proof) => {
+    await withUnhandledGuard(async () => {
+      const session = Promise.withResolvers<boolean>()
+      const console = Promise.withResolvers<boolean>()
+      const imports: AbortSignal[] = []
+      const ctx = startDelayedHost(async ({ signal }) => {
+        imports.push(signal)
+        throw missingSession(session.promise)
+      })
+      try {
+        await Bun.sleep(0)
+        ctx.consoleGate.reject(missingConsoleFile(Promise.resolve(false), console.promise))
+        const failed = await takeFailedStart(ctx)
+        await ctx.host.shutdown()
+        expect(String(failed.error)).toContain('Ghostty download failed')
+        expect(imports[0]?.aborted).toBe(false)
+        const checks = { session, console }
+        checks[proof].resolve(true)
+        expect(await failed.late).toBe(true)
+        failed.stop()
+        expect(imports[0]?.aborted).toBe(true)
+        expectNeverConnected(ctx)
+      } finally {
+        session.resolve(false)
+        console.resolve(false)
+        await ctx.cleanup()
+      }
+    })
+  },
+)
+
+test('an import that failed just before the limit is still checked', async () => {
+  await withUnhandledGuard(async () => {
+    const verified = Promise.withResolvers<boolean>()
+    const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)
+    try {
+      jest.useFakeTimers()
+      ctx.consoleGate.reject(new Error('Ghostty init failed'))
+      await flushMicrotasks()
+      jest.advanceTimersByTime(UPDATE_PROOF_LIMIT_MS - 1)
+      ctx.pendingImport.reject(new FailedLoad(new Error('Stale bundle chunk'), verified.promise))
+      await flushMicrotasks()
+      jest.advanceTimersByTime(1)
+      await flushMicrotasks()
+      expect(ctx.host.signal.aborted).toBe(false)
+      verified.resolve(true)
+      await ctx.starting
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+    } finally {
+      jest.useRealTimers()
+      verified.resolve(false)
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('shutdown cancels the check of the console', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startWithMissingEmulator(async ({ session }) => session)
+    try {
+      ctx.fail()
+      await Bun.sleep(0)
+      expect(ctx.checks.map((check) => check?.aborted)).toEqual([false])
+      await Promise.all([ctx.host.shutdown(), ctx.starting])
+      expect(ctx.checks.map((check) => check?.aborted)).toEqual([true])
+      ctx.answer()
+      await Bun.sleep(0)
+      expect(ctx.page.button()).toBeUndefined()
+      expectNeverConnected(ctx)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('shutdown cancels the checks of a failed start that nobody took', async () => {
+  await withUnhandledGuard(async () => {
+    const imports: AbortSignal[] = []
+    const ctx = startDelayedHost(async ({ signal }) => {
+      imports.push(signal)
+      throw missingSession(new Promise(() => {}))
+    })
+    try {
+      ctx.consoleGate.reject(new Error('Ghostty init failed'))
+      await ctx.starting.catch(() => {})
+      expect(imports[0]?.aborted).toBe(false)
+      await ctx.host.shutdown()
+      expect(imports[0]?.aborted).toBe(true)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test.each([true, false])(
+  'the wait for an update leaves no timer behind when it ends early (updated=%s)',
+  async (updated) => {
+    await withUnhandledGuard(async () => {
+      const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)
+      const settled = ctx.starting.catch(() => {})
+      try {
+        jest.useFakeTimers()
+        const idle = jest.getTimerCount()
+        ctx.consoleGate.reject(new Error('Ghostty init failed'))
+        await flushMicrotasks()
+        expect(jest.getTimerCount()).toBe(idle + 1)
+        const stale = new Error('Stale bundle chunk')
+        ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(updated)))
+        await settled
+        expect(jest.getTimerCount()).toBe(idle)
+      } finally {
+        jest.useRealTimers()
+        await ctx.cleanup()
+      }
+    })
+  },
+)
 
 test('a stalled import cannot hide a console failure or replace its recovery', async () => {
   await withUnhandledGuard(async () => {

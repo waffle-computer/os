@@ -358,6 +358,7 @@ export function createResetController(options: ResetControllerOptions): ResetCon
       if (!subView.signal.aborted) options.onStaleLoad?.(describe(cause.error))
       return null
     }
+    if (cause instanceof FailedLoad) cause.stop()
     const error = cause instanceof FailedLoad ? cause.error : cause
     inFlight = false
     publish({ stage: ResetStage.Failed, message: describe(error) })

@@ -24,8 +24,14 @@ const STYLESHEETS = new Map([
   [asset('mode'), asset('mode', 'css')],
 ])
 
+/** Every renderer has the same name, and which one opens depends on the browser. */
+const RENDERERS = files
+  .filter((file) => /^(?:renderer|fallback)-[\w-]{8}\.js$/.test(file))
+  .map((file) => '/assets/' + file)
+const EMULATOR = [asset('ghostty-vt', 'wasm'), asset('bridge', 'wasm')]
+
 function collectGraph(roots: readonly string[], seen: Set<string>) {
-  const pending = roots.map((root) => asset(root))
+  const pending = Array.from(roots)
   const expected = new Set<string>()
   while (pending.length) {
     const path = pending.pop()!
@@ -34,6 +40,7 @@ function collectGraph(roots: readonly string[], seen: Set<string>) {
     expected.add(path)
     const css = STYLESHEETS.get(path)
     if (css) expected.add(css)
+    if (!path.endsWith('.js')) continue
     const code = readFileSync('dist' + path, 'utf8')
     pending.push(...staticImports(path, code))
   }
@@ -48,29 +55,29 @@ test('the inline recovery runs before the emitted entry and the raw document has
 
 test('each loader lists only its new static graph and stylesheet for its DAG dominators', () => {
   const indexEntry = asset('index')
-  const independent = [
-    [PageLoad.Bootloader, ['bootloader']],
-    [PageLoad.Desktop, ['desktop']],
+  expect(RENDERERS).toHaveLength(5)
+  const named = (...stems: readonly string[]) => stems.map((stem) => asset(stem))
+  const chains = [
+    [[PageLoad.Bootloader, named('bootloader')]],
+    [
+      [PageLoad.Desktop, named('desktop')],
+      [PageLoad.Console, RENDERERS.concat(EMULATOR)],
+    ],
+    [
+      [PageLoad.Session, named('browser')],
+      [SystemLoad.Network, named('runtime')],
+      [SystemLoad.Listener, named('dns-forwarder', 'local-listener')],
+      [SystemLoad.Boot, named('boot-system', 'process-broker', 'supervisor')],
+    ],
   ] as const
-  for (const [owner, roots] of independent) {
-    const urls = graph(owner)
-    const expected = collectGraph(roots, new Set([indexEntry]))
-    expect(urls).toHaveLength(expected.size)
-    expect(new Set(urls)).toEqual(expected)
-  }
-
-  const sessionSeen = new Set([indexEntry])
-  const sessionChain = [
-    [PageLoad.Session, ['browser']],
-    [SystemLoad.Network, ['runtime']],
-    [SystemLoad.Listener, ['dns-forwarder', 'local-listener']],
-    [SystemLoad.Boot, ['boot-system', 'process-broker', 'supervisor']],
-  ] as const
-  for (const [owner, roots] of sessionChain) {
-    const urls = graph(owner)
-    const expected = collectGraph(roots, sessionSeen)
-    expect(urls).toHaveLength(expected.size)
-    expect(new Set(urls)).toEqual(expected)
+  for (const chain of chains) {
+    const seen = new Set([indexEntry])
+    for (const [owner, roots] of chain) {
+      const urls = graph(owner)
+      const expected = collectGraph(roots, seen)
+      expect(urls).toHaveLength(expected.size)
+      expect(new Set(urls)).toEqual(expected)
+    }
   }
 
   const [network] = graph(SystemLoad.Network)

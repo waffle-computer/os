@@ -7,6 +7,7 @@ const origin = 'https://os.example'
 const target = '/assets/runtime-C1XgUV7c.js'
 const dependency = '/assets/outbound-qL2EIY3X.js'
 const unrelated = '/assets/wafflify-a-b_cDEF.js'
+const emulator = '/assets/ghostty-vt-ejKoQTsH.wasm'
 const original = new TypeError('Importing a module script failed.')
 const a = 'a'.repeat(64)
 const b = 'b'.repeat(64)
@@ -16,7 +17,7 @@ function setup() {
   const answer = Promise.withResolvers<boolean>()
   const checks: string[] = []
   const evidence = new LoadEvidence(
-    new Set([target, dependency]),
+    new Set([target, dependency, emulator]),
     (path) => {
       checks.push(path)
       return answer.promise
@@ -78,8 +79,44 @@ test('replacement cancels a stalled HEAD and no later observation can revive it'
   expect(checks).toEqual([target])
 })
 
+for (const updated of [true, false]) {
+  test(`a failed download is settled by its own file alone (updated=${updated})`, async () => {
+    const { evidence, checks, answer } = setup()
+    evidence.link(target, false)
+    const result = evidence.verify(new Error('HTTP 404'), [Promise.resolve(emulator)])
+    evidence.link(dependency, false)
+    await Promise.resolve()
+    expect(checks).toEqual([emulator])
+    answer.resolve(updated)
+    expect(await result).toBe(updated)
+    expect(evidence.signal.aborted).toBe(true)
+  })
+}
+
+test('either of two failed downloads can prove the update', async () => {
+  const bridge = Promise.withResolvers<string>()
+  const checks: string[] = []
+  const evidence = new LoadEvidence(new Set([emulator, target]), async (path) => {
+    checks.push(path)
+    return path === target
+  })
+  const result = evidence.verify(new Error('HTTP 404'), [Promise.resolve(emulator), bridge.promise])
+  await Bun.sleep(0)
+  expect(checks).toEqual([emulator])
+  bridge.resolve(target)
+  expect(await result).toBe(true)
+  expect(checks).toEqual([emulator, target])
+})
+
+test('files that arrived or belong to another load prove nothing', async () => {
+  const { evidence, checks } = setup()
+  const downloads = [Promise.resolve(undefined), Promise.resolve(unrelated)]
+  expect(await evidence.verify(new Error('Bad magic number'), downloads)).toBe(false)
+  expect(checks).toEqual([])
+})
+
 test('only a literal local hashed module or stylesheet is eligible', () => {
-  for (const path of [target, unrelated, '/assets/desktop-DMLdVLkb.css'])
+  for (const path of [target, unrelated, emulator, '/assets/desktop-DMLdVLkb.css'])
     expect(assetPath(origin + path, origin)).toBe(path)
   for (const url of [
     'https://user:pw@os.example' + target,
@@ -91,7 +128,8 @@ test('only a literal local hashed module or stylesheet is eligible', () => {
     origin + '/assets/x-C1XgUV7c.js%3f',
     origin + '/demos/unit-12345678.js',
     origin + '/assets/worker.js',
-    origin + '/assets/program-12345678.wasm',
+    origin + '/assets/program.wasm',
+    origin + '/assets/program-12345678.woff2',
     origin + '/assets/x-12345678.js.br',
   ])
     expect(assetPath(url, origin)).toBeUndefined()

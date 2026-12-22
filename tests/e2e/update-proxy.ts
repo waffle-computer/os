@@ -10,7 +10,8 @@ import {
 import { once } from 'node:events'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { loaderAssets, networkDependency, wafflifyLoader } from '../required-assets'
+import { PageLoad } from '../../scripts/update-contract'
+import { loaderAssets, networkDependency, requiredAssets, wafflifyLoader } from '../required-assets'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
 
@@ -53,20 +54,45 @@ export const Scenario = {
   Live: 'live',
   Ignore: 'ignore',
   Isolated: 'isolated',
-  /** The console's emulator is gone too, and the page learns that before it hears about the target. */
+  /** The console's emulator cannot load, and the page learns that before it hears about the target. */
   ConsoleFirst: 'console-first',
+  /** Only the target expires, and the answer to the page's check of it waits. */
+  SlowCheck: 'slow-check',
+  /** As above, and the console fails on an emulator that is still there. */
+  SlowSession: 'slow-session',
+  /** The target answers 502 before it turns out to be gone. */
+  GatewayExpired: 'gateway-expired',
+  /** The target arrives broken, and is gone after that. */
+  Corrupt: 'corrupt',
 } as const
 export type Scenario = (typeof Scenario)[keyof typeof Scenario]
 type Stages = Awaited<ReturnType<typeof startServers>>
 const STATUS = { ok: 200, gateway: 502 }
 const PREFIX = '/assets/'
 const HEAD = 'HEAD'
-const EMULATOR = /^ghostty-vt-[\w-]{8}\.wasm$/
 const REQUEST_CAP_MS = 90_000
 /** Files whose names the bundler picks. Every other target is found by the name of its file. */
-export const Target = { Wafflify: 'wafflify', NetworkDependency: 'network dependency' } as const
+export const Target = {
+  Wafflify: 'wafflify',
+  NetworkDependency: 'network dependency',
+  Emulator: 'emulator',
+  Bridge: 'bridge',
+  /** The emulator and its bridge. */
+  Wasm: 'wasm',
+  /** Every renderer. Which one opens depends on the browser. */
+  Renderers: 'renderers',
+} as const
+
+function assets(root: string, name: string): readonly string[] {
+  if (name === Target.Wasm) return [asset(root, Target.Emulator), asset(root, Target.Bridge)]
+  if (name !== Target.Renderers) return [asset(root, name)]
+  const files = requiredAssets(join(root, 'a/dist'), PageLoad.Console)
+  return files.filter((path) => path.endsWith('.js'))
+}
 
 function asset(root: string, name: string) {
+  if (name === Target.Emulator) return consoleWasm(root, 'ghostty-vt')
+  if (name === Target.Bridge) return consoleWasm(root, 'bridge')
   if (name === Target.Wafflify) return wafflifyLoader(join(root, 'a/dist'))
   if (name === Target.NetworkDependency) return networkDependency(join(root, 'a/dist'))
   const ext = name === 'style' ? 'css' : 'js'
@@ -79,11 +105,12 @@ function asset(root: string, name: string) {
   return PREFIX + matches[0]
 }
 
-/** The console's emulator, which the page downloads while it imports the session. */
-function emulatorAsset(root: string) {
-  const matches = readdirSync(join(root, 'a/dist/assets')).filter((file) => EMULATOR.test(file))
-  assert.equal(matches.length, 1, 'emulator')
-  return PREFIX + matches[0]
+/** The console's Wasm files, which the page downloads while it imports the session. */
+function consoleWasm(root: string, stem: string) {
+  const files = requiredAssets(join(root, 'a/dist'), PageLoad.Console)
+  const file = files.find((path) => path.startsWith(`${PREFIX}${stem}-`) && path.endsWith('.wasm'))
+  assert(file, stem)
+  return file
 }
 
 function evaluate(path: string) {
@@ -125,7 +152,7 @@ async function interrupt(
   for await (const chunk of upstream) chunks.push(chunk as Buffer)
   const content = Buffer.concat(chunks)
   reply.writeHead(STATUS.ok, {
-    'content-type': 'text/javascript',
+    'content-type': upstream.headers['content-type'],
     'content-length': content.length,
   })
   reply.write(content.subarray(0, content.length / 2))
@@ -140,14 +167,25 @@ export async function switchSite(
   scenario: Scenario = Scenario.Expire,
 ) {
   const { root, origins } = stages
-  const target = asset(root, name)
+  const targets = assets(root, name)
+  const [target = ''] = targets
+  assert(target, name)
   if (scenario !== Scenario.Live) {
     const next = readdirSync(join(root, 'b/dist/assets'))
-    assert(!next.includes(target.slice(PREFIX.length)), `Unchanged test target: ${target}`)
+    const unchanged = targets.filter((path) => next.includes(path.slice(PREFIX.length)))
+    assert.deepEqual(unchanged, [], 'Unchanged test targets')
   }
   const network = asset(root, 'runtime')
-  const emulator = emulatorAsset(root)
+  const emulator = consoleWasm(root, 'ghostty-vt')
   const consoleFirst = scenario === Scenario.ConsoleFirst
+  const slowSession = scenario === Scenario.SlowSession
+  const slowCheck = slowSession || scenario === Scenario.SlowCheck
+  const isolated =
+    slowCheck ||
+    scenario === Scenario.Isolated ||
+    scenario === Scenario.GatewayExpired ||
+    scenario === Scenario.Corrupt
+  const refused = scenario === Scenario.Gateway || scenario === Scenario.GatewayExpired
   const live = scenario === Scenario.Live
   const old = live ? origins.b : origins.a
   const retained = [Scenario.Retain, Scenario.Gateway, Scenario.Interrupted].some(
@@ -161,7 +199,7 @@ export async function switchSite(
   const arrived = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
-  if (!consoleFirst) answered.resolve()
+  if (!consoleFirst && !slowCheck) answered.resolve()
   const wait = () => {
     arrived.resolve()
     return released.promise
@@ -171,28 +209,40 @@ export async function switchSite(
     const method = request.method
     const document = path.startsWith('/?') || path === '/'
     if (document) documents++
-    const hit = live ? /(?:first|second)-live-/.test(path) : path === target
+    const hit = live ? /(?:first|second)-live-/.test(path) : targets.includes(path)
     const stale = scenario === Scenario.Stale && documents === 2
     const before = !switched || (stale && !hit)
     const replace = scenario === Scenario.Evaluate && path === network && before
     const ignore = scenario === Scenario.Ignore && document && before
     const cut = hit && scenario === Scenario.Interrupted && method !== HEAD
-    const gateway = hit && scenario === Scenario.Gateway && method !== HEAD
+    const emulatorFails = (consoleFirst || slowSession) && path === emulator
+    const gateway = (emulatorFails || (hit && refused)) && method !== HEAD
+    const corrupt = hit && scenario === Scenario.Corrupt && method !== HEAD
     if (hit && !cut && !switched) await wait()
-    if (consoleFirst && path === emulator) await released.promise
-    if (hit) await answered.promise
+    if (emulatorFails) await released.promise
+    if (hit && (!slowCheck || method === HEAD)) await answered.promise
     // In the isolated cases only the required target expires. Other cold edges still work.
-    const isolate = scenario === Scenario.Isolated && documents === 1
-    const useOld = cut || !switched || (!hit && (stale || isolate || scenario === Scenario.Ignore))
+    const isolate = isolated && documents === 1
+    const useOld =
+      cut ||
+      emulatorFails ||
+      !switched ||
+      (!hit && (stale || isolate || scenario === Scenario.Ignore))
     const source = useOld ? old : destination
     const headers = { ...request.headers, 'accept-encoding': 'identity' }
     const upstream = forward(source + path, { method, headers }, (reply) => {
-      const status = gateway ? STATUS.gateway : (reply.statusCode ?? STATUS.gateway)
+      const upstreamStatus = corrupt ? STATUS.ok : reply.statusCode
+      const status = gateway ? STATUS.gateway : (upstreamStatus ?? STATUS.gateway)
       requests.push({ method, path, status })
       reply.on('error', () => response.destroy())
       if (gateway) {
         reply.resume()
         response.writeHead(status).end()
+        return
+      }
+      if (corrupt) {
+        reply.resume()
+        response.writeHead(status, { 'content-type': 'application/wasm' }).end('Not Wasm')
         return
       }
       if (cut) return void interrupt(response, reply, wait).catch(() => response.destroy())
@@ -217,12 +267,14 @@ export async function switchSite(
   return {
     origin,
     target,
+    targets,
     loader: loaderAssets(join(root, 'a/dist'), target),
+    console: requiredAssets(join(root, 'a/dist'), PageLoad.Console),
     requests,
     required,
     network,
     emulator,
-    /** In the console-first case, answer the requests for the target. */
+    /** Answer the requests for the target that the console-first and slow-check cases hold. */
     answer: () => answered.resolve(),
     get documents() {
       return documents

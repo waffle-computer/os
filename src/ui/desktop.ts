@@ -112,7 +112,8 @@ export async function desktop(
     await host.start()
     if (!host.signal.aborted) setController(host.controller())
   } catch (error) {
+    const failed = host.takeFailedStart()
     await host.shutdown()
-    throw error
+    throw failed ?? error
   }
 }

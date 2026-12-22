@@ -144,20 +144,29 @@ function showPanic(
   bootloader: HTMLElement | null,
   panic: HTMLElement | null,
   error: unknown,
+  load?: FailedLoad,
 ): void {
   hideBootloader(bootloader)
   if (!panic) return
   const message = `Kernel panic: could not open tty1\n${describe(error)}\n\nPress Enter to retry.`
   const controller = new AbortController()
+  const { signal } = controller
   const retry = () => {
     controller.abort()
     hidePanic(panic)
     void autoBoot(bootloader, panic)
   }
+  // A retry or the boot menu takes the panic down, and the check of its file goes with it.
+  signal.addEventListener('abort', () => load?.stop(), { once: true })
+  void load?.late.then((updated) => {
+    if (!updated || signal.aborted) return
+    controller.abort()
+    abortToReload(bootloader, panic, describe(error))
+  })
   panic.hidden = false
   if (!bootloader) {
     panic.textContent = message
-    bindPanicKeys(panic, retry, undefined, controller.signal)
+    bindPanicKeys(panic, retry, undefined, signal)
     return
   }
   const menuButton = document.createElement('button')
@@ -168,9 +177,9 @@ function showPanic(
     controller.abort()
     void openMenu(bootloader, panic, BootTrigger.Panic)
   }
-  menuButton.addEventListener('click', openBootMenu, { signal: controller.signal })
+  menuButton.addEventListener('click', openBootMenu, { signal })
   panic.replaceChildren(`${message}\n\n`, menuButton)
-  bindPanicKeys(panic, retry, openBootMenu, controller.signal)
+  bindPanicKeys(panic, retry, openBootMenu, signal)
 }
 
 async function handleStartupFailure(
@@ -178,12 +187,15 @@ async function handleStartupFailure(
   panic: HTMLElement | null,
   cause: unknown,
 ): Promise<void> {
-  const error = cause instanceof FailedLoad ? cause.error : cause
-  if (cause instanceof FailedLoad && (await cause.verified)) {
-    abortToReload(bootloader, panic, describe(error))
+  if (!(cause instanceof FailedLoad)) {
+    showPanic(bootloader, panic, cause)
     return
   }
-  showPanic(bootloader, panic, error)
+  if (await cause.verified) {
+    abortToReload(bootloader, panic, describe(cause.error))
+    return
+  }
+  showPanic(bootloader, panic, cause.error, cause)
 }
 
 function prepareMenuLoadingFrame(bootloader: HTMLElement): void {
@@ -231,12 +243,14 @@ async function bootSelectedTarget(
   try {
     ui = await requiredLoad(PageLoad.Desktop, () => import('./ui/desktop'))
   } catch (cause) {
-    if (cause instanceof FailedLoad && (await cause.verified)) {
+    if (!(cause instanceof FailedLoad)) throw cause
+    if (await cause.verified) {
       getHandle()?.dispose()
       abortToReload(bootloader, panic, describe(cause.error))
       return
     }
-    throw cause instanceof FailedLoad ? cause.error : cause
+    cause.stop()
+    throw cause.error
   }
   getHandle()?.dispose()
   hideBootloader(bootloader)

@@ -40,6 +40,7 @@ function waitGate(gate: Promise<void>, signal: AbortSignal): Promise<boolean> {
 export class SessionStart {
   #opening?: AbortController
   #expired = Promise.resolve(false)
+  #check?: Promise<boolean>
 
   /**
    * Whether an update removed the session's files. Settles once the import has loaded, has failed
@@ -47,6 +48,11 @@ export class SessionStart {
    */
   get expired(): Promise<boolean> {
     return this.#expired
+  }
+
+  /** The check of an import that has failed. It goes on until the import is given up. */
+  get check(): Promise<boolean> | undefined {
+    return this.#check
   }
 
   constructor(
@@ -111,6 +117,7 @@ export class SessionStart {
     settleExpired: (expired: boolean) => void,
   ): Promise<void> {
     if (signal.aborted) return
+    if (cause instanceof FailedLoad) this.#check = cause.late
     const error = cause instanceof FailedLoad ? cause.error : cause
     const verified = cause instanceof FailedLoad && (await cause.verified.catch(() => false))
     if (signal.aborted) return
@@ -123,15 +130,27 @@ export class SessionStart {
     if (gate && !(await waitGate(gate, signal))) return
     if (signal.aborted) return
     this.failed(sentences(describe(error), LOAD_HINT))
+    if (cause instanceof FailedLoad) void this.#offerLate(cause, signal)
+  }
+
+  /** Retry gives up this import, and any later answer about it. */
+  async #offerLate({ error, late }: FailedLoad, signal: AbortSignal): Promise<void> {
+    if ((await late) && !signal.aborted) this.#offer(signal, describe(error))
+  }
+
+  /** The console's own files prove the update, so the session is not needed from here. */
+  offerReload(error: unknown): void {
+    this.#offer(this.#replace(), describe(error))
   }
 
   dispose(): void {
     this.#opening?.abort()
     this.#opening = undefined
+    this.#check = undefined
   }
 
   #replace() {
-    this.#opening?.abort()
+    this.dispose()
     this.#opening = new AbortController()
     return this.#opening.signal
   }

@@ -1,8 +1,11 @@
 import { BUILD_HEADER, BUILD_ID_PATTERN, BUILD_META } from '../../scripts/preview-contract'
 
+/** How long a failure is held back while its file is checked. */
 export const DEADLINE_MS = 3_000
+/** How long the check itself may take. Its answer can still replace a failure on the screen. */
+export const CHECK_LIMIT_MS = 30_000
 const MISSING = 404
-const HASHED_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|css)$/
+const HASHED_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|css|wasm)$/
 
 export function documentId(): string | undefined {
   const markers = document.querySelectorAll<HTMLMetaElement>(`meta[name="${BUILD_META}"]`)

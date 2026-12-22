@@ -5,6 +5,14 @@ import { PageLoad, META_PREFIX, type Owner } from './update-contract.ts'
 const SOURCES: Record<Owner, readonly string[]> = {
   [PageLoad.Bootloader]: ['/src/bootloader/bootloader.ts'],
   [PageLoad.Desktop]: ['/src/ui/desktop.ts'],
+  // Which renderer opens depends on the browser, and each one can be the only one that works.
+  [PageLoad.Console]: [
+    '/ghostty-webgpu/dist/render/canvas/renderer.js',
+    '/ghostty-webgpu/dist/render/dom/renderer.js',
+    '/ghostty-webgpu/dist/render/webgl/renderer.js',
+    '/ghostty-webgpu/dist/render/webgpu/renderer.js',
+    '/ghostty-webgpu/dist/render/shared/fallback.js',
+  ],
   [PageLoad.Session]: ['/src/session/browser.ts'],
   [SystemLoad.Network]: ['/@waffle-os/runtime/browser/net/runtime.ts'],
   [SystemLoad.Listener]: [
@@ -19,12 +27,27 @@ const SOURCES: Record<Owner, readonly string[]> = {
   ],
 }
 
-const INDEPENDENT_LOADS: readonly Owner[] = [PageLoad.Bootloader, PageLoad.Desktop]
-const SESSION_CHAIN: readonly Owner[] = [
-  PageLoad.Session,
-  SystemLoad.Network,
-  SystemLoad.Listener,
-  SystemLoad.Boot,
+const RENDER_CODE = '/ghostty-webgpu/dist/render/'
+/** The terminal opens without these: faster drawing, and ligatures, which the page leaves off. */
+const OPTIONAL_RENDER_CODE: readonly string[] = [
+  RENDER_CODE + 'pixels/kernel.js',
+  RENDER_CODE + 'pixels/stamp-target.js',
+  RENDER_CODE + 'shared/ligatures/finder.js',
+]
+
+/** Files a load fetches by URL, by the names their package gives them. */
+const FETCHED: Partial<Record<Owner, readonly string[]>> = {
+  [PageLoad.Console]: ['ghostty-vt.wasm', 'bridge.wasm'],
+}
+
+/**
+ * The page starts these separately. Within one, each load runs after the ones before it, so it lists
+ * only the files they have not loaded.
+ */
+const LOAD_CHAINS: readonly (readonly Owner[])[] = [
+  [PageLoad.Bootloader],
+  [PageLoad.Desktop, PageLoad.Console],
+  [PageLoad.Session, SystemLoad.Network, SystemLoad.Listener, SystemLoad.Boot],
 ]
 
 const LATIN_FONT_ASSET = /^assets\/jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/
@@ -39,6 +62,17 @@ function findEntryChunk(bundle: Rolldown.OutputBundle, source: string): Rolldown
   )
   if (!root) throw new Error(`No lazy entry for ${source}`)
   return root
+}
+
+/** A new version of the terminal can add a renderer, and its file has to be listed too. */
+function checkRenderers(bundle: Rolldown.OutputBundle): void {
+  const known = SOURCES[PageLoad.Console].concat(OPTIONAL_RENDER_CODE)
+  for (const item of Object.values(bundle)) {
+    if (item.type !== 'chunk' || !item.isDynamicEntry) continue
+    const source = item.facadeModuleId
+    if (!source?.includes(RENDER_CODE) || known.some((file) => source.endsWith(file))) continue
+    throw new Error(`Unlisted renderer file: ${source}`)
+  }
 }
 
 /** Follow static edges only. Optional accelerators and other dynamic imports prove nothing. */
@@ -60,14 +94,25 @@ function collectRequiredFiles(
   return Array.from(files)
 }
 
-function requiredFiles(
+function findAsset(bundle: Rolldown.OutputBundle, name: string): string {
+  const asset = Object.values(bundle).find(
+    (item) => item.type === 'asset' && item.names.includes(name),
+  )
+  if (!asset) throw new Error(`No asset for ${name}`)
+  return asset.fileName
+}
+
+function requiredTag(
   bundle: Rolldown.OutputBundle,
-  sources: readonly string[],
+  owner: Owner,
   loaded: Set<string>,
-): string {
-  return collectRequiredFiles(bundle, sources, loaded)
+): HtmlTagDescriptor {
+  const fetched = (FETCHED[owner] ?? []).map((name) => findAsset(bundle, name))
+  const content = collectRequiredFiles(bundle, SOURCES[owner], loaded)
+    .concat(fetched)
     .map((name) => '/' + name)
     .join(' ')
+  return { tag: 'meta', attrs: { name: META_PREFIX + owner, content } }
 }
 
 function findLatinFontAsset(bundle: Rolldown.OutputBundle): string | undefined {
@@ -121,24 +166,12 @@ export function updateRecovery(): Plugin {
     apply: 'build',
     async transformIndexHtml(html, { bundle, chunk }) {
       if (!bundle || !chunk) throw new Error('No entry chunk')
-      // Bootloader, Desktop, and Session each dominate their own static graphs independently;
-      // Network -> Listener -> Boot execute sequentially after Session.
-      const independentTags: HtmlTagDescriptor[] = INDEPENDENT_LOADS.map((owner) => ({
-        tag: 'meta',
-        attrs: {
-          name: META_PREFIX + owner,
-          content: requiredFiles(bundle, SOURCES[owner], new Set([chunk.fileName])),
-        },
-      }))
-      const sessionLoaded = new Set([chunk.fileName])
-      const sessionTags: HtmlTagDescriptor[] = SESSION_CHAIN.map((owner) => ({
-        tag: 'meta',
-        attrs: {
-          name: META_PREFIX + owner,
-          content: requiredFiles(bundle, SOURCES[owner], sessionLoaded),
-        },
-      }))
-      const tags = independentTags.concat(sessionTags, preloadTags(bundle))
+      checkRenderers(bundle)
+      const required = LOAD_CHAINS.flatMap((owners) => {
+        const loaded = new Set([chunk.fileName])
+        return owners.map((owner) => requiredTag(bundle, owner, loaded))
+      })
+      const tags = required.concat(preloadTags(bundle))
       const entry = '<script type="module"'
       if (!html.includes(entry)) throw new Error('Missing module script')
       const inline = await fallback()
