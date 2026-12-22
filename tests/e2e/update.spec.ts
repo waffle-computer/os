@@ -58,7 +58,7 @@ async function cross(page: Page, site: Site, path = '/?shell=console#home') {
 
 /**
  * One missing file proves the update, and the page stops checking there. Only an isolated target is
- * sure to be that file: when everything expired at once, another required file can answer first.
+ * sure to be that file: when everything expired at once, another file of its loader can answer first.
  */
 function expectProof(site: Site, scenario: Scenario) {
   const heads = site.requests.filter((r) => r.method === 'HEAD')
@@ -67,7 +67,10 @@ function expectProof(site: Site, scenario: Scenario) {
     return heads
   }
   expect(heads).not.toEqual([])
-  expect(heads.every((r) => r.status === 404)).toBe(true)
+  for (const { path, status } of heads) {
+    expect(status).toBe(404)
+    expect(site.loader).toContain(path)
+  }
   const paths = heads.map((r) => r.path)
   expect(new Set(paths).size).toBe(paths.length)
   return heads
