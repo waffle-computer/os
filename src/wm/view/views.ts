@@ -419,10 +419,7 @@ export class WmViews {
         held: (id) => this.#options.onWindowHeld(id),
         takeActivation: (event, hit) =>
           this.#documents.get(root.ownerDocument)?.pointer.takeActivation(event, hit) ?? false,
-        focus: (id) => {
-          const tapped = this.#documents.get(root.ownerDocument)?.pointer.tapped(id) ?? false
-          engine.run([{ kind: WmCommandKind.Focus, id, keepLayers: !tapped }])
-        },
+        focus: (id, keepLayers) => engine.run([{ kind: WmCommandKind.Focus, id, keepLayers }]),
         close: (id) => engine.run([{ kind: WmCommandKind.Close, id }]),
         // A window is focused before it fills the output, so it never fills it from behind.
         toggle: (id, state) =>

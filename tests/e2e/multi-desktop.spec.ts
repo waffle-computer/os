@@ -159,9 +159,8 @@ test('a click on a terminal of the second desktop closes the launcher of the mai
   await checkInput(page, second, pid, 1)
 })
 
-test('a terminal of the second desktop that opens under the launcher leaves it open', async ({
-  page,
-}) => {
+/** Terminal 2 opens on the second desktop, and the launcher of the main one while it still loads. */
+async function openUnderLauncher(page: Page) {
   await startShell(page)
   const second = await secondDesktop(page)
   await second.bringToFront()
@@ -181,11 +180,68 @@ test('a terminal of the second desktop that opens under the launcher leaves it o
   await expect(mounts(second).locator('> textarea.sr-only')).toHaveCount(0)
   await rendered(second)
   await expect(launcher).toBeVisible()
+  return { second, launcher }
+}
 
+test('a terminal of the second desktop that opens under the launcher leaves it open', async ({
+  page,
+}) => {
+  const { second, launcher } = await openUnderLauncher(page)
   await mounts(second).click()
   await expect(launcher).toBeHidden()
   await submit(second, 'echo under-$((40 + 2))')
   await expect.poll(() => screen(page)).toContain('\nunder-42\n~ $')
+})
+
+test.describe('by touch', () => {
+  test.use({ hasTouch: true })
+
+  test('a tap picks the terminal of the second desktop that already has the focus', async ({
+    page,
+  }) => {
+    const { second, launcher } = await openUnderLauncher(page)
+    const focused = () => mounts(second).evaluate((el) => el.contains(document.activeElement))
+    await expect.poll(focused).toBe(true)
+    await mounts(second).tap()
+    await expect(launcher).toBeHidden()
+    await submit(second, 'echo tapped-$((40 + 2))')
+    await expect.poll(() => screen(page)).toContain('\ntapped-42\n~ $')
+  })
+})
+
+test('Tab into a terminal of the second desktop gives it the keyboard over the launcher', async ({
+  page,
+}) => {
+  await startShell(page)
+  const second = await secondDesktop(page)
+  await second.bringToFront()
+  const create = second.locator('.wos-top-new-term')
+  for (const count of [1, 2]) {
+    await create.click()
+    await expect(mounts(second).locator('canvas')).toHaveCount(count)
+  }
+  await expect(mounts(second).locator('> textarea.sr-only')).toHaveCount(0)
+  await rendered(second)
+
+  await page.bringToFront()
+  await page.getByRole('button', { name: 'Waffle OS', exact: true }).click()
+  const launcher = page.locator('.wos-launcher')
+  await expect(launcher).toBeVisible()
+  await second.bringToFront()
+  await create.focus()
+  await expect(launcher).toBeVisible()
+  const inTerminal = () =>
+    second.evaluate(() => Boolean(document.activeElement?.closest('[data-terminal-id]')))
+  for (let i = 0; i < 20 && !(await inTerminal()); i++) await second.keyboard.press('Tab')
+  expect(await inTerminal()).toBe(true)
+  await expect(launcher).toBeHidden()
+
+  await submit(second, 'echo tabbed-$((40 + 2))')
+  await expect.poll(() => screen(page)).toContain('\ntabbed-42\n~ $')
+  await second.keyboard.press('Alt+Shift+H')
+  await expect.poll(() => screen(page)).not.toContain('tabbed')
+  await submit(second, 'echo stepped-$((40 + 2))')
+  await expect.poll(() => screen(page)).toContain('\nstepped-42\n~ $')
 })
 
 async function followShell(page: Page) {

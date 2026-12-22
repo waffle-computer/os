@@ -43,8 +43,8 @@ export interface FrameViewActions {
   /** The pointer holds window `id` to move it, or let it go (`null`). */
   held(id: string | null): void
   takeActivation(event: MouseEvent, hit: PartHit): boolean
-  /** Window `id` took the focus of its document. */
-  focus(id: string): void
+  /** Focus came into window `id`, or only moved inside it (`keepLayers`). */
+  focus(id: string, keepLayers: boolean): void
   close(id: string): void
   toggle(id: string, state: WindowStateKeyValue): void
   newTerminal(): void
@@ -871,7 +871,10 @@ export class FrameView {
     const hit = this.hit(event.target)
     if (!hit || hit.part === WmPart.Control || isAction(hit.part)) return
     if (this.#actions.focusedId() === hit.windowId) return
-    this.#actions.focus(hit.windowId)
+    // A terminal's view takes over from the field that stood in for it. The user picked nothing.
+    const from = this.hit(event.relatedTarget)
+    const inside = from?.part === WmPart.Body && from.windowId === hit.windowId
+    this.#actions.focus(hit.windowId, inside)
   }
 
   /** Keep live mounts and their last positions while the output has no presentation. */

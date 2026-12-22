@@ -1,7 +1,6 @@
 import { WindowKind, type ResizeEdgeValue, type WindowKindValue } from '../contract'
 import { WmCommandKind, type BeginResizeCommand, type WmCommand } from '../engine/commands'
 import type { Point } from '../engine/geometry'
-import type { LayerEntry } from '../engine/layers'
 import type { FrameClock } from '../engine/output'
 import { isAction, PART_CLICK, WmPart, type PartHit } from './parts'
 
@@ -13,6 +12,8 @@ export const PointerActivation = {
   TouchHoldMs: 250,
   /** …that stays within this distance of the press. */
   TouchTolerancePx: 5,
+  /** A touch that never gets this far from its press is a tap. Ghostty's own limit. */
+  TapSlopPx: 6,
 } as const
 
 export const PointerDomEvent = {
@@ -51,7 +52,6 @@ export interface SensorEngine {
   run(commands: readonly WmCommand[]): void
   readonly frame: { flush(): void }
   readonly focusedId: string | null
-  readonly layers: readonly LayerEntry[]
   readonly canRunImmediately: boolean
   ownsResize(press: BeginResizeCommand): boolean
   afterRun(cleanup: () => void): void
@@ -191,6 +191,8 @@ interface TrackedPointer {
   hit: PartHit | null
   at: Point
   down: boolean
+  /** It has stayed where it was pressed, and no other finger came down. */
+  still: boolean
 }
 
 function isPrimaryPress(event: PointerEvent): boolean {
@@ -268,8 +270,6 @@ export class PointerSensor implements EventListenerObject {
   #tracked: TrackedPointer | null = null
   /** The pointer that is down in a window. */
   #pressed: number | null = null
-  /** The terminal that a touch pressed last, and the layers above the windows then. */
-  #touched: { readonly windowId: string; readonly layers: readonly LayerEntry[] } | null = null
   #grab: Grab | null = null
   #suppressClickIn: string | null = null
   /** Clicks this binding admitted in capture, keyed by the part that can act on them. */
@@ -289,6 +289,7 @@ export class PointerSensor implements EventListenerObject {
     for (const type of LISTENED) {
       doc.addEventListener(type, this, { capture: true, passive: PASSIVE.has(type), signal })
     }
+    doc.addEventListener(PointerDomEvent.PointerUp, (event) => this.#onTap(event), { signal })
     signal.addEventListener('abort', () => this.#dispose(), { once: true })
   }
 
@@ -396,14 +397,6 @@ export class PointerSensor implements EventListenerObject {
     return true
   }
 
-  /**
-   * Whether window `id`, which has just focused itself, did so because the user tapped it. Anything
-   * else moves focus by itself, and a layer that opened since the tap is the newer choice.
-   */
-  tapped(id: string): boolean {
-    return this.#touched?.windowId === id && this.#touched.layers === this.#engine.layers
-  }
-
   /** The last pointer this document saw is pressed. */
   get pointerDown(): boolean {
     return this.#tracked?.down ?? false
@@ -411,13 +404,17 @@ export class PointerSensor implements EventListenerObject {
 
   /** Remembers the primary pointer for `adopt()`; other touches never replace it. */
   #track(event: PointerEvent, down: boolean, hit?: PartHit | null): void {
-    if (!event.isPrimary) return
+    const before = this.#tracked
+    if (!event.isPrimary) {
+      if (before) before.still = false
+      return
+    }
     const { pointerId } = event
     const at = pointOf(event)
-    const before = this.#tracked
     const start = event.type === PointerDomEvent.PointerDown
     if (!start && before?.pointerId === pointerId) {
       before.at = at
+      before.still &&= distance(before.press, at) < PointerActivation.TapSlopPx
       before.down &&= down
       return
     }
@@ -427,6 +424,7 @@ export class PointerSensor implements EventListenerObject {
       at,
       press: at,
       down: start && down,
+      still: start,
       hit: down ? (hit ?? null) : null,
     }
   }
@@ -453,7 +451,6 @@ export class PointerSensor implements EventListenerObject {
     const hit = this.#windows.hit(event.target)
     this.#track(event, event.button === DomPointer.PrimaryButton, hit)
     this.#suppressClickIn = null
-    this.#touched = null
     // One that another pointer still holds down goes on.
     if (!this.#grab?.down || this.#grab.pointerId === event.pointerId) this.#grab = null
     if (!hit || hit.part === WmPart.Control) return
@@ -472,11 +469,9 @@ export class PointerSensor implements EventListenerObject {
     const resizes = starts && !grabs && hit.part === WmPart.Edge
     if (isPrimaryPress(event)) this.#press(event.pointerId, hit.windowId)
     const commands: WmCommand[] = []
-    // Terminals take touch focus on pointerup so Ghostty keeps tap and scroll ownership.
+    // A terminal is picked by a finished tap (`#onTap`), so Ghostty keeps tap and scroll ownership.
     if (!touch || kind !== WindowKind.Terminal) {
       commands.push({ kind: WmCommandKind.Focus, id: hit.windowId })
-    } else {
-      this.#touched = { windowId: hit.windowId, layers: this.#engine.layers }
     }
     if (resizes) {
       const begin = { kind: WmCommandKind.BeginResize, id: hit.windowId, edge: hit.edge }
@@ -720,6 +715,19 @@ export class PointerSensor implements EventListenerObject {
     if (event.buttons !== 0) return
     this.#releaseCapture()
     this.#grab = null
+  }
+
+  /**
+   * A finished tap picks its terminal, even one that already has the focus of its document. This
+   * comes after Ghostty has read the tap, because the pick can move what is under the finger.
+   */
+  #onTap(event: PointerEvent): void {
+    const tracked = this.#tracked
+    if (!isTouch(event) || tracked?.pointerId !== event.pointerId || !tracked.still) return
+    const hit = this.#windows.hit(event.target)
+    if (hit?.part !== WmPart.Body || tracked.hit !== hit) return
+    if (this.#engine.get(hit.windowId)?.kind !== WindowKind.Terminal) return
+    this.#run([{ kind: WmCommandKind.Focus, id: hit.windowId }])
   }
 
   /** A gesture goes on until the primary button is up, whatever the others do. */
