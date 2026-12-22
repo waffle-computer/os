@@ -8,7 +8,7 @@ import {
 } from './shell-startup'
 
 // PTY opens and init use WASI errno values, which differ from the runtime's VFS numbers.
-export const WasiErrno = { EAGAIN: 6, ENOMEM: 48, ENOSPC: 51 } as const
+export const WasiErrno = { EAGAIN: 6, EIO: 29, ENOMEM: 48, ENOSPC: 51 } as const
 
 const MAX_DIMENSION = 0xffff
 const DEFAULT_COLS = 80

@@ -1,5 +1,10 @@
-import { BootOutcomeKind, PowerAction } from '@waffle-os/runtime'
-import { expect, jest, test } from 'bun:test'
+import {
+  BootOutcomeKind,
+  PowerAction,
+  RuntimeFileError,
+  RuntimeFileFailure,
+} from '@waffle-os/runtime'
+import { expect, jest, spyOn, test } from 'bun:test'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { HaltReason, Phase } from '../../src/session/state'
 import { WasiErrno } from '../../src/session/terminal-io'
@@ -107,6 +112,42 @@ test('tty-failed carries the reason and the errno through the drain', async () =
   report(peer, 'tty-failed', tty, { error: 'spawn failed', errno: 48 })
   await exited
   expect(failures).toEqual([['spawn failed', 48]])
+  await halt(harness)
+})
+
+test('a shell that fails with EIO names the file the runtime could not load, until one starts', async () => {
+  const logged = spyOn(console, 'error').mockImplementation(() => {})
+  const harness = await booted()
+  const peer = await init(harness)
+  const files: unknown[] = []
+  const fail = async (errno: number) => {
+    const { tty, exited } = await opened(harness, peer, (_message, startup) => {
+      files.push(startup?.file)
+    })
+    report(peer, 'tty-failed', tty, { error: `fork failed: errno=${errno}`, errno })
+    await exited
+  }
+  const { onError } = harness.options[0]!
+  const other = new Error('A Worker could not start')
+  onError?.(other)
+  await fail(WasiErrno.EIO)
+  const missing = new RuntimeFileError(
+    new URL('https://waffle.test/wafflify.wasm'),
+    RuntimeFileFailure.REFUSED,
+    { status: 404 },
+  )
+  onError?.(missing)
+  await fail(WasiErrno.ENOMEM)
+  await fail(WasiErrno.EIO)
+  // Every shell that failed for the same file says so.
+  await fail(WasiErrno.EIO)
+  const started = await opened(harness, peer)
+  report(peer, 'tty-started', started.tty, { pid: 7 })
+  await fail(WasiErrno.EIO)
+  expect(files).toEqual([undefined, undefined, missing, missing, undefined])
+  expect(logged).toHaveBeenCalledWith(other)
+  expect(logged).toHaveBeenCalledWith(missing)
+  logged.mockRestore()
   await halt(harness)
 })
 

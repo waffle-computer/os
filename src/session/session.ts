@@ -6,6 +6,7 @@ import {
   OwnerLossReason,
   type Runtime,
   RuntimeAvailabilityState,
+  RuntimeFileError,
   type RuntimeStartupStage,
   type SharedFilesystemState,
   VfsErrorCode,
@@ -942,7 +943,7 @@ export class Session {
         ? await this.observeLoad(SystemLoad.Boot, start, signal)
         : await start()
       this.booted = boot
-      const terminals = new LocalTerminals(boot, hostControl, this, this.startup, () =>
+      const terminals = new LocalTerminals(boot, hostControl, this, attempt, this.startup, () =>
         this.shareTerminals(),
       )
       this.terminals = terminals
@@ -1018,6 +1019,10 @@ export class Session {
       onStartupStage: (stage, detail) => {
         this.startupStage(attempt, stage, detail)
         observe(stage, detail)
+      },
+      onError: (error) => {
+        console.error(error)
+        if (error instanceof RuntimeFileError) attempt.fileError = error
       },
       filesystem: {
         name: WORKSPACE,

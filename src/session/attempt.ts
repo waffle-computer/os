@@ -5,6 +5,7 @@ import {
   type PowerAction,
   type Runtime,
   type RuntimeAvailability,
+  type RuntimeFileError,
   type RuntimeOptions,
 } from '@waffle-os/runtime'
 
@@ -47,6 +48,8 @@ export class Attempt {
   private powerCause?: string
   private reachedReady = false
   private unlock?: () => void
+  /** The runtime could not load this file of its own, and no shell has started since. */
+  fileError?: RuntimeFileError
 
   constructor(
     private initial = false,

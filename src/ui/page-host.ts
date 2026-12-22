@@ -38,7 +38,7 @@ import {
   type ShellUiContext,
 } from './shell/ui'
 import { ShellWm, type ShellWmCallbacks } from './shell/wm'
-import { consoleFailed, openConsole, Terminals } from './terminals'
+import { consoleEnded, consoleFailed, openConsole, Terminals } from './terminals'
 import { WaylandTransfers } from './wayland-transfer'
 
 const COMPOSITOR_UNAVAILABLE = 'Compositor unavailable'
@@ -342,6 +342,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         console.notice(message)
         this.#recovery.notice(message)
       },
+      downloadFailed: (message) => this.#recovery.notice(message),
       noneOpened: () => this.#ui?.errorShown(mayTakeFocus(this.options.roots)),
       report: (message) => this.#report(message),
     })
@@ -490,10 +491,9 @@ class PageHost implements ShellWmCallbacks, ShellHost {
         onPrimaryExited: (failure) => {
           this.#terminals.consoleExited()
           if (this.#closing) return
-          const reason = failure && consoleFailed(failure)
           if (this.options.mode === ShellMode.Console)
-            void this.#power(PowerMode.PowerOff, false, reason)
-          else this.#terminals.console.notice(reason ?? 'Console session ended')
+            void this.#power(PowerMode.PowerOff, false, failure && consoleFailed(failure))
+          else this.#terminals.console.notice(consoleEnded(failure))
         },
         onOutputError: (error) => this.#report(describe(error)),
         onSaveError: (message) => this.#report(message),

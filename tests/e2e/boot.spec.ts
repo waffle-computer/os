@@ -1,6 +1,9 @@
 import { readdirSync } from 'node:fs'
-import { expect, type Page, type Route } from '@playwright/test'
+import { expect, type BrowserContext, type Page, type Route } from '@playwright/test'
+import { ShellMode } from '../../src/wm'
+import { NOTICE } from '../../src/ui/recovery'
 import { command, runShellCapture, shellPid, submit } from './console'
+import { navigate } from './navigation'
 import {
   BOOT_TIMEOUT_MS,
   closeSession,
@@ -10,6 +13,7 @@ import {
   open,
   ready,
   screen,
+  shellUrl,
   test,
   TOTAL_PROGRAMS,
   watchDownload,
@@ -18,6 +22,7 @@ import {
 
 test.use({ workspaceProfile: WorkspaceProfile.Cold })
 
+const HTTP_NOT_FOUND = 404
 const HTTP_UNAVAILABLE = 503
 
 /**
@@ -333,29 +338,84 @@ test('Vite preview revalidates the shell and caches hashed payloads', async ({ r
   expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
 })
 
+const DownloadAnswer = {
+  Real: 'real',
+  Drop: 'drop',
+  DropOnce: 'drop-once',
+  Missing: 'missing',
+} as const
+type DownloadAnswer = (typeof DownloadAnswer)[keyof typeof DownloadAnswer]
+
+/** Answers the download that the first fork of every boot needs. */
+async function routeForkDownload(context: BrowserContext) {
+  const download = { answer: DownloadAnswer.Real as DownloadAnswer, failed: 0 }
+  // Chromium cannot start intercepting while the guest's Workers run, so route before the boot.
+  await context.route('**/wafflify-*.wasm', (route) => {
+    const { answer } = download
+    if (answer === DownloadAnswer.Real) return route.continue()
+    download.failed++
+    if (answer === DownloadAnswer.Missing) return route.fulfill({ status: HTTP_NOT_FOUND })
+    if (answer === DownloadAnswer.DropOnce) download.answer = DownloadAnswer.Real
+    return route.abort()
+  })
+  return download
+}
+
 test('a shell whose runtime download fails says so, and Retry starts it with the files kept', async ({
   context,
   page,
 }) => {
   test.setTimeout(180_000)
-  let drop = false
-  let dropped = 0
-  // Chromium cannot start intercepting while the guest's Workers run, so route before the boot.
-  await context.route('**/wafflify-*.wasm', (route) => {
-    if (!drop) return route.continue()
-    drop = false
-    dropped++
-    return route.abort()
-  })
+  const download = await routeForkDownload(context)
   await open(page, '/')
   await command(page, 'echo kept > note && sync && echo saved', 'saved')
-  drop = true
+  download.answer = DownloadAnswer.Drop
   await page.reload()
   const banner = page.getByRole('alertdialog')
-  await expect(banner).toContainText('The shell could not start.', { timeout: BOOT_TIMEOUT_MS })
-  await expect(banner).toContainText('Check your connection and try again.')
-  expect(dropped).toBe(1)
+  await expect(banner).toContainText(
+    'The shell could not start. Check your connection and try again.',
+    { timeout: BOOT_TIMEOUT_MS },
+  )
+  expect(download.failed).toBeGreaterThan(1)
+  download.answer = DownloadAnswer.Real
   await banner.getByRole('button', { name: 'Retry', exact: true }).click()
   await ready(page)
   await command(page, 'cat note', 'kept')
+})
+
+test('one dropped runtime download delays the shell and nothing else', async ({
+  context,
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const download = await routeForkDownload(context)
+  download.answer = DownloadAnswer.DropOnce
+  await open(page, '/')
+  expect(download.failed).toBe(1)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(await screen(page)).not.toContain('could not start')
+  await command(page, 'echo healed', 'healed')
+})
+
+test('a runtime download the site refuses asks once for a reload, which starts the shell', async ({
+  context,
+  page,
+}) => {
+  test.setTimeout(180_000)
+  const download = await routeForkDownload(context)
+  download.answer = DownloadAnswer.Missing
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
+  await expect(confirmBar(page, NOTICE).locator('.wos-confirm-title')).toHaveText(
+    'The shell could not start. The site did not send a file it needs. Reload the page.',
+    { timeout: BOOT_TIMEOUT_MS },
+  )
+  await expect(page.locator('.wos-win')).toHaveCount(0)
+  await expect(page.locator('#console')).toBeVisible()
+  // The console shows that its shell is missing. Only the bar says what to do.
+  await expect.poll(() => screen(page)).toContain('The shell could not start.')
+  expect(await screen(page)).not.toContain('Reload the page')
+  download.answer = DownloadAnswer.Real
+  await page.reload()
+  await ready(page)
+  await command(page, 'echo back', 'back')
 })
