@@ -234,6 +234,9 @@ test('a runtime error reaches the browser console with its causes and without UR
     ['/asset?token=secret#part', '/asset'],
     ['./asset#secret', './asset'],
     ['a.wasm?secret', 'a.wasm'],
+    ['a.wasm?+secret', 'a.wasm'],
+    ['a.wasm#-secret', 'a.wasm'],
+    ['https://user.test/a#秘密', 'https://user.test/a'],
   ]
   const texts = ['Reload?', 'See issue #12 (or #13).', "No 'this.#field' or 'a?.b' in C#?"]
   const deepest = new Error(texts.join(' '))

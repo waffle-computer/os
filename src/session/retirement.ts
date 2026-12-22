@@ -32,9 +32,10 @@ function withoutSecrets(word: string): string {
   if (end < 0) return named
   const path = named.slice(0, end)
   const rest = named.slice(end + 1)
-  if (!/\w/.test(rest)) return named
+  if (!/[\p{L}\p{N}]/u.test(rest)) return named
+  const file = path.includes('/') || /\.\w+$/.test(path)
   const joined = /\w$/.test(path) && /^[\w%]/.test(rest)
-  return path.includes('/') || rest.includes('=') || joined ? path : named
+  return file || rest.includes('=') || joined ? path : named
 }
 
 /** An error and its causes for the browser's console. */

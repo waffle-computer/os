@@ -459,7 +459,8 @@ test('the advice goes away when the next shell gets its download', async ({ cont
   test.setTimeout(180_000)
   const { download, windows, refuse } = await holdForkDownload(context, page)
   refuse()
-  const title = confirmBar(page, NOTICE).locator('.wos-confirm-title')
+  const notice = confirmBar(page, NOTICE)
+  const title = notice.locator('.wos-confirm-title')
   await expect(title).toHaveText(RELOAD_ADVICE)
   await expect(windows).toHaveCount(0)
 
@@ -471,8 +472,9 @@ test('the advice goes away when the next shell gets its download', async ({ cont
   await expect.poll(() => download.asked).toBe(asked + 1)
   // A shell on its way has not shown yet that it can start.
   await expect(title).toHaveText(RELOAD_ADVICE)
+  await expect(title).toBeVisible()
   second.resolve()
-  await expect(title).toHaveCount(0)
+  await expect(notice).toHaveCount(0)
   // The console, whose shell ended, is still in front.
   await page.keyboard.press('Alt+Shift+C')
   await expect(page.locator('#console')).toBeHidden()
