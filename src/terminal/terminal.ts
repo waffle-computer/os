@@ -1,5 +1,8 @@
 import { Terminal } from 'ghostty-webgpu'
+import bridgeFile from 'ghostty-webgpu/bridge.wasm?url'
 import { GhosttyRuntime } from 'ghostty-webgpu/core'
+import emulatorFile from 'ghostty-webgpu/ghostty-vt.wasm?url'
+import { loadWasm } from './asset'
 import { TerminalStyles } from './appearance'
 import { connectInput, type TerminalPort } from './input'
 
@@ -62,12 +65,18 @@ function connect(terminal: Terminal, callbacks: Callbacks, mount: HTMLElement, u
 
 let emulator: Promise<GhosttyRuntime> | undefined
 
+/** The page fetches the emulator itself, so that a failed download says which file it was. */
+async function loadEmulator(): Promise<GhosttyRuntime> {
+  const [wasm, bridge] = await Promise.all([loadWasm(emulatorFile), loadWasm(bridgeFile)])
+  return GhosttyRuntime.create({ wasm, bridge })
+}
+
 /**
  * The one emulator every terminal runs on, for as long as the page lives. A browser gives a page few
  * WebAssembly memories, and each shell and command needs one.
  */
 function sharedEmulator(): Promise<GhosttyRuntime> {
-  emulator ??= GhosttyRuntime.create().catch((error: unknown) => {
+  emulator ??= loadEmulator().catch((error: unknown) => {
     emulator = undefined
     throw error
   })

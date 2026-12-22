@@ -361,6 +361,91 @@ test('a console that fails before an expired import still leads to Reload', asyn
   })
 })
 
+function missingConsoleFile(verified: Promise<boolean>, late?: Promise<boolean>) {
+  return new FailedLoad(new Error('Ghostty download failed'), verified, late)
+}
+
+test("the console's own missing file leads to one Reload without the session", async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)
+    const offered = spyOn(Recovery.prototype, 'updated')
+    try {
+      ctx.consoleGate.reject(missingConsoleFile(Promise.resolve(true)))
+      await ctx.starting
+      expect(ctx.page.button()?.textContent).toBe('Reload')
+      expect(offered).toHaveBeenCalledTimes(1)
+      expect(offered.mock.calls[0]?.[0]).toContain('Ghostty download failed')
+
+      const stale = new Error('Stale bundle chunk')
+      ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(true)))
+      await Bun.sleep(0)
+      expect(offered).toHaveBeenCalledTimes(1)
+      expect(ctx.host.signal.aborted).toBe(false)
+    } finally {
+      offered.mockRestore()
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('a slow check rejects with the original failure and leaves its answer to the page', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(async ({ session }) => session)
+    try {
+      ctx.consoleGate.reject(missingConsoleFile(Promise.resolve(false), Promise.resolve(true)))
+      const failure = await ctx.starting.catch((error: unknown) => error)
+      expect(failure).toBeInstanceOf(Error)
+      expect(String(failure)).toContain('Ghostty download failed')
+      expect(await ctx.host.lateUpdate).toBe(true)
+      expectNeverConnected(ctx)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test('shutdown ends the wait for a check of the console', async () => {
+  await withUnhandledGuard(async () => {
+    const ctx = startDelayedHost(async ({ session }) => session)
+    const checking = Promise.withResolvers<boolean>()
+    try {
+      ctx.consoleGate.reject(missingConsoleFile(checking.promise))
+      await Bun.sleep(0)
+      await Promise.all([ctx.host.shutdown(), ctx.starting])
+      checking.resolve(true)
+      await Bun.sleep(0)
+      expect(ctx.page.button()).toBeUndefined()
+      expectNeverConnected(ctx)
+    } finally {
+      await ctx.cleanup()
+    }
+  })
+})
+
+test.each([true, false])(
+  'the wait for an update leaves no timer behind when it ends early (updated=%s)',
+  async (updated) => {
+    await withUnhandledGuard(async () => {
+      const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)
+      const settled = ctx.starting.catch(() => {})
+      try {
+        jest.useFakeTimers()
+        const idle = jest.getTimerCount()
+        ctx.consoleGate.reject(new Error('Ghostty init failed'))
+        await flushMicrotasks()
+        expect(jest.getTimerCount()).toBe(idle + 1)
+        const stale = new Error('Stale bundle chunk')
+        ctx.pendingImport.reject(new FailedLoad(stale, Promise.resolve(updated)))
+        await settled
+        expect(jest.getTimerCount()).toBe(idle)
+      } finally {
+        jest.useRealTimers()
+        await ctx.cleanup()
+      }
+    })
+  },
+)
+
 test('a stalled import cannot hide a console failure or replace its recovery', async () => {
   await withUnhandledGuard(async () => {
     const ctx = startDelayedHost(({ pendingImport }) => pendingImport.promise)

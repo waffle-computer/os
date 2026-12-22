@@ -6,7 +6,10 @@ export type SystemLoad = (typeof SystemLoad)[keyof typeof SystemLoad]
 export class FailedLoad {
   constructor(
     readonly error: unknown,
+    /** Whether an update removed the file, answered soon enough to hold back the failure for it. */
     readonly verified: Promise<boolean>,
+    /** The same check without that limit, for a failure that is already on the screen. */
+    readonly late: Promise<boolean> = verified,
   ) {}
 }
 

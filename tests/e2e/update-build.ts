@@ -38,8 +38,7 @@ function liveImports(): Plugin {
           }
         }, {once:true})`,
       )
-      const withProbes = code.replace(anchor, [anchor].concat(imports).join(';'))
-      return `import { requiredLoad } from '../update/load'\n${withProbes}`
+      return code.replace(anchor, [anchor].concat(imports).join(';'))
     },
     transformIndexHtml: {
       order: 'post',

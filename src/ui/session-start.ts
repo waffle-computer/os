@@ -123,6 +123,17 @@ export class SessionStart {
     if (gate && !(await waitGate(gate, signal))) return
     if (signal.aborted) return
     this.failed(sentences(describe(error), LOAD_HINT))
+    if (cause instanceof FailedLoad) void this.#offerLate(cause, signal)
+  }
+
+  /** Retry gives up this import, and any later answer about it. */
+  async #offerLate({ error, late }: FailedLoad, signal: AbortSignal): Promise<void> {
+    if ((await late) && !signal.aborted) this.#offer(signal, describe(error))
+  }
+
+  /** The console's own files prove the update, so the session is not needed from here. */
+  offerReload(error: unknown): void {
+    this.#offer(this.#replace(), describe(error))
   }
 
   dispose(): void {

@@ -1,5 +1,6 @@
 import '@fontsource-variable/jetbrains-mono'
 import { BOOT_MENU_VALUE, BOOT_QUERY_PARAM } from '../bootloader/contract'
+import { FailedLoad } from '../session/load'
 import { reloadPage } from '../session/reload'
 import { describe } from '../session/storage'
 import type { ShellModeValue } from '../wm'
@@ -113,6 +114,7 @@ export async function desktop(
     if (!host.signal.aborted) setController(host.controller())
   } catch (error) {
     await host.shutdown()
-    throw error
+    const late = host.lateUpdate
+    throw late ? new FailedLoad(error, Promise.resolve(false), late) : error
   }
 }
