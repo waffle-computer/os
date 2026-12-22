@@ -13,13 +13,13 @@ function within(answer: Promise<boolean>, ms: number): Promise<boolean> {
 
 /**
  * One Vite loader. The original rejection identifies the operation. Only a failed required
- * LINK, or a failed download that the rejection carries, identifies a file. A link may fail before or after
- * the rejection, including while Session is disposing.
+ * LINK, or a failed download that the rejection carries, identifies a file. A link may fail before
+ * or after the rejection, including while Session is disposing. The last answer for a file counts.
  */
 export class LoadEvidence {
   readonly #payloads = new Set<unknown>()
-  readonly #failed = new Set<string>()
-  readonly #loaded = new Set<string>()
+  /** The current failure of each file. Another failure makes the check of this one stale. */
+  readonly #failed = new Map<string, symbol>()
   readonly #end = new AbortController()
   readonly #result = Promise.withResolvers<boolean>()
   #checking = false
@@ -42,18 +42,18 @@ export class LoadEvidence {
   link(path: string, loaded: boolean): void {
     if (this.signal.aborted || !this.required.has(path)) return
     if (loaded) {
-      this.#loaded.add(path)
+      this.#failed.delete(path)
       return
     }
-    if (this.#failed.has(path) || this.#loaded.has(path)) return
-    this.#failed.add(path)
-    if (this.#checking) this.#check(path)
+    if (this.#failed.has(path)) return
+    const failure = Symbol(path)
+    this.#failed.set(path, failure)
+    if (this.#checking) this.#check(path, failure)
   }
 
-  #check(path: string): void {
-    if (this.#loaded.has(path)) return
+  #check(path: string, failure: symbol): void {
     void this.probe(path, this.signal).then((verified) => {
-      if (verified && !this.#loaded.has(path)) this.#result.resolve(true)
+      if (verified && this.#failed.get(path) === failure) this.#result.resolve(true)
     })
   }
 
@@ -89,7 +89,7 @@ export class LoadEvidence {
   #checkLinks(): void {
     this.#checking = true
     this.#payloads.clear()
-    for (const path of this.#failed) this.#check(path)
+    for (const [path, failure] of this.#failed) this.#check(path, failure)
   }
 }
 
@@ -112,8 +112,9 @@ function observe(owner: Owner, signal?: AbortSignal) {
     if (!path || target.rel !== (path.endsWith('.css') ? 'stylesheet' : 'modulepreload')) return
     evidence.link(path, event.type === 'load')
   }
-  window.addEventListener('error', link, options)
-  window.addEventListener('load', link, options)
+  // A link's `load` event stops at the document. Only `error` would reach the window.
+  document.addEventListener('error', link, options)
+  document.addEventListener('load', link, options)
   window.addEventListener('vite:preloadError', (event) => evidence.preload(event.payload), options)
   return evidence
 }
