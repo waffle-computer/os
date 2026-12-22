@@ -42,6 +42,11 @@ import { consoleEnded, consoleFailed, openConsole, Terminals } from './terminals
 import { WaylandTransfers } from './wayland-transfer'
 
 const COMPOSITOR_UNAVAILABLE = 'Compositor unavailable'
+/**
+ * How long a failed console waits for proof of an update, from its failure. It leaves room for the
+ * check of the missing file, and a stalled download cannot hide the failure for longer.
+ */
+export const UPDATE_PROOF_LIMIT_MS = 5_000
 
 const POWER_CONFIRM: Readonly<Record<PowerModeValue, ConfirmRequestOptions>> = {
   [PowerMode.PowerOff]: {
@@ -268,13 +273,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     void this.#opening.catch(() => {})
     const consoleReady = this.#opening.then(
       () => this.#prepareShell(),
-      async (error: unknown) => {
-        if (this.#updateOffered) return
-        const verifying = this.#startup.verifying
-        if (verifying && (await verifying)) return
-        this.#startup.dispose()
-        throw error
-      },
+      (error: unknown) => this.#consoleFailed(error),
     )
     void consoleReady.catch(() => {})
     this.#consoleReady = consoleReady
@@ -291,6 +290,19 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       },
     )
     return start.promise
+  }
+
+  /** After an update the console's files are gone too, and their failure can come first. */
+  async #consoleFailed(error: unknown): Promise<void> {
+    if (this.#updateOffered) return
+    if (!this.#closing) this.#recovery.checkingUpdate()
+    // Giving up the import settles `expired` and makes any later answer obsolete.
+    const limit = setTimeout(() => this.#startup.dispose(), UPDATE_PROOF_LIMIT_MS)
+    const expired = await this.#startup.expired
+    clearTimeout(limit)
+    if (expired) return
+    this.#startup.dispose()
+    throw error
   }
 
   #prepareShell(): void {
@@ -863,9 +875,10 @@ class PageHost implements ShellWmCallbacks, ShellHost {
 
   controller() {
     return {
-      visibleLines: () => this.#visible().visibleLines(),
+      // An offered reload can leave the page without a terminal.
+      visibleLines: () => (this.#terminals ? this.#visible().visibleLines() : []),
       setLayout: (layout: LayoutModeValue) => this.#wm.setLayout(layout),
-      openTerminal: () => this.#terminals.open(),
+      openTerminal: () => this.#terminals?.open() ?? Promise.resolve(null),
       moveWaylandWindow: (windowId: string, outputId: string) =>
         this.#waylandTransfers.move(windowId, outputId),
       exportClipboard: (write?: (text: string) => Promise<void>) =>

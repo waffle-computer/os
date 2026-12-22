@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test'
 import { BUILD_META } from '../../scripts/preview-contract'
-import { RELOAD, UPDATED } from '../../src/update/panic'
+import { CHECKING_UPDATE, RELOAD, UPDATED } from '../../src/update/panic'
 import { navigate } from './navigation'
 import { command, screen } from './console'
 import { Phase } from '../../src/session/state'
@@ -150,6 +150,47 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     expect(site.requests.some((r) => r.method === 'POST')).toBe(false)
   })
 }
+
+test('an expired session offers one explicit reload when the console fails first', async ({
+  page,
+}) => {
+  await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
+  await cross(page, site)
+  await expect(page.getByText(CHECKING_UPDATE).first()).toBeVisible()
+  expect(site.requests).toContainEqual({ method: 'GET', path: site.emulator, status: 404 })
+  site.answer()
+  await expect(button(page)).toBeVisible()
+  await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+  await expect(page.getByText(CHECKING_UPDATE)).toHaveCount(0)
+  await expect(page.locator('#panic')).toBeHidden()
+  expectProof(site, Scenario.ConsoleFirst)
+  expect(site.documents).toBe(1)
+  await accept(page)
+  expect(site.documents).toBe(2)
+})
+
+test('a stalled session import cannot hide a console failure', async ({ page }) => {
+  await using site = await switchSite(stages, 'browser', Scenario.ConsoleFirst)
+  await cross(page, site)
+  await expect(page.getByText(CHECKING_UPDATE).first()).toBeVisible()
+  const panic = page.locator('#panic')
+  await expect(panic).toContainText('Kernel panic')
+  await expect(panic).toContainText(site.emulator)
+  await expect(page.getByText(CHECKING_UPDATE)).toHaveCount(0)
+
+  const refused = page.waitForResponse((response) => response.url().endsWith(site.target))
+  site.answer()
+  expect((await refused).status()).toBe(404)
+  await expect(panic).toContainText('Kernel panic')
+  await expect(button(page)).toHaveCount(0)
+
+  // The controls work. The boot menu's own file is gone too, and that load offers the update.
+  await page.keyboard.press('F2')
+  await expect(button(page)).toBeVisible()
+  const checked = site.requests.filter((r) => r.method === 'HEAD').map((r) => r.path)
+  expect(checked).not.toContain(site.target)
+  expect(site.documents).toBe(1)
+})
 
 for (const [name, scenario] of [
   ['bootloader', Scenario.Expire],
