@@ -326,7 +326,21 @@ test('shell startup failures use the WASI code even if the text says otherwise',
     request.failShell('fork failed: errno=6', code)
     expect(open).toEqual([])
   }
-  expect(refusals).toEqual([full, full, 'Terminal 1 could not open. fork failed: errno=6.'])
+  // With nothing open to close, the first fork's download is the likely cause of EAGAIN.
+  const offline =
+    'The shell could not start. Check your connection and try again. If it still fails, reload the page.'
+  expect(refusals).toEqual([offline, full, 'Terminal 1 could not open. fork failed: errno=6.'])
+
+  const first = terminals.open()
+  await settled()
+  await requests.at(-1)!.open()
+  await first
+  const second = terminals.open()
+  await settled()
+  await requests.at(-1)!.open()
+  await second
+  requests.at(-1)!.failShell('fork failed: errno=6', 6)
+  expect(refusals.at(-1)).toBe(full)
 })
 
 test('what the console sends once Terminal 1 has the keyboard is for Terminal 1', async () => {

@@ -4,6 +4,7 @@ import type {
   MirroredTerminalOffer,
   MirrorSet,
   Session,
+  ShellFailure,
 } from '../session/session'
 import { ShellReadiness, type ShellSignal } from '../session/shell-startup'
 import { Phase } from '../session/state'
@@ -22,8 +23,23 @@ import type { ShellWm } from './shell/wm'
 const TERMINAL_ID_PREFIX = 'terminal-'
 const TERMINAL_TITLE_PREFIX = 'Terminal '
 
-function refusal(number: number, reason?: string, code?: unknown): string {
+/**
+ * The first program to fork makes the runtime download more code, and init hears of a failed
+ * download only as `EAGAIN`. With nothing else running, that is the likely cause: `EAGAIN` usually
+ * means too many programs.
+ */
+const FIRST_SHELL_FAILED =
+  'The shell could not start. Check your connection and try again. If it still fails, reload the page.'
+
+/** Init could not start the console's shell. */
+export function consoleFailed({ error, errno: code }: ShellFailure): string {
+  if (code === WasiErrno.EAGAIN) return FIRST_SHELL_FAILED
+  return sentences('The shell could not start', error)
+}
+
+function refusal(number: number, alone: boolean, reason?: string, code?: unknown): string {
   if (code === WasiErrno.ENOSPC) return 'Too many terminals are open. Close one to open another.'
+  if (code === WasiErrno.EAGAIN && alone) return FIRST_SHELL_FAILED
   if (code === WasiErrno.ENOMEM || code === WasiErrno.EAGAIN) {
     return "There's no room for another terminal. Close a terminal or app and try again."
   }
@@ -588,9 +604,10 @@ export class Terminals {
     // The next request takes the lowest unused number. Other windows keep their titles.
     this.#returnedNumbers.push(term.number)
     this.#returnedNumbers.sort((a, b) => b - a)
-    this.#options.refused(refusal(term.number, reason, code))
     const { focusedId } = this.#options.wm.engine
-    if (this.#windows.size === 0 && focusedId === null) this.#options.noneOpened()
+    const alone = this.#windows.size === 0 && focusedId === null
+    this.#options.refused(refusal(term.number, alone, reason, code))
+    if (alone) this.#options.noneOpened()
   }
 
   #standFor(term: TerminalWindow): void {

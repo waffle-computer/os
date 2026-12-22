@@ -56,6 +56,23 @@ async function cross(page: Page, site: Site, path = '/?shell=console#home') {
   return events
 }
 
+/**
+ * One missing file proves the update, and the page stops checking there. Only an isolated target is
+ * sure to be that file: when everything expired at once, another required file can answer first.
+ */
+function expectProof(site: Site, scenario: Scenario) {
+  const heads = site.requests.filter((r) => r.method === 'HEAD')
+  if (scenario === Scenario.Isolated) {
+    expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
+    return heads
+  }
+  expect(heads).not.toEqual([])
+  expect(heads.every((r) => r.status === 404)).toBe(true)
+  const paths = heads.map((r) => r.path)
+  expect(new Set(paths).size).toBe(paths.length)
+  return heads
+}
+
 function button(page: Page, name = RELOAD) {
   return page.getByRole('button', { name, exact: true })
 }
@@ -85,7 +102,9 @@ test('an old network import survives the cutover with retained files', async ({ 
 })
 
 const networkIsolated = ['dns-forwarder', 'local-listener', 'outbound']
-const isolated = ['terminal-io'].concat(networkIsolated)
+// Boot needs all three. Wafflify is a static import of the process broker.
+const bootIsolated = ['process-broker', 'supervisor', 'wafflify']
+const isolated = ['terminal-io'].concat(networkIsolated, bootIsolated)
 for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
   isolated,
 )) {
@@ -99,8 +118,7 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     await expect(page.locator('#panic')).not.toContainText('Kernel panic')
     expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
     await expect(button(page, 'Retry')).toHaveCount(0)
-    const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path === site.target)
-    expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
+    const heads = expectProof(site, scenario)
     if (scenario === Scenario.Isolated) {
       if (networkIsolated.includes(name)) {
         expect(site.requests).toContainEqual({ method: 'GET', path: site.network, status: 200 })
@@ -140,8 +158,7 @@ for (const [name, scenario] of [
     await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
     await expect(page.locator('#panic')).not.toContainText('Kernel panic')
     expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
-    const heads = site.requests.filter((r) => r.method === 'HEAD' && r.path === site.target)
-    expect(heads).toEqual([{ method: 'HEAD', path: site.target, status: 404 }])
+    expectProof(site, scenario)
     expect(events.some((event) => event.includes(site.target))).toBe(true)
     expect(site.documents).toBe(1)
 
@@ -211,7 +228,8 @@ async function unverified(page: Page, site: Site) {
 }
 
 test('an ignored speculative preload cannot offer an update', async ({ page }) => {
-  await using site = await switchSite(stages, 'wafflify', Scenario.Ignore)
+  // The runtime loads this only for a command run without a booted system.
+  await using site = await switchSite(stages, 'run-command', Scenario.Ignore)
   await cross(page, site)
   await ready(page)
   await unverified(page, site)

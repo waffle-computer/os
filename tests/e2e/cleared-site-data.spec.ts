@@ -459,14 +459,15 @@ async function failOpens(
     const response = await route.fetch()
     const raise = `throw new DOMException("${error.message}", "${error.name}")`
     // Permission denial fails acquisition. Restart advice requires a failed listing of a
-    // current root, so leave the next getDirectory and the native isSameEntry check intact.
+    // current root, so fail the listing of every root this Worker gets and leave getDirectory
+    // and the native isSameEntry check intact. The runtime also asks for a root it never lists
+    // when the Worker starts, so a fault in the first root alone would go unnoticed.
     const fail =
       error === DENIED
         ? `navigator.storage.getDirectory = async () => { ${raise} }`
         : `{
             const open = navigator.storage.getDirectory.bind(navigator.storage)
             navigator.storage.getDirectory = async () => {
-              navigator.storage.getDirectory = open
               const root = await open()
               root.values = async function* () { ${raise} }
               return root

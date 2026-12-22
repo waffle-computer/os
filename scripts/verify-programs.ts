@@ -17,8 +17,8 @@ import {
 } from './release-pin.ts'
 
 const RUNTIME_OVERRIDE = {
-  version: '0.0.208',
-  sha256: 'b637d3da90a238c6d416af4d2d23f9542ecd79423abf8e6b7e189ac09b1e5e11',
+  version: '0.0.210',
+  sha256: '95537a9d0d275303f54b1499f230188c83ed493567cfc9840ed862a811e8e324',
 } as const
 const RUNTIME = '@waffle-os/runtime'
 const SCOPE = '@waffle-os/'

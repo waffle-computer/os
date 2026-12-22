@@ -8,7 +8,8 @@ export const session = new Session({
   image,
   createRuntime,
   runtimeAvailability,
-  probeRuntimeSupport,
+  // Startup never reads the WebGPU result, so do not create an adapter and device for it.
+  probeRuntimeSupport: () => probeRuntimeSupport({ webgpu: false }),
   eraseCorrupt: (name) => workspaces.eraseCorrupt(name),
   joinWorkspace,
   site: siteData({

@@ -1,4 +1,5 @@
 import { expect } from '@playwright/test'
+import { RELEASE_BASE } from '../../scripts/release-pin'
 import { DEFAULT_TERMCAP } from '../../src/session/etc'
 import { loadDesktopModule, openTerminalWindow } from './desktop'
 import { command, runShellCapture, screen, submit } from './console'
@@ -67,9 +68,10 @@ test('an upgrade keeps system edits across reboot until host-bar confirmed retir
     }
     return state
   })
+  // Count program downloads only. The runtime also fetches its own Wasm tool at the first fork.
   const requests: string[] = []
   page.on('request', (r) => {
-    if (/\.(tgz|wasm)$/.test(r.url())) requests.push(r.url())
+    if (r.url().startsWith(RELEASE_BASE)) requests.push(r.url())
   })
   const initial = await sessionState(page)
   await submit(page, 'reboot')

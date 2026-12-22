@@ -2,6 +2,7 @@ import { readdirSync } from 'node:fs'
 import { expect, type Page, type Route } from '@playwright/test'
 import { command, runShellCapture, shellPid, submit } from './console'
 import {
+  BOOT_TIMEOUT_MS,
   closeSession,
   confirmBar,
   current,
@@ -330,4 +331,31 @@ test('Vite preview revalidates the shell and caches hashed payloads', async ({ r
   const response = await request.get('/assets/' + asset)
   expect(response.status()).toBe(200)
   expect(response.headers()['cache-control']).toBe('public, max-age=31536000, immutable')
+})
+
+test('a shell whose runtime download fails says so, and Retry starts it with the files kept', async ({
+  context,
+  page,
+}) => {
+  test.setTimeout(180_000)
+  let drop = false
+  let dropped = 0
+  // Chromium cannot start intercepting while the guest's Workers run, so route before the boot.
+  await context.route('**/wafflify-*.wasm', (route) => {
+    if (!drop) return route.continue()
+    drop = false
+    dropped++
+    return route.abort()
+  })
+  await open(page, '/')
+  await command(page, 'echo kept > note && sync && echo saved', 'saved')
+  drop = true
+  await page.reload()
+  const banner = page.getByRole('alertdialog')
+  await expect(banner).toContainText('The shell could not start.', { timeout: BOOT_TIMEOUT_MS })
+  await expect(banner).toContainText('Check your connection and try again.')
+  expect(dropped).toBe(1)
+  await banner.getByRole('button', { name: 'Retry', exact: true }).click()
+  await ready(page)
+  await command(page, 'cat note', 'kept')
 })

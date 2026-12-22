@@ -18,6 +18,12 @@ export interface ManagedTerminalPort {
   close(): Promise<void>
 }
 
+/** Why init could not start a terminal's shell. */
+export interface ShellFailure {
+  readonly error: string
+  readonly errno?: number
+}
+
 /** Only failures to start the shell carry a second argument. */
 type TerminalFailureHandler = (message: string, startup?: { readonly errno?: number }) => void
 
@@ -52,7 +58,7 @@ export interface ExtraTerminalCallbacks {
 interface TerminalHost {
   readonly canRequestTerminal: boolean
   readonly terminalOpenError?: string
-  onPrimaryExited?: () => void
+  onPrimaryExited?: (failure?: ShellFailure) => void
   onOutputError?: (error: unknown) => void
 }
 
@@ -95,6 +101,7 @@ export class LocalTerminals {
       shared.local.close()
       throw new Error('Session ended before console attachment.')
     }
+    let failure: ShellFailure | undefined
     const primaryEntry: TrackedTerminal = {
       key: terminalKey(CONSOLE_TTY, consoleReady.generation),
       tty: CONSOLE_TTY,
@@ -106,7 +113,10 @@ export class LocalTerminals {
       handshakeDone: true,
       callerClosed: false,
       closed: false,
-      onExited: () => this.host.onPrimaryExited?.(),
+      onFailed: (error, startup) => {
+        failure = { error, errno: startup?.errno }
+      },
+      onExited: () => this.host.onPrimaryExited?.(failure),
     }
     this.attachTerminal(primaryEntry)
     hostControl.setBootContext({
@@ -176,10 +186,7 @@ export class LocalTerminals {
     await this.hostControl.sendCloseTty(entry.tty, entry.generation)
   }
 
-  private finishTerminalDrain(
-    entry: TrackedTerminal,
-    failure?: { readonly error: string; readonly errno?: number },
-  ): void {
+  private finishTerminalDrain(entry: TrackedTerminal, failure?: ShellFailure): void {
     entry.drainPromise = this.trackDrain(
       entry.io.closeAndDrain().finally(() => {
         if (this.retired) return
