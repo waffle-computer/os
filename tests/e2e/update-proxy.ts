@@ -52,7 +52,7 @@ export const Scenario = {
   Evaluate: 'evaluate',
   /** The desktop's code throws, after a link to the target failed and another one loaded it. */
   Recovered: 'recovered',
-  /** The other way around: the last link to the target failed. */
+  /** The same without the last link: the target loaded once and then failed. */
   LostAgain: 'lost-again',
   Stale: 'stale',
   Live: 'live',
@@ -120,9 +120,12 @@ function consoleWasm(root: string, stem: string) {
 /** The browser refuses the wrong checksum, so this link fails whatever its cache holds. */
 const WRONG_CHECKSUM = 'sha384-' + Buffer.alloc(48).toString('base64')
 
-/** Awaits one stylesheet link after the other, then throws. */
-function relink(path: string, checksums: readonly string[]) {
-  const settled = (checksum: string) => `await new Promise(resolve=>{
+/**
+ * Vite has loaded the stylesheet by the time this runs. A link to it then fails, another one may
+ * load it again, and the code throws.
+ */
+function relink(path: string, recovers: boolean) {
+  const link = (checksum: string) => `await new Promise(resolve=>{
     const link=document.createElement('link')
     link.rel='stylesheet'
     link.integrity='${checksum}'
@@ -131,8 +134,8 @@ function relink(path: string, checksums: readonly string[]) {
     document.head.append(link)
   })
   `
-  const prefix = checksums.map(settled).join('') + "throw new TypeError('Evaluation failed')\n"
-  return (text: string) => prefix + text
+  const links = link(WRONG_CHECKSUM) + (recovers ? link('') : '')
+  return (text: string) => links + "throw new TypeError('Evaluation failed')\n" + text
 }
 
 function evaluate(path: string) {
@@ -235,8 +238,7 @@ export async function switchSite(
     if (scenario === Scenario.Evaluate && path === network && before) return evaluate(target)
     if (scenario === Scenario.Ignore && document && before) return preload(target)
     if (!relinked || path !== desktop || documents !== 1) return
-    const checksums = [WRONG_CHECKSUM, '']
-    return relink(target, scenario === Scenario.Recovered ? checksums : checksums.toReversed())
+    return relink(target, scenario === Scenario.Recovered)
   }
   async function serve(request: IncomingMessage, response: ServerResponse) {
     const path = request.url ?? '/'

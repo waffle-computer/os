@@ -472,8 +472,9 @@ test('a required file that loaded and is missing later offers one explicit reloa
   page,
 }) => {
   await using site = await switchSite(stages, 'style', Scenario.LostAgain)
-  await cross(page, site)
+  const events = await cross(page, site)
   await expect(button(page)).toBeVisible()
+  expect(events).toContain(`update-test link ${site.origin}${site.target}`)
   expectProof(site, Scenario.Isolated)
   expect(site.documents).toBe(1)
   await accept(page)

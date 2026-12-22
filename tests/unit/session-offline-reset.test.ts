@@ -1024,7 +1024,7 @@ test('loadSession loads the session chunk via requiredLoad when context is valid
   const win = new EventTarget()
   const requiredMeta = { content: '/assets/browser-12345678.js' }
   const buildMeta = { content: 'a'.repeat(64) }
-  const docWithBuild = {
+  const docWithBuild = Object.assign(new EventTarget(), {
     querySelectorAll(selector: string) {
       return selector === `meta[name="${BUILD_META}"]` ? [buildMeta] : []
     },
@@ -1035,7 +1035,7 @@ test('loadSession loads the session chunk via requiredLoad when context is valid
       }
       return null
     },
-  }
+  })
   await withGlobalEnv(
     validBrowserEnv({
       window: win,
