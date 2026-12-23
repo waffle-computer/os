@@ -2,10 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import { defaultWindowParts } from '../../../src/wm/defaults'
 import {
   DEFAULT_VIEWPORT,
+  DismissReason,
   KeyForwardResult,
   LayerKind,
   LayoutMode,
   MAIN_OUTPUT,
+  STAND_IN,
   WmCommandKind as Cmd,
   type KeyboardClient,
   type LayerEntry,
@@ -46,6 +48,14 @@ function mountWaylandOn(h: ViewHarness, doc: FakeDocument, id: string, output: s
   h.engine.run([addWayland(id, SIZE, { output })])
   h.engine.frame.flush()
   return host
+}
+
+function mountTerminalOn(h: ViewHarness, doc: FakeDocument, id: string, output: string) {
+  const mount = doc.createElement('div')
+  h.views.registerMount(id, mount as unknown as HTMLElement)
+  h.engine.run([addTerminal(id, { output })])
+  h.engine.frame.flush()
+  return mount
 }
 
 function createImeField(doc: FakeDocument): FakeElement {
@@ -191,19 +201,133 @@ describe('multi-desktop keyboard routing', () => {
     h.abort.abort()
   })
 
-  test('a press on a window here closes the launcher of the main document', () => {
-    const { h, sideWl } = setupSideWayland()
-    const launcher: LayerEntry = {
-      id: 'launcher',
-      kind: LayerKind.Launcher,
-      parentId: null,
-      connectionGen: null,
-      holdsFocus: true,
-      dismissOnEscape: true,
-      dismissOnOutside: true,
-    }
+  const launcher: LayerEntry = {
+    id: 'launcher',
+    kind: LayerKind.Launcher,
+    parentId: null,
+    connectionGen: null,
+    holdsFocus: true,
+    dismissOnEscape: true,
+    dismissOnOutside: true,
+  }
+
+  function openLauncher(h: ViewHarness) {
     h.engine.run([{ kind: Cmd.OpenLayer, layer: launcher }])
     expect(h.engine.focusedId).toBeNull()
+  }
+
+  function setupSideTerminal() {
+    const { h, side } = setupSideWayland()
+    const mount = mountTerminalOn(h, side.doc, 'term-side', SIDE)
+    const add = (tag: string) => {
+      const el = side.doc.createElement(tag)
+      mount.append(el)
+      return el
+    }
+    const canvas = add('canvas')
+    const send = (type: string, init: FakeEventInit = {}, on = canvas) =>
+      on.dispatchEvent(new FakeEvent(type, { pointerType: 'touch', ...init }))
+    const standIn = add('textarea')
+    standIn.setAttribute(STAND_IN, '')
+    return { h, side, canvas, standIn, field: add('textarea'), send }
+  }
+
+  test('only the view of a terminal here that takes over from its stand-in leaves the launcher open', () => {
+    const { h, side, canvas, standIn, field, send } = setupSideTerminal()
+    openLauncher(h)
+    send('focusin', { relatedTarget: standIn }, field)
+    expect(h.engine.layers).toEqual([launcher])
+    h.engine.run([{ kind: Cmd.LayerEscape }])
+    expect(h.engine.focusedId).toBe('term-side')
+
+    const close = side.root.findFirst((el) => el.className.includes('wos-win-close'))!
+    // `field` is the terminal's own, which gives the focus to its scrollbar or takes it back.
+    for (const from of [null, side.root, close, field]) {
+      openLauncher(h)
+      send('focusin', { relatedTarget: from }, canvas)
+      expect(h.engine.layers).toEqual([])
+      expect(h.engine.focusedId).toBe('term-side')
+    }
+    h.abort.abort()
+  })
+
+  test('a finished tap on a terminal here closes the launcher without a focus change', () => {
+    const { h, send } = setupSideTerminal()
+    openLauncher(h)
+    send('pointerdown', { buttons: 1 })
+    send('pointermove', { buttons: 1, clientY: 5 })
+    expect(h.engine.layers).toEqual([launcher])
+    send('pointerup', { clientY: 5 })
+    expect(h.engine.layers).toEqual([])
+    expect(h.engine.focusedId).toBe('term-side')
+
+    // Another layer closes, or opens, while the finger is down.
+    const prompt = { ...launcher, id: 'prompt', kind: LayerKind.Confirm, holdsFocus: false }
+    openLauncher(h)
+    h.engine.run([{ kind: Cmd.OpenLayer, layer: prompt }])
+    send('pointerdown', { buttons: 1 })
+    h.engine.run([{ kind: Cmd.DismissLayer, id: 'prompt', reason: DismissReason.Owner }])
+    send('pointerup')
+    expect(h.engine.layers).toEqual([])
+    send('pointerdown', { buttons: 1 })
+    openLauncher(h)
+    send('pointerup')
+    expect(h.engine.layers).toEqual([])
+    h.abort.abort()
+  })
+
+  test('a tap on a terminal here has one focus effect, whoever moves the focus', () => {
+    const { h, field, send } = setupSideTerminal()
+    const effects = () => [h.log.focusChanged.splice(0), h.log.focusRefreshed.splice(0)]
+    const focus = () => send('focusin', { relatedTarget: field })
+    const up = () => send('pointerup')
+    // Ghostty moves the focus on its own, before the tap counts, after it or not at all.
+    for (const steps of [[focus, up], [up, focus], [up]]) {
+      openLauncher(h)
+      effects()
+      send('pointerdown', { buttons: 1 })
+      for (const step of steps) step()
+      expect(effects()).toEqual([['term-side'], []])
+    }
+    send('pointerdown', { buttons: 1 })
+    up()
+    expect(effects()).toEqual([[], []])
+    h.abort.abort()
+  })
+
+  test('a scroll, a cancelled touch and a second finger on a terminal here pick nothing', () => {
+    const { h, standIn, send } = setupSideTerminal()
+    openLauncher(h)
+    const unpicked = () => {
+      expect(h.engine.layers).toEqual([launcher])
+      // The touch is forgotten when the focus moves by itself later.
+      send('focusin', { relatedTarget: standIn })
+      expect(h.engine.layers).toEqual([launcher])
+    }
+    // Back where it began, a scroll is still one.
+    send('pointerdown', { buttons: 1 })
+    send('pointermove', { buttons: 1, clientY: 6 })
+    send('pointermove', { buttons: 1 })
+    send('pointerup')
+    unpicked()
+
+    send('pointerdown', { buttons: 1 })
+    send('pointercancel')
+    unpicked()
+    send('pointerup')
+    unpicked()
+
+    send('pointerdown', { buttons: 1 })
+    send('pointerdown', { buttons: 1, pointerId: 2, isPrimary: false })
+    send('pointerup', { pointerId: 2, isPrimary: false })
+    send('pointerup')
+    unpicked()
+    h.abort.abort()
+  })
+
+  test('a press on a window here closes the launcher of the main document', () => {
+    const { h, sideWl } = setupSideWayland()
+    openLauncher(h)
     sideWl.dispatchEvent(new FakeEvent('pointerdown', { pointerType: 'mouse', button: 0 }))
     expect(h.engine.layers).toEqual([])
     expect(h.engine.focusedId).toBe('wl-side')

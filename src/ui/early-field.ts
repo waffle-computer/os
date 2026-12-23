@@ -7,6 +7,7 @@ import {
 } from '../terminal/key-input'
 import { stroke } from '../terminal/keys'
 import { bindTyping, FieldEvent } from '../terminal/typing'
+import { STAND_IN } from '../wm'
 import { TypingQueue, type EarlyInput } from './early-input'
 
 const InputKind = { Key: 'key', Text: 'text', Paste: 'paste' } as const
@@ -34,6 +35,7 @@ export interface FieldSuccessor {
 function createField(doc: Document): HTMLTextAreaElement {
   const field = doc.createElement('textarea')
   field.className = 'sr-only'
+  field.setAttribute(STAND_IN, '')
   field.setAttribute('aria-label', 'Terminal input')
   // The field is empty at each letter, which a keyboard would take for the start of a sentence.
   field.setAttribute('autocapitalize', 'off')

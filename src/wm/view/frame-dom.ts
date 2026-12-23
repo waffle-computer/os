@@ -9,6 +9,9 @@ const FrameClass = {
   Leaving: 'is-leaving',
 } as const
 
+/** Marks an element that has the keyboard in a window until the window's content is there. */
+export const STAND_IN = 'data-wm-stand-in'
+
 const TITLE_HEIGHT = '--wos-title-height'
 /**
  * A frame the user is resizing gets its own compositor layer, so a move of its left or top edge
