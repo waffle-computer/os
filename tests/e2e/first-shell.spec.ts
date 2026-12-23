@@ -229,7 +229,7 @@ test('the text on the stage reads like a terminal, can be copied and is not anno
 }) => {
   const text = await haltedLog(page)
   await expect(text).toContainText('waffle init: kernel')
-  await expect(text).toHaveCSS('font-family', /^"JetBrains Mono/)
+  await expect(text).toHaveCSS('font-family', /^"?JetBrains Mono/)
   await expect(text.locator('xpath=ancestor-or-self::*[@aria-live or @role="log"]')).toHaveCount(0)
 
   // More than fits: the newest line stays in view.

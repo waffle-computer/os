@@ -30,7 +30,7 @@ import {
 import type { KeyTarget } from './accessory'
 import { EarlyField } from './early-field'
 import { EarlyInput, type InputSink } from './early-input'
-import { focusReplayedConsole } from './replay-focus'
+import { focusReplayed } from './replay-focus'
 import type { ShellWm } from './shell/wm'
 
 const TERMINAL_ID_PREFIX = 'terminal-'
@@ -484,32 +484,28 @@ export class Terminals {
       if (!current()) return
       consoleMount.inert = signal.readiness !== ShellReadiness.Ready
       this.checkShell()
-      // The page owns replay even without a presentation. Only an active binding may focus.
-      const { binding, wm } = this.#options
-      const active = binding()
-      if (
-        !active ||
-        active.aborted ||
-        !current() ||
-        !this.canFocus() ||
-        this.mirrorConsole !== signal ||
-        consoleMount.inert
-      )
-        return
-      const { layers } = wm.engine
-      const eligible = () =>
-        active === binding() &&
-        !active.aborted &&
-        current() &&
-        this.canFocus() &&
-        this.mirrorConsole === signal &&
-        signal.readiness === ShellReadiness.Ready &&
-        !layers.length &&
-        wm.engine.layers === layers
-      this.#replayFocus?.abort()
-      this.#replayFocus = new AbortController()
-      focusReplayedConsole(consoleMount, active, eligible, console.focus, this.#replayFocus)
+      const shown = () =>
+        current() && this.mirrorConsole === signal && signal.readiness === ShellReadiness.Ready
+      this.#focusReplayed(consoleMount, shown, console.focus)
     })
+  }
+
+  /** The page owns replay even without a presentation. Only an active binding may focus. */
+  #focusReplayed(mount: HTMLElement, current: () => boolean, focus: () => void): void {
+    const { binding, wm } = this.#options
+    const active = binding()
+    if (!active || active.aborted || !current() || !this.canFocus()) return
+    const { layers } = wm.engine
+    const eligible = () =>
+      active === binding() &&
+      !active.aborted &&
+      current() &&
+      this.canFocus() &&
+      !layers.length &&
+      wm.engine.layers === layers
+    this.#replayFocus?.abort()
+    this.#replayFocus = new AbortController()
+    focusReplayed(mount, active, eligible, focus, this.#replayFocus)
   }
 
   leaveFollowing(): void {
@@ -775,7 +771,8 @@ export class Terminals {
         term.mount.inert = port.io.readiness !== ShellReadiness.Ready
         this.transfers.changed()
         this.checkShell()
-        if (this.#selected === view && current()) this.restoreMirrorFocus()
+        const shown = () => this.#selected === view && this.#mirrorInput(term)
+        this.#focusReplayed(term.mount, shown, view.focus)
       })
       return this.checkShell()
     }

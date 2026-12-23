@@ -1048,9 +1048,9 @@ test.each(['idle', 'ime', 'held', 'ending', 'retained', 'refocused'])(
 )
 
 /** Firefox can leave focus on the body after the replay removes inert from the mount. */
-async function missedConsoleFocus(rebind = false) {
-  const h = await mirrorHost(true)
-  const screen = h.screens[0]!
+async function missedFocus({ console = true, rebind = false } = {}) {
+  const h = await mirrorHost(console)
+  const screen = h.screens.at(-1)!
   const { doc } = h
   const win = doc.defaultView
   const frames = new Map<number, FrameRequestCallback>()
@@ -1090,7 +1090,7 @@ async function missedConsoleFocus(rebind = false) {
 }
 
 test('a new presentation attached during replay gets the missed focus check', async () => {
-  const h = await missedConsoleFocus(true)
+  const h = await missedFocus({ rebind: true })
   try {
     h.present()
     expect(h.doc.activeElement).toBe(h.screen.field)
@@ -1102,8 +1102,20 @@ test('a new presentation attached during replay gets the missed focus check', as
   }
 })
 
+test('a shared window that missed the focus gets it at the next paint', async () => {
+  const h = await missedFocus({ console: false })
+  try {
+    h.present()
+    expect(h.doc.activeElement).toBe(h.screen.field)
+    expect(h.attempts()).toBe(2)
+    expect(h.frames.size).toBe(0)
+  } finally {
+    await h.session.close()
+  }
+})
+
 test('a second focus miss never schedules another frame', async () => {
-  const h = await missedConsoleFocus()
+  const h = await missedFocus()
   try {
     h.screen.field.focus = () => {}
     h.present()
@@ -1115,7 +1127,7 @@ test('a second focus miss never schedules another frame', async () => {
 })
 
 test('a new grant with the same name cancels the old focus callback', async () => {
-  const h = await missedConsoleFocus()
+  const h = await missedFocus()
   try {
     const [stale] = h.frames.values()
     h.remote.grant(h.remote.terminal('old'))
@@ -1129,7 +1141,7 @@ test('a new grant with the same name cancels the old focus callback', async () =
   }
 })
 
-type MissedFocus = Awaited<ReturnType<typeof missedConsoleFocus>>
+type MissedFocus = Awaited<ReturnType<typeof missedFocus>>
 
 const interrupts: [string, (h: MissedFocus) => void][] = [
   ['a binding abort', (h) => h.detach()],
@@ -1165,7 +1177,7 @@ const interrupts: [string, (h: MissedFocus) => void][] = [
 ]
 
 test.each(interrupts)('%s cancels pending replay focus', async (_, interrupt) => {
-  const h = await missedConsoleFocus()
+  const h = await missedFocus()
   try {
     const [stale] = h.frames.values()
     interrupt(h)
@@ -1227,7 +1239,7 @@ const invalidations: [string, (h: MissedFocus) => void][] = [
 ]
 
 test.each(invalidations)('%s prevents focus at the next paint', async (_, invalidate) => {
-  const h = await missedConsoleFocus()
+  const h = await missedFocus()
   try {
     invalidate(h)
     h.present()
