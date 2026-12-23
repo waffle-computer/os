@@ -58,7 +58,10 @@ export const Scenario = {
   Live: 'live',
   Ignore: 'ignore',
   Isolated: 'isolated',
-  /** The console's emulator cannot load, and the page learns that before it hears about the target. */
+  /**
+   * The console's emulator cannot load, and the page learns that before it hears about the target.
+   * The console's files stay, since one of them that is gone would prove the update first.
+   */
   ConsoleFirst: 'console-first',
   /** Only the target expires, and the answer to the page's check of it waits. */
   SlowCheck: 'slow-check',
@@ -205,6 +208,7 @@ export async function switchSite(
   const network = asset(root, 'runtime')
   const emulator = consoleWasm(root, 'ghostty-vt')
   const consoleFirst = scenario === Scenario.ConsoleFirst
+  const kept = consoleFirst ? requiredAssets(join(root, 'a/dist'), PageLoad.Console) : []
   const slowSession = scenario === Scenario.SlowSession
   const slowCheck = slowSession || scenario === Scenario.SlowCheck
   const relinked = scenario === Scenario.Recovered || scenario === Scenario.LostAgain
@@ -257,7 +261,7 @@ export async function switchSite(
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
     // In the isolated cases only the required target expires. Other cold edges still work.
-    const isolate = isolated && documents === 1
+    const isolate = documents === 1 && (isolated || kept.includes(path))
     const useOld =
       cut ||
       emulatorFails ||
