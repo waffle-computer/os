@@ -4,7 +4,7 @@ import { notifySafely } from '../announcer'
 import type { Attempt } from '../attempt'
 import { FirstShell, type FirstShellPort } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
-import { shellEnded, type ProcessFiles } from './login-shell'
+import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
 import type { ShellSignal, StartupOptions } from '../shell-startup'
 import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
@@ -217,9 +217,10 @@ export class LocalTerminals {
 
   /** Init can't report the end of this shell any more, so the process list has to tell. */
   private watchShell(entry: TrackedTerminal, pid: number): void {
-    void shellEnded(this.processes, pid, this.over.signal).then(
+    const { signal } = this.over
+    void shellEnded(this.processes, pid, signal).then(
       () => this.shellGone(entry),
-      (error: unknown) => console.error('The process list could not be read.', error),
+      (error: unknown) => reportUnread(error, signal),
     )
   }
 

@@ -4,7 +4,7 @@ import type {
   ManagedTerminalPort,
   TrackedTerminal,
 } from './local-terminals'
-import { findLoginShell, type ProcessFiles } from './login-shell'
+import { findLoginShell, reportUnread, type ProcessFiles } from './login-shell'
 import { ShellReadiness } from '../shell-startup'
 import type { TerminalGeometry } from '../terminal-io'
 
@@ -90,9 +90,7 @@ export class FirstShell implements FirstShellPort {
     if (meant.handshakeDone || meant.closed || over.aborted) return
     this.searching = true
     if (this.size) this.fit(this.size)
-    void this.search().catch((error: unknown) =>
-      globalThis.console.error('The process list could not be read.', error),
-    )
+    void this.search().catch((error: unknown) => reportUnread(error, over))
     return meant
   }
 

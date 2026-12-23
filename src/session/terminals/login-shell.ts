@@ -84,6 +84,11 @@ async function lookForShell(
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** Says that the process list failed, unless that is only because the boot is over. */
+export function reportUnread(error: unknown, over: AbortSignal): void {
+  if (!over.aborted) console.error('The process list could not be read.', error)
+}
+
 /**
  * Finds the shell that init starts on one of `terminals`, for a page that init can't tell. A shell
  * that isn't there yet is still starting, however long that takes, so this waits until it is there
@@ -111,9 +116,10 @@ export async function shellEnded(
   pid: number,
   signal: AbortSignal,
 ): Promise<void> {
+  await pause(WATCH_MS)
   while (!signal.aborted) {
-    await pause(WATCH_MS)
     const found = await processState(files, pid)
     if (!found || found.state === ZOMBIE) return
+    await pause(WATCH_MS)
   }
 }
