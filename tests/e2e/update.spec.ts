@@ -115,13 +115,13 @@ const networkIsolated: readonly string[] = [
 ]
 // Boot needs all three. Wafflify's loader is a static import of the process broker.
 const bootIsolated: readonly string[] = ['process-broker', 'supervisor', Target.Wafflify]
-const system = networkIsolated.concat(bootIsolated)
-/** The entry is no import. The others expire with everything else, and an import can fail first. */
-const anyRoute: readonly string[] = ['index', 'runtime', 'boot-system']
-const isolated: readonly string[] = ['terminal-io'].concat(networkIsolated, bootIsolated)
-for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
-  isolated,
-)) {
+// The page asks for the system before a Worker starts. With the whole build gone by then, the Worker
+// fails first, and a missing Worker proves no update.
+const isolated: readonly string[] = ['terminal-io', 'runtime', 'boot-system'].concat(
+  networkIsolated,
+  bootIsolated,
+)
+for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
     const scenario = isolated.includes(name) ? Scenario.Isolated : Scenario.Expire
     await using site = await switchSite(stages, name, scenario)
@@ -149,11 +149,8 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     }
     if (name === Target.NetworkDependency) expect(site.required).toContain(site.target)
     await expect.poll(() => events.some((event) => event.includes(site.target))).toBe(true)
-    if (!anyRoute.includes(name)) {
-      // A script of the system is found missing before anything imports it.
-      const imported = !system.includes(name)
-      await expect.poll(() => events.some((event) => event.includes('vite'))).toBe(imported)
-    }
+    if (name !== 'index')
+      await expect.poll(() => events.some((event) => event.includes('vite'))).toBe(true)
     await test.info().attach('load evidence', {
       body: JSON.stringify({ events, heads, requests: site.requests }),
       contentType: 'application/json',
@@ -164,6 +161,20 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     expect(site.requests.some((r) => r.method === 'POST')).toBe(false)
   })
 }
+
+test('a system file that expired while the boot menu was open offers one explicit reload', async ({
+  page,
+}) => {
+  // The boot menu names no files, so the import itself is the first to miss this one.
+  await using site = await switchSite(stages, 'process-broker', Scenario.Isolated)
+  test.setTimeout(HANG_CAP)
+  await navigate(page, site.origin + '/?boot=menu')
+  const boot = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+  await Promise.all([boot.click(), site.switch()])
+  await expect(button(page)).toBeVisible()
+  await expect(button(page, 'Retry')).toHaveCount(0)
+  expectProof(site, Scenario.Isolated)
+})
 
 test('an expired session offers one explicit reload when the console fails first', async ({
   page,
@@ -239,8 +250,8 @@ test('an offline console keeps the panic and opens once the network is back', as
   test.setTimeout(HANG_CAP)
   await navigate(page, site.origin + '/?shell=console')
   await expectConsolePanic(page, site)
-  // The file, then the check of it.
-  expect(refused).toBe(2)
+  // The page asks ahead of the console, the console asks itself, then comes the check.
+  expect(refused).toBe(3)
   await page.unroute(emulator)
   await Promise.all([page.keyboard.press('Enter'), site.switch()])
   await ready(page)

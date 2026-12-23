@@ -88,7 +88,7 @@ export async function holdAsset(page: Page, glob: string) {
 /** Whether the page's code waits for the file. The page itself asks for the first files ahead of it. */
 async function wanted(page: Page, requested: Promise<string>) {
   const url = await requested
-  await page.waitForFunction((file) => !globalThis.waffleEarly?.downloads.has(file), url, {
+  await page.waitForFunction((file) => !globalThis.waffleEarly?.downloads.get(file), url, {
     timeout: BOOT_TIMEOUT_MS,
   })
 }

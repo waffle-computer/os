@@ -43,6 +43,31 @@ function failed(response: Response, url: string | URL) {
   return new Permanent(message)
 }
 
+async function body(
+  stream: ReadableStream<Uint8Array>,
+  url: string | URL,
+  length: number,
+  signal: AbortSignal,
+  progress: () => void,
+) {
+  const reader = stream.getReader()
+  const bytes = new Uint8Array(length)
+  let offset = 0
+  for (;;) {
+    const part = await reader.read()
+    signal.throwIfAborted()
+    if (part.done) break
+    if (part.value.length > length - offset) throw new Permanent('Download length mismatch: ' + url)
+    bytes.set(part.value, offset)
+    offset += part.value.length
+    progress()
+  }
+  if (offset !== length) throw new Permanent('Download length mismatch: ' + url)
+  return bytes
+}
+
+const plainFetch: FetchFile = async (url, init, read) => read(await fetch(url, init))
+
 async function attempt(
   url: string | URL,
   length: number,
@@ -59,23 +84,10 @@ async function attempt(
   }, stallMs / STALL_CHECKS)
   try {
     signal.throwIfAborted()
-    const response = await request(url, { signal })
-    if (!response.ok || !response.body) throw failed(response, url)
-    const reader = response.body.getReader()
-    const bytes = new Uint8Array(length)
-    let offset = 0
-    for (;;) {
-      const part = await reader.read()
-      signal.throwIfAborted()
-      if (part.done) break
-      if (part.value.length > length - offset)
-        throw new Permanent('Download length mismatch: ' + url)
-      bytes.set(part.value, offset)
-      offset += part.value.length
-      quiet = 0
-    }
-    if (offset !== length) throw new Permanent('Download length mismatch: ' + url)
-    return bytes
+    return await request(url, { signal }, async (response) => {
+      if (!response.ok || !response.body) throw failed(response, url)
+      return body(response.body, url, length, signal, () => (quiet = 0))
+    })
   } finally {
     clearInterval(timer)
     abort.abort()
@@ -101,7 +113,7 @@ export async function download(
   url: string | URL,
   length: number,
   stop: AbortSignal,
-  { policy = RETRY, request = fetch }: { policy?: RetryPolicy; request?: FetchFile } = {},
+  { policy = RETRY, request = plainFetch }: { policy?: RetryPolicy; request?: FetchFile } = {},
 ) {
   for (let tries = 1; ; tries++) {
     try {

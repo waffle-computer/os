@@ -27,14 +27,21 @@ export class AssetLoadError extends Error {
 
 /** The browser compiles during the download only with the right MIME type. */
 async function compile(response: Response): Promise<WebAssembly.Module> {
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
   const type = response.headers.get('Content-Type')?.toLowerCase()
   if (type === WASM_TYPE && typeof WebAssembly.compileStreaming === 'function')
     return WebAssembly.compileStreaming(response)
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-/** `fetch`, or whatever the page puts in its place. */
-export type FetchFile = (url: string, init: { signal?: AbortSignal }) => Promise<Response>
+/** Downloads a file and reads the answer. The page can have asked for the file already. */
+export type FetchFile = <T>(
+  url: string,
+  init: { signal?: AbortSignal },
+  read: (response: Response) => Promise<T>,
+) => Promise<T>
+
+const plainFetch: FetchFile = async (url, init, read) => read(await fetch(url, init))
 
 async function loadWasm(
   file: string,
@@ -43,9 +50,7 @@ async function loadWasm(
 ): Promise<WebAssembly.Module> {
   const { href } = new URL(file, location.href)
   try {
-    const response = await request(href, { signal })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    return await compile(response)
+    return await request(href, { signal }, compile)
   } catch (cause) {
     // Either the file arrived and its contents are the problem, or nobody needs it any more.
     if (cause instanceof WebAssembly.CompileError || signal?.aborted) throw cause
@@ -64,7 +69,7 @@ function failedDownload(load: Promise<unknown>): Promise<string | undefined> {
 export async function loadWasmFiles(
   files: readonly string[],
   signal?: AbortSignal,
-  request: FetchFile = fetch,
+  request: FetchFile = plainFetch,
 ): Promise<readonly WebAssembly.Module[]> {
   const loads = files.map((file) => loadWasm(file, request, signal))
   try {

@@ -1,4 +1,3 @@
-import { resolve } from 'node:path'
 import { build, type HtmlTagDescriptor, type Plugin, type Rolldown } from 'vite'
 import { SystemLoad } from '../src/session/load.ts'
 import {
@@ -8,6 +7,7 @@ import {
   RENDER_CODE,
   SOURCES,
 } from './bundle-graph.ts'
+import { FIRST_FILES_ID } from '../src/early/contract.ts'
 import { firstFiles } from './first-files.ts'
 import { firstPrograms } from './program-assets.ts'
 import { PageLoad, META_PREFIX, type Owner } from './update-contract.ts'
@@ -66,7 +66,7 @@ function findLatinFontAsset(bundle: Rolldown.OutputBundle): string | undefined {
 /**
  * Preload only the primary Latin font face in parallel with the entry script.
  * Lazy JS and CSS chunks stay out of static HTML preloads so `?boot=menu` fetches no desktop or
- * session helpers. The page's inline script asks for them in every other start.
+ * session helpers. In every other start the entry asks for the files in `firstFilesTag`.
  */
 function preloadTags(bundle: Rolldown.OutputBundle): HtmlTagDescriptor[] {
   const latinFont = findLatinFontAsset(bundle)
@@ -85,40 +85,33 @@ function preloadTags(bundle: Rolldown.OutputBundle): HtmlTagDescriptor[] {
   ]
 }
 
-const BACKENDS_MODULE = 'virtual:terminal-backends'
-/** The terminal's own rule for the renderer it tries first. */
-const BACKENDS_SOURCE = 'node_modules/ghostty-webgpu/dist/render/shared/backend-order.js'
-
-/** Compile an inline script separately so it can run before any external script. */
-async function inlineScript(entry: string, define: Record<string, string> = {}): Promise<string> {
+/** Compile the entry fallback separately so it can run before any external script. */
+async function fallback(): Promise<string> {
   const output = await build({
     configFile: false,
     logLevel: 'silent',
-    define,
-    resolve: { alias: { [BACKENDS_MODULE]: resolve(BACKENDS_SOURCE) } },
     build: {
       write: false,
-      lib: { entry, formats: ['iife'], name: 'entry' },
+      lib: { entry: 'src/update/entry.ts', formats: ['iife'], name: 'entry' },
     },
   })
   const result = Array.isArray(output) ? output[0] : output
-  if (!result || !('output' in result)) throw new Error(`Missing inline script ${entry}`)
+  if (!result || !('output' in result)) throw new Error('Missing entry fallback')
   return result.output[0].code
 }
 
-/** The first files are named after the entry, which has to arrive before them, and before the styles. */
-async function inlineScripts(html: string, bundle: Rolldown.OutputBundle, entry: string) {
+/** The files that the entry asks for besides its own import. They are named after the entry. */
+async function firstFilesTag(
+  bundle: Rolldown.OutputBundle,
+  entry: string,
+): Promise<HtmlTagDescriptor> {
   const files = { ...firstFiles(bundle, entry), programs: await firstPrograms() }
-  const [recovery, early] = await Promise.all([
-    inlineScript('src/update/entry.ts'),
-    inlineScript('src/bootloader/first-files.ts', { EARLY_FILES: JSON.stringify(files) }),
-  ])
-  const tag = /<script type="module"[^>]*><\/script>/
-  if (!tag.test(html)) throw new Error('Missing module script')
-  return html.replace(
-    tag,
-    (script) => `<script>${recovery}</script>\n    ${script}\n    <script>${early}</script>`,
-  )
+  return {
+    tag: 'script',
+    attrs: { type: 'application/json', id: FIRST_FILES_ID },
+    children: JSON.stringify(files),
+    injectTo: 'body',
+  }
 }
 
 export function updateRecovery(): Plugin {
@@ -132,8 +125,11 @@ export function updateRecovery(): Plugin {
         const loaded = new Set([chunk.fileName])
         return owners.map((owner) => requiredTag(bundle, owner, loaded))
       })
-      const tags = required.concat(preloadTags(bundle))
-      return { html: await inlineScripts(html, bundle, chunk.fileName), tags }
+      const tags = required.concat(preloadTags(bundle), await firstFilesTag(bundle, chunk.fileName))
+      const entry = '<script type="module"'
+      if (!html.includes(entry)) throw new Error('Missing module script')
+      const inline = await fallback()
+      return { html: html.replace(entry, () => `<script>${inline}</script>\n    ${entry}`), tags }
     },
   }
 }

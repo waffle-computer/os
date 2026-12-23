@@ -1,46 +1,38 @@
-import { INSTALLED_KEY, type WorkerGroup } from './contract'
+import { automaticGpuBackends } from '../../node_modules/ghostty-webgpu/dist/render/shared/backend-order.js'
+import { FIRST_FILES_ID, type EarlyFiles, type EarlyProgram } from './contract'
 
-/** How long a Worker waits for its file. After that it asks for the file itself. */
-const WORKER_WAIT_MS = 10_000
-
-/**
- * `fetch` for a file that the page may have asked for already. The caller then owns that download:
- * its signal ends it, and asking again downloads the file again.
- */
-export function earlyFetch(
-  file: string | URL,
-  { signal }: { readonly signal?: AbortSignal } = {},
-): Promise<Response> {
-  const url = new URL(file, location.href).href
-  const early = globalThis.waffleEarly?.downloads.get(url)
-  if (!early) return fetch(url, { signal })
-  globalThis.waffleEarly?.downloads.delete(url)
-  const stop = () => early.stop.abort(signal?.reason)
-  if (signal?.aborted) stop()
-  signal?.addEventListener('abort', stop, { once: true })
-  return early.response
+interface EarlyDownload {
+  readonly response: Promise<Response>
+  readonly stop: AbortController
 }
 
-/** Ends the downloads that nobody has taken. Whatever needs such a file later asks for it again. */
-export function cancelEarlyDownloads(): void {
-  const early = globalThis.waffleEarly
-  if (!early) return
-  early.stopWorkers.abort()
-  for (const { stop } of early.downloads.values()) stop.abort()
-  early.downloads.clear()
+interface EarlyPage {
+  /** Every file that somebody has asked for, by URL, with its download until somebody takes that. */
+  readonly downloads: Map<string, EarlyDownload | undefined>
+  readonly supportWorker: string
+  /** The page has all it wants, or has given up. It asks for nothing more by itself. */
+  ended: boolean
+  /** Names the versions of the programs for `INSTALLED_KEY`. */
+  readonly programs: string
 }
 
-/**
- * Until a group of Workers finds its files in the browser's cache. WebKit downloads a file again for
- * a Worker that starts while the page is still downloading it.
- */
-export async function workerFiles(group: WorkerGroup): Promise<void> {
-  const files = globalThis.waffleEarly?.workers[group]
-  if (!files) return
-  const limit = Promise.withResolvers<void>()
-  const timer = setTimeout(limit.resolve, WORKER_WAIT_MS)
-  await Promise.race([files, limit.promise])
-  clearTimeout(timer)
+declare global {
+  /** The downloads that the page has started ahead of the code that needs them. */
+  var waffleEarly: EarlyPage | undefined
+}
+
+/** Says which programs are on the disk, before any code can read the disk. */
+const INSTALLED_KEY = 'wos-programs'
+
+const versions = (programs: readonly EarlyProgram[]) => programs.map((p) => p.sha256).join(' ')
+
+function installed(programs: string): boolean {
+  try {
+    return localStorage.getItem(INSTALLED_KEY) === programs
+  } catch {
+    // A page without storage does not start the system either, and says why.
+    return true
+  }
 }
 
 /** The system is up, so its programs are on the disk. The next start leaves them out. */
@@ -54,7 +46,116 @@ export function rememberPrograms(): void {
   }
 }
 
-/** Paths of the scripts that the page asked for early and that did not arrive. */
-export function failedScripts(): Iterable<string> {
-  return globalThis.waffleEarly?.failed ?? []
+/**
+ * Settles once the script is there or has failed. A failed link leaves the page: an import adds no
+ * link of its own beside it, and has to ask for the file again and report the failure itself.
+ */
+function script(path: string): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>()
+  const link = document.createElement('link')
+  link.rel = 'modulepreload'
+  link.crossOrigin = ''
+  link.href = path
+  link.onload = () => resolve()
+  link.onerror = () => {
+    link.remove()
+    resolve()
+  }
+  document.head.append(link)
+  return promise
+}
+
+/** Settles once the server has answered, or cannot be reached. */
+async function download({ downloads }: EarlyPage, file: string): Promise<Response | undefined> {
+  const url = new URL(file, location.href).href
+  if (downloads.has(url)) return
+  const stop = new AbortController()
+  const response = fetch(url, { signal: stop.signal })
+  downloads.set(url, { response, stop })
+  // Whoever takes the download hears of its failure.
+  return response.catch(() => undefined)
+}
+
+/** Reads the whole answer, which leaves the file in the browser's cache. */
+async function cache(page: EarlyPage, file: string): Promise<void> {
+  const response = await download(page, file)
+  await response?.arrayBuffer().catch(() => {})
+}
+
+/** The terminal shows first, so the many files of the system may not share the line with its own. */
+async function ask(page: EarlyPage, files: EarlyFiles): Promise<void> {
+  const renderer = files.renderers[automaticGpuBackends()[0]!] ?? []
+  const scripts = files.terminal.concat(renderer).map(script)
+  const downloads: Promise<unknown>[] = files.downloads.map((file) => download(page, file))
+  await Promise.all(downloads.concat(scripts, cache(page, files.supportWorker)))
+  if (page.ended) return
+  for (const path of files.system) void script(path)
+  if (installed(page.programs)) return
+  for (const { url } of files.programs) void download(page, url)
+}
+
+/**
+ * Asks for everything that the first prompt needs. Otherwise the browser learns of these files one
+ * after the other, as each one that needs them runs. A development server gives no list.
+ */
+export function askForFirstFiles(): void {
+  const list = document.getElementById(FIRST_FILES_ID)?.textContent
+  if (!list) return
+  const files = JSON.parse(list) as EarlyFiles
+  const { supportWorker } = files
+  const programs = versions(files.programs)
+  const page: EarlyPage = { downloads: new Map(), supportWorker, ended: false, programs }
+  globalThis.waffleEarly = page
+  window.addEventListener('pagehide', cancelEarlyDownloads)
+  void ask(page, files)
+}
+
+function take(url: string): EarlyDownload | undefined {
+  const downloads = globalThis.waffleEarly?.downloads
+  const early = downloads?.get(url)
+  downloads?.set(url, undefined)
+  return early
+}
+
+/**
+ * Downloads `file` and reads the answer with `read`. If the page has asked for the file already, the
+ * caller takes over that download, and its signal ends it. One that fails or brings the wrong answer
+ * counts for nothing: the file is asked for again, as if the page had never done so.
+ */
+export async function earlyFetch<T>(
+  file: string | URL,
+  { signal }: { readonly signal?: AbortSignal },
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const url = new URL(file, location.href).href
+  const early = take(url)
+  if (early) {
+    const stop = () => early.stop.abort(signal?.reason)
+    if (signal?.aborted) stop()
+    signal?.addEventListener('abort', stop, { once: true })
+    try {
+      return await read(await early.response)
+    } catch {
+      signal?.throwIfAborted()
+    }
+  }
+  return read(await fetch(url, { signal }))
+}
+
+/**
+ * The support check starts now. A browser can let a Worker wait for a download of the same file by
+ * the page, so one that has not finished ends here.
+ */
+export function endSupportDownload(): void {
+  const page = globalThis.waffleEarly
+  if (page) take(new URL(page.supportWorker, location.href).href)?.stop.abort()
+}
+
+/** Ends the downloads that nobody has taken. Whatever needs such a file later asks for it again. */
+export function cancelEarlyDownloads(): void {
+  const page = globalThis.waffleEarly
+  if (!page) return
+  page.ended = true
+  for (const early of page.downloads.values()) early?.stop.abort()
+  page.downloads.clear()
 }

@@ -1,6 +1,5 @@
-import { FailedLoad, SystemLoad } from '../session/load'
+import { FailedLoad } from '../session/load'
 import { META_PREFIX, type Owner } from '../../scripts/update-contract'
-import { failedScripts } from '../early/downloads'
 import { AssetLoadError } from '../terminal/asset'
 import { assetPath, changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId } from './verify'
 
@@ -94,20 +93,14 @@ export class LoadEvidence {
   }
 }
 
-/** The files that the build lists for `owner`. */
-function requiredPaths(owner: Owner): readonly string[] {
-  const meta = document.querySelector<HTMLMetaElement>(`meta[name="${META_PREFIX}${owner}"]`)
-  return meta?.content ? meta.content.split(' ') : []
-}
-
 function observe(owner: Owner, signal?: AbortSignal) {
   const id = documentId()
   if (!id || signal?.aborted) return
-  const required = requiredPaths(owner)
-  if (!required.length) return
+  const meta = document.querySelector<HTMLMetaElement>(`meta[name="${META_PREFIX}${owner}"]`)
+  if (!meta?.content) return
   const { origin } = location
   const evidence = new LoadEvidence(
-    new Set(required),
+    new Set(meta.content.split(' ')),
     (path, stop) => changed(origin + path, id, stop),
     signal,
   )
@@ -119,8 +112,6 @@ function observe(owner: Owner, signal?: AbortSignal) {
     if (!path || target.rel !== (path.endsWith('.css') ? 'stylesheet' : 'modulepreload')) return
     evidence.link(path, event.type === 'load')
   }
-  // The page can have named a file before this load, and that link can have failed by now.
-  for (const path of failedScripts()) evidence.link(path, false)
   // A link's `load` event stops at the document. Only `error` would reach the window.
   document.addEventListener('error', link, options)
   document.addEventListener('load', link, options)
@@ -152,25 +143,4 @@ export async function requiredLoad<T>(
     if (!evidence || !checked) throw error
     throw new FailedLoad(error, within(checked, DEADLINE_MS), checked, () => evidence.close())
   }
-}
-
-/** In the order in which a boot imports them. */
-const SYSTEM_LOADS = [SystemLoad.Network, SystemLoad.Listener, SystemLoad.Boot]
-
-/**
- * The page has named the system's scripts, so it can know of a missing one before a boot starts. If
- * an update removed it, the Workers' files are gone too, and a Worker that fails names no file.
- */
-export async function checkNamedScripts(signal: AbortSignal): Promise<void> {
-  const id = documentId()
-  const failed = new Set(failedScripts())
-  if (!id || !failed.size) return
-  const lists = SYSTEM_LOADS.map((owner) => requiredPaths(owner).filter((path) => failed.has(path)))
-  const missing = lists.find((paths) => paths.length)
-  if (!missing) return
-  const stop = AbortSignal.any([signal, AbortSignal.timeout(DEADLINE_MS)])
-  const urls = missing.map((path) => location.origin + path)
-  const checks = await Promise.all(urls.map((url) => changed(url, id, stop)))
-  const gone = urls.find((_, index) => checks[index])
-  if (gone) throw new FailedLoad(new Error(`Could not load ${gone}`), Promise.resolve(true))
 }

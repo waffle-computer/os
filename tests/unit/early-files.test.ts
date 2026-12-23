@@ -1,141 +1,205 @@
-import { afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
-import { WorkerGroup, type EarlyPage } from '../../src/early/contract'
-import { cancelEarlyDownloads, earlyFetch, workerFiles } from '../../src/early/downloads'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { FIRST_FILES_ID, type EarlyFiles } from '../../src/early/contract'
+import {
+  askForFirstFiles,
+  cancelEarlyDownloads,
+  earlyFetch,
+  endSupportDownload,
+} from '../../src/early/downloads'
 import { fakeFetch } from './fixtures/built-page'
 
 const ORIGIN = 'https://os.example'
 const FILE = '/assets/bridge.wasm'
-const { location } = globalThis
+const { document, localStorage, location, navigator, window } = globalThis
 
 beforeEach(() => {
   Object.assign(globalThis, { location: new URL(ORIGIN) })
 })
 afterEach(() => {
-  Object.assign(globalThis, { location, waffleEarly: undefined })
+  Object.assign(globalThis, { document, localStorage, location, window, waffleEarly: undefined })
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator })
 })
 
 /** A page that has asked for `FILE` already. */
-function startedPage() {
+function startedPage(response = Promise.resolve(new Response('early'))) {
   const stop = new AbortController()
-  const early = new Response('early')
-  const downloads = new Map([[ORIGIN + FILE, { response: Promise.resolve(early), stop }]])
-  const storage = Promise.withResolvers<void>()
-  const workers = {
-    [WorkerGroup.Storage]: storage.promise,
-    [WorkerGroup.Processes]: Promise.resolve(),
-  }
-  const stopWorkers = new AbortController()
-  globalThis.waffleEarly = { downloads, failed: new Set(), programs: '', workers, stopWorkers }
-  return { early, stop: stop.signal, storage, workersStopped: stopWorkers.signal }
+  const downloads = new Map([[ORIGIN + FILE, { response, stop }]])
+  globalThis.waffleEarly = { downloads, supportWorker: FILE, ended: false, programs: '' }
+  return stop.signal
+}
+
+async function text(response: Response): Promise<string> {
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  return response.text()
+}
+
+/** Every request that the page makes from here on gets this answer. */
+function answerLater(answer: string) {
+  const request = spyOn(globalThis, 'fetch')
+  request.mockImplementation(fakeFetch(async () => new Response(answer)))
+  return request
 }
 
 test('the first caller takes the early download, and the next one downloads again', async () => {
-  const { early } = startedPage()
-  const later = new Response('later')
-  using request = spyOn(globalThis, 'fetch')
-  request.mockImplementation(fakeFetch(async () => later))
-  expect(await earlyFetch(FILE)).toBe(early)
+  startedPage()
+  using request = answerLater('later')
+  expect(await earlyFetch(FILE, {}, text)).toBe('early')
   expect(request).not.toHaveBeenCalled()
-  expect(await earlyFetch(FILE)).toBe(later)
+  expect(await earlyFetch(FILE, {}, text)).toBe('later')
+})
+
+const cutShort = () =>
+  new Response(new ReadableStream({ start: (body) => body.error(new TypeError('Lost')) }))
+
+test.each([
+  ['answered 503', async () => new Response(null, { status: 503 })],
+  ['got no answer', () => Promise.reject(new TypeError('Offline'))],
+  ['broke off', async () => cutShort()],
+])('an early download that %s is asked for again', async (_, response) => {
+  startedPage(response())
+  using request = answerLater('later')
+  expect(await earlyFetch(FILE, {}, text)).toBe('later')
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
 test('a download that is taken ends with its caller, and not with the rest', async () => {
-  const { stop } = startedPage()
+  const stop = startedPage()
   const caller = new AbortController()
-  await earlyFetch(FILE, { signal: caller.signal })
+  await earlyFetch(FILE, caller, text)
   cancelEarlyDownloads()
   expect(stop.aborted).toBe(false)
   caller.abort('left')
   expect(stop.reason).toBe('left')
 })
 
-test('a caller that has already given up ends the download', async () => {
-  const { stop } = startedPage()
-  await earlyFetch(FILE, { signal: AbortSignal.abort('left') })
+test('a caller that gives up ends the download and asks for nothing', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const stop = startedPage(pending.promise)
+  stop.addEventListener('abort', () => pending.reject(stop.reason))
+  using request = answerLater('later')
+  const reading = earlyFetch(FILE, { signal: AbortSignal.abort('left') }, text)
+  await expect(reading).rejects.toBe('left')
   expect(stop.reason).toBe('left')
+  expect(request).not.toHaveBeenCalled()
 })
 
 test('nobody can take a download that was cancelled', async () => {
-  const { stop } = startedPage()
-  const later = new Response('later')
-  using request = spyOn(globalThis, 'fetch')
-  request.mockImplementation(fakeFetch(async () => later))
+  const stop = startedPage()
+  using request = answerLater('later')
   cancelEarlyDownloads()
   expect(stop.aborted).toBe(true)
-  expect(await earlyFetch(FILE)).toBe(later)
+  expect(await earlyFetch(FILE, {}, text)).toBe('later')
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
-test('Workers start once their own files are in the cache', async () => {
-  const { storage } = startedPage()
-  let started = false
-  const starting = workerFiles(WorkerGroup.Storage).then(() => (started = true))
-  await workerFiles(WorkerGroup.Processes)
-  expect(started).toBe(false)
-  storage.resolve()
-  await starting
-})
-
-test('a file that never arrives holds its Worker for a while only', async () => {
-  jest.useFakeTimers()
-  try {
-    startedPage()
-    const starting = workerFiles(WorkerGroup.Storage)
-    jest.runAllTimers()
-    await starting
-  } finally {
-    jest.useRealTimers()
-  }
-})
-
-test('cancelling the early downloads ends those for the Workers', () => {
-  const { workersStopped } = startedPage()
-  cancelEarlyDownloads()
-  expect(workersStopped.aborted).toBe(true)
+test('the support check does not wait for a download of the page', () => {
+  const stop = startedPage()
+  endSupportDownload()
+  expect(stop.aborted).toBe(true)
 })
 
 interface Link {
-  rel: string
   href: string
+  onload(): void
+  onerror(): void
 }
 
-/** Runs the built page's inline script in a browser on `platform`, and collects what it asks for. */
-function runInlineScript(platform: string, search = '') {
-  const html = readFileSync('dist/index.html', 'utf8')
-  const code = html.match(/<script type="module"[^>]*><\/script>\s*<script>([^]*?)<\/script>/)![1]!
+const PROGRAM = 'https://packages.example/bash.wasm'
+const FILES: EarlyFiles = {
+  terminal: ['/terminal.js'],
+  renderers: { webgl: ['/webgl.js'], webgpu: ['/webgpu.js'] },
+  downloads: ['/emulator.wasm'],
+  system: ['/runtime.js'],
+  supportWorker: '/support.js',
+  programs: [{ url: PROGRAM, sha256: 'bash' }],
+}
+const LINUX = 'Linux x86_64'
+
+const turn = () => new Promise((resolve) => setTimeout(resolve))
+
+/** Starts a built page in a browser on `platform` whose programs on the disk are `installed`. */
+function startPage({ platform = LINUX, installed = '' } = {}) {
   const links: Link[] = []
-  const page = {
-    document: { createElement: () => ({}), head: { append: (link: Link) => links.push(link) } },
-    location: new URL(ORIGIN + '/' + search),
-    localStorage: { getItem: () => null },
-    navigator: { platform, userAgent: '' },
-    window: new EventTarget(),
-    fetch: () => new Promise(() => {}),
-    globalThis: {} as { waffleEarly?: EarlyPage },
+  const removed: string[] = []
+  const createElement = () => {
+    const link = { href: '', remove: () => removed.push(link.href) }
+    return link
   }
-  new Function(...Object.keys(page), code)(...Object.values(page))
-  return { links, early: page.globalThis.waffleEarly! }
+  const list = { textContent: JSON.stringify(FILES) }
+  Object.assign(globalThis, {
+    document: {
+      createElement,
+      getElementById: (id: string) => (id === FIRST_FILES_ID ? list : null),
+      head: { append: (link: Link) => links.push(link) },
+    },
+    localStorage: { getItem: () => installed },
+    window: new EventTarget(),
+  })
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { platform, userAgent: '' },
+  })
+  const request = answerLater('')
+  askForFirstFiles()
+  return {
+    links,
+    removed,
+    request,
+    scripts: () => links.map(({ href }) => href),
+    fetched: () =>
+      request.mock.calls.map(([url]) => (url instanceof Request ? url.url : url.toString())),
+    [Symbol.dispose]: () => request.mockRestore(),
+  }
 }
 
-/** The scripts that the page asks for on one platform and not on the other. */
-function onlyOn(platform: string, other: string): readonly string[] {
-  const common = new Set(runInlineScript(other).links.map(({ href }) => href))
-  const { links } = runInlineScript(platform)
-  return links.map(({ href }) => href).filter((href) => !common.has(href))
+async function loadAll(links: readonly Link[]) {
+  for (const link of links.slice()) link.onload()
+  await turn()
 }
 
-test('the page names the renderer that the terminal tries first in this browser', () => {
-  const webgpu = onlyOn('MacIntel', 'Linux x86_64')
-  const webgl = onlyOn('Linux x86_64', 'MacIntel')
-  expect(webgpu).toEqual([expect.stringContaining('/assets/renderer-')])
-  expect(webgl.toSorted()).toEqual([
-    expect.stringContaining('/assets/fallback-'),
-    expect.stringContaining('/assets/renderer-'),
-  ])
+test.each([
+  [LINUX, '/webgl.js'],
+  ['MacIntel', '/webgpu.js'],
+])('on %s the page asks for the renderer that the terminal tries first', (platform, renderer) => {
+  using page = startPage({ platform })
+  expect(page.scripts()).toEqual(['/terminal.js', renderer])
 })
 
-test('the inline script leaves the boot menu alone', () => {
-  const { links, early } = runInlineScript('Linux x86_64', '?boot=menu')
-  expect(links).toEqual([])
-  expect(early.downloads.size).toBe(0)
+test('the system comes after the terminal', async () => {
+  using page = startPage()
+  await turn()
+  expect(page.scripts()).not.toContain('/runtime.js')
+  const early = [ORIGIN + '/emulator.wasm', ORIGIN + '/support.js']
+  expect(page.fetched()).toEqual(early)
+  await loadAll(page.links)
+  expect(page.scripts()).toContain('/runtime.js')
+  expect(page.fetched()).toEqual([...early, PROGRAM])
+})
+
+test('the page leaves out programs that are on the disk', async () => {
+  using page = startPage({ installed: 'bash' })
+  await loadAll(page.links)
+  expect(page.scripts()).toContain('/runtime.js')
+  expect(page.fetched()).not.toContain(PROGRAM)
+})
+
+test('a program that somebody has asked for by then is not asked for twice', async () => {
+  using page = startPage()
+  await earlyFetch(PROGRAM, {}, text)
+  await loadAll(page.links)
+  expect(page.fetched().filter((url) => url === PROGRAM)).toHaveLength(1)
+})
+
+test('a script that did not arrive leaves the page, so an import asks for it again', () => {
+  using page = startPage()
+  page.links[0]!.onerror()
+  expect(page.removed).toEqual(['/terminal.js'])
+})
+
+test('a page that has given up asks for nothing more', async () => {
+  using page = startPage()
+  const asked = page.scripts()
+  cancelEarlyDownloads()
+  await loadAll(page.links)
+  expect(page.scripts()).toEqual(asked)
 })

@@ -234,10 +234,6 @@ export async function switchSite(
   const arrived = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
-  // The page asks for its first files beside its entry. The cutover comes once the entry is there.
-  const entry = asset(root, 'index')
-  const started = Promise.withResolvers<void>()
-  if (live || targets.includes(entry)) started.resolve()
   if (!consoleFirst && !slowCheck) answered.resolve()
   const wait = () => {
     arrived.resolve()
@@ -262,7 +258,6 @@ export async function switchSite(
     const emulatorFails = (consoleFirst || slowSession) && path === emulator
     const gateway = (emulatorFails || (hit && refused)) && method !== HEAD
     const corrupt = hit && scenario === Scenario.Corrupt && method !== HEAD
-    if (path === entry) response.once('finish', () => started.resolve())
     if (hit && !cut && !switched) await wait()
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
@@ -323,7 +318,7 @@ export async function switchSite(
     },
     async switch() {
       const hit = await capped(
-        Promise.all([arrived.promise, started.promise]).then(() => true),
+        arrived.promise.then(() => true),
         REQUEST_CAP_MS,
         false,
       )

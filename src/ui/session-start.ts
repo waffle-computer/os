@@ -1,9 +1,8 @@
 import { checkContext, describe, Phase, sentences } from '../session/state'
-import { FailedLoad, SystemLoad, type EarlyFilesPort, type ObserveLoad } from '../session/load'
+import { FailedLoad } from '../session/load'
 import type { Session } from '../session/session'
-import { WorkerGroup } from '../early/contract'
-import { earlyFetch, workerFiles } from '../early/downloads'
-import { checkNamedScripts, requiredLoad } from '../update/load'
+import { earlyFetch, endSupportDownload } from '../early/downloads'
+import { requiredLoad } from '../update/load'
 import { PageLoad } from '../../scripts/update-contract'
 
 const LOAD_HINT = 'Open this page in its own HTTPS tab and retry.'
@@ -189,19 +188,6 @@ type PageHooks = Required<
 /** How the page shows a session. `firstWindowTitle` is only for Desktop mode. */
 type PageConnection = PageHooks & Pick<Session, 'firstWindowTitle'>
 
-const observeLoad: ObserveLoad = async (owner, load, signal) => {
-  if (owner === SystemLoad.Boot) await workerFiles(WorkerGroup.Processes)
-  return requiredLoad(owner, load, signal)
-}
-
-const earlyFiles: EarlyFilesPort = {
-  request: earlyFetch,
-  async beforeWorkers(signal) {
-    await workerFiles(WorkerGroup.Storage)
-    await checkNamedScripts(signal)
-  },
-}
-
 /** Connect once per page. Keep the output sink and stopping callback through the final drain. */
 export function connectSession(
   session: Session,
@@ -214,10 +200,11 @@ export function connectSession(
   const owned = {
     ...hooks,
     output,
-    observeLoad,
-    earlyFiles,
+    observeLoad: requiredLoad,
+    request: earlyFetch,
     confirmations: session.confirmations,
   }
+  endSupportDownload()
   Object.assign(session, owned)
   signal.addEventListener(
     'abort',

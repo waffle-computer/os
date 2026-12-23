@@ -55,10 +55,12 @@ async function programAssets(catalog: ProgramReleaseCatalog): Promise<Map<string
 
 let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
 const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
+let cachedImage: ReturnType<typeof buildImage> | undefined
+const getImage = () => (cachedImage ??= getCatalog().then((catalog) => buildImage(catalog)))
 
 /** The programs a boot installs before it starts init. */
 export async function firstPrograms(): Promise<readonly EarlyProgram[]> {
-  const image = await buildImage(await getCatalog())
+  const image = await getImage()
   return image.units
     .filter((unit) => BOOT_CRITICAL_FAMILIES.includes(unit.family))
     .map((unit) => ({ url: image.urls[unit.name]!, sha256: unit.file.sha256 }))
@@ -72,7 +74,7 @@ export function programImage(): Plugin {
     },
     async load(id) {
       if (id !== '\0' + MODULE) return
-      const image = await buildImage(await getCatalog())
+      const image = await getImage()
       return `export default ${JSON.stringify(image)}`
     },
     async generateBundle() {
