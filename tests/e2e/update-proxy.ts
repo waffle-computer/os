@@ -72,6 +72,8 @@ export const Scenario = {
   GatewayExpired: 'gateway-expired',
   /** The target arrives broken, and is gone after that. */
   Corrupt: 'corrupt',
+  /** The browser has every file already when the whole build expires. */
+  Cached: 'cached',
 } as const
 export type Scenario = (typeof Scenario)[keyof typeof Scenario]
 type Stages = Awaited<ReturnType<typeof startServers>>
@@ -234,6 +236,8 @@ export async function switchSite(
   const arrived = Promise.withResolvers<void>()
   const released = Promise.withResolvers<void>()
   const answered = Promise.withResolvers<void>()
+  const cached = scenario === Scenario.Cached
+  if (cached) arrived.resolve()
   if (!consoleFirst && !slowCheck) answered.resolve()
   const wait = () => {
     arrived.resolve()
@@ -258,7 +262,7 @@ export async function switchSite(
     const emulatorFails = (consoleFirst || slowSession) && path === emulator
     const gateway = (emulatorFails || (hit && refused)) && method !== HEAD
     const corrupt = hit && scenario === Scenario.Corrupt && method !== HEAD
-    if (hit && !cut && !switched) await wait()
+    if (hit && !cut && !switched && !cached) await wait()
     if (emulatorFails) await released.promise
     if (hit && (!slowCheck || method === HEAD)) await answered.promise
     // In the isolated cases only the required target expires. Other cold edges still work.

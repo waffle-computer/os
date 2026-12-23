@@ -77,6 +77,7 @@ const Text = {
   Panic: 'Kernel panic: init exited',
   CpuStopped: 'System halted (CPU stopped).',
   Halted: 'System halted.',
+  Updated: `${UPDATED}. Reload to get the new version.`,
 } as const
 
 const TitleSuffix = {
@@ -454,6 +455,15 @@ export class Recovery {
     }
   }
 
+  /** Beside the failure's own action, which stays the one that keys run. */
+  #reloadAction(state: State): BannerAction {
+    return {
+      id: RecoveryAction.Reload,
+      label: RELOAD,
+      onClick: () => this.#actions.reload(state),
+    }
+  }
+
   #retryAction(): BannerAction {
     return {
       id: RecoveryAction.Retry,
@@ -472,11 +482,12 @@ export class Recovery {
     persistentQuestion = false,
   ): void {
     const failure = this.#failure
+    const updated = failure?.updated ? failure : undefined
     this.#bar.showBanner({
       id,
       title,
-      detail,
-      actions,
+      detail: updated ? sentences(detailFor(title, updated), Text.Updated) : detail,
+      actions: updated ? actions.concat(this.#reloadAction(updated)) : actions,
       takeFocus: true,
       once: true,
       current: () => failure === this.#failure && this.#actions.isCurrent(failure),

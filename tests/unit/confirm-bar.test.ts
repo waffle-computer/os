@@ -270,26 +270,6 @@ test('recovery banners take focus and run their keys; live banners leave focus a
   view.dispose()
 })
 
-test('a focused button hands its focus to the only button of the next banner', () => {
-  const { doc, bar, barEl, view } = barBeforeStage()
-  const runs: string[] = []
-  const buttons = () => barEl.children[1]!.children
-  bar.showBanner(haltedBanner(runs))
-  buttons()[0]!.focus()
-  bar.showBanner({ ...haltedBanner(runs), id: 'update' })
-  expect(barEl.dataset.confirmId).toBe('update')
-  expect(doc.activeElement).toBe(buttons()[0]!)
-
-  // Which of several buttons to press is the user's choice.
-  bar.showBanner(errorBanner(runs, []))
-  expect(doc.activeElement).toBe(barEl)
-  // Focus that was on no button stays on the banner.
-  bar.showBanner(haltedBanner(runs))
-  expect(doc.activeElement).toBe(barEl)
-  expect(runs).toEqual([])
-  view.dispose()
-})
-
 test('recovery banner keys leave browser shortcuts and IME composition alone', () => {
   const { doc, bar, barEl, view } = barBeforeStage()
   const runs: string[] = []

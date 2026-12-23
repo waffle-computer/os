@@ -1,20 +1,17 @@
-import { afterEach, beforeEach, expect, jest, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
 import { BootOutcomeKind, OwnerLossReason, VfsError, VfsErrorCode } from '@waffle-os/runtime'
 import { PresenceRole } from '@waffle-os/runtime/workspaces'
 import { BOOT_WORKERS } from '../../scripts/update-contract'
-import { download } from '../../src/session/download'
 import { LifecycleEvent } from '../../src/session/host-control'
-import { SystemLoad } from '../../src/session/load'
-import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
+import { FailedLoad, SystemLoad } from '../../src/session/load'
 import { HaltReason, Phase, Remedy, type State } from '../../src/session/state'
 import { ConfirmBar, type Prompt } from '../../src/ui/confirm-bar'
 import { Recovery } from '../../src/ui/recovery'
 import { StatusLine } from '../../src/ui/status'
-import { RELOAD as RELOAD_LABEL, RETRY, UPDATED } from '../../src/update/panic'
+import { RELOAD as RELOAD_LABEL } from '../../src/update/panic'
 import { checkWorkers } from '../../src/update/workers'
 import { fixture, joining, RELOAD } from './fixture'
 import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
-import { ON_WINDOW, serveProcesses } from './fixtures/processes'
 
 type Harness = ReturnType<typeof fixture>
 
@@ -26,7 +23,6 @@ const PANIC = {
   exit: { kind: 'exited', code: 1, status: 1 << 8 },
 } as const
 const original = { document: globalThis.document, location: globalThis.location }
-const encode = (text: string) => new TextEncoder().encode(text)
 
 interface Question {
   readonly signal: AbortSignal
@@ -137,42 +133,6 @@ async function panicked() {
   return h
 }
 
-const FAILURES = [
-  ['a failed start', failedStart],
-  ['storage lost before anything ran', () => lostStorage(OwnerLossReason.Fault)],
-  ['init that exited before a shell', panicked],
-] as const
-
-for (const [name, fail] of FAILURES) {
-  test(`${name} shows at once, and a proven update adds the reload`, async () => {
-    const h = await fail()
-    const { phase, message, haltReason } = h.session.state
-    expect(open()).toHaveLength(FILES.length)
-    // The page showed the failure before it asked for the first Worker.
-    expect(questions[0]!.state).toMatchObject({ phase, message: message! })
-    expect(h.session.state.remedy).not.toBe(Remedy.Reload)
-    await prove()
-    const { state } = h.session
-    expect(state).toMatchObject({ phase, message: message!, remedy: Remedy.Reload })
-    expect(state.haltReason).toBe(haltReason)
-    expect(open()).toEqual([])
-    void h.session.reloadUpdate(state)
-    await settle()
-    expect(h.events).toContain(RELOAD)
-  })
-
-  test(`a close ends the check of ${name}, and a late answer changes nothing`, async () => {
-    const { session } = await fail()
-    expect(open()).toHaveLength(FILES.length)
-    await session.close()
-    expect(open()).toEqual([])
-    const { state } = session
-    expect(state.phase).toBe(Phase.Closed)
-    await prove()
-    expect(session.state).toBe(state)
-  })
-}
-
 /** The banner that the page shows for `state`. */
 function banner(state: State): Prompt {
   let shown: Prompt | null = null
@@ -190,28 +150,76 @@ function banner(state: State): Prompt {
   return shown!
 }
 
-const NO_SHARING = 'SharedArrayBuffer is unavailable across threads.'
-for (const [name, status, title, detail, label] of [
-  ['with', 404, UPDATED, NO_SHARING, RELOAD_LABEL],
-  ['without', 200, NO_SHARING, undefined, RETRY],
-] as const) {
-  test(`a failure with a known cause keeps its message and offers ${label} ${name} the proof`, async () => {
-    const h = page()
-    h.platform.probeRuntimeSupport = async () => ({
-      worker: true,
-      sharedArrayBuffer: false,
-      webgpu: false,
-    })
-    await h.session.open()
-    expect(questions).toHaveLength(FILES.length)
-    for (const { answer } of questions) answer(status === 200 ? new Response() : undefined)
-    await settle()
+const labels = ({ actions }: Prompt) => actions.map(({ label }) => label)
+
+/** Makes loading the page again do `reload` until the returned call. */
+function platformReload({ platform }: Harness, reload: () => Promise<never>) {
+  const { site } = platform
+  const own = site.reload
+  site.reload = reload
+  return () => {
+    site.reload = own
+  }
+}
+
+const FAILURES = [
+  ['a failed start', failedStart],
+  ['storage lost before anything ran', () => lostStorage(OwnerLossReason.Fault)],
+  ['init that exited before a shell', panicked],
+] as const
+
+for (const [name, fail] of FAILURES) {
+  test(`${name} shows at once, and a proven update adds the reload`, async () => {
+    const h = await fail()
     const { state } = h.session
-    expect(state).toMatchObject({ phase: Phase.Failed, message: NO_SHARING })
-    const prompt = banner(state)
-    expect([prompt.title, prompt.detail]).toEqual([title, detail])
-    expect(prompt.actions.map((action) => action.label)).toEqual([label])
+    // The page showed the failure before it asked for the first Worker.
+    expect(questions[0]!.state).toBe(state)
+    expect(open()).toHaveLength(FILES.length)
+    const own = banner(state)
+    expect(own.actions).toHaveLength(1)
+    await prove()
+    expect(h.session.state).toEqual({ ...state, updated: true })
+    expect(open()).toEqual([])
+    const both = banner(h.session.state)
+    expect(both.title).toBe(own.title)
+    expect(both.detail).toEndWith('Waffle was updated. Reload to get the new version.')
+    expect(labels(both)).toEqual(labels(own).concat(RELOAD_LABEL))
+    // Keys still run the failure's own action, and only that one.
+    expect(both.actions.map(({ commands }) => commands)).toEqual([
+      own.actions[0]!.commands,
+      undefined,
+    ])
     await h.session.close()
+  })
+
+  test(`both offers of ${name} work after a reload that failed`, async () => {
+    const h = await fail()
+    await prove()
+    const { state } = h.session
+    const own = platformReload(h, async () => {
+      throw new Error('No connection')
+    })
+    await h.session.reloadUpdate(state)
+    expect(h.session.state).toEqual({ ...state, detail: 'No connection' })
+    const again = banner(h.session.state)
+    expect(labels(again)).toEqual(labels(banner(state)))
+    expect(again.detail).toStartWith('No connection.')
+    own()
+    void h.session.reloadUpdate(h.session.state)
+    await settle()
+    expect(h.events).toContain(RELOAD)
+    await h.session.close()
+  })
+
+  test(`a close ends the check of ${name}, and a late answer changes nothing`, async () => {
+    const { session } = await fail()
+    expect(open()).toHaveLength(FILES.length)
+    await session.close()
+    expect(open()).toEqual([])
+    const { state } = session
+    expect(state.phase).toBe(Phase.Closed)
+    await prove()
+    expect(session.state).toBe(state)
   })
 }
 
@@ -222,7 +230,7 @@ test('a disk that lost its Worker is checked too', async () => {
   }
   await h.session.open()
   await prove()
-  expect(h.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Reload })
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, updated: true })
   await h.session.close()
 })
 
@@ -301,62 +309,26 @@ async function connectInit({ hostHub, boots }: Harness) {
   return peer
 }
 
-const SHELLS = [
-  [
-    'init reported',
-    async (h: Harness) => {
-      const peer = await connectInit(h)
-      const { slavePath: tty, generation } = h.boots[0]!.consoleHandle
-      const started = { event: LifecycleEvent.TtyStarted, tty, generation, pid: 7 }
-      peer.send(JSON.stringify(started) + '\n')
-    },
-  ],
-  [
-    'only its prompt shows',
-    async (h: Harness) => {
-      h.boots[0]!.consoleHandle.pushOutput(encode(`${LINE_EDITOR_READS}~ $ `))
-    },
-  ],
-  [
-    'only the process list shows',
-    async (h: Harness) => {
-      const peer = await connectInit(h)
-      peer.close()
-      await peer.closed
-    },
-  ],
-] as const
-
-for (const [evidence, start] of SHELLS) {
-  test(`init that exits after a shell which ${evidence} is not checked`, async () => {
-    const h = page()
-    if (evidence === 'only the process list shows') {
-      h.session.firstWindowTitle = 'Terminal 1'
-      serveProcesses(h.fs, new Map([[7, { terminal: ON_WINDOW }]]))
-    }
-    h.session.output = () => {}
-    await h.session.open()
-    await start(h)
-    await Bun.sleep(50)
-    await panic(h)
-    expect(questions).toEqual([])
-    await h.session.close()
-  })
+async function shellStarts(h: Harness) {
+  const peer = await connectInit(h)
+  const { slavePath: tty, generation } = h.boots[0]!.consoleHandle
+  peer.send(JSON.stringify({ event: LifecycleEvent.TtyStarted, tty, generation, pid: 7 }) + '\n')
+  await settle()
 }
 
-test('a terminal that only waited out its deadline is no sign of a shell', async () => {
-  jest.useFakeTimers()
-  const h = page()
-  try {
-    await h.session.open()
-    jest.advanceTimersByTime(10 * 60_000)
-    expect(h.session.console.readiness).toBe(ShellReadiness.Ready)
-  } finally {
-    jest.useRealTimers()
-  }
-  await panic(h)
-  expect(open()).toHaveLength(FILES.length)
-  await h.session.close()
+test('nothing is checked once a shell worked', async () => {
+  const exited = page()
+  await exited.session.open()
+  await shellStarts(exited)
+  await panic(exited)
+  const lost = page()
+  await lost.session.open()
+  await shellStarts(lost)
+  const failed = until(lost, ({ phase }) => phase === Phase.Failed)
+  lost.fs.onOwnershipLost!({ reason: OwnerLossReason.Fault, message: 'Worker lost' })
+  await failed
+  expect(questions).toEqual([])
+  for (const { session } of [exited, lost]) await session.close()
 })
 
 test('init that exits in the boot after a reset is not checked', async () => {
@@ -371,28 +343,17 @@ test('init that exits in the boot after a reset is not checked', async () => {
   await h.session.close()
 })
 
-const PROGRAM = origin + '/programs/init.wasm'
-for (const [answer, reply] of [
-  ['502', async () => new Response(null, { status: 502 })],
-  ['404', async () => new Response(null, { status: 404 })],
-  ['no connection', () => Promise.reject(new TypeError('Failed to fetch'))],
-] as const) {
-  test(`a program whose download gets ${answer} keeps its own message`, async () => {
-    const policy = { attempts: 3, stallMs: 1_000, backoffMs: 0 }
-    const h = fixture(undefined, async (_runtime, _image, signal) => {
-      await download(PROGRAM, 8, signal, {
-        policy,
-        request: async (_url, _init, read) => read(await reply()),
-      })
-      throw new Error('The download has to fail')
-    })
-    await page(h).session.open()
-    expect(h.session.state).toMatchObject({ phase: Phase.Failed })
-    expect(h.session.state.message).toMatch(/^(Download failed \(|Failed to fetch)/)
-    expect(questions).toEqual([])
-    await h.session.close()
-  })
-}
+test('a script that did not load has a check of its own', async () => {
+  const h = page()
+  const no = Promise.resolve(false)
+  h.platform.probeRuntimeSupport = async () => {
+    throw new FailedLoad(new TypeError('Failed to fetch'), no, no)
+  }
+  await h.session.open()
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, message: 'Failed to fetch.' })
+  expect(questions).toEqual([])
+  await h.session.close()
+})
 
 test('a cleared or damaged workspace keeps its own advice', async () => {
   const cleared = await lostStorage(OwnerLossReason.StorageLost)
@@ -405,14 +366,4 @@ test('a cleared or damaged workspace keeps its own advice', async () => {
   expect(damaged.session.state.remedy).toBe(Remedy.EraseWorkspace)
   expect(questions).toEqual([])
   for (const { session } of [cleared, damaged]) await session.close()
-})
-
-test('storage lost under a running system is not checked', async () => {
-  const h = page()
-  await h.session.open()
-  const failed = until(h, ({ phase }) => phase === Phase.Failed)
-  h.fs.onOwnershipLost!({ reason: OwnerLossReason.Fault, message: 'Worker lost' })
-  await failed
-  expect(questions).toEqual([])
-  await h.session.close()
 })

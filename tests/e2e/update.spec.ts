@@ -5,6 +5,8 @@ import { navigate } from './navigation'
 import { command, screen } from './console'
 import { Phase } from '../../src/session/state'
 import {
+  closeSession,
+  current,
   follower,
   loaded,
   mirrorReady,
@@ -600,14 +602,21 @@ const WITHOUT: Readonly<Record<string, string | RegExp>> = {
   'notification-worker': PANIC,
   'preview1-worker': PANIC,
 }
+/** The failure keeps its message and its own action, with nothing else but the menu. */
+async function expectFailure(page: Page, message: string | RegExp) {
+  const label = message === PANIC ? 'Reboot' : 'Retry'
+  await expect(page.getByRole('alertdialog')).toContainText(message)
+  await expect(button(page, label)).toBeEnabled()
+}
+
 for (const name of BOOT_WORKERS) {
-  test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
+  const message = WITHOUT[name]!
+  test(`an expired ${name} adds a reload to the failure`, async ({ page }) => {
     await using site = await switchSite(stages, name, Scenario.Isolated)
     await cross(page, site)
-    await expect(button(page)).toBeVisible()
     await expect(button(page)).toHaveCount(1)
-    for (const name of ['Retry', 'Reboot']) await expect(button(page, name)).toHaveCount(0)
-    await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+    await expectFailure(page, message)
+    await expect(page.getByRole('alertdialog')).toContainText(UPDATED)
     expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
     expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
     expect(site.documents).toBe(1)
@@ -615,32 +624,54 @@ for (const name of BOOT_WORKERS) {
     expect(site.documents).toBe(2)
   })
 
-  const message = WITHOUT[name]!
-  const label = message === PANIC ? 'Reboot' : 'Retry'
-  test(`a retained ${name} after a 502 response offers ${label}`, async ({ page }) => {
+  test(`a retained ${name} after a 502 response adds nothing to the failure`, async ({ page }) => {
     await using site = await switchSite(stages, name, Scenario.Gateway)
     await cross(page, site)
-    await expect(button(page, label)).toBeVisible()
     await expect
       .poll(() => site.requests)
       .toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
-    await expect(page.getByRole('alertdialog')).toContainText(message)
+    await expectFailure(page, message)
     await expect(button(page)).toHaveCount(0)
     expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 502 })
     expect(site.documents).toBe(1)
   })
 }
 
-test('a reload that replaces a focused Reboot keeps the focus', async ({ page }) => {
-  await using site = await switchSite(stages, 'notification-worker', Scenario.SlowCheck)
-  await cross(page, site)
-  await button(page, 'Reboot').focus()
-  site.answer()
-  await expect(button(page)).toBeFocused()
-  await expect(page.getByRole('alertdialog')).toContainText(PANIC)
-  await Promise.all([page.waitForEvent('framenavigated'), page.keyboard.press('Enter')])
+for (const name of ['support', 'notification-worker']) {
+  test(`an expired ${name} adds a reload in Desktop mode`, async ({ page }) => {
+    await using site = await switchSite(stages, name, Scenario.Isolated)
+    await cross(page, site, '/?shell=desktop')
+    await expect(button(page)).toHaveCount(1)
+    await expectFailure(page, WITHOUT[name]!)
+    await Promise.all([page.waitForEvent('framenavigated'), button(page).click()])
+    await expect.poll(() => phase(page)).toBe(Phase.Ready)
+    expect(site.documents).toBe(2)
+  })
+}
+
+test('Retry still opens the cached version without a connection after the proof', async ({
+  page,
+}) => {
+  test.setTimeout(HANG_CAP)
+  await using site = await switchSite(stages, 'preview1-worker', Scenario.Cached)
+  await open(page, site.origin + '/')
+  await closeSession(page)
+  await site.switch()
+  const session = await current(page)
+  await session.evaluate(({ platform }) => {
+    const { probeRuntimeSupport } = platform
+    platform.probeRuntimeSupport = async () => {
+      platform.probeRuntimeSupport = probeRuntimeSupport
+      return { ...(await probeRuntimeSupport()), sharedArrayBuffer: false }
+    }
+  })
+  await button(page, 'Boot').click()
+  await expect(button(page)).toHaveCount(1)
+  await expectFailure(page, 'SharedArrayBuffer is unavailable across threads.')
+  await site[Symbol.asyncDispose]()
+  await button(page, 'Retry').click()
   await ready(page)
-  expect(site.documents).toBe(2)
+  expect(site.documents).toBe(1)
 })
 
 test('a second stale document also needs an explicit click', async ({ page }) => {

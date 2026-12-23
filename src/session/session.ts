@@ -39,7 +39,6 @@ import {
   type ClosingSave,
   type Update,
 } from './guest-shutdown'
-import { DiskSaves } from './disk-saves'
 import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
 import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
@@ -58,6 +57,7 @@ import {
   ERASING_MESSAGE,
   lateReload,
   offlineSupersededFailure,
+  OWNERSHIP_LOST_MESSAGE,
   RELOADING_MESSAGE,
   replaceHomeFailureState,
   RESET_CLOSED,
@@ -86,7 +86,6 @@ import {
   checkSupport,
   describe,
   endsWait,
-  type FailureFields,
   failure as failedFields,
   isOutdated,
   lossFailure,
@@ -108,7 +107,7 @@ import type { FirstShellPort } from './terminals/first-shell'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
-import { mayOfferUpdate, namesFile, WorkerCheck, type CheckWorkers } from './worker-check'
+import { mayOfferUpdate, WorkerCheck, type CheckWorkers } from './worker-check'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
@@ -152,7 +151,7 @@ export class Session {
   private transition?: Promise<void>
   private closing?: Promise<void>
   private updating?: Update
-  private readonly saves = new DiskSaves()
+  private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
   private readonly workerCheck = new WorkerCheck()
   private snapshot: State = UNOPENED
   private ownerTeardown = false
@@ -812,11 +811,11 @@ export class Session {
   }
 
   /** Show `message` and load the page again; `failed` is shown if this page stays. */
-  private startInNewPage(message: string, failed: FailureFields): Promise<void> {
+  private startInNewPage(message: string, failed: Partial<State>): Promise<void> {
     return this.start(() => this.reload(failed), message)
   }
 
-  private async reload(failed: FailureFields): Promise<void> {
+  private async reload(failed: Partial<State>): Promise<void> {
     const { signal } = this.attempt
     if (signal.aborted) return
     try {
@@ -1029,9 +1028,7 @@ export class Session {
       },
       onError: (error) => {
         console.error(loggable(error))
-        if (!(error instanceof RuntimeFileError) || attempt.shellStarted) return
-        attempt.fileError = error
-        attempt.explain()
+        if (error instanceof RuntimeFileError && !attempt.shellStarted) attempt.fileError = error
       },
       filesystem: {
         name: WORKSPACE,
@@ -1131,12 +1128,12 @@ export class Session {
     this.recover(membership)
   }
 
-  /** A proven update offers Reload for the failure on the screen. */
+  /** A proven update adds a reload to the failure on the screen. */
   private checkShown(): void {
     const { checkWorkers } = this
-    const dismissed = this.stopped || Boolean(this.closing)
-    if (!checkWorkers || !mayOfferUpdate(this.attempt, this.state, dismissed)) return
-    void this.workerCheck.run(checkWorkers, () => this.update({ remedy: Remedy.Reload }))
+    if (!checkWorkers || this.stopped || this.closing) return
+    if (!mayOfferUpdate(this.attempt, this.state)) return
+    void this.workerCheck.run(checkWorkers, () => this.update({ updated: true }))
   }
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
@@ -1155,7 +1152,7 @@ export class Session {
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
     const load = cause instanceof FailedLoad ? cause : undefined
     const error = load ? load.error : cause
-    if (namesFile(cause)) attempt.explain()
+    if (load) attempt.missScript()
     this.services.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
@@ -1174,7 +1171,6 @@ export class Session {
     const retained =
       !free || this.platform.runtimeAvailability().state !== RuntimeAvailabilityState.Free
     if (retained || attempt.signal.aborted) {
-      attempt.explain()
       this.failed = abandonedFailure(error, { loss, failure: disposeFailure }, retained)
       return
     }
@@ -1322,12 +1318,28 @@ export class Session {
   }
 
   private save(): Promise<CheckpointResult> {
-    const { runtime } = this
-    return this.saves.save(runtime, (saveError) => {
-      if (this.runtime !== runtime || this.state.phase !== Phase.Ready || this.closing) return
-      this.update({ saveError })
-      if (saveError) notifySafely(() => this.onSaveError?.(saveError))
+    const runtime = this.runtime
+    if (!runtime) return Promise.resolve({ ok: false, error: 'Session unavailable.' })
+    this.saving = this.saving.then(async (): Promise<CheckpointResult> => {
+      if (runtime.filesystem.ownershipLost) {
+        return { ok: false, error: OWNERSHIP_LOST_MESSAGE }
+      }
+      const isLive = () =>
+        this.runtime === runtime && this.state.phase === Phase.Ready && !this.closing
+      try {
+        await runtime.filesystem.flush()
+        if (isLive()) this.update({ saveError: undefined })
+        return { ok: true }
+      } catch (error) {
+        const saveError = `Could not save. ${describe(error)}`
+        if (isLive()) {
+          this.update({ saveError })
+          notifySafely(() => this.onSaveError?.(saveError))
+        }
+        return { ok: false, error: saveError }
+      }
     })
+    return this.saving
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
@@ -1409,7 +1421,7 @@ export class Session {
     await this.drainAllTerminals()
     await provision
     await this.services.waitSlot()
-    await this.saves.settled
+    await this.saving
     const failures = (strict ? [hook, stop] : [hook])
       .filter((step) => step.status === 'rejected')
       .map((step): unknown => step.reason)
@@ -1575,7 +1587,10 @@ export class Session {
 
   /** Only the failure the user saw may reload this document. A failed boot still has to leave. */
   reloadUpdate(state: State): Promise<void> {
-    if (state !== this.state || state.remedy !== Remedy.Reload) return Promise.resolve()
+    // If the page cannot load again, the failure comes back with both of its offers.
+    if (state === this.state && state.updated) return this.startInNewPage(RELOADING_MESSAGE, state)
+    if (state !== this.state || state.phase !== Phase.Failed || state.remedy !== Remedy.Reload)
+      return Promise.resolve()
     return this.startInNewPage(RELOADING_MESSAGE, { message: state.message, remedy: Remedy.Reload })
   }
 
@@ -1726,8 +1741,7 @@ export class Session {
       }
       const outcome = { loss, failure }
       const previous = this.state.saveError
-      const closed = buildClosedState(options, finalSave, retired, outcome, previous)
-      this.publish(closed)
+      this.publish(buildClosedState(options, finalSave, retired, outcome, previous))
       this.checkShown()
       options.onSettled?.(this.state)
     })

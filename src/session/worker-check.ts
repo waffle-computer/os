@@ -1,7 +1,4 @@
-import { RuntimeFileError, VfsErrorCode } from '@waffle-os/runtime'
 import type { Attempt } from './attempt'
-import { DownloadError } from './download'
-import { FailedLoad } from './load'
 import { HaltReason, Phase, Remedy, type State } from './state'
 
 /**
@@ -10,32 +7,21 @@ import { HaltReason, Phase, Remedy, type State } from './state'
  */
 export type CheckWorkers = (signal: AbortSignal) => Promise<boolean>
 
-/** The codes of a lost storage Worker, which can have other causes too. The rest have advice of their own. */
-const WORKER_CODES: readonly VfsErrorCode[] = [VfsErrorCode.IoError, VfsErrorCode.OwnerLost]
-
-/** Whether `cause` is about a file that did not arrive, which has its own recovery. */
-export function namesFile(cause: unknown): boolean {
-  return [FailedLoad, DownloadError, RuntimeFileError].some((kind) => cause instanceof kind)
-}
-
 /**
- * Whether a proven update may offer Reload for what `attempt` ended in. The check does not say that
- * a missing Worker caused the failure. It proves that another build is live and that the server no
- * longer has a file every start needs, so Retry can work only while the browser still has that file
- * in its cache. The original message stays as the detail, since Reload does not repair another cause.
+ * Whether a proven update may add a reload to what `attempt` ended in. The check does not say that a
+ * missing Worker caused the failure. It proves that another build is live and that the server no
+ * longer has a file every start needs. The failure keeps its message and its own way out, which can
+ * still work: the browser may have that file in its cache.
  *
- * It says no where another remedy is better or a reload brings nothing. `dismissed` says that the
- * user is closing the session, or has closed it.
+ * Once a shell worked every Worker had loaded. A damaged or cleared workspace needs another remedy.
  */
 export function mayOfferUpdate(
-  { pinned, explained, shellWorked, ran }: Attempt,
-  { phase, haltReason, saveError, code, remedy = Remedy.Retry }: State,
-  dismissed: boolean,
+  { pinned, missedScript, shellStarted }: Attempt,
+  { phase, haltReason, remedy = Remedy.Retry }: State,
 ): boolean {
-  if (dismissed || pinned || explained || shellWorked) return false
-  if (phase === Phase.Closed) return haltReason === HaltReason.InitExited && !saveError
-  if (phase !== Phase.Failed || ran || remedy !== Remedy.Retry) return false
-  return !code || WORKER_CODES.includes(code)
+  if (pinned || missedScript || shellStarted) return false
+  if (phase === Phase.Closed) return haltReason === HaltReason.InitExited
+  return phase === Phase.Failed && remedy === Remedy.Retry
 }
 
 /** The running check of the failure on the screen. It ends with that failure. */

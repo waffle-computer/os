@@ -33,6 +33,7 @@ const RETRIED_ONCE: Partial<Record<VfsErrorCode, string>> = {
     "The browser's storage for this site did not work. Trying once more.",
 }
 
+export const OWNERSHIP_LOST_MESSAGE = 'Workspace ownership was lost. Session paused.'
 export const ERASING_MESSAGE = 'Erasing the damaged workspace.'
 export const ERASED_MESSAGE = 'Erased the damaged workspace.'
 export const ERASE_FAILED_MESSAGE = 'The damaged workspace was not erased.'

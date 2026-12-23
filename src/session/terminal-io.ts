@@ -207,7 +207,6 @@ interface AttachedTerminal {
 export class TerminalIo implements ShellSignal {
   private grid: TerminalGeometry
   private active?: AttachedTerminal
-  private showedPrompt = false
   output?: OutputSink
   onEnd?: () => void
   onError?: (error: unknown) => void
@@ -228,14 +227,6 @@ export class TerminalIo implements ShellSignal {
 
   get attached(): boolean {
     return this.active !== undefined && this.readiness !== ShellReadiness.Ended
-  }
-
-  /**
-   * The program in the terminal attached last showed a prompt. A terminal can also be ready without
-   * one, once the longest wait for it is over.
-   */
-  get prompted(): boolean {
-    return this.showedPrompt
   }
 
   /** Of the terminal attached now; a later boot's console attaches a new one. */
@@ -285,11 +276,9 @@ export class TerminalIo implements ShellSignal {
   private connect(tty: Endpoint, answer?: Local['reply']): ShellSignal {
     if (this.active) throw new Error('TerminalIo is already attached.')
     tty.resize(this.grid.cols, this.grid.rows)
-    this.showedPrompt = false
     const abort = new AbortController()
     const input = new BoundedInput(tty, abort.signal, answer)
     const settle = (end: StartupEnd) => {
-      if (end === StartupEnd.LineEditor || end === StartupEnd.Prompt) this.showedPrompt = true
       if (end === StartupEnd.Gone) void input.stop()
       else input.release(end === StartupEnd.LineEditor)
     }

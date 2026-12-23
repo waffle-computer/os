@@ -71,6 +71,8 @@ export interface State {
   readonly detail?: string
   /** Failed: what the user can do about it. */
   readonly remedy?: Remedy
+  /** Failed or Closed: an update removed files of this page. A reload is offered beside the remedy. */
+  readonly updated?: boolean
   /** Ready: storage is parked while the page is hidden. `bootId` survives a reattach in place. */
   readonly parked?: boolean
 }

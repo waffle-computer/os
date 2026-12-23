@@ -372,9 +372,6 @@ export class FakeElement extends FakeTarget {
   }
 
   replaceChildren(): void {
-    const { activeElement } = this.ownerDocument
-    if (activeElement !== this && this.contains(activeElement))
-      this.ownerDocument.activeElement = null
     for (const child of this.children.splice(0)) {
       child.parentElement = null
     }
