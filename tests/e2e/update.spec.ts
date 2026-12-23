@@ -242,16 +242,18 @@ for (const scenario of [Scenario.Gateway, Scenario.Interrupted]) {
 test('an offline console keeps the panic and opens once the network is back', async ({ page }) => {
   await using site = await switchSite(stages, Target.Emulator, Scenario.Retain)
   const emulator = '**' + site.target
-  let refused = 0
+  const refused: string[] = []
   await page.route(emulator, (route) => {
-    refused++
+    refused.push(route.request().method())
     return route.abort('internetdisconnected')
   })
   test.setTimeout(HANG_CAP)
   await navigate(page, site.origin + '/?shell=console')
   await expectConsolePanic(page, site)
-  // The page asks ahead of the console, the console asks itself, then comes the check.
-  expect(refused).toBe(3)
+  // The console asks for the emulator, and then comes one check. On a busy machine the console can be
+  // first, and the page then does not ask ahead of it.
+  const requests = ['GET', 'HEAD']
+  expect([requests, ['GET'].concat(requests)]).toContainEqual(refused)
   await page.unroute(emulator)
   await Promise.all([page.keyboard.press('Enter'), site.switch()])
   await ready(page)
