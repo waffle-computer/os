@@ -644,7 +644,7 @@ for (const name of ['support', 'notification-worker']) {
     await expect(button(page)).toHaveCount(1)
     await expectFailure(page, WITHOUT[name]!)
     await Promise.all([page.waitForEvent('framenavigated'), button(page).click()])
-    await expect.poll(() => phase(page)).toBe(Phase.Ready)
+    await ready(page)
     expect(site.documents).toBe(2)
   })
 }
