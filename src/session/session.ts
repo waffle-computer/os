@@ -23,7 +23,6 @@ import { bootImage } from './boot'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
-  diedStarting,
   deliverPowerAction,
   haltReasonForOutcome,
   INIT_EXECUTABLE,
@@ -43,15 +42,7 @@ import {
 import { DiskSaves } from './disk-saves'
 import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
-import {
-  FailedLoad,
-  failedLoad,
-  observed,
-  SystemLoad,
-  type CheckWorkers,
-  type FetchFile,
-  type ObserveLoad,
-} from './load'
+import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
@@ -61,7 +52,6 @@ import {
   abandonedFailure,
   BOOT_FAILED,
   BootMode,
-  canBeUpdate,
   CLOSE_FAILED,
   ERASE_FAILED_MESSAGE,
   ERASED_MESSAGE,
@@ -118,6 +108,7 @@ import type { FirstShellPort } from './terminals/first-shell'
 import { TerminalIo, type OutputSink, type TerminalGeometry } from './terminal-io'
 import { TerminalMirrors, type MirrorSet } from './terminal-mirrors'
 import type { WaylandRuntimePort } from './wayland'
+import { mayLackWorker, namesFile, WorkerCheck, type CheckWorkers } from './worker-check'
 
 export type { MirroredTerminalOffer, MirrorSet } from './terminal-mirrors'
 export type { HostConfirmationPort, Platform } from './session-contract'
@@ -162,6 +153,7 @@ export class Session {
   private closing?: Promise<void>
   private updating?: Update
   private readonly saves = new DiskSaves()
+  private readonly workerCheck = new WorkerCheck()
   private snapshot: State = UNOPENED
   private ownerTeardown = false
   private readonly announcer = new Announcer((state) => this.onChange?.(state))
@@ -308,6 +300,7 @@ export class Session {
    * operation its listener begins runs instead of joining the one that just ended.
    */
   private publish(state: State): void {
+    this.workerCheck.end()
     this.snapshot = state
     this.shareTerminals()
     this.followTerminals()
@@ -544,9 +537,9 @@ export class Session {
    * publishing the state it starts in, so a close that state prompts ends it. One begun while a
    * close is under way starts aborted.
    */
-  private renew(initial = false, offlineReset = false): Attempt {
+  private renew(initial = false, offlineReset = false, pinned = false): Attempt {
     this.attempt.abort()
-    this.attempt = new Attempt(initial, offlineReset)
+    this.attempt = new Attempt(initial, offlineReset, pinned)
     if (this.closing) this.attempt.abort()
     return this.attempt
   }
@@ -634,7 +627,7 @@ export class Session {
     const { initial, ...plan } = this.plan ?? { message: this.restart }
     if (initial) this.plan = plan
     const offlineReset = plan.mode === BootMode.OfflineReset
-    const attempt = this.renew(offlineReset ? false : initial, offlineReset)
+    const attempt = this.renew(!offlineReset && initial, offlineReset, Boolean(plan.pinned))
     this.ownerTeardown = false
     // Until it leads, the attempt ends when presence stops its start because another tab leads.
     const follow = () => attempt.abort()
@@ -741,6 +734,7 @@ export class Session {
       // The owner released between the failed boot and Ended. Never restore an old action.
       const remedy = failed.remedy === Remedy.Unavailable ? Remedy.Retry : failed.remedy
       this.publish({ ...failed, remedy, detail: cause ? detail : failed.detail })
+      this.checkShown()
       return
     }
     if (this.recovering && !this.runtime) {
@@ -1035,7 +1029,9 @@ export class Session {
       },
       onError: (error) => {
         console.error(loggable(error))
-        if (error instanceof RuntimeFileError && !attempt.shellStarted) attempt.fileError = error
+        if (!(error instanceof RuntimeFileError) || attempt.shellStarted) return
+        attempt.fileError = error
+        attempt.explain()
       },
       filesystem: {
         name: WORKSPACE,
@@ -1100,14 +1096,19 @@ export class Session {
   }
 
   private afterLoss(attempt: Attempt, { reason, message }: OwnerLoss, failure?: string): void {
+    const { ran, offlineReset } = attempt
     if (reason !== OwnerLossReason.Superseded) {
-      const fields = lossFailure({ reason, message }, attempt.ran)
+      const fields = lossFailure({ reason, message }, ran)
       const failed = { ...fields, message: sentences(fields.message, failure) }
       this.publish({ phase: Phase.Failed, ...failed })
-      if (reason === OwnerLossReason.Fault && !attempt.ran) this.afterFailedStart(failed, failure)
+      // Such a start runs nothing, so a new page takes over by itself. That page has not lived yet:
+      // if its own start fails the same way, it says so instead of loading again and again.
+      if (reason === OwnerLossReason.Fault && !ran && this.lived && !failure)
+        void this.startInNewPage(RELOADING_MESSAGE, failed)
+      this.checkShown()
       return
     }
-    if (attempt.offlineReset) {
+    if (offlineReset) {
       this.publish(offlineSupersededFailure(message, failure))
       return
     }
@@ -1130,24 +1131,12 @@ export class Session {
     this.recover(membership)
   }
 
-  /**
-   * A storage Worker was lost before anything ran. In a page that has lived a new page takes over by
-   * itself. That page has not lived yet: if its own start fails the same way, it says so instead of
-   * loading again and again, and offers the update that removed the Worker's file.
-   */
-  private afterFailedStart(failed: FailureFields, failure?: string): void {
-    if (this.lived && !failure) {
-      void this.startInNewPage(RELOADING_MESSAGE, failed)
-      return
-    }
-    this.offerWorkerReload()
-  }
-
-  /** What shows now can come from a Worker that did not start. It stays until an update is proven. */
-  private offerWorkerReload(): void {
-    const shown = this.state
-    const check = this.checkWorkers?.(shown.message)
-    if (check) void this.offerLateReload(check.late, shown, () => this.state === shown)
+  /** A missing Worker can be behind the failure on the screen. A proven update offers Reload. */
+  private checkShown(): void {
+    const { checkWorkers } = this
+    const dismissed = this.stopped || Boolean(this.closing)
+    if (!checkWorkers || !mayLackWorker(this.attempt, this.state, dismissed)) return
+    void this.workerCheck.run(checkWorkers, () => this.update({ remedy: Remedy.Reload }))
   }
 
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
@@ -1164,10 +1153,9 @@ export class Session {
   }
 
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
-    const error = cause instanceof FailedLoad ? cause.error : cause
-    const fields = failedFields(error)
-    const updatable = canBeUpdate(fields.code, plan)
-    const load = failedLoad(cause, updatable ? this.checkWorkers : undefined, attempt.signal)
+    const load = cause instanceof FailedLoad ? cause : undefined
+    const error = load ? load.error : cause
+    if (namesFile(cause)) attempt.explain()
     this.services.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
@@ -1186,6 +1174,7 @@ export class Session {
     const retained =
       !free || this.platform.runtimeAvailability().state !== RuntimeAvailabilityState.Free
     if (retained || attempt.signal.aborted) {
+      attempt.explain()
       this.failed = abandonedFailure(error, { loss, failure: disposeFailure }, retained)
       return
     }
@@ -1194,10 +1183,10 @@ export class Session {
         this.failed = offlineSupersededFailure(loss.message, disposeFailure)
         return
       }
-      load?.stop()
       this.afterLoss(attempt, loss, disposeFailure)
       return
     }
+    const fields = failedFields(error)
     const again = disposeFailure ? undefined : secondTry(plan, fields.code)
     if (again) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
@@ -1208,6 +1197,7 @@ export class Session {
     // Presence decides when this shows: once it ends, unless it goes on because the page hid
     // mid-start or another tab leads.
     const message = sentences(fields.message, disposeFailure)
+    const updatable = !fields.code && !plan.pinned
     const remedy = verified && updatable ? Remedy.Reload : fields.remedy
     this.failed = { phase: Phase.Failed, ...fields, message, remedy }
     if (load && updatable && !verified) void this.offerLateReload(load.late, this.failed, current)
@@ -1571,6 +1561,7 @@ export class Session {
     this.retirement?.abort()
     this.retirement = undefined
     this.stopped = true
+    this.workerCheck.end()
     if (this.state.phase !== Phase.Closed) return this.stop()
     this.recovering = false
     if (this.closing || !this.membership) return this.closing ?? Promise.resolve()
@@ -1584,8 +1575,7 @@ export class Session {
 
   /** Only the failure the user saw may reload this document. A failed boot still has to leave. */
   reloadUpdate(state: State): Promise<void> {
-    if (state !== this.state || state.phase !== Phase.Failed || state.remedy !== Remedy.Reload)
-      return Promise.resolve()
+    if (state !== this.state || state.remedy !== Remedy.Reload) return Promise.resolve()
     return this.startInNewPage(RELOADING_MESSAGE, { message: state.message, remedy: Remedy.Reload })
   }
 
@@ -1738,7 +1728,7 @@ export class Session {
       const previous = this.state.saveError
       const closed = buildClosedState(options, finalSave, retired, outcome, previous)
       this.publish(closed)
-      if (diedStarting(closed, attempt)) this.offerWorkerReload()
+      this.checkShown()
       options.onSettled?.(this.state)
     })
     this.shareTerminals()

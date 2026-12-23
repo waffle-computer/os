@@ -5,7 +5,7 @@ import type { Attempt } from '../attempt'
 import { FirstShell, type FirstShellPort } from './first-shell'
 import { LifecycleEvent, type HostControlServer, type InitLifecycleEvent } from '../host-control'
 import { reportUnread, shellEnded, type ProcessFiles } from './login-shell'
-import type { ShellSignal, StartupOptions } from '../shell-startup'
+import { ShellReadiness, type ShellSignal, type StartupOptions } from '../shell-startup'
 import { describe } from '../storage'
 import { TerminalClosures } from './terminal-closures'
 import { TerminalIo, WasiErrno, type OutputSink, type TerminalGeometry } from '../terminal-io'
@@ -88,7 +88,7 @@ export class LocalTerminals {
     private readonly boot: BootedSystem,
     private readonly hostControl: HostControlServer,
     private readonly host: TerminalHost,
-    private readonly loads: Pick<Attempt, 'fileError' | 'shellStarted'>,
+    private readonly loads: Pick<Attempt, 'fileError' | 'shellStarted' | 'prompted'>,
     private readonly startup: StartupOptions,
     private readonly processes: ProcessFiles,
     private readonly shareTerminals: () => void,
@@ -211,6 +211,7 @@ export class LocalTerminals {
 
   private found(entry: TrackedTerminal, pid: number): void {
     entry.handshakeDone = true
+    this.firstStarted()
     this.shareTerminals()
     this.watchShell(entry, pid)
   }
@@ -244,7 +245,8 @@ export class LocalTerminals {
       this.unbindReply(entry)
     }
     io.attach(shared.local)
-    void io.ready.then(() => {
+    void io.ready.then((readiness) => {
+      if (readiness === ShellReadiness.Ready) this.loads.prompted = true
       if (this.terminals.get(entry.key) === entry) this.shareTerminals()
     })
   }

@@ -6,7 +6,6 @@ import { fakeFetch, markBuiltPage, missingFrom } from './fixtures/built-page'
 const origin = 'https://os.example'
 const support = '/assets/support-ejKoQTsH.js'
 const kernel = '/assets/fs-worker-DZcKyC8Q.js'
-const error = new Error('The module worker could not start.')
 const original = { document: globalThis.document, location: globalThis.location }
 
 beforeEach(() => {
@@ -28,7 +27,10 @@ function serve(status: Record<string, number>) {
       const path = url.slice(origin.length)
       asked.push(`${init.method} ${path}`)
       if (init.signal) signals.push(init.signal)
-      if (status[path] === undefined) return new Promise(() => {})
+      if (status[path] === undefined)
+        return new Promise((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
       if (status[path] === 404) return Promise.resolve(missingFrom(url))
       const reply = new Response(null, { status: status[path] })
       return Promise.resolve(Object.defineProperty(reply, 'url', { value: url }))
@@ -39,31 +41,36 @@ function serve(status: Record<string, number>) {
 
 test('one missing Worker proves the update without the other answers', async () => {
   using server = serve({ [kernel]: 404 })
-  const load = checkWorkers(error)!
-  expect(load.error).toBe(error)
-  expect(await load.verified).toBe(true)
+  expect(await checkWorkers(new AbortController().signal)).toBe(true)
   expect(server.asked).toEqual([`HEAD ${support}`, `HEAD ${kernel}`])
   expect(server.signals.every((signal) => signal.aborted)).toBe(true)
 })
 
 test.each([200, 502])('Workers that all answer %i prove nothing', async (status) => {
   using server = serve({ [support]: status, [kernel]: status })
-  const load = checkWorkers(error)!
-  expect(await load.verified).toBe(false)
-  expect(await load.late).toBe(false)
+  expect(await checkWorkers(new AbortController().signal)).toBe(false)
   expect(server.asked).toHaveLength(2)
 })
 
-test('the start that failed ends its check', async () => {
+test('its owner ends the check and its requests', async () => {
   using server = serve({})
   const owner = new AbortController()
-  const load = checkWorkers(error, owner.signal)!
+  const checking = checkWorkers(owner.signal)
   owner.abort()
-  expect(await load.late).toBe(false)
+  expect(await checking).toBe(false)
   expect(server.signals.every((signal) => signal.aborted)).toBe(true)
 })
 
-test('a page without a build has nothing to check', () => {
+test('a page without a build asks for nothing, even if it lists Workers', async () => {
+  using server = serve({ [support]: 404, [kernel]: 404 })
+  markBuiltPage(BOOT_WORKERS, [support, kernel], null)
+  expect(await checkWorkers(new AbortController().signal)).toBe(false)
+  expect(server.asked).toEqual([])
+})
+
+test('a build that lists no Workers asks for nothing', async () => {
+  using server = serve({})
   markBuiltPage(BOOT_WORKERS, [])
-  expect(checkWorkers(error)).toBeUndefined()
+  expect(await checkWorkers(new AbortController().signal)).toBe(false)
+  expect(server.asked).toEqual([])
 })

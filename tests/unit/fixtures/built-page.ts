@@ -1,12 +1,17 @@
 import { BUILD_HEADER, BUILD_META } from '../../../scripts/preview-contract'
 import { type BOOT_WORKERS, META_PREFIX, type Owner } from '../../../scripts/update-contract'
 
-/** Gives `document` the tags of a built page: its ID, and the files of one load or its Workers. */
-export function markBuiltPage(owner: Owner | typeof BOOT_WORKERS, files: readonly string[]): void {
-  const tags = new Map([
-    [`meta[name="${BUILD_META}"]`, 'a'.repeat(64)],
-    [`meta[name="${META_PREFIX}${owner}"]`, files.join(' ')],
-  ])
+/**
+ * Gives `document` the tags of a built page: its ID, and the files of one load or its Workers. A page
+ * that was not staged has no `id`.
+ */
+export function markBuiltPage(
+  owner: Owner | typeof BOOT_WORKERS,
+  files: readonly string[],
+  id: string | null = 'a'.repeat(64),
+): void {
+  const tags = new Map([[`meta[name="${META_PREFIX}${owner}"]`, files.join(' ')]])
+  if (id !== null) tags.set(`meta[name="${BUILD_META}"]`, id)
   const find = (selector: string) => {
     const content = tags.get(selector)
     return content === undefined ? [] : [{ content }]

@@ -67,14 +67,6 @@ export interface BootPlan {
 /** Phases a caller of `open()` waits for: the session leads, follows, failed or stopped. */
 export const SETTLED: readonly Phase[] = [Phase.Ready, Phase.Following, Phase.Failed, Phase.Closed]
 
-/**
- * Whether an update can be behind a failed start. The disk reports its missing Worker as `IoError`.
- * Every other code has its own remedy, and a pinned start is about one version.
- */
-export function canBeUpdate(code: VfsErrorCode | undefined, { pinned }: BootPlan): boolean {
-  return !pinned && (!code || code === VfsErrorCode.IoError)
-}
-
 /** The plan and message of one more try, when `plan` failed with an error that can clear. */
 export function secondTry(
   plan: BootPlan,
@@ -150,6 +142,6 @@ export function abandonedFailure(error: unknown, outcome: Outcome, retained: boo
 
 /** `shown` with a reload to offer, if it is still the failure that `failed` led to. */
 export function lateReload(shown: State, failed: State): State | undefined {
-  if (shown.phase !== failed.phase || shown.closing || shown.remedy !== failed.remedy) return
-  return { ...shown, phase: Phase.Failed, remedy: Remedy.Reload }
+  if (shown.phase !== Phase.Failed || shown.closing || shown.remedy !== failed.remedy) return
+  return { ...shown, remedy: Remedy.Reload }
 }

@@ -1,49 +1,21 @@
-import { BootOutcomeKind, type RootedFilesystem } from '@waffle-os/runtime'
+import { BootOutcomeKind } from '@waffle-os/runtime'
 import { afterEach, expect, jest, test } from 'bun:test'
-import type { ProcessFiles } from '../../src/session/terminals/login-shell'
 import { LINE_EDITOR_READS, ShellReadiness } from '../../src/session/shell-startup'
 import { Phase } from '../../src/session/state'
 import { fixture, type MockBootedTerminalHandle, type MockLocalClient } from './fixture'
+import {
+  NOWHERE,
+  ON_CONSOLE,
+  ON_WINDOW,
+  serveProcesses,
+  type Processes,
+} from './fixtures/processes'
 
 const TITLE = 'Terminal 1'
 const SIZE = { cols: 100, rows: 30 }
 const encode = (text: string) => new TextEncoder().encode(text)
 const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const PROMPT = `${LINE_EDITOR_READS}~ $ `
-
-/** The device numbers of `/dev/console`, which is the first terminal, and of the one for the window. */
-const ON_CONSOLE = 0x8800
-const ON_WINDOW = 0x8801
-const NOWHERE = 0
-
-interface Child {
-  readonly terminal: number
-  readonly state?: string
-  readonly session?: number
-}
-/** Init's children by PID. A session of its own is the usual one. */
-type Processes = Map<number, Child>
-
-function processFiles(processes: Processes): ProcessFiles {
-  const root = {
-    async *readdir() {
-      yield [1, ...processes.keys()].map((pid) => ({ name: encode(String(pid)) }))
-      yield [{ name: encode('self') }]
-    },
-    async close() {},
-  }
-  return {
-    root: async () => root as unknown as RootedFilesystem,
-    async readFile(path) {
-      const pid = Number(path.split('/')[2])
-      if (pid === 1) return encode('1 (init) S 0 1 1 0 -1')
-      const found = processes.get(pid)
-      if (!found) return undefined
-      const { state = 'S', session = pid, terminal } = found
-      return encode(`${pid} (-ba) sh) ${state} 1 ${pid} ${session} ${terminal} -1`)
-    },
-  }
-}
 
 const running: ReturnType<typeof fixture>[] = []
 afterEach(async () => {
@@ -58,13 +30,7 @@ async function boot(processes: Processes = new Map(), title: string | null = TIT
   const harness = fixture()
   running.push(harness)
   const { session, fs, boots } = harness
-  const files = processFiles(processes)
-  const root = fs.root.bind(fs)
-  Object.assign(fs, {
-    readFile: files.readFile,
-    root: (path: string, options: { symlinks: 'reject' }) =>
-      path === '/proc' ? files.root(path, options) : root(path, options),
-  })
+  serveProcesses(fs, processes)
   const printed: string[] = []
   session.firstWindowTitle = title ?? undefined
   session.output = (bytes) => void printed.push(decode(bytes))

@@ -48,6 +48,7 @@ export class Attempt {
   private powerCause?: string
   private reachedReady = false
   private unlock?: () => void
+  private causeKnown = false
   /**
    * The last file of its own that the runtime could not load. The next shell that fails with `EIO`
    * takes it. A Worker that stops waiting first leaves it behind, so it can, very rarely, be wrong.
@@ -55,11 +56,29 @@ export class Attempt {
   fileError?: RuntimeFileError
   /** A shell started, so the runtime has every file that shells need. */
   shellStarted = false
+  /** A terminal's program took input, whatever init said about it. */
+  prompted = false
 
   constructor(
     private initial = false,
     readonly offlineReset = false,
+    /** It may only run the version that was there before a reset. */
+    readonly pinned = false,
   ) {}
+
+  /** Its failure has a cause of its own: it named a file, or the start was given up. */
+  explain(): void {
+    this.causeKnown = true
+  }
+
+  get explained(): boolean {
+    return this.causeKnown
+  }
+
+  /** Anything says that a shell worked. Init can lose the page before it reports one. */
+  get shellWorked(): boolean {
+    return this.shellStarted || this.prompted
+  }
 
   get mayInitializeHome(): boolean {
     return this.initial && !this.signal.aborted && !this.ending && !this.loss

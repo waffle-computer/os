@@ -21,19 +21,6 @@ export type ObserveLoad = <T>(
   signal: AbortSignal,
 ) => Promise<T>
 
-/** Checks the Workers of a start whose `error` names no file. The page may have none to check. */
-export type CheckWorkers = (error: unknown, signal?: AbortSignal) => FailedLoad | undefined
-
-/** The check behind a failed start: that of the load which failed, or else one of the Workers. */
-export function failedLoad(
-  cause: unknown,
-  checkWorkers: CheckWorkers | undefined,
-  signal: AbortSignal,
-): FailedLoad | undefined {
-  if (cause instanceof FailedLoad) return cause
-  if (!signal.aborted) return checkWorkers?.(cause, signal)
-}
-
 /** Runs `load`, watched when the page asked for that. */
 export function observed<T>(
   observe: ObserveLoad | undefined,

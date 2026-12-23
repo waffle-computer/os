@@ -1,24 +1,24 @@
 import { BOOT_WORKERS } from '../../scripts/update-contract'
-import { FailedLoad } from '../session/load'
-import { changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId, requiredFiles, within } from './verify'
+import { changed, CHECK_LIMIT_MS, documentId, requiredFiles } from './verify'
 
 /**
  * A browser does not say which file a Worker missed, and the runtime only reports that the Worker
  * did not start. So this checks the files of all Workers of a boot. One missing file proves the
- * update. While every file is still there, `error` keeps its own message.
+ * update, and ends the other requests.
  */
-export function checkWorkers(error: unknown, signal?: AbortSignal): FailedLoad | undefined {
+export async function checkWorkers(signal: AbortSignal): Promise<boolean> {
   const id = documentId()
-  const files = requiredFiles(BOOT_WORKERS)
-  if (!id || !files.length) return
-  const end = new AbortController()
-  const stop = signal ? AbortSignal.any([signal, end.signal]) : end.signal
-  const { promise, resolve } = Promise.withResolvers<boolean>()
-  stop.addEventListener('abort', () => resolve(false), { once: true })
-  const checks = files.map(async (path) => {
-    if (await changed(location.origin + path, id, stop)) resolve(true)
+  if (!id) return false
+  const proven = new AbortController()
+  const stop = AbortSignal.any([signal, proven.signal, AbortSignal.timeout(CHECK_LIMIT_MS)])
+  const checks = requiredFiles(BOOT_WORKERS).map(async (path) => {
+    if (await changed(location.origin + path, id, stop)) return
+    throw new Error(`No update removed ${path}`)
   })
-  void Promise.all(checks).then(() => resolve(false))
-  const late = within(promise, CHECK_LIMIT_MS).finally(() => end.abort())
-  return new FailedLoad(error, within(late, DEADLINE_MS), late, () => end.abort())
+  return Promise.any(checks)
+    .then(
+      () => true,
+      () => false,
+    )
+    .finally(() => proven.abort())
 }

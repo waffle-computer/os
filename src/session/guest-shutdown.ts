@@ -197,11 +197,6 @@ export function buildClosedState(
   }
 }
 
-/** Init exited before it started a shell, which it also does when one of its Workers is missing. */
-export function diedStarting(closed: State, { shellStarted }: Attempt): boolean {
-  return closed.haltReason === HaltReason.InitExited && !shellStarted && !closed.saveError
-}
-
 export interface RetainedCheckContext {
   readonly hadRuntime: boolean
   readonly retainedError?: string

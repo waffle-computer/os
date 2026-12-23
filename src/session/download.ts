@@ -3,6 +3,7 @@ import { readPayloadArchive } from './archive'
 import { Mode, type FileRecord, type Image, type PayloadDescriptor, type Unit } from './catalog'
 import { digest } from './disk'
 import { withPageTurns } from './page-turn'
+import { describe } from './state'
 
 export const SLOTS = 4
 const MEMBERS_PER_TURN = 256
@@ -34,8 +35,11 @@ export type PayloadLoader = (
   signal: AbortSignal,
 ) => Promise<HydratedPayload | undefined>
 
+/** A file of the system did not arrive. The message names it where the browser does not hide it. */
+export class DownloadError extends Error {}
+
 // The origin answered and the answer is wrong: asking again returns the same bytes.
-class Permanent extends Error {}
+class Permanent extends DownloadError {}
 
 function failed(response: Response, url: string | URL) {
   const message = 'Download failed (' + response.status + '): ' + url
@@ -119,7 +123,8 @@ export async function download(
     try {
       return await attempt(url, length, stop, policy.stallMs, request)
     } catch (error) {
-      if (stop.aborted || error instanceof Permanent || tries >= policy.attempts) throw error
+      if (stop.aborted || error instanceof Permanent) throw error
+      if (tries >= policy.attempts) throw new DownloadError(describe(error), { cause: error })
     }
     await pause(policy.backoffMs * 2 ** (tries - 1), stop)
   }
@@ -159,7 +164,7 @@ export async function fetchUnit(
 ): Promise<Payload> {
   const { path, bytes, sha256 } = unit.file
   const data = existing ?? (await download(image.urls[unit.name]!, bytes, signal))
-  if ((await digest(data)) !== sha256) throw new Error('Digest mismatch: ' + path)
+  if ((await digest(data)) !== sha256) throw new Permanent('Digest mismatch: ' + path)
   if (!missingPayloadKeys.length) return { unit, bytes: data }
   const payloads: HydratedPayload[] = []
   for (const key of missingPayloadKeys) {
