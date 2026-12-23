@@ -283,6 +283,25 @@ for (const [name, failure] of [
   })
 }
 
+test('Retry of the entry ends its check while the page loads again', async ({ page }) => {
+  await using site = await switchSite(stages, 'index', Scenario.SlowCheck)
+  const checking = page.waitForRequest((request) => request.method() === 'HEAD')
+  await cross(page, site)
+  const check = await checking
+  const loading = Promise.withResolvers<void>()
+  await page.route(page.url().split('#')[0]!, async (route) => {
+    await loading.promise
+    await route.continue()
+  })
+  await button(page, 'Retry').click({ noWaitAfter: true })
+  // Nothing can be read from the page now, but an answer reaches it only if the request is open.
+  site.answer()
+  expect(await check.response()).toBeNull()
+  loading.resolve()
+  await ready(page)
+  expect(site.documents).toBe(2)
+})
+
 test('a slow check of the session outlives a console that fails for another reason', async ({
   page,
 }) => {

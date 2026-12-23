@@ -33,7 +33,7 @@ function parsed(): Promise<void> {
   })
 }
 
-async function show(offer: typeof offerRetry, detail: string): Promise<void> {
+async function show(offer: (panic: HTMLElement) => void): Promise<void> {
   await parsed()
   if (signal.aborted) return
   window.dispatchEvent(new Event(BOOT_ABORT))
@@ -43,16 +43,21 @@ async function show(offer: typeof offerRetry, detail: string): Promise<void> {
     bootloader.replaceChildren()
   }
   control = document.getElementById('panic') ?? undefined
-  if (control) offer(control, detail, signal)
+  if (control) offer(control)
 }
 
-/** Without a proven update the user can only try again. A later proof replaces that offer. */
+/**
+ * Without a proven update the user can only try again. A later proof replaces that offer, unless the
+ * user has taken it: the page is already loading again then.
+ */
 async function checkEntry(entry: HTMLScriptElement): Promise<void> {
   const id = documentId()
-  const stop = AbortSignal.any([signal, AbortSignal.timeout(CHECK_LIMIT_MS)])
+  const retried = new AbortController()
+  const stop = AbortSignal.any([signal, retried.signal, AbortSignal.timeout(CHECK_LIMIT_MS)])
   const updated = id ? changed(entry.src, id, stop) : Promise.resolve(false)
   const detail = `Could not load ${entry.src}`
-  if (!(await within(updated, DEADLINE_MS))) await show(offerRetry, detail)
-  if (await updated) await show(offerReload, detail)
+  if (!(await within(updated, DEADLINE_MS)))
+    await show((panic) => offerRetry(panic, detail, signal, () => retried.abort()))
+  if (await updated) await show((panic) => offerReload(panic, detail, signal))
 }
 window.addEventListener('error', failed, { capture: true, signal })
