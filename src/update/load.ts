@@ -1,15 +1,7 @@
 import { FailedLoad } from '../session/load'
 import { META_PREFIX, type Owner } from '../../scripts/update-contract'
 import { AssetLoadError } from '../terminal/asset'
-import { assetPath, changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId } from './verify'
-
-/** `answer`, or false when it takes longer than `ms`. */
-function within(answer: Promise<boolean>, ms: number): Promise<boolean> {
-  const { promise, resolve } = Promise.withResolvers<boolean>()
-  const timer = setTimeout(() => resolve(false), ms)
-  void answer.then(resolve)
-  return promise.finally(() => clearTimeout(timer))
-}
+import { assetPath, changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId, within } from './verify'
 
 /**
  * One Vite loader. The original rejection identifies the operation. Only a failed required

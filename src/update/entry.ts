@@ -1,6 +1,6 @@
 import { BOOT_ABORT, MAIN_STARTED } from '../../scripts/update-contract'
-import { offerReload } from './panic'
-import { changed, CHECK_LIMIT_MS, documentId } from './verify'
+import { offerReload, offerRetry } from './panic'
+import { changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId, within } from './verify'
 
 const controller = new AbortController()
 const { signal } = controller
@@ -25,26 +25,34 @@ function failed(event: Event): void {
   void checkEntry(entry)
 }
 
+/** The page has the element that shows a failure once the document is parsed. */
+function parsed(): Promise<void> {
+  if (document.readyState !== 'loading') return Promise.resolve()
+  return new Promise((resolve) => {
+    document.addEventListener('DOMContentLoaded', () => resolve(), { signal, once: true })
+  })
+}
+
+async function show(offer: typeof offerRetry, detail: string): Promise<void> {
+  await parsed()
+  if (signal.aborted) return
+  window.dispatchEvent(new Event(BOOT_ABORT))
+  const bootloader = document.getElementById('bootloader')
+  if (bootloader) {
+    bootloader.hidden = true
+    bootloader.replaceChildren()
+  }
+  control = document.getElementById('panic') ?? undefined
+  if (control) offer(control, detail, signal)
+}
+
+/** Without a proven update the user can only try again. A later proof replaces that offer. */
 async function checkEntry(entry: HTMLScriptElement): Promise<void> {
   const id = documentId()
-  if (!id) return
-  // Nothing else is shown for a missing entry, so there is no failure to hold back.
   const stop = AbortSignal.any([signal, AbortSignal.timeout(CHECK_LIMIT_MS)])
-  if (!(await changed(entry.src, id, stop))) return
-  const show = () => {
-    window.dispatchEvent(new Event(BOOT_ABORT))
-    const bootloader = document.getElementById('bootloader')
-    if (bootloader) {
-      bootloader.hidden = true
-      bootloader.replaceChildren()
-    }
-    control = document.getElementById('panic') ?? undefined
-    if (control) offerReload(control, `Could not load ${entry.src}`, signal)
-  }
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', show, { signal, once: true })
-    return
-  }
-  show()
+  const updated = id ? changed(entry.src, id, stop) : Promise.resolve(false)
+  const detail = `Could not load ${entry.src}`
+  if (!(await within(updated, DEADLINE_MS))) await show(offerRetry, detail)
+  if (await updated) await show(offerReload, detail)
 }
 window.addEventListener('error', failed, { capture: true, signal })

@@ -2,18 +2,28 @@ import { reloadPage } from '../session/reload'
 
 export const UPDATED = 'Waffle was updated'
 export const RELOAD = 'Reload'
+export const RETRY = 'Retry'
 /** Shown while a failed console waits to learn whether an update removed the page's files. */
 export const CHECKING_UPDATE = 'The console could not open. Checking for an update…'
 
-/** Before a shell exists a native button owns keyboard activation. */
-export function offerReload(panic: HTMLElement, detail: string, signal?: AbortSignal): void {
+interface Offer {
+  readonly title: string
+  readonly label: string
+}
+
+const UPDATE: Offer = { title: UPDATED, label: RELOAD }
+/** The page has no code yet, so only a new document can try again. */
+const START: Offer = { title: 'Waffle OS could not start', label: RETRY }
+
+/** Before a shell exists a native button owns keyboard activation. Each offer reloads the page. */
+function show(panic: HTMLElement, offer: Offer, detail: string, signal?: AbortSignal): void {
   if (signal?.aborted) return
   const button = document.createElement('button')
   button.type = 'button'
   button.className = 'wos-btn is-primary'
-  button.textContent = RELOAD
+  button.textContent = offer.label
   panic.setAttribute('role', 'alert')
-  panic.replaceChildren(`${UPDATED}\n${detail}\n\n`, button)
+  panic.replaceChildren(`${offer.title}\n${detail}\n\n`, button)
   panic.hidden = false
   button.addEventListener(
     'click',
@@ -21,9 +31,17 @@ export function offerReload(panic: HTMLElement, detail: string, signal?: AbortSi
       if (button.disabled || !button.isConnected) return
       button.disabled = true
       void reloadPage().catch((error: unknown) => {
-        if (button.isConnected) offerReload(panic, String(error), signal)
+        if (button.isConnected) show(panic, offer, String(error), signal)
       })
     },
     { signal },
   )
+}
+
+export function offerReload(panic: HTMLElement, detail: string, signal?: AbortSignal): void {
+  show(panic, UPDATE, detail, signal)
+}
+
+export function offerRetry(panic: HTMLElement, detail: string, signal?: AbortSignal): void {
+  show(panic, START, detail, signal)
 }
