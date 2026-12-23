@@ -246,6 +246,7 @@ for (const [name, failure] of [
   [Target.Emulator, 'Kernel panic'],
   ['browser', 'Retry'],
   ['runtime', 'Retry'],
+  ['index', 'Retry'],
 ] as const) {
   test(`a slow check of ${name} replaces the failure with one reload`, async ({ page }) => {
     await using site = await switchSite(stages, name, Scenario.SlowCheck)
@@ -384,6 +385,31 @@ test('a stalled session import cannot hide a console failure', async ({ page }) 
   const checked = site.requests.filter((r) => r.method === 'HEAD').map((r) => r.path)
   expect(checked).not.toContain(site.target)
   expect(site.documents).toBe(1)
+})
+
+for (const scenario of [Scenario.Gateway, Scenario.Interrupted]) {
+  test(`an entry after a ${scenario} response offers Retry`, async ({ page }) => {
+    await using site = await switchSite(stages, 'index', scenario)
+    await cross(page, site)
+    await expect(button(page, 'Retry')).toBeVisible()
+    await expect(page.locator('#bootloader')).toBeHidden()
+    await expect(button(page)).toHaveCount(0)
+    expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
+    expect(site.documents).toBe(1)
+    await accept(page, 'Retry')
+    expect(site.documents).toBe(2)
+  })
+}
+
+test('an entry without a connection offers Retry', async ({ page }) => {
+  const entry = '**/assets/index-*.js'
+  await page.route(entry, (route) => route.abort('internetdisconnected'))
+  await navigate(page, '/?shell=console')
+  await expect(button(page, 'Retry')).toBeVisible()
+  await page.unroute(entry)
+  await button(page, 'Retry').click()
+  await ready(page)
+  await expect(page.locator('#panic')).toBeHidden()
 })
 
 for (const [name, scenario] of [
