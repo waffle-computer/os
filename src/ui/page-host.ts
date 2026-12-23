@@ -723,7 +723,10 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       }
       return
     }
-    if (state.phase !== Phase.Ready) this.#discardInput()
+    if (state.phase !== Phase.Ready) {
+      this.#discardInput()
+      this.#terminals.discardPrepared()
+    }
     if (state.phase === Phase.Resetting) {
       this.#bar.cancelAll()
       this.#ui?.stopped()

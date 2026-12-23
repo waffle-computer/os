@@ -558,9 +558,8 @@ export class Terminals {
     this.#stage = new EarlyField(this.#options.consoleMount, first, () => this.#admitted())
   }
 
-  /** No first shell is on its way any more, nor a window for the terminal made for it. */
+  /** No first shell is on its way any more. */
   forgetFirst(): void {
-    discard(this.#takePrepared())
     this.#stage?.remove()
     this.#stage = undefined
     this.#takeFirst()?.discard()
@@ -585,7 +584,12 @@ export class Terminals {
       mount.remove()
       throw error
     }
-    if (this.#closed) discard(this.#takePrepared())
+    if (this.#closed) this.discardPrepared()
+  }
+
+  /** The system stopped before a window took the terminal made for it. */
+  discardPrepared(): void {
+    discard(this.#takePrepared())
   }
 
   #takePrepared(): PreparedTerminal | undefined {
@@ -858,7 +862,7 @@ export class Terminals {
     this.forgetFirst()
     this.disposeWindows()
     this.#closed = true
-    discard(this.#takePrepared())
+    this.discardPrepared()
     this.console?.dispose()
   }
 
