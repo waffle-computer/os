@@ -1,3 +1,4 @@
+import type { FetchFile } from './load'
 import { readPayloadArchive } from './archive'
 import { Mode, type FileRecord, type Image, type PayloadDescriptor, type Unit } from './catalog'
 import { digest } from './disk'
@@ -42,7 +43,38 @@ function failed(response: Response, url: string | URL) {
   return new Permanent(message)
 }
 
-async function attempt(url: string | URL, length: number, stop: AbortSignal, stallMs: number) {
+async function body(
+  stream: ReadableStream<Uint8Array>,
+  url: string | URL,
+  length: number,
+  signal: AbortSignal,
+  progress: () => void,
+) {
+  const reader = stream.getReader()
+  const bytes = new Uint8Array(length)
+  let offset = 0
+  for (;;) {
+    const part = await reader.read()
+    signal.throwIfAborted()
+    if (part.done) break
+    if (part.value.length > length - offset) throw new Permanent('Download length mismatch: ' + url)
+    bytes.set(part.value, offset)
+    offset += part.value.length
+    progress()
+  }
+  if (offset !== length) throw new Permanent('Download length mismatch: ' + url)
+  return bytes
+}
+
+const plainFetch: FetchFile = async (url, init, read) => read(await fetch(url, init))
+
+async function attempt(
+  url: string | URL,
+  length: number,
+  stop: AbortSignal,
+  stallMs: number,
+  request: FetchFile,
+) {
   const abort = new AbortController()
   const signal = AbortSignal.any([stop, abort.signal])
   let quiet = 0
@@ -52,23 +84,10 @@ async function attempt(url: string | URL, length: number, stop: AbortSignal, sta
   }, stallMs / STALL_CHECKS)
   try {
     signal.throwIfAborted()
-    const response = await fetch(url, { signal })
-    if (!response.ok || !response.body) throw failed(response, url)
-    const reader = response.body.getReader()
-    const bytes = new Uint8Array(length)
-    let offset = 0
-    for (;;) {
-      const part = await reader.read()
-      signal.throwIfAborted()
-      if (part.done) break
-      if (part.value.length > length - offset)
-        throw new Permanent('Download length mismatch: ' + url)
-      bytes.set(part.value, offset)
-      offset += part.value.length
-      quiet = 0
-    }
-    if (offset !== length) throw new Permanent('Download length mismatch: ' + url)
-    return bytes
+    return await request(url, { signal }, async (response) => {
+      if (!response.ok || !response.body) throw failed(response, url)
+      return body(response.body, url, length, signal, () => (quiet = 0))
+    })
   } finally {
     clearInterval(timer)
     abort.abort()
@@ -94,11 +113,11 @@ export async function download(
   url: string | URL,
   length: number,
   stop: AbortSignal,
-  policy = RETRY,
+  { policy = RETRY, request = plainFetch }: { policy?: RetryPolicy; request?: FetchFile } = {},
 ) {
   for (let tries = 1; ; tries++) {
     try {
-      return await attempt(url, length, stop, policy.stallMs)
+      return await attempt(url, length, stop, policy.stallMs, request)
     } catch (error) {
       if (stop.aborted || error instanceof Permanent || tries >= policy.attempts) throw error
     }

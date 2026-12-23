@@ -20,3 +20,20 @@ export type ObserveLoad = <T>(
   load: () => Promise<T>,
   signal: AbortSignal,
 ) => Promise<T>
+
+/** Runs `load`, watched when the page asked for that. */
+export function observed<T>(
+  observe: ObserveLoad | undefined,
+  owner: SystemLoad,
+  load: () => Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
+  return observe ? observe(owner, load, signal) : load()
+}
+
+/** Downloads a file and reads the answer. The page can have asked for the file already. */
+export type FetchFile = <T>(
+  url: string | URL,
+  init: { signal: AbortSignal },
+  read: (response: Response) => Promise<T>,
+) => Promise<T>

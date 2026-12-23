@@ -1,6 +1,7 @@
 import { checkContext, describe, Phase, sentences } from '../session/state'
 import { FailedLoad } from '../session/load'
 import type { Session } from '../session/session'
+import { earlyFetch, endSupportDownload } from '../early/downloads'
 import { requiredLoad } from '../update/load'
 import { PageLoad } from '../../scripts/update-contract'
 
@@ -200,8 +201,10 @@ export function connectSession(
     ...hooks,
     output,
     observeLoad: requiredLoad,
+    request: earlyFetch,
     confirmations: session.confirmations,
   }
+  endSupportDownload()
   Object.assign(session, owned)
   signal.addEventListener(
     'abort',

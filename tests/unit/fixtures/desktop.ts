@@ -127,6 +127,7 @@ export function desktopPage() {
     }),
   )
   Object.assign(doc, {
+    getElementById: () => null,
     querySelectorAll: () => [],
     querySelector: (selector: string) => elements.get(selector),
   })

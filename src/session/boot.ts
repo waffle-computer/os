@@ -1,6 +1,7 @@
 import type { Runtime, RuntimeFilesystem } from '@waffle-os/runtime'
 import { imagePath, type Image, type Manifest } from './catalog'
 import { rooted } from './disk'
+import type { FetchFile } from './load'
 import { writeEtc } from './etc'
 import { checkMembership, inspect, readManifest, reusable } from './inventory'
 import { management, recover, selection } from './ownership'
@@ -37,6 +38,7 @@ async function upgrade(
   image: Image,
   signal: AbortSignal,
   previous?: Manifest,
+  request?: FetchFile,
 ) {
   const scan = previous && (await rooted(fs, (root) => inspect(root, previous, signal)))
   const payloads = previous && scan ? reusablePayloads(previous, image, scan) : []
@@ -51,6 +53,7 @@ async function upgrade(
     existingByUnit,
     payloads,
     live: false,
+    request,
   })
   await settle(fs, record, signal)
   const held = await rooted(fs, (root) => management(root, record.generation))
@@ -64,6 +67,7 @@ export async function bootImage(
   pinned: Manifest | undefined,
   mayInitializeHome: () => boolean,
   onFilesystemReady?: () => void,
+  request?: FetchFile,
 ) {
   await prepare(
     runtime,
@@ -91,7 +95,7 @@ export async function bootImage(
   }
   if (!record || !pending) {
     if (pinned) throw new Error('Cannot upgrade during reset.')
-    const next = await upgrade(fs, image, signal, record)
+    const next = await upgrade(fs, image, signal, record, request)
     record = next.record
     held = next.held
     pending = next.pending

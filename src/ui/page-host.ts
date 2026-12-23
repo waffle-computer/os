@@ -27,6 +27,7 @@ import { ConfirmBar, type ConfirmRequestOptions } from './confirm-bar'
 import { bindLiveConfirmations, LiveConfirm, Recovery } from './recovery'
 import { StatusLine } from './status'
 import { requiredLoad } from '../update/load'
+import { cancelEarlyDownloads, rememberPrograms } from '../early/downloads'
 import { EarlyField } from './early-field'
 import { EarlyInput } from './early-input'
 import { ConsoleUi } from './shell/console-mode'
@@ -131,6 +132,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     (detail, reload) => {
       if (this.#closing) return
       this.#discardInput()
+      cancelEarlyDownloads()
       if (!reload) return this.#recovery.unavailable(detail)
       this.#updateOffered = true
       this.#recovery.updated(detail, reload)
@@ -698,6 +700,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
     if (this.#closing) return
     const session = this.#session
     const current = session?.state === state
+    if (state.phase !== Phase.Booting) cancelEarlyDownloads()
     this.#wm.setNewTerminalAvailable(Boolean(session?.canRequestTerminal))
     if (state.phase === Phase.Following) {
       if (!this.#following) this.#discardInput()
@@ -746,6 +749,7 @@ class PageHost implements ShellWmCallbacks, ShellHost {
       this.#recovery.live(state, this.#terminals.shell)
       return
     }
+    rememberPrograms()
     this.#activeBootId = state.bootId
     this.#terminals.newBoot(state.bootId)
     this.#recovery.live(state, this.#terminals.shell)

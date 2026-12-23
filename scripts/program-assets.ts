@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Plugin } from 'vite'
+import { BOOT_CRITICAL_FAMILIES } from '../src/session/catalog.ts'
+import type { EarlyProgram } from '../src/early/contract.ts'
 import { buildImage } from './manifest.ts'
 import {
   fetchVerifiedBytes,
@@ -51,9 +53,20 @@ async function programAssets(catalog: ProgramReleaseCatalog): Promise<Map<string
   return assets
 }
 
+let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
+const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
+let cachedImage: ReturnType<typeof buildImage> | undefined
+const getImage = () => (cachedImage ??= getCatalog().then((catalog) => buildImage(catalog)))
+
+/** The programs a boot installs before it starts init. */
+export async function firstPrograms(): Promise<readonly EarlyProgram[]> {
+  const image = await getImage()
+  return image.units
+    .filter((unit) => BOOT_CRITICAL_FAMILIES.includes(unit.family))
+    .map((unit) => ({ url: image.urls[unit.name]!, sha256: unit.file.sha256 }))
+}
+
 export function programImage(): Plugin {
-  let cachedCatalog: Promise<ProgramReleaseCatalog> | undefined
-  const getCatalog = () => (cachedCatalog ??= fetchVerifiedCatalog())
   return {
     name: 'waffle-program-image',
     resolveId(id) {
@@ -61,7 +74,7 @@ export function programImage(): Plugin {
     },
     async load(id) {
       if (id !== '\0' + MODULE) return
-      const image = await buildImage(await getCatalog())
+      const image = await getImage()
       return `export default ${JSON.stringify(image)}`
     },
     async generateBundle() {

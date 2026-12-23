@@ -1,4 +1,4 @@
-import { SystemLoad, type ObserveLoad } from './load'
+import { observed, SystemLoad, type ObserveLoad } from './load'
 import type {
   DisplayGpuClient,
   GraphicsSession,
@@ -235,8 +235,7 @@ function openNetwork(
   prefetched?: Promise<RuntimeNetwork>,
 ): Promise<RuntimeNetwork> {
   if (prefetched) return prefetched
-  if (observeLoad) return observeLoad(SystemLoad.Network, () => runtime.network(), signal)
-  return runtime.network()
+  return observed(observeLoad, SystemLoad.Network, () => runtime.network(), signal)
 }
 
 export async function openWaylandRuntime(
@@ -263,7 +262,7 @@ export async function openWaylandRuntime(
         name: WAYLAND_SOCKET_NAME,
         credentials: COMPOSITOR_CREDENTIALS,
       })
-    listener = observeLoad ? await observeLoad(SystemLoad.Listener, bind, signal) : await bind()
+    listener = await observed(observeLoad, SystemLoad.Listener, bind, signal)
     signal.throwIfAborted()
     readRectsPort = await runtime.filesystem.createReadRectsPort()
     signal.throwIfAborted()

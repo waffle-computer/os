@@ -71,7 +71,9 @@ test.each([
   ['a connection that fails mid-body', broken],
 ])('%s is retried and the retry delivers the bytes', async (_, first) => {
   const origin = serve((attempt) => (attempt === 1 ? first() : full()))
-  const bytes = await download(origin.url, BODY.length, new AbortController().signal, FAST)
+  const bytes = await download(origin.url, BODY.length, new AbortController().signal, {
+    policy: FAST,
+  })
   expect(bytes).toEqual(BODY)
   expect(origin.requests()).toBe(2)
 })
@@ -84,7 +86,7 @@ test('a blocked thread is not a stall', async () => {
   worker.postMessage({ requests, body: BODY })
   try {
     const url = await listening.promise
-    const pending = download(url, BODY.length, new AbortController().signal, PATIENT)
+    const pending = download(url, BODY.length, new AbortController().signal, { policy: PATIENT })
     while (!Atomics.load(requests, 0)) await Bun.sleep(1)
     Bun.sleepSync(PATIENT.stallMs * 2)
     // Timers that came due during the block run first; only then may the origin answer.
@@ -99,7 +101,7 @@ test('a blocked thread is not a stall', async () => {
 
 test('attempts are bounded and the last failure surfaces', async () => {
   const origin = serve(status(HTTP_UNAVAILABLE))
-  const pending = download(origin.url, BODY.length, new AbortController().signal, FAST)
+  const pending = download(origin.url, BODY.length, new AbortController().signal, { policy: FAST })
   await expect(pending).rejects.toThrow('Download failed (503)')
   expect(origin.requests()).toBe(ATTEMPTS)
 })
@@ -110,7 +112,7 @@ test.each([
   ['a long body', full, BODY.length - 1, 'Download length mismatch'],
 ])('%s is not retried', async (_, respond, length, message) => {
   const origin = serve(respond)
-  const pending = download(origin.url, length, new AbortController().signal, FAST)
+  const pending = download(origin.url, length, new AbortController().signal, { policy: FAST })
   await expect(pending).rejects.toThrow(message)
   expect(origin.requests()).toBe(1)
 })
@@ -139,7 +141,7 @@ test('aborting during an attempt stops at once without another attempt', async (
   const stop = new AbortController()
   const reason = new Error('reset')
   const policy: RetryPolicy = { attempts: ATTEMPTS, stallMs: 60_000, backoffMs: 10 }
-  const pending = download(origin.url, BODY.length, stop.signal, policy)
+  const pending = download(origin.url, BODY.length, stop.signal, { policy })
   await origin.seen
   stop.abort(reason)
   await expect(pending).rejects.toBe(reason)
@@ -151,7 +153,7 @@ test('aborting during backoff stops at once without another attempt', async () =
   const origin = serve(status(HTTP_UNAVAILABLE))
   const stop = new AbortController()
   const reason = new Error('reset')
-  const pending = download(origin.url, BODY.length, stop.signal, SLOW_BACKOFF)
+  const pending = download(origin.url, BODY.length, stop.signal, { policy: SLOW_BACKOFF })
   await origin.seen
   await Bun.sleep(FAST.stallMs)
   stop.abort(reason)
@@ -162,7 +164,7 @@ test('aborting during backoff stops at once without another attempt', async () =
 test('an already aborted signal never requests', async () => {
   const origin = serve(full)
   const reason = new Error('reset')
-  const pending = download(origin.url, BODY.length, AbortSignal.abort(reason), FAST)
+  const pending = download(origin.url, BODY.length, AbortSignal.abort(reason), { policy: FAST })
   await expect(pending).rejects.toBe(reason)
   expect(origin.requests()).toBe(0)
 })

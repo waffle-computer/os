@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PageLoad } from '../../scripts/update-contract'
 import { loaderAssets, networkDependency, requiredAssets, wafflifyLoader } from '../required-assets'
+import { listen } from './local-server'
 import { capped } from './settle'
 import { prepareStages } from './update-build'
 
@@ -297,11 +298,7 @@ export async function switchSite(
   const server = createServer((request, response) => {
     void serve(request, response).catch(() => response.destroy())
   })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const address = server.address()
-  assert(address && typeof address !== 'string')
-  const origin = 'http://127.0.0.1:' + address.port
+  const { origin, close } = await listen(server)
   const html = readFileSync(join(root, 'a/dist/index.html'), 'utf8')
   const required = html.match(/name="waffle-required-network" content="([^"]+)"/)?.[1]?.split(' ')
   return {
@@ -332,9 +329,7 @@ export async function switchSite(
     async [Symbol.asyncDispose]() {
       released.resolve()
       answered.resolve()
-      const closed = new Promise((resolve) => server.close(resolve))
-      server.closeAllConnections()
-      await closed
+      await close()
     },
   }
 }

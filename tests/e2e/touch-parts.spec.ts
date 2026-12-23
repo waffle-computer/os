@@ -172,7 +172,8 @@ async function pressDuringImport(page: Page, press: 'held' | 'released', fail: b
     else await route.continue()
   })
   try {
-    await navigate(page, shellUrl('/', ShellMode.Console))
+    // WebKit and Firefox fire `load` only once the scripts that the page names have arrived.
+    await navigate(page, shellUrl('/', ShellMode.Console), { waitUntil: 'commit' })
     await requested.promise
     return await pendingEnd(page, press)
   } finally {

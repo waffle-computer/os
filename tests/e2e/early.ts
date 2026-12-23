@@ -14,7 +14,8 @@ export const BOOT_PACKAGE = '**/bash.wasm'
 /** Opens Desktop mode with the terminal's code held, so the page has no terminal at all. */
 export async function openWithoutTerminal(page: Page) {
   const wasm = await holdAsset(page, TERMINAL_WASM)
-  await navigate(page, shellUrl('/', ShellMode.Desktop))
+  // A test can also hold scripts that the page names, and `load` can wait for those.
+  await navigate(page, shellUrl('/', ShellMode.Desktop), { waitUntil: 'commit' })
   await waitForAsset(page, wasm)
   return wasm
 }

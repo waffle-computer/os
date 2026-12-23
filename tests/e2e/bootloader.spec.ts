@@ -301,7 +301,8 @@ async function expectPhaseAInterrupt(
   test.setTimeout(HANG_CAP)
   const held = await holdAsset(page, '**/assets/desktop-*.js')
   try {
-    await navigate(page, '/')
+    // WebKit and Firefox fire `load` only once the scripts that the page names have arrived.
+    await navigate(page, '/', { waitUntil: 'commit' })
     await held.requested
     await expect(page.locator('#bootloader .boot-frame')).toBeVisible()
     await trigger(page)
@@ -333,7 +334,7 @@ test('POST frame still reveals after 120 ms under prefers-reduced-motion: reduce
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const held = await holdAsset(page, '**/assets/desktop-*.js')
   try {
-    await navigate(page, '/?shell=console')
+    await navigate(page, '/?shell=console', { waitUntil: 'commit' })
     await held.requested
     const frame = page.locator('#bootloader .boot-frame')
     await expect(frame).toBeVisible()
@@ -348,12 +349,14 @@ test('POST frame still reveals after 120 ms under prefers-reduced-motion: reduce
 
 async function triggerPanic(page: Page): Promise<void> {
   test.setTimeout(HANG_CAP)
-  await page.route('**/ghostty-vt-*.wasm', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  const emulator = '**/ghostty-vt-*.wasm'
+  await page.route(emulator, (route) => route.fulfill({ status: 503 }))
   await navigate(page, '/?shell=console')
   const panic = page.locator('#panic')
   await expect(panic).toBeVisible()
   await expect(panic).toContainText('Kernel panic: could not open tty1')
   await expect(panic).toContainText('Press Enter to retry.')
+  await page.unroute(emulator)
 }
 
 test('#panic opens the firmware menu via button-focused Enter without triggering retry', async ({

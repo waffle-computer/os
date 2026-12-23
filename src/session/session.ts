@@ -41,7 +41,7 @@ import {
 } from './guest-shutdown'
 import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
-import { FailedLoad, SystemLoad, type ObserveLoad } from './load'
+import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
@@ -195,6 +195,7 @@ export class Session {
   onBeforeLocalConsole?: () => void | Promise<void>
   confirmations?: HostConfirmationPort
   observeLoad?: ObserveLoad
+  request?: FetchFile
 
   constructor(
     private readonly platform: Platform,
@@ -885,6 +886,7 @@ export class Session {
         () => {
           warmup = this.services.prepareServices(runtime, signal, this.observeLoad)
         },
+        this.request,
       )
       // The runtime exists now: an abort goes through `bootFailed`, which disposes it.
       signal.throwIfAborted()
@@ -932,9 +934,7 @@ export class Session {
           ...(graphics ? { graphics } : {}),
         })
       }
-      const boot = this.observeLoad
-        ? await this.observeLoad(SystemLoad.Boot, start, signal)
-        : await start()
+      const boot = await observed(this.observeLoad, SystemLoad.Boot, start, signal)
       this.booted = boot
       const terminals = new LocalTerminals(
         boot,

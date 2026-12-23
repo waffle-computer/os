@@ -115,10 +115,13 @@ const networkIsolated: readonly string[] = [
 ]
 // Boot needs all three. Wafflify's loader is a static import of the process broker.
 const bootIsolated: readonly string[] = ['process-broker', 'supervisor', Target.Wafflify]
-const isolated: readonly string[] = ['terminal-io'].concat(networkIsolated, bootIsolated)
-for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-system'].concat(
-  isolated,
-)) {
+// The page asks for the system before a Worker starts. With the whole build gone by then, the Worker
+// fails first, and a missing Worker proves no update.
+const isolated: readonly string[] = ['terminal-io', 'runtime', 'boot-system'].concat(
+  networkIsolated,
+  bootIsolated,
+)
+for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
     const scenario = isolated.includes(name) ? Scenario.Isolated : Scenario.Expire
     await using site = await switchSite(stages, name, scenario)
@@ -158,6 +161,20 @@ for (const name of ['index', 'desktop', 'style', 'browser', 'runtime', 'boot-sys
     expect(site.requests.some((r) => r.method === 'POST')).toBe(false)
   })
 }
+
+test('a system file that expired while the boot menu was open offers one explicit reload', async ({
+  page,
+}) => {
+  // The boot menu names no files, so the import itself is the first to miss this one.
+  await using site = await switchSite(stages, 'process-broker', Scenario.Isolated)
+  test.setTimeout(HANG_CAP)
+  await navigate(page, site.origin + '/?boot=menu')
+  const boot = page.getByRole('button', { name: /Boot Console \(\/dev\/console\)/ })
+  await Promise.all([boot.click(), site.switch()])
+  await expect(button(page)).toBeVisible()
+  await expect(button(page, 'Retry')).toHaveCount(0)
+  expectProof(site, Scenario.Isolated)
+})
 
 test('an expired session offers one explicit reload when the console fails first', async ({
   page,
@@ -233,8 +250,8 @@ test('an offline console keeps the panic and opens once the network is back', as
   test.setTimeout(HANG_CAP)
   await navigate(page, site.origin + '/?shell=console')
   await expectConsolePanic(page, site)
-  // The file, then the check of it.
-  expect(refused).toBe(2)
+  // The page asks ahead of the console, the console asks itself, then comes the check.
+  expect(refused).toBe(3)
   await page.unroute(emulator)
   await Promise.all([page.keyboard.press('Enter'), site.switch()])
   await ready(page)
@@ -463,10 +480,11 @@ test('a transient desktop chunk failure from the boot menu unwraps FailedLoad cl
   expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
 })
 
-test('a speculative Wafflify miss during evaluation cannot explain a network exception', async ({
+test('a speculative miss during evaluation cannot explain a network exception', async ({
   page,
 }) => {
-  await using site = await switchSite(stages, Target.Wafflify, Scenario.Evaluate)
+  // No start names this file, so the first request for it comes from the code that throws.
+  await using site = await switchSite(stages, 'run-command', Scenario.Evaluate)
   const events = await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await expect(page.getByRole('status')).toContainText('Evaluation failed')
@@ -532,7 +550,7 @@ test('an ignored speculative preload cannot offer an update', async ({ page }) =
 })
 
 test('an expired Worker keeps ordinary boot recovery', async ({ page }) => {
-  await using site = await switchSite(stages, 'support')
+  await using site = await switchSite(stages, 'support', Scenario.Isolated)
   await cross(page, site)
   await expect(button(page, 'Retry')).toBeVisible()
   await unverified(page, site)

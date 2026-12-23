@@ -8,9 +8,10 @@ import {
   openTerminalWindow,
   windowFrame,
 } from './desktop'
-import { openWithoutTerminal } from './early'
+import { TERMINAL_WASM } from './early'
 import { holdAsset, waitForAsset } from './held-asset'
 import { freeMemories } from './memories'
+import { navigate } from './navigation'
 import { current, ready, screen, test } from './workspace'
 
 async function closeWindow(page: Page, id: string) {
@@ -57,7 +58,11 @@ test('the first terminal requests its renderer before the emulator has loaded', 
   page,
 }) => {
   const renderer = await holdAsset(page, '**/assets/renderer-*.js')
-  const emulator = await openWithoutTerminal(page)
+  const emulator = await holdAsset(page, TERMINAL_WASM)
+  // After the boot menu the page asks for no file ahead, so these requests are the terminal's own.
+  await navigate(page, '/?boot=menu')
+  await page.getByRole('button', { name: /Boot Desktop \(GUI\)/ }).click()
+  await waitForAsset(page, emulator)
   await waitForAsset(page, renderer)
   // Neither renderer code nor the emulator may block the field that accepts startup typing.
   await expect(page.getByLabel('Terminal input', { exact: true })).toBeFocused()

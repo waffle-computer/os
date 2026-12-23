@@ -1,3 +1,4 @@
+import { earlyFetch } from '../early/downloads'
 import { errno } from '../session/disk'
 import type {
   ExtraTerminalCallbacks,
@@ -172,6 +173,7 @@ export async function openConsole(mount: HTMLElement, options: ConsoleOptions): 
     const console = await openTerminal(mount, {
       styles: options.styles,
       signal: options.signal,
+      request: earlyFetch,
       inputEnabled,
       resize: (cols, rows) => live()?.resize(cols, rows),
       attached,
@@ -579,7 +581,7 @@ export class Terminals {
     const { styles = new TerminalStyles(), wm } = this.#options
     const mount = stage(wm.outputs.main)
     try {
-      this.#prepared = await prepareTerminal(mount, styles, signal)
+      this.#prepared = await prepareTerminal(mount, styles, signal, earlyFetch)
     } catch (error) {
       mount.remove()
       throw error
@@ -736,6 +738,7 @@ export class Terminals {
     term.prepared = undefined
     const view = await openTerminal(term.mount, {
       styles: this.#options.styles,
+      request: earlyFetch,
       prepared,
       inputEnabled: () => this.#admitted() && (term.offer ? this.#mirrorInput(term) : current()),
       acceptsEdit: () => this.#acceptsEdit(term),

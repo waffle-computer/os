@@ -75,28 +75,39 @@ export async function holdAsset(page: Page, glob: string) {
     )
   }
   await watchBoot(page)
-  const first = Promise.withResolvers<void>()
+  const first = Promise.withResolvers<string>()
   const gate = Promise.withResolvers<void>()
   await page.route(glob, async (route) => {
-    first.resolve()
+    first.resolve(route.request().url())
     await gate.promise
     await route.continue()
   })
   return { glob, requested: first.promise, release: gate.resolve }
 }
 
-/** Start the boot limit when the test is ready, even if it held another asset first. */
+/** Whether the page's code waits for the file. The page itself asks for the first files ahead of it. */
+async function wanted(page: Page, requested: Promise<string>) {
+  const url = await requested
+  await page.waitForFunction((file) => !globalThis.waffleEarly?.downloads.get(file), url, {
+    timeout: BOOT_TIMEOUT_MS,
+  })
+}
+
+/**
+ * Until the page's code waits for the file, or has failed. Start the boot limit when the test is
+ * ready, even if it held another asset first.
+ */
 export async function waitForAsset(page: Page, asset: Awaited<ReturnType<typeof holdAsset>>) {
   const stop = new AbortController()
   const failure = confirmBar(page, RecoveryBanner.Error)
     .locator('.wos-confirm-title')
     .or(page.locator('#panic:not([hidden])'))
   try {
-    const message = await Promise.race([
-      asset.requested,
-      failure.textContent({ signal: stop.signal, timeout: BOOT_TIMEOUT_MS }),
-    ])
+    const failed = failure.textContent({ signal: stop.signal, timeout: BOOT_TIMEOUT_MS })
+    const message = await Promise.race([wanted(page, asset.requested), failed])
     if (message !== undefined) throw new Error(message ?? 'Boot failed')
+    // A failure also ends the downloads that nobody has taken.
+    if (await failure.count()) throw new Error((await failed) ?? 'Boot failed')
   } catch (error) {
     const report = await attachBoot(page, asset.glob)
     throw new Error(`Waiting for ${asset.glob} failed. ${String(error)}\n${report}`, {
