@@ -23,6 +23,7 @@ import { bootImage } from './boot'
 import { GuestServices, type ServiceWarmup } from './guest-services'
 import {
   buildClosedState,
+  diedStarting,
   deliverPowerAction,
   haltReasonForOutcome,
   INIT_EXECUTABLE,
@@ -39,9 +40,18 @@ import {
   type ClosingSave,
   type Update,
 } from './guest-shutdown'
+import { DiskSaves } from './disk-saves'
 import { commandDelegate, type CheckpointResult, type StatusSnapshot } from './host-commands'
 import type { HostControlServer } from './host-control'
-import { FailedLoad, observed, SystemLoad, type FetchFile, type ObserveLoad } from './load'
+import {
+  FailedLoad,
+  failedLoad,
+  observed,
+  SystemLoad,
+  type CheckWorkers,
+  type FetchFile,
+  type ObserveLoad,
+} from './load'
 import type { Confirmation } from './ownership'
 import { presenceFields } from './presence'
 import { PresenceMembership } from './presence-membership'
@@ -51,22 +61,24 @@ import {
   abandonedFailure,
   BOOT_FAILED,
   BootMode,
+  canBeUpdate,
   CLOSE_FAILED,
   ERASE_FAILED_MESSAGE,
   ERASED_MESSAGE,
   ERASING_MESSAGE,
   lateReload,
   offlineSupersededFailure,
-  OWNERSHIP_LOST_MESSAGE,
   RELOADING_MESSAGE,
   replaceHomeFailureState,
   RESET_CLOSED,
   RESTART_MESSAGE,
   secondTry,
   SETTLED,
+  takeOutcome,
   UNOPENED,
   type BootPlan,
   type HostConfirmationPort,
+  type Outcome,
   type Platform,
 } from './session-contract'
 import {
@@ -149,7 +161,7 @@ export class Session {
   private transition?: Promise<void>
   private closing?: Promise<void>
   private updating?: Update
-  private saving: Promise<CheckpointResult> = Promise.resolve({ ok: true })
+  private readonly saves = new DiskSaves()
   private snapshot: State = UNOPENED
   private ownerTeardown = false
   private readonly announcer = new Announcer((state) => this.onChange?.(state))
@@ -195,6 +207,7 @@ export class Session {
   onBeforeLocalConsole?: () => void | Promise<void>
   confirmations?: HostConfirmationPort
   observeLoad?: ObserveLoad
+  checkWorkers?: CheckWorkers
   request?: FetchFile
 
   constructor(
@@ -1081,37 +1094,20 @@ export class Session {
   /**
    * Report a loss and any independent failures. Disposal may reject with the same loss.
    */
-  private outcome(
-    attempt: Attempt,
-    original?: unknown,
-  ): { readonly loss?: OwnerLoss; readonly failure?: string } {
+  private outcome(attempt: Attempt, original?: unknown): Outcome {
     if (attempt.needsNewPage) this.outdated = true
-    const loss = attempt.takeLoss()
-    const all = attempt.takeFailures()
-    const failures = all
-      .filter((error) => original === undefined || error !== original)
-      .map((error) => diagnostic(error))
-      .filter((message) => message !== loss?.message)
-    if (failures.length === 0) return { loss }
-    return { loss, failure: sentences(CLOSE_FAILED, ...failures) }
+    return takeOutcome(attempt, original)
   }
 
-  private afterLoss(
-    { ran, offlineReset }: Attempt,
-    { reason, message }: OwnerLoss,
-    failure?: string,
-  ): void {
+  private afterLoss(attempt: Attempt, { reason, message }: OwnerLoss, failure?: string): void {
     if (reason !== OwnerLossReason.Superseded) {
-      const fields = lossFailure({ reason, message }, ran)
+      const fields = lossFailure({ reason, message }, attempt.ran)
       const failed = { ...fields, message: sentences(fields.message, failure) }
       this.publish({ phase: Phase.Failed, ...failed })
-      // Such a start runs nothing, so a new page takes over by itself. That page has not lived yet:
-      // if its own start fails the same way, it says so instead of loading again and again.
-      if (reason === OwnerLossReason.Fault && !ran && this.lived && !failure)
-        void this.startInNewPage(RELOADING_MESSAGE, failed)
+      if (reason === OwnerLossReason.Fault && !attempt.ran) this.afterFailedStart(failed, failure)
       return
     }
-    if (offlineReset) {
+    if (attempt.offlineReset) {
       this.publish(offlineSupersededFailure(message, failure))
       return
     }
@@ -1134,6 +1130,26 @@ export class Session {
     this.recover(membership)
   }
 
+  /**
+   * A storage Worker was lost before anything ran. In a page that has lived a new page takes over by
+   * itself. That page has not lived yet: if its own start fails the same way, it says so instead of
+   * loading again and again, and offers the update that removed the Worker's file.
+   */
+  private afterFailedStart(failed: FailureFields, failure?: string): void {
+    if (this.lived && !failure) {
+      void this.startInNewPage(RELOADING_MESSAGE, failed)
+      return
+    }
+    this.offerWorkerReload()
+  }
+
+  /** What shows now can come from a Worker that did not start. It stays until an update is proven. */
+  private offerWorkerReload(): void {
+    const shown = this.state
+    const check = this.checkWorkers?.(shown.message)
+    if (check) void this.offerLateReload(check.late, shown, () => this.state === shown)
+  }
+
   // The runtime reports `opening` from inside createRuntime, and no stage after `ready` or `failed`.
   private startupStage(attempt: Attempt, stage: RuntimeStartupStage, detail: unknown): void {
     if (attempt !== this.attempt || attempt.signal.aborted || this.state.phase !== Phase.Booting)
@@ -1148,8 +1164,10 @@ export class Session {
   }
 
   private async bootFailed(cause: unknown, attempt: Attempt, plan: BootPlan): Promise<void> {
-    const load = cause instanceof FailedLoad ? cause : undefined
-    const error = load ? load.error : cause
+    const error = cause instanceof FailedLoad ? cause.error : cause
+    const fields = failedFields(error)
+    const updatable = canBeUpdate(fields.code, plan)
+    const load = failedLoad(cause, updatable ? this.checkWorkers : undefined, attempt.signal)
     this.services.failBootContext(error)
     await this.booted?.forceStop().catch(() => {})
     await this.drainAllTerminals()
@@ -1176,10 +1194,10 @@ export class Session {
         this.failed = offlineSupersededFailure(loss.message, disposeFailure)
         return
       }
+      load?.stop()
       this.afterLoss(attempt, loss, disposeFailure)
       return
     }
-    const fields = failedFields(error)
     const again = disposeFailure ? undefined : secondTry(plan, fields.code)
     if (again) {
       // The failed start ends this presence; the retry joins a fresh one (presenceEnded).
@@ -1190,7 +1208,6 @@ export class Session {
     // Presence decides when this shows: once it ends, unless it goes on because the page hid
     // mid-start or another tab leads.
     const message = sentences(fields.message, disposeFailure)
-    const updatable = !fields.code && !plan.pinned
     const remedy = verified && updatable ? Remedy.Reload : fields.remedy
     this.failed = { phase: Phase.Failed, ...fields, message, remedy }
     if (load && updatable && !verified) void this.offerLateReload(load.late, this.failed, current)
@@ -1315,28 +1332,12 @@ export class Session {
   }
 
   private save(): Promise<CheckpointResult> {
-    const runtime = this.runtime
-    if (!runtime) return Promise.resolve({ ok: false, error: 'Session unavailable.' })
-    this.saving = this.saving.then(async (): Promise<CheckpointResult> => {
-      if (runtime.filesystem.ownershipLost) {
-        return { ok: false, error: OWNERSHIP_LOST_MESSAGE }
-      }
-      const isLive = () =>
-        this.runtime === runtime && this.state.phase === Phase.Ready && !this.closing
-      try {
-        await runtime.filesystem.flush()
-        if (isLive()) this.update({ saveError: undefined })
-        return { ok: true }
-      } catch (error) {
-        const saveError = `Could not save. ${describe(error)}`
-        if (isLive()) {
-          this.update({ saveError })
-          notifySafely(() => this.onSaveError?.(saveError))
-        }
-        return { ok: false, error: saveError }
-      }
+    const { runtime } = this
+    return this.saves.save(runtime, (saveError) => {
+      if (this.runtime !== runtime || this.state.phase !== Phase.Ready || this.closing) return
+      this.update({ saveError })
+      if (saveError) notifySafely(() => this.onSaveError?.(saveError))
     })
-    return this.saving
   }
 
   openWayland(): Promise<WaylandRuntimePort> {
@@ -1418,7 +1419,7 @@ export class Session {
     await this.drainAllTerminals()
     await provision
     await this.services.waitSlot()
-    await this.saving
+    await this.saves.settled
     const failures = (strict ? [hook, stop] : [hook])
       .filter((step) => step.status === 'rejected')
       .map((step): unknown => step.reason)
@@ -1733,7 +1734,11 @@ export class Session {
         options.onSettled?.(this.state)
         return
       }
-      this.publishClosed(options, finalSave, retired, { loss, failure })
+      const outcome = { loss, failure }
+      const previous = this.state.saveError
+      const closed = buildClosedState(options, finalSave, retired, outcome, previous)
+      this.publish(closed)
+      if (diedStarting(closed, attempt)) this.offerWorkerReload()
       options.onSettled?.(this.state)
     })
     this.shareTerminals()
@@ -1744,15 +1749,6 @@ export class Session {
     if (attempt.parked) attempt.releaseParked()
     this.publish({ phase: Phase.Closed, closing: true, saveError: this.state.saveError })
     return this.closing
-  }
-
-  private publishClosed(
-    options: CloseOptions,
-    save: ClosingSave,
-    retired: BootOutcome | undefined | void,
-    outcome: { readonly loss?: OwnerLoss; readonly failure?: string },
-  ): void {
-    this.publish(buildClosedState(options, save, retired, outcome, this.state.saveError))
   }
 
   /** Let the attempt's runtime go. It never rejects; `outcome` reports what its steps left. */

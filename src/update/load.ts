@@ -1,7 +1,15 @@
 import { FailedLoad } from '../session/load'
-import { META_PREFIX, type Owner } from '../../scripts/update-contract'
+import type { Owner } from '../../scripts/update-contract'
 import { AssetLoadError } from '../terminal/asset'
-import { assetPath, changed, CHECK_LIMIT_MS, DEADLINE_MS, documentId, within } from './verify'
+import {
+  assetPath,
+  changed,
+  CHECK_LIMIT_MS,
+  DEADLINE_MS,
+  documentId,
+  requiredFiles,
+  within,
+} from './verify'
 
 /**
  * One Vite loader. The original rejection identifies the operation. Only a failed required
@@ -88,11 +96,11 @@ export class LoadEvidence {
 function observe(owner: Owner, signal?: AbortSignal) {
   const id = documentId()
   if (!id || signal?.aborted) return
-  const meta = document.querySelector<HTMLMetaElement>(`meta[name="${META_PREFIX}${owner}"]`)
-  if (!meta?.content) return
+  const required = requiredFiles(owner)
+  if (!required.length) return
   const { origin } = location
   const evidence = new LoadEvidence(
-    new Set(meta.content.split(' ')),
+    new Set(required),
     (path, stop) => changed(origin + path, id, stop),
     signal,
   )

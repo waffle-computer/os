@@ -38,7 +38,7 @@ const SYSTEM: readonly string[] = SOURCES[PageLoad.Session].concat(
 )
 
 /** The runtime builds its Workers apart from the page, so only a file's name says which one it is. */
-function findWorker(bundle: Rolldown.OutputBundle, name: string): string {
+export function findWorker(bundle: Rolldown.OutputBundle, name: string): string {
   const pattern = new RegExp(`^assets/${name}-[\\w-]+\\.js$`)
   const [file, other] = Object.keys(bundle).filter((path) => pattern.test(path))
   if (!file || other) throw new Error(`Expected one file for the Worker ${name}`)

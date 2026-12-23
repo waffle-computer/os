@@ -3,6 +3,7 @@ import { FailedLoad } from '../session/load'
 import type { Session } from '../session/session'
 import { earlyFetch, endSupportDownload } from '../early/downloads'
 import { requiredLoad } from '../update/load'
+import { checkWorkers } from '../update/workers'
 import { PageLoad } from '../../scripts/update-contract'
 
 const LOAD_HINT = 'Open this page in its own HTTPS tab and retry.'
@@ -201,6 +202,7 @@ export function connectSession(
     ...hooks,
     output,
     observeLoad: requiredLoad,
+    checkWorkers,
     request: earlyFetch,
     confirmations: session.confirmations,
   }

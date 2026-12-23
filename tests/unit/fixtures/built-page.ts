@@ -1,8 +1,8 @@
 import { BUILD_HEADER, BUILD_META } from '../../../scripts/preview-contract'
-import { META_PREFIX, type Owner } from '../../../scripts/update-contract'
+import { type BOOT_WORKERS, META_PREFIX, type Owner } from '../../../scripts/update-contract'
 
-/** Gives `document` the tags that a build puts in the page: its ID, and the files of one load. */
-export function markBuiltPage(owner: Owner, files: readonly string[]): void {
+/** Gives `document` the tags of a built page: its ID, and the files of one load or its Workers. */
+export function markBuiltPage(owner: Owner | typeof BOOT_WORKERS, files: readonly string[]): void {
   const tags = new Map([
     [`meta[name="${BUILD_META}"]`, 'a'.repeat(64)],
     [`meta[name="${META_PREFIX}${owner}"]`, files.join(' ')],

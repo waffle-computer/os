@@ -1,4 +1,5 @@
 import { BUILD_HEADER, BUILD_ID_PATTERN, BUILD_META } from '../../scripts/preview-contract'
+import { META_PREFIX, type BOOT_WORKERS, type Owner } from '../../scripts/update-contract'
 
 /** How long a failure is held back while its file is checked. */
 export const DEADLINE_MS = 3_000
@@ -19,6 +20,12 @@ export function documentId(): string | undefined {
   const markers = document.querySelectorAll<HTMLMetaElement>(`meta[name="${BUILD_META}"]`)
   const id = markers[0]?.content
   if (markers.length === 1 && id && BUILD_ID_PATTERN.test(id)) return id
+}
+
+/** The files that the build lists for one load, or for the Workers of a boot. */
+export function requiredFiles(owner: Owner | typeof BOOT_WORKERS): readonly string[] {
+  const meta = document.querySelector<HTMLMetaElement>(`meta[name="${META_PREFIX}${owner}"]`)
+  return meta?.content ? meta.content.split(' ') : []
 }
 
 /** Accept only the literal same-origin URLs emitted for this build. */

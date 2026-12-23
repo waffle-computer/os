@@ -8,9 +8,9 @@ import {
   SOURCES,
 } from './bundle-graph.ts'
 import { FIRST_FILES_ID } from '../src/early/contract.ts'
-import { firstFiles } from './first-files.ts'
+import { findWorker, firstFiles } from './first-files.ts'
 import { firstPrograms } from './program-assets.ts'
-import { PageLoad, META_PREFIX, type Owner } from './update-contract.ts'
+import { BOOT_WORKERS, PageLoad, META_PREFIX, type Owner } from './update-contract.ts'
 
 /** Files a load fetches by URL, by the names their package gives them. */
 const FETCHED: Partial<Record<Owner, readonly string[]>> = {
@@ -25,6 +25,16 @@ const LOAD_CHAINS: readonly (readonly Owner[])[] = [
   [PageLoad.Bootloader],
   [PageLoad.Desktop, PageLoad.Console],
   [PageLoad.Session, SystemLoad.Network, SystemLoad.Listener, SystemLoad.Boot],
+]
+
+/** The Workers that a console needs, up to its first command. */
+const WORKERS: readonly string[] = [
+  'support',
+  'opfs-io-worker',
+  'fs-worker',
+  'process-owner-worker',
+  'notification-worker',
+  'preview1-worker',
 ]
 
 const LATIN_FONT_ASSET = /^assets\/jetbrains-mono-latin-wght-normal-[\w-]+\.woff2$/
@@ -54,6 +64,11 @@ function requiredTag(
     .map((name) => '/' + name)
     .join(' ')
   return { tag: 'meta', attrs: { name: META_PREFIX + owner, content } }
+}
+
+function workersTag(bundle: Rolldown.OutputBundle): HtmlTagDescriptor {
+  const content = WORKERS.map((name) => '/' + findWorker(bundle, name)).join(' ')
+  return { tag: 'meta', attrs: { name: META_PREFIX + BOOT_WORKERS, content } }
 }
 
 function findLatinFontAsset(bundle: Rolldown.OutputBundle): string | undefined {
@@ -125,7 +140,11 @@ export function updateRecovery(): Plugin {
         const loaded = new Set([chunk.fileName])
         return owners.map((owner) => requiredTag(bundle, owner, loaded))
       })
-      const tags = required.concat(preloadTags(bundle), await firstFilesTag(bundle, chunk.fileName))
+      const tags = required.concat(
+        workersTag(bundle),
+        preloadTags(bundle),
+        await firstFilesTag(bundle, chunk.fileName),
+      )
       const entry = '<script type="module"'
       if (!html.includes(entry)) throw new Error('Missing module script')
       const inline = await fallback()

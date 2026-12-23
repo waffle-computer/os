@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test'
-import { OwnerLossReason } from '@waffle-os/runtime'
+import { BootOutcomeKind, OwnerLossReason, VfsError, VfsErrorCode } from '@waffle-os/runtime'
+import { LifecycleEvent } from '../../src/session/host-control'
 import { FailedLoad, SystemLoad } from '../../src/session/load'
-import { Phase, Remedy } from '../../src/session/state'
+import type { Session } from '../../src/session/session'
+import { HaltReason, Phase, Remedy } from '../../src/session/state'
 import { fixture, joining, RELOAD } from './fixture'
 
 function missing(late?: Promise<boolean>) {
@@ -169,4 +171,180 @@ test('the next boot and a close cancel the check, and its answer changes nothing
   expect(closed.signals[0]?.aborted).toBe(true)
   await closed.prove()
   expect(closed.session.state.phase).toBe(Phase.Closed)
+})
+
+const NO_WORKER = 'The module worker could not start'
+
+/** Collects the errors that had the Workers checked. Each check answers `verified`. */
+function watchChecks(session: Session, verified: boolean, late?: Promise<boolean>) {
+  const checked: unknown[] = []
+  session.checkWorkers = (error) => {
+    checked.push(error)
+    return new FailedLoad(error, Promise.resolve(verified), late)
+  }
+  return checked
+}
+
+/** A start whose support Worker does not run, and the page's answer to its missing files. */
+function workerless(verified: boolean, late?: Promise<boolean>) {
+  const h = fixture()
+  h.platform.probeRuntimeSupport = async () => ({
+    worker: false,
+    sharedArrayBuffer: false,
+    webgpu: false,
+  })
+  return { ...h, checked: watchChecks(h.session, verified, late) }
+}
+
+test('a start without its Worker offers a reload once the check proves the update', async () => {
+  const h = workerless(true)
+  await h.session.open()
+  expect(h.checked).toHaveLength(1)
+  expect(h.session.state).toMatchObject({
+    phase: Phase.Failed,
+    remedy: Remedy.Reload,
+    message: NO_WORKER + '.',
+  })
+  await h.session.close()
+})
+
+test('a start without its Worker keeps Retry while no update is proven', async () => {
+  const late = Promise.withResolvers<boolean>()
+  const h = workerless(false, late.promise)
+  await h.session.open()
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, message: NO_WORKER + '.' })
+  expect(h.session.state.remedy).toBeUndefined()
+  const shown = Promise.withResolvers<void>()
+  h.session.onChange = () => shown.resolve()
+  late.resolve(true)
+  await shown.promise
+  expect(h.session.state).toMatchObject({ remedy: Remedy.Reload, message: NO_WORKER + '.' })
+  await h.session.close()
+})
+
+test('a disk that lost its Worker offers a reload once the check proves the update', async () => {
+  const h = workerless(true)
+  h.platform.probeRuntimeSupport = async () => {
+    throw new VfsError(VfsErrorCode.IoError, 'waffle-vfs-opfs', 'OPFS worker lost before open')
+  }
+  await h.session.open()
+  expect(h.checked).toHaveLength(1)
+  expect(h.session.state).toMatchObject({ phase: Phase.Failed, remedy: Remedy.Reload })
+  await h.session.close()
+})
+
+const PANIC = {
+  kind: BootOutcomeKind.INIT_EXITED,
+  exit: { kind: 'exited', code: 1, status: 1 << 8 },
+} as const
+
+async function startShell({ session, hostHub, boots }: ReturnType<typeof fixture>) {
+  const started = Promise.withResolvers<void>()
+  session.onShellStarted = started.resolve
+  const peer = hostHub!.connect({ pid: 1, generation: boots[0]!.system.initImageGeneration })
+  peer.send('{"role":"init-lifecycle"}\n')
+  await peer.readLine()
+  const { slavePath: tty, generation } = boots[0]!.consoleHandle
+  const event = { event: LifecycleEvent.TtyStarted, tty, generation, pid: 7 }
+  peer.send(JSON.stringify(event) + '\n')
+  await started.promise
+}
+
+/** Init dies in a running session, and the check of its Workers answers when `late` does. */
+async function panicked(shellStarted: boolean) {
+  const h = fixture()
+  const late = Promise.withResolvers<boolean>()
+  const checked = watchChecks(h.session, false, late.promise)
+  await h.session.open()
+  if (shellStarted) await startShell(h)
+  const closed = Promise.withResolvers<void>()
+  h.session.onChange = (state) => {
+    if (state.phase === Phase.Closed && !state.closing) closed.resolve()
+  }
+  h.boots[0]!.resolveOutcome(PANIC)
+  await closed.promise
+  expect(h.session.state).toMatchObject({ haltReason: HaltReason.InitExited })
+  return { ...h, checked, late }
+}
+
+test('a panic before the first shell becomes a reload once the check proves the update', async () => {
+  const { session, checked, late } = await panicked(false)
+  expect(checked).toHaveLength(1)
+  const shown = Promise.withResolvers<void>()
+  session.onChange = () => shown.resolve()
+  late.resolve(true)
+  await shown.promise
+  expect(session.state).toMatchObject({
+    phase: Phase.Failed,
+    remedy: Remedy.Reload,
+    message: 'Kernel panic: init exited (exit code 1)',
+  })
+  await session.close()
+})
+
+test('a late proof does not replace what follows the panic', async () => {
+  const { session, late } = await panicked(false)
+  await session.open()
+  expect(session.state.phase).toBe(Phase.Ready)
+  late.resolve(true)
+  await late.promise
+  await Promise.resolve()
+  expect(session.state.phase).toBe(Phase.Ready)
+  await session.close()
+})
+
+test('a panic after the first shell has no Workers checked', async () => {
+  const { session, checked } = await panicked(true)
+  expect(checked).toEqual([])
+  await session.close()
+})
+
+test('an error with its own code has no Workers checked', async () => {
+  const h = workerless(true)
+  h.platform.probeRuntimeSupport = async () => {
+    throw new VfsError(VfsErrorCode.CorruptDisk, 'waffle-vfs-opfs', 'extent files, no meta')
+  }
+  await h.session.open()
+  expect(h.checked).toEqual([])
+  expect(h.session.state).toMatchObject({ remedy: Remedy.EraseWorkspace })
+  await h.session.close()
+})
+
+for (const [reason, checks, remedy] of [
+  [OwnerLossReason.Fault, 1, Remedy.Reload],
+  [OwnerLossReason.StorageLost, 0, Remedy.StartFresh],
+] as const) {
+  test(`storage lost to a ${reason} during the start leads to ${remedy}`, async () => {
+    const h = fixture()
+    const checked = watchChecks(h.session, true)
+    const reached = Promise.withResolvers<void>()
+    h.session.onChange = (state) => {
+      if (state.phase === Phase.Failed && state.remedy === remedy) reached.resolve()
+    }
+    h.session.observeLoad = (owner, run) => {
+      if (owner !== SystemLoad.Network) return run()
+      h.fs.onOwnershipLost!({ reason, message: 'Kernel Worker lost' })
+      return run()
+    }
+    await h.session.open()
+    await reached.promise
+    expect(checked).toHaveLength(checks)
+    await h.session.close()
+  })
+}
+
+test('storage lost under a running system has no Workers checked', async () => {
+  const h = fixture()
+  const checked = watchChecks(h.session, true)
+  await h.session.open()
+  expect(h.session.state.phase).toBe(Phase.Ready)
+  const failed = Promise.withResolvers<void>()
+  h.session.onChange = (state) => {
+    if (state.phase === Phase.Failed) failed.resolve()
+  }
+  h.fs.onOwnershipLost!({ reason: OwnerLossReason.Fault, message: 'Kernel Worker lost' })
+  await failed.promise
+  expect(checked).toEqual([])
+  expect(h.session.state).toMatchObject({ remedy: Remedy.Retry })
+  await h.session.close()
 })

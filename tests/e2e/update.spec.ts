@@ -116,11 +116,19 @@ const networkIsolated: readonly string[] = [
 // Boot needs all three. Wafflify's loader is a static import of the process broker.
 const bootIsolated: readonly string[] = ['process-broker', 'supervisor', Target.Wafflify]
 // The page asks for the system before a Worker starts. With the whole build gone by then, the Worker
-// fails first, and a missing Worker proves no update.
+// fails first, and its file proves the update instead.
 const isolated: readonly string[] = ['terminal-io', 'runtime', 'boot-system'].concat(
   networkIsolated,
   bootIsolated,
 )
+const BOOT_WORKERS: readonly string[] = [
+  'support',
+  'opfs-io-worker',
+  'fs-worker',
+  'process-owner-worker',
+  'notification-worker',
+  'preview1-worker',
+]
 for (const name of ['index', 'desktop', 'style', 'browser'].concat(isolated)) {
   test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
     const scenario = isolated.includes(name) ? Scenario.Isolated : Scenario.Expire
@@ -280,6 +288,36 @@ for (const [name, failure] of [
     expect(site.documents).toBe(2)
   })
 }
+
+test('a reload that replaces a focused Retry of the entry keeps the focus', async ({ page }) => {
+  await using site = await switchSite(stages, 'index', Scenario.SlowCheck)
+  await cross(page, site)
+  await button(page, 'Retry').focus()
+  site.answer()
+  await expect(button(page)).toBeFocused()
+  await Promise.all([page.waitForEvent('framenavigated'), page.keyboard.press('Enter')])
+  await ready(page)
+  expect(site.documents).toBe(2)
+})
+
+test('Retry of the entry ends its check while the page loads again', async ({ page }) => {
+  await using site = await switchSite(stages, 'index', Scenario.SlowCheck)
+  const checking = page.waitForRequest((request) => request.method() === 'HEAD')
+  await cross(page, site)
+  const check = await checking
+  const loading = Promise.withResolvers<void>()
+  await page.route(page.url().split('#')[0]!, async (route) => {
+    await loading.promise
+    await route.continue()
+  })
+  await button(page, 'Retry').click({ noWaitAfter: true })
+  // Nothing can be read from the page now, but an answer reaches it only if the request is open.
+  site.answer()
+  expect(await check.response()).toBeNull()
+  loading.resolve()
+  await ready(page)
+  expect(site.documents).toBe(2)
+})
 
 test('a slow check of the session outlives a console that fails for another reason', async ({
   page,
@@ -549,12 +587,35 @@ test('an ignored speculative preload cannot offer an update', async ({ page }) =
   await unverified(page, site)
 })
 
-test('an expired Worker keeps ordinary boot recovery', async ({ page }) => {
-  await using site = await switchSite(stages, 'support', Scenario.Isolated)
-  await cross(page, site)
-  await expect(button(page, 'Retry')).toBeVisible()
-  await unverified(page, site)
-})
+// Init cannot run without these, so it exits.
+const initWorkers: readonly string[] = ['notification-worker', 'preview1-worker']
+for (const name of BOOT_WORKERS) {
+  test(`an expired ${name} offers one explicit reload`, async ({ page }) => {
+    await using site = await switchSite(stages, name, Scenario.Isolated)
+    await cross(page, site)
+    await expect(button(page)).toBeVisible()
+    await expect(button(page)).toHaveCount(1)
+    for (const name of ['Retry', 'Reboot']) await expect(button(page, name)).toHaveCount(0)
+    await expect(page.getByText(UPDATED, { exact: false }).first()).toBeVisible()
+    expect(site.requests).toContainEqual({ method: 'GET', path: site.target, status: 404 })
+    expect(site.requests).toContainEqual({ method: 'HEAD', path: site.target, status: 404 })
+    expect(site.documents).toBe(1)
+    await accept(page)
+    expect(site.documents).toBe(2)
+  })
+
+  const label = initWorkers.includes(name) ? 'Reboot' : 'Retry'
+  test(`a retained ${name} after a 502 response offers ${label}`, async ({ page }) => {
+    await using site = await switchSite(stages, name, Scenario.Gateway)
+    await cross(page, site)
+    await expect(button(page, label)).toBeVisible()
+    await expect
+      .poll(() => site.requests)
+      .toContainEqual({ method: 'HEAD', path: site.target, status: 200 })
+    await expect(button(page)).toHaveCount(0)
+    expect(site.documents).toBe(1)
+  })
+}
 
 test('a second stale document also needs an explicit click', async ({ page }) => {
   await using site = await switchSite(stages, 'browser', Scenario.Stale)
