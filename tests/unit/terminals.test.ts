@@ -1089,26 +1089,17 @@ async function missedFocus({ console = true, rebind = false } = {}) {
   return { ...h, screen, frames, present, attempts: () => attempts }
 }
 
-test('a new presentation attached during replay gets the missed focus check', async () => {
-  const h = await missedFocus({ rebind: true })
+test.each([
+  ['a new presentation attached during replay', { rebind: true }],
+  ['a shared window', { console: false }],
+])('%s gets the missed focus check', async (_, options) => {
+  const h = await missedFocus(options)
   try {
     h.present()
     expect(h.doc.activeElement).toBe(h.screen.field)
     expect(h.attempts()).toBe(2)
     expect(h.frames.size).toBe(0)
     expect(h.grant.writes).toBeEmpty()
-  } finally {
-    await h.session.close()
-  }
-})
-
-test('a shared window that missed the focus gets it at the next paint', async () => {
-  const h = await missedFocus({ console: false })
-  try {
-    h.present()
-    expect(h.doc.activeElement).toBe(h.screen.field)
-    expect(h.attempts()).toBe(2)
-    expect(h.frames.size).toBe(0)
   } finally {
     await h.session.close()
   }
