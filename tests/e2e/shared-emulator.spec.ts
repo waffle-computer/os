@@ -40,6 +40,9 @@ test('a terminal window costs one WebAssembly memory and gives it back', async (
   const desktop = await openDesktop(page)
   const session = await current(page)
   await session.evaluate((s) => s.firstShell!.ready)
+  // Chromium's limit is one higher on some starts, even for an empty page. With another window open,
+  // each further memory lowers the count by exactly one.
+  await openTerminalWindow(page, desktop)
   const before = await steadyFreeMemories(page)
 
   const opened: string[] = []
