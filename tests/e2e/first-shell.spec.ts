@@ -32,8 +32,6 @@ const WELCOME = 'Waffle OS (wasm32-wasi)'
 const PROMPT = /~ \$/g
 const SHELL_ENDED = 'Shell ended'
 const LOST_INIT = 'Init has lost its connection to the page. Reboot to open new terminals.'
-/** Init waits two seconds for the page's answer. This one comes too late. */
-const LATE_ANSWER_MS = 2_600
 
 test.describe.configure({ timeout: 180_000 })
 
@@ -68,29 +66,33 @@ async function loginShells(page: Page): Promise<readonly string[]> {
   })
 }
 
-/** The page answers init after init stopped waiting, so init runs its shell on `/dev/console`. */
+/** The page answers init only once init stopped waiting and runs its shell on `/dev/console`. */
 async function openWithoutInit(page: Page) {
   const wasm = await openWithoutTerminal(page)
   await loaded(page)
   const session = await current(page)
-  await session.evaluate((s, wait) => {
+  const reply = await session.evaluateHandle((s) => {
     interface Control {
       setBootContext(context: unknown): void
     }
     const services = Reflect.get(s, 'services') as {
       bindHostControl(...args: unknown[]): Promise<Control>
     }
+    const { promise: allowed, resolve: allow } = Promise.withResolvers<void>()
     const bind = services.bindHostControl.bind(services)
     services.bindHostControl = async (...args) => {
       services.bindHostControl = bind
       const control = await bind(...args)
       const answer = control.setBootContext.bind(control)
-      control.setBootContext = (context) => void setTimeout(() => answer(context), wait)
+      control.setBootContext = (context) => void allowed.then(() => answer(context))
       return control
     }
-  }, LATE_ANSWER_MS)
+    return { allow }
+  })
   wasm.release()
   await expect(windowFrame(page, FIRST_TERMINAL)).toBeVisible({ timeout: 60_000 })
+  await expect.poll(() => loginShells(page), { timeout: 60_000 }).toHaveLength(1)
+  await reply.evaluate(({ allow }) => allow())
   await ready(page)
 }
 
