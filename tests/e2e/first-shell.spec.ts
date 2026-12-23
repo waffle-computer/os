@@ -232,8 +232,14 @@ test('the text on the stage reads like a terminal, can be copied and is not anno
   await expect(text).toHaveCSS('font-family', /^"JetBrains Mono/)
   await expect(text.locator('xpath=ancestor-or-self::*[@aria-live or @role="log"]')).toHaveCount(0)
 
-  // Too little room for all of it: the newest line stays in view.
-  await page.setViewportSize({ width: 420, height: 240 })
+  // More than fits: the newest line stays in view.
+  await page.setViewportSize({ width: 420, height: 400 })
+  const session = await current(page)
+  await session.evaluate(async (s) => {
+    const lines = Array.from({ length: 60 }, (_, line) => `message ${line}\r\n`)
+    for (const line of lines) await s.output!(new TextEncoder().encode(line))
+  })
+  await expect(text).toContainText('message 59')
   const seen = await text.evaluate((el) => {
     const range = document.createRange()
     range.selectNodeContents(el.querySelector('pre')!)
