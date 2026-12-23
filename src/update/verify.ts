@@ -7,6 +7,14 @@ export const CHECK_LIMIT_MS = 30_000
 const MISSING = 404
 const HASHED_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|css|wasm)$/
 
+/** `answer`, or false when it takes longer than `ms`. */
+export function within(answer: Promise<boolean>, ms: number): Promise<boolean> {
+  const { promise, resolve } = Promise.withResolvers<boolean>()
+  const timer = setTimeout(() => resolve(false), ms)
+  void answer.then(resolve)
+  return promise.finally(() => clearTimeout(timer))
+}
+
 export function documentId(): string | undefined {
   const markers = document.querySelectorAll<HTMLMetaElement>(`meta[name="${BUILD_META}"]`)
   const id = markers[0]?.content
