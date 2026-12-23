@@ -83,6 +83,7 @@ export interface Fixture extends Pick<
   | 'mirrors'
   | 'console'
   | 'openExtraTerminal'
+  | 'firstShell'
   | 'resetHome'
   | 'close'
   | 'state'

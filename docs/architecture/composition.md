@@ -48,7 +48,6 @@ export function showNotes(stage: HTMLElement, notes: HTMLElement) {
     clock,
     client: () => null,
     onNewTerminal: noop,
-    onToggleConsole: noop,
     onToggleOverview: () => views.toggleOverview(),
     onLayoutApplied: noop,
     onWindowHeld: noop,
@@ -178,13 +177,13 @@ You can also drag a terminal by its title. Move the pointer across each desktop 
 
 ### Replace the desktop controls
 
-Bind a launcher button to `bind.openDesktop(button)`. The launcher closes first and opens the window during the same activation. The top bar and empty hint builders run once per desktop. Create elements with `slot.ownerDocument`. Use `model.secondaryName` to label a secondary and omit the main launcher, Console and clipboard controls there. New terminal and layout controls act on their own desktop.
+Bind a launcher button to `bind.openDesktop(button)`. The launcher closes first and opens the window during the same activation. The top bar and empty hint builders run once per desktop. Create elements with `slot.ownerDocument`. Use `model.secondaryName` to label a secondary and omit the main launcher and clipboard controls there. New terminal and layout controls act on their own desktop.
 
 Each entry in `model.destinations`, when present, has an `id`, a `name` and a `move()` action. Render the current list and discard old actions when it changes. An action only applies to the terminal mount and destination it was created for. The optional `dragHint` describes how to make a drag available. The [alternate controls](../../tests/consumers/modes.ts) use buttons for the same destinations as the stock chooser.
 
 ### Connect a second output
 
-Use one engine and one `WmViews`. Dispatch `AttachOutput` for the new desktop, then call `views.attachOutput` and `output.present` in its document. The `onNewTerminal` callback receives the output ID. The stock shell keeps Console, the phone picker and Wayland clients on Main.
+Use one engine and one `WmViews`. Dispatch `AttachOutput` for the new desktop, then call `views.attachOutput` and `output.present` in its document. The `onNewTerminal` callback receives the output ID. The stock shell keeps the phone picker and Wayland clients on Main.
 
 - Supply `readViewport` for each output. An `OutputViewport` describes its visible area, document lifetime, revision and measured position with error bounds. Return an uncertain placement until you can map both axes. Invalidate measurements when the window moves or the viewport changes. CSS coordinates and canvas pixel density are separate.
 - Use `canTransfer` to check the exact client and mount. On a confirmed drop, `onOutputDrop` receives an `OutputDrop`. Its `corner` is in the destination's CSS pixels or `null` for automatic placement. The preview never owns input.
@@ -234,7 +233,7 @@ For a headless host, keep one `ConfirmBar` and one `StatusLine`. Supply the bar 
 
 Use [`createShellHost`](../../src/ui/host.ts) once for the page. The host holds the workspace connection, console, window manager and client mounts. A view owns the controls, keyboard bindings and viewport listeners. Keep the host outside the component that your framework replaces.
 
-Pass four stable elements from the same document. The stage is a direct child of `main`. The console sits inside the stage and contains the terminal mount. Give the stage a size. Leave those elements in place even while no controls are mounted. The touch row and live status are dedicated leaves that you can replace between views. The bundled [page](../../index.html) shows the layout and imports the default styles.
+Pass four stable elements from the same document. The stage is a direct child of `main`. The console sits inside the stage and contains the terminal mount. Console mode opens its terminal there, and Desktop mode shows the system's messages in it as text while no window can be open. Give the stage a size. Leave those elements in place even while no controls are mounted. The touch row and live status are dedicated leaves that you can replace between views. The bundled [page](../../index.html) shows the layout and imports the default styles.
 
 ```ts
 import { ShellMode } from './src/wm'
@@ -267,7 +266,7 @@ export async function openPage(
 Pass a copy of `defaultParts` with your own `frame`, `dragHint`, `picker` or `prompts`. The [alternate shell](../../tests/consumers/shell.ts) also replaces the mode controls. It can keep the stock launcher under a custom bar. A host can set `titleBarHeightPx` at creation. Enable `pageKeys` only for a shell that owns the otherwise unfocused document.
 
 - Call `attach(slots, parts, signal?)` after the elements are mounted. It returns a handle immediately. Only one presentation can be active. Failed setup releases its controls so you can attach again.
-- A synchronous setup failure throws from `attach`. A mode builder can also fail later, when the console opens. Pass `onPresentationError(cause)` to `createShellHost` to receive the original error once, in a microtask after the failed view retires. You can attach a replacement directly in that callback. The boot and queued typing continue. Without a callback the host writes a console notice, which can be hidden while detached.
+- A synchronous setup failure throws from `attach`. A mode builder can also fail later, when the console opens. Pass `onPresentationError(cause)` to `createShellHost` to receive the original error once, in a microtask after the failed view retires. You can attach a replacement directly in that callback. The boot and queued typing continue. Without a callback the host writes a notice beside the boot messages, which can be hidden while detached.
 - Call `start()` to open the console and request a boot. Concurrent calls share one promise. A recoverable load failure offers an action through the current prompt presenter. Shell readiness arrives separately through status.
 - Call `view.dispose()` or abort its signal before replacing controls. Input stops, live questions are declined and pending gestures end. Output and terminal replies continue. A failed reset still needs an explicit decision. Reattachment uses the current state and leaves outside focus alone.
 - Await `host.shutdown()` when the page gives up the workspace. It joins the final save and close before releasing the output and console. Handle a rejected shutdown so a save failure stays visible.
@@ -276,7 +275,7 @@ The [browser tests](../../tests/e2e/live-replacement.spec.ts) exercise both mode
 
 ### Replace mode controls
 
-Import the builders you want from `src/ui/defaults` or override fields of `defaultParts`. Desktop mounts `topBar`, `launcher` and `emptyHint`. Supply `consolePanel` for controls in the Desktop console panel or `consoleMode` for controls in Console mode. Both defaults leave the console without an extra slot. The [example controls](../../tests/consumers/modes.ts) implement all five.
+Import the builders you want from `src/ui/defaults` or override fields of `defaultParts`. Desktop mounts `topBar`, `launcher` and `emptyHint`. Supply `consoleMode` for controls in Console mode. Its default leaves the console without an extra slot. The [example controls](../../tests/consumers/modes.ts) implement all four.
 
 ```ts
 import type { TopBarBuilder } from './src/ui'
@@ -300,25 +299,24 @@ const topBar: TopBarBuilder = ({ slot, bind }) => {
 export const parts = { ...defaultParts, topBar }
 ```
 
-Each builder receives a dedicated `slot`, the current `model`, named button bindings and the view's abort `signal`. Style the slot and own its children. Keep the slot in place. The shell controls visibility of the menu, hint and panel controls. Give the launcher a position above the stage and keep its hidden state effective. For the console geometry, put `wos-console` on the stable console root and import `src/ui/shell.css`. The [structural example](../../tests/consumers/structural.ts) uses that stylesheet alone. The bundled page adds `src/ui/defaults.css` for the stock controls and panel transitions. It owns the full-screen layout, fonts, colors and safe-area spacing.
+Each builder receives a dedicated `slot`, the current `model`, named button bindings and the view's abort `signal`. Style the slot and own its children. Keep the slot in place. The shell controls visibility of the menu and hint. Give the launcher a position above the stage and keep its hidden state effective. For the console geometry, put `wos-console` on the stable console root and import `src/ui/shell.css`. The [structural example](../../tests/consumers/structural.ts) uses that stylesheet alone. The bundled page adds `src/ui/defaults.css` for the stock controls. It owns the full-screen layout, fonts, colors and safe-area spacing.
 
 The builder returns `update` and `dispose`. The first update runs immediately. Later updates include progress and clipboard changes even when no window changed. Render labels and status as text. The shell calls `dispose` once on retirement, including when the first update fails. Use the signal for listeners installed before the builder returns. Setup can happen when the console finishes opening. Aborting during startup still leaves the host responsible for the first shell and its queued input.
 
 Append a native button before calling a binding. Each call returns a function that releases just that registration. Release before reusing a button. The binding owns disabled state, pointer focus and click handling. It rejects duplicate and out-of-slot refs. A hidden, removed or retired button cannot activate an intent. Keep the controls in registration order for keyboard navigation and use `hidden` on omitted groups.
 
-When another tab leads the workspace, `model.following` is true. A live group of shared shells sets `model.live`. Use `model.consoleAvailable` for the console toggle and `model.newTerminalAvailable` for the desktop and launcher buttons that open a new shell. The bindings keep New terminal, Reboot and Power off disabled on followers. Users can type in a shared terminal after its output catches up. Closing its window leaves the original shell running.
+When another tab leads the workspace, `model.following` is true. A live group of shared shells sets `model.live`. Use `model.newTerminalAvailable` for the desktop and launcher buttons that open a new shell. In Console mode `model.consoleAvailable` is false while the leader shares no console. The bindings keep New terminal, Reboot and Power off disabled on followers. Users can type in a shared terminal after its output catches up. Closing its window leaves the original shell running.
 
 A launcher can mount items only while `launcherOpen` is true. Release each binding when removing its button. The launcher accepts a click while the button is bound, closes the menu and runs the choice once. Retiring the whole view during dismissal cancels that choice.
 
 A native field or editable region in a mode slot keeps focus when the first terminal opens or a Wayland window appears. The bar can show the newly selected window while the field still takes typing. Selecting a window or asking for a new terminal transfers typing to it. Escape from a launcher search field returns typing to the selected client. An editor outside the closing menu keeps its focus.
 
-| Part                  | Bindings and behavior                                                                                                                                                                                                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultTopBar`       | `toggleLauncher`, `toggleConsole`, `newTerminal`, `toggleOverview`, `exitFullscreen`, `setLayout(button, layout)` and `confirmClipboard`. Toggles count as inside their layers. Use `title` for the focused window and `frontTitle` for the app behind the overview.                              |
-| `defaultLauncher`     | `openDesktop`, `newTerminal`, `toggleConsole`, `setLayout(button, layout)`, `setCardLook(button, look)`, `reboot` and `powerOff`. The hosted shortcuts move focus with arrows, Home and End. The launcher closes before running a choice. Use `phone` to choose between picker looks and layouts. |
-| `defaultEmptyHint`    | `newTerminal` hands typing to the opening window. The hint appears only on a live desktop with no windows.                                                                                                                                                                                        |
-| `defaultConsolePanel` | `close` and `focusConsole` work while the panel is open. The stock toggle lives in the bar, so the default needs no slot. Keep added controls clear of terminal text.                                                                                                                             |
-| `defaultConsoleMode`  | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Bind `nextTerminal` when `canCycle` is true to switch among shared terminals.                                 |
+| Part                 | Bindings and behavior                                                                                                                                                                                                                                                            |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `defaultTopBar`      | `toggleLauncher`, `newTerminal`, `toggleOverview`, `exitFullscreen`, `setLayout(button, layout)` and `confirmClipboard`. Toggles count as inside their layers. Use `title` for the focused window and `frontTitle` for the app behind the overview.                              |
+| `defaultLauncher`    | `openDesktop`, `newTerminal`, `setLayout(button, layout)`, `setCardLook(button, look)`, `reboot` and `powerOff`. The hosted shortcuts move focus with arrows, Home and End. The launcher closes before running a choice. Use `phone` to choose between picker looks and layouts. |
+| `defaultEmptyHint`   | `newTerminal` hands typing to the opening window. The hint appears only on a live desktop with no windows. Show `status` when `readiness` is `Ended`, so that the user learns why there is none.                                                                                 |
+| `defaultConsoleMode` | `focusConsole` returns typing to the console when it is in front. The stock view leaves the whole stage available and offers pending clipboard writes through the confirmation bar. Bind `nextTerminal` when `canCycle` is true to switch among shared terminals.                |
 
 The host keeps the chosen picker look across view changes. Pass `cardLook` and `onCardLookChange` at creation to supply a preference and remember later choices. Only the bundled page reads the query and browser storage.
 
@@ -351,7 +349,7 @@ export const parts = { ...defaultParts, touchKeys }
 
 Pass a physical keyboard code. For a printable key, supply the character that the layout produces. The example pairs the AZERTY letter `a` with `KeyQ`. A bare printable code is ambiguous and the binding rejects it. Named keys such as `Enter`, `NumpadEnter`, `Tab` and `F1` through `F25` can use the code alone. For an explicit Ctrl-letter shortcut, `KeyC` with `{ control: true }` requests Ctrl-C. Supply `text` to use the character from a different layout instead.
 
-Each binding returns a release function. Release a button before using it for another key. The shell handles focus and sends the key code to the selected terminal. The console takes priority when its panel opens. An early field queues strokes during startup. Once a terminal opens, its own Ctrl latch handles the next eligible keystroke. The binding reflects that state in `aria-pressed` when selection changes. Replacing the view clears unfinished input, including armed modifiers, while accepted typing stays with the running client.
+Each binding returns a release function. Release a button before using it for another key. The shell handles focus and sends the key code to the selected terminal. An early field queues strokes during startup. Once a terminal opens, its own Ctrl latch handles the next eligible keystroke. The binding reflects that state in `aria-pressed` when selection changes. Replacing the view clears unfinished input, including armed modifiers, while accepted typing stays with the running client.
 
 The [custom row](../../tests/consumers/touch.ts) returns an optional `picture()` for the picker. Return a fresh detached element with the same height as the row, or omit the method to leave the space empty. The picker makes each picture inert. The live controls stay in their own slot. Use the supplied abort signal for listeners and release any other resources in `dispose`.
 

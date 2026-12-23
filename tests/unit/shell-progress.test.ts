@@ -326,7 +326,7 @@ test('aborting as the launcher gives focus back cancels the chosen action', () =
 })
 
 test('Console resumes without a second input handoff, or stale clipboard action', () => {
-  const { h, ctx, console, calls } = context(ShellMode.Console)
+  const { h, ctx, calls } = context(ShellMode.Console)
   const outside = h.doc.createElement('input')
   h.doc.body.append(outside)
   outside.focus()

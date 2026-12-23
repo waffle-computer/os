@@ -184,6 +184,12 @@ describe('parseSnapshot on untrusted input', () => {
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
 
+  test('ignores a field that an older page saved, whatever it holds', () => {
+    const valid = arrange().engine.serialize()
+    for (const consoleOpen of [true, false, null, 'open'])
+      expect(parseSnapshot({ ...valid, consoleOpen })).toEqual(valid)
+  })
+
   test('bounds list sizes and split-tree depth', () => {
     const win = valid.windows[0]!
     const many = Array.from({ length: 1000 }, (_, i) => ({ ...win, restoreKey: `term:${i}` }))

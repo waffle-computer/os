@@ -1,0 +1,361 @@
+import { expect, type Page } from '@playwright/test'
+import { HaltReason, Phase } from '../../src/session/state'
+import { NOTICE, RecoveryBanner } from '../../src/ui/recovery'
+import { LauncherItem } from '../../src/ui/shell/launcher'
+import { ShellMode } from '../../src/wm'
+import { command, runShellCapture, submit } from './console'
+import {
+  FIRST_TERMINAL,
+  loadDesktopModule,
+  openDesktop,
+  openTerminalWindow,
+  windowFrame,
+} from './desktop'
+import { aroundOpens, BOOT_PACKAGE } from './early'
+import { holdAsset, waitForAsset } from './held-asset'
+import { navigate } from './navigation'
+import {
+  confirmBar,
+  current,
+  loaded,
+  phase,
+  ready,
+  screen,
+  sessionState,
+  shellUrl,
+  test,
+  waitForReboot,
+} from './workspace'
+
+const WELCOME = 'Waffle OS (wasm32-wasi)'
+const PROMPT = /~ \$/g
+const SHELL_ENDED = 'Shell ended'
+const LOST_INIT = 'Init has lost its connection to the page. Reboot to open new terminals.'
+/** Init waits two seconds for the page's answer. This one comes too late. */
+const LATE_ANSWER_MS = 2_600
+
+test.describe.configure({ timeout: 180_000 })
+
+const status = (page: Page) => page.getByRole('status')
+const hint = (page: Page) => page.locator('.wos-desktop-hint')
+const log = (page: Page) => page.locator('.wos-system-log')
+const terminals = (page: Page) => page.locator('.wos-win')
+const close = (page: Page, id: string) =>
+  windowFrame(page, id).getByRole('button', { name: 'Close window' }).click()
+
+/** Every login shell of the boot: the children of init that lead a session. */
+async function loginShells(page: Page): Promise<readonly string[]> {
+  const session = await current(page)
+  return session.evaluate(async ({ runtime }) => {
+    const { filesystem } = runtime
+    const root = await filesystem.root('/proc')
+    const decoder = new TextDecoder()
+    const pids: string[] = []
+    try {
+      for await (const entries of root.readdir('.'))
+        pids.push(...entries.map((entry) => decoder.decode(entry.name)))
+    } finally {
+      await root.close()
+    }
+    const shells: string[] = []
+    for (const pid of pids.filter((name) => /^\d+$/.test(name))) {
+      const stat = await filesystem.readText(`/proc/${pid}/stat`).catch(() => undefined)
+      const [state, parent, , leader] = stat?.slice(stat.lastIndexOf(') ') + 2).split(' ') ?? []
+      if (parent === '1' && leader === pid && state !== 'Z') shells.push(pid)
+    }
+    return shells
+  })
+}
+
+/** The page answers init after init stopped waiting, so init runs its shell on `/dev/console`. */
+async function answerInitLate(page: Page) {
+  await page.addInitScript((wait) => {
+    let answered = false
+    JSON.stringify = new Proxy(JSON.stringify, {
+      apply(stringify, target, args) {
+        const value: unknown = args[0]
+        const answer = typeof value === 'object' && value && 'ok' in value && 'console' in value
+        if (answer && !answered) {
+          answered = true
+          const end = performance.now() + wait
+          while (performance.now() < end);
+        }
+        return Reflect.apply(stringify, target, args) as string
+      },
+    })
+  }, LATE_ANSWER_MS)
+}
+
+async function openWithoutInit(page: Page) {
+  await answerInitLate(page)
+  await openDesktop(page)
+}
+
+async function launch(page: Page, item: string) {
+  await page.locator('.wos-top-launcher').click()
+  await page.locator(`.wos-launcher-item[data-item="${item}"]`).click()
+}
+
+/** Terminal 1 has the welcome text, one prompt and the only shell of the boot. */
+async function expectOneShell(page: Page) {
+  await expect.poll(() => screen(page)).toContain(WELCOME)
+  expect((await screen(page)).match(PROMPT)).toHaveLength(1)
+  expect(await loginShells(page)).toHaveLength(1)
+  await expect(terminals(page)).toHaveCount(1)
+}
+
+test('a Desktop boot has one shell, and its window shows the welcome text and a clean prompt', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  await expectOneShell(page)
+  await expect(page.locator('#console')).toBeHidden()
+
+  await submit(page, 'exit')
+  await expect(terminals(page)).toHaveCount(0)
+  await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
+  await expect.poll(() => loginShells(page)).toEqual([])
+  expect(await phase(page)).toBe(Phase.Ready)
+
+  await hint(page).getByRole('button', { name: 'New terminal' }).click()
+  await ready(page)
+  expect(await loginShells(page)).toHaveLength(1)
+  await command(page, 'echo next', 'next')
+})
+
+/** Boots with a startup file that runs until `open`, so that the first prompt waits for it. */
+async function gatePrompt(page: Page) {
+  const gate = '/tmp/first-prompt'
+  await openDesktop(page)
+  const { code } = await runShellCapture(
+    page,
+    `echo 'until [ -e ${gate} ]; do sleep 0.05; done' >~/.bashrc && sync`,
+  )
+  expect(code).toBe(0)
+  const session = await current(page)
+  expect(await session.evaluate((s) => s.checkpoint())).toMatchObject({ ok: true })
+  await page.reload()
+  await loaded(page)
+  await expect(windowFrame(page, FIRST_TERMINAL).locator('.ghostty-webgpu')).toBeVisible()
+  return async () => {
+    const live = await current(page)
+    await live.evaluate(
+      (s, path) => s.runtime.filesystem.writeFile(path, new Uint8Array(), { mode: 0o644 }),
+      gate,
+    )
+  }
+}
+
+async function expectGuestSize(page: Page) {
+  const { stdout } = await runShellCapture(page, 'stty size </dev/tty')
+  const desktop = await loadDesktopModule(page)
+  const rows = await desktop.evaluate((d) => d.visibleLines().length)
+  expect(Number(stdout.split(' ')[0])).toBe(rows)
+}
+
+test('a window that changes size before the first prompt leaves one clean line', async ({
+  page,
+}) => {
+  const open = await gatePrompt(page)
+  for (const width of [900, 1100, 760]) await page.setViewportSize({ width, height: 640 })
+  await open()
+  await page.setViewportSize({ width: 1000, height: 700 })
+  await ready(page)
+  expect((await screen(page)).match(PROMPT)).toHaveLength(1)
+  await command(page, 'echo sized', 'sized')
+  await expectGuestSize(page)
+})
+
+test('a prompt that is there before the view comes out whole at the size of the view', async ({
+  page,
+}) => {
+  const boot = await holdAsset(page, BOOT_PACKAGE)
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
+  await waitForAsset(page, boot)
+  const around = await aroundOpens(await current(page))
+  const gate = await around.evaluateHandle((wrap) => {
+    const view = Promise.withResolvers<void>()
+    wrap(async (open, ...args) => {
+      await view.promise
+      return open(...args)
+    })
+    return view
+  })
+  boot.release()
+  await expect.poll(() => phase(page), { timeout: 60_000 }).toBe(Phase.Ready)
+  await expect.poll(() => loginShells(page)).toHaveLength(1)
+  await expect(status(page)).toHaveText('Starting shell…')
+  await gate.evaluate((view) => view.resolve())
+  await ready(page)
+  await expectOneShell(page)
+  await expectGuestSize(page)
+})
+
+for (const when of ['before its shell prompts', 'as soon as it is there']) {
+  test(`Terminal 1 closed ${when} ends its shell and leaves a working system`, async ({ page }) => {
+    if (when === 'before its shell prompts') await gatePrompt(page)
+    else {
+      await navigate(page, shellUrl('/', ShellMode.Desktop))
+      await loaded(page)
+    }
+    await close(page, FIRST_TERMINAL)
+    await expect(terminals(page)).toHaveCount(0)
+    await expect(status(page)).toHaveText(SHELL_ENDED)
+    await expect.poll(() => loginShells(page)).toEqual([])
+    const session = await current(page)
+    // Whoever waits for the first shell learns that no prompt will come.
+    await session.evaluate((s) => s.firstShell?.ready)
+    await session.evaluate((s) =>
+      s.runtime.filesystem.writeFile('/tmp/first-prompt', new Uint8Array(), { mode: 0o644 }),
+    )
+    await page.keyboard.press('Alt+Shift+Enter')
+    await ready(page)
+    await command(page, 'echo works', 'works')
+  })
+}
+
+test('a boot that fails before a window shows its messages, the reason and Retry', async ({
+  page,
+}) => {
+  await page.route(BOOT_PACKAGE, (route) => route.fulfill({ status: 503 }))
+  await navigate(page, shellUrl('/', ShellMode.Desktop))
+  const retry = page.getByRole('alertdialog').getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible({ timeout: 120_000 })
+  await expect(terminals(page)).toHaveCount(0)
+  await expect(log(page)).toBeVisible()
+  expect(await phase(page)).toBe(Phase.Failed)
+  await page.unroute(BOOT_PACKAGE)
+  await retry.click()
+  await ready(page)
+  await expectOneShell(page)
+})
+
+test('a kernel panic closes the windows and shows the messages, the reason and Reboot', async ({
+  page,
+}) => {
+  const desktop = await openDesktop(page)
+  await openTerminalWindow(page, desktop)
+  await expect(terminals(page)).toHaveCount(2)
+  const { bootId } = await sessionState(page)
+  const session = await current(page)
+  await session.evaluate((s, reason) => {
+    const crash = Reflect.get(s, 'finishGuestExit') as (reason: string, message: string) => void
+    void crash.call(s, reason, 'Kernel panic: out of syrup')
+  }, HaltReason.InitExited)
+  const banner = confirmBar(page, RecoveryBanner.Halted)
+  await expect(banner).toContainText('Kernel panic: out of syrup')
+  await expect(terminals(page)).toHaveCount(0)
+  await expect(log(page)).toBeVisible()
+  await expect(log(page)).toContainText('waffle init: kernel')
+  await banner.getByRole('button', { name: 'Reboot' }).click()
+  await waitForReboot(page, bootId)
+  await ready(page)
+  await expectOneShell(page)
+})
+
+test('the text on the stage reads like a terminal, can be copied and is not announced', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  const font = await windowFrame(page, FIRST_TERMINAL)
+    .locator('.ghostty-webgpu')
+    .evaluate((el) => getComputedStyle(el).fontFamily)
+  await submit(page, 'poweroff')
+  await expect(confirmBar(page, RecoveryBanner.Halted)).toBeVisible({ timeout: 30_000 })
+  const text = log(page)
+  await expect(text).toContainText('waffle init: kernel')
+  expect(await text.evaluate((el) => getComputedStyle(el).fontFamily)).toBe(font)
+  await expect(text.locator('xpath=ancestor-or-self::*[@aria-live or @role="log"]')).toHaveCount(0)
+
+  // Too little room for all of it: the newest line stays in view.
+  await page.setViewportSize({ width: 420, height: 240 })
+  const seen = await text.evaluate((el) => {
+    const range = document.createRange()
+    range.selectNodeContents(el.querySelector('pre')!)
+    const lines = range.getClientRects()
+    const box = el.getBoundingClientRect()
+    return {
+      scrolls: el.scrollHeight > el.clientHeight,
+      newest: lines[lines.length - 1]!.top < box.bottom,
+      wide: el.scrollWidth > el.clientWidth,
+    }
+  })
+  expect(seen).toEqual({ scrolls: true, newest: true, wide: false })
+
+  const box = (await text.boundingBox())!
+  await page.mouse.dblclick(box.x + 20, box.y + box.height - 40)
+  expect(await page.evaluate(() => getSelection()!.toString().trim())).not.toBe('')
+})
+
+test('an error of the page shows in the bar while the windows cover the stage', async ({
+  page,
+}) => {
+  await openDesktop(page)
+  const session = await current(page)
+  await session.evaluate((s) => {
+    s.openExtraTerminal = () => Promise.reject(new Error('Too many terminals'))
+  })
+  await page.keyboard.press('Alt+Shift+Enter')
+  await expect(confirmBar(page, NOTICE)).toContainText('Too many terminals')
+  await expect(page.locator('#console')).toBeHidden()
+  await command(page, 'echo typing', 'typing')
+})
+
+test.describe('init gave up on the page', () => {
+  for (const end of ['exit', 'the close button']) {
+    test(`Terminal 1 has the only shell, and ${end} ends just that one`, async ({ page }) => {
+      await openWithoutInit(page)
+      await expectOneShell(page)
+      await expect.poll(() => screen(page)).toMatch(/waffle init: kernel/)
+      await command(page, 'echo console', 'console')
+      const { bootId } = await sessionState(page)
+
+      if (end === 'exit') await submit(page, 'exit')
+      else await close(page, FIRST_TERMINAL)
+      await expect(terminals(page)).toHaveCount(0)
+      await expect(hint(page).locator('p')).toHaveText(SHELL_ENDED)
+      await expect.poll(() => loginShells(page)).toEqual([])
+      // Init and the kernel run on. Only a reboot brings a shell back.
+      expect(await sessionState(page)).toMatchObject({ phase: Phase.Ready, bootId })
+      await hint(page).getByRole('button', { name: 'New terminal' }).click()
+      await expect(confirmBar(page, NOTICE)).toContainText(LOST_INIT)
+      await expect(terminals(page)).toHaveCount(0)
+
+      await launch(page, LauncherItem.Reboot)
+      await waitForReboot(page, bootId)
+      await ready(page)
+      await expectOneShell(page)
+      const desktop = await loadDesktopModule(page)
+      await openTerminalWindow(page, desktop)
+      await command(page, 'echo second', 'second')
+    })
+  }
+
+  test('a second terminal is refused with the reason while the first one works on', async ({
+    page,
+  }) => {
+    await openWithoutInit(page)
+    await page.keyboard.press('Alt+Shift+Enter')
+    await expect(confirmBar(page, NOTICE)).toContainText(LOST_INIT)
+    await expect(terminals(page)).toHaveCount(1)
+    await command(page, 'echo still', 'still')
+  })
+})
+
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('a tap on the text of a halted system opens no keyboard, and the lines wrap', async ({
+    page,
+  }) => {
+    await openDesktop(page)
+    await submit(page, 'poweroff')
+    await expect(confirmBar(page, RecoveryBanner.Halted)).toBeVisible({ timeout: 30_000 })
+    const text = log(page)
+    const box = (await text.boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    const typing = await page.evaluate(() => document.activeElement?.matches('input, textarea'))
+    expect(typing).toBe(false)
+    expect(await text.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  })
+})

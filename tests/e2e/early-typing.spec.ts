@@ -7,6 +7,7 @@ import { ShellMode, type ShellModeValue } from '../../src/wm'
 import { command, paste, shellPid, submit } from './console'
 import { FIRST_TERMINAL, loadDesktopModule, openDesktop, windowFrame } from './desktop'
 import {
+  aroundOpens,
   BOOT_PACKAGE,
   openWithoutTerminal,
   queueTerminals,
@@ -49,14 +50,13 @@ test.describe.configure({ timeout: 180_000 })
 
 /** Holds every terminal window's port, so the boot is live and no terminal can be typed into. */
 async function holdTerminals(page: Page) {
-  const session = await current(page)
-  await session.evaluate((s) => {
+  const around = await aroundOpens(await current(page))
+  await around.evaluate((wrap) => {
     const gate = Promise.withResolvers<void>()
-    const open = s.openExtraTerminal.bind(s)
-    s.openExtraTerminal = async (...args) => {
+    wrap(async (open, ...args) => {
       await gate.promise
       return open(...args)
-    }
+    })
     Reflect.set(globalThis, 'releaseTerminals', gate.resolve)
   })
   return () => page.evaluate(() => (Reflect.get(globalThis, 'releaseTerminals') as () => void)())

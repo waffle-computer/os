@@ -31,15 +31,43 @@ interface Requests {
 }
 
 /**
+ * A function in the page that puts `use` around every way a window gets its terminal: the first
+ * window takes the shell that init starts, and later ones ask for theirs.
+ */
+export function aroundOpens(session: Awaited<ReturnType<typeof current>>) {
+  return session.evaluateHandle((s) => {
+    type Open = typeof s.openExtraTerminal
+    type Port = NonNullable<typeof s.firstShell>
+    return (use: (open: Open, ...args: Parameters<Open>) => ReturnType<Open>) => {
+      const open = s.openExtraTerminal.bind(s)
+      s.openExtraTerminal = (...args) => use(open, ...args)
+      const found = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(s), 'firstShell')!
+      const wrap = (port: Port): Port => ({
+        ready: port.ready,
+        close: () => port.close(),
+        open: (...args) => use((...rest) => port.open(...rest), ...args),
+      })
+      Object.defineProperty(s, 'firstShell', {
+        configurable: true,
+        get: () => {
+          const port = found.get!.call(s) as Port | undefined
+          return port && wrap(port)
+        },
+      })
+    }
+  })
+}
+
+/**
  * Holds each terminal window's port until the test opens or refuses it, by the order the windows
  * asked for them. The hold outlives a reboot.
  */
 export async function queueTerminals(page: Page, { holdFirstPort = false } = {}) {
   const session = await current(page)
-  const requests = await session.evaluateHandle((s, holdFirst) => {
+  const around = await aroundOpens(session)
+  const requests = await around.evaluateHandle((wrap, holdFirst) => {
     const requests: Requests = { answers: [], closed: 0 }
-    const open = s.openExtraTerminal.bind(s)
-    s.openExtraTerminal = async (...args) => {
+    wrap(async (open, ...args) => {
       // To exercise a late success, hold a real, already granted port. A request delayed
       // before allocation now observes the window's cancellation and returns no port.
       const held = holdFirst && !requests.answers.length ? await open(...args) : undefined
@@ -58,7 +86,7 @@ export async function queueTerminals(page: Page, { holdFirstPort = false } = {})
         requests.closed++
       }
       return { ...port, close }
-    }
+    })
     return requests
   }, holdFirstPort)
   const asked = () => requests.evaluate(({ answers }) => answers.length)

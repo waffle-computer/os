@@ -3,14 +3,12 @@ import {
   DEFAULT_VIEWPORT,
   DismissReason,
   FormFactor,
-  LayerKind,
   LayoutConst,
   MAIN_OUTPUT,
   OVERVIEW_LAYER,
   Presentation,
   ShellMode,
   WmCommandKind,
-  type LayerEntry,
   type WmCommand,
 } from '../../../src/wm'
 import {

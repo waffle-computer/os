@@ -32,7 +32,7 @@ import {
   WIDTH,
 } from './phone'
 import { SLOW_TAPS } from './touch'
-import { screen, test } from './workspace'
+import { test } from './workspace'
 
 test.use(PHONE)
 test.use(SLOW_TAPS)
